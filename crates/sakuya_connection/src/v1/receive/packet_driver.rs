@@ -94,15 +94,15 @@ where
         Err(reason) => return Ok(Opening::Done(PacketOutcome::Dropped(reason))),
     };
     let level = received.packet().level();
-    let initial_version = match received.packet() {
-        ProtectedPacket::Initial(long, _) => Some(long.version_tag()),
-        ProtectedPacket::ZeroRtt(..)
-        | ProtectedPacket::Handshake(..)
-        | ProtectedPacket::OneRtt(..) => None,
+    let long_header_version = match received.packet() {
+        ProtectedPacket::Initial(long, _)
+        | ProtectedPacket::ZeroRtt(long, _)
+        | ProtectedPacket::Handshake(long, _) => Some(long.version_tag()),
+        ProtectedPacket::OneRtt(..) => None,
     };
     let keys = match select_receive_keys::<T, P>(
         level,
-        initial_version,
+        long_header_version,
         || &initial.0,
         || handshake,
         || one_rtt,

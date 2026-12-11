@@ -15,6 +15,7 @@ use nitori_driver::{
 use sakuya_connection::{
     connection_driver::{PartKeeps, RetainPart},
     dispatch::FrameReceivers,
+    error::ConnectionErrorPosition,
     feedback::FrameFeedback,
     frame_source::driver::FrameWriters,
     kind,
@@ -224,7 +225,10 @@ nitori_driver::part! {
         for DatagramDriverPart<T, P, Q, Binding>
     where
         T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-        P: LogicalPathKeys + PartPosition<sakuya_connection_datagram::Part, Index: 'static> + 'static,
+        P: LogicalPathKeys
+            + PartPosition<sakuya_connection_datagram::Part, Index: 'static>
+            + ConnectionErrorPosition<sakuya_connection_datagram::Part>
+            + 'static,
         Q: Composition,
         PartsOf<Q>: DriverComposition,
     {
@@ -235,7 +239,7 @@ nitori_driver::part! {
             Contribution<
                 FrameReceivers,
                 sakuya_connection_datagram::driver::ReceiveDatagram<
-                    T, P, <P as PartPosition<sakuya_connection_datagram::Part>>::Index,
+                    T, P, <P as ConnectionErrorPosition<sakuya_connection_datagram::Part>>::Index,
                 >,
             >,
             // This part has one intent and one feedback summary, each in its first slot.

@@ -1,0 +1,41 @@
+[package]
+name = "sakuya_connection_v2"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "QUIC version 2 (RFC 9369) and compatible v1/v2 version negotiation suites for sakuya connections"
+
+[features]
+qlog = ["sakuya_connection_version_negotiation/qlog"]
+
+[dependencies]
+sakuya_connection_version_negotiation.workspace = true
+sakuya_packet_protection_v2.workspace = true
+sakuya_wire.workspace = true
+sakuya_wire_v1.workspace = true
+sakuya_wire_version_negotiation.workspace = true
+smallvec.workspace = true
+snafu.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+kasen_handshake.workspace = true
+nitori_crypto.workspace = true
+nitori_crypto_aws_lc.workspace = true
+nitori_driver.workspace = true
+nitori_hetero.workspace = true
+nitori_io.workspace = true
+nitori_sync = { workspace = true, features = ["std"] }
+sakuya_connection = { workspace = true, features = ["test-util"] }
+sakuya_connection_datagram.workspace = true
+sakuya_datagram_routing_v1.workspace = true
+sakuya_link.workspace = true
+sakuya_packet_protection_v1.workspace = true
+sakuya_recovery_v1.workspace = true
+sakuya_stream_v1.workspace = true
+sakuya_test_support = { path = "../sakuya_test_support", features = ["native-driver"] }
+sakuya_var_int.workspace = true
+sakuya_wire.workspace = true
+sakuya_wire_v2.workspace = true
+time.workspace = true

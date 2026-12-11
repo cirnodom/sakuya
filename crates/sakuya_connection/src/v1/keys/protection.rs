@@ -160,6 +160,13 @@ pub trait InitialKeyStore<B: CryptoBackend, V: VersionProtection<B>> {
     /// integrity and 0-RTT).
     fn original_version(&self) -> V;
 
+    /// The QUIC version active for Handshake and 1-RTT key derivation; stays
+    /// valid even after Initial send/receive keys have been discarded.
+    fn active_version(&self) -> V {
+        self.current_send_version()
+            .unwrap_or_else(|| self.original_version())
+    }
+
     /// The QUIC version whose Initial keys are currently used to send
     /// packets, while sending keys remain available.
     fn current_send_version(&self) -> Option<V> {
@@ -258,6 +265,10 @@ impl<B: CryptoBackend, V: VersionProtection<B>, K: InitialKeyStore<B, V>> Initia
 
     fn current_send_version(&self) -> Option<V> {
         self.0.current_send_version()
+    }
+
+    fn active_version(&self) -> V {
+        self.0.active_version()
     }
 
     fn send_keys(&self) -> Option<&DirectionKeys<B, V>> {

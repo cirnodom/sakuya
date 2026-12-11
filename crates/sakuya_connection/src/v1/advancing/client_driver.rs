@@ -157,10 +157,7 @@ where
     {
         view.get_mut().with(|mut driver| {
             driver.needs().with_initial_keys(|keys| {
-                let version = keys
-                    .current_send_version()
-                    .unwrap_or_else(|| keys.original_version())
-                    .version();
+                let version = keys.original_version().version();
                 version_resumption_scope(version)
             })
         })
@@ -185,11 +182,7 @@ where
                 )
             })?;
             accept_peer_parameters::<T, P, Iu, Ia>(phases, slots);
-            let version = phases.with_initial_keys(|keys| {
-                keys.current_send_version()
-                    .unwrap_or_else(|| keys.original_version())
-                    .version()
-            });
+            let version = phases.with_initial_keys(|keys| keys.active_version().version());
             Ok(version_resumption_scope(version))
         })
     }

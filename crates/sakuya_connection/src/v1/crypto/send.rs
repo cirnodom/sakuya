@@ -423,7 +423,8 @@ impl<B: CryptoSendBuffer> CryptoSender<B> {
     ///
     /// [`CryptoDataEndError`] as for [`write`](Self::write); nothing is
     /// taken from `input` then.
-    pub(crate) fn write_from<I: Buf + ?Sized>(
+    #[doc(hidden)]
+    pub fn write_from<I: Buf + ?Sized>(
         &mut self,
         input: &mut I,
     ) -> Result<(usize, Happened<CryptoOutputChanged>), CryptoDataEndError> {

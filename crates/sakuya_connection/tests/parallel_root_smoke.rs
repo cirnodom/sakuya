@@ -28,7 +28,8 @@ use sakuya_connection::{
     dispatch::FrameFieldsErrorPart,
     error::{
         ConnectionErrorOf, ConnectionErrorPart, ConnectionErrorsOf, ErrorPrependMode,
-        TransportParameterValueErrorPart, TransportParameterValueErrorsOf,
+        ShiftErrorWithinSegment, SumErrorSlotShift, TransportParameterValueErrorPart,
+        TransportParameterValueErrorsOf,
     },
     frame_source::{FrameSourceItemsOf, FrameSourcePart, PacketKind},
     kind,
@@ -236,6 +237,8 @@ pub struct TwoSlotErrorPrepend<Second>(PhantomData<fn() -> Second>);
 
 impl<Own, Second> ErrorPrependMode<Own> for TwoSlotErrorPrepend<Second> {
     type Prepend<Rest: Sum> = <Rest::Prepended<Second> as Sum>::Prepended<Own>;
+    type ShiftIndex<Rest: SumErrorSlotShift, I: ShiftErrorWithinSegment + 'static> =
+        Rest::ShiftTwo<I>;
 
     fn inject_own<Rest: Sum>(own: Own) -> Self::Prepend<Rest> {
         <Rest::Prepended<Second>>::inject_head(own)

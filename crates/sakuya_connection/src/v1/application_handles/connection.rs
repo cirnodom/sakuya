@@ -431,7 +431,8 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
 
     /// The next established layer runs with `selection` of the handshake's
     /// selection.
-    pub(crate) fn keep_selection(&mut self, selection: A) {
+    #[doc(hidden)]
+    pub fn keep_selection(&mut self, selection: A) {
         self.change(|state| {
             state.selection = Some(selection);
             state.give_when_complete();

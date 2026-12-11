@@ -509,7 +509,8 @@ pub struct KeyChange {
 impl KeyChange {
     /// The keys of `level` that `sender` protects packets with, not made by
     /// a key update.
-    pub(crate) const fn new(level: EncryptionLevel, sender: Role) -> Self {
+    #[doc(hidden)]
+    pub const fn new(level: EncryptionLevel, sender: Role) -> Self {
         Self {
             level,
             sender,

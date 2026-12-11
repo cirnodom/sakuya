@@ -15,7 +15,7 @@ use sakuya_datagram_routing_v1::{
 };
 use sakuya_link::Link;
 use sakuya_packet_protection_v1::version::VersionProtection;
-use sakuya_wire_v1::header::VersionRecognizer;
+use sakuya_wire_v1::{encryption_level::EncryptionLevel, header::VersionRecognizer};
 
 pub use super::next_input::NextInput;
 use super::{
@@ -114,7 +114,13 @@ where
         !matches!(
             select_receive_keys::<T, P>(
                 level,
-                Some(initial.original_version()),
+                match level {
+                    EncryptionLevel::Initial | EncryptionLevel::ZeroRtt => {
+                        Some(initial.original_version())
+                    }
+                    EncryptionLevel::Handshake => Some(initial.active_version()),
+                    EncryptionLevel::OneRtt => None,
+                },
                 || &initial.0,
                 || handshake,
                 || one_rtt,

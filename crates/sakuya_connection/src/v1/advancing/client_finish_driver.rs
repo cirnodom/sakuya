@@ -121,10 +121,7 @@ where
         decide_early_layer_fate::<P, Check>(fields.parameters, early_data)
     })?;
 
-    let version = phases.with_initial_keys(|keys| {
-        keys.current_send_version()
-            .unwrap_or_else(|| keys.original_version())
-    });
+    let version = phases.with_initial_keys(InitialKeyStore::active_version);
     let closed_early = phases.with_client_keys(|fields| {
         let _ = fields.keys.install_for::<PathKey<P>>(
             version,

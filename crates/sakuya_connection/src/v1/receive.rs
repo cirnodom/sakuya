@@ -637,7 +637,7 @@ pub(super) type SelectedReceiveKeys<'k, T, P> = LevelReceiveKeys<
 
 pub(super) fn select_receive_keys<'k, T: Choices, P: ProtocolList>(
     level: EncryptionLevel,
-    initial_version: Option<VersionOf<P>>,
+    long_header_version: Option<VersionOf<P>>,
     initial: impl FnOnce() -> &'k InitialKeysOf<T::Crypto, P>,
     handshake: impl FnOnce() -> &'k HandshakeKeys<T::Crypto, VersionOf<P>>,
     one_rtt: impl FnOnce() -> &'k OneRttKeysOf<T, P>,
@@ -651,19 +651,22 @@ where
             LevelReceiveKeys::Ready(ReceiveKeys::Level(keys))
         })
     };
+    let matching_level_keys = |keys: Option<&'k DirectionKeys<T::Crypto, VersionOf<P>>>| {
+        level_keys(keys.filter(|keys| long_header_version == Some(keys.version())))
+    };
     match level {
         EncryptionLevel::Initial => {
-            level_keys(initial_version.and_then(|version| initial().receive_keys_for(version)))
+            level_keys(long_header_version.and_then(|version| initial().receive_keys_for(version)))
         }
         EncryptionLevel::ZeroRtt => match <T::Side as StateSide>::zero_rtt_receive_keys(zero_rtt())
         {
             ZeroRttReceiveKeys::NotYet => LevelReceiveKeys::NotYet,
-            ZeroRttReceiveKeys::Ready(keys) => LevelReceiveKeys::Ready(ReceiveKeys::Level(keys)),
+            ZeroRttReceiveKeys::Ready(keys) => matching_level_keys(Some(keys)),
             ZeroRttReceiveKeys::Gone => LevelReceiveKeys::Gone,
         },
         EncryptionLevel::Handshake => match handshake() {
             HandshakeKeys::NotYet => LevelReceiveKeys::NotYet,
-            keys => level_keys(keys.receive()),
+            keys => matching_level_keys(keys.receive()),
         },
         EncryptionLevel::OneRtt => match select_one_rtt_receive_keys(one_rtt()) {
             LevelReceiveKeys::Ready(keys) => LevelReceiveKeys::Ready(ReceiveKeys::OneRtt(keys)),

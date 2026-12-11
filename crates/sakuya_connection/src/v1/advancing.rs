@@ -174,7 +174,8 @@ impl<E> HandshakeStart<E> {
     }
 
     /// The start state and the limits, the first time they are asked for.
-    pub(crate) fn take(&mut self) -> Option<(E, MessageLimits)> {
+    #[doc(hidden)]
+    pub fn take(&mut self) -> Option<(E, MessageLimits)> {
         self.start.take()
     }
 }

@@ -15,9 +15,11 @@
 //! which [`TransportParameterValueErrorsOf`] takes apart by the length of
 //! each part's list.
 use crate::protocol::StreamResetsOf;
+use nitori_driver::id::{False, NumberEq, Numbered, True};
 use nitori_hetero::{
     list::{FullList, NonEmpty, for_list_shapes},
-    sum::{Sum, Sum0},
+    position::{In, Next},
+    sum::{Sum, Sum0, for_sum_shapes},
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::PartsError;
@@ -26,12 +28,81 @@ use sakuya_wire_v1::transport_parameters::{
     TransportParameterSpace, TransportParameterValueErrors,
 };
 
+/// Shifts an error slot index inside a trailing [`trait@Sum`] when a part prepends
+/// one or two error variants.
+pub trait SumErrorSlotShift: Sum {
+    /// Shifts `I` across one prepended error variant.
+    type ShiftOne<I: ShiftErrorWithinSegment + 'static>: ShiftErrorWithinSegment + 'static;
+    /// Shifts `I` across two prepended error variants.
+    type ShiftTwo<I: ShiftErrorWithinSegment + 'static>: ShiftErrorWithinSegment + 'static;
+}
+
+/// Shifts a slot index by one position within a 7-variant sum segment.
+pub trait ShiftErrorWithinSegment {
+    /// The shifted index.
+    type Shifted: ShiftErrorWithinSegment + 'static;
+}
+
+impl<I: 'static> ShiftErrorWithinSegment for Next<I> {
+    type Shifted = Self;
+}
+
+macro_rules! shift_error_slot {
+    ($($from:literal => $to:literal),+) => {
+        $(impl ShiftErrorWithinSegment for In<$from> { type Shifted = In<$to>; })+
+    };
+}
+
+shift_error_slot!(0 => 1, 1 => 2, 2 => 3, 3 => 4, 4 => 5, 5 => 6, 6 => 6);
+
+macro_rules! impl_sum_error_slot_shift {
+    (empty $sum:path) => {
+        impl SumErrorSlotShift for $sum {
+            type ShiftOne<I: ShiftErrorWithinSegment + 'static> = I;
+            type ShiftTwo<I: ShiftErrorWithinSegment + 'static> = I;
+        }
+    };
+    (segment $krate:tt::sum::Sum6; $rest:ident $tail:ident; $(($item:ident $value:ident $variant:ident))+) => {
+        impl<$($item,)+ $rest: nitori_hetero::sum::FullSum> SumErrorSlotShift
+            for $krate::sum::Sum6<$($item,)+ $rest>
+        {
+            type ShiftOne<I: ShiftErrorWithinSegment + 'static> =
+                <I as ShiftErrorWithinSegment>::Shifted;
+            type ShiftTwo<I: ShiftErrorWithinSegment + 'static> =
+                Next<<I as ShiftErrorWithinSegment>::Shifted>;
+        }
+    };
+    (segment $krate:tt::sum::Sum7; $rest:ident $tail:ident; $(($item:ident $value:ident $variant:ident))+) => {
+        impl<$($item,)+ $rest: nitori_hetero::sum::FullSum> SumErrorSlotShift
+            for $krate::sum::Sum7<$($item,)+ $rest>
+        {
+            type ShiftOne<I: ShiftErrorWithinSegment + 'static> = Next<I>;
+            type ShiftTwo<I: ShiftErrorWithinSegment + 'static> = Next<I>;
+        }
+    };
+    (segment $krate:tt::sum::$shape:ident; $rest:ident $tail:ident; $(($item:ident $value:ident $variant:ident))+) => {
+        impl<$($item,)+ $rest: nitori_hetero::sum::FullSum> SumErrorSlotShift
+            for $krate::sum::$shape<$($item,)+ $rest>
+        {
+            type ShiftOne<I: ShiftErrorWithinSegment + 'static> =
+                <I as ShiftErrorWithinSegment>::Shifted;
+            type ShiftTwo<I: ShiftErrorWithinSegment + 'static> =
+                <<I as ShiftErrorWithinSegment>::Shifted as ShiftErrorWithinSegment>::Shifted;
+        }
+    };
+}
+
+for_sum_shapes!(impl_sum_error_slot_shift);
+
 /// How a [`ConnectionErrorPart`] prepends its own error variant(s) to trailing
 /// parts' errors.
 pub trait ErrorPrependMode<Own> {
     /// The sum obtained by prepending `Own` (and any part-owned additional
     /// variants) to `Rest`.
     type Prepend<Rest: Sum>: Sum;
+
+    /// Shifts a trailing part's error index `I` in `Rest` into [`Self::Prepend<Rest>`].
+    type ShiftIndex<Rest: SumErrorSlotShift, I: ShiftErrorWithinSegment + 'static>: ShiftErrorWithinSegment + 'static;
 
     /// Inject this part's primary error into [`Self::Prepend<Rest>`].
     fn inject_own<Rest: Sum>(own: Own) -> Self::Prepend<Rest>;
@@ -47,6 +118,8 @@ pub struct SingleConnectionError;
 
 impl<Own> ErrorPrependMode<Own> for SingleConnectionError {
     type Prepend<Rest: Sum> = Rest::Prepended<Own>;
+    type ShiftIndex<Rest: SumErrorSlotShift, I: ShiftErrorWithinSegment + 'static> =
+        Rest::ShiftOne<I>;
 
     fn inject_own<Rest: Sum>(own: Own) -> Self::Prepend<Rest> {
         Rest::inject_head(own)
@@ -127,6 +200,70 @@ pub trait ConnectionErrorsOf: StreamResetsOf {
 
 impl<L: ConnectionErrorsIn<L> + StreamResetsOf> ConnectionErrorsOf for L {
     type ConnectionErrors = <L as ConnectionErrorsIn<L>>::ConnectionErrors;
+}
+
+/// The position of part `O`'s [`ConnectionErrorPart::ConnectionError`] in
+/// [`ConnectionErrorsOf`] for a list of parts.
+///
+/// Differs from [`PartPosition`](crate::part::PartPosition) when an earlier
+/// part prepends more than one error slot (for example [`ErrorPrependMode`]
+/// implementations such as `TwoSlotErrorPrepend`).
+pub trait ConnectionErrorPosition<O> {
+    /// The index of `O`'s error in [`ConnectionErrorsOf`].
+    type Index: 'static;
+}
+
+impl<L, O> ConnectionErrorPosition<O> for L
+where
+    L: ConnectionErrorPositionIn<O, L>,
+{
+    type Index = <L as ConnectionErrorPositionIn<O, L>>::Index;
+}
+
+/// The position of part `O`'s error in [`ConnectionErrorsIn<Full>`].
+pub trait ConnectionErrorPositionIn<O, Full> {
+    /// The index of `O`'s error in [`ConnectionErrorsIn<Full>`].
+    type Index: ShiftErrorWithinSegment + 'static;
+}
+
+#[doc(hidden)]
+pub trait MatchConnectionErrorPosition<Flag, Tail, Full, O> {
+    type Index: ShiftErrorWithinSegment + 'static;
+}
+
+impl<H, Tail, Full, O> MatchConnectionErrorPosition<True, Tail, Full, O> for H {
+    type Index = In<0>;
+}
+
+impl<H, Tail, Full, O> MatchConnectionErrorPosition<False, Tail, Full, O> for H
+where
+    H: ConnectionErrorPart<Full>,
+    Tail: ConnectionErrorsIn<Full, ConnectionErrors: SumErrorSlotShift>
+        + ConnectionErrorPositionIn<O, Full>,
+{
+    type Index = <H::ErrorPrepend as ErrorPrependMode<H::ConnectionError>>::ShiftIndex<
+        <Tail as ConnectionErrorsIn<Full>>::ConnectionErrors,
+        <Tail as ConnectionErrorPositionIn<O, Full>>::Index,
+    >;
+}
+
+impl<L, O, Full> ConnectionErrorPositionIn<O, Full> for L
+where
+    O: Numbered,
+    L: NonEmpty<Head: Numbered<Number: NumberEq<O::Number>>>,
+    L::Head: MatchConnectionErrorPosition<
+            <<L::Head as Numbered>::Number as NumberEq<O::Number>>::Out,
+            L::Tail,
+            Full,
+            O,
+        >,
+{
+    type Index = <L::Head as MatchConnectionErrorPosition<
+        <<L::Head as Numbered>::Number as NumberEq<O::Number>>::Out,
+        L::Tail,
+        Full,
+        O,
+    >>::Index;
 }
 
 /// The error of a connection of the list of parts `L`.

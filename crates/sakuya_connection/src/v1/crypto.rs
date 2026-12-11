@@ -575,7 +575,8 @@ impl<B: CryptoReceiveBuffer> CryptoReceiver<B> {
     /// `destination`, as much as fits, and returns how many; `Pending`
     /// while none are ready, the waker of `cx` being woken when the next
     /// frame at the level is received.
-    pub(crate) fn poll_read<T: BufMut + ?Sized>(
+    #[doc(hidden)]
+    pub fn poll_read<T: BufMut + ?Sized>(
         &mut self,
         cx: &mut Context<'_>,
         destination: &mut T,

@@ -10,8 +10,8 @@ use nitori_driver::{
 use sakuya_connection::{
     clock::InstantOf,
     dispatch::{DispatchFacts, FrameReceivers},
-    error::{ConnectionErrorOf, ConnectionErrorsOf},
-    part::{FirstParameterPosition, PartPosition},
+    error::{ConnectionErrorOf, ConnectionErrorPosition, ConnectionErrorsOf},
+    part::FirstParameterPosition,
     protocol::{StreamResetsOf, StreamResetsOfParts},
     share::{LinkPathIdentifierOf, LogicalPathKeys},
     v1::{
@@ -85,12 +85,12 @@ where
         + StreamResetsOf
         + StreamSetPositions
         + FirstParameterPosition<Part>
-        + PartPosition<Part>
+        + ConnectionErrorPosition<Part>
         + 'static,
     TransportParameterSlots<P>:
         Lookup<Option<ResetStreamAt>, <P as FirstParameterPosition<Part>>::Index>,
     P::ConnectionErrors:
-        Alternative<ResetStreamAtConnectionErrorOf<P>, <P as PartPosition<Part>>::Index>,
+        Alternative<ResetStreamAtConnectionErrorOf<P>, <P as ConnectionErrorPosition<Part>>::Index>,
     StreamResetsOfParts<P>: StreamResets<ResetFrame = ResetStreamAtFrame>,
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,

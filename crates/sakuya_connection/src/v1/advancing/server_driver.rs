@@ -185,11 +185,7 @@ where
                     );
                 }
             });
-            let version = phases.with_initial_keys(|keys| {
-                keys.current_send_version()
-                    .unwrap_or_else(|| keys.original_version())
-                    .version()
-            });
+            let version = phases.with_initial_keys(|keys| keys.active_version().version());
             let resumption_scope = version_resumption_scope(version);
             Ok(Negotiated {
                 local: encode_transport_parameters::<P>(written.slots, Role::Server),
