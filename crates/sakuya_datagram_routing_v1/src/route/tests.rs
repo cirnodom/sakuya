@@ -18,3 +18,4 @@ mod offer_to_existing_entries;
 mod outside_index;
 mod reset_tokens;
 mod support;
+mod version_recognition;

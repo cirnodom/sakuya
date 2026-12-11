@@ -4,17 +4,12 @@ use alloc::sync::Arc;
 use core::fmt;
 use core::marker::PhantomData;
 
-use sakuya_link::{LinkId, ReceivedDatagram};
-use sakuya_wire::header::{
-    HeaderForm,
-    codec::{read_long_header, read_short_header, read_version_negotiation},
-};
+use sakuya_link::ReceivedDatagram;
 use sakuya_wire::version::Version;
-use sakuya_wire_v1::connection_id::{ConnectionId, NonEmptyCid, StatelessResetToken};
-use sakuya_wire_v1::header::LongPacketType;
-use sakuya_wire_v1::header::codec::read_long_packet;
-use sakuya_wire_v1::header::{FIXED_BIT, VERSION};
-use smallvec::SmallVec;
+use sakuya_wire_v1::connection_id::StatelessResetToken;
+use sakuya_wire_v1::header::{V1, VersionRecognizer};
+
+mod classify;
 
 use super::acceptance::{
     InitialAcceptance, InitialDatagramReceiver, InitialReceiverFactory, ReflowHandoff,
@@ -22,10 +17,10 @@ use super::acceptance::{
 };
 use super::association::MatchAssociation;
 use super::index::{
-    FrozenEntries, Lookup, OfferedRouteHistory, Recheck, RouteIndex, collect,
-    fresh_initial_entries, recheck_initial,
+    FrozenEntries, OfferedRouteHistory, Recheck, RouteIndex, collect, fresh_initial_entries,
+    recheck_initial,
 };
-use super::interpretation::{FirstPacketInterpretation, RecognizedInitial};
+use super::interpretation::RecognizedInitial;
 use super::recognizer::ConnectionIdRecognizer;
 use super::reset::{StatelessResetDetector, StatelessResetTarget};
 use crate::claim::erased::ErasedDatagramDeliverer;
@@ -33,6 +28,7 @@ use crate::claim::finish::{ReleaseUnclaimed, UnclaimedHandoff};
 use crate::claim::group::prepare_claim;
 use crate::claim::route_match::DatagramRouteMatchInfo;
 use crate::claim::shared::DatagramFinishPolicy;
+use classify::{Classification, Queries, classify};
 
 /// Handles datagrams of a version this side does not support.
 ///
@@ -279,7 +275,8 @@ where
 /// copy handed to the version service or the stateless reset service.
 /// The router has no runtime, task spawner or polling loop of its own:
 /// [`route`](Self::route) and [`resume`](Self::resume) do their work on the
-/// caller's stack and return.
+/// caller's stack and return. `R` is the long-header [`VersionRecognizer`]
+/// (defaulting to [`V1`]).
 pub struct DatagramRouter<
     Payload,
     Link: sakuya_link::Link,
@@ -289,6 +286,7 @@ pub struct DatagramRouter<
     Versions = (),
     Acceptance = (),
     ResetService = (),
+    R = V1,
 > {
     index: Index,
     recognizer: Recognizer,
@@ -296,6 +294,7 @@ pub struct DatagramRouter<
     versions: Versions,
     acceptance: Acceptance,
     reset_service: ResetService,
+    version_recognizer: R,
     datagram: PhantomData<fn(ReceivedDatagram<Payload, Link>)>,
 }
 
@@ -305,6 +304,16 @@ impl<Payload, Link: sakuya_link::Link, Index, Recognizer>
     /// Routes into `index`, reading short headers with `recognizer`, without
     /// stateless reset detection, version service or Initial acceptance.
     pub fn new(index: Index, recognizer: Recognizer) -> Self {
+        Self::with_recognizer(index, recognizer, V1)
+    }
+}
+
+impl<Payload, Link: sakuya_link::Link, Index, Recognizer, R>
+    DatagramRouter<Payload, Link, Index, Recognizer, (), (), (), (), R>
+{
+    /// Routes into `index`, reading short headers with `recognizer` and long
+    /// headers with `version_recognizer`.
+    pub fn with_recognizer(index: Index, recognizer: Recognizer, version_recognizer: R) -> Self {
         Self {
             index,
             recognizer,
@@ -312,13 +321,23 @@ impl<Payload, Link: sakuya_link::Link, Index, Recognizer>
             versions: (),
             acceptance: (),
             reset_service: (),
+            version_recognizer,
             datagram: PhantomData,
         }
     }
 }
 
-impl<Payload, Link: sakuya_link::Link, Index, Recognizer, Reset, Versions, Acceptance, ResetService>
-    DatagramRouter<Payload, Link, Index, Recognizer, Reset, Versions, Acceptance, ResetService>
+impl<
+    Payload,
+    Link: sakuya_link::Link,
+    Index,
+    Recognizer,
+    Reset,
+    Versions,
+    Acceptance,
+    ResetService,
+    R,
+> DatagramRouter<Payload, Link, Index, Recognizer, Reset, Versions, Acceptance, ResetService, R>
 {
     /// Checks every datagram with `reset` before ordinary routing.
     pub fn with_stateless_reset<Detector>(
@@ -333,6 +352,7 @@ impl<Payload, Link: sakuya_link::Link, Index, Recognizer, Reset, Versions, Accep
         Versions,
         Acceptance,
         ResetService,
+        R,
     > {
         DatagramRouter {
             index: self.index,
@@ -341,6 +361,7 @@ impl<Payload, Link: sakuya_link::Link, Index, Recognizer, Reset, Versions, Accep
             versions: self.versions,
             acceptance: self.acceptance,
             reset_service: self.reset_service,
+            version_recognizer: self.version_recognizer,
             datagram: PhantomData,
         }
     }
@@ -349,7 +370,7 @@ impl<Payload, Link: sakuya_link::Link, Index, Recognizer, Reset, Versions, Accep
     pub fn with_version_service<Service>(
         self,
         versions: Service,
-    ) -> DatagramRouter<Payload, Link, Index, Recognizer, Reset, Service, Acceptance, ResetService>
+    ) -> DatagramRouter<Payload, Link, Index, Recognizer, Reset, Service, Acceptance, ResetService, R>
     {
         DatagramRouter {
             index: self.index,
@@ -358,6 +379,7 @@ impl<Payload, Link: sakuya_link::Link, Index, Recognizer, Reset, Versions, Accep
             versions,
             acceptance: self.acceptance,
             reset_service: self.reset_service,
+            version_recognizer: self.version_recognizer,
             datagram: PhantomData,
         }
     }
@@ -375,6 +397,7 @@ impl<Payload, Link: sakuya_link::Link, Index, Recognizer, Reset, Versions, Accep
         Versions,
         InitialAcceptance<Factory, Provider>,
         ResetService,
+        R,
     > {
         DatagramRouter {
             index: self.index,
@@ -383,6 +406,7 @@ impl<Payload, Link: sakuya_link::Link, Index, Recognizer, Reset, Versions, Accep
             versions: self.versions,
             acceptance,
             reset_service: self.reset_service,
+            version_recognizer: self.version_recognizer,
             datagram: PhantomData,
         }
     }
@@ -392,7 +416,7 @@ impl<Payload, Link: sakuya_link::Link, Index, Recognizer, Reset, Versions, Accep
     pub fn with_stateless_reset_service<Service>(
         self,
         service: Service,
-    ) -> DatagramRouter<Payload, Link, Index, Recognizer, Reset, Versions, Acceptance, Service>
+    ) -> DatagramRouter<Payload, Link, Index, Recognizer, Reset, Versions, Acceptance, Service, R>
     {
         DatagramRouter {
             index: self.index,
@@ -401,6 +425,7 @@ impl<Payload, Link: sakuya_link::Link, Index, Recognizer, Reset, Versions, Accep
             versions: self.versions,
             acceptance: self.acceptance,
             reset_service: service,
+            version_recognizer: self.version_recognizer,
             datagram: PhantomData,
         }
     }
@@ -411,8 +436,8 @@ impl<Payload, Link: sakuya_link::Link, Index, Recognizer, Reset, Versions, Accep
     }
 }
 
-impl<Payload, Link, Index, Recognizer, Reset, Versions, Acceptance, ResetService>
-    DatagramRouter<Payload, Link, Index, Recognizer, Reset, Versions, Acceptance, ResetService>
+impl<Payload, Link, Index, Recognizer, Reset, Versions, Acceptance, ResetService, R>
+    DatagramRouter<Payload, Link, Index, Recognizer, Reset, Versions, Acceptance, ResetService, R>
 where
     Payload: AsRef<[u8]> + for<'b> From<&'b [u8]>,
     Link: sakuya_link::Link,
@@ -424,6 +449,7 @@ where
     Versions: VersionService<Payload, Link>,
     Acceptance: InitialAcceptanceMode<Payload, Link, Index>,
     ResetService: StatelessResetService<Payload, Link>,
+    R: VersionRecognizer,
 {
     /// Routes one datagram as it arrived from its link, its bytes still lent
     /// by the link.
@@ -461,7 +487,7 @@ where
             target.stateless_reset_received();
             return;
         }
-        match classify(bytes, link, &self.recognizer) {
+        match classify(bytes, link, &self.recognizer, &self.version_recognizer) {
             Classification::Release => {}
             Classification::Unsupported(version) => {
                 self.versions.unsupported_version(version, owned(&datagram));
@@ -542,8 +568,19 @@ impl<
     Versions,
     Acceptance,
     ResetService,
+    R,
 > fmt::Debug
-    for DatagramRouter<Payload, Link, Index, Recognizer, Reset, Versions, Acceptance, ResetService>
+    for DatagramRouter<
+        Payload,
+        Link,
+        Index,
+        Recognizer,
+        Reset,
+        Versions,
+        Acceptance,
+        ResetService,
+        R,
+    >
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DatagramRouter")
@@ -601,130 +638,4 @@ where
     Link: sakuya_link::Link,
 {
     ReceivedDatagram::new(datagram.payload().as_ref(), datagram.arrival().clone())
-}
-
-/// The lookups a first packet calls for.
-type Queries<Local> = SmallVec<[(Lookup<Local>, FirstPacketInterpretation); 4]>;
-
-enum Classification<Local> {
-    /// The fields needed for lookup cannot be read safely, or the first
-    /// packet is not a valid packet of the version it reads as.
-    Release,
-    /// A long header of an unsupported, non-zero version.
-    Unsupported(Version),
-    /// Look these up.
-    Route(Queries<Local>),
-    /// A short header: look these up; `nonempty_dcid` when an interpretation
-    /// reads a non-empty destination connection ID.
-    RouteShort {
-        queries: Queries<Local>,
-        nonempty_dcid: bool,
-    },
-    /// A supported Initial or 0-RTT first packet: look these up, and keep
-    /// what was recognized.
-    RouteInitial {
-        queries: Queries<Local>,
-        initial: RecognizedInitial<Local>,
-    },
-}
-
-fn classify<Local: Clone, Peer>(
-    bytes: &[u8],
-    link: &LinkId<Local, Peer>,
-    recognizer: &impl ConnectionIdRecognizer<Local, Peer>,
-) -> Classification<Local> {
-    let Some(&first) = bytes.first() else {
-        return Classification::Release;
-    };
-    let local = &link.local;
-    let by_dcid = |dcid: ConnectionId, interpretation, with_initial: bool| {
-        let mut queries = Queries::new();
-        let lookup = match NonEmptyCid::new(dcid) {
-            Ok(cid) if with_initial => Lookup::LocalAndInitial(cid),
-            Ok(cid) => Lookup::Local(cid),
-            Err(_) => Lookup::Zero(local.clone()),
-        };
-        queries.push((lookup, interpretation));
-        queries
-    };
-    // RFC 9000 §17.2, §17.3.1: a packet whose Fixed Bit is 0 is not a
-    // version 1 packet, and is discarded; a Version Negotiation packet may
-    // carry any value there.
-    let fixed_bit_clear = first & FIXED_BIT == 0;
-    match HeaderForm::of(first) {
-        HeaderForm::Short if fixed_bit_clear => Classification::Release,
-        HeaderForm::Short => {
-            let mut queries = Queries::new();
-            let mut nonempty_dcid = false;
-            for dcid_len in recognizer.short_dcid_lengths(bytes, link) {
-                let mut input = bytes;
-                let Ok(short) = read_short_header(&mut input, u8::from(dcid_len)) else {
-                    continue;
-                };
-                let Ok(dcid) = ConnectionId::try_from(*short.dcid()) else {
-                    continue;
-                };
-                let interpretation = FirstPacketInterpretation::Short { dcid_len };
-                if queries.iter().any(|(_, seen)| *seen == interpretation) {
-                    continue;
-                }
-                nonempty_dcid |= !dcid_len.is_zero();
-                queries.extend(by_dcid(dcid, interpretation, false));
-            }
-            Classification::RouteShort {
-                queries,
-                nonempty_dcid,
-            }
-        }
-        HeaderForm::Long => {
-            let mut input = bytes;
-            let Ok(long) = read_long_header(&mut input) else {
-                return Classification::Release;
-            };
-            let version = long.version();
-            if version == Version::NEGOTIATION {
-                let Ok(packet) = read_version_negotiation(&mut input, long) else {
-                    return Classification::Release;
-                };
-                let Ok(dcid) = ConnectionId::try_from(*packet.dcid()) else {
-                    return Classification::Release;
-                };
-                return Classification::Route(by_dcid(
-                    dcid,
-                    FirstPacketInterpretation::VersionNegotiation,
-                    false,
-                ));
-            }
-            if version != VERSION {
-                return Classification::Unsupported(version);
-            }
-            if fixed_bit_clear {
-                return Classification::Release;
-            }
-            let Ok(packet) = read_long_packet(&mut input, long) else {
-                return Classification::Release;
-            };
-            let packet_type = packet.packet_type();
-            let interpretation = FirstPacketInterpretation::Long {
-                version,
-                packet_type,
-            };
-            let dcid = *packet.dcid();
-            match packet_type {
-                LongPacketType::Initial | LongPacketType::ZeroRtt => Classification::RouteInitial {
-                    queries: by_dcid(dcid, interpretation, true),
-                    initial: RecognizedInitial::new(
-                        version,
-                        packet_type,
-                        dcid,
-                        *packet.scid(),
-                        local.clone(),
-                    ),
-                },
-                LongPacketType::Handshake | LongPacketType::Retry => {
-                    Classification::Route(by_dcid(dcid, interpretation, false))
-                }
-            }
-        }
-    }
 }

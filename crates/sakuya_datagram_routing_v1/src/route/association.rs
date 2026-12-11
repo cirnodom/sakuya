@@ -6,6 +6,7 @@ use std::ops::BitOr;
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::connection_id::NonEmptyCid;
 use sakuya_wire_v1::header::LongPacketType;
+use smallvec::{SmallVec, smallvec};
 
 use super::interpretation::FirstPacketInterpretation;
 
@@ -110,13 +111,13 @@ impl fmt::Debug for PacketForms {
 ///
 /// An entry applies to a candidate interpretation when the interpretation's
 /// form is in [`forms`](Self::forms) and, for a long header of a supported
-/// version, the version equals [`version`](Self::version). Version
+/// version, the version is in [`versions`](Self::versions). Version
 /// Negotiation and short headers carry no version to compare.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RouteMatcher<Local> {
     association: MatchAssociation<Local>,
     forms: PacketForms,
-    version: Version,
+    versions: SmallVec<[Version; 2]>,
 }
 
 impl<Local> RouteMatcher<Local> {
@@ -125,7 +126,30 @@ impl<Local> RouteMatcher<Local> {
         Self {
             association,
             forms,
-            version,
+            versions: smallvec![version],
+        }
+    }
+
+    /// Matches `association` for the packets in `forms` of any version in
+    /// `versions`.
+    ///
+    /// Duplicate versions are ignored while preserving order. An empty
+    /// iterator matches no long header version.
+    pub fn for_versions(
+        association: MatchAssociation<Local>,
+        forms: PacketForms,
+        versions: impl IntoIterator<Item = Version>,
+    ) -> Self {
+        let mut deduped = SmallVec::<[Version; 2]>::new();
+        for version in versions {
+            if !deduped.contains(&version) {
+                deduped.push(version);
+            }
+        }
+        Self {
+            association,
+            forms,
+            versions: deduped,
         }
     }
 
@@ -139,9 +163,23 @@ impl<Local> RouteMatcher<Local> {
         self.forms
     }
 
-    /// The version the entry applies to for long headers.
+    /// The first version the entry applies to for long headers, or
+    /// [`Version::NEGOTIATION`] when [`versions`](Self::versions) is empty.
     pub fn version(&self) -> Version {
-        self.version
+        self.versions
+            .first()
+            .copied()
+            .unwrap_or(Version::NEGOTIATION)
+    }
+
+    /// The versions the entry applies to for long headers.
+    pub fn versions(&self) -> &[Version] {
+        &self.versions
+    }
+
+    /// Whether the entry applies to long headers of `version`.
+    pub fn matches_version(&self, version: Version) -> bool {
+        self.versions.contains(&version)
     }
 
     /// Whether the entry applies to a candidate with this interpretation.
@@ -150,7 +188,7 @@ impl<Local> RouteMatcher<Local> {
             return false;
         }
         match interpretation {
-            FirstPacketInterpretation::Long { version, .. } => *version == self.version,
+            FirstPacketInterpretation::Long { version, .. } => self.matches_version(*version),
             FirstPacketInterpretation::VersionNegotiation
             | FirstPacketInterpretation::Short { .. } => true,
         }
