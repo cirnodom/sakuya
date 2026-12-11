@@ -10,10 +10,11 @@ use crate::{
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     kind,
     part::DriverPart,
+    protocol::{InitialKeysOf, ProtocolList, VersionOf},
     share::LogicalPathKeys,
     v1::{
         Choices, DriverConnectionArgs, Part,
-        keys::{HandshakeKeys, InitialKeys},
+        keys::{HandshakeKeys, InitialKeySlot},
         state_choices::StateMakerChoices,
     },
 };
@@ -49,15 +50,16 @@ impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath
     for PathSendJournalsOf<T, P>
 where
     T: Choices,
-    P: LogicalPathKeys + FeedbackSummariesOf + 'static,
+    P: LogicalPathKeys + ProtocolList + FeedbackSummariesOf + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     FeedbackSummaryOf<T, P>: 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
-        Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>
+        Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>
     ];
 
     fn build<I: Pos>(
@@ -79,7 +81,8 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Logical
     for PathSendJournalsOf<T, P>
 where
     T: Choices,
-    P: LogicalPathKeys + FeedbackSummariesOf + 'static,
+    P: LogicalPathKeys + ProtocolList + FeedbackSummariesOf + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     FeedbackSummaryOf<T, P>: 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:

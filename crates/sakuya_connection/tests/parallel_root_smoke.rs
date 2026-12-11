@@ -1,0 +1,725 @@
+//! Compile-time and structural smoke test for an external parallel root part.
+
+#![feature(impl_trait_in_assoc_type)]
+#![recursion_limit = "1024"]
+
+use core::{fmt, marker::PhantomData};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use bytes::{Buf, Bytes, BytesMut};
+use kasen_handshake::{
+    client::engine::{ClientHandshakeSteps, EarlyDataOutcome},
+    extension::alpn::ProtocolName,
+    schedule::Exporter,
+    server::{engine::ServerHandshakeSteps, targets::SelectedTarget},
+};
+use nitori_call::{LentAccess, call};
+use nitori_crypto_aws_lc::AwsLcBackend;
+use nitori_driver::{
+    call::{CallFamily, Composition, LoanNeeds},
+    driver::Driver,
+    id::Numbered,
+};
+use nitori_hetero::sum::Sum;
+use nitori_io::SplitTo;
+use sakuya_connection::{
+    clock::{ConnectionChoices, InstantOf},
+    connection_driver::{NativeComposition, PartKeeps, RetainPart},
+    dispatch::FrameFieldsErrorPart,
+    error::{
+        ConnectionErrorOf, ConnectionErrorPart, ConnectionErrorsOf, ErrorPrependMode,
+        TransportParameterValueErrorPart, TransportParameterValueErrorsOf,
+    },
+    frame_source::{FrameSourceItemsOf, FrameSourcePart, PacketKind},
+    kind,
+    part::{BasePartIndex, BaseTransportParameterPosition},
+    protocol::{
+        Empty, InitialKeysOf, OneRttKeyOf, ProtocolList, ProtocolStep, StreamResetsOf, VersionOf,
+    },
+    send_strategy::{SendIntentPart, SendStrategyTypes, ranked::RankedSendStrategy},
+    share::{LogicalPathKeys, PathKey},
+    start::{ConnectionStartOf, PartStart, PartStarts},
+    v1::{
+        self, BaseConnectionStart, Choices, ConnectionArgs, ConnectionStart, DriverConnectionArgs,
+        EventsOf, HasBaseStart, MakerChoices,
+        advancing::{
+            HandshakeCallView, HandshakeInputs, InitialKeyFields, ParameterInputs,
+            ResumptionInputs, accept_peer_parameters, check_client_initial_source,
+            check_resumed_early_data, check_server_connection_ids,
+            client_driver::discard_zero_rtt_send_keys,
+            client_finish_driver::decide_early_layer_fate,
+            encode_transport_parameters,
+            parameters::{
+                InitialSourceConnectionIdIndex, MaxAckDelayIndex, MaxUdpPayloadSizeIndex,
+                OriginalDestinationConnectionIdIndex, RetrySourceConnectionIdIndex,
+            },
+            read_peer_transport_parameters, version_resumption_scope,
+        },
+        application_handles::connection::{ClientHandshakeFacts, ServerHandshakeFacts},
+        close::TransportClose,
+        common_choices::{CommonHostChoices, CommonSide, ServerSideTypes, V1Choices},
+        crypto::send::OffsetMapCryptoSendBuffer,
+        events::{PacketEvents, SharedEventsPart},
+        input::LogicalPathDatagramReceiver,
+        keys::{InitialKeyStore, OneRttProtection, ZeroRttReceiving, ZeroRttSending},
+        new_token::NewTokenSource,
+        parameters::{
+            AcceptedZeroRttParameters, AcceptedZeroRttParametersPart, BaseParametersPart,
+            PartSlots, ZeroRttLimitSlots,
+        },
+        state_choices::{StateHostChoices, StateMakerChoices, StateSide},
+        streams::owned::OwnedStreamSetFamily,
+    },
+};
+use sakuya_datagram_routing_v1::{
+    claim::{finish::ReleaseUnclaimed, queue::DatagramDeliveryQueueState},
+    route::reset::{PeerStatelessResetTokens, StatelessResetTokens},
+};
+use sakuya_link::ReceivedDatagram;
+use sakuya_packet_protection_v1::version::VersionProtection;
+use sakuya_test_support::{
+    common::{self, TestClock, TestLink},
+    connection_driver::{ClientChoices, ServerChoices},
+};
+use sakuya_var_int::VarInt;
+use sakuya_wire::parts::{Alternative, In, List, Lookup, PartsError};
+use sakuya_wire_v1::{
+    connection_id::ConnectionId,
+    frame::set::FrameSetPart,
+    header::V1,
+    parameters::ParametersPart,
+    role::Role,
+    transport_error::TransportErrorCode,
+    transport_parameters::{
+        TransportParameterSlots, TransportParameterSpace,
+        connection_id::{
+            InitialSourceConnectionId, OriginalDestinationConnectionId, RetrySourceConnectionId,
+        },
+        integer::{
+            AckDelayExponent, InitialMaxData, MaxAckDelay, MaxIdleTimeout, MaxUdpPayloadSize,
+        },
+        preferred_address::PreferredAddress,
+    },
+};
+
+pub struct SendReceiver(
+    Mutex<
+        DatagramDeliveryQueueState<
+            ReceivedDatagram<BytesMut, TestLink>,
+            TestLink,
+            ReleaseUnclaimed,
+        >,
+    >,
+);
+
+impl LogicalPathDatagramReceiver<TestLink> for SendReceiver {
+    type Handoff = ReleaseUnclaimed;
+    type Locked<'a>
+        = MutexGuard<
+        'a,
+        DatagramDeliveryQueueState<
+            ReceivedDatagram<BytesMut, TestLink>,
+            TestLink,
+            ReleaseUnclaimed,
+        >,
+    >
+    where
+        Self: 'a;
+
+    fn lock(&mut self) -> Self::Locked<'_> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SendResetTokenRegistry;
+
+impl<Peer, Target> StatelessResetTokens<Peer, Target> for SendResetTokenRegistry {
+    type Registration = ();
+
+    fn new() -> Self {
+        Self
+    }
+
+    fn read<R>(
+        &self,
+        _peer: &Peer,
+        _read: impl FnOnce(&PeerStatelessResetTokens<Target>) -> R,
+    ) -> Option<R> {
+        None
+    }
+
+    fn update<R>(
+        &self,
+        _peer: &Peer,
+        update: impl FnOnce(&mut PeerStatelessResetTokens<Target>) -> R,
+    ) -> R {
+        let mut group = PeerStatelessResetTokens::new();
+        update(&mut group)
+    }
+
+    fn hold(&self, _peer: Peer, _target: Arc<Target>) -> Self::Registration {}
+}
+
+macro_rules! send_choices {
+    ($name:ident, $side:ty) => {
+        pub struct $name;
+
+        impl ConnectionChoices for $name {
+            type Clock = TestClock;
+            type Link = TestLink;
+        }
+
+        impl V1Choices for $name {
+            type Side = $side;
+            type Host = Self;
+        }
+
+        impl StateMakerChoices for $name {
+            type Crypto = AwsLcBackend;
+            type ResetTokenRegistry = SendResetTokenRegistry;
+            type ConnectionIdIssuer = common::TestConnectionIdIssuer;
+        }
+
+        impl MakerChoices for $name {
+            type Receiver = SendReceiver;
+        }
+
+        impl CommonHostChoices<$name> for $name {
+            type ApplicationError = common::AppClose;
+            type SendStrategy<I: SendStrategyTypes> = RankedSendStrategy<I>;
+            type ImmediateClosePolicy = common::TestImmediateClosePolicy;
+            type Events<L> = common::events::RecordingEvents;
+            type Streams = OwnedStreamSetFamily;
+        }
+
+        impl StateHostChoices<$name> for $name {
+            type CryptoSendBuffer = OffsetMapCryptoSendBuffer;
+            type DestinationConnectionIds =
+                sakuya_connection::connection_id::sequence_map::SequenceMapDestinationConnectionIdStrategy<
+                    sakuya_connection::clock::LinkIdOf<Self>,
+                    sakuya_connection::v1::connection_ids::ResetTokenRegistrarOf<Self>,
+                >;
+            type LocalConnectionIds = common::TestLocalConnectionIds;
+            type MigrationPolicy = common::TestMigrationPolicy;
+        }
+    };
+}
+
+send_choices!(SendClientChoices, <ClientChoices as V1Choices>::Side);
+send_choices!(SendServerChoices, <ServerChoices as V1Choices>::Side);
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct DummyError;
+
+impl fmt::Display for DummyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("dummy parallel root error")
+    }
+}
+
+impl std::error::Error for DummyError {}
+
+impl TransportClose for DummyError {
+    fn code(&self) -> TransportErrorCode {
+        TransportErrorCode::INTERNAL_ERROR
+    }
+
+    fn frame_type(&self) -> Option<VarInt> {
+        None
+    }
+}
+
+pub struct TwoSlotErrorPrepend<Second>(PhantomData<fn() -> Second>);
+
+impl<Own, Second> ErrorPrependMode<Own> for TwoSlotErrorPrepend<Second> {
+    type Prepend<Rest: Sum> = <Rest::Prepended<Second> as Sum>::Prepended<Own>;
+
+    fn inject_own<Rest: Sum>(own: Own) -> Self::Prepend<Rest> {
+        <Rest::Prepended<Second>>::inject_head(own)
+    }
+
+    fn inject_rest<Rest: Sum>(rest: Rest) -> Self::Prepend<Rest> {
+        rest.inject_tail().inject_tail()
+    }
+}
+
+#[derive(Debug, Numbered)]
+pub struct DummyRoot<M = ()>(PhantomData<fn() -> M>);
+
+macro_rules! dummy_root_entry {
+    ([$($next:tt)+] [$($state:tt)*]) => {
+        $($next)+! {
+            $($state)*
+            [base {}
+                [crate::DummyServerHandshake<Choices, Protocol>]
+                [crate::DummyClientHandshake<Choices, Protocol, ClientZeroRttCheck>]
+                []
+                [(|args| (args, nitori_hetero::list![]))]
+            ]
+        }
+    };
+    ([$($gen:ty),+] [$($next:tt)+] [$($state:tt)*]) => {
+        $($next)+! {
+            $($state)*
+            [base {}
+                [crate::DummyServerHandshake<Choices, Protocol>]
+                [crate::DummyClientHandshake<Choices, Protocol, ClientZeroRttCheck>]
+                []
+                [(|args| (args, nitori_hetero::list![]))]
+            ]
+        }
+    };
+}
+
+#[allow(unused_imports)]
+use dummy_root_entry as DummyRoot;
+
+impl<M> ProtocolStep<Empty> for DummyRoot<M> {
+    type Output = v1::V1Protocol;
+}
+
+impl<M> SharedEventsPart for DummyRoot<M> {
+    type SharedEvent = core::convert::Infallible;
+}
+
+impl<M> ParametersPart<TransportParameterSpace> for DummyRoot<M> {
+    type Parameters = <v1::Part as ParametersPart<TransportParameterSpace>>::Parameters;
+}
+
+impl<M> BaseParametersPart for DummyRoot<M> {
+    fn lift_base_slots(base: PartSlots<v1::Part>) -> PartSlots<Self> {
+        base
+    }
+}
+
+impl<M, L: StreamResetsOf> ConnectionErrorPart<L> for DummyRoot<M> {
+    type ConnectionError = v1::error::V1ConnectionErrorOf<L>;
+    type ErrorPrepend = TwoSlotErrorPrepend<DummyError>;
+}
+
+macro_rules! delegate_param_value_errors {
+    (empty $sum:path) => {};
+    (segment $root:tt::sum::$sum:ident; $rest:ident $tail:ident;
+        $(($item:ident $value:ident $variant:ident))+
+    ) => {
+        impl<M, L: StreamResetsOf, $($item,)+ $rest: sakuya_wire::parts::FullSum>
+            TransportParameterValueErrorPart<$root::sum::$sum<$($item,)+ $rest>, L>
+            for DummyRoot<M>
+        where
+            v1::Part: TransportParameterValueErrorPart<$root::sum::$sum<$($item,)+ $rest>, L>
+                + ConnectionErrorPart<L, ConnectionError = v1::error::V1ConnectionErrorOf<L>>,
+        {
+            fn value_error(
+                id: VarInt,
+                source: PartsError<$root::sum::$sum<$($item,)+ $rest>>,
+            ) -> v1::error::V1ConnectionErrorOf<L> {
+                <v1::Part as TransportParameterValueErrorPart<
+                    $root::sum::$sum<$($item,)+ $rest>,
+                    L,
+                >>::value_error(id, source)
+            }
+        }
+    };
+}
+
+sakuya_wire::parts::for_sum_shapes!(delegate_param_value_errors);
+
+impl<M, L, S, Is> AcceptedZeroRttParametersPart<L, S, (Is,)> for DummyRoot<M>
+where
+    L: StreamResetsOf,
+    S: ZeroRttLimitSlots<Is>,
+{
+    fn check_accepted(
+        remembered: &S,
+        received: &S,
+    ) -> Result<(), v1::error::V1ConnectionErrorOf<L>> {
+        <v1::Part as AcceptedZeroRttParametersPart<L, S, (Is,)>>::check_accepted(
+            remembered, received,
+        )
+    }
+}
+
+impl<M> FrameSetPart for DummyRoot<M> {
+    type Run<D> = <v1::Part as FrameSetPart>::Run<D>;
+    type Kind = <v1::Part as FrameSetPart>::Kind;
+    type TypeValue = <v1::Part as FrameSetPart>::TypeValue;
+    type FieldsError = <v1::Part as FrameSetPart>::FieldsError;
+
+    const FRAME_TYPE_VALUES: &'static sakuya_wire_v1::frame::set::FrameTypeValues =
+        <v1::Part as FrameSetPart>::FRAME_TYPE_VALUES;
+
+    fn type_value_of(value: VarInt) -> Option<Self::TypeValue> {
+        <v1::Part as FrameSetPart>::type_value_of(value)
+    }
+
+    fn kind_of(type_value: Self::TypeValue) -> Self::Kind {
+        <v1::Part as FrameSetPart>::kind_of(type_value)
+    }
+
+    fn run_kind<D>(run: &Self::Run<D>) -> Self::Kind {
+        <v1::Part as FrameSetPart>::run_kind(run)
+    }
+
+    fn read_run<S: Buf + SplitTo>(
+        source: &mut S,
+        type_value: Self::TypeValue,
+    ) -> Result<Self::Run<S>, Self::FieldsError> {
+        <v1::Part as FrameSetPart>::read_run(source, type_value)
+    }
+}
+
+impl<M, L: StreamResetsOf> FrameFieldsErrorPart<L> for DummyRoot<M> {
+    fn fields_error(error: Self::FieldsError) -> v1::error::V1ConnectionErrorOf<L> {
+        <v1::Part as FrameFieldsErrorPart<L>>::fields_error(error)
+    }
+}
+
+impl<M> SendIntentPart for DummyRoot<M> {
+    type SendIntents = <v1::Part as SendIntentPart>::SendIntents;
+    type FrameSources = <v1::Part as SendIntentPart>::FrameSources;
+
+    fn intent_item(intent: &Self::SendIntents) -> FrameSourceItemsOf<'static, Self> {
+        <v1::Part as SendIntentPart>::intent_item(intent)
+    }
+}
+
+impl<M, K: PacketKind> FrameSourcePart<K> for DummyRoot<M> {
+    fn item(intent: &Self::SendIntents) -> Option<FrameSourceItemsOf<'static, Self>> {
+        <v1::Part as FrameSourcePart<K>>::item(intent)
+    }
+}
+
+impl<M, T: Choices, P: LogicalPathKeys> PartStart<T, P> for DummyRoot<M> {
+    type Input = ConnectionArgs<T, P>;
+    type Start = ConnectionStart<T>;
+    type DriverArgs = DriverConnectionArgs<T, P>;
+}
+
+impl<M, T, P> PartKeeps<T, P> for DummyRoot<M> {
+    type Kept = ();
+}
+
+impl<M, T, P, Q: Composition> RetainPart<T, P, Q> for DummyRoot<M> {
+    fn retain(_: &mut Driver<Q>) {}
+}
+
+impl<M, T, P> HasBaseStart<T, P> for DummyRoot<M>
+where
+    T: Choices,
+    P: ProtocolList,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    InitialKeysOf<T::Crypto, P>: From<v1::keys::InitialKeys<T::Crypto, V1>>,
+    sakuya_connection::protocol::ProtocolOf<P>:
+        sakuya_connection::protocol::Protocol<Version = v1::V1VersionSpec>,
+{
+    fn base_start_mut(start: &mut ConnectionStart<T>) -> &mut ConnectionStart<T> {
+        start
+    }
+
+    fn build_initial_keys(
+        start: &mut ConnectionStart<T>,
+        own: &DriverConnectionArgs<T, P>,
+    ) -> InitialKeysOf<T::Crypto, P> {
+        start.state.initial_keys.take().unwrap_or_else(|| {
+            v1::keys::InitialKeys::new_for(
+                V1,
+                &own.state.crypto,
+                &own.common.client_dcid,
+                <T::Side as CommonSide>::ROLE,
+            )
+        })
+    }
+}
+
+#[call]
+pub async fn dummy_server_handshake<W, T, P>(host: &mut impl LentAccess<Family = W>)
+where
+    W: CallFamily<K = kind::Connection<T, P>>,
+    for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P> + ParameterInputs<P> + ResumptionInputs,
+    T: Choices,
+    <T as V1Choices>::Side: ServerSideTypes
+        + CommonSide<
+            LayerSelection = SelectedTarget<
+                <<<T as V1Choices>::Side as v1::Side>::Tls as ServerHandshakeSteps>::Target,
+            >,
+            HandshakeFacts = ServerHandshakeFacts<
+                <<<T as V1Choices>::Side as v1::Side>::Tls as ServerHandshakeSteps>::Target,
+            >,
+            Exporter = Exporter<
+                <<<T as V1Choices>::Side as v1::Side>::Tls as ServerHandshakeSteps>::Crypto,
+            >,
+        > + v1::Side<Own = v1::handshake_done::HandshakeDoneSource>
+        + StateSide<
+            NewTokens = NewTokenSource<<<T as V1Choices>::Side as ServerSideTypes>::Issuer>,
+            OwnZeroRttKeys<T::Crypto, InstantOf<T>, VersionOf<P>> = ZeroRttReceiving<
+                T::Crypto,
+                InstantOf<T>,
+                VersionOf<P>,
+            >,
+        >,
+    <<T as V1Choices>::Side as v1::Side>::Tls:
+        ServerHandshakeSteps<Crypto: 'static, Target: 'static> + 'static,
+    P: ProtocolList
+        + LogicalPathKeys
+        + ConnectionErrorsOf
+        + BaseConnectionStart<T, P>
+        + TransportParameterValueErrorsOf
+        + BaseTransportParameterPosition<InitialSourceConnectionId>
+        + BaseTransportParameterPosition<MaxUdpPayloadSize>
+        + BaseTransportParameterPosition<MaxAckDelay>
+        + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
+    <P as ConnectionErrorsOf>::ConnectionErrors:
+        Alternative<v1::error::V1ConnectionErrorOf<P>, BasePartIndex>,
+    TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, InitialSourceConnectionIdIndex<P>>
+        + Lookup<Option<MaxUdpPayloadSize>, MaxUdpPayloadSizeIndex<P>>
+        + Lookup<Option<MaxAckDelay>, MaxAckDelayIndex<P>>
+        + 'static,
+    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
+{
+    host.with(|mut driver| {
+        let phases = driver.needs();
+        let _dcid: ConnectionId = phases.with_initial_keys_mut(
+            |InitialKeyFields {
+                 backend: _,
+                 keys,
+                 initial_dcid,
+             }| {
+                let _ = keys.original_version();
+                *initial_dcid
+            },
+        );
+        let written = phases.write_parameters();
+        let _ = check_resumed_early_data(phases, &Bytes::new(), None::<&ProtocolName<Bytes>>);
+        let _ = check_client_initial_source::<P, InitialSourceConnectionIdIndex<P>, BasePartIndex>(
+            &written.slots,
+            None,
+        );
+        let _ = read_peer_transport_parameters::<P, BasePartIndex>(&[], Role::Server);
+        let _ = version_resumption_scope(sakuya_wire_v1::header::VERSION);
+        accept_peer_parameters::<T, P, MaxUdpPayloadSizeIndex<P>, MaxAckDelayIndex<P>>(
+            phases,
+            written.slots,
+        );
+        let encoded = phases.write_parameters();
+        let _ = encode_transport_parameters::<P>(encoded.slots, Role::Server);
+    });
+    core::future::pending::<()>().await
+}
+
+impl<T, P> DummyServerHandshake<T, P>
+where
+    T: Choices,
+    <T as V1Choices>::Side: ServerSideTypes
+        + CommonSide<
+            LayerSelection = SelectedTarget<
+                <<<T as V1Choices>::Side as v1::Side>::Tls as ServerHandshakeSteps>::Target,
+            >,
+            HandshakeFacts = ServerHandshakeFacts<
+                <<<T as V1Choices>::Side as v1::Side>::Tls as ServerHandshakeSteps>::Target,
+            >,
+            Exporter = Exporter<
+                <<<T as V1Choices>::Side as v1::Side>::Tls as ServerHandshakeSteps>::Crypto,
+            >,
+        > + v1::Side<Own = v1::handshake_done::HandshakeDoneSource>
+        + StateSide<
+            NewTokens = NewTokenSource<<<T as V1Choices>::Side as ServerSideTypes>::Issuer>,
+            OwnZeroRttKeys<T::Crypto, InstantOf<T>, VersionOf<P>> = ZeroRttReceiving<
+                T::Crypto,
+                InstantOf<T>,
+                VersionOf<P>,
+            >,
+        >,
+    <<T as V1Choices>::Side as v1::Side>::Tls:
+        ServerHandshakeSteps<Crypto: 'static, Target: 'static> + 'static,
+    P: ProtocolList
+        + LogicalPathKeys
+        + ConnectionErrorsOf
+        + BaseConnectionStart<T, P>
+        + TransportParameterValueErrorsOf
+        + BaseTransportParameterPosition<InitialSourceConnectionId>
+        + BaseTransportParameterPosition<MaxUdpPayloadSize>
+        + BaseTransportParameterPosition<MaxAckDelay>
+        + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
+    <P as ConnectionErrorsOf>::ConnectionErrors:
+        Alternative<v1::error::V1ConnectionErrorOf<P>, BasePartIndex>,
+    TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, InitialSourceConnectionIdIndex<P>>
+        + Lookup<Option<MaxUdpPayloadSize>, MaxUdpPayloadSizeIndex<P>>
+        + Lookup<Option<MaxAckDelay>, MaxAckDelayIndex<P>>
+        + 'static,
+    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
+{
+    pub fn from_start(_start: &mut ConnectionStartOf<T, P>) -> Self {
+        Self::new()
+    }
+}
+
+#[call]
+pub async fn dummy_client_handshake<W, T, P, Check>(host: &mut impl LentAccess<Family = W>)
+where
+    W: CallFamily<K = kind::Connection<T, P>>,
+    for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P> + ParameterInputs<P>,
+    T: Choices,
+    <T as V1Choices>::Side: CommonSide<
+            LayerSelection = Option<ProtocolName<Bytes>>,
+            HandshakeFacts = ClientHandshakeFacts,
+            Exporter = Exporter<
+                <<<T as V1Choices>::Side as v1::Side>::Tls as ClientHandshakeSteps>::Crypto,
+            >,
+        > + StateSide<
+            OwnZeroRttKeys<T::Crypto, InstantOf<T>, VersionOf<P>> = ZeroRttSending<
+                T::Crypto,
+                VersionOf<P>,
+            >,
+        >,
+    <<T as V1Choices>::Side as v1::Side>::Tls: ClientHandshakeSteps<Crypto: 'static> + 'static,
+    P: ProtocolList
+        + LogicalPathKeys
+        + ConnectionErrorsOf
+        + BaseConnectionStart<T, P>
+        + TransportParameterValueErrorsOf
+        + BaseTransportParameterPosition<InitialSourceConnectionId>
+        + BaseTransportParameterPosition<OriginalDestinationConnectionId>
+        + BaseTransportParameterPosition<RetrySourceConnectionId>
+        + BaseTransportParameterPosition<MaxUdpPayloadSize>
+        + BaseTransportParameterPosition<MaxAckDelay>
+        + 'static,
+    P: AcceptedZeroRttParameters<Check>,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
+    Check: 'static,
+    <P as ConnectionErrorsOf>::ConnectionErrors:
+        Alternative<v1::error::V1ConnectionErrorOf<P>, BasePartIndex>,
+    TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, InitialSourceConnectionIdIndex<P>>
+        + Lookup<Option<OriginalDestinationConnectionId>, OriginalDestinationConnectionIdIndex<P>>
+        + Lookup<Option<RetrySourceConnectionId>, RetrySourceConnectionIdIndex<P>>
+        + Lookup<Option<MaxUdpPayloadSize>, MaxUdpPayloadSizeIndex<P>>
+        + Lookup<Option<MaxAckDelay>, MaxAckDelayIndex<P>>
+        + 'static,
+    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
+{
+    host.with(|mut driver| {
+        let phases = driver.needs();
+        let _ = phases.with_initial_keys_mut(|fields| fields.keys.original_version());
+        let written = phases.write_parameters();
+        let _ = check_server_connection_ids::<
+            P,
+            InitialSourceConnectionIdIndex<P>,
+            OriginalDestinationConnectionIdIndex<P>,
+            RetrySourceConnectionIdIndex<P>,
+            BasePartIndex,
+        >(&written.slots, ConnectionId::EMPTY, None, None);
+        let _ = phases.with_peer_parameters(|fields| {
+            decide_early_layer_fate::<P, Check>(fields.parameters, EarlyDataOutcome::Accepted)
+        });
+        discard_zero_rtt_send_keys::<T, P>(phases);
+    });
+    core::future::pending::<()>().await
+}
+
+impl<T, P, Check> DummyClientHandshake<T, P, Check>
+where
+    T: Choices,
+    <T as V1Choices>::Side: CommonSide<
+            LayerSelection = Option<ProtocolName<Bytes>>,
+            HandshakeFacts = ClientHandshakeFacts,
+            Exporter = Exporter<
+                <<<T as V1Choices>::Side as v1::Side>::Tls as ClientHandshakeSteps>::Crypto,
+            >,
+        > + StateSide<
+            OwnZeroRttKeys<T::Crypto, InstantOf<T>, VersionOf<P>> = ZeroRttSending<
+                T::Crypto,
+                VersionOf<P>,
+            >,
+        >,
+    <<T as V1Choices>::Side as v1::Side>::Tls: ClientHandshakeSteps<Crypto: 'static> + 'static,
+    P: ProtocolList
+        + LogicalPathKeys
+        + ConnectionErrorsOf
+        + BaseConnectionStart<T, P>
+        + TransportParameterValueErrorsOf
+        + BaseTransportParameterPosition<InitialSourceConnectionId>
+        + BaseTransportParameterPosition<OriginalDestinationConnectionId>
+        + BaseTransportParameterPosition<RetrySourceConnectionId>
+        + BaseTransportParameterPosition<MaxUdpPayloadSize>
+        + BaseTransportParameterPosition<MaxAckDelay>
+        + 'static,
+    P: AcceptedZeroRttParameters<Check>,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
+    Check: 'static,
+    <P as ConnectionErrorsOf>::ConnectionErrors:
+        Alternative<v1::error::V1ConnectionErrorOf<P>, BasePartIndex>,
+    TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, InitialSourceConnectionIdIndex<P>>
+        + Lookup<Option<OriginalDestinationConnectionId>, OriginalDestinationConnectionIdIndex<P>>
+        + Lookup<Option<RetrySourceConnectionId>, RetrySourceConnectionIdIndex<P>>
+        + Lookup<Option<MaxUdpPayloadSize>, MaxUdpPayloadSizeIndex<P>>
+        + Lookup<Option<MaxAckDelay>, MaxAckDelayIndex<P>>
+        + 'static,
+    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
+{
+    pub fn from_start(_start: &mut ConnectionStartOf<T, P>) -> Self {
+        Self::new()
+    }
+}
+
+pub struct DummyServer;
+pub struct DummyClient;
+pub struct DummyGenericServer;
+pub struct DummyGenericClient;
+
+sakuya_connection::composition!(impl Send for DummyServer: server SendServerChoices, [DummyRoot]);
+sakuya_connection::composition!(impl Send for DummyClient: client SendClientChoices, [DummyRoot]);
+sakuya_connection::composition!(impl Send for DummyGenericServer: server SendServerChoices, [DummyRoot<()>]);
+sakuya_connection::composition!(impl Send for DummyGenericClient: client SendClientChoices, [DummyRoot<()>]);
+
+#[test]
+fn parallel_root_compositions_wire_base_indices_and_two_slot_errors() {
+    fn assert_composition<
+        C: NativeComposition<T, P>,
+        T: Choices,
+        P: LogicalPathKeys + PartStarts<T, P>,
+    >() {
+    }
+    fn assert_base_params<P>()
+    where
+        P: BaseTransportParameterPosition<AckDelayExponent>
+            + BaseTransportParameterPosition<InitialMaxData>
+            + BaseTransportParameterPosition<MaxIdleTimeout>
+            + BaseTransportParameterPosition<PreferredAddress>,
+    {
+    }
+
+    assert_composition::<DummyServer, SendServerChoices, List![DummyRoot]>();
+    assert_composition::<DummyClient, SendClientChoices, List![DummyRoot]>();
+    assert_composition::<DummyGenericServer, SendServerChoices, List![DummyRoot<()>]>();
+    assert_composition::<DummyGenericClient, SendClientChoices, List![DummyRoot<()>]>();
+    assert_base_params::<List![DummyRoot]>();
+    assert_base_params::<List![DummyRoot<()>]>();
+
+    let err: ConnectionErrorOf<List![DummyRoot]> = PartsError(
+        <<List![DummyRoot] as ConnectionErrorsOf>::ConnectionErrors as Alternative<
+            DummyError,
+            In<1>,
+        >>::inject(DummyError),
+    );
+    assert_eq!(err.code(), TransportErrorCode::INTERNAL_ERROR);
+
+    let v1_err: ConnectionErrorOf<List![DummyRoot]> = PartsError(
+        <<List![DummyRoot] as ConnectionErrorsOf>::ConnectionErrors as Alternative<
+            v1::error::V1ConnectionErrorOf<List![DummyRoot]>,
+            BasePartIndex,
+        >>::inject(v1::error::ConnectionError::ReadFrameFields {
+            source: sakuya_wire_v1::frame::codec::ReadFieldsError::MaxData {
+                source: nitori_io::error::IncompleteError::new(1, 0).unwrap(),
+            },
+        }),
+    );
+    assert_eq!(v1_err.code(), TransportErrorCode::FRAME_ENCODING_ERROR);
+}

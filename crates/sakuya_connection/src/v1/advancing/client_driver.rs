@@ -9,17 +9,19 @@ use kasen_handshake::{
     client::engine::{
         ClientHandshakeSteps, ClientTransport, EarlyDataOutcome, ServerHelloReadOutcome,
     },
-    engine::HandshakeError,
+    engine::{HandshakeError, ResumptionScope},
     extension::{OpaqueData, alpn::ProtocolName},
     schedule::Exporter,
 };
 use nitori_call::{LentAccess, call};
 use nitori_driver::call::{CallFamily, Composition, LoanHost, LoanNeeds};
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire::parts::{Alternative, Lookup};
 use sakuya_wire_v1::{
     connection_id::ConnectionId,
     encryption_level::EncryptionLevel,
+    header::LongHeaderVersion as _,
     parameters::ParametersOf,
     role::Role,
     transport_parameters::{
@@ -39,17 +41,18 @@ use crate::{
     clock::InstantOf,
     error::{ConnectionErrorOf, ConnectionErrorsOf, TransportParameterValueErrorsOf},
     kind,
-    part::{PartPosition, TransportParameterPosition},
-    share::LogicalPathKeys,
-    start::{ConnectionStartOf, FindPartStart, PartStarts, part_start},
+    part::{BasePartIndex, BaseTransportParameterPosition},
+    protocol::{OneRttKeyOf, ProtocolList, VersionOf},
+    share::{LogicalPathKeys, PathKey},
+    start::ConnectionStartOf,
     v1::{
-        Choices, EventsOf, Part, Side,
+        BaseConnectionStart, Choices, EventsOf, Side,
         application_handles::connection::ClientHandshakeFacts,
         close::LocalCloseCause,
         common_choices::{CommonSide, V1Choices},
         error::{ConnectionError, V1ConnectionErrorOf},
         events::{ConnectionEvents, EventInitiator, KeyChange, PacketEvents},
-        keys::ZeroRttSending,
+        keys::{InitialKeyStore, OneRttProtection, ZeroRttSending},
         parameters::{AcceptedZeroRttParameters, check_initial_source, check_server_destination},
         receive::v1_error,
         state_choices::StateSide,
@@ -67,7 +70,7 @@ use super::parameters::{
 use super::phases::{HandshakeInputs, ParameterInputs};
 use super::{
     accept_peer_parameters, client_parameters, encode_transport_parameters,
-    read_peer_transport_parameters, send_local_parameters,
+    read_peer_transport_parameters, send_local_parameters, version_resumption_scope,
 };
 
 /// Check, as a client, the server's connection ID transport parameters in
@@ -102,8 +105,9 @@ where
     W: CallFamily<K = kind::Connection<T, P>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P> + ParameterInputs<P>,
     T: Choices,
-    P: LogicalPathKeys + ConnectionErrorsOf,
-    P: FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
+    P: ProtocolList + LogicalPathKeys + ConnectionErrorsOf,
+    P: BaseConnectionStart<T, P> + TransportParameterValueErrorsOf + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     ConnectionErrorOf<P>: 'static,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, I>,
     TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, Ja>
@@ -147,7 +151,25 @@ where
         })
     }
 
-    fn peer<'v>(view: Pin<&mut Self::ReceiverView<'v>>, peer: &[u8]) -> Result<(), Self::Error>
+    fn resumption_scope<'v>(view: Pin<&mut Self::ReceiverView<'v>>) -> ResumptionScope
+    where
+        Self: 'v,
+    {
+        view.get_mut().with(|mut driver| {
+            driver.needs().with_initial_keys(|keys| {
+                let version = keys
+                    .current_send_version()
+                    .unwrap_or_else(|| keys.original_version())
+                    .version();
+                version_resumption_scope(version)
+            })
+        })
+    }
+
+    fn peer<'v>(
+        view: Pin<&mut Self::ReceiverView<'v>>,
+        peer: &[u8],
+    ) -> Result<ResumptionScope, Self::Error>
     where
         Self: 'v,
     {
@@ -163,22 +185,34 @@ where
                 )
             })?;
             accept_peer_parameters::<T, P, Iu, Ia>(phases, slots);
-            Ok(())
+            let version = phases.with_initial_keys(|keys| {
+                keys.current_send_version()
+                    .unwrap_or_else(|| keys.original_version())
+                    .version()
+            });
+            Ok(version_resumption_scope(version))
         })
     }
 }
 
 /// Discard the client's 0-RTT sending keys and notify subscribers when they
 /// were open.
-pub(crate) fn discard_zero_rtt_send_keys<T, P>(phases: &mut impl HandshakeInputs<T, P>)
+pub fn discard_zero_rtt_send_keys<T, P>(phases: &mut impl HandshakeInputs<T, P>)
 where
     T: Choices,
-    T::Side: StateSide<OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttSending<T::Crypto>>,
-    P: LogicalPathKeys
+    T::Side: StateSide<
+        OwnZeroRttKeys<T::Crypto, InstantOf<T>, VersionOf<P>> = ZeroRttSending<
+            T::Crypto,
+            VersionOf<P>,
+        >,
+    >,
+    P: ProtocolList
+        + LogicalPathKeys
         + ConnectionErrorsOf
-        + PartStarts<T, P>
+        + BaseConnectionStart<T, P>
         + ParametersOf<TransportParameterSpace>
         + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     EventsOf<T, P>: 'static,
 {
     let closed = phases.with_early_keys(|fields| {
@@ -214,10 +248,17 @@ pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Iu, Ia, Check>(
             LayerSelection = Option<ProtocolName<Bytes>>,
             HandshakeFacts = ClientHandshakeFacts,
             Exporter = Exporter<<Tls<T> as ClientHandshakeSteps>::Crypto>,
-        > + StateSide<OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttSending<T::Crypto>>,
-    P: LogicalPathKeys + ConnectionErrorsOf,
-    P: FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
+        > + StateSide<
+            OwnZeroRttKeys<T::Crypto, InstantOf<T>, VersionOf<P>> = ZeroRttSending<
+                T::Crypto,
+                VersionOf<P>,
+            >,
+        >,
+    P: ProtocolList + LogicalPathKeys + ConnectionErrorsOf,
+    P: BaseConnectionStart<T, P> + TransportParameterValueErrorsOf + 'static,
     P: AcceptedZeroRttParameters<Check>,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     I: 'static,
     Ja: 'static,
     Jo: 'static,
@@ -336,10 +377,17 @@ where
             LayerSelection = Option<ProtocolName<Bytes>>,
             HandshakeFacts = ClientHandshakeFacts,
             Exporter = Exporter<<Tls<T> as ClientHandshakeSteps>::Crypto>,
-        > + StateSide<OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttSending<T::Crypto>>,
-    P: LogicalPathKeys + ConnectionErrorsOf,
-    P: FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
+        > + StateSide<
+            OwnZeroRttKeys<T::Crypto, InstantOf<T>, VersionOf<P>> = ZeroRttSending<
+                T::Crypto,
+                VersionOf<P>,
+            >,
+        >,
+    P: ProtocolList + LogicalPathKeys + ConnectionErrorsOf,
+    P: BaseConnectionStart<T, P> + TransportParameterValueErrorsOf + 'static,
     P: AcceptedZeroRttParameters<Check>,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     I: 'static,
     Ja: 'static,
     Jo: 'static,
@@ -360,7 +408,7 @@ where
     /// Take the handshake engine and its cancellation registration from the start.
     #[doc(hidden)]
     pub fn from_start(start: &mut ConnectionStartOf<T, P>) -> Self {
-        let start = part_start::<Part, T, P>(start);
+        let start = P::base_start_mut(start);
         let (tls, _) = start.handshake.take().expect("the call starts once");
         Self::new(tls, start.handshake_cancellation.take_registration())
     }
@@ -372,7 +420,7 @@ where
 pub type RunClientHandshakeIn<T, P, Check> = RunClientHandshake<
     T,
     P,
-    <P as PartPosition<Part>>::Index,
+    BasePartIndex,
     InitialSourceConnectionIdIndex<P>,
     OriginalDestinationConnectionIdIndex<P>,
     RetrySourceConnectionIdIndex<P>,
@@ -384,13 +432,13 @@ pub type RunClientHandshakeIn<T, P, Check> = RunClientHandshake<
 /// Version 1's witness for checking the peer's seven 0-RTT limits.
 #[doc(hidden)]
 pub type CheckV1ZeroRtt<P> = ((
-    <P as TransportParameterPosition<Part, ActiveConnectionIdLimit>>::Index,
-    <P as TransportParameterPosition<Part, InitialMaxData>>::Index,
-    <P as TransportParameterPosition<Part, InitialMaxStreamDataBidiLocal>>::Index,
-    <P as TransportParameterPosition<Part, InitialMaxStreamDataBidiRemote>>::Index,
-    <P as TransportParameterPosition<Part, InitialMaxStreamDataUni>>::Index,
-    <P as TransportParameterPosition<Part, InitialMaxStreamsBidi>>::Index,
-    <P as TransportParameterPosition<Part, InitialMaxStreamsUni>>::Index,
+    <P as BaseTransportParameterPosition<ActiveConnectionIdLimit>>::Index,
+    <P as BaseTransportParameterPosition<InitialMaxData>>::Index,
+    <P as BaseTransportParameterPosition<InitialMaxStreamDataBidiLocal>>::Index,
+    <P as BaseTransportParameterPosition<InitialMaxStreamDataBidiRemote>>::Index,
+    <P as BaseTransportParameterPosition<InitialMaxStreamDataUni>>::Index,
+    <P as BaseTransportParameterPosition<InitialMaxStreamsBidi>>::Index,
+    <P as BaseTransportParameterPosition<InitialMaxStreamsUni>>::Index,
 ),);
 
 /// Bind the client handshake to a named call in a declared composition.
@@ -416,6 +464,8 @@ macro_rules! __v1_client_handshake {
         check [$check:ty]; $(op [$op:ty];)?
     ) => {
         $crate::__v1_client_handshake! { @marker [[$($g_decl_trail)*]] $name }
+        #[doc(hidden)]
+        pub type ClientZeroRttCheck = $check;
 
         #[$crate::composition::__private::nitori_driver::export_needs]
         impl<$($g_decl_trail)*> $crate::composition::__private::nitori_driver::call::CallKind<$q, kind::Connection<$choices, $parts>> for $name $($g_args)* {
@@ -424,7 +474,10 @@ macro_rules! __v1_client_handshake {
                 $parts,
                 $q,
                 $($own)+,
-                ZeroRttSending<<$choices as StateMakerChoices>::Crypto>,
+                ZeroRttSending<
+                    <$choices as StateMakerChoices>::Crypto,
+                    $crate::protocol::VersionOf<$parts>,
+                >,
                 NoNewTokens,
                 $writers,
                 $resumers,

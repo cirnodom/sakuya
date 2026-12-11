@@ -10,6 +10,7 @@ use nitori_driver::{
     react::{Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind,
     pto::probe_timeout,
@@ -20,6 +21,7 @@ use crate::{
     clock::{ConnectionChoices, InstantOf},
     kind::{self, ConnectionPriority},
     part::DriverPart,
+    protocol::{OneRttKeyOf, ProtocolList, VersionOf},
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
@@ -76,10 +78,16 @@ impl<I: Copy + 'static> ReactionPoint for PreviousKeyDiscarded<I> {
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>
+    for OneRttKeys<
+        <T as StateMakerChoices>::Crypto,
+        InstantOf<T>,
+        VersionOf<P>,
+        OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>,
+    >
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    P: LogicalPathKeys + ProtocolList + PartStarts<T, P> + 'static,
+    VersionOf<P>: VersionProtection<<T as StateMakerChoices>::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -133,17 +141,18 @@ pub struct UpdateKeyRetirement<T, P, Q>(PhantomData<KeyRetirementTypes<T, P, Q>>
 impl<T, P, Q> Reaction<OneRttGenerationChanged> for UpdateKeyRetirement<T, P, Q>
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + ProtocolList + 'static,
+    VersionOf<P>: VersionProtection<<T as StateMakerChoices>::Crypto>,
     Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
 {
     #[rustfmt::skip]
     type Needs = ::nitori_driver::nitori_hetero::List![
-        Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+        Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
         Ref<RecoveryThresholds>,
         Ref<IdleTimeout<InstantOf<T>>>,
         Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
         Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-        WakerOf<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+        WakerOf<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
         Clock<nitori_driver::call::ClockOf<Q>>,
     ];
 

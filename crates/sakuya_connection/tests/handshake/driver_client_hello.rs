@@ -104,7 +104,7 @@ crate::native_composition::native_composition! {
         ]>];
         discard_initial_keys [DiscardInitialKeys] on [kind::Connection<Choices, Protocol>] needs [
             SequentialNeeds<List![
-                Mut<InitialKeys<<Choices as StateMakerChoices>::Crypto>>,
+                Mut<InitialKeySlot<InitialKeysOf<<Choices as StateMakerChoices>::Crypto, Protocol>>>,
                 Fire<KeysDiscarded<Initial>>,
             ]>
         ];

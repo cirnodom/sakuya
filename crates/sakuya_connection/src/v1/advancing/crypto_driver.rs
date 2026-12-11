@@ -21,6 +21,7 @@ use sakuya_wire_v1::{parameters::ParametersOf, transport_parameters::TransportPa
 use crate::{
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     kind,
+    protocol::{ProtocolList, VersionOf},
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
@@ -32,7 +33,7 @@ use crate::{
 
 use super::phases::HandshakeInputs;
 
-pub(super) type HandshakeCallView<'a, W> = CallView<
+pub type HandshakeCallView<'a, W> = CallView<
     'a,
     <W as CallFamily>::Q,
     <W as CallFamily>::K,
@@ -42,12 +43,10 @@ pub(super) type HandshakeCallView<'a, W> = CallView<
 
 /// The engine's family adapts the current driver loan at each access.
 #[allow(clippy::type_complexity)]
-pub(super) struct HandshakeCrypto<W, T, P, I, Transport>(
-    PhantomData<fn() -> (W, T, P, I, Transport)>,
-);
+pub struct HandshakeCrypto<W, T, P, I, Transport>(PhantomData<fn() -> (W, T, P, I, Transport)>);
 
 impl<W: CallFamily, T, P, I, Transport> HandshakeCrypto<W, T, P, I, Transport> {
-    pub(super) fn access(host: &mut impl LentAccess<Family = W>) -> impl LentAccess<Family = Self> {
+    pub fn access(host: &mut impl LentAccess<Family = W>) -> impl LentAccess<Family = Self> {
         ProjectedAccess::<_, Self> {
             host,
             state: (),
@@ -103,11 +102,13 @@ impl<W: CallFamily, T, P, I, Transport> ViewProjection<Lent<W>>
 impl<W, T, P, I, Transport> Read for HandshakeCrypto<W, T, P, I, Transport>
 where
     T: Choices,
-    P: ConnectionErrorsOf
+    P: ProtocolList
+        + ConnectionErrorsOf
         + LogicalPathKeys
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     W: CallFamily<K = kind::Connection<T, P>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P>,
 {
@@ -139,11 +140,13 @@ where
 impl<W, T, P, I, Transport> CryptoInput for HandshakeCrypto<W, T, P, I, Transport>
 where
     T: Choices,
-    P: ConnectionErrorsOf<ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, I>>
+    P: ProtocolList
+        + ConnectionErrorsOf<ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, I>>
         + LogicalPathKeys
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     W: CallFamily<K = kind::Connection<T, P>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P>,
 {
@@ -168,11 +171,13 @@ where
 impl<W, T, P, I, Transport> Write<()> for HandshakeCrypto<W, T, P, I, Transport>
 where
     T: Choices,
-    P: ConnectionErrorsOf<ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, I>>
+    P: ProtocolList
+        + ConnectionErrorsOf<ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, I>>
         + LogicalPathKeys
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     W: CallFamily<K = kind::Connection<T, P>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P>,
 {
@@ -202,11 +207,13 @@ where
 impl<W, T, P, I, Transport> CryptoOutput for HandshakeCrypto<W, T, P, I, Transport>
 where
     T: Choices,
-    P: ConnectionErrorsOf<ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, I>>
+    P: ProtocolList
+        + ConnectionErrorsOf<ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, I>>
         + LogicalPathKeys
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     W: CallFamily<K = kind::Connection<T, P>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P>,
 {

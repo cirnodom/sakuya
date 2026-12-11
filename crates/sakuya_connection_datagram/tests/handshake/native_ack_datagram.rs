@@ -16,11 +16,11 @@ use sakuya_connection::{
     send_strategy::AnyActiveLinkPath,
     v1::{
         driver_declarations::{
-            CryptoReceiveBufferOf, CryptoReceiver, InitialKeys, PathSendJournalsOf,
+            CryptoReceiveBufferOf, CryptoReceiver, InitialKeySlot, PathSendJournalsOf,
             RecoveryLossDetection, StateMakerChoices,
         },
         feedback::ProbePingSummary,
-        keys::DirectionKeys,
+        keys::{DirectionKeys, InitialKeys},
         parameters::PeerTransportParameters,
         receive::{PacketOutcome, ReceivedPacket, process_driver::receive_packet},
     },
@@ -248,10 +248,10 @@ fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
     let crypto = b"initial CRYPTO";
     let packet = driver
         .operate(&root, |view| {
-            let keys =
-                ViewField::<InitialKeys<<ServerChoices as StateMakerChoices>::Crypto>>::into_field(
-                    view,
-                );
+            let keys = &ViewField::<
+                InitialKeySlot<InitialKeys<<ServerChoices as StateMakerChoices>::Crypto>>,
+            >::into_field(view)
+            .0;
             initial_with_crypto_and_ack(keys.receive().unwrap(), &link, acknowledged, crypto)
         })
         .unwrap()

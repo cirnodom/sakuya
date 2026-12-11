@@ -111,7 +111,7 @@ impl Handover {
                 let nitori_hetero::list_pat![journals, keys, sender, ids] = view
                     .into_fields::<nitori_hetero::List![
                         decl::PathSendJournalsOf<ClientChoices, ProtocolParts>,
-                        decl::InitialKeys<AwsLcBackend>,
+                        decl::InitialKeySlot<sakuya_connection::v1::keys::InitialKeys<AwsLcBackend>>,
                         decl::CryptoSender<decl::CryptoSendBufferOf<ClientChoices>>,
                         decl::InitialDestinationConnectionIds,
                     ]>();
@@ -139,7 +139,7 @@ impl Handover {
                         let packet = datagram
                             .start_initial_packet(
                                 initial.start_attempt(self.over.clone()),
-                                keys.send().unwrap(),
+                                keys.0.send().unwrap(),
                                 None,
                                 scid,
                                 Bytes::new(),

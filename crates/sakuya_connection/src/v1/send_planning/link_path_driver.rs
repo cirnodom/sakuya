@@ -50,11 +50,12 @@ use super::{
 use super::{SendKeyLevels, link_path_packet_overheads};
 use crate::{
     feedback::FeedbackSummariesOf,
+    protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, VersionOf},
     v1::{
         OwnZeroRttKeysOf, Side,
         common_choices::V1Choices,
         connection_ids::ConnectionIdsOf,
-        keys::{HandshakeKeys, InitialKeys, OneRttKeys},
+        keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore, OneRttKeys},
         spaces::send_journals_driver::PathSendJournalsOf,
         state_choices::{StateMakerChoices, StateSide},
     },
@@ -182,10 +183,17 @@ pub type PathOverheadNeeds<T, P> = ::nitori_driver::nitori_hetero::List![
     Ref<ConnectionIdsOf<T>>,
     Ref<PacketNumbers>,
     Ref<PathSendJournalsOf<T, P>>,
-    Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-    Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
-    Ref<OwnZeroRttKeysOf<T>>,
-    Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+    Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+    Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
+    Ref<OwnZeroRttKeysOf<T, P>>,
+    Ref<
+        OneRttKeys<
+            <T as StateMakerChoices>::Crypto,
+            InstantOf<T>,
+            VersionOf<P>,
+            OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>,
+        >,
+    >,
     Ref<<<T as V1Choices>::Side as Side>::Own>,
     OwnKey<LinkIdOf<T>>,
 ];
@@ -200,7 +208,8 @@ pub fn path_packet_overheads<T, P, I: Pos>(
 ) -> (Option<usize>, PacketOverheads)
 where
     T: Choices,
-    P: LogicalPathKeys + FeedbackSummariesOf + 'static,
+    P: ProtocolList + LogicalPathKeys + FeedbackSummariesOf + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
 {
     link_path_packet_overheads::<T, P>(
         ids,
@@ -208,7 +217,7 @@ where
         &numbers.0,
         &journals.0,
         SendKeyLevels {
-            initial: initial.send().is_some(),
+            initial: initial.send_keys().is_some(),
             handshake: handshake.send().is_some(),
             zero_rtt: <T::Side as StateSide>::zero_rtt_send_keys(early).is_some(),
             one_rtt: one_rtt.send().is_some(),

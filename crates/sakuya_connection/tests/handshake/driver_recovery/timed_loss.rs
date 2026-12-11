@@ -53,7 +53,7 @@ fn the_loss_timer_returns_sent_crypto_after_the_time_threshold() {
             let nitori_hetero::list_pat![journals, keys, sender] = view
                 .into_fields::<nitori_hetero::List![
                     decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
-                    decl::InitialKeys<AwsLcBackend>,
+                    decl::InitialKeySlot<sakuya_connection::v1::keys::InitialKeys<AwsLcBackend>>,
                     decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
                 ]>();
             let journal = journals.journals_mut().get_mut(Initial).unwrap();
@@ -80,7 +80,7 @@ fn the_loss_timer_returns_sent_crypto_after_the_time_threshold() {
                 let packet = datagram
                     .start_initial_packet(
                         journal.start_attempt(second.clone()),
-                        keys.send().unwrap(),
+                        keys.0.send().unwrap(),
                         None,
                         scid,
                         Bytes::new(),

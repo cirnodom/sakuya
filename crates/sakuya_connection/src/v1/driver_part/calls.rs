@@ -4,9 +4,9 @@ use bytes::Bytes;
 use kasen_handshake::client::engine::ClientHandshakeSteps;
 
 use crate::{
-    start::FindPartStart,
+    protocol::VersionOf,
     v1::{
-        Choices, Client, EventsOf, Part, Side,
+        BaseConnectionStart, Choices, Client, EventsOf, Part, Side,
         address_token::AddressTokenSink,
         advancing::client_driver::{CheckV1ZeroRtt, RunClientHandshakeIn},
         application_handles::connection::ClientHandshakeFacts,
@@ -54,8 +54,13 @@ where
             LayerSelection = Option<ProtocolName<Bytes>>,
             HandshakeFacts = ClientHandshakeFacts,
             Exporter = Exporter<Tls::Crypto>,
-        > + StateSide<OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttSending<T::Crypto>>,
-    Parts: FindPartStart<Part, T, Parts>,
+        > + StateSide<
+            OwnZeroRttKeys<T::Crypto, InstantOf<T>, VersionOf<Parts>> = ZeroRttSending<
+                T::Crypto,
+                VersionOf<Parts>,
+            >,
+        >,
+    Parts: BaseConnectionStart<T, Parts>,
     EventsOf<T, Parts>: PacketEvents<InstantOf<T>, Parts> + 'static,
 {
     type Call = RunClientHandshakeIn<T, Parts, List![CheckV1ZeroRtt<Parts>]>;

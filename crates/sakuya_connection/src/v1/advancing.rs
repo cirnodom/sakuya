@@ -54,13 +54,15 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use kasen_handshake::{
-    extension::OpaqueData, message::MessageLimits, schedule::HandshakeTrafficSecrets,
+    engine::ResumptionScope, extension::OpaqueData, message::MessageLimits,
+    schedule::HandshakeTrafficSecrets,
 };
 
 use nitori_crypto::AeadAlgorithm;
 use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtection};
 
 use sakuya_wire::parts::{Alternative, Lookup};
+use sakuya_wire::version::Version;
 use sakuya_wire_v1::parameters::{ParametersOf, ParametersPart};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
@@ -92,6 +94,7 @@ use crate::{
     clock::InstantOf,
     component_event::Happened,
     error::{ConnectionErrorOf, ConnectionErrorsOf, TransportParameterValueErrorsOf},
+    protocol::{ProtocolList, VersionOf},
     share::LogicalPathKeys,
     start::PartStarts,
 };
@@ -103,28 +106,51 @@ pub(in crate::v1) mod cancel_driver;
 pub mod cancel_driver;
 #[doc(hidden)]
 pub mod client_driver;
-mod client_early_driver;
-mod client_finish_driver;
-mod crypto_driver;
+#[doc(hidden)]
+pub mod client_early_driver;
+#[doc(hidden)]
+pub mod client_finish_driver;
+#[doc(hidden)]
+pub mod crypto_driver;
 mod handshake_batch;
 #[doc(hidden)]
 #[nitori_driver::reexport_declarations(Capability)]
 pub use handshake_batch::HandshakeBatch;
 #[doc(hidden)]
 pub use handshake_batch::{HandshakeParameterResumer, HandshakeParameterWriter};
-mod keys_driver;
-mod one_rtt_driver;
-pub(in crate::v1) mod parameters;
+#[doc(hidden)]
+pub mod keys_driver;
+#[doc(hidden)]
+pub mod one_rtt_driver;
+#[doc(hidden)]
+pub mod parameters;
 #[doc(hidden)]
 pub mod phases;
 #[doc(hidden)]
 pub mod server_driver;
-mod server_finish_driver;
+#[doc(hidden)]
+pub mod server_finish_driver;
 
-pub use client_driver::check_server_connection_ids;
+#[doc(hidden)]
+pub use client_driver::{check_server_connection_ids, discard_zero_rtt_send_keys};
 pub use client_finish_driver::decide_early_layer_fate;
+#[doc(hidden)]
+pub use crypto_driver::HandshakeCallView;
 pub use parameters::read_transport_parameters_error;
+#[doc(hidden)]
+pub use phases::{HandshakeInputs, InitialKeyFields, ParameterInputs, ResumptionInputs};
 pub use server_driver::{check_client_initial_source, check_resumed_early_data};
+
+/// Returns the [`ResumptionScope`] for QUIC `version`, encoded as its 4-byte
+/// big-endian wire identifier.
+pub fn version_resumption_scope(version: Version) -> ResumptionScope {
+    if version == sakuya_wire_v1::header::VERSION {
+        static V1_SCOPE: [u8; 4] = sakuya_wire_v1::header::VERSION.get().to_be_bytes();
+        ResumptionScope::from_static(&V1_SCOPE)
+    } else {
+        ResumptionScope::new(Bytes::copy_from_slice(&version.get().to_be_bytes()))
+    }
+}
 
 // ---- what the call starts from ----
 
@@ -326,16 +352,19 @@ pub fn send_local_parameters<P: ParametersPart<TransportParameterSpace>>(
 /// Record the peer's transport parameters in events, install them in
 /// `PeerTransportParameters`, and refresh derived state and notify
 /// subscribers when the active parameters changed.
-pub(crate) fn accept_peer_parameters<T, P, Iu, Ia>(
+#[doc(hidden)]
+pub fn accept_peer_parameters<T, P, Iu, Ia>(
     phases: &mut impl phases::HandshakeInputs<T, P>,
     slots: TransportParameterSlots<P>,
 ) where
     T: Choices,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + ConnectionErrorsOf
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     TransportParameterSlots<P>:
         Lookup<Option<MaxUdpPayloadSize>, Iu> + Lookup<Option<MaxAckDelay>, Ia> + 'static,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
@@ -350,18 +379,21 @@ pub(crate) fn accept_peer_parameters<T, P, Iu, Ia>(
 
 /// Apply `transition` to `PeerTransportParameters`; when it reports that the
 /// active parameters changed, refresh derived limits and notify subscribers.
-pub(crate) fn refresh_peer_parameters<T, P, Iu, Ia>(
+#[doc(hidden)]
+pub fn refresh_peer_parameters<T, P, Iu, Ia>(
     phases: &mut impl phases::HandshakeInputs<T, P>,
     transition: impl FnOnce(
         &mut PeerTransportParameters<TransportParameterSlots<P>>,
     ) -> Option<Happened<PeerTransportParametersKnown>>,
 ) where
     T: Choices,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + ConnectionErrorsOf
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     TransportParameterSlots<P>:
         Lookup<Option<MaxUdpPayloadSize>, Iu> + Lookup<Option<MaxAckDelay>, Ia> + 'static,
     EventsOf<T, P>: 'static,
@@ -377,7 +409,8 @@ pub(crate) fn refresh_peer_parameters<T, P, Iu, Ia>(
 }
 
 /// Both directions of the keys of `level` were installed.
-pub(crate) fn keys_installed<X: ConnectionEvents<I>, I: Copy>(
+#[doc(hidden)]
+pub fn keys_installed<X: ConnectionEvents<I>, I: Copy>(
     events: &mut X,
     at: I,
     level: EncryptionLevel,
@@ -405,7 +438,8 @@ pub fn level_keys_for<C: CryptoBackend, V: VersionProtection<C>>(
 
 /// The Handshake keys, both directions derived with `backend` from
 /// `secrets` for `aead`.
-fn level_keys<C: CryptoBackend>(
+#[doc(hidden)]
+pub fn level_keys<C: CryptoBackend>(
     backend: &C,
     aead: AeadAlgorithm,
     secrets: &HandshakeTrafficSecrets,

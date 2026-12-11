@@ -76,7 +76,7 @@
 //!     connection_id::Rfc9000ConnectionIdFrames,
 //!     protocol::Protocol,
 //!     share::LogicalPathSpec,
-//!     v1::{keys::SingleSpaceOneRttSpec, send::Rfc9000ApplicationAck},
+//!     v1::{V1VersionSpec, keys::SingleSpaceOneRttSpec, send::Rfc9000ApplicationAck},
 //! };
 //! use sakuya_stream_sets::resets::Rfc9000StreamResets;
 //!
@@ -94,6 +94,7 @@
 //!
 //! struct InvalidProtocol;
 //! impl Protocol for InvalidProtocol {
+//!     type Version = V1VersionSpec;
 //!     type StreamResets = Rfc9000StreamResets;
 //!     type LogicalPath = MultiPathSpec;
 //!     type OneRttProtection = SingleSpaceOneRttSpec;
@@ -102,13 +103,21 @@
 //! }
 //! ```
 
+use core::fmt;
+
+use nitori_driver::id::Numbered;
 use nitori_hetero::list::{FullList, for_list_shapes};
+use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtection};
 use sakuya_stream_sets::resets::StreamResets;
+use sakuya_wire_v1::header::{LongHeaderVersion, VersionRecognizer};
 
 use crate::{
     connection_id::ConnectionIdFramesSpec,
     share::LogicalPathSpec,
-    v1::{keys::OneRttProtectionSpec, send::ApplicationAckSpec},
+    v1::{
+        keys::{InitialKeyStore, OneRttProtectionSpec},
+        send::ApplicationAckSpec,
+    },
 };
 
 /// The zero-sized starting accumulator before the base protocol part.
@@ -170,9 +179,30 @@ for_list_shapes!(protocol_fold);
 /// The folded [`Protocol`] of the list of parts `L`.
 pub type ProtocolOf<L> = <L as ProtocolFold<Empty>>::Output;
 
+/// Version-dependent long-header recognition and packet protection types for a
+/// [`Protocol`].
+pub trait PacketVersionSpec: 'static {
+    /// Recognized QUIC version tag type.
+    type Version: LongHeaderVersion + Copy + Eq + fmt::Debug + 'static;
+
+    /// Stateless recognizer mapping 32-bit wire versions to [`Self::Version`].
+    type Recognizer: VersionRecognizer<Version = Self::Version> + Default + Copy + 'static;
+
+    /// Initial key store holding per-version Initial packet keys.
+    type InitialKeys<B: CryptoBackend + 'static>: InitialKeyStore<B, Self::Version>
+        + Numbered
+        + 'static
+    where
+        Self::Version: VersionProtection<B>;
+}
+
 /// The protocol capabilities accumulated by folding a valid composition's
 /// parts.
 pub trait Protocol: 'static {
+    /// How the composition recognizes long-header versions and tracks Initial
+    /// keys.
+    type Version: PacketVersionSpec;
+
     /// How the streams of the composition are reset.
     type StreamResets: StreamResets;
 
@@ -189,6 +219,26 @@ pub trait Protocol: 'static {
     /// tracked.
     type ConnectionIdFrames: ConnectionIdFramesSpec;
 }
+
+/// The version specification of a [`ProtocolList`], derived from
+/// [`Protocol::Version`].
+pub type VersionSpecOf<L> = <ProtocolOf<L> as Protocol>::Version;
+
+/// The QUIC long-header version tag type of a [`ProtocolList`].
+pub type VersionOf<L> = <VersionSpecOf<L> as PacketVersionSpec>::Version;
+
+/// The version recognizer type of a [`ProtocolList`].
+pub type VersionRecognizerOf<L> = <VersionSpecOf<L> as PacketVersionSpec>::Recognizer;
+
+/// The Initial key store type of crypto backend `B` and [`ProtocolList`] `L`.
+pub type InitialKeysOf<B, L> = <VersionSpecOf<L> as PacketVersionSpec>::InitialKeys<B>;
+
+/// The 1-RTT packet protection key type of crypto backend `B` and
+/// [`ProtocolList`] `L`.
+pub type OneRttKeyOf<B, L> =
+    <<ProtocolOf<L> as Protocol>::OneRttProtection as OneRttProtectionSpec<
+        <<ProtocolOf<L> as Protocol>::LogicalPath as LogicalPathSpec>::Key,
+    >>::Key<B, VersionOf<L>>;
 
 /// A list of protocol parts whose left fold from [`Empty`] yields a
 /// [`Protocol`].
@@ -230,6 +280,7 @@ mod tests {
 
     struct Wrapped<Prev>(PhantomData<fn() -> Prev>);
     impl<Prev: Protocol> Protocol for Wrapped<Prev> {
+        type Version = Prev::Version;
         type StreamResets = Prev::StreamResets;
         type LogicalPath = Prev::LogicalPath;
         type OneRttProtection = Prev::OneRttProtection;

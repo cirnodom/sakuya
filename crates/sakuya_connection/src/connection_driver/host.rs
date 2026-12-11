@@ -56,6 +56,16 @@ macro_rules! __v1_part_entry {
 #[allow_internal_unstable(impl_trait_in_assoc_type, type_alias_impl_trait)]
 macro_rules! __native_composition {
     // Ask the next part for its entry.
+    (@next $h:tt $acc:tt [:: $($seg:ident)::+ < $($gen:ty),+ $(,)? > $(, $($rest:tt)*)?]) => {
+        :: $($seg)::+! {
+            [$($gen),+] [$crate::__native_composition] [@got $h $acc [:: $($seg)::+<$($gen),+>] [$($($rest)*)?]]
+        }
+    };
+    (@next $h:tt $acc:tt [$($seg:ident)::+ < $($gen:ty),+ $(,)? > $(, $($rest:tt)*)?]) => {
+        $($seg)::+! {
+            [$($gen),+] [$crate::__native_composition] [@got $h $acc [$($seg)::+<$($gen),+>] [$($($rest)*)?]]
+        }
+    };
     (@next $h:tt $acc:tt [:: $($seg:ident)::+ $(, $($rest:tt)*)?]) => {
         :: $($seg)::+! {
             [$crate::__native_composition] [@got $h $acc [:: $($seg)::+] [$($($rest)*)?]]
@@ -66,8 +76,8 @@ macro_rules! __native_composition {
             [$crate::__native_composition] [@got $h $acc [$($seg)::+] [$($($rest)*)?]]
         }
     };
-    (@next $h:tt [$before:tt [] $after:tt] []) => {
-        ::core::compile_error!("composition!: the parts do not list version 1 (`v1::Part`)");
+    (@next $h:tt [[] $after:tt] []) => {
+        ::core::compile_error!("composition!: the parts do not list a base protocol part (such as `v1::Part`)");
     };
     (@next $h:tt $acc:tt []) => {
         $crate::__native_composition! { @retained $h $acc }
@@ -76,19 +86,30 @@ macro_rules! __native_composition {
         ::core::compile_error!("composition!: write each part as the path of its type");
     };
 
-    // Version 1, and the extensions before and after it.
-    (@got $h:tt [$before:tt [] $after:tt] $path:tt $rest:tt [v1]) => {
-        $crate::__native_composition! { @next $h [$before [$path] $after] $rest }
+    // Base protocol part (v1 or parallel root) and extensions after it.
+    (@got $h:tt [[] $after:tt] $path:tt $rest:tt [v1]) => {
+        $crate::__native_composition! { @next $h [[$path [v1]] $after] $rest }
     };
-    (@got $h:tt [$before:tt [$($v1:tt)+] $after:tt] $path:tt $rest:tt [v1]) => {
-        ::core::compile_error!("composition!: version 1 is listed twice");
-    };
-    (@got $h:tt [[$($before:tt)*] [] $after:tt] $path:tt $rest:tt [ext $($entry:tt)*]) => {
-        $crate::__native_composition! { @next $h [[$($before)* [$path $($entry)*]] [] $after] $rest }
-    };
-    (@got $h:tt [$before:tt [$($v1:tt)+] [$($after:tt)*]] $path:tt $rest:tt [ext $($entry:tt)*]) => {
+    (
+        @got $h:tt [[] $after:tt] $path:tt $rest:tt
+        [base { $($bdecl:tt)* } [$($server_call:tt)+] [$($client_call:tt)+] [$($extra_parts:tt)*] [$($split_fn:tt)+]]
+    ) => {
         $crate::__native_composition! {
-            @next $h [$before [$($v1)+] [$($after)* [$path $($entry)*]]] $rest
+            @next $h [[$path [base { $($bdecl)* } [$($server_call)+] [$($client_call)+] [$($extra_parts)*] [$($split_fn)+]]] $after] $rest
+        }
+    };
+    (@got $h:tt [[$($base:tt)+] $after:tt] $path:tt $rest:tt [v1]) => {
+        ::core::compile_error!("composition!: a base protocol part is listed twice");
+    };
+    (@got $h:tt [[$($base:tt)+] $after:tt] $path:tt $rest:tt [base $($entry:tt)*]) => {
+        ::core::compile_error!("composition!: a base protocol part is listed twice");
+    };
+    (@got $h:tt [[] $after:tt] $path:tt $rest:tt [ext $($entry:tt)*]) => {
+        ::core::compile_error!("composition!: extensions must follow the base protocol part");
+    };
+    (@got $h:tt [$base:tt [$($after:tt)*]] $path:tt $rest:tt [ext $($entry:tt)*]) => {
+        $crate::__native_composition! {
+            @next $h [$base [$($after)* [$path $($entry)*]]] $rest
         }
     };
 
@@ -96,14 +117,13 @@ macro_rules! __native_composition {
     // `CombinedRetainedFeedback` when multiple extensions keep any. Extensions
     // with `[]` are recorded so their empty summary sum is checked symmetrically.
     (@retained $h:tt [
-        [$([$bpath:tt $bdecl:tt $bdriver:tt $bwriter:tt $bkept:tt])*]
-        $v1:tt
+        $base:tt
         [$([$apath:tt $adecl:tt $adriver:tt $awriter:tt $akept:tt])*]
     ]) => {
         $crate::__native_composition! {
             @partition_retained $h [
-                [$([$bpath $bdecl $bdriver $bwriter])*] $v1 [$([$apath $adecl $adriver $awriter])*]
-            ] [] [] [$([$bpath $bkept])* $([$apath $akept])*]
+                $base [$([$apath $adecl $adriver $awriter])*]
+            ] [] [] [$([$apath $akept])*]
         }
     };
     (@partition_retained $h:tt $acc:tt $empty_paths:tt $kept:tt []) => {
@@ -146,8 +166,7 @@ macro_rules! __native_composition {
 
     (
         @write [[$($send:tt)?] [$c:ty] [$role:ident] [$t:ty]] [
-            [$([[$($bpath:tt)+] {$($bdecl:tt)*} [$($bdriver:tt)+] $bwriter:tt])*]
-            [[$($v1:tt)+]]
+            [[$($base_path:tt)+] $base_kind:tt]
             [$([[$($apath:tt)+] {$($adecl:tt)*} [$($adriver:tt)+] $awriter:tt])*]
         ] [$([$($empty_path:tt)+])*] [$($kept:tt)+]
     ) => {
@@ -170,14 +189,14 @@ macro_rules! __native_composition {
                 };
                 use $crate::composition::__private::nitori_driver;
                 use $crate::v1::driver_declarations::*;
-                $($($bdecl)*)*
+                $crate::__native_composition! { @base_decls $base_kind }
                 $($($adecl)*)*
 
                 /// The connection's choices.
                 pub type Choices = $t;
                 /// The connection's protocol parts.
                 pub type Protocol =
-                    $crate::composition::__private::nitori_driver::nitori_hetero::List![$($($bpath)+,)* $($v1)+ $(, $($apath)+)*];
+                    $crate::composition::__private::nitori_driver::nitori_hetero::List![$($base_path)+ $(, $($apath)+)*];
                 /// Gives the generated impls the visibility of their inputs.
                 #[doc(hidden)]
                 pub struct CompositionMarker<T, L>(::core::marker::PhantomData<fn() -> (T, L)>);
@@ -188,7 +207,8 @@ macro_rules! __native_composition {
 
                 $crate::__native_composition! {
                     @role $role;
-                    extensions before [$([$($bdriver)+] [$($bpath)+] $bwriter),*];
+                    base $base_kind;
+                    extensions before [];
                     after [$([$($adriver)+] [$($apath)+] $awriter),*];
                     retained [$($kept)+];
                 }
@@ -210,18 +230,9 @@ macro_rules! __native_composition {
                     path: $crate::share::PathKey<Protocol>,
                     link: <Choices as $crate::clock::ConnectionChoices>::Link,
                 ) -> $crate::connection_driver::ConnectionDriver<Q> {
-                    use $crate::composition::__private::nitori_driver::nitori_hetero::list::Append as _;
-                    // The parts' inputs, in protocol order, split into the
-                    // root's start and the driver parts' arguments; the
-                    // timer part takes none.
-                    let (starts, args) =
-                        <Protocol as $crate::start::PartStarts<Choices, Protocol>>::split_inputs(
-                            connection,
-                        );
-                    let args = args.append(());
-                    $crate::connection_driver::ConnectionDriver::<Q>::new(
-                        clock, starts, args, path, link,
-                    )
+                    $crate::__native_composition! {
+                        @build_connection $base_kind, clock, connection, path, link
+                    }
                 }
             }
 
@@ -248,9 +259,51 @@ macro_rules! __native_composition {
         };
     };
 
+    (@base_decls [v1]) => {};
+    (@base_decls [base { $($bdecl:tt)* } $server:tt $client:tt $extra:tt $split:tt]) => {
+        $($bdecl)*
+    };
+
+    (@build_connection [v1], $clock:ident, $connection:ident, $path:ident, $link:ident) => {{
+        use $crate::composition::__private::nitori_driver::nitori_hetero::list::Append as _;
+        // The parts' inputs, in protocol order, split into the
+        // root's start and the driver parts' arguments; the
+        // timer part takes none.
+        let (starts, args) =
+            <Protocol as $crate::start::PartStarts<Choices, Protocol>>::split_inputs(
+                $connection,
+            );
+        let args = args.append(());
+        $crate::connection_driver::ConnectionDriver::<Q>::new(
+            $clock, starts, args, $path, $link,
+        )
+    }};
+    (
+        @build_connection
+        [base $bdecl:tt $server:tt $client:tt $extra:tt [$($split_fn:tt)+]],
+        $clock:ident, $connection:ident, $path:ident, $link:ident
+    ) => {{
+        use $crate::composition::__private::nitori_driver::nitori_hetero::list::{
+            Append as _, Concat as _, HeadTail, NonEmpty as _,
+        };
+        let (starts, args) =
+            <Protocol as $crate::start::PartStarts<Choices, Protocol>>::split_inputs(
+                $connection,
+            );
+        let HeadTail {
+            head: root_args,
+            tail: ext_args,
+        } = args.pop_head();
+        let (v1_args, extra_args) = ($($split_fn)+)(root_args);
+        let args = ext_args.concat(extra_args).prepend(v1_args).append(());
+        $crate::connection_driver::ConnectionDriver::<Q>::new(
+            $clock, starts, args, $path, $link,
+        )
+    }};
+
     // Version 1's calls for the role: the server's and the client's own
     // components are written with the side's parameters.
-    (@role server; $($rest:tt)*) => {
+    (@role server; base [v1]; $($rest:tt)*) => {
         $crate::__v1_native_calls! {
             for [Q, Choices, Protocol, CompositionClock, CompositionLinkKey];
             side server [NewTokenSource<
@@ -264,7 +317,26 @@ macro_rules! __native_composition {
             @host [host]
         }
     };
-    (@role client; $($rest:tt)*) => {
+    (
+        @role server;
+        base [base $bdecl:tt [$($server_call:tt)+] $client:tt [$($extra_parts:tt)*] $split:tt];
+        $($rest:tt)*
+    ) => {
+        $crate::__v1_native_calls! {
+            for [Q, Choices, Protocol, CompositionClock, CompositionLinkKey];
+            side server [NewTokenSource<
+                <<Choices as $crate::v1::common_choices::V1Choices>::Side
+                    as $crate::v1::common_choices::ServerSideTypes>::Issuer
+            >];
+            handshake_op [$($server_call)+];
+            $($rest)*
+            contributions [];
+            extra_parts [$($extra_parts)*];
+            scoped {}
+            @host [host]
+        }
+    };
+    (@role client; base [v1]; $($rest:tt)*) => {
         $crate::__v1_native_calls! {
             for [Q, Choices, Protocol, CompositionClock, CompositionLinkKey];
             side client [ClientOnlyState<
@@ -282,7 +354,30 @@ macro_rules! __native_composition {
             @host [host]
         }
     };
-    (@role $other:ident; $($rest:tt)*) => {
+    (
+        @role client;
+        base [base $bdecl:tt $server:tt [$($client_call:tt)+] [$($extra_parts:tt)*] $split:tt];
+        $($rest:tt)*
+    ) => {
+        $crate::__v1_native_calls! {
+            for [Q, Choices, Protocol, CompositionClock, CompositionLinkKey];
+            side client [ClientOnlyState<
+                <<Choices as $crate::v1::common_choices::V1Choices>::Side
+                    as $crate::v1::common_choices::ClientSideTypes>::TokenSink,
+                <<Choices as $crate::v1::common_choices::V1Choices>::Side
+                    as $crate::v1::common_choices::ClientSideTypes>::RetryPolicy,
+                <<Choices as $crate::v1::common_choices::V1Choices>::Side
+                    as $crate::v1::common_choices::ClientSideTypes>::LinkConnector,
+            >];
+            handshake_op [$($client_call)+];
+            $($rest)*
+            contributions [];
+            extra_parts [$($extra_parts)*];
+            scoped {}
+            @host [host]
+        }
+    };
+    (@role $other:ident; base $base:tt; $($rest:tt)*) => {
         ::core::compile_error!("composition!: the role is `server` or `client`");
     };
 

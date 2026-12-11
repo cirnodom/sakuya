@@ -18,7 +18,7 @@ use sakuya_wire_v1::{
     frame::set::{FrameKind, FrameSet, FrameSetPart},
 };
 
-use crate::error::{ConnectionErrorPart, ConnectionErrorsIn};
+use crate::error::{ConnectionErrorPart, ConnectionErrorsIn, ErrorPrependMode};
 
 /// The driver's contribution family for frames read in protocol part order.
 ///
@@ -163,10 +163,10 @@ macro_rules! frame_fields_errors {
         {
             fn fields_error(error: Self::FieldsError) -> Self::ConnectionErrors {
                 match RemainingFieldsErrors::<Self>::split_head(error) {
-                    Ok(error) => RemainingConnectionErrors::<L, Self>::inject_head(
+                    Ok(error) => <<First<Self> as ConnectionErrorPart<L>>::ErrorPrepend as ErrorPrependMode<_>>::inject_own::<RemainingConnectionErrors<L, Self>>(
                         First::<Self>::fields_error(error),
                     ),
-                    Err(rest) => Rest::<Self>::fields_error(rest).inject_tail(),
+                    Err(rest) => <<First<Self> as ConnectionErrorPart<L>>::ErrorPrepend as ErrorPrependMode<_>>::inject_rest(Rest::<Self>::fields_error(rest)),
                 }
             }
         }

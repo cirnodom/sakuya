@@ -74,7 +74,7 @@ pub async fn receive_held_packets<W>(host: &mut impl LentAccess<Family = W>)
 where
     W: CallFamily<Q = ReceiveChoices, K = Path, C = ReceiveHeldPackets>,
     for<'a> CallView<'a, ReceiveChoices, Path, ReceiveHeldPackets, <W as CallFamily>::KP>:
-        v1::input::driver::ReceiveQueuePhases<ClientChoices>,
+        v1::input::driver::ReceiveQueuePhases<ClientChoices, ProtocolParts>,
 {
     loop {
         let NextOwnedInput::Packet(packet) =

@@ -9,6 +9,7 @@ use crate::{
     clock::InstantOf,
     error::ConnectionErrorsOf,
     feedback::FeedbackSummariesOf,
+    protocol::{ProtocolList, VersionOf},
     role::LinkPathRole,
     send_strategy::{PacketOverheads, PlannedDatagram},
     share::LogicalPathKeys,
@@ -196,8 +197,13 @@ where
 
 /// A single v1 fill projection, with the planner and core separated from
 /// the columns that its plan may borrow for the duration of one datagram.
-pub struct PlannedDatagramFields<'a, T: Choices, P: LogicalPathKeys + FeedbackSummariesOf, W>
-where
+pub struct PlannedDatagramFields<
+    'a,
+    T: Choices,
+    P: ProtocolList + LogicalPathKeys + FeedbackSummariesOf,
+    W,
+> where
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     SendTypes<T, P>: HostSendStrategyTypes,
     crate::feedback::FeedbackSummaryOf<T, P>: 'static,
 {

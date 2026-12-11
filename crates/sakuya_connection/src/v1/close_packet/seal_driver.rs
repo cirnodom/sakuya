@@ -7,6 +7,7 @@ use bytes::Bytes;
 
 use nitori_driver::need::{EmptyPos, Mut, Ref, View};
 use sakuya_link::Link;
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceState, send_journals::SendJournals,
 };
@@ -18,8 +19,9 @@ use crate::{
     connection_id::{DestinationConnectionIdStrategy, datagram::DatagramConnectionId},
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     feedback::FeedbackSummariesOf,
+    protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, VersionOf},
     role::LinkPathRole,
-    share::LogicalPathKeys,
+    share::{LogicalPathKeys, PathKey},
     v1::{
         Choices, CloseCauseOf, EventsOf, ImmediateClosePolicyOf, OwnZeroRttKeysOf, Side,
         aead_usage::AeadUsage,
@@ -30,7 +32,7 @@ use crate::{
         confirmation::HandshakeConfirmation,
         connection_ids::{ConnectionIdsOf, LinkPathResetTokenRegistrar, ResetTokenRegistrarOf},
         events::{ConnectionEventSink, ConnectionEvents, PacketEvents},
-        keys::{HandshakeKeys, InitialKeys, OneRttKeys},
+        keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore, OneRttKeys, OneRttProtection},
         link::{LinkClone, LinkFacts},
         recovery::{datagram_limits, timeout_driver::RecoveryPeerLimits},
         spaces::{driver::PacketNumbers, send_journals_driver::PathSendJournalsOf},
@@ -40,7 +42,7 @@ use crate::{
 
 use super::{
     CloseKeys, ClosePacket, ClosePacketShape, ConnectionImmediateClosePolicy, SealedCopies,
-    close_at_level, space_index, write_close_datagram,
+    close_at_level, space_index, write_close_datagram_for,
 };
 
 /// The current path, its connection IDs and its matched link entry.
@@ -61,10 +63,18 @@ pub struct CloseSealFacts<'a, T: Choices, P: ConnectionErrorsOf> {
 /// The key, journal and policy fields used to seal one close packet.
 #[doc(hidden)]
 pub type CloseSealState<T, P> = ::nitori_driver::nitori_hetero::List![
-    Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-    Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
-    Ref<OwnZeroRttKeysOf<T>>,
-    Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+    nitori_driver::need::At<PacketNumbers, nitori_driver::need::OwnKey<PathKey<P>>>,
+    Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+    Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
+    Ref<OwnZeroRttKeysOf<T, P>>,
+    Ref<
+        OneRttKeys<
+            <T as StateMakerChoices>::Crypto,
+            InstantOf<T>,
+            VersionOf<P>,
+            OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>,
+        >,
+    >,
     Ref<PathSendJournalsOf<T, P>>,
     Ref<PacketNumbers>,
     Ref<HandshakeConfirmation>,
@@ -83,7 +93,9 @@ pub type CloseSealStore<T> = ::nitori_driver::nitori_hetero::List![
 pub trait SealClosePhases<T, P>
 where
     T: Choices,
-    P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + 'static,
+    P: ProtocolList + LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     EventsOf<T, P>: 'static,
 {
     fn close_facts<R>(&mut self, f: impl FnOnce(CloseSealFacts<'_, T, P>) -> R) -> Option<R>;
@@ -108,7 +120,9 @@ where
 pub fn seal_close<T, P>(needs: &mut impl SealClosePhases<T, P>, _now: InstantOf<T>) -> Option<()>
 where
     T: Choices,
-    P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + 'static,
+    P: ProtocolList + LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     ConnectionErrorOf<P>: TransportClose,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     ImmediateClosePolicyOf<T>: ImmediateClosePolicy<CloseCauseOf<T, P>>,
@@ -181,13 +195,13 @@ where
     let mut sealed = needs
         .close_keys(|state| {
             let ::nitori_driver::nitori_hetero::list_pat![
-                initial, handshake, early, one_rtt, journals, numbers, confirmed, own, handle,
-                policy, usage
+                path_key, initial, handshake, early, one_rtt, journals, numbers, confirmed, own,
+                handle, policy, usage
             ] = state;
             shape.initial_token = <T::Side as Side>::initial_token(own);
             let confirmed = *confirmed == HandshakeConfirmation::Confirmed;
             let keys = CloseKeys {
-                initial: initial.send().filter(|_| !confirmed),
+                initial: initial.send_keys().filter(|_| !confirmed),
                 early: <T::Side as StateSide>::zero_rtt_send_keys(early)
                     .filter(|_| handle.early_taken()),
                 handshake: handshake.send().filter(|_| !confirmed),
@@ -211,7 +225,13 @@ where
                     )
                 },
             );
-            write_close_datagram(levels, shape, usage, &mut copies)
+            write_close_datagram_for::<_, _, VersionOf<P>, OneRttKeyOf<T::Crypto, P>, PathKey<P>>(
+                levels,
+                shape,
+                path_key,
+                usage,
+                &mut copies,
+            )
         })
         .expect("the closing link must lend its packet keys")?;
     if copies.record {

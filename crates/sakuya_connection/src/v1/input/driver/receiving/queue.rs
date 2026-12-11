@@ -1,10 +1,11 @@
 use core::task::{Context, Poll, Waker};
 
-use crate::protocol::StreamResetsOf;
+use crate::protocol::{OneRttKeyOf, ProtocolList, StreamResetsOf, VersionOf};
 use nitori_driver::{
     need::{EmptyPos, Members as _, Pos},
     nitori_hetero::list_pat,
 };
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::factory::LendCongestion;
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
@@ -15,7 +16,7 @@ use crate::{
     error::ConnectionErrorsOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     role::LinkPathRole,
-    share::LogicalPathKeys,
+    share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
         Choices, CloseCauseOf, EventsOf, Side,
@@ -28,7 +29,7 @@ use crate::{
             poll_path_input, report_receive_drop, stop_receive_input, take_delivery,
             take_held_candidate,
         },
-        keys::RetireEarlyKeys,
+        keys::{OneRttProtection, RetireEarlyKeys},
         receive::DropReason,
         recovery::{CongestionPartOf, OthersOf, RecoveryFactoryOf},
         state_choices::{StateMakerChoices, StateSide},
@@ -37,22 +38,25 @@ use crate::{
 
 use super::declared::DeclaredReceive;
 
-impl<I: Pos, T, P, Own, Tokens, Early, Frames, Feedback> ReceiveQueuePhases<T>
+impl<I: Pos, T, P, Own, Tokens, Early, Frames, Feedback> ReceiveQueuePhases<T, P>
     for DeclaredReceive<'_, I, T, P, Own, Tokens, Early, Frames, Feedback>
 where
     T: Choices<Clock: 'static>,
     T::Side: Side<Own = Own>
         + StateSide<
             NewTokens = Tokens,
-            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early,
+            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>> = Early,
         >,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + PartStarts<T, P>
         + FrameFieldsErrors<P>
         + ConnectionErrorsOf
         + FeedbackSummariesOf
         + StreamResetsOf
         + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     FeedbackSummaryOf<T, P>: 'static,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     RecoveryFactoryOf<T, P>:
@@ -82,17 +86,20 @@ where
     }
 
     fn validation_ready(&mut self, waker: &Waker) -> bool {
-        self.queue(|queue| check_queued_validation::<T>(queue, waker))
+        self.queue(|queue| check_queued_validation::<T, _>(queue, waker))
     }
 
-    fn poll_input(&mut self, cx: &mut Context<'_>) -> Poll<NextInput<T::Link, T::Receiver>> {
+    fn poll_input(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<NextInput<T::Link, T::Receiver, VersionOf<P>>> {
         self.poll_fields(|queue| poll_path_input::<T, P, EmptyPos>(queue, cx))
     }
 
-    fn take_delivery(&mut self) -> Option<ReceiveOwnedInput<T>> {
+    fn take_delivery(&mut self) -> Option<ReceiveOwnedInput<T, P>> {
         let closing = self.read_reason(|record| record.is_written());
         self.judge_fields(|list_pat![input, peer, keys, links]| {
-            take_delivery::<T>(input, peer, keys, |over| {
+            take_delivery::<T, P>(input, peer, keys, |over| {
                 closing
                     || links
                         .iter()
@@ -104,10 +111,10 @@ where
     fn take_held_candidate(
         &mut self,
         held: ReceiveBoxedDelivery<T>,
-    ) -> Option<ReceiveOwnedInput<T>> {
+    ) -> Option<ReceiveOwnedInput<T, P>> {
         let closing = self.read_reason(|record| record.is_written());
         self.judge_fields(|list_pat![input, peer, keys, links]| {
-            take_held_candidate::<T>(
+            take_held_candidate::<T, P>(
                 input,
                 peer,
                 keys,
@@ -130,15 +137,18 @@ where
     T::Side: Side<Own = Own>
         + StateSide<
             NewTokens = Tokens,
-            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early,
+            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>> = Early,
         >,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + PartStarts<T, P>
         + FrameFieldsErrors<P>
         + ConnectionErrorsOf
         + FeedbackSummariesOf
         + StreamResetsOf
         + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     FeedbackSummaryOf<T, P>: 'static,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     RecoveryFactoryOf<T, P>:
@@ -157,7 +167,7 @@ where
         self.events(|sink| report_receive_drop::<T, P>(sink, at, level, reason));
     }
 
-    fn hold_packet(&mut self, packet: ReceivePacket<T>) {
+    fn hold_packet(&mut self, packet: ReceivePacket<T, P>) {
         self.queue(|queue| hold_packet(queue, packet));
     }
 
@@ -174,7 +184,7 @@ where
     }
 
     fn stop_input(&mut self) {
-        self.queue(stop_receive_input::<T>);
+        self.queue(stop_receive_input::<T, _>);
     }
 }
 

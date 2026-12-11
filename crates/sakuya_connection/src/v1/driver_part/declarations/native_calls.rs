@@ -37,7 +37,7 @@ macro_rules! __v1_native_calls {
             @declare @gen $gen; for [$q, $choices, $protocol, $clock, $link_key];
             side client; handshake ClientHandshake;
             own [$($own)+]; tokens [NoNewTokens];
-            keys [ZeroRttSending<<$choices as StateMakerChoices>::Crypto>];
+            keys [ZeroRttSending<<$choices as StateMakerChoices>::Crypto, $crate::protocol::VersionOf<$protocol>>];
             $($layout)*
         }
     };
@@ -51,7 +51,7 @@ macro_rules! __v1_native_calls {
             @declare @gen $gen; for [$q, $choices, $protocol, $clock, $link_key];
             side server; handshake ServerHandshake;
             own [HandshakeDoneSource]; tokens [$($tokens)+];
-            keys [ZeroRttReceiving<<$choices as StateMakerChoices>::Crypto, InstantOf<$choices>>];
+            keys [ZeroRttReceiving<<$choices as StateMakerChoices>::Crypto, InstantOf<$choices>, $crate::protocol::VersionOf<$protocol>>];
             $($layout)*
         }
     };
@@ -64,7 +64,7 @@ macro_rules! __v1_native_calls {
             @declare @gen [[] [] [] []]; for [$q, $choices, $protocol, $clock, $link_key];
             side client; handshake ClientHandshake;
             own [$($own)+]; tokens [NoNewTokens];
-            keys [ZeroRttSending<<$choices as StateMakerChoices>::Crypto>];
+            keys [ZeroRttSending<<$choices as StateMakerChoices>::Crypto, $crate::protocol::VersionOf<$protocol>>];
             $($layout)*
         }
     };
@@ -77,7 +77,7 @@ macro_rules! __v1_native_calls {
             @declare @gen [[] [] [] []]; for [$q, $choices, $protocol, $clock, $link_key];
             side server; handshake ServerHandshake;
             own [HandshakeDoneSource]; tokens [$($tokens)+];
-            keys [ZeroRttReceiving<<$choices as StateMakerChoices>::Crypto, InstantOf<$choices>>];
+            keys [ZeroRttReceiving<<$choices as StateMakerChoices>::Crypto, InstantOf<$choices>, $crate::protocol::VersionOf<$protocol>>];
             $($layout)*
         }
     };
@@ -85,6 +85,7 @@ macro_rules! __v1_native_calls {
         @declare @gen $gen:tt; for $layout:tt;
         side $side:ident; handshake $handshake:ident;
         own $own:tt; tokens $tokens:tt; keys $early:tt;
+        $(handshake_op [$handshake_op:ty];)?
         $(extensions before $before:tt; after $after:tt;
             retained $retained:tt; contributions $contributions:tt;)?
         extra_parts $extra:tt;
@@ -94,6 +95,7 @@ macro_rules! __v1_native_calls {
         $crate::__v1_native_calls! {
             @formal_extensions $gen $([$before $after $retained $contributions])?;
             for $layout; side $side; handshake $handshake;
+            handshake_op [$($handshake_op)?];
             own $own; tokens $tokens; keys $early;
             extra_parts $extra;
             scoped $scoped
@@ -118,13 +120,13 @@ macro_rules! __v1_native_calls {
         side $side:ident; handshake $handshake:ident;
         own [$($own:tt)+]; tokens [$($tokens:tt)+]; keys [$($early:tt)+];
         watch [$watch:ty] handshake [$($watch_op:ty)?];
-        extra_parts [$($extra:ident),*];
+        extra_parts [$($extra:ty),*];
         scoped { $($scoped:tt)* }
     ) => {
         $crate::__v1_native_calls! {
             @owner @gen $gen; wire [[WatchDriver]]; before []; after [];
             for [$q, $choices, $protocol, $clock, $link_key];
-            side $side; handshake [$($watch_op)?];
+            side $side; handshake [$($watch_op)?]; handshake_op [];
             owner [
                 manual_calls::DriverPart<Part, $choices, $protocol, FormalLayout<
                     $q, $($own)+, $($tokens)+, $($early)+,
@@ -162,7 +164,7 @@ macro_rules! __v1_native_calls {
             @manual_order $gen $order [$owner $part $writer];
             driver [manual_path_calls::DriverPart]; mode [ManualPathCalls];
             retained $retained; contributions $contributions;
-            for $layout; side server; handshake $handshake;
+            for $layout; side server; handshake $handshake; handshake_op [];
             own $own; tokens $tokens; keys $early;
             extra_parts $extra;
             scoped $scoped
@@ -181,6 +183,7 @@ macro_rules! __v1_native_calls {
         retained [$($retained:tt)+]; contributions $contributions:tt;
         for [$q:ty, $choices:ident, $protocol:ident, $clock:ty, $link_key:ty];
         side $side:ident; handshake $handshake:ident;
+        $(handshake_op [$($handshake_op:ty)?];)?
         own [$($own:tt)+]; tokens [$($tokens:tt)+]; keys [$($early:tt)+];
         extra_parts $extra:tt;
         scoped $scoped:tt
@@ -190,7 +193,7 @@ macro_rules! __v1_native_calls {
             @owner @gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]];
             wire []; before $before; after $after;
             for [$q, $choices, $protocol, $clock, $link_key];
-            side $side; handshake [$handshake];
+            side $side; handshake [$handshake]; handshake_op [$($($handshake_op)?)?];
             owner [
                 $($driver)+<Part, $choices, $protocol, FormalLayout<
                     $q, $($own)+, $($tokens)+, $($early)+,
@@ -222,16 +225,16 @@ macro_rules! __v1_native_calls {
         before [$([$($before:tt)+] [$before_part:ty] $before_writer:tt),* $(,)?];
         after [$([$($after:tt)+] [$after_part:ty] $after_writer:tt),* $(,)?];
         for [$q:ty, $choices:ident, $protocol:ident, $clock:ty, $link_key:ty];
-        side $side:ident; handshake [$($handshake:tt)*]; owner [$($owner:tt)+];
+        side $side:ident; handshake [$($handshake:tt)*]; handshake_op [$($handshake_op:ty)?]; owner [$($owner:tt)+];
         own [$($own:tt)+]; tokens [$($tokens:tt)+]; keys [$($early:tt)+];
-        extra_parts [$($extra:ident),*]; empty_writers [$($writer:ty),*];
+        extra_parts [$($extra:ty),*]; empty_writers [$($writer:ty),*];
         $(contributions [$($contributions:tt)*];)?
         retained [$($retained:tt)+];
         scoped { $($scoped:tt)* }
         $(@host $host:tt)?
     ) => {
         $crate::__v1_native_calls! {
-            @handshake [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]] [$($handshake)*];
+            @handshake [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]] [$($handshake)*] [$($handshake_op)?];
             side $side; for [$q, $choices, $protocol];
             own [$($own)+]; tokens [$($tokens)+];
             check [::sakuya_wire::parts::List![
@@ -480,11 +483,11 @@ macro_rules! __v1_native_calls {
         #[doc(hidden)]
         pub struct $name<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> Choices>);
     };
-    (@handshake $gen:tt []; $($rest:tt)*) => {};
-    (@handshake $gen:tt [$name:ident]; $($rest:tt)*) => {
-        $crate::__v1_native_calls! { @bind $gen $name; op []; $($rest)* }
+    (@handshake $gen:tt [] []; $($rest:tt)*) => {};
+    (@handshake $gen:tt [$name:ident] [$($op:ty)?]; $($rest:tt)*) => {
+        $crate::__v1_native_calls! { @bind $gen $name; op [$($op)?]; $($rest)* }
     };
-    (@handshake $gen:tt [$op:ty]; $($rest:tt)*) => {
+    (@handshake $gen:tt [$op:ty] []; $($rest:tt)*) => {
         $crate::__v1_native_calls! { @bind $gen WatchHandshake; op [$op]; $($rest)* }
     };
     (

@@ -16,6 +16,7 @@ use crate::{
     error::ConnectionErrorsOf,
     kind::{self, ConnectionPriority},
     part::DriverPart,
+    protocol::{ProtocolList, VersionOf},
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
     v1::{
@@ -57,7 +58,8 @@ macro_rules! early_keys {
         impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>> for $keys<$($arguments)+>
         where
             T: Choices,
-            P: LogicalPathKeys + PartStarts<T, P> + 'static,
+            P: LogicalPathKeys + ProtocolList + PartStarts<T, P> + 'static,
+            VersionOf<P>: VersionProtection<T::Crypto>,
             L: PartList<L>,
             DriverPart<Part, T, P, Layout>:
                 nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -74,15 +76,16 @@ macro_rules! early_keys {
     };
 }
 
-early_keys!(ZeroRttSending[T::Crypto], None);
-early_keys!(ZeroRttReceiving [T::Crypto, InstantOf<T>], NotYet);
+early_keys!(ZeroRttSending[T::Crypto, VersionOf<P>], None);
+early_keys!(ZeroRttReceiving [T::Crypto, InstantOf<T>, VersionOf<P>], NotYet);
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for ZeroRttSending<T::Crypto>
+    for ZeroRttSending<T::Crypto, VersionOf<P>>
 where
     T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    P: LogicalPathKeys + ProtocolList + PartStarts<T, P> + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -91,10 +94,11 @@ where
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for ZeroRttReceiving<<T as StateMakerChoices>::Crypto, InstantOf<T>>
+    for ZeroRttReceiving<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>>
 where
     T: Choices<Clock: 'static>,
-    P: ConnectionErrorsOf + LogicalPathKeys + PartStarts<T, P> + 'static,
+    P: ConnectionErrorsOf + LogicalPathKeys + ProtocolList + PartStarts<T, P> + 'static,
+    VersionOf<P>: VersionProtection<<T as StateMakerChoices>::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,

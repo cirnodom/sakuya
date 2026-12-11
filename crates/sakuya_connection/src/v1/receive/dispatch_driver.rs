@@ -19,8 +19,8 @@ type Facts<T, P> = DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>;
 
 /// Dispatch the frames of an opened packet in wire order. The callback
 /// borrows the current state separately for each frame.
-pub fn dispatch_frames<T, P, Ie, Ik>(
-    packet: &OpenedPacket<impl AsRef<[u8]>, T::Link>,
+pub fn dispatch_frames<T, P, Ie, Ik, V>(
+    packet: &OpenedPacket<impl AsRef<[u8]>, T::Link, V>,
     path: &PathKey<P>,
     closing_link: bool,
     mut dispatch: impl FnMut(

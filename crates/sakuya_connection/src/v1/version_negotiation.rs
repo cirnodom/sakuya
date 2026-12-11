@@ -45,17 +45,17 @@ pub enum VersionNegotiationDropReason {
     ListsOwnVersion,
 }
 
-/// Check, as a client that supports only version 1, the Version
-/// Negotiation packet `packet`, whose bytes are `packet_bytes`, against
-/// `first_destination`, the Destination Connection ID of the client's
-/// first Initial packet. `answered` is whether the client has already
-/// processed a packet from the server. Gives the versions the server
-/// listed, in order.
+/// Check, as a client expecting `expected` as its first Initial version, the
+/// Version Negotiation packet `packet`, whose bytes are `packet_bytes`, against
+/// `first_destination`, the Destination Connection ID of the client's first
+/// Initial packet. `answered` is whether the client has already processed a
+/// packet from the server. Gives the versions the server listed, in order.
 ///
 /// # Errors
 ///
 /// The [`VersionNegotiationDropReason`] the packet is dropped for.
-pub fn check_version_negotiation(
+pub fn check_version_negotiation_for(
+    expected: Version,
     packet: &VersionNegotiation<Range<usize>>,
     packet_bytes: &[u8],
     first_destination: &ConnectionId,
@@ -80,10 +80,29 @@ pub fn check_version_negotiation(
     if versions.is_empty() {
         return Err(VersionNegotiationDropReason::NoVersions);
     }
-    if versions.contains(&VERSION) {
+    if versions.contains(&expected) {
         return Err(VersionNegotiationDropReason::ListsOwnVersion);
     }
     Ok(versions)
+}
+
+/// Check, as a client that supports only version 1, the Version
+/// Negotiation packet `packet`, whose bytes are `packet_bytes`, against
+/// `first_destination`, the Destination Connection ID of the client's
+/// first Initial packet. `answered` is whether the client has already
+/// processed a packet from the server. Gives the versions the server
+/// listed, in order.
+///
+/// # Errors
+///
+/// The [`VersionNegotiationDropReason`] the packet is dropped for.
+pub fn check_version_negotiation(
+    packet: &VersionNegotiation<Range<usize>>,
+    packet_bytes: &[u8],
+    first_destination: &ConnectionId,
+    answered: bool,
+) -> Result<Arc<[Version]>, VersionNegotiationDropReason> {
+    check_version_negotiation_for(VERSION, packet, packet_bytes, first_destination, answered)
 }
 
 #[cfg(test)]

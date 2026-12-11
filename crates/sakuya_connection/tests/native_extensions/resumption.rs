@@ -52,19 +52,22 @@ fn resume(edit_ticket: impl FnOnce(&mut StoredTicket)) -> Pair {
     original.complete();
 
     let target = ServerTarget::from_host_name("example.com").unwrap();
+    let scope = sakuya_connection::v1::advancing::version_resumption_scope(
+        sakuya_wire_v1::header::VERSION,
+    );
     // Ticket delivery can lag the Handshake confirmation on the routed link.
-    let mut ticket = client.take(&target);
+    let mut ticket = client.take(&target, &scope);
     for _ in 0..DEADLINE_MILLIS {
         if ticket.is_some() {
             break;
         }
         original.step();
-        ticket = client.take(&target);
+        ticket = client.take(&target, &scope);
     }
     let mut ticket = ticket.expect("the client received a ticket from the first handshake");
     assert!(ticket.early_data, "the server permits 0-RTT on this ticket");
     edit_ticket(&mut ticket);
-    client.store(&target, ticket);
+    client.store(&target, &scope, ticket);
     drop(original);
 
     Pair::start(

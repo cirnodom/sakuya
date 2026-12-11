@@ -8,7 +8,8 @@ use sakuya_wire_v1::{parameters::ParametersOf, transport_parameters::TransportPa
 
 use crate::{
     error::ConnectionErrorsOf,
-    share::LogicalPathKeys,
+    protocol::{OneRttKeyOf, ProtocolList, VersionOf},
+    share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
         Choices, EventsOf, Side,
@@ -19,6 +20,7 @@ use crate::{
         connection_ids::PeerOf,
         events::{ConnectionEvents, ConnectionState},
         handshake_done::HandshakeDoneSource,
+        keys::OneRttProtection,
         new_token::NewTokenSource,
         state_choices::StateSide,
     },
@@ -27,7 +29,7 @@ use crate::{
 use super::{one_rtt_driver::install_one_rtt_receive, phases::HandshakeInputs};
 
 /// Install the server's 1-RTT receive keys and complete the server handshake.
-pub(crate) fn complete_server<T, P, Ti, E>(
+pub fn complete_server<T, P, Ti, E>(
     phases: &mut impl HandshakeInputs<T, P>,
     completed: ServerHandshakeCompleted<E::Crypto, E::Target>,
 ) where
@@ -38,11 +40,14 @@ pub(crate) fn complete_server<T, P, Ti, E>(
         > + Side<Own = HandshakeDoneSource>
                   + StateSide<NewTokens = NewTokenSource<Ti>>,
     >,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + PartStarts<T, P>
         + ConnectionErrorsOf
         + ParametersOf<TransportParameterSpace>
         + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     E: ServerHandshakeSteps<Crypto: 'static, Target: 'static>,
     Ti: ConnectionNewTokenIssuer<PeerOf<T>> + 'static,
     EventsOf<T, P>: 'static,
@@ -60,7 +65,7 @@ pub(crate) fn complete_server<T, P, Ti, E>(
 /// Record server handshake completion events, confirm the handshake, notify
 /// `HANDSHAKE_DONE`, issue a `NEW_TOKEN` if an active peer exists, and install
 /// the exporter and handshake facts.
-pub(crate) fn finish_server_handshake<T, P, Ti, E>(
+pub fn finish_server_handshake<T, P, Ti, E>(
     phases: &mut impl HandshakeInputs<T, P>,
     exporter: Exporter<E::Crypto>,
     selected: kasen_handshake::server::targets::SelectedTarget<E::Target>,
@@ -73,11 +78,13 @@ pub(crate) fn finish_server_handshake<T, P, Ti, E>(
         > + Side<Own = HandshakeDoneSource>
                   + StateSide<NewTokens = NewTokenSource<Ti>>,
     >,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + PartStarts<T, P>
         + ConnectionErrorsOf
         + ParametersOf<TransportParameterSpace>
         + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     E: ServerHandshakeSteps<Crypto: 'static, Target: 'static>,
     Ti: ConnectionNewTokenIssuer<PeerOf<T>> + 'static,
     EventsOf<T, P>: 'static,

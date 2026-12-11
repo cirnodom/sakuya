@@ -272,8 +272,13 @@ pub trait ClientFamily:
             Start = ClientOnlyStart<Self::TokenSink, Self::RetryPolicy, Self::LinkConnector>,
         > + StateSide<
             NewTokens = NoNewTokens,
-            OwnZeroRttKeys<<Self as StateMakerChoices>::Crypto, InstantOf<Self>> = ZeroRttSending<
+            OwnZeroRttKeys<
                 <Self as StateMakerChoices>::Crypto,
+                InstantOf<Self>,
+                sakuya_connection::protocol::VersionOf<Protocol>,
+            > = ZeroRttSending<
+                <Self as StateMakerChoices>::Crypto,
+                sakuya_connection::protocol::VersionOf<Protocol>,
             >,
         >,
     >
@@ -303,8 +308,13 @@ where
         > + Side<Tls = Tls, Own = ClientOnlyState<Tk, Rp, Lc>, Start = ClientOnlyStart<Tk, Rp, Lc>>
         + StateSide<
             NewTokens = NoNewTokens,
-            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = ZeroRttSending<
+            OwnZeroRttKeys<
                 <T as StateMakerChoices>::Crypto,
+                InstantOf<T>,
+                sakuya_connection::protocol::VersionOf<Protocol>,
+            > = ZeroRttSending<
+                <T as StateMakerChoices>::Crypto,
+                sakuya_connection::protocol::VersionOf<Protocol>,
             >,
         >,
 {
@@ -330,9 +340,14 @@ pub trait ServerFamily:
             Start = ServerOnlyStart<Self::Issuer>,
         > + StateSide<
             NewTokens = NewTokenSource<Self::Issuer>,
-            OwnZeroRttKeys<<Self as StateMakerChoices>::Crypto, InstantOf<Self>> = ZeroRttReceiving<
+            OwnZeroRttKeys<
                 <Self as StateMakerChoices>::Crypto,
                 InstantOf<Self>,
+                sakuya_connection::protocol::VersionOf<Protocol>,
+            > = ZeroRttReceiving<
+                <Self as StateMakerChoices>::Crypto,
+                InstantOf<Self>,
+                sakuya_connection::protocol::VersionOf<Protocol>,
             >,
         >,
     >
@@ -366,9 +381,14 @@ where
         > + Side<Tls = Tls, Own = HandshakeDoneSource, Start = ServerOnlyStart<Ti>>
         + StateSide<
             NewTokens = NewTokenSource<Ti>,
-            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = ZeroRttReceiving<
+            OwnZeroRttKeys<
                 <T as StateMakerChoices>::Crypto,
                 InstantOf<T>,
+                sakuya_connection::protocol::VersionOf<Protocol>,
+            > = ZeroRttReceiving<
+                <T as StateMakerChoices>::Crypto,
+                InstantOf<T>,
+                sakuya_connection::protocol::VersionOf<Protocol>,
             >,
         >,
 {

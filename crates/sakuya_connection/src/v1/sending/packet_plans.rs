@@ -20,6 +20,7 @@ use crate::{
         HandshakePacket, InitialPacket, OneRttPacket, OneRttProbePacket, PartsFrameSources,
         SettlingProbePacket, ZeroRttPacket, driver::FrameWriteRecorder,
     },
+    protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, VersionOf},
     send_strategy::{
         DatagramFillPlan, FrameSourceSet, PacketOverheads, PlannedPacket, PlannedPacketKind,
         SendIntentsOf,
@@ -31,7 +32,7 @@ use crate::{
         common_choices::CommonSide,
         datagram_batch::DatagramWriter,
         events::SealObserver,
-        keys::{HandshakeKeys, InitialKeys, OneRttKeys},
+        keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore, OneRttKeysOf, OneRttProtection},
         packet_writer::{FILL_TOKEN, PacketWriter},
         send::SendTypes,
         spaces::{SendJournalsOf, driver::PacketNumbers, send_journals_driver::PathSendJournalsOf},
@@ -61,6 +62,9 @@ type Writer<'a, T, P, O> = PacketWriter<
     Attempt<'a, T, P>,
     <T as crate::v1::state_choices::StateMakerChoices>::Crypto,
     O,
+    VersionOf<P>,
+    OneRttKeyOf<<T as crate::v1::state_choices::StateMakerChoices>::Crypto, P>,
+    PathKey<P>,
 >;
 type Datagram<'a, T, P, C, O> = DatagramWriter<
     'a,
@@ -82,7 +86,9 @@ pub trait WriteDatagram<T, P, O>:
     + for<'d> WritePacket<P, SettlingProbePacket, Writer<'d, T, P, O>>
 where
     T: Choices,
-    P: LogicalPathKeys + FeedbackSummariesOf,
+    P: ProtocolList + LogicalPathKeys + FeedbackSummariesOf,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     FeedbackSummaryOf<T, P>: 'static,
     O: SealObserver,
     for<'a> PartsFrameSources<InitialPacket, P>: FrameSourceSet<Item<'a>: Sum>,
@@ -97,7 +103,9 @@ where
 impl<T, P, O, S> WriteDatagram<T, P, O> for S
 where
     T: Choices,
-    P: LogicalPathKeys + FeedbackSummariesOf,
+    P: ProtocolList + LogicalPathKeys + FeedbackSummariesOf,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     FeedbackSummaryOf<T, P>: 'static,
     O: SealObserver,
     for<'a> PartsFrameSources<InitialPacket, P>: FrameSourceSet<Item<'a>: Sum>,
@@ -116,18 +124,20 @@ where
 }
 
 /// Packet state lent to the fill that follows a datagram plan.
-pub struct PacketState<'a, T: Choices, P: LogicalPathKeys + FeedbackSummariesOf>
+pub struct PacketState<'a, T: Choices, P: ProtocolList + LogicalPathKeys + FeedbackSummariesOf>
 where
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     FeedbackSummaryOf<T, P>: 'static,
 {
+    pub(super) path_key: PathKey<P>,
     pub(super) path: LinkPathIdentifierOf<T, P>,
     pub(super) scid: ConnectionId,
     pub(super) initial_token: Bytes,
     pub(super) numbers: &'a PacketNumberSpaces<PacketNumberSpaceState>,
-    pub(super) initial: &'a InitialKeys<T::Crypto>,
-    pub(super) handshake: &'a HandshakeKeys<T::Crypto>,
-    pub(super) early: &'a OwnZeroRttKeysOf<T>,
-    pub(super) one_rtt: &'a OneRttKeys<T::Crypto, InstantOf<T>>,
+    pub(super) initial: &'a InitialKeySlot<InitialKeysOf<T::Crypto, P>>,
+    pub(super) handshake: &'a HandshakeKeys<T::Crypto, VersionOf<P>>,
+    pub(super) early: &'a OwnZeroRttKeysOf<T, P>,
+    pub(super) one_rtt: &'a OneRttKeysOf<T, P>,
     pub(super) journals: &'a mut SendJournalsOf<T, P>,
     pub(super) usage: &'a mut AeadUsage,
 }
@@ -137,10 +147,10 @@ pub type PacketStateNeeds<T, P> = ::nitori_driver::nitori_hetero::List![
     OwnKey<PathKey<P>>,
     OwnKey<LinkIdOf<T>>,
     Ref<PacketNumbers>,
-    Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-    Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
-    Ref<OwnZeroRttKeysOf<T>>,
-    Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+    Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+    Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
+    Ref<OwnZeroRttKeysOf<T, P>>,
+    Ref<OneRttKeysOf<T, P>>,
     Mut<PathSendJournalsOf<T, P>>,
     Mut<AeadUsage>,
 ];
@@ -155,11 +165,14 @@ pub fn packet_state<'a, T, P, I: Pos>(
 ) -> PacketState<'a, T, P>
 where
     T: Choices,
-    P: LogicalPathKeys + FeedbackSummariesOf + 'static,
+    P: ProtocolList + LogicalPathKeys + FeedbackSummariesOf + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     FeedbackSummaryOf<T, P>: 'static,
 {
+    let identifier = P::link_path_identifier(&path, &link);
     PacketState {
-        path: P::link_path_identifier(&path, &link),
+        path_key: path,
+        path: identifier,
         scid,
         initial_token,
         numbers: &numbers.0,
@@ -197,7 +210,9 @@ pub fn append_planned_packets<T, P, C, O, Q, Plan, Padding>(
 ) -> FilledPackets
 where
     T: Choices,
-    P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + SendIntentsOf,
+    P: ProtocolList + LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + SendIntentsOf,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     P::SendIntents: 'static,
     C: CongestionController<InstantOf<T>> + Pacer<InstantOf<T>>,
     O: SealObserver,
@@ -233,7 +248,9 @@ pub(super) fn append_planned_packets_recording<T, P, C, O, Q, Plan, Padding>(
 ) -> FilledPackets
 where
     T: Choices,
-    P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + SendIntentsOf,
+    P: ProtocolList + LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + SendIntentsOf,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     P::SendIntents: 'static,
     C: CongestionController<InstantOf<T>> + Pacer<InstantOf<T>>,
     O: SealObserver,
@@ -306,10 +323,11 @@ where
                 .journals
                 .application_data
                 .start_attempt(state.path.clone());
-            let Ok(mut writer) = datagram.start_one_rtt_packet(
+            let Ok(mut writer) = datagram.start_one_rtt_packet_for(
                 attempt,
                 keys,
                 state.usage,
+                state.path_key.clone(),
                 largest(PacketNumberSpaceKind::ApplicationData),
             ) else {
                 result.blocked = true;
@@ -339,7 +357,7 @@ where
             match packet {
                 PlannedPacket::Initial(mut cursor) => {
                     let keys = (!result.discard_initial)
-                        .then(|| state.initial.send())
+                        .then(|| state.initial.send_keys())
                         .flatten();
                     let (Some(keys), Some(journals)) = (keys, state.journals.initial.as_mut())
                     else {
@@ -349,7 +367,7 @@ where
                     let attempt = journals.start_attempt(state.path.clone());
                     fill!(
                         InitialPacket,
-                        datagram.start_initial_packet(
+                        datagram.start_initial_packet_for(
                             attempt,
                             keys,
                             largest(PacketNumberSpaceKind::Initial),
@@ -370,7 +388,7 @@ where
                     let attempt = journals.start_attempt(state.path.clone());
                     fill!(
                         HandshakePacket,
-                        datagram.start_handshake_packet(
+                        datagram.start_handshake_packet_for(
                             attempt,
                             keys,
                             largest(PacketNumberSpaceKind::Handshake),
@@ -391,7 +409,7 @@ where
                         .start_attempt(state.path.clone());
                     fill!(
                         ZeroRttPacket,
-                        datagram.start_zero_rtt_packet(
+                        datagram.start_zero_rtt_packet_for(
                             attempt,
                             keys,
                             largest(PacketNumberSpaceKind::ApplicationData),
@@ -420,7 +438,7 @@ where
             && <T::Side as CommonSide>::ROLE == Role::Client
             && datagram.carries(PacketNumberSpaceKind::Handshake)
             && !result.discard_initial
-            && state.initial.send().is_some()
+            && state.initial.send_keys().is_some()
         {
             result.discard_initial = true;
             datagram.keep_initial_packets();

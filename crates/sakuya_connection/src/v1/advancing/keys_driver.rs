@@ -2,6 +2,7 @@
 
 use kasen_handshake::schedule::{HandshakeTrafficSecrets, ZeroRttReceiveTrafficSecret};
 use nitori_crypto::AeadAlgorithm;
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel, parameters::ParametersOf, role::Role,
     transport_parameters::TransportParameterSpace,
@@ -10,35 +11,42 @@ use sakuya_wire_v1::{
 use crate::{
     clock::InstantOf,
     error::ConnectionErrorsOf,
+    protocol::{ProtocolList, VersionOf},
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
         Choices, EventsOf,
         events::{ConnectionEvents, KeyChange},
-        keys::{DirectionKeys, ZeroRttReceiving},
+        keys::{DirectionKeys, InitialKeyStore, ZeroRttReceiving},
         state_choices::StateSide,
     },
 };
 
-use super::{keys_installed, level_keys, phases::HandshakeInputs};
+use super::{keys_installed, level_keys_for, phases::HandshakeInputs};
 
-pub(super) fn install_handshake<T, P>(
+pub fn install_handshake<T, P>(
     phases: &mut impl HandshakeInputs<T, P>,
     aead: AeadAlgorithm,
     secrets: &HandshakeTrafficSecrets,
 ) where
     T: Choices,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + ConnectionErrorsOf
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     EventsOf<T, P>: 'static,
 {
+    let version = phases.with_initial_keys(|keys| {
+        keys.current_send_version()
+            .unwrap_or_else(|| keys.original_version())
+    });
     phases.with_handshake_keys(|fields| {
         let _ = fields
             .keys
-            .install(level_keys(&fields.backend.0, aead, secrets));
+            .install(level_keys_for(version, &fields.backend.0, aead, secrets));
         if let Some(events) = fields.events.active() {
             keys_installed(events, fields.clock.now(), EncryptionLevel::Handshake);
         }
@@ -47,20 +55,26 @@ pub(super) fn install_handshake<T, P>(
     phases.notify_send_keys();
 }
 
-pub(super) fn install_zero_rtt_receive<T, P>(
+pub fn install_zero_rtt_receive<T, P>(
     phases: &mut impl HandshakeInputs<T, P>,
     aead: AeadAlgorithm,
     secret: Option<ZeroRttReceiveTrafficSecret>,
 ) where
     T: Choices,
     T::Side: StateSide<
-        OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttReceiving<T::Crypto, InstantOf<T>>,
+        OwnZeroRttKeys<T::Crypto, InstantOf<T>, VersionOf<P>> = ZeroRttReceiving<
+            T::Crypto,
+            InstantOf<T>,
+            VersionOf<P>,
+        >,
     >,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + ConnectionErrorsOf
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     EventsOf<T, P>: 'static,
 {
     let Some(secret) = secret else {
@@ -69,10 +83,16 @@ pub(super) fn install_zero_rtt_receive<T, P>(
         }
         return;
     };
+    let version = phases.with_initial_keys(|keys| keys.original_version());
     let installed = phases.with_early_keys(|fields| {
         let installed = fields
             .keys
-            .open(DirectionKeys::derive(&fields.backend.0, aead, &secret.0))
+            .open(DirectionKeys::derive_for(
+                version,
+                &fields.backend.0,
+                aead,
+                &secret.0,
+            ))
             .is_some();
         if installed && let Some(events) = fields.events.active() {
             events.key_updated(

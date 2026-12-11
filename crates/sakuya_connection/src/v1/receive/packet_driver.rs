@@ -1,17 +1,21 @@
 //! Open a received packet with the state lent from its logical path.
 
 use nitori_driver::need::{Mut, Pos, Ref, View};
+use sakuya_packet_protection_v1::version::VersionProtection;
+use sakuya_wire_v1::protected_packet::ProtectedPacket;
 
 use crate::{
     clock::{InstantOf, LinkIdOf},
+    protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, VersionOf},
     role::LinkPathRole,
+    share::{LogicalPathKeys, PathKey, SoleLogicalPath},
     v1::{
-        Choices, OwnZeroRttKeysOf,
+        Choices, OwnZeroRttKeysOf, Part,
         aead_usage::{AeadLimitReachedError, AeadUsage},
         common_choices::CommonSide,
         connection_ids::{ConnectionIdsOf, PeerHandshakeConnectionId, ResetTokenRegistrarOf},
         key_phase::KeyPhaseNumbers,
-        keys::{HandshakeKeys, InitialKeys, OneRttKeys},
+        keys::{HandshakeKeys, InitialKeySlot, OneRttKeys, OneRttProtection},
         spaces::receive_journals_driver::PathReceiveJournals,
         state_choices::StateMakerChoices,
     },
@@ -24,11 +28,18 @@ use super::{
 };
 
 /// The keys, journals, and packet protection state of the receiving path.
-pub type OpenPacketNeeds<T> = ::nitori_driver::nitori_hetero::List![
-    Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-    Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
-    Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
-    Ref<OwnZeroRttKeysOf<T>>,
+pub type OpenPacketNeeds<T, P = ::nitori_driver::nitori_hetero::List![Part]> = ::nitori_driver::nitori_hetero::List![
+    Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+    Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
+    Ref<
+        OneRttKeys<
+            <T as StateMakerChoices>::Crypto,
+            InstantOf<T>,
+            VersionOf<P>,
+            OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>,
+        >,
+    >,
+    Ref<OwnZeroRttKeysOf<T, P>>,
     Ref<PathReceiveJournals<InstantOf<T>>>,
     Ref<KeyPhaseNumbers>,
     Ref<PeerHandshakeConnectionId>,
@@ -36,40 +47,80 @@ pub type OpenPacketNeeds<T> = ::nitori_driver::nitori_hetero::List![
 ];
 
 /// Check that a packet belongs to the path and open it, or hold it while
-/// its receive keys are being installed.
-pub fn open_packet<T, P, I>(
-    ::nitori_driver::nitori_hetero::list_pat![
-        initial, handshake, one_rtt, zero_rtt, journals, phases, peer, usage
-    ]: View<'_, OpenPacketNeeds<T>, I>,
-    received: ReceivedPacket<P, T::Link>,
-    path: Option<LinkPathRole<InstantOf<T>>>,
-) -> Result<Opening<P, T::Link>, AeadLimitReachedError>
+/// its receive keys are being installed, for the single-path protocol.
+pub fn open_packet<T, Pay, I>(
+    needs: View<'_, OpenPacketNeeds<T>, I>,
+    received: ReceivedPacket<Pay, T::Link>,
+    path_role: Option<LinkPathRole<InstantOf<T>>>,
+) -> Result<Opening<Pay, T::Link>, AeadLimitReachedError>
 where
     T: Choices,
-    P: AsMut<[u8]> + AsRef<[u8]>,
+    Pay: AsMut<[u8]> + AsRef<[u8]>,
     I: Pos,
 {
-    let closing =
-        match check_packet_route(received.packet(), path, <T::Side as CommonSide>::ROLE, peer) {
-            Ok(closing) => closing,
-            Err(reason) => return Ok(Opening::Done(PacketOutcome::Dropped(reason))),
-        };
+    open_packet_for::<T, ::nitori_driver::nitori_hetero::List![Part], Pay, I>(
+        needs,
+        &SoleLogicalPath,
+        received,
+        path_role,
+    )
+}
+
+/// Check that a packet belongs to `path` and open it, or hold it while
+/// its receive keys are being installed.
+pub fn open_packet_for<T, P, Pay, I>(
+    ::nitori_driver::nitori_hetero::list_pat![
+        initial, handshake, one_rtt, zero_rtt, journals, phases, peer, usage
+    ]: View<'_, OpenPacketNeeds<T, P>, I>,
+    path: &PathKey<P>,
+    received: ReceivedPacket<Pay, T::Link, VersionOf<P>>,
+    path_role: Option<LinkPathRole<InstantOf<T>>>,
+) -> Result<Opening<Pay, T::Link, VersionOf<P>>, AeadLimitReachedError>
+where
+    T: Choices,
+    P: ProtocolList + LogicalPathKeys,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
+    Pay: AsMut<[u8]> + AsRef<[u8]>,
+    I: Pos,
+{
+    let closing = match check_packet_route(
+        received.packet(),
+        path_role,
+        <T::Side as CommonSide>::ROLE,
+        peer,
+    ) {
+        Ok(closing) => closing,
+        Err(reason) => return Ok(Opening::Done(PacketOutcome::Dropped(reason))),
+    };
     let level = received.packet().level();
-    let keys =
-        match select_receive_keys::<T>(level, || initial, || handshake, || one_rtt, || zero_rtt) {
-            LevelReceiveKeys::Ready(keys) => keys,
-            LevelReceiveKeys::NotYet if !closing => {
-                // the keys may be long in coming: the packet waits in an
-                // allocation of its own size, not in the buffer of the
-                // datagram it was cut from
-                return Ok(Opening::Done(PacketOutcome::Held(received.copied())));
-            }
-            LevelReceiveKeys::NotYet | LevelReceiveKeys::Gone => {
-                return Ok(Opening::Done(PacketOutcome::Dropped(
-                    DropReason::NoReceiveKeys { level },
-                )));
-            }
-        };
+    let initial_version = match received.packet() {
+        ProtectedPacket::Initial(long, _) => Some(long.version_tag()),
+        ProtectedPacket::ZeroRtt(..)
+        | ProtectedPacket::Handshake(..)
+        | ProtectedPacket::OneRtt(..) => None,
+    };
+    let keys = match select_receive_keys::<T, P>(
+        level,
+        initial_version,
+        || &initial.0,
+        || handshake,
+        || one_rtt,
+        || zero_rtt,
+    ) {
+        LevelReceiveKeys::Ready(keys) => keys,
+        LevelReceiveKeys::NotYet if !closing => {
+            // the keys may be long in coming: the packet waits in an
+            // allocation of its own size, not in the buffer of the
+            // datagram it was cut from
+            return Ok(Opening::Done(PacketOutcome::Held(received.copied())));
+        }
+        LevelReceiveKeys::NotYet | LevelReceiveKeys::Gone => {
+            return Ok(Opening::Done(PacketOutcome::Dropped(
+                DropReason::NoReceiveKeys { level },
+            )));
+        }
+    };
     let Some(journals) = journals.0.get(space_of(level)) else {
         return Ok(Opening::Done(PacketOutcome::Dropped(
             DropReason::NoReceiveKeys { level },
@@ -82,7 +133,7 @@ where
     };
     let largest = journals.largest().map(|(number, _)| number);
     let (packet, arrival) = received.into_parts();
-    match open_with_keys(packet, arrival, keys, offset, largest, || phases) {
+    match open_with_keys(packet, arrival, path, keys, offset, largest, || phases) {
         Ok(opened) => Ok(Opening::Opened(opened)),
         Err((reason, aead)) => {
             if fails_authentication(&reason) {
@@ -99,9 +150,9 @@ pub type NotePeerConnectionId<T> =
 
 /// Use the Source Connection ID of the first Initial packet that opens
 /// as the peer's handshake connection ID. Returns whether the destination ID changed.
-pub fn note_peer_connection_id<T: Choices, I: Pos>(
+pub fn note_peer_connection_id<T: Choices, I: Pos, V>(
     ::nitori_driver::nitori_hetero::list_pat![peer, ids]: View<'_, NotePeerConnectionId<T>, I>,
-    packet: &OpenedPacket<impl Sized, T::Link>,
+    packet: &OpenedPacket<impl Sized, T::Link, V>,
 ) -> bool {
     let Some(source) = packet.initial_scid else {
         return false;

@@ -33,7 +33,7 @@ pub use timer::{DiscardedPreviousKey, PreviousKeyDiscarded};
 
 mod protection;
 pub use protection::{
-    InitialKeyStore, OneRttProtection, OneRttProtectionSpec, SingleSpaceOneRtt,
+    InitialKeySlot, InitialKeyStore, OneRttProtection, OneRttProtectionSpec, SingleSpaceOneRtt,
     SingleSpaceOneRttSpec,
 };
 
@@ -47,6 +47,7 @@ use sakuya_packet_protection_v1::{
 };
 use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::header::{KeyPhase, V1};
+use sakuya_wire_v1::role::Role;
 
 use super::{
     component_events::{
@@ -201,7 +202,33 @@ pub enum InitialKeys<B: CryptoBackend, V: VersionProtection<B> = V1> {
 }
 state_debug!(InitialKeys<B, V> { Live(_), ReceiveOnly(_), Discarded });
 
+mod initial_keys_number {
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct InitialKeys;
+}
+
+impl<B: CryptoBackend, V: VersionProtection<B>> nitori_driver::id::Numbered for InitialKeys<B, V> {
+    type Number = <initial_keys_number::InitialKeys as nitori_driver::id::Numbered>::Number;
+}
+
 impl<B: CryptoBackend, V: VersionProtection<B>> InitialKeys<B, V> {
+    /// Derive both directions of Initial keys for `version`, `dcid`, and `role`
+    /// (RFC 9001 §5.2).
+    pub fn new_for(version: V, backend: &B, dcid: &ConnectionId, role: Role) -> Self {
+        // invariant: the Initial cipher suite (SHA-256 and AES-128-GCM) is required by QUIC.
+        let secrets = version
+            .initial_secrets(backend, dcid)
+            .expect("QUIC Initial cipher suite is supported by the crypto backend");
+        let (send, receive) = match role {
+            Role::Client => (secrets.client, secrets.server),
+            Role::Server => (secrets.server, secrets.client),
+        };
+        Self::Live(Box::new(LevelKeys {
+            send: DirectionKeys::derive_for(version, backend, INITIAL_AEAD, &send),
+            receive: DirectionKeys::derive_for(version, backend, INITIAL_AEAD, &receive),
+        }))
+    }
+
     /// The keys to send with, while there are any.
     pub fn send(&self) -> Option<&DirectionKeys<B, V>> {
         match self {
@@ -802,6 +829,15 @@ pub enum OneRttKeys<B: CryptoBackend, I, V: VersionProtection<B> = V1, K = Singl
     Discarded,
 }
 
+/// The 1-RTT packet protection keys for connection choices `T` and protocol
+/// parts `P`.
+pub type OneRttKeysOf<T, P> = OneRttKeys<
+    <T as super::state_choices::StateMakerChoices>::Crypto,
+    crate::clock::InstantOf<T>,
+    crate::protocol::VersionOf<P>,
+    crate::protocol::OneRttKeyOf<<T as super::state_choices::StateMakerChoices>::Crypto, P>,
+>;
+
 impl<B: CryptoBackend, I, V: VersionProtection<B>, K> fmt::Debug for OneRttKeys<B, I, V, K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -1059,6 +1095,7 @@ impl<B: CryptoBackend, I: Copy, V: VersionProtection<B>, K> OneRttKeys<B, I, V, 
     }
 
     /// A packet opened with the next receiving generation for a single-path key.
+    #[cfg(test)]
     #[must_use = "what happened is to be published in the lend"]
     pub(crate) fn promote_next(&mut self) -> Option<(Promotion, Happened<KeyPhaseChanged>)>
     where
@@ -1086,6 +1123,7 @@ impl<B: CryptoBackend, I: Copy, V: VersionProtection<B>, K> OneRttKeys<B, I, V, 
     }
 
     /// Initiate a key update for a single-path key.
+    #[cfg(test)]
     #[must_use = "what happened is to be published in the lend"]
     pub(crate) fn initiate_update(&mut self) -> Option<Happened<KeyPhaseChanged>>
     where

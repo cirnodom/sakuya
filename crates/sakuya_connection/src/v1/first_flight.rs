@@ -54,6 +54,7 @@ use kasen_handshake::{
 use nitori_call::{LentCall, Receiver};
 use sakuya_datagram_routing_v1::claim::queue::TakenDatagramDeliveries;
 use sakuya_link::{ArrivalFacts, CopiedPayload, Link, MIN_DATAGRAM_SIZE, ReceivedDatagram};
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::{
     ack_obligation::AckObligation,
     receive_journals::{MaxAckRanges, ReceiveJournals},
@@ -64,7 +65,9 @@ use sakuya_wire_v1::connection_id::{ConnectionId, ConnectionIdLength};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     frame::{FrameRun, set::FrameSet},
-    header::{LongPacketType, TypeFields, V1, codec::read_long_header_identity},
+    header::{
+        LongPacketType, TypeFields, V1, VersionRecognizer, codec::read_long_header_identity_for,
+    },
     packet_number::{PacketNumber, PacketNumberLength},
     protected_packet::{IntoPacketsError, Packet, PacketCursor, ProtectedPacket},
 };
@@ -99,23 +102,23 @@ type HandoffOf<T> = <<T as crate::v1::MakerChoices>::Receiver as LogicalPathData
 >>::Handoff;
 
 /// An input held for a logical path of the choices `T`.
-type HeldInputOf<T> = HeldInput<<T as ConnectionChoices>::Link, HandoffOf<T>>;
+type HeldInputOf<T, V = V1> = HeldInput<<T as ConnectionChoices>::Link, HandoffOf<T>, V>;
 
 /// The first flight a connection of the choices `T` is given when it is
 /// made.
 // given once, by value, when the connection is made: boxing what was read
 // would allocate for nothing
 #[allow(clippy::large_enum_variant)]
-pub enum FirstFlight<T: Choices> {
+pub enum FirstFlight<T: Choices, V: VersionProtection<T::Crypto> = V1> {
     /// The first datagrams, not read yet: the first logical path receives
     /// them first, in this order. A client, which has no first flight to
     /// receive, gives none.
     Datagrams(Vec<DatagramOf<T::Link>>),
     /// What reading the first datagrams before deciding left.
-    Read(FirstFlightReadState<T>),
+    Read(FirstFlightReadState<T, V>),
 }
 
-impl<T: Choices> FirstFlight<T> {
+impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlight<T, V> {
     /// The CRYPTO receiver the first flight was read into, the first time
     /// it is asked for; `None` afterwards, and when it was not read.
     pub(super) fn take_crypto_receiver(
@@ -129,7 +132,7 @@ impl<T: Choices> FirstFlight<T> {
 
     /// The Initial keys the first flight was read with, the first time they
     /// are asked for; `None` afterwards, and when it was not read.
-    pub(super) fn take_initial_keys(&mut self) -> Option<InitialKeys<T::Crypto>> {
+    pub(super) fn take_initial_keys(&mut self) -> Option<InitialKeys<T::Crypto, V>> {
         match self {
             Self::Datagrams(_) => None,
             Self::Read(state) => state.keys.take(),
@@ -141,7 +144,7 @@ impl<T: Choices> FirstFlight<T> {
     /// read yet are cut with `dcid_len` as the length of a short header's
     /// Destination Connection ID. The first ClientHello stays, for the
     /// advancing call.
-    pub(super) fn take_start(&mut self, dcid_len: ConnectionIdLength) -> FirstFlightStart<T> {
+    pub(super) fn take_start(&mut self, dcid_len: ConnectionIdLength) -> FirstFlightStart<T, V> {
         match self {
             Self::Datagrams(datagrams) => FirstFlightStart {
                 datagrams: mem::take(datagrams),
@@ -165,7 +168,7 @@ impl<T: Choices> FirstFlight<T> {
     }
 }
 
-impl<T: Choices> fmt::Debug for FirstFlight<T> {
+impl<T: Choices, V: VersionProtection<T::Crypto>> fmt::Debug for FirstFlight<T, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Datagrams(datagrams) => f
@@ -186,12 +189,12 @@ impl<T: Choices> fmt::Debug for FirstFlight<T> {
 /// the bytes the first datagrams held in all, the 0-RTT packets held until
 /// the handshake decides on them, and the first ClientHello once it was
 /// read.
-pub struct FirstFlightReadState<T: Choices> {
+pub struct FirstFlightReadState<T: Choices, V: VersionProtection<T::Crypto> = V1> {
     // each is taken once while the connection node is built; until then
     // all are there
     crypto: Option<CryptoReceiver<CryptoReceiveBufferOf<T>>>,
-    keys: Option<InitialKeys<T::Crypto>>,
-    start: FirstFlightStart<T>,
+    keys: Option<InitialKeys<T::Crypto, V>>,
+    start: FirstFlightStart<T, V>,
     max_ack_ranges: MaxAckRanges,
     max_held_inputs: usize,
     max_held_input_bytes: usize,
@@ -204,7 +207,7 @@ pub struct FirstFlightReadState<T: Choices> {
     attempt: Option<(LinkIdOf<T>, ConnectionId)>,
 }
 
-impl<T, Tls, Ti> FirstFlightReadState<T>
+impl<T, Tls, Ti> FirstFlightReadState<T, V1>
 where
     T: Choices<Side = Server<Tls, Ti>>,
     Server<Tls, Ti>: Side,
@@ -226,7 +229,36 @@ where
         max_held_inputs: usize,
         max_held_input_bytes: usize,
     ) -> Self {
-        let keys = initial_keys_for::<T, V1>(V1, crypto, client_dcid);
+        Self::new_for(
+            V1,
+            crypto,
+            client_dcid,
+            capacities,
+            max_ack_ranges,
+            max_held_inputs,
+            max_held_input_bytes,
+        )
+    }
+}
+
+impl<T, Tls, Ti, V> FirstFlightReadState<T, V>
+where
+    T: Choices<Side = Server<Tls, Ti>>,
+    Server<Tls, Ti>: Side,
+    V: VersionProtection<T::Crypto>,
+{
+    /// Nothing read yet from a first flight of QUIC version `version` sent
+    /// to `client_dcid`.
+    pub fn new_for(
+        version: V,
+        crypto: &T::Crypto,
+        client_dcid: &ConnectionId,
+        capacities: &CryptoReceiveCapacities,
+        max_ack_ranges: MaxAckRanges,
+        max_held_inputs: usize,
+        max_held_input_bytes: usize,
+    ) -> Self {
+        let keys = initial_keys_for::<T, V>(version, crypto, client_dcid);
         Self {
             crypto: Some(CryptoReceiver::new(capacities)),
             keys: Some(keys),
@@ -250,9 +282,14 @@ where
     pub fn keep_layout(&mut self) {
         self.layout.get_or_insert_with(FirstFlightLayout::default);
     }
+
+    /// Take the pre-read Initial keys out of this state.
+    pub fn take_initial_keys(&mut self) -> Option<InitialKeys<T::Crypto, V>> {
+        self.keys.take()
+    }
 }
 
-impl<T: Choices> FirstFlightReadState<T> {
+impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlightReadState<T, V> {
     /// The first ClientHello, once it was read.
     pub fn first_client_hello(&self) -> Option<&FirstClientHello> {
         self.start.first.as_ref()
@@ -281,14 +318,14 @@ impl<T: Choices> FirstFlightReadState<T> {
         self,
     ) -> (
         Option<FirstClientHello>,
-        Vec<HeldInputOf<T>>,
+        Vec<HeldInputOf<T, V>>,
         Option<FirstFlightLayout>,
     ) {
         (self.start.first, self.start.held, self.layout)
     }
 }
 
-impl<T: Choices> fmt::Debug for FirstFlightReadState<T> {
+impl<T: Choices, V: VersionProtection<T::Crypto>> fmt::Debug for FirstFlightReadState<T, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FirstFlightReadState")
             .field("received_bytes", &self.start.received_bytes)
@@ -409,10 +446,10 @@ impl InitialPacketLayout {
 /// where the piece says so. The first ClientHello is not here: the
 /// advancing call takes it from what the connection was made with when it
 /// starts.
-pub struct FirstFlightStart<T: Choices> {
+pub struct FirstFlightStart<T: Choices, V: VersionProtection<T::Crypto> = V1> {
     datagrams: Vec<DatagramOf<T::Link>>,
     dcid_len: ConnectionIdLength,
-    held: Vec<HeldInputOf<T>>,
+    held: Vec<HeldInputOf<T, V>>,
     journals: Option<ReceiveJournals<InstantOf<T>>>,
     ack: Option<AckObligationOf<T>>,
     received_bytes: usize,
@@ -441,7 +478,7 @@ pub(super) struct FirstFlightPacket<I> {
     pub(super) wire_len: usize,
 }
 
-impl<T: Choices> FirstFlightStart<T> {
+impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlightStart<T, V> {
     /// Nothing given; datagrams would be cut with `dcid_len`.
     fn empty(dcid_len: ConnectionIdLength) -> Self {
         Self {
@@ -482,7 +519,7 @@ impl<T: Choices> FirstFlightStart<T> {
     /// The inputs held for the first logical path while the first flight
     /// was read, in the order of arrival, the first time they are asked
     /// for; empty afterwards, and when it was not read.
-    pub fn take_held(&mut self) -> Vec<HeldInputOf<T>> {
+    pub fn take_held(&mut self) -> Vec<HeldInputOf<T, V>> {
         mem::take(&mut self.held)
     }
 
@@ -515,7 +552,7 @@ impl<T: Choices> FirstFlightStart<T> {
     }
 }
 
-impl<T: Choices> fmt::Debug for FirstFlightStart<T> {
+impl<T: Choices, V: VersionProtection<T::Crypto>> fmt::Debug for FirstFlightStart<T, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FirstFlightStart")
             .field("datagrams", &self.datagrams.len())
@@ -566,7 +603,7 @@ impl<T: Choices> fmt::Debug for FirstFlightStart<T> {
 /// [`ReadFirstFlightError`], as its variants document. The rest of the
 /// datagram is not read; `state` holds what was read before.
 pub async fn read_first_flight<T, L, Ie, Iv, Tls, Ti>(
-    state: &mut FirstFlightReadState<T>,
+    state: &mut FirstFlightReadState<T, V1>,
     taken: impl IntoIterator<Item = DatagramOf<T::Link>>,
     receiver: &mut T::Receiver,
     limits: MessageLimits,
@@ -578,10 +615,41 @@ where
     <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
     for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
 {
+    read_first_flight_for::<T, L, Ie, Iv, Tls, Ti, V1, V1>(state, V1, taken, receiver, limits).await
+}
+
+/// Read the first flight using `recognizer` for long headers and `V` for
+/// Initial packet protection.
+///
+/// # Errors
+///
+/// [`ReadFirstFlightError`], as documented on [`read_first_flight`].
+pub async fn read_first_flight_for<T, L, Ie, Iv, Tls, Ti, V, R>(
+    state: &mut FirstFlightReadState<T, V>,
+    recognizer: R,
+    taken: impl IntoIterator<Item = DatagramOf<T::Link>>,
+    receiver: &mut T::Receiver,
+    limits: MessageLimits,
+) -> Result<(), ReadFirstFlightError<ConnectionErrorOf<L>>>
+where
+    T: Choices<Side = Server<Tls, Ti>>,
+    CryptoReceiveBufferOf<T>: Unpin,
+    L: FrameFieldsErrors<L> + StreamResetsOf,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
+    for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
+    V: VersionProtection<T::Crypto>,
+    R: VersionRecognizer<Version = V> + Copy,
+{
     for datagram in taken {
         let dcid_len = state.start.dcid_len;
         let (mut payload, arrival) = datagram.into_parts();
-        receive_datagram::<T, L, Ie, Iv, Tls, Ti>(state, &mut payload, &arrival, dcid_len)?;
+        receive_datagram::<T, L, Ie, Iv, Tls, Ti, V, R>(
+            state,
+            recognizer,
+            &mut payload,
+            &arrival,
+            dcid_len,
+        )?;
     }
     let mut reading = pin!(
         LentCall::<CryptoReceiver<CryptoReceiveBufferOf<T>>, _>::new(ReadFirstClientHello::new(
@@ -628,14 +696,20 @@ where
             // invariant: the records taken out are not all read, or were
             // just taken out of a ready receive area, which holds one
             let delivery = taken.front().expect("a record taken out is there");
-            let ours = of_attempt::<T>(&state.attempt, delivery.bytes(), delivery.arrival().link());
+            let ours = of_attempt::<T, _>(
+                &state.attempt,
+                delivery.bytes(),
+                delivery.arrival().link(),
+                &recognizer,
+            );
             // a datagram of the attempt is claimed and read in its record,
             // in place
             let received = if ours {
                 let dcid_len = short_dcid_len(delivery.route_match());
                 let arrival = delivery.arrival().clone();
-                receive_datagram::<T, L, Ie, Iv, Tls, Ti>(
+                receive_datagram::<T, L, Ie, Iv, Tls, Ti, V, R>(
                     state,
+                    recognizer,
                     delivery.claim(),
                     &arrival,
                     dcid_len,
@@ -676,8 +750,9 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> Drop for PutBackOnDrop<'_, Lk
 /// Receive the datagram `bytes`, which arrived as `arrival` says, into
 /// `state`, as [`read_first_flight`] says, in place, cutting it with
 /// `dcid_len` as the length of a short header's Destination Connection ID.
-fn receive_datagram<T, L, Ie, Iv, Tls, Ti>(
-    state: &mut FirstFlightReadState<T>,
+fn receive_datagram<T, L, Ie, Iv, Tls, Ti, V, R>(
+    state: &mut FirstFlightReadState<T, V>,
+    recognizer: R,
     bytes: &mut [u8],
     arrival: &ArrivalFacts<T::Link>,
     dcid_len: ConnectionIdLength,
@@ -687,15 +762,17 @@ where
     L: FrameFieldsErrors<L> + StreamResetsOf,
     <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
     for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
+    V: VersionProtection<T::Crypto>,
+    R: VersionRecognizer<Version = V> + Copy,
 {
-    if !of_attempt::<T>(&state.attempt, bytes, arrival.link()) {
+    if !of_attempt::<T, _>(&state.attempt, bytes, arrival.link(), &recognizer) {
         return Ok(());
     }
     if state.attempt.is_none() {
         // invariant: `of_attempt` holds only for a first packet with a
         // Source Connection ID to read
-        let scid =
-            first_packet_scid(bytes).expect("a datagram of the attempt has a Source Connection ID");
+        let scid = first_packet_scid(bytes, &recognizer)
+            .expect("a datagram of the attempt has a Source Connection ID");
         state.attempt = Some((arrival.link().id().clone(), scid));
     }
     let size = bytes.len();
@@ -709,7 +786,7 @@ where
     // a server takes no Initial packet from a datagram too short to have
     // carried a client's first flight (RFC 9000 §14.1)
     let initial_allowed = size >= MIN_DATAGRAM_SIZE;
-    let mut cursor = PacketCursor::new(dcid_len);
+    let mut cursor = PacketCursor::with_versions(dcid_len, recognizer);
     while let Some(packet) = cursor.next_packet(bytes) {
         let packet = match packet {
             Ok(Packet::Protected(packet)) => packet,
@@ -721,7 +798,7 @@ where
         };
         match packet.level() {
             EncryptionLevel::Initial if initial_allowed => {
-                receive_initial::<T, L, Ie, Iv, _, Tls, Ti>(
+                receive_initial::<T, L, Ie, Iv, _, Tls, Ti, V>(
                     state,
                     packet,
                     arrival.at(),
@@ -758,15 +835,16 @@ where
 }
 
 /// Whether the datagram `bytes`, arrived over `link`, belongs to `attempt`:
-/// its first packet is a version 1 Initial or 0-RTT packet, over the
+/// its first packet is a recognized Initial or 0-RTT packet, over the
 /// attempt's link and from its Source Connection ID, or of any link and
 /// Source Connection ID before the first datagram was read.
-fn of_attempt<T: Choices>(
+fn of_attempt<T: Choices, R: VersionRecognizer>(
     attempt: &Option<(LinkIdOf<T>, ConnectionId)>,
     bytes: &[u8],
     link: &T::Link,
+    recognizer: &R,
 ) -> bool {
-    let Some(scid) = first_packet_scid(bytes) else {
+    let Some(scid) = first_packet_scid(bytes, recognizer) else {
         return false;
     };
     match attempt {
@@ -776,9 +854,9 @@ fn of_attempt<T: Choices>(
 }
 
 /// The Source Connection ID of the first packet of a datagram, `bytes`,
-/// when that is a version 1 Initial or 0-RTT packet.
-fn first_packet_scid(bytes: &[u8]) -> Option<ConnectionId> {
-    let identity = read_long_header_identity(bytes)?;
+/// when that is a recognized Initial or 0-RTT packet.
+fn first_packet_scid<R: VersionRecognizer>(bytes: &[u8], recognizer: &R) -> Option<ConnectionId> {
+    let identity = read_long_header_identity_for(bytes, recognizer)?;
     matches!(
         identity.packet_type(),
         LongPacketType::Initial | LongPacketType::ZeroRtt
@@ -788,9 +866,9 @@ fn first_packet_scid(bytes: &[u8]) -> Option<ConnectionId> {
 
 /// Receive the Initial packet `packet`, arrived at `at` with `ecn`, into
 /// `state`, as [`read_first_flight`] says.
-fn receive_initial<T, L, Ie, Iv, P, Tls, Ti>(
-    state: &mut FirstFlightReadState<T>,
-    packet: ProtectedPacket<P>,
+fn receive_initial<T, L, Ie, Iv, P, Tls, Ti, V>(
+    state: &mut FirstFlightReadState<T, V>,
+    packet: ProtectedPacket<P, V>,
     at: InstantOf<T>,
     ecn: Option<sakuya_link::EcnCodepoint>,
 ) -> Result<(), ReadFirstFlightError<ConnectionErrorOf<L>>>
@@ -800,6 +878,7 @@ where
     L: FrameFieldsErrors<L> + StreamResetsOf,
     <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
     for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
+    V: VersionProtection<T::Crypto>,
 {
     let level = EncryptionLevel::Initial;
     // invariant: the keys and the space's journals and obligation are

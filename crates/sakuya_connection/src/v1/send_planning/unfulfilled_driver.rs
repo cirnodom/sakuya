@@ -18,10 +18,10 @@ use sakuya_wire::parts::{Alternative, get};
 
 use crate::{
     error::ConnectionErrorsOf,
-    part::PartPosition,
+    part::BasePartIndex,
     send_strategy::{SendIntentsOf, SendStrategyTypes},
     v1::{
-        Choices, CloseCauseOf, Part, SendParametersOf, StreamSetFamilyOf,
+        Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
         component_events::SendIntentsChanged,
         confirmation::HandshakeConfirmation,
         send::{SendIntents, SendTypes},
@@ -103,8 +103,7 @@ where
     P: ConnectionErrorsOf
         + StreamResetsOf
         + StreamSetPositions
-        + PartPosition<Part>
-        + SendIntentsOf<SendIntents: Alternative<SendIntents, <P as PartPosition<Part>>::Index>>
+        + SendIntentsOf<SendIntents: Alternative<SendIntents, BasePartIndex>>
         + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
@@ -118,8 +117,7 @@ where
 {
     fn each_run<I: Pos>(needs: View<'_, Self::Needs, I>, intent: &mut &P::SendIntents) {
         // The other v1 frame sources have no unfulfilled-intent work.
-        let Some(Sum4::Next(Sum7::V1(stream))) =
-            get::<SendIntents, <P as PartPosition<Part>>::Index, _>(*intent)
+        let Some(Sum4::Next(Sum7::V1(stream))) = get::<SendIntents, BasePartIndex, _>(*intent)
         else {
             return;
         };

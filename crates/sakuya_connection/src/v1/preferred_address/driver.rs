@@ -25,7 +25,7 @@ use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     error::ConnectionErrorsOf,
     kind::{self, ConnectionPriority, ConnectionRequest, LinkPathStart},
-    part::{DriverPart, TransportParameterPosition},
+    part::{BaseTransportParameterPosition, DriverPart},
     role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
@@ -161,7 +161,7 @@ impl<T: Choices, P: LogicalPathKeys + 'static> Reaction<NodeStarted<kind::LinkPa
     }
 }
 
-type PreferredAddressSlot<P> = <P as TransportParameterPosition<Part, PreferredAddress>>::Index;
+type PreferredAddressSlot<P> = <P as BaseTransportParameterPosition<PreferredAddress>>::Index;
 
 /// Migrate a logical path using its concrete side state.
 #[doc(hidden)]
@@ -184,7 +184,7 @@ macro_rules! preferred_address_needs {
                 + LogicalPathKeys
                 + PartStarts<T, P>
                 + ParametersOf<TransportParameterSpace>
-                + TransportParameterPosition<Part, PreferredAddress>
+                + BaseTransportParameterPosition<PreferredAddress>
                 + 'static,
             TransportParameterSlots<P>: Lookup<Option<PreferredAddress>, PreferredAddressSlot<P>> + 'static,
             O: OwnLinkConnector<T::Link> + 'static,
@@ -229,7 +229,7 @@ where
         + LogicalPathKeys
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
-        + TransportParameterPosition<Part, PreferredAddress>
+        + BaseTransportParameterPosition<PreferredAddress>
         + 'static,
     TransportParameterSlots<P>: Lookup<Option<PreferredAddress>, PreferredAddressSlot<P>> + 'static,
     O: OwnLinkConnector<T::Link> + 'static,
@@ -252,7 +252,7 @@ where
         + LogicalPathKeys
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
-        + TransportParameterPosition<Part, PreferredAddress>
+        + BaseTransportParameterPosition<PreferredAddress>
         + 'static,
     TransportParameterSlots<P>: Lookup<Option<PreferredAddress>, PreferredAddressSlot<P>> + 'static,
     O: OwnLinkConnector<T::Link> + 'static,

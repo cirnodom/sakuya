@@ -26,7 +26,7 @@ use crate::{
         driver::{FrameWriteEvent, FrameWriters, PacketForFrameSource},
     },
     kind::ConnectionPriority,
-    part::position::PartPosition,
+    part::BasePartIndex,
     role::LinkPathRole,
     v1::{
         Choices, CloseCauseOf, Part, SendParametersOf, Side, StreamSetFamilyOf,
@@ -83,6 +83,24 @@ pub struct ExtensionFrameWriterBranch<B, Index>(PhantomData<fn() -> (B, Index)>)
 
 impl<B: BranchOwner, Index> BranchOwner for ExtensionFrameWriterBranch<B, Index> {
     type Part = B::Part;
+}
+
+/// Adapts v1's frame writer branch to the composition's base protocol part.
+#[doc(hidden)]
+pub struct BaseFrameWriterBranch<B, Root>(PhantomData<fn() -> (B, Root)>);
+
+impl<B, Root> BranchOwner for BaseFrameWriterBranch<B, Root> {
+    type Part = Root;
+}
+
+impl<Loan, Item, Packet, Output, B, Root> DispatchBranch<Loan, Item, Packet, Output>
+    for BaseFrameWriterBranch<B, Root>
+where
+    B: DispatchBranch<Loan, Item, Packet, Output>,
+{
+    fn run(loan: &mut Loan, item: Item, packet: Packet) -> Output {
+        B::run(loan, item, packet)
+    }
 }
 
 impl<'loan, T, P, E, B, Index, Slot, Item, Packet, Output>
@@ -303,7 +321,7 @@ type PmtuProbe = Next<Next<In<4>>>;
 type Challenge = Next<Next<In<5>>>;
 type NewToken = Next<Next<In<6>>>;
 
-type Slot<P, F> = (<P as PartPosition<Part>>::Index, F);
+type Slot<F> = (BasePartIndex, F);
 
 impl<'a, T, P, W, Position>
     DispatchRun<
@@ -314,7 +332,7 @@ impl<'a, T, P, W, Position>
     > for WriteV1Frames<T, P>
 where
     T: Choices<Clock: 'static, Crypto: Random>,
-    P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + PartPosition<Part> + 'static,
+    P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
@@ -326,25 +344,25 @@ where
         > + 'static,
     W: PacketWriting,
     Position: PacketPosition,
-    SummaryOf<W>: InjectSummary<AckSummary<InstantOf<T>>, Slot<P, Ack>>
-        + InjectSummary<ProbePingSummary, Slot<P, ProbePing>>
-        + InjectSummary<RetireConnectionIdSummary, Slot<P, RetireConnectionId>>
-        + InjectSummary<HandshakeDoneSummary, Slot<P, HandshakeDone>>
-        + InjectSummary<CryptoSummary, Slot<P, CryptoFrame>>
-        + InjectSummary<StreamSummary, Slot<P, Stream>>
-        + InjectSummary<ResetStreamSummary, Slot<P, ResetStream>>
-        + InjectSummary<StopSendingSummary, Slot<P, StopSending>>
-        + InjectSummary<MaxDataSummary, Slot<P, MaxData>>
-        + InjectSummary<MaxStreamDataSummary, Slot<P, MaxStreamData>>
-        + InjectSummary<MaxStreamsSummary, Slot<P, MaxStreams>>
-        + InjectSummary<DataBlockedSummary, Slot<P, DataBlocked>>
-        + InjectSummary<StreamDataBlockedSummary, Slot<P, StreamDataBlocked>>
-        + InjectSummary<StreamsBlockedSummary, Slot<P, StreamsBlocked>>
-        + InjectSummary<NewConnectionIdSummary, Slot<P, NewConnectionId>>
-        + InjectSummary<PathResponseSummary, Slot<P, Response>>
-        + InjectSummary<PmtuProbeSummary, Slot<P, PmtuProbe>>
-        + InjectSummary<PathChallengeSummary, Slot<P, Challenge>>
-        + InjectSummary<NewTokenSummary, Slot<P, NewToken>>,
+    SummaryOf<W>: InjectSummary<AckSummary<InstantOf<T>>, Slot<Ack>>
+        + InjectSummary<ProbePingSummary, Slot<ProbePing>>
+        + InjectSummary<RetireConnectionIdSummary, Slot<RetireConnectionId>>
+        + InjectSummary<HandshakeDoneSummary, Slot<HandshakeDone>>
+        + InjectSummary<CryptoSummary, Slot<CryptoFrame>>
+        + InjectSummary<StreamSummary, Slot<Stream>>
+        + InjectSummary<ResetStreamSummary, Slot<ResetStream>>
+        + InjectSummary<StopSendingSummary, Slot<StopSending>>
+        + InjectSummary<MaxDataSummary, Slot<MaxData>>
+        + InjectSummary<MaxStreamDataSummary, Slot<MaxStreamData>>
+        + InjectSummary<MaxStreamsSummary, Slot<MaxStreams>>
+        + InjectSummary<DataBlockedSummary, Slot<DataBlocked>>
+        + InjectSummary<StreamDataBlockedSummary, Slot<StreamDataBlocked>>
+        + InjectSummary<StreamsBlockedSummary, Slot<StreamsBlocked>>
+        + InjectSummary<NewConnectionIdSummary, Slot<NewConnectionId>>
+        + InjectSummary<PathResponseSummary, Slot<Response>>
+        + InjectSummary<PmtuProbeSummary, Slot<PmtuProbe>>
+        + InjectSummary<PathChallengeSummary, Slot<Challenge>>
+        + InjectSummary<NewTokenSummary, Slot<NewToken>>,
 {
     fn dispatch_run<I: Pos>(
         list_pat![
@@ -368,7 +386,7 @@ where
         macro_rules! stream {
             ($kind:ty, $frame:ty, $item:expr) => {{
                 match streams.iter_mut().next() {
-                    Some((_, set)) => supply_stream_frame::<T, P, $kind, _, _, Slot<P, $frame>>(
+                    Some((_, set)) => supply_stream_frame::<T, P, $kind, _, _, Slot<$frame>>(
                         set.streams_mut(),
                         publisher.publisher_mut(),
                         $item,
@@ -380,19 +398,19 @@ where
         }
         match item {
             Sum6::V0(never) => match never {},
-            Sum6::V1(space) => supply_ack::<T, W, Position, Slot<P, Ack>>(ack, space, packet),
-            Sum6::V2(space) => packet.supply::<_, Slot<P, ProbePing>>(probe_pings, space),
-            Sum6::V3(sequence) => packet.supply_reporting::<_, Slot<P, RetireConnectionId>>(
+            Sum6::V1(space) => supply_ack::<T, W, Position, Slot<Ack>>(ack, space, packet),
+            Sum6::V2(space) => packet.supply::<_, Slot<ProbePing>>(probe_pings, space),
+            Sum6::V3(sequence) => packet.supply_reporting::<_, Slot<RetireConnectionId>>(
                 ids.destination_mut(),
                 sequence,
                 FrameWriteEvent::RetireConnectionId,
             ),
-            Sum6::V4(()) => packet.supply_reporting::<_, Slot<P, HandshakeDone>>(
+            Sum6::V4(()) => packet.supply_reporting::<_, Slot<HandshakeDone>>(
                 own,
                 (),
                 FrameWriteEvent::HandshakeDone,
             ),
-            Sum6::V5(level) => packet.supply::<_, Slot<P, CryptoFrame>>(crypto, level),
+            Sum6::V5(level) => packet.supply::<_, Slot<CryptoFrame>>(crypto, level),
             Sum6::Next(Sum7::V0(item)) => stream!(StreamFrames, Stream, item),
             Sum6::Next(Sum7::V1(item)) => stream!(ResetStreamFrames, ResetStream, item),
             Sum6::Next(Sum7::V2(item)) => stream!(StopSendingFrames, StopSending, item),
@@ -413,30 +431,30 @@ where
                 stream!(StreamsBlockedFrames, StreamsBlocked, item)
             }
             Sum6::Next(Sum7::Next(Sum7::V2(sequence))) => packet
-                .supply_reporting::<_, Slot<P, NewConnectionId>>(
+                .supply_reporting::<_, Slot<NewConnectionId>>(
                     ids.local_strategy_mut(),
                     sequence,
                     FrameWriteEvent::NewConnectionId,
                 ),
-            Sum6::Next(Sum7::Next(Sum7::V3(data))) => packet
-                .supply_reporting::<_, Slot<P, Response>>(
-                    &mut PathResponseSource::new(response, *role == LinkPathRole::Active),
-                    data,
-                    FrameWriteEvent::PathResponse,
-                ),
+            Sum6::Next(Sum7::Next(Sum7::V3(data))) => packet.supply_reporting::<_, Slot<Response>>(
+                &mut PathResponseSource::new(response, *role == LinkPathRole::Active),
+                data,
+                FrameWriteEvent::PathResponse,
+            ),
             Sum6::Next(Sum7::Next(Sum7::V4(size))) => {
-                packet.supply::<_, Slot<P, PmtuProbe>>(pmtu_probe, size)
+                packet.supply::<_, Slot<PmtuProbe>>(pmtu_probe, size)
             }
             Sum6::Next(Sum7::Next(Sum7::V5(()))) => {
                 let data = protection.0.random::<PATH_DATA_LEN>().ok();
-                packet.supply_reporting::<_, Slot<P, Challenge>>(
+                packet.supply_reporting::<_, Slot<Challenge>>(
                     &mut PathChallengeSource::new(validation, data),
                     (),
                     FrameWriteEvent::PathChallenge,
                 )
             }
-            Sum6::Next(Sum7::Next(Sum7::V6(()))) => packet
-                .supply_reporting::<_, Slot<P, NewToken>>(tokens, (), FrameWriteEvent::NewToken),
+            Sum6::Next(Sum7::Next(Sum7::V6(()))) => {
+                packet.supply_reporting::<_, Slot<NewToken>>(tokens, (), FrameWriteEvent::NewToken)
+            }
             Sum6::Next(Sum7::Next(Sum7::Next(never))) => match never {},
         }
     }

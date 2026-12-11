@@ -25,12 +25,13 @@ use crate::{
         SettlingProbePacket, ZeroRttPacket,
         driver::{FrameWriteEvent, FrameWriteEvents, FrameWritePlans, FrameWriteRecorder},
     },
+    protocol::{OneRttKeyOf, ProtocolList, VersionOf},
     role::LinkPathRole,
     send_strategy::{
         DatagramFillPlan, DatagramLimits, FrameSourceSet, LinkPathRoleKind, PacketOverheads,
         SendIntentsOf,
     },
-    share::LogicalPathKeys,
+    share::{LogicalPathKeys, PathKey},
     v1::{
         Choices, EventsOf, Side,
         amplification::{AddressValidation, AntiAmplification},
@@ -43,6 +44,7 @@ use crate::{
         crypto::send::CryptoSender,
         datagram_batch::{DatagramWriter, UnchargedCongestion},
         events::{ConnectionEventSink, ConnectionEvents, PacketEvents},
+        keys::OneRttProtection,
         link::LinkFacts,
         path_validation::PathValidationOf,
         pmtu_probe::PendingPmtuProbe,
@@ -157,8 +159,12 @@ pub fn clear_repeats<T: Choices>(crypto: &mut CryptoSender<CryptoSendBufferOf<T>
     crypto.clear_repeats();
 }
 
-pub struct FillDatagramNeeds<'a, T: Choices, P: LogicalPathKeys + FeedbackSummariesOf>
-where
+pub struct FillDatagramNeeds<
+    'a,
+    T: Choices,
+    P: ProtocolList + LogicalPathKeys + FeedbackSummariesOf,
+> where
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     FeedbackSummaryOf<T, P>: 'static,
 {
     pub state: View<'a, PacketStateNeeds<T, P>, EmptyPos>,
@@ -191,7 +197,14 @@ pub fn fill_datagram<T, P, Q, Plan, S, Padding>(
 ) -> Option<FilledDatagram<T>>
 where
     T: Choices,
-    P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + SendIntentsOf + 'static,
+    P: ProtocolList
+        + LogicalPathKeys
+        + FeedbackSummariesOf
+        + ConnectionErrorsOf
+        + SendIntentsOf
+        + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     P::SendIntents: 'static,
     S: 'static,
     <T::Side as Side>::Own: Numbered,
@@ -599,7 +612,9 @@ fn seal<T, P, C, O, Plan, Writers, Padding>(
 ) -> SealResult
 where
     T: Choices,
-    P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + SendIntentsOf,
+    P: ProtocolList + LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + SendIntentsOf,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     P::SendIntents: 'static,
     C: CongestionController<InstantOf<T>> + Pacer<InstantOf<T>>,
     O: crate::v1::events::SealObserver,

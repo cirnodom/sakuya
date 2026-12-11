@@ -3,7 +3,9 @@
 //! version 1's arguments of the connection node hold them
 //! ([`ConnectionArgs::state`](super::ConnectionArgs::state)).
 
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
+use sakuya_wire_v1::header::V1;
 
 use super::{
     aead_usage::KeyUpdateThreshold,
@@ -74,9 +76,9 @@ pub struct StateConnectionConfig<T: StateChoices, L: LogicalPathKeys> {
 }
 
 /// What the state components take once when the connection is built.
-pub struct StateConnectionStart<T: StateChoices> {
+pub struct StateConnectionStart<T: StateChoices, V: VersionProtection<T::Crypto> = V1> {
     /// The Initial keys, when the first flight was read before accepting.
-    pub initial_keys: Option<InitialKeys<T::Crypto>>,
+    pub initial_keys: Option<InitialKeys<T::Crypto, V>>,
     /// The CRYPTO receiver with what was read before accepting.
     pub crypto_receiver: Option<CryptoReceiver<CryptoReceiveBufferOf<T>>>,
     /// The local ID issuer with the first connection ID's routing registration.

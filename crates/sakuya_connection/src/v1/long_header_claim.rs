@@ -24,7 +24,33 @@
 
 use sakuya_wire::header::codec::read_long_header;
 use sakuya_wire_v1::connection_id::ConnectionId;
-use sakuya_wire_v1::{header::VERSION, role::Role};
+use sakuya_wire_v1::{
+    header::{V1, VersionRecognizer},
+    role::Role,
+};
+
+/// Whether `datagram`, whose first packet has a long header, belongs to a
+/// connection of `role` whose peer chose `peer_handshake` for the
+/// handshake, `None` while no packet from the peer opened, recognizing versions
+/// with `recognizer`.
+pub fn long_header_belongs_for<R: VersionRecognizer>(
+    datagram: &[u8],
+    peer_handshake: Option<&ConnectionId>,
+    role: Role,
+    recognizer: &R,
+) -> bool {
+    let mut input = datagram;
+    let Ok(header) = read_long_header(&mut input) else {
+        return false;
+    };
+    if recognizer.recognize(header.version()).is_none() {
+        return false;
+    }
+    match peer_handshake {
+        Some(peer) => header.scid().as_bytes() == peer.as_bytes(),
+        None => role == Role::Client,
+    }
+}
 
 /// Whether `datagram`, whose first packet has a long header, belongs to a
 /// connection of `role` whose peer chose `peer_handshake` for the
@@ -34,17 +60,7 @@ pub fn long_header_belongs(
     peer_handshake: Option<&ConnectionId>,
     role: Role,
 ) -> bool {
-    let mut input = datagram;
-    let Ok(header) = read_long_header(&mut input) else {
-        return false;
-    };
-    if header.version() != VERSION {
-        return false;
-    }
-    match peer_handshake {
-        Some(peer) => header.scid().as_bytes() == peer.as_bytes(),
-        None => role == Role::Client,
-    }
+    long_header_belongs_for(datagram, peer_handshake, role, &V1)
 }
 
 #[cfg(test)]

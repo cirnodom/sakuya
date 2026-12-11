@@ -15,6 +15,7 @@ use nitori_driver::{
 use nitori_driver_timer::TimerTable;
 use nitori_hetero::list::List0;
 use sakuya_link::Link;
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::{
     factory::LendCongestion, loss::LossThresholds, packet_number_space::PacketNumberSpaceKind,
     pto::PtoExpiry,
@@ -24,6 +25,7 @@ use crate::{
     clock::InstantOf,
     kind::{self, ConnectionPriority},
     part::DriverPart,
+    protocol::{ProtocolList, VersionOf},
     role::{LinkPathRole, LinkPathRoleChanged},
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
@@ -107,7 +109,8 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Recover
     for ProbeTimeout<InstantOf<T>>
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + ProtocolList + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -130,7 +133,7 @@ where
                     Ref<RecoveryThresholds>,
                     Ref<HandshakeConfirmation>,
                     Ref<PacketNumbers>,
-                    Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+                    Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
                     Ref<LinkPathRole<InstantOf<T>>>,
                     At<
                         LinkClone<<T as ConnectionChoices>::Link>,
@@ -350,7 +353,7 @@ type DeadlineReads<T, P> = ::nitori_driver::nitori_hetero::List![
     Ref<RecoveryThresholds>,
     Ref<HandshakeConfirmation>,
     Ref<PacketNumbers>,
-    Ref<HandshakeKeys<<T as crate::v1::state_choices::StateMakerChoices>::Crypto>>,
+    Ref<HandshakeKeys<<T as crate::v1::state_choices::StateMakerChoices>::Crypto, VersionOf<P>>>,
     Ref<LinkPathRole<InstantOf<T>>>,
     Ref<AntiAmplification>,
     Ref<LinkFacts>,
@@ -375,7 +378,8 @@ macro_rules! probe_refresh_needs {
         impl<T, P, Q, K> Reaction<ProbeTimeoutInputsChanged> for RefreshProbeTimeout<T, P, Q, K>
         where
             T: Choices<Clock: 'static, Link = K>,
-            P: LogicalPathKeys + 'static,
+            P: LogicalPathKeys + ProtocolList + 'static,
+            VersionOf<P>: VersionProtection<T::Crypto>,
             Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
             K: Link + 'static,
             RecoveryFactoryOf<T, P>: LendCongestion<
@@ -400,7 +404,8 @@ macro_rules! probe_refresh_needs {
             for StartProbeTimeoutWithNeeds<T, P, Q, K>
         where
             T: Choices<Clock: 'static, Link = K>,
-            P: LogicalPathKeys + 'static,
+            P: LogicalPathKeys + ProtocolList + 'static,
+            VersionOf<P>: VersionProtection<T::Crypto>,
             Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
             K: Link + 'static,
             RecoveryFactoryOf<T, P>: LendCongestion<
@@ -436,7 +441,7 @@ probe_refresh_needs! { [
             Ref<RecoveryThresholds>,
             Ref<HandshakeConfirmation>,
             Ref<PacketNumbers>,
-            Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+            Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
             Ref<LinkPathRole<InstantOf<T>>>,
             At<
                 LinkClone<K>,
@@ -450,7 +455,8 @@ fn refresh_with_entry<T, P, Q, K, I: Pos>(
     peer: RecoveryPeerLimits,
 ) where
     T: Choices<Clock: 'static, Link = K>,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + ProtocolList + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
     K: Link + 'static,
     RecoveryFactoryOf<T, P>:
@@ -496,7 +502,8 @@ fn refresh_with_entry<T, P, Q, K, I: Pos>(
 fn refresh<T, P>(view: View<'_, RefreshNeeds<T, P>, EmptyPos>, peer: RecoveryPeerLimits)
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + ProtocolList + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
@@ -511,7 +518,8 @@ fn rearm_probe<T, P>(
     peer: RecoveryPeerLimits,
 ) where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + ProtocolList + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
@@ -550,7 +558,8 @@ fn deadline<T, P>(
 ) -> Option<PtoExpiry<InstantOf<T>>>
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + ProtocolList + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {

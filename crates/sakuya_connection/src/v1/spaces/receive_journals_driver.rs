@@ -6,6 +6,7 @@ use nitori_driver::{
     need::{Mut, Pos, Ref, View},
 };
 use nitori_hetero::list::List0;
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::{
     packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaces},
     receive_journals::{MaxAckRanges, ReceiveJournals},
@@ -15,12 +16,13 @@ use crate::{
     clock::InstantOf,
     kind,
     part::DriverPart,
+    protocol::{InitialKeysOf, ProtocolList, VersionOf},
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
     v1::{
         Choices, DriverConnectionArgs, Part,
         first_flight::FirstFlightStart,
-        keys::{HandshakeKeys, InitialKeys},
+        keys::{HandshakeKeys, InitialKeySlot},
         state_choices::StateMakerChoices,
     },
 };
@@ -80,15 +82,16 @@ impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath
     for PathReceiveJournals<InstantOf<T>>
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + ProtocolList + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
-        Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
-        Mut<FirstFlightStart<T>>
+        Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
+        Mut<FirstFlightStart<T, VersionOf<P>>>
     ];
 
     fn build<I: Pos>(
@@ -116,7 +119,8 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Logical
     for PathReceiveJournals<InstantOf<T>>
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + ProtocolList + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,

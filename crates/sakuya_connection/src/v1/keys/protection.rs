@@ -5,7 +5,10 @@
 //! exclusively for [`SoleLogicalPath`], preventing single-space 1-RTT keys
 //! from being paired with multipath path keys at compile time.
 
-use core::fmt;
+use core::{
+    fmt,
+    ops::{Deref, DerefMut},
+};
 
 use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::AeadAlgorithm;
@@ -14,7 +17,9 @@ use sakuya_packet_protection_v1::{
     packet_key::{OpenPacketError, SealPacketError, SingleSpacePacketKey},
     version::VersionProtection,
 };
-use sakuya_wire_v1::{header::V1, packet_number::PacketNumber};
+use sakuya_wire_v1::{
+    connection_id::ConnectionId, header::V1, packet_number::PacketNumber, role::Role,
+};
 
 use super::{DirectionKeys, InitialKeys};
 use crate::{
@@ -151,12 +156,40 @@ impl OneRttProtectionSpec<SoleLogicalPath> for SingleSpaceOneRttSpec {
 /// Minimal Initial key store interface shared by single-version and
 /// version-negotiating connection states.
 pub trait InitialKeyStore<B: CryptoBackend, V: VersionProtection<B>> {
+    /// The QUIC version of the client's first Initial packet (used for Retry
+    /// integrity and 0-RTT).
+    fn original_version(&self) -> V;
+
+    /// The QUIC version whose Initial keys are currently used to send
+    /// packets, while sending keys remain available.
+    fn current_send_version(&self) -> Option<V> {
+        self.send_keys().map(super::DirectionKeys::version)
+    }
+
     /// The Initial keys to send with, while there are any.
     fn send_keys(&self) -> Option<&DirectionKeys<B, V>>;
 
     /// The Initial keys to receive packets of `version` with, while there are
     /// any.
     fn receive_keys_for(&self, version: V) -> Option<&DirectionKeys<B, V>>;
+
+    /// Whether any Initial receive keys are currently held.
+    fn has_receive_keys(&self) -> bool;
+
+    /// Recompute Initial keys after receiving a Retry packet carrying `new_dcid`.
+    fn on_retry(&mut self, backend: &B, new_dcid: &ConnectionId, role: Role);
+
+    /// Notify the store after the client opens a server Initial packet of
+    /// `version`; returns `true` when sending Initial keys changed.
+    fn on_server_initial_opened(&mut self, _version: V) -> bool {
+        false
+    }
+
+    /// Whether a client accepts Version Negotiation packets in its current
+    /// state.
+    fn accepts_version_negotiation(&self) -> bool {
+        true
+    }
 
     /// Drop the sending half; keys that are already gone stay gone.
     #[must_use = "what happened is to be published in the lend"]
@@ -167,13 +200,25 @@ pub trait InitialKeyStore<B: CryptoBackend, V: VersionProtection<B>> {
     fn discard(&mut self) -> Option<Happened<KeysDiscarded<Initial>>>;
 }
 
-impl<B: CryptoBackend, V: VersionProtection<B>> InitialKeyStore<B, V> for InitialKeys<B, V> {
-    fn send_keys(&self) -> Option<&DirectionKeys<B, V>> {
+impl<B: CryptoBackend> InitialKeyStore<B, V1> for InitialKeys<B, V1> {
+    fn original_version(&self) -> V1 {
+        V1
+    }
+
+    fn send_keys(&self) -> Option<&DirectionKeys<B, V1>> {
         self.send()
     }
 
-    fn receive_keys_for(&self, version: V) -> Option<&DirectionKeys<B, V>> {
+    fn receive_keys_for(&self, version: V1) -> Option<&DirectionKeys<B, V1>> {
         self.receive().filter(|keys| keys.version() == version)
+    }
+
+    fn has_receive_keys(&self) -> bool {
+        self.receive().is_some()
+    }
+
+    fn on_retry(&mut self, backend: &B, new_dcid: &ConnectionId, role: Role) {
+        *self = Self::new_for(V1, backend, new_dcid, role);
     }
 
     fn keep_receive_only(&mut self) -> Option<Happened<KeysDiscarded<Initial>>> {
@@ -182,6 +227,69 @@ impl<B: CryptoBackend, V: VersionProtection<B>> InitialKeyStore<B, V> for Initia
 
     fn discard(&mut self) -> Option<Happened<KeysDiscarded<Initial>>> {
         Self::discard(self)
+    }
+}
+
+/// Connection-level driver component cell holding a protocol's
+/// [`InitialKeyStore`] implementation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialKeySlot<K>(pub K);
+
+impl<K> Deref for InitialKeySlot<K> {
+    type Target = K;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<K> DerefMut for InitialKeySlot<K> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<B: CryptoBackend, V: VersionProtection<B>, K: InitialKeyStore<B, V>> InitialKeyStore<B, V>
+    for InitialKeySlot<K>
+{
+    fn original_version(&self) -> V {
+        self.0.original_version()
+    }
+
+    fn current_send_version(&self) -> Option<V> {
+        self.0.current_send_version()
+    }
+
+    fn send_keys(&self) -> Option<&DirectionKeys<B, V>> {
+        self.0.send_keys()
+    }
+
+    fn receive_keys_for(&self, version: V) -> Option<&DirectionKeys<B, V>> {
+        self.0.receive_keys_for(version)
+    }
+
+    fn has_receive_keys(&self) -> bool {
+        self.0.has_receive_keys()
+    }
+
+    fn on_retry(&mut self, backend: &B, new_dcid: &ConnectionId, role: Role) {
+        self.0.on_retry(backend, new_dcid, role);
+    }
+
+    fn on_server_initial_opened(&mut self, version: V) -> bool {
+        self.0.on_server_initial_opened(version)
+    }
+
+    fn accepts_version_negotiation(&self) -> bool {
+        self.0.accepts_version_negotiation()
+    }
+
+    fn keep_receive_only(&mut self) -> Option<Happened<KeysDiscarded<Initial>>> {
+        self.0.keep_receive_only()
+    }
+
+    fn discard(&mut self) -> Option<Happened<KeysDiscarded<Initial>>> {
+        self.0.discard()
     }
 }
 

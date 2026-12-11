@@ -6,14 +6,15 @@ use nitori_driver::{
 };
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire_v1::{
+    connection_id::ConnectionId,
     parameters::ParametersOf,
     transport_parameters::{TransportParameterSlots, TransportParameterSpace},
 };
 
 use crate::{
-    clock::InstantOf,
     error::ConnectionErrorsOf,
     kind,
+    protocol::{InitialKeysOf, ProtocolList, VersionOf},
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
@@ -27,7 +28,7 @@ use crate::{
         },
         crypto::{CryptoReceiver, send::CryptoSender},
         events::ConnectionEventSink,
-        keys::{HandshakeKeys, OneRttKeys, PacketProtectionBackend},
+        keys::{HandshakeKeys, InitialKeySlot, OneRttKeysOf, PacketProtectionBackend},
         parameters::{LocalTransportParameters, PeerTransportParameters, ResumingParameters},
         recovery::timeout_driver::RecoveryPeerLimits,
         state_choices::{CryptoReceiveBufferOf, CryptoSendBufferOf, OwnZeroRttKeysOf, StateSide},
@@ -61,35 +62,58 @@ pub struct HandshakeEventFields<'a, T: Choices, P: 'static> {
     pub clock: &'a LentClock<T::Clock>,
 }
 
-/// Handshake keys and the fields used to install and report them.
-pub struct HandshakeKeyFields<'a, T: Choices, P: 'static> {
+/// Initial keys and the fields used to re-derive them when the connection
+/// switches QUIC versions.
+pub struct InitialKeyFields<'a, T: Choices, P: ProtocolList + 'static>
+where
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+{
     pub backend: &'a PacketProtectionBackend<T::Crypto>,
-    pub keys: &'a mut HandshakeKeys<T::Crypto>,
+    pub keys: &'a mut InitialKeySlot<InitialKeysOf<T::Crypto, P>>,
+    pub initial_dcid: &'a ConnectionId,
+}
+
+/// Handshake keys and the fields used to install and report them.
+pub struct HandshakeKeyFields<'a, T: Choices, P: ProtocolList + 'static>
+where
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+{
+    pub backend: &'a PacketProtectionBackend<T::Crypto>,
+    pub keys: &'a mut HandshakeKeys<T::Crypto, VersionOf<P>>,
     pub events: &'a mut ConnectionEventSink<EventsOf<T, P>>,
     pub clock: &'a LentClock<T::Clock>,
 }
 
 /// The choice-specific 0-RTT keys and the fields used to install and report them.
-pub struct EarlyKeyFields<'a, T: Choices, P: 'static> {
+pub struct EarlyKeyFields<'a, T: Choices, P: ProtocolList + 'static>
+where
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+{
     pub backend: &'a PacketProtectionBackend<T::Crypto>,
-    pub keys: &'a mut OwnZeroRttKeysOf<T>,
+    pub keys: &'a mut OwnZeroRttKeysOf<T, P>,
     pub events: &'a mut ConnectionEventSink<EventsOf<T, P>>,
     pub clock: &'a LentClock<T::Clock>,
 }
 
 /// The 1-RTT keys and the fields used to install and report them.
-pub struct ApplicationKeyFields<'a, T: Choices, P: 'static> {
+pub struct ApplicationKeyFields<'a, T: Choices, P: ProtocolList + LogicalPathKeys + 'static>
+where
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+{
     pub backend: &'a PacketProtectionBackend<T::Crypto>,
-    pub keys: &'a mut OneRttKeys<T::Crypto, InstantOf<T>>,
+    pub keys: &'a mut OneRttKeysOf<T, P>,
     pub events: &'a mut ConnectionEventSink<EventsOf<T, P>>,
     pub clock: &'a LentClock<T::Clock>,
 }
 
 /// The client's 1-RTT keys and the early sending keys they replace.
-pub struct ClientKeyFields<'a, T: Choices> {
+pub struct ClientKeyFields<'a, T: Choices, P: ProtocolList + LogicalPathKeys + 'static>
+where
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+{
     pub backend: &'a PacketProtectionBackend<T::Crypto>,
-    pub keys: &'a mut OneRttKeys<T::Crypto, InstantOf<T>>,
-    pub early: &'a mut OwnZeroRttKeysOf<T>,
+    pub keys: &'a mut OneRttKeysOf<T, P>,
+    pub early: &'a mut OwnZeroRttKeysOf<T, P>,
 }
 
 /// Where a successful handshake stores the exporter and completion facts.
@@ -107,12 +131,19 @@ pub type HandshakeRequests<'a, T, P> = RequestBox<'a, NodeRequest<Root<T, P>, Ro
 pub trait HandshakeInputs<T, P>
 where
     T: Choices,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + ConnectionErrorsOf
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
 {
+    fn with_initial_keys<R>(
+        &mut self,
+        f: impl FnOnce(&InitialKeySlot<InitialKeysOf<T::Crypto, P>>) -> R,
+    ) -> R;
+    fn with_initial_keys_mut<R>(&mut self, f: impl FnOnce(InitialKeyFields<'_, T, P>) -> R) -> R;
     fn with_crypto_input<R>(
         &mut self,
         f: impl FnOnce(&mut CryptoReceiver<CryptoReceiveBufferOf<T>>) -> R,
@@ -132,7 +163,7 @@ where
         &mut self,
         f: impl FnOnce(ApplicationKeyFields<'_, T, P>) -> R,
     ) -> R;
-    fn with_client_keys<R>(&mut self, f: impl FnOnce(ClientKeyFields<'_, T>) -> R) -> R;
+    fn with_client_keys<R>(&mut self, f: impl FnOnce(ClientKeyFields<'_, T, P>) -> R) -> R;
     fn with_handle<R>(&mut self, f: impl FnOnce(&mut ConnectionHandleStateOf<T, P>) -> R) -> R;
     fn with_completion<R>(&mut self, f: impl FnOnce(HandshakeCompletionFields<'_, T, P>) -> R)
     -> R;

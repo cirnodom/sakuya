@@ -67,7 +67,7 @@ pub use crate::v1::{
     crypto::CryptoReceiver,
     first_flight::FirstFlightStart,
     input::{InitialPathReceiver, LogicalPathInput, LogicalPathReceivingLimits},
-    keys::InitialKeys,
+    keys::InitialKeySlot,
     link::{FirstLinkStart, LinkFacts},
 };
 

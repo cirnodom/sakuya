@@ -92,6 +92,7 @@ impl OneRttProtectionSpec<List![u32]> for U32OneRttProtectionSpec {
 pub struct WithU32LogicalPath<Prev>(core::marker::PhantomData<fn() -> Prev>);
 
 impl<Prev: Protocol> Protocol for WithU32LogicalPath<Prev> {
+    type Version = Prev::Version;
     type StreamResets = Prev::StreamResets;
     type LogicalPath = U32LogicalPath;
     type OneRttProtection = U32OneRttProtectionSpec;

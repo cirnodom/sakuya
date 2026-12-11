@@ -14,11 +14,14 @@ use nitori_driver_timer::TimerTable;
 use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtection};
 use sakuya_wire_v1::{encryption_level::EncryptionLevel, role::Role};
 
-use super::{HandshakeKeys, InitialKeys, OneRttKeys, ZeroRttReceiving, ZeroRttSending};
+use super::{
+    HandshakeKeys, InitialKeySlot, InitialKeyStore, OneRttKeys, ZeroRttReceiving, ZeroRttSending,
+};
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     error::ConnectionErrorsOf,
     kind::{self, ConnectionPriority},
+    protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, VersionOf},
     role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
@@ -63,7 +66,8 @@ macro_rules! closing_key_needs {
         impl<T, P, E, Early> Reaction<E> for ReconcileClosingKeys<T, P, E, Early>
         where
             T: Choices<Clock: 'static>,
-            P: ConnectionErrorsOf + 'static,
+            P: LogicalPathKeys + ProtocolList + ConnectionErrorsOf + 'static,
+            VersionOf<P>: VersionProtection<T::Crypto>,
             E: for<'a> Point<Payload<'a> = ()>,
             Early: ClosingEarlyKeys + 'static,
             EventsOf<T, P>: 'static,
@@ -90,7 +94,8 @@ macro_rules! closing_key_needs {
         impl<T, P, Early> Reaction<NodeEnding<kind::LinkPath<T, P>>> for ReconcileKeysOnLinkEnd<T, P, Early>
         where
             T: Choices<Clock: 'static>,
-            P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+            P: LogicalPathKeys + ProtocolList + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+            VersionOf<P>: VersionProtection<T::Crypto>,
             Early: ClosingEarlyKeys + 'static,
             EventsOf<T, P>: 'static,
         {
@@ -124,15 +129,29 @@ macro_rules! closing_key_needs {
 closing_key_needs! {
     SequentialNeeds<List![
         List![
-            Mut<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-            Mut<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
-            Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+            Mut<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+            Mut<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
+            Mut<
+                OneRttKeys<
+                    <T as StateMakerChoices>::Crypto,
+                    InstantOf<T>,
+                    VersionOf<P>,
+                    OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>,
+                >,
+            >,
             Mut<Early>,
             Mut<CryptoSender<CryptoSendBufferOf<T>>>,
             Mut<ConnectionEventSink<EventsOf<T, P>>>,
             Clock<<T as ConnectionChoices>::Clock>,
             Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-            WakerOf<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+            WakerOf<
+                OneRttKeys<
+                    <T as StateMakerChoices>::Crypto,
+                    InstantOf<T>,
+                    VersionOf<P>,
+                    OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>,
+                >,
+            >,
             WakerOf<Early>,
         ],
         Fire<KeysDiscarded<Initial>>,
@@ -221,7 +240,8 @@ fn reconcile<T, P, Early, I>(
     disposition: ClosingKeys,
 ) where
     T: Choices<Clock: 'static>,
-    P: ConnectionErrorsOf + 'static,
+    P: LogicalPathKeys + ProtocolList + ConnectionErrorsOf + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     Early: ClosingEarlyKeys + 'static,
     EventsOf<T, P>: 'static,
     I: Pos,
@@ -246,15 +266,11 @@ fn reconcile<T, P, Early, I>(
             let local = <T::Side as CommonSide>::ROLE;
             let mut output = false;
             macro_rules! discard {
-                ($keys:ident, $kind:ident, $crypto:ident) => {{
-                    let before = [$keys.send().is_some(), $keys.receive().is_some()];
-                    let changed = match disposition {
-                        ClosingKeys::Kept => false,
-                        ClosingKeys::ReceiveOnly => $keys.keep_receive_only().is_some(),
-                        ClosingKeys::Discarded => $keys.discard().is_some(),
-                    };
+                ($before:expr, $apply:expr, $after:expr, $kind:ident, $crypto:ident) => {{
+                    let before = $before;
+                    let changed = $apply;
                     if changed {
-                        let after = [$keys.send().is_some(), $keys.receive().is_some()];
+                        let after = $after;
                         if let Some(events) = sink.active() {
                             for ((had, has), sender) in
                                 before.into_iter().zip(after).zip([local, local.peer()])
@@ -274,9 +290,45 @@ fn reconcile<T, P, Early, I>(
                     changed
                 }};
             }
-            let initial = discard!(initial, Initial, Initial);
-            let handshake = discard!(handshake, Handshake, Handshake);
-            let application_changed = discard!(application, OneRtt, OneRtt);
+            let initial = discard!(
+                [initial.send_keys().is_some(), initial.has_receive_keys()],
+                match disposition {
+                    ClosingKeys::Kept => false,
+                    ClosingKeys::ReceiveOnly => initial.keep_receive_only().is_some(),
+                    ClosingKeys::Discarded => initial.discard().is_some(),
+                },
+                [initial.send_keys().is_some(), initial.has_receive_keys()],
+                Initial,
+                Initial
+            );
+            let handshake = discard!(
+                [handshake.send().is_some(), handshake.receive().is_some()],
+                match disposition {
+                    ClosingKeys::Kept => false,
+                    ClosingKeys::ReceiveOnly => handshake.keep_receive_only().is_some(),
+                    ClosingKeys::Discarded => handshake.discard().is_some(),
+                },
+                [handshake.send().is_some(), handshake.receive().is_some()],
+                Handshake,
+                Handshake
+            );
+            let application_changed = discard!(
+                [
+                    application.send().is_some(),
+                    application.receive().is_some()
+                ],
+                match disposition {
+                    ClosingKeys::Kept => false,
+                    ClosingKeys::ReceiveOnly => application.keep_receive_only().is_some(),
+                    ClosingKeys::Discarded => application.discard().is_some(),
+                },
+                [
+                    application.send().is_some(),
+                    application.receive().is_some()
+                ],
+                OneRtt,
+                OneRtt
+            );
             if application_changed && application.receive().is_none() {
                 timers.clear(&application_waker);
             }

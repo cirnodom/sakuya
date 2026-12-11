@@ -241,7 +241,8 @@ fn held_bytes(driver: &mut Server) -> usize {
 fn has_initial_keys(driver: &mut Server) -> bool {
     driver
         .operate(&KeyAddress::here(), |view| {
-            ViewField::<InitialKeys<AwsLcBackend>>::field(&view)
+            ViewField::<v1::keys::InitialKeySlot<InitialKeys<AwsLcBackend>>>::field(&view)
+                .0
                 .receive()
                 .is_some()
         })

@@ -5,6 +5,7 @@ use nitori_driver::{
     id::Numbered,
     need::{Pos, Ref, View},
 };
+use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtection};
 use sakuya_recovery_v1::packet_number_space::{
     PacketNumberSpaceKind, PacketNumberSpaceState, PacketNumberSpaces,
 };
@@ -12,10 +13,11 @@ use sakuya_recovery_v1::packet_number_space::{
 use crate::{
     kind,
     part::DriverPart,
+    protocol::{InitialKeysOf, ProtocolList, VersionOf},
     share::LogicalPathKeys,
     v1::{
         Choices, DriverConnectionArgs, Part,
-        keys::{HandshakeKeys, InitialKeys},
+        keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore},
         state_choices::StateMakerChoices,
     },
 };
@@ -25,14 +27,19 @@ use crate::{
 pub struct PacketNumbers(pub PacketNumberSpaces<PacketNumberSpaceState>);
 
 /// A value for each space whose keys have not been discarded.
-pub(in crate::v1) fn live_spaces<B: sakuya_packet_protection_v1::backend::CryptoBackend, S>(
-    initial: &InitialKeys<B>,
-    handshake: &HandshakeKeys<B>,
+pub(in crate::v1) fn live_spaces<B, V, IK, S>(
+    initial: &IK,
+    handshake: &HandshakeKeys<B, V>,
     mut make: impl FnMut(PacketNumberSpaceKind) -> S,
-) -> PacketNumberSpaces<S> {
+) -> PacketNumberSpaces<S>
+where
+    B: CryptoBackend,
+    V: VersionProtection<B>,
+    IK: InitialKeyStore<B, V>,
+{
+    let initial_live = initial.send_keys().is_some() || initial.has_receive_keys();
     PacketNumberSpaces {
-        initial: (!matches!(initial, InitialKeys::Discarded))
-            .then(|| make(PacketNumberSpaceKind::Initial)),
+        initial: initial_live.then(|| make(PacketNumberSpaceKind::Initial)),
         handshake: (!matches!(handshake, HandshakeKeys::Discarded))
             .then(|| make(PacketNumberSpaceKind::Handshake)),
         application_data: make(PacketNumberSpaceKind::ApplicationData),
@@ -44,14 +51,15 @@ impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath
     for PacketNumbers
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + ProtocolList + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
-        Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>
+        Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>
     ];
 
     fn build<I: Pos>(
@@ -75,7 +83,8 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Logical
     for PacketNumbers
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + ProtocolList + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,

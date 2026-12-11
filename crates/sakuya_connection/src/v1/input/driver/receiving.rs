@@ -25,9 +25,11 @@ use nitori_driver::{
 };
 use nitori_hetero::sum::Alternative;
 use sakuya_link::Link;
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_stream_v1::connection::{AbortCause, CloseReason};
 use sakuya_wire_v1::{
     connection_id::ConnectionId, encryption_level::EncryptionLevel, frame::FrameType,
+    header::VersionRecognizer,
 };
 
 use crate::{
@@ -35,14 +37,16 @@ use crate::{
     dispatch::FrameFieldsErrors,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     kind::{ConnectionPriority, LogicalPath},
+    protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, VersionOf, VersionRecognizerOf},
     role::LinkPathRole,
-    share::LogicalPathKeys,
+    share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
         Choices, EventsOf,
         common_choices::CommonSide,
         error::{ConnectionError, V1ConnectionErrorOf},
         events::PacketEvents,
+        keys::{InitialKeySlot, InitialKeyStore, OneRttProtection},
         migration::rules::PathValidationClose,
         receive::{
             DropReason, OpenedPacket, PacketOutcome, ReceivedPacket,
@@ -62,23 +66,23 @@ use super::{
 
 type LinkOf<T> = <T as ConnectionChoices>::Link;
 /// The datagram a logical path of the choices `T` is receiving.
-type DatagramOf<T> = StoppedDatagram<LinkOf<T>, HandoffOf<T>>;
+type DatagramOf<T, P> = StoppedDatagram<LinkOf<T>, HandoffOf<T>, VersionRecognizerOf<P>>;
 /// The records a logical path of the choices `T` took out of its receive
 /// area.
 type TakenOf<T> = super::super::TakenOf<LinkOf<T>, HandoffOf<T>>;
 type Arrival<T> = (LinkIdOf<T>, ConnectionId, EncryptionLevel, InstantOf<T>);
-type Outcome<T, P> = Result<PacketOutcome<LinkOf<T>>, ConnectionErrorOf<P>>;
+type Outcome<T, P> = Result<PacketOutcome<LinkOf<T>, VersionOf<P>>, ConnectionErrorOf<P>>;
 
 /// The phases used by the routed receive call in a single driver batch.
 #[doc(hidden)]
 pub trait ReceivePathPhases<T, P>:
-    ReceiveQueuePhases<T> + ReceivePacketPhases<T, P> + ReceiveRetryPhases<T, P>
+    ReceiveQueuePhases<T, P> + ReceivePacketPhases<T, P> + ReceiveRetryPhases<T, P>
 where
     T: Choices,
-    P: LogicalPathKeys + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+    P: ProtocolList + LogicalPathKeys + FrameFieldsErrors<P> + StreamResetsOf + 'static,
 {
     fn receive_now(&mut self) -> InstantOf<T>;
-    fn receive_queue<R>(&mut self, run: impl FnOnce(&mut PathInput<T>) -> R) -> R;
+    fn receive_queue<R>(&mut self, run: impl FnOnce(&mut PathInput<T, P>) -> R) -> R;
     fn count_arrival(&mut self, over: &LinkIdOf<T>, size: usize) -> bool;
     fn apply_processed(
         &mut self,
@@ -123,13 +127,21 @@ where
         <W as CallFamily>::KP,
     >: ReceivePathPhases<T, P>,
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+    P: ProtocolList
+        + LogicalPathKeys
+        + PartStarts<T, P>
+        + FrameFieldsErrors<P>
+        + StreamResetsOf
+        + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    VersionRecognizerOf<P>: VersionRecognizer<Version = VersionOf<P>> + Copy,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     P::Kind: Alternative<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
     loop {
-        let mut datagram = None;
+        let mut datagram: Option<DatagramOf<T, P>> = None;
         let Some((at, mut next)) = host
             .receive_owned_with(|phases, input| {
                 let incoming = match input {
@@ -138,7 +150,7 @@ where
                         return Some((at, apply_current_validation::<T, P, Ie>(phases, at, true)));
                     }
                     NextOwnedInput::Packet(packet) => {
-                        let arrival = arrival_of_packet::<T>(&packet);
+                        let arrival = arrival_of_packet::<T, VersionOf<P>>(&packet);
                         let outcome = receive_packet::<T, P, Ie, Ik, _>(phases, packet, |_| true);
                         return Some((
                             arrival.3,
@@ -202,11 +214,19 @@ where
 /// is removed and its block freed once the block's last record is gone.
 fn receive_datagram<T, P, Ie, Ik>(
     phases: &mut impl ReceivePathPhases<T, P>,
-    datagram: &mut DatagramOf<T>,
+    datagram: &mut DatagramOf<T, P>,
 ) -> Next
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+    P: ProtocolList
+        + LogicalPathKeys
+        + PartStarts<T, P>
+        + FrameFieldsErrors<P>
+        + StreamResetsOf
+        + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    VersionRecognizerOf<P>: VersionRecognizer<Version = VersionOf<P>> + Copy,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     P::Kind: Alternative<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
@@ -236,12 +256,20 @@ where
 
 fn receive_datagram_packet<T, P, Ie, Ik>(
     phases: &mut impl ReceivePathPhases<T, P>,
-    datagram: &mut DatagramOf<T>,
+    datagram: &mut DatagramOf<T, P>,
     taken: Option<&mut TakenOf<T>>,
 ) -> Next
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+    P: ProtocolList
+        + LogicalPathKeys
+        + PartStarts<T, P>
+        + FrameFieldsErrors<P>
+        + StreamResetsOf
+        + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    VersionRecognizerOf<P>: VersionRecognizer<Version = VersionOf<P>> + Copy,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     P::Kind: Alternative<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
@@ -251,7 +279,7 @@ where
         datagram.counted = phases.count_arrival(&over, datagram.size);
     }
     if let Some(opened) = datagram.opened.take() {
-        let arrival = arrival_of_opened::<T>(&opened);
+        let arrival = arrival_of_opened::<T, VersionOf<P>>(&opened);
         let path = phases.path_key();
         let outcome = process_opened::<T, P, Ie, Ik, _>(phases, &opened, &path, false, |_| true);
         return apply_packet::<T, P, Ie>(phases, outcome, &arrival, Some(datagram));
@@ -259,7 +287,7 @@ where
     let at = datagram.arrival.at();
     match datagram.next_packet(taken, <T::Side as CommonSide>::ROLE) {
         DatagramCut::Protected(packet) => {
-            let arrival = arrival_of_packet::<T>(&packet);
+            let arrival = arrival_of_packet::<T, VersionOf<P>>(&packet);
             let role = phases.link_role(&over);
             let seen_open = role.is_some_and(|role| !matches!(role, LinkPathRole::Closing(_)));
             let outcome = receive_packet_in_role::<T, P, Ie, Ik, _>(phases, packet, role, |_| true);
@@ -287,7 +315,9 @@ where
     }
 }
 
-fn arrival_of_packet<T: Choices>(packet: &ReceivedPacket<impl Sized, LinkOf<T>>) -> Arrival<T> {
+fn arrival_of_packet<T: Choices, V>(
+    packet: &ReceivedPacket<impl Sized, LinkOf<T>, V>,
+) -> Arrival<T> {
     let arrival = packet.arrival();
     (
         arrival.link().id().clone(),
@@ -297,7 +327,7 @@ fn arrival_of_packet<T: Choices>(packet: &ReceivedPacket<impl Sized, LinkOf<T>>)
     )
 }
 
-fn arrival_of_opened<T: Choices>(packet: &OpenedPacket<impl Sized, T::Link>) -> Arrival<T> {
+fn arrival_of_opened<T: Choices, V>(packet: &OpenedPacket<impl Sized, T::Link, V>) -> Arrival<T> {
     let arrival = packet.arrival();
     (
         arrival.link().id().clone(),
@@ -311,11 +341,16 @@ fn apply_packet<T, P, Ie>(
     phases: &mut impl ReceivePathPhases<T, P>,
     outcome: Outcome<T, P>,
     arrival: &Arrival<T>,
-    datagram: Option<&mut DatagramOf<T>>,
+    datagram: Option<&mut DatagramOf<T, P>>,
 ) -> Next
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+    P: ProtocolList
+        + LogicalPathKeys
+        + PartStarts<T, P>
+        + FrameFieldsErrors<P>
+        + StreamResetsOf
+        + 'static,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
     let (over, destination, level, at) = arrival;
@@ -332,7 +367,7 @@ where
         ReceiveProgress::AwaitingLinkPath(opened) => {
             let datagram =
                 datagram.expect("only a packet in an owned datagram can start a link path");
-            match request_candidate::<T, P>(phases, &opened) {
+            match request_candidate::<T, P, VersionOf<P>>(phases, &opened) {
                 Ok(()) => {
                     datagram.opened = Some(opened);
                     Next::Settle
@@ -359,7 +394,12 @@ fn apply_current_validation<T, P, Ie>(
 ) -> Next
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+    P: ProtocolList
+        + LogicalPathKeys
+        + PartStarts<T, P>
+        + FrameFieldsErrors<P>
+        + StreamResetsOf
+        + 'static,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
     let pending = phases.receive_queue(|queue| {
@@ -402,13 +442,13 @@ where
     Next::Stop
 }
 
-fn request_candidate<T, P>(
+fn request_candidate<T, P, V>(
     phases: &mut impl ReceivePathPhases<T, P>,
-    packet: &OpenedPacket<impl Sized, T::Link>,
+    packet: &OpenedPacket<impl Sized, T::Link, V>,
 ) -> Result<(), DropReason>
 where
     T: Choices,
-    P: LogicalPathKeys + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+    P: ProtocolList + LogicalPathKeys + FrameFieldsErrors<P> + StreamResetsOf + 'static,
 {
     let arrival = packet.arrival();
     if !phases.allows_address(arrival.link().id(), packet.number().get()) {
@@ -433,7 +473,15 @@ impl<T, P, Q, Ie: 'static, Ik: 'static, C> CallKind<Q, LogicalPath<T, P>>
 where
     Q: Composition<Priority = ConnectionPriority>,
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+    P: ProtocolList
+        + LogicalPathKeys
+        + PartStarts<T, P>
+        + FrameFieldsErrors<P>
+        + StreamResetsOf
+        + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    VersionRecognizerOf<P>: VersionRecognizer<Version = VersionOf<P>> + Copy,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     P::Kind: Alternative<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
@@ -477,11 +525,15 @@ pub fn validate_received_link(
 
 /// A server discards Initial keys when it receives a Handshake packet.
 #[doc(hidden)]
-pub fn receive_can_validate_link<T: Choices>(
-    initial: &crate::v1::keys::InitialKeys<
-        <T as crate::v1::state_choices::StateMakerChoices>::Crypto,
+pub fn receive_can_validate_link<T: Choices, P: ProtocolList>(
+    initial: &InitialKeySlot<
+        InitialKeysOf<<T as crate::v1::state_choices::StateMakerChoices>::Crypto, P>,
     >,
-) -> bool {
+) -> bool
+where
+    VersionOf<P>: VersionProtection<T::Crypto>,
+{
     <T::Side as CommonSide>::ROLE == sakuya_wire_v1::role::Role::Server
-        && matches!(initial, crate::v1::keys::InitialKeys::Discarded)
+        && initial.send_keys().is_none()
+        && !initial.has_receive_keys()
 }

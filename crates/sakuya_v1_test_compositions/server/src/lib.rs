@@ -64,13 +64,20 @@ mod active {
         scoped {
             install_handshake_keys [InstallHandshakeKeys] on [kind::Connection<Choices, Protocol>] needs [
                 SequentialNeeds<List![
-                    Mut<HandshakeKeys<<Choices as StateMakerChoices>::Crypto>>,
+                    Mut<HandshakeKeys<<Choices as StateMakerChoices>::Crypto, VersionOf<Protocol>>>,
                     Fire<SendKeysChanged>,
                 ]>
             ];
             install_application_keys [InstallApplicationKeys] on [kind::Connection<Choices, Protocol>] needs [
                 SequentialNeeds<List![
-                    Mut<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>,
+                    Mut<
+                        OneRttKeys<
+                            <Choices as StateMakerChoices>::Crypto,
+                            InstantOf<Choices>,
+                            VersionOf<Protocol>,
+                            OneRttKeyOf<<Choices as StateMakerChoices>::Crypto, Protocol>,
+                        >
+                    >,
                     Fire<SendKeysChanged>,
                 ]>
             ];
@@ -92,7 +99,7 @@ mod active {
             discard_initial [DiscardInitial] on [kind::Connection<Choices, Protocol>] needs [
                 SequentialNeeds<List![
                     List![
-                        Mut<InitialKeys<<Choices as StateMakerChoices>::Crypto>>,
+                        Mut<InitialKeySlot<InitialKeysOf<<Choices as StateMakerChoices>::Crypto, Protocol>>>,
                         Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
                         Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
                     ],

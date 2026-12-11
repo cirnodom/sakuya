@@ -8,12 +8,18 @@ use nitori_driver::{
 };
 use nitori_hetero::list::{List, list_pat};
 
+use sakuya_packet_protection_v1::version::VersionProtection;
+
 use crate::{
     kind,
     part::DriverPart,
+    protocol::{ProtocolList, VersionOf},
     share::LogicalPathKeys,
-    start::{ConnectionStartOf, FindPartStart, part_start},
-    v1::{Choices, DriverConnectionArgs, Part, component_events::CloseReasonWritten},
+    start::ConnectionStartOf,
+    v1::{
+        BaseConnectionStart, Choices, DriverConnectionArgs, Part,
+        component_events::CloseReasonWritten,
+    },
 };
 
 pub(in crate::v1) struct HandshakeCancellationStart {
@@ -55,7 +61,8 @@ impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<
     for HandshakeCancellation
 where
     T: Choices,
-    P: LogicalPathKeys + FindPartStart<Part, T, P> + 'static,
+    P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -66,7 +73,7 @@ where
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        let start = part_start::<Part, T, P>(start);
+        let start = P::base_start_mut(start);
         Self(
             start
                 .handshake_cancellation
@@ -82,7 +89,8 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connect
     for HandshakeCancellation
 where
     T: Choices,
-    P: LogicalPathKeys + FindPartStart<Part, T, P> + 'static,
+    P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,

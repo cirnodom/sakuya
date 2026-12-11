@@ -366,9 +366,12 @@ fn client_discards_zero_rtt_keys_on_hello_retry_request_before_server_finished()
         |client, co, cr, cl, server, sr, sl, so| {
             run_native_handshake(client, co, cr, cl, server, sr, sl, so);
             let target = ServerTarget::from_host_name("example.com").unwrap();
+            let scope = sakuya_connection::v1::advancing::version_resumption_scope(
+                sakuya_wire_v1::header::VERSION,
+            );
             for tick in 0..50 {
-                if let Some(ticket) = client_store.take(&target) {
-                    client_store.store(&target, ticket);
+                if let Some(ticket) = client_store.take(&target, &scope) {
+                    client_store.store(&target, &scope, ticket);
                     break;
                 }
                 advance_to(common::now() + ms(1 + tick));

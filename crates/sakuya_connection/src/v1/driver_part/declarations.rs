@@ -21,7 +21,11 @@ pub use nitori_driver::{
 };
 pub use nitori_hetero::List;
 
-use crate::protocol::StreamResetsOf;
+pub use crate::protocol::{
+    InitialKeysOf, OneRttKeyOf, PacketVersionSpec, ProtocolList, StreamResetsOf, VersionOf,
+    VersionRecognizerOf,
+};
+pub use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::factory::LendCongestion;
 pub use sakuya_wire_v1::{
     parameters::ParametersOf,
@@ -34,16 +38,16 @@ pub use crate::{
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback},
     frame_source::driver::FrameWriters,
-    part::{DriverComposition, DriverPart, position::PartPosition},
+    part::{DriverComposition, DriverPart, position::BasePartIndex},
     role::LinkPathRoleChanged,
     send_strategy::{SendIntentsOf, SendStrategyTypes},
-    share::{LinkPathIdentifierOf, LogicalPathKeys},
+    share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     start::{ConnectionStartOf, PartStarts},
 };
 
 pub use crate::v1::{
-    Choices, CloseCauseOf, DriverConnectionArgs, EventsOf, ImmediateClosePolicyOf, Part,
-    SendParametersOf, Side, StreamSetConfigOf, StreamSetFamilyOf,
+    BaseConnectionStart, Choices, CloseCauseOf, DriverConnectionArgs, EventsOf,
+    ImmediateClosePolicyOf, Part, SendParametersOf, Side, StreamSetConfigOf, StreamSetFamilyOf,
     application_handles::connection::ExporterOf,
     close::TransportClose,
     common_choices::{ApplicationErrorOf, ResumedParametersPolicyOf},
@@ -62,7 +66,7 @@ pub use crate::v1::{
     },
     feedback::driver::EarlyFrameFeedback,
     idle::driver::IdleDeadlineChanged,
-    keys::timer::OneRttGenerationChanged,
+    keys::{InitialKeyStore, OneRttProtection, timer::OneRttGenerationChanged},
     loss_detection::timer::LossTimeChanged,
     parameters::{LocalParameterResumers, LocalParameterWriters, PartSlots},
     path_validation::driver::ValidationTimingChanged,
@@ -105,7 +109,9 @@ pub use crate::v1::operations::{
     WakeValidation,
 };
 #[nitori_driver::reexport_declarations(Contribute)]
-pub use crate::v1::parameters::{ResumePartParameters, WritePartParameters};
+pub use crate::v1::parameters::{
+    ResumePartParameters, WriteBasePartParameters, WritePartParameters,
+};
 pub use crate::v1::{MakerChoices, state_choices::StateMakerChoices};
 pub use nitori_driver::{
     call::{CallKind, ClockOf, RootOf},
@@ -123,7 +129,9 @@ pub use nitori_hetero::list::List0;
 pub use crate::v1::send::pending_driver::GatherDriverContent;
 #[nitori_driver::reexport_declarations(Contribute)]
 pub use crate::v1::send::writer_driver::FormalWriteV1Frames;
-pub use crate::v1::send::writer_driver::{ExtensionFrameWriterBranch, ExtensionWriterLoan};
+pub use crate::v1::send::writer_driver::{
+    BaseFrameWriterBranch, ExtensionFrameWriterBranch, ExtensionWriterLoan,
+};
 
 #[nitori_driver::reexport_declarations(Capability)]
 pub use crate::v1::advancing::HandshakeBatch;
@@ -251,11 +259,11 @@ macro_rules! with_declared_v1_calls {
                 $(kind::Connection<T, P>: [$handshake],)?
                 $(
                     kind::LogicalPath<T, P>: [
-                        ReceiveLogicalPathWithNeeds<T, P, <P as PartPosition<Part>>::Index, <P as PartPosition<Part>>::Index, $receiver>,
+                        ReceiveLogicalPathWithNeeds<T, P, BasePartIndex, BasePartIndex, $receiver>,
                         PreferredAddressMigrationWithNeeds<T, P, Own>,
                     ],
                     kind::LinkPath<T, P>: [
-                        SendLinkPathWithNeeds<T, P, SentStateOf<T, P>, <P as PartPosition<Part>>::Index, $sender>
+                        SendLinkPathWithNeeds<T, P, SentStateOf<T, P>, BasePartIndex, $sender>
                     ],
                 )?
                 kind::LinkEntry<T, P>: [
@@ -276,16 +284,19 @@ nitori_driver::part! { pub
         for DriverPart<Part, T, P, FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, $mode, Extra, (EarlyFeedback, IntentFeedback)>>
     where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys
-        + PartStarts<T, P>
+    P: ProtocolList
+        + LogicalPathKeys
+        + BaseConnectionStart<T, P>
         + ConnectionErrorsOf
         + ParametersOf<TransportParameterSpace>
         + FeedbackSummariesOf
         + StreamResetsOf
         + StreamSetPositions
-        + PartPosition<Part, Index: 'static>
-        + SendIntentsOf<SendIntents: sakuya_wire::parts::Alternative<SendIntents, P::Index>>
+        + SendIntentsOf<SendIntents: sakuya_wire::parts::Alternative<SendIntents, BasePartIndex>>
         + 'static,
+    VersionOf<P>: VersionProtection<<T as StateMakerChoices>::Crypto>,
+    OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>:
+        OneRttProtection<<T as StateMakerChoices>::Crypto, VersionOf<P>, PathKey<P>>,
     FeedbackSummaryOf<T, P>: 'static,
     ConnectionErrorOf<P>: TransportClose,
     EventsOf<T, P>: 'static,
@@ -304,9 +315,9 @@ nitori_driver::part! { pub
 {
     type Args = DriverConnectionArgs<T, P>;
     type Contributions = List![
-        Contribution<LocalParameterWriters, WritePartParameters<Part>>,
+        Contribution<LocalParameterWriters, WriteBasePartParameters>,
         Contribution<LocalParameterResumers, ResumePartParameters<Part, ResumedParametersPolicyOf<T>>>,
-        Contribution<DriverContents, GatherDriverContentWithNeeds<T, P, <P as PartPosition<Part>>::Index, Own, Tokens>>,
+        Contribution<DriverContents, GatherDriverContentWithNeeds<T, P, BasePartIndex, Own, Tokens>>,
         Contribution<FrameWriters, FormalWriteV1Frames<T, P, Own, Tokens>>,
         Contribution<FrameFeedback, ReturnFrameFeedback<T, P, Q, Own, Tokens>>,
         Contribution<EndedIntentFeedback, ReturnV1EndedIntent<T, P>>,
@@ -324,7 +335,7 @@ nitori_driver::part! { pub
             DriverStreamSetOf<T, P>,
         ],
         kind::LogicalPath<T, P>: [
-            LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver>,
+            LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver, VersionOf<P>>,
             ConnectionIdsOf<T>,
             KeyPhaseNumbers,
             PacketNumbers,
@@ -360,16 +371,16 @@ nitori_driver::part! { pub
             One<LocalTransportParameters<Part>>,
             One<PeerTransportParameters<TransportParameterSlots<P>>>,
             One<PartResumedParametersPolicy<Part, ResumedParametersPolicyOf<T>>>,
-            One<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-            One<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+            One<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+            One<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
             One<EarlyKeys>,
-            One<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+            One<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
             One<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
             One<AeadUsage>,
             One<CryptoReceiver<CryptoReceiveBufferOf<T>>>,
             One<CryptoSender<CryptoSendBufferOf<T>>>,
             One<InitialPathReceiver<<T as MakerChoices>::Receiver>>,
-            One<FirstFlightStart<T>>,
+            One<FirstFlightStart<T, VersionOf<P>>>,
             One<LogicalPathReceivingLimits>,
             One<FirstLinkStart>,
             One<FirstLocalConnectionId>,
@@ -447,14 +458,14 @@ nitori_driver::part! { pub
             CloseReasonWritten => WakePreferredAddressMigration<T, CloseReasonWritten>,
             KeysDiscarded<Initial> => RetireDiscardedInitialSpace<T, P>,
             KeysDiscarded<Handshake> => RetireDiscardedHandshakeSpace<T, P>,
-            KeysInstalled<Initial> => WakeHeldInputs<T, KeysInstalled<Initial>>,
-            KeysInstalled<Handshake> => WakeHeldInputs<T, KeysInstalled<Handshake>>,
-            KeysInstalled<ZeroRtt> => WakeHeldInputs<T, KeysInstalled<ZeroRtt>>,
-            KeysInstalled<OneRtt> => WakeHeldInputs<T, KeysInstalled<OneRtt>>,
-            KeysDiscarded<Initial> => WakeHeldInputs<T, KeysDiscarded<Initial>>,
-            KeysDiscarded<Handshake> => WakeHeldInputs<T, KeysDiscarded<Handshake>>,
-            KeysDiscarded<ZeroRtt> => WakeHeldInputs<T, KeysDiscarded<ZeroRtt>>,
-            KeysDiscarded<OneRtt> => WakeHeldInputs<T, KeysDiscarded<OneRtt>>,
+            KeysInstalled<Initial> => WakeHeldInputs<T, KeysInstalled<Initial>, P>,
+            KeysInstalled<Handshake> => WakeHeldInputs<T, KeysInstalled<Handshake>, P>,
+            KeysInstalled<ZeroRtt> => WakeHeldInputs<T, KeysInstalled<ZeroRtt>, P>,
+            KeysInstalled<OneRtt> => WakeHeldInputs<T, KeysInstalled<OneRtt>, P>,
+            KeysDiscarded<Initial> => WakeHeldInputs<T, KeysDiscarded<Initial>, P>,
+            KeysDiscarded<Handshake> => WakeHeldInputs<T, KeysDiscarded<Handshake>, P>,
+            KeysDiscarded<ZeroRtt> => WakeHeldInputs<T, KeysDiscarded<ZeroRtt>, P>,
+            KeysDiscarded<OneRtt> => WakeHeldInputs<T, KeysDiscarded<OneRtt>, P>,
             PeerTransportParametersKnown => LearnPreferredAddressIdWithNeeds<T, P>,
             PeerTransportParametersKnown => RefreshLocalConnectionIds<T, P, PeerTransportParametersKnown>,
             PeerTransportParametersKnown => RefreshTimersFromPeer<T, P>,
@@ -498,7 +509,7 @@ nitori_driver::part! { pub
             NodeStarted<kind::LinkPath<T, P>> => NoteLinkPathStarted<T, P>,
             NodeStarted<kind::LinkPath<T, P>> => AwaitPreferredAddressValidation<T, P>,
             ValidationTimingChanged => UpdateValidationTiming<T, P, Q>,
-            PathValidationConcluded => WakeValidation<T>,
+            PathValidationConcluded => WakeValidation<T, P>,
         ],
         kind::Recovery<T, P>: [
             NodeStarted<kind::Recovery<T, P>> => StartProbeTimeoutWithNeeds<T, P, Q, <T as ConnectionChoices>::Link>,

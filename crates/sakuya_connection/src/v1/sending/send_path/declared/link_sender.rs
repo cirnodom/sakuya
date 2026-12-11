@@ -329,7 +329,7 @@ macro_rules! __v1_link_sender {
                 >;
                 type Branches = List![
                     $($crate::__v1_link_sender!(@branch [$q] $before_branch),)*
-                    ContributionOf<$($owner)+, FrameWriters, $q>,
+                    $crate::__v1_link_sender!(@base_branch [$($p)+] [$($before_branch)*] [$($owner)+] [$q]),
                     $($crate::__v1_link_sender!(@branch [$q] $after_branch),)*
                     $(EmptyBranch<$empty_writers>),*
                 ];
@@ -393,6 +393,15 @@ macro_rules! __v1_link_sender {
         };
     };
     (@check_extra_writers $gen:tt [$q:ty] []) => {};
+    (@base_branch [$p:ty] [] [$($owner:tt)+] [$q:ty]) => {
+        $crate::v1::driver_declarations::BaseFrameWriterBranch<
+            ContributionOf<$($owner)+, FrameWriters, $q>,
+            <$p as $crate::composition::__private::nitori_driver::nitori_hetero::list::NonEmpty>::Head,
+        >
+    };
+    (@base_branch [$p:ty] [$($before:tt)+] [$($owner:tt)+] [$q:ty]) => {
+        ContributionOf<$($owner)+, FrameWriters, $q>
+    };
     (@branch [$q:ty] [empty [$part:ty]]) => { EmptyBranch<$part> };
     (@branch [$q:ty] [write [$($owner:tt)+] [$idx:ty]]) => {
         ExtensionFrameWriterBranch<ContributionOf<$($owner)+, FrameWriters, $q>, $idx>

@@ -21,6 +21,7 @@ use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     error::ConnectionErrorsOf,
     kind,
+    protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, VersionOf},
     role::LinkPathRole,
     share::LogicalPathKeys,
     start::PartStarts,
@@ -45,7 +46,7 @@ use crate::{
         },
         crypto::{CryptoReceiver, send::CryptoSender},
         events::ConnectionEventSink,
-        keys::{HandshakeKeys, OneRttKeys, PacketProtectionBackend},
+        keys::{HandshakeKeys, InitialKeySlot, OneRttKeys, PacketProtectionBackend},
         parameters::{
             LocalParameterWriters, LocalTransportParameters, ParameterParts,
             ParameterWriterCoverage, PeerTransportParameters, ResumingParameters,
@@ -62,8 +63,8 @@ use super::{
     phases::{
         ApplicationKeyFields, ClientKeyFields, EarlyKeyFields, HandshakeCompletionFields,
         HandshakeEventFields, HandshakeInputs, HandshakeKeyFields, HandshakeRequests,
-        LocalParametersFields, ParameterInputs, PeerIdFields, PeerParametersFields,
-        ResumptionInputs, WrittenParameters,
+        InitialKeyFields, LocalParametersFields, ParameterInputs, PeerIdFields,
+        PeerParametersFields, ResumptionInputs, WrittenParameters,
     },
 };
 
@@ -108,11 +109,13 @@ macro_rules! handshake_branches {
             for HandshakeBatch<T, P, Q, Own, Early, Tokens, Writers, Resumers>
         where
             T: Choices<Clock: 'static>,
-            P: LogicalPathKeys
+            P: ProtocolList
+                + LogicalPathKeys
                 + ConnectionErrorsOf
                 + PartStarts<T, P>
                 + ParametersOf<TransportParameterSpace>
                 + 'static,
+            VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
             T::Crypto: 'static,
             TransportParameterSlots<P>: 'static,
             Q: 'static,
@@ -136,11 +139,13 @@ macro_rules! handshake_branches {
                     HandshakeBatchLoan<'_, HandshakeBatch<T, P, Q, Own, Early, Tokens, Writers, Resumers>, I>
                 where
                 T: Choices<Clock: 'static>,
-                P: LogicalPathKeys
+                P: ProtocolList
+                    + LogicalPathKeys
                     + ConnectionErrorsOf
                     + PartStarts<T, P>
                     + ParametersOf<TransportParameterSpace>
                     + 'static,
+                VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
                 T::Crypto: 'static,
                 TransportParameterSlots<P>: 'static,
                 Q: 'static,
@@ -160,6 +165,11 @@ macro_rules! handshake_branches {
 handshake_branches! {
     parameter_writers => [Cap<Writers>];
     parameter_resumers => [Cap<Resumers>];
+    initial_keys => [List![
+        Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
+        Mut<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+        Ref<InitialDestinationConnectionIds>,
+    ]];
     crypto_input => [Mut<CryptoReceiver<CryptoReceiveBufferOf<T>>>];
     crypto_output => [Mut<CryptoSender<CryptoSendBufferOf<T>>>];
     crypto_output_changed => [Fire<CryptoOutputChanged>];
@@ -184,7 +194,7 @@ handshake_branches! {
     peer_parameters_known => [Fire<PeerTransportParametersKnown>];
     handshake_keys => [List![
         Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
-        Mut<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+        Mut<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
         Mut<ConnectionEventSink<EventsOf<T, P>>>,
         Clock<<T as ConnectionChoices>::Clock>,
     ]];
@@ -196,13 +206,27 @@ handshake_branches! {
     ]];
     application_keys => [List![
         Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
-        Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+        Mut<
+            OneRttKeys<
+                <T as StateMakerChoices>::Crypto,
+                InstantOf<T>,
+                VersionOf<P>,
+                OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>,
+            >,
+        >,
         Mut<ConnectionEventSink<EventsOf<T, P>>>,
         Clock<<T as ConnectionChoices>::Clock>,
     ]];
     client_keys => [List![
         Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
-        Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+        Mut<
+            OneRttKeys<
+                <T as StateMakerChoices>::Crypto,
+                InstantOf<T>,
+                VersionOf<P>,
+                OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>,
+            >,
+        >,
         Mut<Early>,
     ]];
     handshake_keys_installed => [Fire<KeysInstalled<Handshake>>];
@@ -259,14 +283,16 @@ where
     <T as V1Choices>::Side: Side<Own = Own>
         + StateSide<
             NewTokens = Tokens,
-            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early,
+            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>> = Early,
         >,
     <T as StateMakerChoices>::Crypto: 'static,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + ConnectionErrorsOf
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     TransportParameterSlots<P>: 'static,
     Q: 'static,
     Own: 'static,
@@ -276,6 +302,25 @@ where
     Resumers: Capability,
     I: Pos,
 {
+    fn with_initial_keys<R>(
+        &mut self,
+        visit: impl FnOnce(&InitialKeySlot<InitialKeysOf<T::Crypto, P>>) -> R,
+    ) -> R {
+        self.initial_keys(|list_pat![_, keys, _]| visit(keys))
+    }
+
+    fn with_initial_keys_mut<R>(
+        &mut self,
+        visit: impl FnOnce(InitialKeyFields<'_, T, P>) -> R,
+    ) -> R {
+        self.initial_keys(|list_pat![backend, keys, destination_ids]| {
+            visit(InitialKeyFields {
+                backend,
+                keys,
+                initial_dcid: destination_ids.made_with_ref(),
+            })
+        })
+    }
     field_method!(
         with_crypto_input,
         &mut CryptoReceiver<CryptoReceiveBufferOf<T>>,
@@ -353,7 +398,7 @@ where
     );
     field_method!(
         with_client_keys,
-        ClientKeyFields<'_, T>,
+        ClientKeyFields<'_, T, P>,
         client_keys,
         ClientKeyFields {
             backend,
@@ -411,12 +456,14 @@ impl<T, P, Q, Own, Early, Tokens, Writers, Resumers, I> ParameterInputs<P>
     for HandshakeBatchLoan<'_, HandshakeBatch<T, P, Q, Own, Early, Tokens, Writers, Resumers>, I>
 where
     T: Choices<Clock: 'static, Crypto: 'static>,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + ConnectionErrorsOf
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + ParameterParts
         + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     TransportParameterSlots<P>: 'static,
     Q: CompositionContributions<LocalParameterWriters> + 'static,
     ContributionsOf<Q, LocalParameterWriters>: ParameterWriterCoverage<P>,
@@ -445,11 +492,13 @@ impl<T, P, Q, Own, Early, Tokens, Writers, Resumers, I> ResumptionInputs
     for HandshakeBatchLoan<'_, HandshakeBatch<T, P, Q, Own, Early, Tokens, Writers, Resumers>, I>
 where
     T: Choices<Clock: 'static, Crypto: 'static>,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + ConnectionErrorsOf
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     TransportParameterSlots<P>: 'static,
     Q: 'static,
     Own: 'static,

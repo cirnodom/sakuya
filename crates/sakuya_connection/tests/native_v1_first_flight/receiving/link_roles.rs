@@ -254,7 +254,9 @@ fn the_keys_go_once_every_link_path_drains() {
     let initial_live = |server: &mut Tree| {
         server
             .operate(&KeyAddress::here(), |view| {
-                let keys = ViewField::<InitialKeys<AwsLcBackend>>::field(&view);
+                let keys =
+                    &ViewField::<v1::keys::InitialKeySlot<InitialKeys<AwsLcBackend>>>::field(&view)
+                        .0;
                 (keys.send().is_some(), keys.receive().is_some())
             })
             .unwrap()

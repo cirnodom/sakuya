@@ -18,8 +18,9 @@ use sakuya_wire_v1::{
 };
 
 use crate::{
-    component_event::Happened, part::position::PartPosition,
-    v1::component_events::LocalTransportParametersSent,
+    component_event::Happened,
+    part::position::PartPosition,
+    v1::{Part, component_events::LocalTransportParametersSent},
 };
 
 use super::{LocalTransportParameters, PartSlots, send_configured_parameters};
@@ -124,8 +125,47 @@ impl ParameterParts for List0 {
     }
 }
 
+/// The contribution of a part owning [`LocalTransportParameters`], used by
+/// version 1's driver part so a parallel root part replacing `v1::Part` at
+/// slot 0 can still share version 1's parameter storage.
+#[doc(hidden)]
+pub struct WriteBasePartParameters;
+
+#[export_needs(export)]
+impl Contribute<LocalParameterWriters> for WriteBasePartParameters {
+    type Needs = Mut<LocalTransportParameters<Part>>;
+}
+
+/// A root protocol part whose local transport parameters begin with version 1's slots.
+pub trait BaseParametersPart: ParametersPart<TransportParameterSpace> {
+    /// Lift version 1's written parameter slots into this part's slots.
+    fn lift_base_slots(base: PartSlots<Part>) -> PartSlots<Self>;
+}
+
+impl BaseParametersPart for Part {
+    fn lift_base_slots(base: PartSlots<Part>) -> PartSlots<Self> {
+        base
+    }
+}
+
+impl<P> EachRun<LocalParameterWriters, WritingParameters<P>> for WriteBasePartParameters
+where
+    P: ParameterParts + NonEmpty<Head: BaseParametersPart + 'static>,
+    PartSlots<P::Head>: Clone + 'static,
+    P::ByPart: Lookup<WrittenSlots<P::Head>, sakuya_wire::parts::In<0>>,
+{
+    fn each_run<I: Pos>(local: View<'_, Self::Needs, I>, writing: &mut WritingParameters<P>) {
+        let (slots, sent) = send_configured_parameters(local);
+        Lookup::<WrittenSlots<P::Head>, sakuya_wire::parts::In<0>>::get_mut(&mut writing.slots).0 =
+            P::Head::lift_base_slots(slots);
+        writing.sent = writing.sent.take().or(sent);
+    }
+}
+
 /// Every protocol part has its own writer, unless its parameter list is empty.
 trait ParameterWriterFor<O> {}
+
+impl<O: BaseParametersPart> ParameterWriterFor<O> for WriteBasePartParameters {}
 
 impl<O: ParametersPart<TransportParameterSpace>> ParameterWriterFor<O> for WritePartParameters<O> {}
 

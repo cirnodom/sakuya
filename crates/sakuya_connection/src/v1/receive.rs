@@ -65,7 +65,7 @@
 //! highest packet number of its space, for the caller to act on
 //! ([`migration`](super::migration)).
 
-use crate::protocol::StreamResetsOf;
+use crate::protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, StreamResetsOf, VersionOf};
 use crate::v1::state_choices::StateSide;
 use core::{fmt, marker::PhantomData, ops::Range};
 
@@ -90,7 +90,7 @@ use sakuya_wire_v1::{
         FrameType,
         set::{FrameSet, Frames, codec::ReadFrameError},
     },
-    header::{KeyPhase, TypeFields},
+    header::{KeyPhase, TypeFields, V1},
     packet_number::PacketNumber,
     protected_packet::ProtectedPacket,
     role::Role,
@@ -104,8 +104,8 @@ use super::{
     events::{ConnectionEventSink, ConnectionEvents, PacketEvents, PlainPacket},
     key_phase::KeyPhaseNumbers,
     keys::{
-        DirectionKeys, HandshakeKeys, InitialKeys, OneRttKeys, OneRttProtection, OneRttReceiveKeys,
-        ZeroRttReceiveKeys,
+        DirectionKeys, HandshakeKeys, InitialKeyStore, OneRttKeys, OneRttKeysOf, OneRttProtection,
+        OneRttReceiveKeys, SingleSpaceOneRtt, ZeroRttReceiveKeys,
     },
 };
 use crate::role::LinkPathRole;
@@ -113,7 +113,6 @@ use crate::{
     clock::InstantOf,
     dispatch::{FrameFieldsErrors, PacketFacts, ReceivedProtection},
     error::{ConnectionErrorOf, ConnectionErrorsOf},
-    share::SoleLogicalPath,
 };
 
 #[doc(hidden)]
@@ -132,20 +131,20 @@ pub mod record_driver;
 ///
 /// It is not a datagram: what counts whole datagrams, such as routing and
 /// the anti-amplification limit, does not take it.
-pub struct ReceivedPacket<P, Lk: Link> {
-    packet: ProtectedPacket<P>,
+pub struct ReceivedPacket<P, Lk: Link, V = V1> {
+    packet: ProtectedPacket<P, V>,
     arrival: ArrivalFacts<Lk>,
 }
 
-impl<P, Lk: Link> ReceivedPacket<P, Lk> {
+impl<P, Lk: Link, V> ReceivedPacket<P, Lk, V> {
     /// The packet `packet`, cut from a datagram that arrived as `arrival`
     /// says.
-    pub fn new(packet: ProtectedPacket<P>, arrival: ArrivalFacts<Lk>) -> Self {
+    pub fn new(packet: ProtectedPacket<P, V>, arrival: ArrivalFacts<Lk>) -> Self {
         Self { packet, arrival }
     }
 
     /// The packet.
-    pub fn packet(&self) -> &ProtectedPacket<P> {
+    pub fn packet(&self) -> &ProtectedPacket<P, V> {
         &self.packet
     }
 
@@ -155,13 +154,13 @@ impl<P, Lk: Link> ReceivedPacket<P, Lk> {
     }
 
     /// Takes the packet and the facts of its arrival.
-    pub fn into_parts(self) -> (ProtectedPacket<P>, ArrivalFacts<Lk>) {
+    pub fn into_parts(self) -> (ProtectedPacket<P, V>, ArrivalFacts<Lk>) {
         (self.packet, self.arrival)
     }
 
     /// The same packet with its bytes copied into an allocation of exactly
     /// their size, which the buffer they were cut from does not outlive.
-    pub fn copied(self) -> ReceivedPacket<Box<[u8]>, Lk>
+    pub fn copied(self) -> ReceivedPacket<Box<[u8]>, Lk, V>
     where
         P: AsRef<[u8]>,
     {
@@ -186,7 +185,7 @@ impl<P, Lk: Link> ReceivedPacket<P, Lk> {
     }
 }
 
-impl<P: fmt::Debug, Lk: Link + fmt::Debug> fmt::Debug for ReceivedPacket<P, Lk>
+impl<P: fmt::Debug, Lk: Link + fmt::Debug, V: fmt::Debug> fmt::Debug for ReceivedPacket<P, Lk, V>
 where
     Lk::Instant: fmt::Debug,
 {
@@ -203,7 +202,7 @@ where
 // the datagram; boxing it would allocate once more for every packet that
 // waits.
 #[allow(clippy::large_enum_variant)]
-pub enum PacketOutcome<Lk: Link> {
+pub enum PacketOutcome<Lk: Link, V = V1> {
     /// Every frame was handled and the packet is recorded.
     ///
     /// The peer migrates with the non-probing packet of the highest packet
@@ -225,12 +224,12 @@ pub enum PacketOutcome<Lk: Link> {
     /// handed back, its bytes copied into an allocation of exactly their
     /// size, to wait for them. The buffer it was cut from is released when
     /// the datagram is done with.
-    Held(ReceivedPacket<Box<[u8]>, Lk>),
+    Held(ReceivedPacket<Box<[u8]>, Lk, V>),
     /// The packet opened and is no duplicate, but arrived over a logical
     /// link with no link path in this logical path: it waits, opened, for
     /// one to be built before processing resumes. Only a server's 1-RTT
     /// packets wait this way.
-    AwaitingLinkPath(OpenedPacket<Box<[u8]>, Lk>),
+    AwaitingLinkPath(OpenedPacket<Box<[u8]>, Lk, V>),
     /// The packet is dropped without a trace.
     Dropped(DropReason),
 }
@@ -242,10 +241,12 @@ pub enum PacketOutcome<Lk: Link> {
 /// the packet is processed in place, an allocation of exactly their size
 /// when it waits for a link path over the logical link it arrived over
 /// ([`PacketOutcome::AwaitingLinkPath`]).
-pub struct OpenedPacket<P, Lk: Link> {
+pub struct OpenedPacket<P, Lk: Link, V = V1> {
     bytes: P,
     opened: Opened,
     level: EncryptionLevel,
+    /// The wire version of an Initial packet, if this was an Initial packet.
+    initial_version: Option<V>,
     /// The generation that opened a 1-RTT packet, the current one then and
     /// the lowest packet number received with the current one.
     one_rtt: Option<(ReceiveGeneration, u64, Option<PacketNumber>)>,
@@ -254,10 +255,10 @@ pub struct OpenedPacket<P, Lk: Link> {
     arrival: ArrivalFacts<Lk>,
 }
 
-impl<P, Lk: Link> OpenedPacket<P, Lk> {
+impl<P, Lk: Link, V> OpenedPacket<P, Lk, V> {
     /// The same packet with its bytes copied into an allocation of exactly
     /// their size.
-    pub(crate) fn copied(self) -> OpenedPacket<Box<[u8]>, Lk>
+    pub(crate) fn copied(self) -> OpenedPacket<Box<[u8]>, Lk, V>
     where
         P: AsRef<[u8]>,
     {
@@ -265,6 +266,7 @@ impl<P, Lk: Link> OpenedPacket<P, Lk> {
             bytes: Box::from(self.bytes.as_ref()),
             opened: self.opened,
             level: self.level,
+            initial_version: self.initial_version,
             one_rtt: self.one_rtt,
             initial_scid: self.initial_scid,
             destination: self.destination,
@@ -294,7 +296,7 @@ impl<P, Lk: Link> OpenedPacket<P, Lk> {
     }
 }
 
-impl<P, Lk: Link + fmt::Debug> fmt::Debug for OpenedPacket<P, Lk>
+impl<P, Lk: Link + fmt::Debug, V> fmt::Debug for OpenedPacket<P, Lk, V>
 where
     Lk::Instant: fmt::Debug,
 {
@@ -311,21 +313,21 @@ where
 pub use opening::Opening;
 
 mod opening {
-    use super::{Link, OpenedPacket, PacketOutcome};
+    use super::{Link, OpenedPacket, PacketOutcome, V1};
 
     /// What removing the protection of a packet came to: the packet opened,
     /// or what came of it otherwise.
     // as large as `PacketOutcome`, which it hands back by value
     #[allow(clippy::large_enum_variant)]
-    pub enum Opening<P, Lk: Link> {
+    pub enum Opening<P, Lk: Link, V = V1> {
         /// Both layers are removed.
-        Opened(OpenedPacket<P, Lk>),
+        Opened(OpenedPacket<P, Lk, V>),
         /// The packet does not open, or waits for its keys.
-        Done(PacketOutcome<Lk>),
+        Done(PacketOutcome<Lk, V>),
     }
 }
 
-impl<Lk: Link + fmt::Debug> fmt::Debug for PacketOutcome<Lk>
+impl<Lk: Link + fmt::Debug, V: fmt::Debug> fmt::Debug for PacketOutcome<Lk, V>
 where
     Lk::Instant: fmt::Debug,
 {
@@ -351,20 +353,29 @@ where
 
 pub use super::events::DropReason;
 
-fn open_with_keys<'k, B, Lk, P>(
-    packet: ProtectedPacket<P>,
+fn open_with_keys<'k, B, Lk, P, V, K, PathKey>(
+    packet: ProtectedPacket<P, V>,
     arrival: ArrivalFacts<Lk>,
-    keys: ReceiveKeys<'k, B, Lk::Instant>,
+    path: &PathKey,
+    keys: ReceiveKeys<'k, B, Lk::Instant, V, K>,
     pn_offset: usize,
     largest: Option<PacketNumber>,
     phases: impl FnOnce() -> &'k KeyPhaseNumbers,
-) -> Result<OpenedPacket<P, Lk>, (DropReason, AeadAlgorithm)>
+) -> Result<OpenedPacket<P, Lk, V>, (DropReason, AeadAlgorithm)>
 where
     B: CryptoBackend,
     Lk: Link,
     P: AsMut<[u8]>,
+    V: VersionProtection<B> + Copy,
+    K: OneRttProtection<B, V, PathKey>,
 {
     let level = packet.level();
+    let initial_version = match &packet {
+        ProtectedPacket::Initial(long, _) => Some(long.version_tag()),
+        ProtectedPacket::ZeroRtt(..)
+        | ProtectedPacket::Handshake(..)
+        | ProtectedPacket::OneRtt(..) => None,
+    };
     let initial_scid = match &packet {
         ProtectedPacket::Initial(long, _) => Some(*long.scid()),
         ProtectedPacket::ZeroRtt(..)
@@ -382,15 +393,9 @@ where
         ReceiveKeys::OneRtt(keys) => {
             let current = keys.current().generation();
             let lowest = phases().lowest_received(current);
-            let (opened, generation) = open_one_rtt(
-                keys,
-                &SoleLogicalPath,
-                lowest,
-                bytes.as_mut(),
-                pn_offset,
-                largest,
-            )
-            .map_err(|reason| (reason, keys.current().aead()))?;
+            let (opened, generation) =
+                open_one_rtt(keys, path, lowest, bytes.as_mut(), pn_offset, largest)
+                    .map_err(|reason| (reason, keys.current().aead()))?;
             (opened, Some((generation, current, lowest)))
         }
     };
@@ -398,6 +403,7 @@ where
         bytes,
         opened,
         level,
+        initial_version,
         one_rtt,
         initial_scid,
         destination,
@@ -537,7 +543,7 @@ pub(super) fn owe_ack<I: Copy, X: AckObligation<I>>(
 }
 
 /// The Destination Connection ID of `packet`.
-pub(super) fn destination_of<P>(packet: &ProtectedPacket<P>) -> ConnectionId {
+pub(super) fn destination_of<P, V>(packet: &ProtectedPacket<P, V>) -> ConnectionId {
     match packet {
         ProtectedPacket::Initial(long, _)
         | ProtectedPacket::ZeroRtt(long, _)
@@ -547,8 +553,8 @@ pub(super) fn destination_of<P>(packet: &ProtectedPacket<P>) -> ConnectionId {
 }
 
 /// Reject packets that cannot belong to this path or peer before trying the keys.
-fn check_packet_route<P, I>(
-    packet: &ProtectedPacket<P>,
+fn check_packet_route<P, I, V>(
+    packet: &ProtectedPacket<P, V>,
     path: Option<LinkPathRole<I>>,
     side: Role,
     peer: &PeerHandshakeConnectionId,
@@ -574,7 +580,7 @@ fn check_packet_route<P, I>(
 
 /// The Source Connection ID of a long header packet; `None` for a short
 /// header.
-fn long_scid<P>(packet: &ProtectedPacket<P>) -> Option<ConnectionId> {
+fn long_scid<P, V>(packet: &ProtectedPacket<P, V>) -> Option<ConnectionId> {
     match packet {
         ProtectedPacket::Initial(long, _)
         | ProtectedPacket::ZeroRtt(long, _)
@@ -584,7 +590,7 @@ fn long_scid<P>(packet: &ProtectedPacket<P>) -> Option<ConnectionId> {
 }
 
 /// Whether `packet` is an Initial packet whose Token Length is not zero.
-fn carries_token<P>(packet: &ProtectedPacket<P>) -> bool {
+fn carries_token<P, V>(packet: &ProtectedPacket<P, V>) -> bool {
     match packet {
         ProtectedPacket::Initial(long, _) => {
             matches!(long.fields(), TypeFields::Initial { token, .. } if !token.is_empty())
@@ -606,27 +612,49 @@ pub(super) enum LevelReceiveKeys<K> {
 }
 
 /// The keys a level's packets are read with.
-pub(super) enum ReceiveKeys<'k, B: CryptoBackend, I> {
+pub(super) enum ReceiveKeys<
+    'k,
+    B: CryptoBackend,
+    I,
+    V: VersionProtection<B> = V1,
+    K = SingleSpaceOneRtt<B, V>,
+> {
     /// Those of Initial or Handshake.
-    Level(&'k DirectionKeys<B>),
+    Level(&'k DirectionKeys<B, V>),
     /// The generations of 1-RTT.
-    OneRtt(&'k OneRttReceiveKeys<B, I>),
+    OneRtt(&'k OneRttReceiveKeys<B, I, V, K>),
 }
 
-pub(super) fn select_receive_keys<'k, T: Choices>(
+pub(super) type SelectedReceiveKeys<'k, T, P> = LevelReceiveKeys<
+    ReceiveKeys<
+        'k,
+        <T as super::state_choices::StateMakerChoices>::Crypto,
+        InstantOf<T>,
+        VersionOf<P>,
+        OneRttKeyOf<<T as super::state_choices::StateMakerChoices>::Crypto, P>,
+    >,
+>;
+
+pub(super) fn select_receive_keys<'k, T: Choices, P: ProtocolList>(
     level: EncryptionLevel,
-    initial: impl FnOnce() -> &'k InitialKeys<T::Crypto>,
-    handshake: impl FnOnce() -> &'k HandshakeKeys<T::Crypto>,
-    one_rtt: impl FnOnce() -> &'k OneRttKeys<T::Crypto, InstantOf<T>>,
-    zero_rtt: impl FnOnce() -> &'k OwnZeroRttKeysOf<T>,
-) -> LevelReceiveKeys<ReceiveKeys<'k, T::Crypto, InstantOf<T>>> {
+    initial_version: Option<VersionOf<P>>,
+    initial: impl FnOnce() -> &'k InitialKeysOf<T::Crypto, P>,
+    handshake: impl FnOnce() -> &'k HandshakeKeys<T::Crypto, VersionOf<P>>,
+    one_rtt: impl FnOnce() -> &'k OneRttKeysOf<T, P>,
+    zero_rtt: impl FnOnce() -> &'k OwnZeroRttKeysOf<T, P>,
+) -> SelectedReceiveKeys<'k, T, P>
+where
+    VersionOf<P>: VersionProtection<T::Crypto>,
+{
     let level_keys = |keys: Option<_>| {
         keys.map_or(LevelReceiveKeys::Gone, |keys| {
             LevelReceiveKeys::Ready(ReceiveKeys::Level(keys))
         })
     };
     match level {
-        EncryptionLevel::Initial => level_keys(initial().receive()),
+        EncryptionLevel::Initial => {
+            level_keys(initial_version.and_then(|version| initial().receive_keys_for(version)))
+        }
         EncryptionLevel::ZeroRtt => match <T::Side as StateSide>::zero_rtt_receive_keys(zero_rtt())
         {
             ZeroRttReceiveKeys::NotYet => LevelReceiveKeys::NotYet,
@@ -645,9 +673,9 @@ pub(super) fn select_receive_keys<'k, T: Choices>(
     }
 }
 
-pub(super) fn select_one_rtt_receive_keys<B: CryptoBackend, I: Copy>(
-    keys: &OneRttKeys<B, I>,
-) -> LevelReceiveKeys<&OneRttReceiveKeys<B, I>> {
+pub(super) fn select_one_rtt_receive_keys<B: CryptoBackend, I: Copy, V: VersionProtection<B>, K>(
+    keys: &OneRttKeys<B, I, V, K>,
+) -> LevelReceiveKeys<&OneRttReceiveKeys<B, I, V, K>> {
     match keys {
         OneRttKeys::NotYet | OneRttKeys::SendOnly(..) => LevelReceiveKeys::NotYet,
         keys => keys
@@ -659,7 +687,7 @@ pub(super) fn select_one_rtt_receive_keys<B: CryptoBackend, I: Copy>(
 pub(super) use super::spaces::space_of;
 /// Where the Packet Number field of `packet` starts: the start of the
 /// protected range; `None` for a header of a Retry packet.
-pub(super) fn packet_number_offset<P>(packet: &ProtectedPacket<P>) -> Option<usize> {
+pub(super) fn packet_number_offset<P, V>(packet: &ProtectedPacket<P, V>) -> Option<usize> {
     match packet {
         ProtectedPacket::Initial(long, _)
         | ProtectedPacket::ZeroRtt(long, _)
@@ -921,7 +949,7 @@ mod tests {
     use sakuya_wire_v1::{connection_id::ConnectionId, header::V1};
 
     use super::*;
-    use crate::v1::keys::SingleSpaceOneRtt;
+    use crate::{share::SoleLogicalPath, v1::keys::SingleSpaceOneRtt};
 
     fn keys() -> DirectionKeys<AwsLcBackend> {
         let cid = ConnectionId::new(&[0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08]).unwrap();

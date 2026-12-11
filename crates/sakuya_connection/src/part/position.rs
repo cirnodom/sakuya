@@ -8,6 +8,10 @@ use sakuya_wire_v1::{
     transport_parameters::{TransportParameterList, TransportParameterSpace},
 };
 
+/// The fixed position of the base protocol part at the front of a composition's
+/// list of parts.
+pub type BasePartIndex = In<0>;
+
 /// The position of the protocol part `O` in a list of parts.
 pub trait PartPosition<O> {
     /// The part's index in the list and in sums lined up with it.
@@ -110,6 +114,26 @@ where
     Parts: ParameterPosition<O, O::Offset>,
 {
     type Index = <Parts as ParameterPosition<O, O::Offset>>::Index;
+}
+
+/// The position of transport parameter `P` defined by the base protocol part
+/// at the front of a list of parts.
+pub trait BaseTransportParameterPosition<P> {
+    /// The parameter's slot index in the combined transport parameters.
+    type Index: 'static;
+}
+
+impl<Parts, P> BaseTransportParameterPosition<P> for Parts
+where
+    Parts: ParametersOf<TransportParameterSpace>,
+    P: KeyedParameter<Space = TransportParameterSpace>,
+    crate::v1::Part: ParameterOffset<TransportParameterSpace, P>,
+    TransportParameterList<Parts>:
+        PositionAfter<<crate::v1::Part as ParameterOffset<TransportParameterSpace, P>>::Offset>,
+{
+    type Index = <TransportParameterList<Parts> as PositionAfter<
+        <crate::v1::Part as ParameterOffset<TransportParameterSpace, P>>::Offset,
+    >>::Index;
 }
 
 impl<O, Parts, Offset> ParameterPosition<O, Offset> for Parts

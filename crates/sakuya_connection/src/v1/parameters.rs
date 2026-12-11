@@ -16,10 +16,12 @@ mod parts;
 mod resume_driver;
 pub use driver::LocalTransportParametersArgs;
 pub use local_driver::LocalParameterWriters;
-#[nitori_driver::reexport_declarations(Contribute)]
-pub use local_driver::WritePartParameters;
 #[doc(hidden)]
-pub use local_driver::{ParameterParts, ParameterWriterCoverage, WritingParameters};
+pub use local_driver::{
+    BaseParametersPart, ParameterParts, ParameterWriterCoverage, WritingParameters,
+};
+#[nitori_driver::reexport_declarations(Contribute)]
+pub use local_driver::{WriteBasePartParameters, WritePartParameters};
 #[nitori_driver::reexport_declarations(Contribute)]
 pub use resume_driver::ResumePartParameters;
 pub use resume_driver::{LocalParameterResumers, RememberedParameterLimits, ResumingParameters};
@@ -1531,6 +1533,7 @@ mod tests {
         struct EmptyParamProtocol;
 
         impl Protocol for EmptyParamProtocol {
+            type Version = crate::v1::V1VersionSpec;
             type StreamResets = sakuya_stream_sets::resets::Rfc9000StreamResets;
             type LogicalPath = crate::share::SingleLogicalPath;
             type OneRttProtection = crate::v1::keys::SingleSpaceOneRttSpec;

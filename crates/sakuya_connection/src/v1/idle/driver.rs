@@ -30,7 +30,7 @@ use crate::{
     clock::{ConnectionChoices, InstantOf},
     error::ConnectionErrorsOf,
     kind::{self, ConnectionPriority, ConnectionRequest},
-    part::{DriverPart, TransportParameterPosition},
+    part::{BaseTransportParameterPosition, DriverPart},
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
     v1::{
@@ -81,7 +81,7 @@ impl ReactionPoint for IdleDeadlineChanged {
     type Timing = nitori_driver::react::Deferred;
 }
 
-type MaxIdleTimeoutSlot<P> = <P as TransportParameterPosition<Part, MaxIdleTimeout>>::Index;
+type MaxIdleTimeoutSlot<P> = <P as BaseTransportParameterPosition<MaxIdleTimeout>>::Index;
 type IdleInputTypes<T, P, E> = fn() -> (T, P, E);
 
 /// Refresh the idle inputs after a transport parameter or recovery change.
@@ -94,7 +94,7 @@ where
     T: Choices,
     P: LogicalPathKeys
         + ParametersOf<TransportParameterSpace>
-        + TransportParameterPosition<Part, MaxIdleTimeout>
+        + BaseTransportParameterPosition<MaxIdleTimeout>
         + 'static,
     TransportParameterSlots<P>: Lookup<Option<MaxIdleTimeout>, MaxIdleTimeoutSlot<P>> + 'static,
     E: Point,
@@ -137,7 +137,7 @@ where
     T: Choices,
     P: LogicalPathKeys
         + ParametersOf<TransportParameterSpace>
-        + TransportParameterPosition<Part, MaxIdleTimeout>
+        + BaseTransportParameterPosition<MaxIdleTimeout>
         + PartStarts<T, P>
         + 'static,
     TransportParameterSlots<P>: Lookup<Option<MaxIdleTimeout>, MaxIdleTimeoutSlot<P>> + 'static,

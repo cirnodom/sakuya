@@ -75,10 +75,9 @@ use super::{
     packet_writer::{FILL_TOKEN, PacketStart, PacketWriter},
     send_planning::{NextPacketNumber, packet_overheads},
 };
-use crate::{
-    component_event::Happened, send_strategy::PlannedPacketKind, share::SoleLogicalPath,
-    write::PaddingSummary,
-};
+#[cfg(test)]
+use crate::share::SoleLogicalPath;
+use crate::{component_event::Happened, send_strategy::PlannedPacketKind, write::PaddingSummary};
 
 /// The close packet of a link path, in the link path's node.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -433,6 +432,7 @@ impl<X: ConnectionEvents<I>, I> SealObserver for SealedCopies<X, I> {
 /// Write `levels`, in increasing level, into one datagram of `shape`, the
 /// use of 1-RTT keys counted in `usage`, each packet seen by `observer` as
 /// it is sealed; `None` when no packet fits.
+#[cfg(test)]
 fn write_close_datagram<B: CryptoBackend, O: SealObserver>(
     levels: Vec<ClosePacketLevel<'_, B>>,
     shape: ClosePacketShape,

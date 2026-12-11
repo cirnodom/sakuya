@@ -4,18 +4,22 @@ use core::time::Duration;
 
 use nitori_hetero::sum::Alternative;
 
+use sakuya_packet_protection_v1::version::VersionProtection;
+
 use crate::{
     clock::InstantOf,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
+    protocol::{OneRttKeyOf, ProtocolList, VersionOf},
+    share::{LogicalPathKeys, PathKey},
     v1::{
-        Choices, EventsOf,
+        Choices, EventsOf, Part,
         aead_usage::AeadUsage,
         common_choices::CommonSide,
         error::{ConnectionError, V1ConnectionErrorOf},
         events::{ConnectionEventSink, ConnectionEvents, EventInitiator, KeyChange, PacketEvents},
         key_phase::KeyPhaseNumbers,
         key_update::check_peer_update,
-        keys::OneRttKeys,
+        keys::{OneRttKeys, OneRttProtection},
         state_choices::StateMakerChoices,
     },
 };
@@ -23,8 +27,8 @@ use crate::{
 use super::{OpenedPacket, ReceiveGeneration, report_received, reserved_bits_set, v1_error};
 
 /// Reject nonzero reserved bits after both layers of protection are gone.
-pub fn check_header<T, P, Ie>(
-    packet: &OpenedPacket<impl Sized, T::Link>,
+pub fn check_header<T, P, Ie, V>(
+    packet: &OpenedPacket<impl Sized, T::Link, V>,
 ) -> Result<(), ConnectionErrorOf<P>>
 where
     T: Choices,
@@ -40,9 +44,9 @@ where
 }
 
 /// Report a packet that was opened, before dispatching its frames.
-pub fn report_packet<T, P>(
+pub fn report_packet<T, P, V>(
     sink: &mut ConnectionEventSink<EventsOf<T, P>>,
-    packet: &OpenedPacket<impl AsRef<[u8]>, T::Link>,
+    packet: &OpenedPacket<impl AsRef<[u8]>, T::Link, V>,
 ) where
     T: Choices,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P>,
@@ -58,15 +62,20 @@ pub fn report_packet<T, P>(
 
 /// The receive generations selected by the choices' packet protection backend.
 #[doc(hidden)]
-pub type ReceiveKeys<T> = OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>;
+pub type ReceiveKeys<T, P = ::nitori_driver::nitori_hetero::List![Part]> = OneRttKeys<
+    <T as StateMakerChoices>::Crypto,
+    InstantOf<T>,
+    VersionOf<P>,
+    OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>,
+>;
 
 /// The independent phases needed before dispatching a packet's frames.
 #[doc(hidden)]
-pub trait ReceiveKeyPhases<T: Choices, P> {
+pub trait ReceiveKeyPhases<T: Choices, P: ProtocolList> {
     fn phase_numbers<R>(&mut self, use_numbers: impl FnOnce(&mut KeyPhaseNumbers) -> R) -> R;
     fn promote_receive_key<R>(
         &mut self,
-        promote: impl FnOnce(&mut ReceiveKeys<T>, Option<Duration>) -> R,
+        promote: impl FnOnce(&mut ReceiveKeys<T, P>, Option<Duration>) -> R,
     ) -> R;
     fn receive_key_changed(&mut self, peer_delay: Option<Duration>);
     fn report_receive_key(
@@ -79,11 +88,15 @@ pub trait ReceiveKeyPhases<T: Choices, P> {
 /// The packet has been admitted to the path but its frames are still unread.
 pub fn accept_key_generation<T, P, Ie>(
     phases: &mut impl ReceiveKeyPhases<T, P>,
-    packet: &OpenedPacket<impl Sized, T::Link>,
+    packet: &OpenedPacket<impl Sized, T::Link, VersionOf<P>>,
 ) -> Result<(), ConnectionErrorOf<P>>
 where
     T: Choices,
-    P: ConnectionErrorsOf<ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>>,
+    P: ProtocolList
+        + LogicalPathKeys
+        + ConnectionErrorsOf<ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>>,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     EventsOf<T, P>: 'static,
 {
     let Some((generation, current, lowest)) = packet.one_rtt else {
@@ -96,7 +109,7 @@ where
         }
         ReceiveGeneration::Next => {
             let Some((promotion, peer_delay)) = phases.promote_receive_key(|keys, peer_delay| {
-                keys.promote_next()
+                keys.promote_next_for::<PathKey<P>>()
                     .map(|(promotion, _)| (promotion, peer_delay))
             }) else {
                 return Ok(());

@@ -22,11 +22,11 @@ use crate::{
     },
     dispatch::FrameReceivers,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
-    part::PartPosition,
+    part::BasePartIndex,
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
-        Choices, CloseCauseOf, EventsOf, Part, SendParametersOf, Side, StreamSetFamilyOf,
+        Choices, CloseCauseOf, EventsOf, SendParametersOf, Side, StreamSetFamilyOf,
         ack::AckError,
         close::roles_driver::CloseConnection,
         component_events::{
@@ -173,9 +173,8 @@ where
         + StreamResetsOf
         + StreamSetPositions
         + ConnectionErrorsOf
-        + PartPosition<Part>
         + 'static,
-    P::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, <P as PartPosition<Part>>::Index>,
+    P::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, BasePartIndex>,
     <T::Side as Side>::Own: 'static,
     Ack: ReceiveAck<T, P>,
     SendTypes<T, P>: HostSendStrategyTypes,

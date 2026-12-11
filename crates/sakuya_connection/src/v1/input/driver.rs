@@ -14,6 +14,8 @@ use sakuya_datagram_routing_v1::{
     route::{association::MatchAssociation, interpretation::FirstPacketInterpretation},
 };
 use sakuya_link::Link;
+use sakuya_packet_protection_v1::version::VersionProtection;
+use sakuya_wire_v1::header::VersionRecognizer;
 
 pub use super::next_input::NextInput;
 use super::{
@@ -22,15 +24,16 @@ use super::{
 };
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    protocol::{InitialKeysOf, ProtocolList, VersionOf, VersionRecognizerOf},
     v1::{
-        Choices, EventsOf, MakerChoices, OwnZeroRttKeysOf,
+        Choices, EventsOf, MakerChoices, OwnZeroRttKeysOf, Part,
         common_choices::CommonSide,
         component_events::PathValidationConcluded,
         confirmation::HandshakeConfirmation,
         connection_ids::PeerHandshakeConnectionId,
         events::{ConnectionEventSink, PacketEvents},
-        keys::{HandshakeKeys, InitialKeys, OneRttKeys},
-        long_header_claim::long_header_belongs,
+        keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore, OneRttKeysOf},
+        long_header_claim::long_header_belongs_for,
         receive::{
             LevelReceiveKeys, ReceivedPacket, select_one_rtt_receive_keys, select_receive_keys,
         },
@@ -40,15 +43,27 @@ use crate::{
 
 /// A native logical path’s owned receive inputs.
 #[doc(hidden)]
-pub type PathInput<T> =
-    LogicalPathInput<<T as crate::clock::ConnectionChoices>::Link, <T as MakerChoices>::Receiver>;
+pub type PathInput<T, P = ::nitori_driver::nitori_hetero::List![Part]> = LogicalPathInput<
+    <T as crate::clock::ConnectionChoices>::Link,
+    <T as MakerChoices>::Receiver,
+    VersionOf<P>,
+>;
 
-pub struct WakeValidation<T>(PhantomData<fn() -> T>);
+pub struct WakeValidation<T, P = ::nitori_driver::nitori_hetero::List![Part]>(
+    PhantomData<fn() -> (T, P)>,
+);
 
 #[nitori_driver::export_needs(export)]
-impl<T: Choices> Reaction<PathValidationConcluded> for WakeValidation<T> {
-    type Needs =
-        Mut<LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver>>;
+impl<T: Choices, P: ProtocolList + 'static> Reaction<PathValidationConcluded>
+    for WakeValidation<T, P>
+{
+    type Needs = Mut<
+        LogicalPathInput<
+            <T as ConnectionChoices>::Link,
+            <T as MakerChoices>::Receiver,
+            VersionOf<P>,
+        >,
+    >;
 
     fn run<I: Pos>(input: View<'_, Self::Needs, I>, _: ()) {
         if !input.validation_changed {
@@ -63,19 +78,19 @@ impl<T: Choices> Reaction<PathValidationConcluded> for WakeValidation<T> {
 /// The input queue, the current packet keys and the first-flight event sink.
 #[doc(hidden)]
 pub type PollPathInput<T, P> = ::nitori_driver::nitori_hetero::List![
-    Mut<PathInput<T>>,
-    Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-    Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
-    Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
-    Ref<OwnZeroRttKeysOf<T>>,
+    Mut<PathInput<T, P>>,
+    Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+    Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
+    Ref<OneRttKeysOf<T, P>>,
+    Ref<OwnZeroRttKeysOf<T, P>>,
     Mut<ConnectionEventSink<EventsOf<T, P>>>,
 ];
 
 /// Keep a packet whose receive keys are still pending.
 #[doc(hidden)]
-pub fn hold_packet<Lk: Link, R: LogicalPathDatagramReceiver<Lk>>(
-    input: &mut LogicalPathInput<Lk, R>,
-    packet: ReceivedPacket<Box<[u8]>, Lk>,
+pub fn hold_packet<Lk: Link, R: LogicalPathDatagramReceiver<Lk>, V>(
+    input: &mut LogicalPathInput<Lk, R, V>,
+    packet: ReceivedPacket<Box<[u8]>, Lk, V>,
 ) {
     input.hold(HeldInput::Packet(packet));
 }
@@ -86,16 +101,25 @@ pub fn hold_packet<Lk: Link, R: LogicalPathDatagramReceiver<Lk>>(
 pub fn poll_path_input<T, P, I>(
     ::nitori_driver::nitori_hetero::list_pat![input, initial, handshake, one_rtt, early, events]: View<'_, PollPathInput<T, P>, I>,
     cx: &mut Context<'_>,
-) -> Poll<NextInput<<T as ConnectionChoices>::Link, T::Receiver>>
+) -> Poll<NextInput<<T as ConnectionChoices>::Link, T::Receiver, VersionOf<P>>>
 where
     T: Choices,
+    P: ProtocolList,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     I: Pos,
 {
     report_first_flight::<_, P, _>(events, core::mem::take(&mut input.first_read));
     let levels = ReceivableLevels::by_level(|level| {
         !matches!(
-            select_receive_keys::<T>(level, || initial, || handshake, || one_rtt, || early),
+            select_receive_keys::<T, P>(
+                level,
+                Some(initial.original_version()),
+                || &initial.0,
+                || handshake,
+                || one_rtt,
+                || early
+            ),
             LevelReceiveKeys::NotYet
         )
     });
@@ -139,13 +163,16 @@ enum Judgment {
 /// anti-amplification limit (RFC 9000 §8.1), answers it with a close where
 /// the connection is closing (RFC 9000 §10.2.1), and drops what it cannot
 /// open.
-fn judge<T: Choices>(
+fn judge<T: Choices, P: ProtocolList>(
     bytes: &[u8],
     route: &DatagramRouteMatchInfo<<T::Link as Link>::Local>,
     peer: &PeerHandshakeConnectionId,
-    keys: &OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>,
+    keys: &OneRttKeysOf<T, P>,
     closing: impl FnOnce() -> bool,
-) -> Judgment {
+) -> Judgment
+where
+    VersionOf<P>: VersionProtection<T::Crypto>,
+{
     if let FirstPacketInterpretation::Short { .. } = route.interpretation() {
         let will_come = match select_one_rtt_receive_keys(keys) {
             LevelReceiveKeys::Ready(_) => return Judgment::Claim,
@@ -163,7 +190,13 @@ fn judge<T: Choices>(
     let MatchAssociation::InitialDcid(_) = route.association() else {
         return Judgment::Claim;
     };
-    if long_header_belongs(bytes, peer.get().as_ref(), <T::Side as CommonSide>::ROLE) {
+    let recognizer = VersionRecognizerOf::<P>::default();
+    if long_header_belongs_for(
+        bytes,
+        peer.get().as_ref(),
+        <T::Side as CommonSide>::ROLE,
+        &recognizer,
+    ) {
         Judgment::Claim
     } else {
         Judgment::Discard
@@ -187,26 +220,31 @@ fn judge<T: Choices>(
 /// holds the area, and the candidate removed with a record is dropped at
 /// once, though dropping it may hand the datagram off.
 #[doc(hidden)]
-pub fn take_delivery<T: Choices>(
-    input: &mut PathInput<T>,
+pub fn take_delivery<T: Choices, P: ProtocolList>(
+    input: &mut PathInput<T, P>,
     peer: &PeerHandshakeConnectionId,
-    keys: &OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>,
+    keys: &OneRttKeysOf<T, P>,
     closing: impl FnOnce(&LinkIdOf<T>) -> bool,
-) -> Option<ReceiveOwnedInput<T>> {
+) -> Option<ReceiveOwnedInput<T, P>>
+where
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    VersionRecognizerOf<P>: VersionRecognizer<Version = VersionOf<P>>,
+{
     let room = input.room();
     let taken = input.taken.as_mut()?;
     let delivery = taken.front()?;
     let over = delivery.arrival().link().id();
     let closing = || closing(over);
-    match judge::<T>(
+    match judge::<T, P>(
         delivery.bytes(),
         delivery.route_match(),
         peer,
         keys,
         closing,
     ) {
-        Judgment::Claim => Some(NextOwnedInput::Datagram(StoppedDatagram::in_record(
+        Judgment::Claim => Some(NextOwnedInput::Datagram(StoppedDatagram::in_record_for(
             delivery,
+            VersionRecognizerOf::<P>::default(),
         ))),
         // the allocation is made only for what will be held
         Judgment::Hold if room.is_some_and(|room| delivery.bytes().len() <= room) => {
@@ -227,17 +265,24 @@ pub fn take_delivery<T: Choices>(
 /// by: claimed, it is the next input; still waiting, it is held again in
 /// `input`; not wanted, it is dropped with its candidate.
 #[doc(hidden)]
-pub fn take_held_candidate<T: Choices>(
-    input: &mut PathInput<T>,
+pub fn take_held_candidate<T: Choices, P: ProtocolList>(
+    input: &mut PathInput<T, P>,
     peer: &PeerHandshakeConnectionId,
-    keys: &OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>,
+    keys: &OneRttKeysOf<T, P>,
     closing: impl FnOnce(&LinkIdOf<T>) -> bool,
     held: BoxedDeliveryOf<T::Link, HandoffOf<T>>,
-) -> Option<ReceiveOwnedInput<T>> {
+) -> Option<ReceiveOwnedInput<T, P>>
+where
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    VersionRecognizerOf<P>: VersionRecognizer<Version = VersionOf<P>>,
+{
     let over = held.arrival().link().id().clone();
     let closing = || closing(&over);
-    match judge::<T>(held.bytes(), held.route_match(), peer, keys, closing) {
-        Judgment::Claim => Some(NextOwnedInput::Datagram(StoppedDatagram::held(held))),
+    match judge::<T, P>(held.bytes(), held.route_match(), peer, keys, closing) {
+        Judgment::Claim => Some(NextOwnedInput::Datagram(StoppedDatagram::held_for(
+            held,
+            VersionRecognizerOf::<P>::default(),
+        ))),
         Judgment::Hold => {
             input.hold(HeldInput::Candidate(held));
             None
@@ -251,18 +296,24 @@ type HandoffOf<T> = <<T as MakerChoices>::Receiver as LogicalPathDatagramReceive
     <T as ConnectionChoices>::Link,
 >>::Handoff;
 
+type WakeHeldInputsMarker<T, E, P> = fn() -> (T, E, P);
+
 /// Resume logical paths that have input waiting for keys.
-pub struct WakeHeldInputs<T, E>(PhantomData<fn() -> (T, E)>);
+pub struct WakeHeldInputs<T, E, P = ::nitori_driver::nitori_hetero::List![Part]>(
+    PhantomData<WakeHeldInputsMarker<T, E, P>>,
+);
 
 #[nitori_driver::export_needs(export)]
-impl<T, E> Reaction<E> for WakeHeldInputs<T, E>
+impl<T, E, P> Reaction<E> for WakeHeldInputs<T, E, P>
 where
     T: Choices,
+    P: ProtocolList + 'static,
     E: for<'a> Point<Payload<'a> = ()>,
 {
+    #[rustfmt::skip]
     type Needs = Under<
         HandshakeConfirmation,
-        Mut<LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver>>,
+        Mut<LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver, VersionOf<P>>>,
     >;
 
     fn run<I: Pos>(mut inputs: View<'_, Self::Needs, I>, _: ()) {
@@ -286,7 +337,7 @@ pub fn count_closing_arrival<I>(
 mod queued;
 /// Stop accepting input after this path reported a fatal receive error.
 #[doc(hidden)]
-pub fn stop_receive_input<T: Choices>(queue: &mut PathInput<T>) {
+pub fn stop_receive_input<T: Choices, V>(queue: &mut LogicalPathInput<T::Link, T::Receiver, V>) {
     queue.use_up();
 }
 

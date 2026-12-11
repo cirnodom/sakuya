@@ -29,11 +29,11 @@ use crate::{
     error::ConnectionErrorsOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, SummaryFeedback},
     kind::{self, ConnectionPriority},
-    part::position::PartPosition,
+    part::BasePartIndex,
     role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
     v1::{
-        Choices, CloseCauseOf, Part, SendParametersOf, Side, StreamSetFamilyOf,
+        Choices, CloseCauseOf, SendParametersOf, Side, StreamSetFamilyOf,
         component_events::{AckPendingChanged, PacketsLost, PmtuConcluded},
         confirmation::HandshakeConfirmation,
         connection_ids::ConnectionIdsOf,
@@ -121,14 +121,13 @@ sakuya_wire::parts::for_sum_shapes!(empty_feedback_slots);
 impl<T, P> AdditionalRetainedFeedback<T, P> for NoAdditionalFeedback
 where
     T: Choices,
-    P: PartPosition<Part>
-        + FeedbackSummariesOf<
-            FeedbackSummaries<InstantOf<T>>: Uninject<
-                FeedbackSummary<InstantOf<T>>,
-                <P as PartPosition<Part>>::Index,
-                Rest: EmptyFeedbackSlots,
-            >,
+    P: FeedbackSummariesOf<
+        FeedbackSummaries<InstantOf<T>>: Uninject<
+            FeedbackSummary<InstantOf<T>>,
+            BasePartIndex,
+            Rest: EmptyFeedbackSlots,
         >,
+    >,
 {
     fn report<I: Pos>(_: &mut Self::Object<'_, I>, _: &FeedbackSummaryOf<T, P>) {}
 }
@@ -236,7 +235,7 @@ macro_rules! loss_feedback_inputs {
                     extra,
                 ] = &mut self.fields;
                 for summary in contents.summaries {
-                    let Some(native) = Alternative::<_, <P as PartPosition<Part>>::Index>::get(summary) else {
+                    let Some(native) = Alternative::<_, BasePartIndex>::get(summary) else {
                         Extra::report::<FeedbackLoanPosition<I>>(extra, summary);
                         continue;
                     };
@@ -492,9 +491,8 @@ recovery_feedback! {
     [
         T: Choices<Clock: 'static>,
         P: LogicalPathKeys + ConnectionErrorsOf + StreamResetsOf + StreamSetPositions
-            + PartPosition<Part>
             + FeedbackSummariesOf<
-                FeedbackSummaries<InstantOf<T>>: Alternative<FeedbackSummary<InstantOf<T>>, <P as PartPosition<Part>>::Index>,
+                FeedbackSummaries<InstantOf<T>>: Alternative<FeedbackSummary<InstantOf<T>>, BasePartIndex>,
             >
             + 'static,
         Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
@@ -731,29 +729,33 @@ mod tests {
         type OwnZeroRttKeys<
             B: sakuya_packet_protection_v1::backend::CryptoBackend + 'static,
             I: Copy + Ord + 'static,
+            V: sakuya_packet_protection_v1::version::VersionProtection<B>,
         > = ();
 
         fn zero_rtt_receive_keys<
             B: sakuya_packet_protection_v1::backend::CryptoBackend + 'static,
             I: Copy + Ord + 'static,
+            V: sakuya_packet_protection_v1::version::VersionProtection<B>,
         >(
             _: &(),
-        ) -> ZeroRttReceiveKeys<'_, B> {
+        ) -> ZeroRttReceiveKeys<'_, B, V> {
             ZeroRttReceiveKeys::Gone
         }
 
         fn zero_rtt_send_keys<
             B: sakuya_packet_protection_v1::backend::CryptoBackend + 'static,
             I: Copy + Ord + 'static,
+            V: sakuya_packet_protection_v1::version::VersionProtection<B>,
         >(
             _: &(),
-        ) -> Option<&DirectionKeys<B>> {
+        ) -> Option<&DirectionKeys<B, V>> {
             None
         }
 
         fn zero_rtt_awaits_retirement<
             B: sakuya_packet_protection_v1::backend::CryptoBackend + 'static,
             I: Copy + Ord + 'static,
+            V: sakuya_packet_protection_v1::version::VersionProtection<B>,
         >(
             _: &(),
         ) -> bool {
@@ -763,6 +765,7 @@ mod tests {
         fn retire_zero_rtt<
             B: sakuya_packet_protection_v1::backend::CryptoBackend + 'static,
             I: Copy + Ord + 'static,
+            V: sakuya_packet_protection_v1::version::VersionProtection<B>,
         >(
             _: &mut (),
         ) -> Option<

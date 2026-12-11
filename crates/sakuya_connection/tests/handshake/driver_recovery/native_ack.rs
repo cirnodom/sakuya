@@ -287,7 +287,7 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
             let nitori_hetero::list_pat![send_journals, initial_keys, crypto_sender] = view
                 .into_fields::<nitori_hetero::List![
                     decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
-                    decl::InitialKeys<AwsLcBackend>,
+                    decl::InitialKeySlot<sakuya_connection::v1::keys::InitialKeys<AwsLcBackend>>,
                     decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
                 ]>();
 
@@ -313,7 +313,7 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
             let packet = datagram
                 .start_initial_packet(
                     journal.start_attempt(links[0].clone()),
-                    initial_keys.send().unwrap(),
+                    initial_keys.0.send().unwrap(),
                     None,
                     scid,
                     Bytes::new(),

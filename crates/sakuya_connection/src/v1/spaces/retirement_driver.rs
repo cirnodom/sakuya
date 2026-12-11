@@ -11,6 +11,7 @@ use nitori_driver::{
 };
 use nitori_driver_timer::TimerTable;
 use nitori_hetero::list::List0;
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaces};
 
 use crate::{
@@ -18,6 +19,7 @@ use crate::{
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     kind::{self, ConnectionPriority},
     part::DriverPart,
+    protocol::{InitialKeysOf, ProtocolList, VersionOf},
     role::LinkPathRole,
     share::LogicalPathKeys,
     start::PartStarts,
@@ -28,7 +30,7 @@ use crate::{
             level::{Handshake, Initial},
         },
         confirmation::HandshakeConfirmation,
-        keys::{HandshakeKeys, InitialKeys},
+        keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore},
         pto::driver::ProbeTimeoutInputsChanged,
         recovery::{
             RttOf, driver::RecoveryRtt, retirement_driver::RetireRecoverySpace,
@@ -83,7 +85,7 @@ impl ReactionPoint for RetirePathSpace {
 type SpaceRetirementTypes<T, P, Q> = fn() -> (T, P, Q);
 
 macro_rules! retire_discarded_space {
-    ($reaction:ident, $level:ty, $space:ident, $keys:ident) => {
+    ($reaction:ident, $level:ty, $space:ident, $key_ty:ty, $is_discarded:expr) => {
         /// Retire the packet number space on every logical path when its keys are fully discarded.
         #[doc(hidden)]
         pub struct $reaction<T, P>(PhantomData<fn() -> (T, P)>);
@@ -92,12 +94,13 @@ macro_rules! retire_discarded_space {
         impl<T, P> Reaction<KeysDiscarded<$level>> for $reaction<T, P>
         where
             T: Choices,
-            P: LogicalPathKeys + PartStarts<T, P> + 'static,
+            P: LogicalPathKeys + ProtocolList + PartStarts<T, P> + 'static,
+            VersionOf<P>: VersionProtection<T::Crypto>,
         {
             type Needs = SequentialNeeds<
                 nitori_driver::nitori_hetero::List![
                     nitori_driver::nitori_hetero::List![
-                        Ref<$keys<<T as StateMakerChoices>::Crypto>>,
+                        Ref<$key_ty>,
                         Ref<RecoveryPeerLimits>,
                     ],
                     EachChild<HandshakeConfirmation, PacketNumbers, Fire<RetirePathSpace>>,
@@ -107,7 +110,7 @@ macro_rules! retire_discarded_space {
             fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
                 let (peer, steps) =
                     steps.next(|nitori_driver::nitori_hetero::list_pat![keys, peer]| {
-                        matches!(keys, $keys::Discarded).then_some(*peer)
+                        ($is_discarded)(keys).then_some(*peer)
                     });
                 if let Some(peer) = peer {
                     steps.next(|mut paths| {
@@ -121,12 +124,23 @@ macro_rules! retire_discarded_space {
     };
 }
 
-retire_discarded_space!(RetireDiscardedInitialSpace, Initial, Initial, InitialKeys);
+retire_discarded_space!(
+    RetireDiscardedInitialSpace,
+    Initial,
+    Initial,
+    InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>,
+    |keys: &InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>| {
+        keys.send_keys().is_none() && !keys.has_receive_keys()
+    }
+);
 retire_discarded_space!(
     RetireDiscardedHandshakeSpace,
     Handshake,
     Handshake,
-    HandshakeKeys
+    HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>,
+    |keys: &HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>| {
+        matches!(keys, HandshakeKeys::Discarded)
+    }
 );
 
 /// The fields cleared together when a packet number space retires.

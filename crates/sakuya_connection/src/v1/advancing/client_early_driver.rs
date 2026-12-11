@@ -19,31 +19,39 @@ use crate::{
     clock::InstantOf,
     error::ConnectionErrorsOf,
     kind,
+    protocol::{ProtocolList, VersionOf},
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
         Choices, EventsOf,
         common_choices::CommonSide,
         events::{ConnectionEvents, KeyChange},
-        keys::{DirectionKeys, ZeroRttSending},
+        keys::{DirectionKeys, InitialKeyStore, ZeroRttSending},
         state_choices::StateSide,
     },
 };
 
 use super::phases::HandshakeInputs;
 
-pub(super) fn start_client_early<T, P>(
+pub fn start_client_early<T, P>(
     phases: &mut impl HandshakeInputs<T, P>,
     offered: Option<EarlyDataOffered>,
 ) -> bool
 where
     T: Choices<Side: CommonSide<LayerSelection = Option<ProtocolName<Bytes>>>>,
-    T::Side: StateSide<OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttSending<T::Crypto>>,
-    P: LogicalPathKeys
+    T::Side: StateSide<
+        OwnZeroRttKeys<T::Crypto, InstantOf<T>, VersionOf<P>> = ZeroRttSending<
+            T::Crypto,
+            VersionOf<P>,
+        >,
+    >,
+    P: ProtocolList
+        + LogicalPathKeys
         + PartStarts<T, P>
         + ConnectionErrorsOf
         + ParametersOf<TransportParameterSpace>
         + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     TransportParameterSlots<P>: 'static,
     EventsOf<T, P>: 'static,
 {
@@ -63,8 +71,10 @@ where
         let _ = fields.parameters.remember(remembered);
     });
     phases.notify_peer_parameters();
+    let version = phases.with_initial_keys(|keys| keys.original_version());
     phases.with_early_keys(|fields| {
-        let _ = fields.keys.open(DirectionKeys::derive(
+        let _ = fields.keys.open(DirectionKeys::derive_for(
+            version,
             &fields.backend.0,
             offered.aead,
             &offered.secret.0,

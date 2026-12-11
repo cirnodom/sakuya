@@ -307,6 +307,7 @@ pub struct ResetStreamAtRequest {
 pub struct WithReliableStreamResets<Prev>(PhantomData<fn() -> Prev>);
 
 impl<Prev: Protocol> Protocol for WithReliableStreamResets<Prev> {
+    type Version = Prev::Version;
     type StreamResets = ReliableStreamResets;
     type LogicalPath = Prev::LogicalPath;
     type OneRttProtection = Prev::OneRttProtection;

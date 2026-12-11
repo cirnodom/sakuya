@@ -261,7 +261,7 @@ crate::native_composition::native_composition! {
             Fire<LinkPathRoleChanged>,
         ]>];
         discard_initial_keys [DiscardInitialKeys] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
-            Mut<InitialKeys<<Choices as StateMakerChoices>::Crypto>>,
+            Mut<InitialKeySlot<InitialKeysOf<<Choices as StateMakerChoices>::Crypto, Protocol>>>,
             Fire<KeysDiscarded<Initial>>,
         ]>];
         peer_parameters_known [PeerParametersKnown] on [kind::Connection<Choices, Protocol>] needs [Fire<PeerTransportParametersKnown>];

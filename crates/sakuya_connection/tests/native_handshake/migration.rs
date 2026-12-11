@@ -314,8 +314,10 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
                     ViewField::<v1::input::LogicalPathInput<TestLink, TestReceiver>>::field_mut(
                         &mut view,
                     );
-                let queued =
-                    v1::input::driver::check_queued_validation::<ServerChoices>(input, &waker);
+                let queued = v1::input::driver::check_queued_validation::<
+                    ServerChoices,
+                    sakuya_wire_v1::header::V1,
+                >(input, &waker);
                 assert!(!queued);
             })
             .unwrap()
@@ -390,7 +392,10 @@ fn a_validation_given_up_with_a_late_timer_still_finds_its_fallback() {
         let root = KeyAddress::<ServerRoot, ServerRoot>::here();
         let retained = server
             .operate(&root, |mut view| {
-                let initial = ViewField::<InitialKeys<AwsLcBackend>>::field_mut(&mut view);
+                let initial = &mut ViewField::<
+                        v1::keys::InitialKeySlot<InitialKeys<AwsLcBackend>>,
+                    >::field_mut(&mut view)
+                    .0;
                 assert!(matches!(initial, InitialKeys::Discarded));
                 *initial = InitialKeys::Live(Box::new(keys));
                 ViewField::<ConnectionHandleStateOf<ServerChoices, Parts>>::field_mut(&mut view)

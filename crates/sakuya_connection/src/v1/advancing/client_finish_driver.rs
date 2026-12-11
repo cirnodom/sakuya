@@ -26,14 +26,15 @@ use crate::{
     clock::InstantOf,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     kind,
-    share::LogicalPathKeys,
+    protocol::{OneRttKeyOf, ProtocolList, VersionOf},
+    share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
         Choices, EventsOf,
         application_handles::connection::ClientHandshakeFacts,
         common_choices::CommonSide,
         events::{ConnectionEvents, ConnectionState, KeyChange},
-        keys::ZeroRttSending,
+        keys::{InitialKeyStore, OneRttProtection, ZeroRttSending},
         parameters::{AcceptedZeroRttParameters, PeerTransportParameters},
         state_choices::StateSide,
     },
@@ -75,7 +76,7 @@ where
 ///
 /// Returns `P`'s error if accepted 0-RTT parameters violate any part's
 /// 0-RTT check.
-pub(crate) fn complete_client<T, P, E, Check, Iu, Ia>(
+pub fn complete_client<T, P, E, Check, Iu, Ia>(
     phases: &mut impl HandshakeInputs<T, P>,
     aead: AeadAlgorithm,
     ee: EncryptedExtensionsRead,
@@ -89,8 +90,19 @@ where
             Exporter = Exporter<E::Crypto>,
         >,
     >,
-    T::Side: StateSide<OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttSending<T::Crypto>>,
-    P: LogicalPathKeys + PartStarts<T, P> + AcceptedZeroRttParameters<Check> + 'static,
+    T::Side: StateSide<
+        OwnZeroRttKeys<T::Crypto, InstantOf<T>, VersionOf<P>> = ZeroRttSending<
+            T::Crypto,
+            VersionOf<P>,
+        >,
+    >,
+    P: ProtocolList
+        + LogicalPathKeys
+        + PartStarts<T, P>
+        + AcceptedZeroRttParameters<Check>
+        + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     E: ClientHandshakeSteps<Crypto: 'static>,
     TransportParameterSlots<P>:
         Lookup<Option<MaxUdpPayloadSize>, Iu> + Lookup<Option<MaxAckDelay>, Ia> + 'static,
@@ -109,8 +121,13 @@ where
         decide_early_layer_fate::<P, Check>(fields.parameters, early_data)
     })?;
 
+    let version = phases.with_initial_keys(|keys| {
+        keys.current_send_version()
+            .unwrap_or_else(|| keys.original_version())
+    });
     let closed_early = phases.with_client_keys(|fields| {
-        let _ = fields.keys.install(
+        let _ = fields.keys.install_for::<PathKey<P>>(
+            version,
             fields.backend.0.clone(),
             aead,
             secrets.send,
@@ -140,7 +157,7 @@ where
 /// `RebuildEstablished`.
 ///
 /// Returns `true` when an established-layer request was enqueued.
-pub(crate) fn apply_client_completion<T, P, E, Iu, Ia>(
+pub fn apply_client_completion<T, P, E, Iu, Ia>(
     phases: &mut impl HandshakeInputs<T, P>,
     closed_early: bool,
     early: Option<EarlyLayerFate>,
@@ -157,11 +174,13 @@ where
             Exporter = Exporter<E::Crypto>,
         >,
     >,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + PartStarts<T, P>
         + ConnectionErrorsOf
         + ParametersOf<TransportParameterSpace>
         + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     E: ClientHandshakeSteps<Crypto: 'static>,
     TransportParameterSlots<P>:
         Lookup<Option<MaxUdpPayloadSize>, Iu> + Lookup<Option<MaxAckDelay>, Ia> + 'static,

@@ -26,6 +26,37 @@ use sakuya_wire_v1::transport_parameters::{
     TransportParameterSpace, TransportParameterValueErrors,
 };
 
+/// How a [`ConnectionErrorPart`] prepends its own error variant(s) to trailing
+/// parts' errors.
+pub trait ErrorPrependMode<Own> {
+    /// The sum obtained by prepending `Own` (and any part-owned additional
+    /// variants) to `Rest`.
+    type Prepend<Rest: Sum>: Sum;
+
+    /// Inject this part's primary error into [`Self::Prepend<Rest>`].
+    fn inject_own<Rest: Sum>(own: Own) -> Self::Prepend<Rest>;
+
+    /// Inject the errors of subsequent parts into [`Self::Prepend<Rest>`].
+    fn inject_rest<Rest: Sum>(rest: Rest) -> Self::Prepend<Rest>;
+}
+
+/// Default single-variant error prepending: places the part's single
+/// [`ConnectionErrorPart::ConnectionError`] at the head slot of the sum.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SingleConnectionError;
+
+impl<Own> ErrorPrependMode<Own> for SingleConnectionError {
+    type Prepend<Rest: Sum> = Rest::Prepended<Own>;
+
+    fn inject_own<Rest: Sum>(own: Own) -> Self::Prepend<Rest> {
+        Rest::inject_head(own)
+    }
+
+    fn inject_rest<Rest: Sum>(rest: Rest) -> Self::Prepend<Rest> {
+        rest.inject_tail()
+    }
+}
+
 /// The error a part finds in a connection: the failures of its own frames,
 /// components and calls.
 ///
@@ -36,7 +67,17 @@ use sakuya_wire_v1::transport_parameters::{
 pub trait ConnectionErrorPart<L> {
     /// The error.
     type ConnectionError;
+
+    /// How this part prepends its error variant(s) to subsequent parts' error
+    /// sums. Defaults to [`SingleConnectionError`].
+    type ErrorPrepend: ErrorPrependMode<Self::ConnectionError> = SingleConnectionError;
 }
+
+/// The sum obtained by prepending `P`'s errors in composition `L` to `Rest`.
+pub type PrependPartError<P, L, Rest> =
+    <<P as ConnectionErrorPart<L>>::ErrorPrepend as ErrorPrependMode<
+        <P as ConnectionErrorPart<L>>::ConnectionError,
+    >>::Prepend<Rest>;
 
 /// The errors of a list of parts in the composition of the whole list
 /// `Full`: the sum of the errors of the parts
@@ -63,10 +104,11 @@ macro_rules! connection_errors {
         where
             Self: NonEmpty<Head: ConnectionErrorPart<Full>, Tail: ConnectionErrorsIn<Full>>,
         {
-            type ConnectionErrors =
-                <<Rest<Self> as ConnectionErrorsIn<Full>>::ConnectionErrors as Sum>::Prepended<
-                    <First<Self> as ConnectionErrorPart<Full>>::ConnectionError,
-                >;
+            type ConnectionErrors = PrependPartError<
+                First<Self>,
+                Full,
+                <Rest<Self> as ConnectionErrorsIn<Full>>::ConnectionErrors,
+            >;
         }
     };
 }
@@ -162,12 +204,14 @@ macro_rules! transport_parameter_value_errors {
                 source: TransportParameterValueErrors<Self>,
             ) -> Self::ConnectionErrors {
                 match PartParameters::<Self>::split(source) {
-                    Ok(own) => RemainingConnectionErrors::<Full, Self>::inject_head(
+                    Ok(own) => <<First<Self> as ConnectionErrorPart<Full>>::ErrorPrepend as ErrorPrependMode<_>>::inject_own::<RemainingConnectionErrors<Full, Self>>(
                         First::<Self>::value_error(id, PartsError(own)),
                     ),
-                    Err(rest) => <Rest<Self> as TransportParameterValueErrorsIn<Full>>::value_error(
-                        id, rest,
-                    ).inject_tail(),
+                    Err(rest) => <<First<Self> as ConnectionErrorPart<Full>>::ErrorPrepend as ErrorPrependMode<_>>::inject_rest(
+                        <Rest<Self> as TransportParameterValueErrorsIn<Full>>::value_error(
+                            id, rest,
+                        ),
+                    ),
                 }
             }
         }

@@ -131,7 +131,11 @@ impl Client {
                 // The scripted records are already on the logical path. Leave no
                 // sending keys for their levels so the sender cannot consume the
                 // permits while the test reads recovery.
-                let _ = ViewField::<InitialKeys<AwsLcBackend>>::field_mut(&mut view)
+                let _ =
+                    ViewField::<v1::keys::InitialKeySlot<InitialKeys<AwsLcBackend>>>::field_mut(
+                        &mut view,
+                    )
+                    .0
                     .keep_receive_only();
                 *ViewField::<HandshakeKeys<AwsLcBackend>>::field_mut(&mut view) =
                     HandshakeKeys::ReceiveOnly(Box::new(handshake_receive_keys()));

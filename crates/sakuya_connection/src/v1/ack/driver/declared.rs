@@ -2,7 +2,7 @@
 
 use core::marker::PhantomData;
 
-use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
+use crate::protocol::{OneRttKeyOf, ProtocolList, StreamResetsOf, StreamResetsOfParts, VersionOf};
 use nitori_driver::{
     call::Composition,
     capability::Capability,
@@ -25,11 +25,11 @@ use crate::{
     error::ConnectionErrorsOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, SummaryFeedback},
     kind::ConnectionPriority,
-    part::{PartPosition, TransportParameterPosition},
+    part::{BasePartIndex, BaseTransportParameterPosition},
     role::LinkPathRole,
     share::{LinkPathIdentifierOf, LogicalPathKeys},
     v1::{
-        Choices, CloseCauseOf, EventsOf, Part, SendParametersOf, Side, StreamSetFamilyOf,
+        Choices, CloseCauseOf, EventsOf, SendParametersOf, Side, StreamSetFamilyOf,
         ack::{
             AckError,
             recovery_driver::{ApplyAckSizes, SettleAckRecovery, SettleAckSizes},
@@ -39,7 +39,7 @@ use crate::{
         driver_declarations::DispatchFeedbackCapability,
         feedback::FeedbackSummary,
         key_phase::KeyPhaseNumbers,
-        keys::OneRttKeys,
+        keys::{OneRttKeys, OneRttProtection},
         parameters::PeerTransportParameters,
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf, RttOf,
@@ -85,16 +85,18 @@ pub struct V1AckCapability<T, P, Q, Own, Tokens, Retained, Feedback, S, Ls>(
 pub struct DeclaredAck<'t, I: Pos, T, P, Q, Own, Tokens, Retained, Feedback, S, Ls>
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + FeedbackSummariesOf
         + ParametersOf<TransportParameterSpace>
         + ConnectionErrorsOf
         + StreamResetsOf
         + StreamSetPositions
-        + PartPosition<Part>
         + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, crate::share::PathKey<P>>,
     <P as FeedbackSummariesOf>::FeedbackSummaries<InstantOf<T>>:
-        Alternative<FeedbackSummary<InstantOf<T>>, <P as PartPosition<Part>>::Index>,
+        Alternative<FeedbackSummary<InstantOf<T>>, BasePartIndex>,
     FeedbackSummaryOf<T, P>: 'static,
     EventsOf<T, P>: 'static,
     Q: Composition<Clock = <T as ConnectionChoices>::Clock, Priority = ConnectionPriority>,
@@ -131,16 +133,19 @@ crate::v1::input::driver::__v1_branch_tree! {
     loan [pub(self)] DeclaredAck [T, P, Q, Own, Tokens, Retained, Feedback, S, Ls];
     where [
         T: Choices<Clock: 'static>,
-        P: LogicalPathKeys
+        P: ProtocolList
+            + LogicalPathKeys
             + FeedbackSummariesOf
             + ParametersOf<TransportParameterSpace>
             + ConnectionErrorsOf
             + StreamResetsOf
             + StreamSetPositions
-            + PartPosition<Part>
             + 'static,
+        VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+        OneRttKeyOf<T::Crypto, P>:
+            OneRttProtection<T::Crypto, VersionOf<P>, crate::share::PathKey<P>>,
         <P as FeedbackSummariesOf>::FeedbackSummaries<InstantOf<T>>:
-            Alternative<FeedbackSummary<InstantOf<T>>, <P as PartPosition<Part>>::Index>,
+            Alternative<FeedbackSummary<InstantOf<T>>, BasePartIndex>,
         FeedbackSummaryOf<T, P>: 'static,
         EventsOf<T, P>: 'static,
         Q: Composition<Clock = <T as ConnectionChoices>::Clock, Priority = ConnectionPriority>,
@@ -168,7 +173,7 @@ crate::v1::input::driver::__v1_branch_tree! {
     branches {
         validation => [List![
             Ref<PathSendJournalsOf<T, P>>, Ref<ZeroRttRejection>, Ref<KeyPhaseNumbers>,
-            Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+            Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
         ]];
         records => [List![Mut<PathSendJournalsOf<T, P>>, Mut<PacketNumbers>]];
         peer => [List![
@@ -201,17 +206,19 @@ impl<T, P, Q, Own, Tokens, Retained, Feedback, S, Ls> ReceiveAck<T, P>
     for V1AckCapability<T, P, Q, Own, Tokens, Retained, Feedback, S, Ls>
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + FeedbackSummariesOf
         + ParametersOf<TransportParameterSpace>
-        + TransportParameterPosition<Part, AckDelayExponent>
+        + BaseTransportParameterPosition<AckDelayExponent>
         + ConnectionErrorsOf
         + StreamResetsOf
         + StreamSetPositions
-        + PartPosition<Part>
         + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, crate::share::PathKey<P>>,
     <P as FeedbackSummariesOf>::FeedbackSummaries<InstantOf<T>>:
-        Alternative<FeedbackSummary<InstantOf<T>>, <P as PartPosition<Part>>::Index>,
+        Alternative<FeedbackSummary<InstantOf<T>>, BasePartIndex>,
     TransportParameterSlots<P>:
         Lookup<Option<AckDelayExponent>, AckDelayExponentIndex<P>> + 'static,
     FeedbackSummaryOf<T, P>: 'static,
@@ -255,16 +262,18 @@ impl<I: Pos, T, P, Q, Own, Tokens, Retained, Feedback, S, Ls> PacketLossLoans<T,
     for DeclaredAck<'_, I, T, P, Q, Own, Tokens, Retained, Feedback, S, Ls>
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + FeedbackSummariesOf
         + ParametersOf<TransportParameterSpace>
         + ConnectionErrorsOf
         + StreamResetsOf
         + StreamSetPositions
-        + PartPosition<Part>
         + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, crate::share::PathKey<P>>,
     <P as FeedbackSummariesOf>::FeedbackSummaries<InstantOf<T>>:
-        Alternative<FeedbackSummary<InstantOf<T>>, <P as PartPosition<Part>>::Index>,
+        Alternative<FeedbackSummary<InstantOf<T>>, BasePartIndex>,
     FeedbackSummaryOf<T, P>: 'static,
     EventsOf<T, P>: 'static,
     Q: Composition<Clock = <T as ConnectionChoices>::Clock, Priority = ConnectionPriority>,
@@ -306,16 +315,18 @@ impl<I: Pos, T, P, Q, Own, Tokens, Retained, Feedback, S, Ls> AckPhases<T, P, Q>
     for DeclaredAck<'_, I, T, P, Q, Own, Tokens, Retained, Feedback, S, Ls>
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + FeedbackSummariesOf
         + ParametersOf<TransportParameterSpace>
         + ConnectionErrorsOf
         + StreamResetsOf
         + StreamSetPositions
-        + PartPosition<Part>
         + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, crate::share::PathKey<P>>,
     <P as FeedbackSummariesOf>::FeedbackSummaries<InstantOf<T>>:
-        Alternative<FeedbackSummary<InstantOf<T>>, <P as PartPosition<Part>>::Index>,
+        Alternative<FeedbackSummary<InstantOf<T>>, BasePartIndex>,
     FeedbackSummaryOf<T, P>: 'static,
     EventsOf<T, P>: 'static,
     Q: Composition<Clock = <T as ConnectionChoices>::Clock, Priority = ConnectionPriority>,

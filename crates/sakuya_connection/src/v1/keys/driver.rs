@@ -18,7 +18,8 @@ use crate::{
     error::ConnectionErrorsOf,
     kind,
     part::DriverPart,
-    share::LogicalPathKeys,
+    protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, VersionOf},
+    share::{LogicalPathKeys, PathKey},
     start::{ConnectionStartOf, PartStarts},
     v1::{
         Choices, DriverConnectionArgs, EventsOf, Part,
@@ -30,11 +31,11 @@ use crate::{
         crypto::send::CryptoSender,
         events::{ConnectionEventSink, ConnectionEvents, KeyChange},
         key_phase::KeyPhaseNumbers,
+        keys::{InitialKeySlot, InitialKeyStore, OneRttProtection},
         state_choices::{CryptoSendBufferOf, StateMakerChoices},
     },
 };
 
-use super::InitialKeys;
 #[nitori_driver::reexport_declarations(Component, from = super::timer)]
 pub use super::OneRttKeys;
 use super::{HandshakeKeys, PacketProtectionBackend};
@@ -144,14 +145,15 @@ impl<B> Numbered for PacketProtectionBackend<B> {
 /// Discard the Initial keys and remaining CRYPTO, and report the discarded keys.
 #[doc(hidden)]
 pub fn discard_initial_fields<T, P>(
-    keys: &mut InitialKeys<T::Crypto>,
+    keys: &mut InitialKeySlot<InitialKeysOf<T::Crypto, P>>,
     crypto: &mut CryptoSender<CryptoSendBufferOf<T>>,
     events: &mut ConnectionEventSink<EventsOf<T, P>>,
     at: InstantOf<T>,
 ) -> Option<bool>
 where
     T: Choices,
-    P: ConnectionErrorsOf + 'static,
+    P: ProtocolList + ConnectionErrorsOf + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
 {
     let _ = keys.discard()?;
     let output_changed = crypto.discard(CryptoLevel::Initial).is_some();
@@ -161,14 +163,15 @@ where
 
 /// Discard the Handshake keys and remaining CRYPTO, and report the discarded keys.
 fn discard_handshake_fields<T, P>(
-    keys: &mut HandshakeKeys<T::Crypto>,
+    keys: &mut HandshakeKeys<T::Crypto, VersionOf<P>>,
     crypto: &mut CryptoSender<CryptoSendBufferOf<T>>,
     events: &mut ConnectionEventSink<EventsOf<T, P>>,
     at: impl FnOnce() -> InstantOf<T>,
 ) -> Option<bool>
 where
     T: Choices,
-    P: ConnectionErrorsOf + 'static,
+    P: ProtocolList + ConnectionErrorsOf + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
 {
     let _ = keys.discard()?;
     let output_changed = crypto.discard(CryptoLevel::Handshake).is_some();
@@ -184,12 +187,13 @@ pub struct DiscardHandshakeWithNeeds<T, P>(PhantomData<fn() -> (T, P)>);
 impl<T, P> Reaction<HandshakeConfirmed> for DiscardHandshakeWithNeeds<T, P>
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + ConnectionErrorsOf + PartStarts<T, P> + 'static,
+    P: LogicalPathKeys + ProtocolList + ConnectionErrorsOf + PartStarts<T, P> + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
 {
     type Needs = SequentialNeeds<
         List![
             List![
-                Mut<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+                Mut<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
                 Mut<CryptoSender<CryptoSendBufferOf<T>>>,
                 Mut<ConnectionEventSink<EventsOf<T, P>>>,
                 Clock<<T as ConnectionChoices>::Clock>,
@@ -228,10 +232,11 @@ fn report_discarded<I: Copy, E: ConnectionEvents<I>>(
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout>
     nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for HandshakeKeys<T::Crypto>
+    for HandshakeKeys<T::Crypto, VersionOf<P>>
 where
     T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    P: LogicalPathKeys + ProtocolList + PartStarts<T, P> + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -248,10 +253,11 @@ where
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for HandshakeKeys<T::Crypto>
+    for HandshakeKeys<T::Crypto, VersionOf<P>>
 where
     T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    P: LogicalPathKeys + ProtocolList + PartStarts<T, P> + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -261,10 +267,12 @@ where
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout>
     nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for OneRttKeys<T::Crypto, InstantOf<T>>
+    for OneRttKeys<T::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<T::Crypto, P>>
 where
     T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    P: LogicalPathKeys + ProtocolList + PartStarts<T, P> + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,

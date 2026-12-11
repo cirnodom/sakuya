@@ -6,6 +6,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures_util::future::{AbortRegistration, Abortable};
 use kasen_handshake::{
+    engine::ResumptionScope,
     extension::alpn::ProtocolName,
     message::MessageLimits,
     schedule::Exporter,
@@ -24,10 +25,12 @@ use nitori_driver::{
     request::NodeRequest,
     structure::KeyAddress,
 };
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire::parts::{Alternative, Lookup};
 use sakuya_wire_v1::{
     connection_id::ConnectionId,
+    header::LongHeaderVersion as _,
     parameters::ParametersOf,
     role::Role,
     transport_parameters::{
@@ -41,11 +44,12 @@ use crate::{
     clock::InstantOf,
     error::{ConnectionErrorOf, ConnectionErrorsOf, TransportParameterValueErrorsOf},
     kind,
-    part::PartPosition,
-    share::LogicalPathKeys,
-    start::{ConnectionStartOf, FindPartStart, part_start},
+    part::BasePartIndex,
+    protocol::{OneRttKeyOf, ProtocolList, VersionOf},
+    share::{LogicalPathKeys, PathKey},
+    start::ConnectionStartOf,
     v1::{
-        Choices, EventsOf, Part, Side,
+        BaseConnectionStart, Choices, EventsOf, Side,
         address_token::ConnectionNewTokenIssuer,
         application_handles::connection::ServerHandshakeFacts,
         close::LocalCloseCause,
@@ -54,7 +58,7 @@ use crate::{
         error::{ConnectionError, V1ConnectionErrorOf},
         events::{ConnectionEvents, EventInitiator, PacketEvents},
         handshake_done::HandshakeDoneSource,
-        keys::ZeroRttReceiving,
+        keys::{InitialKeyStore, OneRttProtection, ZeroRttReceiving},
         new_token::NewTokenSource,
         parameters::{ResumingParameters, check_initial_source},
         receive::v1_error,
@@ -70,7 +74,7 @@ use super::phases::{HandshakeInputs, ParameterInputs, ResumptionInputs};
 use super::server_finish_driver::complete_server;
 use super::{
     accept_peer_parameters, encode_transport_parameters, read_peer_transport_parameters,
-    send_local_parameters, server_parameters,
+    send_local_parameters, server_parameters, version_resumption_scope,
 };
 
 /// Check that the client's `initial_source_connection_id` in `slots` matches
@@ -114,8 +118,9 @@ where
     T: Choices,
     Iu: 'static,
     Ia: 'static,
-    P: LogicalPathKeys + ConnectionErrorsOf,
-    P: FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
+    P: ProtocolList + LogicalPathKeys + ConnectionErrorsOf,
+    P: BaseConnectionStart<T, P> + TransportParameterValueErrorsOf + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     ConnectionErrorOf<P>: 'static,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, I>,
     TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, Ja>
@@ -125,6 +130,18 @@ where
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
 {
     type Error = ConnectionErrorOf<P>;
+
+    fn resumption_scope<'v>(view: Pin<&mut Self::ReceiverView<'v>>) -> ResumptionScope
+    where
+        Self: 'v,
+    {
+        view.get_mut().with(|mut driver| {
+            driver.needs().with_initial_keys(|keys| {
+                let version = keys.original_version().version();
+                version_resumption_scope(version)
+            })
+        })
+    }
 
     fn negotiate<'v>(
         view: Pin<&mut Self::ReceiverView<'v>>,
@@ -168,9 +185,16 @@ where
                     );
                 }
             });
+            let version = phases.with_initial_keys(|keys| {
+                keys.current_send_version()
+                    .unwrap_or_else(|| keys.original_version())
+                    .version()
+            });
+            let resumption_scope = version_resumption_scope(version);
             Ok(Negotiated {
                 local: encode_transport_parameters::<P>(written.slots, Role::Server),
                 early_data,
+                resumption_scope,
             })
         })
     }
@@ -202,11 +226,17 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
         > + Side<Own = HandshakeDoneSource>
         + StateSide<
             NewTokens = NewTokenSource<Ti>,
-            OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttReceiving<T::Crypto, InstantOf<T>>,
+            OwnZeroRttKeys<T::Crypto, InstantOf<T>, VersionOf<P>> = ZeroRttReceiving<
+                T::Crypto,
+                InstantOf<T>,
+                VersionOf<P>,
+            >,
         >,
     <T::Side as CommonSide>::AlertError: From<ReadFirstClientHelloError>,
-    P: LogicalPathKeys + ConnectionErrorsOf,
-    P: FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
+    P: ProtocolList + LogicalPathKeys + ConnectionErrorsOf,
+    P: BaseConnectionStart<T, P> + TransportParameterValueErrorsOf + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     I: 'static,
     Ja: 'static,
     Iu: 'static,
@@ -334,11 +364,17 @@ where
         > + Side<Own = HandshakeDoneSource>
         + StateSide<
             NewTokens = NewTokenSource<Ti>,
-            OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttReceiving<T::Crypto, InstantOf<T>>,
+            OwnZeroRttKeys<T::Crypto, InstantOf<T>, VersionOf<P>> = ZeroRttReceiving<
+                T::Crypto,
+                InstantOf<T>,
+                VersionOf<P>,
+            >,
         >,
     <T::Side as CommonSide>::AlertError: From<ReadFirstClientHelloError>,
-    P: LogicalPathKeys + ConnectionErrorsOf,
-    P: FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
+    P: ProtocolList + LogicalPathKeys + ConnectionErrorsOf,
+    P: BaseConnectionStart<T, P> + TransportParameterValueErrorsOf + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     I: 'static,
     Ja: 'static,
     Iu: 'static,
@@ -355,7 +391,7 @@ where
     /// Take the handshake engine and its cancellation registration from the start.
     #[doc(hidden)]
     pub fn from_start(start: &mut ConnectionStartOf<T, P>) -> Self {
-        let start = part_start::<Part, T, P>(start);
+        let start = P::base_start_mut(start);
         let (tls, limits) = start.handshake.take().expect("the call starts once");
         Self::new(
             tls,
@@ -371,7 +407,7 @@ where
 pub type RunServerHandshakeIn<T, P, Ti> = RunServerHandshake<
     T,
     P,
-    <P as PartPosition<Part>>::Index,
+    BasePartIndex,
     InitialSourceConnectionIdIndex<P>,
     Ti,
     MaxUdpPayloadSizeIndex<P>,
@@ -409,7 +445,11 @@ macro_rules! __v1_server_handshake {
                 $parts,
                 $q,
                 HandshakeDoneSource,
-                ZeroRttReceiving<<$choices as StateMakerChoices>::Crypto, InstantOf<$choices>>,
+                ZeroRttReceiving<
+                    <$choices as StateMakerChoices>::Crypto,
+                    InstantOf<$choices>,
+                    $crate::protocol::VersionOf<$parts>,
+                >,
                 NewTokenSource<$($issuer)+>,
                 $writers,
                 $resumers,

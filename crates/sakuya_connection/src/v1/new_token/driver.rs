@@ -8,13 +8,17 @@ use nitori_driver::{
 };
 use nitori_hetero::list::List0;
 
+use sakuya_packet_protection_v1::version::VersionProtection;
+
 use crate::{
     kind,
     part::DriverPart,
+    protocol::{ProtocolList, VersionOf},
     share::LogicalPathKeys,
-    start::{ConnectionStartOf, FindPartStart, PartStarts, part_start},
+    start::{ConnectionStartOf, PartStarts},
     v1::{
-        Choices, DriverConnectionArgs, Part, Server, Side, component_events::NewTokenPendingChanged,
+        BaseConnectionStart, Choices, DriverConnectionArgs, Part, Server, Side,
+        component_events::NewTokenPendingChanged,
     },
 };
 
@@ -52,7 +56,8 @@ where
     T: Choices<Side = Server<Tls, Ti>>,
     Server<Tls, Ti>: Side<Start = ServerOnlyStart<Ti>>,
     Ti: 'static,
-    P: LogicalPathKeys + FindPartStart<Part, T, P> + 'static,
+    P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -63,7 +68,7 @@ where
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
     ) -> Self {
-        let issuer = part_start::<Part, T, P>(start).side.take_issuer();
+        let issuer = P::base_start_mut(start).side.take_issuer();
         Self::new(issuer)
     }
 }

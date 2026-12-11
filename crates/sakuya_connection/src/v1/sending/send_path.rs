@@ -43,7 +43,10 @@ use super::{
 mod declared;
 #[nitori_driver::reexport_declarations(Capability)]
 pub use declared::V1SendPathCapability;
-pub use declared::{DeclaredSendPathLoan, SendExtraWriter, V1DriverContentLoan, V1FrameWriteLoan};
+pub use declared::{
+    BaseFrameWriterBranch, DeclaredSendPathLoan, SendExtraWriter, V1DriverContentLoan,
+    V1FrameWriteLoan,
+};
 
 /// The current values that select the sender's next action.
 #[doc(hidden)]

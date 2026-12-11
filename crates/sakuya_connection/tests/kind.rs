@@ -487,6 +487,7 @@ impl OneRttProtectionSpec<List![u32]> for NumberedOneRttProtectionSpec {
 pub struct BaseProtocol;
 
 impl Protocol for BaseProtocol {
+    type Version = sakuya_connection::v1::V1VersionSpec;
     type StreamResets = Rfc9000StreamResets;
     type LogicalPath = NumberedLogicalPath;
     type OneRttProtection = NumberedOneRttProtectionSpec;

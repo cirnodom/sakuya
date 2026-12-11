@@ -5,7 +5,7 @@ use core::{
     task::{Context, Poll, Waker},
 };
 
-use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
+use crate::protocol::{OneRttKeyOf, ProtocolList, StreamResetsOf, StreamResetsOfParts, VersionOf};
 use nitori_driver::{
     driver::child_key_step,
     id::Numbered,
@@ -30,15 +30,15 @@ use crate::{
         SettlingProbePacket, ZeroRttPacket,
     },
     kind::{self, ConnectionPriority},
-    part::position::PartPosition,
+    part::BasePartIndex,
     role::LinkPathRole,
     send_strategy::{
         DatagramFillPlan, FrameSourceSet, Observe, PacketOverheads, PlannedDatagram, SendIntentsOf,
     },
-    share::LogicalPathKeys,
+    share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
-        Choices, CloseCauseOf, EventsOf, ImmediateClosePolicyOf, Part, SendParametersOf, Side,
+        Choices, CloseCauseOf, EventsOf, ImmediateClosePolicyOf, SendParametersOf, Side,
         StreamSetFamilyOf,
         aead_usage::AeadLimitReachedError,
         close::ImmediateClosePolicy,
@@ -47,6 +47,7 @@ use crate::{
         error::V1ConnectionErrorOf,
         events::{ConnectionEvents, PacketEvents},
         feedback::FeedbackSummary,
+        keys::OneRttProtection,
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf,
             feedback_driver::AdditionalRetainedFeedback,
@@ -108,18 +109,20 @@ with_send_path_pos! {
         T::Side: Side<Own = Own>
             + StateSide<
                 NewTokens = Tokens,
-                OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early,
+                OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>> = Early,
             >,
-        P: LogicalPathKeys
+        P: ProtocolList
+            + LogicalPathKeys
             + PartStarts<T, P>
             + FeedbackSummariesOf
             + ConnectionErrorsOf
             + StreamResetsOf
             + StreamSetPositions
-            + PartPosition<Part>
             + 'static,
+        VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+        OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
         <P as FeedbackSummariesOf>::FeedbackSummaries<InstantOf<T>>:
-            Alternative<FeedbackSummary<InstantOf<T>>, <P as PartPosition<Part>>::Index>,
+            Alternative<FeedbackSummary<InstantOf<T>>, BasePartIndex>,
         FeedbackSummaryOf<T, P>: 'static,
         EventsOf<T, P>: 'static,
         Q: nitori_driver::call::Composition<Clock = T::Clock, Priority = ConnectionPriority>,
@@ -357,18 +360,20 @@ where
     T::Side: Side<Own = Own>
         + StateSide<
             NewTokens = Tokens,
-            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early,
+            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>> = Early,
         >,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + PartStarts<T, P>
         + FeedbackSummariesOf
         + ConnectionErrorsOf
         + StreamResetsOf
         + StreamSetPositions
-        + PartPosition<Part>
         + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     <P as FeedbackSummariesOf>::FeedbackSummaries<InstantOf<T>>:
-        Alternative<FeedbackSummary<InstantOf<T>>, <P as PartPosition<Part>>::Index>,
+        Alternative<FeedbackSummary<InstantOf<T>>, BasePartIndex>,
     FeedbackSummaryOf<T, P>: 'static,
     EventsOf<T, P>: 'static,
     Q: nitori_driver::call::Composition<Clock = T::Clock, Priority = ConnectionPriority>,
@@ -412,22 +417,24 @@ with_send_path_pos! {
         T::Side: Side<Own = Own>
             + StateSide<
                 NewTokens = Tokens,
-                OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early,
+                OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>> = Early,
             >,
         ConnectionErrorOf<P>: crate::v1::close::TransportClose,
-        P: LogicalPathKeys
+        P: ProtocolList
+            + LogicalPathKeys
             + PartStarts<T, P>
             + FeedbackSummariesOf
             + ConnectionErrorsOf
             + SendIntentsOf
             + StreamResetsOf
             + StreamSetPositions
-            + PartPosition<Part, Index: 'static>
             + 'static,
+        VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+        OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
         <P as crate::send_strategy::SendIntentsOf>::SendIntents: 'static,
         <P as FeedbackSummariesOf>::FeedbackSummaries<InstantOf<T>>:
-            Alternative<FeedbackSummary<InstantOf<T>>, <P as PartPosition<Part>>::Index>,
-        FeedbackSummaryOf<T, P>: InjectSummary<PaddingSummary, (<P as PartPosition<Part>>::Index, In<0>)>
+            Alternative<FeedbackSummary<InstantOf<T>>, BasePartIndex>,
+        FeedbackSummaryOf<T, P>: InjectSummary<PaddingSummary, (BasePartIndex, In<0>)>
             + 'static,
         EventsOf<T, P>: ConnectionEvents<InstantOf<T>> + PacketEvents<InstantOf<T>, P> + 'static,
         ImmediateClosePolicyOf<T>: ImmediateClosePolicy<CloseCauseOf<T, P>>,
@@ -585,21 +592,23 @@ with_send_path_pos! {
         T::Side: Side<Own = Own>
             + StateSide<
                 NewTokens = Tokens,
-                OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early,
+                OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>> = Early,
             >,
-        P: LogicalPathKeys
+        P: ProtocolList
+            + LogicalPathKeys
             + PartStarts<T, P>
             + FeedbackSummariesOf
             + ConnectionErrorsOf
             + crate::send_strategy::SendIntentsOf
             + StreamResetsOf
             + StreamSetPositions
-            + PartPosition<Part, Index: 'static>
             + 'static,
+        VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+        OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
         <P as crate::send_strategy::SendIntentsOf>::SendIntents: 'static,
         <P as FeedbackSummariesOf>::FeedbackSummaries<InstantOf<T>>:
-            Alternative<FeedbackSummary<InstantOf<T>>, <P as PartPosition<Part>>::Index>,
-        FeedbackSummaryOf<T, P>: InjectSummary<PaddingSummary, (<P as PartPosition<Part>>::Index, In<0>)>
+            Alternative<FeedbackSummary<InstantOf<T>>, BasePartIndex>,
+        FeedbackSummaryOf<T, P>: InjectSummary<PaddingSummary, (BasePartIndex, In<0>)>
             + 'static,
         EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
         Q: V1DriverContentLoan<T, P>
@@ -834,7 +843,7 @@ with_send_path_pos! {
                                 Q,
                                 _,
                                 S,
-                                (<P as PartPosition<Part>>::Index, In<0>),
+                                (BasePartIndex, In<0>),
                             >(
                                 FillDatagramNeeds {
                                     state: list![

@@ -15,11 +15,13 @@ use nitori_driver::{
     nitori_hetero::{List, list, list_pat},
 };
 use nitori_driver_timer::TimerTable;
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::factory::LendCongestion;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     kind::ConnectionPriority,
+    protocol::{ProtocolList, VersionOf},
     role::LinkPathRole,
     share::LogicalPathKeys,
     v1::{
@@ -59,7 +61,8 @@ pub struct ReceiveEarlyRetirement<T, P, Keys>(PhantomData<fn() -> (T, P, Keys)>)
 impl<T, P, Keys> Capability for ReceiveEarlyRetirement<T, P, Keys>
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
+    P: ProtocolList + LogicalPathKeys + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     Keys: RetireEarlyKeys<InstantOf<T>> + 'static,
 {
     type Needs = SequentialNeeds<
@@ -78,14 +81,18 @@ where
     fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
         move || {
             if TypeId::of::<Keys>()
-                == TypeId::of::<ZeroRttSending<<T as StateMakerChoices>::Crypto>>()
+                == TypeId::of::<ZeroRttSending<<T as StateMakerChoices>::Crypto, VersionOf<P>>>()
             {
                 return;
             }
             let (pending, steps) = steps.next(|keys| {
                 (keys as &dyn Any)
-                    .downcast_ref::<ZeroRttReceiving<<T as StateMakerChoices>::Crypto, InstantOf<T>>>()
-                    .is_none_or(|keys| matches!(keys, ZeroRttReceiving::Open(_)))
+                        .downcast_ref::<ZeroRttReceiving<
+                            <T as StateMakerChoices>::Crypto,
+                            InstantOf<T>,
+                            VersionOf<P>,
+                        >>()
+                        .is_none_or(|keys| matches!(keys, ZeroRttReceiving::Open(_)))
             });
             if pending {
                 steps.next(|fields| {

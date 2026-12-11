@@ -7,7 +7,10 @@ use nitori_hetero::list::{FullList, List1, List7, NonEmpty, for_list_shapes};
 
 pub(crate) mod position;
 
-pub use position::{FirstParameterPosition, PartPosition, TransportParameterPosition};
+pub use position::{
+    BasePartIndex, BaseTransportParameterPosition, FirstParameterPosition, PartPosition,
+    TransportParameterPosition,
+};
 
 /// The driver part for protocol part `O`, choices `T`, and protocol parts `P`.
 ///

@@ -16,10 +16,10 @@ use crate::{
     },
     dispatch::DispatchFacts,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
-    part::PartPosition,
+    part::BasePartIndex,
     share::{LinkPathIdentifierOf, LogicalPathKeys},
     v1::{
-        Choices, CloseCauseOf, Part, SendParametersOf, StreamSetFamilyOf,
+        Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
         ack::AckError,
         error::{self, V1ConnectionErrorOf},
         receive::v1_error,
@@ -90,13 +90,8 @@ fn dispatch_frame<T, P>(
 ) -> Result<(), ConnectionErrorOf<P>>
 where
     T: Choices,
-    P: LogicalPathKeys
-        + StreamResetsOf
-        + StreamSetPositions
-        + ConnectionErrorsOf
-        + PartPosition<Part>
-        + 'static,
-    P::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, <P as PartPosition<Part>>::Index>,
+    P: LogicalPathKeys + StreamResetsOf + StreamSetPositions + ConnectionErrorsOf + 'static,
+    P::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, BasePartIndex>,
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
@@ -122,7 +117,7 @@ where
                 } else {
                     error::NoEstablishedLayerSnafu { frame_type }
                         .fail()
-                        .map_err(v1_error::<P, <P as PartPosition<Part>>::Index>)
+                        .map_err(v1_error::<P, BasePartIndex>)
                 };
             };
             if changed {
@@ -171,5 +166,5 @@ where
         FrameRun::StreamDataBlocked(frame) => receive_stream!(frame, on_stream_data_blocked),
         FrameRun::StreamsBlocked(frame) => receive_stream!(frame, on_streams_blocked),
     };
-    received.map_err(v1_error::<P, <P as PartPosition<Part>>::Index>)
+    received.map_err(v1_error::<P, BasePartIndex>)
 }

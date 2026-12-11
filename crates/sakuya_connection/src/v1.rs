@@ -124,12 +124,16 @@ use self::common_choices::{CommonHostChoices, CommonSide, V1Choices};
 use self::state_args::StateConnectionArgs;
 use self::state_choices::{StateChoices, StateHostChoices, StateMakerChoices, StateSide};
 
-pub use connection_start::{ConnectionStart, DriverConnectionArgs};
+pub use connection_start::{
+    BaseConnectionStart, ConnectionStart, DriverConnectionArgs, HasBaseStart,
+};
 use core::{num::NonZeroUsize, time::Duration};
+use sakuya_packet_protection_v1::backend::CryptoBackend;
 use sakuya_stream_sets::resets::Rfc9000StreamResets;
 
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{Lookup, PartsError};
+use sakuya_wire_v1::header::{V1, VersionRecognizer};
 use sakuya_wire_v1::transport_parameters::{
     TransportParameterSpace, TransportParameterValueErrors, integer::MaxIdleTimeout,
 };
@@ -146,7 +150,7 @@ use crate::{
     connection_id::Rfc9000ConnectionIdFrames,
     error::{ConnectionErrorPart, TransportParameterValueErrorPart},
     frame_source::FrameSource,
-    protocol::{Empty, Protocol, ProtocolStep, StreamResetsOf},
+    protocol::{Empty, PacketVersionSpec, Protocol, ProtocolStep, StreamResetsOf},
     share::{LogicalPathKeys, SingleLogicalPath},
 };
 
@@ -168,12 +172,35 @@ use bytes::Bytes;
 use kasen_handshake::{client::engine::ClientHandshakeSteps, server::engine::ServerHandshakeSteps};
 use sakuya_stream_v1::connection::CloseReason;
 
+/// Recognizes only QUIC version 1 long headers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct V1Recognizer;
+
+impl VersionRecognizer for V1Recognizer {
+    type Version = V1;
+
+    fn recognize(&self, version: sakuya_wire::version::Version) -> Option<Self::Version> {
+        (version == sakuya_wire_v1::header::VERSION).then_some(V1)
+    }
+}
+
+/// Version specification for QUIC version 1 alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct V1VersionSpec;
+
+impl PacketVersionSpec for V1VersionSpec {
+    type Version = V1;
+    type Recognizer = V1Recognizer;
+    type InitialKeys<B: CryptoBackend + 'static> = keys::InitialKeys<B, V1>;
+}
+
 /// The protocol capabilities of QUIC version 1 alone: RFC 9000 stream resets
 /// and a single logical path.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct V1Protocol;
 
 impl Protocol for V1Protocol {
+    type Version = V1VersionSpec;
     type StreamResets = Rfc9000StreamResets;
     type LogicalPath = SingleLogicalPath;
     type OneRttProtection = keys::SingleSpaceOneRttSpec;
@@ -433,7 +460,11 @@ where
 /// ([`common`](Self::common)), what the connection's state needs
 /// ([`state`](Self::state)), and what its receiving, sending and handshake
 /// need.
-pub struct ConnectionArgs<T: Choices, L: LogicalPathKeys> {
+pub struct ConnectionArgs<
+    T: Choices,
+    L: LogicalPathKeys,
+    V: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto> = V1,
+> {
     /// What every part of version 1 needs.
     pub common: CommonConnectionArgs<T, L>,
     /// What the state of the connection needs.
@@ -447,7 +478,7 @@ pub struct ConnectionArgs<T: Choices, L: LogicalPathKeys> {
     pub side: <T::Side as Side>::Start,
     /// The first flight: the first datagrams, or what reading them before
     /// deciding left.
-    pub first_flight: FirstFlight<T>,
+    pub first_flight: FirstFlight<T, V>,
     /// The datagram receiver of the connection's initial path.
     pub initial_receiver: InitialPathReceiver<T::Receiver>,
     /// How many inputs, datagrams and held inputs released, the receiving

@@ -27,9 +27,9 @@ use super::{DropReason, OpenedPacket, owe_ack, record_received, space_of};
 pub type AdmitPacketNeeds<T> = Ref<PathReceiveJournals<InstantOf<T>>>;
 
 /// Check the logical path's journals before dispatching a packet's frames.
-pub fn admit_packet<I: Copy>(
+pub fn admit_packet<I: Copy, V>(
     journals: &PathReceiveJournals<I>,
-    packet: &OpenedPacket<impl Sized, impl sakuya_link::Link>,
+    packet: &OpenedPacket<impl Sized, impl sakuya_link::Link, V>,
 ) -> Result<Admission, DropReason> {
     let number = packet.number();
     journals
@@ -59,13 +59,13 @@ pub struct RecordedPacket {
 }
 
 /// Record a packet whose frames all passed dispatch.
-pub fn record_packet<T, I>(
+pub fn record_packet<T, I, V>(
     ::nitori_driver::nitori_hetero::list_pat![journals, max_ranges, acks, timer]: View<
         '_,
         JournalNeeds<T>,
         I,
     >,
-    packet: &OpenedPacket<impl Sized, T::Link>,
+    packet: &OpenedPacket<impl Sized, T::Link, V>,
     admission: Admission,
     facts: &PacketFacts,
 ) -> RecordedPacket

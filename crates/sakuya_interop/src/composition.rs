@@ -34,6 +34,7 @@ use kasen_handshake::{
         ticket::{ClientTicketStore, StoredTicket, TakeOnceTicketMap},
     },
     clock::SystemClock,
+    engine::ResumptionScope,
     extension::alpn::{ProtocolName, ProtocolNameList},
     key_log::{KeyLog, KeyLogLabel},
     message::{HelloRandom, MessageLimits, new_session_ticket::TicketLifetime},
@@ -526,12 +527,12 @@ impl WatchedTicketStore {
 }
 
 impl ClientTicketStore for WatchedTicketStore {
-    fn take(&self, target: &ServerTarget) -> Option<StoredTicket> {
-        self.tickets.take(target)
+    fn take(&self, target: &ServerTarget, scope: &ResumptionScope) -> Option<StoredTicket> {
+        self.tickets.take(target, scope)
     }
 
-    fn store(&self, target: &ServerTarget, ticket: StoredTicket) {
-        self.tickets.store(target, ticket);
+    fn store(&self, target: &ServerTarget, scope: &ResumptionScope, ticket: StoredTicket) {
+        self.tickets.store(target, scope, ticket);
         self.stored.send_modify(|stored| *stored += 1);
     }
 }

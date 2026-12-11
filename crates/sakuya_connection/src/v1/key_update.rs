@@ -46,8 +46,10 @@ use super::{
     aead_usage::{AeadLimitReachedError, AeadUsage},
     confirmation::HandshakeConfirmation,
     key_phase::KeyPhaseNumbers,
-    keys::{OneRttKeys, Promotion},
+    keys::{OneRttKeys, OneRttProtection, Promotion},
 };
+#[cfg(test)]
+use crate::share::SoleLogicalPath;
 
 /// The peer updated its keys again before this side acknowledged the
 /// first update with the keys it made current (RFC 9001 §6.2).
@@ -96,9 +98,10 @@ impl AckWithOldKeysError {
 
 /// Prepare the next 1-RTT packet's sending generation. Compute the probe
 /// timeout only if the update must wait for the acknowledgment interval.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub(super) fn prepare_send_generation<B, I, F>(
-    keys: &mut OneRttKeys<B, I>,
+pub(super) fn prepare_send_generation<B, I, V, K, F>(
+    keys: &mut OneRttKeys<B, I, V, K>,
     usage: &mut AeadUsage,
     confirmation: HandshakeConfirmation,
     phases: &mut KeyPhaseNumbers,
@@ -110,10 +113,43 @@ pub(super) fn prepare_send_generation<B, I, F>(
 where
     B: CryptoBackend,
     I: Copy + Ord,
+    V: sakuya_packet_protection_v1::version::VersionProtection<B>,
+    K: OneRttProtection<B, V, SoleLogicalPath>,
+    F: FnOnce() -> Duration,
+{
+    prepare_send_generation_for::<B, I, V, SoleLogicalPath, K, F>(
+        keys,
+        usage,
+        confirmation,
+        phases,
+        number,
+        now,
+        checked_add,
+        probe_timeout,
+    )
+}
+
+/// Prepare the next 1-RTT packet's sending generation for `PathKey`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prepare_send_generation_for<B, I, V, PathKey, K, F>(
+    keys: &mut OneRttKeys<B, I, V, K>,
+    usage: &mut AeadUsage,
+    confirmation: HandshakeConfirmation,
+    phases: &mut KeyPhaseNumbers,
+    number: PacketNumber,
+    now: I,
+    checked_add: impl Fn(I, Duration) -> Option<I>,
+    probe_timeout: F,
+) -> Result<Option<u64>, AeadLimitReachedError>
+where
+    B: CryptoBackend,
+    I: Copy + Ord,
+    V: sakuya_packet_protection_v1::version::VersionProtection<B>,
+    K: OneRttProtection<B, V, PathKey>,
     F: FnOnce() -> Duration,
 {
     let initiate = update_now(keys, usage, confirmation, now, checked_add, probe_timeout)?;
-    let changed = initiate && keys.initiate_update().is_some();
+    let changed = initiate && keys.initiate_update_for::<PathKey>().is_some();
     if initiate {
         usage.send_keys_updated();
     }
@@ -141,8 +177,8 @@ enum UpdatePermission<I> {
 
 /// Whether to initiate a key update before the next 1-RTT packet is sealed
 /// with `keys`, whose use is counted in `usage`, at `now`.
-fn update_now<B, I, F>(
-    keys: &OneRttKeys<B, I>,
+fn update_now<B, I, V, K, F>(
+    keys: &OneRttKeys<B, I, V, K>,
     usage: &AeadUsage,
     confirmation: HandshakeConfirmation,
     now: I,
@@ -152,6 +188,7 @@ fn update_now<B, I, F>(
 where
     B: CryptoBackend,
     I: Copy + Ord,
+    V: sakuya_packet_protection_v1::version::VersionProtection<B>,
     F: FnOnce() -> Duration,
 {
     let Some(send) = keys.send() else {
@@ -191,8 +228,13 @@ where
     })
 }
 
-pub(super) fn ack_confirms_send<B: CryptoBackend, I: Copy>(
-    keys: &OneRttKeys<B, I>,
+pub(super) fn ack_confirms_send<
+    B: CryptoBackend,
+    I: Copy,
+    V: sakuya_packet_protection_v1::version::VersionProtection<B>,
+    K,
+>(
+    keys: &OneRttKeys<B, I, V, K>,
     numbers: &KeyPhaseNumbers,
     opened_with: u64,
     largest: PacketNumber,

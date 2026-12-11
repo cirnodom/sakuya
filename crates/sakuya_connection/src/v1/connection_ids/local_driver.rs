@@ -19,11 +19,11 @@ use crate::{
     clock::{InstantOf, LinkIdOf},
     connection_id::local::LocalConnectionIdStrategy,
     kind,
-    part::TransportParameterPosition,
+    part::BaseTransportParameterPosition,
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
-        Choices, Part,
+        Choices,
         component_events::{
             HandshakeConfirmed, LocalConnectionIdsChanged, PeerTransportParametersKnown,
             ZeroRttRejected,
@@ -40,7 +40,7 @@ use super::{
 };
 
 type ActiveConnectionIdLimitSlot<P> =
-    <P as TransportParameterPosition<Part, ActiveConnectionIdLimit>>::Index;
+    <P as BaseTransportParameterPosition<ActiveConnectionIdLimit>>::Index;
 
 type Update<T, P> = SequentialNeeds<
     List![
@@ -76,7 +76,7 @@ impl<T, P, E> Reaction<E> for RefreshLocalConnectionIds<T, P, E>
 where
     T: Choices,
     P: ParametersOf<TransportParameterSpace>
-        + TransportParameterPosition<Part, ActiveConnectionIdLimit>
+        + BaseTransportParameterPosition<ActiveConnectionIdLimit>
         + 'static,
     TransportParameterSlots<P>:
         Lookup<Option<ActiveConnectionIdLimit>, ActiveConnectionIdLimitSlot<P>> + 'static,
@@ -115,7 +115,7 @@ where
     P: LogicalPathKeys
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
-        + TransportParameterPosition<Part, ActiveConnectionIdLimit>
+        + BaseTransportParameterPosition<ActiveConnectionIdLimit>
         + 'static,
     TransportParameterSlots<P>:
         Lookup<Option<ActiveConnectionIdLimit>, ActiveConnectionIdLimitSlot<P>> + 'static,
@@ -142,7 +142,7 @@ fn refresh<T, P, I>(update: View<'_, Update<T, P>, I>, rejected: bool)
 where
     T: Choices,
     P: ParametersOf<TransportParameterSpace>
-        + TransportParameterPosition<Part, ActiveConnectionIdLimit>
+        + BaseTransportParameterPosition<ActiveConnectionIdLimit>
         + 'static,
     TransportParameterSlots<P>:
         Lookup<Option<ActiveConnectionIdLimit>, ActiveConnectionIdLimitSlot<P>> + 'static,

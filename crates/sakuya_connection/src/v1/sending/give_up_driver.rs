@@ -10,11 +10,12 @@ use sakuya_recovery_v1::{
 use crate::{
     clock::InstantOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
+    protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, VersionOf},
     share::LogicalPathKeys,
     v1::{
-        Choices, OwnZeroRttKeysOf,
+        Choices, OwnZeroRttKeysOf, Part,
         datagram_batch::BatchedDatagram,
-        keys::{HandshakeKeys, InitialKeys, OneRttKeys},
+        keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore, OneRttKeys},
         pto::driver::RecoveryThresholds,
         recovery::{
             LinkPathCongestionState, PmtuOf, RttOf,
@@ -37,11 +38,18 @@ pub type PendingDatagram<T, P, S> =
     BatchedDatagram<SealedPacketOf<T, P>, SealedPacketOf<T, P>, SealedPacketOf<T, P>, S>;
 
 /// The current send keys used for pruning a batch before handing it over.
-pub type HandoverKeys<T> = ::nitori_driver::nitori_hetero::List![
-    Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-    Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
-    Ref<OwnZeroRttKeysOf<T>>,
-    Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+pub type HandoverKeys<T, P = ::nitori_driver::nitori_hetero::List![Part]> = ::nitori_driver::nitori_hetero::List![
+    Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+    Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
+    Ref<OwnZeroRttKeysOf<T, P>>,
+    Ref<
+        OneRttKeys<
+            <T as StateMakerChoices>::Crypto,
+            InstantOf<T>,
+            VersionOf<P>,
+            OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>,
+        >,
+    >,
 ];
 
 /// Remove the unsendable datagrams from the batch. The caller settles them
@@ -49,19 +57,20 @@ pub type HandoverKeys<T> = ::nitori_driver::nitori_hetero::List![
 pub fn prune_datagrams<T, P, S, I: Pos>(
     ::nitori_driver::nitori_hetero::list_pat![initial, handshake, early, one_rtt]: View<
         '_,
-        HandoverKeys<T>,
+        HandoverKeys<T, P>,
         I,
     >,
     batch: &mut DatagramBatchOf<T, P, S>,
 ) -> impl Iterator<Item = PendingDatagram<T, P, S>> + use<T, P, S, I>
 where
     T: Choices,
-    P: LogicalPathKeys + FeedbackSummariesOf,
+    P: ProtocolList + LogicalPathKeys + FeedbackSummariesOf,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
 {
     discard_before_handover(
         batch,
         SendKeyLevels {
-            initial: initial.send().is_some(),
+            initial: initial.send_keys().is_some(),
             handshake: handshake.send().is_some(),
             zero_rtt: <T::Side as StateSide>::zero_rtt_send_keys(early).is_some(),
             one_rtt: one_rtt.send().is_some(),

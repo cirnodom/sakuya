@@ -1,6 +1,6 @@
 //! Seal a link path’s close packet from the declared send batch.
 
-use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
+use crate::protocol::{OneRttKeyOf, ProtocolList, StreamResetsOf, StreamResetsOfParts, VersionOf};
 use nitori_driver::{call::Composition, need::EmptyPos};
 use nitori_hetero::{list_pat, sum::Alternative};
 use sakuya_recovery_v1::factory::LendCongestion;
@@ -10,16 +10,17 @@ use crate::{
     error::ConnectionErrorsOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     kind::ConnectionPriority,
-    part::position::PartPosition,
-    share::LogicalPathKeys,
+    part::BasePartIndex,
+    share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
-        Choices, CloseCauseOf, EventsOf, Part, SendParametersOf, Side, StreamSetFamilyOf,
+        Choices, CloseCauseOf, EventsOf, SendParametersOf, Side, StreamSetFamilyOf,
         close_packet::seal_driver::{
             CloseSealFacts, CloseSealState, CloseSealStore, SealClosePhases,
         },
         events::ConnectionEventSink,
         feedback::FeedbackSummary,
+        keys::OneRttProtection,
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf,
             feedback_driver::AdditionalRetainedFeedback,
@@ -45,18 +46,20 @@ with_send_path_pos! {
         T::Side: Side<Own = Own>
             + StateSide<
                 NewTokens = Tokens,
-                OwnZeroRttKeys<<T as crate::v1::state_choices::StateMakerChoices>::Crypto, InstantOf<T>> = Early,
+                OwnZeroRttKeys<<T as crate::v1::state_choices::StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>> = Early,
             >,
-        P: LogicalPathKeys
+        P: ProtocolList
+            + LogicalPathKeys
             + PartStarts<T, P>
             + FeedbackSummariesOf
             + ConnectionErrorsOf
             + StreamResetsOf
             + StreamSetPositions
-            + PartPosition<Part>
             + 'static,
+        VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+        OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
         <P as FeedbackSummariesOf>::FeedbackSummaries<InstantOf<T>>:
-            Alternative<FeedbackSummary<InstantOf<T>>, <P as PartPosition<Part>>::Index>,
+            Alternative<FeedbackSummary<InstantOf<T>>, BasePartIndex>,
         FeedbackSummaryOf<T, P>: 'static,
         EventsOf<T, P>: 'static,
         Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,

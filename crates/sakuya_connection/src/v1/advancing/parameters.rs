@@ -15,7 +15,7 @@ use sakuya_wire_v1::{
 
 use crate::{
     error::{ConnectionErrorOf, TransportParameterValueErrorsOf},
-    part::TransportParameterPosition,
+    part::BaseTransportParameterPosition,
     v1::{
         Part,
         error::{ConnectionError, V1ConnectionErrorOf},
@@ -24,18 +24,17 @@ use crate::{
     },
 };
 
-pub(super) type OriginalDestinationConnectionIdIndex<P> =
-    <P as TransportParameterPosition<Part, OriginalDestinationConnectionId>>::Index;
-pub(super) type RetrySourceConnectionIdIndex<P> =
-    <P as TransportParameterPosition<Part, RetrySourceConnectionId>>::Index;
+pub type OriginalDestinationConnectionIdIndex<P> =
+    <P as BaseTransportParameterPosition<OriginalDestinationConnectionId>>::Index;
+pub type RetrySourceConnectionIdIndex<P> =
+    <P as BaseTransportParameterPosition<RetrySourceConnectionId>>::Index;
 
 // Both handshakes read these v1 fields from the peer's parameter list.
-pub(in crate::v1) type MaxUdpPayloadSizeIndex<P> =
-    <P as TransportParameterPosition<Part, MaxUdpPayloadSize>>::Index;
-pub(in crate::v1) type MaxAckDelayIndex<P> =
-    <P as TransportParameterPosition<Part, MaxAckDelay>>::Index;
-pub(in crate::v1) type InitialSourceConnectionIdIndex<P> =
-    <P as TransportParameterPosition<Part, InitialSourceConnectionId>>::Index;
+pub type MaxUdpPayloadSizeIndex<P> =
+    <P as BaseTransportParameterPosition<MaxUdpPayloadSize>>::Index;
+pub type MaxAckDelayIndex<P> = <P as BaseTransportParameterPosition<MaxAckDelay>>::Index;
+pub type InitialSourceConnectionIdIndex<P> =
+    <P as BaseTransportParameterPosition<InitialSourceConnectionId>>::Index;
 
 /// Version 1 checks the seven limits 0-RTT relies on
 /// ([`ZeroRttLimit`](crate::v1::parameters::ZeroRttLimit)). A lowered

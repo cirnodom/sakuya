@@ -486,12 +486,12 @@ fn sending_the_first_handshake_packet_retires_initial_state() {
             .operate(&root, |view| {
                 let nitori_hetero::list_pat![initial, handshake, sender] = view
                     .into_fields::<nitori_hetero::List![
-                        InitialKeys<AwsLcBackend>,
+                        v1::keys::InitialKeySlot<InitialKeys<AwsLcBackend>>,
                         HandshakeKeys<AwsLcBackend>,
                         CryptoSender<v1::CryptoSendBufferOf<SendClient>>
                     ]>();
                 (
-                    matches!(initial, InitialKeys::Discarded),
+                    matches!(initial.0, InitialKeys::Discarded),
                     handshake.send().is_some(),
                     sender.is_discarded(CryptoLevel::Initial),
                     sender.is_discarded(CryptoLevel::Handshake),

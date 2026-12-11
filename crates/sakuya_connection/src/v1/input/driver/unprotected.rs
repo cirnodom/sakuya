@@ -7,33 +7,35 @@ use nitori_driver::{
     need::{Mut, OwnKey, Pos, Ref, View},
     react::ReactionPoint,
 };
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind,
     send_journals::{SendJournals, SentPacketRecord},
 };
 use sakuya_stream_v1::connection::CloseReason;
-use sakuya_wire_v1::{protected_packet::Packet, role::Role};
+use sakuya_wire_v1::{header::LongHeaderVersion as _, protected_packet::Packet, role::Role};
 
 use crate::{
     clock::{InstantOf, LinkIdOf},
     connection_id::DestinationConnectionIdStrategy,
     error::ConnectionErrorsOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
+    protocol::{InitialKeysOf, ProtocolList, VersionOf},
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
-        Choices, Side,
+        Choices, Part, Side,
         common_choices::{CommonSide, V1Choices},
         component_events::RetryReceived,
         connection_ids::{
             ConnectionIdsOf, InitialDestinationConnectionIds, PeerHandshakeConnectionId,
             ResetTokenRegistrarOf,
         },
-        keys::{InitialKeys, PacketProtectionBackend},
-        retry::{RetryDecision, check_retry, retry_initial_keys},
+        keys::{InitialKeySlot, InitialKeyStore, PacketProtectionBackend},
+        retry::{RetryDecision, check_retry_for},
         spaces::send_journals_driver::PathSendJournalsOf,
         state_choices::StateMakerChoices,
-        version_negotiation::check_version_negotiation,
+        version_negotiation::check_version_negotiation_for,
     },
 };
 
@@ -53,10 +55,11 @@ impl ReactionPoint for RetryReceived {
 type Backend<T> = Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>;
 /// The fields for validating a Retry or Version Negotiation packet.
 #[doc(hidden)]
-pub type ValidateUnprotected<T> = ::nitori_driver::nitori_hetero::List![
+pub type ValidateUnprotected<T, P = ::nitori_driver::nitori_hetero::List![Part]> = ::nitori_driver::nitori_hetero::List![
     Ref<InitialDestinationConnectionIds>,
     Ref<PeerHandshakeConnectionId>,
-    Backend<T>
+    Backend<T>,
+    Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>
 ];
 /// The path journals from which a Retry removes old packet records.
 #[doc(hidden)]
@@ -69,9 +72,9 @@ pub type RetryRecord<T, P> =
     SentPacketRecord<InstantOf<T>, FeedbackSummaryOf<T, P>, LinkPathIdentifierOf<T, P>>;
 /// The fields updated when the connection accepts a Retry packet.
 #[doc(hidden)]
-pub type InstallRetry<T> = ::nitori_driver::nitori_hetero::List![
+pub type InstallRetry<T, P = ::nitori_driver::nitori_hetero::List![Part]> = ::nitori_driver::nitori_hetero::List![
     Backend<T>,
-    Mut<InitialKeys<<T as StateMakerChoices>::Crypto>>,
+    Mut<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
     Mut<InitialDestinationConnectionIds>,
     Mut<ConnectionIdsOf<T>>
 ];
@@ -86,11 +89,11 @@ pub type RetrySideState<T> = <<T as V1Choices>::Side as Side>::Own;
 pub trait ReceiveRetryPhases<T, P>: ReceiveOutcomePhases<T, P>
 where
     T: Choices,
-    P: ConnectionErrorsOf,
+    P: ProtocolList + ConnectionErrorsOf,
 {
     fn validate_unprotected<R>(
         &mut self,
-        read: impl FnOnce(View<'_, ValidateUnprotected<T>, nitori_driver::need::EmptyPos>) -> R,
+        read: impl FnOnce(View<'_, ValidateUnprotected<T, P>, nitori_driver::need::EmptyPos>) -> R,
     ) -> R;
     fn return_retry_frames(&mut self, over: &LinkIdOf<T>, at: InstantOf<T>) -> Option<Duration>;
     fn retry_state<R>(&mut self, decide: impl FnOnce(&mut RetrySideState<T>) -> R) -> R;
@@ -106,28 +109,40 @@ where
 /// Negotiation or abandoned Retry ends the connection without a close packet.
 pub fn receive_unprotected<T, P, Payload>(
     phases: &mut impl ReceiveRetryPhases<T, P>,
-    packet: Packet<Payload>,
+    packet: Packet<Payload, VersionOf<P>>,
     over: &LinkIdOf<T>,
     at: InstantOf<T>,
 ) -> ControlFlow<()>
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    P: ProtocolList + LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     Payload: AsRef<[u8]>,
 {
     if <T::Side as CommonSide>::ROLE != Role::Client {
         return ControlFlow::Continue(());
     }
     let Some(reason) = phases.validate_unprotected(
-        |::nitori_driver::nitori_hetero::list_pat![ids, peer, backend]| {
+        |::nitori_driver::nitori_hetero::list_pat![ids, peer, backend, initial]| {
             let answered = peer.get().is_some() || ids.retry_source().is_some();
             match packet {
                 Packet::VersionNegotiation(header, bytes) => {
-                    check_version_negotiation(&header, bytes.as_ref(), &ids.made_with(), answered)
+                    if !initial.accepts_version_negotiation() {
+                        None
+                    } else {
+                        check_version_negotiation_for(
+                            initial.original_version().version(),
+                            &header,
+                            bytes.as_ref(),
+                            &ids.made_with(),
+                            answered,
+                        )
                         .ok()
                         .map(|versions| Ok(CloseReason::VersionNegotiation { versions }))
+                    }
                 }
-                Packet::Retry(header, bytes) => check_retry(
+                Packet::Retry(header, bytes) => check_retry_for(
+                    initial.original_version(),
                     &backend.0,
                     &header,
                     bytes.as_ref(),
@@ -195,15 +210,17 @@ where
 
 /// Install the Initial keys and destination CID from the accepted Retry.
 #[doc(hidden)]
-pub fn install_retry<T: Choices, I: Pos>(
+pub fn install_retry<T: Choices, P: ProtocolList, I: Pos>(
     ::nitori_driver::nitori_hetero::list_pat![backend, keys, ids, path_ids]: View<
         '_,
-        InstallRetry<T>,
+        InstallRetry<T, P>,
         I,
     >,
     source: sakuya_wire_v1::connection_id::ConnectionId,
-) {
-    let _ = keys.replace(retry_initial_keys(&backend.0, &source));
+) where
+    VersionOf<P>: VersionProtection<T::Crypto>,
+{
+    keys.on_retry(&backend.0, &source, Role::Client);
     DestinationConnectionIdStrategy::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>
         ::on_handshake_connection_id(path_ids.destination_mut(), source);
     ids.retried(source);

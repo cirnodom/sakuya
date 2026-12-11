@@ -5,16 +5,18 @@ use nitori_driver::{
     id::Numbered,
     need::{Pos, Ref, View},
 };
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::{factory::LendCongestion, loss_detection::LossDetectionState};
 
 use crate::{
     clock::InstantOf,
     kind,
     part::DriverPart,
+    protocol::{InitialKeysOf, ProtocolList, VersionOf},
     share::LogicalPathKeys,
     v1::{
         Choices, DriverConnectionArgs, Part,
-        keys::{HandshakeKeys, InitialKeys},
+        keys::{HandshakeKeys, InitialKeySlot},
         recovery::{CongestionPartOf, OthersOf, RecoveryFactoryOf},
         spaces::driver::live_spaces,
         state_choices::StateMakerChoices,
@@ -51,7 +53,8 @@ impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Recovery<T,
     for RecoveryLossDetection<T, P>
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + ProtocolList + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -59,8 +62,8 @@ where
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
-        Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>
+        Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>
     ];
 
     fn build<I: Pos>(
@@ -84,7 +87,8 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Recover
     for RecoveryLossDetection<T, P>
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + ProtocolList + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,

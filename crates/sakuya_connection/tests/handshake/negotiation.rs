@@ -10,7 +10,7 @@ use sakuya_connection::{
         driver_declarations::PacketNumbers,
         events::{CloseTrigger, ConnectionState, EventInitiator, KeyChange},
         handshake_done::HandshakeDoneSource,
-        keys::{HandshakeKeys, InitialKeys},
+        keys::{HandshakeKeys, InitialKeySlot, InitialKeys},
         streams::native_set::DriverStreamSetOf,
     },
 };
@@ -35,9 +35,11 @@ macro_rules! assert_live_side {
         let mut driver = $shared.borrow_mut();
         driver
             .operate(&root, |view| {
-                let list_pat![initial, handshake] = view
-                    .into_fields::<List![InitialKeys<AwsLcBackend>, HandshakeKeys<AwsLcBackend>]>();
-                assert!(matches!(initial, InitialKeys::Discarded));
+                let list_pat![initial, handshake] = view.into_fields::<List![
+                    InitialKeySlot<InitialKeys<AwsLcBackend>>,
+                    HandshakeKeys<AwsLcBackend>
+                ]>();
+                assert!(matches!(initial.0, InitialKeys::Discarded));
                 assert!(matches!(handshake, HandshakeKeys::Discarded));
             })
             .unwrap()

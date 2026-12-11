@@ -412,7 +412,7 @@ mod authenticated_initial {
                         let nitori_hetero::list_pat![input, initial, handshake, one_rtt, early, events] =
                             view.into_fields::<nitori_hetero::List![
                                 decl::LogicalPathInput<TestLink, TestReceiver>,
-                                decl::InitialKeys<AwsLcBackend>,
+                                decl::InitialKeySlot<sakuya_connection::v1::keys::InitialKeys<AwsLcBackend>>,
                                 decl::HandshakeKeys<AwsLcBackend>,
                                 decl::OneRttKeys<AwsLcBackend, Duration>,
                                 v1::keys::ZeroRttSending<AwsLcBackend>,
@@ -451,7 +451,7 @@ mod authenticated_initial {
                 let nitori_hetero::list_pat![
                     initial, handshake, one_rtt, early, received, phases, peer, usage,
                 ] = view.into_fields::<nitori_hetero::List![
-                    decl::InitialKeys<AwsLcBackend>,
+                    decl::InitialKeySlot<sakuya_connection::v1::keys::InitialKeys<AwsLcBackend>>,
                     decl::HandshakeKeys<AwsLcBackend>,
                     decl::OneRttKeys<AwsLcBackend, Duration>,
                     v1::keys::ZeroRttSending<AwsLcBackend>,

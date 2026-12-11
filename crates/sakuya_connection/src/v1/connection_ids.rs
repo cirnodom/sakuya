@@ -276,6 +276,10 @@ impl InitialDestinationConnectionIds {
         self.made_with
     }
 
+    pub(in crate::v1) fn made_with_ref(&self) -> &ConnectionId {
+        &self.made_with
+    }
+
     /// The client's first one: the one before a Retry, when the server
     /// sent one before the connection was made or the client went on after
     /// one; the one the connection was made with otherwise. It is the

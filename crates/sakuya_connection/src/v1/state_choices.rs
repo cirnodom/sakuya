@@ -10,7 +10,9 @@ use core::fmt::Debug;
 use std::sync::Arc;
 
 use kasen_handshake::schedule::TrafficSecret;
-use sakuya_packet_protection_v1::{backend::CryptoBackend, initial::InitialSecrets};
+use sakuya_packet_protection_v1::{
+    backend::CryptoBackend, initial::InitialSecrets, version::VersionProtection,
+};
 use sakuya_receive_buffer_paged::PagedReceiveBuffer;
 use sakuya_recovery_v1::{
     ack_obligation::AckObligation, factory::RecoveryFactory, send_journals::SendJournals,
@@ -37,6 +39,7 @@ use crate::{
         reset_token::ResetTokenRegistry,
     },
     frame_source::FrameSource,
+    protocol::VersionOf,
 };
 
 /// What the maker of a connection of version 1 fixes of the connection's
@@ -171,12 +174,14 @@ pub type LocalConnectionIdsOf<T> = <StateHostOf<T> as StateHostChoices<T>>::Loca
 /// The migration policy of the choices `T`.
 pub type MigrationPolicyOf<T> = <StateHostOf<T> as StateHostChoices<T>>::MigrationPolicy;
 
-/// The 0-RTT keys of the side of the choices `T`
+/// The 0-RTT keys of the side of the choices `T` and protocol parts `P`
 /// ([`StateSide::OwnZeroRttKeys`]).
-pub(crate) type OwnZeroRttKeysOf<T> = <<T as V1Choices>::Side as StateSide>::OwnZeroRttKeys<
-    <T as StateMakerChoices>::Crypto,
-    InstantOf<T>,
->;
+pub(crate) type OwnZeroRttKeysOf<T, P = sakuya_wire::parts::List![super::Part]> =
+    <<T as V1Choices>::Side as StateSide>::OwnZeroRttKeys<
+        <T as StateMakerChoices>::Crypto,
+        InstantOf<T>,
+        VersionOf<P>,
+    >;
 
 /// What differs between the two sides in the state of a connection: the
 /// 0-RTT keys, the NEW_TOKEN frames and the validation of addresses.
@@ -191,37 +196,57 @@ pub trait StateSide: 'static {
     /// The 0-RTT keys only this side has, a data component of the
     /// connection node: a server's to read 0-RTT packets
     /// ([`ZeroRttReceiving`]), a client's to send them ([`ZeroRttSending`]).
-    type OwnZeroRttKeys<B: CryptoBackend + 'static, I: Copy + Ord + 'static>: 'static;
+    type OwnZeroRttKeys<
+        B: CryptoBackend + 'static,
+        I: Copy + Ord + 'static,
+        V: VersionProtection<B>,
+    >: 'static;
 
     /// The keys to read a 0-RTT packet with, as `keys` keeps them.
     ///
     /// A server's are not decided before its ServerHello is written, then
     /// are there while it reads 0-RTT. A client never has any: it drops
     /// every 0-RTT packet (RFC 9001 §5.6).
-    fn zero_rtt_receive_keys<B: CryptoBackend + 'static, I: Copy + Ord + 'static>(
-        keys: &Self::OwnZeroRttKeys<B, I>,
-    ) -> ZeroRttReceiveKeys<'_, B>;
+    fn zero_rtt_receive_keys<
+        B: CryptoBackend + 'static,
+        I: Copy + Ord + 'static,
+        V: VersionProtection<B>,
+    >(
+        keys: &Self::OwnZeroRttKeys<B, I, V>,
+    ) -> ZeroRttReceiveKeys<'_, B, V>;
 
     /// The keys to send a 0-RTT packet with, as `keys` keeps them.
     ///
     /// A server never has any: only a client sends 0-RTT (RFC 9001 §4.6.1).
-    fn zero_rtt_send_keys<B: CryptoBackend + 'static, I: Copy + Ord + 'static>(
-        keys: &Self::OwnZeroRttKeys<B, I>,
-    ) -> Option<&DirectionKeys<B>>;
+    fn zero_rtt_send_keys<
+        B: CryptoBackend + 'static,
+        I: Copy + Ord + 'static,
+        V: VersionProtection<B>,
+    >(
+        keys: &Self::OwnZeroRttKeys<B, I, V>,
+    ) -> Option<&DirectionKeys<B, V>>;
 
     /// Whether `keys` start to retire with the next 1-RTT packet this side
     /// processes: a server's while it reads 0-RTT and they do not retire
     /// yet (RFC 9001 §4.9.3); never a client's.
-    fn zero_rtt_awaits_retirement<B: CryptoBackend + 'static, I: Copy + Ord + 'static>(
-        keys: &Self::OwnZeroRttKeys<B, I>,
+    fn zero_rtt_awaits_retirement<
+        B: CryptoBackend + 'static,
+        I: Copy + Ord + 'static,
+        V: VersionProtection<B>,
+    >(
+        keys: &Self::OwnZeroRttKeys<B, I, V>,
     ) -> bool;
 
     /// A 1-RTT packet was processed: a server's open `keys` retire, to be
     /// dropped a while later (RFC 9001 §4.9.3); a client's stay as they
     /// are. What happened, when the keys started to retire.
     #[must_use = "what happened is to be published in the lend"]
-    fn retire_zero_rtt<B: CryptoBackend + 'static, I: Copy + Ord + 'static>(
-        keys: &mut Self::OwnZeroRttKeys<B, I>,
+    fn retire_zero_rtt<
+        B: CryptoBackend + 'static,
+        I: Copy + Ord + 'static,
+        V: VersionProtection<B>,
+    >(
+        keys: &mut Self::OwnZeroRttKeys<B, I, V>,
     ) -> Option<Happened<component_events::KeysRetiring<component_events::level::ZeroRtt>>>;
 
     /// The intent of the NEW_TOKEN frames that wait to be sent now, as
@@ -256,25 +281,44 @@ pub trait StateSide: 'static {
 
 impl<Tls: 'static, Ti: 'static> StateSide for Server<Tls, Ti> {
     type NewTokens = NewTokenSource<Ti>;
-    type OwnZeroRttKeys<B: CryptoBackend + 'static, I: Copy + Ord + 'static> =
-        ZeroRttReceiving<B, I>;
-    fn zero_rtt_receive_keys<B: CryptoBackend + 'static, I: Copy + Ord + 'static>(
-        keys: &ZeroRttReceiving<B, I>,
-    ) -> ZeroRttReceiveKeys<'_, B> {
+    type OwnZeroRttKeys<
+        B: CryptoBackend + 'static,
+        I: Copy + Ord + 'static,
+        V: VersionProtection<B>,
+    > = ZeroRttReceiving<B, I, V>;
+    fn zero_rtt_receive_keys<
+        B: CryptoBackend + 'static,
+        I: Copy + Ord + 'static,
+        V: VersionProtection<B>,
+    >(
+        keys: &ZeroRttReceiving<B, I, V>,
+    ) -> ZeroRttReceiveKeys<'_, B, V> {
         keys.receive_keys()
     }
-    fn zero_rtt_send_keys<B: CryptoBackend + 'static, I: Copy + Ord + 'static>(
-        _: &ZeroRttReceiving<B, I>,
-    ) -> Option<&DirectionKeys<B>> {
+    fn zero_rtt_send_keys<
+        B: CryptoBackend + 'static,
+        I: Copy + Ord + 'static,
+        V: VersionProtection<B>,
+    >(
+        _: &ZeroRttReceiving<B, I, V>,
+    ) -> Option<&DirectionKeys<B, V>> {
         None
     }
-    fn zero_rtt_awaits_retirement<B: CryptoBackend + 'static, I: Copy + Ord + 'static>(
-        keys: &ZeroRttReceiving<B, I>,
+    fn zero_rtt_awaits_retirement<
+        B: CryptoBackend + 'static,
+        I: Copy + Ord + 'static,
+        V: VersionProtection<B>,
+    >(
+        keys: &ZeroRttReceiving<B, I, V>,
     ) -> bool {
         matches!(keys, ZeroRttReceiving::Open(_))
     }
-    fn retire_zero_rtt<B: CryptoBackend + 'static, I: Copy + Ord + 'static>(
-        keys: &mut ZeroRttReceiving<B, I>,
+    fn retire_zero_rtt<
+        B: CryptoBackend + 'static,
+        I: Copy + Ord + 'static,
+        V: VersionProtection<B>,
+    >(
+        keys: &mut ZeroRttReceiving<B, I, V>,
     ) -> Option<Happened<component_events::KeysRetiring<component_events::level::ZeroRtt>>> {
         keys.retire()
     }
@@ -294,24 +338,44 @@ impl<Tls: 'static, Ti: 'static> StateSide for Server<Tls, Ti> {
 
 impl<Tls: 'static, Tk: 'static, Rp: 'static, Lc: 'static> StateSide for Client<Tls, Tk, Rp, Lc> {
     type NewTokens = NoNewTokens;
-    type OwnZeroRttKeys<B: CryptoBackend + 'static, I: Copy + Ord + 'static> = ZeroRttSending<B>;
-    fn zero_rtt_receive_keys<B: CryptoBackend + 'static, I: Copy + Ord + 'static>(
-        _: &ZeroRttSending<B>,
-    ) -> ZeroRttReceiveKeys<'_, B> {
+    type OwnZeroRttKeys<
+        B: CryptoBackend + 'static,
+        I: Copy + Ord + 'static,
+        V: VersionProtection<B>,
+    > = ZeroRttSending<B, V>;
+    fn zero_rtt_receive_keys<
+        B: CryptoBackend + 'static,
+        I: Copy + Ord + 'static,
+        V: VersionProtection<B>,
+    >(
+        _: &ZeroRttSending<B, V>,
+    ) -> ZeroRttReceiveKeys<'_, B, V> {
         ZeroRttReceiveKeys::Gone
     }
-    fn zero_rtt_send_keys<B: CryptoBackend + 'static, I: Copy + Ord + 'static>(
-        keys: &ZeroRttSending<B>,
-    ) -> Option<&DirectionKeys<B>> {
+    fn zero_rtt_send_keys<
+        B: CryptoBackend + 'static,
+        I: Copy + Ord + 'static,
+        V: VersionProtection<B>,
+    >(
+        keys: &ZeroRttSending<B, V>,
+    ) -> Option<&DirectionKeys<B, V>> {
         keys.send()
     }
-    fn zero_rtt_awaits_retirement<B: CryptoBackend + 'static, I: Copy + Ord + 'static>(
-        _: &ZeroRttSending<B>,
+    fn zero_rtt_awaits_retirement<
+        B: CryptoBackend + 'static,
+        I: Copy + Ord + 'static,
+        V: VersionProtection<B>,
+    >(
+        _: &ZeroRttSending<B, V>,
     ) -> bool {
         false
     }
-    fn retire_zero_rtt<B: CryptoBackend + 'static, I: Copy + Ord + 'static>(
-        _: &mut ZeroRttSending<B>,
+    fn retire_zero_rtt<
+        B: CryptoBackend + 'static,
+        I: Copy + Ord + 'static,
+        V: VersionProtection<B>,
+    >(
+        _: &mut ZeroRttSending<B, V>,
     ) -> Option<Happened<component_events::KeysRetiring<component_events::level::ZeroRtt>>> {
         None
     }

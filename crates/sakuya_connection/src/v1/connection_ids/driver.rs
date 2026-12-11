@@ -8,6 +8,7 @@ use nitori_driver::{
     need::{Mut, Pos, Ref, View},
     react::{NodeStarted, Reaction},
 };
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::transport_parameters::integer::ActiveConnectionIdLimit;
 
@@ -16,10 +17,11 @@ use crate::{
     connection_id::{DestinationConnectionIdStrategy, local::ConnectionIdIssuer},
     kind,
     part::DriverPart,
+    protocol::{ProtocolList, VersionOf},
     share::LogicalPathKeys,
-    start::{ConnectionStartOf, FindPartStart, PartStarts, part_start},
+    start::{ConnectionStartOf, PartStarts},
     v1::{
-        Choices, DestinationConnectionIdsOf, DriverConnectionArgs, Part,
+        BaseConnectionStart, Choices, DestinationConnectionIdsOf, DriverConnectionArgs, Part,
         common_choices::CommonSide, first_flight::FirstFlightStart,
         state_choices::StateMakerChoices,
     },
@@ -92,7 +94,8 @@ impl<T, P, L, Layout>
     for LocalConnectionIdIssuer<T::ConnectionIdIssuer>
 where
     T: Choices,
-    P: LogicalPathKeys + FindPartStart<Part, T, P> + 'static,
+    P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -103,7 +106,7 @@ where
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        part_start::<Part, T, P>(start)
+        P::base_start_mut(start)
             .state
             .local_connection_id_issuer
             .moved()
@@ -115,7 +118,8 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connect
     for LocalConnectionIdIssuer<T::ConnectionIdIssuer>
 where
     T: Choices,
-    P: LogicalPathKeys + FindPartStart<Part, T, P> + 'static,
+    P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -260,7 +264,8 @@ impl<T, P, L, Layout>
     for ConnectionIdsOf<T>
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + ProtocolList + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -271,7 +276,7 @@ where
         Ref<FirstLocalConnectionId>,
         Ref<InitialDestinationConnectionIds>,
         Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
-        Mut<FirstFlightStart<T>>,
+        Mut<FirstFlightStart<T, VersionOf<P>>>,
         Mut<PeerHandshakeConnectionId>,
     ];
     fn build<I: Pos>(

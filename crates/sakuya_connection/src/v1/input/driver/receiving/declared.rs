@@ -2,7 +2,7 @@
 
 use core::marker::PhantomData;
 
-use crate::protocol::StreamResetsOf;
+use crate::protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, StreamResetsOf, VersionOf};
 use nitori_driver::{
     capability::Capability,
     id::Numbered,
@@ -14,6 +14,7 @@ use nitori_driver::{
     request::NodeRequest,
 };
 use nitori_driver_timer::TimerTable;
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::{
     factory::LendCongestion, packet_number_space::PacketNumberSpaceKind,
     send_journals::SentPacketState,
@@ -69,8 +70,8 @@ use crate::{
         },
         key_phase::KeyPhaseNumbers,
         keys::{
-            HandshakeKeys, InitialKeys, OneRttKeys, PacketProtectionBackend, RetireEarlyKeys,
-            timer::OneRttGenerationChanged,
+            HandshakeKeys, InitialKeySlot, OneRttKeys, OneRttProtection, PacketProtectionBackend,
+            RetireEarlyKeys, timer::OneRttGenerationChanged,
         },
         link::{LinkClone, LinkFacts},
         migration::{
@@ -121,15 +122,18 @@ where
     T::Side: Side<Own = Own>
         + StateSide<
             NewTokens = Tokens,
-            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early,
+            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>> = Early,
         >,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + PartStarts<T, P>
         + FrameFieldsErrors<P>
         + ConnectionErrorsOf
         + FeedbackSummariesOf
         + StreamResetsOf
         + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     FeedbackSummaryOf<T, P>: 'static,
     EventsOf<T, P>: 'static,
     RecoveryFactoryOf<T, P>:
@@ -155,15 +159,18 @@ crate::v1::input::driver::__v1_branch_tree! {
         T::Side: Side<Own = Own>
             + StateSide<
                 NewTokens = Tokens,
-                OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early,
+                OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>> = Early,
             >,
-        P: LogicalPathKeys
+        P: ProtocolList
+            + LogicalPathKeys
             + PartStarts<T, P>
             + FrameFieldsErrors<P>
             + ConnectionErrorsOf
             + FeedbackSummariesOf
             + StreamResetsOf
             + 'static,
+        VersionOf<P>: VersionProtection<T::Crypto>,
+        OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
         FeedbackSummaryOf<T, P>: 'static,
         EventsOf<T, P>: 'static,
         RecoveryFactoryOf<T, P>:
@@ -178,17 +185,18 @@ crate::v1::input::driver::__v1_branch_tree! {
         reset => [Ref<PathResetSignal>];
         reset_roles => [Under<HandshakeConfirmation, Ref<LinkPathRole<InstantOf<T>>>>];
         roles => [EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, Ref<LinkPathRole<InstantOf<T>>>>];
-        queue => [Mut<LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver>>];
+        queue => [Mut<LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver, VersionOf<P>>>];
         poll_fields => [List![
-            Mut<LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver>>,
-            Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-            Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
-            Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+            Mut<LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver, VersionOf<P>>>,
+            Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+            Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
+            Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
             Ref<Early>, Mut<ConnectionEventSink<EventsOf<T, P>>>,
         ]];
         judge_fields => [List![
-            Mut<LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver>>,
-            Ref<PeerHandshakeConnectionId>, Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+            Mut<LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver, VersionOf<P>>>,
+            Ref<PeerHandshakeConnectionId>,
+            Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
             Under<PacketNumbers, List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>]>,
         ]];
         closing => [Cap<CloseConnection<T, P>>];
@@ -198,9 +206,9 @@ crate::v1::input::driver::__v1_branch_tree! {
         idle => [Mut<IdleTimeout<InstantOf<T>>>];
         path_key_read => [OwnKey<PathKey<P>>];
         open_packet => [List![
-            Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-            Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
-            Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+            Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+            Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
+            Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
             Ref<Early>, Ref<PathReceiveJournals<InstantOf<T>>>,
             Ref<KeyPhaseNumbers>, Ref<PeerHandshakeConnectionId>, Mut<AeadUsage>,
         ]];
@@ -225,7 +233,7 @@ crate::v1::input::driver::__v1_branch_tree! {
             ]>,
         ]];
         receive_generation => [List![
-            Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+            Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
             Ref<RecoveryPeerLimits>,
         ]];
         generation_changed => [At<HandshakeConfirmation, Fire<OneRttGenerationChanged>>];
@@ -234,7 +242,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         ack_changed => [Defer<AckPendingChanged>];
         idle_changed => [At<HandshakeConfirmation, Defer<IdleDeadlineChanged>>];
         discard_initial => [List![
-            Mut<InitialKeys<<T as StateMakerChoices>::Crypto>>,
+            Mut<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
             Mut<CryptoSender<CryptoSendBufferOf<T>>>,
             Mut<ConnectionEventSink<EventsOf<T, P>>>,
         ]];
@@ -248,7 +256,7 @@ crate::v1::input::driver::__v1_branch_tree! {
                 Fire<AmplificationCreditChanged>,
             ]>,
         >];
-        initial_keys => [Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>];
+        initial_keys => [Mut<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>];
         closing_datagram => [EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
             SequentialNeeds<List![
                 List![Ref<LinkPathRole<InstantOf<T>>>, Mut<ClosePacket>],
@@ -270,13 +278,14 @@ crate::v1::input::driver::__v1_branch_tree! {
         validate_unprotected_fields => [List![
             Ref<InitialDestinationConnectionIds>, Ref<PeerHandshakeConnectionId>,
             Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
+            Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
         ]];
         retry_journals => [List![OwnKey<PathKey<P>>, Mut<PathSendJournalsOf<T, P>>]];
         retry_feedback => [Cap<Feedback>];
         retry_decision => [Mut<Own>];
         retry_install => [List![
             Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
-            Mut<InitialKeys<<T as StateMakerChoices>::Crypto>>,
+            Mut<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
             Mut<InitialDestinationConnectionIds>, Mut<ConnectionIdsOf<T>>,
         ]];
         retry_recovery => [Cap<ReceiveRetryRecovery<T, P>>];
@@ -301,15 +310,18 @@ where
     T::Side: Side<Own = Own>
         + StateSide<
             NewTokens = Tokens,
-            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early,
+            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>> = Early,
         >,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + PartStarts<T, P>
         + FrameFieldsErrors<P>
         + ConnectionErrorsOf
         + FeedbackSummariesOf
         + StreamResetsOf
         + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     FeedbackSummaryOf<T, P>: 'static,
     EventsOf<T, P>: crate::v1::events::PacketEvents<InstantOf<T>, P> + 'static,
     RecoveryFactoryOf<T, P>:
@@ -322,7 +334,7 @@ where
 {
     fn validate_unprotected<R>(
         &mut self,
-        read: impl FnOnce(View<'_, ValidateUnprotected<T>, EmptyPos>) -> R,
+        read: impl FnOnce(View<'_, ValidateUnprotected<T, P>, EmptyPos>) -> R,
     ) -> R {
         self.validate_unprotected_fields(read)
     }
@@ -363,7 +375,7 @@ where
     }
 
     fn install_retry(&mut self, source: ConnectionId) {
-        self.retry_install(|fields| install_retry::<T, EmptyPos>(fields, source));
+        self.retry_install(|fields| install_retry::<T, P, EmptyPos>(fields, source));
     }
 
     fn restart_link_recovery(
@@ -402,15 +414,18 @@ where
     T::Side: Side<Own = Own>
         + StateSide<
             NewTokens = Tokens,
-            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early,
+            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>> = Early,
         >,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + PartStarts<T, P>
         + FrameFieldsErrors<P>
         + ConnectionErrorsOf
         + FeedbackSummariesOf
         + StreamResetsOf
         + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     FeedbackSummaryOf<T, P>: 'static,
     EventsOf<T, P>: crate::v1::events::PacketEvents<InstantOf<T>, P> + 'static,
     RecoveryFactoryOf<T, P>:
@@ -431,7 +446,7 @@ where
         self.now(|clock| clock.now())
     }
 
-    fn receive_queue<R>(&mut self, use_queue: impl FnOnce(&mut PathInput<T>) -> R) -> R {
+    fn receive_queue<R>(&mut self, use_queue: impl FnOnce(&mut PathInput<T, P>) -> R) -> R {
         self.queue(use_queue)
     }
 
@@ -518,7 +533,7 @@ where
     }
 
     fn validate_after_handshake(&mut self, over: &LinkIdOf<T>) {
-        if !self.initial_keys(receive_can_validate_link::<T>) {
+        if !self.initial_keys(|keys| receive_can_validate_link::<T, P>(keys)) {
             return;
         }
         self.link_account(|mut entries| {

@@ -147,11 +147,11 @@ macro_rules! learn_initial {
                 let nitori_hetero::list_pat![
                     initial, handshake, one_rtt, early, received, phases, peer, usage,
                 ] = view.into_fields::<nitori_hetero::List![
-                    decl::InitialKeys<AwsLcBackend>,
+                    decl::InitialKeySlot<sakuya_connection::v1::keys::InitialKeys<AwsLcBackend>>,
                     decl::HandshakeKeys<AwsLcBackend>,
                     decl::OneRttKeys<AwsLcBackend, Duration>,
                     <<$choices as v1::common_choices::V1Choices>::Side as decl::StateSide>::OwnZeroRttKeys<
-                        AwsLcBackend, Duration,
+                        AwsLcBackend, Duration, sakuya_wire_v1::header::V1,
                     >,
                     decl::PathReceiveJournals<Duration>,
                     decl::KeyPhaseNumbers,
@@ -174,7 +174,7 @@ macro_rules! learn_initial {
         };
         $driver
             .operate(&path, |view: $views::LogicalPathView<'_>| {
-                note_peer_connection_id::<$choices, EmptyPos>(
+                note_peer_connection_id::<$choices, EmptyPos, sakuya_wire_v1::header::V1>(
                     view.into_fields::<nitori_hetero::List![
                         decl::PeerHandshakeConnectionId, decl::ConnectionIdsOf<$choices>,
                     ]>(),

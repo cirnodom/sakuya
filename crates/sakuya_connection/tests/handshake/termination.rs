@@ -18,7 +18,7 @@ use sakuya_connection::{
         close::LocalCloseCause,
         close_packet::ClosePacket,
         events::{CloseTrigger, EventInitiator},
-        keys::{HandshakeKeys, InitialKeys},
+        keys::{HandshakeKeys, InitialKeySlot, InitialKeys},
     },
 };
 use sakuya_stream_v1::{
@@ -91,11 +91,11 @@ fn closing_with_handshake_receive_keys(run: &Run) -> Duration {
     client
         .operate(&KeyAddress::<ClientRoot, ClientRoot>::here(), |view| {
             let list_pat![initial, handshake, exporter] = view.into_fields::<List![
-                InitialKeys<AwsLcBackend>,
+                InitialKeySlot<InitialKeys<AwsLcBackend>>,
                 HandshakeKeys<AwsLcBackend>,
                 ConnectionExporter<ExporterOf<ClientChoices>>,
             ]>();
-            assert!(matches!(initial, InitialKeys::Discarded));
+            assert!(matches!(initial.0, InitialKeys::Discarded));
             assert!(matches!(handshake, HandshakeKeys::ReceiveOnly(_)));
             assert!(exporter.exporter().is_none());
         })

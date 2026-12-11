@@ -4,11 +4,16 @@ use core::num::NonZeroUsize;
 
 use kasen_handshake::server::engine::FirstClientHello;
 use nitori_driver::{call::Composition, driver::Driver};
+use nitori_hetero::list::{At, FullList, NonEmpty};
+use sakuya_packet_protection_v1::version::VersionProtection;
+use sakuya_wire::parts::for_list_shapes;
+use sakuya_wire_v1::header::V1;
 
 use crate::{
     connection_driver::{PartKeeps, RetainPart},
+    protocol::{InitialKeysOf, Protocol, ProtocolList, ProtocolOf, VersionOf},
     share::LogicalPathKeys,
-    start::{IntoDriverInputs, PartStart},
+    start::{IntoDriverInputs, PartStart, PartStarts},
 };
 
 use super::{
@@ -21,9 +26,9 @@ use super::{
 };
 
 /// Version 1's portion of the driver's connection start.
-pub struct ConnectionStart<T: Choices> {
+pub struct ConnectionStart<T: Choices, V: VersionProtection<T::Crypto> = V1> {
     /// What the state components take.
-    pub state: StateConnectionStart<T>,
+    pub state: StateConnectionStart<T, V>,
     /// What the advancing call starts its handshake with.
     pub handshake: HandshakeStart<<T::Side as Side>::Tls>,
     pub(super) handshake_cancellation: HandshakeCancellationStart,
@@ -31,7 +36,7 @@ pub struct ConnectionStart<T: Choices> {
     pub side: <T::Side as Side>::Start,
     /// The first ClientHello if it was read before the connection was made.
     pub first_client_hello: Option<FirstClientHello>,
-    pub(super) first_flight: Option<FirstFlightStart<T>>,
+    pub(super) first_flight: Option<FirstFlightStart<T, V>>,
     pub(super) initial_receiver: InitialPathReceiver<T::Receiver>,
 }
 
@@ -69,10 +74,10 @@ pub struct DriverConnectionArgs<T: Choices, P: LogicalPathKeys> {
     pub immediate_close_policy: ImmediateClosePolicyOf<T>,
 }
 
-impl<T: Choices, P: LogicalPathKeys> ConnectionArgs<T, P> {
+impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> ConnectionArgs<T, P, V> {
     /// Divide the connection inputs between the root's start and the
     /// arguments kept by the driver.
-    pub fn into_driver_inputs(self) -> (ConnectionStart<T>, DriverConnectionArgs<T, P>) {
+    pub fn into_driver_inputs(self) -> (ConnectionStart<T, V>, DriverConnectionArgs<T, P>) {
         let Self {
             common,
             state,
@@ -135,10 +140,97 @@ impl<T: Choices, P: LogicalPathKeys> ConnectionArgs<T, P> {
     }
 }
 
-impl<T: Choices, P: LogicalPathKeys>
-    IntoDriverInputs<ConnectionStart<T>, DriverConnectionArgs<T, P>> for ConnectionArgs<T, P>
+impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>>
+    IntoDriverInputs<ConnectionStart<T, V>, DriverConnectionArgs<T, P>>
+    for ConnectionArgs<T, P, V>
 {
-    fn into_driver_inputs(self) -> (ConnectionStart<T>, DriverConnectionArgs<T, P>) {
+    fn into_driver_inputs(self) -> (ConnectionStart<T, V>, DriverConnectionArgs<T, P>) {
         Self::into_driver_inputs(self)
     }
 }
+
+/// A base protocol part whose [`PartStart::Start`] embeds [`ConnectionStart<T, VersionOf<P>>`]
+/// and constructs [`InitialKeysOf<T::Crypto, P>`].
+pub trait HasBaseStart<T: Choices, P: ProtocolList>: PartStart<T, P>
+where
+    VersionOf<P>: VersionProtection<T::Crypto>,
+{
+    /// Borrow the embedded [`ConnectionStart<T, VersionOf<P>>`] from this base part's start.
+    fn base_start_mut(start: &mut Self::Start) -> &mut ConnectionStart<T, VersionOf<P>>;
+
+    /// Construct the connection's Initial key store from `start` and `own`.
+    fn build_initial_keys(
+        start: &mut Self::Start,
+        own: &DriverConnectionArgs<T, P>,
+    ) -> InitialKeysOf<T::Crypto, P>;
+}
+
+/// A protocol list whose first part implements [`HasBaseStart<T, P>`],
+/// lending [`ConnectionStart<T, VersionOf<P>>`] and constructing [`InitialKeysOf<T::Crypto, P>`].
+pub trait BaseConnectionStart<T: Choices, P: ProtocolList>: PartStarts<T, P>
+where
+    VersionOf<P>: VersionProtection<T::Crypto>,
+{
+    /// Borrow the base [`ConnectionStart<T, VersionOf<P>>`] from `start`.
+    fn base_start_mut(start: &mut Self::Starts) -> &mut ConnectionStart<T, VersionOf<P>>;
+
+    /// Construct the connection's Initial key store from `start` and `own`.
+    fn build_initial_keys(
+        start: &mut Self::Starts,
+        own: &DriverConnectionArgs<T, P>,
+    ) -> InitialKeysOf<T::Crypto, P>;
+}
+
+impl<T, P> HasBaseStart<T, P> for Part
+where
+    T: Choices,
+    P: ProtocolList,
+    ProtocolOf<P>: Protocol<Version = super::V1VersionSpec>,
+{
+    fn base_start_mut(start: &mut ConnectionStart<T>) -> &mut ConnectionStart<T> {
+        start
+    }
+
+    fn build_initial_keys(
+        start: &mut ConnectionStart<T>,
+        own: &DriverConnectionArgs<T, P>,
+    ) -> InitialKeysOf<T::Crypto, P> {
+        start.state.initial_keys.take().unwrap_or_else(|| {
+            super::keys::initial_keys::<T>(&own.state.crypto, &own.common.client_dcid)
+        })
+    }
+}
+
+macro_rules! base_connection_start {
+    (empty $empty:path) => {};
+    (segment $klist:ident::list::$list:ident; $r:ident $tail:ident; $(($ty:ident $slot:ident))+) => {
+        impl<T, P, $($ty,)+ $r: FullList> BaseConnectionStart<T, P>
+            for $klist::list::$list<$($ty,)+ $r>
+        where
+            T: Choices,
+            P: ProtocolList,
+            VersionOf<P>: VersionProtection<T::Crypto>,
+            Self: PartStarts<T, P> + NonEmpty<Head: HasBaseStart<T, P>>,
+            Self::Starts: At<
+                    nitori_hetero::position::In<0>,
+                    Item = <<Self as NonEmpty>::Head as PartStart<T, P>>::Start,
+                >,
+        {
+            fn base_start_mut(start: &mut Self::Starts) -> &mut ConnectionStart<T, VersionOf<P>> {
+                <<Self as NonEmpty>::Head as HasBaseStart<T, P>>::base_start_mut(start.at_mut())
+            }
+
+            fn build_initial_keys(
+                start: &mut Self::Starts,
+                own: &DriverConnectionArgs<T, P>,
+            ) -> InitialKeysOf<T::Crypto, P> {
+                <<Self as NonEmpty>::Head as HasBaseStart<T, P>>::build_initial_keys(
+                    start.at_mut(),
+                    own,
+                )
+            }
+        }
+    };
+}
+
+for_list_shapes!(base_connection_start);

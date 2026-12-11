@@ -1,9 +1,10 @@
-use crate::protocol::StreamResetsOf;
+use crate::protocol::{OneRttKeyOf, ProtocolList, StreamResetsOf, VersionOf};
 use nitori_driver::{
     need::{EmptyPos, Members as _, Pos},
     nitori_hetero::{list, list_pat},
 };
 use sakuya_link::Link;
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::{factory::LendCongestion, receive_journals::Admission};
 use sakuya_wire_v1::frame::set::FrameSet;
 
@@ -21,7 +22,7 @@ use crate::{
         driver_declarations::{DispatchFeedbackCapability, DispatchFrameCapability},
         events::{ConnectionEventSink, PacketEvents},
         key_phase::KeyPhaseNumbers,
-        keys::{RetireEarlyKeys, discard_initial_fields},
+        keys::{InitialKeyStore, OneRttProtection, RetireEarlyKeys, discard_initial_fields},
         migration::{
             MigrationPolicy,
             rules::native::{check_current_address, check_old_address, note_address_arrival},
@@ -29,7 +30,7 @@ use crate::{
         receive::{
             DropReason, OpenedPacket, Opening, ReceivedPacket,
             opened_driver::{ReceiveKeyPhases, ReceiveKeys, report_packet},
-            packet_driver::{note_peer_connection_id, open_packet},
+            packet_driver::{note_peer_connection_id, open_packet_for},
             process_driver::ReceivePacketPhases,
             record_driver::{RecordedPacket, admit_packet, record_packet},
         },
@@ -47,15 +48,18 @@ where
     T::Side: Side<Own = Own>
         + StateSide<
             NewTokens = Tokens,
-            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early,
+            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>> = Early,
         >,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + PartStarts<T, P>
         + FrameFieldsErrors<P>
         + ConnectionErrorsOf
         + FeedbackSummariesOf
         + StreamResetsOf
         + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     FeedbackSummaryOf<T, P>: 'static,
     EventsOf<T, P>: 'static,
     RecoveryFactoryOf<T, P>:
@@ -74,7 +78,7 @@ where
 
     fn promote_receive_key<R>(
         &mut self,
-        promote: impl FnOnce(&mut ReceiveKeys<T>, Option<core::time::Duration>) -> R,
+        promote: impl FnOnce(&mut ReceiveKeys<T, P>, Option<core::time::Duration>) -> R,
     ) -> R {
         self.receive_generation(|list_pat![keys, peer]| promote(keys, peer.max_ack_delay))
     }
@@ -99,15 +103,18 @@ where
     T::Side: Side<Own = Own>
         + StateSide<
             NewTokens = Tokens,
-            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early,
+            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>> = Early,
         >,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + PartStarts<T, P>
         + FrameFieldsErrors<P>
         + ConnectionErrorsOf
         + FeedbackSummariesOf
         + StreamResetsOf
         + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     FeedbackSummaryOf<T, P>: 'static,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     RecoveryFactoryOf<T, P>:
@@ -130,22 +137,32 @@ where
 
     fn open<B: AsMut<[u8]> + AsRef<[u8]>>(
         &mut self,
-        packet: ReceivedPacket<B, T::Link>,
+        packet: ReceivedPacket<B, T::Link, VersionOf<P>>,
         role: Option<LinkPathRole<InstantOf<T>>>,
-    ) -> Result<Opening<B, T::Link>, AeadLimitReachedError> {
-        self.open_packet(|inputs| open_packet::<T, _, EmptyPos>(inputs, packet, role))
+    ) -> Result<Opening<B, T::Link, VersionOf<P>>, AeadLimitReachedError> {
+        let path = self.path_key();
+        self.open_packet(|inputs| open_packet_for::<T, P, _, EmptyPos>(inputs, &path, packet, role))
     }
 
-    fn admit<B>(&mut self, packet: &OpenedPacket<B, T::Link>) -> Result<Admission, DropReason> {
+    fn admit<B>(
+        &mut self,
+        packet: &OpenedPacket<B, T::Link, VersionOf<P>>,
+    ) -> Result<Admission, DropReason> {
         self.journals(|steps| steps.next(|journal| admit_packet(journal, packet)).0)
+    }
+
+    fn note_server_initial_opened(&mut self, version: VersionOf<P>) {
+        if self.initial_keys(|keys| keys.on_server_initial_opened(version)) {
+            self.send_keys_changed(|mut firing| firing.fire(()));
+        }
     }
 
     fn start_zero_rtt_retirement(&mut self) {
         self.retire_early(|retirement| retirement());
     }
 
-    fn learn_peer_id<B>(&mut self, packet: &OpenedPacket<B, T::Link>) -> bool {
-        self.learn_peer(|fields| note_peer_connection_id::<T, EmptyPos>(fields, packet))
+    fn learn_peer_id<B>(&mut self, packet: &OpenedPacket<B, T::Link, VersionOf<P>>) -> bool {
+        self.learn_peer(|fields| note_peer_connection_id::<T, EmptyPos, _>(fields, packet))
     }
 
     // The receive call just updated the IDs on its live logical path.
@@ -175,8 +192,8 @@ where
         })
     }
 
-    fn report_opened<B: AsRef<[u8]>>(&mut self, packet: &OpenedPacket<B, T::Link>) {
-        self.events(|events| report_packet::<T, P>(events, packet));
+    fn report_opened<B: AsRef<[u8]>>(&mut self, packet: &OpenedPacket<B, T::Link, VersionOf<P>>) {
+        self.events(|events| report_packet::<T, P, _>(events, packet));
     }
 
     fn close_written(&mut self) -> bool {
@@ -195,7 +212,7 @@ where
 
     fn record_opened<B>(
         &mut self,
-        packet: &OpenedPacket<B, T::Link>,
+        packet: &OpenedPacket<B, T::Link, VersionOf<P>>,
         admission: Admission,
         facts: &PacketFacts,
     ) -> RecordedPacket {
@@ -204,7 +221,7 @@ where
                 .skip()
                 .skip()
                 .next(|list_pat![journals, max_ranges, acks, timers, waker]| {
-                    record_packet::<T, EmptyPos>(
+                    record_packet::<T, EmptyPos, VersionOf<P>>(
                         list![journals, max_ranges, acks, list![timers, waker]],
                         packet,
                         admission,

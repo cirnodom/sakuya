@@ -17,7 +17,7 @@ use sakuya_connection::{
         error::ConnectionError,
         idle::IdleTimeout,
         input::driver::PathInput,
-        keys::{DirectionKeys, HandshakeKeys, InitialKeys, LevelKeys, OneRttKeys},
+        keys::{DirectionKeys, HandshakeKeys, InitialKeySlot, InitialKeys, LevelKeys, OneRttKeys},
     },
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
@@ -712,7 +712,7 @@ fn initial_directions(server: &Server) -> (bool, bool) {
         .connection
         .borrow_mut()
         .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
-            let keys = ViewField::<InitialKeys<AwsLcBackend>>::into_field(view);
+            let keys = &ViewField::<InitialKeySlot<InitialKeys<AwsLcBackend>>>::into_field(view).0;
             (keys.send().is_some(), keys.receive().is_some())
         })
         .unwrap()

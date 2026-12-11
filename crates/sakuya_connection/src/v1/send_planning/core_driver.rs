@@ -13,6 +13,7 @@ use crate::{
     clock::{InstantOf, LinkIdOf},
     error::ConnectionErrorsOf,
     kind,
+    protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, VersionOf},
     send_strategy::SendStrategyTypes,
     share::LogicalPathKeys,
     start::PartStarts,
@@ -22,7 +23,7 @@ use crate::{
         common_choices::V1Choices,
         component_events::{HandshakeConfirmed, SendIntentsChanged, SharedSendInputsChanged},
         confirmation::HandshakeConfirmation,
-        keys::{HandshakeKeys, InitialKeys, OneRttKeys},
+        keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore, OneRttKeys},
         spaces::driver::PacketNumbers,
         state_choices::{OwnZeroRttKeysOf, StateMakerChoices, StateSide},
     },
@@ -83,10 +84,17 @@ impl ReactionPoint for SharedSendInputsChanged {
 type Planner<T, P> = DriverLinkPathPlannerOf<T, P>;
 type State<T, P> = ::nitori_driver::nitori_hetero::List![
     Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
-    Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-    Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
-    Ref<OwnZeroRttKeysOf<T>>,
-    Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+    Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+    Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
+    Ref<OwnZeroRttKeysOf<T, P>>,
+    Ref<
+        OneRttKeys<
+            <T as StateMakerChoices>::Crypto,
+            InstantOf<T>,
+            VersionOf<P>,
+            OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>,
+        >,
+    >,
     Ref<HandshakeConfirmation>,
     Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
 ];
@@ -220,12 +228,13 @@ fn refresh<T, P>(
 ) -> bool
 where
     T: Choices,
-    P: ConnectionErrorsOf + 'static,
+    P: ProtocolList + ConnectionErrorsOf + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     SendTypes<T, P>: HostSendStrategyTypes + SendStrategyTypes<CloseCause = CloseCauseOf<T, P>>,
     SendStrategyOf<T, P>: 'static,
 {
     let observed = ToldEvents {
-        initial_keys: initial.send().is_some(),
+        initial_keys: initial.send_keys().is_some(),
         handshake_keys: handshake.send().is_some(),
         zero_rtt_keys: <T::Side as StateSide>::zero_rtt_send_keys(early).is_some(),
         one_rtt_keys: one.send().is_some(),
@@ -243,17 +252,18 @@ pub struct StartSendStrategy<T, P>(PhantomData<fn() -> (T, P)>);
 impl<T, P> Reaction<NodeStarted<kind::Connection<T, P>>> for StartSendStrategy<T, P>
 where
     T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    P: ProtocolList + LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     SendTypes<T, P>: HostSendStrategyTypes + SendStrategyTypes<CloseCause = CloseCauseOf<T, P>>,
     SendStrategyOf<T, P>: 'static,
 {
     #[rustfmt::skip]
     type Needs = List![
         Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
-        Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
-        Ref<OwnZeroRttKeysOf<T>>,
-        Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+        Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
+        Ref<OwnZeroRttKeysOf<T, P>>,
+        Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
         Ref<HandshakeConfirmation>,
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
     ];
@@ -273,7 +283,8 @@ type RefreshStrategyReactionTypes<T, P, E> = fn() -> (T, P, E);
 impl<T, P, E> Reaction<E> for RefreshSendStrategy<T, P, E>
 where
     T: Choices,
-    P: ConnectionErrorsOf + 'static,
+    P: ProtocolList + ConnectionErrorsOf + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     SendTypes<T, P>: HostSendStrategyTypes + SendStrategyTypes<CloseCause = CloseCauseOf<T, P>>,
     SendStrategyOf<T, P>: 'static,
     Planner<T, P>: 'static,
@@ -282,10 +293,10 @@ where
     #[rustfmt::skip]
     type Needs = List![
         Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
-        Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
-        Ref<OwnZeroRttKeysOf<T>>,
-        Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+        Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
+        Ref<OwnZeroRttKeysOf<T, P>>,
+        Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
         Ref<HandshakeConfirmation>,
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
         Under<HandshakeConfirmation, Mut<DriverLinkPathPlannerOf<T, P>>>,
@@ -327,20 +338,22 @@ impl<T, P, Early> Reaction<NodeStarted<kind::Connection<T, P>>>
     for StartSendStrategyWithNeeds<T, P, Early>
 where
     T: Choices,
-    <T as V1Choices>::Side:
-        StateSide<OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early>,
+    <T as V1Choices>::Side: StateSide<
+        OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>> = Early,
+    >,
     Early: 'static,
-    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    P: ProtocolList + LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     SendTypes<T, P>: HostSendStrategyTypes + SendStrategyTypes<CloseCause = CloseCauseOf<T, P>>,
     SendStrategyOf<T, P>: 'static,
 {
     #[rustfmt::skip]
     type Needs = List![
         Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
-        Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+        Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
         Ref<Early>,
-        Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+        Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
         Ref<HandshakeConfirmation>,
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
     ];
@@ -364,10 +377,12 @@ pub struct RefreshSendStrategyWithNeeds<T, P, E, Early>(PhantomData<fn() -> (T, 
 impl<T, P, E, Early> Reaction<E> for RefreshSendStrategyWithNeeds<T, P, E, Early>
 where
     T: Choices,
-    <T as V1Choices>::Side:
-        StateSide<OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early>,
+    <T as V1Choices>::Side: StateSide<
+        OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>> = Early,
+    >,
     Early: 'static,
-    P: ConnectionErrorsOf + 'static,
+    P: ProtocolList + ConnectionErrorsOf + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     SendTypes<T, P>: HostSendStrategyTypes + SendStrategyTypes<CloseCause = CloseCauseOf<T, P>>,
     SendStrategyOf<T, P>: 'static,
     Planner<T, P>: 'static,
@@ -376,10 +391,10 @@ where
     #[rustfmt::skip]
     type Needs = List![
         Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
-        Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+        Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
+        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
         Ref<Early>,
-        Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+        Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
         Ref<HandshakeConfirmation>,
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
         Under<HandshakeConfirmation, Mut<DriverLinkPathPlannerOf<T, P>>>,

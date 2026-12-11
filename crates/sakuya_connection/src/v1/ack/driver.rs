@@ -26,10 +26,11 @@ use crate::{
     clock::InstantOf,
     dispatch::DispatchFacts,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
-    part::TransportParameterPosition,
+    part::BaseTransportParameterPosition,
+    protocol::{OneRttKeyOf, ProtocolList, VersionOf},
     share::{LinkPathIdentifierOf, LogicalPathKeys},
     v1::{
-        Choices, EventsOf, Part,
+        Choices, EventsOf,
         common_choices::CommonSide,
         confirmation::HandshakeConfirmation,
         events::ConnectionEvents,
@@ -65,7 +66,14 @@ pub type ValidateAckNeeds<T, P> = ::nitori_driver::nitori_hetero::List![
     Ref<PathSendJournalsOf<T, P>>,
     Ref<ZeroRttRejection>,
     Ref<KeyPhaseNumbers>,
-    Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+    Mut<
+        OneRttKeys<
+            <T as StateMakerChoices>::Crypto,
+            InstantOf<T>,
+            VersionOf<P>,
+            OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>,
+        >,
+    >,
 ];
 
 /// Check all ranges before settling any packets and confirm the current
@@ -81,7 +89,8 @@ pub fn validate_ack<T, P, I>(
 ) -> Result<Option<Vec<RangeInclusive<PacketNumber>>>, AckError>
 where
     T: Choices,
-    P: LogicalPathKeys + FeedbackSummariesOf + 'static,
+    P: ProtocolList + LogicalPathKeys + FeedbackSummariesOf + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     I: Pos,
 {
     let space = space_of(packet.level());
@@ -107,8 +116,7 @@ where
 
 /// The ACK delay exponent's slot in the composed transport parameters.
 #[doc(hidden)]
-pub type AckDelayExponentIndex<P> =
-    <P as TransportParameterPosition<Part, AckDelayExponent>>::Index;
+pub type AckDelayExponentIndex<P> = <P as BaseTransportParameterPosition<AckDelayExponent>>::Index;
 
 type Journals<T, P> = Mut<PathSendJournalsOf<T, P>>;
 
@@ -132,8 +140,19 @@ pub type DeliveredPacket<T, P> =
 pub trait AckPhases<T, P, Q>: PacketLossLoans<T, P>
 where
     T: Choices,
-    P: LogicalPathKeys + FeedbackSummariesOf + ParametersOf<TransportParameterSpace> + 'static,
+    P: crate::protocol::ProtocolList
+        + LogicalPathKeys
+        + FeedbackSummariesOf
+        + ParametersOf<TransportParameterSpace>
+        + 'static,
     FeedbackSummaryOf<T, P>: 'static,
+    crate::protocol::VersionOf<P>:
+        sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    crate::protocol::OneRttKeyOf<T::Crypto, P>: super::super::keys::OneRttProtection<
+            T::Crypto,
+            crate::protocol::VersionOf<P>,
+            crate::share::PathKey<P>,
+        >,
     EventsOf<T, P>: 'static,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
@@ -178,10 +197,21 @@ pub fn receive_ack<T, P, Q, S, Ls, Ide>(
 ) -> Result<(), AckError>
 where
     T: Choices,
-    P: LogicalPathKeys + FeedbackSummariesOf + ParametersOf<TransportParameterSpace> + 'static,
+    P: crate::protocol::ProtocolList
+        + LogicalPathKeys
+        + FeedbackSummariesOf
+        + ParametersOf<TransportParameterSpace>
+        + 'static,
     TransportParameterSlots<P>: Lookup<Option<AckDelayExponent>, Ide> + 'static,
     EventsOf<T, P>: 'static,
     FeedbackSummaryOf<T, P>: 'static,
+    crate::protocol::VersionOf<P>:
+        sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    crate::protocol::OneRttKeyOf<T::Crypto, P>: super::super::keys::OneRttProtection<
+            T::Crypto,
+            crate::protocol::VersionOf<P>,
+            crate::share::PathKey<P>,
+        >,
     S: 'static,
     Ls: Clone + 'static,
     RecoveryFactoryOf<T, P>: for<'a> LendCongestion<

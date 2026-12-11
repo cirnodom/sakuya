@@ -6,10 +6,7 @@ use sakuya_wire_v1::transport_parameters::integer::{
     InitialMaxStreamDataUni, InitialMaxStreamsBidi, InitialMaxStreamsUni,
 };
 
-use crate::{
-    part::{PartPosition, TransportParameterPosition},
-    v1::Part,
-};
+use crate::part::{BasePartIndex, BaseTransportParameterPosition};
 
 /// The positions of v1's peer flow-control parameters and stream intent.
 pub trait StreamSetPositions {
@@ -19,17 +16,16 @@ pub trait StreamSetPositions {
     type Intent: 'static;
 }
 
-type ParameterSlot<P, Param> = <P as TransportParameterPosition<Part, Param>>::Index;
+type ParameterSlot<P, Param> = <P as BaseTransportParameterPosition<Param>>::Index;
 
 impl<P> StreamSetPositions for P
 where
-    P: PartPosition<Part, Index: 'static>
-        + TransportParameterPosition<Part, InitialMaxData>
-        + TransportParameterPosition<Part, InitialMaxStreamDataBidiLocal>
-        + TransportParameterPosition<Part, InitialMaxStreamDataBidiRemote>
-        + TransportParameterPosition<Part, InitialMaxStreamDataUni>
-        + TransportParameterPosition<Part, InitialMaxStreamsBidi>
-        + TransportParameterPosition<Part, InitialMaxStreamsUni>,
+    P: BaseTransportParameterPosition<InitialMaxData>
+        + BaseTransportParameterPosition<InitialMaxStreamDataBidiLocal>
+        + BaseTransportParameterPosition<InitialMaxStreamDataBidiRemote>
+        + BaseTransportParameterPosition<InitialMaxStreamDataUni>
+        + BaseTransportParameterPosition<InitialMaxStreamsBidi>
+        + BaseTransportParameterPosition<InitialMaxStreamsUni>,
 {
     type Peer = (
         ParameterSlot<P, InitialMaxData>,
@@ -39,5 +35,5 @@ where
         ParameterSlot<P, InitialMaxStreamsBidi>,
         ParameterSlot<P, InitialMaxStreamsUni>,
     );
-    type Intent = (<P as PartPosition<Part>>::Index, Next<In<1>>);
+    type Intent = (BasePartIndex, Next<In<1>>);
 }

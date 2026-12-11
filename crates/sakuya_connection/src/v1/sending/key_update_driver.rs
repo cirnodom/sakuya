@@ -16,7 +16,8 @@ use sakuya_recovery_v1::{
 use crate::{
     clock::{ConnectionChoices, InstantOf},
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
-    share::LogicalPathKeys,
+    protocol::{OneRttKeyOf, ProtocolList, VersionOf},
+    share::{LogicalPathKeys, PathKey},
     v1::{
         Choices, EventsOf,
         aead_usage::{AeadLimitReachedError, AeadUsage},
@@ -25,9 +26,9 @@ use crate::{
         confirmation::HandshakeConfirmation,
         events::{ConnectionEventSink, ConnectionEvents, EventInitiator, KeyChange},
         key_phase::KeyPhaseNumbers,
-        key_update::prepare_send_generation,
+        key_update::prepare_send_generation_for,
         keys::{
-            OneRttKeys,
+            OneRttKeysOf, OneRttProtection,
             timer::{OneRttGenerationChanged, longest_pto},
         },
         pto::driver::RecoveryThresholds,
@@ -37,11 +38,15 @@ use crate::{
 };
 
 /// The sending key and the connection and logical path fields it needs.
-pub struct SendKeyUpdateFields<'a, T: Choices, P: LogicalPathKeys + FeedbackSummariesOf>
-where
+pub struct SendKeyUpdateFields<
+    'a,
+    T: Choices,
+    P: ProtocolList + LogicalPathKeys + FeedbackSummariesOf,
+> where
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     FeedbackSummaryOf<T, P>: 'static,
 {
-    pub keys: &'a mut OneRttKeys<T::Crypto, InstantOf<T>>,
+    pub keys: &'a mut OneRttKeysOf<T, P>,
     pub usage: &'a mut AeadUsage,
     pub phases: &'a mut KeyPhaseNumbers,
     pub journals: &'a PathSendJournalsOf<T, P>,
@@ -59,7 +64,9 @@ pub struct UpdatedSendKey {
 impl<T, P> SendKeyUpdateFields<'_, T, P>
 where
     T: Choices,
-    P: LogicalPathKeys + FeedbackSummariesOf + 'static,
+    P: ProtocolList + LogicalPathKeys + FeedbackSummariesOf + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     FeedbackSummaryOf<T, P>: 'static,
 {
     /// Prepare the sending key, querying the recovery estimates only if needed.
@@ -79,7 +86,7 @@ where
             peer,
         } = self;
         let next = journals.0.application_data.next_packet_number();
-        let changed = prepare_send_generation(
+        let changed = prepare_send_generation_for::<_, _, _, PathKey<P>, _, _>(
             keys,
             usage,
             *confirmed,
@@ -108,7 +115,7 @@ where
 
 type PrepareSendingKey<T, P> = List![
     List![
-        Mut<OneRttKeys<<T as crate::v1::state_choices::StateMakerChoices>::Crypto, InstantOf<T>>>,
+        Mut<OneRttKeysOf<T, P>>,
         Mut<AeadUsage>,
         Mut<KeyPhaseNumbers>,
         Ref<PathSendJournalsOf<T, P>>,
@@ -128,7 +135,9 @@ pub fn prepare_sending_key<T, P, I: Pos, Source: BranchSource>(
 ) -> Result<Option<u64>, AeadLimitReachedError>
 where
     T: Choices,
-    P: LogicalPathKeys + FeedbackSummariesOf + 'static,
+    P: ProtocolList + LogicalPathKeys + FeedbackSummariesOf + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     FeedbackSummaryOf<T, P>: 'static,
 {
     let (prepared, steps) = steps.next(
