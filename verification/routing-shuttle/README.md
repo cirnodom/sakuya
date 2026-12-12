@@ -2,59 +2,52 @@
 
 Explores the interleavings of `sakuya_datagram_routing_v1` when its routing
 domain is shared between threads, with [Shuttle](https://github.com/awslabs/shuttle).
-This package is not a member of the sakuya workspace and has its own
-dependency graph; no package of the workspace depends on it.
+It uses the `DashMapRouteIndex` from `sakuya_sync_std` and patches DashMap with
+`shim/dashmap`. Each index bucket access takes a Shuttle lock and can be
+interleaved with other work.
 
-The routing domain is made of the parts `sakuya_sync_std` gives a host whose
-threads share it: the route index `DashMapRouteIndex`, the claim lock
-`TokioMutexDatagramClaimLock` and the reflow queue
-`MutexDatagramDeliveryQueue`. Neither crate is modified. `shim/dashmap` is a
-stand-in for the part of the `dashmap` 6 API that `sakuya_sync_std` uses,
-built on Shuttle's `RwLock`, and `Cargo.toml` patches `dashmap` with it, so
-that every access to a bucket of the index is a scheduling point. The
-fixtures in `src/lib.rs` use Shuttle's threads and mutexes, and a judgment
-yields while it holds the claim lock, so that the other candidates of a
-datagram try to take the lock meanwhile.
+The test receivers keep their own datagram copies and claim candidates.
+A test provider receives unclaimed Initials for the next routing round and
+tracks the tickets that account for those copies.
+
+This package has its own Cargo workspace and dependency graph.
 
 ## Running
 
-Run these from this directory; rustup selects the toolchain of the
-repository root.
+Run from this directory. Rustup selects the toolchain of the repository root.
 
 ```sh
-cargo test --release
 cargo test --release -- --test-threads=1 --nocapture
 ```
 
-Every scenario runs under Shuttle's depth-first scheduler, which enumerates
-all of its schedules; a scenario fails if the search reaches the bound of
-2,000,000 schedules. The second command prints how many schedules each
-scenario has and how long the search took.
+Shuttle enumerates schedules with a depth-first search and prints the count
+and elapsed time for each scenario. A scenario fails if the search reaches
+the bound of 2,000,000 schedules.
 
-## What is explored
+## What the models check
 
-- A key handed from its Initial association to its local association while
-  a 0-RTT packet is looked up: the lookup finds at least one of them.
-- Two unclaimed Initials of one key resumed at once: one receiver is
-  published, and the other datagram is offered to it; when that receiver
-  leaves it, the datagram reflows once and creates a receiver of its own.
-- A local entry registered while an Initial is rechecked: the datagram goes
-  to exactly one of the local entry and a new receiver.
-- One entry revoked and another registered under the same key while a
-  lookup runs: exactly the revoked instance goes.
-- A receiver closing while another Initial of its key arrives: the datagram
-  reflows exactly once.
-- The candidates of one datagram attempting it on separate threads: exactly
-  one wins and nothing is handed off; when all of them exit, the datagram is
-  handed off exactly once, with every entry recorded as having had its
-  chance.
+- A 0-RTT lookup finds at least one entry as an Initial association is handed
+  over to a local association for the same key.
+- Concurrent rechecks of two Initials for the same key publish one receiver
+  and offer it the other datagram. If the receiver exits that candidate
+  unclaimed, the other datagram reflows once and creates its own receiver.
+- An Initial rechecked while a local entry is registered reaches either the
+  local entry or a newly published receiver.
+- Revoking and registering entries for one key while looking it up removes
+  exactly the revoked instance.
+- An Initial arriving as a receiver closes reflows exactly once.
+- Two receivers can claim and process independent copies of the same
+  datagram, suppressing reflow. When every candidate exits unclaimed, the
+  datagram reflows once with its full offer history.
+- A reoffer reuses the same reflow ticket. After a claim, the last undecided
+  candidate keeps the ticket alive until it decides. Dropping unclaimed work
+  or publishing a receiver also returns the ticket.
 
-## What is not explored
+## Model limits
 
-The mutex of `tokio`, the mutexes of std and the atomics have no scheduling
-point inside, so Shuttle does not interleave within them; the shim also puts
-all keys of one map behind one lock, where real shards may let accesses to
-different keys run at once. Shuttle runs every thread with sequentially
-consistent memory, so weak memory orderings are outside these checks. The
-endpoint, connections, stateless reset tokens and short header routing take
-no part in the scenarios.
+The shim shares one lock across a map. Real DashMap shards may allow work
+on different keys to proceed in parallel. Shuttle schedules the shim and
+test operations, and the claim core uses production atomics. Weak memory
+orderings are covered separately by [claim-loom](../claim-loom/). Endpoints,
+connections, stateless reset and short-header routing are outside these
+scenarios.
