@@ -1,6 +1,8 @@
 //! Datagrams and packets written, read back with the receiving side's
 //! opening.
 
+mod attempt_room;
+
 use core::num::NonZeroUsize;
 use sakuya_wire_v1::frame::write::{AckOnlyClass, InFlightClass, ToPacketEndFrame};
 

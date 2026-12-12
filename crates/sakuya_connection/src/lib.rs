@@ -45,7 +45,8 @@
 #![feature(
     allow_internal_unstable,
     associated_type_defaults,
-    impl_trait_in_assoc_type
+    impl_trait_in_assoc_type,
+    iter_array_chunks
 )]
 #![expect(
     internal_features,

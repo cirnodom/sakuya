@@ -177,6 +177,68 @@ struct Written {
     expands_datagram: bool,
 }
 
+// The batch can outlive any attempt, including the journal it borrows.
+// Only an empty allocation ever crosses that boundary.
+#[derive(Debug, Default)]
+pub(super) struct AttemptRoom(Vec<usize>);
+
+const MAX_ATTEMPT_WORDS: usize = 64;
+
+impl AttemptRoom {
+    fn fits<A>() -> bool {
+        size_of::<A>() != 0
+            && size_of::<A>() <= MAX_ATTEMPT_WORDS * size_of::<usize>()
+            && align_of::<A>() == align_of::<usize>()
+    }
+
+    fn store<A>(&mut self, attempt: A) -> Box<[A; 1]> {
+        if !Self::fits::<A>() || self.0.capacity() != size_of::<A>() / size_of::<usize>() {
+            return Box::new([attempt]);
+        }
+        // Group enough words to let collect reuse the allocation even for
+        // a large A. Neither conversion reads an element or constructs an A.
+        debug_assert!(self.0.is_empty());
+        let values = core::mem::take(&mut self.0)
+            .into_iter()
+            .array_chunks::<MAX_ATTEMPT_WORDS>()
+            .map_while(|_| None)
+            .collect();
+        Self::store_in(values, attempt)
+    }
+
+    fn store_in<A>(mut values: Vec<A>, attempt: A) -> Box<[A; 1]> {
+        // Reuse by collect is optional. Fall back to one fresh allocation.
+        if values.capacity() != 1 {
+            return Box::new([attempt]);
+        }
+        values.push(attempt);
+        // The vector was empty and we pushed exactly one attempt.
+        values
+            .into_boxed_slice()
+            .try_into()
+            .unwrap_or_else(|_| unreachable!())
+    }
+
+    fn take<A>(&mut self, one: Box<[A; 1]>) -> A {
+        if !Self::fits::<A>() {
+            let [attempt] = *one;
+            return attempt;
+        }
+        let mut values = Vec::from(one as Box<[A]>);
+        // A boxed array of length one always supplies exactly one attempt.
+        let attempt = values.pop().expect("one attempt per packet");
+        self.retain(values.into_iter().map_while(|_| None).collect());
+        attempt
+    }
+
+    fn retain(&mut self, words: Vec<usize>) {
+        debug_assert!(words.is_empty());
+        if words.capacity() <= MAX_ATTEMPT_WORDS {
+            self.0 = words;
+        }
+    }
+}
+
 /// One packet being written into a datagram.
 ///
 /// `A` is its send attempt, `B` the crypto backend of its keys, `V` the QUIC
@@ -201,7 +263,10 @@ pub struct PacketWriter<
     datagram: &'d mut DatagramState,
     slot: &'d mut Option<SealedInDatagram<A::Sealed>>,
     /// Kept until the packet is sealed or taken back.
-    attempt: Option<A>,
+    attempt: Option<Box<[A; 1]>>,
+    attempt_room: Option<&'d mut AttemptRoom>,
+    // Preserve the inline attempt's Unpin requirement despite the indirection.
+    owns_attempt: core::marker::PhantomData<A>,
     keys: SealingKeys<'d, B, V, K, PathKey>,
     level: EncryptionLevel,
     number: PacketNumber,
@@ -257,6 +322,31 @@ where
     #[allow(clippy::too_many_arguments)] // the borrows of the datagram writer's parts
     pub(super) fn start(
         buffer: &'d mut BytesMut,
+        datagram: &'d mut DatagramState,
+        slot: &'d mut Option<SealedInDatagram<A::Sealed>>,
+        attempt: A,
+        start: PacketStart<'d, B, V, K, PathKey>,
+        largest_acked: Option<PacketNumber>,
+        padding: fn() -> A::Summary,
+        observer: &'d mut O,
+    ) -> Result<Self, EncodePacketNumberError> {
+        Self::start_in_batch(
+            buffer,
+            None,
+            datagram,
+            slot,
+            attempt,
+            start,
+            largest_acked,
+            padding,
+            observer,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)] // the borrows of the datagram writer's parts
+    pub(super) fn start_in_batch(
+        buffer: &'d mut BytesMut,
+        mut attempt_room: Option<&'d mut AttemptRoom>,
         datagram: &'d mut DatagramState,
         slot: &'d mut Option<SealedInDatagram<A::Sealed>>,
         attempt: A,
@@ -350,7 +440,12 @@ where
             buffer,
             datagram,
             slot,
-            attempt: Some(attempt),
+            attempt: Some(match attempt_room.as_deref_mut() {
+                Some(room) => room.store(attempt),
+                None => Box::new([attempt]),
+            }),
+            attempt_room,
+            owns_attempt: core::marker::PhantomData,
             keys,
             level,
             number,
@@ -568,7 +663,7 @@ where
         // invariant: the attempt is kept until the writer is dropped
         self.attempt
             .as_mut()
-            .expect("the attempt is kept until the packet is sealed")
+            .expect("the attempt is kept until the packet is sealed")[0]
             .record_frame(summary, ack_eliciting, in_flight);
         self.written.frame = true;
         self.written.ack_eliciting |= ack_eliciting;
@@ -598,8 +693,18 @@ where
         if std::thread::panicking() {
             return;
         }
-        if let Some(attempt) = self.attempt.take() {
+        if let Some(one) = self.attempt.take() {
+            let attempt = match self.attempt_room.take() {
+                Some(room) => room.take(one),
+                None => {
+                    let [attempt] = *one;
+                    attempt
+                }
+            };
             self.finish(attempt);
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

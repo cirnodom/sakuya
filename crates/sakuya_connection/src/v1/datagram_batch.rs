@@ -60,7 +60,7 @@ use super::{
     amplification::AntiAmplification,
     events::{PlainPacketSnapshot, SealObserver},
     keys::{DirectionKeys, OneRttProtection, OneRttSendKeys, SingleSpaceOneRtt},
-    packet_writer::{PacketStart, PacketWriter},
+    packet_writer::{AttemptRoom, PacketStart, PacketWriter},
     recovery::LinkPathCongestionState,
 };
 use crate::{feedback::InjectSummary, share::SoleLogicalPath, write::PaddingSummary};
@@ -142,6 +142,9 @@ impl<Si, Sh, Sa, C> BatchedDatagram<Si, Sh, Sa, C> {
 /// after the link took only a part, the bytes of the taken ones stay in the
 /// buffer until they outweigh the waiting ones, which are then moved to the
 /// start of it: the buffer does not grow without bound.
+///
+/// A batch can also keep an empty allocation for the next packet's send
+/// attempt. No attempt or frame summary is shared between packets.
 #[derive(Debug)]
 pub struct DatagramBatch<Si, Sh, Sa, C> {
     buffer: BytesMut,
@@ -153,6 +156,8 @@ pub struct DatagramBatch<Si, Sh, Sa, C> {
     /// The list [`outgoing`](Self::outgoing) lends, between two hand-overs:
     /// empty, only its room is kept.
     lent: Vec<OutgoingDatagram<'static>>,
+    // Empty between packets. Keep room for at most one ordinary attempt.
+    attempt_room: AttemptRoom,
     max_datagrams: NonZeroUsize,
 }
 
@@ -222,6 +227,7 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
             datagrams: VecDeque::new(),
             event_packets: VecDeque::new(),
             lent: Vec::new(),
+            attempt_room: AttemptRoom::default(),
             max_datagrams,
         }
     }
@@ -618,6 +624,7 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
         };
         DatagramWriter {
             buffer: &mut self.buffer,
+            attempt_room: &mut self.attempt_room,
             outgoing: &mut self.outgoing,
             datagrams: &mut self.datagrams,
             state,
@@ -694,6 +701,7 @@ where
     I: Copy,
 {
     buffer: &'b mut BytesMut,
+    attempt_room: &'b mut AttemptRoom,
     outgoing: &'b mut VecDeque<SealedSlot>,
     datagrams: &'b mut VecDeque<BatchedDatagram<Si, Sh, Sa, C::SentState>>,
     state: DatagramState,
@@ -851,8 +859,9 @@ where
         K: OneRttProtection<B, V, PathKey>,
     {
         open_slot(&self.state, &self.initial);
-        PacketWriter::start(
+        PacketWriter::start_in_batch(
             &mut *self.buffer,
+            Some(self.attempt_room),
             &mut self.state,
             &mut self.initial,
             attempt,
@@ -921,8 +930,9 @@ where
         K: OneRttProtection<B, V, PathKey>,
     {
         open_slot(&self.state, &self.handshake);
-        PacketWriter::start(
+        PacketWriter::start_in_batch(
             &mut *self.buffer,
+            Some(self.attempt_room),
             &mut self.state,
             &mut self.handshake,
             attempt,
@@ -990,8 +1000,9 @@ where
     {
         open_slot(&self.state, &self.application_data);
         self.zero_rtt = true;
-        PacketWriter::start(
+        PacketWriter::start_in_batch(
             &mut *self.buffer,
+            Some(self.attempt_room),
             &mut self.state,
             &mut self.application_data,
             attempt,
@@ -1058,8 +1069,9 @@ where
     {
         open_slot(&self.state, &self.application_data);
         self.zero_rtt = false;
-        PacketWriter::start(
+        PacketWriter::start_in_batch(
             &mut *self.buffer,
+            Some(self.attempt_room),
             &mut self.state,
             &mut self.application_data,
             attempt,
