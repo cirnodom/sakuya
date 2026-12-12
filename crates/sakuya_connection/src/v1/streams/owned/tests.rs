@@ -1,3 +1,4 @@
+use crate::v1::streams::set_state::DATA_DUE_CALLS;
 use alloc::{collections::BTreeMap, sync::Arc};
 use core::{
     sync::atomic::{AtomicUsize, Ordering},
@@ -31,7 +32,9 @@ use crate::{
     send_strategy::ranked::{KeyIntentTicket, PublisherChange},
     v1::streams::{
         FlowControlParameters, StreamSetFrameError,
-        locked::tests::{Read, TestPublisher, TestTypes, lent, publisher, written_through},
+        locked::tests::{
+            Read, TestPublisher, TestTypes, lent, publisher, sent_stream, written_through,
+        },
         send::shortest_stream_frame,
     },
 };
@@ -344,6 +347,80 @@ fn writes_add_to_the_ready_length_through_the_same_ticket() {
 }
 
 #[test]
+fn an_unchanged_queue_only_keeps_a_matching_data_intent() {
+    #[derive(Clone, Default, PartialEq)]
+    struct Parameters(f32);
+
+    impl SendUrgency for Parameters {
+        fn urgency(&self) -> Urgency {
+            Urgency::default()
+        }
+    }
+
+    let intent = |value, ready_len| StreamIntent::Stream {
+        stream_id: id(0),
+        parameters: Parameters(value),
+        ready_len,
+        min: shortest_stream_frame(id(0), v(9), ready_len > 0),
+    };
+    let unchanged = DataIntentSync::WaitingDataUnchanged;
+    assert!(unchanged.keeps(&intent(1.0, 21)));
+    assert!(!unchanged.keeps(&intent(f32::NAN, 21)));
+    assert!(!unchanged.keeps(&intent(1.0, 0)));
+    assert!(!DataIntentSync::Refresh.keeps(&intent(1.0, 21)));
+}
+
+#[test]
+fn a_late_ack_removes_only_one_owned_retransmission() {
+    let mut set = client_set(500, 1000);
+    let mut watched = Watched::new();
+    let stream = lent(&mut set)
+        .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
+        .unwrap();
+    let held = StreamWriterCredential::new(stream);
+    let key = StreamIntentKey::Stream(stream);
+    assert_eq!(
+        write(&mut set, &mut watched, &held, 30, Waker::noop()),
+        Poll::Ready(30),
+    );
+    watched.seen();
+
+    let first = sent_stream(&mut set, &mut watched.publisher, stream, 12, false);
+    let second = sent_stream(&mut set, &mut watched.publisher, stream, 13, false);
+    assert_eq!(
+        (first.offset, first.len, second.offset, second.len),
+        (v(0), 9, v(9), 9)
+    );
+    watched.seen();
+
+    for lost in [first, second] {
+        lent(&mut set).on_frame_lost(&mut watched.publisher, StreamSetFrameSummary::Stream(lost));
+    }
+    assert!(watched.seen().contains(&Seen::ReadyLenSet(key, 30)));
+    DATA_DUE_CALLS.set(0);
+    lent(&mut set).on_frame_delivered(&mut watched.publisher, StreamSetFrameSummary::Stream(first));
+    assert_eq!(DATA_DUE_CALLS.get(), 1);
+    assert_eq!(
+        watched.seen(),
+        [Seen::Resized(key), Seen::ReadyLenSet(key, 21)]
+    );
+
+    assert_eq!(
+        sent_stream(&mut set, &mut watched.publisher, stream, 13, false),
+        second
+    );
+    assert_eq!(
+        sent_stream(&mut set, &mut watched.publisher, stream, 100, true),
+        StreamSummary {
+            stream_id: stream,
+            offset: v(18),
+            len: 12,
+            fin: false
+        },
+    );
+}
+
+#[test]
 fn a_reset_withdraws_the_data_intent_and_publishes_its_frame() {
     let mut set = client_set(500, 1000);
     let mut watched = Watched::new();
@@ -355,6 +432,8 @@ fn a_reset_withdraws_the_data_intent_and_publishes_its_frame() {
         write(&mut set, &mut watched, held, 10, Waker::noop()),
         Poll::Ready(10)
     );
+    let sent = sent_stream(&mut set, &mut watched.publisher, opened, 12, false);
+    assert_eq!((sent.offset, sent.len), (v(0), 9));
     watched.seen();
     lent(&mut set)
         .reset(&mut watched.publisher, held, code(3))
@@ -365,6 +444,21 @@ fn a_reset_withdraws_the_data_intent_and_publishes_its_frame() {
         seen,
         Seen::Published(intent) if intent.key() == StreamIntentKey::ResetStream(opened)
     )));
+    lent(&mut set).on_frame_delivered(&mut watched.publisher, StreamSetFrameSummary::Stream(sent));
+    assert!(watched.seen().is_empty());
+    assert_eq!(
+        written_through(
+            &mut set,
+            &mut watched.publisher,
+            StreamIntentKey::ResetStream(opened),
+            100,
+            false,
+        ),
+        [Read::ResetStream {
+            stream: opened,
+            final_size: v(9)
+        }],
+    );
 }
 
 #[test]
@@ -1014,40 +1108,53 @@ fn send_buffer_budget_caps_across_streams_and_wakes_on_ack_without_blocked_frame
         "local budget exhaustion must not emit DATA_BLOCKED or STREAM_DATA_BLOCKED: {seen:?}"
     );
 
-    let read = written_through(
-        &mut set,
-        &mut watched.publisher,
-        StreamIntentKey::Stream(stream_a),
-        40,
-        false,
-    );
-    let [
-        Read::Stream {
-            offset, len, fin, ..
-        },
-    ] = read[..]
-    else {
-        panic!("one STREAM frame written: {read:?}");
-    };
-    assert!(len > 0);
-    lent(&mut set).on_frame_delivered(
-        &mut watched.publisher,
-        StreamSetFrameSummary::Stream(StreamSummary {
+    let prefix = sent_stream(&mut set, &mut watched.publisher, stream_a, 40, false);
+    assert_eq!(
+        prefix,
+        StreamSummary {
             stream_id: stream_a,
-            offset,
-            len,
-            fin,
-        }),
+            offset: v(0),
+            len: 37,
+            fin: false
+        }
     );
-    assert_eq!(wakes_b.0.load(Ordering::Relaxed), 1);
+    let key = StreamIntentKey::Stream(stream_a);
+    assert!(watched.seen().contains(&Seen::ReadyLenSet(key, 43)));
+    let intent = set.set.senders[&stream_a].end.data.as_ref().unwrap().intent;
+    assert!(matches!(intent, StreamIntent::Stream { ready_len: 43, .. }));
+
+    DATA_DUE_CALLS.set(0);
+    for _ in 0..2 {
+        lent(&mut set).on_frame_delivered(
+            &mut watched.publisher,
+            StreamSetFrameSummary::Stream(prefix),
+        );
+        assert_eq!(DATA_DUE_CALLS.get(), 0);
+        assert_eq!(wakes_b.0.load(Ordering::Relaxed), 1);
+        assert!(watched.seen().is_empty());
+        assert_eq!(
+            set.set.senders[&stream_a].end.data.as_ref().unwrap().intent,
+            intent
+        );
+    }
 
     assert_eq!(
         write(&mut set, &mut watched, &held_b, 100, &waker_b),
-        Poll::Ready(len)
+        Poll::Ready(prefix.len)
     );
     assert_eq!(
         write(&mut set, &mut watched, &held_b, 10, &waker_b),
         Poll::Pending
+    );
+
+    assert_eq!(
+        sent_stream(&mut set, &mut watched.publisher, stream_a, 100, true),
+        StreamSummary {
+            stream_id: stream_a,
+            offset: v(37),
+            len: 43,
+            fin: false
+        },
     );
 }
 

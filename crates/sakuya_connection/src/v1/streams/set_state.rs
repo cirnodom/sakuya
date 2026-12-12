@@ -318,6 +318,28 @@ pub(super) fn wake_part_waiters(waiters: PartWaiters) {
 
 // ---- the sending part ----
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static DATA_DUE_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// What the current change requires of the STREAM ticket. Never retained
+/// across changes, even if a callback unwinds before synchronization.
+pub(super) enum DataIntentSync {
+    Refresh,
+    WaitingDataUnchanged,
+}
+
+impl DataIntentSync {
+    pub(super) fn keeps<P: PartialEq>(&self, intent: &StreamIntent<P>) -> bool {
+        // A FIN-only ticket does not describe queued data. Even unchanged
+        // parameters can require a new ticket: P only implements PartialEq.
+        matches!(self, Self::WaitingDataUnchanged)
+            && ready_len_of(intent) > 0
+            && same_but_for_room(intent, intent)
+    }
+}
+
 impl<Lc, K, Rs: StreamResets, P> SendingEnd<Lc, K, Rs, P> {
     /// Wake the writers that wait: what they wait for may have come.
     pub(super) fn wake_writer(&mut self) {
@@ -457,6 +479,9 @@ where
     /// The intent of the data and FIN due now: one byte of the next data,
     /// with its parameters, or else the FIN alone.
     pub(super) fn data_due(&self) -> Option<StreamIntent<P>> {
+        #[cfg(test)]
+        DATA_DUE_CALLS.set(DATA_DUE_CALLS.get() + 1);
+
         if !self.sends() {
             return None;
         }
@@ -488,9 +513,26 @@ where
         &mut self,
         publish: &mut H,
     ) {
+        self.sync_intents_after(publish, DataIntentSync::Refresh);
+    }
+
+    pub(super) fn sync_intents_after<
+        H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
+    >(
+        &mut self,
+        publish: &mut H,
+        data_sync: DataIntentSync,
+    ) {
         let stream_id = self.sender.stream_id();
-        let data = self.data_due();
-        sync_ticket(&mut self.data, data, publish);
+        let keep_data = self
+            .data
+            .as_ref()
+            .is_some_and(|slot| data_sync.keeps(&slot.intent))
+            && self.sends();
+        if !keep_data {
+            let data = self.data_due();
+            sync_ticket(&mut self.data, data, publish);
+        }
         let reset = self.reset_due().map(|target| StreamIntent::ResetStream {
             stream_id,
             len: target.frame(stream_id).encoded_len(),
@@ -709,9 +751,16 @@ where
     /// be acknowledged instead (RFC 9000 §13.3), and one reset at a reliable
     /// size also for the data below it
     /// ([`reset_settled`](Self::reset_settled)).
-    pub(super) fn stream_delivered(&mut self, summary: StreamSummary) {
+    pub(super) fn stream_delivered(&mut self, summary: StreamSummary) -> DataIntentSync {
+        let mut data_sync = DataIntentSync::Refresh;
         if let Some(range) = data_range(summary.offset, summary.len) {
-            let _ = self.sender.on_data_acknowledged(range);
+            // A late ACK can remove data already waiting for retransmission.
+            // Otherwise freeing retained bytes leaves the waiting order,
+            // parameters and ready length intact.
+            let changed = self.sender.on_data_acknowledged(range);
+            if changed.is_empty() && !summary.fin {
+                data_sync = DataIntentSync::WaitingDataUnchanged;
+            }
         }
         self.sync_budget();
         if summary.fin {
@@ -725,6 +774,7 @@ where
                 .enter_terminal_state(SendTerminalState::DataRecvd);
         }
         self.reset_settled();
+        data_sync
     }
 
     /// The reset frame of `summary` was acknowledged: it counts when it is

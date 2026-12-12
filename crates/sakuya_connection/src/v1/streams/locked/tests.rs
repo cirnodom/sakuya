@@ -1,3 +1,4 @@
+use crate::v1::streams::set_state::DATA_DUE_CALLS;
 use bytes::Bytes;
 use sakuya_stream_sets::resets::Rfc9000StreamResets;
 use sakuya_stream_v1::{
@@ -35,7 +36,7 @@ use sakuya_wire_v1::{
 use super::*;
 use crate::send_strategy::SendIntent;
 use crate::v1::streams::FlowControlParameters;
-use crate::v1::streams::set_state::max_streams_frame;
+use crate::v1::streams::{send::shortest_stream_frame, set_state::max_streams_frame};
 use sakuya_stream_v1::{send::SendTerminalState, send_options::SendOptions};
 
 /// The set the tests use: no close cause, the test ticket, publishing
@@ -241,6 +242,10 @@ fn client_set() -> TestSet {
 }
 
 fn client_set_with_connection_limit(initial_max_data: u32) -> TestSet {
+    client_set_with_config(initial_max_data, LockedStreamSetConfig::default())
+}
+
+fn client_set_with_config(initial_max_data: u32, config: LockedStreamSetConfig) -> TestSet {
     let granted_to_peer = FlowControlParameters {
         initial_max_data: InitialMaxData::new(v(initial_max_data)),
         initial_max_stream_data_bidi_local: InitialMaxStreamDataBidiLocal::new(v(70)),
@@ -264,7 +269,7 @@ fn client_set_with_connection_limit(initial_max_data: u32) -> TestSet {
             granted_by_peer,
             peer_reset_support: (),
         },
-        LockedStreamSetConfig::default(),
+        config,
         NoEvents,
     )
 }
@@ -934,6 +939,39 @@ where
     read
 }
 
+/// Writes and decodes exactly one STREAM frame, returning its feedback summary.
+pub(in crate::v1::streams) fn sent_stream<X, Rs>(
+    set: &mut X,
+    publish: &mut TestPublisher,
+    stream: StreamId,
+    room: usize,
+    last: bool,
+) -> StreamSummary
+where
+    X: StreamSet<(), TestTypes, Rs, SendParameters = Urgency>,
+    Rs: StreamResets,
+{
+    let read = written_through(set, publish, StreamIntentKey::Stream(stream), room, last);
+    let [
+        Read::Stream {
+            stream: actual,
+            offset,
+            len,
+            fin,
+        },
+    ] = read[..]
+    else {
+        panic!("one STREAM frame written: {read:?}");
+    };
+    assert_eq!(actual, stream);
+    StreamSummary {
+        stream_id: stream,
+        offset,
+        len,
+        fin,
+    }
+}
+
 /// The frame set the tests read what the set wrote with: version 1's.
 type TestFrameSet = sakuya_wire::parts::List![sakuya_wire_v1::Part];
 
@@ -1350,6 +1388,144 @@ fn a_stream_intent_follows_the_data_waiting() {
     );
     lent(&mut set).on_frame_delivered(&mut publisher(), StreamSetFrameSummary::Stream(first));
     assert_eq!(events(), [Event::Withdrawn(key)]);
+}
+
+#[test]
+fn acknowledging_a_prefix_preserves_the_locked_intent_and_releases_budget_once() {
+    use alloc::task::Wake;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct Wakes(AtomicUsize);
+
+    impl Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let mut set = client_set_with_config(
+        1000,
+        LockedStreamSetConfig {
+            max_send_buffer_bytes: NonZeroUsize::new(30),
+            ..Default::default()
+        },
+    );
+    let mut publish = publisher();
+    let stream = lent(&mut set)
+        .open_held(&mut publish, Directionality::Bidirectional, None)
+        .unwrap();
+    let other = lent(&mut set)
+        .open_held(&mut publish, Directionality::Bidirectional, None)
+        .unwrap();
+    write(&set, 0, 30);
+    events();
+
+    let held = StreamWriterCredential::new(other);
+    let wakes = Arc::new(Wakes::default());
+    let waker = Waker::from(Arc::clone(&wakes));
+    let mut input = Bytes::from_static(b"twenty bytes to send");
+    let mut write_other = |set: &mut TestSet, publish: &mut TestPublisher| {
+        lent(set)
+            .poll_write(
+                publish,
+                &held,
+                &mut Context::from_waker(&waker),
+                &mut input,
+                &Urgency::default(),
+                &AnyActiveLinkPath,
+            )
+            .map(|result| match result {
+                Ok(report) => report.new_bytes.get(),
+                Err(_) => panic!("the write fails"),
+            })
+    };
+    assert!(write_other(&mut set, &mut publish).is_pending());
+    assert!(events().is_empty());
+
+    let prefix = sent_stream(&mut set, &mut publish, stream, 12, false);
+    assert_eq!(
+        prefix,
+        StreamSummary {
+            stream_id: stream,
+            offset: v(0),
+            len: 9,
+            fin: false
+        }
+    );
+    let key = StreamIntentKey::Stream(stream);
+    assert!(events().contains(&Event::ReadyLenSet(key, 21)));
+    let part = sender(&set, 0).unwrap();
+    let intent = part.lock().data.as_ref().unwrap().intent;
+    assert!(matches!(intent, StreamIntent::Stream { ready_len: 21, .. }));
+
+    DATA_DUE_CALLS.set(0);
+    for _ in 0..2 {
+        lent(&mut set).on_frame_delivered(&mut publish, StreamSetFrameSummary::Stream(prefix));
+        assert_eq!(DATA_DUE_CALLS.get(), 0);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+        assert!(events().is_empty());
+        assert_eq!(part.lock().data.as_ref().unwrap().intent, intent);
+    }
+    assert_eq!(write_other(&mut set, &mut publish), Poll::Ready(9));
+    assert!(write_other(&mut set, &mut publish).is_pending());
+
+    assert_eq!(
+        sent_stream(&mut set, &mut publish, stream, 100, true),
+        StreamSummary {
+            stream_id: stream,
+            offset: v(9),
+            len: 21,
+            fin: false
+        },
+    );
+}
+
+#[test]
+fn a_late_ack_removes_only_one_locked_retransmission() {
+    let mut set = set_with_peer_stream();
+    let mut publish = publisher();
+    let stream = id(1);
+    let key = StreamIntentKey::Stream(stream);
+    write(&set, 1, 30);
+    events();
+
+    let first = sent_stream(&mut set, &mut publish, stream, 12, false);
+    let second = sent_stream(&mut set, &mut publish, stream, 13, false);
+    assert_eq!(
+        (first.offset, first.len, second.offset, second.len),
+        (v(0), 9, v(9), 9)
+    );
+    events();
+
+    for lost in [first, second] {
+        lent(&mut set).on_frame_lost(&mut publish, StreamSetFrameSummary::Stream(lost));
+    }
+    assert!(events().contains(&Event::ReadyLenSet(key, 30)));
+    DATA_DUE_CALLS.set(0);
+    lent(&mut set).on_frame_delivered(&mut publish, StreamSetFrameSummary::Stream(first));
+    assert_eq!(DATA_DUE_CALLS.get(), 1);
+    assert_eq!(
+        events(),
+        [
+            Event::Resized(key, shortest_stream_frame(stream, second.offset, true)),
+            Event::ReadyLenSet(key, 21),
+        ]
+    );
+
+    assert_eq!(
+        sent_stream(&mut set, &mut publish, stream, 13, false),
+        second
+    );
+    assert_eq!(
+        sent_stream(&mut set, &mut publish, stream, 100, true),
+        StreamSummary {
+            stream_id: stream,
+            offset: v(18),
+            len: 12,
+            fin: false
+        },
+    );
 }
 
 /// A closed stream sends its FIN alone once its data went; the

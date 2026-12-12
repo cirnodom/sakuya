@@ -94,10 +94,10 @@ use super::{
         StreamIntentKey, StreamSetFrameSummary, StreamSummary, StreamsBlockedSummary,
     },
     set_state::{
-        ChunkOf, ConnectionIntents, ConnectionReceive, MarkerOf, PartDone, ReadErrorOf,
-        ReceiveTerminationReasonOf, ReceivingEnd, SendingEnd, SetState, WriteLimitReasonOf,
-        max_data_frame, new_receiving_end, new_sending_end, part_made, part_reclaimed, read_block,
-        read_count, state_after, state_before, wake_part_waiters,
+        ChunkOf, ConnectionIntents, ConnectionReceive, DataIntentSync, MarkerOf, PartDone,
+        ReadErrorOf, ReceiveTerminationReasonOf, ReceivingEnd, SendingEnd, SetState,
+        WriteLimitReasonOf, max_data_frame, new_receiving_end, new_sending_end, part_made,
+        part_reclaimed, read_block, read_count, state_after, state_before, wake_part_waiters,
     },
 };
 use crate::{
@@ -331,9 +331,10 @@ where
     // ---- changing a part ----
 
     /// Change the sending part of `id`, found as `find` says, with
-    /// `change`, which is given the handle of the events and `publish` too;
-    /// bring its intents to what is due then, give the change of its state
-    /// on the action of `trigger`, and reclaim the stream if it is done.
+    /// `change`, which also gets the events, publisher and data refresh
+    /// decision (by default, refresh). Bring its intents to what is due,
+    /// report the state change on the action of `trigger`, and reclaim
+    /// the stream if it is done.
     /// `None` when the part is not found.
     fn change_sending<H, R>(
         &mut self,
@@ -341,7 +342,7 @@ where
         find: Find,
         publish: &mut H,
         trigger: EventInitiator,
-        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &E, &mut H) -> R,
+        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &E, &mut H, &mut DataIntentSync) -> R,
     ) -> Option<R>
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
@@ -350,9 +351,10 @@ where
             let Self { set, events, .. } = self;
             let end = found(&mut set.senders, &mut set.held_senders, id, find)?;
             let before = state_before(events, end);
-            let result = change(end, events, publish);
+            let mut data_sync = DataIntentSync::Refresh;
+            let result = change(end, events, publish, &mut data_sync);
             let budget_released = end.take_budget_wake();
-            end.sync_intents(publish);
+            end.sync_intents_after(publish, data_sync);
             state_after(events, id, before, end, trigger);
             (result, budget_released)
         };
@@ -431,8 +433,14 @@ where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
         self.panicked()?;
-        self.change_sending(id, Find::Held, publish, EventInitiator::Local, change)
-            .ok_or_else(|| held_part_gone(Some(id)))
+        self.change_sending(
+            id,
+            Find::Held,
+            publish,
+            EventInitiator::Local,
+            |end, events, publish, _| change(end, events, publish),
+        )
+        .ok_or_else(|| held_part_gone(Some(id)))
     }
 
     /// Change the receiving part of `held` for an operation of its holder,
@@ -718,7 +726,7 @@ where
                 Find::Table,
                 publish,
                 EventInitiator::Remote,
-                |end, _, _| {
+                |end, _, _, _| {
                     end.sender
                         .on_stop_sending(frame.application_error_code().get());
                     end.wake_writer();
@@ -757,7 +765,7 @@ where
                 Find::Table,
                 publish,
                 EventInitiator::Remote,
-                |end, _, _| {
+                |end, _, _, _| {
                     end.sender
                         .on_max_stream_data(frame.maximum_stream_data().get());
                     end.wake_writer();
@@ -822,7 +830,7 @@ where
                 Find::Table,
                 publish,
                 EventInitiator::Remote,
-                |end, _, _| {
+                |end, _, _, _| {
                     end.sender.on_max_stream_data(limit);
                     end.wake_writer();
                 },
@@ -957,7 +965,7 @@ where
             Find::Table,
             publish,
             EventInitiator::Local,
-            |end, _, _| {
+            |end, _, _, _| {
                 end.give_up();
             },
         );
@@ -1124,7 +1132,7 @@ where
             Find::Table,
             publish,
             EventInitiator::Local,
-            |end, _, _| {
+            |end, _, _, _| {
                 packet
                     .take()
                     .map(|packet| end.write_stream(urgency, packet))
@@ -1184,12 +1192,15 @@ where
         &mut self,
         id: StreamId,
         trigger: EventInitiator,
-        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H),
+        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H) -> DataIntentSync,
     ) {
-        self.set
-            .change_sending(id, Find::Table, self.publish, trigger, |end, _, publish| {
-                change(end, publish);
-            });
+        self.set.change_sending(
+            id,
+            Find::Table,
+            self.publish,
+            trigger,
+            |end, _, publish, data_sync| *data_sync = change(end, publish),
+        );
     }
 
     fn on_receiving_end(
@@ -1690,7 +1701,7 @@ where
             Find::Table,
             &mut placed::<_, P, Ij>(publish),
             EventInitiator::Local,
-            |end, _, publish| {
+            |end, _, publish, _| {
                 packet
                     .take()
                     .map(|packet| end.write_reset_stream(publish, packet))
@@ -1831,7 +1842,7 @@ where
             Find::Table,
             &mut placed::<_, P, Ij>(publish),
             EventInitiator::Local,
-            |end, _, publish| {
+            |end, _, publish, _| {
                 packet
                     .take()
                     .map(|packet| end.write_stream_data_blocked(publish, packet))

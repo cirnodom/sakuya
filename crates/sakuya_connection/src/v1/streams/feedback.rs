@@ -16,7 +16,10 @@ use sakuya_wire_v1::stream_id::StreamId;
 
 use super::{
     send::{StreamIntent, StreamIntentKey, StreamSetFrameSummary},
-    set_state::{ConnectionIntents, ConnectionReceive, ReceivingEnd, SendingEnd, forget_ticket},
+    set_state::{
+        ConnectionIntents, ConnectionReceive, DataIntentSync, ReceivingEnd, SendingEnd,
+        forget_ticket,
+    },
 };
 use crate::{send_strategy::IntentPublisher, v1::events::EventInitiator};
 
@@ -31,7 +34,7 @@ where
         &mut self,
         id: StreamId,
         trigger: EventInitiator,
-        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H),
+        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H) -> DataIntentSync,
     );
 
     fn on_receiving_end(
@@ -60,20 +63,23 @@ where
     match summary {
         StreamSetFrameSummary::Stream(summary) => {
             host.on_sending_end(summary.stream_id, trigger, |end, _| {
-                end.stream_delivered(summary);
+                let data_sync = end.stream_delivered(summary);
                 end.wake_writer();
+                data_sync
             });
         }
         StreamSetFrameSummary::ResetStream(summary) => {
             host.on_sending_end(summary.stream_id, trigger, |end, _| {
                 end.reset_delivered(summary);
                 end.wake_writer();
+                DataIntentSync::Refresh
             });
         }
         StreamSetFrameSummary::StreamDataBlocked(summary) => {
             host.on_sending_end(summary.stream_id, trigger, |end, _| {
                 end.sender
                     .on_stream_data_blocked_acknowledged(summary.maximum_stream_data);
+                DataIntentSync::Refresh
             });
         }
         StreamSetFrameSummary::StopSending(_)
@@ -98,17 +104,20 @@ where
         StreamSetFrameSummary::Stream(summary) => {
             host.on_sending_end(summary.stream_id, trigger, |end, _| {
                 end.stream_lost(summary);
+                DataIntentSync::Refresh
             });
         }
         StreamSetFrameSummary::ResetStream(summary) => {
             host.on_sending_end(summary.stream_id, trigger, |end, _| {
                 end.reset_frame.lost();
+                DataIntentSync::Refresh
             });
         }
         StreamSetFrameSummary::StreamDataBlocked(summary) => {
             host.on_sending_end(summary.stream_id, trigger, |end, _| {
                 end.sender
                     .on_stream_data_blocked_lost(summary.maximum_stream_data);
+                DataIntentSync::Refresh
             });
         }
         StreamSetFrameSummary::StopSending(summary) => {
@@ -154,16 +163,19 @@ pub(super) fn on_intent_unfulfilled<Lc, K, Rs, P, H, T>(
                 let _ = end.sender.on_unfulfilled(&AnyActiveLinkPath, cause);
                 // a destination left without fallback may end the stream
                 end.wake_writer();
+                DataIntentSync::Refresh
             });
         }
         StreamIntentKey::ResetStream(id) => {
             host.on_sending_end(id, trigger, |end, publish| {
                 forget_ticket(&mut end.reset, publish);
+                DataIntentSync::Refresh
             });
         }
         StreamIntentKey::StreamDataBlocked(id) => {
             host.on_sending_end(id, trigger, |end, publish| {
                 forget_ticket(&mut end.blocked, publish);
+                DataIntentSync::Refresh
             });
         }
         StreamIntentKey::StopSending(id) => {

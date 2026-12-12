@@ -147,8 +147,8 @@ use snafu::ResultExt;
 
 use super::feedback::{self, StreamFeedbackHost};
 use super::set_state::{
-    self, ChunkOf, ConnectionIntents, ConnectionReceive, MarkerOf, PartDone, PartState,
-    ReadErrorOf, ReceiveTerminationReasonOf, ReceivingEnd, SendingEnd, SetState,
+    self, ChunkOf, ConnectionIntents, ConnectionReceive, DataIntentSync, MarkerOf, PartDone,
+    PartState, ReadErrorOf, ReceiveTerminationReasonOf, ReceivingEnd, SendingEnd, SetState,
     WriteLimitReasonOf, new_receiving_end, new_sending_end, recorded, wake_part_waiters,
 };
 use super::{
@@ -720,10 +720,12 @@ where
         id: StreamId,
         publish: &mut H,
         trigger: EventInitiator,
-        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H),
+        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H) -> DataIntentSync,
     ) {
         if let Some(part) = self.sender_of(id) {
-            self.change_sender(&part, id, publish, trigger, change);
+            self.change_sender(&part, id, publish, trigger, |end, publish, data_sync| {
+                *data_sync = change(end, publish);
+            });
         }
     }
 
@@ -745,22 +747,23 @@ where
     /// lock, bring its intents to what is due then, and give the change of
     /// its state, on the action of `trigger`; with the lock let go, reclaim
     /// the stream if it is done ([`reclaim_if_done`](Self::reclaim_if_done)).
-    /// `change` is given `publish` too, for a frame written to let its
-    /// ticket go.
+    /// `change` also gets the publisher to release a written frame's ticket,
+    /// and the data refresh decision (by default, refresh).
     fn change_sender<R>(
         &self,
         part: &SendingPart<Lc, K, Rs, P>,
         id: StreamId,
         publish: &mut H,
         trigger: EventInitiator,
-        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H) -> R,
+        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H, &mut DataIntentSync) -> R,
     ) -> R {
         let (result, budget_released) = {
             let mut end = part.lock();
             let before = self.state_before(&*end);
-            let result = change(&mut end, publish);
+            let mut data_sync = DataIntentSync::Refresh;
+            let result = change(&mut end, publish, &mut data_sync);
             let budget_released = end.take_budget_wake();
-            end.sync_intents(publish);
+            end.sync_intents_after(publish, data_sync);
             part.note_done(&end);
             self.state_after(id, before, &*end, trigger);
             (result, budget_released)
@@ -1525,7 +1528,7 @@ where
             stream_id,
             publish,
             EventInitiator::Local,
-            |end, _| end.write_stream(urgency, packet),
+            |end, _, _| end.write_stream(urgency, packet),
         )
     }
 
@@ -1549,7 +1552,7 @@ where
             stream_id,
             publish,
             EventInitiator::Local,
-            |end, publish| end.write_reset_stream(publish, packet),
+            |end, publish, _| end.write_reset_stream(publish, packet),
         )
     }
 
@@ -1671,7 +1674,7 @@ where
             stream_id,
             publish,
             EventInitiator::Local,
-            |end, publish| end.write_stream_data_blocked(publish, packet),
+            |end, publish, _| end.write_stream_data_blocked(publish, packet),
         )
     }
 
@@ -1759,7 +1762,7 @@ where
         &mut self,
         id: StreamId,
         trigger: EventInitiator,
-        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H),
+        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H) -> DataIntentSync,
     ) {
         self.shared.with_sender(id, self.publish, trigger, change);
     }
