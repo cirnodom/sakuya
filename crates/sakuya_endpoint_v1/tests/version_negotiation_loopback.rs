@@ -213,7 +213,21 @@ type ServerChoicesV2 =
     ServerConnectionChoices<UdpV2, ObservedHost, ServerStarts, AeadNewTokenIssuer<AwsLcBackend>>;
 type ServerChoicesCompat =
     ServerConnectionChoices<UdpV1V2, ObservedHost, ServerStarts, AeadNewTokenIssuer<AwsLcBackend>>;
-type ClientChoices = ClientConnectionChoices<
+type ClientChoicesV1 = ClientConnectionChoices<
+    UdpV1,
+    ObservedHost,
+    ClientStarts,
+    WatchedAddressTokens,
+    ContinueOnRetry,
+>;
+type ClientChoicesV2 = ClientConnectionChoices<
+    UdpV2,
+    ObservedHost,
+    ClientStarts,
+    WatchedAddressTokens,
+    ContinueOnRetry,
+>;
+type ClientChoicesCompat = ClientConnectionChoices<
     UdpV1V2,
     ObservedHost,
     ClientStarts,
@@ -232,14 +246,14 @@ sakuya_connection::composition!(
     [CompatibleV1V2Part]
 );
 
-sakuya_connection::composition!(impl Send for ObservedHost: client ClientChoices, [v1::Part]);
+sakuya_connection::composition!(impl Send for ObservedHost: client ClientChoicesV1, [v1::Part]);
 sakuya_connection::composition!(
-    impl Send for ObservedHost: client ClientChoices,
+    impl Send for ObservedHost: client ClientChoicesV1,
     [vn::Part<OnlyV1>]
 );
-sakuya_connection::composition!(impl Send for ObservedHost: client ClientChoices, [OnlyV2Part]);
+sakuya_connection::composition!(impl Send for ObservedHost: client ClientChoicesV2, [OnlyV2Part]);
 sakuya_connection::composition!(
-    impl Send for ObservedHost: client ClientChoices,
+    impl Send for ObservedHost: client ClientChoicesCompat,
     [CompatibleV1V2Part]
 );
 
@@ -454,20 +468,30 @@ where
     }
 }
 
-type SpawnedClient<C> = (
-    Endpoint<UdpV1V2, NoServer, C>,
-    sakuya_endpoint_v1::endpoint::BindingHandle<UdpBinding<TokioClock>, UdpV1V2, C>,
+type SpawnedClient<E, C> = (
+    Endpoint<E, NoServer, C>,
+    sakuya_endpoint_v1::endpoint::BindingHandle<UdpBinding<TokioClock>, E, C>,
     tokio::task::JoinHandle<()>,
     tokio::task::JoinHandle<()>,
 );
 
-fn spawn_client<C>(config: C::Config) -> SpawnedClient<C>
+fn spawn_client<E, C>(config: C::Config) -> SpawnedClient<E, C>
 where
-    C: sakuya_endpoint_v1::role::ConnectingClientRole<UdpV1V2>,
+    E: EndpointChoices<
+            Links = Links,
+            Bindings = List![UdpBinding<TokioClock>],
+            Clock = TokioClock,
+            Crypto = AwsLcBackend,
+            Random = AwsLcBackend,
+            WallClock = SystemClock,
+            ConnectionIds = CountingConnectionIds,
+            Recognizer = ConnectionIdLengths,
+            Synchronization = UdpSynchronization,
+        >,
+    C: sakuya_endpoint_v1::role::ConnectingClientRole<E> + 'static,
 {
     let (endpoint, reflow) =
-        Endpoint::<UdpV1V2, NoServer, C>::new(endpoint_config::<UdpV1V2, NoServer, C>((), config))
-            .unwrap();
+        Endpoint::<E, NoServer, C>::new(endpoint_config::<E, NoServer, C>((), config)).unwrap();
     let reflow = tokio::task::spawn_local(reflow);
     let (handle, driver) = endpoint
         .add_connect_only_binding(bind(), BindingDeclarations::default())
@@ -543,6 +567,8 @@ macro_rules! exchange_bidi_streams {
 mod basic_and_compatible;
 #[path = "version_negotiation_loopback/incompatible_vn.rs"]
 mod incompatible_vn;
+#[path = "version_negotiation_loopback/security_regressions.rs"]
+mod security_regressions;
 #[path = "version_negotiation_loopback/stateless_v2.rs"]
 mod stateless_v2;
 #[path = "version_negotiation_loopback/tokens_and_resumption.rs"]

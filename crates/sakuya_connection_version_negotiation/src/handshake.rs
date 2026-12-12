@@ -4,12 +4,16 @@ mod client;
 mod crypto;
 mod server;
 
+use nitori_hetero::list::NonEmpty;
 use sakuya_connection::{
-    error::{ConnectionErrorOf, ConnectionErrorsOf},
+    error::{
+        ConnectionErrorOf, ConnectionErrorsIn, ConnectionErrorsOf, SecondConnectionErrorIndex,
+        SumErrorSlotShift,
+    },
     part::{BasePartIndex, TransportParameterPosition},
     v1::{Side, common_choices::V1Choices, error::V1ConnectionErrorOf},
 };
-use sakuya_wire::parts::{Alternative, In, PartsError};
+use sakuya_wire::parts::{Alternative, PartsError};
 use sakuya_wire_version_negotiation::VersionInformation;
 
 use crate::{part::Part, suite::VersionSuite};
@@ -32,11 +36,15 @@ where
     >>::inject(error))
 }
 
-pub(super) fn vn_error<P: ConnectionErrorsOf, VS: VersionSuite>(
-    error: VS::Error,
-) -> ConnectionErrorOf<P>
+pub(super) fn vn_error<P, VS>(error: VS::Error) -> ConnectionErrorOf<P>
 where
-    P::ConnectionErrors: Alternative<VS::Error, In<1>>,
+    P: ConnectionErrorsOf + NonEmpty,
+    <P as NonEmpty>::Tail: ConnectionErrorsIn<P, ConnectionErrors: SumErrorSlotShift>,
+    P::ConnectionErrors: Alternative<VS::Error, SecondConnectionErrorIndex<P>>,
+    VS: VersionSuite,
 {
-    PartsError(<P::ConnectionErrors as Alternative<VS::Error, In<1>>>::inject(error))
+    PartsError(<P::ConnectionErrors as Alternative<
+        VS::Error,
+        SecondConnectionErrorIndex<P>,
+    >>::inject(error))
 }

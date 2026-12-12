@@ -9,6 +9,7 @@ pub use tls::{
     client_engine_with_tickets, client_tickets, server_engine, server_engine_with_tickets,
     server_tickets, tls_clock,
 };
+#[allow(unused_imports)]
 pub use wire::WirePacketKind;
 #[allow(unused_imports)]
 pub use wire::{

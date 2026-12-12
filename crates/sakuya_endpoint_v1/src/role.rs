@@ -127,26 +127,43 @@ pub struct ServerDomainSettings {
     pub(crate) fully_deployed_versions: Option<Vec<Version>>,
 }
 
-/// Supertrait chain asserting that a [`PacketVersionSpec`] uses wire tag `V`.
-pub trait VersionSpecIs<V>: PacketVersionSpec<Version = V> {}
-
-impl<S: PacketVersionSpec<Version = V>, V> VersionSpecIs<V> for S {}
-
-/// Supertrait chain asserting that a [`Protocol`] uses wire tag `V`.
-pub trait ProtocolVersionIs<V>: Protocol<Version: VersionSpecIs<V>> {}
-
-impl<P: Protocol<Version: VersionSpecIs<V>>, V> ProtocolVersionIs<V> for P {}
-
-/// Supertrait chain asserting that a [`ProtocolList`] uses wire tag `V`.
-pub trait ConnectionPartsVersionIs<V>:
-    ProtocolList + ProtocolFold<Empty, Output: ProtocolVersionIs<V>>
+/// Supertrait chain asserting that a [`PacketVersionSpec`] uses recognizer `R`
+/// and wire tag `R::Version`.
+pub trait VersionSpecIs<R: VersionRecognizer>:
+    PacketVersionSpec<Recognizer = R, Version = R::Version>
 {
 }
 
-impl<L, V> ConnectionPartsVersionIs<V> for L
+impl<S, R> VersionSpecIs<R> for S
 where
+    R: VersionRecognizer,
+    S: PacketVersionSpec<Recognizer = R, Version = R::Version>,
+{
+}
+
+/// Supertrait chain asserting that a [`Protocol`] uses recognizer `R` and wire
+/// tag `R::Version`.
+pub trait ProtocolVersionIs<R: VersionRecognizer>: Protocol<Version: VersionSpecIs<R>> {}
+
+impl<P, R> ProtocolVersionIs<R> for P
+where
+    R: VersionRecognizer,
+    P: Protocol<Version: VersionSpecIs<R>>,
+{
+}
+
+/// Supertrait chain asserting that a [`ProtocolList`] uses recognizer `R` and
+/// wire tag `R::Version`.
+pub trait ConnectionPartsVersionIs<R: VersionRecognizer>:
+    ProtocolList + ProtocolFold<Empty, Output: ProtocolVersionIs<R>>
+{
+}
+
+impl<L, R> ConnectionPartsVersionIs<R> for L
+where
+    R: VersionRecognizer,
     L: ProtocolList,
-    L::Output: ProtocolVersionIs<V>,
+    L::Output: ProtocolVersionIs<R>,
 {
 }
 
@@ -179,11 +196,7 @@ pub trait AcceptingServerRole<E: EndpointChoices>:
     /// with; they are connections of the list it stands for
     /// ([`ConnectionPartsOf`]).
     type Parts: EndpointPartList<Self::Choices>
-        + EndpointMarkers<
-            Connection: ConnectionPartsVersionIs<
-                <E::VersionRecognizer as VersionRecognizer>::Version,
-            >,
-        >;
+        + EndpointMarkers<Connection: ConnectionPartsVersionIs<E::VersionRecognizer>>;
     /// What starts the handshake of each connection.
     type Handshake: ServerHandshakeConfig;
     /// The address validation tokens.
@@ -240,7 +253,8 @@ pub trait ConnectingClientRole<E: EndpointChoices>:
     /// The list of parts of the endpoint the role makes its connections
     /// with; they are connections of the list it stands for
     /// ([`ConnectionPartsOf`]).
-    type Parts: EndpointPartList<Self::Choices>;
+    type Parts: EndpointPartList<Self::Choices>
+        + EndpointMarkers<Connection: ConnectionPartsVersionIs<E::VersionRecognizer>>;
     /// What starts the handshake of each connection.
     type Handshake: ClientHandshakeConfig;
     /// Where the address validation tokens servers give are kept.
@@ -529,11 +543,7 @@ where
     U: v1::HostChoices<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>>
         + NativeComposition<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>, ConnectionPartsOf<L>>,
     L: EndpointPartList<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>>
-        + EndpointMarkers<
-            Connection: ConnectionPartsVersionIs<
-                <E::VersionRecognizer as VersionRecognizer>::Version,
-            >,
-        >,
+        + EndpointMarkers<Connection: ConnectionPartsVersionIs<E::VersionRecognizer>>,
     H: ServerHandshakeConfig + 'static,
     Tk: AddressTokens<PeerOf<E>> + Clone + 'static,
     Rp: StatelessRetryPolicy<PeerOf<E>> + Clone + 'static,
@@ -589,11 +599,7 @@ where
     U: v1::HostChoices<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>>
         + NativeComposition<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>, ConnectionPartsOf<L>>,
     L: EndpointPartList<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>>
-        + EndpointMarkers<
-            Connection: ConnectionPartsVersionIs<
-                <E::VersionRecognizer as VersionRecognizer>::Version,
-            >,
-        >,
+        + EndpointMarkers<Connection: ConnectionPartsVersionIs<E::VersionRecognizer>>,
     H: ServerHandshakeConfig + 'static,
     Tk: AddressTokens<PeerOf<E>> + Clone + 'static,
     Rp: StatelessRetryPolicy<PeerOf<E>> + Clone + 'static,
@@ -625,7 +631,8 @@ where
     E: EndpointChoices,
     U: v1::HostChoices<ClientConnectionChoices<E, U, H, St, Rp>>
         + NativeComposition<ClientConnectionChoices<E, U, H, St, Rp>, ConnectionPartsOf<L>>,
-    L: EndpointPartList<ClientConnectionChoices<E, U, H, St, Rp>>,
+    L: EndpointPartList<ClientConnectionChoices<E, U, H, St, Rp>>
+        + EndpointMarkers<Connection: ConnectionPartsVersionIs<E::VersionRecognizer>>,
     H: ClientHandshakeConfig + 'static,
     St: AddressTokenStore<H::ServerName> + Clone + 'static,
     Rp: v1::retry::ClientRetryPolicy + Clone + 'static,
@@ -652,7 +659,8 @@ where
     E: EndpointChoices,
     U: v1::HostChoices<ClientConnectionChoices<E, U, H, St, Rp>>
         + NativeComposition<ClientConnectionChoices<E, U, H, St, Rp>, ConnectionPartsOf<L>>,
-    L: EndpointPartList<ClientConnectionChoices<E, U, H, St, Rp>>,
+    L: EndpointPartList<ClientConnectionChoices<E, U, H, St, Rp>>
+        + EndpointMarkers<Connection: ConnectionPartsVersionIs<E::VersionRecognizer>>,
     H: ClientHandshakeConfig + 'static,
     St: AddressTokenStore<H::ServerName> + Clone + 'static,
     Rp: v1::retry::ClientRetryPolicy + Clone + 'static,

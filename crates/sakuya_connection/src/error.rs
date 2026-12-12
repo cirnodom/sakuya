@@ -35,6 +35,8 @@ pub trait SumErrorSlotShift: Sum {
     type ShiftOne<I: ShiftErrorWithinSegment + 'static>: ShiftErrorWithinSegment + 'static;
     /// Shifts `I` across two prepended error variants.
     type ShiftTwo<I: ShiftErrorWithinSegment + 'static>: ShiftErrorWithinSegment + 'static;
+    /// Index of the second slot when prepending two error variants onto `Self`.
+    type SecondSlotIndex: 'static;
 }
 
 /// Shifts a slot index by one position within a 7-variant sum segment.
@@ -60,6 +62,7 @@ macro_rules! impl_sum_error_slot_shift {
         impl SumErrorSlotShift for $sum {
             type ShiftOne<I: ShiftErrorWithinSegment + 'static> = I;
             type ShiftTwo<I: ShiftErrorWithinSegment + 'static> = I;
+            type SecondSlotIndex = In<1>;
         }
     };
     (segment $krate:tt::sum::Sum6; $rest:ident $tail:ident; $(($item:ident $value:ident $variant:ident))+) => {
@@ -70,6 +73,7 @@ macro_rules! impl_sum_error_slot_shift {
                 <I as ShiftErrorWithinSegment>::Shifted;
             type ShiftTwo<I: ShiftErrorWithinSegment + 'static> =
                 Next<<I as ShiftErrorWithinSegment>::Shifted>;
+            type SecondSlotIndex = Next<In<0>>;
         }
     };
     (segment $krate:tt::sum::Sum7; $rest:ident $tail:ident; $(($item:ident $value:ident $variant:ident))+) => {
@@ -78,6 +82,7 @@ macro_rules! impl_sum_error_slot_shift {
         {
             type ShiftOne<I: ShiftErrorWithinSegment + 'static> = Next<I>;
             type ShiftTwo<I: ShiftErrorWithinSegment + 'static> = Next<I>;
+            type SecondSlotIndex = In<1>;
         }
     };
     (segment $krate:tt::sum::$shape:ident; $rest:ident $tail:ident; $(($item:ident $value:ident $variant:ident))+) => {
@@ -88,6 +93,7 @@ macro_rules! impl_sum_error_slot_shift {
                 <I as ShiftErrorWithinSegment>::Shifted;
             type ShiftTwo<I: ShiftErrorWithinSegment + 'static> =
                 <<I as ShiftErrorWithinSegment>::Shifted as ShiftErrorWithinSegment>::Shifted;
+            type SecondSlotIndex = In<1>;
         }
     };
 }
@@ -201,6 +207,13 @@ pub trait ConnectionErrorsOf: StreamResetsOf {
 impl<L: ConnectionErrorsIn<L> + StreamResetsOf> ConnectionErrorsOf for L {
     type ConnectionErrors = <L as ConnectionErrorsIn<L>>::ConnectionErrors;
 }
+
+/// The position of the second error slot prepended by a two-slot root part in
+/// `L`'s [`ConnectionErrorsOf`].
+///
+/// Resolves to `Next<In<0>>` when the trailing parts' errors form a 6-variant
+/// head segment (`6 + 7k` variants), and `In<1>` otherwise.
+pub type SecondConnectionErrorIndex<L> = <<<L as NonEmpty>::Tail as ConnectionErrorsIn<L>>::ConnectionErrors as SumErrorSlotShift>::SecondSlotIndex;
 
 /// The position of part `O`'s [`ConnectionErrorPart::ConnectionError`] in
 /// [`ConnectionErrorsOf`] for a list of parts.

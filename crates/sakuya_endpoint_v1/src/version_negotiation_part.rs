@@ -26,7 +26,7 @@ use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::header::{LongHeaderVersion as _, VERSION, VersionRecognizer as _};
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 
 use crate::{
     choices::EndpointChoices,
@@ -101,12 +101,13 @@ impl<T: connection::Choices, L: LogicalPathKeys, VS: VersionSuite>
     VersionNegotiationServerConfig<T, L, VS>
 {
     /// Creates a server configuration from `connection` and `server_args` with
-    /// default route versions (`[VERSION]`) and no `apply_fully_deployed` hook.
+    /// empty `route_versions` (inferred from the endpoint and binding on
+    /// acceptance) and no `apply_fully_deployed` hook.
     pub fn new(connection: ConnectionConfig<T, L>, server_args: VS::ServerArgs) -> Self {
         Self {
             connection,
             server_args,
-            route_versions: smallvec![VERSION],
+            route_versions: SmallVec::new(),
             apply_fully_deployed: None,
         }
     }
@@ -328,7 +329,9 @@ where
             .expect("version negotiation takes the facts once");
         let original_wire = core.original_version.unwrap_or(VERSION);
         // invariant: incoming server connections admit only versions
-        // recognized by the endpoint's recognizer, which matches `VS::Recognizer`.
+        // recognized by `E::VersionRecognizer`; `AcceptingServerRole` enforces
+        // `VS::Recognizer = E::VersionRecognizer`, so `original_wire` received
+        // from the router is guaranteed to be recognized by `VS::Recognizer`.
         let original = VS::Recognizer::default()
             .recognize(original_wire)
             .expect("incoming original version is recognized by VersionSuite::Recognizer");

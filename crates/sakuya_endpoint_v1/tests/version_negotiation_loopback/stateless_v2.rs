@@ -172,7 +172,8 @@ fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
             ContinueOnRetry,
         )
         .unwrap();
-        let (client_v2, h_v2, c_v2_reflow, c_v2_drv) = spawn_client::<ClientOnlyV2>(c_v2_cfg);
+        let (client_v2, h_v2, c_v2_reflow, c_v2_drv) =
+            spawn_client::<UdpV2, ClientOnlyV2>(c_v2_cfg);
         let out_v2 = within(
             "v2 connect",
             h_v2.connect(
@@ -248,7 +249,8 @@ fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
             ContinueOnRetry,
         )
         .unwrap();
-        let (client_cmp, h_cmp, c_cmp_reflow, c_cmp_drv) = spawn_client::<ClientCompat>(c_cmp_cfg);
+        let (client_cmp, h_cmp, c_cmp_reflow, c_cmp_drv) =
+            spawn_client::<UdpV1V2, ClientCompat>(c_cmp_cfg);
         let out_cmp = within(
             "compat connect",
             h_cmp.connect(
@@ -420,7 +422,8 @@ fn pure_v2_read_client_hello_and_refuse_returns_v2_connection_refused() {
             ContinueOnRetry,
         )
         .unwrap();
-        let (client, h_client, client_reflow, client_driver) = spawn_client::<ClientOnlyV2>(c_cfg);
+        let (client, h_client, client_reflow, client_driver) =
+            spawn_client::<UdpV2, ClientOnlyV2>(c_cfg);
         let outgoing = within(
             "v2 connect",
             h_client.connect(

@@ -24,9 +24,13 @@ use nitori_driver::{
     request::NodeRequest,
     structure::KeyAddress,
 };
+use nitori_hetero::list::NonEmpty;
 use sakuya_connection::{
     clock::InstantOf,
-    error::{ConnectionErrorOf, ConnectionErrorsOf, TransportParameterValueErrorsOf},
+    error::{
+        ConnectionErrorOf, ConnectionErrorsIn, ConnectionErrorsOf, SecondConnectionErrorIndex,
+        SumErrorSlotShift, TransportParameterValueErrorsOf,
+    },
     kind,
     part::BasePartIndex,
     protocol::{Empty, OneRttKeyOf, Protocol, ProtocolFold, ProtocolList, VersionOf},
@@ -62,7 +66,7 @@ use sakuya_connection::{
 };
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_stream_v1::connection::CloseReason;
-use sakuya_wire::parts::{Alternative, In, Lookup};
+use sakuya_wire::parts::{Alternative, Lookup};
 use sakuya_wire_v1::{
     header::LongHeaderVersion as _,
     role::Role,
@@ -91,6 +95,7 @@ where
     Iu: 'static,
     Ia: 'static,
     P: ProtocolList
+        + NonEmpty<Tail: ConnectionErrorsIn<P, ConnectionErrors: SumErrorSlotShift>>
         + LogicalPathKeys
         + ConnectionErrorsOf
         + BaseConnectionStart<T, P>
@@ -99,8 +104,8 @@ where
     P: ProtocolFold<Empty, Output: Protocol<Version = VnVersionSpec<VS>>>,
     VersionOf<P>: VersionProtection<T::Crypto>,
     ConnectionErrorOf<P>: 'static,
-    <P as ConnectionErrorsOf>::ConnectionErrors:
-        Alternative<V1ConnectionErrorOf<P>, BasePartIndex> + Alternative<VS::Error, In<1>>,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, BasePartIndex>
+        + Alternative<VS::Error, SecondConnectionErrorIndex<P>>,
     TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, Ja>
         + Lookup<Option<MaxUdpPayloadSize>, Iu>
         + Lookup<Option<MaxAckDelay>, Ia>
@@ -239,6 +244,7 @@ pub async fn vn_server_handshake<W, T, P, VS, Ti, Iu, Ia, Ja, Iv>(
         >,
     <T::Side as CommonSide>::AlertError: From<ReadFirstClientHelloError>,
     P: ProtocolList
+        + NonEmpty<Tail: ConnectionErrorsIn<P, ConnectionErrors: SumErrorSlotShift>>
         + LogicalPathKeys
         + ConnectionErrorsOf
         + BaseConnectionStart<T, P>
@@ -253,8 +259,8 @@ pub async fn vn_server_handshake<W, T, P, VS, Ti, Iu, Ia, Ja, Iv>(
     Iv: 'static,
     Ti: ConnectionNewTokenIssuer<PeerOf<T>> + 'static,
     ConnectionErrorOf<P>: 'static,
-    <P as ConnectionErrorsOf>::ConnectionErrors:
-        Alternative<V1ConnectionErrorOf<P>, BasePartIndex> + Alternative<VS::Error, In<1>>,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, BasePartIndex>
+        + Alternative<VS::Error, SecondConnectionErrorIndex<P>>,
     TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, Ja>
         + Lookup<Option<MaxUdpPayloadSize>, Iu>
         + Lookup<Option<MaxAckDelay>, Ia>
@@ -387,6 +393,7 @@ where
         >,
     <T::Side as CommonSide>::AlertError: From<ReadFirstClientHelloError>,
     P: ProtocolList
+        + NonEmpty<Tail: ConnectionErrorsIn<P, ConnectionErrors: SumErrorSlotShift>>
         + LogicalPathKeys
         + ConnectionErrorsOf
         + BaseConnectionStart<T, P>
@@ -402,8 +409,8 @@ where
     Iv: 'static,
     Ti: ConnectionNewTokenIssuer<PeerOf<T>> + 'static,
     ConnectionErrorOf<P>: 'static,
-    <P as ConnectionErrorsOf>::ConnectionErrors:
-        Alternative<V1ConnectionErrorOf<P>, BasePartIndex> + Alternative<VS::Error, In<1>>,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, BasePartIndex>
+        + Alternative<VS::Error, SecondConnectionErrorIndex<P>>,
     TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, Ja>
         + Lookup<Option<MaxUdpPayloadSize>, Iu>
         + Lookup<Option<MaxAckDelay>, Ia>

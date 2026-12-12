@@ -61,7 +61,7 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
         )
         .unwrap();
         let (client, client_handle, client_reflow, client_driver) =
-            spawn_client::<ClientCompat>(c_cfg);
+            spawn_client::<UdpV1V2, ClientCompat>(c_cfg);
         let target = ServerTarget::from_host_name("example.com").unwrap();
 
         // 1) Pure V1 connection -> stores V1 NEW_TOKEN + V1 TLS ticket.
@@ -453,7 +453,7 @@ fn cross_version_injected_v1_new_token_is_rejected_as_invalid_new_token() {
         )
         .unwrap();
         let (client, client_handle, client_reflow, client_driver) =
-            spawn_client::<ClientCompat>(c_cfg);
+            spawn_client::<UdpV1V2, ClientCompat>(c_cfg);
         let target = ServerTarget::from_host_name("example.com").unwrap();
 
         let peer: PeerOf<UdpV1V2> =

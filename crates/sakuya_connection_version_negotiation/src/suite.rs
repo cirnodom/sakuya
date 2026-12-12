@@ -114,15 +114,6 @@ pub enum VersionNegotiationError {
         /// The version selected from the server's `available_versions`.
         expected: Version,
     },
-    /// Re-applying the client's Version Negotiation selection algorithm to the
-    /// server's `available_versions` produced no acceptable version ([RFC 9368 §4]).
-    #[snafu(display(
-        "version downgrade check failed: negotiated {negotiated} was not selected from server available_versions"
-    ))]
-    DowngradeCheckNoSelectedVersion {
-        /// The negotiated version currently in use.
-        negotiated: Version,
-    },
 }
 
 impl TransportClose for VersionNegotiationError {
@@ -136,8 +127,7 @@ impl TransportClose for VersionNegotiationError {
             | Self::UnsupportedInitialVersion { .. }
             | Self::NoCompatibleVersion { .. }
             | Self::NegotiatedVersionNotOffered { .. }
-            | Self::VersionNegotiationDowngrade { .. }
-            | Self::DowngradeCheckNoSelectedVersion { .. } => VERSION_NEGOTIATION_ERROR,
+            | Self::VersionNegotiationDowngrade { .. } => VERSION_NEGOTIATION_ERROR,
         }
     }
 
@@ -317,7 +307,7 @@ impl VersionSuite for OnlyV1 {
     }
 
     fn validate_client(
-        args: &Self::ClientArgs,
+        _args: &Self::ClientArgs,
         _original: V1,
         negotiated: V1,
         peer_info: Option<&VersionInformation>,
@@ -331,11 +321,6 @@ impl VersionSuite for OnlyV1 {
             return Err(VersionNegotiationError::ServerChosenVersionMismatch {
                 negotiated: negotiated.version(),
                 chosen,
-            });
-        }
-        if args.reacted_to_vn && !vi.available_versions().contains(&V1_VERSION) {
-            return Err(VersionNegotiationError::DowngradeCheckNoSelectedVersion {
-                negotiated: negotiated.version(),
             });
         }
         Ok(())
@@ -390,14 +375,13 @@ mod tests {
         // Pure RFC 9000 v1 server (RFC 9368 §8).
         OnlyV1::validate_client(&reacted, V1, V1, None).unwrap();
 
-        // Server sent version_information without v1 after client reacted to VN -> RFC 9368 §4.
+        // Single-version suite: once `chosen_version == V1_VERSION`, omitting v1
+        // from `available_versions` (e.g., phased rollout or empty list) is allowed.
         let empty_avail = VersionInformation::new(V1_VERSION, vec![]).unwrap();
-        let err = OnlyV1::validate_client(&reacted, V1, V1, Some(&empty_avail)).unwrap_err();
-        assert_eq!(err.code(), VERSION_NEGOTIATION_ERROR);
-        assert!(matches!(
-            err,
-            VersionNegotiationError::DowngradeCheckNoSelectedVersion { .. }
-        ));
+        OnlyV1::validate_client(&reacted, V1, V1, Some(&empty_avail)).unwrap();
+
+        let missing_v1_avail = VersionInformation::new(V1_VERSION, vec![V2_WIRE]).unwrap();
+        OnlyV1::validate_client(&reacted, V1, V1, Some(&missing_v1_avail)).unwrap();
 
         let valid_avail = VersionInformation::new(V1_VERSION, vec![V1_VERSION]).unwrap();
         OnlyV1::validate_client(&reacted, V1, V1, Some(&valid_avail)).unwrap();

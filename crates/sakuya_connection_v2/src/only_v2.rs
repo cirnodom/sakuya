@@ -110,7 +110,7 @@ impl VersionSuite for OnlyV2 {
     }
 
     fn validate_client(
-        args: &Self::ClientArgs,
+        _args: &Self::ClientArgs,
         original: V2,
         negotiated: V2,
         peer_info: Option<&VersionInformation>,
@@ -126,11 +126,6 @@ impl VersionSuite for OnlyV2 {
             return Err(VersionNegotiationError::ServerChosenVersionMismatch {
                 negotiated: negotiated.version(),
                 chosen,
-            });
-        }
-        if args.reacted_to_vn && !vi.available_versions().contains(&V2.version()) {
-            return Err(VersionNegotiationError::DowngradeCheckNoSelectedVersion {
-                negotiated: negotiated.version(),
             });
         }
         Ok(())
@@ -176,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn only_v2_rejects_mismatched_chosen_version_and_vn_downgrade() {
+    fn only_v2_rejects_mismatched_chosen_version_and_allows_vn_rollout() {
         let wrong_chosen = VersionInformation::new(V1_WIRE, vec![V2.version(), V1_WIRE]).unwrap();
         let err = OnlyV2::negotiate_server(&OnlyV2ServerArgs, V2, Some(&wrong_chosen)).unwrap_err();
         assert_eq!(err.code(), VERSION_NEGOTIATION_ERROR);
@@ -185,13 +180,13 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code(), VERSION_NEGOTIATION_ERROR);
 
+        // Single-version suite: once `chosen_version == V2`, omitting V2 from
+        // `available_versions` (e.g., phased rollout or empty list) is not a downgrade.
         let reacted = OnlyV2ClientArgs::new().with_reacted_to_vn(true);
         let missing_v2_avail = VersionInformation::new(V2.version(), vec![V1_WIRE]).unwrap();
-        let err = OnlyV2::validate_client(&reacted, V2, V2, Some(&missing_v2_avail)).unwrap_err();
-        assert_eq!(err.code(), VERSION_NEGOTIATION_ERROR);
-        assert!(matches!(
-            err,
-            VersionNegotiationError::DowngradeCheckNoSelectedVersion { .. }
-        ));
+        OnlyV2::validate_client(&reacted, V2, V2, Some(&missing_v2_avail)).unwrap();
+
+        let empty_avail = VersionInformation::new(V2.version(), vec![]).unwrap();
+        OnlyV2::validate_client(&reacted, V2, V2, Some(&empty_avail)).unwrap();
     }
 }

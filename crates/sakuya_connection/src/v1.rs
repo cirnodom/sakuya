@@ -133,7 +133,7 @@ use sakuya_stream_sets::resets::Rfc9000StreamResets;
 
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{Lookup, PartsError};
-use sakuya_wire_v1::header::{V1, VersionRecognizer};
+use sakuya_wire_v1::header::V1;
 use sakuya_wire_v1::transport_parameters::{
     TransportParameterSpace, TransportParameterValueErrors, integer::MaxIdleTimeout,
 };
@@ -173,16 +173,7 @@ use kasen_handshake::{client::engine::ClientHandshakeSteps, server::engine::Serv
 use sakuya_stream_v1::connection::CloseReason;
 
 /// Recognizes only QUIC version 1 long headers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct V1Recognizer;
-
-impl VersionRecognizer for V1Recognizer {
-    type Version = V1;
-
-    fn recognize(&self, version: sakuya_wire::version::Version) -> Option<Self::Version> {
-        (version == sakuya_wire_v1::header::VERSION).then_some(V1)
-    }
-}
+pub type V1Recognizer = V1;
 
 /// Version specification for QUIC version 1 alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

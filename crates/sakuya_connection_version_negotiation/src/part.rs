@@ -190,7 +190,8 @@ impl<VS> ParameterOffset<TransportParameterSpace, VersionInformation> for Part<V
 }
 
 /// Two-slot error prepending placing `Own` (`V1ConnectionErrorOf<L>`) at index 0
-/// (`BasePartIndex`) and `Second` (`VS::Error`) at index 1 (`In<1>`).
+/// (`BasePartIndex`) and `Second` (`VS::Error`) at
+/// [`SecondConnectionErrorIndex<L>`](sakuya_connection::error::SecondConnectionErrorIndex).
 pub struct TwoSlotErrorPrepend<Second>(PhantomData<fn() -> Second>);
 
 impl<Own, Second> ErrorPrependMode<Own> for TwoSlotErrorPrepend<Second> {

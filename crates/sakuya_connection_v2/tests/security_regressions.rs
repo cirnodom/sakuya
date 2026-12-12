@@ -1,0 +1,387 @@
+#![feature(impl_trait_in_assoc_type)]
+#![recursion_limit = "2048"]
+#![allow(
+    clippy::arc_with_non_send_sync,
+    reason = "in-memory routing domains run on the test thread"
+)]
+
+mod common;
+
+use std::task::Poll;
+
+use bytes::Bytes;
+use kasen_handshake::message::MessageLimits;
+use nitori_crypto_aws_lc::AwsLcBackend;
+use nitori_driver::structure::KeyAddress;
+use sakuya_connection::{
+    connection_driver::NativeComposition,
+    kind,
+    protocol::InitialKeysOf,
+    share::SoleLogicalPath,
+    v1::{
+        crypto::CryptoReceiveCapacities,
+        first_flight::{FirstFlightReadState, read_first_flight_for},
+        keys::{DirectionKeys, InitialKeySlot, InitialKeyStore as _},
+    },
+};
+use sakuya_connection_v2::{
+    CompatibleV1V2ClientArgs, CompatibleV1V2Part, CompatibleV1V2ServerArgs,
+};
+use sakuya_connection_version_negotiation::VnConnectionArgs;
+use sakuya_link::MIN_DATAGRAM_SIZE;
+use sakuya_packet_protection_v1::{initial::INITIAL_AEAD, version::VersionProtection as _};
+use sakuya_packet_protection_v2::{V1OrV2, V1OrV2Recognizer};
+use sakuya_recovery_v1::receive_journals::MaxAckRanges;
+use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
+use sakuya_wire::parts::List;
+use sakuya_wire_v1::{
+    connection_id::{ConnectionId, ConnectionIdLength},
+    header::{LongPacketHeader, codec::write_long_packet_header},
+    packet_number::{PacketNumber, PacketNumberLength},
+    protected_packet::{Packet, ProtectedPacket, into_packets_with},
+    role::Role,
+};
+
+use common::{
+    CLIENT_CID, CLIENT_DCID, ClientChoices, Endpoint, Routing, SERVER_CID, ServerChoices,
+    build_sealed_initial_with_frames, cid, client_base_args, client_engine, link, poll_now,
+    reset_test_env, server_base_args, server_engine, tls_clock,
+};
+
+struct CompatibleHost;
+
+sakuya_connection::composition!(impl for CompatibleHost: client ClientChoices, [CompatibleV1V2Part]);
+sakuya_connection::composition!(impl for CompatibleHost: server ServerChoices, [CompatibleV1V2Part]);
+
+type CompatibleProtocol = List![CompatibleV1V2Part];
+
+fn build_forged_v2_header_v1_keys_initial(
+    dcid: ConnectionId,
+    scid: ConnectionId,
+    pn: u64,
+    crypto_offset_zero_payload: &[u8],
+    min_total_len: usize,
+) -> Vec<u8> {
+    let secrets = V1OrV2::V1.initial_secrets(&AwsLcBackend, &dcid).unwrap();
+    let keys = DirectionKeys::derive_for(V1OrV2::V1, &AwsLcBackend, INITIAL_AEAD, &secrets.client);
+
+    // Encode a CRYPTO frame at offset 0 followed by PADDING frames.
+    let mut frames = Vec::new();
+    frames.push(0x06); // CRYPTO
+    frames.push(0x00); // offset = 0
+    assert!(crypto_offset_zero_payload.len() < 64);
+    frames.push(crypto_offset_zero_payload.len() as u8);
+    frames.extend_from_slice(crypto_offset_zero_payload);
+
+    let header_probe = LongPacketHeader::initial_for(
+        V1OrV2::V2,
+        dcid,
+        scid,
+        VarIntWidth::One,
+        Bytes::new(),
+        PacketNumberLength::One,
+        VarIntField::new(VarInt::ZERO, VarIntWidth::Two).unwrap(),
+    )
+    .unwrap();
+    let overhead = header_probe.packet_number_offset() + 1 + 16;
+    let target_frame_len = min_total_len
+        .saturating_sub(overhead)
+        .max(frames.len())
+        .max(4);
+    frames.resize(target_frame_len, 0x00);
+
+    let payload_len = VarIntField::new(
+        VarInt::from_u32((1 + frames.len() + 16) as u32),
+        VarIntWidth::Two,
+    )
+    .unwrap();
+    let header = LongPacketHeader::initial_for(
+        V1OrV2::V2,
+        dcid,
+        scid,
+        VarIntWidth::One,
+        Bytes::new(),
+        PacketNumberLength::One,
+        payload_len,
+    )
+    .unwrap();
+    let mut wire = Vec::new();
+    write_long_packet_header(&mut wire, header);
+    let pn_offset = wire.len();
+    wire.push(pn as u8);
+    wire.extend_from_slice(&frames);
+    wire.extend_from_slice(&[0x00; 16]);
+    keys.packet
+        .seal(PacketNumber::new(pn).unwrap(), &mut wire, pn_offset + 1)
+        .unwrap();
+    keys.header.apply(&mut wire, pn_offset).unwrap();
+    wire
+}
+
+fn build_dummy_v1_zero_rtt_packet(dcid: ConnectionId, scid: ConnectionId) -> Vec<u8> {
+    let payload_len = VarIntField::new(VarInt::from_u32(21), VarIntWidth::One).unwrap();
+    let header = LongPacketHeader::zero_rtt_for(
+        V1OrV2::V1,
+        dcid,
+        scid,
+        PacketNumberLength::One,
+        payload_len,
+    );
+    let mut wire = Vec::new();
+    write_long_packet_header(&mut wire, header);
+    wire.push(0x00); // pn
+    wire.extend_from_slice(&[0xaa; 20]);
+    wire
+}
+
+#[test]
+fn first_flight_discards_v2_initial_sealed_with_v1_keys() {
+    reset_test_env();
+    let clock = tls_clock();
+    let dcid = cid(&CLIENT_DCID);
+    let scid = cid(&CLIENT_CID);
+    let client_link = link();
+    let server_link = link();
+    let (client_routing, client_receiver) = Routing::new(&[scid]);
+    let (server_routing, mut server_receiver) = Routing::new(&[dcid]);
+
+    let capacities =
+        CryptoReceiveCapacities::server(MessageLimits::default(), false, 16 * 1024 + 4, 4096)
+            .unwrap();
+    let mut state = FirstFlightReadState::<ServerChoices, V1OrV2>::new_for(
+        V1OrV2::V1,
+        &AwsLcBackend,
+        &dcid,
+        &capacities,
+        MaxAckRanges::DEFAULT,
+        16,
+        64 << 10,
+    );
+    state.keep_layout();
+
+    // 1) Standalone forged datagram: V2 long header + V1 Initial keys -> rejected in `of_attempt`.
+    let forged = build_forged_v2_header_v1_keys_initial(
+        dcid,
+        scid,
+        0,
+        &[0xde, 0xad, 0xbe, 0xef],
+        MIN_DATAGRAM_SIZE,
+    );
+    server_routing.deliver(Bytes::from(forged), &server_link);
+    let poll = poll_now(read_first_flight_for::<
+        ServerChoices,
+        CompatibleProtocol,
+        _,
+        _,
+        _,
+        _,
+        V1OrV2,
+        V1OrV2Recognizer,
+    >(
+        &mut state,
+        V1OrV2Recognizer,
+        Vec::new(),
+        &mut server_receiver,
+        MessageLimits::default(),
+    ));
+    assert!(matches!(poll, Poll::Pending));
+    assert_eq!(state.received_bytes(), 0);
+    assert!(state.first_client_hello().is_none());
+    assert!(state.layout().unwrap().datagrams().is_empty());
+
+    // 2) Coalesced datagram: V1 0-RTT first packet passes `of_attempt`, followed by forged V2
+    //    Initial sealed with V1 keys -> `receive_initial` discards the V2 Initial without
+    //    polluting CRYPTO offset 0 or packet numbers.
+    let mut coalesced = build_dummy_v1_zero_rtt_packet(dcid, scid);
+    let forged_tail = build_forged_v2_header_v1_keys_initial(
+        dcid,
+        scid,
+        0,
+        &[0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa],
+        MIN_DATAGRAM_SIZE.saturating_sub(coalesced.len()),
+    );
+    coalesced.extend_from_slice(&forged_tail);
+    assert!(coalesced.len() >= MIN_DATAGRAM_SIZE);
+    server_routing.deliver(Bytes::from(coalesced), &server_link);
+
+    // Follow with a genuine V1 ClientHello from a CompatibleV1V2 client.
+    let c_base = client_base_args::<ClientChoices, CompatibleProtocol, V1OrV2>(
+        client_engine(&clock),
+        client_receiver,
+        &client_routing,
+    );
+    let c_args = CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V2, V1OrV2::V1]).unwrap();
+    let client_driver =
+        <CompatibleHost as NativeComposition<ClientChoices, CompatibleProtocol>>::connection(
+            common::test_common::TestClock,
+            nitori_hetero::list![VnConnectionArgs::client(c_base, c_args)],
+            SoleLogicalPath,
+            common::test_common::TestLink(client_link.clone()),
+        );
+    let mut client = Endpoint::new(client_driver, client_routing, client_link);
+    let first_flight = client.poll_outbound();
+    assert!(!first_flight.is_empty());
+    for d in first_flight {
+        server_routing.deliver(d, &server_link);
+    }
+
+    let poll = poll_now(read_first_flight_for::<
+        ServerChoices,
+        CompatibleProtocol,
+        _,
+        _,
+        _,
+        _,
+        V1OrV2,
+        V1OrV2Recognizer,
+    >(
+        &mut state,
+        V1OrV2Recognizer,
+        Vec::new(),
+        &mut server_receiver,
+        MessageLimits::default(),
+    ));
+    assert!(matches!(poll, Poll::Ready(Ok(()))));
+    assert!(state.first_client_hello().is_some());
+}
+
+#[test]
+fn client_locks_negotiated_initial_keys_after_server_hello_against_forged_v2_initial() {
+    reset_test_env();
+    let clock = tls_clock();
+    let client_link = link();
+    let server_link = link();
+    let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
+    let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+
+    let c_base = client_base_args::<ClientChoices, CompatibleProtocol, V1OrV2>(
+        client_engine(&clock),
+        client_receiver,
+        &client_routing,
+    );
+    let c_args = CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V2, V1OrV2::V1]).unwrap();
+    let client_driver =
+        <CompatibleHost as NativeComposition<ClientChoices, CompatibleProtocol>>::connection(
+            common::test_common::TestClock,
+            nitori_hetero::list![VnConnectionArgs::client(c_base, c_args)],
+            SoleLogicalPath,
+            common::test_common::TestLink(client_link.clone()),
+        );
+    let mut client = Endpoint::new(client_driver, client_routing, client_link);
+    let first_flight = client.poll_outbound();
+    assert!(!first_flight.is_empty());
+
+    let s_base = server_base_args::<ServerChoices, CompatibleProtocol, V1OrV2>(
+        server_engine(&clock),
+        first_flight.clone(),
+        server_receiver,
+        &server_routing,
+        &server_link,
+        cid(&CLIENT_DCID),
+        None,
+    );
+    let s_args = CompatibleV1V2ServerArgs::new(vec![V1OrV2::V1]).unwrap();
+    let server_driver =
+        <CompatibleHost as NativeComposition<ServerChoices, CompatibleProtocol>>::connection(
+            common::test_common::TestClock,
+            nitori_hetero::list![VnConnectionArgs::server(s_base, V1OrV2::V1, s_args)],
+            SoleLogicalPath,
+            common::test_common::TestLink(server_link.clone()),
+        );
+    let mut server = Endpoint::new(server_driver, server_routing, server_link);
+
+    // Poll server's first flight and isolate the V1 Initial packet (ServerHello)
+    // from the coalesced Handshake packet(s) (EncryptedExtensions + Finished).
+    let mut s2c = server.poll_outbound();
+    assert!(!s2c.is_empty());
+    let first_datagram = s2c.remove(0);
+    let short_len = ConnectionIdLength::new(8).unwrap();
+    let first_packet = into_packets_with(&first_datagram[..], short_len, V1OrV2Recognizer)
+        .next()
+        .expect("server flight contains at least one packet")
+        .expect("valid server packet");
+    let initial_len = match first_packet {
+        Packet::Protected(ProtectedPacket::Initial(long, bytes)) => {
+            assert_eq!(long.version_tag(), V1OrV2::V1);
+            bytes.len()
+        }
+        other => panic!("expected V1 Initial ServerHello packet first, got {other:?}"),
+    };
+    let server_hello_only = first_datagram.slice(..initial_len);
+    let handshake_tail = first_datagram.slice(initial_len..);
+
+    // Deliver only ServerHello to client -> read_server_hello completes & locks NegotiatedInitialKeys.
+    client.deliver(server_hello_only);
+    let _ = client.poll_outbound();
+
+    let root = KeyAddress::<
+        kind::Connection<ClientChoices, CompatibleProtocol>,
+        kind::Connection<ClientChoices, CompatibleProtocol>,
+    >::here();
+    let check_client_keys = |client: &mut Endpoint<
+        <CompatibleHost as NativeComposition<ClientChoices, CompatibleProtocol>>::Composition,
+    >| {
+        client
+            .driver
+            .operate(&root, |view| {
+                let nitori_driver::nitori_hetero::list_pat![slot] = view
+                    .into_fields::<nitori_driver::nitori_hetero::List![
+                        InitialKeySlot<InitialKeysOf<AwsLcBackend, CompatibleProtocol>>,
+                    ]>();
+                (
+                    slot.active_version(),
+                    slot.0.receive_keys_for(V1OrV2::V2).is_some(),
+                )
+            })
+            .unwrap()
+            .expect("client root exists")
+    };
+    let (active, has_v2) = check_client_keys(&mut client);
+    assert_eq!(active, V1OrV2::V1);
+    assert!(
+        !has_v2,
+        "candidate V2 Initial keys must be released immediately after ServerHello"
+    );
+
+    // Inject a forged V2 Initial packet before EncryptedExtensions arrives.
+    let forged_v2 = build_sealed_initial_with_frames(
+        V1OrV2::V2,
+        cid(&CLIENT_DCID),
+        cid(&SERVER_CID),
+        0,
+        Role::Server,
+        &[0x01],
+    );
+    client.deliver(forged_v2);
+    let _ = client.poll_outbound();
+
+    let (active_after, has_v2_after) = check_client_keys(&mut client);
+    assert_eq!(active_after, V1OrV2::V1);
+    assert!(!has_v2_after);
+    assert!(close_reason_of!(client, ClientChoices, CompatibleProtocol).is_none());
+
+    // Deliver EncryptedExtensions + Finished and finish the V1 handshake normally.
+    if !handshake_tail.is_empty() {
+        client.deliver(handshake_tail);
+    }
+    for d in s2c {
+        client.deliver(d);
+    }
+    let mut c2s = first_flight;
+    let mut s2c_log = Vec::new();
+    complete_pair_with!(
+        &mut client,
+        &mut server,
+        &mut c2s,
+        &mut s2c_log,
+        ClientChoices,
+        ServerChoices,
+        CompatibleProtocol,
+        CompatibleProtocol
+    );
+    assert_eq!(
+        check_client_keys(&mut client).0,
+        V1OrV2::V1,
+        "client completed handshake on V1"
+    );
+}

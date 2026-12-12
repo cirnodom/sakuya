@@ -4,26 +4,34 @@
 #![feature(impl_trait_in_assoc_type)]
 #![recursion_limit = "1024"]
 
-use core::{num::NonZeroUsize, time::Duration};
+use core::{fmt, num::NonZeroUsize, time::Duration};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use bytes::{Bytes, BytesMut};
+use bytes::{Buf, Bytes, BytesMut};
 use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
+use nitori_driver::{driver::Driver, id::Numbered};
+use nitori_io::SplitTo;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::NativeComposition,
+    connection_driver::{NativeComposition, PartKeeps, RetainPart},
     connection_id::sequence_map::SequenceMapDestinationConnectionIdStrategyConfig,
-    send_strategy::{SendStrategyTypes, ranked::RankedSendStrategy},
+    dispatch::FrameFieldsErrorPart,
+    error::{ConnectionErrorPart, ConnectionErrorsOf, SecondConnectionErrorIndex},
+    frame_source::{FrameSourcePart, PacketKind},
+    send_strategy::{SendIntentPart, SendStrategyTypes, ranked::RankedSendStrategy},
     share::{LogicalPathKeys, SoleLogicalPath},
+    start::PartStart,
     v1::{
         self, Choices,
         advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
+        close::TransportClose,
         close_request::CloseRequestCell,
         common_choices::{CommonHostChoices, V1Choices},
         connection_ids::FirstLocalConnectionId,
         crypto::{CryptoReceiveCapacities, send::OffsetMapCryptoSendBuffer},
+        events::SharedEventsPart,
         first_flight::FirstFlight,
         handshake_done::ClientOnlyStart,
         input::{InitialPathReceiver, LogicalPathDatagramReceiver},
@@ -35,7 +43,8 @@ use sakuya_connection::{
     },
 };
 use sakuya_connection_version_negotiation::{
-    self as vn, OnlyV1, OnlyV1ClientArgs, OnlyV1ServerArgs, VnConnectionArgs,
+    self as vn, OnlyV1, OnlyV1ClientArgs, OnlyV1ServerArgs, VersionNegotiationError,
+    VnConnectionArgs,
 };
 use sakuya_datagram_routing_v1::{
     claim::{finish::ReleaseUnclaimed, queue::DatagramDeliveryQueueState},
@@ -48,13 +57,18 @@ use sakuya_test_support::common::{
     self, PendingClientEngine, PendingServerEngine, TestClock, TestLink,
 };
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::List;
+use sakuya_wire::parts::{Alternative, In, List, List0, Next, Sum0};
 use sakuya_wire_v1::{
     connection_id::{ConnectionId, NonEmptyCid, StatelessResetToken},
-    header::V1,
+    encryption_level::EncryptionLevel,
+    frame::set::{FrameKind, FrameSetPart, FrameTypeValues},
+    header::{LongHeaderVersion as _, V1},
+    parameters::{KeyedParameter, ParameterOffset, ParametersPart},
+    role::Role,
     stream_count::StreamCount,
+    transport_error::TransportErrorCode,
     transport_parameters::{
-        TransportParameters,
+        TransportParameterSpace, TransportParameters,
         integer::{
             ActiveConnectionIdLimit, InitialMaxData, InitialMaxStreamDataBidiLocal,
             InitialMaxStreamDataBidiRemote, InitialMaxStreamsBidi, MaxIdleTimeout,
@@ -318,6 +332,312 @@ fn part_only_v1_composition_compiles_and_constructs() {
             client_base,
             OnlyV1ClientArgs::default()
         )],
+        SoleLogicalPath,
+        TestLink(link_id),
+    );
+}
+
+macro_rules! define_empty_extension {
+    ($mod_name:ident, $part_driver:ident, $entry_macro:ident) => {
+        pub mod $mod_name {
+            use super::*;
+
+            #[derive(Debug, Numbered)]
+            pub struct Part;
+
+            pub use crate::$entry_macro as Part;
+
+            #[derive(Debug, PartialEq, Eq)]
+            pub struct EmptyError;
+
+            impl fmt::Display for EmptyError {
+                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("empty test extension error")
+                }
+            }
+
+            impl core::error::Error for EmptyError {}
+
+            impl TransportClose for EmptyError {
+                fn code(&self) -> TransportErrorCode {
+                    TransportErrorCode::INTERNAL_ERROR
+                }
+
+                fn frame_type(&self) -> Option<VarInt> {
+                    None
+                }
+            }
+
+            impl<T, P> PartKeeps<T, P> for Part {
+                type Kept = ();
+            }
+
+            impl<T, P, Q: nitori_driver::call::Composition> RetainPart<T, P, Q> for Part {
+                fn retain(_: &mut Driver<Q>) {}
+            }
+
+            impl<L> ConnectionErrorPart<L> for Part {
+                type ConnectionError = EmptyError;
+            }
+
+            impl<Prev: sakuya_connection::protocol::Protocol>
+                sakuya_connection::protocol::ProtocolStep<Prev> for Part
+            {
+                type Output = Prev;
+            }
+
+            impl SharedEventsPart for Part {
+                type SharedEvent = !;
+            }
+
+            impl ParametersPart<TransportParameterSpace> for Part {
+                type Parameters = List0;
+            }
+
+            impl<P: KeyedParameter<Space = TransportParameterSpace>>
+                ParameterOffset<TransportParameterSpace, P> for Part
+            {
+                type Offset = List0;
+                type LocalIndex = In<0>;
+            }
+
+            impl SendIntentPart for Part {
+                type SendIntents = Sum0;
+                type FrameSources = List0;
+
+                fn intent_item(intent: &Sum0) -> Sum0 {
+                    match *intent {}
+                }
+            }
+
+            impl<K: PacketKind> FrameSourcePart<K> for Part {
+                fn item(intent: &Sum0) -> Option<Sum0> {
+                    match *intent {}
+                }
+            }
+
+            impl<T, P> PartStart<T, P> for Part {}
+
+            #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+            pub enum EmptyFrameKind {}
+
+            impl FrameKind for EmptyFrameKind {
+                fn can_appear_in(self, _: EncryptionLevel) -> bool {
+                    match self {}
+                }
+
+                fn is_ack_eliciting(self) -> bool {
+                    match self {}
+                }
+
+                fn counts_in_flight(self) -> bool {
+                    match self {}
+                }
+
+                fn is_probing(self) -> bool {
+                    match self {}
+                }
+
+                fn receivable_by(self, _: Role) -> bool {
+                    match self {}
+                }
+            }
+
+            impl FrameSetPart for Part {
+                type Run<D> = Sum0;
+                type Kind = EmptyFrameKind;
+                type TypeValue = Sum0;
+                type FieldsError = EmptyError;
+
+                const FRAME_TYPE_VALUES: &'static FrameTypeValues = &FrameTypeValues::new(&[]);
+
+                fn type_value_of(_: VarInt) -> Option<Sum0> {
+                    None
+                }
+
+                fn kind_of(type_value: Sum0) -> EmptyFrameKind {
+                    match type_value {}
+                }
+
+                fn run_kind<D>(run: &Sum0) -> EmptyFrameKind {
+                    match *run {}
+                }
+
+                fn read_run<S: Buf + SplitTo>(
+                    _: &mut S,
+                    type_value: Sum0,
+                ) -> Result<Sum0, EmptyError> {
+                    match type_value {}
+                }
+            }
+
+            impl<L> FrameFieldsErrorPart<L> for Part {
+                fn fields_error(error: EmptyError) -> EmptyError {
+                    error
+                }
+            }
+
+            pub struct $part_driver;
+
+            impl Numbered for $part_driver {
+                type Number = <Part as Numbered>::Number;
+            }
+
+            nitori_driver::part! {
+                pub impl<L> nitori_driver::component::Part<L> for $part_driver {
+                    type Args = ();
+                    type Contributions = List![];
+                    components [];
+                }
+            }
+
+            #[allow(unused_imports, reason = "read by composition!")]
+            pub mod driver_declarations {
+                #[nitori_driver::reexport_declarations(part)]
+                pub use super::$part_driver;
+            }
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! __ext0_part_entry {
+    ([$($next:tt)+] [$($state:tt)*]) => {
+        $($next)+! { $($state)* [ext { use $crate::ext0::driver_declarations::*; } [Ext0DriverPart] [empty] []] }
+    };
+}
+#[macro_export]
+macro_rules! __ext1_part_entry {
+    ([$($next:tt)+] [$($state:tt)*]) => {
+        $($next)+! { $($state)* [ext { use $crate::ext1::driver_declarations::*; } [Ext1DriverPart] [empty] []] }
+    };
+}
+#[macro_export]
+macro_rules! __ext2_part_entry {
+    ([$($next:tt)+] [$($state:tt)*]) => {
+        $($next)+! { $($state)* [ext { use $crate::ext2::driver_declarations::*; } [Ext2DriverPart] [empty] []] }
+    };
+}
+#[macro_export]
+macro_rules! __ext3_part_entry {
+    ([$($next:tt)+] [$($state:tt)*]) => {
+        $($next)+! { $($state)* [ext { use $crate::ext3::driver_declarations::*; } [Ext3DriverPart] [empty] []] }
+    };
+}
+#[macro_export]
+macro_rules! __ext4_part_entry {
+    ([$($next:tt)+] [$($state:tt)*]) => {
+        $($next)+! { $($state)* [ext { use $crate::ext4::driver_declarations::*; } [Ext4DriverPart] [empty] []] }
+    };
+}
+#[macro_export]
+macro_rules! __ext5_part_entry {
+    ([$($next:tt)+] [$($state:tt)*]) => {
+        $($next)+! { $($state)* [ext { use $crate::ext5::driver_declarations::*; } [Ext5DriverPart] [empty] []] }
+    };
+}
+
+define_empty_extension!(ext0, Ext0DriverPart, __ext0_part_entry);
+define_empty_extension!(ext1, Ext1DriverPart, __ext1_part_entry);
+define_empty_extension!(ext2, Ext2DriverPart, __ext2_part_entry);
+define_empty_extension!(ext3, Ext3DriverPart, __ext3_part_entry);
+define_empty_extension!(ext4, Ext4DriverPart, __ext4_part_entry);
+define_empty_extension!(ext5, Ext5DriverPart, __ext5_part_entry);
+
+pub struct SixExtHost;
+
+sakuya_connection::composition!(
+    impl Send for SixExtHost: server SendServerChoices,
+    [vn::Part<OnlyV1>, ext0::Part, ext1::Part, ext2::Part, ext3::Part, ext4::Part, ext5::Part]
+);
+sakuya_connection::composition!(
+    impl Send for SixExtHost: client SendClientChoices,
+    [vn::Part<OnlyV1>, ext0::Part, ext1::Part, ext2::Part, ext3::Part, ext4::Part, ext5::Part]
+);
+
+#[test]
+fn part_only_v1_with_six_tail_extensions_compiles_and_resolves_second_error_slot() {
+    type Parts = List![
+        vn::Part<OnlyV1>,
+        ext0::Part,
+        ext1::Part,
+        ext2::Part,
+        ext3::Part,
+        ext4::Part,
+        ext5::Part,
+    ];
+
+    // With 6 trailing 1-error extensions (`Sum6`), prepending two slots moves the
+    // second slot (`VersionNegotiationError`) to `Next<In<0>>` rather than `In<1>`.
+    fn assert_second_slot_index_is_next_in0(
+        _: core::marker::PhantomData<SecondConnectionErrorIndex<Parts>>,
+    ) {
+        let _: core::marker::PhantomData<Next<In<0>>> =
+            core::marker::PhantomData::<SecondConnectionErrorIndex<Parts>>;
+    }
+    assert_second_slot_index_is_next_in0(core::marker::PhantomData);
+
+    let vn_err = VersionNegotiationError::NoCompatibleVersion {
+        original: V1.version(),
+    };
+    let sum = <<Parts as ConnectionErrorsOf>::ConnectionErrors as Alternative<
+        VersionNegotiationError,
+        SecondConnectionErrorIndex<Parts>,
+    >>::inject(vn_err.clone());
+    assert_eq!(
+        <<Parts as ConnectionErrorsOf>::ConnectionErrors as Alternative<
+            VersionNegotiationError,
+            SecondConnectionErrorIndex<Parts>,
+        >>::get(&sum),
+        Some(&vn_err)
+    );
+
+    let link_id = LinkId::new::<()>((), (), &BindingId::new());
+    let server_base = base_args::<SendServerChoices, Parts, V1>(
+        HandshakeStart::new(PendingServerEngine, MessageLimits::default()),
+        ServerOnlyStart::new(common::TestNewTokenIssuer),
+        CryptoReceiveCapacities::server(MessageLimits::default(), false, 16 * 1024 + 4, 4096)
+            .unwrap(),
+        first_local(&[0x5e, 0x5e, 0x5e, 0x5e, 0x01, 0x02, 0x03, 0x04], 0x5e),
+    );
+    let _server = <SixExtHost as NativeComposition<SendServerChoices, Parts>>::connection(
+        TestClock,
+        nitori_hetero::list![
+            VnConnectionArgs::server(server_base, V1, OnlyV1ServerArgs),
+            (),
+            (),
+            (),
+            (),
+            (),
+            ()
+        ],
+        SoleLogicalPath,
+        TestLink(link_id.clone()),
+    );
+
+    let client_base = base_args::<SendClientChoices, Parts, V1>(
+        HandshakeStart::new(PendingClientEngine, MessageLimits::default()),
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+        CryptoReceiveCapacities::client(
+            MessageLimits::default(),
+            16 * 1024 + 4,
+            64 * 1024 + 4,
+            16 * 1024 + 4,
+        )
+        .unwrap(),
+        first_local(&[0xc1, 0xc1, 0xc1, 0xc1, 0x01, 0x02, 0x03, 0x04], 0xc1),
+    );
+    let _client = <SixExtHost as NativeComposition<SendClientChoices, Parts>>::connection(
+        TestClock,
+        nitori_hetero::list![
+            VnConnectionArgs::client(client_base, OnlyV1ClientArgs::default()),
+            (),
+            (),
+            (),
+            (),
+            (),
+            ()
+        ],
         SoleLogicalPath,
         TestLink(link_id),
     );

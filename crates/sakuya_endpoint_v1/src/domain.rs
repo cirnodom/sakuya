@@ -299,6 +299,17 @@ impl<E: EndpointChoices> Domain<E> {
         self.births.fully_deployed_versions(id)
     }
 
+    /// The recognized route versions for a connection accepted or handed off
+    /// on binding `id` starting with `initial_version`.
+    pub(crate) fn initial_route_versions(
+        &self,
+        id: &BindingId,
+        initial_version: Version,
+    ) -> SmallVec<[Version; 2]> {
+        self.births
+            .initial_route_versions(Some(id), initial_version)
+    }
+
     /// Registers a route entry matching `versions` under `association`,
     /// delivering to `receiver`.
     pub(crate) fn register(

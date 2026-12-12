@@ -500,6 +500,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             let watch = watch.get_or_insert_with(GoneWatch::default);
             let link = self.link.id().clone();
             let scid = self.client_scid;
+            let expected_version = self.facts.version;
             let datagram = poll_fn(|cx| {
                 if self.late.poll_gone(watch, cx).is_ready() {
                     return Poll::Ready(None);
@@ -512,12 +513,16 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
                             Poll::Pending => return Poll::Pending,
                         }
                     };
-                    // the same attempt: the link and the client's source
-                    // connection ID of the first 0-RTT packet, on an
-                    // Initial or more 0-RTT; any other datagram is another
-                    // attempt's, and is not wanted
+                    // the same attempt: the link, the client's source
+                    // connection ID, and the version of the first 0-RTT
+                    // packet, on an Initial or more 0-RTT; any other datagram
+                    // is another attempt's, and is not wanted
                     let ours = delivery.arrival().link().id() == &link
-                        && first_packet::<E>(delivery.bytes()).map(|(scid, _)| scid) == Some(scid);
+                        && first_packet::<E>(delivery.bytes()).is_some_and(
+                            |(packet_scid, packet_version, _)| {
+                                packet_scid == scid && packet_version == expected_version
+                            },
+                        );
                     let datagram = ours.then(|| claim_copied::<E>(delivery));
                     let candidate = area.discard_front();
                     // the candidate goes outside the receive area: dropping
@@ -537,7 +542,9 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
                 });
             };
             let quota = self.domain.births.accounts().incoming();
-            if first_packet::<E>(datagram.payload().as_ref()).is_some_and(|(_, initial)| !initial) {
+            if first_packet::<E>(datagram.payload().as_ref())
+                .is_some_and(|(_, _, initial)| !initial)
+            {
                 // More of the client's 0-RTT, before its Initial.
                 if self.flight.can_take_before_initial() {
                     if let Some(charge) = quota.charge(datagram.payload().len()) {
@@ -750,6 +757,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
                 }
             })
             .collect();
+        let versions = domain.initial_route_versions(&client.binding, facts.version);
         Ok(PassthroughHandoff {
             link,
             version: facts.version,
@@ -758,13 +766,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             client_hello,
             layout,
             zero_rtt,
-            receiver: PassthroughReceiver::new(
-                domain,
-                receiver,
-                client,
-                client_scid,
-                facts.version,
-            ),
+            receiver: PassthroughReceiver::new(domain, receiver, client, client_scid, versions),
         })
     }
 
@@ -1490,14 +1492,14 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> fmt::Debug for IncomingStrea
     }
 }
 
-/// The source connection ID of the first packet of the datagram `bytes`
-/// when it is an Initial or 0-RTT packet recognized by `E::VersionRecognizer`,
-/// and whether it is an Initial.
-fn first_packet<E: EndpointChoices>(bytes: &[u8]) -> Option<(ConnectionId, bool)> {
+/// The source connection ID and wire version of the first packet of the
+/// datagram `bytes` when it is an Initial or 0-RTT packet recognized by
+/// `E::VersionRecognizer`, and whether it is an Initial.
+fn first_packet<E: EndpointChoices>(bytes: &[u8]) -> Option<(ConnectionId, Version, bool)> {
     let identity = read_long_header_identity_for(bytes, &E::VersionRecognizer::default())?;
     match identity.packet_type() {
-        LongPacketType::Initial => Some((identity.scid(), true)),
-        LongPacketType::ZeroRtt => Some((identity.scid(), false)),
+        LongPacketType::Initial => Some((identity.scid(), identity.version(), true)),
+        LongPacketType::ZeroRtt => Some((identity.scid(), identity.version(), false)),
         LongPacketType::Handshake | LongPacketType::Retry => None,
     }
 }

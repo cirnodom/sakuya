@@ -16,9 +16,13 @@ use kasen_handshake::{
 };
 use nitori_call::LentAccess;
 use nitori_driver::call::{CallFamily, Composition, LoanHost, LoanNeeds};
+use nitori_hetero::list::NonEmpty;
 use sakuya_connection::{
     clock::InstantOf,
-    error::{ConnectionErrorOf, ConnectionErrorsOf, TransportParameterValueErrorsOf},
+    error::{
+        ConnectionErrorOf, ConnectionErrorsIn, ConnectionErrorsOf, SecondConnectionErrorIndex,
+        SumErrorSlotShift, TransportParameterValueErrorsOf,
+    },
     kind,
     part::BasePartIndex,
     protocol::{Empty, OneRttKeyOf, Protocol, ProtocolFold, ProtocolList, VersionOf},
@@ -52,7 +56,7 @@ use sakuya_connection::{
 };
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_stream_v1::connection::CloseReason;
-use sakuya_wire::parts::{Alternative, In, Lookup};
+use sakuya_wire::parts::{Alternative, Lookup};
 use sakuya_wire_v1::{
     header::LongHeaderVersion as _,
     role::Role,
@@ -81,6 +85,7 @@ where
     VS: VersionSuite,
     VS::Version: VersionProtection<T::Crypto>,
     P: ProtocolList
+        + NonEmpty<Tail: ConnectionErrorsIn<P, ConnectionErrors: SumErrorSlotShift>>
         + LogicalPathKeys
         + ConnectionErrorsOf
         + BaseConnectionStart<T, P>
@@ -89,8 +94,8 @@ where
     P: ProtocolFold<Empty, Output: Protocol<Version = VnVersionSpec<VS>>>,
     VersionOf<P>: VersionProtection<T::Crypto>,
     ConnectionErrorOf<P>: 'static,
-    <P as ConnectionErrorsOf>::ConnectionErrors:
-        Alternative<V1ConnectionErrorOf<P>, BasePartIndex> + Alternative<VS::Error, In<1>>,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, BasePartIndex>
+        + Alternative<VS::Error, SecondConnectionErrorIndex<P>>,
     TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, Ja>
         + Lookup<Option<OriginalDestinationConnectionId>, Jo>
         + Lookup<Option<RetrySourceConnectionId>, Jr>
@@ -210,6 +215,7 @@ pub async fn vn_client_handshake<W, T, P, VS, Check, Iu, Ia, Ja, Jo, Jr, Iv>(
             >,
         >,
     P: ProtocolList
+        + NonEmpty<Tail: ConnectionErrorsIn<P, ConnectionErrors: SumErrorSlotShift>>
         + LogicalPathKeys
         + ConnectionErrorsOf
         + BaseConnectionStart<T, P>
@@ -227,8 +233,8 @@ pub async fn vn_client_handshake<W, T, P, VS, Check, Iu, Ia, Ja, Jo, Jr, Iv>(
     Jr: 'static,
     Iv: 'static,
     ConnectionErrorOf<P>: 'static,
-    <P as ConnectionErrorsOf>::ConnectionErrors:
-        Alternative<V1ConnectionErrorOf<P>, BasePartIndex> + Alternative<VS::Error, In<1>>,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, BasePartIndex>
+        + Alternative<VS::Error, SecondConnectionErrorIndex<P>>,
     TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, Ja>
         + Lookup<Option<OriginalDestinationConnectionId>, Jo>
         + Lookup<Option<RetrySourceConnectionId>, Jr>
@@ -278,7 +284,12 @@ pub async fn vn_client_handshake<W, T, P, VS, Check, Iu, Ia, Ja, Jo, Jr, Iv>(
         };
         let aead = read.aead;
         host.with(|mut driver| {
-            install_handshake::<T, P>(driver.needs(), aead, &read.secrets);
+            let phases = driver.needs();
+            phases.with_initial_keys_mut(|fields| {
+                let negotiated = fields.keys.active_version();
+                fields.keys.0.lock_negotiated(negotiated);
+            });
+            install_handshake::<T, P>(phases, aead, &read.secrets);
         });
 
         let (ee, state) = Box::pin(Tls::<T>::read_encrypted_extensions(
@@ -349,6 +360,7 @@ where
             >,
         >,
     P: ProtocolList
+        + NonEmpty<Tail: ConnectionErrorsIn<P, ConnectionErrors: SumErrorSlotShift>>
         + LogicalPathKeys
         + ConnectionErrorsOf
         + BaseConnectionStart<T, P>
@@ -367,8 +379,8 @@ where
     Jr: 'static,
     Iv: 'static,
     ConnectionErrorOf<P>: 'static,
-    <P as ConnectionErrorsOf>::ConnectionErrors:
-        Alternative<V1ConnectionErrorOf<P>, BasePartIndex> + Alternative<VS::Error, In<1>>,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, BasePartIndex>
+        + Alternative<VS::Error, SecondConnectionErrorIndex<P>>,
     TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, Ja>
         + Lookup<Option<OriginalDestinationConnectionId>, Jo>
         + Lookup<Option<RetrySourceConnectionId>, Jr>

@@ -23,6 +23,7 @@ use sakuya_link::{Link as _, LinkId};
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::connection_id::{ConnectionId, NonEmptyCid};
 use sakuya_wire_v1::header::codec::read_long_header_identity_for;
+use smallvec::SmallVec;
 
 use crate::{
     choices::{
@@ -98,12 +99,12 @@ impl<E: EndpointChoices> PassthroughReceiver<E> {
         receiver: ConnectionDatagramReceiver<E>,
         client: LinkIdOf<E>,
         client_scid: ConnectionId,
-        version: Version,
+        versions: SmallVec<[Version; 2]>,
     ) -> Self {
         let registrar = PassthroughRegistrar {
             domain,
             poster: receiver.poster(),
-            version,
+            versions,
             registrations: SynchronizationOf::<E>::share(Some(Vec::new())),
         };
         Self {
@@ -186,7 +187,7 @@ impl<E: EndpointChoices> fmt::Debug for PassthroughReceiver<E> {
 pub struct PassthroughRegistrar<E: EndpointChoices> {
     domain: Arc<Domain<E>>,
     poster: ReceivePosterOf<E>,
-    version: Version,
+    versions: SmallVec<[Version; 2]>,
     /// The registrations, `None` once the receiver was dropped, in the
     /// wrapper the host chose.
     registrations: SharedStateOf<E, Option<Vec<RegistrationOf<E>>>>,
@@ -204,7 +205,7 @@ impl<E: EndpointChoices> PassthroughRegistrar<E> {
                 registrations.push(self.domain.register_posting(
                     MatchAssociation::LocalCid(cid),
                     self.poster.clone(),
-                    [self.version],
+                    self.versions.iter().copied(),
                 ));
             }
         });
@@ -216,7 +217,7 @@ impl<E: EndpointChoices> Clone for PassthroughRegistrar<E> {
         Self {
             domain: Arc::clone(&self.domain),
             poster: self.poster.clone(),
-            version: self.version,
+            versions: self.versions.clone(),
             registrations: self.registrations.clone(),
         }
     }

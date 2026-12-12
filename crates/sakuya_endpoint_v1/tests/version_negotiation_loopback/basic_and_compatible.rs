@@ -54,7 +54,7 @@ fn only_v2_server_and_client_handshake_and_exchange_streams_over_udp() {
         )
         .unwrap();
         let (client, client_handle, client_reflow, client_driver) =
-            spawn_client::<ClientOnlyV2>(c_cfg);
+            spawn_client::<UdpV2, ClientOnlyV2>(c_cfg);
 
         let outgoing = within(
             "client takes link",
@@ -153,7 +153,7 @@ fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
         )
         .unwrap();
         let (client, client_handle, client_reflow, client_driver) =
-            spawn_client::<ClientPureV1>(c_cfg);
+            spawn_client::<UdpV1, ClientPureV1>(c_cfg);
 
         let outgoing = within(
             "connect pure v1 -> OnlyV1",
@@ -217,7 +217,7 @@ fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
         )
         .unwrap();
         let (client2, client2_handle, client2_reflow, client2_driver) =
-            spawn_client::<ClientOnlyV1>(c2_cfg);
+            spawn_client::<UdpV1, ClientOnlyV1>(c2_cfg);
 
         let outgoing2 = within(
             "connect OnlyV1 -> pure v1",
@@ -330,7 +330,7 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
         )
         .unwrap();
         let (client, client_handle, client_reflow, client_driver) =
-            spawn_client::<ClientCompat>(c_cfg);
+            spawn_client::<UdpV1V2, ClientCompat>(c_cfg);
 
         // Connection 1 -> Binding 1 (override).
         let c1_log = ObservedEventsLog::new_handle();
@@ -492,7 +492,7 @@ fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
         )
         .unwrap();
         let (client, client_handle, client_reflow, client_driver) =
-            spawn_client::<ClientCompat>(c_cfg);
+            spawn_client::<UdpV1V2, ClientCompat>(c_cfg);
 
         let outgoing = within(
             "connect v2 -> v1",

@@ -46,7 +46,7 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
         )
         .unwrap();
         let (client, client_handle, client_reflow, client_driver) =
-            spawn_client::<ClientCompat>(c_cfg);
+            spawn_client::<UdpV1V2, ClientCompat>(c_cfg);
         let target = ServerTarget::from_host_name("example.com").unwrap();
 
         // 1) Client sends V1 Initial to OnlyV2 server -> VN response -> CloseReason::VersionNegotiation.

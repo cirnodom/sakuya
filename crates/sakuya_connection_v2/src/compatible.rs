@@ -241,20 +241,19 @@ pub fn validate_compatible_client(
             chosen,
         });
     }
-    if args.reacted_to_vn {
-        match select_vn_version(&args.acceptable, vi.available_versions()) {
-            Some(expected) if expected == negotiated => {}
-            Some(expected) => {
-                return Err(VersionNegotiationError::VersionNegotiationDowngrade {
-                    negotiated: negotiated.version(),
-                    expected: expected.version(),
-                });
-            }
-            None => {
-                return Err(VersionNegotiationError::DowngradeCheckNoSelectedVersion {
-                    negotiated: negotiated.version(),
-                });
-            }
+    if args.reacted_to_vn
+        && let Some(expected) = select_vn_version(&args.acceptable, vi.available_versions())
+        && expected != original
+        && expected != negotiated
+    {
+        let rank = |version: V1OrV2| args.acceptable.iter().position(|&v| v == version);
+        if let (Some(expected_rank), Some(original_rank)) = (rank(expected), rank(original))
+            && expected_rank < original_rank
+        {
+            return Err(VersionNegotiationError::VersionNegotiationDowngrade {
+                negotiated: negotiated.version(),
+                expected: expected.version(),
+            });
         }
     }
     Ok(())
@@ -465,20 +464,46 @@ mod tests {
             VersionNegotiationError::VersionNegotiationDowngrade { .. }
         ));
 
-        // Server omits negotiated version from available_versions after VN reaction -> RFC 9368 §4.
-        let empty_server_vi = VersionInformation::new(V1OrV2::V1.version(), vec![]).unwrap();
-        let err = CompatibleV1V2::validate_client(
-            &downgraded_client,
-            V1OrV2::V1,
-            V1OrV2::V1,
+        // Phased rollout / decommissioning: client reacted to VN to V2 (`acceptable=[V2, V1]`),
+        // server reports `available=[V1]` or `[]` while choosing V2 -> allowed (no downgrade).
+        let v2_vn_client = CompatibleV1V2ClientArgs::new(V1OrV2::V2, vec![V1OrV2::V2, V1OrV2::V1])
+            .unwrap()
+            .with_reacted_to_vn(true)
+            .with_previous_vn_versions(vec![V1OrV2::V2.version(), V1OrV2::V1.version()]);
+        let rollout_server_vi =
+            VersionInformation::new(V1OrV2::V2.version(), vec![V1OrV2::V1.version()]).unwrap();
+        CompatibleV1V2::validate_client(
+            &v2_vn_client,
+            V1OrV2::V2,
+            V1OrV2::V2,
+            Some(&rollout_server_vi),
+        )
+        .unwrap();
+
+        let empty_server_vi = VersionInformation::new(V1OrV2::V2.version(), vec![]).unwrap();
+        CompatibleV1V2::validate_client(
+            &v2_vn_client,
+            V1OrV2::V2,
+            V1OrV2::V2,
             Some(&empty_server_vi),
         )
-        .unwrap_err();
-        assert_eq!(err.code(), VERSION_NEGOTIATION_ERROR);
-        assert!(matches!(
-            err,
-            VersionNegotiationError::DowngradeCheckNoSelectedVersion { .. }
-        ));
+        .unwrap();
+
+        // VN + server preference compatible reselection: client (`acceptable=[V2, V1]`,
+        // `original=V2`) receives server preference `available=[V1, V2]` and server
+        // compatibly negotiates `V1` -> allowed (RFC 9368 §4).
+        let reselected_server_vi = VersionInformation::new(
+            V1OrV2::V1.version(),
+            vec![V1OrV2::V1.version(), V1OrV2::V2.version()],
+        )
+        .unwrap();
+        CompatibleV1V2::validate_client(
+            &v2_vn_client,
+            V1OrV2::V2,
+            V1OrV2::V1,
+            Some(&reselected_server_vi),
+        )
+        .unwrap();
 
         // Legitimate VN reaction to V2 with server supporting [V2, V1].
         let valid_vn_client =

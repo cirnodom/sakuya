@@ -696,8 +696,13 @@ where
             // invariant: the records taken out are not all read, or were
             // just taken out of a ready receive area, which holds one
             let delivery = taken.front().expect("a record taken out is there");
+            let expected_version = match state.keys.as_ref() {
+                Some(InitialKeys::Live(keys)) => keys.receive.version(),
+                _ => unreachable!("the Initial keys are live until the connection is made"),
+            };
             let ours = of_attempt::<T, _>(
                 &state.attempt,
+                expected_version,
                 delivery.bytes(),
                 delivery.arrival().link(),
                 &recognizer,
@@ -765,13 +770,23 @@ where
     V: VersionProtection<T::Crypto>,
     R: VersionRecognizer<Version = V> + Copy,
 {
-    if !of_attempt::<T, _>(&state.attempt, bytes, arrival.link(), &recognizer) {
+    let expected_version = match state.keys.as_ref() {
+        Some(InitialKeys::Live(keys)) => keys.receive.version(),
+        _ => unreachable!("the Initial keys are live until the connection is made"),
+    };
+    if !of_attempt::<T, _>(
+        &state.attempt,
+        expected_version,
+        bytes,
+        arrival.link(),
+        &recognizer,
+    ) {
         return Ok(());
     }
     if state.attempt.is_none() {
         // invariant: `of_attempt` holds only for a first packet with a
         // Source Connection ID to read
-        let scid = first_packet_scid(bytes, &recognizer)
+        let scid = first_packet_scid(bytes, &recognizer, expected_version)
             .expect("a datagram of the attempt has a Source Connection ID");
         state.attempt = Some((arrival.link().id().clone(), scid));
     }
@@ -835,16 +850,17 @@ where
 }
 
 /// Whether the datagram `bytes`, arrived over `link`, belongs to `attempt`:
-/// its first packet is a recognized Initial or 0-RTT packet, over the
-/// attempt's link and from its Source Connection ID, or of any link and
+/// its first packet is a recognized Initial or 0-RTT packet of `expected_version`,
+/// over the attempt's link and from its Source Connection ID, or of any link and
 /// Source Connection ID before the first datagram was read.
 fn of_attempt<T: Choices, R: VersionRecognizer>(
     attempt: &Option<(LinkIdOf<T>, ConnectionId)>,
+    expected_version: R::Version,
     bytes: &[u8],
     link: &T::Link,
     recognizer: &R,
 ) -> bool {
-    let Some(scid) = first_packet_scid(bytes, recognizer) else {
+    let Some(scid) = first_packet_scid(bytes, recognizer, expected_version) else {
         return false;
     };
     match attempt {
@@ -854,13 +870,18 @@ fn of_attempt<T: Choices, R: VersionRecognizer>(
 }
 
 /// The Source Connection ID of the first packet of a datagram, `bytes`,
-/// when that is a recognized Initial or 0-RTT packet.
-fn first_packet_scid<R: VersionRecognizer>(bytes: &[u8], recognizer: &R) -> Option<ConnectionId> {
+/// when that is a recognized Initial or 0-RTT packet of `expected_version`.
+fn first_packet_scid<R: VersionRecognizer>(
+    bytes: &[u8],
+    recognizer: &R,
+    expected_version: R::Version,
+) -> Option<ConnectionId> {
     let identity = read_long_header_identity_for(bytes, recognizer)?;
-    matches!(
-        identity.packet_type(),
-        LongPacketType::Initial | LongPacketType::ZeroRtt
-    )
+    (identity.version_tag() == expected_version
+        && matches!(
+            identity.packet_type(),
+            LongPacketType::Initial | LongPacketType::ZeroRtt
+        ))
     .then_some(identity.scid())
 }
 
@@ -898,6 +919,9 @@ where
     let ProtectedPacket::Initial(long, _) = &packet else {
         unreachable!("only Initial packets are received here")
     };
+    if long.version_tag() != keys.receive.version() {
+        return Ok(());
+    }
     let scid = *long.scid();
     let token = match long.fields() {
         TypeFields::Initial { token, .. } => token.clone(),
