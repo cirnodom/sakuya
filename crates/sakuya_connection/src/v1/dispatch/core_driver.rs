@@ -90,7 +90,8 @@ pub fn close_from_peer<T, P>(
 pub fn receive_new_token<T: Choices>(
     own: &mut <<T as V1Choices>::Side as Side>::Own,
     frame: NewTokenFrame<&[u8]>,
+    version: sakuya_wire::version::Version,
 ) {
     // the token outlives the packet: copied
-    <T::Side as Side>::on_new_token(own, Bytes::copy_from_slice(frame.into_token()));
+    <T::Side as Side>::on_new_token(own, Bytes::copy_from_slice(frame.into_token()), version);
 }

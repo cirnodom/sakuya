@@ -16,45 +16,48 @@ use bytes::Bytes;
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_packet_protection_v1::backend::AEAD_TAG_LEN;
 use sakuya_var_int::{VarInt, VarIntWidth};
+use sakuya_wire::version::Version;
 
 /// What a server connection takes the tokens of its NEW_TOKEN frames from,
 /// for links whose peers are `Peer`.
 pub trait ConnectionNewTokenIssuer<Peer> {
-    /// A token bound to `peer`, for a NEW_TOKEN frame sent to it; `None`
-    /// when no token can be bound to `peer`, or none could be made, as
-    /// when the random source fails. No frame is sent then.
-    fn issue(&self, peer: &Peer) -> Option<Bytes>;
+    /// A token bound to `peer` and the connection's negotiated `version`, for
+    /// a NEW_TOKEN frame sent to it; `None` when no token can be bound to
+    /// `peer`, or none could be made, as when the random source fails. No
+    /// frame is sent then.
+    fn issue(&self, peer: &Peer, version: Version) -> Option<Bytes>;
 }
 
 /// Issues no token: a server that gives its clients no continuity across
 /// connections uses it.
 impl<Peer> ConnectionNewTokenIssuer<Peer> for () {
-    fn issue(&self, _: &Peer) -> Option<Bytes> {
+    fn issue(&self, _: &Peer, _: Version) -> Option<Bytes> {
         None
     }
 }
 
 impl<Peer, S: ConnectionNewTokenIssuer<Peer> + ?Sized> ConnectionNewTokenIssuer<Peer> for &S {
-    fn issue(&self, peer: &Peer) -> Option<Bytes> {
-        (**self).issue(peer)
+    fn issue(&self, peer: &Peer, version: Version) -> Option<Bytes> {
+        (**self).issue(peer, version)
     }
 }
 
 /// Where a client connection puts the tokens its server gives it.
 pub trait AddressTokenSink {
-    /// Keep `token`, which the server of this connection gave.
-    fn keep(&self, token: Bytes);
+    /// Keep `token`, which the server of this connection gave under the
+    /// negotiated `version`.
+    fn keep(&self, token: Bytes, version: Version);
 }
 
 /// Keeps nothing: a client that wants no continuity with its servers
 /// across connections uses it (RFC 9000 §8.1.3).
 impl AddressTokenSink for () {
-    fn keep(&self, _: Bytes) {}
+    fn keep(&self, _: Bytes, _: Version) {}
 }
 
 impl<S: AddressTokenSink + ?Sized> AddressTokenSink for &S {
-    fn keep(&self, token: Bytes) {
-        (**self).keep(token);
+    fn keep(&self, token: Bytes, version: Version) {
+        (**self).keep(token, version);
     }
 }
 

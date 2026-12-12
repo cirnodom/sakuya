@@ -13,13 +13,17 @@
 use core::fmt;
 
 use nitori_hetero::list::Lookup;
-use sakuya_connection::v1::{
-    self as connection,
-    crypto::{CryptoCapacityError, CryptoReceiveCapacities},
+use sakuya_connection::{
+    protocol::{ProtocolList, VersionOf},
+    v1::{
+        self as connection,
+        crypto::{CryptoCapacityError, CryptoReceiveCapacities},
+    },
 };
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::loss::{GranularityBelowClockError, LossThresholds};
 use sakuya_wire::version::Version;
-use sakuya_wire_v1::header::{VERSION, is_reserved_version};
+use sakuya_wire_v1::header::{VERSION, VersionRecognizer, is_reserved_version};
 use snafu::{ResultExt as _, Snafu, ensure};
 
 use crate::{
@@ -95,6 +99,8 @@ pub struct ServerConnectionConfig<T, L, H>
 where
     T: connection::Choices,
     L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+    ConnectionPartsOf<L>: ProtocolList,
+    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
 {
     handshake: H,
     crypto_receive: ServerCryptoReceiveCapacities,
@@ -115,6 +121,8 @@ impl<T, L, H> ServerConnectionConfig<T, L, H>
 where
     T: connection::Choices,
     L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+    ConnectionPartsOf<L>: ProtocolList,
+    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
     H: ServerHandshakeConfig,
 {
     /// The connection configuration with the given handshake, CRYPTO
@@ -186,6 +194,8 @@ impl<T, L, H> ServerConnectionConfig<T, L, H>
 where
     T: connection::Choices,
     L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+    ConnectionPartsOf<L>: ProtocolList,
+    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
 {
     /// The thresholds of loss detection.
     pub fn loss_thresholds(&self) -> &LossThresholds {
@@ -229,6 +239,8 @@ impl<T, L, H: Clone> Clone for ServerConnectionConfig<T, L, H>
 where
     T: connection::Choices,
     L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+    ConnectionPartsOf<L>: ProtocolList,
+    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
 {
     fn clone(&self) -> Self {
         Self {
@@ -246,6 +258,8 @@ impl<T, L, H> fmt::Debug for ServerConnectionConfig<T, L, H>
 where
     T: connection::Choices,
     L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+    ConnectionPartsOf<L>: ProtocolList,
+    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerConnectionConfig")
@@ -267,6 +281,8 @@ pub struct ServerConfig<T, L, H, Tk, Rp>
 where
     T: connection::Choices,
     L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+    ConnectionPartsOf<L>: ProtocolList,
+    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
 {
     /// The configuration each incoming connection starts with.
     pub connection: ServerConnectionConfig<T, L, H>,
@@ -284,6 +300,10 @@ where
     /// it is sent on declares its own. Takes effect when the endpoint is
     /// made.
     pub offered_versions: Vec<Version>,
+    /// All QUIC versions known to be fully deployed by this server
+    /// ([RFC 9368 §4]), unless the binding declares its own. When `None`,
+    /// falls back to `offered_versions`.
+    pub fully_deployed_versions: Option<Vec<Version>>,
     /// How many bytes the receive area of a connection's datagram receiver
     /// allocates at most, for the datagrams delivered to it until the
     /// connection takes them; one that does not fit is dropped. Zero takes
@@ -300,6 +320,8 @@ impl<T, L, H, Tk, Rp> ServerConfig<T, L, H, Tk, Rp>
 where
     T: connection::Choices,
     L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+    ConnectionPartsOf<L>: ProtocolList,
+    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
     H: ServerHandshakeConfig,
 {
     /// The configuration with the given handshake, CRYPTO capacities, loss
@@ -330,6 +352,8 @@ impl<T, L, H, Tk, Rp> ServerConfig<T, L, H, Tk, Rp>
 where
     T: connection::Choices,
     L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+    ConnectionPartsOf<L>: ProtocolList,
+    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
 {
     /// The configuration from an already checked [`ServerConnectionConfig`],
     /// tokens and Retry policy; the default quotas, the versions the endpoint
@@ -345,6 +369,7 @@ where
             tokens,
             retry_policy,
             offered_versions: vec![VERSION],
+            fully_deployed_versions: None,
             receive_queue_byte_capacity: DEFAULT_RECEIVE_QUEUE_BYTE_CAPACITY,
         }
     }
@@ -354,6 +379,8 @@ impl<T, L, H: Clone, Tk: Clone, Rp: Clone> Clone for ServerConfig<T, L, H, Tk, R
 where
     T: connection::Choices,
     L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+    ConnectionPartsOf<L>: ProtocolList,
+    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
 {
     fn clone(&self) -> Self {
         Self {
@@ -362,6 +389,7 @@ where
             tokens: self.tokens.clone(),
             retry_policy: self.retry_policy.clone(),
             offered_versions: self.offered_versions.clone(),
+            fully_deployed_versions: self.fully_deployed_versions.clone(),
             receive_queue_byte_capacity: self.receive_queue_byte_capacity,
         }
     }
@@ -371,12 +399,15 @@ impl<T, L, H, Tk, Rp> fmt::Debug for ServerConfig<T, L, H, Tk, Rp>
 where
     T: connection::Choices,
     L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+    ConnectionPartsOf<L>: ProtocolList,
+    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerConfig")
             .field("connection", &self.connection)
             .field("quotas", &self.quotas)
             .field("offered_versions", &self.offered_versions)
+            .field("fully_deployed_versions", &self.fully_deployed_versions)
             .field(
                 "receive_queue_byte_capacity",
                 &self.receive_queue_byte_capacity,
@@ -395,6 +426,8 @@ pub struct ClientConfig<T, L, H, St, Rp>
 where
     T: connection::Choices,
     L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+    ConnectionPartsOf<L>: ProtocolList,
+    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
 {
     handshake: H,
     crypto_receive: ClientCryptoReceiveCapacities,
@@ -421,6 +454,8 @@ impl<T, L, H, St, Rp> ClientConfig<T, L, H, St, Rp>
 where
     T: connection::Choices,
     L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+    ConnectionPartsOf<L>: ProtocolList,
+    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
     H: ClientHandshakeConfig,
 {
     /// The configuration with the given handshake, CRYPTO capacities, loss
@@ -496,6 +531,8 @@ impl<T, L, H, St, Rp> ClientConfig<T, L, H, St, Rp>
 where
     T: connection::Choices,
     L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+    ConnectionPartsOf<L>: ProtocolList,
+    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
 {
     /// The thresholds of loss detection.
     pub fn loss_thresholds(&self) -> &LossThresholds {
@@ -531,6 +568,8 @@ impl<T, L, H: Clone, St: Clone, Rp: Clone> Clone for ClientConfig<T, L, H, St, R
 where
     T: connection::Choices,
     L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+    ConnectionPartsOf<L>: ProtocolList,
+    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
 {
     fn clone(&self) -> Self {
         Self {
@@ -550,6 +589,8 @@ impl<T, L, H, St, Rp> fmt::Debug for ClientConfig<T, L, H, St, Rp>
 where
     T: connection::Choices,
     L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+    ConnectionPartsOf<L>: ProtocolList,
+    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClientConfig")
@@ -622,11 +663,33 @@ pub(crate) fn thresholds_against_clock(
 }
 
 /// Checks the versions a server offers in Version Negotiation packets:
-/// versions routing supports, and no reserved version.
-pub(crate) fn check_offered_versions(versions: &[Version]) -> Result<(), OfferedVersionsError> {
+/// versions `recognizer` accepts, and no reserved version.
+pub(crate) fn check_offered_versions<R: VersionRecognizer>(
+    recognizer: &R,
+    versions: &[Version],
+) -> Result<(), OfferedVersionsError> {
     for &version in versions {
         ensure!(!is_reserved_version(version), ReservedSnafu { version });
-        ensure!(version == VERSION, UnsupportedSnafu { version });
+        ensure!(
+            recognizer.recognize(version).is_some(),
+            UnsupportedSnafu { version }
+        );
+    }
+    Ok(())
+}
+
+/// Checks `fully_deployed_versions`: rejects `Version::NEGOTIATION` and
+/// reserved versions (`0x?a?a?a?a`), without requiring versions to be
+/// recognized by the local endpoint.
+pub(crate) fn check_fully_deployed_versions(
+    versions: &[Version],
+) -> Result<(), FullyDeployedVersionsError> {
+    for &version in versions {
+        ensure!(version != Version::NEGOTIATION, DeployedNegotiationSnafu);
+        ensure!(
+            !is_reserved_version(version),
+            DeployedReservedSnafu { version }
+        );
     }
     Ok(())
 }
@@ -651,6 +714,12 @@ pub enum InvalidEndpointConfigError {
         /// Which version does not belong.
         source: OfferedVersionsError,
     },
+    /// The fully deployed versions configured for the server.
+    #[snafu(display("fully deployed versions"))]
+    FullyDeployedVersions {
+        /// Which version does not belong.
+        source: FullyDeployedVersionsError,
+    },
     /// The capacity of a level of CRYPTO data is below what the handshake's
     /// limits need.
     #[snafu(display("CRYPTO receive capacity of the {role:?} role"))]
@@ -668,6 +737,21 @@ pub enum InvalidEndpointConfigError {
         role: EndpointRole,
         /// The granularity and the clock's precision.
         source: GranularityBelowClockError,
+    },
+}
+
+/// A list of fully deployed versions containing invalid entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
+#[snafu(visibility(pub(crate)))]
+pub enum FullyDeployedVersionsError {
+    /// The list contains the Version Negotiation sentinel `0x00000000`.
+    #[snafu(display("version 0x00000000 is the Version Negotiation sentinel"))]
+    DeployedNegotiation,
+    /// The list holds a reserved version (`0x?a?a?a?a`).
+    #[snafu(display("version {:#010x} is reserved", version.get()))]
+    DeployedReserved {
+        /// The version.
+        version: Version,
     },
 }
 
@@ -703,4 +787,8 @@ pub struct BindingDeclarations {
     /// The versions a Version Negotiation packet sent on the binding lists;
     /// `None` takes the server configuration's.
     pub offered_versions: Option<Vec<Version>>,
+    /// All QUIC versions known to be fully deployed on this binding
+    /// ([RFC 9368 §4]); `None` falls back to the server's
+    /// `fully_deployed_versions`, then to `offered_versions`.
+    pub fully_deployed_versions: Option<Vec<Version>>,
 }

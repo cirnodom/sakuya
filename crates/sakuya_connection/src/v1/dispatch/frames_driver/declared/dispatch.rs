@@ -1,6 +1,8 @@
 //! Dispatch the v1 alternatives from their own short loans.
 
-use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
+use crate::protocol::{
+    InitialKeysOf, ProtocolList, StreamResetsOf, StreamResetsOfParts, VersionOf,
+};
 use core::marker::PhantomData;
 use nitori_driver::{
     capability::{Capability, Contribute, DispatchRun},
@@ -8,10 +10,15 @@ use nitori_driver::{
     nitori_hetero::{List, list_pat},
 };
 use nitori_hetero::sum::Alternative;
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::factory::LendCongestion;
-use sakuya_wire_v1::frame::{
-    FrameRun, ack::AckFrame, connection_close::ConnectionCloseFrame, crypto::CryptoFrame,
-    new_token::NewTokenFrame, path_challenge::PathChallengeFrame, path_response::PathResponseFrame,
+use sakuya_wire_v1::{
+    frame::{
+        FrameRun, ack::AckFrame, connection_close::ConnectionCloseFrame, crypto::CryptoFrame,
+        new_token::NewTokenFrame, path_challenge::PathChallengeFrame,
+        path_response::PathResponseFrame,
+    },
+    header::LongHeaderVersion as _,
 };
 
 use crate::{
@@ -43,6 +50,7 @@ use crate::{
         error::V1ConnectionErrorOf,
         events::{ConnectionEventSink, ConnectionEvents, ConnectionState},
         idle::IdleTimeout,
+        keys::{InitialKeySlot, InitialKeyStore as _},
         pto::driver::RecoveryThresholds,
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf, RttOf, driver::RecoveryRtt,
@@ -117,12 +125,14 @@ macro_rules! receive_frame_branches {
 receive_frame_branches! {
     where [
         T: Choices<Clock: 'static>,
-        P: LogicalPathKeys
+        P: ProtocolList
+            + LogicalPathKeys
             + PartStarts<T, P>
             + ConnectionErrorsOf
             + StreamResetsOf
             + StreamSetPositions
             + 'static,
+        VersionOf<P>: VersionProtection<<T as StateMakerChoices>::Crypto>,
         Own: 'static,
         Ack: ReceiveAck<T, P>,
         SendTypes<T, P>: HostSendStrategyTypes,
@@ -138,6 +148,7 @@ receive_frame_branches! {
     connection_events => [Mut<ConnectionEventSink<EventsOf<T, P>>>];
     closing => [Cap<CloseConnection<T, P>>];
     side_state => [Mut<Own>];
+    initial_keys => [Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>];
     retirement_timing => [List![
         Ref<RecoveryThresholds>,
         Ref<RecoveryPeerLimits>,
@@ -168,12 +179,14 @@ impl<'f, T, P, Ack>
     > for ReceiveFrames<T, P, <T::Side as Side>::Own, Ack>
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + PartStarts<T, P>
         + StreamResetsOf
         + StreamSetPositions
         + ConnectionErrorsOf
         + 'static,
+    VersionOf<P>: VersionProtection<<T as StateMakerChoices>::Crypto>,
     P::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, BasePartIndex>,
     <T::Side as Side>::Own: 'static,
     Ack: ReceiveAck<T, P>,
@@ -207,12 +220,14 @@ where
 impl<T, P, Ack, I> V1FramePhases<T, P> for FrameLoan<'_, T, P, <T::Side as Side>::Own, Ack, I>
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys
+    P: ProtocolList
+        + LogicalPathKeys
         + PartStarts<T, P>
         + ConnectionErrorsOf
         + StreamResetsOf
         + StreamSetPositions
         + 'static,
+    VersionOf<P>: VersionProtection<<T as StateMakerChoices>::Crypto>,
     <T::Side as Side>::Own: 'static,
     Ack: ReceiveAck<T, P>,
     SendTypes<T, P>: HostSendStrategyTypes,
@@ -258,7 +273,8 @@ where
     }
 
     fn new_token(&mut self, frame: NewTokenFrame<&[u8]>) {
-        self.side_state(|own| receive_new_token::<T>(own, frame));
+        let version = self.initial_keys(|keys| keys.active_version().version());
+        self.side_state(|own| receive_new_token::<T>(own, frame, version));
     }
 
     fn new_id(&mut self, issued: NewConnectionId) -> Result<(), NewConnectionIdViolationError> {

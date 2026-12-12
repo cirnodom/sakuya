@@ -5,7 +5,8 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_hetero::sum::Sum2;
 use nitori_io::SplitTo;
 use sakuya_link::{PeerAddress, PeerAddressCodec, PeerAddressReadError};
-use sakuya_wire_v1::connection_id::ConnectionId;
+use sakuya_wire::version::Version;
+use sakuya_wire_v1::{connection_id::ConnectionId, header::VERSION};
 use time::UtcDateTime;
 
 use super::{
@@ -18,6 +19,8 @@ use crate::address_token::{
     AddressTokens, DatedNewTokenIssuer, ExactTokenAddressPolicy, NewTokenAddress, NewTokenIssuer,
     TokenAddressPolicy, TokenKind, TokenOutcome,
 };
+
+const V2: Version = Version::new(0x6b33_43cf);
 
 fn start() -> UtcDateTime {
     UtcDateTime::from_unix_timestamp(1_800_000_000).unwrap()
@@ -54,10 +57,12 @@ fn odcid() -> ConnectionId {
 #[test]
 fn a_retry_token_returns_the_original_dcid() {
     let tokens = tokens();
-    let token = tokens.issue_retry(&peer(), &odcid(), start()).unwrap();
+    let token = tokens
+        .issue_retry(&peer(), &odcid(), VERSION, start())
+        .unwrap();
     let later = start() + Duration::from_secs(14);
     assert_eq!(
-        tokens.validate(&token, &peer(), later),
+        tokens.validate(&token, &peer(), VERSION, later),
         TokenOutcome::Retry {
             original_dcid: odcid()
         }
@@ -67,10 +72,12 @@ fn a_retry_token_returns_the_original_dcid() {
 #[test]
 fn a_retry_token_expires() {
     let tokens = tokens();
-    let token = tokens.issue_retry(&peer(), &odcid(), start()).unwrap();
+    let token = tokens
+        .issue_retry(&peer(), &odcid(), VERSION, start())
+        .unwrap();
     let later = start() + Duration::from_secs(15);
     assert_eq!(
-        tokens.validate(&token, &peer(), later),
+        tokens.validate(&token, &peer(), VERSION, later),
         TokenOutcome::InvalidRetry
     );
 }
@@ -78,10 +85,12 @@ fn a_retry_token_expires() {
 #[test]
 fn a_retry_token_checks_ip_and_port() {
     let tokens = tokens();
-    let token = tokens.issue_retry(&peer(), &odcid(), start()).unwrap();
+    let token = tokens
+        .issue_retry(&peer(), &odcid(), VERSION, start())
+        .unwrap();
     let other_port: SocketAddr = "192.0.2.1:4434".parse().unwrap();
     assert_eq!(
-        tokens.validate(&token, &other_port, start()),
+        tokens.validate(&token, &other_port, VERSION, start()),
         TokenOutcome::InvalidRetry
     );
 }
@@ -89,25 +98,29 @@ fn a_retry_token_checks_ip_and_port() {
 #[test]
 fn a_changed_retry_token_is_invalid() {
     let tokens = tokens();
-    let token = tokens.issue_retry(&peer(), &odcid(), start()).unwrap();
+    let token = tokens
+        .issue_retry(&peer(), &odcid(), VERSION, start())
+        .unwrap();
     for index in 1..token.len() {
         let mut changed = token.to_vec();
         changed[index] ^= 1;
         assert_eq!(
-            tokens.validate(&changed, &peer(), start()),
+            tokens.validate(&changed, &peer(), VERSION, start()),
             TokenOutcome::InvalidRetry,
             "byte {index}"
         );
     }
     assert_eq!(
-        tokens.validate(&token[..PREFIX_LEN + 3], &peer(), start()),
+        tokens.validate(&token[..PREFIX_LEN + 3], &peer(), VERSION, start()),
         TokenOutcome::InvalidRetry
     );
 }
 
 #[test]
 fn another_key_does_not_open_a_token() {
-    let token = tokens().issue_retry(&peer(), &odcid(), start()).unwrap();
+    let token = tokens()
+        .issue_retry(&peer(), &odcid(), VERSION, start())
+        .unwrap();
     let other: AeadAddressTokens<_> = AeadAddressTokens::new(
         AwsLcBackend,
         AddressTokenKey::from_bytes(&[8; AddressTokenKey::LEN]),
@@ -116,7 +129,7 @@ fn another_key_does_not_open_a_token() {
     )
     .unwrap();
     assert_eq!(
-        other.validate(&token, &peer(), start()),
+        other.validate(&token, &peer(), VERSION, start()),
         TokenOutcome::InvalidRetry
     );
 }
@@ -124,10 +137,10 @@ fn another_key_does_not_open_a_token() {
 #[test]
 fn a_new_token_from_the_same_ip_validates_the_address() {
     let tokens = tokens();
-    let token = issuer(&tokens).issue(&peer(), start()).unwrap();
+    let token = issuer(&tokens).issue(&peer(), VERSION, start()).unwrap();
     let new_port: SocketAddr = "192.0.2.1:5000".parse().unwrap();
     let later = start() + Duration::from_secs(13 * 24 * 60 * 60);
-    let TokenOutcome::NewToken(valid) = tokens.validate(&token, &new_port, later) else {
+    let TokenOutcome::NewToken(valid) = tokens.validate(&token, &new_port, VERSION, later) else {
         panic!("not a valid NEW_TOKEN token");
     };
     assert_eq!(valid.address, NewTokenAddress::Validated);
@@ -141,10 +154,10 @@ fn a_new_token_from_the_same_ip_validates_the_address() {
 #[test]
 fn a_new_token_from_another_ip_is_invalid_by_default() {
     let tokens = tokens();
-    let token = issuer(&tokens).issue(&peer(), start()).unwrap();
+    let token = issuer(&tokens).issue(&peer(), VERSION, start()).unwrap();
     let other: SocketAddr = "192.0.2.2:4433".parse().unwrap();
     assert_eq!(
-        tokens.validate(&token, &other, start()),
+        tokens.validate(&token, &other, VERSION, start()),
         TokenOutcome::InvalidNewToken
     );
 }
@@ -166,9 +179,9 @@ impl TokenAddressPolicy<SocketAddr> for SameSubnet {
 #[test]
 fn a_looser_policy_never_validates_another_ip() {
     let tokens = tokens_with(SameSubnet);
-    let token = issuer(&tokens).issue(&peer(), start()).unwrap();
+    let token = issuer(&tokens).issue(&peer(), VERSION, start()).unwrap();
     let other: SocketAddr = "192.0.2.2:4433".parse().unwrap();
-    let TokenOutcome::NewToken(valid) = tokens.validate(&token, &other, start()) else {
+    let TokenOutcome::NewToken(valid) = tokens.validate(&token, &other, VERSION, start()) else {
         panic!("not a valid NEW_TOKEN token");
     };
     assert_eq!(valid.address, NewTokenAddress::LooselyMatched);
@@ -178,15 +191,17 @@ fn a_looser_policy_never_validates_another_ip() {
 fn tokens_differ_and_are_told_apart_by_their_first_byte() {
     let tokens = tokens();
     let issuer = issuer(&tokens);
-    let first = issuer.issue(&peer(), start()).unwrap();
-    let second = issuer.issue(&peer(), start()).unwrap();
+    let first = issuer.issue(&peer(), VERSION, start()).unwrap();
+    let second = issuer.issue(&peer(), VERSION, start()).unwrap();
     assert_ne!(first, second);
-    let retry = tokens.issue_retry(&peer(), &odcid(), start()).unwrap();
+    let retry = tokens
+        .issue_retry(&peer(), &odcid(), VERSION, start())
+        .unwrap();
     assert_ne!(first[0], retry[0]);
     let mut changed = first.to_vec();
     changed[3] ^= 1;
     assert_eq!(
-        tokens.validate(&changed, &peer(), start()),
+        tokens.validate(&changed, &peer(), VERSION, start()),
         TokenOutcome::InvalidNewToken
     );
 }
@@ -195,11 +210,11 @@ fn tokens_differ_and_are_told_apart_by_their_first_byte() {
 fn an_unknown_first_byte_is_an_invalid_new_token() {
     let tokens = tokens();
     assert_eq!(
-        tokens.validate(&[0; 40], &peer(), start()),
+        tokens.validate(&[0; 40], &peer(), VERSION, start()),
         TokenOutcome::InvalidNewToken
     );
     assert_eq!(
-        tokens.validate(&[1], &peer(), start()),
+        tokens.validate(&[1], &peer(), VERSION, start()),
         TokenOutcome::InvalidRetry
     );
 }
@@ -208,9 +223,11 @@ fn an_unknown_first_byte_is_an_invalid_new_token() {
 fn an_ipv6_address_round_trips() {
     let tokens = tokens();
     let peer: SocketAddr = "[2001:db8::1]:443".parse().unwrap();
-    let token = tokens.issue_retry(&peer, &odcid(), start()).unwrap();
+    let token = tokens
+        .issue_retry(&peer, &odcid(), VERSION, start())
+        .unwrap();
     assert!(matches!(
-        tokens.validate(&token, &peer, start()),
+        tokens.validate(&token, &peer, VERSION, start()),
         TokenOutcome::Retry { .. }
     ));
 }
@@ -230,19 +247,19 @@ fn second(text: &str) -> Two {
 fn a_retry_token_for_a_member_of_a_sum_checks_the_whole_peer() {
     let tokens = tokens();
     let token = tokens
-        .issue_retry(&second("192.0.2.1:4433"), &odcid(), start())
+        .issue_retry(&second("192.0.2.1:4433"), &odcid(), VERSION, start())
         .unwrap();
     assert!(matches!(
-        tokens.validate(&token, &second("192.0.2.1:4433"), start()),
+        tokens.validate(&token, &second("192.0.2.1:4433"), VERSION, start()),
         TokenOutcome::Retry { .. }
     ));
     // Another port, and another member with the same socket address.
     assert_eq!(
-        tokens.validate(&token, &second("192.0.2.1:4434"), start()),
+        tokens.validate(&token, &second("192.0.2.1:4434"), VERSION, start()),
         TokenOutcome::InvalidRetry
     );
     assert_eq!(
-        tokens.validate(&token, &first("192.0.2.1:4433"), start()),
+        tokens.validate(&token, &first("192.0.2.1:4433"), VERSION, start()),
         TokenOutcome::InvalidRetry
     );
 }
@@ -251,16 +268,17 @@ fn a_retry_token_for_a_member_of_a_sum_checks_the_whole_peer() {
 fn a_new_token_for_a_member_of_a_sum_validates_only_its_own_network_address() {
     let tokens = tokens();
     let token = issuer(&tokens)
-        .issue(&first("192.0.2.1:4433"), start())
+        .issue(&first("192.0.2.1:4433"), VERSION, start())
         .unwrap();
-    let TokenOutcome::NewToken(valid) = tokens.validate(&token, &first("192.0.2.1:5000"), start())
+    let TokenOutcome::NewToken(valid) =
+        tokens.validate(&token, &first("192.0.2.1:5000"), VERSION, start())
     else {
         panic!("not a valid NEW_TOKEN token");
     };
     assert_eq!(valid.address, NewTokenAddress::Validated);
     for other in [first("192.0.2.2:4433"), second("192.0.2.1:4433")] {
         assert_eq!(
-            tokens.validate(&token, &other, start()),
+            tokens.validate(&token, &other, VERSION, start()),
             TokenOutcome::InvalidNewToken
         );
     }
@@ -295,13 +313,15 @@ fn a_mixed_endpoint_binds_its_udp_member_and_not_its_relayed_one() {
     let relayed: Mixed = Sum2::V1(Relayed(7));
     assert!(AddressTokens::<Mixed>::binds(&tokens, &udp));
     assert!(!AddressTokens::<Mixed>::binds(&tokens, &relayed));
-    let token = tokens.issue_retry(&udp, &odcid(), start()).unwrap();
+    let token = tokens
+        .issue_retry(&udp, &odcid(), VERSION, start())
+        .unwrap();
     assert!(matches!(
-        tokens.validate(&token, &udp, start()),
+        tokens.validate(&token, &udp, VERSION, start()),
         TokenOutcome::Retry { .. }
     ));
     assert_eq!(
-        tokens.validate(&token, &relayed, start()),
+        tokens.validate(&token, &relayed, VERSION, start()),
         TokenOutcome::InvalidRetry
     );
 }
@@ -339,8 +359,8 @@ fn a_dated_issuer_issues_a_token_of_its_clock_to_a_peer_it_binds() {
         At(start()),
     );
     let udp: Mixed = Sum2::V0(peer());
-    let token = ConnectionNewTokenIssuer::issue(&dated, &udp).expect("a token for UDP");
-    let TokenOutcome::NewToken(valid) = tokens.validate(&token, &udp, start()) else {
+    let token = ConnectionNewTokenIssuer::issue(&dated, &udp, VERSION).expect("a token for UDP");
+    let TokenOutcome::NewToken(valid) = tokens.validate(&token, &udp, VERSION, start()) else {
         panic!("not a valid NEW_TOKEN token");
     };
     assert_eq!(
@@ -349,7 +369,10 @@ fn a_dated_issuer_issues_a_token_of_its_clock_to_a_peer_it_binds() {
         "dated by the issuer's clock"
     );
     let relayed: Mixed = Sum2::V1(Relayed(7));
-    assert_eq!(ConnectionNewTokenIssuer::issue(&dated, &relayed), None);
+    assert_eq!(
+        ConnectionNewTokenIssuer::issue(&dated, &relayed, VERSION),
+        None
+    );
 }
 
 /// Binds every peer, and never makes a token.
@@ -360,7 +383,12 @@ impl NewTokenIssuer<SocketAddr> for Failing {
         true
     }
 
-    fn issue(&self, _: &SocketAddr, _: UtcDateTime) -> Result<bytes::Bytes, RandomError> {
+    fn issue(
+        &self,
+        _: &SocketAddr,
+        _: Version,
+        _: UtcDateTime,
+    ) -> Result<bytes::Bytes, RandomError> {
         Err(RandomError)
     }
 }
@@ -368,5 +396,53 @@ impl NewTokenIssuer<SocketAddr> for Failing {
 #[test]
 fn a_dated_issuer_whose_issuer_fails_issues_nothing() {
     let dated = DatedNewTokenIssuer::new(Failing, At(start()));
-    assert_eq!(ConnectionNewTokenIssuer::issue(&dated, &peer()), None);
+    assert_eq!(
+        ConnectionNewTokenIssuer::issue(&dated, &peer(), VERSION),
+        None
+    );
+}
+
+#[test]
+fn retry_and_new_tokens_are_isolated_across_versions() {
+    let tokens = tokens();
+    let retry_v1 = tokens
+        .issue_retry(&peer(), &odcid(), VERSION, start())
+        .unwrap();
+    let retry_v2 = tokens.issue_retry(&peer(), &odcid(), V2, start()).unwrap();
+    assert!(matches!(
+        tokens.validate(&retry_v1, &peer(), VERSION, start()),
+        TokenOutcome::Retry { .. }
+    ));
+    assert_eq!(
+        tokens.validate(&retry_v1, &peer(), V2, start()),
+        TokenOutcome::InvalidRetry
+    );
+    assert!(matches!(
+        tokens.validate(&retry_v2, &peer(), V2, start()),
+        TokenOutcome::Retry { .. }
+    ));
+    assert_eq!(
+        tokens.validate(&retry_v2, &peer(), VERSION, start()),
+        TokenOutcome::InvalidRetry
+    );
+
+    let issuer = issuer(&tokens);
+    let new_v1 = issuer.issue(&peer(), VERSION, start()).unwrap();
+    let new_v2 = issuer.issue(&peer(), V2, start()).unwrap();
+    assert!(matches!(
+        tokens.validate(&new_v1, &peer(), VERSION, start()),
+        TokenOutcome::NewToken(_)
+    ));
+    assert_eq!(
+        tokens.validate(&new_v1, &peer(), V2, start()),
+        TokenOutcome::InvalidNewToken
+    );
+    assert!(matches!(
+        tokens.validate(&new_v2, &peer(), V2, start()),
+        TokenOutcome::NewToken(_)
+    ));
+    assert_eq!(
+        tokens.validate(&new_v2, &peer(), VERSION, start()),
+        TokenOutcome::InvalidNewToken
+    );
 }

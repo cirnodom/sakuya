@@ -11,11 +11,14 @@ use nitori_driver::{
     nitori_hetero::{List, list_pat},
     request::NodeRequest,
 };
-use sakuya_wire_v1::connection_id::ConnectionId;
+use sakuya_packet_protection_v1::version::VersionProtection;
+use sakuya_wire::version::Version;
+use sakuya_wire_v1::{connection_id::ConnectionId, header::LongHeaderVersion as _};
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     kind,
+    protocol::{InitialKeysOf, ProtocolList, VersionOf},
     role::{LinkPathRole, LinkPathRoleChanged},
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
@@ -29,6 +32,7 @@ use crate::{
             ConnectionIdsOf, LocalConnectionIdIssuer, LocalConnectionIdUsedByPeer,
             receive_driver::LocalIdFields, timer::ConnectionIdDeadlinesChanged,
         },
+        keys::{InitialKeySlot, InitialKeyStore as _},
         link::LinkFacts,
         migration::rules::{
             ConnectionMigrationOf, LinkPathMigrationOf,
@@ -62,7 +66,8 @@ pub struct V1ReceiveMigration<T, P, Tokens>(PhantomData<fn() -> (T, P, Tokens)>)
 pub struct DeclaredMigration<'t, I: Pos, T, P, Tokens>
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    P: ProtocolList + LogicalPathKeys + PartStarts<T, P> + 'static,
+    VersionOf<P>: VersionProtection<<T as StateMakerChoices>::Crypto>,
     Tokens: 'static,
 {
     steps: View<'t, <V1ReceiveMigration<T, P, Tokens> as Capability>::Needs, I>,
@@ -73,7 +78,8 @@ crate::v1::input::driver::__v1_branch_tree! {
     loan [pub(self)] DeclaredMigration [T, P, Tokens];
     where [
         T: Choices<Clock: 'static>,
-        P: LogicalPathKeys + PartStarts<T, P> + 'static,
+        P: ProtocolList + LogicalPathKeys + PartStarts<T, P> + 'static,
+        VersionOf<P>: VersionProtection<<T as StateMakerChoices>::Crypto>,
         Tokens: 'static,
     ];
     branches {
@@ -120,6 +126,7 @@ crate::v1::input::driver::__v1_branch_tree! {
             Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::LinkPath<T, P>>>,
         ]];
+        initial_keys => [Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>];
         tokens => [Mut<Tokens>];
         token_notice => [At<HandshakeConfirmation, Fire<NewTokenPendingChanged>>];
     }
@@ -128,7 +135,8 @@ crate::v1::input::driver::__v1_branch_tree! {
 impl<I: Pos, T, P, Tokens> ApplyProcessedPacket<T, P> for DeclaredMigration<'_, I, T, P, Tokens>
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    P: ProtocolList + LogicalPathKeys + PartStarts<T, P> + 'static,
+    VersionOf<P>: VersionProtection<<T as StateMakerChoices>::Crypto>,
     Tokens: 'static,
 {
     fn arrival<R>(
@@ -265,9 +273,14 @@ impl<I: Pos, T, P, Tokens> ApplyValidation<T, P> for DeclaredMigration<'_, I, T,
 where
     T: Choices<Clock: 'static>,
     T::Side: StateSide<NewTokens = Tokens>,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    P: ProtocolList + LogicalPathKeys + PartStarts<T, P> + 'static,
+    VersionOf<P>: VersionProtection<<T as StateMakerChoices>::Crypto>,
     Tokens: 'static,
 {
+    fn active_version(&mut self) -> Version {
+        self.initial_keys(|keys| keys.active_version().version())
+    }
+
     fn with_tokens<R>(&mut self, run: impl FnOnce(&mut Tokens) -> R) -> R {
         self.tokens(run)
     }

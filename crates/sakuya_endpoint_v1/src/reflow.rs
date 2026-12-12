@@ -319,6 +319,7 @@ type CheckOf<E, S> = StatelessCheck<
     <S as AcceptingServerRole<E>>::RetryPolicy,
     <E as EndpointChoices>::Crypto,
     <E as EndpointChoices>::ConnectionIds,
+    <E as EndpointChoices>::VersionRecognizer,
 >;
 
 /// The reflow of an endpoint with the server role `S`.
@@ -339,12 +340,13 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ServerReflow<E, S> {
     ) -> Self {
         let config = shared.config();
         let quotas = config.quotas;
-        let check = StatelessCheck::new(
+        let check = StatelessCheck::with_recognizer(
             config.tokens.clone(),
             config.retry_policy.clone(),
             domain.crypto.clone(),
             domain.connection_ids.clone(),
             &quotas,
+            E::VersionRecognizer::default(),
         );
         Self {
             shared,

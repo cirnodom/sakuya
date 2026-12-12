@@ -21,10 +21,10 @@ use bytes::Bytes;
 use sakuya_datagram_routing_v1::route::recognizer::ConnectionIdGenerator;
 use sakuya_packet_protection_v1::{
     backend::{CryptoBackend, UnsupportedAlgorithmError},
-    retry::compute_retry_integrity_tag,
+    version::VersionProtection,
 };
 use sakuya_wire_v1::connection_id::ConnectionId;
-use sakuya_wire_v1::header::codec::write_retry_packet_without_tag;
+use sakuya_wire_v1::header::{V1, codec::write_retry_packet_without_tag_for};
 use snafu::{ResultExt, Snafu, ensure};
 
 /// The Unused field of the Retry packets this module encodes: all four bits
@@ -65,6 +65,24 @@ pub fn encode_stateless_retry<B: CryptoBackend>(
     scid: &ConnectionId,
     token: &[u8],
 ) -> Result<Bytes, EncodeStatelessRetryError> {
+    encode_stateless_retry_for(V1, backend, original_dcid, client_scid, scid, token)
+}
+
+/// Encodes a Retry packet for QUIC version `version`, Retry Integrity Tag
+/// included, answering a client Initial whose destination connection ID was
+/// `original_dcid` and whose source connection ID was `client_scid`.
+///
+/// # Errors
+///
+/// See [`encode_stateless_retry`].
+pub fn encode_stateless_retry_for<B: CryptoBackend, V: VersionProtection<B>>(
+    version: V,
+    backend: &B,
+    original_dcid: &ConnectionId,
+    client_scid: &ConnectionId,
+    scid: &ConnectionId,
+    token: &[u8],
+) -> Result<Bytes, EncodeStatelessRetryError> {
     ensure!(
         scid != original_dcid,
         encode_stateless_retry_error::ScidMatchesOriginalDcidSnafu
@@ -74,8 +92,16 @@ pub fn encode_stateless_retry<B: CryptoBackend>(
         encode_stateless_retry_error::EmptyTokenSnafu
     );
     let mut packet = Vec::new();
-    write_retry_packet_without_tag(&mut packet, RETRY_UNUSED, *client_scid, *scid, token);
-    let tag = compute_retry_integrity_tag(backend, original_dcid, &packet)
+    write_retry_packet_without_tag_for(
+        &mut packet,
+        version,
+        RETRY_UNUSED,
+        *client_scid,
+        *scid,
+        token,
+    );
+    let tag = version
+        .compute_retry_integrity_tag(backend, original_dcid, &packet)
         .context(encode_stateless_retry_error::UnsupportedAlgorithmSnafu)?;
     packet.extend_from_slice(&tag);
     Ok(Bytes::from(packet))

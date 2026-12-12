@@ -21,8 +21,9 @@ use crate::{
         SharedBindingOf, ZeroLengthLocalsOf,
     },
     config::{
-        BindingDeclarations, EndpointConfig, InvalidEndpointConfigError, OfferedVersionsError,
-        OfferedVersionsSnafu, check_offered_versions,
+        BindingDeclarations, EndpointConfig, FullyDeployedVersionsError,
+        FullyDeployedVersionsSnafu, InvalidEndpointConfigError, OfferedVersionsError,
+        OfferedVersionsSnafu, check_fully_deployed_versions, check_offered_versions,
     },
     domain::{BirthFactory, Births, Domain, DomainParts, PeerGroupedResetDetector},
     dropped_input::DroppedInputCounts,
@@ -76,20 +77,28 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
         config: EndpointConfig<E, S, C>,
     ) -> Result<(Self, ReflowDriver<E, S>), InvalidEndpointConfigError> {
         let settings = S::domain_settings(&config.server);
-        check_offered_versions(&settings.offered_versions).context(OfferedVersionsSnafu)?;
+        let version_recognizer = E::VersionRecognizer::default();
+        check_offered_versions(&version_recognizer, &settings.offered_versions)
+            .context(OfferedVersionsSnafu)?;
+        if let Some(deployed) = &settings.fully_deployed_versions {
+            check_fully_deployed_versions(deployed).context(FullyDeployedVersionsSnafu)?;
+        }
         let (versions, version_negotiation) =
             NegotiatingVersionService::new(settings.version_negotiation_queue_capacity);
         let births = Arc::new(Births::new(
             receive_area_capacity(settings.receive_queue_byte_capacity),
             settings.incoming_byte_capacity,
             settings.unclaimed_byte_capacity,
+            settings.offered_versions.clone(),
+            settings.fully_deployed_versions.clone(),
         ));
         let unclaimed = UnclaimedWorkQueue::new(Arc::clone(births.accounts().unclaimed()));
         let zero_length = ZeroLengthLocalsOf::<E>::new();
         let reset_tokens = ResetTokensOf::<E>::new();
-        let router = DatagramRouter::new(
+        let router = DatagramRouter::with_recognizer(
             RouteIndexOf::<E>::new(),
             ZeroLengthLocalRecognizer::new(config.recognizer, zero_length.clone()),
+            version_recognizer,
         )
         .with_stateless_reset(PeerGroupedResetDetector::new(reset_tokens.clone()))
         .with_version_service(versions)
@@ -108,7 +117,6 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
                 random: config.random,
                 clock: config.clock,
                 wall_clock: config.wall_clock,
-                offered_versions: settings.offered_versions,
             },
         ));
         let (server, steps) = S::start(
@@ -264,7 +272,11 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
             return Err(EndpointClosedError).context(AddBindingClosedSnafu);
         }
         if let Some(offered) = &declarations.offered_versions {
-            check_offered_versions(offered).context(BindingOfferedVersionsSnafu)?;
+            check_offered_versions(&E::VersionRecognizer::default(), offered)
+                .context(BindingOfferedVersionsSnafu)?;
+        }
+        if let Some(deployed) = &declarations.fully_deployed_versions {
+            check_fully_deployed_versions(deployed).context(BindingFullyDeployedVersionsSnafu)?;
         }
         let declaration = self.domain.declare(binding.id().clone(), declarations);
         Ok(Arc::new(BindingShared::with_declaration::<I>(
@@ -454,6 +466,15 @@ pub enum AddBindingError {
     OfferedVersions {
         /// Which version does not belong.
         source: OfferedVersionsError,
+    },
+    /// The binding's declarations contain invalid fully deployed versions.
+    #[snafu(
+        display("binding fully deployed versions"),
+        context(name(BindingFullyDeployedVersionsSnafu))
+    )]
+    FullyDeployedVersions {
+        /// Which version does not belong.
+        source: FullyDeployedVersionsError,
     },
     /// The endpoint has been closed.
     #[snafu(display("adding a binding"), context(name(AddBindingClosedSnafu)))]

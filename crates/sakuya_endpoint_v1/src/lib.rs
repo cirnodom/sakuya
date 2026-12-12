@@ -1,3 +1,4 @@
+#![feature(associated_type_defaults)]
 #![feature(impl_trait_in_assoc_type)]
 #![forbid(unsafe_code)]
 //! QUIC endpoints for sakuya.
@@ -121,6 +122,7 @@ pub mod stateless_check;
 pub mod synchronization;
 pub mod v1;
 pub mod version_negotiation;
+pub mod version_negotiation_part;
 pub mod zero_length;
 
 #[cfg(test)]

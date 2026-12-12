@@ -45,6 +45,8 @@ use crate::claim::finish::UnclaimedHandoff;
 #[cfg(test)]
 use crate::claim::queue::RefCellItemPoster;
 use sakuya_link::ReceivedDatagram;
+use sakuya_wire::version::Version;
+use smallvec::SmallVec;
 
 /// A datagram that no candidate claimed, with what routing needs to
 /// continue.
@@ -268,6 +270,16 @@ pub trait InitialReceiverFactory<Payload, Link: sakuya_link::Link, Index: RouteI
         &self,
         initial: &RecognizedInitial<Link::Local>,
     ) -> Option<PreparedReceiver<Index::Target, Self::Receiver>>;
+
+    /// Prepares a receiver for `initial` arriving on `datagram`, defaulting to
+    /// [`prepare`](Self::prepare).
+    fn prepare_for_datagram(
+        &self,
+        initial: &RecognizedInitial<Link::Local>,
+        _datagram: &ReceivedDatagram<Payload, Link>,
+    ) -> Option<PreparedReceiver<Index::Target, Self::Receiver>> {
+        self.prepare(initial)
+    }
 }
 
 /// A deliverer ready to be published, and the receiver that will hold its
@@ -275,6 +287,7 @@ pub trait InitialReceiverFactory<Payload, Link: sakuya_link::Link, Index: RouteI
 pub struct PreparedReceiver<Target: ?Sized, Receiver> {
     deliverer: Arc<Target>,
     receiver: Receiver,
+    versions: Option<SmallVec<[Version; 2]>>,
 }
 
 impl<Target: ?Sized, Receiver> PreparedReceiver<Target, Receiver> {
@@ -287,11 +300,25 @@ impl<Target: ?Sized, Receiver> PreparedReceiver<Target, Receiver> {
         Self {
             deliverer,
             receiver,
+            versions: None,
         }
     }
 
-    pub(crate) fn into_parts(self) -> (Arc<Target>, Receiver) {
-        (self.deliverer, self.receiver)
+    /// Sets the long-header wire versions that the published Initial entry
+    /// accepts.
+    pub fn with_versions(mut self, versions: impl IntoIterator<Item = Version>) -> Self {
+        let mut deduped = SmallVec::<[Version; 2]>::new();
+        for version in versions {
+            if !deduped.contains(&version) {
+                deduped.push(version);
+            }
+        }
+        self.versions = Some(deduped);
+        self
+    }
+
+    pub(crate) fn into_parts(self) -> (Arc<Target>, Receiver, Option<SmallVec<[Version; 2]>>) {
+        (self.deliverer, self.receiver, self.versions)
     }
 }
 

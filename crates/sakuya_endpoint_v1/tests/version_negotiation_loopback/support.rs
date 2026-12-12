@@ -1,0 +1,481 @@
+//! Shared observation, PKI, TLS handshake, ticket, and token store helpers.
+
+use super::*;
+
+// ---- connection events & version observation ----
+
+#[derive(Clone, Debug, Default)]
+pub struct ObservedEventsLog {
+    pub local_vi: Vec<Option<VersionInformation>>,
+    pub remote_vi: Vec<Option<VersionInformation>>,
+    pub sent_long_packets: Vec<(EncryptionLevel, Version)>,
+    pub received_long_packets: Vec<(EncryptionLevel, Version)>,
+}
+
+impl ObservedEventsLog {
+    pub fn new_handle() -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self::default()))
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct ObservedEventsConfig(pub Option<Arc<Mutex<ObservedEventsLog>>>);
+
+pub struct ObservedEvents<L> {
+    log: Option<Arc<Mutex<ObservedEventsLog>>>,
+    _marker: PhantomData<fn() -> L>,
+}
+
+pub trait ExtractVersionInfo: ParametersOf<TransportParameterSpace> {
+    fn extract_vi(slots: &TransportParameterSlots<Self>) -> Option<VersionInformation>;
+}
+
+impl ExtractVersionInfo for List![v1::Part] {
+    fn extract_vi(_: &TransportParameterSlots<Self>) -> Option<VersionInformation> {
+        None
+    }
+}
+
+impl<VS> ExtractVersionInfo for List![vn::Part<VS>]
+where
+    VS: vn::VersionSuite,
+    List![vn::Part<VS>]: ParametersOf<TransportParameterSpace>
+        + TransportParameterPosition<vn::Part<VS>, VersionInformation>,
+    TransportParameterSlots<List![vn::Part<VS>]>: Lookup<
+            Option<VersionInformation>,
+            <List![vn::Part<VS>] as TransportParameterPosition<vn::Part<VS>, VersionInformation>>::Index,
+        >,
+{
+    fn extract_vi(slots: &TransportParameterSlots<Self>) -> Option<VersionInformation> {
+        <TransportParameterSlots<Self> as Lookup<
+            Option<VersionInformation>,
+            <Self as TransportParameterPosition<vn::Part<VS>, VersionInformation>>::Index,
+        >>::get(slots)
+        .clone()
+    }
+}
+
+#[derive(Clone)]
+pub struct ObservedShared;
+
+impl SharedEvents for ObservedShared {
+    const ENABLED: bool = false;
+    fn enabled(&self) -> bool {
+        false
+    }
+    fn stream_state(&self, _: StreamId, _: StreamStateChange, _: EventInitiator) {}
+    fn stream_data_moved(&self, _: &StreamDataMoved) {}
+    type PartEvents = NoPartEvents;
+    fn part_event(&self, event: NoPartEvents) {
+        match event {}
+    }
+}
+
+impl<I, L> ConnectionEvents<I> for ObservedEvents<L> {
+    const ENABLED: bool = true;
+    type Config = ObservedEventsConfig;
+    type Shared = ObservedShared;
+
+    fn new(config: &Self::Config, _: &EventsStart) -> Self {
+        Self {
+            log: config.0.clone(),
+            _marker: PhantomData,
+        }
+    }
+
+    fn enabled(&self) -> bool {
+        self.log.is_some()
+    }
+
+    fn shared(&self) -> ObservedShared {
+        ObservedShared
+    }
+
+    fn connection_started(&mut self, _: I) {}
+    fn packet_dropped(&mut self, _: I, _: Option<EncryptionLevel>, _: &DropReason) {}
+    fn packet_lost(&mut self, _: I, _: &LostPacket) {}
+    fn recovery_metrics(&mut self, _: I, _: &RecoveryMetrics) {}
+    fn connection_closed(&mut self, _: I, _: &ConnectionClosed) {}
+    fn connection_state(&mut self, _: I, _: ConnectionState) {}
+    fn key_updated(&mut self, _: I, _: KeyChange) {}
+    fn key_discarded(&mut self, _: I, _: KeyChange) {}
+    fn version_information(&mut self, _: I, _: &[Version], _: Version) {}
+    fn alpn_information(&mut self, _: I, _: Option<&[u8]>) {}
+    fn preferred_address_connect_failed(&mut self, _: I, _: SocketAddr, _: &dyn fmt::Display) {}
+    fn session_ticket_issue_failed(&mut self, _: I, _: &(dyn core::error::Error + 'static)) {}
+}
+
+fn long_header_version(bytes: &[u8]) -> Option<Version> {
+    if bytes.len() >= 5 && (bytes[0] & 0x80) != 0 {
+        Some(Version::new(u32::from_be_bytes(
+            bytes[1..5].try_into().ok()?,
+        )))
+    } else {
+        None
+    }
+}
+
+impl<I, L: ExtractVersionInfo> PacketEvents<I, L> for ObservedEvents<L> {
+    fn packet_sent(&mut self, _: I, packet: &PlainPacket<'_>) {
+        if let (Some(log), Some(version)) = (&self.log, long_header_version(packet.bytes)) {
+            log.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .sent_long_packets
+                .push((packet.level, version));
+        }
+    }
+
+    fn parameters_set(
+        &mut self,
+        _: I,
+        initiator: EventInitiator,
+        parameters: &TransportParameterSlots<L>,
+    ) where
+        L: ParametersOf<TransportParameterSpace>,
+    {
+        if let Some(log) = &self.log {
+            let vi = L::extract_vi(parameters);
+            let mut guard = log.lock().unwrap_or_else(PoisonError::into_inner);
+            match initiator {
+                EventInitiator::Local => guard.local_vi.push(vi),
+                EventInitiator::Remote => guard.remote_vi.push(vi),
+            }
+        }
+    }
+
+    fn packet_received(&mut self, _: I, packet: &PlainPacket<'_>) {
+        if let (Some(log), Some(version)) = (&self.log, long_header_version(packet.bytes)) {
+            log.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .received_long_packets
+                .push((packet.level, version));
+        }
+    }
+}
+
+pub struct ObservedHost;
+
+impl<T: v1::state_choices::StateMakerChoices> CommonHostChoices<T> for ObservedHost {
+    type ApplicationError = AppClose;
+    type Events<L> = ObservedEvents<L>;
+}
+impl<T: v1::state_choices::StateMakerChoices> StateHostChoices<T> for ObservedHost {}
+
+// ---- PKI & TLS handshakes ----
+
+pub type TlsSynchronization = sakuya_endpoint_v1::choices::SynchronizationOf<UdpV1V2>;
+
+pub type Verifier = WebPkiVerifier<
+    AwsLcBackend,
+    AnchorStore<TlsSynchronization>,
+    SpkiDistrustList<TlsSynchronization>,
+    NoRevocationCheck,
+    EmbeddedSctPolicy<TlsSynchronization>,
+    SystemClock,
+>;
+
+mod pki {
+    use super::*;
+    use time::UtcDateTime;
+
+    pub(super) fn leaf() -> Vec<u8> {
+        shared_pki::leaf(2, 1, "example.com")
+    }
+
+    pub(super) fn key(seed: u8) -> Ed25519SigningKey {
+        shared_pki::key(seed)
+    }
+
+    pub(super) fn verifier(root_seed: u8) -> Verifier {
+        let transparency = EmbeddedSctPolicy::with_list_age(
+            LogList::new(Vec::new(), UtcDateTime::UNIX_EPOCH),
+            Duration::ZERO,
+            StaleLogListAction::SkipCheck,
+        );
+        WebPkiVerifier::new(
+            AwsLcBackend,
+            AnchorStore::from_certificates([shared_pki::root(root_seed).as_slice()]).unwrap(),
+            SpkiDistrustList::default(),
+            NoRevocationCheck,
+            transparency,
+            SystemClock,
+        )
+    }
+}
+
+pub type ServerTickets = ZeroRttOnceTicketTable<
+    &'static str,
+    AwsLcBackend,
+    SystemClock,
+    TlsSynchronization,
+    RandomState,
+>;
+
+pub type ServerEngine = ServerHandshake<
+    AwsLcBackend,
+    PreferenceTable,
+    ServerTickets,
+    PassThroughLayers,
+    SniTargets<&'static str>,
+    CertifiedKey<Ed25519SigningKey>,
+    NoCertificateRequest,
+    SystemClock,
+    (),
+>;
+
+pub type ClientEngine = ClientHandshake<
+    AwsLcBackend,
+    PreferenceOffering<TlsSynchronization, RandomState>,
+    Arc<WatchedTickets>,
+    Verifier,
+    NoClientCertificate,
+    SystemClock,
+    (),
+>;
+
+fn h3() -> ProtocolName<Bytes> {
+    ProtocolName::new(Bytes::from_static(b"h3")).unwrap()
+}
+
+#[derive(Clone)]
+pub struct ServerStarts {
+    tickets: ServerTickets,
+}
+
+impl ServerStarts {
+    pub fn new(early_data: bool) -> Self {
+        Self {
+            tickets: ZeroRttOnceTicketTable::new(
+                AwsLcBackend,
+                SystemClock,
+                2,
+                TicketLifetime::new(3600).unwrap(),
+                early_data,
+                16,
+            ),
+        }
+    }
+}
+
+impl ServerHandshakeConfig for ServerStarts {
+    type Start = ServerEngine;
+
+    fn start(&self) -> ServerEngine {
+        let mut targets = SniTargets::new();
+        targets.insert("example.com", "web", vec![h3()]);
+        ServerHandshake::new(
+            AwsLcBackend,
+            PreferenceTable::new(
+                vec![CipherSuite::TLS_AES_128_GCM_SHA256],
+                vec![NamedGroup::X25519],
+                GroupPreference::KeyShareFirst,
+            ),
+            self.tickets.clone(),
+            PassThroughLayers,
+            targets,
+            CertifiedKey::new(vec![Bytes::from(pki::leaf())], pki::key(2)).unwrap(),
+            NoCertificateRequest,
+            SystemClock,
+            (),
+            ServerHandshakeSettings::default(),
+        )
+    }
+
+    fn limits(&self) -> MessageLimits {
+        ServerHandshakeSettings::default().limits
+    }
+
+    fn requests_client_certificate(&self) -> bool {
+        false
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TicketStoreOp {
+    pub op: TicketOpKind,
+    pub scope: ResumptionScope,
+    pub hit: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TicketOpKind {
+    Store,
+    Take,
+}
+
+pub struct WatchedTickets {
+    pub tickets: TakeOnceTicketMap<SystemClock, TlsSynchronization, RandomState>,
+    pub stored: tokio::sync::watch::Sender<usize>,
+    ops: Mutex<Vec<TicketStoreOp>>,
+}
+
+impl WatchedTickets {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            tickets: TakeOnceTicketMap::new(SystemClock, Duration::from_secs(86_400), 8),
+            stored: tokio::sync::watch::Sender::new(0),
+            ops: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub fn take_ops(&self) -> Vec<TicketStoreOp> {
+        core::mem::take(&mut *self.ops.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+impl ClientTicketStore for WatchedTickets {
+    fn take(&self, target: &ServerTarget, scope: &ResumptionScope) -> Option<StoredTicket> {
+        let got = self.tickets.take(target, scope);
+        self.ops
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(TicketStoreOp {
+                op: TicketOpKind::Take,
+                scope: scope.clone(),
+                hit: got.is_some(),
+            });
+        got
+    }
+
+    fn store(&self, target: &ServerTarget, scope: &ResumptionScope, ticket: StoredTicket) {
+        self.tickets.store(target, scope, ticket);
+        self.ops
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(TicketStoreOp {
+                op: TicketOpKind::Store,
+                scope: scope.clone(),
+                hit: true,
+            });
+        self.stored.send_modify(|stored| *stored += 1);
+    }
+}
+
+#[derive(Clone)]
+pub struct ClientStarts {
+    pub tickets: Arc<WatchedTickets>,
+}
+
+impl ClientStarts {
+    pub fn new() -> Self {
+        Self {
+            tickets: WatchedTickets::new(),
+        }
+    }
+}
+
+impl ClientHandshakeConfig for ClientStarts {
+    type ServerName = ServerTarget;
+    type Start = ClientEngine;
+
+    fn start(&self, server_name: &ServerTarget) -> ClientEngine {
+        ClientHandshake::new(
+            AwsLcBackend,
+            PreferenceOffering::new(
+                vec![CipherSuite::TLS_AES_128_GCM_SHA256],
+                vec![NamedGroup::X25519],
+                vec![NamedGroup::X25519],
+            )
+            .unwrap(),
+            Arc::clone(&self.tickets),
+            pki::verifier(1),
+            NoClientCertificate,
+            SystemClock,
+            (),
+            server_name.clone(),
+            Some(ProtocolNameList::new(vec![h3()]).unwrap()),
+            ClientHandshakeSettings::default(),
+        )
+    }
+
+    fn limits(&self) -> MessageLimits {
+        ClientHandshakeSettings::default().limits
+    }
+}
+
+// ---- watched client address token store ----
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TokenStoreOp {
+    pub op: TokenOpKind,
+    pub version: Version,
+    pub hit: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenOpKind {
+    Insert,
+    Take,
+}
+
+#[derive(Clone)]
+pub struct WatchedAddressTokens {
+    pub inner: BoundedAddressTokenStore<ServerTarget, UdpSynchronization>,
+    pub inserted: tokio::sync::watch::Sender<usize>,
+    ops: Arc<Mutex<Vec<TokenStoreOp>>>,
+}
+
+impl WatchedAddressTokens {
+    pub fn new() -> Self {
+        Self {
+            inner: BoundedAddressTokenStore::new(),
+            inserted: tokio::sync::watch::Sender::new(0),
+            ops: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    pub fn take_ops(&self) -> Vec<TokenStoreOp> {
+        core::mem::take(&mut *self.ops.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+impl AddressTokenStore<ServerTarget> for WatchedAddressTokens {
+    fn insert(&self, server_name: ServerTarget, version: Version, token: Bytes) {
+        self.inner.insert(server_name, version, token);
+        self.ops
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(TokenStoreOp {
+                op: TokenOpKind::Insert,
+                version,
+                hit: true,
+            });
+        self.inserted.send_modify(|n| *n += 1);
+    }
+
+    fn take(&self, server_name: &ServerTarget, version: Version) -> Option<Bytes> {
+        let got = self.inner.take(server_name, version);
+        self.ops
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(TokenStoreOp {
+                op: TokenOpKind::Take,
+                version,
+                hit: got.is_some(),
+            });
+        got
+    }
+}
+
+// ---- retry policy ----
+
+#[derive(Clone, Copy)]
+pub enum TestRetryPolicy {
+    Never,
+    ForceUnlessValidated,
+}
+
+impl<Peer> StatelessRetryPolicy<Peer> for TestRetryPolicy {
+    fn decide(&self, input: &StatelessRetryInput<'_, Peer>) -> StatelessRetryDecision {
+        match self {
+            Self::Never => StatelessRetryDecision::Continue,
+            Self::ForceUnlessValidated => {
+                if input.token == PresentedToken::NewToken(NewTokenAddress::Validated) {
+                    StatelessRetryDecision::Continue
+                } else {
+                    StatelessRetryDecision::SendRetry
+                }
+            }
+        }
+    }
+}

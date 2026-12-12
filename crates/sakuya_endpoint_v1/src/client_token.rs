@@ -18,48 +18,49 @@ use alloc::{collections::VecDeque, sync::Arc};
 use core::{fmt, hash::Hash, num::NonZeroUsize};
 
 use bytes::Bytes;
-use hashbrown::HashMap;
+use hashbrown::{Equivalent, HashMap};
 use nitori_sync::SharedState as _;
 use sakuya_connection::v1::address_token::AddressTokenSink;
+use sakuya_wire::version::Version;
 
 use crate::synchronization::EndpointSynchronization;
 
-/// Where a client keeps tokens, per server name.
+/// Where a client keeps tokens, per server name and QUIC version.
 pub trait AddressTokenStore<K> {
-    /// Keeps `token`, received from `server_name`.
-    fn insert(&self, server_name: K, token: Bytes);
+    /// Keeps `token`, received from `server_name` under `version`.
+    fn insert(&self, server_name: K, version: Version, token: Bytes);
 
-    /// Takes a token for `server_name` out of the store, or `None` when it
-    /// has none. The store does not hand the same token out again.
-    fn take(&self, server_name: &K) -> Option<Bytes>;
+    /// Takes a token for `(server_name, version)` out of the store, or `None`
+    /// when it has none. The store does not hand the same token out again.
+    fn take(&self, server_name: &K, version: Version) -> Option<Bytes>;
 }
 
 /// Keeps nothing: [`take`](AddressTokenStore::take) is always `None`.
 impl<K> AddressTokenStore<K> for () {
-    fn insert(&self, _server_name: K, _token: Bytes) {}
+    fn insert(&self, _server_name: K, _version: Version, _token: Bytes) {}
 
-    fn take(&self, _server_name: &K) -> Option<Bytes> {
+    fn take(&self, _server_name: &K, _version: Version) -> Option<Bytes> {
         None
     }
 }
 
 impl<K, S: AddressTokenStore<K> + ?Sized> AddressTokenStore<K> for &S {
-    fn insert(&self, server_name: K, token: Bytes) {
-        (**self).insert(server_name, token);
+    fn insert(&self, server_name: K, version: Version, token: Bytes) {
+        (**self).insert(server_name, version, token);
     }
 
-    fn take(&self, server_name: &K) -> Option<Bytes> {
-        (**self).take(server_name)
+    fn take(&self, server_name: &K, version: Version) -> Option<Bytes> {
+        (**self).take(server_name, version)
     }
 }
 
 impl<K, S: AddressTokenStore<K> + ?Sized> AddressTokenStore<K> for Arc<S> {
-    fn insert(&self, server_name: K, token: Bytes) {
-        (**self).insert(server_name, token);
+    fn insert(&self, server_name: K, version: Version, token: Bytes) {
+        (**self).insert(server_name, version, token);
     }
 
-    fn take(&self, server_name: &K) -> Option<Bytes> {
-        (**self).take(server_name)
+    fn take(&self, server_name: &K, version: Version) -> Option<Bytes> {
+        (**self).take(server_name, version)
     }
 }
 
@@ -82,8 +83,18 @@ pub struct BoundedAddressTokenStore<K, Y: EndpointSynchronization> {
     tokens: Y::SharedState<ServerTokens<K, Y>>,
 }
 
-/// The tokens of a [`BoundedAddressTokenStore`], by server name.
-type ServerTokens<K, Y> = HashMap<K, VecDeque<Bytes>, <Y as EndpointSynchronization>::HashBuilder>;
+/// The tokens of a [`BoundedAddressTokenStore`], by server name and QUIC version.
+type ServerTokens<K, Y> =
+    HashMap<(K, Version), VecDeque<Bytes>, <Y as EndpointSynchronization>::HashBuilder>;
+
+#[derive(Hash, PartialEq, Eq)]
+struct StoreKeyRef<'a, K>(&'a K, Version);
+
+impl<K: Eq> Equivalent<(K, Version)> for StoreKeyRef<'_, K> {
+    fn equivalent(&self, key: &(K, Version)) -> bool {
+        *self.0 == key.0 && self.1 == key.1
+    }
+}
 
 impl<K, Y: EndpointSynchronization> BoundedAddressTokenStore<K, Y> {
     /// The most tokens [`new`](Self::new) keeps for each server name: 2.
@@ -159,15 +170,16 @@ impl<K, Y: EndpointSynchronization> fmt::Debug for BoundedAddressTokenStore<K, Y
 impl<K: Clone + Eq + Hash, Y: EndpointSynchronization> AddressTokenStore<K>
     for BoundedAddressTokenStore<K, Y>
 {
-    fn insert(&self, server_name: K, token: Bytes) {
+    fn insert(&self, server_name: K, version: Version, token: Bytes) {
         self.tokens.with(|tokens| {
+            let lookup = StoreKeyRef(&server_name, version);
             if tokens.len() >= self.server_capacity.get()
-                && !tokens.contains_key(&server_name)
+                && !tokens.contains_key(&lookup)
                 && let Some(evicted) = tokens.keys().next().cloned()
             {
                 tokens.remove(&evicted);
             }
-            let queue = tokens.entry(server_name).or_default();
+            let queue = tokens.entry((server_name, version)).or_default();
             if queue.contains(&token) {
                 return;
             }
@@ -178,12 +190,13 @@ impl<K: Clone + Eq + Hash, Y: EndpointSynchronization> AddressTokenStore<K>
         });
     }
 
-    fn take(&self, server_name: &K) -> Option<Bytes> {
+    fn take(&self, server_name: &K, version: Version) -> Option<Bytes> {
         self.tokens.with(|tokens| {
-            let queue = tokens.get_mut(server_name)?;
+            let lookup = StoreKeyRef(server_name, version);
+            let queue = tokens.get_mut(&lookup)?;
             let token = queue.pop_back();
             if queue.is_empty() {
-                tokens.remove(server_name);
+                tokens.remove(&lookup);
             }
             token
         })
@@ -215,8 +228,8 @@ impl<S, K> KeyedAddressTokenSink<S, K> {
 }
 
 impl<S: AddressTokenStore<K>, K: Clone> AddressTokenSink for KeyedAddressTokenSink<S, K> {
-    fn keep(&self, token: Bytes) {
-        self.store.insert(self.server_name.clone(), token);
+    fn keep(&self, token: Bytes, version: Version) {
+        self.store.insert(self.server_name.clone(), version, token);
     }
 }
 
@@ -227,7 +240,11 @@ mod tests {
     use bytes::Bytes;
     use nitori_sync::SharedState as _;
     use sakuya_connection::v1::address_token::AddressTokenSink as _;
+    use sakuya_wire::version::Version;
+    use sakuya_wire_v1::header::VERSION;
     use std::{num::NonZeroUsize, sync::Arc};
+
+    const V2: Version = Version::new(0x6b33_43cf);
 
     /// The store of the tests, on one thread.
     type Store = BoundedAddressTokenStore<
@@ -242,12 +259,12 @@ mod tests {
     #[test]
     fn take_hands_out_the_newest_token_once() {
         let store = Store::new();
-        store.insert("example.com", token(1));
-        store.insert("example.com", token(2));
-        assert_eq!(store.take(&"example.net"), None);
-        assert_eq!(store.take(&"example.com"), Some(token(2)));
-        assert_eq!(store.take(&"example.com"), Some(token(1)));
-        assert_eq!(store.take(&"example.com"), None);
+        store.insert("example.com", VERSION, token(1));
+        store.insert("example.com", VERSION, token(2));
+        assert_eq!(store.take(&"example.net", VERSION), None);
+        assert_eq!(store.take(&"example.com", VERSION), Some(token(2)));
+        assert_eq!(store.take(&"example.com", VERSION), Some(token(1)));
+        assert_eq!(store.take(&"example.com", VERSION), None);
     }
 
     #[test]
@@ -255,39 +272,42 @@ mod tests {
         let store = Store::new();
         assert_eq!(store.tokens_per_server().get(), 2);
         for byte in 1..=3 {
-            store.insert("example.com", token(byte));
+            store.insert("example.com", VERSION, token(byte));
         }
-        assert_eq!(store.take(&"example.com"), Some(token(3)));
-        assert_eq!(store.take(&"example.com"), Some(token(2)));
-        assert_eq!(store.take(&"example.com"), None);
+        assert_eq!(store.take(&"example.com", VERSION), Some(token(3)));
+        assert_eq!(store.take(&"example.com", VERSION), Some(token(2)));
+        assert_eq!(store.take(&"example.com", VERSION), None);
     }
 
     #[test]
     fn an_equal_token_is_kept_once() {
         let store = Store::new();
-        store.insert("example.com", token(1));
-        store.insert("example.com", token(2));
-        store.insert("example.com", token(1));
+        store.insert("example.com", VERSION, token(1));
+        store.insert("example.com", VERSION, token(2));
+        store.insert("example.com", VERSION, token(1));
         // The repeat neither pushed token 1 out nor took a place.
-        assert_eq!(store.take(&"example.com"), Some(token(2)));
-        assert_eq!(store.take(&"example.com"), Some(token(1)));
-        assert_eq!(store.take(&"example.com"), None);
+        assert_eq!(store.take(&"example.com", VERSION), Some(token(2)));
+        assert_eq!(store.take(&"example.com", VERSION), Some(token(1)));
+        assert_eq!(store.take(&"example.com", VERSION), None);
     }
 
     #[test]
     fn a_new_server_replaces_one_past_the_capacity() {
         let store =
             Store::with_limits(NonZeroUsize::new(2).unwrap(), NonZeroUsize::new(2).unwrap());
-        store.insert("a.example", token(1));
-        store.insert("b.example", token(2));
+        store.insert("a.example", VERSION, token(1));
+        store.insert("b.example", VERSION, token(2));
         // A server already kept is not a new one.
-        store.insert("a.example", token(3));
+        store.insert("a.example", VERSION, token(3));
         assert_eq!(store.tokens.with(|tokens| tokens.len()), 2);
-        store.insert("c.example", token(4));
+        store.insert("c.example", VERSION, token(4));
         assert_eq!(store.tokens.with(|tokens| tokens.len()), 2);
-        let kept = [store.take(&"a.example"), store.take(&"b.example")];
+        let kept = [
+            store.take(&"a.example", VERSION),
+            store.take(&"b.example", VERSION),
+        ];
         assert_eq!(kept.iter().filter(|kept| kept.is_none()).count(), 1);
-        assert_eq!(store.take(&"c.example"), Some(token(4)));
+        assert_eq!(store.take(&"c.example", VERSION), Some(token(4)));
         assert_eq!(Store::DEFAULT_SERVER_CAPACITY.get(), 1024);
     }
 
@@ -295,17 +315,17 @@ mod tests {
     fn clones_share_the_tokens() {
         let store = Store::new();
         let clone = store.clone();
-        store.insert("example.com", token(1));
-        assert_eq!(clone.take(&"example.com"), Some(token(1)));
-        assert_eq!(store.take(&"example.com"), None);
+        store.insert("example.com", VERSION, token(1));
+        assert_eq!(clone.take(&"example.com", VERSION), Some(token(1)));
+        assert_eq!(store.take(&"example.com", VERSION), None);
     }
 
     #[test]
     fn unit_keeps_nothing() {
         let store = ();
-        store.insert("example.com", token(1));
+        store.insert("example.com", VERSION, token(1));
         assert_eq!(
-            AddressTokenStore::<&str>::take(&store, &"example.com"),
+            AddressTokenStore::<&str>::take(&store, &"example.com", VERSION),
             None
         );
     }
@@ -317,8 +337,8 @@ mod tests {
     )]
     fn references_and_arcs_forward() {
         fn round_trip(store: impl AddressTokenStore<&'static str>) -> Option<Bytes> {
-            store.insert("example.com", token(1));
-            store.take(&"example.com")
+            store.insert("example.com", VERSION, token(1));
+            store.take(&"example.com", VERSION)
         }
         let store = Store::new();
         assert_eq!(round_trip(&store), Some(token(1)));
@@ -329,8 +349,21 @@ mod tests {
     fn a_keyed_sink_keeps_tokens_for_its_server_name() {
         let store = Store::new();
         let sink = KeyedAddressTokenSink::new(store.clone(), "example.com");
-        sink.keep(token(1));
-        assert_eq!(store.take(&"example.com"), Some(token(1)));
-        assert_eq!(store.take(&"example.org"), None);
+        sink.keep(token(1), VERSION);
+        assert_eq!(store.take(&"example.com", VERSION), Some(token(1)));
+        assert_eq!(store.take(&"example.org", VERSION), None);
+    }
+
+    #[test]
+    fn tokens_for_same_server_name_are_isolated_by_version() {
+        let store = Store::new();
+        let sink = KeyedAddressTokenSink::new(store.clone(), "example.com");
+        sink.keep(token(1), VERSION);
+        sink.keep(token(2), V2);
+
+        assert_eq!(store.take(&"example.com", VERSION), Some(token(1)));
+        assert_eq!(store.take(&"example.com", VERSION), None);
+        assert_eq!(store.take(&"example.com", V2), Some(token(2)));
+        assert_eq!(store.take(&"example.com", V2), None);
     }
 }

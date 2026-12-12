@@ -25,10 +25,13 @@ use sakuya_datagram_routing_v1::{
         router::DatagramRouter,
     },
 };
-use sakuya_link::{BindingId, CopiedPayload, LinkId, ReceivedDatagram, byte_quota::ByteQuota};
+use sakuya_link::{
+    BindingId, CopiedPayload, Link as _, LinkId, ReceivedDatagram, byte_quota::ByteQuota,
+};
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::connection_id::StatelessResetToken;
-use sakuya_wire_v1::header::VERSION;
+use sakuya_wire_v1::header::VersionRecognizer as _;
+use smallvec::SmallVec;
 
 use crate::{
     binding::driving::{RouteDatagram, StopSignal},
@@ -52,6 +55,8 @@ pub(crate) type RouterOf<E> = DatagramRouter<
     PeerGroupedResetDetector<E>,
     NegotiatingVersionService<LinkOf<E>, SynchronizationOf<E>>,
     InitialAcceptance<BirthFactory<E>, ReflowPosterOf<E>>,
+    (),
+    <E as EndpointChoices>::VersionRecognizer,
 >;
 
 /// Detects the stateless resets of an endpoint of the choices `E` in its
@@ -103,8 +108,6 @@ pub struct Domain<E: EndpointChoices> {
     /// The calendar clock, shared with the issuers of the NEW_TOKEN tokens
     /// of the server's connections.
     pub(crate) wall_clock: Arc<E::WallClock>,
-    /// The versions a server offers on a binding that declares none.
-    pub(crate) offered_versions: Vec<Version>,
     /// Whether the endpoint has been closed, shared with the link
     /// connectors of the client connections.
     closed: Arc<AtomicBool>,
@@ -115,7 +118,7 @@ pub struct Domain<E: EndpointChoices> {
 
 /// The state of a domain other than whether it is closed; `S` builds the
 /// hashers of the declarations.
-struct DomainState<S> {
+pub(crate) struct DomainState<S> {
     close_wakers: Vec<Waker>,
     next_declaration_generation: u64,
     declarations: HashMap<BindingId, (u64, BindingDeclarations), S>,
@@ -166,11 +169,11 @@ pub(crate) struct DomainParts<E: EndpointChoices> {
     pub(crate) random: E::Random,
     pub(crate) clock: E::Clock,
     pub(crate) wall_clock: E::WallClock,
-    pub(crate) offered_versions: Vec<Version>,
 }
 
 impl<E: EndpointChoices> Domain<E> {
     pub(crate) fn new(router: RouterOf<E>, births: Arc<Births<E>>, parts: DomainParts<E>) -> Self {
+        let shared = births.shared().clone();
         Self {
             router,
             reset_tokens: parts.reset_tokens,
@@ -181,13 +184,8 @@ impl<E: EndpointChoices> Domain<E> {
             random: parts.random,
             clock: parts.clock,
             wall_clock: Arc::new(parts.wall_clock),
-            offered_versions: parts.offered_versions,
             closed: Arc::new(AtomicBool::new(false)),
-            shared: SynchronizationOf::<E>::share(DomainState {
-                close_wakers: Vec::new(),
-                next_declaration_generation: 0,
-                declarations: HashMap::with_hasher(HashBuilderOf::<E>::default()),
-            }),
+            shared,
         }
     }
 
@@ -291,35 +289,37 @@ impl<E: EndpointChoices> Domain<E> {
     /// The versions a Version Negotiation packet sent on the binding `id`
     /// lists.
     pub(crate) fn offered_versions(&self, id: &BindingId) -> Vec<Version> {
-        self.shared
-            .with(|state| {
-                state
-                    .declarations
-                    .get(id)
-                    .and_then(|(_, declarations)| declarations.offered_versions.clone())
-            })
-            .unwrap_or_else(|| self.offered_versions.clone())
+        self.births.offered_versions(id)
     }
 
-    /// Registers a route entry of version 1 under `association`, delivering
-    /// to `receiver`.
+    /// The effective `fully_deployed_versions` for the binding `id`, falling
+    /// back from binding override -> server config -> binding `offered_versions`
+    /// -> server `offered_versions`.
+    pub(crate) fn fully_deployed_versions(&self, id: &BindingId) -> Vec<Version> {
+        self.births.fully_deployed_versions(id)
+    }
+
+    /// Registers a route entry matching `versions` under `association`,
+    /// delivering to `receiver`.
     pub(crate) fn register(
         &self,
         association: MatchAssociation<LocalOf<E>>,
         receiver: &ConnectionDatagramReceiver<E>,
+        versions: impl IntoIterator<Item = Version>,
     ) -> RegistrationOf<E> {
-        self.register_posting(association, receiver.poster())
+        self.register_posting(association, receiver.poster(), versions)
     }
 
-    /// Registers `association` for the datagram receiver that `poster`
-    /// posts to, as [`register`](Self::register) does.
+    /// Registers `association` matching `versions` for the datagram receiver
+    /// that `poster` posts to, as [`register`](Self::register) does.
     pub(crate) fn register_posting(
         &self,
         association: MatchAssociation<LocalOf<E>>,
         poster: ReceivePosterOf<E>,
+        versions: impl IntoIterator<Item = Version>,
     ) -> RegistrationOf<E> {
         self.router.index().register(
-            RouteMatcher::new(association, PacketForms::ALL, VERSION),
+            RouteMatcher::for_versions(association, PacketForms::ALL, versions),
             Arc::new(EndpointDeliverer::new(
                 poster,
                 Arc::clone(self.births.accounts()),
@@ -409,6 +409,12 @@ pub struct Births<E: EndpointChoices> {
     /// The receiver routing published in the round being resumed, with its
     /// first datagram, in the wrapper the host chose.
     born: SharedStateOf<E, Option<Born<E>>>,
+    /// Server-level offered versions fallback.
+    offered_versions: Vec<Version>,
+    /// Server-level fully deployed versions fallback.
+    fully_deployed_versions: Option<Vec<Version>>,
+    /// Shared domain state containing per-binding declarations.
+    shared: SharedStateOf<E, DomainState<HashBuilderOf<E>>>,
 }
 
 /// A receiver routing published for a new connection, with the datagram
@@ -424,6 +430,8 @@ impl<E: EndpointChoices> Births<E> {
         receive_queue_byte_capacity: usize,
         incoming_byte_capacity: usize,
         unclaimed_byte_capacity: usize,
+        offered_versions: Vec<Version>,
+        fully_deployed_versions: Option<Vec<Version>>,
     ) -> Self {
         Self {
             offering: AtomicBool::new(false),
@@ -433,7 +441,74 @@ impl<E: EndpointChoices> Births<E> {
                 unclaimed_byte_capacity,
             )),
             born: SynchronizationOf::<E>::share(None),
+            offered_versions,
+            fully_deployed_versions,
+            shared: SynchronizationOf::<E>::share(DomainState {
+                close_wakers: Vec::new(),
+                next_declaration_generation: 0,
+                declarations: HashMap::with_hasher(HashBuilderOf::<E>::default()),
+            }),
         }
+    }
+
+    pub(crate) fn shared(&self) -> &SharedStateOf<E, DomainState<HashBuilderOf<E>>> {
+        &self.shared
+    }
+
+    pub(crate) fn offered_versions(&self, id: &BindingId) -> Vec<Version> {
+        self.shared
+            .with(|state| {
+                state
+                    .declarations
+                    .get(id)
+                    .and_then(|(_, declarations)| declarations.offered_versions.clone())
+            })
+            .unwrap_or_else(|| self.offered_versions.clone())
+    }
+
+    pub(crate) fn fully_deployed_versions(&self, id: &BindingId) -> Vec<Version> {
+        let from_binding = self.shared.with(|state| {
+            let decl = state.declarations.get(id).map(|(_, d)| d);
+            if let Some(deployed) = decl.and_then(|d| d.fully_deployed_versions.as_ref()) {
+                return Some(deployed.clone());
+            }
+            if let Some(server_deployed) = &self.fully_deployed_versions {
+                return Some(server_deployed.clone());
+            }
+            decl.and_then(|d| d.offered_versions.clone())
+        });
+        from_binding.unwrap_or_else(|| self.offered_versions.clone())
+    }
+
+    fn initial_route_versions(
+        &self,
+        binding: Option<&BindingId>,
+        initial_version: Version,
+    ) -> SmallVec<[Version; 2]> {
+        let recognizer = E::VersionRecognizer::default();
+        let mut versions = SmallVec::<[Version; 2]>::new();
+        versions.push(initial_version);
+        let mut push_recognized = |version: Version| {
+            if recognizer.recognize(version).is_some() && !versions.contains(&version) {
+                versions.push(version);
+            }
+        };
+        let (offered, deployed) = match binding {
+            Some(id) => (self.offered_versions(id), self.fully_deployed_versions(id)),
+            None => (
+                self.offered_versions.clone(),
+                self.fully_deployed_versions
+                    .clone()
+                    .unwrap_or_else(|| self.offered_versions.clone()),
+            ),
+        };
+        for version in offered {
+            push_recognized(version);
+        }
+        for version in deployed {
+            push_recognized(version);
+        }
+        versions
     }
 
     pub(crate) fn accounts(&self) -> &Arc<ReceiveAccounts> {
@@ -502,7 +577,28 @@ impl<E: EndpointChoices> InitialReceiverFactory<CopiedPayload, LinkOf<E>, RouteI
 
     fn prepare(
         &self,
-        _: &RecognizedInitial<LocalOf<E>>,
+        initial: &RecognizedInitial<LocalOf<E>>,
+    ) -> Option<PreparedReceiver<EndpointDeliverer<E>, PreparedBirth<E>>> {
+        let versions = self.births.initial_route_versions(None, initial.version());
+        self.prepare_with_versions(versions)
+    }
+
+    fn prepare_for_datagram(
+        &self,
+        initial: &RecognizedInitial<LocalOf<E>>,
+        datagram: &ReceivedDatagram<CopiedPayload, LinkOf<E>>,
+    ) -> Option<PreparedReceiver<EndpointDeliverer<E>, PreparedBirth<E>>> {
+        let versions = self
+            .births
+            .initial_route_versions(Some(&datagram.link().id().binding), initial.version());
+        self.prepare_with_versions(versions)
+    }
+}
+
+impl<E: EndpointChoices> BirthFactory<E> {
+    fn prepare_with_versions(
+        &self,
+        versions: SmallVec<[Version; 2]>,
     ) -> Option<PreparedReceiver<EndpointDeliverer<E>, PreparedBirth<E>>> {
         let mut queue = ReceiveQueueOf::<E>::new(self.births.receive_queue_byte_capacity).ok()?;
         // What queues in the receiver of an incoming connection counts in
@@ -515,13 +611,16 @@ impl<E: EndpointChoices> InitialReceiverFactory<CopiedPayload, LinkOf<E>, RouteI
             queue.poster(),
             Arc::clone(&self.births.accounts),
         ));
-        Some(PreparedReceiver::new(
-            deliverer,
-            PreparedBirth {
-                queue,
-                births: Arc::clone(&self.births),
-            },
-        ))
+        Some(
+            PreparedReceiver::new(
+                deliverer,
+                PreparedBirth {
+                    queue,
+                    births: Arc::clone(&self.births),
+                },
+            )
+            .with_versions(versions),
+        )
     }
 }
 

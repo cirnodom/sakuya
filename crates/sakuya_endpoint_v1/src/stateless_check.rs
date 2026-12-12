@@ -33,19 +33,21 @@ use std::{fmt, marker::PhantomData, num::NonZeroUsize};
 use bytes::Bytes;
 use sakuya_datagram_routing_v1::route::recognizer::ConnectionIdGenerator;
 use sakuya_link::MIN_DATAGRAM_SIZE;
-use sakuya_packet_protection_v1::backend::CryptoBackend;
+use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtection};
 use sakuya_wire::header::codec::read_long_header;
 use sakuya_wire_v1::connection_id::ConnectionId;
-use sakuya_wire_v1::header::{TypeFields, codec::read_long_packet};
+use sakuya_wire_v1::header::{
+    LongHeaderVersion, TypeFields, V1, VersionRecognizer, codec::read_long_packet_for,
+};
 use time::UtcDateTime;
 
 use crate::{
     address_token::{AddressTokens, NewTokenAddress, TokenOutcome, UsedNewTokens, ValidNewToken},
-    invalid_token::encode_invalid_token_close,
+    invalid_token::encode_invalid_token_close_for,
     quota::ServerQuotas,
     retry::{
         PresentedToken, StatelessRetryDecision, StatelessRetryInput, StatelessRetryPolicy,
-        encode_stateless_retry, generate_stateless_scid,
+        encode_stateless_retry_for, generate_stateless_scid,
     },
 };
 
@@ -63,7 +65,7 @@ const MIN_CLIENT_DCID_LEN: usize = 8;
 /// configuration of the connection ID generator `G` for their source
 /// connection IDs, and the record of accepted NEW_TOKEN tokens, which only
 /// the reflow driver touches.
-pub struct StatelessCheck<T, P, B, G: ConnectionIdGenerator> {
+pub struct StatelessCheck<T, P, B, G: ConnectionIdGenerator, R = V1> {
     tokens: T,
     retry_policy: P,
     backend: B,
@@ -71,15 +73,17 @@ pub struct StatelessCheck<T, P, B, G: ConnectionIdGenerator> {
     used_new_tokens: UsedNewTokens,
     incoming_capacity: NonZeroUsize,
     zero_rtt_incoming_limit: usize,
+    version_recognizer: R,
     generator_type: PhantomData<fn() -> G>,
 }
 
-impl<T, P, B, G> StatelessCheck<T, P, B, G>
+impl<T, P, B, G> StatelessCheck<T, P, B, G, V1>
 where
     B: CryptoBackend,
     G: ConnectionIdGenerator,
 {
-    /// The steps with the given components, bounded by `quotas`.
+    /// The steps with the given components, bounded by `quotas`, recognizing
+    /// QUIC version 1 only.
     #[must_use]
     pub fn new(
         tokens: T,
@@ -87,6 +91,28 @@ where
         backend: B,
         generator: G::Config,
         quotas: &ServerQuotas,
+    ) -> Self {
+        Self::with_recognizer(tokens, retry_policy, backend, generator, quotas, V1)
+    }
+}
+
+impl<T, P, B, G, R> StatelessCheck<T, P, B, G, R>
+where
+    B: CryptoBackend,
+    G: ConnectionIdGenerator,
+    R: VersionRecognizer + Copy,
+    R::Version: VersionProtection<B>,
+{
+    /// The steps with the given components and version recognizer `version_recognizer`,
+    /// bounded by `quotas`.
+    #[must_use]
+    pub fn with_recognizer(
+        tokens: T,
+        retry_policy: P,
+        backend: B,
+        generator: G::Config,
+        quotas: &ServerQuotas,
+        version_recognizer: R,
     ) -> Self {
         Self {
             tokens,
@@ -96,6 +122,7 @@ where
             used_new_tokens: UsedNewTokens::new(quotas.used_new_tokens_capacity),
             incoming_capacity: quotas.incoming_queue_capacity,
             zero_rtt_incoming_limit: quotas.zero_rtt_incoming_limit,
+            version_recognizer,
             generator_type: PhantomData,
         }
     }
@@ -171,7 +198,7 @@ where
         T: AddressTokens<Peer>,
         P: StatelessRetryPolicy<Peer>,
     {
-        let Some(packet) = FirstPacket::read(datagram) else {
+        let Some(packet) = FirstPacket::read(datagram, &self.version_recognizer) else {
             return FirstDatagramOutcome::Release(ReleaseReason::Unreadable);
         };
         let initial = match packet {
@@ -232,7 +259,9 @@ where
     where
         T: AddressTokens<Peer>,
     {
-        let Some(FirstPacket::Initial(initial)) = FirstPacket::read(datagram) else {
+        let Some(FirstPacket::Initial(initial)) =
+            FirstPacket::read(datagram, &self.version_recognizer)
+        else {
             return LateInitialOutcome::Release(ReleaseReason::Unreadable);
         };
         if datagram.len() < MIN_DATAGRAM_SIZE {
@@ -269,7 +298,7 @@ where
     /// not accepted before is left in `new_token`, not yet recorded.
     fn unrecorded_returned_token<Peer>(
         &mut self,
-        initial: &FirstInitial,
+        initial: &FirstInitial<R::Version>,
         peer: Option<&Peer>,
         now: UtcDateTime,
         new_token: &mut Option<UnrecordedNewToken>,
@@ -283,7 +312,10 @@ where
         let Some(peer) = peer else {
             return Ok(ReturnedToken::InvalidNewToken);
         };
-        match self.tokens.validate(&initial.token, peer, now) {
+        match self
+            .tokens
+            .validate(&initial.token, peer, initial.version.version(), now)
+        {
             TokenOutcome::Retry { original_dcid } => Ok(ReturnedToken::Retry {
                 original_dcid,
                 retry_scid: initial.dcid,
@@ -299,7 +331,8 @@ where
             TokenOutcome::InvalidNewToken => Ok(ReturnedToken::InvalidNewToken),
             TokenOutcome::InvalidRetry => {
                 let scid = generate_stateless_scid::<G>(&self.generator);
-                Err(encode_invalid_token_close(
+                Err(encode_invalid_token_close_for(
+                    initial.version,
                     &self.backend,
                     &initial.dcid,
                     &initial.scid,
@@ -313,17 +346,33 @@ where
     /// the random source failed, the generated source connection ID equals the
     /// Initial's destination connection ID, or `backend` does not support
     /// AES-128-GCM for the Retry integrity tag.
-    fn retry<Peer>(&self, initial: &FirstInitial, peer: &Peer, now: UtcDateTime) -> Option<Bytes>
+    fn retry<Peer>(
+        &self,
+        initial: &FirstInitial<R::Version>,
+        peer: &Peer,
+        now: UtcDateTime,
+    ) -> Option<Bytes>
     where
         T: AddressTokens<Peer>,
     {
-        let token = self.tokens.issue_retry(peer, &initial.dcid, now).ok()?;
+        let token = self
+            .tokens
+            .issue_retry(peer, &initial.dcid, initial.version.version(), now)
+            .ok()?;
         let scid = generate_stateless_scid::<G>(&self.generator);
-        encode_stateless_retry(&self.backend, &initial.dcid, &initial.scid, &scid, &token).ok()
+        encode_stateless_retry_for(
+            initial.version,
+            &self.backend,
+            &initial.dcid,
+            &initial.scid,
+            &scid,
+            &token,
+        )
+        .ok()
     }
 }
 
-impl<T, P, B, G: ConnectionIdGenerator> fmt::Debug for StatelessCheck<T, P, B, G> {
+impl<T, P, B, G: ConnectionIdGenerator, R> fmt::Debug for StatelessCheck<T, P, B, G, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StatelessCheck")
             .field("used_new_tokens", &self.used_new_tokens.len())
@@ -452,25 +501,28 @@ pub enum ReleaseReason {
 }
 
 /// The first packet of a datagram, as far as the stateless steps read it.
-enum FirstPacket {
-    Initial(FirstInitial),
+enum FirstPacket<V> {
+    Initial(FirstInitial<V>),
     ZeroRtt { dcid: ConnectionId },
 }
 
-struct FirstInitial {
+struct FirstInitial<V> {
+    version: V,
     dcid: ConnectionId,
     scid: ConnectionId,
     token: Bytes,
 }
 
-impl FirstPacket {
-    fn read(datagram: &[u8]) -> Option<Self> {
+impl<V: LongHeaderVersion> FirstPacket<V> {
+    fn read<R: VersionRecognizer<Version = V>>(datagram: &[u8], recognizer: &R) -> Option<Self> {
         let mut input = datagram;
         let header = read_long_header(&mut input).ok()?;
-        let packet = read_long_packet(&mut input, header).ok()?;
+        let packet = read_long_packet_for(&mut input, header, recognizer).ok()?;
+        let version = packet.version_tag();
         let (dcid, scid) = (*packet.dcid(), *packet.scid());
         match packet.into_fields() {
             TypeFields::Initial { token, .. } => Some(Self::Initial(FirstInitial {
+                version,
                 dcid,
                 scid,
                 token: Bytes::copy_from_slice(token),

@@ -6,8 +6,10 @@ use core::{cell::Cell, marker::PhantomData, num::NonZeroUsize};
 use bytes::BytesMut;
 use nitori_hetero::sum::{Sum1, get};
 use sakuya_recovery_v1::send_journals::{DequeSendJournals, SendJournals as _};
+use sakuya_wire::version::Version;
 use sakuya_wire_v1::{
     frame::{FrameRun, set::Frames},
+    header::VERSION,
     role::Role,
 };
 
@@ -31,7 +33,7 @@ struct Counting {
 }
 
 impl ConnectionNewTokenIssuer<bool> for Counting {
-    fn issue(&self, binds: &bool) -> Option<Bytes> {
+    fn issue(&self, binds: &bool, _: Version) -> Option<Bytes> {
         if !*binds || self.failing.get() {
             return None;
         }
@@ -106,7 +108,7 @@ fn token(n: u32) -> Bytes {
 fn an_issued_token_waits_and_is_written_once() {
     let mut source = NewTokenSource::new(Counting::default());
     assert_eq!(source.intent(), None);
-    assert!(source.issue(&true).is_some());
+    assert!(source.issue(&true, VERSION).is_some());
     let intent = source.intent().expect("the token waits");
     assert_eq!(intent.frame_len(), 1 + 1 + token(1).len());
     let (tokens, summaries) = written(&mut source, 1200);
@@ -119,7 +121,7 @@ fn an_issued_token_waits_and_is_written_once() {
 #[test]
 fn a_lost_token_waits_again_until_it_is_delivered() {
     let mut source = NewTokenSource::new(Counting::default());
-    let _ = source.issue(&true);
+    let _ = source.issue(&true, VERSION);
     let (_, summaries) = written(&mut source, 1200);
     FrameSource::lost(&mut source, SPACE, &summaries[0]);
     assert!(source.intent().is_some());
@@ -135,7 +137,7 @@ fn a_lost_token_waits_again_until_it_is_delivered() {
 #[test]
 fn a_peer_the_issuer_cannot_bind_a_token_to_gets_none() {
     let mut source = NewTokenSource::new(Counting::default());
-    assert!(source.issue(&false).is_none());
+    assert!(source.issue(&false, VERSION).is_none());
     assert_eq!(source.intent(), None);
     assert_eq!(written(&mut source, 1200).0, Vec::<Bytes>::new());
 }
@@ -145,18 +147,18 @@ fn no_token_is_sent_when_the_issuer_fails() {
     let issuer = Counting::default();
     issuer.failing.set(true);
     let mut source = NewTokenSource::new(issuer);
-    assert!(source.issue(&true).is_none());
+    assert!(source.issue(&true, VERSION).is_none());
     assert_eq!(source.intent(), None);
     source.issuer().failing.set(false);
-    assert!(source.issue(&true).is_some());
+    assert!(source.issue(&true, VERSION).is_some());
     assert_eq!(written(&mut source, 1200).0, [token(1)]);
 }
 
 #[test]
 fn the_waiting_tokens_go_in_order_as_far_as_they_fit() {
     let mut source = NewTokenSource::new(Counting::default());
-    let _ = source.issue(&true);
-    let _ = source.issue(&true);
+    let _ = source.issue(&true, VERSION);
+    let _ = source.issue(&true, VERSION);
     let (tokens, summaries) = written(&mut source, 1200);
     assert_eq!(tokens, [token(1), token(2)]);
     assert_eq!(
@@ -171,7 +173,7 @@ fn the_waiting_tokens_go_in_order_as_far_as_they_fit() {
 fn the_oldest_token_goes_once_more_are_kept() {
     let mut source = NewTokenSource::new(Counting::default());
     for _ in 0..=KEPT_TOKENS {
-        let _ = source.issue(&true);
+        let _ = source.issue(&true, VERSION);
     }
     let (tokens, _) = written(&mut source, 1200);
     assert_eq!(tokens, (2..=5).map(token).collect::<Vec<_>>());
@@ -180,6 +182,6 @@ fn the_oldest_token_goes_once_more_are_kept() {
 #[test]
 fn a_client_writes_no_token() {
     let mut tokens = NoNewTokens;
-    assert!(NewTokenIssuance::<bool>::issue_for(&mut tokens, &true).is_none());
+    assert!(NewTokenIssuance::<bool>::issue_for(&mut tokens, &true, VERSION).is_none());
     assert_eq!(written(&mut tokens, 1200), (Vec::new(), Vec::new()));
 }

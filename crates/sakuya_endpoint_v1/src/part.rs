@@ -17,12 +17,13 @@
 
 use core::{fmt, marker::PhantomData};
 
-use nitori_hetero::list::{FullList, List0, for_list_shapes};
-use sakuya_connection::v1::ApplicationErrorOf;
+use nitori_hetero::list::{At, FullList, List0, NonEmpty, for_list_shapes};
+use nitori_hetero::position::In;
 use sakuya_connection::{
+    protocol::{ProtocolList, VersionOf},
     start::PartStart,
     v1::{
-        self, Side,
+        self, ApplicationErrorOf, Side,
         advancing::HandshakeStart,
         close_request::CloseRequestCell,
         connection_ids::{FirstLocalConnectionId, LocalConnectionIdIssuer},
@@ -32,8 +33,11 @@ use sakuya_connection::{
         link::LinkFacts,
     },
 };
-use sakuya_recovery_v1::loss::LossThresholds;
-use sakuya_wire_v1::connection_id::ConnectionId;
+use sakuya_packet_protection_v1::version::VersionProtection;
+use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
+use sakuya_wire::version::Version;
+use sakuya_wire_v1::{connection_id::ConnectionId, header::V1};
+use smallvec::SmallVec;
 
 /// A part of an endpoint: the part of a connection it stands for
 /// ([`Connection`](Self::Connection)).
@@ -53,7 +57,11 @@ pub trait EndpointMarker {
 ///
 /// `T` is the connection's choices and `L` its whole list of parts. Every
 /// part of a list an endpoint makes connections of implements it.
-pub trait EndpointPart<T: v1::Choices, L>: EndpointMarker<Connection: PartStart<T, L>> {
+pub trait EndpointPart<T: v1::Choices, L: ProtocolList>:
+    EndpointMarker<Connection: PartStart<T, L>>
+where
+    VersionOf<L>: VersionProtection<T::Crypto>,
+{
     /// The part's configuration, one in the configuration of each role and
     /// one in each incoming or outgoing connection.
     type Config: Clone;
@@ -63,8 +71,28 @@ pub trait EndpointPart<T: v1::Choices, L>: EndpointMarker<Connection: PartStart<
     /// connection.
     fn connection_args(
         config: Self::Config,
-        facts: &mut ConnectionFacts<T>,
+        facts: &mut ConnectionFacts<T, VersionOf<L>>,
     ) -> PartConnectionArgsOf<Self, T, L>;
+}
+
+/// Version queries on the root part of an endpoint's part list, implemented
+/// by [`sakuya_connection::v1::Part`] and
+/// [`VersionNegotiationPart`](crate::version_negotiation_part::VersionNegotiationPart).
+pub trait EndpointBasePart<T: v1::Choices, L: ProtocolList>: EndpointPart<T, L>
+where
+    VersionOf<L>: VersionProtection<T::Crypto>,
+{
+    /// The wire version used as the original version for a client connection
+    /// configured with `config` (used for NEW_TOKEN scoping and initial version).
+    fn original_version(config: &Self::Config) -> Version;
+
+    /// The wire versions registered in `RouteMatcher::for_versions` for a
+    /// connection configured with `config`.
+    fn route_versions(config: &Self::Config) -> SmallVec<[Version; 2]>;
+
+    /// Returns `(max_ack_ranges, max_held_inputs, max_held_input_bytes)` used
+    /// to pre-read an incoming connection's first flight.
+    fn first_flight_limits(config: &Self::Config) -> (MaxAckRanges, usize, usize);
 }
 
 /// What the part of the connection that the endpoint's part `P` stands
@@ -91,11 +119,13 @@ impl<P> EndpointMarker for PassThroughPart<P> {
 impl<T, L, P> EndpointPart<T, L> for PassThroughPart<P>
 where
     T: v1::Choices,
+    L: ProtocolList,
+    VersionOf<L>: VersionProtection<T::Crypto>,
     P: PartStart<T, L, Input: Clone>,
 {
     type Config = P::Input;
 
-    fn connection_args(config: Self::Config, _: &mut ConnectionFacts<T>) -> P::Input {
+    fn connection_args(config: Self::Config, _: &mut ConnectionFacts<T, VersionOf<L>>) -> P::Input {
         config
     }
 }
@@ -114,7 +144,10 @@ pub type ConnectionPartsOf<EL> = <EL as EndpointMarkers>::Connection;
 /// The configurations of a list of parts of an endpoint, and the start
 /// values of the parts of the connection made from them; `Whole` is the
 /// connection's whole list of parts.
-pub trait PartConfigs<T: v1::Choices, Whole> {
+pub trait PartConfigs<T: v1::Choices, Whole: ProtocolList>
+where
+    VersionOf<Whole>: VersionProtection<T::Crypto>,
+{
     /// One configuration for each part, in the order of the list.
     type Configs: Clone;
     /// The start values of each part of the connection, in the order of
@@ -122,7 +155,27 @@ pub trait PartConfigs<T: v1::Choices, Whole> {
     type Args;
 
     /// Each part's start values.
-    fn connection_args(configs: Self::Configs, facts: &mut ConnectionFacts<T>) -> Self::Args;
+    fn connection_args(
+        configs: Self::Configs,
+        facts: &mut ConnectionFacts<T, VersionOf<Whole>>,
+    ) -> Self::Args;
+}
+
+/// Queries the root part's original and route versions from a list's
+/// configuration tuple.
+pub trait EndpointRootConfig<T: v1::Choices, Whole: ProtocolList>: PartConfigs<T, Whole>
+where
+    VersionOf<Whole>: VersionProtection<T::Crypto>,
+{
+    /// The original version of a connection configured with `configs`.
+    fn original_version(configs: &Self::Configs) -> Version;
+
+    /// The route versions of a connection configured with `configs`.
+    fn route_versions(configs: &Self::Configs) -> SmallVec<[Version; 2]>;
+
+    /// Returns `(max_ack_ranges, max_held_inputs, max_held_input_bytes)` from
+    /// the root part's configuration.
+    fn first_flight_limits(configs: &Self::Configs) -> (MaxAckRanges, usize, usize);
 }
 
 macro_rules! endpoint_parts {
@@ -131,11 +184,17 @@ macro_rules! endpoint_parts {
             type Connection = List0;
         }
 
-        impl<T: v1::Choices, Whole> PartConfigs<T, Whole> for $empty {
+        impl<T: v1::Choices, Whole: ProtocolList> PartConfigs<T, Whole> for $empty
+        where
+            VersionOf<Whole>: VersionProtection<T::Crypto>,
+        {
             type Configs = List0;
             type Args = List0;
 
-            fn connection_args(_: List0, _: &mut ConnectionFacts<T>) -> List0 {
+            fn connection_args(
+                _: List0,
+                _: &mut ConnectionFacts<T, VersionOf<Whole>>,
+            ) -> List0 {
                 List0
             }
         }
@@ -151,17 +210,51 @@ macro_rules! endpoint_parts {
         impl<T, Whole, $($part,)+ $rest> PartConfigs<T, Whole> for $krate::list::$segment<$($part,)+ $rest>
         where
             T: v1::Choices,
+            Whole: ProtocolList,
+            VersionOf<Whole>: VersionProtection<T::Crypto>,
             $($part: EndpointPart<T, Whole>,)+
             $rest: FullList + PartConfigs<T, Whole, Configs: FullList, Args: FullList>,
         {
             type Configs = $krate::list::$segment<$($part::Config,)+ $rest::Configs>;
             type Args = $krate::list::$segment<$(PartConnectionArgsOf<$part, T, Whole>,)+ $rest::Args>;
 
-            fn connection_args(configs: Self::Configs, facts: &mut ConnectionFacts<T>) -> Self::Args {
+            fn connection_args(
+                configs: Self::Configs,
+                facts: &mut ConnectionFacts<T, VersionOf<Whole>>,
+            ) -> Self::Args {
                 let $krate::list::$segment($($config,)+ $tail) = configs;
                 $krate::list::$segment(
                     $($part::connection_args($config, facts),)+
                     $rest::connection_args($tail, facts),
+                )
+            }
+        }
+
+        impl<T, Whole, $($part,)+ $rest> EndpointRootConfig<T, Whole> for $krate::list::$segment<$($part,)+ $rest>
+        where
+            T: v1::Choices,
+            Whole: ProtocolList,
+            VersionOf<Whole>: VersionProtection<T::Crypto>,
+            $rest: FullList,
+            Self: PartConfigs<T, Whole> + NonEmpty<Head: EndpointBasePart<T, Whole>>,
+            <Self as PartConfigs<T, Whole>>::Configs:
+                At<In<0>, Item = <<Self as NonEmpty>::Head as EndpointPart<T, Whole>>::Config>,
+        {
+            fn original_version(configs: &Self::Configs) -> Version {
+                <<Self as NonEmpty>::Head as EndpointBasePart<T, Whole>>::original_version(
+                    configs.at(),
+                )
+            }
+
+            fn route_versions(configs: &Self::Configs) -> SmallVec<[Version; 2]> {
+                <<Self as NonEmpty>::Head as EndpointBasePart<T, Whole>>::route_versions(
+                    configs.at(),
+                )
+            }
+
+            fn first_flight_limits(configs: &Self::Configs) -> (MaxAckRanges, usize, usize) {
+                <<Self as NonEmpty>::Head as EndpointBasePart<T, Whole>>::first_flight_limits(
+                    configs.at(),
                 )
             }
         }
@@ -173,23 +266,26 @@ for_list_shapes!(endpoint_parts);
 /// What the endpoint knows about a connection it makes, for the parts to
 /// make their start values from.
 ///
-/// They are the facts of QUIC version 1, which [`v1::Part`] takes; other
-/// parts make their start values from their configuration alone.
-pub struct ConnectionFacts<T: v1::Choices> {
-    pub(crate) core: Option<CoreFacts<T>>,
+/// They are the facts of the root part, which [`v1::Part`] or
+/// [`VersionNegotiationPart`](crate::version_negotiation_part::VersionNegotiationPart)
+/// takes; other parts make their start values from their configuration alone.
+pub struct ConnectionFacts<T: v1::Choices, V: VersionProtection<T::Crypto> = V1> {
+    pub(crate) core: Option<CoreFacts<T, V>>,
 }
 
-/// The facts of a connection that [`v1::Part`] takes.
-pub(crate) struct CoreFacts<T: v1::Choices> {
+/// The facts of a connection that the root part takes.
+pub(crate) struct CoreFacts<T: v1::Choices, V: VersionProtection<T::Crypto> = V1> {
     pub(crate) crypto: T::Crypto,
     pub(crate) handshake: HandshakeStart<<T::Side as Side>::Tls>,
     pub(crate) side: <T::Side as Side>::Start,
     pub(crate) client_dcid: ConnectionId,
     pub(crate) original_destination_connection_id: Option<ConnectionId>,
+    pub(crate) original_version: Option<Version>,
+    pub(crate) fully_deployed_versions: Option<Vec<Version>>,
     pub(crate) first_link: LinkFacts,
     pub(crate) crypto_receive: CryptoReceiveCapacities,
     pub(crate) loss_thresholds: LossThresholds,
-    pub(crate) first_flight: FirstFlight<T>,
+    pub(crate) first_flight: FirstFlight<T, V>,
     pub(crate) initial_receiver: InitialPathReceiver<T::Receiver>,
     pub(crate) reset_token_registry: T::ResetTokenRegistry,
     pub(crate) first_local_connection_id: FirstLocalConnectionId,
@@ -197,13 +293,27 @@ pub(crate) struct CoreFacts<T: v1::Choices> {
     pub(crate) close_request: CloseRequestCell<ApplicationErrorOf<T>>,
 }
 
-impl<T: v1::Choices> ConnectionFacts<T> {
-    pub(crate) fn new(core: CoreFacts<T>) -> Self {
+impl<T: v1::Choices, V: VersionProtection<T::Crypto>> ConnectionFacts<T, V> {
+    pub(crate) fn new(core: CoreFacts<T, V>) -> Self {
         Self { core: Some(core) }
+    }
+
+    /// The wire version of the client's first Initial packet, for an incoming
+    /// server connection.
+    pub fn original_version(&self) -> Option<Version> {
+        self.core.as_ref().and_then(|core| core.original_version)
+    }
+
+    /// The effective `fully_deployed_versions` of the binding on which an
+    /// incoming server connection arrived.
+    pub fn fully_deployed_versions(&self) -> Option<&[Version]> {
+        self.core
+            .as_ref()
+            .and_then(|core| core.fully_deployed_versions.as_deref())
     }
 }
 
-impl<T: v1::Choices> fmt::Debug for ConnectionFacts<T> {
+impl<T: v1::Choices, V: VersionProtection<T::Crypto>> fmt::Debug for ConnectionFacts<T, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConnectionFacts")
             .field("taken", &self.core.is_none())

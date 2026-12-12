@@ -45,7 +45,7 @@ use sakuya_connection::{
         close_request::CloseRequestCell,
         error::V1ConnectionErrorOf,
         first_flight::{
-            FirstFlight, FirstFlightReadState, ReadFirstFlightError, read_first_flight,
+            FirstFlight, FirstFlightReadState, ReadFirstFlightError, read_first_flight_for,
         },
         input::{HeldInput, InitialPathReceiver},
         link::LinkFacts,
@@ -59,13 +59,12 @@ use sakuya_link::{
 };
 use sakuya_recovery_v1::loss::GranularityBelowClockError;
 use sakuya_stream_v1::connection::TransportImmediateClose;
-use sakuya_wire::{
-    parts::{Alternative, Lookup},
-    version::Version,
-};
+use sakuya_wire::{parts::Alternative, version::Version};
 use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::frame::{FrameRun, set::FrameSet};
-use sakuya_wire_v1::header::{LongPacketType, codec::read_long_header_identity};
+use sakuya_wire_v1::header::{
+    LongPacketType, VersionRecognizer as _, codec::read_long_header_identity_for,
+};
 
 use crate::{
     address_token::{AddressTokens as _, DatedNewTokenIssuer, NewTokenAddress},
@@ -79,16 +78,14 @@ use crate::{
     dropped_input::DroppedInputCounts,
     endpoint::EndpointClosedError,
     handshake::ServerHandshakeConfig as _,
-    invalid_token::encode_initial_close,
+    invalid_token::encode_initial_close_for,
     late_initial::{Answer, GoneWatch, LateInitials},
-    part::PartConfigs,
-    part::{ConnectionPartsOf, CoreFacts},
+    part::{ConnectionPartsOf, CoreFacts, EndpointRootConfig},
     passthrough::{PassthroughHandoff, PassthroughReceiver},
     reflow,
-    retry::{EncodeStatelessRetryError, encode_stateless_retry, generate_stateless_scid},
+    retry::{EncodeStatelessRetryError, encode_stateless_retry_for, generate_stateless_scid},
     role::AcceptingServerRole,
     stateless_check::{AdmittedDatagram, IncomingLoad, ReturnedToken},
-    v1::ConnectionConfig as V1ConnectionConfig,
     zero_length::{ZeroLengthLocalCidInUseError, ZeroLengthLocals as _},
 };
 
@@ -155,6 +152,9 @@ pub struct TerminableIncoming<E: EndpointChoices, S: AcceptingServerRole<E>> {
     /// sent for this connection; the endpoint validates the token the
     /// client returns with the same component.
     tokens: S::Tokens,
+    /// Effective `fully_deployed_versions` of the binding on which this
+    /// incoming connection arrived.
+    fully_deployed_versions: Vec<Version>,
 }
 
 /// The first flight of an incoming connection: the datagrams taken from its
@@ -167,7 +167,14 @@ enum IncomingFlight<E: EndpointChoices, S: AcceptingServerRole<E>> {
     Taken(Vec<TakenDatagram<E>>),
     /// What reading the first flight left, the first ClientHello in it;
     /// boxed, as it is much larger than the datagrams.
-    Read(Box<FirstFlightReadState<S::Choices>>),
+    Read(
+        Box<
+            FirstFlightReadState<
+                S::Choices,
+                <E::VersionRecognizer as sakuya_wire_v1::header::VersionRecognizer>::Version,
+            >,
+        >,
+    ),
 }
 
 /// A datagram of the first flight, and what it counts for in the quota of
@@ -239,6 +246,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             token: admitted.token,
             born_from_zero_rtt: admitted.born_from_zero_rtt,
         };
+        let fully_deployed_versions = domain.fully_deployed_versions(&link.binding);
         Self {
             transport_validated: domain.transport_validated(&link.binding),
             domain: Arc::clone(domain),
@@ -257,12 +265,19 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             zero_length: None,
             late: Arc::clone(late),
             tokens: config.tokens.clone(),
+            fully_deployed_versions,
         }
     }
 
     /// What the incoming connection is known by.
     pub fn facts(&self) -> &IncomingFacts<PeerOf<E>> {
         &self.facts
+    }
+
+    /// Returns the effective `fully_deployed_versions` of the binding on which
+    /// this incoming connection arrived.
+    pub fn fully_deployed_versions(&self) -> &[Version] {
+        &self.fully_deployed_versions
     }
 
     /// The configuration the connection will be made with: a clone of the
@@ -356,12 +371,31 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             }
         };
         let link = self.link.clone();
+        let recognizer = E::VersionRecognizer::default();
+        let mut route_versions = S::Parts::route_versions(&self.config.parts);
+        let mut push_version = |version: Version| {
+            if !route_versions.contains(&version) {
+                route_versions.push(version);
+            }
+        };
+        push_version(self.facts.version);
+        for version in self.domain.offered_versions(&link.id().binding) {
+            if recognizer.recognize(version).is_some() {
+                push_version(version);
+            }
+        }
+        for version in &self.fully_deployed_versions {
+            if recognizer.recognize(*version).is_some() {
+                push_version(*version);
+            }
+        }
         let first_local = match register_first_local(
             &self.domain,
             &mut self.receiver,
             &link,
             &mut self.zero_length,
             self.connection_ids.take(),
+            route_versions,
         ) {
             Ok(first_local) => first_local,
             Err(source) => return Err(AcceptIncomingError::EndpointClosed { half: self, source }),
@@ -385,6 +419,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             has_initial: _,
             late: _,
             tokens,
+            fully_deployed_versions,
         } = self;
         let (validation, original_destination_connection_id) = match facts.token {
             ReturnedToken::Retry { original_dcid, .. } => {
@@ -406,6 +441,8 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             handshake: HandshakeStart::new(handshake.start(), handshake.limits()),
             client_dcid,
             original_destination_connection_id,
+            original_version: Some(facts.version),
+            fully_deployed_versions: Some(fully_deployed_versions),
             first_link: LinkFacts { validation },
             crypto_receive: config.checked_crypto_receive(),
             loss_thresholds,
@@ -480,7 +517,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
                     // Initial or more 0-RTT; any other datagram is another
                     // attempt's, and is not wanted
                     let ours = delivery.arrival().link().id() == &link
-                        && first_packet(delivery.bytes()).map(|(scid, _)| scid) == Some(scid);
+                        && first_packet::<E>(delivery.bytes()).map(|(scid, _)| scid) == Some(scid);
                     let datagram = ours.then(|| claim_copied::<E>(delivery));
                     let candidate = area.discard_front();
                     // the candidate goes outside the receive area: dropping
@@ -500,7 +537,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
                 });
             };
             let quota = self.domain.births.accounts().incoming();
-            if first_packet(datagram.payload().as_ref()).is_some_and(|(_, initial)| !initial) {
+            if first_packet::<E>(datagram.payload().as_ref()).is_some_and(|(_, initial)| !initial) {
                 // More of the client's 0-RTT, before its Initial.
                 if self.flight.can_take_before_initial() {
                     if let Some(charge) = quota.charge(datagram.payload().len()) {
@@ -547,9 +584,9 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
     /// as [`initial_arrived`](Self::initial_arrived) does. The datagrams of
     /// the first flight are read as the connection would receive them, under
     /// the message limits of the handshake and the limits of the
-    /// configuration of version 1 (`Ic` is its position among the
-    /// configurations of the parts; `Ie` and `Iv` are found as for
-    /// [`read_first_flight`]). What was read goes into the connection when it
+    /// configuration of version 1 (`Ie` and `Iv` are found as for
+    /// [`read_first_flight`](sakuya_connection::v1::first_flight::read_first_flight)).
+    /// What was read goes into the connection when it
     /// is accepted: the ClientHello is not read again. When the
     /// configuration [keeps a layout](crate::config::ServerConnectionConfig::keep_first_flight_layout),
     /// the reading keeps one for [`into_passthrough_handoff`](Self::into_passthrough_handoff).
@@ -569,15 +606,13 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         clippy::result_large_err,
         reason = "the error gives the incoming connection back by value"
     )]
-    pub async fn read_client_hello<Ic, Ie, Iv>(
+    pub async fn read_client_hello<Ie, Iv>(
         mut self,
     ) -> Result<
         (FirstClientHello, Self),
         ReadClientHelloError<Self, ConnectionErrorOf<ConnectionPartsOf<S::Parts>>>,
     >
     where
-        <S::Parts as PartConfigs<S::Choices, ConnectionPartsOf<S::Parts>>>::Configs:
-            Lookup<V1ConnectionConfig<S::Choices, ConnectionPartsOf<S::Parts>>, Ic>,
         CryptoReceiveBufferOf<S::Choices>: Unpin,
         ConnectionPartsOf<S::Parts>:
             FrameFieldsErrors<ConnectionPartsOf<S::Parts>> + StreamResetsOf,
@@ -594,23 +629,27 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
                 }
             };
         }
+        let recognizer = E::VersionRecognizer::default();
         let flight = core::mem::replace(&mut self.flight, IncomingFlight::Taken(Vec::new()));
         let (mut state, taken) = match flight {
             IncomingFlight::Taken(taken) => {
                 // the datagrams go to the reading, and stop counting in the
                 // quota of the incoming connections
                 let datagrams: Vec<_> = taken.into_iter().map(|taken| taken.datagram).collect();
-                let v1 =
-                    Lookup::<V1ConnectionConfig<S::Choices, ConnectionPartsOf<S::Parts>>, Ic>::get(
-                        &self.config.parts,
-                    );
-                let mut state = Box::new(FirstFlightReadState::new(
+                let (max_ack_ranges, max_held_inputs, max_held_input_bytes) =
+                    S::Parts::first_flight_limits(&self.config.parts);
+                // invariant: `self.facts.version` was recognized by `E::VersionRecognizer`.
+                let version = recognizer
+                    .recognize(self.facts.version)
+                    .expect("incoming version is recognized by EndpointChoices::VersionRecognizer");
+                let mut state = Box::new(FirstFlightReadState::new_for(
+                    version,
                     &self.domain.crypto,
                     &self.client_dcid,
                     &self.config.checked_crypto_receive(),
-                    v1.max_ack_ranges,
-                    v1.max_held_inputs,
-                    v1.max_held_input_bytes,
+                    max_ack_ranges,
+                    max_held_inputs,
+                    max_held_input_bytes,
                 ));
                 if self.config.keep_first_flight_layout {
                     state.keep_layout();
@@ -627,12 +666,16 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             }
         };
         let limits = self.config.handshake().limits();
-        let read = read_first_flight::<S::Choices, ConnectionPartsOf<S::Parts>, Ie, Iv, _, _>(
-            &mut state,
-            taken,
-            &mut self.receiver,
-            limits,
-        )
+        let read = read_first_flight_for::<
+            S::Choices,
+            ConnectionPartsOf<S::Parts>,
+            Ie,
+            Iv,
+            _,
+            _,
+            <E::VersionRecognizer as sakuya_wire_v1::header::VersionRecognizer>::Version,
+            E::VersionRecognizer,
+        >(&mut state, recognizer, taken, &mut self.receiver, limits)
         .await;
         let first = state.first_client_hello().cloned();
         self.flight = IncomingFlight::Read(state);
@@ -715,7 +758,13 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             client_hello,
             layout,
             zero_rtt,
-            receiver: PassthroughReceiver::new(domain, receiver, client, client_scid),
+            receiver: PassthroughReceiver::new(
+                domain,
+                receiver,
+                client,
+                client_scid,
+                facts.version,
+            ),
         })
     }
 
@@ -764,13 +813,19 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         let token = match self.tokens.issue_retry(
             &self.facts.peer,
             &self.client_dcid,
+            self.facts.version,
             self.domain.wall_clock.now(),
         ) {
             Ok(token) => token,
             Err(source) => return Err(RetryError::Random { half: self, source }),
         };
+        // invariant: `self.facts.version` was recognized by `E::VersionRecognizer`.
+        let version = E::VersionRecognizer::default()
+            .recognize(self.facts.version)
+            .expect("incoming version is recognized by EndpointChoices::VersionRecognizer");
         let scid = generate_stateless_scid::<E::ConnectionIds>(&self.domain.connection_ids);
-        let packet = match encode_stateless_retry(
+        let packet = match encode_stateless_retry_for(
+            version,
             &self.domain.crypto,
             &self.client_dcid,
             &self.client_scid,
@@ -821,9 +876,14 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         self,
         close: TransportImmediateClose,
     ) -> Result<(), RefuseError<Self, <LinkOf<E> as Link>::SendError>> {
+        // invariant: `self.facts.version` was recognized by `E::VersionRecognizer`.
+        let version = E::VersionRecognizer::default()
+            .recognize(self.facts.version)
+            .expect("incoming version is recognized by EndpointChoices::VersionRecognizer");
         let scid = generate_stateless_scid::<E::ConnectionIds>(&self.domain.connection_ids);
         let limit = self.received_bytes().saturating_mul(3);
-        let packet = encode_initial_close(
+        let packet = encode_initial_close_for(
+            version,
             &self.domain.crypto,
             &self.client_dcid,
             &self.client_scid,
@@ -1431,10 +1491,10 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> fmt::Debug for IncomingStrea
 }
 
 /// The source connection ID of the first packet of the datagram `bytes`
-/// when it is a QUIC version 1 Initial or 0-RTT packet, and whether it is an
-/// Initial.
-fn first_packet(bytes: &[u8]) -> Option<(ConnectionId, bool)> {
-    let identity = read_long_header_identity(bytes)?;
+/// when it is an Initial or 0-RTT packet recognized by `E::VersionRecognizer`,
+/// and whether it is an Initial.
+fn first_packet<E: EndpointChoices>(bytes: &[u8]) -> Option<(ConnectionId, bool)> {
+    let identity = read_long_header_identity_for(bytes, &E::VersionRecognizer::default())?;
     match identity.packet_type() {
         LongPacketType::Initial => Some((identity.scid(), true)),
         LongPacketType::ZeroRtt => Some((identity.scid(), false)),

@@ -20,7 +20,7 @@ fn a_new_token_of_an_initial_dropped_on_a_full_queue_is_accepted_later() {
             .unwrap();
         let scid = [0x5c; 4];
         let token = AddressTokens::<PeerOf<Udp>>::new_token_issuer(&tokens)
-            .issue(&peer, UtcDateTime::now())
+            .issue(&peer, sakuya_wire_v1::header::VERSION, UtcDateTime::now())
             .unwrap();
 
         // Two incoming connections fill the queue; a Retry to an Initial

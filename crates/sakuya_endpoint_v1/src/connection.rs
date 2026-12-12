@@ -5,6 +5,7 @@
 use sakuya_connection::{
     connection_driver::{ConnectionDriver, NativeComposition, PartsKeep},
     error::ConnectionErrorsOf,
+    protocol::{ProtocolList, VersionOf},
     share::InitialLogicalPathKey,
     start::PartStarts,
     v1::{
@@ -16,7 +17,10 @@ use sakuya_datagram_routing_v1::route::{
     association::MatchAssociation, recognizer::ConnectionIdGenerator,
 };
 use sakuya_link::Link as _;
+use sakuya_packet_protection_v1::version::VersionProtection;
+use sakuya_wire::version::Version;
 use sakuya_wire_v1::connection_id::{NonEmptyCid, StatelessResetToken};
+use smallvec::SmallVec;
 
 use std::sync::Arc;
 
@@ -77,6 +81,7 @@ pub(crate) fn register_first_local<E: EndpointChoices>(
     link: &LinkOf<E>,
     zero_length: &mut Option<ZeroLengthOccupancyOf<E>>,
     generator: Option<E::ConnectionIds>,
+    versions: SmallVec<[Version; 2]>,
 ) -> Result<RegisteredFirstLocal<E>, EndpointClosedError> {
     if domain.is_closed() {
         return Err(EndpointClosedError);
@@ -84,7 +89,11 @@ pub(crate) fn register_first_local<E: EndpointChoices>(
     let mut generator = generator.unwrap_or_else(|| E::ConnectionIds::new(&domain.connection_ids));
     let registered: Registered<E> = match zero_length.take() {
         Some(occupancy) => Registered::ZeroLength(
-            domain.register(MatchAssociation::ZeroCid(link.id().local.clone()), receiver),
+            domain.register(
+                MatchAssociation::ZeroCid(link.id().local.clone()),
+                receiver,
+                versions.iter().copied(),
+            ),
             occupancy,
         ),
         None => {
@@ -92,7 +101,11 @@ pub(crate) fn register_first_local<E: EndpointChoices>(
             Registered::Issued {
                 id,
                 reset_token,
-                registration: domain.register(MatchAssociation::LocalCid(id), receiver),
+                registration: domain.register(
+                    MatchAssociation::LocalCid(id),
+                    receiver,
+                    versions.iter().copied(),
+                ),
             }
         }
     };
@@ -120,7 +133,8 @@ pub(crate) fn register_first_local<E: EndpointChoices>(
             Some(registration),
         ),
     };
-    let issuer = EndpointConnectionIdIssuer::new(Arc::clone(domain), generator, receiver.poster());
+    let issuer =
+        EndpointConnectionIdIssuer::new(Arc::clone(domain), generator, receiver.poster(), versions);
     Ok(RegisteredFirstLocal {
         id,
         issuer: LocalConnectionIdIssuer::new(issuer, registration),
@@ -134,15 +148,17 @@ pub(crate) fn register_first_local<E: EndpointChoices>(
 pub(crate) fn make_connection<T, EL, C>(
     clock: T::Clock,
     configs: <EL as PartConfigs<T, ConnectionPartsOf<EL>>>::Configs,
-    core: CoreFacts<T>,
+    core: CoreFacts<T, VersionOf<ConnectionPartsOf<EL>>>,
     link: T::Link,
 ) -> ConnectionDriver<<C as NativeComposition<T, ConnectionPartsOf<EL>>>::Composition>
 where
     T: v1::Choices,
     EL: EndpointPartList<T>,
-    ConnectionPartsOf<EL>: ConnectionErrorsOf
+    ConnectionPartsOf<EL>: ProtocolList
+        + ConnectionErrorsOf
         + PartStarts<T, ConnectionPartsOf<EL>>
         + PartsKeep<T, ConnectionPartsOf<EL>>,
+    VersionOf<ConnectionPartsOf<EL>>: VersionProtection<T::Crypto>,
     C: NativeComposition<T, ConnectionPartsOf<EL>>,
 {
     let mut facts = ConnectionFacts::new(core);

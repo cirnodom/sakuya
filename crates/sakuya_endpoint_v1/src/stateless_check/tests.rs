@@ -9,7 +9,7 @@ use sakuya_wire::header::codec::read_long_header;
 use sakuya_wire_v1::connection_id::{ConnectionId, NonEmptyCid, StatelessResetToken};
 use sakuya_wire_v1::{
     header::{
-        LongPacketHeader, TypeFields,
+        LongPacketHeader, TypeFields, VERSION,
         codec::{read_long_packet, write_long_packet_header},
     },
     packet_number::PacketNumberLength,
@@ -243,7 +243,7 @@ fn an_invalid_retry_token_closes_the_attempt() {
     let mut check = check();
     let retry = check
         .tokens()
-        .issue_retry(&peer(), &client_dcid(), now())
+        .issue_retry(&peer(), &client_dcid(), VERSION, now())
         .unwrap();
     let mut token = retry.to_vec();
     let last = token.len() - 1;
@@ -264,7 +264,7 @@ fn an_invalid_retry_token_closes_the_attempt() {
 fn a_new_token_is_accepted_once() {
     let mut check = check();
     let token = AddressTokens::<SocketAddr>::new_token_issuer(check.tokens())
-        .issue(&peer(), now())
+        .issue(&peer(), VERSION, now())
         .unwrap();
     let datagram = initial(client_dcid(), &token, 1200);
     let first = check.first_datagram(&datagram, Some(&peer()), LOADED, now());
@@ -291,7 +291,7 @@ fn a_new_token_is_accepted_once() {
 fn a_peer_a_token_cannot_be_bound_to_gets_no_retry() {
     let mut check = check();
     let token = AddressTokens::<SocketAddr>::new_token_issuer(check.tokens())
-        .issue(&peer(), now())
+        .issue(&peer(), VERSION, now())
         .unwrap();
     let outcome = check.first_datagram::<SocketAddr>(
         &initial(client_dcid(), &token, 1200),
@@ -309,7 +309,7 @@ fn a_peer_a_token_cannot_be_bound_to_gets_no_retry() {
 fn a_first_initial_with_a_short_dcid_is_released() {
     let mut check = check();
     let token = AddressTokens::<SocketAddr>::new_token_issuer(check.tokens())
-        .issue(&peer(), now())
+        .issue(&peer(), VERSION, now())
         .unwrap();
     for len in 0..8 {
         let dcid = cid(&client_dcid().as_bytes()[..len]);
@@ -378,7 +378,7 @@ fn an_initial_with_a_retry_token_is_admitted_whatever_its_dcid_length() {
     let mut check = check();
     let token = check
         .tokens()
-        .issue_retry(&peer(), &client_dcid(), now())
+        .issue_retry(&peer(), &client_dcid(), VERSION, now())
         .unwrap();
     let outcome = check.first_datagram(
         &initial(ConnectionId::EMPTY, &token, 1200),
@@ -433,7 +433,7 @@ fn a_late_initial_is_checked_without_a_retry() {
 
     let mut token = check
         .tokens()
-        .issue_retry(&peer(), &client_dcid(), now())
+        .issue_retry(&peer(), &client_dcid(), VERSION, now())
         .unwrap()
         .to_vec();
     token[5] ^= 1;

@@ -203,7 +203,7 @@ pub fn reset_links() {
 pub struct TestNewTokenIssuer;
 
 impl<P> sakuya_connection::v1::address_token::ConnectionNewTokenIssuer<P> for TestNewTokenIssuer {
-    fn issue(&self, _: &P) -> Option<Bytes> {
+    fn issue(&self, _: &P, _: sakuya_wire::version::Version) -> Option<Bytes> {
         if !ISSUES_NEW_TOKENS.with(Cell::get) {
             return None;
         }
@@ -233,7 +233,7 @@ pub fn new_tokens_issued() -> Vec<Bytes> {
 pub struct TestTokenSink;
 
 impl sakuya_connection::v1::address_token::AddressTokenSink for TestTokenSink {
-    fn keep(&self, token: Bytes) {
+    fn keep(&self, token: Bytes, _: sakuya_wire::version::Version) {
         TOKENS_KEPT.with(|k| k.borrow_mut().push(token));
     }
 }

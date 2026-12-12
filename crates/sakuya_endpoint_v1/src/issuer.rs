@@ -8,6 +8,8 @@ use sakuya_connection::connection_id::local::{ConnectionIdIssuer, IssuedConnecti
 use sakuya_datagram_routing_v1::route::{
     association::MatchAssociation, recognizer::ConnectionIdGenerator,
 };
+use sakuya_wire::version::Version;
+use smallvec::SmallVec;
 
 use crate::{
     choices::{EndpointChoices, ReceivePosterOf, RegistrationOf},
@@ -22,6 +24,7 @@ pub struct EndpointConnectionIdIssuer<E: EndpointChoices> {
     domain: Arc<Domain<E>>,
     generator: E::ConnectionIds,
     poster: ReceivePosterOf<E>,
+    versions: SmallVec<[Version; 2]>,
 }
 
 impl<E: EndpointChoices> EndpointConnectionIdIssuer<E> {
@@ -31,11 +34,13 @@ impl<E: EndpointChoices> EndpointConnectionIdIssuer<E> {
         domain: Arc<Domain<E>>,
         generator: E::ConnectionIds,
         poster: ReceivePosterOf<E>,
+        versions: SmallVec<[Version; 2]>,
     ) -> Self {
         Self {
             domain,
             generator,
             poster,
+            versions,
         }
     }
 }
@@ -54,9 +59,11 @@ impl<E: EndpointChoices> ConnectionIdIssuer for EndpointConnectionIdIssuer<E> {
 
     fn issue(&mut self) -> IssuedConnectionId<RegistrationOf<E>> {
         let (id, token) = self.generator.generate();
-        let registration = self
-            .domain
-            .register_posting(MatchAssociation::LocalCid(id), self.poster.clone());
+        let registration = self.domain.register_posting(
+            MatchAssociation::LocalCid(id),
+            self.poster.clone(),
+            self.versions.iter().copied(),
+        );
         IssuedConnectionId {
             id,
             token,

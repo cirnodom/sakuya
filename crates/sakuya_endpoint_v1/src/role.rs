@@ -13,11 +13,17 @@ use alloc::sync::Arc;
 use core::{fmt, marker::PhantomData, num::NonZeroUsize};
 
 use sakuya_connection::{
-    clock::ConnectionChoices, connection_driver::NativeComposition, share::InitialLogicalPathKey,
-    start::PartStarts, v1,
+    clock::ConnectionChoices,
+    connection_driver::NativeComposition,
+    protocol::{Empty, PacketVersionSpec, Protocol, ProtocolFold, ProtocolList},
+    share::InitialLogicalPathKey,
+    start::PartStarts,
+    v1,
 };
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::loss::LossThresholds;
 use sakuya_wire::version::Version;
+use sakuya_wire_v1::header::VersionRecognizer;
 
 use crate::{
     address_token::{AddressTokens, DatedNewTokenIssuer},
@@ -30,7 +36,7 @@ use crate::{
     incoming::IncomingShared,
     issuer::EndpointConnectionIdIssuer,
     link_connector::EndpointLinkConnector,
-    part::{ConnectionPartsOf, EndpointMarkers, PartConfigs},
+    part::{ConnectionPartsOf, EndpointMarkers, EndpointRootConfig, PartConfigs},
     reflow::{NoServerReflow, ReflowQueues, ReflowSteps, ServerReflow},
     retry::StatelessRetryPolicy,
 };
@@ -117,6 +123,31 @@ pub struct ServerDomainSettings {
     pub(crate) version_negotiation_queue_capacity: NonZeroUsize,
     /// The versions to offer on bindings that declare none.
     pub(crate) offered_versions: Vec<Version>,
+    /// The versions declared as fully deployed on bindings that declare none.
+    pub(crate) fully_deployed_versions: Option<Vec<Version>>,
+}
+
+/// Supertrait chain asserting that a [`PacketVersionSpec`] uses wire tag `V`.
+pub trait VersionSpecIs<V>: PacketVersionSpec<Version = V> {}
+
+impl<S: PacketVersionSpec<Version = V>, V> VersionSpecIs<V> for S {}
+
+/// Supertrait chain asserting that a [`Protocol`] uses wire tag `V`.
+pub trait ProtocolVersionIs<V>: Protocol<Version: VersionSpecIs<V>> {}
+
+impl<P: Protocol<Version: VersionSpecIs<V>>, V> ProtocolVersionIs<V> for P {}
+
+/// Supertrait chain asserting that a [`ProtocolList`] uses wire tag `V`.
+pub trait ConnectionPartsVersionIs<V>:
+    ProtocolList + ProtocolFold<Empty, Output: ProtocolVersionIs<V>>
+{
+}
+
+impl<L, V> ConnectionPartsVersionIs<V> for L
+where
+    L: ProtocolList,
+    L::Output: ProtocolVersionIs<V>,
+{
 }
 
 /// The role of an endpoint that is a server: it takes new connections and
@@ -147,7 +178,12 @@ pub trait AcceptingServerRole<E: EndpointChoices>:
     /// The list of parts of the endpoint the role makes its connections
     /// with; they are connections of the list it stands for
     /// ([`ConnectionPartsOf`]).
-    type Parts: EndpointPartList<Self::Choices>;
+    type Parts: EndpointPartList<Self::Choices>
+        + EndpointMarkers<
+            Connection: ConnectionPartsVersionIs<
+                <E::VersionRecognizer as VersionRecognizer>::Version,
+            >,
+        >;
     /// What starts the handshake of each connection.
     type Handshake: ServerHandshakeConfig;
     /// The address validation tokens.
@@ -255,6 +291,7 @@ pub trait EndpointPartList<T: v1::Choices>:
     Sized
     + EndpointMarkers<Connection: ConnectionPartList<T, Self>>
     + PartConfigs<T, ConnectionPartsOf<Self>>
+    + EndpointRootConfig<T, ConnectionPartsOf<Self>>
     + 'static
 {
 }
@@ -262,6 +299,7 @@ pub trait EndpointPartList<T: v1::Choices>:
 impl<T: v1::Choices, L> EndpointPartList<T> for L where
     L: EndpointMarkers<Connection: ConnectionPartList<T, L>>
         + PartConfigs<T, ConnectionPartsOf<L>>
+        + EndpointRootConfig<T, ConnectionPartsOf<L>>
         + 'static
 {
 }
@@ -272,14 +310,24 @@ impl<T: v1::Choices, L> EndpointPartList<T> for L where
 /// has an initial logical path key.
 pub trait ConnectionPartList<T: v1::Choices, EL: PartConfigs<T, Self>>:
     Sized
-    + PartStarts<T, Self, Inputs = <EL as PartConfigs<T, Self>>::Args>
+    + ProtocolList
+    + ProtocolFold<
+        Empty,
+        Output: Protocol<Version: PacketVersionSpec<Version: VersionProtection<T::Crypto>>>,
+    > + PartStarts<T, Self, Inputs = <EL as PartConfigs<T, Self>>::Args>
     + InitialLogicalPathKey
     + 'static
 {
 }
 
 impl<T: v1::Choices, EL: PartConfigs<T, L>, L> ConnectionPartList<T, EL> for L where
-    L: PartStarts<T, L, Inputs = <EL as PartConfigs<T, L>>::Args> + InitialLogicalPathKey + 'static
+    L: ProtocolList
+        + ProtocolFold<
+            Empty,
+            Output: Protocol<Version: PacketVersionSpec<Version: VersionProtection<T::Crypto>>>,
+        > + PartStarts<T, L, Inputs = <EL as PartConfigs<T, L>>::Args>
+        + InitialLogicalPathKey
+        + 'static
 {
 }
 
@@ -415,6 +463,7 @@ impl<E: EndpointChoices> ServerRole<E> for NoServer {
             incoming_byte_capacity: 0,
             version_negotiation_queue_capacity: NonZeroUsize::MIN,
             offered_versions: Vec::new(),
+            fully_deployed_versions: None,
         }
     }
 
@@ -479,7 +528,12 @@ where
     E: EndpointChoices,
     U: v1::HostChoices<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>>
         + NativeComposition<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>, ConnectionPartsOf<L>>,
-    L: EndpointPartList<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>>,
+    L: EndpointPartList<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>>
+        + EndpointMarkers<
+            Connection: ConnectionPartsVersionIs<
+                <E::VersionRecognizer as VersionRecognizer>::Version,
+            >,
+        >,
     H: ServerHandshakeConfig + 'static,
     Tk: AddressTokens<PeerOf<E>> + Clone + 'static,
     Rp: StatelessRetryPolicy<PeerOf<E>> + Clone + 'static,
@@ -495,6 +549,7 @@ where
             incoming_byte_capacity: config.quotas.incoming_queue_byte_capacity,
             version_negotiation_queue_capacity: config.quotas.version_negotiation_queue_capacity,
             offered_versions: config.offered_versions.clone(),
+            fully_deployed_versions: config.fully_deployed_versions.clone(),
         }
     }
 
@@ -533,7 +588,12 @@ where
     E: EndpointChoices,
     U: v1::HostChoices<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>>
         + NativeComposition<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>, ConnectionPartsOf<L>>,
-    L: EndpointPartList<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>>,
+    L: EndpointPartList<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>>
+        + EndpointMarkers<
+            Connection: ConnectionPartsVersionIs<
+                <E::VersionRecognizer as VersionRecognizer>::Version,
+            >,
+        >,
     H: ServerHandshakeConfig + 'static,
     Tk: AddressTokens<PeerOf<E>> + Clone + 'static,
     Rp: StatelessRetryPolicy<PeerOf<E>> + Clone + 'static,

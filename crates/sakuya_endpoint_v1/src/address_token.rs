@@ -24,6 +24,7 @@ use kasen_handshake::clock::Clock;
 use nitori_crypto::RandomError;
 use sakuya_connection::v1::address_token::ConnectionNewTokenIssuer;
 use sakuya_link::{PeerAddress, same_network_address};
+use sakuya_wire::version::Version;
 use sakuya_wire_v1::connection_id::ConnectionId;
 use time::UtcDateTime;
 
@@ -67,28 +68,40 @@ pub trait AddressTokens<Peer> {
     fn binds(&self, peer: &Peer) -> bool;
 
     /// A token for a Retry packet sent to `peer` in response to an Initial
-    /// packet whose Destination Connection ID was `original_dcid`.
+    /// packet of `version` whose Destination Connection ID was `original_dcid`.
     ///
     /// The token carries `original_dcid`, which the server states in its
     /// transport parameters when the client returns the token
-    /// ([RFC 9000 §7.3]).
+    /// ([RFC 9000 §7.3]), and binds `version` so a Retry token cannot be
+    /// replayed across QUIC versions ([RFC 9369 §4.1]).
     ///
     /// # Errors
     ///
     /// Fails when the random source fails; no Retry is sent then.
     ///
     /// [RFC 9000 §7.3]: https://www.rfc-editor.org/rfc/rfc9000.html#section-7.3
+    /// [RFC 9369 §4.1]: https://www.rfc-editor.org/rfc/rfc9369.html#section-4.1
     fn issue_retry(
         &self,
         peer: &Peer,
         original_dcid: &ConnectionId,
+        version: Version,
         now: UtcDateTime,
     ) -> Result<Bytes, RandomError>;
 
-    /// What the token in an Initial packet from `peer` is.
+    /// What the token in an Initial packet of `version` from `peer` is.
     ///
-    /// `token` is the non-empty Token field of the packet.
-    fn validate(&self, token: &[u8], peer: &Peer, now: UtcDateTime) -> TokenOutcome;
+    /// `token` is the non-empty Token field of the packet. Tokens issued for a
+    /// different QUIC version are rejected ([RFC 9369 §4.1], §5).
+    ///
+    /// [RFC 9369 §4.1]: https://www.rfc-editor.org/rfc/rfc9369.html#section-4.1
+    fn validate(
+        &self,
+        token: &[u8],
+        peer: &Peer,
+        version: Version,
+        now: UtcDateTime,
+    ) -> TokenOutcome;
 }
 
 /// The token component on a connection's side: it issues the tokens a
@@ -104,12 +117,13 @@ pub trait NewTokenIssuer<Peer> {
     /// [`issue`](Self::issue) is called only for a peer it binds.
     fn binds(&self, peer: &Peer) -> bool;
 
-    /// A token for a NEW_TOKEN frame sent to `peer`.
+    /// A token for a NEW_TOKEN frame sent to `peer` under the negotiated
+    /// `version`.
     ///
     /// # Errors
     ///
     /// Fails when the random source fails; no NEW_TOKEN frame is sent then.
-    fn issue(&self, peer: &Peer, now: UtcDateTime) -> Result<Bytes, RandomError>;
+    fn issue(&self, peer: &Peer, version: Version, now: UtcDateTime) -> Result<Bytes, RandomError>;
 }
 
 /// The issuer of NEW_TOKEN tokens `Ti`, which dates each token it issues by
@@ -141,11 +155,11 @@ where
     Ti: NewTokenIssuer<Peer>,
     W: Clock,
 {
-    fn issue(&self, peer: &Peer) -> Option<Bytes> {
+    fn issue(&self, peer: &Peer, version: Version) -> Option<Bytes> {
         if !self.issuer.binds(peer) {
             return None;
         }
-        self.issuer.issue(peer, self.wall_clock.now()).ok()
+        self.issuer.issue(peer, version, self.wall_clock.now()).ok()
     }
 }
 

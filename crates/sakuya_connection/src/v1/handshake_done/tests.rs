@@ -142,7 +142,7 @@ fn client_own(sink: &RecordedTokens) -> ClientOnlyState<&RecordedTokens, Continu
 struct RecordedTokens(core::cell::RefCell<Vec<Bytes>>);
 
 impl AddressTokenSink for RecordedTokens {
-    fn keep(&self, token: Bytes) {
+    fn keep(&self, token: Bytes, _: sakuya_wire::version::Version) {
         self.0.borrow_mut().push(token);
     }
 }
@@ -159,16 +159,17 @@ fn a_client_hands_each_token_over_once() {
     let sink = RecordedTokens::default();
     let mut own = client_own(&sink);
     let token = |byte: u8| Bytes::from(vec![byte; 4]);
-    own.new_token(token(1));
-    own.new_token(token(2));
+    let v1 = sakuya_wire_v1::header::VERSION;
+    own.new_token(token(1), v1);
+    own.new_token(token(2), v1);
     // sent again after it was declared lost
-    own.new_token(token(1));
+    own.new_token(token(1), v1);
     assert_eq!(*sink.0.borrow(), [token(1), token(2)]);
     // the token received last are remembered, not every one
     for byte in 3..=6 {
-        own.new_token(token(byte));
+        own.new_token(token(byte), v1);
     }
-    own.new_token(token(1));
+    own.new_token(token(1), v1);
     assert_eq!(sink.0.borrow().len(), 7);
     // the Initial packets go on with the token they started with
     assert_eq!(own.initial_token(), &Bytes::from_static(b"token"));

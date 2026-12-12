@@ -6,6 +6,7 @@ use nitori_crypto::{
     Supported,
 };
 use sakuya_link::{PeerAddressCodec, same_network_address};
+use sakuya_wire::version::Version;
 use sakuya_wire_v1::connection_id::ConnectionId;
 use snafu::Snafu;
 use time::UtcDateTime;
@@ -184,13 +185,20 @@ where
         &self,
         peer: &Peer,
         original_dcid: &ConnectionId,
+        version: Version,
         now: UtcDateTime,
     ) -> Result<Bytes, RandomError> {
         self.sealer
-            .issue(TokenKind::Retry, peer, Some(original_dcid), now)
+            .issue(TokenKind::Retry, peer, version, Some(original_dcid), now)
     }
 
-    fn validate(&self, token: &[u8], peer: &Peer, now: UtcDateTime) -> TokenOutcome {
+    fn validate(
+        &self,
+        token: &[u8],
+        peer: &Peer,
+        version: Version,
+        now: UtcDateTime,
+    ) -> TokenOutcome {
         let kind = match token.first() {
             Some(&RETRY_MARKER) => TokenKind::Retry,
             Some(&NEW_TOKEN_MARKER) => TokenKind::NewToken,
@@ -200,7 +208,7 @@ where
             TokenKind::Retry => TokenOutcome::InvalidRetry,
             TokenKind::NewToken => TokenOutcome::InvalidNewToken,
         };
-        let Some(opened) = self.sealer.open::<Peer>(kind, token) else {
+        let Some(opened) = self.sealer.open::<Peer>(kind, token, version) else {
             return invalid;
         };
         let lifetime = match kind {
@@ -258,8 +266,9 @@ impl<C: Aead + Hkdf + Random, Peer: PeerAddressCodec> NewTokenIssuer<Peer>
         binds(peer)
     }
 
-    fn issue(&self, peer: &Peer, now: UtcDateTime) -> Result<Bytes, RandomError> {
-        self.sealer.issue(TokenKind::NewToken, peer, None, now)
+    fn issue(&self, peer: &Peer, version: Version, now: UtcDateTime) -> Result<Bytes, RandomError> {
+        self.sealer
+            .issue(TokenKind::NewToken, peer, version, None, now)
     }
 }
 
@@ -312,17 +321,19 @@ struct Opened<Peer> {
 }
 
 impl<C: Aead + Hkdf + Random> Sealer<C> {
-    /// A token of `kind` for `peer`, carrying `original_dcid` for a Retry
-    /// token.
+    /// A token of `kind` for `peer` bound to `version`, carrying
+    /// `original_dcid` for a Retry token.
     fn issue<Peer: PeerAddressCodec>(
         &self,
         kind: TokenKind,
         peer: &Peer,
+        version: Version,
         original_dcid: Option<&ConnectionId>,
         now: UtcDateTime,
     ) -> Result<Bytes, RandomError> {
         let salt = self.backend.random::<SALT_LEN>()?;
         let marker = marker(kind);
+        let aad = token_aad(marker, version);
         let mut token = Vec::with_capacity(PREFIX_LEN + 64 + AeadAlgorithm::TAG_LEN);
         token.push(marker);
         token.extend_from_slice(&salt);
@@ -335,7 +346,7 @@ impl<C: Aead + Hkdf + Random> Sealer<C> {
         }
         let tag = self
             .token_key(marker, &salt)
-            .seal_in_place(&NONCE, &[marker], &mut token[PREFIX_LEN..])
+            .seal_in_place(&NONCE, &aad, &mut token[PREFIX_LEN..])
             // invariant: the contents are under 100 bytes, far within the
             // AEAD's limit.
             .expect("token contents are within the AEAD limit");
@@ -345,16 +356,23 @@ impl<C: Aead + Hkdf + Random> Sealer<C> {
 }
 
 impl<C: Aead + Hkdf> Sealer<C> {
-    /// Opens a token whose first byte says it is of `kind`; `None` when it is
-    /// not authentic or not laid out as one.
-    fn open<Peer: PeerAddressCodec>(&self, kind: TokenKind, token: &[u8]) -> Option<Opened<Peer>> {
+    /// Opens a token whose first byte says it is of `kind`, authenticated under
+    /// `version`; `None` when it is not authentic, was sealed for another
+    /// version, or is not laid out as one.
+    fn open<Peer: PeerAddressCodec>(
+        &self,
+        kind: TokenKind,
+        token: &[u8],
+        version: Version,
+    ) -> Option<Opened<Peer>> {
         let (prefix, rest) = token.split_at_checked(PREFIX_LEN)?;
         let (sealed, tag) = rest.split_last_chunk::<{ AeadAlgorithm::TAG_LEN }>()?;
         let marker = prefix[0];
         let salt: [u8; SALT_LEN] = prefix[1..].try_into().ok()?;
+        let aad = token_aad(marker, version);
         let mut contents = sealed.to_vec();
         self.token_key(marker, &salt)
-            .open_in_place(&NONCE, &[marker], &mut contents, tag)
+            .open_in_place(&NONCE, &aad, &mut contents, tag)
             .ok()?;
         let mut contents = Bytes::from(contents);
         if contents.remaining() < 8 {
@@ -397,6 +415,11 @@ impl<C: Aead + Hkdf> Sealer<C> {
             // invariant: the key was expanded to the algorithm's key length.
             .expect("the derived key has the AEAD's key length")
     }
+}
+
+fn token_aad(marker: u8, version: Version) -> [u8; 5] {
+    let [b0, b1, b2, b3] = version.to_be_bytes();
+    [marker, b0, b1, b2, b3]
 }
 
 fn marker(kind: TokenKind) -> u8 {

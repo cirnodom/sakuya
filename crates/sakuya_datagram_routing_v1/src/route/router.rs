@@ -212,7 +212,7 @@ where
     fn resume(&self, index: &Index, work: UnclaimedWork<Payload, Link, Provider::Ticket>) {
         let (datagram, mut offered, initial, ticket) = work.into_parts();
         // Prepared outside the index; the recheck only moves it in.
-        let prepared = self.factory().prepare(&initial);
+        let prepared = self.factory().prepare_for_datagram(&initial, &datagram);
         match recheck_initial(index, &initial, &mut offered, prepared) {
             Recheck::Offer { fresh, unused } => {
                 drop(unused);

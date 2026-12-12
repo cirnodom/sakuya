@@ -1,6 +1,7 @@
 //! Apply the conclusions of path validation on this logical path.
 
 use core::time::Duration;
+use sakuya_wire::version::Version;
 
 use nitori_driver::{id::Numbered, request::NodeRequest, structure::KeyAddress};
 
@@ -27,6 +28,7 @@ use super::{
 pub trait ApplyValidation<T: Choices, P: LogicalPathKeys + PartStarts<T, P> + 'static>:
     ApplyProcessedPacket<T, P>
 {
+    fn active_version(&mut self) -> Version;
     fn with_tokens<R>(
         &mut self,
         run: impl FnOnce(&mut <T::Side as StateSide>::NewTokens) -> R,
@@ -82,10 +84,11 @@ where
         .flatten()
     {
         let result = apply_conclusion::<T, P>(phases, &over, now, conclusion);
-        if matches!(conclusion, PathValidationConclusion::Validated { .. })
-            && phases.with_tokens(|tokens| tokens.issue_for(&over.peer).is_some())
-        {
-            phases.new_token_pending_changed();
+        if matches!(conclusion, PathValidationConclusion::Validated { .. }) {
+            let version = phases.active_version();
+            if phases.with_tokens(|tokens| tokens.issue_for(&over.peer, version).is_some()) {
+                phases.new_token_pending_changed();
+            }
         }
         if result? {
             return Ok(true);

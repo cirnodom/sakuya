@@ -27,6 +27,7 @@ use bytes::Bytes;
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_var_int::{VarInt, VarIntWidth};
+use sakuya_wire::version::Version;
 use sakuya_wire_v1::frame::new_token::NewTokenFrame;
 
 use super::{address_token::ConnectionNewTokenIssuer, component_events::NewTokenPendingChanged};
@@ -123,16 +124,20 @@ impl<Ti> NewTokenSource<Ti> {
         })
     }
 
-    /// Issues a token bound to `peer`, which waits to be sent. What
-    /// happened, when the issuer gave one: none when the token cannot be
-    /// bound to `peer` or could not be made, and none for an empty token,
+    /// Issues a token bound to `peer` and `version`, which waits to be sent.
+    /// What happened, when the issuer gave one: none when the token cannot
+    /// be bound to `peer` or could not be made, and none for an empty token,
     /// which no NEW_TOKEN frame carries (RFC 9000 §19.7).
     #[must_use = "what happened is to be published in the lend"]
-    pub fn issue<Peer>(&mut self, peer: &Peer) -> Option<Happened<NewTokenPendingChanged>>
+    pub fn issue<Peer>(
+        &mut self,
+        peer: &Peer,
+        version: Version,
+    ) -> Option<Happened<NewTokenPendingChanged>>
     where
         Ti: ConnectionNewTokenIssuer<Peer>,
     {
-        let token = self.issuer.issue(peer)?;
+        let token = self.issuer.issue(peer, version)?;
         let length = VarInt::try_from(token.len()).ok()?;
         let frame = NewTokenFrame::new(VarIntWidth::shortest(length), token).ok()?;
         if self.tokens.len() == KEPT_TOKENS {
@@ -246,20 +251,28 @@ impl FrameSource for NoNewTokens {
 /// `Peer`: a server's [`NewTokenSource`] with its issuer; a client's
 /// [`NoNewTokens`], which issues none.
 pub trait NewTokenIssuance<Peer> {
-    /// Issues a token bound to `peer`, which waits to be sent. What
-    /// happened, when one was issued.
+    /// Issues a token bound to `peer` and `version`, which waits to be sent.
+    /// What happened, when one was issued.
     #[must_use = "what happened is to be published in the lend"]
-    fn issue_for(&mut self, peer: &Peer) -> Option<Happened<NewTokenPendingChanged>>;
+    fn issue_for(
+        &mut self,
+        peer: &Peer,
+        version: Version,
+    ) -> Option<Happened<NewTokenPendingChanged>>;
 }
 
 impl<Peer, Ti: ConnectionNewTokenIssuer<Peer>> NewTokenIssuance<Peer> for NewTokenSource<Ti> {
-    fn issue_for(&mut self, peer: &Peer) -> Option<Happened<NewTokenPendingChanged>> {
-        self.issue(peer)
+    fn issue_for(
+        &mut self,
+        peer: &Peer,
+        version: Version,
+    ) -> Option<Happened<NewTokenPendingChanged>> {
+        self.issue(peer, version)
     }
 }
 
 impl<Peer> NewTokenIssuance<Peer> for NoNewTokens {
-    fn issue_for(&mut self, _: &Peer) -> Option<Happened<NewTokenPendingChanged>> {
+    fn issue_for(&mut self, _: &Peer, _: Version) -> Option<Happened<NewTokenPendingChanged>> {
         None
     }
 }

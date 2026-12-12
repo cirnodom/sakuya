@@ -4,7 +4,10 @@ use kasen_handshake::{
     schedule::Exporter,
     server::engine::{ServerHandshakeCompleted, ServerHandshakeSteps},
 };
-use sakuya_wire_v1::{parameters::ParametersOf, transport_parameters::TransportParameterSpace};
+use sakuya_wire_v1::{
+    header::LongHeaderVersion as _, parameters::ParametersOf,
+    transport_parameters::TransportParameterSpace,
+};
 
 use crate::{
     error::ConnectionErrorsOf,
@@ -20,7 +23,7 @@ use crate::{
         connection_ids::PeerOf,
         events::{ConnectionEvents, ConnectionState},
         handshake_done::HandshakeDoneSource,
-        keys::OneRttProtection,
+        keys::{InitialKeyStore as _, OneRttProtection},
         new_token::NewTokenSource,
         state_choices::StateSide,
     },
@@ -108,10 +111,11 @@ pub fn finish_server_handshake<T, P, Ti, E>(
     if phases.with_side_state(|state| state.due().is_some()) {
         phases.notify_handshake_done();
     }
+    let version = phases.with_initial_keys(|keys| keys.active_version().version());
     let peer = phases.active_peer();
     if peer
         .as_ref()
-        .is_some_and(|peer| phases.with_new_tokens(|tokens| tokens.issue(peer).is_some()))
+        .is_some_and(|peer| phases.with_new_tokens(|tokens| tokens.issue(peer, version).is_some()))
     {
         phases.notify_new_token();
     }

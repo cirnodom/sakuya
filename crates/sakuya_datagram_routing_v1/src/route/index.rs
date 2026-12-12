@@ -495,11 +495,6 @@ pub(crate) fn recheck_initial<Local: Clone, Index: RouteIndex<Local>, Receiver>(
     prepared: Option<PreparedReceiver<Index::Target, Receiver>>,
 ) -> Recheck<Index::Target, Local, Receiver, Index::Registration> {
     let interpretation = initial.interpretation();
-    let matcher = RouteMatcher::new(
-        initial.association(),
-        PacketForms::INITIAL | PacketForms::ZERO_RTT,
-        initial.version(),
-    );
     let mut fresh = FrozenEntries::new();
     let mut prepared = prepared;
     let published = {
@@ -509,8 +504,15 @@ pub(crate) fn recheck_initial<Local: Clone, Index: RouteIndex<Local>, Receiver>(
             gather_fresh(fresh, association, list, interpretation, offered);
         };
         let mut publish = |list: &mut EntryList<Index::Target, Local>| {
-            let (deliverer, receiver) = prepared.take()?.into_parts();
-            let entry = DatagramRouteEntry::new(matcher.clone(), deliverer);
+            let (deliverer, receiver, versions) = prepared.take()?.into_parts();
+            let forms = PacketForms::INITIAL | PacketForms::ZERO_RTT;
+            let matcher = match versions {
+                Some(versions) => {
+                    RouteMatcher::for_versions(initial.association(), forms, versions)
+                }
+                None => RouteMatcher::new(initial.association(), forms, initial.version()),
+            };
+            let entry = DatagramRouteEntry::new(matcher, deliverer);
             index.count_published();
             list.push(Arc::clone(&entry));
             Some((entry, receiver))

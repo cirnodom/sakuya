@@ -1620,13 +1620,20 @@ impl<Peer: PeerAddressCodec + Eq> AddressTokens<Peer> for UnbindingTokens {
         &self,
         peer: &Peer,
         original_dcid: &ConnectionId,
+        version: sakuya_wire::version::Version,
         now: UtcDateTime,
     ) -> Result<Bytes, nitori_crypto::RandomError> {
-        self.0.issue_retry(peer, original_dcid, now)
+        self.0.issue_retry(peer, original_dcid, version, now)
     }
 
-    fn validate(&self, token: &[u8], peer: &Peer, now: UtcDateTime) -> TokenOutcome {
-        self.0.validate(token, peer, now)
+    fn validate(
+        &self,
+        token: &[u8],
+        peer: &Peer,
+        version: sakuya_wire::version::Version,
+        now: UtcDateTime,
+    ) -> TokenOutcome {
+        self.0.validate(token, peer, version, now)
     }
 }
 
@@ -1732,6 +1739,7 @@ impl AddressTokens<PeerOf<Udp>> for FaultyTokens {
         &self,
         _: &PeerOf<Udp>,
         _: &ConnectionId,
+        _: sakuya_wire::version::Version,
         _: UtcDateTime,
     ) -> Result<Bytes, nitori_crypto::RandomError> {
         match self.fault {
@@ -1740,8 +1748,14 @@ impl AddressTokens<PeerOf<Udp>> for FaultyTokens {
         }
     }
 
-    fn validate(&self, token: &[u8], peer: &PeerOf<Udp>, now: UtcDateTime) -> TokenOutcome {
-        self.inner.validate(token, peer, now)
+    fn validate(
+        &self,
+        token: &[u8],
+        peer: &PeerOf<Udp>,
+        version: sakuya_wire::version::Version,
+        now: UtcDateTime,
+    ) -> TokenOutcome {
+        self.inner.validate(token, peer, version, now)
     }
 }
 

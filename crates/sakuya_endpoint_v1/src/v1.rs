@@ -9,6 +9,7 @@ use sakuya_connection::v1::{
     aead_usage::KeyUpdateThreshold,
 };
 use sakuya_connection::{
+    protocol::{PacketVersionSpec, ProtocolList, VersionSpecOf},
     share::LogicalPathKeys,
     start::PartStart,
     v1::{
@@ -16,9 +17,12 @@ use sakuya_connection::{
         connection_ids::DestinationConnectionIdConfigOf, recovery::RecoveryConfigOf,
     },
 };
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 use sakuya_var_int::VarInt;
+use sakuya_wire::version::Version;
 use sakuya_wire_v1::{
+    header::{V1, VERSION},
     stream_count::StreamCount,
     transport_parameters::{
         TransportParameterSlots, TransportParameters,
@@ -28,8 +32,9 @@ use sakuya_wire_v1::{
         },
     },
 };
+use smallvec::{SmallVec, smallvec};
 
-use crate::part::{ConnectionFacts, EndpointMarker, EndpointPart};
+use crate::part::{ConnectionFacts, CoreFacts, EndpointBasePart, EndpointMarker, EndpointPart};
 
 /// The configuration of version 1 in a connection of the choices `T` and
 /// the list of parts `L`: the configuration values of [`ConnectionArgs`]
@@ -206,6 +211,52 @@ impl<T: connection::Choices, L: LogicalPathKeys> fmt::Debug for ConnectionConfig
     }
 }
 
+/// Builds [`ConnectionArgs`] for `V` from `config` and `core`.
+pub(crate) fn build_v1_connection_args<T, L, V>(
+    config: ConnectionConfig<T, L>,
+    core: CoreFacts<T, V>,
+) -> ConnectionArgs<T, L, V>
+where
+    T: connection::Choices,
+    L: LogicalPathKeys,
+    V: VersionProtection<T::Crypto>,
+{
+    ConnectionArgs {
+        common: CommonConnectionArgs {
+            client_dcid: core.client_dcid,
+            original_destination_connection_id: core.original_destination_connection_id,
+            anti_amplification: config.anti_amplification,
+            transport_parameters: config.transport_parameters,
+            first_link: core.first_link,
+            resumed_parameters_policy: config.resumed_parameters_policy,
+            close_request: core.close_request,
+            stream_set: Default::default(),
+            events: config.events,
+        },
+        state: StateConnectionArgs {
+            crypto: core.crypto,
+            recovery: config.recovery,
+            loss_thresholds: core.loss_thresholds,
+            max_ack_ranges: config.max_ack_ranges,
+            key_update: config.key_update,
+            crypto_receive: core.crypto_receive,
+            destination_connection_ids: config.destination_connection_ids,
+            reset_token_registry: core.reset_token_registry,
+            first_local_connection_id: core.first_local_connection_id,
+            local_connection_id_issuer: core.local_connection_id_issuer,
+        },
+        handshake: core.handshake,
+        side: core.side,
+        first_flight: core.first_flight,
+        initial_receiver: core.initial_receiver,
+        max_datagrams_per_poll: config.max_datagrams_per_poll,
+        max_held_inputs: config.max_held_inputs,
+        max_held_input_bytes: config.max_held_input_bytes,
+        max_datagrams_per_send: config.max_datagrams_per_send,
+        immediate_close_policy: config.immediate_close_policy,
+    }
+}
+
 /// Version 1 is its own part of the endpoint: it takes the facts the
 /// endpoint knows about the connection.
 impl EndpointMarker for connection::Part {
@@ -217,7 +268,8 @@ impl EndpointMarker for connection::Part {
 impl<T, L> EndpointPart<T, L> for connection::Part
 where
     T: connection::Choices,
-    L: LogicalPathKeys,
+    L: ProtocolList + LogicalPathKeys,
+    VersionSpecOf<L>: PacketVersionSpec<Version = V1>,
     Self: PartStart<T, L, Input = ConnectionArgs<T, L>>,
     RecoveryConfigOf<T, L>: Clone,
     DestinationConnectionIdConfigOf<T>: Clone,
@@ -226,44 +278,37 @@ where
 
     fn connection_args(
         config: Self::Config,
-        facts: &mut ConnectionFacts<T>,
+        facts: &mut ConnectionFacts<T, V1>,
     ) -> ConnectionArgs<T, L> {
         // invariant: a list of parts holds version 1 once, and the facts
         // are made for one list.
         let core = facts.core.take().expect("version 1 takes the facts once");
-        ConnectionArgs {
-            common: CommonConnectionArgs {
-                client_dcid: core.client_dcid,
-                original_destination_connection_id: core.original_destination_connection_id,
-                anti_amplification: config.anti_amplification,
-                transport_parameters: config.transport_parameters,
-                first_link: core.first_link,
-                resumed_parameters_policy: config.resumed_parameters_policy,
-                close_request: core.close_request,
-                stream_set: Default::default(),
-                events: config.events,
-            },
-            state: StateConnectionArgs {
-                crypto: core.crypto,
-                recovery: config.recovery,
-                loss_thresholds: core.loss_thresholds,
-                max_ack_ranges: config.max_ack_ranges,
-                key_update: config.key_update,
-                crypto_receive: core.crypto_receive,
-                destination_connection_ids: config.destination_connection_ids,
-                reset_token_registry: core.reset_token_registry,
-                first_local_connection_id: core.first_local_connection_id,
-                local_connection_id_issuer: core.local_connection_id_issuer,
-            },
-            handshake: core.handshake,
-            side: core.side,
-            first_flight: core.first_flight,
-            initial_receiver: core.initial_receiver,
-            max_datagrams_per_poll: config.max_datagrams_per_poll,
-            max_held_inputs: config.max_held_inputs,
-            max_held_input_bytes: config.max_held_input_bytes,
-            max_datagrams_per_send: config.max_datagrams_per_send,
-            immediate_close_policy: config.immediate_close_policy,
-        }
+        build_v1_connection_args(config, core)
+    }
+}
+
+impl<T, L> EndpointBasePart<T, L> for connection::Part
+where
+    T: connection::Choices,
+    L: ProtocolList + LogicalPathKeys,
+    VersionSpecOf<L>: PacketVersionSpec<Version = V1>,
+    Self: PartStart<T, L, Input = ConnectionArgs<T, L>>,
+    RecoveryConfigOf<T, L>: Clone,
+    DestinationConnectionIdConfigOf<T>: Clone,
+{
+    fn original_version(_: &Self::Config) -> Version {
+        VERSION
+    }
+
+    fn route_versions(_: &Self::Config) -> SmallVec<[Version; 2]> {
+        smallvec![VERSION]
+    }
+
+    fn first_flight_limits(config: &Self::Config) -> (MaxAckRanges, usize, usize) {
+        (
+            config.max_ack_ranges,
+            config.max_held_inputs,
+            config.max_held_input_bytes,
+        )
     }
 }

@@ -1,0 +1,549 @@
+//! End-to-end UDP loopback tests for QUIC v2 (RFC 9369) and Compatible
+//! Version Negotiation (RFC 9368) on `sakuya_endpoint_v1`.
+
+#![cfg(target_os = "linux")]
+#![feature(impl_trait_in_assoc_type)]
+#![recursion_limit = "1024"]
+
+use core::{
+    fmt, future::Future, marker::PhantomData, net::SocketAddr, num::NonZeroUsize, time::Duration,
+};
+use std::{
+    cell::RefCell,
+    hash::RandomState,
+    rc::Rc,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+use bytes::Bytes;
+use futures_util::StreamExt as _;
+use kasen_handshake::{
+    cipher_suite::CipherSuite,
+    client::{
+        ServerTarget,
+        engine::{ClientHandshake, ClientHandshakeSettings, EarlyDataOutcome},
+        identity::NoClientCertificate,
+        offering::PreferenceOffering,
+        ticket::{ClientTicketStore, StoredTicket, TakeOnceTicketMap},
+    },
+    clock::SystemClock,
+    engine::ResumptionScope,
+    extension::alpn::{ProtocolName, ProtocolNameList},
+    message::{MessageLimits, new_session_ticket::TicketLifetime},
+    server::{
+        choice::{GroupPreference, PreferenceTable},
+        engine::{ServerHandshake, ServerHandshakeSettings},
+        identity::CertifiedKey,
+        layers::PassThroughLayers,
+        peer::NoCertificateRequest,
+        targets::SniTargets,
+        ticket::ZeroRttOnceTicketTable,
+    },
+    verify::{
+        AnchorStore, NoRevocationCheck, SpkiDistrustList, WebPkiVerifier,
+        transparency::{EmbeddedSctPolicy, LogList, StaleLogListAction},
+    },
+};
+use nitori_clock_tokio::TokioClock;
+use nitori_crypto::NamedGroup;
+use nitori_crypto_aws_lc::{AwsLcBackend, Ed25519SigningKey};
+use nitori_hetero::{
+    list::{List, list},
+    sum::Sum,
+};
+use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
+use sakuya_connection::{
+    clock::InstantOf,
+    part::TransportParameterPosition,
+    shared::SharedConnectionDriver,
+    v1::{
+        self,
+        advancing::version_resumption_scope,
+        application_handles::connection::ConnectionHandle,
+        common_choices::CommonHostChoices,
+        events::{
+            ConnectionClosed, ConnectionEvents, ConnectionState, EventInitiator, EventsStart,
+            KeyChange, LostPacket, NoPartEvents, PacketEvents, PlainPacket, RecoveryMetrics,
+            SharedEvents, StreamDataMoved, StreamStateChange,
+        },
+        receive::DropReason,
+        retry::ContinueOnRetry,
+        state_choices::{StateHostChoices, StateMakerChoices},
+    },
+};
+use sakuya_connection_v2::{
+    CompatibleV1V2, CompatibleV1V2ClientArgs, CompatibleV1V2Part, CompatibleV1V2ServerArgs, OnlyV2,
+    OnlyV2ClientArgs, OnlyV2Part, OnlyV2ServerArgs, select_vn_version,
+};
+use sakuya_connection_version_negotiation::{
+    self as vn, OnlyV1, OnlyV1ClientArgs, OnlyV1ServerArgs,
+};
+use sakuya_datagram_routing_v1::route::recognizer::{ConnectionIdGenerator, ConnectionIdLengths};
+use sakuya_endpoint_v1::{
+    address_token::{
+        AddressTokenKey, AddressTokenLifetimes, AddressTokens, AeadAddressTokens,
+        AeadNewTokenIssuer, NewTokenAddress,
+    },
+    choices::{EndpointChoices, PeerOf},
+    client_token::{AddressTokenStore, BoundedAddressTokenStore},
+    config::{
+        BindingDeclarations, ClientConfig, ClientCryptoReceiveCapacities, EndpointConfig,
+        ServerConfig, ServerCryptoReceiveCapacities,
+    },
+    endpoint::Endpoint,
+    handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
+    incoming::Incoming,
+    retry::{PresentedToken, StatelessRetryDecision, StatelessRetryInput, StatelessRetryPolicy},
+    role::{
+        AcceptingServer, ClientConnectionChoices, ConnectingClient, NoClient, NoServer,
+        ServerConnectionChoices, ServerRole,
+    },
+    stateless_check::ReturnedToken,
+    version_negotiation_part::{
+        VersionNegotiationClientConfig, VersionNegotiationPart, VersionNegotiationServerConfig,
+    },
+};
+use sakuya_packet_protection_v2::{V1OrV2, V1OrV2Recognizer, V2};
+use sakuya_recovery_v1::loss::LossThresholds;
+use sakuya_stream_v1::connection::{CloseReason, ImmediateClose, TransportImmediateClose};
+use sakuya_test_support::pki as shared_pki;
+use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
+use sakuya_var_int::VarInt;
+use sakuya_wire::{parts::Lookup, version::Version};
+use sakuya_wire_v1::{
+    connection_id::{ConnectionIdLength, NonEmptyCid, StatelessResetToken},
+    encryption_level::EncryptionLevel,
+    header::{V1, VERSION as V1_VERSION},
+    parameters::ParametersOf,
+    stream_id::StreamId,
+    transport_error::TransportErrorCode,
+    transport_parameters::{
+        TransportParameterSlots, TransportParameterSpace, TransportParameters,
+        integer::{
+            ActiveConnectionIdLimit, InitialMaxData, InitialMaxStreamDataBidiLocal,
+            InitialMaxStreamDataBidiRemote, InitialMaxStreamDataUni, InitialMaxStreamsBidi,
+            InitialMaxStreamsUni, MaxIdleTimeout,
+        },
+    },
+};
+use sakuya_wire_v2::VERSION as V2_VERSION;
+use sakuya_wire_version_negotiation::{VERSION_NEGOTIATION_ERROR, VersionInformation};
+
+const DEADLINE: Duration = Duration::from_secs(5);
+
+type Links = Sum![UdpLink<TokioClock>];
+type UdpSynchronization = sakuya_sync_std::endpoint::LockingEndpointSynchronization;
+
+// `ConnectionIdLengths` is the recognizer for CIDs, `$recognizer` is VersionRecognizer.
+macro_rules! define_udp_endpoint {
+    ($name:ident, $recognizer:ty) => {
+        pub struct $name;
+
+        impl EndpointChoices for $name {
+            type Links = Links;
+            type Bindings = List![UdpBinding<TokioClock>];
+            type Clock = TokioClock;
+            type Crypto = AwsLcBackend;
+            type Random = AwsLcBackend;
+            type WallClock = SystemClock;
+            type ConnectionIds = CountingConnectionIds;
+            type Recognizer = ConnectionIdLengths;
+            type Synchronization = UdpSynchronization;
+            type VersionRecognizer = $recognizer;
+        }
+    };
+}
+
+define_udp_endpoint!(UdpV1, V1);
+define_udp_endpoint!(UdpV2, V2);
+define_udp_endpoint!(UdpV1V2, V1OrV2Recognizer);
+
+#[derive(Clone)]
+pub struct CountingConnectionIds(Arc<AtomicU64>);
+
+impl ConnectionIdGenerator for CountingConnectionIds {
+    type Config = Self;
+
+    fn new(config: &Self) -> Self {
+        config.clone()
+    }
+
+    fn generate(&mut self) -> (NonEmptyCid, StatelessResetToken) {
+        let n = self.0.fetch_add(1, Ordering::Relaxed);
+        let cid = NonEmptyCid::try_from(&n.to_be_bytes()[..]).expect("eight bytes");
+        let mut token = [0; 16];
+        token[..8].copy_from_slice(&n.to_be_bytes());
+        (cid, StatelessResetToken::new(token))
+    }
+
+    fn stateless_reset_token(_: &Self, _: &NonEmptyCid) -> Option<StatelessResetToken> {
+        None
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct AppClose(u32);
+
+impl fmt::Display for AppClose {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "application closed with {}", self.0)
+    }
+}
+
+impl std::error::Error for AppClose {}
+
+impl v1::close::ApplicationClose for AppClose {
+    fn code(&self) -> sakuya_wire_v1::application_error::ApplicationErrorCode {
+        sakuya_wire_v1::application_error::ApplicationErrorCode::new(VarInt::from_u32(self.0))
+    }
+}
+
+#[path = "version_negotiation_loopback/support.rs"]
+mod support;
+use support::*;
+
+// ---- choices, compositions, and roles ----
+
+type ServerChoicesV1 =
+    ServerConnectionChoices<UdpV1, ObservedHost, ServerStarts, AeadNewTokenIssuer<AwsLcBackend>>;
+type ServerChoicesV2 =
+    ServerConnectionChoices<UdpV2, ObservedHost, ServerStarts, AeadNewTokenIssuer<AwsLcBackend>>;
+type ServerChoicesCompat =
+    ServerConnectionChoices<UdpV1V2, ObservedHost, ServerStarts, AeadNewTokenIssuer<AwsLcBackend>>;
+type ClientChoices = ClientConnectionChoices<
+    UdpV1V2,
+    ObservedHost,
+    ClientStarts,
+    WatchedAddressTokens,
+    ContinueOnRetry,
+>;
+
+sakuya_connection::composition!(impl Send for ObservedHost: server ServerChoicesV1, [v1::Part]);
+sakuya_connection::composition!(
+    impl Send for ObservedHost: server ServerChoicesV1,
+    [vn::Part<OnlyV1>]
+);
+sakuya_connection::composition!(impl Send for ObservedHost: server ServerChoicesV2, [OnlyV2Part]);
+sakuya_connection::composition!(
+    impl Send for ObservedHost: server ServerChoicesCompat,
+    [CompatibleV1V2Part]
+);
+
+sakuya_connection::composition!(impl Send for ObservedHost: client ClientChoices, [v1::Part]);
+sakuya_connection::composition!(
+    impl Send for ObservedHost: client ClientChoices,
+    [vn::Part<OnlyV1>]
+);
+sakuya_connection::composition!(impl Send for ObservedHost: client ClientChoices, [OnlyV2Part]);
+sakuya_connection::composition!(
+    impl Send for ObservedHost: client ClientChoices,
+    [CompatibleV1V2Part]
+);
+
+type PartsPureV1 = List![v1::Part];
+type PartsOnlyV1 = List![VersionNegotiationPart<OnlyV1>];
+type PartsOnlyV2 = List![VersionNegotiationPart<OnlyV2>];
+type PartsCompat = List![VersionNegotiationPart<CompatibleV1V2>];
+
+type ServerPureV1 = AcceptingServer<
+    ObservedHost,
+    PartsPureV1,
+    ServerStarts,
+    AeadAddressTokens<AwsLcBackend>,
+    TestRetryPolicy,
+>;
+type ServerOnlyV1 = AcceptingServer<
+    ObservedHost,
+    PartsOnlyV1,
+    ServerStarts,
+    AeadAddressTokens<AwsLcBackend>,
+    TestRetryPolicy,
+>;
+type ServerOnlyV2 = AcceptingServer<
+    ObservedHost,
+    PartsOnlyV2,
+    ServerStarts,
+    AeadAddressTokens<AwsLcBackend>,
+    TestRetryPolicy,
+>;
+type ServerCompat = AcceptingServer<
+    ObservedHost,
+    PartsCompat,
+    ServerStarts,
+    AeadAddressTokens<AwsLcBackend>,
+    TestRetryPolicy,
+>;
+
+type ClientPureV1 = ConnectingClient<
+    ObservedHost,
+    PartsPureV1,
+    ClientStarts,
+    WatchedAddressTokens,
+    ContinueOnRetry,
+>;
+type ClientOnlyV1 = ConnectingClient<
+    ObservedHost,
+    PartsOnlyV1,
+    ClientStarts,
+    WatchedAddressTokens,
+    ContinueOnRetry,
+>;
+type ClientOnlyV2 = ConnectingClient<
+    ObservedHost,
+    PartsOnlyV2,
+    ClientStarts,
+    WatchedAddressTokens,
+    ContinueOnRetry,
+>;
+type ClientCompat = ConnectingClient<
+    ObservedHost,
+    PartsCompat,
+    ClientStarts,
+    WatchedAddressTokens,
+    ContinueOnRetry,
+>;
+
+// ---- endpoint & config builders ----
+
+fn thresholds() -> LossThresholds {
+    LossThresholds::recommended(Duration::from_millis(1)).unwrap()
+}
+
+fn aead_tokens() -> AeadAddressTokens<AwsLcBackend> {
+    AeadAddressTokens::new(
+        AwsLcBackend,
+        AddressTokenKey::generate(&AwsLcBackend).unwrap(),
+        AddressTokenLifetimes::default(),
+        Default::default(),
+    )
+    .unwrap()
+}
+
+fn endpoint_config<E, S, C>(server: S::Config, client: C::Config) -> EndpointConfig<E, S, C>
+where
+    E: EndpointChoices<
+            Clock = TokioClock,
+            Crypto = AwsLcBackend,
+            Random = AwsLcBackend,
+            WallClock = SystemClock,
+            ConnectionIds = CountingConnectionIds,
+            Recognizer = ConnectionIdLengths,
+        >,
+    S: ServerRole<E>,
+    C: sakuya_endpoint_v1::role::ClientRole<E>,
+{
+    EndpointConfig {
+        server,
+        client,
+        clock: TokioClock,
+        crypto: AwsLcBackend,
+        random: AwsLcBackend,
+        wall_clock: SystemClock,
+        connection_ids: CountingConnectionIds(Arc::new(AtomicU64::new(0x5e5e_0000_0000_0000))),
+        recognizer: ConnectionIdLengths::new([ConnectionIdLength::new(8).unwrap()]),
+    }
+}
+
+fn server_conn_capacities() -> ServerCryptoReceiveCapacities {
+    ServerCryptoReceiveCapacities {
+        initial: 16 * 1024 + 4,
+        handshake: 4096,
+    }
+}
+
+fn client_conn_capacities() -> ClientCryptoReceiveCapacities {
+    ClientCryptoReceiveCapacities {
+        initial: 16 * 1024 + 4,
+        handshake: 64 * 1024 + 4,
+        one_rtt: 16 * 1024 + 4,
+    }
+}
+
+macro_rules! base_v1_config {
+    ($events:expr) => {{
+        let mut parameters = TransportParameters::<Vec<u8>>::new();
+        parameters.set(ActiveConnectionIdLimit::new(VarInt::from_u32(4)).unwrap());
+        parameters.set(MaxIdleTimeout::new(VarInt::from_u32(30_000)));
+        parameters.set(InitialMaxData::new(VarInt::from_u32(16 << 20)));
+        parameters.set(InitialMaxStreamDataBidiLocal::new(VarInt::from_u32(
+            4 << 20,
+        )));
+        parameters.set(InitialMaxStreamDataBidiRemote::new(VarInt::from_u32(
+            4 << 20,
+        )));
+        parameters.set(InitialMaxStreamDataUni::new(VarInt::from_u32(1 << 20)));
+        parameters.set(InitialMaxStreamsBidi::new(
+            sakuya_wire_v1::stream_count::StreamCount::new(100).unwrap(),
+        ));
+        parameters.set(InitialMaxStreamsUni::new(
+            sakuya_wire_v1::stream_count::StreamCount::new(100).unwrap(),
+        ));
+        sakuya_endpoint_v1::v1::ConnectionConfig {
+            transport_parameters: parameters.known,
+            events: ObservedEventsConfig($events),
+            ..Default::default()
+        }
+    }};
+}
+
+fn run(test: impl Future<Output = ()>) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime builds");
+    tokio::task::LocalSet::new().block_on(&runtime, test);
+}
+
+async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(DEADLINE, future)
+        .await
+        .unwrap_or_else(|_| panic!("{what} timed out after {DEADLINE:?}"))
+}
+
+fn bind() -> UdpBinding<TokioClock> {
+    UdpBinding::bind(
+        UdpBindingConfig::new(SocketAddr::from(([127, 0, 0, 1], 0))),
+        TokioClock,
+    )
+    .expect("loopback socket binds")
+}
+
+struct RunningServer<E, S>
+where
+    E: EndpointChoices,
+    S: ServerRole<E>,
+{
+    endpoint: Endpoint<E, S, NoClient>,
+    address: SocketAddr,
+    reflow: tokio::task::JoinHandle<()>,
+    driver: tokio::task::JoinHandle<()>,
+}
+
+fn spawn_server<E, S>(config: S::Config, declarations: BindingDeclarations) -> RunningServer<E, S>
+where
+    E: EndpointChoices<
+            Links = Links,
+            Bindings = List![UdpBinding<TokioClock>],
+            Clock = TokioClock,
+            Crypto = AwsLcBackend,
+            Random = AwsLcBackend,
+            WallClock = SystemClock,
+            ConnectionIds = CountingConnectionIds,
+            Recognizer = ConnectionIdLengths,
+            Synchronization = UdpSynchronization,
+        >,
+    S: ServerRole<E> + 'static,
+{
+    let (endpoint, reflow) =
+        Endpoint::<E, S, NoClient>::new(endpoint_config::<E, S, NoClient>(config, ())).unwrap();
+    let reflow = tokio::task::spawn_local(reflow);
+    let socket = bind();
+    let address = socket.local_address();
+    let (_handle, driver) = endpoint
+        .add_accepting_binding(socket, declarations)
+        .unwrap();
+    let driver = tokio::task::spawn_local(driver);
+    RunningServer {
+        endpoint,
+        address,
+        reflow,
+        driver,
+    }
+}
+
+type SpawnedClient<C> = (
+    Endpoint<UdpV1V2, NoServer, C>,
+    sakuya_endpoint_v1::endpoint::BindingHandle<UdpBinding<TokioClock>, UdpV1V2, C>,
+    tokio::task::JoinHandle<()>,
+    tokio::task::JoinHandle<()>,
+);
+
+fn spawn_client<C>(config: C::Config) -> SpawnedClient<C>
+where
+    C: sakuya_endpoint_v1::role::ConnectingClientRole<UdpV1V2>,
+{
+    let (endpoint, reflow) =
+        Endpoint::<UdpV1V2, NoServer, C>::new(endpoint_config::<UdpV1V2, NoServer, C>((), config))
+            .unwrap();
+    let reflow = tokio::task::spawn_local(reflow);
+    let (handle, driver) = endpoint
+        .add_connect_only_binding(bind(), BindingDeclarations::default())
+        .unwrap();
+    let driver = tokio::task::spawn_local(driver);
+    (endpoint, handle, reflow, driver)
+}
+
+macro_rules! exchange_bidi_streams {
+    ($client_conn:expr, $server_conn:expr) => {{
+        use sakuya_connection::v1::application_handles::{
+            established_layer::{AcceptStreams as _, OpenStreams as _},
+            stream::StreamWrite as _,
+        };
+        let client_layer = within("client established", $client_conn.established())
+            .await
+            .expect("client established");
+        let server_layer = within("server established", $server_conn.established())
+            .await
+            .expect("server established");
+
+        let (mut cw, mut cr) = within("client open_bi", client_layer.open_bi())
+            .await
+            .expect("open_bi");
+
+        within(
+            "client writes request",
+            cw.write_all_unpin(Bytes::from_static(b"hello-quic-v2"), ()),
+        )
+        .await
+        .unwrap();
+        cw.close().unwrap();
+
+        let (mut sw, mut sr) = within("server accept_bi", server_layer.accept_bi())
+            .await
+            .expect("accept_bi");
+
+        let mut received = Vec::new();
+        while let Some(chunk) = within(
+            "server reads",
+            sr.read_chunk_unpin(NonZeroUsize::new(64).unwrap()),
+        )
+        .await
+        .unwrap()
+        {
+            received.extend_from_slice(chunk.chunk.as_ref());
+        }
+        assert_eq!(received, b"hello-quic-v2");
+
+        within(
+            "server writes response",
+            sw.write_all_unpin(Bytes::from_static(b"ack-from-server"), ()),
+        )
+        .await
+        .unwrap();
+        sw.close().unwrap();
+
+        let mut reply = Vec::new();
+        while let Some(chunk) = within(
+            "client reads",
+            cr.read_chunk_unpin(NonZeroUsize::new(64).unwrap()),
+        )
+        .await
+        .unwrap()
+        {
+            reply.extend_from_slice(chunk.chunk.as_ref());
+        }
+        assert_eq!(reply, b"ack-from-server");
+    }};
+}
+
+#[path = "version_negotiation_loopback/basic_and_compatible.rs"]
+mod basic_and_compatible;
+#[path = "version_negotiation_loopback/incompatible_vn.rs"]
+mod incompatible_vn;
+#[path = "version_negotiation_loopback/stateless_v2.rs"]
+mod stateless_v2;
+#[path = "version_negotiation_loopback/tokens_and_resumption.rs"]
+mod tokens_and_resumption;

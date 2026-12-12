@@ -32,7 +32,8 @@ use sakuya_datagram_routing_v1::{
     },
 };
 use sakuya_link::{CopiedPayload, LinkBinding, ReceivedDatagram, byte_quota::ByteCharge};
-use sakuya_packet_protection_v1::backend::CryptoBackend;
+use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtection};
+use sakuya_wire_v1::header::{V1, VersionRecognizer};
 
 use crate::{
     binding::shared::BindingShared,
@@ -82,6 +83,20 @@ pub trait EndpointChoices: 'static {
     /// [`RefCellEndpointSynchronization`](crate::synchronization::RefCellEndpointSynchronization)
     /// for an endpoint on one thread.
     type Synchronization: EndpointSynchronization;
+    /// What recognizes the QUIC versions the endpoint accepts on long headers.
+    type VersionRecognizer: VersionRecognizer<
+            Version: VersionProtection<Self::Crypto>
+                         + Copy
+                         + Eq
+                         + fmt::Debug
+                         + Send
+                         + Sync
+                         + 'static,
+        > + Default
+        + Copy
+        + Send
+        + Sync
+        + 'static = V1;
 }
 
 /// The types of an endpoint's bindings, as a canonical heterogeneous list.

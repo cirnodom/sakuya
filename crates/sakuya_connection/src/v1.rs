@@ -368,14 +368,15 @@ pub trait Side: CommonSide + StateSide {
     /// those sent again too (§8.1.3, §17.2.5.3).
     fn initial_token(own: &Self::Own) -> Bytes;
 
-    /// The peer gave a NEW_TOKEN frame with `token`, which `own` takes.
+    /// The peer gave a NEW_TOKEN frame with `token` under `version`, which
+    /// `own` takes.
     ///
     /// A client hands each token to where its tokens go, once: a token
     /// that comes again, as when a frame was declared lost and sent again,
     /// is dropped (RFC 9000 §19.7). A server never gets here: a NEW_TOKEN
     /// frame it receives is not permitted
     /// ([`FrameNotPermittedError::NotForRole`](dispatch::FrameNotPermittedError::NotForRole)).
-    fn on_new_token(own: &mut Self::Own, token: Bytes);
+    fn on_new_token(own: &mut Self::Own, token: Bytes, version: sakuya_wire::version::Version);
 
     /// A valid Retry `retry` with `token` arrived: whether the connection
     /// attempt goes on, as the Retry policy `own` keeps decides. Going on,
@@ -413,7 +414,7 @@ where
     fn initial_token(_: &HandshakeDoneSource) -> Bytes {
         Bytes::new()
     }
-    fn on_new_token(_: &mut HandshakeDoneSource, _: Bytes) {}
+    fn on_new_token(_: &mut HandshakeDoneSource, _: Bytes, _: sakuya_wire::version::Version) {}
     fn on_retry(_: &mut HandshakeDoneSource, _: &ReceivedRetry, _: Bytes) -> RetryDecision {
         RetryDecision::Abandon
     }
@@ -440,8 +441,12 @@ where
     fn initial_token(own: &ClientOnlyState<Tk, Rp, Lc>) -> Bytes {
         own.initial_token().clone()
     }
-    fn on_new_token(own: &mut ClientOnlyState<Tk, Rp, Lc>, token: Bytes) {
-        own.new_token(token);
+    fn on_new_token(
+        own: &mut ClientOnlyState<Tk, Rp, Lc>,
+        token: Bytes,
+        version: sakuya_wire::version::Version,
+    ) {
+        own.new_token(token, version);
     }
     fn on_retry(
         own: &mut ClientOnlyState<Tk, Rp, Lc>,

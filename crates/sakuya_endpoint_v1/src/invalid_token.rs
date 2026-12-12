@@ -13,14 +13,18 @@ use bytes::Bytes;
 use core::num::NonZeroUsize;
 use sakuya_packet_protection_v1::{
     backend::{AEAD_TAG_LEN, CryptoBackend, HEADER_PROTECTION_SAMPLE_LEN},
-    header_protection::HeaderProtectionKey,
-    initial::{INITIAL_AEAD, InitialSecrets},
-    packet_key::PacketKey,
+    header_protection::HeaderProtection,
+    initial::INITIAL_AEAD,
+    packet_key::SingleSpacePacketKey,
     packet_number::TruncatedPacketNumber,
+    version::VersionProtection,
 };
 use sakuya_stream_v1::connection::TransportImmediateClose;
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
-use sakuya_wire_v1::{connection_id::ConnectionId, header::SAMPLE_DISTANCE};
+use sakuya_wire_v1::{
+    connection_id::ConnectionId,
+    header::{SAMPLE_DISTANCE, V1},
+};
 use sakuya_wire_v1::{
     frame::{
         connection_close::{
@@ -69,12 +73,39 @@ pub fn encode_invalid_token_close<B: CryptoBackend>(
     client_scid: &ConnectionId,
     scid: &ConnectionId,
 ) -> Bytes {
+    encode_invalid_token_close_for(V1, backend, client_dcid, client_scid, scid)
+}
+
+/// Encodes the Initial packet of QUIC version `version` that closes, with
+/// INVALID_TOKEN, the connection attempt of a client Initial whose destination
+/// connection ID was `client_dcid` and whose source connection ID was
+/// `client_scid`.
+///
+/// # Panics
+///
+/// Panics if `backend` does not support the Initial cipher suite (SHA-256 and
+/// AES-128-GCM).
+pub fn encode_invalid_token_close_for<B: CryptoBackend, V: VersionProtection<B>>(
+    version: V,
+    backend: &B,
+    client_dcid: &ConnectionId,
+    client_scid: &ConnectionId,
+    scid: &ConnectionId,
+) -> Bytes {
     let close = TransportImmediateClose {
         code: TransportErrorCode::INVALID_TOKEN,
         frame_type: None,
         reason_phrase: Bytes::new(),
     };
-    encode_initial_close(backend, client_dcid, client_scid, scid, &close, usize::MAX)
+    encode_initial_close_for(
+        version,
+        backend,
+        client_dcid,
+        client_scid,
+        scid,
+        &close,
+        usize::MAX,
+    )
 }
 
 /// Encodes the Initial packet that closes, with `close`, the connection
@@ -97,7 +128,29 @@ pub fn encode_initial_close<B: CryptoBackend>(
     close: &TransportImmediateClose,
     max_len: usize,
 ) -> Bytes {
-    let full = encode_with_phrase(
+    encode_initial_close_for(V1, backend, client_dcid, client_scid, scid, close, max_len)
+}
+
+/// Encodes the Initial packet of QUIC version `version` that closes, with
+/// `close`, the connection attempt of a client Initial whose destination
+/// connection ID was `client_dcid` and whose source connection ID was
+/// `client_scid`.
+///
+/// # Panics
+///
+/// Panics if `backend` does not support the Initial cipher suite (SHA-256 and
+/// AES-128-GCM).
+pub fn encode_initial_close_for<B: CryptoBackend, V: VersionProtection<B>>(
+    version: V,
+    backend: &B,
+    client_dcid: &ConnectionId,
+    client_scid: &ConnectionId,
+    scid: &ConnectionId,
+    close: &TransportImmediateClose,
+    max_len: usize,
+) -> Bytes {
+    let full = encode_with_phrase_for(
+        version,
         backend,
         client_dcid,
         client_scid,
@@ -113,7 +166,8 @@ pub fn encode_initial_close<B: CryptoBackend>(
     // A shorter phrase can shorten its length field and the packet's Length
     // field too, so the cut is at least the excess; a phrase that still does
     // not fit is dropped.
-    let shorter = encode_with_phrase(
+    let shorter = encode_with_phrase_for(
+        version,
         backend,
         client_dcid,
         client_scid,
@@ -124,11 +178,12 @@ pub fn encode_initial_close<B: CryptoBackend>(
     if shorter.len() <= max_len {
         shorter
     } else {
-        encode_with_phrase(backend, client_dcid, client_scid, scid, close, &[])
+        encode_with_phrase_for(version, backend, client_dcid, client_scid, scid, close, &[])
     }
 }
 
-fn encode_with_phrase<B: CryptoBackend>(
+fn encode_with_phrase_for<B: CryptoBackend, V: VersionProtection<B>>(
+    version: V,
     backend: &B,
     client_dcid: &ConnectionId,
     client_scid: &ConnectionId,
@@ -136,12 +191,13 @@ fn encode_with_phrase<B: CryptoBackend>(
     close: &TransportImmediateClose,
     reason_phrase: &[u8],
 ) -> Bytes {
-    // invariant: the Initial cipher suite (SHA-256 and AES-128-GCM) is required by QUIC v1.
-    let secrets = InitialSecrets::derive(backend, client_dcid)
+    // invariant: the Initial cipher suite (SHA-256 and AES-128-GCM) is required.
+    let secrets = version
+        .initial_secrets(backend, client_dcid)
         .expect("QUIC Initial cipher suite is supported by the crypto backend");
-    let packet_key = PacketKey::derive(backend, INITIAL_AEAD, &secrets.server)
+    let packet_key = V::PacketKey::derive(version, backend, INITIAL_AEAD, &secrets.server)
         .expect("QUIC Initial cipher suite is supported by the crypto backend");
-    let header_key = HeaderProtectionKey::derive(backend, INITIAL_AEAD, &secrets.server)
+    let header_key = V::HeaderKey::derive(version, backend, INITIAL_AEAD, &secrets.server)
         .expect("QUIC Initial cipher suite is supported by the crypto backend");
 
     let phrase_len = VarInt::try_from(reason_phrase.len());
@@ -174,7 +230,8 @@ fn encode_with_phrase<B: CryptoBackend>(
     // invariant: the packet number, two frames of a few bytes and the tag
     // stay far below the variable-length integer limit.
     let length = length.expect("the Length of a small packet is a variable-length integer");
-    let header = LongPacketHeader::initial(
+    let header = LongPacketHeader::initial_for(
+        version,
         *client_scid,
         *scid,
         VarIntWidth::One,

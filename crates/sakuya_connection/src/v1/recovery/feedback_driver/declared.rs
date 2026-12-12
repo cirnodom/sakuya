@@ -812,7 +812,7 @@ mod tests {
             Bytes::new()
         }
 
-        fn on_new_token(_: &mut Self::Own, _: Bytes) {}
+        fn on_new_token(_: &mut Self::Own, _: Bytes, _: sakuya_wire::version::Version) {}
 
         fn on_retry(_: &mut Self::Own, _: &ReceivedRetry, _: Bytes) -> RetryDecision {
             RetryDecision::Abandon

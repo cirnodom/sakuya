@@ -21,6 +21,7 @@ use bytes::Bytes;
 
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
+use sakuya_wire::version::Version;
 use sakuya_wire_v1::frame::handshake_done::HandshakeDoneFrame;
 
 use super::link_connector::{LinkConnector, OwnLinkConnector};
@@ -210,9 +211,9 @@ impl<Tk, Rp: ClientRetryPolicy, Lc> ClientOnlyState<Tk, Rp, Lc> {
 }
 
 impl<Tk: AddressTokenSink, Rp, Lc> ClientOnlyState<Tk, Rp, Lc> {
-    /// The server gave `token`: it goes to the sink unless it is one of the
-    /// tokens received last (RFC 9000 §19.7).
-    pub(super) fn new_token(&mut self, token: Bytes) {
+    /// The server gave `token` under `version`: it goes to the sink unless
+    /// it is one of the tokens received last (RFC 9000 §19.7).
+    pub(super) fn new_token(&mut self, token: Bytes, version: Version) {
         if self.received.contains(&token) {
             return;
         }
@@ -220,7 +221,7 @@ impl<Tk: AddressTokenSink, Rp, Lc> ClientOnlyState<Tk, Rp, Lc> {
             self.received.pop_front();
         }
         self.received.push_back(token.clone());
-        self.sink.keep(token);
+        self.sink.keep(token, version);
     }
 }
 

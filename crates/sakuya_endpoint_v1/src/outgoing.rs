@@ -41,7 +41,7 @@ use crate::{
     endpoint::{EndpointClosedError, receive_area_capacity},
     handshake::ClientHandshakeConfig,
     link_connector::EndpointLinkConnector,
-    part::{ConnectionPartsOf, CoreFacts},
+    part::{ConnectionPartsOf, CoreFacts, EndpointRootConfig},
     role::ConnectingClientRole,
     zero_length::{ZeroLengthLocalCidInUseError, ZeroLengthLocals as _},
 };
@@ -200,12 +200,15 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
         // invariant: the capacity is within the bound a queue can have.
         let queue = queue.expect("the capacity is within the bound");
         let mut receiver = ConnectionDatagramReceiver::new(queue, None);
+        let original_version = C::Parts::original_version(&self.config.parts);
+        let route_versions = C::Parts::route_versions(&self.config.parts);
         let first_local = match register_first_local(
             &self.domain,
             &mut receiver,
             &self.link,
             &mut self.zero_length,
             None,
+            route_versions,
         ) {
             Ok(first_local) => first_local,
             Err(source) => return Err(StartOutgoingError::EndpointClosed { half: self, source }),
@@ -223,7 +226,7 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
         let handshake = HandshakeStart::new(handshake.start(&server_name), handshake.limits());
         let token = config
             .address_tokens
-            .take(&server_name)
+            .take(&server_name, original_version)
             .filter(|token| {
                 fits_initial_packet(token.len(), client_dcid.len(), first_local.id.id().len())
             })
@@ -240,6 +243,8 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
             ),
             client_dcid,
             original_destination_connection_id: None,
+            original_version: None,
+            fully_deployed_versions: None,
             first_link: LinkFacts {
                 validation: AddressValidation::Validated,
             },

@@ -22,7 +22,7 @@ use sakuya_datagram_routing_v1::route::association::MatchAssociation;
 use sakuya_link::{Link as _, LinkId};
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::connection_id::{ConnectionId, NonEmptyCid};
-use sakuya_wire_v1::header::codec::read_long_header_identity;
+use sakuya_wire_v1::header::codec::read_long_header_identity_for;
 
 use crate::{
     choices::{
@@ -98,10 +98,12 @@ impl<E: EndpointChoices> PassthroughReceiver<E> {
         receiver: ConnectionDatagramReceiver<E>,
         client: LinkIdOf<E>,
         client_scid: ConnectionId,
+        version: Version,
     ) -> Self {
         let registrar = PassthroughRegistrar {
             domain,
             poster: receiver.poster(),
+            version,
             registrations: SynchronizationOf::<E>::share(Some(Vec::new())),
         };
         Self {
@@ -145,7 +147,7 @@ impl<E: EndpointChoices> PassthroughReceiver<E> {
                 let wanted = match delivery.route_match().association() {
                     MatchAssociation::InitialDcid(_) => {
                         delivery.arrival().link().id() == client
-                            && long_header_scid(delivery.bytes()) == Some(scid)
+                            && long_header_scid::<E>(delivery.bytes()) == Some(scid)
                     }
                     MatchAssociation::LocalCid(_) | MatchAssociation::ZeroCid(_) => true,
                 };
@@ -184,6 +186,7 @@ impl<E: EndpointChoices> fmt::Debug for PassthroughReceiver<E> {
 pub struct PassthroughRegistrar<E: EndpointChoices> {
     domain: Arc<Domain<E>>,
     poster: ReceivePosterOf<E>,
+    version: Version,
     /// The registrations, `None` once the receiver was dropped, in the
     /// wrapper the host chose.
     registrations: SharedStateOf<E, Option<Vec<RegistrationOf<E>>>>,
@@ -198,10 +201,11 @@ impl<E: EndpointChoices> PassthroughRegistrar<E> {
         // dropped in between; the index is apart from the wrapper.
         self.registrations.with(|registrations| {
             if let Some(registrations) = registrations.as_mut() {
-                registrations.push(
-                    self.domain
-                        .register_posting(MatchAssociation::LocalCid(cid), self.poster.clone()),
-                );
+                registrations.push(self.domain.register_posting(
+                    MatchAssociation::LocalCid(cid),
+                    self.poster.clone(),
+                    [self.version],
+                ));
             }
         });
     }
@@ -212,6 +216,7 @@ impl<E: EndpointChoices> Clone for PassthroughRegistrar<E> {
         Self {
             domain: Arc::clone(&self.domain),
             poster: self.poster.clone(),
+            version: self.version,
             registrations: self.registrations.clone(),
         }
     }
@@ -225,7 +230,8 @@ impl<E: EndpointChoices> fmt::Debug for PassthroughRegistrar<E> {
 }
 
 /// The source connection ID of the first packet of the datagram `bytes`
-/// when it is a long header of QUIC version 1.
-fn long_header_scid(bytes: &[u8]) -> Option<ConnectionId> {
-    read_long_header_identity(bytes).map(|identity| identity.scid())
+/// when it is a long header recognized by `E::VersionRecognizer`.
+fn long_header_scid<E: EndpointChoices>(bytes: &[u8]) -> Option<ConnectionId> {
+    read_long_header_identity_for(bytes, &E::VersionRecognizer::default())
+        .map(|identity| identity.scid())
 }
