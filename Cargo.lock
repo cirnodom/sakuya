@@ -334,7 +334,7 @@ dependencies = [
 [[package]]
 name = "kasen_handshake"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/kasen?rev=e61addc475e7995549eb0666301ebf5e49c730d2#e61addc475e7995549eb0666301ebf5e49c730d2"
+source = "git+https://github.com/opengensokyonet/kasen?rev=55e1e3c88e113bb5d7449f07c5a565b4ae29f808#55e1e3c88e113bb5d7449f07c5a565b4ae29f808"
 dependencies = [
  "bytes",
  "hashbrown 0.17.1",
@@ -926,6 +926,67 @@ dependencies = [
 ]
 
 [[package]]
+name = "sakuya_connection_v2"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "kasen_handshake",
+ "nitori_crypto",
+ "nitori_crypto_aws_lc",
+ "nitori_driver",
+ "nitori_hetero",
+ "nitori_io",
+ "nitori_sync",
+ "sakuya_connection",
+ "sakuya_connection_datagram",
+ "sakuya_connection_version_negotiation",
+ "sakuya_datagram_routing_v1",
+ "sakuya_link",
+ "sakuya_packet_protection_v1",
+ "sakuya_packet_protection_v2",
+ "sakuya_recovery_v1",
+ "sakuya_stream_v1",
+ "sakuya_test_support",
+ "sakuya_var_int",
+ "sakuya_wire",
+ "sakuya_wire_v1",
+ "sakuya_wire_v2",
+ "sakuya_wire_version_negotiation",
+ "smallvec",
+ "snafu",
+ "time",
+]
+
+[[package]]
+name = "sakuya_connection_version_negotiation"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "kasen_handshake",
+ "nitori_call",
+ "nitori_crypto_aws_lc",
+ "nitori_driver",
+ "nitori_hetero",
+ "nitori_io",
+ "sakuya_connection",
+ "sakuya_datagram_routing_v1",
+ "sakuya_link",
+ "sakuya_packet_protection_v1",
+ "sakuya_qlog_v1",
+ "sakuya_recovery_v1",
+ "sakuya_stream_sets",
+ "sakuya_stream_v1",
+ "sakuya_test_support",
+ "sakuya_var_int",
+ "sakuya_wire",
+ "sakuya_wire_v1",
+ "sakuya_wire_version_negotiation",
+ "smallvec",
+ "snafu",
+]
+
+[[package]]
 name = "sakuya_datagram_routing_v1"
 version = "0.0.0"
 dependencies = [
@@ -958,9 +1019,12 @@ dependencies = [
  "nitori_io",
  "nitori_sync",
  "sakuya_connection",
+ "sakuya_connection_v2",
+ "sakuya_connection_version_negotiation",
  "sakuya_datagram_routing_v1",
  "sakuya_link",
  "sakuya_packet_protection_v1",
+ "sakuya_packet_protection_v2",
  "sakuya_recovery_v1",
  "sakuya_stream_sets",
  "sakuya_stream_v1",
@@ -972,6 +1036,9 @@ dependencies = [
  "sakuya_var_int",
  "sakuya_wire",
  "sakuya_wire_v1",
+ "sakuya_wire_v2",
+ "sakuya_wire_version_negotiation",
+ "smallvec",
  "snafu",
  "time",
  "tokio",
