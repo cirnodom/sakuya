@@ -87,13 +87,23 @@ fn disclose_retiring_before(payload: &mut Vec<u8>, sequence: u8, byte: u8, floor
 // Supply exactly one server packet on path zero via the in-memory router.
 // These tests control frame order independently of the server's send plan.
 fn deliver(pair: &mut Connected, number: u32, payload: &[u8]) {
+    let packet = server_packet(&mut pair.server, number, payload);
+    pair.client_routing.deliver(packet, &pair.client_link);
+    assert!(pair.client_outer.poll(&mut pair.client).is_pending());
+}
+
+// Seal one server packet on path zero to the client's ID.
+fn server_packet(
+    server: &mut ConnectionDriver<ServerDriver>,
+    number: u32,
+    payload: &[u8],
+) -> Bytes {
     use sakuya_wire_v1::{
         header::{ShortPacketHeader, codec::write_short_packet_header},
         packet_number::PacketNumberLength,
     };
     type Server = Connection<ServerChoices, Parts>;
-    let packet = pair
-        .server
+    server
         .operate(&KeyAddress::<Server, _>::here(), |view| {
             let keys = ViewField::<Keys>::field(&view).send().unwrap();
             let mut packet = Vec::new();
@@ -123,9 +133,7 @@ fn deliver(pair: &mut Connected, number: u32, payload: &[u8]) {
             Bytes::from(packet)
         })
         .unwrap()
-        .unwrap();
-    pair.client_routing.deliver(packet, &pair.client_link);
-    assert!(pair.client_outer.poll(&mut pair.client).is_pending());
+        .unwrap()
 }
 
 fn local_state(pair: &mut Connected, path: PathId) -> (VarInt, Option<Duration>) {
@@ -833,6 +841,12 @@ fn answer(pair: &mut Connected, path: PathId) -> Option<Answering> {
 
 // Acknowledge every packet the client has sent on path zero.
 fn acknowledge_path_zero(pair: &mut Connected, number: u32) {
+    let payload = path_zero_ack(&mut pair.client);
+    deliver(pair, number, &payload);
+}
+
+// A PATH_ACK for every packet the client has sent on path zero.
+fn path_zero_ack(client: &mut ConnectionDriver<client::ClientDriver>) -> Vec<u8> {
     use sakuya_connection::v1::driver_declarations::PathSendJournalsOf;
     use sakuya_recovery_v1::{
         packet_number_space::PacketNumberSpaceKind::ApplicationData,
@@ -840,8 +854,7 @@ fn acknowledge_path_zero(pair: &mut Connected, number: u32) {
     };
     use sakuya_wire_multipath::frame::path_ack::{PathAckFrame, codec::write_path_ack_frame};
 
-    let next = pair
-        .client
+    let next = client
         .operate(&Path::at(PathId::ZERO), |view| {
             ViewField::<PathSendJournalsOf<ClientChoices, Parts>>::into_field(view)
                 .journals_mut()
@@ -863,7 +876,7 @@ fn acknowledge_path_zero(pair: &mut Connected, number: u32) {
         )
         .unwrap(),
     );
-    deliver(pair, number, &payload);
+    payload
 }
 
 // The peer abandons path one, whose ID it never used and the client never
@@ -947,4 +960,453 @@ fn a_local_abandonment_ends_the_send_side_and_waits_for_the_answer() {
         assert!(pair.client_outer.poll(&mut pair.client).is_pending());
     }
     assert_open(&mut pair);
+}
+
+// The client with path one prepared and sending over a link of its own,
+// to one of the server's IDs 0x51 and 0x52, beside path zero. It shares its driver with a
+// stream writer.
+struct TwoLinks {
+    client: Rc<RefCell<ConnectionDriver<client::ClientDriver>>>,
+    outer: Outer,
+    server: ConnectionDriver<ServerDriver>,
+    routing: Routing,
+    path_zero: TestLinkId,
+    extra: TestLinkId,
+}
+
+// Push a request at the client's root.
+macro_rules! request {
+    ($client:expr, $request:expr) => {{
+        use nitori_driver::{nitori_hetero::list_pat, request::NodeRequest};
+        use sakuya_connection::kind::StartInitialPath;
+
+        let root = KeyAddress::<Root, Root>::here();
+        $client
+            .lend::<_, StartInitialPath<ClientChoices, Parts>, _>(
+                &root,
+                |list_pat![requests, _]| {
+                    requests.push(NodeRequest::new(root.clone(), $request));
+                },
+            )
+            .unwrap()
+            .unwrap();
+    }};
+}
+
+impl TwoLinks {
+    fn new() -> Self {
+        let links = Self::prepared();
+        links.add_path_one();
+        links.poll();
+        common::take_sent_markings();
+        links
+    }
+
+    // Path one prepared, before it has a link path.
+    fn prepared() -> Self {
+        let mut pair = with_reservation();
+        let mut payload = Vec::new();
+        // A second ID for the second link.
+        disclose(&mut payload, 1, 0x52);
+        write_max_path_id_frame(&mut payload, MaxPathIdFrame::new(target()));
+        deliver(&mut pair, 1001, &payload);
+        assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (true, true, true));
+        let Connected {
+            client,
+            server,
+            client_routing,
+            client_link,
+            client_outer,
+            ..
+        } = pair;
+        Self {
+            client: Rc::new(RefCell::new(client)),
+            outer: client_outer,
+            server,
+            routing: client_routing,
+            path_zero: client_link,
+            extra: link(),
+        }
+    }
+
+    // As the connection starts its first path: the link path over `extra`,
+    // then its recovery layer.
+    fn add_path_one(&self) {
+        use nitori_driver::{nitori_hetero::list_pat, request::NodeRequest};
+        use sakuya_connection::{
+            kind::{
+                ConnectionRequest, LinkEntry, LinkPath, LinkPathRequest, LinkPathStart,
+                RecoveryStart, StartInitialPath,
+            },
+            role::LinkPathRole,
+            v1::link::LinkFacts,
+        };
+
+        let extra = &self.extra;
+        let mut client = self.client.borrow_mut();
+        let root = KeyAddress::<Root, Root>::here();
+        client
+            .lend::<_, StartInitialPath<ClientChoices, Parts>, _>(
+                &root,
+                |list_pat![requests, link_requests]| {
+                    requests.push(NodeRequest::new(
+                        root.clone(),
+                        ConnectionRequest::AddLinkPath {
+                            path: ADDITIONAL_PATH,
+                            link: extra.clone(),
+                            start: LinkPathStart {
+                                link: TestLink(extra.clone()),
+                                role: LinkPathRole::Active,
+                                peer_switched_local_id: false,
+                            },
+                        },
+                    ));
+                    link_requests.push(NodeRequest::new(
+                        Path::below(
+                            ADDITIONAL_PATH,
+                            KeyAddress::child::<LinkPath<ClientChoices, Parts>, _>(extra.clone()),
+                        ),
+                        LinkPathRequest::AddRecovery(RecoveryStart::default()),
+                    ));
+                },
+            )
+            .unwrap()
+            .unwrap();
+        // The client's own address is exempt from the amplification limit,
+        // as on its first link.
+        client
+            .operate(
+                &KeyAddress::<Root, Root>::child::<LinkEntry<ClientChoices, Parts>, _>(
+                    extra.clone(),
+                ),
+                |view| {
+                    ViewField::<LinkFacts>::into_field(view).validation =
+                        AddressValidation::Validated;
+                },
+            )
+            .unwrap()
+            .expect("the second link has its entry");
+    }
+
+    // Path one prepared, and path zero's congestion window filled with
+    // stream data the server never acknowledges; then path one gets its
+    // link path. Path zero takes no new data, yet stays usable.
+    fn path_zero_full() -> (Self, impl Sized) {
+        let links = Self::prepared();
+        let stream = links.queue_stream(16_000);
+        links.poll();
+        let sent = sent_from(0);
+        assert!(sent.iter().any(|packet| packet.stream), "{sent:?}");
+        links.add_path_one();
+        common::take_sent_markings();
+        common::take_batch_sizes();
+        (links, stream)
+    }
+
+    fn poll(&self) {
+        assert!(self.outer.poll(&mut *self.client.borrow_mut()).is_pending());
+    }
+
+    // Let path one send what path zero left of the first stream.
+    fn drain_path_one(&self) {
+        self.poll();
+        common::take_sent_markings();
+        common::take_batch_sizes();
+    }
+
+    // Queue `len` bytes on a new stream, to any active link path. The
+    // stream keeps its data while the returned value lives.
+    #[must_use]
+    fn queue_stream(&self, len: usize) -> impl Sized + use<> {
+        use core::task::{Context, Poll, Waker};
+        use v1::application_handles::stream::StreamWrite as _;
+
+        let handle = ConnectionHandle::<ClientChoices, Parts, _>::new(Rc::clone(&self.client));
+        let layer = ready(handle.established()).expect("the handshake completed");
+        let (mut writer, reader) = layer.try_open_bi().expect("the peer grants streams");
+        let data = vec![7; len];
+        let mut input = &data[..];
+        let written = writer.poll_write(&mut Context::from_waker(Waker::noop()), &mut input);
+        assert!(matches!(written, Poll::Ready(Ok(_))), "{written:?}");
+        assert!(input.is_empty(), "the stream takes all {len} bytes");
+        (handle, layer, writer, reader)
+    }
+
+    fn abandon_path_one(&self) {
+        use sakuya_connection::kind::ConnectionRequest;
+        use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
+
+        request!(
+            self.client.borrow_mut(),
+            ConnectionRequest::AbandonPath {
+                path: ADDITIONAL_PATH,
+                error: APPLICATION_ABANDON_PATH,
+            }
+        );
+    }
+
+    // Deliver one server packet on path zero.
+    fn deliver(&mut self, number: u32, payload: &[u8]) {
+        let packet = server_packet(&mut self.server, number, payload);
+        self.routing.deliver(packet, &self.path_zero);
+        self.poll();
+    }
+
+    fn has_send_side(&self) -> bool {
+        self.client
+            .borrow_mut()
+            .operate(&Side::at(ADDITIONAL_PATH), |_| ())
+            .unwrap()
+            .is_some()
+    }
+
+    // Once path zero's packets are acknowledged, for a second, path one
+    // sends nothing while path zero carries the rest of the stream.
+    fn check_silent_while_path_zero_sends_the_stream(&mut self) {
+        let payload = path_zero_ack(&mut self.client.borrow_mut());
+        let from = sent_count();
+        self.deliver(2000, &payload);
+        let start = common::now();
+        for tick in 1..=1000 {
+            advance_to(start + ms(tick));
+            self.poll();
+        }
+        let mut client = self.client.borrow_mut();
+        assert!(confirmed!(client, ClientChoices, Role::Client));
+        drop(client);
+        let later = sent_from(from);
+        assert!(later.iter().all(|packet| !packet.on_path_one), "{later:?}");
+        assert!(later.iter().any(|packet| packet.stream), "{later:?}");
+        assert_eq!(self.accepted_on_extra(), 0);
+    }
+
+    // How many datagrams the extra link accepted since the last call.
+    fn accepted_on_extra(&self) -> usize {
+        common::take_sent_markings()
+            .iter()
+            .filter(|(link, _)| *link == self.extra)
+            .count()
+    }
+}
+
+// One 1-RTT packet the client sent, as its event records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SentPacket {
+    // Whether it went on path one, to the server's ID 0x51 or 0x52.
+    on_path_one: bool,
+    // The error code of a PATH_ABANDON for path one in it.
+    abandons: Option<TransportErrorCode>,
+    // Whether it carries stream data.
+    stream: bool,
+}
+
+// The client's 1-RTT packets from its `from`th sent packet on.
+fn sent_from(from: usize) -> Vec<SentPacket> {
+    use core::marker::PhantomData;
+    use nitori_driver::nitori_hetero::sum::Sum2;
+    use sakuya_wire_multipath::frame::Frame;
+    use sakuya_wire_v1::{
+        encryption_level::EncryptionLevel,
+        frame::{FrameRun, set::Frames},
+    };
+
+    let headers = common::events::sent_headers(Role::Client);
+    common::events::sent_details(Role::Client)
+        .into_iter()
+        .zip(headers)
+        .skip(from)
+        .filter(|((level, ..), _)| *level == EncryptionLevel::OneRtt)
+        .map(|((_, _, _, payload), header)| {
+            let mut packet = SentPacket {
+                on_path_one: header[1..9] == [0x51; 8] || header[1..9] == [0x52; 8],
+                abandons: None,
+                stream: false,
+            };
+            for frame in Frames::new(&payload[..], PhantomData::<Parts>) {
+                match frame.unwrap() {
+                    Sum2::V1(Frame::PathAbandon(abandon))
+                        if abandon.path_id().get() == ADDITIONAL_PATH =>
+                    {
+                        packet.abandons = Some(abandon.error_code().get());
+                    }
+                    Sum2::V0(FrameRun::Stream(_)) => packet.stream = true,
+                    _ => {}
+                }
+            }
+            packet
+        })
+        .collect()
+}
+
+fn on_path_one(sent: Vec<SentPacket>) -> Vec<SentPacket> {
+    sent.into_iter()
+        .filter(|packet| packet.on_path_one)
+        .collect()
+}
+
+fn sent_count() -> usize {
+    common::events::sent_details(Role::Client).len()
+}
+
+// Path zero's congestion window is full, so path one carries its own
+// PATH_ABANDON. That datagram goes to the link and is the path's last,
+// though the streams still have data for it.
+#[test]
+fn a_path_sends_nothing_after_the_datagram_carrying_its_own_abandonment() {
+    use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
+
+    let (mut links, _first) = TwoLinks::path_zero_full();
+    let _second = links.queue_stream(16_000);
+    let from = sent_count();
+    links.abandon_path_one();
+    links.poll();
+    let sent = sent_from(from);
+    let on_one = on_path_one(sent.clone());
+    let (last, before) = on_one.split_last().expect("path one sent");
+    assert_eq!(last.abandons, Some(APPLICATION_ABANDON_PATH), "{sent:?}");
+    assert!(before.iter().all(|packet| packet.abandons.is_none()));
+    assert!(
+        sent.iter()
+            .all(|packet| packet.abandons.is_none() || packet.on_path_one)
+    );
+    assert_eq!(links.accepted_on_extra(), on_one.len());
+    assert!(!links.has_send_side());
+
+    links.check_silent_while_path_zero_sends_the_stream();
+}
+
+// With both paths open, path zero carries path one's PATH_ABANDON. Path
+// one sends nothing after it, though the stream has data left.
+#[test]
+fn a_path_sends_nothing_after_another_path_carries_its_abandonment() {
+    let mut links = TwoLinks::new();
+    let _stream = links.queue_stream(16_000);
+    let from = sent_count();
+    links.abandon_path_one();
+    links.poll();
+    let sealed = sent_from(from);
+    let carrier = sealed
+        .iter()
+        .position(|packet| packet.abandons.is_some())
+        .expect("a path carried the abandonment");
+    assert!(!sealed[carrier].on_path_one, "{sealed:?}");
+    assert!(
+        sealed[carrier..].iter().all(|packet| !packet.on_path_one),
+        "{sealed:?}"
+    );
+    assert!(!links.has_send_side());
+    common::take_sent_markings();
+
+    links.check_silent_while_path_zero_sends_the_stream();
+}
+
+// The link keeps path one's batch while the client abandons the path,
+// then takes one datagram at a time. The datagrams sealed up to the one
+// carrying the abandonment all reach the link, after the send side ended.
+#[test]
+fn a_local_abandonment_hands_the_sealed_datagrams_to_the_link() {
+    use common::SendOutcome::Hold;
+    use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
+
+    let (links, _first) = TwoLinks::path_zero_full();
+    links.drain_path_one();
+    let from = sent_count();
+    common::plan_sends([Hold(1), Hold(1)]);
+    let _stream = links.queue_stream(2_000);
+    links.poll();
+    assert_eq!(
+        common::take_batch_sizes(),
+        [2],
+        "two datagrams wait on the link"
+    );
+    // Path one's sender wakes before path zero's, so path one carries the
+    // abandonment.
+    common::release_held_send();
+    links.abandon_path_one();
+    links.poll();
+    // The link took the first datagram. The second waits again with the
+    // one carrying the abandonment, and the send side has ended.
+    assert_eq!(links.accepted_on_extra(), 1);
+    assert_eq!(common::take_batch_sizes(), [2]);
+    assert!(!links.has_send_side());
+    common::release_held_send();
+    links.poll();
+    assert_eq!(links.accepted_on_extra(), 2);
+    assert_eq!(common::take_batch_sizes(), [1]);
+    let sealed = on_path_one(sent_from(from));
+    assert_eq!(sealed.len(), 3, "{sealed:?}");
+    assert_eq!(sealed[2].abandons, Some(APPLICATION_ABANDON_PATH));
+    assert!(
+        sealed[..2]
+            .iter()
+            .all(|packet| packet.stream && packet.abandons.is_none())
+    );
+}
+
+// The same, but the peer abandons path one while the link keeps the
+// batch: what the link did not take is dropped.
+#[test]
+fn a_peer_abandonment_drops_the_sealed_datagrams_the_link_did_not_take() {
+    use common::SendOutcome::Hold;
+
+    let (mut links, _first) = TwoLinks::path_zero_full();
+    links.drain_path_one();
+    let from = sent_count();
+    common::plan_sends([Hold(1)]);
+    let _stream = links.queue_stream(2_000);
+    links.poll();
+    assert_eq!(
+        common::take_batch_sizes(),
+        [2],
+        "two datagrams wait on the link"
+    );
+    let mut payload = Vec::new();
+    abandon(&mut payload);
+    links.deliver(1002, &payload);
+    assert!(!links.has_send_side());
+    common::release_held_send();
+    links.poll();
+    assert_eq!(links.accepted_on_extra(), 1);
+    let start = common::now();
+    for tick in 1..=100 {
+        advance_to(start + ms(tick));
+        links.poll();
+    }
+    assert_eq!(links.accepted_on_extra(), 0);
+    assert_eq!(on_path_one(sent_from(from)).len(), 1);
+}
+
+// Path one's own datagram carried the abandonment and was never
+// acknowledged. Once lost, the frame goes again on path zero with the
+// same error code.
+#[test]
+fn a_lost_abandonment_is_sent_again_on_another_path() {
+    use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
+
+    let (mut links, _first) = TwoLinks::path_zero_full();
+    let from = sent_count();
+    links.abandon_path_one();
+    links.poll();
+    let sealed = on_path_one(sent_from(from));
+    assert_eq!(
+        sealed.last().map(|packet| packet.abandons),
+        Some(Some(APPLICATION_ABANDON_PATH)),
+        "{sealed:?}"
+    );
+    let payload = path_zero_ack(&mut links.client.borrow_mut());
+    let from = sent_count();
+    links.deliver(2000, &payload);
+    let start = common::now();
+    for tick in 1..=10_000 {
+        advance_to(start + ms(tick));
+        links.poll();
+        let again = sent_from(from);
+        if let Some(packet) = again.iter().find(|packet| packet.abandons.is_some()) {
+            assert!(!packet.on_path_one, "{again:?}");
+            assert_eq!(packet.abandons, Some(APPLICATION_ABANDON_PATH));
+            assert!(again.iter().all(|packet| !packet.on_path_one));
+            return;
+        }
+    }
+    panic!("the abandonment was not sent again within 10 s");
 }

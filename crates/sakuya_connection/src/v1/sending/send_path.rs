@@ -1,6 +1,7 @@
 //! Fill and send the native link path's batch, keeping it outside the tree.
 
 use core::{
+    cell::Cell,
     future::poll_fn,
     num::NonZeroUsize,
     task::{Context, Poll},
@@ -82,9 +83,12 @@ where
         cx: &mut Context<'_>,
     ) -> Poll<()>;
     fn prepare_keys(&mut self, now: InstantOf<T>) -> Result<(), AeadLimitReachedError>;
+    /// Fill the batch; a written frame that ends the path's sending sets
+    /// `ended`, after which the batch takes no further datagram.
     fn fill_batch(
         &mut self,
         batch: &mut DatagramBatchOf<T, P, S>,
+        ended: &Cell<bool>,
         cx: &mut Context<'_>,
     ) -> Result<Poll<()>, V1ConnectionErrorOf<P>>;
     fn wait_below_minimum(
@@ -114,6 +118,7 @@ fn poll_datagrams<T, P, S, Ie>(
     batch: &mut DatagramBatchOf<T, P, S>,
     last_retry: &mut Option<ConnectionId>,
     closing: &mut bool,
+    ended: &mut bool,
     cx: &mut Context<'_>,
 ) -> Poll<bool>
 where
@@ -131,6 +136,22 @@ where
     else {
         return Poll::Ready(false);
     };
+    if *ended {
+        // The path's own datagram carried its PATH_ABANDON, and nothing is
+        // sealed on the path after it (RFC 10069 §3.4). The datagrams sealed
+        // up to and including that one still go to the link, whether or not
+        // the send side has ended since; a closing connection sends nothing
+        // more on the path.
+        if !batch.is_empty()
+            && !matches!(role, LinkPathRole::Closing(_) | LinkPathRole::Draining(_))
+        {
+            return Poll::Ready(true);
+        }
+        if !*closing && !batch.is_empty() {
+            needs.give_up(batch.take_accepted(usize::MAX), now, None);
+        }
+        return Poll::Ready(false);
+    }
     if !has_send_side {
         // The batch's datagrams carry the abandoned path's connection IDs.
         // Close copies have nothing to hand back; packets go back as unsent.
@@ -158,7 +179,8 @@ where
             let key_update = needs
                 .prepare_keys(now)
                 .map_err(|source| ConnectionError::AeadLimitReached { source });
-            let filled = key_update.and_then(|()| needs.fill_batch(batch, cx));
+            let filled =
+                key_update.and_then(|()| needs.fill_batch(batch, Cell::from_mut(ended), cx));
             let error = match filled {
                 Ok(filled) => return filled.map(|()| true),
                 Err(ConnectionError::NoViablePath)
@@ -226,6 +248,8 @@ where
     let mut batch = DatagramBatchOf::<T, P, S>::new(maximum);
     let mut last_retry = None;
     let mut closing = false;
+    // Whether a written frame ended the path's sending.
+    let mut ended = false;
     loop {
         let ready = poll_fn(|cx| {
             host.with(|mut driver| {
@@ -234,6 +258,7 @@ where
                     &mut batch,
                     &mut last_retry,
                     &mut closing,
+                    &mut ended,
                     cx,
                 )
             })

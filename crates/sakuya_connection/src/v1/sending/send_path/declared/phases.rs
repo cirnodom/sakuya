@@ -576,9 +576,10 @@ with_send_path_pos! {
     fn fill_batch(
         &mut self,
         batch: &mut DatagramBatchOf<T, P, S>,
+        ended: &Cell<bool>,
         cx: &mut Context<'_>,
     ) -> Result<Poll<()>, V1ConnectionErrorOf<P>> {
-        poll_planned_batch(self, batch, cx)
+        poll_planned_batch(self, batch, ended, cx)
     }
 
     fn wait_below_minimum(
@@ -757,6 +758,7 @@ with_send_path_pos! {
             previous,
             carry,
             congestion_deadline,
+            ended,
         } = fill;
         self.fill_fields(|list_pat![
             at,
@@ -823,8 +825,8 @@ with_send_path_pos! {
             let mut overheads = room.overheads;
             let mut shortest = room.shortest;
             // A writer can end the path's sending with the frame it writes
-            // (RFC 10069 §3.4): no later datagram of this loan follows.
-            let ended = Cell::new(false);
+            // (RFC 10069 §3.4): no later datagram of this loan follows, and
+            // the caller fills none after the loan.
             with_send_recovery::<T, P, _>(factory, members, |mut recovery| loop {
                 let room = DatagramRoom {
                     link: &conditions.link,
@@ -855,7 +857,7 @@ with_send_path_pos! {
                     own: &mut *own,
                     tokens: &mut *tokens,
                     extension: Extra::reborrow_loan(&mut extension),
-                    sending: SendingPath::new(path, &ended),
+                    sending: SendingPath::new(path, ended),
                 };
                 let planned = {
                     let list_pat![journals, acks, _, _, _] = &writer.ack;

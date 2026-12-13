@@ -1,6 +1,7 @@
 //! Supply planned frames through the native v1 and DATAGRAM writers.
 
 use core::{
+    cell::Cell,
     num::NonZeroUsize,
     slice,
     task::{Context, Waker},
@@ -484,7 +485,9 @@ fn crypto_output_change_keeps_a_pending_datagram() {
             .poll(&mut core::future::poll_fn(|cx| {
                 driver
                     .run_scoped::<LinkNode, RunLinkPathSend, _>(&link_path, |mut sender| {
-                        sender.fill_batch(&mut batch, cx).unwrap()
+                        sender
+                            .fill_batch(&mut batch, &Cell::new(false), cx)
+                            .unwrap()
                     })
                     .unwrap()
                     .unwrap()
@@ -526,7 +529,12 @@ fn crypto_output_change_keeps_a_pending_datagram() {
     driver
         .run_scoped::<LinkNode, RunLinkPathSend, _>(&link_path, |mut sender| {
             let mut cx = Context::from_waker(Waker::noop());
-            assert!(sender.fill_batch(&mut batch, &mut cx).unwrap().is_ready());
+            assert!(
+                sender
+                    .fill_batch(&mut batch, &Cell::new(false), &mut cx)
+                    .unwrap()
+                    .is_ready()
+            );
             let count = NonZeroUsize::new(batch.len()).unwrap();
             sender.accept_datagrams(
                 &mut batch,

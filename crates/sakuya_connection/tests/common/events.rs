@@ -95,6 +95,9 @@ thread_local! {
     static RECORDED: RefCell<[Vec<Recorded>; 2]> = const { RefCell::new([Vec::new(), Vec::new()]) };
     static SENT_DETAILS: RefCell<[Vec<SentDetail>; 2]> =
         const { RefCell::new([Vec::new(), Vec::new()]) };
+    /// The header of each packet in `SENT_DETAILS`, at the same place.
+    static SENT_HEADERS: RefCell<[Vec<Vec<u8>>; 2]> =
+        const { RefCell::new([Vec::new(), Vec::new()]) };
     static LAST_RECOVERY_METRICS: RefCell<[Option<RecoveryMetrics>; 2]> = const {
         RefCell::new([None, None])
     };
@@ -116,6 +119,7 @@ pub fn reset() {
     ON_CLOSE.with_borrow_mut(|observers| *observers = [None, None]);
     RECORDED.with(|r| *r.borrow_mut() = [Vec::new(), Vec::new()]);
     SENT_DETAILS.with(|s| *s.borrow_mut() = [Vec::new(), Vec::new()]);
+    SENT_HEADERS.with_borrow_mut(|s| *s = [Vec::new(), Vec::new()]);
     LAST_RECOVERY_METRICS.with_borrow_mut(|metrics| *metrics = [None, None]);
     SHARED.with(|r| *r.borrow_mut() = [Vec::new(), Vec::new()]);
 }
@@ -140,6 +144,12 @@ pub fn recorded(role: Role) -> Vec<Recorded> {
 /// Detailed `packet_sent` records `(level, number, debug_at, payload)` for `role`.
 pub fn sent_details(role: Role) -> Vec<(EncryptionLevel, u64, String, Vec<u8>)> {
     SENT_DETAILS.with(|s| s.borrow()[index(role)].clone())
+}
+
+/// The unprotected header of each packet in [`sent_details`], in the same
+/// order.
+pub fn sent_headers(role: Role) -> Vec<Vec<u8>> {
+    SENT_HEADERS.with_borrow(|s| s[index(role)].clone())
 }
 
 /// The most recent recovery metrics from this side.
@@ -336,6 +346,7 @@ impl<I: fmt::Debug, L, P: fmt::Debug + 'static> PacketEvents<I, L> for Recording
                 packet.payload().to_vec(),
             ));
         });
+        SENT_HEADERS.with_borrow_mut(|s| s[index(self.role)].push(packet.header().to_vec()));
         self.push(Recorded::Sent {
             level: packet.level,
             number: packet.number,

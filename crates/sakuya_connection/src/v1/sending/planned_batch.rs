@@ -22,7 +22,10 @@ use crate::{
         },
     },
 };
-use core::task::{Context, Poll};
+use core::{
+    cell::Cell,
+    task::{Context, Poll},
+};
 
 type Core<T, P> = SendStrategyCore<SendStrategyOf<T, P>>;
 
@@ -69,6 +72,9 @@ pub struct InPlace<'a, T: Choices> {
     pub carry: &'a mut Option<Carried<T::Link>>,
     /// Whether a datagram under the loan moved the congestion deadline.
     pub congestion_deadline: &'a mut bool,
+    /// Whether a written frame ended the path's sending: set, no later
+    /// datagram is filled for the path.
+    pub ended: &'a Cell<bool>,
 }
 
 /// The next datagram's conditions, measured under a fill loan.
@@ -90,9 +96,12 @@ pub enum Carried<L> {
 /// next datagram need the outside (a PMTU change to report, or room below the
 /// minimum datagram size) or when a report has effects that need the outside,
 /// which are then done after the loan before the next datagram is measured.
+/// It ends after the datagram whose frame set `ended`: nothing more is
+/// filled for the path, in this poll or a later one.
 pub fn poll_planned_batch<T, P, S>(
     needs: &mut impl FillBatchNeeds<T, P, S>,
     batch: &mut DatagramBatchOf<T, P, S>,
+    ended: &Cell<bool>,
     cx: &mut Context<'_>,
 ) -> Result<Poll<()>, V1ConnectionErrorOf<P>>
 where
@@ -105,7 +114,7 @@ where
     let mut waits = false;
     let mut carry = None;
     let mut congestion_deadline = false;
-    while !batch.is_full() {
+    while !batch.is_full() && !ended.get() {
         let mut previous = batch.len();
         let conditions = match carry.take() {
             None => {
@@ -140,6 +149,7 @@ where
             previous: &mut previous,
             carry: &mut carry,
             congestion_deadline: &mut congestion_deadline,
+            ended,
         };
         let planned = needs.plan_and_fill(batch, room, cx, fill);
         if core::mem::take(&mut congestion_deadline) {
