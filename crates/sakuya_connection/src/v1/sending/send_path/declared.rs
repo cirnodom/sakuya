@@ -112,12 +112,12 @@ pub use extra_writer::{ExtractSendExtraWriter, SendExtraWriter};
 
 /// Bridges a composition's `DriverContentPlans::Loan<'_>` from v1's concrete gather view.
 #[doc(hidden)]
-pub trait V1DriverContentLoan<T: Choices, P>:
+pub trait V1DriverContentLoan<T: Choices, P: LogicalPathKeys + 'static>:
     DriverContentPlans<<SendTypes<T, P> as SendStrategyTypes>::SendIntents>
 where
     SendTypes<T, P>: HostSendStrategyTypes,
 {
-    fn into_content_loan<'a>(contents: GatherV1Content<'a, T>) -> Self::Loan<'a>;
+    fn into_content_loan<'a>(contents: GatherV1Content<'a, T, P>) -> Self::Loan<'a>;
 }
 
 /// Bridges a composition's `FrameWritePlans::Loan<'_>` from v1's frame writer loan.
@@ -289,6 +289,8 @@ crate::v1::input::driver::__v1_branch_tree! {
         read_state => [List![
             Ref<InitialDestinationConnectionIds>, Ref<LinkPathRole<InstantOf<T>>>,
             Clock<<T as ConnectionChoices>::Clock>, Ref<PathAvailabilityOf<T, P>>,
+            // Whether the path still has its send side.
+            Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
         ]];
         close => [Cap<CloseConnection<T, P>>];
         seal_facts => [List![
@@ -297,7 +299,8 @@ crate::v1::input::driver::__v1_branch_tree! {
                 Ref<LinkClone<<T as ConnectionChoices>::Link>>, Ref<LinkFacts>, Ref<AntiAmplification>,
             ]>,
             Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
-            Ref<ConnectionIdsOf<T>>, Ref<RecoveryPeerLimits>, OwnKey<LinkIdOf<T>>,
+            Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>, Ref<RecoveryPeerLimits>,
+            OwnKey<LinkIdOf<T>>,
         ]];
         seal_keys => [List![
             At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
@@ -318,7 +321,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         ]];
         reports => [Mut<ConnectionEventSink<EventsOf<T, P>>>];
         seal_store => [List![
-            Mut<ClosePacket>, Mut<ConnectionIdsOf<T>>,
+            Mut<ClosePacket>, Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
             Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>>,
         ]];
         close_packet_changed => [Fire<ClosePacketChanged>];
@@ -364,7 +367,8 @@ crate::v1::input::driver::__v1_branch_tree! {
             WakerOf<PathAvailabilityOf<T, P>>, Clock<<T as ConnectionChoices>::Clock>,
         ]];
         read_overheads => [List![
-            Ref<ConnectionIdsOf<T>>, Ref<PacketNumbers>, Ref<PathSendJournalsOf<T, P>>,
+            Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
+            Ref<PacketNumbers>, Ref<PathSendJournalsOf<T, P>>,
             Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
             Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
             Ref<Early>,
@@ -406,7 +410,7 @@ crate::v1::input::driver::__v1_branch_tree! {
                 Mut<PendingPmtuProbe>,
                 Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
                 Mut<PathValidationOf<T>>,
-                Mut<ConnectionIdsOf<T>>, Mut<PathLocalIdsOf<T>>,
+                Mut<PathLocalIdsOf<T>>,
                 Mut<Own>,
                 Mut<Tokens>,
             ],
@@ -441,6 +445,9 @@ crate::v1::input::driver::__v1_branch_tree! {
             Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>>, Ref<HandshakeConfirmation>,
             At<PacketNumbers, Defer<ConnectionIdDeadlinesChanged>>,
             At<LinkPathRole<InstantOf<T>>, Defer<SharedSendInputsChanged>>,
+            // The send sides by path key. A path entry anchor is ruled out
+            // beside the root anchors whose routes pass through the entry.
+            Under<HandshakeConfirmation, Mut<ConnectionIdsOf<T>>>,
         ]];
         initial_discard => [List![
             Mut<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
@@ -518,6 +525,7 @@ pub(super) type FillAddressPos<I> = Head<FillPos<I>>;
 pub(super) type FillStreamsPos<I> = Head<Head<Tail<Tail3<FillPos<I>>>>>;
 pub(super) type FillMembersPos<I> = Head<Tail5<Tail5<Tail5<FillPos<I>>>>>;
 pub(super) type FillEntriesPos<I> = Head<Tail2<Tail5<Tail5<Tail5<FillPos<I>>>>>>;
+pub(super) type FillSendSidesPos<I> = Head<Tail<Tail3<Tail5<Tail5<Tail5<Tail5<FillPos<I>>>>>>>>;
 pub(super) type RecoveryMembersPos<I> = Head<Tail<B3<B0<B1<Inner<I>>>>>>;
 pub(super) type AcceptRecoveryPos<I> = Head<Tail3<B0<B1<B1<Inner<I>>>>>>;
 pub(super) type UnsentRttPos<I> = Head<Tail3<B1<B1<B1<Inner<I>>>>>>;
@@ -564,7 +572,7 @@ macro_rules! with_send_path_pos {
             >,
             $crate::v1::sending::send_path::declared::ViableEntriesPos<$i>:
                 ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Keyed<$crate::clock::LinkIdOf<$t>>>,
-            // 17. fill_fields: address, v1 streams, recovery members, link entries
+            // 17. fill_fields: address, v1 streams, recovery members, link entries, send sides
             $crate::v1::sending::send_path::declared::FillAddressPos<$i>: ::nitori_driver::need::Pos<
                 Address = ::nitori_driver::structure::KeyAddress<
                     $crate::kind::Connection<$t, $p>,
@@ -580,6 +588,9 @@ macro_rules! with_send_path_pos {
             >,
             $crate::v1::sending::send_path::declared::FillEntriesPos<$i>:
                 ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Keyed<$crate::clock::LinkIdOf<$t>>>,
+            $crate::v1::sending::send_path::declared::FillSendSidesPos<$i>: ::nitori_driver::need::Pos<
+                Shape = ::nitori_driver::need::Keyed<$crate::share::PathKey<$p>>,
+            >,
             // 19. recovery_fields: recovery members
             $crate::v1::sending::send_path::declared::RecoveryMembersPos<$i>: ::nitori_driver::need::Pos<
                 Shape = ::nitori_driver::need::Keyed<

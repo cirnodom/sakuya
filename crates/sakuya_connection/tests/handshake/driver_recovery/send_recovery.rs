@@ -141,8 +141,8 @@ crate::native_composition::native_composition! {
             EachChild<PathEntryKey<Protocol>, PacketNumbers, Cap<AckCapability>>
         >];
         deliver_to_entry [DeliverToEntry] on [kind::LogicalPath<Choices, Protocol>] needs [EachChild<
-            HandshakeConfirmation, ConnectionIdsOf<Choices>, List![
-                Mut<ConnectionIdsOf<Choices>>,
+            HandshakeConfirmation, PathEntryKey<Protocol>, List![
+                Under<PathEntryKey<Protocol>, Mut<ConnectionIdsOf<Choices>>>,
                 Defer<ConnectionIdDeadlinesChanged>,
                 Defer<DestinationConnectionIdsChanged>,
             ]
@@ -175,10 +175,10 @@ crate::native_composition::native_composition! {
             Ref<LocalTransportParameters<Part>>,
             Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>>>,
         ]];
-        entry_ids [EntryIds] on [kind::PathEntry<Choices, Protocol>] needs [Mut<ConnectionIdsOf<Choices>>];
+        entry_ids [EntryIds] on [kind::SendSide<Choices, Protocol>] needs [Mut<ConnectionIdsOf<Choices>>];
         prepared_ids [PreparedIds] on [kind::LogicalPath<Choices, Protocol>] needs [List![
             Ref<PathEntryKey<Protocol>>,
-            Ref<ConnectionIdsOf<Choices>>,
+            Under<PathEntryKey<Protocol>, Ref<ConnectionIdsOf<Choices>>>,
             Ref<PathLocalIdsOf<Choices>>,
         ]];
         path_requests [PathRequests] on [kind::Connection<Choices, Protocol>] needs [List![
@@ -212,6 +212,7 @@ fn hold_ecn(driver: &mut Driver<SendChoices>, at: &KeyAddress<Root, LinkNode>) -
     driver
         .run_scoped::<LinkNode, RunLinkPathSend, _>(at, |mut loan| {
             loan.plan_and_fill_fields(|fields| fields.hold_ecn)
+                .expect("the path has its send side")
         })
         .unwrap()
         .expect("the link path exists")

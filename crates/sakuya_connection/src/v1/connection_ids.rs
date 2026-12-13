@@ -1,7 +1,10 @@
-//! The connection's destination IDs live on a path entry. A peer can
-//! disclose IDs before a logical path or receiver exists. The first such
-//! frame builds the strategy in the connection's factory state, processes
-//! it immediately, then requests installation of that same instance.
+//! The connection's destination IDs live on a path entry's send side. A
+//! peer can disclose IDs before a logical path or receiver exists. The
+//! first such frame builds the strategy in the connection's factory state,
+//! processes it immediately, then requests installation of that same
+//! instance. The send side, with the strategy and its reset tokens, ends
+//! when the path is abandoned; what still refers to the path then finds
+//! no destination and does nothing.
 //!
 //! A logical path keeps its own local issuance strategy. Only the initial
 //! path consumes the handshake registrations. Additional paths bind their
@@ -386,9 +389,9 @@ impl<R> fmt::Debug for ConnectionResetTokenRegistry<R> {
     }
 }
 
-// ---- the path entry and its prepared logical path ----
+// ---- the path entry's send side and its prepared logical path ----
 
-/// The peer strategy on a path entry. The local long-header source ID
+/// The peer strategy on a path entry's send side. The local long-header source ID
 /// is the fixed handshake ID, independent of the path's issuance on 1-RTT.
 pub struct ConnectionIds<D> {
     local: ConnectionId,

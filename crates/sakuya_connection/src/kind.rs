@@ -4,7 +4,7 @@
 //! The connection is the root. Under it are the established layer (at most
 //! one), the entries of the logical links by link and the path entries by
 //! key. An entry keeps at most one logical path, which keeps its link
-//! paths by link. A link path keeps
+//! paths by link, and at most one send side beside it. A link path keeps
 //! at most one recovery layer. The connection creates a logical link's
 //! entry before the first path over that link and releases the entry when
 //! no path uses it.
@@ -74,10 +74,17 @@ pub struct Connection<T, L>(PhantomData<fn() -> (T, L)>);
 pub struct LinkEntry<T, L>(PhantomData<fn() -> (T, L)>);
 /// The connection's persistent entry for a logical path key. Its peer
 /// connection IDs can arrive before a receiver is needed. The logical
-/// path, once prepared, is its only child and has the unit key.
+/// path, once prepared, and the send side are its children; each has the
+/// unit key.
 pub struct PathEntry<T, L>(PhantomData<fn() -> (T, L)>);
 /// A logical path.
 pub struct LogicalPath<T, L>(PhantomData<fn() -> (T, L)>);
+/// The send side of a path entry, beside its logical path: the peer's
+/// connection IDs for the path and their deadlines. It exists from the
+/// peer's first connection ID or the local preparation, whichever comes
+/// first, until the path is abandoned. The path can send only while it
+/// exists, and it is never built again for the same key.
+pub struct SendSide<T, L>(PhantomData<fn() -> (T, L)>);
 /// A link path: a logical path over one logical link.
 pub struct LinkPath<T, L>(PhantomData<fn() -> (T, L)>);
 /// The established layer: a child of the connection, at most one, with
@@ -97,7 +104,7 @@ mod numbers {
     #[derive(Numbered)]
     pub struct PathEntryKey;
 
-    // A composition uses the same choices and parts for all seven kinds.
+    // A composition uses the same choices and parts for all eight kinds.
     // Each of its kinds has a number independent of those parameters.
     macro_rules! number_kinds {
         ($($kind:ident),* $(,)?) => {$(
@@ -117,7 +124,8 @@ mod numbers {
         LogicalPath,
         LinkPath,
         Established,
-        Recovery
+        Recovery,
+        SendSide
     );
 }
 
@@ -131,6 +139,17 @@ pub(crate) fn entry_key<P: LogicalPathKeys, K: 'static>(key: &PathKey<P>) -> &K 
     (key as &dyn core::any::Any)
         .downcast_ref()
         .expect("the path-entry scope uses logical path keys")
+}
+
+// A root `Under` over link paths hides its key too: the path key, then
+// the link's. The connection keeps them so regardless of the lend point.
+pub(crate) fn link_path_entry_key<P: LogicalPathKeys + 'static, Id: 'static, K: 'static>(
+    key: &K,
+) -> &PathKey<P> {
+    let nitori_hetero::list_pat![path, _] = (key as &dyn core::any::Any)
+        .downcast_ref::<nitori_hetero::List![PathKey<P>, Id]>()
+        .expect("a root scope over link paths keys them by path and link");
+    path
 }
 
 impl<P: LogicalPathKeys> Numbered for PathEntryKey<P> {
@@ -186,6 +205,17 @@ where
         below: KeyAddress<Self, N>,
     ) -> KeyAddress<Connection<T, P>, N> {
         KeyAddress::below::<PathEntry<T, P>, _, _>(key, KeyAddress::below::<Self, _, _>((), below))
+    }
+}
+
+impl<T, P> SendSide<T, P>
+where
+    T: ConnectionChoices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    /// The send side belonging to this path key.
+    pub fn at(key: PathKey<P>) -> KeyAddress<Connection<T, P>, Self> {
+        KeyAddress::below::<PathEntry<T, P>, _, _>(key, KeyAddress::child::<Self, _>(()))
     }
 }
 
@@ -255,7 +285,13 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LinkEntry<
     type Start = Option<T::Link>;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for PathEntry<T, L> {
-    type Children = ::nitori_driver::nitori_hetero::List![AtMostOne<LogicalPath<T, L>>];
+    type Children = ::nitori_driver::nitori_hetero::List![
+        AtMostOne<LogicalPath<T, L>>,
+        AtMostOne<SendSide<T, L>>,
+    ];
+}
+impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for SendSide<T, L> {
+    type Children = ::nitori_driver::nitori_hetero::list::List0;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LogicalPath<T, L> {
     type Children = ::nitori_driver::nitori_hetero::List![SlotVec<LinkIdOf<T>, LinkPath<T, L>>];
@@ -361,12 +397,18 @@ pub struct RecoveryStart {
 /// link and `I` is an instant of the connection's clock.
 #[derive(Clone, Debug)]
 pub enum ConnectionRequest<K, Id, Lk, I> {
-    /// Install a peer strategy if its reservation is still live.
+    /// Install a peer strategy if its reservation is still live: build the
+    /// entry with its send side, unless the entry already exists.
     InstallPathEntry(K),
-    /// Build the logical path kept under the key.
+    /// Build the logical path kept under the key. An absent entry is built
+    /// first, with its send side.
     AddLogicalPath(K),
-    /// End the logical path kept under the key, and its link paths.
+    /// End the entry kept under the key: its logical path with the link
+    /// paths, and its send side.
     EndLogicalPath(K),
+    /// End the send side kept under the key: the path no longer sends.
+    /// The entry ends with it when it keeps no logical path.
+    EndSendSide(K),
     /// Build a link path, creating its logical link entry first if needed.
     AddLinkPath {
         /// The logical path under which to build the link path.
@@ -458,6 +500,17 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 }
                 edit.end::<PathEntry<T, L>, _>(&key, ());
             }
+            ConnectionRequest::EndSendSide(key) => {
+                // An earlier end of the whole entry, or of the send side,
+                // already satisfies the request.
+                let Some(mut entry) = edit.child::<PathEntry<T, L>, _>(&key) else {
+                    return;
+                };
+                entry.end::<SendSide<T, L>, _>(&(), ());
+                if entry.child::<LogicalPath<T, L>, _>(&()).is_none() {
+                    edit.end::<PathEntry<T, L>, _>(&key, ());
+                }
+            }
             ConnectionRequest::AddLinkPath { path, link, start } => {
                 add_link_path(&mut edit, path, link, start);
             }
@@ -523,6 +576,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                     // The link entry has since ended with the rest of the tree.
                 }
                 ConnectionRequest::EndLogicalPath(_)
+                | ConnectionRequest::EndSendSide(_)
                 | ConnectionRequest::EndEstablished
                 | ConnectionRequest::EndConnection => {
                     // Another shutdown request already ended the whole tree.
@@ -549,15 +603,30 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
     }
 }
 
+// A new entry starts with its send side. An existing entry keeps the send
+// side it has: one that ended is not built again.
 fn ensure_path_entry<T, L, P>(edit: &mut Edit<'_, Connection<T, L>, P>, key: &PathKey<L>)
 where
     T: ConnectionChoices,
     L: LogicalPathKeys + PartStarts<T, L> + 'static,
     P: HandlerFor<Connection<T, L>, Connection<T, L>, ConnectionPriority>,
 {
-    if edit.child::<PathEntry<T, L>, _>(key).is_none() {
-        edit.add::<PathEntry<T, L>, _>(key.clone(), ())
-            .expect("a vacant entry is built once, barring node serial exhaustion");
+    if edit.child::<PathEntry<T, L>, _>(key).is_some() {
+        return;
+    }
+    edit.add::<PathEntry<T, L>, _>(key.clone(), ())
+        .expect("a vacant entry is built once, barring node serial exhaustion");
+    let mut entry = edit
+        .child::<PathEntry<T, L>, _>(key)
+        .expect("the path entry was just built in this edit");
+    match entry.add_at::<SendSide<T, L>, _>((), (), ConnectionPriority::Normal) {
+        Ok(()) => {}
+        Err(AddChildError::Occupied { .. }) => {
+            unreachable!("a new path entry has no send side")
+        }
+        Err(AddChildError::SerialsExhausted { .. }) => {
+            panic!("process-wide node serials exhausted")
+        }
     }
 }
 

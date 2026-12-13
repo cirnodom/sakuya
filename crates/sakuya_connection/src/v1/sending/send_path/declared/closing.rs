@@ -1,7 +1,10 @@
 //! Seal a link path’s close packet from the declared send batch.
 
 use crate::protocol::{OneRttKeyOf, ProtocolList, StreamResetsOf, StreamResetsOfParts, VersionOf};
-use nitori_driver::{call::Composition, need::EmptyPos};
+use nitori_driver::{
+    call::Composition,
+    need::{EmptyPos, Members as _},
+};
 use nitori_hetero::{list_pat, sum::Alternative};
 use sakuya_recovery_v1::factory::LendCongestion;
 
@@ -92,7 +95,8 @@ with_send_path_pos! {
     ]
     {
     fn close_facts<R>(&mut self, run: impl FnOnce(CloseSealFacts<'_, T, P>) -> R) -> Option<R> {
-        self.seal_facts(|list_pat![mut links, entries, record, ids, peer, link]| {
+        self.seal_facts(|list_pat![mut links, entries, record, sides, peer, link]| {
+            let ids = sides.iter().next().map(|(_, ids)| *ids);
             let (own, other) = links.split_own();
             let (_, list_pat![packet, role]) = own
                 .iter()
@@ -133,11 +137,14 @@ with_send_path_pos! {
         Some(self.reports(run))
     }
 
-    fn close_store<R>(
-        &mut self,
-        run: impl FnOnce(nitori_driver::need::View<'_, CloseSealStore<T>, EmptyPos>) -> R,
-    ) -> Option<R> {
-        Some(self.seal_store(run))
+    fn close_store<R>(&mut self, run: impl FnOnce(CloseSealStore<'_, T>) -> R) -> Option<R> {
+        Some(self.seal_store(|list_pat![packet, mut sides, registrar]| {
+            run(CloseSealStore {
+                packet,
+                ids: sides.iter_mut().next().map(|(_, ids)| &mut **ids),
+                registrar,
+            })
+        }))
     }
 
     fn close_destination_changed(&mut self) {

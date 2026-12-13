@@ -9,7 +9,7 @@ use nitori_driver::{
     capability::{BranchParts, Capability, Contribute, EachByPart, EachRun},
     component::{PartList, PartSequenceOf},
     id::Numbered,
-    need::{EmptyPos, Pos, Ref, View},
+    need::{EmptyPos, Members, Optional, Pos, Ref, TreePosition, Under, View},
 };
 use nitori_hetero::{
     list::{List, list_pat},
@@ -25,7 +25,9 @@ use sakuya_wire::parts::Alternative;
 use crate::{
     clock::{InstantOf, LinkIdOf},
     connection_id::{DestinationConnectionIdStrategy, local::LocalConnectionIdStrategy},
+    kind::PathEntryKey,
     send_strategy::{CloseResendFacts, DriverContent, SendIntentsOf},
+    share::LogicalPathKeys,
     v1::{
         AckObligationsOf, Choices, CryptoSendBufferOf, LocalConnectionIdRegistrationOf, Side,
         close_packet::ClosePacket,
@@ -65,7 +67,8 @@ pub(super) struct PendingFrames<'t, T: Choices> {
     pub(super) crypto: &'t CryptoSender<CryptoSendBufferOf<T>>,
     pub(super) side: &'t <T::Side as Side>::Own,
     pub(super) new_tokens: &'t <T::Side as StateSide>::NewTokens,
-    pub(super) ids: &'t ConnectionIdsOf<T>,
+    /// Absent once the path is abandoned: nothing is left to retire.
+    pub(super) ids: Option<&'t ConnectionIdsOf<T>>,
     pub(super) local_ids: &'t PathLocalIdsOf<T>,
     pub(super) probe_pings: &'t PendingProbePings,
     pub(super) path_response: &'t PendingPathResponse,
@@ -95,12 +98,13 @@ impl<T: Choices> PendingFrames<'_, T> {
             out.intents
                 .push(inject(sum::inject(ProbePingIntent::new(space))));
         }
-        for retirement in DestinationConnectionIdStrategy::<
-            LinkIdOf<T>,
-            InstantOf<T>,
-            crate::v1::connection_ids::ResetTokenRegistrarOf<T>,
-        >::waiting_retirements(self.ids.destination())
-        {
+        for retirement in self.ids.into_iter().flat_map(|ids| {
+            DestinationConnectionIdStrategy::<
+                LinkIdOf<T>,
+                InstantOf<T>,
+                crate::v1::connection_ids::ResetTokenRegistrarOf<T>,
+            >::waiting_retirements(ids.destination())
+        }) {
             out.intents.push(inject(sum::inject(retirement)));
         }
         if <T::Side as Side>::handshake_done_waiting(self.side) {
@@ -142,13 +146,14 @@ impl<T: Choices> PendingFrames<'_, T> {
     }
 }
 
-type Needs<T> = List![
+type Needs<T, P> = List![
     Ref<PathAckObligationsOf<T>>,
     Ref<PathReceiveJournals<InstantOf<T>>>,
     Ref<CryptoSender<CryptoSendBufferOf<T>>>,
     Ref<<<T as V1Choices>::Side as Side>::Own>,
     Ref<<<T as V1Choices>::Side as StateSide>::NewTokens>,
-    Ref<ConnectionIdsOf<T>>,
+    // The send side is a sibling of the logical path.
+    Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
     Ref<PathLocalIdsOf<T>>,
     Ref<PendingProbePings>,
     Ref<PendingPathResponse>,
@@ -157,14 +162,16 @@ type Needs<T> = List![
     Ref<ClosePacket>,
 ];
 
-impl<T: Choices, P, I> Contribute<DriverContents> for GatherDriverContent<T, P, I> {
-    type Needs = Needs<T>;
+impl<T: Choices, P: LogicalPathKeys + 'static, I> Contribute<DriverContents>
+    for GatherDriverContent<T, P, I>
+{
+    type Needs = Needs<T, P>;
 }
 
 impl<T: Choices, P, I> EachRun<DriverContents, DriverContent<P::SendIntents>>
     for GatherDriverContent<T, P, I>
 where
-    P: SendIntentsOf<SendIntents: Alternative<SendIntents, I>>,
+    P: LogicalPathKeys + SendIntentsOf<SendIntents: Alternative<SendIntents, I>> + 'static,
 {
     fn each_run<J: Pos>(
         list_pat![
@@ -173,7 +180,7 @@ where
             crypto,
             side,
             new_tokens,
-            ids,
+            sides,
             local_ids,
             probe_pings,
             path_response,
@@ -189,7 +196,7 @@ where
             crypto,
             side,
             new_tokens,
-            ids,
+            ids: sides.iter().next().map(|(_, ids)| *ids),
             local_ids,
             probe_pings,
             path_response,
@@ -212,8 +219,8 @@ pub struct GatherDriverContentWithNeeds<T, P, I, Own, Tokens>(
 );
 
 #[nitori_driver::export_needs(export)]
-impl<T: Choices, P, I, Own: 'static, Tokens: 'static> Contribute<DriverContents>
-    for GatherDriverContentWithNeeds<T, P, I, Own, Tokens>
+impl<T: Choices, P: LogicalPathKeys + 'static, I, Own: 'static, Tokens: 'static>
+    Contribute<DriverContents> for GatherDriverContentWithNeeds<T, P, I, Own, Tokens>
 {
     type Needs = List![
         Ref<PathAckObligationsOf<T>>,
@@ -221,7 +228,7 @@ impl<T: Choices, P, I, Own: 'static, Tokens: 'static> Contribute<DriverContents>
         Ref<CryptoSender<CryptoSendBufferOf<T>>>,
         Ref<Own>,
         Ref<Tokens>,
-        Ref<ConnectionIdsOf<T>>,
+        Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
         Ref<PathLocalIdsOf<T>>,
         Ref<PendingProbePings>,
         Ref<PendingPathResponse>,
@@ -238,7 +245,7 @@ where
     <T as V1Choices>::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
     Own: 'static,
     Tokens: 'static,
-    P: SendIntentsOf<SendIntents: Alternative<SendIntents, I>>,
+    P: LogicalPathKeys + SendIntentsOf<SendIntents: Alternative<SendIntents, I>> + 'static,
 {
     fn each_run<J: Pos>(
         fields: View<'_, <Self as Contribute<DriverContents>>::Needs, J>,
@@ -248,9 +255,22 @@ where
     }
 }
 
+/// Where a sender lends the fields of version 1's pending-content
+/// contribution from its own loan: the send side's connection IDs are
+/// optional, the rest are single fields.
+#[doc(hidden)]
+pub type GatherV1Position = List![
+    EmptyPos,
+    EmptyPos,
+    EmptyPos,
+    EmptyPos,
+    EmptyPos,
+    TreePosition<Optional, EmptyPos>,
+];
+
 /// Fields read by version 1's pending-content contribution.
 #[doc(hidden)]
-pub type GatherV1Content<'a, T> = View<'a, Needs<T>, EmptyPos>;
+pub type GatherV1Content<'a, T, P> = View<'a, Needs<T, P>, GatherV1Position>;
 
 /// Read driver-owned intents from the writer fields already borrowed for
 /// this datagram. An extension that only publishes from application threads

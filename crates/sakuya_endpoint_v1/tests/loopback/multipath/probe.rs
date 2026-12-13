@@ -6,7 +6,7 @@ use sakuya_connection::{
     clock::InstantOf,
     composition::__private::nitori_driver::need::{Ref, Under},
     connection_driver::{ConnectionDriver, NativeComposition},
-    kind::LinkEntry,
+    kind::{LinkEntry, SendSide},
     protocol::{OneRttKeyOf, VersionOf},
     role::LinkPathRole,
     v1::{
@@ -612,6 +612,131 @@ impl Probe {
         assert_eq!(links(server, PathId::ZERO), self.initial);
         check_table(server, State::Open);
     }
+}
+
+impl Probe {
+    // The peer's PATH_ABANDON ends this path's sending (RFC 10069 §3.4).
+    // The same packet carries a challenge that an open path would answer
+    // on this link, and stream data that shows the server processed it.
+    pub(super) async fn abandon(
+        &self,
+        client: &RefCell<ClientDriver>,
+        number: u8,
+        index: u64,
+        data: &[u8],
+    ) -> [u8; 8] {
+        use sakuya_var_int::{VarIntField, VarIntWidth};
+        use sakuya_wire_multipath::frame::path_abandon::{
+            PathAbandonFrame, codec::write_path_abandon_frame,
+        };
+        use sakuya_wire_v1::{
+            frame::stream::{StreamFrame, codec::write_stream_frame_with_length},
+            stream_id::{Directionality, Initiator, StreamId},
+        };
+
+        let challenge = *b"abandons";
+        let id = StreamId::new(Initiator::Client, Directionality::Unidirectional, index).unwrap();
+        let stream = StreamFrame::with_length(
+            VarIntField::shortest(id),
+            None,
+            VarIntWidth::One,
+            data,
+            true,
+        )
+        .unwrap();
+        let datagram = packet(client, self.target, number, |payload| {
+            write_path_abandon_frame(
+                payload,
+                PathAbandonFrame::new(
+                    VarIntField::shortest(EXTRA),
+                    VarIntField::shortest(TransportErrorCode::NO_ERROR),
+                ),
+            );
+            write_path_challenge_frame(payload, PathChallengeFrame::new(challenge));
+            write_stream_frame_with_length(payload, stream);
+        });
+        send_on(&self.link, datagram).await;
+        challenge
+    }
+
+    // Call after the server has read the stream from `abandon`. Packets
+    // sent before the abandonment may still arrive, but none may answer
+    // the challenge that came with it.
+    pub(super) async fn check_silent(
+        &self,
+        client: &RefCell<ClientDriver>,
+        server: &RefCell<ServerDriver>,
+        return_id: NonEmptyCid,
+        challenge: [u8; 8],
+    ) {
+        type Side = SendSide<ServerChoices, Parts>;
+        assert!(
+            server
+                .borrow_mut()
+                .operate(&Side::at(EXTRA), |_| ())
+                .unwrap()
+                .is_none(),
+            "the abandoned path keeps its send side"
+        );
+        let mut largest = None;
+        let until = tokio::time::Instant::now() + Duration::from_millis(200);
+        while let Ok(datagram) = tokio::time::timeout_at(until, self.link.recv()).await {
+            let datagram = datagram.unwrap();
+            assert!(
+                !echoes(
+                    client,
+                    return_id,
+                    datagram.payload(),
+                    &mut largest,
+                    challenge
+                ),
+                "the abandoned path answered a challenge"
+            );
+        }
+        assert_eq!(links(server, PathId::ZERO), self.initial);
+    }
+}
+
+// Whether a server packet on the extra path carries this PATH_RESPONSE.
+fn echoes(
+    client: &RefCell<ClientDriver>,
+    id: NonEmptyCid,
+    datagram: &[u8],
+    largest: &mut Option<PacketNumber>,
+    challenge: [u8; 8],
+) -> bool {
+    use core::marker::PhantomData;
+    use nitori_hetero::sum::Sum2;
+    use sakuya_wire_v1::frame::{FrameRun, set::Frames};
+
+    type Root = Connection<ClientChoices, Parts>;
+    // The client issues IDs of a single length.
+    let offset = 1 + id.as_bytes().len();
+    client
+        .borrow_mut()
+        .operate(&KeyAddress::<Root, _>::here(), |view| {
+            let keys = ViewField::<Keys>::field(&view).receive().unwrap();
+            let mut wire = datagram.to_vec();
+            let truncated = keys.header().remove(&mut wire, offset).unwrap();
+            let number = truncated.decode(*largest);
+            *largest = Some(largest.map_or(number, |last| last.max(number)));
+            let payload = keys
+                .current()
+                .packet()
+                .open(
+                    &EXTRA,
+                    number,
+                    &mut wire,
+                    offset + truncated.encoded_len().get(),
+                )
+                .unwrap();
+            Frames::new(&*payload, PhantomData::<Parts>).any(|frame| {
+                matches!(frame.unwrap(), Sum2::V0(FrameRun::PathResponse(response))
+                    if response.data() == challenge)
+            })
+        })
+        .unwrap()
+        .unwrap()
 }
 
 fn old_registration(server: &RefCell<ServerDriver>) -> (bool, Option<InstantOf<ServerChoices>>) {

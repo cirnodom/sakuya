@@ -151,7 +151,8 @@ pub(super) fn with_migration_handshake_with_idle_timeouts<const N: usize>(
                 outer,
             );
             let candidates = std::array::from_fn(|_| link());
-            let path = Path::at(SoleLogicalPath);
+            let path =
+                sakuya_connection::kind::SendSide::<ServerChoices, Parts>::at(SoleLogicalPath);
             let deadline = common::now() + ms(100);
             loop {
                 let spare = server

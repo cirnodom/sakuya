@@ -29,7 +29,7 @@ use nitori_driver::{
         At, Cap, Clock, Defer, EachChild, EmptyPos, Fire, Members, Mut, OwnKey, Pos, Ref, Requests,
         SequentialNeeds, Under, View, WakerOf,
     },
-    nitori_hetero::{List, list_pat},
+    nitori_hetero::{List, list, list_pat},
     request::NodeRequest,
 };
 use nitori_driver_timer::TimerTable;
@@ -241,7 +241,9 @@ crate::v1::input::driver::__v1_branch_tree! {
             ],
         ]>];
         retire_early => [Cap<ReceiveEarlyRetirement<T, P, Early>>];
-        learn_peer => [List![Mut<PeerHandshakeConnectionId>, Mut<ConnectionIdsOf<T>>]];
+        learn_peer => [List![
+            Mut<PeerHandshakeConnectionId>, Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
+        ]];
         destinations_changed => [Defer<DestinationConnectionIdsChanged>];
         address_arrival => [EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, Mut<LinkPathMigrationOf<T>>>];
         current_address => [Mut<ConnectionMigrationOf<T>>];
@@ -284,7 +286,8 @@ crate::v1::input::driver::__v1_branch_tree! {
         >];
         migration => [Cap<V1ReceiveMigration<T, P, Tokens>>];
         admission => [List![
-            nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>, Ref<ConnectionIdsOf<T>>,
+            nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
+            Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
             Ref<LocalTransportParameters<Part>>, Mut<ConnectionMigrationOf<T>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
@@ -305,7 +308,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         retry_install => [List![
             Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
             Mut<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
-            Mut<InitialDestinationConnectionIds>, Mut<ConnectionIdsOf<T>>,
+            Mut<InitialDestinationConnectionIds>, Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
         ]];
         retry_recovery => [Cap<ReceiveRetryRecovery<T, P>>];
         initial_installed => [At<HandshakeConfirmation, Fire<KeysInstalled<Initial>>>];
@@ -413,7 +416,13 @@ where
     }
 
     fn install_retry(&mut self, source: ConnectionId) {
-        self.retry_install(|fields| install_retry::<T, P, EmptyPos>(fields, source));
+        self.retry_install(|list_pat![backend, keys, ids, mut sides]| {
+            install_retry::<T, P, EmptyPos>(
+                list![backend, keys, ids],
+                sides.iter_mut().next().map(|(_, ids)| &mut **ids),
+                source,
+            );
+        });
     }
 
     fn restart_link_recovery(
@@ -601,7 +610,7 @@ where
         self.admission(
             |list_pat![
                 path,
-                ids,
+                sides,
                 parameters,
                 migration,
                 root_requests,
@@ -609,6 +618,10 @@ where
                 links,
                 entries
             ]| {
+                // An abandoned path takes no new link paths.
+                let Some((_, ids)) = sides.iter().next() else {
+                    return false;
+                };
                 let paths = links
                     .iter()
                     .map(

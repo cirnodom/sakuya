@@ -41,9 +41,9 @@ fn new_connection_id(payload: &mut Vec<u8>, sequence: u8) {
 }
 
 fn offer(server: &mut Server, link: &TestLinkId) -> Vec<OfferedConnectionId> {
-    let path = Path::at(SoleLogicalPath);
+    let side = sakuya_connection::kind::SendSide::<ServerChoices, Parts>::at(SoleLogicalPath);
     server
-        .operate(&path, |view| {
+        .operate(&side, |view| {
             let ids = ViewField::<ConnectionIdsOf<ServerChoices>>::field(&view);
             <common::TestDestinationConnectionIds as DestinationConnectionIdStrategy<
                 TestLinkId,

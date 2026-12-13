@@ -106,12 +106,19 @@ fn a_server_prepares_its_preferred_address_with_a_new_registered_id() {
             })
             .unwrap()
             .unwrap();
-        let path = ServerPath::at(SoleLogicalPath);
+        let side =
+            sakuya_connection::kind::SendSide::<ServerChoices, ProtocolParts>::at(SoleLogicalPath);
         driver
-            .operate(&path, |view| {
+            .operate(&side, |view| {
                 let ids =
                     ViewField::<v1::connection_ids::ConnectionIdsOf<ServerChoices>>::field(&view);
                 assert_eq!(ids.local(), first.id());
+            })
+            .unwrap()
+            .unwrap();
+        let path = ServerPath::at(SoleLogicalPath);
+        driver
+            .operate(&path, |view| {
                 let actual: Vec<_> =
                     ViewField::<v1::connection_ids::PathLocalIdsOf<ServerChoices>>::field(&view)
                         .local_strategy()

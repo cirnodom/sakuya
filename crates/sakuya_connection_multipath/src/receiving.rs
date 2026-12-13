@@ -67,8 +67,8 @@ where
     type Needs = SequentialNeeds<
         List![
             Ref<PathTableOf<T>>,
-            EachChild<HandshakeConfirmation, ConnectionIdsOf<T>, List![
-                Mut<ConnectionIdsOf<T>>,
+            EachChild<HandshakeConfirmation, PathEntryKey<P>, List![
+                Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
                 Defer<ConnectionIdDeadlinesChanged>,
                 Defer<DestinationConnectionIdsChanged>,
             ]>,

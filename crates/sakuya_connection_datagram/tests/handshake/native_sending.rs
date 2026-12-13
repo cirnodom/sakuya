@@ -290,15 +290,17 @@ fn fill(
     );
     let (supplied, items) = driver
         .run_scoped::<LinkNode, RunLinkPathSend, _>(link, |mut sender| {
-            sender.plan_and_fill_fields(|fields| {
-                fill_contributed_packet::<Parts, NativeSending, OneRttPacket, _, _>(
-                    packet,
-                    &(),
-                    &mut cursor,
-                    fields.writer,
-                    |_| false,
-                )
-            })
+            sender
+                .plan_and_fill_fields(|fields| {
+                    fill_contributed_packet::<Parts, NativeSending, OneRttPacket, _, _>(
+                        packet,
+                        &(),
+                        &mut cursor,
+                        fields.writer,
+                        |_| false,
+                    )
+                })
+                .expect("the path has its send side")
         })
         .unwrap()
         .unwrap();
@@ -453,10 +455,13 @@ fn crypto_output_change_keeps_a_pending_datagram() {
     let path = Path::at(SoleLogicalPath);
     let link_entry = kind::link_entry_at::<Choices, Protocol>(link_path.route());
     driver
-        .operate(&path, |view| {
-            let ids = ViewField::<ConnectionIdsOf<Choices>>::into_field(view);
-            set_peer_connection_id(ids.destination_mut());
-        })
+        .operate(
+            &kind::SendSide::<ServerChoices, Parts>::at(SoleLogicalPath),
+            |view| {
+                let ids = ViewField::<ConnectionIdsOf<Choices>>::into_field(view);
+                set_peer_connection_id(ids.destination_mut());
+            },
+        )
         .unwrap()
         .unwrap();
     driver

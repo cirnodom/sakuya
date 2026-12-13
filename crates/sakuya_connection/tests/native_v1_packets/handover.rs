@@ -601,10 +601,11 @@ fn a_link_path_that_ends_while_the_link_holds_its_batch_hands_back_its_packets()
     assert!(common::take_sent().is_empty());
 
     let path = Path::at(SoleLogicalPath);
+    let side = sakuya_connection::kind::SendSide::<ServerChoices, Parts>::at(SoleLogicalPath);
     let retirements = |server: &mut Server| {
         server
             .driver
-            .operate(&path, |view| {
+            .operate(&side, |view| {
                 let ids = ViewField::<ConnectionIdsOf<ServerChoices>>::field(&view);
                 <common::TestDestinationConnectionIds as DestinationConnectionIdStrategy<
                     TestLinkId,

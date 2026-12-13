@@ -2,7 +2,7 @@
 
 use core::time::Duration;
 use nitori_driver::{
-    need::{Defer, EachChild, Fire, Mut, Pos, RequestBox, Scope, SequentialNeeds},
+    need::{Defer, EachChild, Fire, Members, Mut, Pos, RequestBox, Scope, SequentialNeeds, Under},
     request::NodeRequest,
     structure::KeyAddress,
 };
@@ -47,33 +47,39 @@ pub fn receive_new_id<T: Choices>(
 }
 
 /// The destination of a disclosure is selected by the frame, even when
-/// the received packet arrived on another logical path.
-type DestinationUpdate<T> = List![
-    Mut<ConnectionIdsOf<T>>,
+/// the received packet arrived on another logical path. The strategy is on
+/// the entry's send side.
+type DestinationUpdate<T, P> = List![
+    Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
     Defer<ConnectionIdDeadlinesChanged>,
     Defer<DestinationConnectionIdsChanged>,
 ];
 
 /// Apply the frame at an installed entry. An absent entry lets the
-/// multipath receiver handle a first disclosure in the same loan.
+/// multipath receiver handle a first disclosure in the same loan. An
+/// entry whose send side has ended belongs to an abandoned path: the frame
+/// is ignored (RFC 10069 §4) and is not a change.
 ///
 /// # Errors
 ///
 /// Returns the target strategy's rejection of this frame.
 pub fn receive_at_entry<T, P, I>(
-    mut entries: Scope<'_, DestinationUpdate<T>, I>,
+    mut entries: Scope<'_, DestinationUpdate<T, P>, I>,
     target: &PathKey<P>,
     issued: NewConnectionId,
 ) -> Result<Option<bool>, NewConnectionIdViolationError>
 where
     T: Choices,
-    P: LogicalPathKeys,
+    P: LogicalPathKeys + 'static,
     I: Pos,
 {
     entries
         .with_key(
             entry_key::<P, _>(target),
-            |list_pat![ids, deadlines, destination]| {
+            |list_pat![mut sides, deadlines, destination]| {
+                let Some((_, ids)) = sides.iter_mut().next() else {
+                    return Ok(false);
+                };
                 let changed = receive_new_id::<T>(ids, issued)?;
                 deadlines.defer();
                 if changed {

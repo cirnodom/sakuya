@@ -231,7 +231,7 @@ macro_rules! loss_feedback_inputs {
             ) {
                 let list_pat![
                     list_pat![
-                        path, journals, connection_ids, local_ids, side, crypto, tokens,
+                        path, journals, sides, local_ids, side, crypto, tokens,
                         obligations, timers, waker, publisher, set, planners,
                     ],
                     extra,
@@ -253,7 +253,10 @@ macro_rules! loss_feedback_inputs {
                     } else {
                         V1FeedbackFields::<T> {
                             journals,
-                            connection_ids,
+                            connection_ids: sides.iter_mut().find_map(|(key, ids)| {
+                                let target: &_ = crate::kind::entry_key::<P, _>(path);
+                                (key == target).then_some(&mut **ids)
+                            }),
                             local_ids,
                             side,
                             crypto,
@@ -269,16 +272,17 @@ macro_rules! loss_feedback_inputs {
                                 WakeLinkPlanners::<
                                     T, P, AckPendingChanged, PacketNumbers,
                                 >::wake(
-                                    planners.iter_mut().filter_map(
-                                        |(_, list_pat![key, planner])| {
-                                            (key == path).then_some(&mut **planner)
-                                        }
-                                    ),
+                                    planners.iter_mut().filter_map(|(key, planner)| {
+                                        let entry = crate::kind::link_path_entry_key::<
+                                            P, LinkIdOf<T>, _,
+                                        >(key);
+                                        (entry == &*path).then_some(&mut **planner)
+                                    }),
                                 );
                             }
                         }
                         FeedbackAction::SendIntentsChanged => {
-                            for (_, list_pat![_, planner]) in planners.iter_mut() {
+                            for (_, planner) in planners.iter_mut() {
                                 notify_intents_changed::<T, P>(planner, publisher);
                             }
                         }
@@ -521,7 +525,11 @@ recovery_feedback! {
     [List![List![
         At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
         Mut<PathReceiveJournals<InstantOf<T>>>,
-        Mut<ConnectionIdsOf<T>>, Mut<PathLocalIdsOf<T>>,
+        // The send sides by path key: a path entry anchor is ruled out
+        // beside the root anchor that reaches the planners through the
+        // entries, and so is a second `At` beside theirs.
+        Under<HandshakeConfirmation, Mut<ConnectionIdsOf<T>>>,
+        Mut<PathLocalIdsOf<T>>,
         Mut<Own>,
         Mut<CryptoSender<CryptoSendBufferOf<T>>>,
         Mut<Tokens>,
@@ -530,9 +538,9 @@ recovery_feedback! {
         WakerOf<PathAckObligationsOf<T>>,
         Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
         Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
-        Under<HandshakeConfirmation, List![
-            At<PathEntryKey<P>, OwnKey<PathKey<P>>>, Mut<DriverLinkPathPlannerOf<T, P>>,
-        ]>,
+        // Keyed by path and link: an `At` here is ruled out beside the
+        // other root anchor, whose route parts from this one at the entry.
+        Under<HandshakeConfirmation, Mut<DriverLinkPathPlannerOf<T, P>>>,
     ], Cap<Extra>]];
     pmtu_deadline_changed => [Fire<PmtuDeadlineChanged>];
     pmtu_concluded => [Fire<PmtuConcluded>];

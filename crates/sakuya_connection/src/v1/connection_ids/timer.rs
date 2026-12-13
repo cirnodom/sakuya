@@ -1,4 +1,8 @@
-//! Schedule the two connection ID strategies' deadlines at the persistent path entry.
+//! Schedule the two connection ID strategies' deadlines at the path's send side.
+//!
+//! The timer borrows the local strategy from the logical path beside it.
+//! When the send side ends, its timer ends with it: neither strategy of
+//! the path has a deadline any more.
 
 use core::marker::PhantomData;
 
@@ -18,7 +22,7 @@ use nitori_hetero::{list, list::List0, list_pat};
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     connection_id::{DestinationConnectionIdStrategy, local::LocalConnectionIdStrategy},
-    kind::{self, ConnectionPriority},
+    kind::{self, ConnectionPriority, PathEntryKey},
     part::{DriverComposition, DriverPart},
     share::LogicalPathKeys,
     v1::{
@@ -33,7 +37,7 @@ use super::{
 };
 
 /// The earlier of the destination deadline and the local deadline.
-/// A reserved entry without a logical path has only the former.
+/// A send side without a logical path beside it has only the former.
 pub struct ConnectionIdTimer<I> {
     deadline: Option<I>,
 }
@@ -90,7 +94,7 @@ type TimerNeeds<T> = ::nitori_driver::nitori_hetero::List![
 type Issuer<T> =
     LocalConnectionIdIssuer<<T as crate::v1::state_choices::StateMakerChoices>::ConnectionIdIssuer>;
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::PathEntry<T, P>>
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::SendSide<T, P>>
     for ConnectionIdTimer<InstantOf<T>>
 where
     T: Choices,
@@ -111,20 +115,20 @@ where
 
 macro_rules! connection_id_timer_branches {
     ($($name:ident => [$($needs:tt)+];)+) => {
-        type ConnectionIdTimerNeeds<T> = SequentialNeeds<nitori_hetero::List![$($($needs)+),+]>;
+        type ConnectionIdTimerNeeds<T, P> = SequentialNeeds<nitori_hetero::List![$($($needs)+),+]>;
 
-        struct ConnectionIdTimerWake<'a, T: Choices<Clock: 'static>, I: Pos> {
-            steps: View<'a, ConnectionIdTimerNeeds<T>, I>,
+        struct ConnectionIdTimerWake<'a, T: Choices<Clock: 'static>, P: LogicalPathKeys + 'static, I: Pos> {
+            steps: View<'a, ConnectionIdTimerNeeds<T, P>, I>,
         }
 
         crate::__v1_receive_branches! {
-            @access [impl<T: Choices<Clock: 'static>, I: Pos> ConnectionIdTimerWake<'_, T, I>]
+            @access [impl<T: Choices<Clock: 'static>, P: LogicalPathKeys + 'static, I: Pos> ConnectionIdTimerWake<'_, T, P, I>]
                 [<I as Pos>::Inner] [];
             $($name => [$($needs)+];)+
         }
 
         #[nitori_driver::export_needs(export)]
-        impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::PathEntry<T, P>>
+        impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::SendSide<T, P>>
             for ConnectionIdTimer<InstantOf<T>>
         where
             T: Choices<Clock: 'static>,
@@ -137,7 +141,7 @@ macro_rules! connection_id_timer_branches {
             type Needs = SequentialNeeds<nitori_hetero::List![$($($needs)+),+]>;
 
             fn wake<I: Pos>(steps: View<'_, Self::Needs, I>) {
-                let mut wake = ConnectionIdTimerWake::<T, I> { steps };
+                let mut wake = ConnectionIdTimerWake::<T, P, I> { steps };
                 let (destination, local) = wake.timer_and_ids(
                     |list_pat![timer, table, waker, clock, ids, issuer, mut children]| {
                         let local = children.iter_mut().next().map(|(_, state)| &mut **state);
@@ -153,7 +157,7 @@ macro_rules! connection_id_timer_branches {
             }
 
             fn end<I: Pos>(steps: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
-                ConnectionIdTimerWake::<T, I> { steps }
+                ConnectionIdTimerWake::<T, P, I> { steps }
                     .timer_and_ids(|list_pat![_, table, waker, _, _, _, _]| table.clear(&waker));
             }
         }
@@ -168,10 +172,11 @@ connection_id_timer_branches! {
         Clock<<T as ConnectionChoices>::Clock>,
         Mut<ConnectionIdsOf<T>>,
         Mut<LocalConnectionIdIssuer<<T as crate::v1::state_choices::StateMakerChoices>::ConnectionIdIssuer>>,
-        Under<ConnectionIdsOf<T>, Mut<PathLocalIdsOf<T>>>,
+        // The logical path is a sibling: reach it from the entry.
+        Under<PathEntryKey<P>, Mut<PathLocalIdsOf<T>>>,
     ]];
     destination_ids_changed => [Defer<DestinationConnectionIdsChanged>];
-    local_ids_changed => [EachChild<ConnectionIdsOf<T>, PathLocalIdsOf<T>, Fire<LocalConnectionIdsChanged>>];
+    local_ids_changed => [EachChild<PathEntryKey<P>, PathLocalIdsOf<T>, Fire<LocalConnectionIdsChanged>>];
 }
 
 fn expire_connection_ids<T: Choices<Clock: 'static>>(
@@ -251,36 +256,46 @@ fn update<T: Choices<Clock: 'static>>(
 }
 
 /// Schedules the next deadline from either connection ID strategy.
-pub struct RefreshConnectionIdTimer<T, E, Q>(PhantomData<IdTimerReactionTypes<T, E, Q>>);
+///
+/// It runs anywhere in the path entry's subtree and reaches the send side
+/// and the logical path from the entry. Without a send side there is no
+/// timer to schedule.
+pub struct RefreshConnectionIdTimer<T, P, E, Q>(PhantomData<IdTimerReactionTypes<T, P, E, Q>>);
 
-type IdTimerReactionTypes<T, E, Q> = fn() -> (T, E, Q);
+type IdTimerReactionTypes<T, P, E, Q> = fn() -> (T, P, E, Q);
 
 #[nitori_driver::export_needs(export)]
-impl<T, E, Q> Reaction<E> for RefreshConnectionIdTimer<T, E, Q>
+impl<T, P, E, Q> Reaction<E> for RefreshConnectionIdTimer<T, P, E, Q>
 where
     T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + 'static,
     E: for<'a> Point<Payload<'a> = ()>,
     Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
 {
     #[rustfmt::skip]
     type Needs = ::nitori_driver::nitori_hetero::List![
-        Mut<ConnectionIdTimer<InstantOf<T>>>,
         Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-        WakerOf<ConnectionIdTimer<InstantOf<T>>>,
         Clock<nitori_driver::call::ClockOf<Q>>,
-        Ref<ConnectionIdsOf<T>>,
-        Under<ConnectionIdsOf<T>, Ref<PathLocalIdsOf<T>>>,
+        Under<PathEntryKey<P>, ::nitori_driver::nitori_hetero::List![
+            Mut<ConnectionIdTimer<InstantOf<T>>>,
+            WakerOf<ConnectionIdTimer<InstantOf<T>>>,
+            Ref<ConnectionIdsOf<T>>,
+        ]>,
+        Under<PathEntryKey<P>, Ref<PathLocalIdsOf<T>>>,
     ];
 
     fn run<I: Pos>(
-        ::nitori_driver::nitori_hetero::list_pat![timer, table, waker, clock, ids, children]: View<
+        ::nitori_driver::nitori_hetero::list_pat![table, clock, mut sides, children]: View<
             '_,
             Self::Needs,
             I,
         >,
         (): (),
     ) {
+        let Some((_, list_pat![timer, waker, ids])) = sides.iter_mut().next() else {
+            return;
+        };
         let child = children.iter().next().map(|(_, state)| *state);
-        update::<T>(timer, list![table, waker, clock], ids, child);
+        update::<T>(timer, list![table, *waker, clock], ids, child);
     }
 }

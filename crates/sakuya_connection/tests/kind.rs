@@ -530,6 +530,7 @@ composition! {
         LinkPathView for kind::LinkPath<Choices, Parts> under LogicalPath<Choices, Parts>
             key LinkIdOf<Choices>;
         RecoveryView for Recovery under kind::LinkPath<Choices, Parts>;
+        SendSideView for kind::SendSide<Choices, Parts> under kind::PathEntry<Choices, Parts>;
     }
     handlers [
         kind::Connection<Choices, Parts>: kind::Connection<Choices, Parts>,

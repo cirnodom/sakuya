@@ -54,6 +54,9 @@ pub struct SendPathState<I> {
     pub retry: Option<ConnectionId>,
     pub role: LinkPathRole<I>,
     pub now: I,
+    /// Whether the path still has its send side: once it is abandoned, the
+    /// link path sends nothing more, close packets included.
+    pub has_send_side: bool,
 }
 
 /// The named phases consumed by the link path's sending call.
@@ -119,9 +122,23 @@ where
     FeedbackSummaryOf<T, P>: 'static,
     P::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
-    let Some(SendPathState { retry, role, now }) = needs.send_state() else {
+    let Some(SendPathState {
+        retry,
+        role,
+        now,
+        has_send_side,
+    }) = needs.send_state()
+    else {
         return Poll::Ready(false);
     };
+    if !has_send_side {
+        // The batch's datagrams carry the abandoned path's connection IDs.
+        // Close copies have nothing to hand back; packets go back as unsent.
+        if !*closing && !batch.is_empty() {
+            needs.give_up(batch.take_accepted(usize::MAX), now, None);
+        }
+        return Poll::Ready(false);
+    }
     if retry != *last_retry {
         // Retry has already removed the previous batch's records.
         drop(batch.take_accepted(usize::MAX));

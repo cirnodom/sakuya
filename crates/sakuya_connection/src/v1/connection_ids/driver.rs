@@ -6,7 +6,7 @@ use core::marker::PhantomData;
 use nitori_driver::{
     component::{ArgsOf, Component, PartList},
     id::Numbered,
-    need::{Mut, OwnKey, Pos, Ref, View},
+    need::{Mut, Pos, Ref, View},
     react::{NodeStarted, Reaction},
 };
 use sakuya_packet_protection_v1::version::VersionProtection;
@@ -22,7 +22,7 @@ use crate::{
     kind,
     part::DriverPart,
     protocol::{ProtocolList, VersionOf},
-    share::{InitialLogicalPathKey, LogicalPathKeys, PathKey},
+    share::{InitialLogicalPathKey, LogicalPathKeys},
     start::{ConnectionStartOf, PartStarts},
     v1::{
         BaseConnectionStart, Choices, DriverConnectionArgs, Part,
@@ -316,7 +316,7 @@ where
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout>
-    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::PathEntry<T, P>>
+    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::SendSide<T, P>>
     for ConnectionIdsOf<T>
 where
     T: Choices,
@@ -327,7 +327,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
-        OwnKey<PathKey<P>>,
+        Ref<PathEntryKey<P>>,
         Mut<ConnectionIdFactoryStateOf<T, P>>,
         Ref<LocalTransportParameters<Part>>,
         Ref<FirstLocalConnectionId>,
@@ -343,12 +343,13 @@ where
             key, factory, parameters, local, initial, first, peer
         ]: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        let destination = factory.pending.take(&key).unwrap_or_else(|| {
+        let key = &key.0;
+        let destination = factory.pending.take(key).unwrap_or_else(|| {
             DestinationConnectionIdFactory::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>::create_destination(
                 &mut factory.factory, active_limit(parameters),
             )
         });
-        if key != P::initial_key() {
+        if *key != P::initial_key() {
             return ConnectionIds {
                 local: local.id(),
                 destination,
@@ -364,7 +365,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::PathEntry<T, P>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::SendSide<T, P>>
     for ConnectionIdsOf<T>
 where
     T: Choices,

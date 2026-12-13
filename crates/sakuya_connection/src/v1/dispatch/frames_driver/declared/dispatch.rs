@@ -194,8 +194,8 @@ receive_frame_branches! {
         Ref<IdleTimeout<InstantOf<T>>>,
         Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
     ]];
-    destinations => [EachChild<HandshakeConfirmation, ConnectionIdsOf<T>, List![
-        Mut<ConnectionIdsOf<T>>,
+    destinations => [EachChild<HandshakeConfirmation, PathEntryKey<P>, List![
+        Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
         Defer<ConnectionIdDeadlinesChanged>,
         Defer<DestinationConnectionIdsChanged>,
     ]>];

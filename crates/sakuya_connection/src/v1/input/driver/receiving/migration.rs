@@ -86,7 +86,7 @@ crate::v1::input::driver::__v1_branch_tree! {
     ];
     branches {
         arrival_fields => [List![
-            Ref<ConnectionIdsOf<T>>,
+            Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
             Under<PacketNumbers, List![
                 OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>, Ref<LocalConnectionIdUsedByPeer>,
             ]>,
@@ -150,7 +150,10 @@ where
             &LocalConnectionIdUsedByPeer,
         ) -> R,
     ) -> Option<R> {
-        self.arrival_fields(|list_pat![ids, paths]| {
+        self.arrival_fields(|list_pat![sides, paths]| {
+            // An abandoned path no longer migrates: without its send side,
+            // the packet is processed as if over an unknown link.
+            let (_, ids) = sides.iter().next()?;
             let (_, list_pat![_, role, used]) =
                 paths.iter().find(|(_, fields)| &fields.0 == over)?;
             Some(read(ids, role, used))

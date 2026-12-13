@@ -247,6 +247,15 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
         probe
             .retire_old_id(&client_state, &server_state, &migrated)
             .await;
+        // The server stops sending on path one when the client abandons it,
+        // while path zero keeps carrying the connection.
+        let third = b"after the client abandons path one";
+        let challenge = migrated.abandon(&client_state, 8, 2, third).await;
+        read_stream(third).await;
+        migrated
+            .check_silent(&client_state, &server_state, spare, challenge)
+            .await;
+        exchange().await;
 
         client_conn.close(AppClose(7));
         let client_reason = within("client closed", client_conn.closed()).await;

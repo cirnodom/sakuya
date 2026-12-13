@@ -47,6 +47,7 @@ use sakuya_connection::{
     connection_id::DestinationConnectionIdStrategy,
     kind::{
         Connection, ConnectionPriority, ConnectionRequest, LinkPath, LinkPathStart, LogicalPath,
+        SendSide,
     },
     role::LinkPathRole,
     share::SoleLogicalPath,
@@ -272,16 +273,19 @@ fn link_path(
 }
 
 fn preferred_id_is_offered(driver: &mut Driver<MigrationChoices>, link: &TestLinkId) -> bool {
-    let path = Path::at(SoleLogicalPath);
+    let side = SendSide::<MigrationClient, Parts>::at(SoleLogicalPath);
     driver
-        .run_scoped::<Path, composition::InspectConnectionIds, _>(&path, |ids| {
-            DestinationConnectionIdStrategy::<
-                TestLinkId,
-                Duration,
-                ResetTokenRegistrarOf<MigrationClient>,
-            >::offer(ids.destination(), link)
-            .any(|offered| offered.sequence == 1 && offered.id == cid(PREFERRED_ID))
-        })
+        .run_scoped::<SendSide<MigrationClient, Parts>, composition::InspectConnectionIds, _>(
+            &side,
+            |ids| {
+                DestinationConnectionIdStrategy::<
+                    TestLinkId,
+                    Duration,
+                    ResetTokenRegistrarOf<MigrationClient>,
+                >::offer(ids.destination(), link)
+                .any(|offered| offered.sequence == 1 && offered.id == cid(PREFERRED_ID))
+            },
+        )
         .unwrap()
         .unwrap()
 }

@@ -47,13 +47,14 @@ use super::{
 };
 
 /// The current path, its connection IDs and its matched link entry.
+/// An abandoned path has no send side, and so no connection IDs.
 #[doc(hidden)]
 pub struct CloseSealFacts<'a, T: Choices, P: ConnectionErrorsOf> {
     pub packet: &'a ClosePacket,
     pub role: &'a LinkPathRole<InstantOf<T>>,
     pub record: &'a CloseReasonRecord<CloseCauseOf<T, P>>,
     pub link: LinkIdOf<T>,
-    pub ids: &'a ConnectionIdsOf<T>,
+    pub ids: Option<&'a ConnectionIdsOf<T>>,
     pub peer: &'a RecoveryPeerLimits,
     pub packets: Vec<&'a ClosePacket>,
     pub entry: &'a LinkClone<T::Link>,
@@ -84,11 +85,14 @@ pub type CloseSealState<T, P> = ::nitori_driver::nitori_hetero::List![
     Mut<ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>>,
     Mut<AeadUsage>,
 ];
-pub type CloseSealStore<T> = ::nitori_driver::nitori_hetero::List![
-    Mut<ClosePacket>,
-    Mut<ConnectionIdsOf<T>>,
-    Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>>
-];
+/// Where a sealed close packet is kept, with the connection IDs it used.
+#[doc(hidden)]
+pub struct CloseSealStore<'a, T: Choices> {
+    pub packet: &'a mut ClosePacket,
+    /// Absent once the path is abandoned.
+    pub ids: Option<&'a mut ConnectionIdsOf<T>>,
+    pub registrar: &'a mut LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>,
+}
 /// Short loans and notifications used while preparing a closing path.
 #[doc(hidden)]
 pub trait SealClosePhases<T, P>
@@ -108,10 +112,7 @@ where
         &mut self,
         f: impl FnOnce(&mut ConnectionEventSink<EventsOf<T, P>>) -> R,
     ) -> Option<R>;
-    fn close_store<R>(
-        &mut self,
-        f: impl FnOnce(View<'_, CloseSealStore<T>, EmptyPos>) -> R,
-    ) -> Option<R>;
+    fn close_store<R>(&mut self, f: impl FnOnce(CloseSealStore<'_, T>) -> R) -> Option<R>;
     fn close_destination_changed(&mut self);
     fn close_packet_changed(&mut self);
 }
@@ -149,6 +150,8 @@ where
                 return None;
             };
             let close = LocalCloseCause::immediate_close(&**cause)?;
+            // An abandoned path sends nothing more, not even a close packet.
+            let ids = ids?;
             let offered = DestinationConnectionIdStrategy::<
                 LinkIdOf<T>,
                 InstantOf<T>,
@@ -239,24 +242,32 @@ where
         sealed.plain_packets = copies.packets;
     }
     let ids_changed = needs
-        .close_store(|state| {
-            let ::nitori_driver::nitori_hetero::list_pat![packet, ids, registrar] = state;
-            let chosen = DatagramConnectionId::<_, _, _, InstantOf<T>>::choose_first(
-                ids.destination(),
-                &link,
-                |each| each.sequence == offered.sequence,
-            );
-            let changed = chosen.is_some_and(|chosen| {
-                chosen.used(
-                    ids.destination_mut(),
-                    registrar.registrar_mut(),
-                    &link,
-                    sealed.datagram.len(),
-                )
-            });
-            *packet = ClosePacket::Sealed(sealed);
-            changed
-        })
+        .close_store(
+            |CloseSealStore {
+                 packet,
+                 ids,
+                 registrar,
+             }| {
+                // The facts above lent the same send side in this batch.
+                let changed = ids.is_some_and(|ids| {
+                    let chosen = DatagramConnectionId::<_, _, _, InstantOf<T>>::choose_first(
+                        ids.destination(),
+                        &link,
+                        |each| each.sequence == offered.sequence,
+                    );
+                    chosen.is_some_and(|chosen| {
+                        chosen.used(
+                            ids.destination_mut(),
+                            registrar.registrar_mut(),
+                            &link,
+                            sealed.datagram.len(),
+                        )
+                    })
+                });
+                *packet = ClosePacket::Sealed(sealed);
+                changed
+            },
+        )
         .expect("the closing link must lend its packet store");
     if ids_changed {
         needs.close_destination_changed();

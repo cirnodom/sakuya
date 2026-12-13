@@ -27,6 +27,7 @@ use std::time::Duration;
 
 type Root = Connection<ClientChoices, Parts>;
 type Entry = PathEntry<ClientChoices, Parts>;
+type Side = SendSide<ClientChoices, Parts>;
 type Path = LogicalPath<ClientChoices, Parts>;
 type Keys = OneRttKeys<AwsLcBackend, Duration, VersionOf<Parts>, OneRttKeyOf<AwsLcBackend, Parts>>;
 
@@ -45,9 +46,8 @@ fn prepared(pair: &mut Connected) -> bool {
 }
 
 fn offers(pair: &mut Connected, path: PathId) -> Option<Vec<(u64, ConnectionId)>> {
-    let entry = KeyAddress::<Root, _>::child::<Entry, _>(path);
     pair.client
-        .operate(&entry, |view| {
+        .operate(&Side::at(path), |view| {
             let ids = ViewField::<ConnectionIdsOf<ClientChoices>>::field(&view);
             DestinationConnectionIdStrategy::<
                 TestLinkId,
@@ -509,6 +509,19 @@ fn assert_frame_error(pair: &mut Connected, code: TransportErrorCode, frame_type
         .unwrap();
 }
 
+fn assert_open(pair: &mut Connected) {
+    pair.client
+        .operate(&KeyAddress::<Root, _>::here(), |view| {
+            let close =
+                ViewField::<CloseReasonRecord<v1::CloseCauseOf<ClientChoices, Parts>>>::field(
+                    &view,
+                );
+            assert!(close.reason().is_none(), "{:?}", close.reason());
+        })
+        .unwrap()
+        .unwrap();
+}
+
 fn abandon(payload: &mut Vec<u8>) {
     write_path_abandon_frame(
         payload,
@@ -544,6 +557,65 @@ fn with_reservation() -> Connected {
     );
     assert!(!prepared(&mut pair));
     pair
+}
+
+// Whether the entry, its send side, and its logical path exist.
+fn nodes(pair: &mut Connected, path: PathId) -> (bool, bool, bool) {
+    let entry = KeyAddress::<Root, Root>::child::<Entry, _>(path);
+    (
+        pair.client.operate(&entry, |_| ()).unwrap().is_some(),
+        pair.client
+            .operate(&Side::at(path), |_| ())
+            .unwrap()
+            .is_some(),
+        pair.client
+            .operate(&Path::at(path), |_| ())
+            .unwrap()
+            .is_some(),
+    )
+}
+
+#[test]
+fn early_ids_create_the_entry_and_send_side_before_the_logical_path() {
+    let mut pair = with_reservation();
+    assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (true, true, false));
+    let mut payload = Vec::new();
+    write_max_path_id_frame(&mut payload, MaxPathIdFrame::new(target()));
+    deliver(&mut pair, 1001, &payload);
+    assert!(prepared(&mut pair));
+    assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (true, true, true));
+    assert_eq!(
+        offers(&mut pair, ADDITIONAL_PATH).unwrap(),
+        [(0, cid(&[0x51; 8]))]
+    );
+}
+
+#[test]
+fn abandonment_after_preparation_ends_the_send_side_and_ignores_its_id_frames() {
+    use sakuya_wire_multipath::frame::path_connection_id::{
+        PathRetireConnectionIdFrame, codec::write_path_retire_connection_id_frame,
+    };
+
+    let mut pair = with_reservation();
+    let mut payload = Vec::new();
+    write_max_path_id_frame(&mut payload, MaxPathIdFrame::new(target()));
+    deliver(&mut pair, 1001, &payload);
+    payload.clear();
+    abandon(&mut payload);
+    deliver(&mut pair, 1002, &payload);
+    // The receiver stays for late packets while nothing can be sent.
+    assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (true, false, true));
+
+    payload.clear();
+    disclose(&mut payload, 1, 0x52);
+    write_path_retire_connection_id_frame(
+        &mut payload,
+        PathRetireConnectionIdFrame::new(target(), VarIntField::shortest(VarInt::ZERO)),
+    );
+    deliver(&mut pair, 1003, &payload);
+    assert_eq!(offers(&mut pair, ADDITIONAL_PATH), None);
+    assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (true, false, true));
+    assert_open(&mut pair);
 }
 
 #[test]

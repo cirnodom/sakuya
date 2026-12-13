@@ -207,7 +207,7 @@ macro_rules! preferred_address_needs {
 preferred_address_needs! { [
         Mut<PreferredAddressMigration<LinkIdOf<T>>>,
         Mut<ConnectionMigrationOf<T>>,
-        Ref<ConnectionIdsOf<T>>,
+        Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
         Ref<HandshakeConfirmation>,
         Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
@@ -270,32 +270,36 @@ where
         return;
     }
     host.with(|mut view| view.set_wake_priority(ConnectionPriority::Normal));
-    let offered =
-        poll_fn(|cx| {
-            host.with(|mut view| {
-                let list_pat![
-                    state, _, ids, closing, confirmed, peer, own, _, _, _, path, _, _
-                ] = view.needs();
-                // The preferred address CID belongs to the initial path (RFC 10069 §2.2).
-                if path != &P::initial_key() || closing.is_written() {
-                    state.0 = MigrationState::Idle;
-                    return Poll::Ready(None);
-                }
-                if **confirmed != HandshakeConfirmation::Confirmed {
-                    state.0 = MigrationState::Waiting(cx.waker().clone());
-                    return Poll::Pending;
-                }
+    let offered = poll_fn(|cx| {
+        host.with(|mut view| {
+            let list_pat![
+                state, _, sides, closing, confirmed, peer, own, _, _, _, path, _, _
+            ] = view.needs();
+            // The preferred address CID belongs to the initial path (RFC 10069 §2.2).
+            if path != &P::initial_key() || closing.is_written() {
                 state.0 = MigrationState::Idle;
-                let offered = peer
-                    .known()
-                    .and_then(|slots| *Lookup::<_, PreferredAddressSlot<P>>::get(slots))
-                    .map(|preferred| preferred.addresses);
-                Poll::Ready(offered.filter(|_| {
-                    ids.local() != ConnectionId::EMPTY && own.link_connector().is_some()
-                }))
-            })
+                return Poll::Ready(None);
+            }
+            if **confirmed != HandshakeConfirmation::Confirmed {
+                state.0 = MigrationState::Waiting(cx.waker().clone());
+                return Poll::Pending;
+            }
+            state.0 = MigrationState::Idle;
+            let offered = peer
+                .known()
+                .and_then(|slots| *Lookup::<_, PreferredAddressSlot<P>>::get(slots))
+                .map(|preferred| preferred.addresses);
+            // An abandoned path has no send side, and does not migrate.
+            Poll::Ready(offered.filter(|_| {
+                sides
+                    .iter()
+                    .next()
+                    .is_some_and(|(_, ids)| ids.local() != ConnectionId::EMPTY)
+                    && own.link_connector().is_some()
+            }))
         })
-        .await;
+    })
+    .await;
     let Some(offered) = offered else {
         return;
     };

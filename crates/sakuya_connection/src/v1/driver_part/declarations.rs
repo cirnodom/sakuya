@@ -323,7 +323,7 @@ nitori_driver::part! { pub
         Contribution<FrameWriters, FormalWriteV1Frames<T, P, Own, Tokens>>,
         Contribution<FrameFeedback, ReturnFrameFeedback<T, P, Q, Own, Tokens>>,
         Contribution<EndedIntentFeedback, ReturnV1EndedIntent<T, P>>,
-        Contribution<EarlyFrameFeedback, ReturnEarlyFrameFeedback<T, Q, Own, Tokens>>,
+        Contribution<EarlyFrameFeedback, ReturnEarlyFrameFeedback<T, P, Q, Own, Tokens>>,
         Contribution<FrameReceivers, ReceiveFrames<T, P, Own, Ack>>,
     ];
     components [
@@ -336,7 +336,8 @@ nitori_driver::part! { pub
             EstablishedLifecycle,
             DriverStreamSetOf<T, P>,
         ],
-        kind::PathEntry<T, P>: [PathEntryKey<P>, ConnectionIdsOf<T>, ConnectionIdTimer<InstantOf<T>>],
+        kind::PathEntry<T, P>: [PathEntryKey<P>],
+        kind::SendSide<T, P>: [ConnectionIdsOf<T>, ConnectionIdTimer<InstantOf<T>>],
         kind::LogicalPath<T, P>: [
             LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver, VersionOf<P>>,
             PathLocalIdsOf<T>,
@@ -485,9 +486,11 @@ nitori_driver::part! { pub
             LinkCeilingChanged => WakeLinkEntryPlanners<T, P>,
         ],
         kind::PathEntry<T, P>: [
-            NodeStarted<kind::PathEntry<T, P>> => RefreshConnectionIdTimer<T, NodeStarted<kind::PathEntry<T, P>>, Q>,
-            ConnectionIdDeadlinesChanged => RefreshConnectionIdTimer<T, ConnectionIdDeadlinesChanged, Q>,
+            ConnectionIdDeadlinesChanged => RefreshConnectionIdTimer<T, P, ConnectionIdDeadlinesChanged, Q>,
             DestinationConnectionIdsChanged => WakeLinkPlanners<T, P, DestinationConnectionIdsChanged, PathEntryKey<P>>,
+        ],
+        kind::SendSide<T, P>: [
+            NodeStarted<kind::SendSide<T, P>> => RefreshConnectionIdTimer<T, P, NodeStarted<kind::SendSide<T, P>>, Q>,
         ],
         kind::LogicalPath<T, P>: [
             NodeStarted<kind::LogicalPath<T, P>> => StartAckTimer<T>,

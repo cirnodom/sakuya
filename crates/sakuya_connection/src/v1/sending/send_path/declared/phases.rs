@@ -10,7 +10,7 @@ use nitori_driver::{
     capability::EachByPart,
     driver::child_key_step,
     id::Numbered,
-    need::EmptyPos,
+    need::{EmptyPos, Members as _},
     nitori_hetero::{
         list, list_pat,
         position::In,
@@ -163,10 +163,11 @@ with_send_path_pos! {
     ]
     {
     fn read_send_state(&mut self) -> SendPathState<Instant<T>> {
-        let (state, waiting) = self.read_state(|list_pat![ids, role, clock, availability]| (SendPathState {
+        let (state, waiting) = self.read_state(|list_pat![ids, role, clock, availability, sides]| (SendPathState {
             retry: ids.retry_source(),
             role: *role,
             now: clock.now(),
+            has_send_side: sides.iter().next().is_some(),
         }, availability.deadline().is_some()));
         if waiting && state.role == LinkPathRole::Active {
             self.read_viability(|list_pat![links, recoveries, entries, _, _, _, _, _, availability, timers, waker, _]| {
@@ -208,10 +209,11 @@ with_send_path_pos! {
     }
 
     /// Lend the packet writers and the selected recovery for one datagram.
+    /// `None` once the path's send side has ended: it sends nothing more.
     pub fn plan_and_fill_fields<R>(
         &mut self,
         run: impl for<'a> FnOnce(FillFields<'a, T, P, Extra>) -> R,
-    ) -> R {
+    ) -> Option<R> {
         self.fill_fields(|list_pat![
             at,
             over,
@@ -228,7 +230,6 @@ with_send_path_pos! {
                 pmtu_probe,
                 protection,
                 validation,
-                ids,
                 local_ids,
                 own,
                 tokens,
@@ -252,10 +253,12 @@ with_send_path_pos! {
             _,
             _,
             _,
+            mut sides,
         ]| {
             let path = child_key_step::<kind::Connection<T, P>, kind::PathEntry<T, P>, _>(at.route())
                 .expect("the send path has a logical parent")
                 .key;
+            let ids = sides.get_mut(path)?;
             let hold_ecn = members.iter().any(|(list_pat![key, link], list_pat![_, _, _, _, ecn])| {
                 key == path && link != &over && ecn.marked_outstanding() > 0
             });
@@ -304,7 +307,7 @@ with_send_path_pos! {
                     granularity: threshold_granularity(thresholds),
                     hold_ecn,
                 };
-                run(fields)
+                Some(run(fields))
             })
         })
     }
@@ -718,7 +721,13 @@ with_send_path_pos! {
     }
 
     fn overheads(&mut self, max_len: usize) -> (Option<usize>, PacketOverheads) {
-        self.read_overheads(|fields| path_packet_overheads::<T, P, EmptyPos>(fields, max_len))
+        self.read_overheads(|list_pat![sides, numbers, journals, initial, handshake, early, one_rtt, own, link]| {
+            path_packet_overheads::<T, P, EmptyPos>(
+                sides.iter().next().map(|(_, ids)| *ids),
+                list![numbers, journals, initial, handshake, early, one_rtt, own, link],
+                max_len,
+            )
+        })
     }
 
     fn conditions_after(
@@ -762,7 +771,6 @@ with_send_path_pos! {
                 pmtu_probe,
                 protection,
                 validation,
-                ids,
                 local_ids,
                 own,
                 tokens,
@@ -786,10 +794,17 @@ with_send_path_pos! {
             confirmed,
             connection_id_deadlines,
             shared_send_inputs,
+            mut sides,
         ]| {
             let path = child_key_step::<kind::Connection<T, P>, kind::PathEntry<T, P>, _>(at.route())
                 .expect("the send path has a logical parent")
                 .key;
+            // The sender checked for its send side at the start of this poll,
+            // and the tree does not change within it; without one, it fills
+            // nothing.
+            let Some(ids) = sides.get_mut(path) else {
+                return Poll::Ready(PlannedDatagram::Fill(None));
+            };
             let hold_ecn = members.iter().any(|(list_pat![key, link], list_pat![_, _, _, _, ecn])| {
                 key == path && link != &over && ecn.marked_outstanding() > 0
             });
@@ -829,7 +844,7 @@ with_send_path_pos! {
                     pmtu_probe: &mut *pmtu_probe,
                     protection,
                     validation: &mut *validation,
-                    ids: &mut *ids,
+                    ids: *ids,
                     local_ids: &mut *local_ids,
                     own: &mut *own,
                     tokens: &mut *tokens,
@@ -837,13 +852,13 @@ with_send_path_pos! {
                 };
                 let planned = {
                     let list_pat![journals, acks, _, _, _] = &writer.ack;
-                    let contents: GatherV1Content<'_, T> = list![
+                    let contents: GatherV1Content<'_, T, P> = list![
                         &**acks,
                         &**journals,
                         &*writer.crypto,
                         &*writer.own,
                         &*writer.tokens,
-                        &*writer.ids,
+                        Some(&*writer.ids),
                         &*writer.local_ids,
                         &*writer.probe_pings,
                         &*writer.response,
@@ -935,7 +950,7 @@ with_send_path_pos! {
                 let remainder = report_in_place(
                     filled,
                     ReportColumns {
-                        ids: &mut *ids,
+                        ids: *ids,
                         registrar: &mut *registrar,
                         probe_pings: &mut *probe_pings,
                         validation: &mut *validation,
@@ -978,8 +993,8 @@ with_send_path_pos! {
                     return done();
                 }
                 (shortest, overheads) = path_packet_overheads::<T, P, EmptyPos>(
+                    Some(*ids),
                     list![
-                        &*ids,
                         &*numbers,
                         &*sent,
                         &*initial,

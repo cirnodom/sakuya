@@ -188,6 +188,12 @@ where
                                 admissions: permissions,
                             }
                             .cancel(&key);
+                            // The path sends nothing more: its send side ends
+                            // with the peer's connection IDs for it (§3.4).
+                            requests.push(NodeRequest::new(
+                                KeyAddress::here(),
+                                ConnectionRequest::EndSendSide(key),
+                            ));
                             // A previous packet may have installed a peer strategy
                             // without a receiver or local IDs to retain (§3.4).
                             if !keep_receiver {

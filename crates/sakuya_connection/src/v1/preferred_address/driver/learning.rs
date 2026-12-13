@@ -4,7 +4,7 @@ use crate::kind::PathEntryKey;
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    need::{Defer, EachChild, Mut, OwnKey, Pos, Ref, SequentialNeeds, View},
+    need::{Defer, EachChild, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under, View},
     react::{NodeStarted, Reaction},
 };
 use nitori_hetero::list_pat;
@@ -51,7 +51,7 @@ type AfterParameters<I> = <<<I as Pos>::Inner as Pos>::Tail as Pos>::Head;
 
 type Update<T, P> = List![
     nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-    Mut<ConnectionIdsOf<T>>,
+    Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
     Defer<ConnectionIdDeadlinesChanged>,
     Defer<DestinationConnectionIdsChanged>,
 ];
@@ -77,9 +77,9 @@ where
     type Needs = SequentialNeeds<
         List![
             Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
-            EachChild<HandshakeConfirmation, ConnectionIdsOf<T>, List![
+            EachChild<HandshakeConfirmation, PathEntryKey<P>, List![
                 nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-                Mut<ConnectionIdsOf<T>>,
+                Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
                 Defer<ConnectionIdDeadlinesChanged>,
                 Defer<DestinationConnectionIdsChanged>,
             ]>,
@@ -124,7 +124,7 @@ where
             Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
             List![
                 nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-                Mut<ConnectionIdsOf<T>>,
+                Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
                 Defer<ConnectionIdDeadlinesChanged>,
                 Defer<DestinationConnectionIdsChanged>,
             ],
@@ -142,9 +142,14 @@ where
 }
 
 fn update_ids<T: Choices, P: InitialLogicalPathKey + 'static, I: Pos>(
-    list_pat![key, ids, deadlines, destination]: View<'_, Update<T, P>, I>,
+    list_pat![key, mut sides, deadlines, destination]: View<'_, Update<T, P>, I>,
     peer: &PeerIds,
 ) {
+    // The handshake precedes any abandonment, but an entry may already
+    // have lost its send side when another path's parameters arrive.
+    let Some((_, ids)) = sides.iter_mut().next() else {
+        return;
+    };
     let Some(changed) = learn_ids::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>, _>(
         &key,
         &P::initial_key(),

@@ -88,7 +88,7 @@ mod active {
                 Ref<PathValidationOf<Choices>>,
                 Ref<LinkPathMigrationOf<Choices>>,
             ]];
-            [InspectConnectionIds] on [kind::LogicalPath<Choices, Protocol>] needs [
+            [InspectConnectionIds] on [kind::SendSide<Choices, Protocol>] needs [
                 Ref<ConnectionIdsOf<Choices>>
             ];
             [InspectInitialLocalParameters] on [kind::Connection<Choices, Protocol>] needs [List![

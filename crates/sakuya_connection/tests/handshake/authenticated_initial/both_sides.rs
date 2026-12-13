@@ -172,8 +172,9 @@ macro_rules! learn_initial {
         let Opening::Opened(opened) = result else {
             panic!("the peer's Initial did not open");
         };
+        let side = sakuya_connection::kind::SendSide::<$choices, _>::at(SoleLogicalPath);
         $driver
-            .operate(&path, |view: $views::LogicalPathView<'_>| {
+            .operate(&side, |view: $views::SendSideView<'_>| {
                 note_peer_connection_id::<$choices, EmptyPos, sakuya_wire_v1::header::V1>(
                     view.into_fields::<nitori_hetero::List![
                         decl::PeerHandshakeConnectionId, decl::ConnectionIdsOf<$choices>,

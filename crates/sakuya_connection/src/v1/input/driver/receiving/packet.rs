@@ -162,7 +162,12 @@ where
     }
 
     fn learn_peer_id<B>(&mut self, packet: &OpenedPacket<B, T::Link, VersionOf<P>>) -> bool {
-        self.learn_peer(|fields| note_peer_connection_id::<T, EmptyPos, _>(fields, packet))
+        self.learn_peer(|list_pat![peer, mut sides]| {
+            // The handshake precedes any abandonment: the path has its send side.
+            sides.iter_mut().next().is_some_and(|(_, ids)| {
+                note_peer_connection_id::<T, EmptyPos, _>(list![peer, &mut **ids], packet)
+            })
+        })
     }
 
     // The receive call just updated the IDs on its live logical path.

@@ -259,7 +259,6 @@ macro_rules! __v1_link_sender {
         const _: () = {
             use $crate::composition::__private::nitori_driver::{
                 capability::{BranchOwner, ContributionOf, DispatchBranch, EachRun, EmptyBranch},
-                need::EmptyPos,
             };
             use $crate::{
                 frame_source::driver::FrameWritePlans,
@@ -271,7 +270,7 @@ macro_rules! __v1_link_sender {
                     },
                     send::{
                         SendTypes, V1FrameWriterLoan,
-                        pending_driver::{DriverContentPlans, DriverContents, GatherV1Content, GatherWithWriters},
+                        pending_driver::{DriverContentPlans, DriverContents, GatherV1Content, GatherV1Position, GatherWithWriters},
                     },
                 },
             };
@@ -283,13 +282,13 @@ macro_rules! __v1_link_sender {
             }
 
             impl<$($g_decl_trail)*> DispatchBranch<
-                GatherV1Content<'_, $($t)+>,
+                GatherV1Content<'_, $($t)+, $($p)+>,
                 (),
                 &mut DriverContent<<SendTypes<$($t)+, $($p)+> as SendStrategyTypes>::SendIntents>,
                 (),
             > for Gather $($g_args)* {
                 fn run(
-                    fields: &mut GatherV1Content<'_, $($t)+>,
+                    fields: &mut GatherV1Content<'_, $($t)+, $($p)+>,
                     (): (),
                     content: &mut DriverContent<
                         <SendTypes<$($t)+, $($p)+> as SendStrategyTypes>::SendIntents,
@@ -298,14 +297,14 @@ macro_rules! __v1_link_sender {
                     <ContributionOf<$($owner)+, DriverContents, $q> as EachRun<
                         DriverContents,
                         DriverContent<<SendTypes<$($t)+, $($p)+> as SendStrategyTypes>::SendIntents>,
-                    >>::each_run::<EmptyPos>(*fields, content);
+                    >>::each_run::<GatherV1Position>(*fields, content);
                 }
             }
 
             impl<$($g_decl_trail)*> DriverContentPlans<
                 <SendTypes<$($t)+, $($p)+> as SendStrategyTypes>::SendIntents,
             > for $q {
-                type Loan<'t> = GatherV1Content<'t, $($t)+>;
+                type Loan<'t> = GatherV1Content<'t, $($t)+, $($p)+>;
                 type Branches = List![
                     $(EmptyBranch<$($empty_before)+>,)* Gather $($g_args)*,
                     $(EmptyBranch<$($empty_after)+>,)* EmptyBranch<$crate::composition::__private::nitori_driver_timer::Part<$q>>,
@@ -313,7 +312,7 @@ macro_rules! __v1_link_sender {
             }
 
             impl<$($g_decl_trail)*> V1DriverContentLoan<$($t)+, $($p)+> for $q {
-                fn into_content_loan<'a>(contents: GatherV1Content<'a, $($t)+>) -> Self::Loan<'a> {
+                fn into_content_loan<'a>(contents: GatherV1Content<'a, $($t)+, $($p)+>) -> Self::Loan<'a> {
                     contents
                 }
             }

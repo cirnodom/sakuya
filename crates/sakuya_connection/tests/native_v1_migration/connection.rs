@@ -134,7 +134,7 @@ impl Peer {
         );
         let outer = Outer::new();
         let spare_for = link();
-        let path = ServerPath::at(SoleLogicalPath);
+        let side = sakuya_connection::kind::SendSide::<ServerChoices, Parts>::at(SoleLogicalPath);
         for tick in 0..=100 {
             advance_to(ms(tick));
             poll_and_deliver(&outer, &mut server, &client_routing, &client_link);
@@ -147,7 +147,7 @@ impl Peer {
                 continue;
             }
             let spares = server
-                .operate(&path, |view| {
+                .operate(&side, |view| {
                     let ids = ViewField::<ConnectionIdsOf<ServerChoices>>::field(&view);
                     <common::TestDestinationConnectionIds as DestinationConnectionIdStrategy<
                         TestLinkId,

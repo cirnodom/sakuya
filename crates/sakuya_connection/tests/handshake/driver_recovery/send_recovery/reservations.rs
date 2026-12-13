@@ -2,7 +2,8 @@
 use super::*;
 use nitori_hetero::list_pat;
 use sakuya_connection::{
-    connection_id::NewConnectionId, kind::PathEntry,
+    connection_id::NewConnectionId,
+    kind::{PathEntry, SendSide},
     v1::connection_ids::receive_driver::PendingPeerIds,
 };
 use sakuya_var_int::{VarInt, VarIntField};
@@ -12,6 +13,7 @@ use sakuya_wire_v1::{
 };
 
 type Entry = PathEntry<RecordingChoices, ProtocolParts>;
+type Side = SendSide<RecordingChoices, ProtocolParts>;
 
 fn issued(sequence: u8, retire_prior_to: u8, byte: u8) -> NewConnectionId {
     NewConnectionId::from(
@@ -30,7 +32,7 @@ fn early_peer_ids_are_installed_once_then_inherited_by_the_prepared_path() {
     let mut driver = fixture().driver;
     let target = list![42];
     let root = KeyAddress::<Root, Root>::here();
-    let entry = KeyAddress::child::<Entry, _>(target);
+    let side = Side::at(target);
     driver
         .operate_named()
         .stage_ids(
@@ -63,7 +65,7 @@ fn early_peer_ids_are_installed_once_then_inherited_by_the_prepared_path() {
     assert!(driver.operate(&Path::at(target), |_| ()).unwrap().is_none());
     driver
         .operate_named()
-        .entry_ids(&entry, |ids| {
+        .entry_ids(&side, |ids| {
             assert!(ids.destination_mut().mark_written(0));
             ids.destination_mut().on_lost(0);
         })
@@ -71,7 +73,7 @@ fn early_peer_ids_are_installed_once_then_inherited_by_the_prepared_path() {
         .unwrap();
     driver
         .operate_named()
-        .entry_ids(&KeyAddress::child::<Entry, _>(list![1]), |ids| {
+        .entry_ids(&Side::at(list![1]), |ids| {
             assert!(ids.destination().peek_pending(0).is_none());
         })
         .unwrap()
@@ -89,8 +91,12 @@ fn early_peer_ids_are_installed_once_then_inherited_by_the_prepared_path() {
         .unwrap();
     driver
         .operate_named()
-        .prepared_ids(&Path::at(target), |list_pat![parent, ids, _]| {
+        .prepared_ids(&Path::at(target), |list_pat![parent, sides, _]| {
             assert_eq!(parent.0, target);
+            let ids = sides
+                .iter()
+                .next()
+                .expect("the prepared path has its send side");
             assert!(ids.destination().peek_pending(0).is_some());
         })
         .unwrap()
@@ -259,8 +265,12 @@ fn an_earlier_preparation_request_installs_the_strategy_only_once() {
         .unwrap();
     driver
         .operate_named()
-        .prepared_ids(&Path::at(target), |list_pat![parent, ids, _]| {
+        .prepared_ids(&Path::at(target), |list_pat![parent, sides, _]| {
             assert_eq!(parent.0, target);
+            let ids = sides
+                .iter()
+                .next()
+                .expect("the prepared path has its send side");
             assert!(ids.destination().peek_pending(0).is_some());
         })
         .unwrap()
@@ -332,14 +342,14 @@ fn disclosures_carried_on_another_path_target_the_persistent_entry() {
     ));
     driver
         .operate_named()
-        .entry_ids(&KeyAddress::child::<Entry, _>(target), |ids| {
+        .entry_ids(&Side::at(target), |ids| {
             assert!(ids.destination().peek_pending(0).is_some());
         })
         .unwrap()
         .unwrap();
     driver
         .operate_named()
-        .entry_ids(&KeyAddress::child::<Entry, _>(list![1]), |ids| {
+        .entry_ids(&Side::at(list![1]), |ids| {
             assert!(ids.destination().peek_pending(0).is_none());
         })
         .unwrap()

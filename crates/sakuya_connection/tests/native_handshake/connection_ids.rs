@@ -11,27 +11,32 @@ fn confirmed_connections_exchange_new_connection_ids_up_to_the_peers_limit() {
     macro_rules! count_connection_ids {
         ($driver:expr, $choices:ty, $link:expr) => {{
             let path = LogicalPath::<$choices, Parts>::at(SoleLogicalPath);
-            $driver
+            let local = $driver
                 .operate(&path, |view| {
-                    let local = ViewField::<
-                        sakuya_connection::v1::connection_ids::PathLocalIdsOf<$choices>,
-                    >::field(&view)
-                    .local_strategy()
-                    .inner()
-                    .active()
-                    .count();
-                    let ids = ViewField::<ConnectionIdsOf<$choices>>::into_field(view);
-                    let peer =
-                        <common::TestDestinationConnectionIds as DestinationConnectionIdStrategy<
-                            TestLinkId,
-                            Duration,
-                            common::TestResetTokenRegistrar,
-                        >>::offer(ids.destination(), $link)
-                        .count();
-                    (local, peer)
+                    ViewField::<
+                                sakuya_connection::v1::connection_ids::PathLocalIdsOf<$choices>,
+                            >::field(&view)
+                            .local_strategy()
+                            .inner()
+                            .active()
+                            .count()
                 })
                 .unwrap()
-                .expect("the confirmed connection has a logical path")
+                .expect("the confirmed connection has a logical path");
+            let side = sakuya_connection::kind::SendSide::<$choices, Parts>::at(SoleLogicalPath);
+            let peer = $driver
+                .operate(&side, |view| {
+                    let ids = ViewField::<ConnectionIdsOf<$choices>>::into_field(view);
+                    <common::TestDestinationConnectionIds as DestinationConnectionIdStrategy<
+                        TestLinkId,
+                        Duration,
+                        common::TestResetTokenRegistrar,
+                    >>::offer(ids.destination(), $link)
+                    .count()
+                })
+                .unwrap()
+                .expect("the confirmed connection's path sends");
+            (local, peer)
         }};
     }
 

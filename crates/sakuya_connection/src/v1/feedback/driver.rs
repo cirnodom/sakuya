@@ -26,7 +26,8 @@ use crate::{
     error::ConnectionErrorsOf,
     feedback::{FrameFeedback, SummaryFeedback},
     frame_source::FrameSource,
-    kind::ConnectionPriority,
+    kind::{ConnectionPriority, PathEntryKey},
+    share::LogicalPathKeys,
     v1::{
         Choices, CloseCauseOf, SendParametersOf, Side, StreamSetFamilyOf,
         common_choices::V1Choices,
@@ -89,7 +90,7 @@ pub struct ReturnFrameFeedback<T, P, Q, Own, Tokens>(PhantomData<fn() -> (T, P, 
 impl<T, P, Q, Own, Tokens> Contribute<FrameFeedback> for ReturnFrameFeedback<T, P, Q, Own, Tokens>
 where
     T: Choices<Clock: 'static>,
-    P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + 'static,
+    P: ConnectionErrorsOf + LogicalPathKeys + StreamResetsOf + StreamSetPositions + 'static,
     Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
     T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
     Own: 'static,
@@ -101,7 +102,7 @@ where
 {
     type Needs = SequentialNeeds<
         List![
-            Cap<ReturnSurvivingFeedback<T, Q, Own, Tokens>>,
+            Cap<ReturnSurvivingFeedback<T, P, Q, Own, Tokens>>,
             List![
                 Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
                 Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
@@ -120,7 +121,7 @@ impl<T, P, Q, Own, Tokens>
     > for ReturnFrameFeedback<T, P, Q, Own, Tokens>
 where
     T: Choices<Clock: 'static>,
-    P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + 'static,
+    P: ConnectionErrorsOf + LogicalPathKeys + StreamResetsOf + StreamSetPositions + 'static,
     Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
     T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
     Own: 'static,
@@ -161,30 +162,34 @@ where
     clippy::type_complexity,
     reason = "the marker carries the connection, layout and surviving source types"
 )]
-pub struct ReturnEarlyFrameFeedback<T, Q, Own, Tokens>(PhantomData<fn() -> (T, Q, Own, Tokens)>);
+pub struct ReturnEarlyFrameFeedback<T, P, Q, Own, Tokens>(
+    PhantomData<fn() -> (T, P, Q, Own, Tokens)>,
+);
 
 #[nitori_driver::export_needs(export)]
-impl<T, Q, Own, Tokens> Contribute<EarlyFrameFeedback>
-    for ReturnEarlyFrameFeedback<T, Q, Own, Tokens>
+impl<T, P, Q, Own, Tokens> Contribute<EarlyFrameFeedback>
+    for ReturnEarlyFrameFeedback<T, P, Q, Own, Tokens>
 where
     T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + 'static,
     Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
     T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
     Own: 'static,
     Tokens: 'static,
 {
-    type Needs = Cap<ReturnSurvivingFeedback<T, Q, Own, Tokens>>;
+    type Needs = Cap<ReturnSurvivingFeedback<T, P, Q, Own, Tokens>>;
 }
 
-impl<T, Q, Own, Tokens>
+impl<T, P, Q, Own, Tokens>
     DispatchRun<
         EarlyFrameFeedback,
         SummaryFeedback<'_, FeedbackSummary<InstantOf<T>>>,
         (InstantOf<T>, PacketNumberSpaceKind),
         (),
-    > for ReturnEarlyFrameFeedback<T, Q, Own, Tokens>
+    > for ReturnEarlyFrameFeedback<T, P, Q, Own, Tokens>
 where
     T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + 'static,
     Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
     T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
     Own: 'static,
@@ -207,14 +212,17 @@ where
     clippy::type_complexity,
     reason = "the marker carries the connection, layout and surviving source types"
 )]
-pub struct ReturnSurvivingFeedback<T, Q, Own, Tokens>(PhantomData<fn() -> (T, Q, Own, Tokens)>);
+pub struct ReturnSurvivingFeedback<T, P, Q, Own, Tokens>(
+    PhantomData<fn() -> (T, P, Q, Own, Tokens)>,
+);
 
 macro_rules! surviving_feedback_branches {
     ($($method:ident => [$($needs:tt)+];)+) => {
         #[nitori_driver::export_needs(export)]
-        impl<T, Q, Own, Tokens> Capability for ReturnSurvivingFeedback<T, Q, Own, Tokens>
+        impl<T, P, Q, Own, Tokens> Capability for ReturnSurvivingFeedback<T, P, Q, Own, Tokens>
         where
             T: Choices<Clock: 'static>,
+            P: LogicalPathKeys + 'static,
             Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
             T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
             Own: 'static,
@@ -225,18 +233,19 @@ macro_rules! surviving_feedback_branches {
             type Object<'a, I: Pos> = impl SurvivingFeedback<T>;
 
             fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
-                SurvivingFeedbackLoan::<T, Q, Own, Tokens, I> { steps }
+                SurvivingFeedbackLoan::<T, P, Q, Own, Tokens, I> { steps }
             }
         }
 
         crate::__v1_receive_branches! {
             @access [impl<
                 T: Choices<Clock: 'static, Side: Side<Own = Own> + StateSide<NewTokens = Tokens>>,
+                P: LogicalPathKeys + 'static,
                 Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
                 Own: 'static,
                 Tokens: 'static,
                 I: Pos,
-            > SurvivingFeedbackLoan<'_, T, Q, Own, Tokens, I>]
+            > SurvivingFeedbackLoan<'_, T, P, Q, Own, Tokens, I>]
                 [<I as Pos>::Inner] [];
             $($method => [$($needs)+];)+
         }
@@ -246,7 +255,7 @@ macro_rules! surviving_feedback_branches {
 surviving_feedback_branches! {
     sources => [List![
         Mut<PathReceiveJournals<InstantOf<T>>>,
-        Mut<ConnectionIdsOf<T>>, Mut<PathLocalIdsOf<T>>,
+        Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>, Mut<PathLocalIdsOf<T>>,
         Mut<Own>,
         Mut<CryptoSender<CryptoSendBufferOf<T>>>,
         Mut<Tokens>,
@@ -260,21 +269,27 @@ surviving_feedback_branches! {
     send_intents_changed => [At<HandshakeConfirmation, Fire<SendIntentsChanged>>];
 }
 
-struct SurvivingFeedbackLoan<'a, T, Q, Own, Tokens, I: Pos>
+#[allow(
+    clippy::type_complexity,
+    reason = "the loan names its capability's needs over the connection and layout types"
+)]
+struct SurvivingFeedbackLoan<'a, T, P, Q, Own, Tokens, I: Pos>
 where
     T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + 'static,
     Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
     T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
     Own: 'static,
     Tokens: 'static,
 {
-    steps: View<'a, <ReturnSurvivingFeedback<T, Q, Own, Tokens> as Capability>::Needs, I>,
+    steps: View<'a, <ReturnSurvivingFeedback<T, P, Q, Own, Tokens> as Capability>::Needs, I>,
 }
 
-impl<T, Q, Own, Tokens, I: Pos> SurvivingFeedback<T>
-    for SurvivingFeedbackLoan<'_, T, Q, Own, Tokens, I>
+impl<T, P, Q, Own, Tokens, I: Pos> SurvivingFeedback<T>
+    for SurvivingFeedbackLoan<'_, T, P, Q, Own, Tokens, I>
 where
     T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + 'static,
     Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
     T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
     Own: 'static,
@@ -286,10 +301,10 @@ where
         space: PacketNumberSpaceKind,
     ) {
         let action = self.sources(
-            |list_pat![journals, connection_ids, local_ids, side, crypto, tokens]| {
+            |list_pat![journals, mut sides, local_ids, side, crypto, tokens]| {
                 V1FeedbackFields::<T> {
                     journals,
-                    connection_ids,
+                    connection_ids: sides.iter_mut().next().map(|(_, ids)| &mut **ids),
                     local_ids,
                     side,
                     crypto,
@@ -330,7 +345,8 @@ pub enum FeedbackAction<I> {
 #[doc(hidden)]
 pub struct V1FeedbackFields<'a, T: Choices> {
     pub journals: &'a mut PathReceiveJournals<InstantOf<T>>,
-    pub connection_ids: &'a mut ConnectionIdsOf<T>,
+    /// Absent once the path is abandoned: its retirements are settled.
+    pub connection_ids: Option<&'a mut ConnectionIdsOf<T>>,
     pub local_ids: &'a mut PathLocalIdsOf<T>,
     pub side: &'a mut <<T as V1Choices>::Side as Side>::Own,
     pub crypto: &'a mut CryptoSender<CryptoSendBufferOf<T>>,
@@ -359,7 +375,11 @@ impl<T: Choices<Clock: 'static>> V1FeedbackFields<'_, T> {
                 return FeedbackAction::None;
             }
             SourceSummary::RetireId(summary) => {
-                settle(self.connection_ids.destination_mut(), space, summary, lost);
+                // An abandoned path's destination strategy is gone with its
+                // send side. Its retirements need no outcome.
+                if let Some(ids) = self.connection_ids.as_deref_mut() {
+                    settle(ids.destination_mut(), space, summary, lost);
+                }
             }
             SourceSummary::HandshakeDone(summary) => settle(self.side, space, summary, lost),
             SourceSummary::Crypto(summary) => settle(self.crypto, space, summary, lost),

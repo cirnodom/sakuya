@@ -329,7 +329,7 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
                     &*writer.crypto,
                     &*writer.own,
                     &*writer.tokens,
-                    &*writer.ids,
+                    Some(&*writer.ids),
                     &*writer.local_ids,
                     &*writer.probe_pings,
                     &*writer.response,
@@ -360,7 +360,8 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
                     ),
                 );
                 assert!(first.source == Types::frame_source(&crypto));
-            });
+            })
+            .expect("the handshake path has its send side");
         })
         .unwrap()
         .expect("the active link path exists");

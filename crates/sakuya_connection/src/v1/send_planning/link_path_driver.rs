@@ -187,9 +187,9 @@ where
 pub type DatagramPlanOf<'a, T, P> =
     <LinkPathSendPlannerOf<T, P> as LinkPathSendPlanner<SendTypes<T, P>>>::Plan<'a>;
 
-/// The live header state read from a link path before planning.
+/// The live header state read from a link path before planning, beside
+/// the connection IDs of its send side.
 pub type PathOverheadNeeds<T, P> = ::nitori_driver::nitori_hetero::List![
-    Ref<ConnectionIdsOf<T>>,
     Ref<PacketNumbers>,
     Ref<PathSendJournalsOf<T, P>>,
     Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
@@ -209,9 +209,11 @@ pub type PathOverheadNeeds<T, P> = ::nitori_driver::nitori_hetero::List![
 
 /// Measure the packet overheads at the current keys, numbers, path IDs and
 /// Initial token. No key or packet number is consumed in the calculation.
+/// Without a send side, no connection ID is offered.
 pub fn path_packet_overheads<T, P, I: Pos>(
+    ids: Option<&ConnectionIdsOf<T>>,
     ::nitori_driver::nitori_hetero::list_pat![
-        ids, numbers, journals, initial, handshake, early, one_rtt, own, link
+        numbers, journals, initial, handshake, early, one_rtt, own, link
     ]: View<'_, PathOverheadNeeds<T, P>, I>,
     max_len: usize,
 ) -> (Option<usize>, PacketOverheads)

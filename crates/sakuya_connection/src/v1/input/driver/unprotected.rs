@@ -73,13 +73,13 @@ pub type RetryJournals<T, P> = ::nitori_driver::nitori_hetero::List![
 #[doc(hidden)]
 pub type RetryRecord<T, P> =
     SentPacketRecord<InstantOf<T>, FeedbackSummaryOf<T, P>, LinkPathIdentifierOf<T, P>>;
-/// The fields updated when the connection accepts a Retry packet.
+/// The fields updated when the connection accepts a Retry packet, beside
+/// the destination strategy of the path's send side.
 #[doc(hidden)]
 pub type InstallRetry<T, P = ::nitori_driver::nitori_hetero::List![Part]> = ::nitori_driver::nitori_hetero::List![
     Backend<T>,
     Mut<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
-    Mut<InitialDestinationConnectionIds>,
-    Mut<ConnectionIdsOf<T>>
+    Mut<InitialDestinationConnectionIds>
 ];
 use super::ReceiveOutcomePhases;
 
@@ -212,19 +212,19 @@ where
 }
 
 /// Install the Initial keys and destination CID from the accepted Retry.
+/// A Retry precedes any abandonment, so the path has its send side.
 #[doc(hidden)]
 pub fn install_retry<T: Choices, P: ProtocolList, I: Pos>(
-    ::nitori_driver::nitori_hetero::list_pat![backend, keys, ids, path_ids]: View<
-        '_,
-        InstallRetry<T, P>,
-        I,
-    >,
+    ::nitori_driver::nitori_hetero::list_pat![backend, keys, ids]: View<'_, InstallRetry<T, P>, I>,
+    path_ids: Option<&mut ConnectionIdsOf<T>>,
     source: sakuya_wire_v1::connection_id::ConnectionId,
 ) where
     VersionOf<P>: VersionProtection<T::Crypto>,
 {
     keys.on_retry(&backend.0, &source, Role::Client);
-    DestinationConnectionIdStrategy::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>
-        ::on_handshake_connection_id(path_ids.destination_mut(), source);
+    if let Some(path_ids) = path_ids {
+        DestinationConnectionIdStrategy::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>
+            ::on_handshake_connection_id(path_ids.destination_mut(), source);
+    }
     ids.retried(source);
 }

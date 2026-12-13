@@ -6,7 +6,7 @@ use std::sync::Arc;
 use nitori_driver::{
     component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
-    need::{At, Defer, Mut, OwnKey, Pos, Ref, View},
+    need::{At, Defer, Members, Mut, OwnKey, Pos, Ref, Under, View},
     react::{NodeStarted, Reaction},
 };
 use nitori_hetero::{List, list::List0, list_pat};
@@ -14,7 +14,7 @@ use nitori_hetero::{List, list::List0, list_pat};
 use crate::{
     clock::{InstantOf, LinkIdOf},
     connection_id::{DestinationConnectionIdStrategy, reset_token::ResetTokenRegistry},
-    kind,
+    kind::{self, PathEntryKey},
     part::DriverPart,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
@@ -157,16 +157,20 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type Needs = List![
-        Mut<ConnectionIdsOf<T>>,
+        Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
         OwnKey<LinkIdOf<T>>,
         At<PacketNumbers, Defer<ConnectionIdDeadlinesChanged>>,
         At<PacketNumbers, Defer<DestinationConnectionIdsChanged>>,
     ];
 
     fn end<I: Pos>(
-        list_pat![ids, link, deadlines, destinations]: View<'_, Self::Needs, I>,
+        list_pat![mut sides, link, deadlines, destinations]: View<'_, Self::Needs, I>,
         _: EndCause<'_, ()>,
     ) {
+        // An abandoned path's send side took its reset tokens with it.
+        let Some((_, ids)) = sides.iter_mut().next() else {
+            return;
+        };
         let changed = DestinationConnectionIdStrategy::<
             LinkIdOf<T>,
             InstantOf<T>,
@@ -191,16 +195,20 @@ where
 {
     type Needs = List![
         Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>>,
-        Mut<ConnectionIdsOf<T>>,
+        Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
         OwnKey<LinkIdOf<T>>,
         At<PacketNumbers, Defer<ConnectionIdDeadlinesChanged>>,
         At<PacketNumbers, Defer<DestinationConnectionIdsChanged>>,
     ];
 
     fn run<I: Pos>(
-        list_pat![registrar, ids, link, deadlines, destinations]: View<'_, Self::Needs, I>,
+        list_pat![registrar, mut sides, link, deadlines, destinations]: View<'_, Self::Needs, I>,
         _: (),
     ) {
+        // An abandoned path does not send, so its new link registers nothing.
+        let Some((_, ids)) = sides.iter_mut().next() else {
+            return;
+        };
         let changed = DestinationConnectionIdStrategy::<
             LinkIdOf<T>,
             InstantOf<T>,

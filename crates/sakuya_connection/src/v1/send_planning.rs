@@ -794,14 +794,15 @@ pub(super) struct SendKeyLevels {
 /// What each kind of packet takes beyond its frames on the link path over
 /// `link` now, and the length of the shortest connection ID offered for
 /// it, `None` when none is: from the destination connection IDs offered
-/// for the link path and this side's connection ID in `ids`, the next
+/// for the link path and this side's connection ID in `ids`, absent with
+/// the path's send side, the next
 /// packet numbers of the spaces whose levels have keys in `keys`, as
 /// `journals` and `numbers` give them, the length `initial_token_len` of
 /// the token of this side's Initial packets, and `max_len`, the largest
 /// datagram the link path can send now.
 #[allow(clippy::too_many_arguments)] // each is a separate fact read elsewhere
 pub(super) fn link_path_packet_overheads<T, L>(
-    ids: &ConnectionIdsOf<T>,
+    ids: Option<&ConnectionIdsOf<T>>,
     link: &LinkIdOf<T>,
     numbers: &PacketNumberSpaces<PacketNumberSpaceState>,
     journals: &SendJournalsOf<T, L>,
@@ -813,13 +814,17 @@ where
     T: Choices,
     L: crate::share::LogicalPathKeys + FeedbackSummariesOf,
 {
-    let shortest = DestinationConnectionIdStrategy::<
-        LinkIdOf<T>,
-        InstantOf<T>,
-        ResetTokenRegistrarOf<T>,
-    >::offer(ids.destination(), link)
-    .map(|offered| offered.id.len())
-    .min();
+    let shortest = ids
+        .into_iter()
+        .flat_map(|ids| {
+            DestinationConnectionIdStrategy::<
+                LinkIdOf<T>,
+                InstantOf<T>,
+                ResetTokenRegistrarOf<T>,
+            >::offer(ids.destination(), link)
+        })
+        .map(|offered| offered.id.len())
+        .min();
     let next = |space, keys: bool| {
         let journals = journals.get(space).filter(|_| keys)?;
         Some(NextPacketNumber {
@@ -831,7 +836,7 @@ where
     };
     let overheads = packet_overheads(
         shortest,
-        ids.local().len(),
+        ids.map_or(0, |ids| ids.local().len()),
         initial_token_len,
         max_len,
         next(PacketNumberSpaceKind::Initial, keys.initial),
