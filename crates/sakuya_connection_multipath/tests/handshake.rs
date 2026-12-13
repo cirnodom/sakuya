@@ -20,7 +20,7 @@ use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::{ConnectionDriver, NativeComposition},
-    kind::{Connection, LogicalPath, PathEntry, Retention, SendSide},
+    kind::{Connection, LocalAbandon, LogicalPath, PathEntry, Retention, SendSide},
     v1::{
         self,
         advancing::HandshakeStart,

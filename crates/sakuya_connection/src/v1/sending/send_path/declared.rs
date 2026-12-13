@@ -108,7 +108,7 @@ mod link_sender;
 mod phases;
 
 pub use crate::v1::send::writer_driver::BaseFrameWriterBranch;
-pub use extra_writer::{ExtractSendExtraWriter, SendExtraWriter};
+pub use extra_writer::{ExtraMembers, ExtractSendExtraWriter, SendExtraWriter};
 
 /// Bridges a composition's `DriverContentPlans::Loan<'_>` from v1's concrete gather view.
 #[doc(hidden)]

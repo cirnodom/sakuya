@@ -366,6 +366,9 @@ fn retirement_checks_the_target_before_borrowing_the_issuer() {
         .unwrap()
     );
     assert!(paths.sent_abandon(&mut crate::paths::PathAdmissions::default(), target));
+    // The entry, without its send side, ignores the frames until it ends.
+    assert!(!paths.retired(target));
+    assert!(paths.release(target));
     assert!(!Cids::receive_retire(&paths, &retire(target), |_, _| unreachable!()).unwrap());
     assert!(!Cids::receive_new(&paths, &new, |_, _| unreachable!()).unwrap());
 }
@@ -560,33 +563,33 @@ fn a_current_blocked_hint_can_issue_on_demand_and_an_old_one_cannot() {
 }
 
 #[test]
-fn an_abandonment_stops_the_target_only_on_the_first_successful_write() {
+fn every_write_of_an_abandonment_stops_its_path_and_only_a_loss_repeats_it() {
     use super::control::{PathControlIntent, PathControlSource, PathControlSummary};
-    use crate::paths::{PathAdmissions, State};
+    use crate::{abandonment::LocalAbandonFrame, paths::PathAdmissions};
     use sakuya_connection::{frame_source::FrameSource, send_strategy::SendIntent};
     use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
 
     let mut paths = negotiated();
     let target = PathId::new(1);
-    assert!(paths.request_abandon(target, APPLICATION_ABANDON_PATH));
-    let frame = paths.pending_abandonments().next().unwrap();
+    let mut abandons = [LocalAbandonFrame::new(target, APPLICATION_ABANDON_PATH)];
+    let frame = abandons[0].pending().unwrap();
     let intent = PathControlIntent::Abandon(frame);
     let size = intent.min_lengths().as_last;
     let mut stopped = Vec::new();
     let mut source = PathControlSource {
         paths: &mut paths,
         admissions: &mut PathAdmissions::default(),
+        abandons: &mut abandons[..],
         stop: |id| stopped.push(id),
     };
     let mut short = Packet::new(size - 1);
     let _ = source.supply(&intent, short.open());
     assert!(short.bytes.is_empty() && short.summaries.is_empty());
-    assert_eq!(source.paths.state(target), Some(State::Open));
     let mut first = Packet::new(size);
     let _ = source.supply(&intent, first.open());
     assert_eq!(first.frame(), Frame::PathAbandon(frame));
     assert_eq!(first.summaries, [PathControlSummary::Abandon(target)]);
-    assert_eq!(source.paths.state(target), Some(State::AwaitingPeer));
+    // In flight, a stale plan writes nothing.
     let mut repeat = Packet::new(size);
     let _ = source.supply(&intent, repeat.open());
     assert!(repeat.bytes.is_empty());
@@ -595,9 +598,8 @@ fn an_abandonment_stops_the_target_only_on_the_first_successful_write() {
     assert_eq!(first.bytes, repeat.bytes);
     source.delivered(ApplicationData, first.summaries[0]);
     source.lost(ApplicationData, &repeat.summaries[0]);
-    assert!(source.paths.pending_abandonments().next().is_none());
-    assert_eq!(source.paths.state(target), Some(State::AwaitingPeer));
-    assert_eq!(stopped, [target]);
+    assert!(abandons[0].pending().is_none());
+    assert_eq!(stopped, [target, target]);
 }
 
 #[test]
@@ -618,6 +620,7 @@ fn path_limit_feedback_cannot_revive_an_obsolete_plan() {
     let mut source = PathControlSource {
         paths: &mut paths,
         admissions: &mut PathAdmissions::default(),
+        abandons: &mut [][..],
         stop: |_| unreachable!(),
     };
     assert!(source.paths.local_open_blocked());
@@ -683,6 +686,7 @@ fn a_first_id_hint_uses_the_named_path_and_rechecks_need_before_writing() {
     let mut source = PathControlSource {
         paths: &mut paths,
         admissions: &mut admissions,
+        abandons: &mut [][..],
         stop: |_| unreachable!(),
     };
     let mut packet = Packet::new(intent.min_lengths().as_last);

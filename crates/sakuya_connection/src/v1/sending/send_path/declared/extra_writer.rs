@@ -1,11 +1,12 @@
 //! Extension frame-writer columns lent during slot 5 of the v1 send path.
 
+use alloc::boxed::Box;
 use nitori_driver::{
     need::{
-        At, AtTarget, Defer, DeferredPoint, Deferring, ExactlyOne, FromPart, MemberNeed, Mut, Need,
-        Optional, Pos, Ref, Shape, Single, SingleView, Under, View,
+        At, AtTarget, Defer, DeferredPoint, Deferring, ExactlyOne, FromPart, MemberNeed, Members,
+        Mut, Need, Optional, Pos, Ref, Shape, Single, SingleView, Under, View,
     },
-    nitori_hetero::{for_list_shapes, list::List0, list::List7},
+    nitori_hetero::{List, for_list_shapes, list::List0, list::List7, list_pat},
 };
 
 /// Optional extension writer columns lent as slot 5 of
@@ -120,7 +121,7 @@ impl<Part: 'static, N: ExtractSendExtraWriter<P>, P: Pos> ExtractSendExtraWriter
 
 /// Extracts `Option<Self::Loan<'a>>` from an `Under<Anchor, Self>` member collection.
 #[doc(hidden)]
-pub trait UnderMemberExtra<P: Pos>: MemberNeed + SendExtraWriter {
+pub trait UnderMemberExtra<P: Pos>: OptionalMemberExtra {
     fn extract_under_member<'a>(collected: Self::Collected<'a, P>) -> Option<Self::Loan<'a>>;
 }
 
@@ -178,7 +179,21 @@ where
     }
 }
 
-impl<Anchor: 'static, T: MemberNeed + SendExtraWriter> SendExtraWriter for Under<Anchor, T> {
+/// The inner needs of an [`Under`] lent as an optional extension loan:
+/// the members' own loan, if the anchor keeps one.
+#[doc(hidden)]
+pub trait OptionalMemberExtra: MemberNeed + SendExtraWriter {}
+
+impl<Q: 'static> OptionalMemberExtra for Mut<Q> {}
+impl<Q: 'static> OptionalMemberExtra for Ref<Q> {}
+impl<B: AtTarget<Count = ExactlyOne> + 'static, T: SendExtraWriter> OptionalMemberExtra
+    for At<B, T>
+{
+}
+impl<Part: 'static, N: MemberNeed + SendExtraWriter> OptionalMemberExtra for FromPart<Part, N> {}
+impl<Anchor: 'static, T: OptionalMemberExtra> OptionalMemberExtra for Under<Anchor, T> {}
+
+impl<Anchor: 'static, T: OptionalMemberExtra> SendExtraWriter for Under<Anchor, T> {
     type Loan<'a> = Option<T::Loan<'a>>;
 
     fn reborrow_loan<'s>(loan: &'s mut Self::Loan<'_>) -> Self::Loan<'s> {
@@ -186,11 +201,92 @@ impl<Anchor: 'static, T: MemberNeed + SendExtraWriter> SendExtraWriter for Under
     }
 }
 
-impl<Anchor: 'static, T: UnderMemberExtra<P>, P: Pos> ExtractSendExtraWriter<P>
-    for Under<Anchor, T>
+impl<Anchor: 'static, T: UnderMemberExtra<P> + OptionalMemberExtra, P: Pos>
+    ExtractSendExtraWriter<P> for Under<Anchor, T>
 {
     fn extract_extra<'a>(view: View<'a, Self, P>) -> Self::Loan<'a> {
         T::extract_under_member(view)
+    }
+}
+
+/// Every member of an `Under<Anchor, List![Mut<R>]>` lent to an
+/// extension writer, whatever the number of members: the components `R`
+/// of the nodes the anchor keeps, exclusive, without their keys.
+///
+/// Extracting it from the loan's view boxes the view once; each datagram
+/// then reborrows the box.
+#[doc(hidden)]
+pub struct ExtraMembers<'a, R: 'static>(MembersLoan<'a, R>);
+
+enum MembersLoan<'a, R: 'static> {
+    Owned(Box<dyn EachMember<R> + 'a>),
+    Borrowed(&'a mut (dyn EachMember<R> + 'a)),
+}
+
+trait EachMember<R> {
+    fn each(&self, f: &mut dyn FnMut(&R));
+    fn each_mut(&mut self, f: &mut dyn FnMut(&mut R));
+}
+
+struct MemberView<M>(M);
+
+impl<'t, R: 'static, M: Members<List![&'t mut R]>> EachMember<R> for MemberView<M> {
+    fn each(&self, f: &mut dyn FnMut(&R)) {
+        for (_, list_pat![member]) in self.0.iter() {
+            f(member);
+        }
+    }
+
+    fn each_mut(&mut self, f: &mut dyn FnMut(&mut R)) {
+        for (_, list_pat![member]) in self.0.iter_mut() {
+            f(member);
+        }
+    }
+}
+
+impl<R: 'static> ExtraMembers<'_, R> {
+    fn get(&self) -> &(dyn EachMember<R> + '_) {
+        match &self.0 {
+            MembersLoan::Owned(view) => &**view,
+            MembersLoan::Borrowed(view) => &**view,
+        }
+    }
+
+    /// Visits every member.
+    pub fn for_each(&self, mut f: impl FnMut(&R)) {
+        self.get().each(&mut f);
+    }
+
+    /// Visits every member, exclusive.
+    pub fn for_each_mut(&mut self, mut f: impl FnMut(&mut R)) {
+        match &mut self.0 {
+            MembersLoan::Owned(view) => view.each_mut(&mut f),
+            MembersLoan::Borrowed(view) => view.each_mut(&mut f),
+        }
+    }
+
+    /// The same members, for a shorter loan.
+    pub fn reborrow(&mut self) -> ExtraMembers<'_, R> {
+        ExtraMembers(MembersLoan::Borrowed(match &mut self.0 {
+            MembersLoan::Owned(view) => &mut **view,
+            MembersLoan::Borrowed(view) => &mut **view,
+        }))
+    }
+}
+
+impl<Anchor: 'static, R: 'static> SendExtraWriter for Under<Anchor, List![Mut<R>]> {
+    type Loan<'a> = ExtraMembers<'a, R>;
+
+    fn reborrow_loan<'s>(loan: &'s mut Self::Loan<'_>) -> Self::Loan<'s> {
+        loan.reborrow()
+    }
+}
+
+impl<Anchor: 'static, R: 'static, P: Pos> ExtractSendExtraWriter<P>
+    for Under<Anchor, List![Mut<R>]>
+{
+    fn extract_extra<'a>(view: View<'a, Self, P>) -> Self::Loan<'a> {
+        ExtraMembers(MembersLoan::Owned(Box::new(MemberView(view))))
     }
 }
 

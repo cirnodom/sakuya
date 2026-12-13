@@ -30,6 +30,7 @@ type Entry = PathEntry<ClientChoices, Parts>;
 type Side = SendSide<ClientChoices, Parts>;
 type Path = LogicalPath<ClientChoices, Parts>;
 type Kept = Retention<ClientChoices, Parts>;
+type Answer = LocalAbandon<ClientChoices, Parts>;
 type Keys = OneRttKeys<AwsLcBackend, Duration, VersionOf<Parts>, OneRttKeyOf<AwsLcBackend, Parts>>;
 
 fn pair() -> Connected {
@@ -769,15 +770,24 @@ fn the_retention_ends_the_path_and_its_entry_and_frees_its_slot() {
     assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (true, false, true));
     assert!(retained(&mut pair, ADDITIONAL_PATH));
     check_limit(&mut pair, ADDITIONAL_PATH);
+    assert_eq!(
+        answer(&mut pair, ADDITIONAL_PATH),
+        Some(Answering::InFlight)
+    );
 
     let start = common::now();
     let mut tick = 0;
-    while nodes(&mut pair, ADDITIONAL_PATH) != (false, false, false) {
+    while nodes(&mut pair, ADDITIONAL_PATH) != (true, false, false) {
         tick += 1;
         assert!(tick <= 2000, "the retention did not end within 2 s");
         advance_to(start + ms(tick));
         assert!(pair.client_outer.poll(&mut pair.client).is_pending());
     }
+    // The entry keeps its slot for the unacknowledged answer.
+    check_limit(&mut pair, ADDITIONAL_PATH);
+    acknowledge_path_zero(&mut pair, 1003);
+    assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (false, false, false));
+    assert_eq!(answer(&mut pair, ADDITIONAL_PATH), None);
     assert_open(&mut pair);
     // The released slot raised the limit the client sent, so the peer's
     // grant now lets it prepare path two.
@@ -792,7 +802,149 @@ fn the_retention_ends_the_path_and_its_entry_and_frees_its_slot() {
     // A late disclosure for the ended path builds nothing.
     payload.clear();
     disclose(&mut payload, 1, 0x52);
+    deliver(&mut pair, 1004, &payload);
+    assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (false, false, false));
+    assert_open(&mut pair);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answering {
+    Pending,
+    InFlight,
+}
+
+// The state of the client's own PATH_ABANDON for the path, if it has one.
+fn answer(pair: &mut Connected, path: PathId) -> Option<Answering> {
+    use multipath::driver_declarations::LocalAbandonFrame;
+
+    pair.client
+        .operate(&Answer::at(path), |view| {
+            let frame = ViewField::<LocalAbandonFrame>::field(&view);
+            assert_eq!(frame.path(), path);
+            if frame.in_flight() {
+                Answering::InFlight
+            } else {
+                assert!(frame.pending().is_some(), "acknowledged frames end at once");
+                Answering::Pending
+            }
+        })
+        .unwrap()
+}
+
+// Acknowledge every packet the client has sent on path zero.
+fn acknowledge_path_zero(pair: &mut Connected, number: u32) {
+    use sakuya_connection::v1::driver_declarations::PathSendJournalsOf;
+    use sakuya_recovery_v1::{
+        packet_number_space::PacketNumberSpaceKind::ApplicationData,
+        send_journals::SendJournals as _,
+    };
+    use sakuya_wire_multipath::frame::path_ack::{PathAckFrame, codec::write_path_ack_frame};
+
+    let next = pair
+        .client
+        .operate(&Path::at(PathId::ZERO), |view| {
+            ViewField::<PathSendJournalsOf<ClientChoices, Parts>>::into_field(view)
+                .journals_mut()
+                .get(ApplicationData)
+                .unwrap()
+                .next_packet_number()
+        })
+        .unwrap()
+        .unwrap();
+    let last = next.checked_sub(1).expect("the client sent on path zero");
+    let mut payload = Vec::new();
+    write_path_ack_frame(
+        &mut payload,
+        PathAckFrame::from_packet_ranges(
+            VarIntField::shortest(PathId::ZERO),
+            [PacketNumber::ZERO..=last],
+            VarIntField::shortest(VarInt::ZERO),
+            None,
+        )
+        .unwrap(),
+    );
+    deliver(pair, number, &payload);
+}
+
+// The peer abandons path one, whose ID it never used and the client never
+// prepared. The client answers, keeping an entry for the answer alone,
+// which ends with the acknowledgment.
+#[test]
+fn an_abandoned_unused_id_is_answered_until_the_answer_is_acknowledged() {
+    let mut pair = pair();
+    let mut payload = Vec::new();
+    abandon(&mut payload);
+    deliver(&mut pair, 1000, &payload);
+    assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (true, false, false));
+    assert_eq!(
+        answer(&mut pair, ADDITIONAL_PATH),
+        Some(Answering::InFlight)
+    );
+    // A repeated abandonment is not answered again.
+    deliver(&mut pair, 1001, &payload);
+    assert_eq!(
+        answer(&mut pair, ADDITIONAL_PATH),
+        Some(Answering::InFlight)
+    );
+    acknowledge_path_zero(&mut pair, 1002);
+    assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (false, false, false));
+    assert_eq!(answer(&mut pair, ADDITIONAL_PATH), None);
     deliver(&mut pair, 1003, &payload);
     assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (false, false, false));
+    assert_open(&mut pair);
+}
+
+// The client abandons prepared path one itself. The frame goes out on path
+// zero, path one's send side ends with it, and the logical path waits for
+// the peer's answer, which starts its retention and is not answered again.
+#[test]
+fn a_local_abandonment_ends_the_send_side_and_waits_for_the_answer() {
+    use nitori_driver::{nitori_hetero::list_pat, request::NodeRequest};
+    use sakuya_connection::kind::{ConnectionRequest, StartInitialPath};
+    use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
+
+    let mut pair = with_reservation();
+    let mut payload = Vec::new();
+    write_max_path_id_frame(&mut payload, MaxPathIdFrame::new(target()));
+    deliver(&mut pair, 1001, &payload);
+    assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (true, true, true));
+
+    let root = KeyAddress::<Root, Root>::here();
+    pair.client
+        .lend::<_, StartInitialPath<ClientChoices, Parts>, _>(&root, |list_pat![requests, _]| {
+            requests.push(NodeRequest::new(
+                root.clone(),
+                ConnectionRequest::AbandonPath {
+                    path: ADDITIONAL_PATH,
+                    error: APPLICATION_ABANDON_PATH,
+                },
+            ));
+        })
+        .unwrap()
+        .unwrap();
+    assert!(pair.client_outer.poll(&mut pair.client).is_pending());
+    assert_eq!(
+        answer(&mut pair, ADDITIONAL_PATH),
+        Some(Answering::InFlight)
+    );
+    assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (true, false, true));
+    assert!(!retained(&mut pair, ADDITIONAL_PATH));
+    acknowledge_path_zero(&mut pair, 1002);
+    assert_eq!(answer(&mut pair, ADDITIONAL_PATH), None);
+    assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (true, false, true));
+
+    payload.clear();
+    abandon(&mut payload);
+    deliver(&mut pair, 1003, &payload);
+    assert!(retained(&mut pair, ADDITIONAL_PATH));
+    assert_eq!(answer(&mut pair, ADDITIONAL_PATH), None);
+    let start = common::now();
+    let mut tick = 0;
+    while nodes(&mut pair, ADDITIONAL_PATH) != (false, false, false) {
+        tick += 1;
+        assert!(tick <= 2000, "the retention did not end within 2 s");
+        advance_to(start + ms(tick));
+        assert!(pair.client_outer.poll(&mut pair.client).is_pending());
+    }
     assert_open(&mut pair);
 }

@@ -4,8 +4,9 @@
 //! The connection is the root. Under it are the established layer (at most
 //! one), the entries of the logical links by link and the path entries by
 //! key. An entry keeps at most one logical path, which keeps its link
-//! paths by link and at most one retention, and at most one send side
-//! beside it. A link path keeps at most one recovery layer. The connection creates a logical link's
+//! paths by link and at most one retention, and at most one send side and
+//! at most one local abandonment beside it. A link path keeps at most one
+//! recovery layer. The connection creates a logical link's
 //! entry before the first path over that link and releases the entry when
 //! no path uses it.
 //!
@@ -41,6 +42,7 @@ use nitori_driver::{
 };
 use nitori_driver_timer::TimerCallPriority;
 use sakuya_link::Link;
+use sakuya_wire_v1::transport_error::TransportErrorCode;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
@@ -91,6 +93,12 @@ pub struct SendSide<T, L>(PhantomData<fn() -> (T, L)>);
 /// logical path ends with its last link path, and the entry with it when
 /// its send side has ended too.
 pub struct Retention<T, L>(PhantomData<fn() -> (T, L)>);
+/// This endpoint's abandonment of a path entry's path: a child of the
+/// entry, at most one, from the decision to abandon the path, its own or
+/// in answer to the peer's, until the packet carrying its PATH_ABANDON is
+/// acknowledged. It starts with the error code of the frame. The entry
+/// stays while it, the logical path or the send side does.
+pub struct LocalAbandon<T, L>(PhantomData<fn() -> (T, L)>);
 /// A link path: a logical path over one logical link.
 pub struct LinkPath<T, L>(PhantomData<fn() -> (T, L)>);
 /// The established layer: a child of the connection, at most one, with
@@ -110,7 +118,7 @@ mod numbers {
     #[derive(Numbered)]
     pub struct PathEntryKey;
 
-    // A composition uses the same choices and parts for all nine kinds.
+    // A composition uses the same choices and parts for all ten kinds.
     // Each of its kinds has a number independent of those parameters.
     macro_rules! number_kinds {
         ($($kind:ident),* $(,)?) => {$(
@@ -132,7 +140,8 @@ mod numbers {
         Established,
         Recovery,
         SendSide,
-        Retention
+        Retention,
+        LocalAbandon
     );
 }
 
@@ -237,6 +246,17 @@ where
     }
 }
 
+impl<T, P> LocalAbandon<T, P>
+where
+    T: ConnectionChoices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    /// The local abandonment of the path kept under this key.
+    pub fn at(key: PathKey<P>) -> KeyAddress<Connection<T, P>, Self> {
+        KeyAddress::below::<PathEntry<T, P>, _, _>(key, KeyAddress::child::<Self, _>(()))
+    }
+}
+
 /// Path reservations held at the connection until the driver processes
 /// their requests. Installation of a destination strategy does not
 /// authorize a receive queue or any local issuance.
@@ -306,10 +326,16 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for PathEntry<
     type Children = ::nitori_driver::nitori_hetero::List![
         AtMostOne<LogicalPath<T, L>>,
         AtMostOne<SendSide<T, L>>,
+        AtMostOne<LocalAbandon<T, L>>,
     ];
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for SendSide<T, L> {
     type Children = ::nitori_driver::nitori_hetero::list::List0;
+}
+impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LocalAbandon<T, L> {
+    type Children = ::nitori_driver::nitori_hetero::list::List0;
+    /// The error code of the PATH_ABANDON frame.
+    type Start = TransportErrorCode;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LogicalPath<T, L> {
     type Children = ::nitori_driver::nitori_hetero::List![
@@ -434,7 +460,8 @@ pub enum ConnectionRequest<K, Id, Lk, I> {
     /// paths, and its send side.
     EndLogicalPath(K),
     /// End the send side kept under the key: the path no longer sends.
-    /// The entry ends with it when it keeps no logical path.
+    /// The entry ends with it when it keeps no logical path and no local
+    /// abandonment.
     EndSendSide(K),
     /// Build the retention of the logical path kept under the key, ending
     /// at `until`, unless the path is gone or already retained.
@@ -445,9 +472,30 @@ pub enum ConnectionRequest<K, Id, Lk, I> {
         until: Option<I>,
     },
     /// End the retained logical path kept under the key, with its link
-    /// paths. The entry ends with it when it keeps no send side. A path
-    /// without a retention is left as it is.
+    /// paths. The entry ends with it when it keeps no send side and no
+    /// local abandonment. A path without a retention is left as it is.
     EndRetainedPath(K),
+    /// This endpoint abandons the path kept under the key with the error
+    /// code: build the entry's local abandonment, unless the path has no
+    /// entry, no longer sends, or is already being abandoned.
+    #[doc(hidden)]
+    AbandonPath {
+        /// The key of the abandoned path.
+        path: K,
+        /// The error code of the PATH_ABANDON frame.
+        error: TransportErrorCode,
+    },
+    /// Answer the peer's abandonment of the path kept under the key with
+    /// a local abandonment, unless the path already has one or has ended
+    /// its send side for an earlier abandonment. An absent entry is built
+    /// for the answer alone, without a send side.
+    #[doc(hidden)]
+    AnswerAbandon(K),
+    /// The PATH_ABANDON of the path kept under the key was acknowledged:
+    /// end its local abandonment. The entry ends with it when it keeps no
+    /// logical path and no send side.
+    #[doc(hidden)]
+    EndLocalAbandon(K),
     /// Build a link path, creating its logical link entry first if needed.
     AddLinkPath {
         /// The logical path under which to build the link path.
@@ -473,6 +521,19 @@ pub enum ConnectionRequest<K, Id, Lk, I> {
     /// End the connection: every node, from the bottom up, at once.
     EndConnection,
 }
+// Build a path entry's local abandonment. An earlier abandonment of the
+// same path already supplies the frame.
+macro_rules! add_local_abandon {
+    ($entry:ident, $T:ty, $L:ty, $error:expr) => {
+        match $entry.add_at::<LocalAbandon<$T, $L>, _>((), $error, ConnectionPriority::Normal) {
+            Ok(()) | Err(AddChildError::Occupied { .. }) => {}
+            Err(AddChildError::SerialsExhausted { .. }) => {
+                panic!("process-wide node serials exhausted")
+            }
+        }
+    };
+}
+
 #[nitori_driver::export_needs(export)]
 impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
     HandleRequest<Self, ConnectionPriority> for Connection<T, L>
@@ -546,9 +607,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                     return;
                 };
                 entry.end::<SendSide<T, L>, _>(&(), ());
-                if entry.child::<LogicalPath<T, L>, _>(&()).is_none() {
-                    edit.end::<PathEntry<T, L>, _>(&key, ());
-                }
+                end_entry_if_empty(&mut edit, &key);
             }
             ConnectionRequest::AddRetention { path, until } => {
                 // A path already ended, or retained by an earlier
@@ -579,9 +638,42 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                     return;
                 }
                 entry.end::<LogicalPath<T, L>, _>(&(), ());
+                end_entry_if_empty(&mut edit, &key);
+            }
+            ConnectionRequest::AbandonPath { path, error } => {
+                // Only a path that still sends can start abandoning; a
+                // peer's abandonment ended the send side and answered it.
+                let Some(mut entry) = edit.child::<PathEntry<T, L>, _>(&path) else {
+                    return;
+                };
                 if entry.child::<SendSide<T, L>, _>(&()).is_none() {
-                    edit.end::<PathEntry<T, L>, _>(&key, ());
+                    return;
                 }
+                add_local_abandon!(entry, T, L, error);
+            }
+            ConnectionRequest::AnswerAbandon(key) => {
+                let Some(mut entry) = edit.child::<PathEntry<T, L>, _>(&key) else {
+                    edit.add::<PathEntry<T, L>, _>(key.clone(), ())
+                        .expect("a vacant entry is built once, barring node serial exhaustion");
+                    let mut entry = edit
+                        .child::<PathEntry<T, L>, _>(&key)
+                        .expect("the path entry was just built in this edit");
+                    add_local_abandon!(entry, T, L, TransportErrorCode::NO_ERROR);
+                    return;
+                };
+                // Without its send side, the path has already sent, or is
+                // answering, an earlier abandonment.
+                if entry.child::<SendSide<T, L>, _>(&()).is_some() {
+                    add_local_abandon!(entry, T, L, TransportErrorCode::NO_ERROR);
+                }
+            }
+            ConnectionRequest::EndLocalAbandon(key) => {
+                // Acknowledgments of several copies can each queue the end.
+                let Some(mut entry) = edit.child::<PathEntry<T, L>, _>(&key) else {
+                    return;
+                };
+                entry.end::<LocalAbandon<T, L>, _>(&(), ());
+                end_entry_if_empty(&mut edit, &key);
             }
             ConnectionRequest::AddLinkPath { path, link, start } => {
                 add_link_path(&mut edit, path, link, start);
@@ -650,6 +742,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 ConnectionRequest::EndLogicalPath(_)
                 | ConnectionRequest::EndSendSide(_)
                 | ConnectionRequest::EndRetainedPath(_)
+                | ConnectionRequest::EndLocalAbandon(_)
                 | ConnectionRequest::EndEstablished
                 | ConnectionRequest::EndConnection => {
                     // Another shutdown request already ended the whole tree.
@@ -660,6 +753,9 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 }
                 ConnectionRequest::AddRetention { .. } => {
                     // Shutdown ended the logical path the retention was for.
+                }
+                ConnectionRequest::AbandonPath { .. } | ConnectionRequest::AnswerAbandon(_) => {
+                    // Shutdown ended every path: nothing more is sent.
                 }
                 ConnectionRequest::AddEstablished => {
                     panic!("cannot add an established layer after the connection ended")
@@ -676,6 +772,24 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
             }
             reason => panic!("unhandled undelivered reason for a connection request: {reason:?}"),
         }
+    }
+}
+
+// An entry ends once it keeps none of its children.
+fn end_entry_if_empty<T, L, P>(edit: &mut Edit<'_, Connection<T, L>, P>, key: &PathKey<L>)
+where
+    T: ConnectionChoices,
+    L: LogicalPathKeys + PartStarts<T, L> + 'static,
+    P: HandlerFor<Connection<T, L>, Connection<T, L>, ConnectionPriority>,
+{
+    let Some(mut entry) = edit.child::<PathEntry<T, L>, _>(key) else {
+        return;
+    };
+    if entry.child::<LogicalPath<T, L>, _>(&()).is_none()
+        && entry.child::<SendSide<T, L>, _>(&()).is_none()
+        && entry.child::<LocalAbandon<T, L>, _>(&()).is_none()
+    {
+        edit.end::<PathEntry<T, L>, _>(key, ());
     }
 }
 

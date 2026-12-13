@@ -191,7 +191,7 @@ where
                     retirement_pto(thresholds, peer, idle, estimate.into_iter())
                 });
                 let (settling, next) =
-                    next.next(|entries| abandoned_settling::<T, P, _>(entries, &key, pto));
+                    next.next(|mut entries| abandoned_settling::<T, P, _>(&mut entries, &key, pto));
                 let (settle, next) = next.next(
                     |list_pat![
                         table,
@@ -200,62 +200,49 @@ where
                         permissions,
                         requests,
                         clock,
-                        pending
+                        _
                     ]| {
                         let paths = table.negotiated_mut(frame.type_value())?;
-                        let keep_receiver = paths.has_receiver(&permissions.paths, key);
                         let action = paths.receive_abandon(&mut permissions.paths, &frame)?;
-                        // Without a receiver, the entry, if any, ends in this
-                        // batch: release the slot now, so that no later frame
-                        // can build the entry again.
-                        if action != Abandonment::Ignore && !keep_receiver && paths.release(key) {
-                            pending.defer();
+                        if action == Abandonment::Ignore {
+                            return Ok(None);
                         }
-                        if action != Abandonment::Ignore {
+                        let push = |request| {
+                            requests.push(NodeRequest::new(KeyAddress::here(), request));
+                        };
+                        if action == Abandonment::Respond {
                             PendingPeerIds::<T, P> {
                                 factory,
                                 admissions: permissions,
                             }
                             .cancel(&key);
+                            // Answer first, so that the entry stays with the
+                            // answer when its send side ends (§3.4).
+                            push(ConnectionRequest::AnswerAbandon(key));
                             // The path sends nothing more: its send side ends
                             // with the peer's connection IDs for it (§3.4).
-                            requests.push(NodeRequest::new(
-                                KeyAddress::here(),
-                                ConnectionRequest::EndSendSide(key),
-                            ));
-                            // A previous packet may have installed a peer strategy
-                            // without a receiver or local IDs to retain (§3.4).
-                            if keep_receiver {
-                                // The logical path keeps receiving for three
-                                // PTOs, or indefinitely past what the clock
-                                // represents (§3.4).
-                                requests.push(NodeRequest::new(
-                                    KeyAddress::here(),
-                                    ConnectionRequest::AddRetention {
-                                        path: key,
-                                        until: pto
-                                            .checked_mul(3)
-                                            .and_then(|by| clock.checked_add(packet.at(), by)),
-                                    },
-                                ));
-                            } else {
-                                requests.push(NodeRequest::new(
-                                    KeyAddress::here(),
-                                    ConnectionRequest::EndLogicalPath(key),
-                                ));
-                            }
-                            if let Some(next) = table.prepare(*confirmation, &mut permissions.paths)
-                            {
-                                requests.push(NodeRequest::new(
-                                    KeyAddress::here(),
-                                    ConnectionRequest::AddLogicalPath(next),
-                                ));
-                            }
+                            push(ConnectionRequest::EndSendSide(key));
                         }
-                        // An end past what the instant type represents is
-                        // none: the link path settles until now.
+                        // A logical path, if there is one, keeps receiving for
+                        // three PTOs, or indefinitely past what the clock
+                        // represents (§3.4). One already retained keeps its
+                        // retention.
+                        push(ConnectionRequest::AddRetention {
+                            path: key,
+                            until: pto
+                                .checked_mul(3)
+                                .and_then(|by| clock.checked_add(packet.at(), by)),
+                        });
+                        if action == Abandonment::Respond
+                            && let Some(next) = table.prepare(*confirmation, &mut permissions.paths)
+                        {
+                            push(ConnectionRequest::AddLogicalPath(next));
+                        }
+                        // Only a path that still had its send side changes its
+                        // link paths. An end past what the instant type
+                        // represents is none: the link path settles until now.
                         Ok(settling
-                            .filter(|_| action != Abandonment::Ignore && keep_receiver)
+                            .filter(|_| action == Abandonment::Respond)
                             .map(|by| clock.checked_add(packet.at(), by).unwrap_or(packet.at())))
                     },
                 );
@@ -263,8 +250,8 @@ where
                     // With its send side, the path loses its active link
                     // path and its candidates in the same change (§3.4).
                     Ok(Some(until)) => {
-                        let (candidates, next) = next.next(|entries| {
-                            settle_abandoned_links::<T, P, _>(entries, &key, until)
+                        let (candidates, next) = next.next(|mut entries| {
+                            settle_abandoned_links::<T, P, _>(&mut entries, &key, until)
                         });
                         next.next(|path_requests| {
                             for link in candidates {

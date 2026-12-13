@@ -95,7 +95,7 @@ pub(crate) fn checked_ack(
     let path = frame.path_id().get();
     paths.check_limit(path, frame.type_value())?;
     match paths.target(path) {
-        Target::Live(state) => Ok(Some(state.abandoned())),
+        Target::Live(_) => Ok(Some(false)),
         // A retained journal still checks the ACK, if there is one.
         Target::Held => Ok(Some(true)),
         Target::Ended => Ok(None),

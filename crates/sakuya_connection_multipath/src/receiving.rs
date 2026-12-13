@@ -52,7 +52,7 @@ use crate::{
     MultipathChoices,
     error::{ConnectionError, PathAckSnafu, PathNewConnectionIdSnafu, PathRetireConnectionIdSnafu},
     frames::{checked_ack, checked_disclosure, checked_retirement, unsent_ack},
-    paths::PathAdmissions,
+    paths::{PathAdmissions, Target},
     preparation::PathTableOf,
 };
 
@@ -105,16 +105,24 @@ where
     /// has to wait for the current loan to end.
     pub fn receive(self, frame: &PathNewConnectionIdFrame) -> Result<bool, ConnectionError> {
         let path = frame.path_id().get();
-        let (issued, next) = self
-            .steps
-            .next(|table| checked_disclosure(table.negotiated(frame.type_value())?, frame));
-        let Some(issued) = issued? else {
+        let (checked, next) = self.steps.next(|table| {
+            let paths = table.negotiated(frame.type_value())?;
+            Ok::<_, ConnectionError>((
+                checked_disclosure(paths, frame)?,
+                paths.target(path) == Target::Held,
+            ))
+        });
+        let (issued, held) = checked?;
+        let Some(issued) = issued else {
             return Ok(false);
         };
         let (installed, next) =
             next.next(|entries| receive_at_entry::<T, P, _>(entries, &path, issued));
         let (changed, next) = match installed.context(PathNewConnectionIdSnafu { path })? {
             Some(changed) => (changed, next.skip()),
+            // An abandoned path's entry is built for its answer later in this
+            // batch, without a send side: nothing installs the IDs (§3.4).
+            None if held => return Ok(false),
             None => {
                 let (result, next) =
                     next.next(|list_pat![factory, admissions, parameters, requests]| {

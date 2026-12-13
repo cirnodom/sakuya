@@ -2,6 +2,7 @@
 
 use crate::{
     MultipathChoices, Part,
+    abandonment::{LocalAbandonFrame, PathAbandonWritten},
     frames::control::{
         PathControlFrames, PathControlIntent, PathControlSource, PathControlSummary,
     },
@@ -11,7 +12,7 @@ use crate::{
 use core::marker::PhantomData;
 use nitori_driver::{
     capability::{BranchOwner, Contribute, DispatchBranch, EachRun},
-    need::{At, Defer, Deferring, Mut, Pos, Ref, View},
+    need::{At, Defer, Deferring, Members, Mut, Pos, Ref, Under, View},
     nitori_hetero::{List, list_pat},
     react::{Deferred, ReactionPoint},
 };
@@ -32,6 +33,7 @@ use sakuya_connection::{
             ExtensionWriterLoan,
             pending_driver::{DriverContents, GatherWriterContent},
         },
+        sending::send_path::ExtraMembers,
     },
     write::{ClassOfSource, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
@@ -77,9 +79,13 @@ impl<K: PacketKind> FrameSourcePart<K> for Part {
 }
 
 type Slot<'a, T, P> = List![
-    &'a mut PathTableOf<T>,
-    &'a mut LogicalPathAdmissions<P>,
-    Deferring<'a, PathLimitSent>,
+    List![
+        &'a mut PathTableOf<T>,
+        &'a mut LogicalPathAdmissions<P>,
+        Deferring<'a, PathLimitSent>,
+        Deferring<'a, PathAbandonWritten>,
+    ],
+    ExtraMembers<'a, LocalAbandonFrame>,
 ];
 
 /// Read the pending controls for the planner, including while the writer is borrowed.
@@ -90,7 +96,10 @@ impl<T, P> Contribute<DriverContents> for GatherPathControl<T, P>
 where
     T: Choices<Host: MultipathChoices>,
 {
-    type Needs = Ref<PathTableOf<T>>;
+    type Needs = List![
+        Ref<PathTableOf<T>>,
+        Under<HandshakeConfirmation, Ref<LocalAbandonFrame>>,
+    ];
 }
 
 impl<T, P, J> EachRun<DriverContents, DriverContent<J>> for GatherPathControl<T, P>
@@ -99,18 +108,38 @@ where
     P: PartPosition<Part> + SendIntentsOf<SendIntents = J>,
     J: Alternative<Intents, <P as PartPosition<Part>>::Index>,
 {
-    fn each_run<I: Pos>(table: View<'_, Self::Needs, I>, out: &mut DriverContent<J>) {
-        gather::<_, _, <P as PartPosition<Part>>::Index>(table, out);
+    fn each_run<I: Pos>(
+        list_pat![table, abandons]: View<'_, Self::Needs, I>,
+        out: &mut DriverContent<J>,
+    ) {
+        gather::<_, _, <P as PartPosition<Part>>::Index>(
+            table,
+            |f| {
+                for (_, abandon) in abandons.iter() {
+                    f(abandon);
+                }
+            },
+            out,
+        );
     }
 }
 
+// Each path entry's local abandonment may supply a pending PATH_ABANDON,
+// whichever path the datagram is for (RFC 10069 §3.4).
 fn gather<F: PathLimitPolicy, J: Alternative<Intents, Idx>, Idx>(
     table: &PathTable<F>,
+    abandons: impl FnOnce(&mut dyn FnMut(&LocalAbandonFrame)),
     out: &mut DriverContent<J>,
 ) {
     let PathTable::Negotiated { paths, .. } = table else {
         return;
     };
+    abandons(&mut |abandon| {
+        if let Some(frame) = abandon.pending() {
+            out.intents
+                .push(J::inject(Sum1::V0(PathControlIntent::Abandon(frame))));
+        }
+    });
     for frame in paths.pending_first_ids() {
         out.intents
             .push(J::inject(Sum1::V0(PathControlIntent::FirstIdBlocked(
@@ -134,7 +163,8 @@ where
     J: Alternative<Intents, <P as PartPosition<Part>>::Index>,
 {
     fn gather_writer_content(slot: &Slot<'_, T, P>, out: &mut DriverContent<J>) {
-        gather::<_, _, <P as PartPosition<Part>>::Index>(slot.0, out);
+        let list_pat![list_pat![table, _, _, _], abandons] = slot;
+        gather::<_, _, <P as PartPosition<Part>>::Index>(table, |f| abandons.for_each(f), out);
     }
 }
 
@@ -151,14 +181,20 @@ where
     T: Choices<Host: MultipathChoices>,
     P: LogicalPathKeys + 'static,
 {
-    type Needs = At<
-        HandshakeConfirmation,
-        List![
-            Mut<PathTableOf<T>>,
-            Mut<LogicalPathAdmissions<P>>,
-            Defer<PathLimitSent>,
-        ],
-    >;
+    // An `At` holding the `Under` would not lend beside the sender's
+    // exclusive borrows.
+    type Needs = List![
+        At<
+            HandshakeConfirmation,
+            List![
+                Mut<PathTableOf<T>>,
+                Mut<LogicalPathAdmissions<P>>,
+                Defer<PathLimitSent>,
+                Defer<PathAbandonWritten>,
+            ],
+        >,
+        Under<HandshakeConfirmation, List![Mut<LocalAbandonFrame>]>,
+    ];
 }
 
 impl<'slot, T, P, W, Position, Pub>
@@ -180,22 +216,25 @@ where
         item: FrameSourceItemsOf<'_, Part>,
         packet: PacketForFrameSource<'_, W, Position>,
     ) -> Supplied<W, ClassOfSource, Position> {
-        let list_pat![table, permissions, sent] = &mut *loan.slot;
+        let list_pat![list_pat![table, permissions, sent, written], abandons] = &mut *loan.slot;
         let PathTable::Negotiated { paths, .. } = &mut **table else {
             return packet.unchanged();
         };
         let intent = item.extract();
-        // PATH_ABANDON also requires a live target-stop loan. Never send
-        // one through the limit-only writer.
-        if matches!(intent, PathControlIntent::Abandon(_)) {
-            return packet.unchanged();
-        }
+        let sending = loan.sending;
+        let written = *written;
         let before = paths.local_limit();
         let supplied = packet.supply::<_, (<P as PartPosition<Part>>::Index, In<0>)>(
             &mut PathControlSource {
                 paths,
                 admissions: &mut permissions.paths,
-                stop: |_| unreachable!("a limit frame cannot abandon a path"),
+                abandons: abandons.reborrow(),
+                // The datagram carrying the frame is the abandoned path's
+                // last (RFC 10069 §3.4); its send side ends after this loan.
+                stop: |path: PathId| {
+                    sending.end(&path);
+                    written.defer();
+                },
             },
             intent,
         );
@@ -229,7 +268,7 @@ mod tests {
         let mut out = DriverContent::<Sum1<Intents>>::new();
         let read = |table: &PathTable<OnePathAtATime>, out: &mut DriverContent<Sum1<Intents>>| {
             out.clear();
-            gather::<_, _, In<0>>(table, out);
+            gather::<_, _, In<0>>(table, |_| {}, out);
         };
         read(&table, &mut out);
         assert!(out.intents.is_empty());

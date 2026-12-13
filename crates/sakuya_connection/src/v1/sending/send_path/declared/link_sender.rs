@@ -31,9 +31,11 @@ macro_rules! __v1_link_sender {
     (@collect_writers $gen:tt $writers:tt; [$($owner:tt)+] [empty] $($rest:tt)*) => {
         $crate::__v1_link_sender! { @collect_writers $gen $writers; $($rest)* }
     };
-    (@collect_writers $gen:tt [$($writers:tt)*]; [$($owner:tt)+] [write $need:ty] $($rest:tt)*) => {
+    // A writer need stays tokens, not a `ty` fragment: `#[export_needs]`
+    // recognizes a list of needs only by its literal `List!`.
+    (@collect_writers $gen:tt [$($writers:tt)*]; [$($owner:tt)+] [write $($need:tt)+] $($rest:tt)*) => {
         $crate::__v1_link_sender! {
-            @collect_writers $gen [$($writers)* [[$($owner)+] [$need]]]; $($rest)*
+            @collect_writers $gen [$($writers)* [[$($owner)+] [$($need)+]]]; $($rest)*
         }
     };
     (
@@ -72,9 +74,9 @@ macro_rules! __v1_link_sender {
     ] { $($rest:tt)* }) => {
         ::core::compile_error!("__v1_link_sender!: at most 14 extension writers are supported");
     };
-    (@with_extra_need [$([$owner:tt [$need:ty]])+] { $($rest:tt)* }) => {
+    (@with_extra_need [$([$owner:tt [$($need:tt)+]])+] { $($rest:tt)* }) => {
         $crate::__v1_link_sender! {
-            @head [$($rest)* extra_need [List![$($need),*]];] [$(($need))+] $(($need))+
+            @head [$($rest)* extra_need [List![$($($need)+),*]];] [$(($($need)+))+] $(($($need)+))+
         }
     };
     // Strip groups of seven to match `List!` segment widths and assign `In`/`Next` indices.
@@ -166,7 +168,7 @@ macro_rules! __v1_link_sender {
             @pair_before [$($out)* [empty [$part]]] $indices [$($($rest)*)?] $cont
         }
     };
-    (@pair_before [$($out:tt)*] [$idx:tt $($indices:tt)*] [[$($owner:tt)+] [$part:ty] [write $need:ty] $(, $($rest:tt)*)?] $cont:tt) => {
+    (@pair_before [$($out:tt)*] [$idx:tt $($indices:tt)*] [[$($owner:tt)+] [$part:ty] [write $($need:tt)+] $(, $($rest:tt)*)?] $cont:tt) => {
         $crate::__v1_link_sender! {
             @pair_before [$($out)* [write [$($owner)+] $idx]] [$($indices)*] [$($($rest)*)?] $cont
         }
@@ -202,7 +204,7 @@ macro_rules! __v1_link_sender {
             @pair_after [$($out)* [empty [$part]]] $indices [$($($rest)*)?] $cont
         }
     };
-    (@pair_after [$($out:tt)*] [$idx:tt $($indices:tt)*] [[$($owner:tt)+] [$part:ty] [write $need:ty] $(, $($rest:tt)*)?] $cont:tt) => {
+    (@pair_after [$($out:tt)*] [$idx:tt $($indices:tt)*] [[$($owner:tt)+] [$part:ty] [write $($need:tt)+] $(, $($rest:tt)*)?] $cont:tt) => {
         $crate::__v1_link_sender! {
             @pair_after [$($out)* [write [$($owner)+] $idx]] [$($indices)*] [$($($rest)*)?] $cont
         }
@@ -388,7 +390,7 @@ macro_rules! __v1_link_sender {
         #[doc(hidden)]
         pub struct Gather<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> Choices>);
     };
-    (@check_extra_writers [[$($g_decl_trail:tt)*]] [$q:ty] [$([[$($owner:tt)+] [$need:ty]])+]) => {
+    (@check_extra_writers [[$($g_decl_trail:tt)*]] [$q:ty] [$([[$($owner:tt)+] [$($need:tt)+]])+]) => {
         const _: () = {
             #[allow(dead_code)]
             fn check_writer_needs<W, N>()
@@ -402,7 +404,7 @@ macro_rules! __v1_link_sender {
             #[allow(dead_code)]
             fn __check_writers<$($g_decl_trail)*>() {
                 $(
-                    check_writer_needs::<ContributionOf<$($owner)+, FrameWriters, $q>, $need>();
+                    check_writer_needs::<ContributionOf<$($owner)+, FrameWriters, $q>, $($need)+>();
                 )+
             }
         };

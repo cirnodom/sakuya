@@ -2,6 +2,9 @@
 
 use crate::{
     MultipathChoices, Part,
+    abandonment::{
+        LocalAbandonFrame, PathAbandonWritten, SettleWrittenAbandon, WakeAbandonWriters,
+    },
     dispatch::ReceiveMultipath,
     feedback::ReturnPathControl,
     negotiation::{ConfigurePathOffer, NegotiatePaths},
@@ -93,12 +96,13 @@ nitori_driver::part! {
             Contribution<FrameReceivers, ReceiveMultipath<T, P, A>>,
             Contribution<DriverContents, GatherPathControl<T, P>>,
             Contribution<FrameWriters, WritePathControl<T, P>>,
-            Contribution<FrameFeedback, ReturnPathControl<T>>,
+            Contribution<FrameFeedback, ReturnPathControl<T, P>>,
             Contribution<LocalParameterWriters, WritePartParameters<sakuya_connection_multipath::Part>>,
             Contribution<LocalParameterResumers, ResumePartParameters<sakuya_connection_multipath::Part, UseConfiguredParameters>>,
         ];
         components [
             kind::PathEntry<T, P>: [PathSlot],
+            kind::LocalAbandon<T, P>: [LocalAbandonFrame],
         ];
         constructors [
             kind::Connection<T, P>: [
@@ -115,6 +119,10 @@ nitori_driver::part! {
                 HandshakeConfirmed => PrepareConfirmedPaths<T, P, HandshakeConfirmed>,
                 PathLimitSent => PrepareConfirmedPaths<T, P, PathLimitSent>,
                 PathControlPending => WakeLinkPlanners<T, P, PathControlPending, HandshakeConfirmation>,
+                PathAbandonWritten => SettleWrittenAbandon<T, P>,
+            ],
+            kind::LocalAbandon<T, P>: [
+                NodeStarted<kind::LocalAbandon<T, P>> => WakeAbandonWriters<T, P>,
             ],
             kind::LogicalPath<T, P>: [
                 NodeStarted<kind::LogicalPath<T, P>> => PrepareNextPath<T, P>,
@@ -134,11 +142,15 @@ macro_rules! __multipath_part_entry {
         $($next)+! { $($state)* [ext {
             use $crate::driver_declarations::*;
         } [MultipathDriverPart<Choices, Protocol, AckCapability>]
-          [write At<HandshakeConfirmation, List![
-              Mut<PathTableOf<Choices>>,
-              Mut<LogicalPathAdmissions<Protocol>>,
-              Defer<PathLimitSent>,
-          ]>]
+          [write List![
+              At<HandshakeConfirmation, List![
+                  Mut<PathTableOf<Choices>>,
+                  Mut<LogicalPathAdmissions<Protocol>>,
+                  Defer<PathLimitSent>,
+                  Defer<PathAbandonWritten>,
+              ]>,
+              Under<HandshakeConfirmation, List![Mut<LocalAbandonFrame>]>,
+          ]]
           [[RetainedPathControl<Choices, Protocol>]]] }
     };
 }

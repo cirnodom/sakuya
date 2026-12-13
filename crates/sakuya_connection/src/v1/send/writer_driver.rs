@@ -1,7 +1,7 @@
 //! Version 1's contribution to writing planned frames.
 
 use crate::v1::connection_ids::PathLocalIdsOf;
-use core::marker::PhantomData;
+use core::{any::Any, cell::Cell, marker::PhantomData};
 
 use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
 use nitori_crypto::Random;
@@ -71,11 +71,45 @@ use super::{PendingProbePings, RetireConnectionIdSummary, SendTypes};
 /// The v1 frame writer for one planned item at a time.
 struct WriteV1Frames<T, P>(PhantomData<fn() -> (T, P)>);
 
+/// The path whose datagrams a writer fills, and whether a frame written
+/// for it has ended its sending: the datagram being filled is then the
+/// last one this loan fills for the path.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SendingPath<'a> {
+    path: &'a dyn Any,
+    ended: &'a Cell<bool>,
+}
+
+impl<'a> SendingPath<'a> {
+    /// The path key of the datagrams, and the flag the sender reads after
+    /// each datagram.
+    pub fn new(path: &'a dyn Any, ended: &'a Cell<bool>) -> Self {
+        Self { path, ended }
+    }
+
+    /// A written frame ends the sending of the path kept under `path`.
+    /// Only the path being filled stops; another path is not this loan's.
+    pub fn end<K: PartialEq + 'static>(&self, path: &K) {
+        debug_assert!(self.path.is::<K>(), "the writer names paths by their keys");
+        if self.path.downcast_ref::<K>() == Some(path) {
+            self.ended.set(true);
+        }
+    }
+
+    /// Whether a written frame has ended the sending of the path.
+    pub fn ended(&self) -> bool {
+        self.ended.get()
+    }
+}
+
 /// The extension's borrowed writer slot and shared send-strategy publisher.
 #[doc(hidden)]
 pub struct ExtensionWriterLoan<'a, Pub, Slot> {
     pub slot: &'a mut Slot,
     pub publisher: &'a mut SendStrategyPublisher<Pub>,
+    /// The path of the datagram being filled.
+    pub sending: SendingPath<'a>,
 }
 
 /// Dispatches an extension's frame writer from its slot in [`V1FrameWriterLoan::extension`].
@@ -126,6 +160,7 @@ where
         let mut extension_loan = ExtensionWriterLoan {
             slot: loan.extension.at_mut(),
             publisher: loan.publisher,
+            sending: loan.sending,
         };
         B::run(&mut extension_loan, item, packet)
     }
@@ -157,6 +192,8 @@ where
     pub own: &'a mut <T::Side as Side>::Own,
     pub tokens: &'a mut <T::Side as StateSide>::NewTokens,
     pub extension: E,
+    /// The path of the datagram being filled.
+    pub sending: SendingPath<'a>,
 }
 
 type V1WriterPosition = List![TreePosition<Optional, EmptyPos>];

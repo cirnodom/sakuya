@@ -35,6 +35,7 @@ use sakuya_wire_v1::{
     transport_parameters::TransportParameterSpace,
 };
 
+mod abandonment;
 pub mod blocked;
 mod dispatch;
 mod driver_part;
@@ -44,6 +45,11 @@ mod sending;
 /// Native declarations contributed by the multipath extension.
 #[doc(hidden)]
 pub mod driver_declarations {
+    #[nitori_driver::reexport_declarations(Build, Component)]
+    pub use crate::abandonment::LocalAbandonFrame;
+    pub use crate::abandonment::PathAbandonWritten;
+    #[nitori_driver::reexport_declarations(Reaction)]
+    pub use crate::abandonment::{SettleWrittenAbandon, WakeAbandonWriters};
     #[nitori_driver::reexport_declarations(Contribute)]
     pub use crate::dispatch::ReceiveMultipath;
     #[nitori_driver::reexport_declarations(part)]

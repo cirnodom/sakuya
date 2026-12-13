@@ -1,0 +1,459 @@
+//! This endpoint's PATH_ABANDON, one per abandoned path, kept on the path
+//! entry's local abandonment from the decision to abandon the path until
+//! the packet carrying it is acknowledged (RFC 10069 §§3.4, 4.2).
+//!
+//! The frame can travel on any path that still sends. Once written, the
+//! abandoned path sends nothing more: the datagram that carries the frame
+//! on the path itself is the last one its sender fills, and the path's
+//! send side ends after the write, its active link path settling and its
+//! candidates ending.
+
+use alloc::vec::Vec;
+use core::marker::PhantomData;
+use nitori_driver::{
+    component::{ArgsOf, Build, Component, Part as DriverPart, PartList},
+    id::Numbered,
+    need::{
+        At, Clock, Defer, EachChild, Fire, Members, Mut, OwnKey, Pos, Ref, Requests,
+        SequentialNeeds, Under, View,
+    },
+    nitori_hetero::{List, list_pat},
+    react::{Deferred, NodeStarted, Reaction, ReactionPoint},
+    request::NodeRequest,
+    structure::KeyAddress,
+};
+use sakuya_connection::{
+    clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    kind::{self, ConnectionRequest, LogicalPathAdmissions, LogicalPathRequest, PathEntryKey},
+    role::{LinkPathRole, LinkPathRoleChanged},
+    share::LogicalPathKeys,
+    start::PartStarts,
+    v1::{
+        Choices,
+        close::roles_driver::close_rtt_estimate,
+        confirmation::HandshakeConfirmation,
+        connection_ids::{ConnectionIdsOf, receive_driver::retirement_pto},
+        driver_declarations::{
+            IdleTimeout, PacketNumbers, RecoveryPeerLimits, RecoveryRtt, RecoveryThresholds, RttOf,
+        },
+        migration::{
+            MigrationPolicy,
+            rules::{
+                ConnectionMigrationOf,
+                native::{abandoned_settling, settle_abandoned_links},
+            },
+        },
+        sending::send_path::ExtraMembers,
+        state_choices::MigrationPolicyOf,
+    },
+};
+use sakuya_var_int::VarIntField;
+use sakuya_wire_multipath::{frame::path_abandon::PathAbandonFrame, path_id::PathId};
+use sakuya_wire_v1::transport_error::TransportErrorCode;
+
+use crate::{
+    MultipathChoices, paths::PathAdmissions, preparation::PathTableOf, sending::PathControlPending,
+};
+
+/// This side's end of the links of the choices `T`.
+type LocalOf<T> = <<T as ConnectionChoices>::Link as sakuya_link::Link>::Local;
+/// The peer's end of the links of the choices `T`.
+type PeerOf<T> = <<T as ConnectionChoices>::Link as sakuya_link::Link>::Peer;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Transmission {
+    /// Awaiting its first transmission, or a repeat after loss.
+    Pending,
+    InFlight,
+    /// The local abandonment ends with the current batch.
+    Acknowledged,
+}
+
+/// The PATH_ABANDON of a path entry's local abandonment, with what its
+/// repetition after loss needs: the path, the error code and whether the
+/// frame is pending or in flight.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct LocalAbandonFrame {
+    path: PathId,
+    error: TransportErrorCode,
+    transmission: Transmission,
+}
+
+mod number {
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct LocalAbandonFrame;
+}
+
+impl Numbered for LocalAbandonFrame {
+    type Number = <number::LocalAbandonFrame as Numbered>::Number;
+}
+
+impl LocalAbandonFrame {
+    /// A frame not sent yet.
+    pub fn new(path: PathId, error: TransportErrorCode) -> Self {
+        Self {
+            path,
+            error,
+            transmission: Transmission::Pending,
+        }
+    }
+
+    /// The abandoned path.
+    pub fn path(&self) -> PathId {
+        self.path
+    }
+
+    /// The frame, while it awaits its first transmission or a repeat
+    /// after loss.
+    pub fn pending(&self) -> Option<PathAbandonFrame> {
+        (self.transmission == Transmission::Pending).then(|| {
+            PathAbandonFrame::new(
+                VarIntField::shortest(self.path),
+                VarIntField::shortest(self.error),
+            )
+        })
+    }
+
+    /// Whether the frame has been written and is neither lost nor
+    /// acknowledged since.
+    pub fn in_flight(&self) -> bool {
+        self.transmission == Transmission::InFlight
+    }
+
+    // A stale plan can name a frame already written or acknowledged.
+    fn due(&self, frame: &PathAbandonFrame) -> bool {
+        self.transmission == Transmission::Pending
+            && self.path == frame.path_id().get()
+            && self.error == frame.error_code().get()
+    }
+
+    /// Repeat a lost frame with its original error code. Return whether it
+    /// is pending again.
+    pub fn lost(&mut self) -> bool {
+        if self.transmission != Transmission::InFlight {
+            return false;
+        }
+        self.transmission = Transmission::Pending;
+        true
+    }
+
+    /// Acknowledgment of any copy settles the frame. Return whether the
+    /// local abandonment must end now.
+    pub fn delivered(&mut self) -> bool {
+        core::mem::replace(&mut self.transmission, Transmission::Acknowledged)
+            != Transmission::Acknowledged
+    }
+}
+
+/// The local abandonments a frame writer or its feedback reaches.
+#[doc(hidden)]
+pub trait AbandonFrames {
+    /// Visit each local abandonment, exclusive.
+    fn each_mut(&mut self, f: &mut dyn FnMut(&mut LocalAbandonFrame));
+
+    /// Whether the planned frame is still due for its path.
+    fn due(&mut self, frame: &PathAbandonFrame) -> bool {
+        let mut due = false;
+        self.each_mut(&mut |record| due |= record.due(frame));
+        due
+    }
+
+    /// The frame was written: it is in flight.
+    fn wrote(&mut self, frame: &PathAbandonFrame) {
+        self.each_mut(&mut |record| {
+            if record.due(frame) {
+                record.transmission = Transmission::InFlight;
+            }
+        });
+    }
+
+    /// See [`LocalAbandonFrame::delivered`].
+    fn delivered(&mut self, path: PathId) -> bool {
+        let mut ended = false;
+        self.each_mut(&mut |record| {
+            if record.path == path {
+                ended |= record.delivered();
+            }
+        });
+        ended
+    }
+
+    /// See [`LocalAbandonFrame::lost`].
+    fn lost(&mut self, path: PathId) -> bool {
+        let mut pending = false;
+        self.each_mut(&mut |record| {
+            if record.path == path {
+                pending |= record.lost();
+            }
+        });
+        pending
+    }
+}
+
+impl AbandonFrames for ExtraMembers<'_, LocalAbandonFrame> {
+    fn each_mut(&mut self, f: &mut dyn FnMut(&mut LocalAbandonFrame)) {
+        self.for_each_mut(f);
+    }
+}
+
+impl AbandonFrames for [LocalAbandonFrame] {
+    fn each_mut(&mut self, f: &mut dyn FnMut(&mut LocalAbandonFrame)) {
+        self.iter_mut().for_each(f);
+    }
+}
+
+impl<A: AbandonFrames + ?Sized> AbandonFrames for &mut A {
+    fn each_mut(&mut self, f: &mut dyn FnMut(&mut LocalAbandonFrame)) {
+        (**self).each_mut(f);
+    }
+}
+
+/// The local abandonments a feedback loan reaches, by path entry.
+pub(crate) struct AbandonMembers<'m, M>(pub(crate) &'m mut M);
+
+impl<'t, M: Members<&'t mut LocalAbandonFrame>> AbandonFrames for AbandonMembers<'_, M> {
+    fn each_mut(&mut self, f: &mut dyn FnMut(&mut LocalAbandonFrame)) {
+        for (_, record) in self.0.iter_mut() {
+            f(record);
+        }
+    }
+}
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, O, L> Build<O, L, kind::LocalAbandon<T, P>> for LocalAbandonFrame
+where
+    T: Choices<Host: MultipathChoices>,
+    P: LogicalPathKeys<Key = PathId> + 'static,
+    O: DriverPart<L>,
+    L: PartList<L>,
+{
+    type BuildNeeds = Ref<PathEntryKey<P>>;
+
+    fn build<I: Pos>(
+        error: &mut TransportErrorCode,
+        _: &O::Args,
+        _: &ArgsOf<L>,
+        key: View<'_, Self::BuildNeeds, I>,
+    ) -> Self {
+        Self::new(key.0, *error)
+    }
+}
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, O, L> Component<O, L, kind::LocalAbandon<T, P>> for LocalAbandonFrame
+where
+    T: Choices<Host: MultipathChoices>,
+    P: LogicalPathKeys<Key = PathId> + 'static,
+    O: DriverPart<L>,
+    L: PartList<L>,
+{
+}
+
+/// Wake the senders for a new local abandonment's frame.
+#[doc(hidden)]
+pub struct WakeAbandonWriters<T, P>(PhantomData<fn() -> (T, P)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P> Reaction<NodeStarted<kind::LocalAbandon<T, P>>> for WakeAbandonWriters<T, P>
+where
+    T: Choices<Host: MultipathChoices>,
+    P: LogicalPathKeys<Key = PathId> + 'static,
+{
+    type Needs = At<HandshakeConfirmation, Defer<PathControlPending>>;
+
+    fn run<I: Pos>(pending: View<'_, Self::Needs, I>, (): ()) {
+        pending.defer();
+    }
+}
+
+/// A PATH_ABANDON was written: the path it abandons, if it still has a
+/// send side, ends it after this loan.
+#[derive(nitori_driver::id::Numbered)]
+pub struct PathAbandonWritten;
+
+impl ReactionPoint for PathAbandonWritten {
+    type Payload<'a> = ();
+    type Timing = Deferred;
+}
+
+type SettleTypes<T, P> = fn() -> (T, P);
+
+/// End the send side of each path whose PATH_ABANDON is in flight: its
+/// active link path settles, its candidates end (RFC 10069 §3.4).
+#[doc(hidden)]
+pub struct SettleWrittenAbandon<T, P>(PhantomData<SettleTypes<T, P>>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P> Reaction<PathAbandonWritten> for SettleWrittenAbandon<T, P>
+where
+    T: Choices<Host: MultipathChoices, Clock: 'static>,
+    P: LogicalPathKeys<Key = PathId, Admission = PathAdmissions> + PartStarts<T, P> + 'static,
+    MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
+{
+    // The tree projection reads need types as spelled: no aliases.
+    type Needs = SequentialNeeds<
+        List![
+            EachChild<HandshakeConfirmation, PathEntryKey<P>, List![
+                Ref<PathEntryKey<P>>,
+                Under<PathEntryKey<P>, Ref<LocalAbandonFrame>>,
+                Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
+            ]>,
+            EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<
+                PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
+                    List![
+                        Ref<PathEntryKey<P>>,
+                        Ref<LinkPathRole<InstantOf<T>>>,
+                        Under<LinkPathRole<InstantOf<T>>, Ref<RecoveryRtt<RttOf<T, P>>>>,
+                    ]
+                >
+            >>,
+            List![
+                Ref<RecoveryThresholds>,
+                Ref<RecoveryPeerLimits>,
+                Ref<IdleTimeout<InstantOf<T>>>,
+            ],
+            EachChild<HandshakeConfirmation, PathEntryKey<P>,
+                Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>,
+            >,
+            List![
+                Clock<<T as ConnectionChoices>::Clock>,
+                Mut<PathTableOf<T>>,
+                Ref<HandshakeConfirmation>,
+                Mut<LogicalPathAdmissions<P>>,
+                Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
+            ],
+            EachChild<HandshakeConfirmation, PathEntryKey<P>, SequentialNeeds<List![
+                Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
+                EachChild<PathEntryKey<P>, PacketNumbers, SequentialNeeds<List![
+                    EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
+                        List![OwnKey<LinkIdOf<T>>, Mut<LinkPathRole<InstantOf<T>>>],
+                        Fire<LinkPathRoleChanged>,
+                    ]>>,
+                ]>>,
+            ]>>,
+            Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
+        ],
+    >;
+
+    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, (): ()) {
+        let (written, next) = steps.next(|mut entries| {
+            let mut written = Vec::new();
+            entries.for_each_mut(|_, list_pat![entry, records, sides]| {
+                if !sides.is_empty() && records.iter().any(|(_, record)| record.in_flight()) {
+                    written.push(entry.0);
+                }
+            });
+            written
+        });
+        if written.is_empty() {
+            return;
+        }
+        // Use the active link on the path; without one, the default.
+        let (estimates, next) = next.next(|mut paths| {
+            let mut estimates = Vec::from_iter(written.iter().map(|&key| (key, None)));
+            paths.for_each_mut(|_, mut children| {
+                children.for_each_mut(|_, mut links| {
+                    links.for_each_mut(|_, list_pat![entry, role, rtts]| {
+                        if !matches!(role, LinkPathRole::Active) {
+                            return;
+                        }
+                        for (key, estimate) in &mut estimates {
+                            if entry.0 == *key {
+                                *estimate =
+                                    rtts.iter().next().map(|(_, rtt)| close_rtt_estimate(rtt));
+                            }
+                        }
+                    });
+                })
+            });
+            estimates
+        });
+        let (ptos, next) = next.next(|list_pat![thresholds, peer, idle]| {
+            Vec::from_iter(estimates.into_iter().map(|(key, estimate)| {
+                (
+                    key,
+                    retirement_pto(thresholds, peer, idle, estimate.into_iter()),
+                )
+            }))
+        });
+        let (settling, next) =
+            next.next(|mut entries| {
+                Vec::from_iter(ptos.into_iter().map(|(key, pto)| {
+                    (key, abandoned_settling::<T, P, _>(&mut entries, &key, pto))
+                }))
+            });
+        let (until, next) = next.next(
+            |list_pat![clock, table, confirmation, permissions, requests]| {
+                let now = clock.now();
+                for &key in &written {
+                    requests.push(NodeRequest::new(
+                        KeyAddress::here(),
+                        ConnectionRequest::EndSendSide(key),
+                    ));
+                }
+                // The write may have revoked a queued preparation.
+                if let Some(next) = table.prepare(*confirmation, &mut permissions.paths) {
+                    requests.push(NodeRequest::new(
+                        KeyAddress::here(),
+                        ConnectionRequest::AddLogicalPath(next),
+                    ));
+                }
+                // An end past what the instant type represents is none: the
+                // link path settles until now.
+                Vec::from_iter(settling.into_iter().filter_map(|(key, settling)| {
+                    settling.map(|by| (key, clock.checked_add(now, by).unwrap_or(now)))
+                }))
+            },
+        );
+        let (candidates, next) = next.next(|mut entries| {
+            Vec::from_iter(until.into_iter().flat_map(|(key, until)| {
+                settle_abandoned_links::<T, P, _>(&mut entries, &key, until)
+                    .into_iter()
+                    .map(move |link| (key, link))
+            }))
+        });
+        next.next(|path_requests| {
+            for (key, link) in candidates {
+                path_requests.push(NodeRequest::new(
+                    kind::LogicalPath::<T, P>::at(key),
+                    LogicalPathRequest::EndLinkPath(link),
+                ));
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
+
+    #[test]
+    fn a_lost_frame_repeats_its_reason_until_any_copy_is_acknowledged() {
+        let path = PathId::new(1);
+        let mut abandons = [LocalAbandonFrame::new(path, APPLICATION_ABANDON_PATH)];
+        let frame = abandons[0].pending().unwrap();
+        assert_eq!(frame.error_code().get(), APPLICATION_ABANDON_PATH);
+        let abandons = &mut abandons[..];
+        let other = PathAbandonFrame::new(
+            VarIntField::shortest(path),
+            VarIntField::shortest(TransportErrorCode::NO_ERROR),
+        );
+        assert!(!abandons.due(&other));
+        assert!(abandons.due(&frame));
+        abandons.wrote(&frame);
+        assert!(abandons[0].in_flight() && abandons[0].pending().is_none());
+        assert!(!abandons.due(&frame));
+        assert!(!abandons.lost(PathId::ZERO));
+        assert!(abandons.lost(path));
+        assert!(!abandons.lost(path));
+        assert_eq!(abandons[0].pending(), Some(frame));
+        abandons.wrote(&frame);
+        assert!(abandons.delivered(path));
+        // A late loss or acknowledgment of another copy changes nothing.
+        assert!(!abandons.lost(path));
+        assert!(!abandons.delivered(path));
+        assert!(abandons[0].pending().is_none() && !abandons[0].in_flight());
+    }
+}

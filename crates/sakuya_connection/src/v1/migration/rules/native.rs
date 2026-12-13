@@ -79,7 +79,7 @@ pub type AbandonedPathLinks<T, P> = SequentialNeeds<
 /// before, and its link paths changed then.
 #[doc(hidden)]
 pub fn abandoned_settling<T, P, I>(
-    mut entries: Scope<'_, AbandonedPathMigration<T, P>, I>,
+    entries: &mut Scope<'_, AbandonedPathMigration<T, P>, I>,
     target: &PathKey<P>,
     pto: Duration,
 ) -> Option<Duration>
@@ -108,7 +108,7 @@ where
 /// keeps its role. Returns the candidates, which the caller ends.
 #[doc(hidden)]
 pub fn settle_abandoned_links<T, P, I>(
-    mut entries: Scope<'_, AbandonedPathLinks<T, P>, I>,
+    entries: &mut Scope<'_, AbandonedPathLinks<T, P>, I>,
     target: &PathKey<P>,
     until: InstantOf<T>,
 ) -> Vec<LinkIdOf<T>>

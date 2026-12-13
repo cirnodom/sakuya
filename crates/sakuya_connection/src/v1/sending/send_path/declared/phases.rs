@@ -1,6 +1,7 @@
 //! Consume the short loans in the native sender's order.
 
 use core::{
+    cell::Cell,
     num::NonZeroUsize,
     task::{Context, Poll, Waker},
 };
@@ -58,7 +59,7 @@ use crate::{
             feedback_driver::AdditionalRetainedFeedback,
         },
         send::{
-            SendTypes, V1FrameWriterLoan,
+            SendTypes, SendingPath, V1FrameWriterLoan,
             pending_driver::{GatherV1Content, GatherWithWriters},
         },
         send_planning::{
@@ -263,6 +264,7 @@ with_send_path_pos! {
                 key == path && link != &over && ecn.marked_outstanding() > 0
             });
             let mut extension = Extra::extract_extra(extension);
+            let ended = Cell::new(false);
             with_send_recovery::<T, P, _>(factory, members, |recovery| {
                 let entry = entries
                     .get_mut(&over)
@@ -286,6 +288,7 @@ with_send_path_pos! {
                         own,
                         tokens,
                         extension: Extra::reborrow_loan(&mut extension),
+                        sending: SendingPath::new(path, &ended),
                     },
                     close,
                     over: over.clone(),
@@ -819,6 +822,9 @@ with_send_path_pos! {
             };
             let mut overheads = room.overheads;
             let mut shortest = room.shortest;
+            // A writer can end the path's sending with the frame it writes
+            // (RFC 10069 §3.4): no later datagram of this loan follows.
+            let ended = Cell::new(false);
             with_send_recovery::<T, P, _>(factory, members, |mut recovery| loop {
                 let room = DatagramRoom {
                     link: &conditions.link,
@@ -849,6 +855,7 @@ with_send_path_pos! {
                     own: &mut *own,
                     tokens: &mut *tokens,
                     extension: Extra::reborrow_loan(&mut extension),
+                    sending: SendingPath::new(path, &ended),
                 };
                 let planned = {
                     let list_pat![journals, acks, _, _, _] = &writer.ack;
@@ -963,7 +970,10 @@ with_send_path_pos! {
                 );
                 // Past this point the loan ends with the datagram, and the
                 // outer loop goes on from the same state.
-                let stop = !remainder.is_empty() || batch.len() == *previous || batch.is_full();
+                let stop = ended.get()
+                    || !remainder.is_empty()
+                    || batch.len() == *previous
+                    || batch.is_full();
                 let done = move || Poll::Ready(PlannedDatagram::Fill(Some(remainder)));
                 if stop {
                     return done();

@@ -224,11 +224,9 @@ fn blocked_reports_are_checked_against_the_target_and_do_not_raise_limits() {
         Err(ConnectionError::BlockedSequenceExceeded { .. })
     ));
     assert!(paths.sent_abandon(&mut PathAdmissions::default(), path));
-    assert!(
-        !paths
-            .receive_path_cids_blocked(&blocked(1, 9), |_| unreachable!())
-            .unwrap()
-    );
+    // The entry, without its send side, ignores the hint.
+    assert_eq!(paths.target(path), Target::Held);
+    assert!(!paths.retired(path));
     assert_eq!(prepare(&mut paths), None);
 }
 
@@ -275,22 +273,19 @@ fn unanswered_abandonment_holds_the_slot_until_the_entry_ends_once() {
     assert!(paths.sent_abandon(&mut PathAdmissions::default(), path));
     assert!(!paths.sent_abandon(&mut PathAdmissions::default(), path));
     assert!(!paths.validated(path));
-    assert_eq!(paths.state(path), Some(State::AwaitingPeer));
-    assert!(paths.has_open_path());
-    assert_eq!(
-        paths
-            .receive_abandon(&mut PathAdmissions::default(), &abandon(1))
-            .unwrap(),
-        Abandonment::Answered
-    );
     assert_eq!(paths.state(path), None);
-    assert!(!paths.retired(path));
-    assert_eq!(
-        paths
-            .receive_abandon(&mut PathAdmissions::default(), &abandon(1))
-            .unwrap(),
-        Abandonment::Ignore
-    );
+    assert!(paths.has_open_path());
+    // The tree tells an answer from a repeated abandonment.
+    for _ in 0..2 {
+        assert_eq!(
+            paths
+                .receive_abandon(&mut PathAdmissions::default(), &abandon(1))
+                .unwrap(),
+            Abandonment::Answered
+        );
+        assert_eq!(paths.state(path), None);
+        assert!(!paths.retired(path));
+    }
     assert!(paths.release(path));
     assert!(!paths.release(path));
     assert!(paths.retired(path));
@@ -582,35 +577,7 @@ fn the_running_factory_sees_only_advertised_limits_and_cannot_exceed_them() {
 }
 
 #[test]
-fn losing_a_local_abandon_repeats_its_reason_without_restarting_closure() {
-    use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
-    let mut paths = table(1, 1);
-    let mut admissions = PathAdmissions::default();
-    let path = prepare(&mut paths).unwrap();
-    assert!(paths.request_abandon(path, APPLICATION_ABANDON_PATH));
-    assert!(!paths.request_abandon(path, TransportErrorCode::NO_ERROR));
-    let frame = paths.pending_abandonments().next().unwrap();
-    assert_eq!(frame.error_code().get(), APPLICATION_ABANDON_PATH);
-    assert!(paths.wrote_abandon(&mut admissions, &frame));
-    assert_eq!(paths.state(path), Some(State::AwaitingPeer));
-    assert_eq!(paths.pending_abandonments().count(), 0);
-    paths.lost_abandon(path);
-    assert_eq!(paths.pending_abandonments().collect::<Vec<_>>(), [frame]);
-    assert!(!paths.wrote_abandon(&mut admissions, &frame));
-    paths.delivered_abandon(path);
-    paths.lost_abandon(path);
-    assert_eq!(paths.pending_abandonments().count(), 0);
-    // A transport ACK alone never releases local IDs.
-    assert_eq!(paths.state(path), Some(State::AwaitingPeer));
-    assert_eq!(
-        paths.receive_abandon(&mut admissions, &abandon(1)).unwrap(),
-        Abandonment::Answered
-    );
-    assert_eq!(paths.pending_abandonments().count(), 0);
-}
-
-#[test]
-fn an_unused_path_still_owes_one_reply_without_a_receiver() {
+fn an_unused_path_answered_once_holds_no_slot() {
     let mut paths = table(1, 0);
     let mut admissions = PathAdmissions::default();
     for expected in [Abandonment::Respond, Abandonment::Ignore] {
@@ -621,16 +588,17 @@ fn an_unused_path_still_owes_one_reply_without_a_receiver() {
     }
     let key = PathId::new(1);
     assert_eq!(paths.state(key), None);
-    assert_eq!(
-        paths.pending_abandonments().collect::<Vec<_>>(),
-        [abandon(1)]
-    );
-    assert!(!paths.wrote_abandon(&mut admissions, &abandon(1)));
-    paths.lost_abandon(key);
-    assert_eq!(paths.pending_abandonments().count(), 1);
-    paths.delivered_abandon(key);
-    assert_eq!(paths.pending_abandonments().count(), 0);
     assert!(paths.retired(key));
+    assert!(!paths.release(key));
+}
+
+#[test]
+fn abandoning_an_unused_id_locally_skips_it() {
+    let mut paths = table(3, 3);
+    let skipped = PathId::new(2);
+    assert!(!paths.sent_abandon(&mut PathAdmissions::default(), skipped));
+    assert!(paths.retired(skipped));
+    assert_eq!(prepare(&mut paths), Some(PathId::new(1)));
 }
 
 #[test]

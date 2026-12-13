@@ -532,6 +532,7 @@ composition! {
         RecoveryView for Recovery under kind::LinkPath<Choices, Parts>;
         RetentionView for kind::Retention<Choices, Parts> under LogicalPath<Choices, Parts>;
         SendSideView for kind::SendSide<Choices, Parts> under kind::PathEntry<Choices, Parts>;
+        LocalAbandonView for kind::LocalAbandon<Choices, Parts> under kind::PathEntry<Choices, Parts>;
     }
     handlers [
         kind::Connection<Choices, Parts>: kind::Connection<Choices, Parts>,

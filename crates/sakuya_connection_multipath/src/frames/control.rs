@@ -1,7 +1,10 @@
 //! Connection-wide control frames that can travel on any open path.
 
 use super::*;
-use crate::paths::{PathAdmissions, budget::PathLimitPolicy};
+use crate::{
+    abandonment::AbandonFrames,
+    paths::{PathAdmissions, budget::PathLimitPolicy},
+};
 use sakuya_connection::{
     frame_source::{FrameSource, FrameSourceKind},
     send_strategy::{
@@ -25,8 +28,9 @@ pub enum PathControlIntent {
     Abandon(PathAbandonFrame),
 }
 
-/// Identifies the state to settle after loss or acknowledgment.
-/// The path table retains the original reason for any retransmission.
+/// Identifies the state to settle after loss or acknowledgment. The path
+/// table, or the path entry's local abandonment, retains the original
+/// frame for any retransmission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PathControlSummary {
     MaxPathId(PathId),
@@ -84,13 +88,18 @@ impl FrameSourceKind for PathControlFrames {
 
 /// Both transitions are committed only after the frame fits. A stale plan
 /// cannot grant a superseded limit or repeat an already delivered frame.
-pub struct PathControlSource<'a, F, S> {
+/// Each write of a PATH_ABANDON calls `stop` with the abandoned path,
+/// which sends nothing more once the frame is written (RFC 10069 §3.4).
+pub struct PathControlSource<'a, F, A, S> {
     pub paths: &'a mut Paths<F>,
     pub admissions: &'a mut PathAdmissions,
+    pub abandons: A,
     pub stop: S,
 }
 
-impl<F: PathLimitPolicy, S: FnMut(PathId)> FrameSource for PathControlSource<'_, F, S> {
+impl<F: PathLimitPolicy, A: AbandonFrames, S: FnMut(PathId)> FrameSource
+    for PathControlSource<'_, F, A, S>
+{
     type Summary = PathControlSummary;
     type Class = InFlightClass;
     type Item<'a> = &'a PathControlIntent;
@@ -129,11 +138,11 @@ impl<F: PathLimitPolicy, S: FnMut(PathId)> FrameSource for PathControlSource<'_,
                 }
             }
             PathControlIntent::Abandon(frame) => {
-                if self.paths.awaiting_abandon(&frame)
-                    && packet.write_frame(frame, summary()).is_ok()
-                    && self.paths.wrote_abandon(self.admissions, &frame)
-                {
-                    (self.stop)(frame.path_id().get());
+                if self.abandons.due(&frame) && packet.write_frame(frame, summary()).is_ok() {
+                    let path = frame.path_id().get();
+                    self.abandons.wrote(&frame);
+                    self.paths.sent_abandon(self.admissions, path);
+                    (self.stop)(path);
                 }
             }
         }
@@ -141,11 +150,11 @@ impl<F: PathLimitPolicy, S: FnMut(PathId)> FrameSource for PathControlSource<'_,
     }
 
     fn delivered(&mut self, _: PacketNumberSpaceKind, summary: Self::Summary) {
-        summary.delivered(self.paths);
+        summary.delivered(self.paths, &mut self.abandons);
     }
 
     fn lost(&mut self, _: PacketNumberSpaceKind, summary: &Self::Summary) {
-        summary.lost(self.paths);
+        summary.lost(self.paths, &mut self.abandons);
     }
 
     fn unfulfilled(&mut self, _: Self::Item<'_>, _: Unfulfilled) {
@@ -154,16 +163,27 @@ impl<F: PathLimitPolicy, S: FnMut(PathId)> FrameSource for PathControlSource<'_,
 }
 
 impl PathControlSummary {
-    pub(crate) fn delivered<F: PathLimitPolicy>(self, paths: &mut Paths<F>) {
+    /// Return whether the local abandonment of a path must end now.
+    pub(crate) fn delivered<F: PathLimitPolicy>(
+        self,
+        paths: &mut Paths<F>,
+        abandons: &mut impl AbandonFrames,
+    ) -> bool {
         match self {
             Self::MaxPathId(limit) => paths.delivered_max_path_id(limit),
             Self::PathsBlocked(limit) => paths.delivered_paths_blocked(limit),
             Self::FirstIdBlocked(path) => paths.delivered_first_id_hint(path),
-            Self::Abandon(path) => paths.delivered_abandon(path),
+            Self::Abandon(path) => return abandons.delivered(path),
         }
+        false
     }
 
-    pub(crate) fn lost<F: PathLimitPolicy>(self, paths: &mut Paths<F>) -> bool {
+    /// Return whether a frame is pending again.
+    pub(crate) fn lost<F: PathLimitPolicy>(
+        self,
+        paths: &mut Paths<F>,
+        abandons: &mut impl AbandonFrames,
+    ) -> bool {
         match self {
             Self::MaxPathId(limit) => {
                 let before = paths.pending_max_path_id();
@@ -178,7 +198,7 @@ impl PathControlSummary {
                 paths.lost_first_id_hint(path);
                 false
             }
-            Self::Abandon(path) => paths.repeat_abandon(path),
+            Self::Abandon(path) => abandons.lost(path),
         }
     }
 }

@@ -1146,7 +1146,9 @@ where
 
 pub(super) mod writer_driver;
 #[doc(hidden)]
-pub use writer_driver::{ExtensionFrameWriterBranch, ExtensionWriterLoan, V1FrameWriterLoan};
+pub use writer_driver::{
+    ExtensionFrameWriterBranch, ExtensionWriterLoan, SendingPath, V1FrameWriterLoan,
+};
 
 #[cfg(test)]
 mod tests;
