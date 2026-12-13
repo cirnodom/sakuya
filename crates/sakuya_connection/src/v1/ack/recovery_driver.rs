@@ -136,6 +136,15 @@ pub(super) struct RecoveryFacts<'a, I, P, S> {
     pub(super) backoff_resets: bool,
 }
 
+/// What one recovery layer leaves once it settled an ACK: the link of its
+/// link path, the losses it declared, handed back after the delivered
+/// frames, and its congestion window afterwards.
+pub(super) struct SettledRecovery<I, L, P> {
+    pub(super) link: L,
+    pub(super) deferred: Option<DeferredLoss<I, P>>,
+    pub(super) congestion_window: usize,
+}
+
 pub(super) struct DeferredLoss<I, P> {
     pub(super) identifier: P,
     pub(super) batch: DeclaredBatch<I>,
@@ -143,13 +152,13 @@ pub(super) struct DeferredLoss<I, P> {
 }
 
 type FactsOf<'a, T, P, S> = RecoveryFacts<'a, InstantOf<T>, LinkPathIdentifierOf<T, P>, S>;
-type DeferredOf<T, P> = DeferredLoss<InstantOf<T>, LinkPathIdentifierOf<T, P>>;
+type SettledOf<T, P> = SettledRecovery<InstantOf<T>, LinkIdOf<T>, LinkPathIdentifierOf<T, P>>;
 
 pub(super) fn settle_recovery<T, P, C, S, Ls>(
     needs: &mut impl AckRecoveryPhases<T, P>,
     facts: &FactsOf<'_, T, P, C>,
     ecn_attributed: &mut bool,
-) -> Option<DeferredOf<T, P>>
+) -> Option<SettledOf<T, P>>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
@@ -175,7 +184,7 @@ where
             &facts.packets.newly_marked,
         ))
     })?;
-    let (identifier, loss_facts) = needs.with_sample(
+    let (link, identifier, loss_facts) = needs.with_sample(
         |AckRecoverySample {
              path,
              link,
@@ -216,7 +225,7 @@ where
                 ),
                 rtt_sampled,
             };
-            (identifier, loss_facts)
+            (link, identifier, loss_facts)
         },
     );
     let newly_acked = settled.newly_acked();
@@ -267,14 +276,14 @@ where
                 }
                 state.clear_probe_permits();
             }
-            let metrics = window.map(|congestion_window| {
+            let metrics = facts.ack.report_metrics.then(|| {
                 let estimate = rtt.0.estimate();
                 RecoveryMetrics {
                     min_rtt: estimate.min,
                     smoothed_rtt: estimate.smoothed,
                     latest_rtt: estimate.latest,
                     rtt_variance: estimate.variation,
-                    congestion_window,
+                    congestion_window: window,
                     bytes_in_flight: state.bytes_in_flight(),
                 }
             });
@@ -327,5 +336,9 @@ where
             }
         });
     }
-    deferred
+    Some(SettledRecovery {
+        link,
+        deferred,
+        congestion_window: window,
+    })
 }

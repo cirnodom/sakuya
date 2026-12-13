@@ -35,18 +35,16 @@ pub mod native_set;
 mod open_waiters;
 pub mod owned;
 pub mod send;
+mod send_buffer_limit;
 mod set_state;
 #[cfg(test)]
 pub(crate) mod test_resets;
 
 #[doc(hidden)]
 pub use open_waiters::OpenWaiterToken;
-
-/// Default connection-wide ceiling on retained, unacknowledged local send
-/// buffer bytes (`8 MiB`) used by [`OwnedStreamSetConfig`](owned::OwnedStreamSetConfig)
-/// and [`LockedStreamSetConfig`](locked::LockedStreamSetConfig).
-pub const DEFAULT_MAX_SEND_BUFFER_BYTES: NonZeroUsize =
-    NonZeroUsize::new(8 * 1024 * 1024).expect("8 MiB is non-zero");
+pub use send_buffer_limit::{
+    CongestionScaledSendBufferLimit, FloorAboveCeilingError, SendBufferLimit,
+};
 
 use core::{
     num::NonZeroUsize,
@@ -413,6 +411,12 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
     /// while the panic unwinds, where a second panic aborts the process;
     /// it takes its locks whatever a holder that panicked left of them.
     fn driver_panicked(&mut self, end: LayerEnd<Lc>);
+
+    /// The connection hands over the current congestion window, in bytes,
+    /// of the link path it sends application data on. A set whose send
+    /// buffer limit is [`SendBufferLimit::CongestionScaled`] sets its
+    /// limit from it; any other limit ignores it.
+    fn update_congestion_window(&mut self, window: usize);
 
     /// Opens the next stream of `directionality` of this side for holders
     /// through the shared connection, which find its parts by its ID: the

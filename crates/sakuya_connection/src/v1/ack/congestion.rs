@@ -107,7 +107,7 @@ where
         facts: &LossFacts<I>,
         ack: &AckCongestionFacts<I>,
         ecn_counts: Option<EcnAckCounts>,
-    ) -> (Option<DeclaredBatch<I>>, Option<usize>, bool) {
+    ) -> (Option<DeclaredBatch<I>>, usize, bool) {
         let at = facts.now;
         let max_datagram_size = facts.limits.max_udp_payload();
         let context = |bytes_in_flight| CongestionContext {
@@ -165,7 +165,6 @@ where
             );
         }
         let _refilled = refill(access, at, &facts.rtt, max_datagram_size);
-        let window = ack.report_metrics.then(|| access.window());
-        (batch, window, pmtu_changed)
+        (batch, access.window(), pmtu_changed)
     }
 }

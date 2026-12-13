@@ -31,7 +31,7 @@ use super::*;
 use crate::{
     send_strategy::ranked::{KeyIntentTicket, PublisherChange},
     v1::streams::{
-        FlowControlParameters, StreamSetFrameError,
+        CongestionScaledSendBufferLimit, FlowControlParameters, StreamSetFrameError,
         locked::tests::{
             Read, TestPublisher, TestTypes, lent, publisher, sent_stream, written_through,
         },
@@ -1024,10 +1024,17 @@ fn open_waiters_are_woken_fifo_up_to_credit_and_cancelled_waiters_are_removed() 
     assert_eq!(set.set.open_wakers.bidirectional.len(), 0);
 }
 
+mod send_buffer_limit;
+
+/// A fixed send buffer limit of `bytes`.
+fn fixed(bytes: usize) -> SendBufferLimit {
+    SendBufferLimit::Fixed(NonZeroUsize::new(bytes).expect("a test limit is non-zero"))
+}
+
 fn client_set_with_budget(
     send_credit: u32,
     stream_credit: u32,
-    max_send_buffer_bytes: Option<NonZeroUsize>,
+    send_buffer_limit: SendBufferLimit,
 ) -> TestSet {
     let granted_to_peer = FlowControlParameters {
         initial_max_data: InitialMaxData::new(v(1000)),
@@ -1053,7 +1060,7 @@ fn client_set_with_budget(
             peer_reset_support: (),
         },
         OwnedStreamSetConfig {
-            max_send_buffer_bytes,
+            send_buffer_limit,
             ..Default::default()
         },
         NoEvents,
@@ -1062,16 +1069,16 @@ fn client_set_with_budget(
 }
 
 #[test]
-fn default_config_sets_eight_mib_send_buffer_limit() {
+fn default_config_sets_congestion_scaled_send_buffer_limit() {
     assert_eq!(
-        OwnedStreamSetConfig::default().max_send_buffer_bytes,
-        Some(NonZeroUsize::new(8 * 1024 * 1024).unwrap())
+        OwnedStreamSetConfig::default().send_buffer_limit,
+        SendBufferLimit::CongestionScaled(CongestionScaledSendBufferLimit::default())
     );
 }
 
 #[test]
 fn send_buffer_budget_caps_across_streams_and_wakes_on_ack_without_blocked_frames() {
-    let mut set = client_set_with_budget(10_000, 10_000, NonZeroUsize::new(100));
+    let mut set = client_set_with_budget(10_000, 10_000, fixed(100));
     let mut watched = Watched::new();
     let stream_a = lent(&mut set)
         .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
@@ -1160,7 +1167,7 @@ fn send_buffer_budget_caps_across_streams_and_wakes_on_ack_without_blocked_frame
 
 #[test]
 fn send_buffer_budget_wakes_blocked_writer_on_reset_and_stop_sending() {
-    let mut set = client_set_with_budget(10_000, 10_000, NonZeroUsize::new(100));
+    let mut set = client_set_with_budget(10_000, 10_000, fixed(100));
     let mut watched = Watched::new();
     let stream_a = lent(&mut set)
         .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
@@ -1219,7 +1226,7 @@ fn send_buffer_budget_wakes_blocked_writer_on_reset_and_stop_sending() {
 #[test]
 fn none_send_buffer_budget_imposes_no_local_cap() {
     let nine_mib = 9 * 1024 * 1024;
-    let mut set = client_set_with_budget(10_000_000, 10_000_000, None);
+    let mut set = client_set_with_budget(10_000_000, 10_000_000, SendBufferLimit::Unbounded);
     let mut watched = Watched::new();
     let stream_a = lent(&mut set)
         .open_held(&mut watched.publisher, Directionality::Bidirectional, None)

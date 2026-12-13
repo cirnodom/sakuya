@@ -34,6 +34,7 @@ use super::*;
 use crate::v1::events::{
     DataLocation, DataMovedAdditionalInfo, StreamDataMoved, StreamStateChange,
 };
+use crate::v1::streams::{CongestionScaledSendBufferLimit, SendBufferLimit};
 use crate::{
     send_strategy::{IntentTicketResize, IntentTicketWithdraw, MinimumLengths},
     v1::streams::{
@@ -1367,11 +1368,17 @@ fn a_set_without_events_reclaims_as_one_with_them() {
 
 mod data_blocked;
 mod read_write;
+mod send_buffer_limit;
+
+/// A fixed send buffer limit of `bytes`.
+fn fixed(bytes: usize) -> SendBufferLimit {
+    SendBufferLimit::Fixed(NonZeroUsize::new(bytes).expect("a test limit is non-zero"))
+}
 
 fn client_with_budget(
     stream: u32,
     connection: u32,
-    max_send_buffer_bytes: Option<NonZeroUsize>,
+    send_buffer_limit: SendBufferLimit,
 ) -> (Set, Layer, Intake, Publish) {
     let granted_to_peer = FlowControlParameters {
         initial_max_data: InitialMaxData::new(v(1000)),
@@ -1398,7 +1405,7 @@ fn client_with_budget(
             peer_reset_support: (),
         },
         LockedStreamSetConfig {
-            max_send_buffer_bytes,
+            send_buffer_limit,
             ..Default::default()
         },
         NoEvents,
@@ -1412,17 +1419,16 @@ fn client_with_budget(
 }
 
 #[test]
-fn default_config_sets_eight_mib_send_buffer_limit() {
+fn default_config_sets_congestion_scaled_send_buffer_limit() {
     assert_eq!(
-        LockedStreamSetConfig::default().max_send_buffer_bytes,
-        Some(NonZeroUsize::new(8 * 1024 * 1024).unwrap())
+        LockedStreamSetConfig::default().send_buffer_limit,
+        SendBufferLimit::CongestionScaled(CongestionScaledSendBufferLimit::default())
     );
 }
 
 #[test]
 fn send_buffer_budget_caps_across_streams_and_wakes_on_ack_without_blocked_frames() {
-    let (mut set, layer, intake, mut publish) =
-        client_with_budget(10_000, 10_000, NonZeroUsize::new(100));
+    let (mut set, layer, intake, mut publish) = client_with_budget(10_000, 10_000, fixed(100));
     let (writer_a, _) = layer.try_open_bi().expect("stream A");
     let (writer_b, _) = layer.try_open_bi().expect("stream B");
     let mut writer_a = writer_a.with_send_options(Urgency::default(), AnyActiveLinkPath);
@@ -1491,8 +1497,7 @@ fn send_buffer_budget_caps_across_streams_and_wakes_on_ack_without_blocked_frame
 
 #[test]
 fn send_buffer_budget_wakes_blocked_writer_on_reset_and_stop_sending() {
-    let (mut set, layer, _intake, mut publish) =
-        client_with_budget(10_000, 10_000, NonZeroUsize::new(100));
+    let (mut set, layer, _intake, mut publish) = client_with_budget(10_000, 10_000, fixed(100));
     let (writer_a, _) = layer.try_open_bi().expect("stream A");
     let (writer_b, _) = layer.try_open_bi().expect("stream B");
     let (writer_c, _) = layer.try_open_bi().expect("stream C");
@@ -1548,7 +1553,8 @@ fn send_buffer_budget_wakes_blocked_writer_on_reset_and_stop_sending() {
 #[test]
 fn none_send_buffer_budget_imposes_no_local_cap() {
     let nine_mib = 9 * 1024 * 1024;
-    let (_set, layer, _intake, _publish) = client_with_budget(10_000_000, 10_000_000, None);
+    let (_set, layer, _intake, _publish) =
+        client_with_budget(10_000_000, 10_000_000, SendBufferLimit::Unbounded);
     let (writer_a, _) = layer.try_open_bi().expect("stream A");
     let mut writer_a = writer_a.with_send_options(Urgency::default(), AnyActiveLinkPath);
     let mut input_a = Bytes::from(vec![1; nine_mib]);

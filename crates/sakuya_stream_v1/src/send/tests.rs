@@ -99,6 +99,65 @@ fn shared_budget_concurrent_reserves_never_overdraw() {
 }
 
 #[test]
+fn shared_budget_higher_limit_wakes_waiting_writers() {
+    let budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(10).unwrap()));
+    let waker_counter = Arc::new(CountWaker(AtomicUsize::new(0)));
+    let waker = Waker::from(Arc::clone(&waker_counter));
+    assert_eq!(budget.reserve_up_to(v(10)), v(10));
+    assert!(!budget.has_room());
+    budget.register_waker(&waker);
+
+    budget.set_limit(NonZeroUsize::new(10).unwrap());
+    assert_eq!(waker_counter.0.load(Ordering::SeqCst), 0);
+
+    budget.set_limit(NonZeroUsize::new(25).unwrap());
+    assert_eq!(waker_counter.0.load(Ordering::SeqCst), 1);
+    assert_eq!(budget.limit(), NonZeroUsize::new(25));
+    assert_eq!(budget.available(), Some(15));
+    assert!(budget.has_room());
+    assert_eq!(budget.reserve_up_to(v(20)), v(15));
+    assert_eq!(budget.used(), 25);
+}
+
+#[test]
+fn shared_budget_lower_limit_below_used_holds_writers_until_release() {
+    let budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(30).unwrap()));
+    let waker_counter = Arc::new(CountWaker(AtomicUsize::new(0)));
+    let waker = Waker::from(Arc::clone(&waker_counter));
+    assert_eq!(budget.reserve_up_to(v(20)), v(20));
+    budget.register_waker(&waker);
+
+    budget.set_limit(NonZeroUsize::new(12).unwrap());
+    assert_eq!(waker_counter.0.load(Ordering::SeqCst), 0);
+    assert_eq!(budget.used(), 20);
+    assert_eq!(budget.available(), Some(0));
+    assert!(!budget.has_room());
+    assert_eq!(budget.reserve_up_to(v(1)), VarInt::ZERO);
+
+    budget.release(5);
+    assert_eq!(budget.reserve_up_to(v(1)), VarInt::ZERO);
+    budget.release(10);
+    assert_eq!(budget.used(), 5);
+    assert_eq!(budget.available(), Some(7));
+    assert_eq!(budget.reserve_up_to(v(10)), v(7));
+}
+
+#[test]
+fn shared_budget_unbounded_ignores_set_limit() {
+    let budget = SharedSendBufferBudget::new(None);
+    let waker_counter = Arc::new(CountWaker(AtomicUsize::new(0)));
+    let waker = Waker::from(Arc::clone(&waker_counter));
+    budget.register_waker(&waker);
+
+    budget.set_limit(NonZeroUsize::new(5).unwrap());
+    assert_eq!(waker_counter.0.load(Ordering::SeqCst), 0);
+    assert_eq!(budget.limit(), None);
+    assert_eq!(budget.available(), None);
+    assert_eq!(budget.reserve_up_to(v(10_000)), v(10_000));
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
 fn budgeted_send_admission_tracks_used_abandoned_sync_and_drop() {
     let budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(100).unwrap()));
     let waker_counter = Arc::new(CountWaker(AtomicUsize::new(0)));

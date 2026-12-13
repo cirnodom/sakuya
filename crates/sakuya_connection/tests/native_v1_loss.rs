@@ -13,6 +13,8 @@ use sakuya_test_support::common;
 mod feedback;
 #[path = "common/handshake_native.rs"]
 mod fixtures;
+#[path = "native_v1_loss/send_buffer.rs"]
+mod send_buffer;
 #[path = "native_v1_loss/spy.rs"]
 mod spy;
 #[path = "native_v1_packets/wire.rs"]

@@ -6,7 +6,7 @@ use crate::protocol::{OneRttKeyOf, ProtocolList, StreamResetsOf, StreamResetsOfP
 use nitori_driver::{
     call::Composition,
     capability::Capability,
-    need::{Cap, EachChild, EmptyPos, Mut, Pos, Ref, View},
+    need::{Cap, EachChild, EmptyPos, Members, Mut, OwnKey, Pos, Ref, Under, View},
 };
 use nitori_hetero::{List, list_pat, sum::Alternative};
 use sakuya_recovery_v1::{factory::LendCongestion, packet_number_space::PacketNumberSpaceKind};
@@ -20,7 +20,7 @@ use sakuya_wire_v1::{
 };
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf},
+    clock::{ConnectionChoices, InstantOf, LinkIdOf},
     dispatch::DispatchFacts,
     error::ConnectionErrorsOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, SummaryFeedback},
@@ -56,7 +56,11 @@ use crate::{
         },
         spaces::{driver::PacketNumbers, send_journals_driver::PathSendJournalsOf},
         state_choices::{StateMakerChoices, StateSide},
-        streams::{StreamSet, StreamsOf, native_set::StreamSetPositions, send::StreamIntent},
+        streams::{
+            StreamSet, StreamsOf,
+            native_set::{DriverStreamSetOf, StreamSetPositions},
+            send::StreamIntent,
+        },
         zero_rtt_rejection::ZeroRttRejection,
     },
 };
@@ -191,6 +195,10 @@ crate::v1::input::driver::__v1_branch_tree! {
             Cap<ReturnLostFramesInPlace<T, P, Q, Own, Tokens, Retained>>,
         ]];
         sizes => [Cap<SettleAckSizes<T, P>>];
+        streams => [Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>];
+        roles => [Under<PacketNumbers, List![
+            OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
+        ]>];
     }
 }
 
@@ -381,6 +389,15 @@ where
         });
     }
 
+    fn active_link(&mut self) -> Option<LinkIdOf<T>> {
+        self.roles(|links| {
+            links
+                .iter()
+                .find(|(_, list_pat![_, role])| **role == LinkPathRole::Active)
+                .map(|(_, list_pat![key, _])| key.clone())
+        })
+    }
+
     fn report_delivered(
         &mut self,
         packets: Vec<DeliveredPacket<T, P>>,
@@ -410,5 +427,13 @@ where
         at: InstantOf<T>,
     ) {
         self.sizes(|sizes| sizes.apply(identifier, space, marked, acked, lost, at));
+    }
+
+    fn update_congestion_window(&mut self, window: usize) {
+        self.streams(|mut layers| {
+            if let Some((_, set)) = layers.iter_mut().next() {
+                set.streams_mut().update_congestion_window(window);
+            }
+        });
     }
 }

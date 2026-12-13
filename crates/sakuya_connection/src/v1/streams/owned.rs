@@ -82,8 +82,8 @@ use sakuya_wire_v1::{
 use snafu::ResultExt;
 
 use super::{
-    DEFAULT_MAX_SEND_BUFFER_BYTES, FlowControlParameters, OpenWaiterToken, ReceivingPartFrameSnafu,
-    ResetStreamSnafu, SendingPartFrameSnafu, StreamReaderCredential, StreamSet, StreamSetFacts,
+    FlowControlParameters, OpenWaiterToken, ReceivingPartFrameSnafu, ResetStreamSnafu,
+    SendBufferLimit, SendingPartFrameSnafu, StreamReaderCredential, StreamSet, StreamSetFacts,
     StreamSetFrameErrorOf, StreamSnafu, StreamWriterCredential,
     feedback::{self, StreamFeedbackHost},
     held_part_gone,
@@ -238,9 +238,10 @@ where
 
 /// What [`OwnedStreamSet`] is configured with: the error codes of the
 /// resets and STOP_SENDING frames the default policies of its streams send
-/// by themselves (each `0` by default), and the connection-wide local send
-/// buffer limit (`8 MiB` by default).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// by themselves (each `0` by default), and the connection-wide limit on
+/// the bytes written and not yet acknowledged (one that follows the
+/// congestion window by default).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OwnedStreamSetConfig {
     /// The code a stream resets with when the application gives up its
     /// stream writer.
@@ -251,23 +252,10 @@ pub struct OwnedStreamSetConfig {
     /// The code a stream asks the peer to stop sending with when the
     /// application drops its stream reader.
     pub receive_abandon_code: ApplicationErrorCode,
-    /// Connection-wide ceiling in bytes on retained, unacknowledged local
-    /// send buffers across all streams, or `None` for no local ceiling
-    /// (bounded only by peer flow control).
+    /// The most bytes written and not yet acknowledged across all streams.
     ///
-    /// Defaults to `Some(DEFAULT_MAX_SEND_BUFFER_BYTES)` (`8 MiB`).
-    pub max_send_buffer_bytes: Option<NonZeroUsize>,
-}
-
-impl Default for OwnedStreamSetConfig {
-    fn default() -> Self {
-        Self {
-            send_abandon_code: ApplicationErrorCode::default(),
-            destination_exhausted_code: ApplicationErrorCode::default(),
-            receive_abandon_code: ApplicationErrorCode::default(),
-            max_send_buffer_bytes: Some(DEFAULT_MAX_SEND_BUFFER_BYTES),
-        }
-    }
+    /// Defaults to [`SendBufferLimit::CongestionScaled`] with its defaults.
+    pub send_buffer_limit: SendBufferLimit,
 }
 
 impl<Lc, K, Rs: StreamResets, P, E> fmt::Debug for OwnedStreamSet<Lc, K, Rs, P, E> {
@@ -320,7 +308,7 @@ where
             connection_send: Arc::new(AtomicConnectionSendFlowController::new(
                 facts.granted_by_peer.initial_max_data.get(),
             )),
-            send_buffer_budget: SharedSendBufferBudget::new(config.max_send_buffer_bytes),
+            send_buffer_budget: config.send_buffer_limit.budget(),
             facts,
             config,
             events,
@@ -1431,6 +1419,12 @@ where
     /// The end is marked, and who waits is woken; nothing else changes.
     fn driver_panicked(&mut self, end: LayerEnd<Lc>) {
         self.driver_panicked_now(end);
+    }
+
+    fn update_congestion_window(&mut self, window: usize) {
+        self.config
+            .send_buffer_limit
+            .follow_congestion_window(&self.send_buffer_budget, window);
     }
 
     fn open_held<Ij, Kp>(

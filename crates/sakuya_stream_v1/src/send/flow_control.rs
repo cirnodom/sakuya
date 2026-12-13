@@ -384,13 +384,21 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for FullCeilingAdmission {
 /// across all streams stays within an optional local memory ceiling
 /// (`limit`). When `limit` is `None`, no local ceiling is enforced and writes
 /// are bounded only by the peer's flow-control limits.
+///
+/// A budget made with a ceiling keeps one for its whole life, but the
+/// ceiling itself may change while it runs ([`set_limit`](Self::set_limit)):
+/// a higher one wakes the waiting writers, and a lower one than what is
+/// already reserved makes writers wait until acknowledged bytes come back,
+/// without taking back what is buffered.
 #[derive(Clone)]
 pub struct SharedSendBufferBudget {
     inner: Arc<SharedSendBufferBudgetInner>,
 }
 
 struct SharedSendBufferBudgetInner {
-    limit: Option<NonZeroUsize>,
+    /// The ceiling in bytes, never zero; `None` for a budget made without
+    /// one, which stays without one.
+    limit: Option<AtomicUsize>,
     used: AtomicUsize,
     wakers: Mutex<Vec<Waker>>,
 }
@@ -398,7 +406,7 @@ struct SharedSendBufferBudgetInner {
 impl fmt::Debug for SharedSendBufferBudget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SharedSendBufferBudget")
-            .field("limit", &self.inner.limit)
+            .field("limit", &self.limit())
             .field("used", &self.used())
             .finish()
     }
@@ -410,16 +418,47 @@ impl SharedSendBufferBudget {
     pub fn new(limit: Option<NonZeroUsize>) -> Self {
         Self {
             inner: Arc::new(SharedSendBufferBudgetInner {
-                limit,
+                limit: limit.map(|cap| AtomicUsize::new(cap.get())),
                 used: AtomicUsize::new(0),
                 wakers: Mutex::new(Vec::new()),
             }),
         }
     }
 
-    /// The configured local ceiling in bytes, or `None` when unbounded.
+    /// The current local ceiling in bytes, or `None` when unbounded.
     pub fn limit(&self) -> Option<NonZeroUsize> {
-        self.inner.limit
+        self.cap().and_then(NonZeroUsize::new)
+    }
+
+    /// Replaces the local ceiling with `limit`, waking every waiting writer
+    /// when it is higher than the one it replaces. A lower ceiling than the
+    /// bytes already reserved takes nothing back: writers wait until the
+    /// reserved bytes fall under it as they are released.
+    ///
+    /// A budget made without a ceiling stays without one; the call changes
+    /// nothing there.
+    pub fn set_limit(&self, limit: NonZeroUsize) {
+        let Some(cap) = &self.inner.limit else {
+            return;
+        };
+        // The connection calls this after every ACK; skipping the write when
+        // the ceiling is unchanged keeps writers on other threads from losing
+        // their cached copy of it.
+        if cap.load(Ordering::SeqCst) == limit.get() {
+            return;
+        }
+        let previous = cap.swap(limit.get(), Ordering::SeqCst);
+        if limit.get() > previous {
+            self.wake_all();
+        }
+    }
+
+    /// The current ceiling as stored, or `None` when unbounded.
+    fn cap(&self) -> Option<usize> {
+        self.inner
+            .limit
+            .as_ref()
+            .map(|cap| cap.load(Ordering::SeqCst))
     }
 
     /// Bytes currently reserved against the budget across all streams.
@@ -429,16 +468,14 @@ impl SharedSendBufferBudget {
 
     /// Remaining bytes available under the budget, or `None` when unbounded.
     pub fn available(&self) -> Option<usize> {
-        self.inner
-            .limit
-            .map(|cap| cap.get().saturating_sub(self.used()))
+        self.cap().map(|cap| cap.saturating_sub(self.used()))
     }
 
     /// Whether at least one byte can currently be reserved under the budget.
     pub fn has_room(&self) -> bool {
-        match self.inner.limit {
+        match self.cap() {
             None => true,
-            Some(cap) => self.inner.used.load(Ordering::SeqCst) < cap.get(),
+            Some(cap) => self.inner.used.load(Ordering::SeqCst) < cap,
         }
     }
 
@@ -448,15 +485,15 @@ impl SharedSendBufferBudget {
     /// When `limit` is `None`, returns `wanted` immediately without accounting
     /// against `used`.
     pub fn reserve_up_to(&self, wanted: VarInt) -> VarInt {
-        let Some(cap) = self.inner.limit else {
+        let Some(cap) = &self.inner.limit else {
             return wanted;
         };
         let wanted_usize = usize::try_from(wanted.get()).unwrap_or(usize::MAX);
         if wanted_usize == 0 {
             return VarInt::ZERO;
         }
-        let cap = cap.get();
         loop {
+            let cap = cap.load(Ordering::SeqCst);
             let used = self.inner.used.load(Ordering::SeqCst);
             let available = cap.saturating_sub(used);
             let grant = wanted_usize.min(available);
@@ -498,8 +535,9 @@ impl SharedSendBufferBudget {
         true
     }
 
-    /// Registers `waker` to be woken when budget room is released or the layer
-    /// ends; deduplicates wakers that wake the same task.
+    /// Registers `waker` to be woken when budget room is released, the
+    /// ceiling rises or the layer ends; deduplicates wakers that wake the
+    /// same task.
     pub fn register_waker(&self, waker: &Waker) {
         let mut wakers = self
             .inner

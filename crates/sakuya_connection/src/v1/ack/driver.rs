@@ -23,7 +23,7 @@ use sakuya_wire_v1::{
 use snafu::ResultExt as _;
 
 use crate::{
-    clock::InstantOf,
+    clock::{InstantOf, LinkIdOf},
     dispatch::DispatchFacts,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     part::BaseTransportParameterPosition,
@@ -58,7 +58,7 @@ use super::{
     error::AckWithOldKeysSnafu,
     packets::AcknowledgedPackets,
     peer_ack_delay_exponent,
-    recovery_driver::{AckRecoveryPhases, RecoveryFacts, settle_recovery},
+    recovery_driver::{AckRecoveryPhases, RecoveryFacts, SettledRecovery, settle_recovery},
 };
 
 /// The journals, early-data boundary and key phase of the acknowledging path.
@@ -171,6 +171,9 @@ where
         use_fields: impl for<'a> FnOnce(View<'a, AckPeer<P>, EmptyPos>) -> R,
     ) -> R;
     fn recoveries(&mut self, visit: impl for<'a> FnMut(Self::Recovery<'a>));
+    /// The link of the link path application data is sent on, if there is
+    /// one.
+    fn active_link(&mut self) -> Option<LinkIdOf<T>>;
     fn report_delivered(
         &mut self,
         packets: Vec<DeliveredPacket<T, P>>,
@@ -186,10 +189,21 @@ where
         lost: Vec<usize>,
         at: InstantOf<T>,
     );
+    /// Hands the stream set of the established layer, if there is one, the
+    /// congestion window of the link path application data is sent on.
+    fn update_congestion_window(&mut self, window: usize);
 }
 
 /// Acknowledge what was sent on this logical path. Every recovery settles its
-/// state before a delivered frame is returned, followed by the frames lost.
+/// state first; the stream set then hears the congestion window of the active
+/// link path, as that recovery left it, before a delivered frame is returned,
+/// followed by the frames lost. Writers woken by the delivered frames thus
+/// see the limit that window sets.
+///
+/// With a single logical path, the active link path is its only one; how the
+/// windows of several logical paths combine is left for later. A window that
+/// changes off an ACK, such as after a loss timer or a PMTU conclusion,
+/// reaches the stream set with the next ACK.
 pub fn receive_ack<T, P, Q, S, Ls, Ide>(
     needs: &mut impl AckPhases<T, P, Q>,
     frame: &AckFrame,
@@ -277,13 +291,25 @@ where
     };
     let mut deferred = Vec::new();
     let mut ecn_attributed = false;
+    let active = needs.active_link();
+    let mut active_window = None;
     needs.recoveries(|mut recovery| {
-        if let Some(loss) =
-            settle_recovery::<T, P, _, S, Ls>(&mut recovery, &facts, &mut ecn_attributed)
-        {
-            deferred.push(loss);
+        let Some(SettledRecovery {
+            link,
+            deferred: loss,
+            congestion_window,
+        }) = settle_recovery::<T, P, _, S, Ls>(&mut recovery, &facts, &mut ecn_attributed)
+        else {
+            return;
+        };
+        if active.as_ref() == Some(&link) {
+            active_window = Some(congestion_window);
         }
+        deferred.extend(loss);
     });
+    if let Some(window) = active_window {
+        needs.update_congestion_window(window);
+    }
     needs.report_delivered(packets.acknowledged, at, space);
     for loss in deferred {
         let (lost_sizes, marked) = needs.with_loss_records(|journals, mut report| {
