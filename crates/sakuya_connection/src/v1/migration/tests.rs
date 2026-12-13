@@ -16,6 +16,8 @@ use super::{
 };
 use crate::{role::LinkPathRole, v1::amplification::AddressValidation};
 
+mod opening;
+
 type Id = LinkId<(), SocketAddr>;
 
 fn link(peer: &str) -> Id {
@@ -267,6 +269,7 @@ fn the_fixed_part_ends_neither_the_active_link_path_nor_the_fallback() {
         left_local: None,
         holds_back: None,
         failed_active: None,
+        opening: false,
         may_await: false,
         answered: None,
     };
@@ -322,6 +325,7 @@ fn a_dropped_admission_builds_nothing() {
         left_local: None,
         holds_back: None,
         failed_active: None,
+        opening: false,
         may_await: false,
         answered: None,
     };
@@ -559,6 +563,7 @@ fn a_move_that_names_other_link_paths_gets_a_new_layer() {
         left_local: None,
         holds_back: None,
         failed_active: None,
+        opening: false,
         may_await: false,
         answered: None,
     };

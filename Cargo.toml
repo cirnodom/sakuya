@@ -20,6 +20,7 @@ members = [
     "crates/sakuya_stream_reset_stream_at",
     "crates/sakuya_recovery_v1",
     "crates/sakuya_connection",
+    "crates/sakuya_connection_multipath",
     "crates/sakuya_connection_version_negotiation",
     "crates/sakuya_connection_v2",
     "crates/sakuya_connection_datagram",
@@ -79,6 +80,7 @@ sakuya_wire_datagram = { path = "crates/sakuya_wire_datagram" }
 sakuya_wire_reset_stream_at = { path = "crates/sakuya_wire_reset_stream_at" }
 sakuya_wire_multipath = { path = "crates/sakuya_wire_multipath" }
 sakuya_packet_protection_v1 = { path = "crates/sakuya_packet_protection_v1" }
+sakuya_packet_protection_multipath = { path = "crates/sakuya_packet_protection_multipath" }
 sakuya_packet_protection_v2 = { path = "crates/sakuya_packet_protection_v2" }
 sakuya_link = { path = "crates/sakuya_link" }
 sakuya_datagram_routing_v1 = { path = "crates/sakuya_datagram_routing_v1" }
@@ -89,6 +91,7 @@ sakuya_stream_sets = { path = "crates/sakuya_stream_sets" }
 sakuya_stream_reset_stream_at = { path = "crates/sakuya_stream_reset_stream_at" }
 sakuya_recovery_v1 = { path = "crates/sakuya_recovery_v1" }
 sakuya_connection = { path = "crates/sakuya_connection" }
+sakuya_connection_multipath = { path = "crates/sakuya_connection_multipath" }
 sakuya_connection_v2 = { path = "crates/sakuya_connection_v2" }
 sakuya_connection_version_negotiation = { path = "crates/sakuya_connection_version_negotiation" }
 sakuya_connection_datagram = { path = "crates/sakuya_connection_datagram" }

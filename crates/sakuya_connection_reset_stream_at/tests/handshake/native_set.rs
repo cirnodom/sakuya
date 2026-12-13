@@ -364,7 +364,7 @@ macro_rules! native_stream_set {
             #[test]
             fn reset_stream_at_is_received_only_after_the_local_parameter_is_sent() {
                 let root = KeyAddress::<Root, Root>::here();
-                let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+                let path = Path::at(SoleLogicalPath);
                 let mut fixture = Fixture { driver: driver(true) };
                 fixture.driver
                     .operate(

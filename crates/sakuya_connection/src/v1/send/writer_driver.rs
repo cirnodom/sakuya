@@ -1,5 +1,6 @@
 //! Version 1's contribution to writing planned frames.
 
+use crate::v1::connection_ids::PathLocalIdsOf;
 use core::marker::PhantomData;
 
 use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
@@ -152,6 +153,7 @@ where
     pub protection: &'a PacketProtectionBackend<T::Crypto>,
     pub validation: &'a mut PathValidationOf<T>,
     pub ids: &'a mut ConnectionIdsOf<T>,
+    pub local_ids: &'a mut PathLocalIdsOf<T>,
     pub own: &'a mut <T::Side as Side>::Own,
     pub tokens: &'a mut <T::Side as StateSide>::NewTokens,
     pub extension: E,
@@ -196,6 +198,7 @@ where
             self.protection,
             self.validation,
             self.ids,
+            self.local_ids,
             self.own,
             self.tokens,
         ]
@@ -258,7 +261,7 @@ where
         Mut<PendingPmtuProbe>,
         Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
         Mut<PathValidationOf<T>>,
-        Mut<ConnectionIdsOf<T>>,
+        Mut<ConnectionIdsOf<T>>, Mut<PathLocalIdsOf<T>>,
         Mut<O>,
         Mut<N>,
     ];
@@ -377,6 +380,7 @@ where
             protection,
             validation,
             ids,
+            local_ids,
             own,
             tokens,
         ]: View<'_, Self::Needs, I>,
@@ -432,7 +436,7 @@ where
             }
             Sum6::Next(Sum7::Next(Sum7::V2(sequence))) => packet
                 .supply_reporting::<_, Slot<NewConnectionId>>(
-                    ids.local_strategy_mut(),
+                    local_ids.local_strategy_mut(),
                     sequence,
                     FrameWriteEvent::NewConnectionId,
                 ),

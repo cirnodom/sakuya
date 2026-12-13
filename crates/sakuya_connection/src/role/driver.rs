@@ -159,14 +159,10 @@ where
                 wakes.wake(&timer.1, ConnectionPriority::Timer);
                 return;
             }
-            let path = child_key_step::<kind::Connection<T, P>, kind::LogicalPath<T, P>, _>(
-                address.route(),
-            )
-            .expect("a link path is below a logical path");
-            let parent = KeyAddress::<kind::Connection<T, P>, kind::Connection<T, P>>::child::<
-                kind::LogicalPath<T, P>,
-                _,
-            >(path.key.clone());
+            let path =
+                child_key_step::<kind::Connection<T, P>, kind::PathEntry<T, P>, _>(address.route())
+                    .expect("a link path is below a logical path");
+            let parent = kind::LogicalPath::<T, P>::at(path.key.clone());
             expiry.armed = None;
             requests.push(NodeRequest::new(
                 parent,

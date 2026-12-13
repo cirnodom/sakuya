@@ -233,10 +233,13 @@ impl CommonHostChoices<RecordingChoices> for RecordingChoices {
     type ApplicationError = common::AppClose;
     type ImmediateClosePolicy = common::TestImmediateClosePolicy;
 }
+#[path = "driver_recovery/availability.rs"]
+mod availability;
+
 impl StateHostChoices<RecordingChoices> for RecordingChoices {
+    type NoViablePathPolicy<K: LogicalPathKey> = availability::WaitForReplacement;
     type Recovery<V: Clone + Eq + Debug + 'static> = RecordingFactory<V>;
-    type DestinationConnectionIds = common::TestDestinationConnectionIds;
-    type LocalConnectionIds = common::TestLocalConnectionIds;
+    type ConnectionIdFactory = common::TestConnectionIdFactory;
     type MigrationPolicy = common::TestMigrationPolicy;
 }
 
@@ -370,7 +373,7 @@ fn add_recovery_layers<'a>(
             &KeyAddress::here(),
             |nitori_hetero::list_pat![_, requests, _]| {
                 for (link, initial_rtt) in layers {
-                    let path = KeyAddress::<Root, Root>::below::<Path, _, _>(
+                    let path = Path::below(
                         SoleLogicalPath,
                         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
                     );
@@ -423,7 +426,7 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
     );
 
     for link in [first.clone(), second.clone()] {
-        let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
+        let recovery = Path::below(
             SoleLogicalPath,
             KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
                 link,
@@ -447,7 +450,7 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
     );
     drop(recorded);
 
-    let first_path = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let first_path = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<LinkNode, _>(first),
     );
@@ -527,8 +530,8 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
     );
 
     let links = [link(), link(), link()];
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
-    let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let path = Path::at(SoleLogicalPath);
+    let recovery = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
             links[0].clone(),
@@ -558,7 +561,7 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
                             },
                         },
                     ));
-                    let link_path = KeyAddress::<Root, Root>::below::<Path, _, _>(
+                    let link_path = Path::below(
                         SoleLogicalPath,
                         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
                     );

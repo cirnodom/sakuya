@@ -87,7 +87,7 @@ pub(super) fn install_handshake(server: &Server) {
 }
 
 pub(super) fn path() -> KeyAddress<ServerRoot, ServerPath> {
-    KeyAddress::<ServerRoot, ServerRoot>::child::<ServerPath, _>(SoleLogicalPath)
+    ServerPath::at(SoleLogicalPath)
 }
 
 pub(super) fn client_one_rtt(generation: u64, number: u32, content: &[u8]) -> Bytes {

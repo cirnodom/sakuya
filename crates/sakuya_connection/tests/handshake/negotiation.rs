@@ -29,8 +29,7 @@ use super::{
 macro_rules! assert_live_side {
     ($shared:expr, $root:ty, $choices:ty) => {{
         let root = KeyAddress::<$root, $root>::here();
-        let path =
-            KeyAddress::<$root, $root>::child::<LogicalPath<$choices, Parts>, _>(SoleLogicalPath);
+        let path = LogicalPath::<$choices, Parts>::at(SoleLogicalPath);
         let layer = KeyAddress::<$root, $root>::child::<Established<$choices, Parts>, _>(());
         let mut driver = $shared.borrow_mut();
         driver

@@ -8,11 +8,27 @@ use crate::{
     protocol::{Protocol, ProtocolList, ProtocolOf},
 };
 
+/// A connection's check when it handles a request to construct a path.
+/// The check runs before the path's components allocate any resources.
+pub trait PathAdmission<K>: Default + 'static {
+    /// Consume permission to build this path. A stale request returns false.
+    fn admit(&mut self, key: &K) -> bool;
+}
+
+/// Compositions without a reservation protocol need no additional state.
+impl<K> PathAdmission<K> for () {
+    fn admit(&mut self, _: &K) -> bool {
+        true
+    }
+}
+
 /// How a folded [`Protocol`] defines the key of a logical path, its initial
 /// key, and the identifier of a link path.
 pub trait LogicalPathSpec: 'static {
     /// The key of a logical path.
     type Key: LogicalPathKey;
+    /// State for checking deferred path creation requests.
+    type Admission: PathAdmission<Self::Key> = ();
     /// What identifies a link path where one link path is told from another
     /// beyond the tree, such as where an acknowledgment came back from,
     /// given the identity of a link `Id`.
@@ -55,6 +71,8 @@ impl LogicalPathSpec for SingleLogicalPath {
 pub trait LogicalPathKeys {
     /// The key of a logical path.
     type Key: LogicalPathKey;
+    /// State for checking deferred path creation requests.
+    type Admission: PathAdmission<Self::Key> = ();
     /// What identifies a link path where one link path is told from another
     /// beyond the tree, such as where an acknowledgment came back from,
     /// given the identity of a link `Id`: `Id` when the connection has a
@@ -70,6 +88,7 @@ pub trait LogicalPathKeys {
 
 impl<L: ProtocolList> LogicalPathKeys for L {
     type Key = <<ProtocolOf<L> as Protocol>::LogicalPath as LogicalPathSpec>::Key;
+    type Admission = <<ProtocolOf<L> as Protocol>::LogicalPath as LogicalPathSpec>::Admission;
     type LinkPathIdentifier<Id: Clone + Eq + Debug + 'static> =
         <<ProtocolOf<L> as Protocol>::LogicalPath as LogicalPathSpec>::LinkPathIdentifier<Id>;
 

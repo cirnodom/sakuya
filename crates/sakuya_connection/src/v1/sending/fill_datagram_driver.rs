@@ -119,7 +119,7 @@ pub fn prepare_datagram<T: Choices, Id>(
     room: &DatagramRoom<'_, T::Link>,
 ) -> Option<PreparedDatagram<T>> {
     let start = choose_datagram_start::<T, _>(
-        ids,
+        ids.destination(),
         &over,
         room.limits,
         room.overheads,

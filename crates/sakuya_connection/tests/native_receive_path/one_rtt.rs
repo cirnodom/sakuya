@@ -115,7 +115,7 @@ fn a_stream_frame_without_an_established_layer_is_only_ignored_when_closing() {
     type Layer = Established<ReceiveClient, Parts>;
 
     let (mut driver, _routing, link) = receiving_connection();
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
     assert_eq!(driver.operate(&layer, |_| ()).unwrap(), None);
 

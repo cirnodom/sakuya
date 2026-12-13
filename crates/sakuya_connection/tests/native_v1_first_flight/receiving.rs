@@ -136,7 +136,7 @@ fn build_server(args: v1::ConnectionArgs<ServerChoices, Parts>, link: &TestLinkI
         SoleLogicalPath,
         TestLink(link.clone()),
     );
-    let active = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let active = Path::below(
         SoleLogicalPath,
         KeyAddress::child::<LinkPath<ServerChoices, Parts>, _>(link.clone()),
     );
@@ -149,7 +149,7 @@ fn build_server(args: v1::ConnectionArgs<ServerChoices, Parts>, link: &TestLinkI
         }),
         Ok(Some(true))
     );
-    let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let recovery = Path::below(
         SoleLogicalPath,
         KeyAddress::below::<LinkPath<ServerChoices, Parts>, _, _>(
             link.clone(),
@@ -219,7 +219,7 @@ fn idle_deadline(driver: &mut Server) -> Option<Duration> {
 }
 
 fn held(driver: &mut Server) -> usize {
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     driver
         .operate(&path, |view| {
             ViewField::<PathInput<ServerChoices>>::field(&view).held_len()
@@ -229,7 +229,7 @@ fn held(driver: &mut Server) -> usize {
 }
 
 fn held_bytes(driver: &mut Server) -> usize {
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     driver
         .operate(&path, |view| {
             ViewField::<PathInput<ServerChoices>>::field(&view).held_bytes()
@@ -759,7 +759,7 @@ fn the_receive_queue_yields_at_its_poll_limit_and_wakes_for_the_next_datagram() 
     // The native scheduler can poll a self-woken call again in the same outer
     // poll. Observe the limit at the receive queue, where the call yields.
     let outer = Outer::new();
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     // A record taken out of the receive area is judged and taken as the
     // receiving call does, and let go of as once it was received.
     let poll_input = |driver: &mut Driver<ServerDriver>| {

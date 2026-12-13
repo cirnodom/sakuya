@@ -173,7 +173,7 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
     let now = ms(0);
     let (mut driver, link) = client_sender();
     let root = KeyAddress::<Root, Root>::here();
-    let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let recovery = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
             link.clone(),
@@ -206,7 +206,7 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
     assert_eq!(&payload[3..3 + CRYPTO.len()], CRYPTO);
     assert!(payload[3 + CRYPTO.len()..].iter().all(|&byte| byte == 0));
 
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     driver
         .operate(&path, |mut view| {
             let journals = ViewField::<PathSendJournalsOf<SendClient, Parts>>::field_mut(&mut view);
@@ -384,7 +384,7 @@ fn the_native_send_call_writes_the_planned_ack_and_crypto_in_one_initial() {
     const CRYPTO: &[u8] = b"next initial crypto";
     let (mut driver, link) = client_sender();
     let root = KeyAddress::<Root, Root>::here();
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let packet = protected_initial::initial_packet(&TestLink(link), Role::Server, false);
     let received = driver
         .run_scoped::<Path, ReceiveBatch, _>(&path, |mut phases| {
@@ -457,7 +457,7 @@ fn the_native_send_call_writes_the_planned_ack_and_crypto_in_one_initial() {
 fn sending_the_first_handshake_packet_retires_initial_state() {
     let (mut driver, _) = client_sender();
     let root = KeyAddress::<Root, Root>::here();
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
     let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
     let keys = LevelKeys {
@@ -620,10 +620,7 @@ fn the_sender_records_aead_limit_reached_when_it_cannot_update_its_key() {
         }),
         Ok(Some(true)),
     );
-    let at = KeyAddress::<Root, Root>::below::<Path, _, _>(
-        SoleLogicalPath,
-        KeyAddress::child::<LinkNode, _>(link),
-    );
+    let at = Path::below(SoleLogicalPath, KeyAddress::child::<LinkNode, _>(link));
     assert_eq!(
         driver.operate(&at, |view| {
             matches!(

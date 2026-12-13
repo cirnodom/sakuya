@@ -94,7 +94,7 @@ fn path_state(
     driver: &mut ConnectionDriver<ServerDriver>,
     link: &TestLinkId,
 ) -> (LinkPathRole<std::time::Duration>, bool) {
-    let at = KeyAddress::<ServerRoot, ServerRoot>::below::<Path, _, _>(
+    let at = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
     );
@@ -151,7 +151,7 @@ pub(super) fn with_migration_handshake_with_idle_timeouts<const N: usize>(
                 outer,
             );
             let candidates = std::array::from_fn(|_| link());
-            let path = KeyAddress::<ServerRoot, ServerRoot>::child::<Path, _>(SoleLogicalPath);
+            let path = Path::at(SoleLogicalPath);
             let deadline = common::now() + ms(100);
             loop {
                 let spare = server
@@ -244,9 +244,9 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
 
     with_migration_handshake(|server, routing, original, outer, [candidate]| {
         common::set_migration(common::TestAdmission::Accept, SwitchTiming::Now);
-        let path = KeyAddress::<ServerRoot, ServerRoot>::child::<Path, _>(SoleLogicalPath);
+        let path = Path::at(SoleLogicalPath);
         let link_at = |id: &TestLinkId| {
-            KeyAddress::<ServerRoot, ServerRoot>::below::<Path, _, _>(
+            Path::below(
                 SoleLogicalPath,
                 KeyAddress::<Path, Path>::child::<LinkNode, _>(id.clone()),
             )
@@ -438,10 +438,7 @@ fn a_validation_given_up_with_a_late_timer_still_finds_its_fallback() {
         routing.deliver(seal(server, 1002, &response), original);
         assert!(outer.poll(server).is_pending());
 
-        let link_at = KeyAddress::<ServerRoot, ServerRoot>::below::<Path, _, _>(
-            SoleLogicalPath,
-            KeyAddress::child::<LinkNode, _>(candidate),
-        );
+        let link_at = Path::below(SoleLogicalPath, KeyAddress::child::<LinkNode, _>(candidate));
         let (retry, abandon) = server
             .operate(&link_at, |view| {
                 let state = ViewField::<PathValidationOf<ServerChoices>>::field(&view);

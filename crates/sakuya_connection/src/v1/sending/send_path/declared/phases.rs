@@ -7,6 +7,7 @@ use core::{
 
 use crate::protocol::{OneRttKeyOf, ProtocolList, StreamResetsOf, StreamResetsOfParts, VersionOf};
 use nitori_driver::{
+    capability::EachByPart,
     driver::child_key_step,
     id::Numbered,
     need::EmptyPos,
@@ -34,6 +35,7 @@ use crate::{
     role::LinkPathRole,
     send_strategy::{
         DatagramFillPlan, FrameSourceSet, Observe, PacketOverheads, PlannedDatagram, SendIntentsOf,
+        SendStrategyTypes,
     },
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
@@ -44,19 +46,25 @@ use crate::{
         close::ImmediateClosePolicy,
         close::roles_driver::CloseDisposition,
         close_packet::seal_driver::seal_close,
+        common_choices::CommonSide,
+        connection_ids::receive_driver::retirement_pto,
         error::V1ConnectionErrorOf,
         events::{ConnectionEvents, PacketEvents},
         feedback::FeedbackSummary,
         keys::OneRttProtection,
+        path_availability::{NoViablePathContext, PathLossReason, driver::wait_for_path},
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf,
             feedback_driver::AdditionalRetainedFeedback,
         },
-        send::{SendTypes, V1FrameWriterLoan, pending_driver::GatherV1Content},
+        send::{
+            SendTypes, V1FrameWriterLoan,
+            pending_driver::{GatherV1Content, GatherWithWriters},
+        },
         send_planning::{
             ComponentPublishing, DriverLinkPathPlannerOf, HostSendStrategyTypes,
             LinkPathSendPlannerOf, PublisherOf, SendStrategyOf, StrategyPublisherFor,
-            path_packet_overheads, poll_datagram_plan,
+            link_path_driver::poll_with_contents, path_packet_overheads,
         },
         sending::{
             DatagramBatchOf,
@@ -64,7 +72,7 @@ use crate::{
             close_copies_driver::{FillCloseCopies, poll_close_copies},
             conditions_driver::{
                 DatagramConditions, EvaluateDatagramNeeds, MeasuredDatagram, SendRecoveryFields,
-                evaluate_datagram, has_viable_path, with_send_recovery,
+                evaluate_datagram, has_usable_active_path, has_viable_path, with_send_recovery,
             },
             fill_datagram_driver::{
                 DatagramMarking, DatagramRoom, FillDatagramNeeds, ReportColumns, ReportNotices,
@@ -155,11 +163,20 @@ with_send_path_pos! {
     ]
     {
     fn read_send_state(&mut self) -> SendPathState<Instant<T>> {
-        self.read_state(|list_pat![ids, role, clock]| SendPathState {
+        let (state, waiting) = self.read_state(|list_pat![ids, role, clock, availability]| (SendPathState {
             retry: ids.retry_source(),
             role: *role,
             now: clock.now(),
-        })
+        }, availability.deadline().is_some()));
+        if waiting && state.role == LinkPathRole::Active {
+            self.read_viability(|list_pat![links, recoveries, entries, _, _, _, _, _, availability, timers, waker, _]| {
+                if has_usable_active_path::<T, P>(&links, &recoveries, &entries) {
+                    availability.restored();
+                    timers.clear(&waker);
+                }
+            });
+        }
+        state
     }
 
     /// Lend the current recovery with its peers in storage order.
@@ -212,6 +229,7 @@ with_send_path_pos! {
                 protection,
                 validation,
                 ids,
+                local_ids,
                 own,
                 tokens,
             ],
@@ -235,7 +253,7 @@ with_send_path_pos! {
             _,
             _,
         ]| {
-            let path = child_key_step::<kind::Connection<T, P>, kind::LogicalPath<T, P>, _>(at.route())
+            let path = child_key_step::<kind::Connection<T, P>, kind::PathEntry<T, P>, _>(at.route())
                 .expect("the send path has a logical parent")
                 .key;
             let hold_ecn = members.iter().any(|(list_pat![key, link], list_pat![_, _, _, _, ecn])| {
@@ -261,6 +279,7 @@ with_send_path_pos! {
                         protection,
                         validation,
                         ids,
+                        local_ids,
                         own,
                         tokens,
                         extension: Extra::reborrow_loan(&mut extension),
@@ -439,6 +458,7 @@ with_send_path_pos! {
         EventsOf<T, P>: ConnectionEvents<InstantOf<T>> + PacketEvents<InstantOf<T>, P> + 'static,
         ImmediateClosePolicyOf<T>: ImmediateClosePolicy<CloseCauseOf<T, P>>,
         Q: V1DriverContentLoan<T, P>
+            + for<'s> GatherWithWriters<Extra::Loan<'s>, <SendTypes<T, P> as SendStrategyTypes>::SendIntents>
             + V1FrameWriteLoan<T, P, Extra>
             + for<'e> WriteDatagram<T, P, crate::v1::sending::PacketSent<'e, EventsOf<T, P>, InstantOf<T>, P>>
             + nitori_driver::call::Composition<Clock = T::Clock, Priority = ConnectionPriority>
@@ -555,6 +575,27 @@ with_send_path_pos! {
         poll_planned_batch(self, batch, cx)
     }
 
+    fn wait_below_minimum(
+        &mut self, cause: impl FnOnce() -> CloseCauseOf<T, P>, cx: &mut Context<'_>,
+    ) -> bool {
+        use sakuya_recovery_v1::rtt::RttEstimator as _;
+        let rtt = self.send_recovery(|own| own.map(|r| r.state.rtt.0.estimate()));
+        let waiting = self.read_viability(|list_pat![_, _, _, key, over, thresholds, peer, idle, state, timers, waker, clock]| {
+            let pto = rtt.map(|rtt| retirement_pto(thresholds, peer, idle, core::iter::once(rtt)));
+            wait_for_path::<T, P>(state, NoViablePathContext {
+                role: <T::Side as CommonSide>::ROLE,
+                reason: PathLossReason::BelowMinimum,
+                now: clock.now(), path: &key.0, link: Some(&over), rtt, pto, has_candidate: false,
+            }, cause, |deadline| {
+                timers.set(deadline, &waker, ConnectionPriority::Timer);
+            })
+        });
+        if waiting && self.planner(|planner| filling_ended::<T, P>(planner, false, true, cx)) {
+            cx.waker().wake_by_ref();
+        }
+        waiting
+    }
+
     fn record_close(&mut self, reason: CloseReason<CloseCauseOf<T, P>>) -> bool {
         self.close(|mut closing| closing.write_reason(reason))
     }
@@ -612,6 +653,7 @@ with_send_path_pos! {
             + 'static,
         EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
         Q: V1DriverContentLoan<T, P>
+            + for<'s> GatherWithWriters<Extra::Loan<'s>, <SendTypes<T, P> as SendStrategyTypes>::SendIntents>
             + V1FrameWriteLoan<T, P, Extra>
             + for<'e> WriteDatagram<T, P, crate::v1::sending::PacketSent<'e, EventsOf<T, P>, InstantOf<T>, P>>
             + nitori_driver::call::Composition<Clock = T::Clock, Priority = ConnectionPriority>
@@ -670,7 +712,7 @@ with_send_path_pos! {
     }
 
     fn viable_path(&mut self) -> bool {
-        self.read_viability(|list_pat![links, recoveries, entries]| {
+        self.read_viability(|list_pat![links, recoveries, entries, _, _, _, _, _, _, _, _, _]| {
             has_viable_path::<T, P>(&links, &recoveries, &entries)
         })
     }
@@ -721,6 +763,7 @@ with_send_path_pos! {
                 protection,
                 validation,
                 ids,
+                local_ids,
                 own,
                 tokens,
             ],
@@ -744,7 +787,7 @@ with_send_path_pos! {
             connection_id_deadlines,
             shared_send_inputs,
         ]| {
-            let path = child_key_step::<kind::Connection<T, P>, kind::LogicalPath<T, P>, _>(at.route())
+            let path = child_key_step::<kind::Connection<T, P>, kind::PathEntry<T, P>, _>(at.route())
                 .expect("the send path has a logical parent")
                 .key;
             let hold_ecn = members.iter().any(|(list_pat![key, link], list_pat![_, _, _, _, ecn])| {
@@ -787,6 +830,7 @@ with_send_path_pos! {
                     protection,
                     validation: &mut *validation,
                     ids: &mut *ids,
+                    local_ids: &mut *local_ids,
                     own: &mut *own,
                     tokens: &mut *tokens,
                     extension: Extra::reborrow_loan(&mut extension),
@@ -800,17 +844,22 @@ with_send_path_pos! {
                         &*writer.own,
                         &*writer.tokens,
                         &*writer.ids,
+                        &*writer.local_ids,
                         &*writer.probe_pings,
                         &*writer.response,
                         &*writer.pmtu_probe,
                         &*writer.validation,
                         close
                     ];
-                    poll_datagram_plan::<T, P, Q>(
+                    poll_with_contents::<T, P>(
                         &mut *planner,
                         &mut *core,
                         &mut *writer.publisher,
-                        Q::into_content_loan(contents),
+                        |out| Q::gather_with_writers(&writer.extension, out, |out| {
+                            <Q as crate::v1::send::pending_driver::DriverContentPlans<_>>::Branches::each(
+                                &mut Q::into_content_loan(contents), out,
+                            );
+                        }),
                         room.limits,
                         room.overheads,
                         cx,

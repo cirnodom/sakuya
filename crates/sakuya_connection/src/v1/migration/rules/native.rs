@@ -5,6 +5,7 @@ mod processed;
 pub use crate::v1::migration::driver::{
     ArrivalPath, check_address, check_current_address, check_old_address, note_address_arrival,
 };
+pub(crate) use concluded::apply_validation_at;
 pub use concluded::{ApplyValidation, apply_validation};
 pub use processed::{
     ApplyProcessedPacket, MigrationMember, MigrationRequests, RecoveryPath, RecoveryPaths,
@@ -96,7 +97,7 @@ where
         return false;
     };
     let root = KeyAddress::<Root<T, P>, Root<T, P>>::here();
-    let at = KeyAddress::<Root<T, P>, Root<T, P>>::child::<LogicalPath<T, P>, _>(path.clone());
+    let at = LogicalPath::<T, P>::at(path.clone());
     root_requests.push(NodeRequest::new(
         root,
         ConnectionRequest::AddLinkPath {

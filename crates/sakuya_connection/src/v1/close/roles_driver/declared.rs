@@ -1,5 +1,6 @@
 //! The close disposition borrowed one step and one link at a time.
 
+use crate::kind::PathEntryKey;
 use core::marker::PhantomData;
 
 use nitori_driver::{
@@ -21,10 +22,7 @@ use super::{
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     error::ConnectionErrorsOf,
-    kind::{
-        self, Connection, ConnectionRequest, LinkPath, LinkPathRequest, LogicalPath,
-        LogicalPathRequest,
-    },
+    kind::{self, ConnectionRequest, LinkPath, LinkPathRequest, LogicalPath, LogicalPathRequest},
     role::{LinkPathRole, LinkPathRoleChanged},
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
@@ -85,8 +83,8 @@ close_branches! {
         Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
         Clock<<T as ConnectionChoices>::Clock>,
     ]];
-    paths => [EachChild<HandshakeConfirmation, PacketNumbers, SequentialNeeds<List![
-        OwnKey<PathKey<P>>,
+    paths => [EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<PathEntryKey<P>, PacketNumbers, SequentialNeeds<List![
+        nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
         EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
             List![OwnKey<LinkIdOf<T>>, Mut<LinkPathRole<InstantOf<T>>>],
             Fire<LinkPathRoleChanged>,
@@ -95,7 +93,7 @@ close_branches! {
                 Requests<NodeRequest<kind::Connection<T, P>, kind::LinkPath<T, P>>>,
             ],
         ]>>,
-    ]>>];
+    ]>>>];
     root_requests => [Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>];
 }
 
@@ -163,42 +161,57 @@ where
         });
         let keep = self.paths(|mut paths| {
             let mut keep = false;
-            paths.for_each_mut(|_, steps| {
-                let (path, steps) = steps.next(|key| key);
-                steps.next(|mut links| {
-                    links.for_each_mut(|_, steps| {
-                        let ((link, action), steps) = steps.next(|list_pat![link, role]| {
-                            (link, apply_link_role(role, mode, end))
-                        });
-                        match action {
-                            ClosingLinkAction::End => {
-                                let at = KeyAddress::<Connection<T, P>, Connection<T, P>>::child::<
-                                    LogicalPath<T, P>, _,
-                                >(path.clone());
-                                steps.skip().next(|list_pat![requests, _]| {
-                                    requests.push(NodeRequest::new(at, LogicalPathRequest::EndLinkPath(link)));
-                                });
-                            }
-                            ClosingLinkAction::Keep { changed, end_recovery } => {
-                                keep = true;
-                                let steps = if changed {
-                                    steps.next(|mut firing| firing.fire(())).1
-                                } else {
-                                    steps.skip()
-                                };
-                                if end_recovery {
-                                    let at = KeyAddress::<Connection<T, P>, Connection<T, P>>::below::<LogicalPath<T, P>, _, _>(
-                                        path.clone(),
-                                        KeyAddress::<LogicalPath<T, P>, LogicalPath<T, P>>::child::<LinkPath<T, P>, _>(link),
-                                    );
-                                    steps.next(|list_pat![_, requests]| {
-                                        requests.push(NodeRequest::new(at, LinkPathRequest::EndRecovery));
+            paths.for_each_mut(|_, mut children| {
+                children.for_each_mut(|_, steps| {
+                    let (path, steps) = steps.next(|key| key);
+                    steps.next(|mut links| {
+                        links.for_each_mut(|_, steps| {
+                            let ((link, action), steps) = steps.next(|list_pat![link, role]| {
+                                (link, apply_link_role(role, mode, end))
+                            });
+                            match action {
+                                ClosingLinkAction::End => {
+                                    let at = LogicalPath::<T, P>::at(path.clone());
+                                    steps.skip().next(|list_pat![requests, _]| {
+                                        requests.push(NodeRequest::new(
+                                            at,
+                                            LogicalPathRequest::EndLinkPath(link),
+                                        ));
                                     });
                                 }
+                                ClosingLinkAction::Keep {
+                                    changed,
+                                    end_recovery,
+                                } => {
+                                    keep = true;
+                                    let steps = if changed {
+                                        steps.next(|mut firing| firing.fire(())).1
+                                    } else {
+                                        steps.skip()
+                                    };
+                                    if end_recovery {
+                                        let at =
+                                                LogicalPath::<T, P>::below(
+                                                    path.clone(),
+                                                    KeyAddress::<
+                                                        LogicalPath<T, P>,
+                                                        LogicalPath<T, P>,
+                                                    >::child::<LinkPath<T, P>, _>(
+                                                        link
+                                                    ),
+                                                );
+                                        steps.next(|list_pat![_, requests]| {
+                                            requests.push(NodeRequest::new(
+                                                at,
+                                                LinkPathRequest::EndRecovery,
+                                            ));
+                                        });
+                                    }
+                                }
                             }
-                        }
+                        });
                     });
-                });
+                })
             });
             keep
         });

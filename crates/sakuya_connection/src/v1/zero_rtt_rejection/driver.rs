@@ -1,5 +1,6 @@
 //! Discard the records and flight of rejected 0-RTT before rebuilding the layer.
 
+use crate::kind::PathEntryKey;
 use core::marker::PhantomData;
 
 use nitori_driver::{
@@ -108,14 +109,19 @@ where
 
 /// Reject early data on each logical path in storage order.
 #[doc(hidden)]
-pub struct RejectEarlyDataOnPaths;
+pub struct RejectEarlyDataOnPaths<P>(PhantomData<fn() -> P>);
 
 #[nitori_driver::export_needs(export)]
-impl Reaction<ZeroRttRejected> for RejectEarlyDataOnPaths {
-    type Needs = EachChild<HandshakeConfirmation, KeyPhaseNumbers, Fire<RejectPathEarlyData>>;
+impl<P: LogicalPathKeys + 'static> Reaction<ZeroRttRejected> for RejectEarlyDataOnPaths<P> {
+    type Needs = EachChild<
+        HandshakeConfirmation,
+        PathEntryKey<P>,
+        EachChild<PathEntryKey<P>, KeyPhaseNumbers, Fire<RejectPathEarlyData>>,
+    >;
 
     fn run<I: Pos>(mut paths: View<'_, Self::Needs, I>, _: ()) {
-        paths.for_each_mut(|_, mut firing| firing.fire(()));
+        paths
+            .for_each_mut(|_, mut children| children.for_each_mut(|_, mut firing| firing.fire(())));
     }
 }
 
@@ -136,7 +142,7 @@ where
             List![
                 Mut<ZeroRttRejection>,
                 Mut<PathSendJournalsOf<T, P>>,
-                OwnKey<PathKey<P>>,
+                nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
                 Under<KeyPhaseNumbers, List![Ref<LinkPathRole<InstantOf<T>>>, OwnKey<LinkIdOf<T>>]>,
                 Clock<<T as ConnectionChoices>::Clock>,
             ],

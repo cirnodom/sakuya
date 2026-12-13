@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use nitori_driver::{driver::ViewField, request::NodeRequest, structure::KeyAddress};
+use nitori_driver::{driver::ViewField, request::NodeRequest};
 use sakuya_connection::{
     kind::LogicalPathRequest,
     role::LinkPathRole,
@@ -21,7 +21,7 @@ use sakuya_wire_v1::{
 
 use super::{
     admission::{path_challenge, ping},
-    connection::{Peer, ServerPath, ServerRoot, recovery_at},
+    connection::{Peer, ServerPath, recovery_at},
 };
 use crate::{
     common::{self, TestLinkId, advance_to, ms},
@@ -210,7 +210,7 @@ fn an_increase_of_the_ce_count_is_a_congestion_event_of_the_marking_link_path() 
 fn move_recovery(peer: &mut Peer, from: &TestLinkId, to: &TestLinkId) {
     assert!(peer.recovery(from));
     assert!(!peer.recovery(to));
-    let path = KeyAddress::<ServerRoot, ServerRoot>::child::<ServerPath, _>(SoleLogicalPath);
+    let path = ServerPath::at(SoleLogicalPath);
     peer.server
         .operate(&path, |view| {
             view.requests.push(NodeRequest::new(

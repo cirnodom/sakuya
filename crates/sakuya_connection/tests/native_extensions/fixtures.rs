@@ -173,7 +173,7 @@ macro_rules! formal_side {
                     SoleLogicalPath,
                     TestLink(link.clone()),
                 );
-                let recovery = KeyAddress::below::<kind::LogicalPath<Choices, Protocol>, _, _>(
+                let recovery = kind::LogicalPath::<Choices, Protocol>::below(
                     SoleLogicalPath,
                     KeyAddress::below::<kind::LinkPath<Choices, Protocol>, _, _>(
                         link.clone(),

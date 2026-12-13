@@ -55,7 +55,7 @@ fn a_logical_path_borrows_native_datagram_feedback_with_and_without_a_layer() {
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
     driver
         .operate(&root, |mut view| {

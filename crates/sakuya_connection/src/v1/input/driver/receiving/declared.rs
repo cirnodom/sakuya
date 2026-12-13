@@ -1,6 +1,25 @@
 //! Declare and consume a complete receive batch for the native v1 part.
 
+use crate::{
+    kind::PathEntryKey,
+    part::BasePartIndex,
+    v1::{
+        close::LocalCloseCause,
+        common_choices::CommonSide,
+        connection_ids::receive_driver::retirement_pto,
+        error::{ConnectionError, V1ConnectionErrorOf},
+        path_availability::{
+            NoViablePathContext, PathLossReason,
+            driver::{PathAvailabilityOf, RemainingPaths, wait_for_path},
+        },
+        pto::driver::RecoveryThresholds,
+        receive::v1_error,
+        recovery::{PmtuOf, RttOf, driver::RecoveryRtt, pmtu_driver::RecoveryPmtu},
+    },
+};
 use core::marker::PhantomData;
+use nitori_hetero::sum::Alternative;
+use sakuya_recovery_v1::rtt::RttEstimator as _;
 
 use crate::protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, StreamResetsOf, VersionOf};
 use nitori_driver::{
@@ -80,7 +99,7 @@ use crate::{
                 ConnectionMigrationOf, LinkPathMigrationOf, PathValidationClose,
                 native::{
                     AdmitLinkPath, MigrationPath, RequestLinkPath, apply_processed_packet,
-                    apply_validation, request_link_path,
+                    apply_validation_at, request_link_path,
                 },
             },
         },
@@ -204,7 +223,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         events => [Mut<ConnectionEventSink<EventsOf<T, P>>>];
         now => [Clock<<T as ConnectionChoices>::Clock>];
         idle => [Mut<IdleTimeout<InstantOf<T>>>];
-        path_key_read => [OwnKey<PathKey<P>>];
+        path_key_read => [nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>];
         open_packet => [List![
             Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
             Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
@@ -265,7 +284,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         >];
         migration => [Cap<V1ReceiveMigration<T, P, Tokens>>];
         admission => [List![
-            OwnKey<PathKey<P>>, Ref<ConnectionIdsOf<T>>,
+            nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>, Ref<ConnectionIdsOf<T>>,
             Ref<LocalTransportParameters<Part>>, Mut<ConnectionMigrationOf<T>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
@@ -280,7 +299,7 @@ crate::v1::input::driver::__v1_branch_tree! {
             Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
             Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
         ]];
-        retry_journals => [List![OwnKey<PathKey<P>>, Mut<PathSendJournalsOf<T, P>>]];
+        retry_journals => [List![nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>, Mut<PathSendJournalsOf<T, P>>]];
         retry_feedback => [Cap<Feedback>];
         retry_decision => [Mut<Own>];
         retry_install => [List![
@@ -292,6 +311,25 @@ crate::v1::input::driver::__v1_branch_tree! {
         initial_installed => [At<HandshakeConfirmation, Fire<KeysInstalled<Initial>>>];
         announce_retry => [At<HandshakeConfirmation, Fire<RetryReceived>>];
         send_keys_changed => [At<HandshakeConfirmation, Fire<SendKeysChanged>>];
+        validation_paths => [EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<
+            PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
+                List![
+                    Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
+                    Under<LinkPathRole<InstantOf<T>>, List![
+                        Ref<RecoveryRtt<RttOf<T, P>>>, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
+                    ]>,
+                ]
+            >
+        >>];
+        minimum_failure => [List![
+            Under<HandshakeConfirmation, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
+            Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>, Ref<IdleTimeout<InstantOf<T>>>,
+            Mut<PathAvailabilityOf<T, P>>,
+            Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+            WakerOf<PathAvailabilityOf<T, P>>,
+            Clock<<T as ConnectionChoices>::Clock>,
+            Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
+        ]];
     }
 }
 
@@ -424,6 +462,7 @@ where
         + FeedbackSummariesOf
         + StreamResetsOf
         + 'static,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, BasePartIndex>,
     VersionOf<P>: VersionProtection<T::Crypto>,
     OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     FeedbackSummaryOf<T, P>: 'static,
@@ -478,7 +517,79 @@ where
     }
 
     fn apply_validation(&mut self, at: InstantOf<T>) -> Result<bool, PathValidationClose> {
-        self.migration(|mut fields| apply_validation::<T, P>(&mut fields, at))
+        let failure =
+            match self.migration(|mut fields| apply_validation_at::<T, P>(&mut fields, at)) {
+                Ok(settle) => return Ok(settle),
+                Err(failure) => failure,
+            };
+        if failure.reason == PathValidationClose::Silently {
+            return Err(failure.reason);
+        }
+        let over = failure.over;
+        let path = self.path_key_read(|key| key);
+        let mut rtt = None;
+        let mut remaining = RemainingPaths::<T>::new();
+        self.validation_paths(|mut paths| {
+            paths.for_each_mut(|_, mut children| {
+                children.for_each_mut(|_, mut links| {
+                    links.for_each_mut(|_, list_pat![entry, id, role, recovery]| {
+                        let measured = recovery.iter().next().map(|(_, fields)| fields);
+                        if entry.0 == path && id == over {
+                            rtt = measured.map(|list_pat![rtt, _]| rtt.0.estimate());
+                        } else {
+                            remaining.observe::<P>(
+                                id,
+                                role,
+                                measured.map(|list_pat![_, pmtu]| *pmtu),
+                            );
+                        }
+                    });
+                });
+            });
+        });
+        // Keep the failed link available to send a close if the policy
+        // declines to wait. Otherwise remove it before polling more input.
+        self.minimum_failure(
+            |list_pat![
+                entries, thresholds, peer, idle, state, timers, waker, clock, requests
+            ]| {
+                let other_active = entries.iter().any(|(_, list_pat![link, transport])| {
+                    remaining.usable_on::<P>(link, &transport.0)
+                });
+                if !other_active {
+                    let pto = rtt
+                        .map(|rtt| retirement_pto(thresholds, peer, idle, core::iter::once(rtt)));
+                    if !wait_for_path::<T, P>(
+                        state,
+                        NoViablePathContext {
+                            role: <T::Side as CommonSide>::ROLE,
+                            reason: PathLossReason::BelowMinimum,
+                            now: clock.now(),
+                            path: &path,
+                            link: Some(&over),
+                            rtt,
+                            pto,
+                            has_candidate: remaining.has_candidate,
+                        },
+                        || {
+                            LocalCloseCause::Connection(v1_error::<P, BasePartIndex>(
+                                ConnectionError::NoViablePath,
+                            ))
+                        },
+                        |deadline| {
+                            timers.set(deadline, &waker, ConnectionPriority::Timer);
+                        },
+                    ) {
+                        return Err(PathValidationClose::NoViablePath);
+                    }
+                }
+                requests.push(NodeRequest::new(
+                    kind::LogicalPath::<T, P>::at(path),
+                    kind::LogicalPathRequest::EndLinkPath(over),
+                ));
+                Ok(true)
+            },
+        )
     }
 
     fn request_link_path(

@@ -1,5 +1,6 @@
 //! Gather the protocol frames that the components have ready to send.
 
+use crate::v1::connection_ids::PathLocalIdsOf;
 use core::marker::PhantomData;
 
 use kasen_handshake::engine::CryptoLevel;
@@ -65,6 +66,7 @@ pub(super) struct PendingFrames<'t, T: Choices> {
     pub(super) side: &'t <T::Side as Side>::Own,
     pub(super) new_tokens: &'t <T::Side as StateSide>::NewTokens,
     pub(super) ids: &'t ConnectionIdsOf<T>,
+    pub(super) local_ids: &'t PathLocalIdsOf<T>,
     pub(super) probe_pings: &'t PendingProbePings,
     pub(super) path_response: &'t PendingPathResponse,
     pub(super) pmtu_probe: &'t PendingPmtuProbe,
@@ -117,7 +119,7 @@ impl<T: Choices> PendingFrames<'_, T> {
             LinkIdOf<T>,
             InstantOf<T>,
             LocalConnectionIdRegistrationOf<T>,
-        >::waiting_disclosures(self.ids.local_strategy())
+        >::waiting_disclosures(self.local_ids.local_strategy())
         {
             out.intents.push(inject(sum::inject(disclosure)));
         }
@@ -147,6 +149,7 @@ type Needs<T> = List![
     Ref<<<T as V1Choices>::Side as Side>::Own>,
     Ref<<<T as V1Choices>::Side as StateSide>::NewTokens>,
     Ref<ConnectionIdsOf<T>>,
+    Ref<PathLocalIdsOf<T>>,
     Ref<PendingProbePings>,
     Ref<PendingPathResponse>,
     Ref<PendingPmtuProbe>,
@@ -171,6 +174,7 @@ where
             side,
             new_tokens,
             ids,
+            local_ids,
             probe_pings,
             path_response,
             pmtu_probe,
@@ -186,6 +190,7 @@ where
             side,
             new_tokens,
             ids,
+            local_ids,
             probe_pings,
             path_response,
             pmtu_probe,
@@ -217,6 +222,7 @@ impl<T: Choices, P, I, Own: 'static, Tokens: 'static> Contribute<DriverContents>
         Ref<Own>,
         Ref<Tokens>,
         Ref<ConnectionIdsOf<T>>,
+        Ref<PathLocalIdsOf<T>>,
         Ref<PendingProbePings>,
         Ref<PendingPathResponse>,
         Ref<PendingPmtuProbe>,
@@ -245,6 +251,29 @@ where
 /// Fields read by version 1's pending-content contribution.
 #[doc(hidden)]
 pub type GatherV1Content<'a, T> = View<'a, Needs<T>, EmptyPos>;
+
+/// Read driver-owned intents from the writer fields already borrowed for
+/// this datagram. An extension that only publishes from application threads
+/// has no driver contents to gather here.
+#[doc(hidden)]
+pub trait GatherWriterContent<Slot, J> {
+    fn gather_writer_content(slot: &Slot, out: &mut DriverContent<J>);
+}
+
+impl<Slot, J> GatherWriterContent<Slot, J> for () {
+    fn gather_writer_content(_: &Slot, _: &mut DriverContent<J>) {}
+}
+
+/// Keep the base and the writer slots in composition order when a sender
+/// re-reads its pending contents for the next datagram in a batch.
+#[doc(hidden)]
+pub trait GatherWithWriters<Slots, J> {
+    fn gather_with_writers(
+        slots: &Slots,
+        out: &mut DriverContent<J>,
+        base: impl FnOnce(&mut DriverContent<J>),
+    );
+}
 
 /// Pending-content loans and branch order declared by a native composition.
 #[doc(hidden)]

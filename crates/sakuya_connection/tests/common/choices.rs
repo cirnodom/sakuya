@@ -61,8 +61,7 @@ macro_rules! choices {
         }
         impl v1::state_choices::StateHostChoices<$name> for $name {
             type CryptoSendBuffer = $crypto_send;
-            type DestinationConnectionIds = common::TestDestinationConnectionIds;
-            type LocalConnectionIds = common::TestLocalConnectionIds;
+            type ConnectionIdFactory = common::TestConnectionIdFactory;
             type MigrationPolicy = common::TestMigrationPolicy;
         }
     };

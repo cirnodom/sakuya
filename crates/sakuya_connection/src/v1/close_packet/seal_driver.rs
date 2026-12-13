@@ -1,5 +1,6 @@
 //! Seal a link path's close packet through the native driver.
 
+use crate::kind::PathEntryKey;
 use core::marker::PhantomData;
 use std::sync::Arc;
 
@@ -63,7 +64,7 @@ pub struct CloseSealFacts<'a, T: Choices, P: ConnectionErrorsOf> {
 /// The key, journal and policy fields used to seal one close packet.
 #[doc(hidden)]
 pub type CloseSealState<T, P> = ::nitori_driver::nitori_hetero::List![
-    nitori_driver::need::At<PacketNumbers, nitori_driver::need::OwnKey<PathKey<P>>>,
+    nitori_driver::need::At<PathEntryKey<P>, nitori_driver::need::OwnKey<PathKey<P>>>,
     Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
     Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
     Ref<OwnZeroRttKeysOf<T, P>>,

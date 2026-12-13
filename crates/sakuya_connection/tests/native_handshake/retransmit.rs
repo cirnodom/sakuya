@@ -55,11 +55,11 @@ fn a_lost_one_rtt_stream_is_retransmitted_after_pto_and_acknowledged() {
 
         let client_layer = KeyAddress::<ClientRoot, ClientRoot>::child::<ClientLayer, _>(());
         let server_layer = KeyAddress::<ServerRoot, ServerRoot>::child::<ServerLayer, _>(());
-        let client_link = KeyAddress::<ClientRoot, ClientRoot>::below::<ClientPath, _, _>(
+        let client_link = ClientPath::below(
             SoleLogicalPath,
             KeyAddress::child::<ClientLink, _>(cl.clone()),
         );
-        let recovery = KeyAddress::<ClientRoot, ClientRoot>::below::<ClientPath, _, _>(
+        let recovery = ClientPath::below(
             SoleLogicalPath,
             KeyAddress::below::<ClientLink, _, _>(
                 cl.clone(),

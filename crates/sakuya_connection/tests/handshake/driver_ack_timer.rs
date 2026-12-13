@@ -113,8 +113,7 @@ impl CommonHostChoices<AckChoices> for AckChoices {
 
 impl StateHostChoices<AckChoices> for AckChoices {
     type AckObligation = RecordingAck;
-    type DestinationConnectionIds = common::TestDestinationConnectionIds;
-    type LocalConnectionIds = common::TestLocalConnectionIds;
+    type ConnectionIdFactory = common::TestConnectionIdFactory;
     type MigrationPolicy = common::TestMigrationPolicy;
 }
 
@@ -204,7 +203,7 @@ fn a_delayed_ack_expires_at_its_deadline_but_not_after_its_path_ends() {
         &mut driver,
         ConnectionRequest::EndLogicalPath(SoleLogicalPath),
     );
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     assert_eq!(driver.operate(&path, |_| ()), Ok(None));
 
     advance_to(second_deadline);

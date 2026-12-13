@@ -1,5 +1,6 @@
 //! Declared short loans used by one recovery's ACK settlement.
 
+use crate::kind::PathEntryKey;
 use core::marker::PhantomData;
 
 use nitori_driver::{
@@ -89,7 +90,7 @@ ack_recovery_branches! {
     ];
     detection => [Mut<RecoveryLossDetection<T, P>>];
     sample_fields => [List![
-        At<PacketNumbers, OwnKey<PathKey<P>>>,
+        At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
         At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
         Under<HandshakeConfirmation, List![
             OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>,
@@ -101,10 +102,10 @@ ack_recovery_branches! {
     ]];
     settle_fields => [List![
         Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
-        At<PacketNumbers, OwnKey<PathKey<P>>>,
+        At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
         At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
         Under<HandshakeConfirmation, List![
-            At<PacketNumbers, OwnKey<PathKey<P>>>,
+            At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
             At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
             Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
             Ref<RecoveryRtt<RttOf<T, P>>>,
@@ -259,7 +260,7 @@ where
 {
     type Needs = SequentialNeeds<
         List![
-            OwnKey<PathKey<P>>,
+            nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
             EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
                 OwnKey<LinkIdOf<T>>,
                 EachChild<LinkPathRole<InstantOf<T>>, RecoveryRtt<RttOf<T, P>>, SequentialNeeds<List![

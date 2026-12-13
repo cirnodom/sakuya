@@ -7,10 +7,12 @@
 //! token the connection starts with from the store in the configuration,
 //! and makes the connection.
 
+use crate::connection::RegisterFirstLocalError;
 use alloc::sync::Arc;
 use core::fmt;
 use nitori_clock::MonotonicClock as _;
 use nitori_crypto::{Random as _, RandomError};
+use sakuya_connection::connection_id::local::ConnectionIdGenerationError;
 use sakuya_connection::{
     connection_driver::{ConnectionDriver, NativeComposition, PartsKeep},
     error::ConnectionErrorsOf,
@@ -22,7 +24,6 @@ use sakuya_connection::{
         link::LinkFacts,
     },
 };
-use sakuya_datagram_routing_v1::claim::queue::DatagramDeliveryQueue as _;
 use sakuya_link::Link as _;
 use sakuya_recovery_v1::loss::GranularityBelowClockError;
 use sakuya_wire_v1::connection_id::ConnectionId;
@@ -31,8 +32,7 @@ use snafu::Snafu;
 
 use crate::{
     choices::{
-        ConnectionDatagramReceiver, EndpointChoices, LinkOf, ReceiveQueueOf, SharedBindingOf,
-        ZeroLengthOccupancyOf,
+        ConnectionDatagramReceiver, EndpointChoices, LinkOf, SharedBindingOf, ZeroLengthOccupancyOf,
     },
     client_token::{AddressTokenStore as _, KeyedAddressTokenSink},
     config::thresholds_against_clock,
@@ -151,12 +151,10 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
     ///
     /// # Errors
     ///
-    /// [`StartOutgoingError`], which gives the outgoing connection back as
-    /// it was, nothing registered: once the endpoint has been closed; when
-    /// the timer granularity of its loss detection thresholds is finer than
-    /// the endpoint's clock, as it may be after its configuration was
-    /// replaced; when the endpoint's random source gives no destination
-    /// connection ID, as the client must not choose a predictable one.
+    /// [`StartOutgoingError`] ends the attempt if the first local ID cannot
+    /// be generated. A closed endpoint, a timer granularity finer than its
+    /// clock, or failure to draw the initial destination ID returns the
+    /// outgoing connection with nothing registered.
     #[expect(
         clippy::type_complexity,
         reason = "the endpoint returns the concrete driver of the role's composition"
@@ -194,12 +192,11 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
                 Err(source) => return Err(StartOutgoingError::Random { half: self, source }),
             },
         };
-        let queue = ReceiveQueueOf::<E>::new(receive_area_capacity(
+        let receiver = ConnectionDatagramReceiver::<E>::new(receive_area_capacity(
             self.config.receive_queue_byte_capacity,
         ));
         // invariant: the capacity is within the bound a queue can have.
-        let queue = queue.expect("the capacity is within the bound");
-        let mut receiver = ConnectionDatagramReceiver::new(queue, None);
+        let mut receiver = receiver.expect("the capacity is within the bound");
         let original_version = C::Parts::original_version(&self.config.parts);
         let route_versions = C::Parts::route_versions(&self.config.parts);
         let first_local = match register_first_local(
@@ -211,7 +208,12 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
             route_versions,
         ) {
             Ok(first_local) => first_local,
-            Err(source) => return Err(StartOutgoingError::EndpointClosed { half: self, source }),
+            Err(RegisterFirstLocalError::Closed { source }) => {
+                return Err(StartOutgoingError::EndpointClosed { half: self, source });
+            }
+            Err(RegisterFirstLocalError::Generation { source }) => {
+                return Err(StartOutgoingError::FirstLocalConnectionId { source });
+            }
         };
         let Self {
             domain,
@@ -276,10 +278,14 @@ fn random_initial_dcid<E: EndpointChoices>(
     Ok(ConnectionId::try_from(&bytes[..]).expect("eight bytes make a connection ID"))
 }
 
-/// The outgoing connection `H` could not be started. It is given back as it
-/// was, nothing registered, for the application to change, start again or
-/// drop.
+/// An outgoing connection could not be started. Failure to generate its
+/// first local ID ends the attempt. Other errors return the outgoing connection.
 pub enum StartOutgoingError<H> {
+    /// The attempt ended before a first non-empty local ID could be registered.
+    FirstLocalConnectionId {
+        /// The permanent reason issuance stopped.
+        source: ConnectionIdGenerationError,
+    },
     /// The endpoint has been closed.
     EndpointClosed {
         /// The outgoing connection, as it was.
@@ -308,6 +314,7 @@ pub enum StartOutgoingError<H> {
 impl<H> fmt::Debug for StartOutgoingError<H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (name, source): (_, &dyn fmt::Debug) = match self {
+            Self::FirstLocalConnectionId { source } => ("FirstLocalConnectionId", source),
             Self::EndpointClosed { source, .. } => ("EndpointClosed", source),
             Self::TimerGranularity { source, .. } => ("TimerGranularity", source),
             Self::Random { source, .. } => ("Random", source),
@@ -327,6 +334,7 @@ impl<H> fmt::Display for StartOutgoingError<H> {
 impl<H> core::error::Error for StartOutgoingError<H> {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
+            Self::FirstLocalConnectionId { source } => Some(source),
             Self::EndpointClosed { source, .. } => Some(source),
             Self::TimerGranularity { source, .. } => Some(source),
             Self::Random { source, .. } => Some(source),

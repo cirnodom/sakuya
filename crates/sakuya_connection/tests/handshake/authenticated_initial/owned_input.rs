@@ -123,7 +123,7 @@ fn the_native_receiver_takes_its_held_initial_once() {
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     driver
         .operate(&root, |views::RootView { requests, .. }| {
             requests.push(NodeRequest::new(

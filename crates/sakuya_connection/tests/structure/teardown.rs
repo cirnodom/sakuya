@@ -60,7 +60,7 @@ fn assert_layer_closed(layer: &LayerHandle, code: u32) {
 }
 
 fn link_path(link: TestLinkId) -> KeyAddress<Root, LinkPath<ServerChoices, Parts>> {
-    KeyAddress::below::<LogicalPath<ServerChoices, Parts>, _, _>(
+    LogicalPath::<ServerChoices, Parts>::below(
         SoleLogicalPath,
         KeyAddress::child::<LinkPath<ServerChoices, Parts>, _>(link),
     )

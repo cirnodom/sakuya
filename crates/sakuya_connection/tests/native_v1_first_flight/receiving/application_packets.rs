@@ -95,7 +95,7 @@ struct KeyState {
 }
 
 fn key_state(driver: &mut Server) -> KeyState {
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     driver
         .operate(&path, |view| {
             let keys = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field(&view);

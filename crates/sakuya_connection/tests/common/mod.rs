@@ -32,7 +32,10 @@ use kasen_handshake::{
 };
 use nitori_call::LentAccess;
 use nitori_crypto_aws_lc::AwsLcBackend;
-use sakuya_connection::clock::{ConnectionChoices, MonotonicClock};
+use sakuya_connection::{
+    clock::{ConnectionChoices, MonotonicClock},
+    connection_id::local::{ConnectionIdGenerationError, ConnectionIdIssuer, IssuedConnectionId},
+};
 use sakuya_link::{EcnMarking, Link, LinkId, MIN_DATAGRAM_SIZE, OutgoingDatagram, SendAcceptance};
 
 pub mod ending;
@@ -643,8 +646,7 @@ impl CommonHostChoices<Mine> for Mine {
     type Events<L> = events::RecordingEvents;
 }
 impl StateHostChoices<Mine> for Mine {
-    type DestinationConnectionIds = TestDestinationConnectionIds;
-    type LocalConnectionIds = TestLocalConnectionIds;
+    type ConnectionIdFactory = TestConnectionIdFactory;
     type MigrationPolicy = TestMigrationPolicy;
 }
 
@@ -713,18 +715,60 @@ pub type TestResetTokenRegistrar =
 #[derive(Debug, Default)]
 pub struct TestConnectionIdIssuer(u8);
 
-impl sakuya_connection::connection_id::local::ConnectionIdIssuer for TestConnectionIdIssuer {
+impl ConnectionIdIssuer for TestConnectionIdIssuer {
     type Registration = ();
 
-    fn issue(&mut self) -> sakuya_connection::connection_id::local::IssuedConnectionId<()> {
+    fn issue(&mut self) -> Result<IssuedConnectionId<()>, ConnectionIdGenerationError> {
         self.0 += 1;
         let id = sakuya_wire_v1::connection_id::ConnectionId::new(&[0xc0 + self.0; 8])
             .expect("eight bytes");
-        sakuya_connection::connection_id::local::IssuedConnectionId {
+        Ok(IssuedConnectionId {
             id: sakuya_wire_v1::connection_id::NonEmptyCid::new(id).expect("not empty"),
             token: sakuya_wire_v1::connection_id::StatelessResetToken::new([0xd0 + self.0; 16]),
             registration: (),
-        }
+        })
+    }
+}
+
+use sakuya_connection::connection_id::{
+    factory::{
+        ConnectionIdFactory, DestinationConnectionIdFactory, LocalConnectionIdFactory,
+        LocalConnectionIdStart, SequenceMapConnectionIdFactory,
+    },
+    reset_token::ResetTokenRegistrar,
+};
+
+/// A custom local strategy with the sequence map for the peer's IDs.
+pub struct TestConnectionIdFactory(SequenceMapConnectionIdFactory);
+
+impl ConnectionIdFactory for TestConnectionIdFactory {
+    type Config = <SequenceMapConnectionIdFactory as ConnectionIdFactory>::Config;
+    fn new(config: &Self::Config) -> Self {
+        Self(SequenceMapConnectionIdFactory::new(config))
+    }
+}
+
+impl<Id: Clone + PartialEq + 'static, I, R: ResetTokenRegistrar + 'static>
+    DestinationConnectionIdFactory<Id, I, R> for TestConnectionIdFactory
+{
+    type Destination =
+        <SequenceMapConnectionIdFactory as DestinationConnectionIdFactory<Id, I, R>>::Destination;
+
+    fn create_destination(
+        &mut self,
+        limit: sakuya_wire_v1::transport_parameters::integer::ActiveConnectionIdLimit,
+    ) -> Self::Destination {
+        DestinationConnectionIdFactory::<Id, I, R>::create_destination(&mut self.0, limit)
+    }
+}
+
+impl<Id> LocalConnectionIdFactory<Id, Duration, ()> for TestConnectionIdFactory {
+    type Local = TestLocalConnectionIds;
+    fn create_local(&mut self, start: LocalConnectionIdStart<()>) -> Self::Local {
+        TestLocalConnectionIds(LocalConnectionIdFactory::<Id, Duration, ()>::create_local(
+            &mut self.0,
+            start,
+        ))
     }
 }
 
@@ -734,26 +778,17 @@ pub struct TestLocalConnectionIds(
     sakuya_connection::connection_id::local::SequenceMapLocalConnectionIdStrategy<(), Duration>,
 );
 
+impl TestLocalConnectionIds {
+    pub fn next_sequence_number(&self) -> Option<sakuya_var_int::VarInt> {
+        self.0.next_sequence_number()
+    }
+}
+
 /// sakuya's strategy, which notes each connection ID the peer switched to
 /// for [`take_used_by_peer`].
 impl<Id> sakuya_connection::connection_id::local::LocalConnectionIdStrategy<Id, Duration, ()>
     for TestLocalConnectionIds
 {
-    fn new(
-        first: Option<sakuya_connection::connection_id::local::IssuedConnectionId<()>>,
-        preferred: Option<sakuya_connection::connection_id::local::IssuedConnectionId<()>>,
-    ) -> Self {
-        Self(
-            <sakuya_connection::connection_id::local::SequenceMapLocalConnectionIdStrategy<
-                (),
-                Duration,
-            > as sakuya_connection::connection_id::local::LocalConnectionIdStrategy<
-                Id,
-                Duration,
-                (),
-            >>::new(first, preferred),
-        )
-    }
     fn on_issuable<C>(&mut self, issuer: &mut C, peer_limit: u64) -> bool
     where
         C: sakuya_connection::connection_id::local::ConnectionIdIssuer<Registration = ()>,

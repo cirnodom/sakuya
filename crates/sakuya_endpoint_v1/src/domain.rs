@@ -10,20 +10,19 @@ use core::{
 
 use hashbrown::HashMap;
 use nitori_sync::{SharedState as _, Synchronization as _};
-use sakuya_connection::v1::stateless_reset::StatelessResetSignal;
-use sakuya_datagram_routing_v1::{
-    claim::queue::DatagramDeliveryQueue,
-    route::{
-        acceptance::{
-            InitialAcceptance, InitialDatagramReceiver, InitialReceiverFactory, PreparedReceiver,
-        },
-        association::{MatchAssociation, PacketForms, RouteMatcher},
-        index::RouteIndex,
-        interpretation::RecognizedInitial,
-        recognizer::ConnectionIdGenerator,
-        reset::{StatelessResetDetector, StatelessResetTokens},
-        router::DatagramRouter,
+use sakuya_connection::v1::{
+    input::LogicalPathDatagramReceiver, stateless_reset::StatelessResetSignal,
+};
+use sakuya_datagram_routing_v1::route::{
+    acceptance::{
+        InitialAcceptance, InitialDatagramReceiver, InitialReceiverFactory, PreparedReceiver,
     },
+    association::{MatchAssociation, PacketForms, RouteMatcher},
+    index::RouteIndex,
+    interpretation::RecognizedInitial,
+    recognizer::ConnectionIdGenerator,
+    reset::{StatelessResetDetector, StatelessResetTokens},
+    router::DatagramRouter,
 };
 use sakuya_link::{
     BindingId, CopiedPayload, Link as _, LinkId, ReceivedDatagram, byte_quota::ByteQuota,
@@ -37,8 +36,8 @@ use crate::{
     binding::driving::{RouteDatagram, StopSignal},
     choices::{
         ConnectionDatagramReceiver, DatagramOf, EndpointChoices, EndpointDeliverer, HashBuilderOf,
-        LinkOf, LocalOf, PeerOf, ReceivePosterOf, ReceiveQueueOf, ReflowPosterOf, RegistrationOf,
-        ResetTokensOf, RouteIndexOf, SharedStateOf, SynchronizationOf, ZeroLengthLocalsOf,
+        LinkOf, LocalOf, PeerOf, ReceivePosterOf, ReflowPosterOf, RegistrationOf, ResetTokensOf,
+        RouteIndexOf, SharedStateOf, SynchronizationOf, ZeroLengthLocalsOf,
     },
     config::BindingDeclarations,
     synchronization::EndpointSynchronization,
@@ -611,22 +610,23 @@ impl<E: EndpointChoices> BirthFactory<E> {
         &self,
         versions: SmallVec<[Version; 2]>,
     ) -> Option<PreparedReceiver<EndpointDeliverer<E>, PreparedBirth<E>>> {
-        let mut queue = ReceiveQueueOf::<E>::new(self.births.receive_queue_byte_capacity).ok()?;
+        let mut receiver =
+            ConnectionDatagramReceiver::<E>::new(self.births.receive_queue_byte_capacity).ok()?;
         // What queues in the receiver of an incoming connection counts in
         // the quota of those, until the connection is accepted.
-        queue
+        receiver
             .lock()
             .charge_to(Arc::clone(self.births.accounts.incoming()))
             .expect("a newly created delivery queue is empty");
         let deliverer = Arc::new(EndpointDeliverer::new(
-            queue.poster(),
+            receiver.poster(),
             Arc::clone(&self.births.accounts),
         ));
         Some(
             PreparedReceiver::new(
                 deliverer,
                 PreparedBirth {
-                    queue,
+                    receiver,
                     births: Arc::clone(&self.births),
                 },
             )
@@ -638,7 +638,7 @@ impl<E: EndpointChoices> BirthFactory<E> {
 /// The receiver of a new connection before routing published its entry.
 #[doc(hidden)]
 pub struct PreparedBirth<E: EndpointChoices> {
-    queue: ReceiveQueueOf<E>,
+    receiver: ConnectionDatagramReceiver<E>,
     births: Arc<Births<E>>,
 }
 
@@ -652,7 +652,7 @@ impl<E: EndpointChoices> InitialDatagramReceiver<CopiedPayload, LinkOf<E>, Route
         initial: RecognizedInitial<LocalOf<E>>,
     ) {
         let born = Born {
-            receiver: ConnectionDatagramReceiver::new(self.queue, Some(registration)),
+            receiver: self.receiver.with_initial(registration),
             datagram,
             initial,
         };
@@ -670,20 +670,28 @@ mod tests {
     use kasen_handshake::clock::SystemClock;
     use nitori_clock::MonotonicClock;
     use nitori_crypto_aws_lc::AwsLcBackend;
-    use nitori_hetero::{List, Sum};
+    use nitori_hetero::{List, Sum, sum::Sum1};
+    use sakuya_connection::connection_id::local::ConnectionIdIssuer;
     use sakuya_datagram_routing_v1::route::recognizer::{
         ConnectionIdGenerator, ConnectionIdLengths,
     };
-    use sakuya_wire_v1::connection_id::{ConnectionIdLength, NonEmptyCid, StatelessResetToken};
+    use sakuya_link::ArrivalFacts;
+    use sakuya_wire_v1::{
+        connection_id::{ConnectionIdLength, NonEmptyCid, StatelessResetToken},
+        header::VERSION,
+    };
 
     use crate::{
         choices::EndpointChoices,
         config::{BindingDeclarations, EndpointConfig},
         endpoint::Endpoint,
+        link::LinkCore,
         memory_link::{MemoryBinding, MemoryLink},
         role::{NoClient, NoServer},
         synchronization::RefCellEndpointSynchronization,
     };
+
+    use super::*;
 
     #[derive(Clone)]
     struct ZeroClock;
@@ -709,20 +717,21 @@ mod tests {
         }
     }
 
-    #[derive(Clone)]
-    struct FixedGenerator;
+    #[derive(Clone, Default)]
+    struct CountingGenerator(u8);
 
-    impl ConnectionIdGenerator for FixedGenerator {
+    impl ConnectionIdGenerator for CountingGenerator {
         type Config = Self;
 
-        fn new(_: &Self) -> Self {
-            Self
+        fn new(config: &Self) -> Self {
+            config.clone()
         }
 
         fn generate(&mut self) -> (NonEmptyCid, StatelessResetToken) {
+            self.0 += 1;
             (
-                NonEmptyCid::try_from(&[1; 8][..]).unwrap(),
-                StatelessResetToken::new([2; 16]),
+                NonEmptyCid::try_from(&[self.0; 8][..]).unwrap(),
+                StatelessResetToken::new([self.0; 16]),
             )
         }
 
@@ -731,16 +740,21 @@ mod tests {
         }
     }
 
-    struct TestChoices;
+    use crate::issuer::generator::{
+        ConnectionIdSequence, Deduplicating, GeneratedConnectionId, IntoConnectionIdSequence,
+    };
+    use sakuya_connection::connection_id::local::ConnectionIdGenerationError;
 
-    impl EndpointChoices for TestChoices {
+    struct TestChoices<G = Deduplicating<CountingGenerator>>(core::marker::PhantomData<G>);
+
+    impl<G: IntoConnectionIdSequence<Sequence: 'static> + 'static> EndpointChoices for TestChoices<G> {
         type Links = Sum![MemoryLink];
         type Bindings = List![MemoryBinding];
         type Clock = ZeroClock;
         type Crypto = AwsLcBackend;
         type Random = AwsLcBackend;
         type WallClock = SystemClock;
-        type ConnectionIds = FixedGenerator;
+        type ConnectionIds = G;
         type Recognizer = ConnectionIdLengths;
         type Synchronization = RefCellEndpointSynchronization<std::hash::RandomState>;
     }
@@ -755,7 +769,13 @@ mod tests {
                 crypto: AwsLcBackend,
                 random: AwsLcBackend,
                 wall_clock: SystemClock,
-                connection_ids: FixedGenerator,
+                connection_ids: crate::issuer::generator::Deduplicating::new(
+                    CountingGenerator::default(),
+                    crate::issuer::generator::ConnectionIdLimits {
+                        total: core::num::NonZeroUsize::new(128).unwrap(),
+                        attempts: core::num::NonZeroUsize::new(1).unwrap(),
+                    },
+                ),
                 recognizer: ConnectionIdLengths::new([ConnectionIdLength::try_from(8).unwrap()]),
             })
             .unwrap();
@@ -797,7 +817,13 @@ mod tests {
                 crypto: AwsLcBackend,
                 random: AwsLcBackend,
                 wall_clock: SystemClock,
-                connection_ids: FixedGenerator,
+                connection_ids: crate::issuer::generator::Deduplicating::new(
+                    CountingGenerator::default(),
+                    crate::issuer::generator::ConnectionIdLimits {
+                        total: core::num::NonZeroUsize::new(128).unwrap(),
+                        attempts: core::num::NonZeroUsize::new(1).unwrap(),
+                    },
+                ),
                 recognizer: ConnectionIdLengths::new([ConnectionIdLength::try_from(8).unwrap()]),
             })
             .unwrap();
@@ -828,5 +854,168 @@ mod tests {
         drop(second_guard);
         assert_eq!(endpoint.domain().declarations_len_and_capacity().0, 0);
         assert!(!endpoint.domain().transport_validated(&id));
+    }
+
+    // No candidates were allocated for this connection. The routing generator
+    // still has its ordinary stateless behavior.
+    struct EmptySequence;
+    impl IntoConnectionIdSequence for CountingGenerator {
+        type Sequence = EmptySequence;
+
+        fn into_sequence(self) -> EmptySequence {
+            EmptySequence
+        }
+    }
+    impl ConnectionIdSequence for EmptySequence {
+        fn generate_unique(
+            &mut self,
+        ) -> Result<GeneratedConnectionId, ConnectionIdGenerationError> {
+            Err(ConnectionIdGenerationError::Exhausted)
+        }
+    }
+
+    #[test]
+    fn first_generation_failure_never_registers_a_route() {
+        type Empty = TestChoices<CountingGenerator>;
+        let (endpoint, _reflow) = Endpoint::<Empty, NoServer, NoClient>::new(EndpointConfig {
+            server: (),
+            client: (),
+            clock: ZeroClock,
+            crypto: AwsLcBackend,
+            random: AwsLcBackend,
+            wall_clock: SystemClock,
+            connection_ids: CountingGenerator::default(),
+            recognizer: ConnectionIdLengths::new([ConnectionIdLength::try_from(8).unwrap()]),
+        })
+        .unwrap();
+        let mut receiver = ConnectionDatagramReceiver::<Empty>::new(64 * 1024).unwrap();
+        let binding = BindingId::new();
+        let (member, _peer) = MemoryLink::<()>::new(4433, ([192, 0, 2, 7], 50000).into(), &binding);
+        let link = LinkCore::from_member(Sum1::V0(member)).endpoint_link();
+        let domain = endpoint.domain();
+        let result = crate::connection::register_first_local(
+            domain,
+            &mut receiver,
+            &link,
+            &mut None,
+            None,
+            smallvec::smallvec![VERSION],
+        );
+        assert!(matches!(
+            result,
+            Err(crate::connection::RegisterFirstLocalError::Generation {
+                source: ConnectionIdGenerationError::Exhausted,
+            })
+        ));
+        assert_eq!(domain.router.index().registration_count(), 0);
+    }
+
+    #[test]
+    fn connection_ids_share_a_generator_and_route_to_the_selected_receivers() {
+        use crate::issuer::PathDelivery;
+        use sakuya_connection::v1::connection_ids::delivery::PathDelivery as _;
+
+        let generator = crate::issuer::generator::Deduplicating::new(
+            CountingGenerator::default(),
+            crate::issuer::generator::ConnectionIdLimits {
+                total: core::num::NonZeroUsize::new(4).unwrap(),
+                attempts: core::num::NonZeroUsize::new(1).unwrap(),
+            },
+        );
+        let (endpoint, _reflow) =
+            Endpoint::<TestChoices, NoServer, NoClient>::new(EndpointConfig {
+                server: (),
+                client: (),
+                clock: ZeroClock,
+                crypto: AwsLcBackend,
+                random: AwsLcBackend,
+                wall_clock: SystemClock,
+                connection_ids: generator,
+                recognizer: ConnectionIdLengths::new([ConnectionIdLength::try_from(8).unwrap()]),
+            })
+            .unwrap();
+        let domain = endpoint.domain();
+        const CAPACITY: usize = 16 * 1024;
+        let mut initial = ConnectionDatagramReceiver::<TestChoices>::new(CAPACITY).unwrap();
+        let binding = BindingId::new();
+        let (member, _peer) = MemoryLink::<()>::new(4433, ([192, 0, 2, 7], 50000).into(), &binding);
+        let link = LinkCore::from_member(Sum1::V0(member)).endpoint_link();
+        let mut registered = crate::connection::register_first_local(
+            domain,
+            &mut initial,
+            &link,
+            &mut None,
+            None,
+            smallvec::smallvec![VERSION],
+        )
+        .unwrap();
+        let first = NonEmptyCid::try_from(registered.id.id()).unwrap();
+        let issuer = registered.issuer.issuer_mut();
+        let route = |cid: NonEmptyCid| {
+            let mut packet = [0x5b; CAPACITY];
+            packet[0] = 0x40;
+            packet[1..1 + cid.as_bytes().len()].copy_from_slice(cid.as_bytes());
+            domain.route(ReceivedDatagram::new(
+                &packet[..],
+                ArrivalFacts::new(link.clone(), Duration::ZERO, None),
+            ));
+            packet
+        };
+        let assert_delivery = |receiver: &mut ConnectionDatagramReceiver<TestChoices>,
+                               packet: [u8; CAPACITY]| {
+            let delivered = receiver.lock().box_front().unwrap();
+            assert_eq!(delivered.bytes(), &packet);
+            assert!(receiver.lock().is_empty());
+        };
+
+        assert_eq!(first.as_bytes(), &[1; 8]);
+        let first_packet = route(first);
+        route(first);
+        assert_eq!(initial.lock().held_bytes(), CAPACITY);
+        assert_eq!(initial.lock().dropped(), 1);
+
+        // Create a second receive area while the initial one is full.
+        let mut additional = PathDelivery::<TestChoices>::new_receiver(issuer).unwrap();
+        let delivery = PathDelivery::<TestChoices>::for_receiver(&additional);
+        assert_eq!(additional.lock().held_bytes(), 0);
+        assert_eq!(domain.router.index().registration_count(), 1);
+        let extra = delivery.issue(issuer).unwrap();
+        assert_eq!(extra.id.as_bytes(), &[2; 8]);
+        let extra_packet = route(extra.id);
+        assert_eq!(additional.lock().held_bytes(), CAPACITY);
+        assert_eq!(additional.lock().dropped(), 0);
+        route(extra.id);
+        assert_eq!(additional.lock().dropped(), 1);
+        assert_eq!(initial.lock().dropped(), 1);
+        assert_delivery(&mut additional, extra_packet);
+        assert_delivery(&mut initial, first_packet);
+
+        let third = issuer.issue().unwrap();
+        assert_eq!(third.id.as_bytes(), &[3; 8]);
+        assert_delivery(&mut initial, route(third.id));
+        assert!(additional.lock().is_empty());
+
+        assert_eq!(domain.router.index().registration_count(), 3);
+        drop(extra.registration);
+        let replacement = delivery.issue(issuer).unwrap();
+        assert_eq!(replacement.id.as_bytes(), &[4; 8]);
+        assert_delivery(&mut additional, route(replacement.id));
+        assert!(initial.lock().is_empty());
+        drop(replacement.registration);
+        assert_eq!(
+            issuer.for_receiver(&additional).issue().unwrap_err(),
+            sakuya_connection::connection_id::local::ConnectionIdGenerationError::Exhausted
+        );
+        assert_eq!(
+            issuer.issue().unwrap_err(),
+            sakuya_connection::connection_id::local::ConnectionIdGenerationError::Exhausted
+        );
+        assert_eq!(domain.router.index().registration_count(), 2);
+        route(extra.id);
+        assert!(initial.lock().is_empty());
+        assert!(additional.lock().is_empty());
+        assert_delivery(&mut initial, route(first));
+        assert_delivery(&mut initial, route(third.id));
+        assert!(additional.lock().is_empty());
     }
 }

@@ -167,7 +167,8 @@ impl EndpointChoices for InMemory {
     type Crypto = AwsLcBackend;
     type Random = AwsLcBackend;
     type WallClock = SystemClock;
-    type ConnectionIds = CountingConnectionIds;
+    type ConnectionIds =
+        sakuya_endpoint_v1::issuer::generator::Deduplicating<CountingConnectionIds>;
     type Recognizer = ConnectionIdLengths;
     type Synchronization = InMemorySynchronization;
 }
@@ -415,7 +416,13 @@ where
         crypto: AwsLcBackend,
         random: AwsLcBackend,
         wall_clock: SystemClock,
-        connection_ids: CountingConnectionIds(Arc::new(AtomicU64::new(0x5e5e_0000_0000_0000))),
+        connection_ids: sakuya_endpoint_v1::issuer::generator::Deduplicating::new(
+            CountingConnectionIds(Arc::new(AtomicU64::new(0x5e5e_0000_0000_0000))),
+            sakuya_endpoint_v1::issuer::generator::ConnectionIdLimits {
+                total: core::num::NonZeroUsize::new(1024).unwrap(),
+                attempts: core::num::NonZeroUsize::new(1).unwrap(),
+            },
+        ),
         recognizer: ConnectionIdLengths::new([ConnectionIdLength::new(8).unwrap()]),
     }
 }

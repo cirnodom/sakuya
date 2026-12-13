@@ -206,6 +206,19 @@ impl Retirements {
 }
 
 impl<Id, R: ResetTokenRegistrar> SequenceMapDestinationConnectionIdStrategy<Id, R> {
+    /// Start an empty strategy with the limit advertised to the peer.
+    pub fn new(
+        config: &SequenceMapDestinationConnectionIdStrategyConfig,
+        active_limit: ActiveConnectionIdLimit,
+    ) -> Self {
+        Self {
+            active: BTreeMap::new(),
+            issuance: Issuance::Sequenced(Retirements::new(config.retirement_limit)),
+            active_limit,
+            retirement_limit: config.retirement_limit,
+        }
+    }
+
     fn retirements(&mut self) -> Option<&mut Retirements> {
         match &mut self.issuance {
             Issuance::Sequenced(retirements) => Some(retirements),
@@ -426,20 +439,10 @@ where
     Id: Clone + PartialEq,
     R: ResetTokenRegistrar,
 {
-    type Config = SequenceMapDestinationConnectionIdStrategyConfig;
     type Offer<'a>
         = SequenceMapConnectionIdOffer<'a, Id, R::Registration>
     where
         Self: 'a;
-
-    fn new(config: &Self::Config, active_limit: ActiveConnectionIdLimit) -> Self {
-        Self {
-            active: BTreeMap::new(),
-            issuance: Issuance::Sequenced(Retirements::new(config.retirement_limit)),
-            active_limit,
-            retirement_limit: config.retirement_limit,
-        }
-    }
 
     fn on_handshake_connection_id(&mut self, id: ConnectionId) -> bool {
         match (&self.issuance, id.is_empty()) {
@@ -664,7 +667,7 @@ impl<Id, Reg> core::fmt::Debug for SequenceMapConnectionIdOffer<'_, Id, Reg> {
 }
 
 #[cfg(test)]
-/// A strategy made through the trait, then told the peer's handshake
+/// A strategy told the peer's handshake
 /// connection ID `first`; `first_token` is the token a client learns for
 /// it from the server's transport parameters.
 pub(crate) fn started<Id: Clone + PartialEq, R: ResetTokenRegistrar>(
@@ -675,11 +678,7 @@ pub(crate) fn started<Id: Clone + PartialEq, R: ResetTokenRegistrar>(
 ) -> SequenceMapDestinationConnectionIdStrategy<Id, R> {
     let config = SequenceMapDestinationConnectionIdStrategyConfig::new(retirement_limit);
     let mut strategy =
-        <SequenceMapDestinationConnectionIdStrategy<Id, R> as DestinationConnectionIdStrategy<
-            Id,
-            u64,
-            R,
-        >>::new(&config, active_limit);
+        SequenceMapDestinationConnectionIdStrategy::<Id, R>::new(&config, active_limit);
     DestinationConnectionIdStrategy::<Id, u64, R>::on_handshake_connection_id(&mut strategy, first);
     strategy
         .active

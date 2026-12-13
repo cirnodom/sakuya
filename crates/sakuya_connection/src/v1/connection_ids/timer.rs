@@ -1,4 +1,4 @@
-//! Schedule the two connection ID strategies' deadlines at their logical path.
+//! Schedule the two connection ID strategies' deadlines at the persistent path entry.
 
 use core::marker::PhantomData;
 
@@ -6,7 +6,10 @@ use nitori_driver::{
     call::Composition,
     component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
-    need::{Clock, Defer, EmptyPos, Fire, Mut, Pos, Ref, SequentialNeeds, View, WakerOf},
+    need::{
+        Clock, Defer, EachChild, EmptyPos, Fire, Members, Mut, Pos, Ref, SequentialNeeds, Under,
+        View, WakerOf,
+    },
     react::{Point, Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
@@ -25,11 +28,12 @@ use crate::{
 };
 
 use super::{
-    ConnectionIdsOf, LocalConnectionIdIssuer, LocalConnectionIdRegistrationOf,
+    ConnectionIdsOf, LocalConnectionIdIssuer, LocalConnectionIdRegistrationOf, PathLocalIdsOf,
     ResetTokenRegistrarOf,
 };
 
-/// The next deadline of either connection ID strategy at a logical path.
+/// The earlier of the destination deadline and the local deadline.
+/// A reserved entry without a logical path has only the former.
 pub struct ConnectionIdTimer<I> {
     deadline: Option<I>,
 }
@@ -83,11 +87,10 @@ type TimerNeeds<T> = ::nitori_driver::nitori_hetero::List![
     WakerOf<ConnectionIdTimer<InstantOf<T>>>,
     Clock<<T as ConnectionChoices>::Clock>
 ];
-type Update<T> = ::nitori_driver::nitori_hetero::List![TimerNeeds<T>, Ref<ConnectionIdsOf<T>>];
 type Issuer<T> =
     LocalConnectionIdIssuer<<T as crate::v1::state_choices::StateMakerChoices>::ConnectionIdIssuer>;
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::PathEntry<T, P>>
     for ConnectionIdTimer<InstantOf<T>>
 where
     T: Choices,
@@ -121,7 +124,7 @@ macro_rules! connection_id_timer_branches {
         }
 
         #[nitori_driver::export_needs(export)]
-        impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
+        impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::PathEntry<T, P>>
             for ConnectionIdTimer<InstantOf<T>>
         where
             T: Choices<Clock: 'static>,
@@ -136,21 +139,22 @@ macro_rules! connection_id_timer_branches {
             fn wake<I: Pos>(steps: View<'_, Self::Needs, I>) {
                 let mut wake = ConnectionIdTimerWake::<T, I> { steps };
                 let (destination, local) = wake.timer_and_ids(
-                    |list_pat![timer, table, waker, clock, ids, issuer]| {
-                        expire_connection_ids::<T>(timer, list![table, waker, clock], ids, issuer)
+                    |list_pat![timer, table, waker, clock, ids, issuer, mut children]| {
+                        let local = children.iter_mut().next().map(|(_, state)| &mut **state);
+                        expire_connection_ids::<T>(timer, list![table, waker, clock], ids, local, issuer)
                     },
                 );
                 if destination {
                     wake.destination_ids_changed(|firing| firing.defer());
                 }
                 if local {
-                    wake.local_ids_changed(|mut firing| firing.fire(()));
+                    wake.local_ids_changed(|mut children| children.for_each_mut(|_, mut firing| firing.fire(())));
                 }
             }
 
             fn end<I: Pos>(steps: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
                 ConnectionIdTimerWake::<T, I> { steps }
-                    .timer_and_ids(|list_pat![_, table, waker, _, _, _]| table.clear(&waker));
+                    .timer_and_ids(|list_pat![_, table, waker, _, _, _, _]| table.clear(&waker));
             }
         }
     };
@@ -164,15 +168,17 @@ connection_id_timer_branches! {
         Clock<<T as ConnectionChoices>::Clock>,
         Mut<ConnectionIdsOf<T>>,
         Mut<LocalConnectionIdIssuer<<T as crate::v1::state_choices::StateMakerChoices>::ConnectionIdIssuer>>,
+        Under<ConnectionIdsOf<T>, Mut<PathLocalIdsOf<T>>>,
     ]];
     destination_ids_changed => [Defer<DestinationConnectionIdsChanged>];
-    local_ids_changed => [Fire<LocalConnectionIdsChanged>];
+    local_ids_changed => [EachChild<ConnectionIdsOf<T>, PathLocalIdsOf<T>, Fire<LocalConnectionIdsChanged>>];
 }
 
 fn expire_connection_ids<T: Choices<Clock: 'static>>(
     timer: &mut ConnectionIdTimer<InstantOf<T>>,
     list_pat![table, waker, clock]: View<'_, TimerNeeds<T>, EmptyPos>,
     ids: &mut ConnectionIdsOf<T>,
+    mut child: Option<&mut PathLocalIdsOf<T>>,
     issuer: &mut Issuer<T>,
 ) -> (bool, bool) {
     let Some(armed) = timer.deadline else {
@@ -182,19 +188,25 @@ fn expire_connection_ids<T: Choices<Clock: 'static>>(
         return (false, false);
     }
     let now = clock.now().max(armed);
-    let deadlines = deadlines::<T>(ids);
+    let deadlines = deadlines::<T>(ids, child.as_deref());
     let destination = deadlines.destination.is_some_and(|at| at <= now)
         && DestinationConnectionIdStrategy::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>::on_deadline(
             &mut ids.destination, now,
         );
-    let local =
-        deadlines.local.is_some_and(|at| at <= now)
-            && LocalConnectionIdStrategy::<
-                LinkIdOf<T>,
-                InstantOf<T>,
-                LocalConnectionIdRegistrationOf<T>,
-            >::on_deadline(&mut ids.local_strategy, issuer.issuer_mut(), now);
-    update::<T>(timer, list![list![table, waker, clock], &*ids]);
+    let local = deadlines.local.is_some_and(|at| at <= now)
+        && child.as_deref_mut().is_some_and(|child| {
+            child
+                .delivery
+                .bind::<T>(issuer.issuer_mut())
+                .is_some_and(|mut bound| {
+                    LocalConnectionIdStrategy::<
+                        LinkIdOf<T>,
+                        InstantOf<T>,
+                        LocalConnectionIdRegistrationOf<T>,
+                    >::on_deadline(&mut child.local_strategy, &mut bound, now)
+                })
+        });
+    update::<T>(timer, list![table, waker, clock], ids, child.as_deref());
     (destination, local)
 }
 
@@ -203,29 +215,33 @@ struct Deadlines<I> {
     local: Option<I>,
 }
 
-fn deadlines<T: Choices>(ids: &ConnectionIdsOf<T>) -> Deadlines<InstantOf<T>> {
+fn deadlines<T: Choices>(
+    ids: &ConnectionIdsOf<T>,
+    child: Option<&PathLocalIdsOf<T>>,
+) -> Deadlines<InstantOf<T>> {
     Deadlines {
         destination: DestinationConnectionIdStrategy::<
             LinkIdOf<T>,
             InstantOf<T>,
             ResetTokenRegistrarOf<T>,
         >::next_deadline(&ids.destination),
-        local: LocalConnectionIdStrategy::<
+        local: child.and_then(|child| {
+            LocalConnectionIdStrategy::<
             LinkIdOf<T>,
             InstantOf<T>,
             LocalConnectionIdRegistrationOf<T>,
-        >::next_deadline(&ids.local_strategy),
+        >::next_deadline(&child.local_strategy)
+        }),
     }
 }
 
 fn update<T: Choices<Clock: 'static>>(
     timer: &mut ConnectionIdTimer<InstantOf<T>>,
-    ::nitori_driver::nitori_hetero::list_pat![
-        ::nitori_driver::nitori_hetero::list_pat![table, waker, _],
-        ids
-    ]: View<'_, Update<T>, EmptyPos>,
+    list_pat![table, waker, _]: View<'_, TimerNeeds<T>, EmptyPos>,
+    ids: &ConnectionIdsOf<T>,
+    child: Option<&PathLocalIdsOf<T>>,
 ) {
-    let Deadlines { destination, local } = deadlines::<T>(ids);
+    let Deadlines { destination, local } = deadlines::<T>(ids, child);
     timer.deadline = destination.into_iter().chain(local).min();
     if let Some(at) = timer.deadline {
         table.set(at, &waker, ConnectionPriority::Timer);
@@ -253,22 +269,18 @@ where
         WakerOf<ConnectionIdTimer<InstantOf<T>>>,
         Clock<nitori_driver::call::ClockOf<Q>>,
         Ref<ConnectionIdsOf<T>>,
+        Under<ConnectionIdsOf<T>, Ref<PathLocalIdsOf<T>>>,
     ];
 
     fn run<I: Pos>(
-        ::nitori_driver::nitori_hetero::list_pat![timer, table, waker, clock, ids]: View<
+        ::nitori_driver::nitori_hetero::list_pat![timer, table, waker, clock, ids, children]: View<
             '_,
             Self::Needs,
             I,
         >,
         (): (),
     ) {
-        update::<T>(
-            timer,
-            ::nitori_driver::nitori_hetero::list![
-                ::nitori_driver::nitori_hetero::list![table, waker, clock],
-                ids
-            ],
-        );
+        let child = children.iter().next().map(|(_, state)| *state);
+        update::<T>(timer, list![table, waker, clock], ids, child);
     }
 }

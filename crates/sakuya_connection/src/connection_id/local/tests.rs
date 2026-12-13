@@ -10,14 +10,14 @@ struct CountingIssuer(Cell<u8>);
 
 impl ConnectionIdIssuer for CountingIssuer {
     type Registration = u8;
-    fn issue(&mut self) -> IssuedConnectionId<u8> {
+    fn issue(&mut self) -> Result<IssuedConnectionId<u8>, ConnectionIdGenerationError> {
         let n = self.0.get() + 1;
         self.0.set(n);
-        IssuedConnectionId {
+        Ok(IssuedConnectionId {
             id: NonEmptyCid::new(ConnectionId::new(&[n; 8]).unwrap()).unwrap(),
             token: StatelessResetToken::new([n; 16]),
             registration: n,
-        }
+        })
     }
 }
 
@@ -36,7 +36,13 @@ fn local(strategy: &mut Strategy) -> &mut impl LocalConnectionIdStrategy<(), Dur
 }
 
 fn made(first: Option<IssuedConnectionId<u8>>) -> Strategy {
-    <Strategy as LocalConnectionIdStrategy<(), Duration, u8>>::new(first, None)
+    Strategy::new(match first {
+        Some(first) => LocalConnectionIdStart::Initial {
+            first,
+            preferred: None,
+        },
+        None => LocalConnectionIdStart::Disabled,
+    })
 }
 
 /// The connection ID of a preferred address: `[0xbb; 8]`.
@@ -82,8 +88,10 @@ fn confirmed(limit: u64) -> (Strategy, CountingIssuer) {
 
 #[test]
 fn the_connection_id_of_the_preferred_address_is_numbered_1_and_counts_as_issued() {
-    let mut strategy =
-        <Strategy as LocalConnectionIdStrategy<(), Duration, u8>>::new(first(), preferred());
+    let mut strategy = Strategy::new(LocalConnectionIdStart::Initial {
+        first: first().unwrap(),
+        preferred: preferred(),
+    });
     assert_eq!(
         strategy.active().collect::<Vec<_>>(),
         [
@@ -109,14 +117,24 @@ fn the_connection_id_of_the_preferred_address_is_numbered_1_and_counts_as_issued
 }
 
 #[test]
-fn a_zero_length_local_connection_id_drops_the_preferred_one() {
-    let mut strategy =
-        <Strategy as LocalConnectionIdStrategy<(), Duration, u8>>::new(None, preferred());
+fn a_disabled_strategy_issues_no_ids() {
+    let mut strategy = Strategy::new(LocalConnectionIdStart::Disabled);
     assert_eq!(strategy.active().count(), 0);
     let mut issuer = CountingIssuer::default();
     local(&mut strategy).on_issuable(&mut issuer, 8);
     local(&mut strategy).on_handshake_confirmed(&mut issuer);
     assert!(written(&mut strategy).is_empty());
+}
+
+#[test]
+fn an_additional_path_issues_from_zero_and_has_no_handshake_id() {
+    let mut strategy = Strategy::new(LocalConnectionIdStart::Additional);
+    let mut issuer = CountingIssuer::default();
+    assert_eq!(strategy.active().count(), 0);
+    assert!(!local(&mut strategy).on_issuable(&mut issuer, 2));
+    assert!(local(&mut strategy).on_handshake_confirmed(&mut issuer));
+    assert_eq!(active(&strategy), [0, 1]);
+    assert_eq!(written(&mut strategy), [0, 1]);
 }
 
 #[test]
@@ -127,6 +145,52 @@ fn it_issues_up_to_the_smaller_limit_once_confirmed() {
     let (mut strategy, _) = confirmed(2);
     assert_eq!(written(&mut strategy), [1]);
     assert_eq!(strategy.active().count(), 2);
+}
+
+#[test]
+fn a_generation_failure_leaves_disclosure_and_retirement_work_intact() {
+    struct ScriptedIssuer<I>(I);
+
+    impl<I> ConnectionIdIssuer for ScriptedIssuer<I>
+    where
+        I: Iterator<Item = Result<IssuedConnectionId<u8>, ConnectionIdGenerationError>>,
+    {
+        type Registration = u8;
+
+        fn issue(&mut self) -> Result<IssuedConnectionId<u8>, ConnectionIdGenerationError> {
+            self.0.next().expect("unexpected issuance attempt")
+        }
+    }
+
+    let mut strategy = made(first());
+    let mut counting = CountingIssuer::default();
+    let mut issuer =
+        ScriptedIssuer([counting.issue(), Err(ConnectionIdGenerationError::Repeated)].into_iter());
+    assert!(!local(&mut strategy).on_issuable(&mut issuer, 4));
+    assert!(local(&mut strategy).on_handshake_confirmed(&mut issuer));
+    assert_eq!(
+        strategy.issuance_error(),
+        Some(ConnectionIdGenerationError::Repeated)
+    );
+    assert_eq!(active(&strategy), [0, 1]);
+    assert_eq!(written(&mut strategy), [1]);
+    assert!(!local(&mut strategy).on_issuable(&mut issuer, 8));
+
+    let now = Duration::from_secs(1);
+    let pto = Duration::from_millis(100);
+    let destination = ConnectionId::new(&[0xaa; 8]).unwrap();
+    assert_eq!(
+        local(&mut strategy).on_retired_by_peer(&mut issuer, 1, &destination, now, pto),
+        Ok(true),
+    );
+    assert_eq!(active(&strategy), [0]);
+    assert_eq!(
+        local(&mut strategy).on_retired_by_peer(&mut issuer, 2, &destination, now, pto),
+        Err(RetiredByPeerViolationError::NotIssued { sequence: 2 }),
+    );
+    assert!(strategy.is_registered(1));
+    assert!(local(&mut strategy).on_deadline(&mut issuer, now + pto * 3));
+    assert!(!strategy.is_registered(1));
 }
 
 #[test]

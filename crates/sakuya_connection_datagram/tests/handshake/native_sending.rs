@@ -195,7 +195,7 @@ fn server(established: bool) -> (Driver<NativeSending>, LinkAddress) {
     );
     let root = KeyAddress::<Root, Root>::here();
     let link = link();
-    let address = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let address = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
     );
@@ -450,7 +450,7 @@ fn crypto_output_change_keeps_a_pending_datagram() {
     advance_to(ms(0));
     let (mut driver, link_path) = server(true);
     let root = KeyAddress::<Root, Root>::here();
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let link_entry = kind::link_entry_at::<Choices, Protocol>(link_path.route());
     driver
         .operate(&path, |view| {

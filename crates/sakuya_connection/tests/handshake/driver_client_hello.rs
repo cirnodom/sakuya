@@ -152,7 +152,7 @@ fn receive_retry(
     };
 
     type Path = LogicalPath<ClientChoices, ProtocolParts>;
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let mut wire = Vec::new();
     write_retry_packet_without_tag(&mut wire, 0, cid(&CLIENT_CID), source, b"retry-token");
     let mut tag = compute_retry_integrity_tag(&AwsLcBackend, &cid(&CLIENT_DCID), &wire).unwrap();
@@ -186,7 +186,7 @@ fn the_native_client_takes_only_its_first_valid_retry() {
     let over = link();
     let root = KeyAddress::<Root, Root>::here();
     type Path = LogicalPath<ClientChoices, ProtocolParts>;
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     driver
         .run_scoped::<Root, views::EnqueueInitialPath, _>(&root, |needs| {
             start_initial_path::<ClientChoices, ProtocolParts, EmptyPos>(
@@ -244,7 +244,7 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
     type RecoveryNode = sakuya_connection::kind::Recovery<ClientChoices, ProtocolParts>;
     let link = link();
     let root = KeyAddress::<Root, Root>::here();
-    let link_path = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let link_path = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
     );
@@ -258,7 +258,7 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
         })
         .unwrap()
         .unwrap();
-    let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let recovery = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
             link,
@@ -330,6 +330,7 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
                     &*writer.own,
                     &*writer.tokens,
                     &*writer.ids,
+                    &*writer.local_ids,
                     &*writer.probe_pings,
                     &*writer.response,
                     &*writer.pmtu_probe,
@@ -483,8 +484,8 @@ fn a_closing_client_link_seals_one_initial_datagram() {
     type Path = LogicalPath<ClientChoices, ProtocolParts>;
     type LinkNode = LinkPath<ClientChoices, ProtocolParts>;
     let link = link();
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
-    let link_path = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let path = Path::at(SoleLogicalPath);
+    let link_path = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
     );

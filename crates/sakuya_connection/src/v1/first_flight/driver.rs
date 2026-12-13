@@ -1,5 +1,6 @@
 //! Passing the first flight from the start to the root and initial path.
 
+use crate::kind::PathEntryKey;
 use nitori_driver::{
     component::{ArgsOf, Component, PartList},
     id::Numbered,
@@ -12,7 +13,7 @@ use crate::{
     kind,
     part::DriverPart,
     protocol::{InitialKeysOf, ProtocolList, VersionOf},
-    share::LogicalPathKeys,
+    share::{InitialLogicalPathKey, LogicalPathKeys},
     start::{ConnectionStartOf, PartStarts},
     v1::{
         BaseConnectionStart, Choices, DriverConnectionArgs, MakerChoices, Part,
@@ -259,6 +260,12 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
+        Ref<PathEntryKey<P>>,
+        Ref<
+            crate::v1::connection_ids::LocalConnectionIdIssuer<
+                <T as crate::v1::state_choices::StateMakerChoices>::ConnectionIdIssuer,
+            >,
+        >,
         Mut<InitialPathReceiver<<T as MakerChoices>::Receiver>>,
         Ref<LogicalPathReceivingLimits>,
         Mut<FirstFlightStart<T, VersionOf<P>>>
@@ -267,13 +274,19 @@ where
         _: &mut (),
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        ::nitori_driver::nitori_hetero::list_pat![receiver, limits, first_flight]: View<
+        ::nitori_driver::nitori_hetero::list_pat![key, issuer, receiver, limits, first_flight]: View<
             '_,
             Self::BuildNeeds,
             I,
         >,
     ) -> Self {
-        initial_path_input::<T, _>(receiver.take(), *limits, first_flight)
+        if key.0 == P::initial_key() {
+            initial_path_input::<T, _>(receiver.take(), *limits, first_flight)
+        } else {
+            use crate::v1::connection_ids::delivery::PathDelivery;
+            let receiver = T::PathDelivery::new_receiver(issuer.issuer());
+            LogicalPathInput::new(receiver, *limits)
+        }
     }
 }
 

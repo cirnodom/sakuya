@@ -210,7 +210,10 @@ pub trait Protocol: 'static {
     type LogicalPath: LogicalPathSpec;
 
     /// How 1-RTT packet payloads are protected for each logical path.
-    type OneRttProtection: OneRttProtectionSpec<<Self::LogicalPath as LogicalPathSpec>::Key>;
+    type OneRttProtection: OneRttProtectionSpec<
+            <Self::LogicalPath as LogicalPathSpec>::Key,
+            <Self::Version as PacketVersionSpec>::Version,
+        >;
 
     /// How 1-RTT application acknowledgments are formatted and tracked.
     type ApplicationAck: ApplicationAckSpec;
@@ -238,7 +241,8 @@ pub type InitialKeysOf<B, L> = <VersionSpecOf<L> as PacketVersionSpec>::InitialK
 pub type OneRttKeyOf<B, L> =
     <<ProtocolOf<L> as Protocol>::OneRttProtection as OneRttProtectionSpec<
         <<ProtocolOf<L> as Protocol>::LogicalPath as LogicalPathSpec>::Key,
-    >>::Key<B, VersionOf<L>>;
+        VersionOf<L>,
+    >>::Key<B>;
 
 /// A list of protocol parts whose left fold from [`Empty`] yields a
 /// [`Protocol`].

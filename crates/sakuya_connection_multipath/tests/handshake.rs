@@ -1,0 +1,508 @@
+//! Negotiate multipath with the client and server drivers over in-memory routed links.
+#![recursion_limit = "1024"]
+
+#[path = "../../sakuya_connection/tests/common/mod.rs"]
+mod common;
+#[path = "../../sakuya_connection/tests/common/handshake_native.rs"]
+mod fixtures;
+include!("../../sakuya_connection/tests/common/choices.rs");
+#[path = "handshake/client.rs"]
+mod client;
+#[allow(unused_macros, reason = "only the routed-link driver is needed")]
+#[path = "../../sakuya_connection/tests/common/native_link.rs"]
+mod native_link;
+
+use std::{cell::RefCell, num::NonZeroU64, rc::Rc};
+
+use kasen_handshake::message::MessageLimits;
+use nitori_crypto_aws_lc::AwsLcBackend;
+use nitori_driver::{driver::ViewField, structure::KeyAddress};
+use sakuya_connection::{
+    clock::ConnectionChoices,
+    connection_driver::{ConnectionDriver, NativeComposition},
+    kind::{Connection, LogicalPath, PathEntry},
+    v1::{
+        self,
+        advancing::HandshakeStart,
+        amplification::AddressValidation,
+        application_handles::{connection::ConnectionHandle, established_layer::OpenStreams},
+        close::CloseReasonRecord,
+        confirmation::HandshakeConfirmation,
+        first_flight::FirstFlight,
+        new_token::ServerOnlyStart,
+    },
+};
+use sakuya_connection_multipath::{
+    self as multipath, MultipathChoices, MultipathConnectionArgs,
+    blocked::MultipathLocalConnectionIds,
+    paths::{
+        MultipathConnectionIdsFactory, State,
+        budget::{OnePathAtATime, PathBudget},
+    },
+    preparation::{PathTable, PathTableOf},
+};
+use sakuya_var_int::VarInt;
+use sakuya_wire::parts::{List, list};
+use sakuya_wire_multipath::path_id::PathId;
+use sakuya_wire_v1::role::Role;
+use sakuya_wire_v1::transport_parameters::preferred_address::PreferredAddress;
+
+use client::ClientChoices;
+use common::{Outer, TestClock, TestLink, TestLinkId, TestReceiver, advance_to, ms};
+use fixtures::{
+    CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, ServerEngine, args, arrived, cid, first_local,
+    link, ready, server_capacities, server_engine, tls_clock,
+};
+
+choices!(
+    pub ServerChoices,
+    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
+    common::events::RecordingEvents
+);
+impl MultipathChoices for ServerChoices {}
+
+struct Mine;
+sakuya_connection::composition!(impl for Mine: server ServerChoices, [v1::Part, multipath::Part]);
+
+type Parts = List![v1::Part, multipath::Part];
+
+impl MultipathConnectionIdsFactory for common::TestConnectionIdFactory {
+    fn prepare_up_to(&mut self, peer_max: PathId, local_max: PathId, confirmed: bool) -> PathId {
+        if confirmed {
+            peer_max.min(local_max)
+        } else {
+            PathId::ZERO
+        }
+    }
+}
+
+impl MultipathLocalConnectionIds<()> for common::TestLocalConnectionIds {
+    fn next_sequence_number(&self) -> Option<VarInt> {
+        common::TestLocalConnectionIds::next_sequence_number(self)
+    }
+}
+
+fn multipath_args(maximum: Option<PathId>) -> MultipathConnectionArgs {
+    MultipathConnectionArgs {
+        budget: maximum.map(|id| {
+            let capacity = NonZeroU64::new(u64::from(id.get()) + 1).expect("includes path zero");
+            PathBudget::new(capacity, None).expect("the budget supports the initial limit")
+        }),
+        policy: OnePathAtATime,
+    }
+}
+
+const ADDITIONAL_PATH: PathId = PathId::new(1);
+
+macro_rules! confirmed {
+    ($driver:ident, $choices:ty, $role:expr) => {{
+        $driver
+            .operate(
+                &KeyAddress::<Connection<$choices, Parts>, _>::here(),
+                |view| {
+                    let close =
+                        ViewField::<CloseReasonRecord<v1::CloseCauseOf<$choices, Parts>>>::field(
+                            &view,
+                        );
+                    assert!(
+                        !close.is_written(),
+                        "{:?} closed: {:?}",
+                        $role,
+                        close.reason()
+                    );
+                    *ViewField::<HandshakeConfirmation>::into_field(view)
+                        == HandshakeConfirmation::Confirmed
+                },
+            )
+            .unwrap()
+            .expect("the connection root exists")
+    }};
+}
+
+macro_rules! assert_paths {
+    ($driver:ident, $choices:ty, $expected:expr, $role:expr) => {{
+        type Root = Connection<$choices, Parts>;
+        type Entry = PathEntry<$choices, Parts>;
+        type Path = LogicalPath<$choices, Parts>;
+
+        let has_additional_path = $expected == Some(ADDITIONAL_PATH);
+        let actual = $driver
+            .operate(&KeyAddress::<Root, _>::here(), |view| {
+                match ViewField::<PathTableOf<$choices>>::into_field(view) {
+                    PathTable::Negotiated {
+                        paths,
+                        prepare_through,
+                    } => {
+                        assert_eq!(paths.state(PathId::ZERO), Some(State::Open));
+                        assert_eq!(
+                            paths.state(ADDITIONAL_PATH),
+                            has_additional_path.then_some(State::Prepared)
+                        );
+                        Some(*prepare_through)
+                    }
+                    PathTable::SinglePath => None,
+                    PathTable::Negotiating { .. } => {
+                        panic!("{:?} did not finish negotiation", $role)
+                    }
+                }
+            })
+            .unwrap()
+            .expect("the connection root exists");
+        assert_eq!(actual, $expected, "{:?} multipath negotiation", $role);
+
+        for (id, present) in [(PathId::ZERO, true), (ADDITIONAL_PATH, has_additional_path)] {
+            let entry = KeyAddress::<Root, _>::child::<Entry, _>(id);
+            assert_eq!(
+                $driver.operate(&entry, |_| ()).unwrap().is_some(),
+                present,
+                "{:?} path entry {id}",
+                $role
+            );
+            assert_eq!(
+                $driver.operate(&Path::at(id), |_| ()).unwrap().is_some(),
+                present,
+                "{:?} logical path {id}",
+                $role
+            );
+        }
+
+        let handle = ConnectionHandle::<$choices, Parts, _>::new(Rc::new(RefCell::new($driver)));
+        let layer = ready(handle.established()).expect("the handshake completed");
+        let _ = layer.try_open_bi().expect("the peer grants streams");
+    }};
+}
+
+#[path = "handshake/early_ids.rs"]
+mod early_ids;
+
+type ServerDriver = <Mine as NativeComposition<ServerChoices, Parts>>::Composition;
+
+struct Connected {
+    client: ConnectionDriver<client::ClientDriver>,
+    server: ConnectionDriver<ServerDriver>,
+    client_routing: Routing,
+    server_routing: Routing,
+    client_link: TestLinkId,
+    server_link: TestLinkId,
+    client_outer: Outer,
+    server_outer: Outer,
+}
+
+fn run_handshake(client_max: Option<PathId>, server_max: Option<PathId>, expected: Option<PathId>) {
+    let Connected {
+        mut client,
+        mut server,
+        ..
+    } = connect(multipath_args(client_max), multipath_args(server_max));
+    assert_paths!(client, ClientChoices, expected, Role::Client);
+    assert_paths!(server, ServerChoices, expected, Role::Server);
+}
+
+fn connect(
+    client_args: MultipathConnectionArgs,
+    server_args: MultipathConnectionArgs,
+) -> Connected {
+    connect_with_offer(client_args, server_args, None)
+}
+
+fn connect_with_offer(
+    client_args: MultipathConnectionArgs,
+    server_args: MultipathConnectionArgs,
+    offer: Option<PreferredAddress>,
+) -> Connected {
+    common::events::reset();
+    common::reset_links();
+    advance_to(ms(0));
+    let clock = tls_clock();
+    let (client_link, server_link) = (link(), link());
+    let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
+    let mut client = client::start(
+        client_args,
+        &clock,
+        TestLink(client_link.clone()),
+        client_receiver,
+        &client_routing,
+    );
+    let client_outer = Outer::new();
+    assert!(client_outer.poll(&mut client).is_pending());
+    let first_flight: Vec<_> = common::take_sent()
+        .into_iter()
+        .map(|(_, datagram)| arrived(datagram, &server_link))
+        .collect();
+    assert!(!first_flight.is_empty(), "the client sent its first flight");
+
+    let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+    let mut transport = args::<ServerChoices, Parts>(
+        HandshakeStart::new(server_engine(&clock), MessageLimits::default()),
+        ServerOnlyStart::new(common::TestNewTokenIssuer),
+        AddressValidation::NotValidated,
+        server_capacities(),
+        FirstFlight::Datagrams(first_flight),
+        server_receiver,
+        &server_routing,
+        first_local(&SERVER_CID, 0x5e),
+    );
+    *sakuya_wire::parts::Lookup::<Option<PreferredAddress>, _>::get_mut(
+        &mut transport.common.transport_parameters,
+    ) = offer;
+    let mut server = <Mine as NativeComposition<ServerChoices, Parts>>::connection(
+        TestClock,
+        list![transport, server_args],
+        PathId::ZERO,
+        TestLink(server_link.clone()),
+    );
+
+    let server_outer = Outer::new();
+    for tick in 0..3000 {
+        advance_to(ms(tick));
+        native_link::poll_and_deliver(&server_outer, &mut server, &client_routing, &client_link);
+        native_link::poll_and_deliver(&client_outer, &mut client, &server_routing, &server_link);
+        if confirmed!(client, ClientChoices, Role::Client)
+            && confirmed!(server, ServerChoices, Role::Server)
+        {
+            return Connected {
+                client,
+                server,
+                client_routing,
+                server_routing,
+                client_link,
+                server_link,
+                client_outer,
+                server_outer,
+            };
+        }
+    }
+    panic!(
+        "handshake did not confirm by 3s: client {:?}; server {:?}",
+        common::events::recorded(Role::Client),
+        common::events::recorded(Role::Server)
+    );
+}
+
+#[test]
+fn only_path_zero_asks_for_the_servers_preferred_address() {
+    use sakuya_wire_v1::{
+        connection_id::{NonEmptyCid, StatelessResetToken},
+        transport_parameters::preferred_address::PreferredAddressFamilies,
+    };
+
+    let offer = PreferredAddress {
+        addresses: PreferredAddressFamilies::Ipv4("192.0.2.1:4433".parse().unwrap()),
+        connection_id: NonEmptyCid::new(cid(&[0xaa; 8])).unwrap(),
+        stateless_reset_token: StatelessResetToken::new([0xbb; 16]),
+    };
+    common::take_log();
+    let Connected {
+        mut client,
+        client_outer,
+        ..
+    } = connect_with_offer(
+        multipath_args(Some(ADDITIONAL_PATH)),
+        multipath_args(Some(ADDITIONAL_PATH)),
+        Some(offer),
+    );
+    // The test connector stays pending. Run the newly prepared path's calls
+    // before checking which questions reached the client's migration policy.
+    assert!(client_outer.poll(&mut client).is_pending());
+    assert_paths!(client, ClientChoices, Some(ADDITIONAL_PATH), Role::Client);
+    let choices: Vec<_> = common::take_log()
+        .into_iter()
+        .filter(|line| line.starts_with("preferred address "))
+        .collect();
+    assert_eq!(
+        choices,
+        ["preferred address Some(192.0.2.1:4433), failed []"]
+    );
+}
+
+#[test]
+fn both_sides_can_negotiate_multipath_with_only_path_zero() {
+    run_handshake(Some(PathId::ZERO), Some(PathId::ZERO), Some(PathId::ZERO));
+}
+
+#[test]
+fn one_omitted_parameter_falls_back_to_single_path() {
+    run_handshake(Some(ADDITIONAL_PATH), None, None);
+}
+
+#[test]
+fn both_sides_prepare_path_one_after_confirmation() {
+    run_handshake(
+        Some(ADDITIONAL_PATH),
+        Some(ADDITIONAL_PATH),
+        Some(ADDITIONAL_PATH),
+    );
+}
+
+#[test]
+fn a_single_zero_limit_constrains_preparation_without_disabling_multipath() {
+    run_handshake(
+        Some(PathId::ZERO),
+        Some(ADDITIONAL_PATH),
+        Some(PathId::ZERO),
+    );
+    run_handshake(
+        Some(ADDITIONAL_PATH),
+        Some(PathId::ZERO),
+        Some(PathId::ZERO),
+    );
+}
+
+#[test]
+fn an_omitted_client_parameter_disables_multipath_at_both_ends() {
+    run_handshake(None, Some(ADDITIONAL_PATH), None);
+}
+
+#[test]
+fn zero_length_local_id_suppresses_the_offer_before_the_first_flight() {
+    use v1::{connection_ids::FirstLocalConnectionId, parameters::LocalTransportParameters};
+    type Root = Connection<ServerChoices, Parts>;
+
+    common::reset_links();
+    advance_to(ms(0));
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
+    let mut server = <Mine as NativeComposition<ServerChoices, Parts>>::connection(
+        TestClock,
+        list![
+            args(
+                HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
+                ServerOnlyStart::new(common::TestNewTokenIssuer),
+                AddressValidation::NotValidated,
+                server_capacities(),
+                FirstFlight::Datagrams(Vec::new()),
+                receiver,
+                &routing,
+                FirstLocalConnectionId::ZeroLength,
+            ),
+            multipath_args(Some(ADDITIONAL_PATH)),
+        ],
+        PathId::ZERO,
+        TestLink(link()),
+    );
+    server
+        .operate(&KeyAddress::<Root, Root>::here(), |view| {
+            let local = ViewField::<LocalTransportParameters<multipath::Part>>::into_field(view);
+            assert_eq!(local.configured(), Some(&list![None]));
+        })
+        .unwrap()
+        .unwrap();
+}
+
+fn initially_limited() -> MultipathConnectionArgs {
+    use sakuya_wire_multipath::transport_parameter::InitialMaxPathId;
+
+    MultipathConnectionArgs {
+        budget: Some(
+            PathBudget::new(
+                NonZeroU64::new(2).unwrap(),
+                Some(InitialMaxPathId::new(PathId::ZERO)),
+            )
+            .unwrap(),
+        ),
+        policy: OnePathAtATime,
+    }
+}
+
+#[test]
+fn a_sent_limit_prepares_the_next_path_at_both_ends() {
+    request_next_path(
+        connect(initially_limited(), multipath_args(Some(ADDITIONAL_PATH))),
+        Some(ADDITIONAL_PATH),
+    );
+}
+
+#[test]
+fn a_peer_limit_hint_triggers_a_grant_and_preparation_at_both_ends() {
+    request_next_path(
+        connect(multipath_args(Some(ADDITIONAL_PATH)), initially_limited()),
+        None,
+    );
+}
+
+fn request_next_path(pair: Connected, proposed_local: Option<PathId>) {
+    use multipath::driver_declarations::PathControlPending;
+    use sakuya_connection::{
+        kind::LinkPath,
+        v1::{driver_declarations::WakeLinkPlanners, send_planning::DriverLinkPathPlannerOf},
+    };
+    type Root = Connection<ClientChoices, Parts>;
+    type Path = LogicalPath<ClientChoices, Parts>;
+    type Link = LinkPath<ClientChoices, Parts>;
+
+    let Connected {
+        mut client,
+        mut server,
+        client_routing,
+        server_routing,
+        client_link,
+        server_link,
+        client_outer,
+        server_outer,
+    } = pair;
+
+    // Stand in for the client requesting another path ID. Neither side
+    // has advertised a new limit at the time the request returns.
+    client
+        .operate(&KeyAddress::<Root, _>::here(), |view| {
+            let confirmed = *ViewField::<HandshakeConfirmation>::field(&view);
+            let table = ViewField::<PathTableOf<ClientChoices>>::into_field(view);
+            assert!(table.request_path_id(confirmed));
+            assert!(!table.request_path_id(confirmed));
+            let PathTable::Negotiated { paths, .. } = table else {
+                panic!()
+            };
+            assert_eq!(
+                paths
+                    .pending_max_path_id()
+                    .map(|frame| frame.maximum_path_id().get()),
+                proposed_local
+            );
+        })
+        .unwrap()
+        .unwrap();
+    let client_key = Path::at(ADDITIONAL_PATH);
+    let server_key = LogicalPath::<ServerChoices, Parts>::at(ADDITIONAL_PATH);
+    assert!(client.operate(&client_key, |_| ()).unwrap().is_none());
+    assert!(server.operate(&server_key, |_| ()).unwrap().is_none());
+    let link = Path::below(
+        PathId::ZERO,
+        KeyAddress::child::<Link, _>(client_link.clone()),
+    );
+    client.operate(&link, |view| {
+        let planner = ViewField::<DriverLinkPathPlannerOf<ClientChoices, Parts>>::into_field(view);
+        WakeLinkPlanners::<ClientChoices, Parts, PathControlPending, HandshakeConfirmation>::wake(
+            core::iter::once(planner),
+        );
+    }).unwrap().unwrap();
+
+    let start = common::now();
+    for tick in 0..1000 {
+        advance_to(start + ms(tick));
+        native_link::poll_and_deliver(&client_outer, &mut client, &server_routing, &server_link);
+        native_link::poll_and_deliver(&server_outer, &mut server, &client_routing, &client_link);
+        assert!(confirmed!(client, ClientChoices, Role::Client));
+        assert!(confirmed!(server, ServerChoices, Role::Server));
+        if server.operate(&server_key, |_| ()).unwrap().is_some()
+            && client.operate(&client_key, |_| ()).unwrap().is_some()
+        {
+            client
+                .operate(&KeyAddress::<Root, _>::here(), |view| {
+                    let PathTable::Negotiated { paths, .. } =
+                        ViewField::<PathTableOf<ClientChoices>>::into_field(view)
+                    else {
+                        panic!()
+                    };
+                    assert!(paths.pending_max_path_id().is_none());
+                })
+                .unwrap()
+                .unwrap();
+            assert_paths!(client, ClientChoices, Some(ADDITIONAL_PATH), Role::Client);
+            assert_paths!(server, ServerChoices, Some(ADDITIONAL_PATH), Role::Server);
+            return;
+        }
+    }
+    panic!(
+        "both peers did not prepare the new path within one second: {:?}",
+        common::events::recorded(Role::Server)
+    );
+}

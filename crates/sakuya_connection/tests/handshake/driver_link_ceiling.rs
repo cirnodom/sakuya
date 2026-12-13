@@ -144,7 +144,7 @@ fn a_received_datagram_adds_credit_only_on_its_own_link() {
     let absent = link();
     let mut driver = server_with_links(&first, &second, false);
     type Path = LogicalPath<ServerChoices, ProtocolParts>;
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let count = |driver: &mut Driver<DriverChoices>, link: &common::TestLinkId| {
         driver
             .run_scoped::<Path, ServerReceiveBatch, _>(&path, |mut phases| {

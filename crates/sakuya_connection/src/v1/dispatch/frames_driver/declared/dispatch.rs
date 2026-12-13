@@ -3,10 +3,14 @@
 use crate::protocol::{
     InitialKeysOf, ProtocolList, StreamResetsOf, StreamResetsOfParts, VersionOf,
 };
+use crate::v1::connection_ids::PathLocalIdsOf;
 use core::marker::PhantomData;
 use nitori_driver::{
     capability::{Capability, Contribute, DispatchRun},
-    need::{At, Cap, Defer, Fire, Members, Mut, Pos, Ref, SequentialNeeds, Under, View},
+    need::{
+        At, Cap, Defer, EachChild, Fire, Members, Mut, Pos, Ref, Scope, SequentialNeeds, Under,
+        View,
+    },
     nitori_hetero::{List, list_pat},
 };
 use nitori_hetero::sum::Alternative;
@@ -29,8 +33,9 @@ use crate::{
     },
     dispatch::FrameReceivers,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
+    kind::{PathEntryKey, entry_key},
     part::BasePartIndex,
-    share::LogicalPathKeys,
+    share::{InitialLogicalPathKey, LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
         Choices, CloseCauseOf, EventsOf, SendParametersOf, Side, StreamSetFamilyOf,
@@ -43,7 +48,7 @@ use crate::{
         confirmation::{HandshakeConfirmation, confirm_handshake},
         connection_ids::{
             ConnectionIdsOf, LocalConnectionIdIssuer,
-            receive_driver::{LocalIdFields, receive_new_id, retirement_pto},
+            receive_driver::{receive_at_entry, retire_at_entry, retirement_pto},
             timer::ConnectionIdDeadlinesChanged,
         },
         dispatch::core_driver::{receive_crypto, receive_new_token, receive_peer_close},
@@ -61,6 +66,7 @@ use crate::{
             ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendStrategyPublisher,
             StrategyPublisherFor,
         },
+        spaces::driver::PacketNumbers,
         state_choices::StateMakerChoices,
         streams::{
             StreamSet, StreamsOf,
@@ -82,6 +88,37 @@ pub trait ReceiveAck<T: Choices, P: LogicalPathKeys>: Capability {
         frame: &AckFrame,
         facts: &Facts<T, P>,
     ) -> Result<(), AckError>;
+}
+
+/// Borrow the acknowledged packet number space, preserving the facts
+/// of the packet that returned the acknowledgment. Missing entries or
+/// reservations without a sender have no journal to settle.
+///
+/// # Errors
+///
+/// Returns the target journal's ACK error without rewriting its ranges.
+#[doc(hidden)]
+pub fn receive_ack_on_path<T, P, Ack, I>(
+    mut entries: Scope<'_, EachChild<PathEntryKey<P>, PacketNumbers, Cap<Ack>>, I>,
+    target: &PathKey<P>,
+    frame: &AckFrame,
+    facts: &Facts<T, P>,
+) -> Result<Option<()>, AckError>
+where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    Ack: ReceiveAck<T, P>,
+    I: Pos,
+{
+    let mut result = None;
+    entries.with_key(entry_key::<P, _>(target), |mut paths| {
+        paths.for_each_mut(|_, ack| {
+            result = Some(Ack::receive::<<<I::Inner as Pos>::Inner as Pos>::Inner>(
+                ack, frame, facts,
+            ));
+        });
+    });
+    result.transpose()
 }
 
 /// The v1 frame contribution, with the composition's ACK branch.
@@ -141,7 +178,9 @@ receive_frame_branches! {
         RecoveryFactoryOf<T, P>:
             for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
     ];
-    acknowledgement => [Cap<Ack>];
+    acknowledgement => [EachChild<HandshakeConfirmation, PathEntryKey<P>,
+        EachChild<PathEntryKey<P>, PacketNumbers, Cap<Ack>>
+    >];
     crypto_receiver => [Cap<ReceiveCryptoFrame<T, P>>];
     confirmation => [Mut<HandshakeConfirmation>];
     confirmation_changed => [At<HandshakeConfirmation, Fire<HandshakeConfirmed>>];
@@ -155,13 +194,23 @@ receive_frame_branches! {
         Ref<IdleTimeout<InstantOf<T>>>,
         Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
     ]];
-    connection_ids => [List![
+    destinations => [EachChild<HandshakeConfirmation, ConnectionIdsOf<T>, List![
         Mut<ConnectionIdsOf<T>>,
-        Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
-    ]];
-    cid_deadlines_changed => [Defer<ConnectionIdDeadlinesChanged>];
-    destination_ids_changed => [Defer<DestinationConnectionIdsChanged>];
-    local_ids_changed => [Fire<LocalConnectionIdsChanged>];
+        Defer<ConnectionIdDeadlinesChanged>,
+        Defer<DestinationConnectionIdsChanged>,
+    ]>];
+    issuers => [EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<
+        PathEntryKey<P>,
+        PathLocalIdsOf<T>,
+        SequentialNeeds<List![
+            List![
+                Mut<PathLocalIdsOf<T>>,
+                Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
+                Defer<ConnectionIdDeadlinesChanged>,
+            ],
+            Fire<LocalConnectionIdsChanged>,
+        ]>,
+    >>];
     validation => [Cap<ReceiveValidationFrame<T, P>>];
     stream_publisher => [List![
         Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
@@ -238,9 +287,12 @@ where
         for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
 {
     fn ack(&mut self, frame: &AckFrame, facts: &Facts<T, P>) -> Result<(), AckError> {
-        self.acknowledgement(|ack| {
-            Ack::receive::<<<I::Inner as Pos>::Head as Pos>::Inner>(ack, frame, facts)
-        })
+        // RFC 10069 §2.3: plain acknowledgments name path zero even
+        // if another path returned them. Ignore a retired path's ACK.
+        self.acknowledgement(|entries| {
+            receive_ack_on_path::<T, P, Ack, _>(entries, &P::initial_key(), frame, facts)
+        })?;
+        Ok(())
     }
 
     fn crypto(
@@ -278,11 +330,11 @@ where
     }
 
     fn new_id(&mut self, issued: NewConnectionId) -> Result<(), NewConnectionIdViolationError> {
-        let changed = self.connection_ids(|list_pat![ids, _]| receive_new_id::<T>(ids, issued))?;
-        self.cid_deadlines_changed(|deadlines| deadlines.defer());
-        if changed {
-            self.destination_ids_changed(|destination| destination.defer());
-        }
+        // RFC 10069 §4.4: a plain frame always names path zero. Once
+        // that entry has been retired a late frame cannot recreate it.
+        self.destinations(|entries| {
+            receive_at_entry::<T, P, _>(entries, &P::initial_key(), issued)
+        })?;
         Ok(())
     }
 
@@ -300,13 +352,10 @@ where
                 rtts.iter().map(|(_, rtt)| rtt.0.estimate()),
             )
         });
-        let changed = self.connection_ids(|list_pat![ids, issuer]| {
-            LocalIdFields::<T> { ids, issuer }.receive_retire_id::<P>(sequence, packet, pto)
+        // RETIRE_CONNECTION_ID likewise applies only to path zero (§4.5).
+        self.issuers(|entries| {
+            retire_at_entry::<T, P, _>(entries, &P::initial_key(), sequence, packet, pto)
         })?;
-        self.cid_deadlines_changed(|deadlines| deadlines.defer());
-        if changed {
-            self.local_ids_changed(|mut local| local.fire(()));
-        }
         Ok(())
     }
 

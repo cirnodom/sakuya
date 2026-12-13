@@ -1,9 +1,10 @@
 //! Deliver the server's handshake reset token and preferred-address ID.
 
+use crate::kind::PathEntryKey;
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    need::{Defer, EachChild, Mut, Pos, Ref, SequentialNeeds, View},
+    need::{Defer, EachChild, Mut, OwnKey, Pos, Ref, SequentialNeeds, View},
     react::{NodeStarted, Reaction},
 };
 use nitori_hetero::list_pat;
@@ -19,10 +20,12 @@ use sakuya_wire_v1::{
 
 use crate::{
     clock::{InstantOf, LinkIdOf},
-    connection_id::{DestinationConnectionIdStrategy, NewConnectionId},
+    connection_id::{
+        DestinationConnectionIdStrategy, NewConnectionId, reset_token::ResetTokenRegistrar,
+    },
     kind,
     part::BaseTransportParameterPosition,
-    share::LogicalPathKeys,
+    share::{InitialLogicalPathKey, PathKey},
     start::PartStarts,
     v1::{
         Choices,
@@ -46,7 +49,8 @@ struct PeerIds {
 
 type AfterParameters<I> = <<<I as Pos>::Inner as Pos>::Tail as Pos>::Head;
 
-type Update<T> = List![
+type Update<T, P> = List![
+    nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
     Mut<ConnectionIdsOf<T>>,
     Defer<ConnectionIdDeadlinesChanged>,
     Defer<DestinationConnectionIdsChanged>,
@@ -60,7 +64,7 @@ pub struct LearnPreferredAddressIdWithNeeds<T, P>(PhantomData<fn() -> (T, P)>);
 impl<T, P> Reaction<PeerTransportParametersKnown> for LearnPreferredAddressIdWithNeeds<T, P>
 where
     T: Choices,
-    P: LogicalPathKeys
+    P: InitialLogicalPathKey
         + ParametersOf<TransportParameterSpace>
         + PartStarts<T, P>
         + BaseTransportParameterPosition<PreferredAddress>
@@ -74,6 +78,7 @@ where
         List![
             Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
             EachChild<HandshakeConfirmation, ConnectionIdsOf<T>, List![
+                nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
                 Mut<ConnectionIdsOf<T>>,
                 Defer<ConnectionIdDeadlinesChanged>,
                 Defer<DestinationConnectionIdsChanged>,
@@ -89,14 +94,14 @@ where
         if let Some(peer) = peer {
             paths.next(|mut paths| {
                 paths.for_each_mut(|_, update| {
-                    update_ids::<T, <AfterParameters<I> as Pos>::Inner>(update, &peer)
+                    update_ids::<T, P, <AfterParameters<I> as Pos>::Inner>(update, &peer)
                 });
             });
         }
     }
 }
 
-/// Apply the server's already known connection IDs to a newly added logical path.
+/// Apply the server's already known connection IDs when the initial logical path starts.
 #[doc(hidden)]
 pub struct LearnPeerIdsOnPathStart<T, P>(PhantomData<fn() -> (T, P)>);
 
@@ -104,7 +109,7 @@ pub struct LearnPeerIdsOnPathStart<T, P>(PhantomData<fn() -> (T, P)>);
 impl<T, P> Reaction<NodeStarted<kind::LogicalPath<T, P>>> for LearnPeerIdsOnPathStart<T, P>
 where
     T: Choices,
-    P: LogicalPathKeys
+    P: InitialLogicalPathKey
         + ParametersOf<TransportParameterSpace>
         + PartStarts<T, P>
         + BaseTransportParameterPosition<PreferredAddress>
@@ -118,6 +123,7 @@ where
         List![
             Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
             List![
+                nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
                 Mut<ConnectionIdsOf<T>>,
                 Defer<ConnectionIdDeadlinesChanged>,
                 Defer<DestinationConnectionIdsChanged>,
@@ -129,17 +135,24 @@ where
         if <T::Side as CommonSide>::ROLE == Role::Client {
             let (peer, update) = steps.next(peer_ids::<P>);
             if let Some(peer) = peer {
-                update.next(|update| update_ids::<T, AfterParameters<I>>(update, &peer));
+                update.next(|update| update_ids::<T, P, AfterParameters<I>>(update, &peer));
             }
         }
     }
 }
 
-fn update_ids<T: Choices, I: Pos>(
-    list_pat![ids, deadlines, destination]: View<'_, Update<T>, I>,
+fn update_ids<T: Choices, P: InitialLogicalPathKey + 'static, I: Pos>(
+    list_pat![key, ids, deadlines, destination]: View<'_, Update<T, P>, I>,
     peer: &PeerIds,
 ) {
-    let changed = learn_ids::<T>(ids, peer);
+    let Some(changed) = learn_ids::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>, _>(
+        &key,
+        &P::initial_key(),
+        ids.destination_mut(),
+        peer,
+    ) else {
+        return;
+    };
     deadlines.defer();
     if changed {
         destination.defer();
@@ -163,29 +176,29 @@ where
     })
 }
 
-fn learn_ids<T: Choices>(ids: &mut ConnectionIdsOf<T>, peer: &PeerIds) -> bool {
-    type Strategy<T> = crate::v1::DestinationConnectionIdsOf<T>;
-    let destination = ids.destination_mut();
+fn learn_ids<Id, I, R: ResetTokenRegistrar, K: Eq>(
+    key: &K,
+    initial_key: &K,
+    destination: &mut impl DestinationConnectionIdStrategy<Id, I, R>,
+    peer: &PeerIds,
+) -> Option<bool> {
+    if key != initial_key {
+        return None;
+    }
     // Teach the handshake token before checking the preferred address's one.
-    let token_changed = peer.handshake_token.is_some_and(|token| {
-        <Strategy<T> as DestinationConnectionIdStrategy<
-            LinkIdOf<T>,
-            InstantOf<T>,
-            ResetTokenRegistrarOf<T>,
-        >>::on_handshake_reset_token(destination, token.get())
-    });
+    let token_changed = peer
+        .handshake_token
+        .is_some_and(|token| destination.on_handshake_reset_token(token.get()));
     let id_changed = peer.preferred.as_ref().is_some_and(|preferred| {
         let issued = NewConnectionId::preferred_address(
             preferred.connection_id,
             preferred.stateless_reset_token,
         );
         // A rejected ID in the preferred address parameter is ignored.
-        <Strategy<T> as DestinationConnectionIdStrategy<
-            LinkIdOf<T>,
-            InstantOf<T>,
-            ResetTokenRegistrarOf<T>,
-        >>::on_new_connection_id(destination, issued)
-        .unwrap_or(false)
+        destination.on_new_connection_id(issued).unwrap_or(false)
     });
-    token_changed || id_changed
+    Some(token_changed || id_changed)
 }
+
+#[cfg(test)]
+mod tests;

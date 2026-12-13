@@ -73,7 +73,7 @@ fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
                             },
                         },
                     ));
-                    let path = KeyAddress::<Root, Root>::below::<Path, _, _>(
+                    let path = Path::below(
                         SoleLogicalPath,
                         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
                     );
@@ -100,7 +100,7 @@ fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
             })
             .unwrap()
             .unwrap();
-        KeyAddress::<Root, Root>::below::<Path, _, _>(
+        Path::below(
             SoleLogicalPath,
             KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
                 link.clone(),

@@ -12,7 +12,7 @@ use super::{
 use v1::sending::planned_batch::filling_ended;
 
 fn link_path(link: &TestLinkId) -> KeyAddress<Root, LinkNode> {
-    KeyAddress::<Root, Root>::below::<Path, _, _>(
+    Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
     )
@@ -82,7 +82,7 @@ fn a_pacing_refill_wakes_its_link_path_planner() {
     } = recovery_factory_fixture();
     // The factory starts the second Recovery with a drained pacer.
     add_recovery_layers(&mut driver, [(&first, None), (&second, Some(ms(32)))]);
-    let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let recovery = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
             second.clone(),

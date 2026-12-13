@@ -1,6 +1,12 @@
 //! Dispatch peer connection ID changes and refresh the strategy deadlines.
 
 use core::time::Duration;
+use nitori_driver::{
+    need::{Defer, EachChild, Fire, Mut, Pos, RequestBox, Scope, SequentialNeeds},
+    request::NodeRequest,
+    structure::KeyAddress,
+};
+use nitori_hetero::{List, list_pat};
 
 use sakuya_recovery_v1::rtt::RttEstimate;
 use sakuya_wire_v1::connection_id::ConnectionId;
@@ -8,17 +14,25 @@ use sakuya_wire_v1::connection_id::ConnectionId;
 use crate::{
     clock::{InstantOf, LinkIdOf},
     dispatch::DispatchFacts,
-    share::{LinkPathIdentifierOf, LogicalPathKeys},
+    kind::{Connection, ConnectionRequest, LogicalPathAdmissions, PathEntryKey, entry_key},
+    share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
+    start::PartStarts,
     v1::{
-        Choices, idle::IdleTimeout, keys::timer::longest_pto, pto::driver::RecoveryThresholds,
-        recovery::timeout_driver::RecoveryPeerLimits, state_choices::StateMakerChoices,
+        Choices,
+        component_events::{DestinationConnectionIdsChanged, LocalConnectionIdsChanged},
+        idle::IdleTimeout,
+        keys::timer::longest_pto,
+        pto::driver::RecoveryThresholds,
+        recovery::timeout_driver::RecoveryPeerLimits,
+        state_choices::StateMakerChoices,
     },
 };
 
 use super::{
-    ConnectionIdsOf, DestinationConnectionIdStrategy, LocalConnectionIdIssuer,
-    LocalConnectionIdRegistrationOf, LocalConnectionIdStrategy, NewConnectionId,
-    NewConnectionIdViolationError, ResetTokenRegistrarOf, RetiredByPeerViolationError,
+    ConnectionIdFactoryStateOf, ConnectionIdsOf, DestinationConnectionIdStrategy,
+    LocalConnectionIdIssuer, LocalConnectionIdRegistrationOf, LocalConnectionIdStrategy,
+    LocalTransportParameters, NewConnectionId, NewConnectionIdViolationError, PathLocalIdsOf,
+    ResetTokenRegistrarOf, RetiredByPeerViolationError, timer::ConnectionIdDeadlinesChanged,
 };
 
 /// Add the peer's connection ID, returning whether the destination changed.
@@ -32,23 +46,216 @@ pub fn receive_new_id<T: Choices>(
     )
 }
 
+/// The destination of a disclosure is selected by the frame, even when
+/// the received packet arrived on another logical path.
+type DestinationUpdate<T> = List![
+    Mut<ConnectionIdsOf<T>>,
+    Defer<ConnectionIdDeadlinesChanged>,
+    Defer<DestinationConnectionIdsChanged>,
+];
+
+/// Apply the frame at an installed entry. An absent entry lets the
+/// multipath receiver handle a first disclosure in the same loan.
+///
+/// # Errors
+///
+/// Returns the target strategy's rejection of this frame.
+pub fn receive_at_entry<T, P, I>(
+    mut entries: Scope<'_, DestinationUpdate<T>, I>,
+    target: &PathKey<P>,
+    issued: NewConnectionId,
+) -> Result<Option<bool>, NewConnectionIdViolationError>
+where
+    T: Choices,
+    P: LogicalPathKeys,
+    I: Pos,
+{
+    entries
+        .with_key(
+            entry_key::<P, _>(target),
+            |list_pat![ids, deadlines, destination]| {
+                let changed = receive_new_id::<T>(ids, issued)?;
+                deadlines.defer();
+                if changed {
+                    destination.defer();
+                }
+                Ok(changed)
+            },
+        )
+        .transpose()
+}
+
+type LocalUpdate<T, P> = EachChild<
+    PathEntryKey<P>,
+    PathLocalIdsOf<T>,
+    SequentialNeeds<
+        List![
+            List![
+                Mut<PathLocalIdsOf<T>>,
+                Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
+                Defer<ConnectionIdDeadlinesChanged>,
+            ],
+            Fire<LocalConnectionIdsChanged>,
+        ],
+    >,
+>;
+
+/// Retire at the target entry, including when another path carried the
+/// frame. A reserved entry has not issued a local connection ID.
+///
+/// # Errors
+///
+/// A retirement names an ID not yet issued or still in use by this packet.
+pub fn retire_at_entry<T, P, I>(
+    entries: Scope<'_, LocalUpdate<T, P>, I>,
+    target: &PathKey<P>,
+    sequence: u64,
+    packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
+    pto: Duration,
+) -> Result<Option<bool>, RetiredByPeerViolationError>
+where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    I: Pos,
+{
+    update_local_at_entry::<T, P, I, _>(entries, target, |fields| {
+        let fields = fields.ok_or(RetiredByPeerViolationError::NotIssued { sequence })?;
+        fields.receive_retire_id::<P>(sequence, packet, pto)
+    })
+}
+
+/// Deliver a local-ID event beneath the named entry. A reservation
+/// without its logical path has no issuance capability. The return value
+/// is absent only if the entry itself is missing.
+///
+/// # Errors
+///
+/// Returns the violation reported by the event, without notifying writers.
+pub fn update_local_at_entry<T, P, I, E>(
+    mut entries: Scope<'_, LocalUpdate<T, P>, I>,
+    target: &PathKey<P>,
+    mut apply: impl FnMut(Option<LocalIdFields<'_, T>>) -> Result<bool, E>,
+) -> Result<Option<bool>, E>
+where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    I: Pos,
+{
+    entries
+        .with_key(entry_key::<P, _>(target), |mut paths| {
+            let mut result = None;
+            // AtMostOne: a prepared entry lends exactly one set of fields.
+            paths.for_each_mut(|_, steps| {
+                let (change, notice) = steps.next(|list_pat![ids, issuer, deadlines]| {
+                    let changed = apply(Some(LocalIdFields::<T> { ids, issuer }))?;
+                    if changed {
+                        deadlines.defer();
+                    }
+                    Ok(changed)
+                });
+                if matches!(change, Ok(true)) {
+                    notice.next(|mut local| local.fire(()));
+                }
+                result = Some(change);
+            });
+            result.unwrap_or_else(|| apply(None))
+        })
+        .transpose()
+}
+
+type EntryRequests<'a, T, P> = RequestBox<'a, NodeRequest<Connection<T, P>, Connection<T, P>>>;
+
+/// Borrow the connection's staging area only when the target entry
+/// is absent. All frames in this loan share the same factory state.
+pub struct PendingPeerIds<'a, T: Choices, P: LogicalPathKeys> {
+    /// The connection's factory and strategies awaiting transfer.
+    pub factory: &'a mut ConnectionIdFactoryStateOf<T, P>,
+    /// Revocable permission to install each strategy.
+    pub admissions: &'a mut LogicalPathAdmissions<P>,
+}
+
+impl<T: Choices, P: LogicalPathKeys + PartStarts<T, P> + 'static> PendingPeerIds<'_, T, P> {
+    /// Apply an ID for a checked, uninstalled path before the next frame.
+    /// The queued request carries only its key.
+    ///
+    /// # Errors
+    ///
+    /// A connection ID violation cancels every outstanding installation.
+    pub fn receive(
+        &mut self,
+        key: PathKey<P>,
+        issued: NewConnectionId,
+        parameters: &LocalTransportParameters<crate::v1::Part>,
+        requests: &EntryRequests<'_, T, P>,
+    ) -> Result<bool, NewConnectionIdViolationError> {
+        let Some(permissions) = &mut self.admissions.installations else {
+            return Ok(false);
+        };
+        self.factory
+            .pending
+            .receive::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>(
+                key,
+                issued,
+                &mut self.factory.factory,
+                super::driver::active_limit(parameters),
+                |key| {
+                    permissions.insert(key.clone());
+                    requests.push(NodeRequest::new(
+                        KeyAddress::here(),
+                        ConnectionRequest::InstallPathEntry(key),
+                    ));
+                },
+            )
+            .inspect_err(|_| self.admissions.installations = None)
+    }
+
+    /// A later abandonment in the same loan overtook this peer ID.
+    pub fn cancel(&mut self, key: &PathKey<P>) {
+        if let Some(permissions) = &mut self.admissions.installations {
+            permissions.remove(key);
+        }
+        self.factory.pending.cancel(key);
+    }
+
+    /// Closing the connection revokes all outstanding requests.
+    pub fn cancel_all(&mut self) {
+        self.admissions.installations = None;
+        self.factory.pending.cancel_all();
+    }
+}
+
 /// Fields borrowed together while writing the local connection ID strategy.
 #[doc(hidden)]
 pub struct LocalIdFields<'a, T: Choices> {
-    /// The strategies of the logical path.
-    pub ids: &'a mut ConnectionIdsOf<T>,
+    /// Issuance on the prepared logical path.
+    pub ids: &'a mut PathLocalIdsOf<T>,
     /// The connection's issuer for replacement IDs.
     pub issuer: &'a mut LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>,
 }
 
 impl<T: Choices> LocalIdFields<'_, T> {
+    /// Only a prepared path can supply a bound issuer to its strategy.
+    pub fn with_issuer<R>(
+        self,
+        apply: impl FnOnce(
+            &mut super::LocalConnectionIdsOf<T>,
+            &mut super::delivery::BoundIssuer<'_, T>,
+        ) -> R,
+    ) -> Option<R> {
+        let mut bound = self.ids.delivery.bind::<T>(self.issuer.issuer_mut())?;
+        Some(apply(&mut self.ids.local_strategy, &mut bound))
+    }
+
     /// Record that the peer used a local connection ID at this link.
     pub fn record_used_id(self, id: &ConnectionId, over: &LinkIdOf<T>) -> bool {
+        let Some(mut bound) = self.ids.delivery.bind::<T>(self.issuer.issuer_mut()) else {
+            return false;
+        };
         LocalConnectionIdStrategy::<
             LinkIdOf<T>,
             InstantOf<T>,
             LocalConnectionIdRegistrationOf<T>,
-        >::on_used_by_peer(self.ids.local_strategy_mut(), self.issuer.issuer_mut(), id, over)
+        >::on_used_by_peer(&mut self.ids.local_strategy, &mut bound, id, over)
     }
 
     /// Retire a local ID sent by the peer, returning whether the strategy changed.
@@ -58,13 +265,16 @@ impl<T: Choices> LocalIdFields<'_, T> {
         packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
         pto: Duration,
     ) -> Result<bool, RetiredByPeerViolationError> {
+        let Some(mut bound) = self.ids.delivery.bind::<T>(self.issuer.issuer_mut()) else {
+            return Err(RetiredByPeerViolationError::NotIssued { sequence });
+        };
         LocalConnectionIdStrategy::<
             LinkIdOf<T>,
             InstantOf<T>,
             LocalConnectionIdRegistrationOf<T>,
         >::on_retired_by_peer(
-            self.ids.local_strategy_mut(),
-            self.issuer.issuer_mut(),
+            &mut self.ids.local_strategy,
+            &mut bound,
             sequence,
             packet.destination(),
             packet.at(),

@@ -34,10 +34,7 @@ use sakuya_connection::v1::close::LocalCloseCause;
 use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::{ConnectionComposition, ConnectionDriver, ConnectionOperations},
-    connection_id::sequence_map::{
-        SequenceMapDestinationConnectionIdStrategy,
-        SequenceMapDestinationConnectionIdStrategyConfig,
-    },
+    connection_id::sequence_map::SequenceMapDestinationConnectionIdStrategyConfig,
     protocol::ProtocolList,
     send_strategy::{SendStrategyTypes, ranked::RankedSendStrategy},
     share::LogicalPathKeys,
@@ -170,11 +167,7 @@ macro_rules! define_choices {
 
         impl StateHostChoices<$name> for $name {
             type CryptoSendBuffer = OffsetMapCryptoSendBuffer;
-            type DestinationConnectionIds = SequenceMapDestinationConnectionIdStrategy<
-                sakuya_connection::clock::LinkIdOf<Self>,
-                sakuya_connection::v1::connection_ids::ResetTokenRegistrarOf<Self>,
-            >;
-            type LocalConnectionIds = test_common::TestLocalConnectionIds;
+            type ConnectionIdFactory = test_common::TestConnectionIdFactory;
             type MigrationPolicy = test_common::TestMigrationPolicy;
         }
 
@@ -299,10 +292,7 @@ where
             ConnectionIdIssuer = test_common::TestConnectionIdIssuer,
             Host: v1::HostChoices<
                 T,
-                DestinationConnectionIds = SequenceMapDestinationConnectionIdStrategy<
-                    sakuya_connection::clock::LinkIdOf<T>,
-                    sakuya_connection::v1::connection_ids::ResetTokenRegistrarOf<T>,
-                >,
+                ConnectionIdFactory = test_common::TestConnectionIdFactory,
                 ImmediateClosePolicy = test_common::TestImmediateClosePolicy,
                 ResumedParametersPolicy = v1::parameters::UseConfiguredParameters,
                 ApplicationError = test_common::AppClose,
@@ -343,7 +333,7 @@ where
             max_ack_ranges: MaxAckRanges::DEFAULT,
             key_update: Default::default(),
             crypto_receive,
-            destination_connection_ids: SequenceMapDestinationConnectionIdStrategyConfig::new(8),
+            connection_id_factory: SequenceMapDestinationConnectionIdStrategyConfig::new(8),
             reset_token_registry: routing.reset_tokens.clone(),
             local_connection_id_issuer: test_common::local_connection_id_issuer(
                 &first_local_connection_id,
@@ -377,10 +367,7 @@ where
             Side = v1::Client<ClientEngine, test_common::TestTokenSink, ContinueOnRetry, ()>,
             Host: v1::HostChoices<
                 C,
-                DestinationConnectionIds = SequenceMapDestinationConnectionIdStrategy<
-                    sakuya_connection::clock::LinkIdOf<C>,
-                    sakuya_connection::v1::connection_ids::ResetTokenRegistrarOf<C>,
-                >,
+                ConnectionIdFactory = test_common::TestConnectionIdFactory,
                 ImmediateClosePolicy = test_common::TestImmediateClosePolicy,
                 ResumedParametersPolicy = v1::parameters::UseConfiguredParameters,
                 ApplicationError = test_common::AppClose,
@@ -435,10 +422,7 @@ where
             Side = v1::Server<ServerEngine, test_common::TestNewTokenIssuer>,
             Host: v1::HostChoices<
                 S,
-                DestinationConnectionIds = SequenceMapDestinationConnectionIdStrategy<
-                    sakuya_connection::clock::LinkIdOf<S>,
-                    sakuya_connection::v1::connection_ids::ResetTokenRegistrarOf<S>,
-                >,
+                ConnectionIdFactory = test_common::TestConnectionIdFactory,
                 ImmediateClosePolicy = test_common::TestImmediateClosePolicy,
                 ResumedParametersPolicy = v1::parameters::UseConfiguredParameters,
                 ApplicationError = test_common::AppClose,

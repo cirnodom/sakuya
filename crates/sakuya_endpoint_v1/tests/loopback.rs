@@ -67,8 +67,8 @@ use nitori_hetero::{
 };
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use sakuya_connection::connection_id::local::{
-    ConnectionIdIssuer, IssuedConnectionId, LocalConnectionIdStrategy, NewConnectionIdIntent,
-    NewConnectionIdSummary, RetiredByPeerViolationError, SequenceMapLocalConnectionIdStrategy,
+    ConnectionIdIssuer, LocalConnectionIdStrategy, NewConnectionIdIntent, NewConnectionIdSummary,
+    RetiredByPeerViolationError, SequenceMapLocalConnectionIdStrategy,
 };
 use sakuya_connection::feedback::InjectSummary;
 use sakuya_connection::frame_source::FrameSource;
@@ -147,7 +147,8 @@ impl EndpointChoices for Udp {
     type Crypto = AwsLcBackend;
     type Random = AwsLcBackend;
     type WallClock = SystemClock;
-    type ConnectionIds = CountingConnectionIds;
+    type ConnectionIds =
+        sakuya_endpoint_v1::issuer::generator::Deduplicating<CountingConnectionIds>;
     type Recognizer = ConnectionIdLengths;
     /// The family of `std` locks, as an endpoint on several threads has,
     /// though the tests run on one.
@@ -236,10 +237,7 @@ impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoi
     type ApplicationError = AppClose;
 }
 impl<T: v1::state_choices::StateMakerChoices> v1::state_choices::StateHostChoices<T> for Eager {
-    type LocalConnectionIds = EagerConnectionIds<
-        v1::connection_ids::LocalConnectionIdRegistrationOf<T>,
-        sakuya_connection::clock::InstantOf<T>,
-    >;
+    type ConnectionIdFactory = EagerConnectionIdFactory;
 }
 
 /// The choices of the client's connections with [`Eager`].
@@ -278,6 +276,50 @@ fn disclose(what: Disclosed) {
     DISCLOSED.with(|disclosed| disclosed.borrow_mut().push(what));
 }
 
+use sakuya_connection::connection_id::{
+    factory::{
+        ConnectionIdFactory, DestinationConnectionIdFactory, LocalConnectionIdFactory,
+        LocalConnectionIdStart, SequenceMapConnectionIdFactory,
+    },
+    reset_token::ResetTokenRegistrar,
+};
+
+/// A custom local strategy with the sequence map for the peer's IDs.
+struct EagerConnectionIdFactory(SequenceMapConnectionIdFactory);
+
+impl ConnectionIdFactory for EagerConnectionIdFactory {
+    type Config = <SequenceMapConnectionIdFactory as ConnectionIdFactory>::Config;
+    fn new(config: &Self::Config) -> Self {
+        Self(SequenceMapConnectionIdFactory::new(config))
+    }
+}
+
+impl<Id: Clone + PartialEq + 'static, I, R: ResetTokenRegistrar + 'static>
+    DestinationConnectionIdFactory<Id, I, R> for EagerConnectionIdFactory
+{
+    type Destination =
+        <SequenceMapConnectionIdFactory as DestinationConnectionIdFactory<Id, I, R>>::Destination;
+
+    fn create_destination(
+        &mut self,
+        limit: sakuya_wire_v1::transport_parameters::integer::ActiveConnectionIdLimit,
+    ) -> Self::Destination {
+        DestinationConnectionIdFactory::<Id, I, R>::create_destination(&mut self.0, limit)
+    }
+}
+
+impl<Id, R: 'static, I: Ord + Copy + core::ops::Add<Duration, Output = I> + 'static>
+    LocalConnectionIdFactory<Id, I, R> for EagerConnectionIdFactory
+{
+    type Local = EagerConnectionIds<R, I>;
+    fn create_local(&mut self, start: LocalConnectionIdStart<R>) -> Self::Local {
+        EagerConnectionIds(LocalConnectionIdFactory::<Id, I, R>::create_local(
+            &mut self.0,
+            start,
+        ))
+    }
+}
+
 /// sakuya's local connection ID strategy, but told the handshake is
 /// confirmed as soon as it is told a limit: a client that sends 0-RTT
 /// issues connection IDs at once, up to the remembered limit, and sends
@@ -291,14 +333,6 @@ impl<Id, R, I> LocalConnectionIdStrategy<Id, I, R> for EagerConnectionIds<R, I>
 where
     I: Ord + Copy + core::ops::Add<Duration, Output = I>,
 {
-    fn new(first: Option<IssuedConnectionId<R>>, preferred: Option<IssuedConnectionId<R>>) -> Self {
-        Self(<SequenceMapLocalConnectionIdStrategy<R, I> as LocalConnectionIdStrategy<
-            Id,
-            I,
-            R,
-        >>::new(first, preferred))
-    }
-
     fn on_issuable<C>(&mut self, issuer: &mut C, peer_limit: u64) -> bool
     where
         C: ConnectionIdIssuer<Registration = R>,
@@ -654,7 +688,13 @@ where
         crypto: AwsLcBackend,
         random: AwsLcBackend,
         wall_clock: SystemClock,
-        connection_ids: CountingConnectionIds(Arc::new(AtomicU64::new(0x5e5e_0000_0000_0000))),
+        connection_ids: sakuya_endpoint_v1::issuer::generator::Deduplicating::new(
+            CountingConnectionIds(Arc::new(AtomicU64::new(0x5e5e_0000_0000_0000))),
+            sakuya_endpoint_v1::issuer::generator::ConnectionIdLimits {
+                total: core::num::NonZeroUsize::new(1024).unwrap(),
+                attempts: core::num::NonZeroUsize::new(1).unwrap(),
+            },
+        ),
         recognizer: ConnectionIdLengths::new([ConnectionIdLength::new(8).unwrap()]),
     }
 }
@@ -970,8 +1010,13 @@ fn server_on(
         LoadStatelessRetryPolicy,
     >,
 ) -> Running<(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>)> {
-    let (endpoint, reflow) =
-        Endpoint::<Udp, Server, NoClient>::new(endpoint_config(config, ())).unwrap();
+    server_with_endpoint_config(endpoint_config(config, ()))
+}
+
+fn server_with_endpoint_config(
+    config: EndpointConfig<Udp, Server, NoClient>,
+) -> Running<(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>)> {
+    let (endpoint, reflow) = Endpoint::<Udp, Server, NoClient>::new(config).unwrap();
     let reflow = tokio::task::spawn_local(reflow);
     let socket = bind();
     let address = socket.local_address();
@@ -2698,3 +2743,6 @@ mod server_connection_config;
 
 #[path = "loopback/zero_length_local_cid.rs"]
 mod zero_length_local_cid;
+
+#[path = "loopback/multipath.rs"]
+mod multipath;

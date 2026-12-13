@@ -83,7 +83,7 @@ macro_rules! endpoint {
                 .unwrap()
                 .expect("the established layer exists");
 
-            let link = KeyAddress::<$root, $root>::below::<LogicalPath<$choices, Protocol>, _, _>(
+            let link = LogicalPath::<$choices, Protocol>::below(
                 SoleLogicalPath,
                 KeyAddress::child::<LinkPath<$choices, Protocol>, _>(self.$link.clone()),
             );

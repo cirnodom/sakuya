@@ -1,5 +1,6 @@
 //! The recovery actions of a time threshold or probe timeout.
 
+use crate::kind::PathEntryKey;
 use core::{marker::PhantomData, time::Duration};
 
 use nitori_driver::{
@@ -135,33 +136,39 @@ where
 {
     type Needs = EachChild<
         HandshakeConfirmation,
-        PacketNumbers,
+        PathEntryKey<P>,
         EachChild<
+            PathEntryKey<P>,
             PacketNumbers,
-            LinkPathRole<InstantOf<T>>,
             EachChild<
+                PacketNumbers,
                 LinkPathRole<InstantOf<T>>,
-                RecoveryLossDetection<T, P>,
-                List![
-                    Defer<LossTimeChanged>,
-                    Defer<ProbeTimeoutInputsChanged>,
-                    Defer<CongestionDeadlineChanged>,
-                ],
+                EachChild<
+                    LinkPathRole<InstantOf<T>>,
+                    RecoveryLossDetection<T, P>,
+                    List![
+                        Defer<LossTimeChanged>,
+                        Defer<ProbeTimeoutInputsChanged>,
+                        Defer<CongestionDeadlineChanged>,
+                    ],
+                >,
             >,
         >,
     >;
 
     fn run<I: Pos>(mut paths: View<'_, Self::Needs, I>, _: ()) {
-        paths.for_each_mut(|_, mut links| {
-            links.for_each_mut(|_, mut recoveries| {
-                recoveries.for_each_mut(
-                    |_, list_pat![loss_time, probe_timeout, congestion_deadline]| {
-                        loss_time.defer();
-                        probe_timeout.defer();
-                        congestion_deadline.defer();
-                    },
-                );
-            });
+        paths.for_each_mut(|_, mut children| {
+            children.for_each_mut(|_, mut links| {
+                links.for_each_mut(|_, mut recoveries| {
+                    recoveries.for_each_mut(
+                        |_, list_pat![loss_time, probe_timeout, congestion_deadline]| {
+                            loss_time.defer();
+                            probe_timeout.defer();
+                            congestion_deadline.defer();
+                        },
+                    );
+                });
+            })
         });
     }
 }
@@ -452,10 +459,10 @@ timeout_branches! {
     ];
     recovery_fields => [List![
         Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
-        At<PacketNumbers, OwnKey<PathKey<P>>>,
+        At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
         At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
         Under<HandshakeConfirmation, List![
-            At<PacketNumbers, OwnKey<PathKey<P>>>,
+            At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
             At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
             Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
             Ref<RecoveryRtt<RttOf<T, P>>>,

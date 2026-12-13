@@ -24,6 +24,7 @@ use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::loss::{GranularityBelowClockError, LossThresholds};
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::header::{VERSION, VersionRecognizer, is_reserved_version};
+use sakuya_wire_v1::transport_parameters::preferred_address::PreferredAddressFamilies;
 use snafu::{ResultExt as _, Snafu, ensure};
 
 use crate::{
@@ -89,6 +90,17 @@ pub struct ClientCryptoReceiveCapacities {
     pub one_rtt: usize,
 }
 
+/// Whether a server can accept a connection without advertising an address.
+/// The host binds the address on the endpoint. Advertising it does not
+/// guarantee that the client will validate or use it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreferredAddressConfig {
+    /// Omit the parameter if no separate ID can be issued.
+    BestEffort(PreferredAddressFamilies),
+    /// Fail acceptance if the address cannot be advertised.
+    Required(PreferredAddressFamilies),
+}
+
 /// The configuration of one server connection, for connections of the
 /// choices `T` and the endpoint's list of parts `L`, whose handshakes `H`
 /// starts.
@@ -115,6 +127,8 @@ where
     /// ([`into_passthrough_handoff`](crate::incoming::TerminableIncoming::into_passthrough_handoff))
     /// needs; off by default.
     pub keep_first_flight_layout: bool,
+    /// The preferred address to advertise. The connection supplies the ID and token.
+    pub preferred_address: Option<PreferredAddressConfig>,
 }
 
 impl<T, L, H> ServerConnectionConfig<T, L, H>
@@ -147,6 +161,7 @@ where
             loss_thresholds,
             parts,
             keep_first_flight_layout: false,
+            preferred_address: None,
         })
     }
 
@@ -250,6 +265,7 @@ where
             loss_thresholds: self.loss_thresholds,
             parts: self.parts.clone(),
             keep_first_flight_layout: self.keep_first_flight_layout,
+            preferred_address: self.preferred_address,
         }
     }
 }
@@ -265,6 +281,7 @@ where
         f.debug_struct("ServerConnectionConfig")
             .field("crypto_receive", &self.crypto_receive)
             .field("loss_thresholds", &self.loss_thresholds)
+            .field("preferred_address", &self.preferred_address)
             .field("keep_first_flight_layout", &self.keep_first_flight_layout)
             .finish_non_exhaustive()
     }
@@ -304,10 +321,9 @@ where
     /// ([RFC 9368 §4]), unless the binding declares its own. When `None`,
     /// falls back to `offered_versions`.
     pub fully_deployed_versions: Option<Vec<Version>>,
-    /// How many bytes the receive area of a connection's datagram receiver
-    /// allocates at most, for the datagrams delivered to it until the
-    /// connection takes them; one that does not fit is dropped. Zero takes
-    /// none.
+    /// Maximum receive area bytes per logical path. Each path allocates
+    /// blocks on demand, up to this limit, independently of other paths.
+    /// A full area drops new datagrams. Zero admits none.
     ///
     /// Unlike [`ClientConfig::receive_queue_byte_capacity`], this takes
     /// effect when the endpoint is made: the receive area is made when an
@@ -443,10 +459,9 @@ where
     pub address_tokens: St,
     /// What decides whether a connection goes on after a valid Retry.
     pub retry_policy: Rp,
-    /// How many bytes the receive area of a connection's datagram receiver
-    /// allocates at most, for the datagrams delivered to it until the
-    /// connection takes them; one that does not fit is dropped. Zero takes
-    /// none.
+    /// Maximum receive area bytes per logical path. Each path allocates
+    /// blocks on demand, up to this limit, independently of other paths.
+    /// A full area drops new datagrams. Zero admits none.
     pub receive_queue_byte_capacity: usize,
 }
 

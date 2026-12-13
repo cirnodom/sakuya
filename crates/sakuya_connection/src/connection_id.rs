@@ -65,14 +65,12 @@
 use core::fmt;
 
 use sakuya_wire_v1::connection_id::{ConnectionId, NonEmptyCid, StatelessResetToken};
-use sakuya_wire_v1::{
-    frame::new_connection_id::NewConnectionIdFrame,
-    transport_parameters::integer::ActiveConnectionIdLimit,
-};
+use sakuya_wire_v1::frame::new_connection_id::NewConnectionIdFrame;
 
 use crate::{frame_source::FrameSource, v1::send::RetireConnectionIdIntent};
 
 pub mod datagram;
+pub mod factory;
 pub mod local;
 pub mod reset_token;
 pub mod sequence_map;
@@ -214,19 +212,10 @@ impl From<&NewConnectionIdFrame> for NewConnectionId {
 pub trait DestinationConnectionIdStrategy<Id, I, R: ResetTokenRegistrar>:
     FrameSource + Sized
 {
-    /// The configuration each connection's strategy is made from.
-    type Config: Clone;
-
     /// The connection IDs offered at one moment, for one datagram.
     type Offer<'a>: Iterator<Item = OfferedConnectionId>
     where
         Self: 'a;
-
-    /// The strategy of a new logical path, made before the connection ID
-    /// the peer chose for the handshake is known: it offers nothing until
-    /// [`on_handshake_connection_id`](Self::on_handshake_connection_id).
-    /// `active_limit` is the `active_connection_id_limit` this side sends.
-    fn new(config: &Self::Config, active_limit: ActiveConnectionIdLimit) -> Self;
 
     /// The connection ID to send the handshake with is now `id`, numbered
     /// 0: a server's is the Source Connection ID of the first Initial

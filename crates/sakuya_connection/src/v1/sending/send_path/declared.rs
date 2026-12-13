@@ -1,5 +1,7 @@
 //! Declare and consume the independently borrowed phases of the native link sender.
 
+use crate::kind::PathEntryKey;
+use crate::v1::connection_ids::PathLocalIdsOf;
 use core::marker::PhantomData;
 
 use crate::protocol::{
@@ -63,6 +65,7 @@ use crate::{
         },
         link::{LinkClone, LinkFacts},
         loss_detection::driver::RecoveryLossDetection,
+        path_availability::driver::PathAvailabilityOf,
         path_response::PendingPathResponse,
         path_validation::{PathValidationOf, driver::ValidationTimingChanged},
         pmtu_probe::PendingPmtuProbe,
@@ -285,7 +288,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         read_limits => [Ref<LinkPathSendingLimits>];
         read_state => [List![
             Ref<InitialDestinationConnectionIds>, Ref<LinkPathRole<InstantOf<T>>>,
-            Clock<<T as ConnectionChoices>::Clock>,
+            Clock<<T as ConnectionChoices>::Clock>, Ref<PathAvailabilityOf<T, P>>,
         ]];
         close => [Cap<CloseConnection<T, P>>];
         seal_facts => [List![
@@ -297,7 +300,7 @@ crate::v1::input::driver::__v1_branch_tree! {
             Ref<ConnectionIdsOf<T>>, Ref<RecoveryPeerLimits>, OwnKey<LinkIdOf<T>>,
         ]];
         seal_keys => [List![
-            At<PacketNumbers, OwnKey<PathKey<P>>>,
+            At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
             Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
             Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
             Ref<Early>,
@@ -354,6 +357,11 @@ crate::v1::input::driver::__v1_branch_tree! {
             Under<HandshakeConfirmation, Ref<LinkPathRole<InstantOf<T>>>>,
             Under<HandshakeConfirmation, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>>,
             Under<HandshakeConfirmation, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
+            Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>,
+            Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>, Ref<IdleTimeout<InstantOf<T>>>,
+            Mut<PathAvailabilityOf<T, P>>,
+            Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+            WakerOf<PathAvailabilityOf<T, P>>, Clock<<T as ConnectionChoices>::Clock>,
         ]];
         read_overheads => [List![
             Ref<ConnectionIdsOf<T>>, Ref<PacketNumbers>, Ref<PathSendJournalsOf<T, P>>,
@@ -398,7 +406,7 @@ crate::v1::input::driver::__v1_branch_tree! {
                 Mut<PendingPmtuProbe>,
                 Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
                 Mut<PathValidationOf<T>>,
-                Mut<ConnectionIdsOf<T>>,
+                Mut<ConnectionIdsOf<T>>, Mut<PathLocalIdsOf<T>>,
                 Mut<Own>,
                 Mut<Tokens>,
             ],

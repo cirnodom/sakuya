@@ -93,6 +93,7 @@ pub mod new_token;
 pub mod packet_writer;
 pub mod parameters;
 mod part;
+pub mod path_availability;
 pub mod path_response;
 mod path_send_state;
 
@@ -146,7 +147,6 @@ use sakuya_wire_v1::{
 };
 
 use crate::{
-    clock::ConnectionChoices,
     connection_id::Rfc9000ConnectionIdFrames,
     error::{ConnectionErrorPart, TransportParameterValueErrorPart},
     frame_source::FrameSource,
@@ -275,9 +275,12 @@ pub use self::state_choices::{
 /// What the maker of a connection of version 1 fixes for its receiving and
 /// sending: the endpoint, or a test. What it fixes of the connection's
 /// state is [`StateMakerChoices`].
-pub trait MakerChoices: ConnectionChoices {
+pub trait MakerChoices: StateMakerChoices {
     /// The datagram receiver of a logical path.
     type Receiver: LogicalPathDatagramReceiver<Self::Link> + 'static;
+    /// The weak posting handle for IDs issued on additional paths.
+    type PathDelivery: connection_ids::delivery::PathDelivery<Self::Receiver, Self::ConnectionIdIssuer> =
+        ();
 }
 
 /// What a composition chooses for version 1: the two slots of

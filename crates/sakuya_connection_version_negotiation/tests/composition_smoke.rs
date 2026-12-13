@@ -179,12 +179,7 @@ macro_rules! send_choices {
 
         impl StateHostChoices<$name> for $name {
             type CryptoSendBuffer = OffsetMapCryptoSendBuffer;
-            type DestinationConnectionIds =
-                sakuya_connection::connection_id::sequence_map::SequenceMapDestinationConnectionIdStrategy<
-                    sakuya_connection::clock::LinkIdOf<Self>,
-                    sakuya_connection::v1::connection_ids::ResetTokenRegistrarOf<Self>,
-                >;
-            type LocalConnectionIds = common::TestLocalConnectionIds;
+            type ConnectionIdFactory = common::TestConnectionIdFactory;
             type MigrationPolicy = common::TestMigrationPolicy;
         }
     };
@@ -225,10 +220,7 @@ where
             ConnectionIdIssuer = common::TestConnectionIdIssuer,
             Host: v1::HostChoices<
                 T,
-                DestinationConnectionIds = sakuya_connection::connection_id::sequence_map::SequenceMapDestinationConnectionIdStrategy<
-                    sakuya_connection::clock::LinkIdOf<T>,
-                    sakuya_connection::v1::connection_ids::ResetTokenRegistrarOf<T>,
-                >,
+                ConnectionIdFactory = common::TestConnectionIdFactory,
                 ImmediateClosePolicy = common::TestImmediateClosePolicy,
                 ResumedParametersPolicy = v1::parameters::UseConfiguredParameters,
                 ApplicationError = common::AppClose,
@@ -271,7 +263,7 @@ where
             max_ack_ranges: MaxAckRanges::DEFAULT,
             key_update: Default::default(),
             crypto_receive,
-            destination_connection_ids: SequenceMapDestinationConnectionIdStrategyConfig::new(8),
+            connection_id_factory: SequenceMapDestinationConnectionIdStrategyConfig::new(8),
             reset_token_registry: SendResetTokenRegistry,
             local_connection_id_issuer: common::local_connection_id_issuer(
                 &first_local_connection_id,

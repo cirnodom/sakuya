@@ -22,10 +22,10 @@ use crate::{
     clock::{ConnectionChoices, InstantOf, MonotonicClock},
     feedback::InjectSummary,
     frame_source::driver::{FrameWriteEvent, PacketForFrameSource},
-    kind::{self, ConnectionPriority},
+    kind::{self, ConnectionPriority, PathEntryKey},
     part::DriverPart,
     protocol::{InitialKeysOf, ProtocolList, VersionOf},
-    share::LogicalPathKeys,
+    share::{InitialLogicalPathKey, LogicalPathKeys},
     v1::{
         AckObligationOf, Choices, DriverConnectionArgs, Part,
         component_events::AckPendingChanged,
@@ -193,6 +193,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
+        Ref<PathEntryKey<P>>,
         Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
         Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
         Mut<FirstFlightStart<T, VersionOf<P>>>,
@@ -205,6 +206,7 @@ where
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         ::nitori_driver::nitori_hetero::list_pat![
+            key,
             initial,
             handshake,
             first_flight,
@@ -212,13 +214,18 @@ where
             thresholds
         ]: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        let mut received = first_flight.take_initial_ack_obligation();
+        let is_initial_path = key.0 == P::initial_key();
+        let mut received = if is_initial_path {
+            first_flight.take_initial_ack_obligation()
+        } else {
+            None
+        };
         let delay = local
             .sent()
             .or(local.configured())
             .map_or(DEFAULT_MAX_ACK_DELAY, max_ack_delay)
             .saturating_sub(thresholds.0.clock_granularity());
-        let spaces = live_spaces(initial, handshake, |space| match space {
+        let spaces = live_spaces(is_initial_path, initial, handshake, |space| match space {
             PacketNumberSpaceKind::Initial => received
                 .take()
                 .unwrap_or_else(|| AckObligationOf::<T>::new(None)),

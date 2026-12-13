@@ -350,7 +350,7 @@ mod authenticated_initial {
         type Path = LogicalPath<CapturedClient, ProtocolParts>;
         let (mut driver, _capture) = captured_client();
         let root = KeyAddress::<ClientRoot, ClientRoot>::here();
-        let path = KeyAddress::<ClientRoot, ClientRoot>::child::<Path, _>(SoleLogicalPath);
+        let path = Path::at(SoleLogicalPath);
         driver
             .operate(&root, |views::RootView { requests, .. }| {
                 requests.push(NodeRequest::new(
@@ -491,7 +491,7 @@ mod authenticated_initial {
         common::events::reset();
         let (mut driver, _capture) = captured_client();
         let root = KeyAddress::<ClientRoot, ClientRoot>::here();
-        let path = KeyAddress::<ClientRoot, ClientRoot>::child::<Path, _>(SoleLogicalPath);
+        let path = Path::at(SoleLogicalPath);
         let link = TestLink(link());
         driver
             .operate(&root, |views::RootView { requests, .. }| {

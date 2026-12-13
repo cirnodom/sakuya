@@ -15,7 +15,7 @@ use sakuya_connection::{
     v1::{
         self as connection, Side,
         common_choices::{ClientSideTypes, ServerSideTypes},
-        connection_ids::DestinationConnectionIdConfigOf,
+        connection_ids::ConnectionIdFactoryConfigOf,
         recovery::RecoveryConfigOf,
     },
 };
@@ -415,7 +415,7 @@ where
     VS::Version: VersionProtection<T::Crypto>,
     VnPart<VS>: PartStart<T, L, Input = VnConnectionArgs<T, L, VS>>,
     RecoveryConfigOf<T, L>: Clone,
-    DestinationConnectionIdConfigOf<T>: Clone,
+    ConnectionIdFactoryConfigOf<T>: Clone,
     <T::Side as VersionNegotiationSide<VS>>::Config<T, L>: Clone,
 {
     type Config = <T::Side as VersionNegotiationSide<VS>>::Config<T, L>;
@@ -438,7 +438,7 @@ where
     VS::Version: VersionProtection<T::Crypto>,
     VnPart<VS>: PartStart<T, L, Input = VnConnectionArgs<T, L, VS>>,
     RecoveryConfigOf<T, L>: Clone,
-    DestinationConnectionIdConfigOf<T>: Clone,
+    ConnectionIdFactoryConfigOf<T>: Clone,
     <T::Side as VersionNegotiationSide<VS>>::Config<T, L>: Clone,
 {
     fn original_version(config: &Self::Config) -> Version {

@@ -257,7 +257,7 @@ fn link_path(
     driver: &mut Driver<MigrationChoices>,
     id: &TestLinkId,
 ) -> Option<(LinkPathRole<Duration>, bool, bool)> {
-    let path = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let path = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<LinkNode, _>(id.clone()),
     );
@@ -272,7 +272,7 @@ fn link_path(
 }
 
 fn preferred_id_is_offered(driver: &mut Driver<MigrationChoices>, link: &TestLinkId) -> bool {
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     driver
         .run_scoped::<Path, composition::InspectConnectionIds, _>(&path, |ids| {
             DestinationConnectionIdStrategy::<

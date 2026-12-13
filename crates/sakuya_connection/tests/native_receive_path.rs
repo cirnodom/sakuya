@@ -142,7 +142,7 @@ fn receiving_connection() -> (Driver<ReceiveChoices>, Routing, TestLink) {
         })
         .unwrap()
         .unwrap();
-    let active = KeyAddress::<Root, Root>::below::<LogicalPath<ReceiveClient, Parts>, _, _>(
+    let active = LogicalPath::<ReceiveClient, Parts>::below(
         SoleLogicalPath,
         KeyAddress::child::<LinkPath<ReceiveClient, Parts>, _>(link.id().clone()),
     );

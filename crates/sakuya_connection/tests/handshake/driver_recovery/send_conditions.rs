@@ -38,7 +38,7 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
     let active = link();
     let candidate = link();
     let address = |link: &TestLinkId| {
-        KeyAddress::<Root, Root>::below::<Path, _, _>(
+        Path::below(
             SoleLogicalPath,
             KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
         )
@@ -128,7 +128,7 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
     assert_eq!(candidate_limits.limits.pacing_allowance, usize::MAX);
     assert_eq!(candidate_limits.limits.pmtu_conclusion, 1200);
 
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let packet = DispatchFacts::new(
         ReceivedProtection::OneRtt { key_generation: 0 },
         cid(&SERVER_CID),

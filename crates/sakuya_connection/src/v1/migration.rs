@@ -522,6 +522,8 @@ fn oldest_beyond<Lo: Clone, P: Clone, I: Copy + Ord>(
 /// of the two ends of a link.
 pub struct ConnectionMigration<M, Lo, P> {
     policy: M,
+    /// An additional logical path has not yet activated its first link.
+    opening: bool,
     /// The link path validated last, while the active one is not validated
     /// or not known to carry 1200 bytes.
     fallback: Option<LinkId<Lo, P>>,
@@ -551,6 +553,7 @@ impl<M: Default, Lo, P> Default for ConnectionMigration<M, Lo, P> {
     fn default() -> Self {
         Self {
             policy: M::default(),
+            opening: false,
             fallback: None,
             failed_active: None,
             moved: None,
@@ -563,6 +566,16 @@ impl<M: Default, Lo, P> Default for ConnectionMigration<M, Lo, P> {
 }
 
 impl<M, Lo, P> ConnectionMigration<M, Lo, P> {
+    pub(super) fn for_additional_path() -> Self
+    where
+        M: Default,
+    {
+        Self {
+            opening: true,
+            ..Self::default()
+        }
+    }
+
     /// The migration policy.
     pub fn policy(&self) -> &M {
         &self.policy

@@ -42,11 +42,10 @@ macro_rules! with_datagram {
 sakuya_connection_datagram::__datagram_part_entry!([with_datagram] []);
 
 pub(super) fn set_client_role(run: &Run, role: LinkPathRole<Duration>) {
-    type Root = kind::Connection<Choices, Protocol>;
     type Path = kind::LogicalPath<Choices, Protocol>;
     type Link = kind::LinkPath<Choices, Protocol>;
 
-    let at = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let at = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<Link, _>(run.client_link.clone()),
     );

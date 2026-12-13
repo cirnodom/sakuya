@@ -130,6 +130,14 @@ pub trait ConnectionEvents<I>: Sized {
         reason: &dyn fmt::Display,
     );
 
+    /// A best-effort server omitted its preferred address before the handshake
+    /// because its connection ID could not be issued.
+    fn preferred_address_issue_failed(
+        &mut self,
+        _reason: crate::connection_id::local::ConnectionIdGenerationError,
+    ) {
+    }
+
     /// Issuing a session ticket failed without closing the connection.
     fn session_ticket_issue_failed(&mut self, at: I, reason: &(dyn core::error::Error + 'static));
 }

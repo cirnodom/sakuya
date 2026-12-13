@@ -105,7 +105,7 @@ impl Handover {
         const MTU: usize = 1200;
         let count = NonZeroUsize::new(2).unwrap();
         let mut batch = Batch::new(count);
-        let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+        let path = Path::at(SoleLogicalPath);
         self.driver
             .operate(&path, |view: views::LogicalPathView<'_>| {
                 let nitori_hetero::list_pat![journals, keys, sender, ids] = view
@@ -215,7 +215,7 @@ fn handover_discards_initial_datagrams_after_the_keys_are_discarded() {
         })
         .unwrap()
         .unwrap();
-    let address = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let address = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<LinkNode, _>(handover.over.clone()),
     );
@@ -255,7 +255,7 @@ fn handover_leaves_the_sealed_batch_intact_on_a_draining_path() {
         })
         .unwrap()
         .unwrap();
-    let address = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let address = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<LinkNode, _>(handover.over.clone()),
     );
@@ -301,7 +301,7 @@ fn handover_after_retry_marks_acceptance_without_recording_stale_packets() {
         handover
             .driver
             .operate(
-                &KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath),
+                &Path::at(SoleLogicalPath),
                 |view: views::LogicalPathView<'_>| {
                     let send_journals = ViewField::<
                         decl::PathSendJournalsOf<ClientChoices, ProtocolParts>,

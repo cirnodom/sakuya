@@ -55,14 +55,17 @@ Each package has its own documentation in its `src/lib.rs`; `cargo doc --workspa
 
 ### Extensions
 
-An extension of QUIC version 1 has one package in each layer it changes, named `sakuya_<layer>_<extension>`, which depends on the package of its layer and on the packages of the same extension in the layers below; the layers are `wire`, `stream`, `connection` and `qlog`, and an extension adds no package to a layer it does not touch (DATAGRAM has none in `stream`).
+An extension has a package named `sakuya_<layer>_<extension>` in each protocol layer it changes. It depends on the package of its layer and on the extension’s lower layers. A connection package can also provide a `qlog` feature for diagnostics.
 
 | | wire | stream | connection | qlog |
 | --- | --- | --- | --- | --- |
 | DATAGRAM (RFC 9221) | `sakuya_wire_datagram` | — | `sakuya_connection_datagram` | `sakuya_qlog_datagram` |
 | RESET_STREAM_AT (reliable stream reset draft) | `sakuya_wire_reset_stream_at` | `sakuya_stream_reset_stream_at` | `sakuya_connection_reset_stream_at` | `sakuya_qlog_reset_stream_at` |
+| Multipath QUIC (RFC 10069) | `sakuya_wire_multipath` | — | `sakuya_connection_multipath` | `sakuya_connection_multipath` with `qlog` |
 
-The package of an extension in the `stream` layer defines the extension's reset targets, reset facts and frames; `sakuya_stream_sets` adds the extension to its stream sender and stream receiver behind the feature named after the extension. Currently each extension's qlog support lives in its own `sakuya_qlog_<extension>` package; folding qlog support into an optional `qlog` feature of each extension's connection package is planned rather than implemented yet.
+Multipath QUIC uses `sakuya_packet_protection_multipath` for path-scoped 1-RTT protection. The connection package provides path ID limits and lifetimes, path-specific ACK and connection ID frames, and qlog output. Endpoints do not yet open additional paths through the connection driver.
+
+The package of an extension in the `stream` layer defines the extension's reset targets, reset facts and frames. `sakuya_stream_sets` adds the extension to its stream sender and stream receiver behind the feature named after the extension.
 
 ### Verification
 
@@ -94,6 +97,18 @@ cargo test --locked --workspace --doc
 ```
 
 For development against local checkouts of nitori, kasen or SNAFU, an ignored `.cargo/config.toml` may patch their Git sources to local paths under `[patch."https://github.com/opengensokyonet/nitori"]`, `[patch."https://github.com/opengensokyonet/kasen"]` and `[patch."https://github.com/opengensokyonet/snafu"]`. Keep that configuration and the resulting lockfile changes out of commits; the committed lockfile records the public sources.
+
+### Connection ID and path tests
+
+From the repository root on Linux, run the following checks with UDP loopback available.
+
+```sh
+cargo test -p sakuya_endpoint_v1 --lib --all-features
+cargo test -p sakuya_endpoint_v1 --test loopback --all-features address_failure
+cargo test -p sakuya_connection_multipath --lib --all-features
+```
+
+The loopback tests give a server only enough IDs for the handshake. A required preferred address fails acceptance and releases the registration. A best-effort address can be omitted and both peers complete the handshake. The multipath tests cover path limits, retention, per-path frame feedback and packet protection across v1, v2 and compatible negotiation.
 
 ## License
 

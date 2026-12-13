@@ -18,10 +18,10 @@ use sakuya_recovery_v1::rtt::{INITIAL_RTT, RttEstimate, RttEstimator};
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
-    kind::{self, ConnectionPriority},
+    kind::{self, ConnectionPriority, PathEntryKey},
     part::DriverPart,
     role::{LinkPathRole, LinkPathRoleChanged},
-    share::LogicalPathKeys,
+    share::{InitialLogicalPathKey, LogicalPathKeys},
     start::PartStarts,
     v1::{
         Choices, DriverConnectionArgs, Part,
@@ -431,18 +431,24 @@ impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath
     for ConnectionMigrationOf<T>
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: InitialLogicalPathKey + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
+    type BuildNeeds = Ref<PathEntryKey<P>>;
+
     fn build<I: Pos>(
         _: &mut (),
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        _: View<'_, List0, I>,
+        key: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        Self::default()
+        if key.0 == P::initial_key() {
+            Self::default()
+        } else {
+            Self::for_additional_path()
+        }
     }
 }
 
@@ -451,7 +457,7 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Logical
     for ConnectionMigrationOf<T>
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: InitialLogicalPathKey + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,

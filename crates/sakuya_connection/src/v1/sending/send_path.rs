@@ -84,6 +84,11 @@ where
         batch: &mut DatagramBatchOf<T, P, S>,
         cx: &mut Context<'_>,
     ) -> Result<Poll<()>, V1ConnectionErrorOf<P>>;
+    fn wait_below_minimum(
+        &mut self,
+        cause: impl FnOnce() -> CloseCauseOf<T, P>,
+        cx: &mut Context<'_>,
+    ) -> bool;
     fn record_close(&mut self, reason: CloseReason<CloseCauseOf<T, P>>) -> bool;
     fn notify_close(&mut self);
     fn end_data_sending(&mut self);
@@ -139,6 +144,22 @@ where
             let filled = key_update.and_then(|()| needs.fill_batch(batch, cx));
             let error = match filled {
                 Ok(filled) => return filled.map(|()| true),
+                Err(ConnectionError::NoViablePath)
+                    if needs.wait_below_minimum(
+                        || {
+                            LocalCloseCause::Connection(v1_error::<P, Ie>(
+                                ConnectionError::NoViablePath,
+                            ))
+                        },
+                        cx,
+                    ) =>
+                {
+                    return if batch.is_empty() {
+                        Poll::Pending
+                    } else {
+                        Poll::Ready(true)
+                    };
+                }
                 Err(error) => v1_error::<P, Ie>(error),
             };
             let written = needs.record_close(CloseReason::Local(Arc::new(

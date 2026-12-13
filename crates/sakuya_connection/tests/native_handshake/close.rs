@@ -71,7 +71,7 @@ fn a_draining_link_path_drops_the_send_its_link_holds() {
     let no_error = [0x1c, 0x00, 0x00, 0x00]; // transport CONNECTION_CLOSE
     routing.deliver(client_initial(1, &no_error), &link);
     assert!(outer.poll(&mut server).is_pending());
-    let at = KeyAddress::<ServerRoot, ServerRoot>::below::<LogicalPath<ServerChoices, Parts>, _, _>(
+    let at = LogicalPath::<ServerChoices, Parts>::below(
         SoleLogicalPath,
         KeyAddress::child::<LinkPath<ServerChoices, Parts>, _>(link),
     );

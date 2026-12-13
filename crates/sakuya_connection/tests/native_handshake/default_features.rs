@@ -79,7 +79,7 @@ mod server {
 fn initial_recovery<T: v1::Choices<Link = TestLink>>(
     link: TestLinkId,
 ) -> KeyAddress<Connection<T, Protocol>, Recovery<T, Protocol>> {
-    KeyAddress::below::<LogicalPath<T, Protocol>, _, _>(
+    LogicalPath::<T, Protocol>::below(
         SoleLogicalPath,
         KeyAddress::below::<LinkPath<T, Protocol>, _, _>(
             link,

@@ -293,7 +293,7 @@ where
          }| match (layer, from) {
             (SwitchLayer::Keep, _) => false,
             (SwitchLayer::Move, Some((from, _))) => {
-                let at = KeyAddress::<Root<T, P>, Root<T, P>>::child::<LogicalPath<T, P>, _>(path);
+                let at = LogicalPath::<T, P>::at(path);
                 requests.push(NodeRequest::new(
                     at,
                     LogicalPathRequest::MoveRecovery { from, to },
@@ -304,7 +304,7 @@ where
                 unreachable!("a recovery layer moves from the former active link")
             }
             (SwitchLayer::New { initial_rtt }, _) => {
-                let at = KeyAddress::<Root<T, P>, Root<T, P>>::below::<LogicalPath<T, P>, _, _>(
+                let at = LogicalPath::<T, P>::below(
                     path,
                     KeyAddress::<LogicalPath<T, P>, LogicalPath<T, P>>::child::<LinkPath<T, P>, _>(
                         to,

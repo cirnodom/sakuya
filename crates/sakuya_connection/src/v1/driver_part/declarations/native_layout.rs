@@ -1,4 +1,4 @@
-/// Declares the six-node tree and cross-node locators shared by the native fixtures.
+/// Declares the seven-node tree and cross-node locators shared by the native fixtures.
 ///
 /// Needs use components as node anchors. Each selected component belongs to
 /// the indicated node throughout its lifetime: `HandshakeConfirmation` at
@@ -44,16 +44,19 @@ macro_rules! __v1_native_layout {
             from: &$crate::composition::__private::nitori_driver::structure::KeyRoute<kind::Connection<$choices, $protocol>>,
             below: KeyAddress<kind::LinkPath<$choices, $protocol>, K>,
         ) -> KeyAddress<kind::Connection<$choices, $protocol>, K> {
+            let entry = $crate::composition::__private::nitori_driver::driver::child_key_step::<
+                kind::Connection<$choices, $protocol>, kind::PathEntry<$choices, $protocol>, _
+            >(from).expect("the borrow origin must be below a path entry");
             let path = $crate::composition::__private::nitori_driver::driver::child_key_step::<
-                kind::Connection<$choices, $protocol>, kind::LogicalPath<$choices, $protocol>, _
-            >(from)
+                kind::PathEntry<$choices, $protocol>, kind::LogicalPath<$choices, $protocol>, _
+            >(entry.below)
                 .expect("the borrow origin must be below a logical path");
             let link = $crate::composition::__private::nitori_driver::driver::child_key_step::<
                 kind::LogicalPath<$choices, $protocol>, kind::LinkPath<$choices, $protocol>, _
             >(path.below)
                 .expect("the borrow origin must be at or below a link path");
-            KeyAddress::below::<kind::LogicalPath<$choices, $protocol>, _, _>(
-                *path.key,
+            kind::LogicalPath::<$choices, $protocol>::below(
+                entry.key.clone(),
                 KeyAddress::below::<kind::LinkPath<$choices, $protocol>, _, _>(link.key.clone(), below),
             )
         }
@@ -68,8 +71,10 @@ macro_rules! __v1_native_layout {
                     under kind::Connection<$choices, $protocol>;
                 pub LinkEntryView for kind::LinkEntry<$choices, $protocol>
                     under kind::Connection<$choices, $protocol> key $link_key;
-                pub LogicalPathView for kind::LogicalPath<$choices, $protocol>
+                pub PathEntryView for kind::PathEntry<$choices, $protocol>
                     under kind::Connection<$choices, $protocol> key PathKey<$protocol>;
+                pub LogicalPathView for kind::LogicalPath<$choices, $protocol>
+                    under kind::PathEntry<$choices, $protocol>;
                 pub LinkPathView for kind::LinkPath<$choices, $protocol>
                     under kind::LogicalPath<$choices, $protocol> key $link_key;
                 pub RecoveryView for kind::Recovery<$choices, $protocol>
@@ -86,16 +91,17 @@ macro_rules! __v1_native_layout {
                     |_, from| kind::link_entry_at::<$choices, $protocol>(from);
                 [HandshakeConfirmation] on [kind::Connection<$choices, $protocol>] =>
                     |_, _| KeyAddress::<kind::Connection<$choices, $protocol>, kind::Connection<$choices, $protocol>>::here();
+                [PathEntryKey<$protocol>] on [kind::PathEntry<$choices, $protocol>] => |_, from| {
+                    let entry = $crate::composition::__private::nitori_driver::driver::child_key_step::<
+                        kind::Connection<$choices, $protocol>, kind::PathEntry<$choices, $protocol>, _
+                    >(from).expect("the borrow origin must be at or below a path entry");
+                    KeyAddress::child::<kind::PathEntry<$choices, $protocol>, _>(entry.key.clone())
+                };
                 [PacketNumbers] on [kind::LogicalPath<$choices, $protocol>] => |_, from| {
-                    let path = $crate::composition::__private::nitori_driver::driver::child_key_step::<
-                        kind::Connection<$choices, $protocol>, kind::LogicalPath<$choices, $protocol>, _
-                    >(from)
-                        .expect(
-                            "the borrow origin must be at or below a logical path for PacketNumbers",
-                        );
-                    KeyAddress::<kind::Connection<$choices, $protocol>, kind::Connection<$choices, $protocol>>::child::<
-                        kind::LogicalPath<$choices, $protocol>, _
-                    >(*path.key)
+                    let entry = $crate::composition::__private::nitori_driver::driver::child_key_step::<
+                        kind::Connection<$choices, $protocol>, kind::PathEntry<$choices, $protocol>, _
+                    >(from).expect("a logical path belongs to a path entry");
+                    kind::LogicalPath::<$choices, $protocol>::at(entry.key.clone())
                 };
                 [LinkPathRole<InstantOf<$choices>>] on [kind::LinkPath<$choices, $protocol>] =>
                     |_, from| below_link_path(from, KeyAddress::here());

@@ -1,5 +1,6 @@
 //! Update a logical link's credit and the recovery timers that depend on it.
 
+use crate::kind::PathEntryKey;
 use core::marker::PhantomData;
 
 use crate::{
@@ -48,27 +49,29 @@ where
     type Needs = SequentialNeeds<
         List![
             OwnKey<LinkIdOf<T>>,
-            EachChild<HandshakeConfirmation, PacketNumbers, EachChild<
+            EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<PathEntryKey<P>, PacketNumbers, EachChild<
                 PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
                     OwnKey<LinkIdOf<T>>,
                     EachChild<LinkPathRole<InstantOf<T>>, RecoveryRtt<RttOf<T, P>>, Defer<ProbeTimeoutInputsChanged>>,
                 ]>,
-            >>,
+            >>>,
         ],
     >;
 
     fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
         let (key, paths) = steps.next(|key| key);
         paths.next(|mut paths| {
-            paths.for_each_mut(|_, mut links| {
-                links.for_each_mut(|_, steps| {
-                    let (matching, recovery) = steps.next(|link| link == key);
-                    if matching {
-                        recovery.next(|mut recovery| {
-                            recovery.for_each_mut(|_, firing| firing.defer());
-                        });
-                    }
-                });
+            paths.for_each_mut(|_, mut children| {
+                children.for_each_mut(|_, mut links| {
+                    links.for_each_mut(|_, steps| {
+                        let (matching, recovery) = steps.next(|link| link == key);
+                        if matching {
+                            recovery.next(|mut recovery| {
+                                recovery.for_each_mut(|_, firing| firing.defer());
+                            });
+                        }
+                    });
+                })
             });
         });
     }

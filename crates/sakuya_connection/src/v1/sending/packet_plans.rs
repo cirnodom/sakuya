@@ -1,5 +1,6 @@
 //! Seal the planned packets into an in-progress datagram.
 
+use crate::kind::PathEntryKey;
 use bytes::Bytes;
 
 use nitori_driver::need::{Mut, OwnKey, Pos, Ref, View};
@@ -144,7 +145,7 @@ where
 
 /// Keys, packet numbers and journals borrowed for the selected fill.
 pub type PacketStateNeeds<T, P> = ::nitori_driver::nitori_hetero::List![
-    OwnKey<PathKey<P>>,
+    nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
     OwnKey<LinkIdOf<T>>,
     Ref<PacketNumbers>,
     Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,

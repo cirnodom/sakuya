@@ -332,7 +332,7 @@ where
             ConnectionIdIssuer = common::TestConnectionIdIssuer,
             Host: v1::HostChoices<
                 T,
-                DestinationConnectionIds = common::TestDestinationConnectionIds,
+                ConnectionIdFactory = common::TestConnectionIdFactory,
                 ImmediateClosePolicy = common::TestImmediateClosePolicy,
                 ResumedParametersPolicy = v1::parameters::UseConfiguredParameters,
                 ApplicationError = common::AppClose,
@@ -378,7 +378,7 @@ where
             max_ack_ranges: MaxAckRanges::DEFAULT,
             key_update: Default::default(),
             crypto_receive,
-            destination_connection_ids:
+            connection_id_factory:
             sakuya_connection::connection_id::sequence_map::SequenceMapDestinationConnectionIdStrategyConfig::new(8),
             reset_token_registry: routing.reset_tokens.clone(),
             local_connection_id_issuer: common::local_connection_id_issuer(&first_local_connection_id),

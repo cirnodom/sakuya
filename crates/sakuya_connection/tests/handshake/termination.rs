@@ -70,7 +70,7 @@ fn discarded_keys(events: &[Recorded]) -> Vec<(EncryptionLevel, Role)> {
 fn closing_with_handshake_receive_keys(run: &Run) -> Duration {
     type Path = LogicalPath<ClientChoices, Parts>;
     type Link = LinkPath<ClientChoices, Parts>;
-    let link = KeyAddress::<ClientRoot, ClientRoot>::below::<Path, _, _>(
+    let link = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<Link, _>(run.client_link.clone()),
     );

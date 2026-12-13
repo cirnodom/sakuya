@@ -1,5 +1,6 @@
 //! Deliver the handshake's issuance limits and confirmation to path-local CID strategies.
 
+use crate::kind::PathEntryKey;
 use core::marker::PhantomData;
 
 use nitori_driver::{
@@ -20,22 +21,25 @@ use crate::{
     connection_id::local::LocalConnectionIdStrategy,
     kind,
     part::BaseTransportParameterPosition,
+    protocol::{ProtocolList, VersionOf},
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
-        Choices,
+        Choices, MakerChoices,
         component_events::{
             HandshakeConfirmed, LocalConnectionIdsChanged, PeerTransportParametersKnown,
             ZeroRttRejected,
         },
         confirmation::HandshakeConfirmation,
+        input::LogicalPathInput,
         parameters::PeerTransportParameters,
         state_choices::StateMakerChoices,
     },
 };
 
 use super::{
-    ConnectionIdsOf, LocalConnectionIdIssuer, LocalConnectionIdRegistrationOf, PeerLimitTold,
+    LocalConnectionIdIssuer, LocalConnectionIdRegistrationOf, PathLocalIdsOf, PeerLimitTold,
+    delivery::{Destination, PathDelivery},
     timer::ConnectionIdDeadlinesChanged,
 };
 
@@ -45,7 +49,7 @@ type ActiveConnectionIdLimitSlot<P> =
 type Update<T, P> = SequentialNeeds<
     List![
         List![
-            Mut<ConnectionIdsOf<T>>,
+            Mut<PathLocalIdsOf<T>>,
             Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
             Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
             Ref<HandshakeConfirmation>,
@@ -75,7 +79,8 @@ pub struct RefreshLocalConnectionIds<T, P, E>(PhantomData<LocalIdReactionTypes<T
 impl<T, P, E> Reaction<E> for RefreshLocalConnectionIds<T, P, E>
 where
     T: Choices,
-    P: ParametersOf<TransportParameterSpace>
+    P: LogicalPathKeys
+        + ParametersOf<TransportParameterSpace>
         + BaseTransportParameterPosition<ActiveConnectionIdLimit>
         + 'static,
     TransportParameterSlots<P>:
@@ -84,23 +89,31 @@ where
 {
     type Needs = EachChild<
         HandshakeConfirmation,
-        ConnectionIdsOf<T>,
-        SequentialNeeds<
-            List![
+        PathEntryKey<P>,
+        EachChild<
+            PathEntryKey<P>,
+            PathLocalIdsOf<T>,
+            SequentialNeeds<
                 List![
-                    Mut<ConnectionIdsOf<T>>,
-                    Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
-                    Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
-                    Ref<HandshakeConfirmation>,
-                    Defer<ConnectionIdDeadlinesChanged>,
+                    List![
+                        Mut<PathLocalIdsOf<T>>,
+                        Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
+                        Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+                        Ref<HandshakeConfirmation>,
+                        Defer<ConnectionIdDeadlinesChanged>,
+                    ],
+                    Fire<LocalConnectionIdsChanged>,
                 ],
-                Fire<LocalConnectionIdsChanged>,
-            ],
+            >,
         >,
     >;
 
     fn run<I: Pos>(mut paths: View<'_, Self::Needs, I>, _: ()) {
-        paths.for_each_mut(|_, update| refresh::<T, P, I::Inner>(update, E::REJECTED));
+        paths.for_each_mut(|_, mut children| {
+            children.for_each_mut(|_, update| {
+                refresh::<T, P, <I::Inner as Pos>::Inner>(update, E::REJECTED)
+            })
+        });
     }
 }
 
@@ -113,6 +126,7 @@ impl<T, P> Reaction<NodeStarted<kind::LogicalPath<T, P>>> for StartLocalConnecti
 where
     T: Choices,
     P: LogicalPathKeys
+        + ProtocolList
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + BaseTransportParameterPosition<ActiveConnectionIdLimit>
@@ -123,7 +137,14 @@ where
     type Needs = SequentialNeeds<
         List![
             List![
-                Mut<ConnectionIdsOf<T>>,
+                Ref<
+                    LogicalPathInput<
+                        <T as crate::clock::ConnectionChoices>::Link,
+                        <T as MakerChoices>::Receiver,
+                        VersionOf<P>,
+                    >,
+                >,
+                Mut<PathLocalIdsOf<T>>,
                 Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
                 Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
                 Ref<HandshakeConfirmation>,
@@ -134,7 +155,22 @@ where
     >;
 
     fn run<I: Pos>(update: View<'_, Self::Needs, I>, _: ()) {
-        refresh::<T, P, I>(update, false);
+        let (changed, local) = update.next(
+            |list_pat![input, ids, issuer, peer, confirmed, deadlines]| {
+                if matches!(ids.delivery, Destination::AwaitingReceiver) {
+                    let Some(receiver) = input.receiver() else {
+                        return false;
+                    };
+                    ids.delivery = Destination::Additional(T::PathDelivery::for_receiver(receiver));
+                }
+                let changed = apply_inputs::<T, P>(ids, issuer, peer, *confirmed, false);
+                deadlines.defer();
+                changed
+            },
+        );
+        if changed {
+            local.next(|mut firing| firing.fire(()));
+        }
     }
 }
 
@@ -149,74 +185,87 @@ where
     I: Pos,
 {
     let (changed, local) = update.next(|list_pat![ids, issuer, peer, confirmed, deadlines]| {
-        let limit_of = |slots: &TransportParameterSlots<P>| {
-            u64::from(
-                Lookup::<_, ActiveConnectionIdLimitSlot<P>>::get(slots)
-                    .unwrap_or_default()
-                    .get(),
-            )
-        };
-        // Rejection returns early frame feedback before the received parameters
-        // become known. Use those received values when withdrawing early CIDs.
-        let known = if rejected {
-            peer.remembered_and_received()
-                .map(|(_, received)| received)
-                .or(peer.known())
-        } else {
-            peer.known()
-        };
-        let mut changed = false;
-        if ids.peer_limit_told != PeerLimitTold::Known {
-            if let Some(slots) = known {
-                let withdraw = rejected && ids.peer_limit_told == PeerLimitTold::Remembered;
-                ids.peer_limit_told = PeerLimitTold::Known;
-                let limit = limit_of(slots);
-                changed = if withdraw {
-                    LocalConnectionIdStrategy::<
-                        LinkIdOf<T>,
-                        InstantOf<T>,
-                        LocalConnectionIdRegistrationOf<T>,
-                    >::on_zero_rtt_rejected(
-                        &mut ids.local_strategy, issuer.issuer_mut(), limit
-                    )
-                } else {
-                    LocalConnectionIdStrategy::<
-                        LinkIdOf<T>,
-                        InstantOf<T>,
-                        LocalConnectionIdRegistrationOf<T>,
-                    >::on_issuable(
-                        &mut ids.local_strategy, issuer.issuer_mut(), limit
-                    )
-                };
-            } else if ids.peer_limit_told == PeerLimitTold::NotYet
-                && let Some(slots) = peer.slots()
-            {
-                ids.peer_limit_told = PeerLimitTold::Remembered;
-                changed = LocalConnectionIdStrategy::<
-                    LinkIdOf<T>,
-                    InstantOf<T>,
-                    LocalConnectionIdRegistrationOf<T>,
-                >::on_issuable(
-                    &mut ids.local_strategy,
-                    issuer.issuer_mut(),
-                    limit_of(slots),
-                );
-            }
-        }
-        if !ids.confirmation_told && *confirmed == HandshakeConfirmation::Confirmed {
-            ids.confirmation_told = true;
-            changed |= LocalConnectionIdStrategy::<
-                LinkIdOf<T>,
-                InstantOf<T>,
-                LocalConnectionIdRegistrationOf<T>,
-            >::on_handshake_confirmed(
-                &mut ids.local_strategy, issuer.issuer_mut()
-            );
-        }
+        let changed = apply_inputs::<T, P>(ids, issuer, peer, *confirmed, rejected);
         deadlines.defer();
         changed
     });
     if changed {
         local.next(|mut firing| firing.fire(()));
     }
+}
+
+fn apply_inputs<T, P>(
+    ids: &mut PathLocalIdsOf<T>,
+    issuer: &mut LocalConnectionIdIssuer<T::ConnectionIdIssuer>,
+    peer: &PeerTransportParameters<TransportParameterSlots<P>>,
+    confirmed: HandshakeConfirmation,
+    rejected: bool,
+) -> bool
+where
+    T: Choices,
+    P: ParametersOf<TransportParameterSpace>
+        + BaseTransportParameterPosition<ActiveConnectionIdLimit>
+        + 'static,
+    TransportParameterSlots<P>:
+        Lookup<Option<ActiveConnectionIdLimit>, ActiveConnectionIdLimitSlot<P>> + 'static,
+{
+    let Some(mut bound) = ids.delivery.bind::<T>(issuer.issuer_mut()) else {
+        return false;
+    };
+    let limit_of = |slots: &TransportParameterSlots<P>| {
+        u64::from(
+            Lookup::<_, ActiveConnectionIdLimitSlot<P>>::get(slots)
+                .unwrap_or_default()
+                .get(),
+        )
+    };
+    // Rejection returns early frame feedback before the received parameters
+    // become known. Use those received values when withdrawing early CIDs.
+    let known = if rejected {
+        peer.remembered_and_received()
+            .map(|(_, received)| received)
+            .or(peer.known())
+    } else {
+        peer.known()
+    };
+    let mut changed = false;
+    if ids.peer_limit_told != PeerLimitTold::Known {
+        if let Some(slots) = known {
+            let withdraw = rejected && ids.peer_limit_told == PeerLimitTold::Remembered;
+            ids.peer_limit_told = PeerLimitTold::Known;
+            let limit = limit_of(slots);
+            changed = if withdraw {
+                LocalConnectionIdStrategy::<
+                    LinkIdOf<T>,
+                    InstantOf<T>,
+                    LocalConnectionIdRegistrationOf<T>,
+                >::on_zero_rtt_rejected(&mut ids.local_strategy, &mut bound, limit)
+            } else {
+                LocalConnectionIdStrategy::<
+                    LinkIdOf<T>,
+                    InstantOf<T>,
+                    LocalConnectionIdRegistrationOf<T>,
+                >::on_issuable(&mut ids.local_strategy, &mut bound, limit)
+            };
+        } else if ids.peer_limit_told == PeerLimitTold::NotYet
+            && let Some(slots) = peer.slots()
+        {
+            ids.peer_limit_told = PeerLimitTold::Remembered;
+            changed =
+                LocalConnectionIdStrategy::<
+                    LinkIdOf<T>,
+                    InstantOf<T>,
+                    LocalConnectionIdRegistrationOf<T>,
+                >::on_issuable(&mut ids.local_strategy, &mut bound, limit_of(slots));
+        }
+    }
+    if !ids.confirmation_told && confirmed == HandshakeConfirmation::Confirmed {
+        ids.confirmation_told = true;
+        changed |= LocalConnectionIdStrategy::<
+            LinkIdOf<T>,
+            InstantOf<T>,
+            LocalConnectionIdRegistrationOf<T>,
+        >::on_handshake_confirmed(&mut ids.local_strategy, &mut bound);
+    }
+    changed
 }

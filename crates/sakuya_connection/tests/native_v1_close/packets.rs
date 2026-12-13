@@ -563,7 +563,7 @@ fn a_short_header_after_a_close_before_the_handshake_is_not_held() {
     server.routing.deliver(Bytes::from(packet), &server.link);
     assert!(server.poll().is_pending());
 
-    let path = KeyAddress::<ServerRoot, ServerRoot>::child::<ServerPath, _>(SoleLogicalPath);
+    let path = ServerPath::at(SoleLogicalPath);
     assert_eq!(
         server.connection.borrow_mut().operate(&path, |view| {
             ViewField::<PathInput<ServerChoices>>::field(&view).held_len()

@@ -21,6 +21,9 @@ use sakuya_wire_v1::packet_number::PacketNumber;
 
 use super::*;
 
+#[path = "send_recovery/reservations.rs"]
+mod reservations;
+
 pub struct U32LogicalPath;
 
 impl LogicalPathSpec for U32LogicalPath {
@@ -85,8 +88,11 @@ impl<B: CryptoBackend, V: VersionProtection<B>> OneRttProtection<B, V, List![u32
 
 pub struct U32OneRttProtectionSpec;
 
-impl OneRttProtectionSpec<List![u32]> for U32OneRttProtectionSpec {
-    type Key<B: CryptoBackend, V: VersionProtection<B>> = U32OneRttKey<B, V>;
+impl<V> OneRttProtectionSpec<List![u32], V> for U32OneRttProtectionSpec {
+    type Key<B: CryptoBackend>
+        = U32OneRttKey<B, V>
+    where
+        V: VersionProtection<B>;
 }
 
 pub struct WithU32LogicalPath<Prev>(core::marker::PhantomData<fn() -> Prev>);
@@ -130,6 +136,51 @@ crate::native_composition::native_composition! {
     watch [Watch];
 
     operations {
+        ack_on_target [AckOnTarget] on [kind::LogicalPath<Choices, Protocol>] needs [EachChild<
+            HandshakeConfirmation, PathEntryKey<Protocol>,
+            EachChild<PathEntryKey<Protocol>, PacketNumbers, Cap<AckCapability>>
+        >];
+        deliver_to_entry [DeliverToEntry] on [kind::LogicalPath<Choices, Protocol>] needs [EachChild<
+            HandshakeConfirmation, ConnectionIdsOf<Choices>, List![
+                Mut<ConnectionIdsOf<Choices>>,
+                Defer<ConnectionIdDeadlinesChanged>,
+                Defer<DestinationConnectionIdsChanged>,
+            ]
+        >];
+        retire_on_target [RetireOnTarget] on [kind::LogicalPath<Choices, Protocol>] needs [EachChild<
+            HandshakeConfirmation, PathEntryKey<Protocol>, EachChild<
+                PathEntryKey<Protocol>, PathLocalIdsOf<Choices>, SequentialNeeds<List![
+                    List![
+                        Mut<PathLocalIdsOf<Choices>>,
+                        Mut<LocalConnectionIdIssuer<<Choices as StateMakerChoices>::ConnectionIdIssuer>>,
+                        Defer<ConnectionIdDeadlinesChanged>,
+                    ],
+                    Fire<LocalConnectionIdsChanged>,
+                ]>
+            >
+        >];
+        stage_then_close [StageThenClose] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
+            List![
+                Mut<ConnectionIdFactoryStateOf<Choices, Protocol>>,
+                Mut<LogicalPathAdmissions<Protocol>>,
+                Ref<LocalTransportParameters<Part>>,
+                Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>>>,
+                Mut<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
+            ],
+            Fire<CloseReasonWritten>,
+        ]>];
+        stage_ids [StageIds] on [kind::Connection<Choices, Protocol>] needs [List![
+            Mut<ConnectionIdFactoryStateOf<Choices, Protocol>>,
+            Mut<LogicalPathAdmissions<Protocol>>,
+            Ref<LocalTransportParameters<Part>>,
+            Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>>>,
+        ]];
+        entry_ids [EntryIds] on [kind::PathEntry<Choices, Protocol>] needs [Mut<ConnectionIdsOf<Choices>>];
+        prepared_ids [PreparedIds] on [kind::LogicalPath<Choices, Protocol>] needs [List![
+            Ref<PathEntryKey<Protocol>>,
+            Ref<ConnectionIdsOf<Choices>>,
+            Ref<PathLocalIdsOf<Choices>>,
+        ]];
         path_requests [PathRequests] on [kind::Connection<Choices, Protocol>] needs [List![
             Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>>>,
             Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::LinkPath<Choices, Protocol>>>,
@@ -207,7 +258,7 @@ fn fixture() -> SendRecoveryFixture {
     let other: PathKey<ProtocolParts> = list![2];
     let root = KeyAddress::<Root, Root>::here();
     let address = |path, link: &TestLinkId| {
-        KeyAddress::<Root, Root>::below::<Path, _, _>(
+        Path::below(
             path,
             KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
         )
@@ -262,7 +313,7 @@ fn fixture() -> SendRecoveryFixture {
         (&other, &off_path_peer),
     ]
     .map(|(path, link)| {
-        KeyAddress::<Root, Root>::below::<Path, _, _>(
+        Path::below(
             *path,
             KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
                 link.clone(),
@@ -312,6 +363,7 @@ fn the_sender_measures_its_own_recovery_and_passes_peers_in_tree_order() {
 
 #[test]
 fn the_sender_holds_ecn_only_for_another_link_on_its_logical_path() {
+    use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind::ApplicationData;
     let SendRecoveryFixture {
         mut driver,
         current_path,
@@ -330,7 +382,7 @@ fn the_sender_holds_ecn_only_for_another_link_on_its_logical_path() {
             .operate(&recovery, |view: RecoveryView<'_>| {
                 let ecn = ViewField::<decl::LinkPathEcnState<Duration>>::into_field(view);
 
-                ecn.on_accepted(Initial, EcnMarking::Ect0);
+                ecn.on_accepted(ApplicationData, EcnMarking::Ect0);
             })
             .unwrap()
             .unwrap();
@@ -343,7 +395,7 @@ fn the_sender_holds_ecn_only_for_another_link_on_its_logical_path() {
             .operate(&recovery, |view: RecoveryView<'_>| {
                 let ecn = ViewField::<decl::LinkPathEcnState<Duration>>::into_field(view);
 
-                ecn.on_acknowledged(Initial, 1);
+                ecn.on_acknowledged(ApplicationData, 1);
             })
             .unwrap()
             .unwrap();
@@ -363,13 +415,9 @@ fn reset_on_a_draining_logical_path_checks_the_other_logical_paths() {
     } = fixture();
     let [first, second, other] = peers;
     let primary_key = list![1];
-    let primary = KeyAddress::<Root, Root>::child::<Path, _>(primary_key);
-    let link_at = |key, over| {
-        KeyAddress::<Root, Root>::below::<Path, _, _>(
-            key,
-            KeyAddress::<Path, Path>::child::<LinkNode, _>(over),
-        )
-    };
+    let primary = Path::at(primary_key);
+    let link_at =
+        |key, over| Path::below(key, KeyAddress::<Path, Path>::child::<LinkNode, _>(over));
     let primary_links = [
         current_path,
         link_at(primary_key, first),
@@ -410,4 +458,263 @@ fn reset_on_a_draining_logical_path_checks_the_other_logical_paths() {
 
     drain(&mut driver, &other_link);
     assert!(!reset_received(&mut driver));
+}
+
+#[test]
+fn additional_paths_never_start_the_handshake_packet_number_spaces() {
+    use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind::{
+        ApplicationData, Handshake,
+    };
+
+    let SendRecoveryFixture {
+        mut driver,
+        recoveries,
+        ..
+    } = fixture();
+    // The handshake key slots still exist and the two nonzero paths
+    // were built first. Neither is the owner of the first flight.
+    for key in [1, 2] {
+        driver
+            .operate(
+                &Path::at(list![key]),
+                |view: send_views::LogicalPathView<'_>| {
+                    let numbers = ViewField::<decl::PacketNumbers>::field(&view);
+                    assert!(numbers.0.get(Initial).is_none());
+                    assert!(numbers.0.get(Handshake).is_none());
+                    assert!(numbers.0.get(ApplicationData).is_some());
+                    #[cfg(feature = "test-util")]
+                    {
+                        let sent = ViewField::<
+                            decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
+                        >::into_field(view);
+                        assert!(sent.journals_mut().get(Initial).is_none());
+                        assert!(sent.journals_mut().get(Handshake).is_none());
+                    }
+                },
+            )
+            .unwrap()
+            .unwrap();
+    }
+    for address in &recoveries {
+        driver
+            .operate(address, |view: RecoveryView<'_>| {
+                let losses = ViewField::<
+                    decl::RecoveryLossDetection<RecordingChoices, ProtocolParts>,
+                >::field(&view);
+                assert!(losses.0.get(Initial).is_none());
+                assert!(losses.0.get(Handshake).is_none());
+                assert!(losses.0.get(ApplicationData).is_some());
+            })
+            .unwrap()
+            .unwrap();
+    }
+    driver
+        .operate_named()
+        .path_requests(
+            &KeyAddress::here(),
+            |nitori_hetero::list_pat![requests, _, _]| {
+                requests.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    ConnectionRequest::AddLogicalPath(list![0]),
+                ));
+            },
+        )
+        .unwrap()
+        .unwrap();
+    driver
+        .operate(
+            &Path::at(list![0]),
+            |view: send_views::LogicalPathView<'_>| {
+                let numbers = ViewField::<decl::PacketNumbers>::field(&view);
+                assert!(numbers.0.get(Initial).is_some());
+                assert!(numbers.0.get(Handshake).is_some());
+                assert!(numbers.0.get(ApplicationData).is_some());
+            },
+        )
+        .unwrap()
+        .unwrap();
+}
+
+#[cfg(feature = "test-util")]
+#[test]
+fn an_ack_on_a_different_logical_path_settles_only_the_target_packet_zero() {
+    use sakuya_connection::{
+        dispatch::{DispatchFacts, ReceivedProtection},
+        feedback::InjectSummary,
+        v1::{dispatch::frames_driver::receive_ack_on_path, feedback::ProbePingSummary},
+    };
+    use sakuya_recovery_v1::{
+        packet_number_space::PacketNumberSpaceKind::ApplicationData,
+        send_journals::{PacketSendAttempt, SendJournals},
+    };
+    use sakuya_var_int::{VarInt, VarIntField};
+    use sakuya_wire_v1::frame::ack::AckFrame;
+    let SendRecoveryFixture {
+        mut driver,
+        peers: [first, _, second],
+        recoveries,
+        ..
+    } = fixture();
+    let sent_at = ms(1);
+    for (key, link, recovery) in [(1, &first, &recoveries[1]), (2, &second, &recoveries[3])] {
+        let path = list![key];
+        driver.operate(&Path::at(path), |view: send_views::LogicalPathView<'_>| {
+            let send = ViewField::<decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>>::into_field(view);
+            let journal = &mut send.journals_mut().application_data;
+            let mut attempt = journal.start_attempt((path, link.clone()));
+            assert_eq!(attempt.packet_number(), PacketNumber::ZERO);
+            attempt.record_frame(InjectSummary::inject_summary(ProbePingSummary), true, true);
+            let sealed = attempt.seal(1200, false, EcnMarking::NotEct).unwrap();
+            journal.sent(sealed, sent_at);
+        }).unwrap().unwrap();
+        driver.operate(recovery, |view: RecoveryView<'_>| {
+            let loss = ViewField::<decl::RecoveryLossDetection<RecordingChoices, ProtocolParts>>::into_field(view);
+            loss.0.get_mut(ApplicationData).unwrap().accept(PacketNumber::ZERO, sent_at, true, false, None);
+        }).unwrap().unwrap();
+    }
+    let carrier = Path::at(list![1]);
+    advance_to(ms(8));
+    let facts = DispatchFacts::new(
+        ReceivedProtection::OneRtt { key_generation: 0 },
+        cid(&SERVER_CID),
+        ms(8),
+        (list![1], first),
+    );
+    let ack = AckFrame::from_packet_ranges(
+        [PacketNumber::ZERO..=PacketNumber::ZERO],
+        VarIntField::shortest(VarInt::ZERO),
+        None,
+    )
+    .unwrap();
+    let acknowledge = |driver: &mut Driver<SendChoices>, target| {
+        driver.operate_named().ack_on_target(&carrier, |entries| {
+            receive_ack_on_path::<RecordingChoices, ProtocolParts, send_views::AckCapability, _>(
+                entries, &list![target], &ack, &facts,
+            )
+        }).unwrap().unwrap().unwrap()
+    };
+    assert_eq!(acknowledge(&mut driver, 42), None);
+    assert_eq!(acknowledge(&mut driver, 2), Some(()));
+    for (key, expected) in [(1, None), (2, Some(PacketNumber::ZERO))] {
+        driver
+            .operate(
+                &Path::at(list![key]),
+                |view: send_views::LogicalPathView<'_>| {
+                    let numbers = ViewField::<decl::PacketNumbers>::field(&view);
+                    assert_eq!(numbers.0.application_data.largest_acked(), expected);
+                },
+            )
+            .unwrap()
+            .unwrap();
+    }
+}
+
+#[test]
+fn the_last_usable_link_ends_while_another_path_is_below_the_minimum() {
+    let SendRecoveryFixture {
+        mut driver,
+        peers: [settling, small, ended],
+        current_path,
+        ..
+    } = fixture();
+    let primary = list![1];
+    let settling_path = Path::below(
+        primary,
+        KeyAddress::<Path, Path>::child::<LinkNode, _>(settling),
+    );
+    for path in [current_path, settling_path] {
+        driver
+            .operate(&path, |view: send_views::LinkPathView<'_>| {
+                let role = ViewField::<LinkPathRole<Duration>>::into_field(view);
+                *role = LinkPathRole::Settling(ms(100));
+            })
+            .unwrap()
+            .unwrap();
+    }
+    let deadline = |driver: &mut Driver<SendChoices>| {
+        driver
+            .operate(
+                &KeyAddress::<Root, Root>::here(),
+                |view: send_views::RootView<'_>| {
+                    ViewField::<decl::PathAvailabilityOf<RecordingChoices, ProtocolParts>>::field(
+                        &view,
+                    )
+                    .deadline()
+                },
+            )
+            .unwrap()
+            .unwrap()
+    };
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driver).is_pending());
+    assert_eq!(deadline(&mut driver), None);
+    advance_to(ms(10));
+    // The surviving sender has not yet been notified of its new ceiling.
+    // The connection must consult the live link while the lost path's
+    // recovery measurements are still available.
+    common::set_link_ceiling(&small, 1172);
+    common::end_link(&ended);
+    assert!(outer.poll(&mut driver).is_pending());
+    assert_eq!(deadline(&mut driver), Some(ms(30)));
+}
+
+#[test]
+fn a_shared_link_loses_its_candidate_before_the_last_active_recovery() {
+    let SendRecoveryFixture {
+        mut driver,
+        peers: [a, b, shared],
+        current_path,
+        ..
+    } = fixture();
+    let primary = list![1];
+    let link_at =
+        |path, link| Path::below(path, KeyAddress::<Path, Path>::child::<LinkNode, _>(link));
+    for path in [current_path, link_at(primary, a), link_at(primary, b)] {
+        driver
+            .operate(&path, |view: send_views::LinkPathView<'_>| {
+                *ViewField::<LinkPathRole<Duration>>::into_field(view) =
+                    LinkPathRole::Settling(ms(100));
+            })
+            .unwrap()
+            .unwrap();
+    }
+    // The first logical path uses this link as a candidate with no RTT.
+    // The second is active over it and has recovery. WaitForReplacement
+    // requires the latter's measurements before that recovery goes away.
+    driver
+        .operate_named()
+        .path_requests(
+            &KeyAddress::here(),
+            |nitori_hetero::list_pat![root, _, _]| {
+                root.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    ConnectionRequest::AddLinkPath {
+                        path: primary,
+                        link: shared.clone(),
+                        start: LinkPathStart {
+                            link: TestLink(shared.clone()),
+                            role: LinkPathRole::Candidate,
+                            peer_switched_local_id: false,
+                        },
+                    },
+                ));
+            },
+        )
+        .unwrap()
+        .unwrap();
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driver).is_pending());
+    advance_to(ms(10));
+    common::end_link(&shared);
+    assert!(outer.poll(&mut driver).is_pending());
+    for path in [primary, list![2]] {
+        assert!(
+            driver
+                .operate(&link_at(path, shared.clone()), |_| ())
+                .unwrap()
+                .is_none()
+        );
+    }
+    advance_to(ms(30));
+    assert!(outer.poll(&mut driver).is_ready());
 }

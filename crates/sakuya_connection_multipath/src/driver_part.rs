@@ -1,0 +1,139 @@
+//! The multipath part's connection-level path table and handshake reactions.
+
+use crate::{
+    MultipathChoices, Part,
+    dispatch::ReceiveMultipath,
+    feedback::ReturnPathControl,
+    negotiation::{ConfigurePathOffer, NegotiatePaths},
+    paths::{PathAdmissions, budget::PathBudget},
+    preparation::{ActivatePreparedPath, PathTableOf, PrepareConfirmedPaths, PrepareNextPath},
+    sending::{GatherPathControl, PathControlPending, PathLimitSent, WritePathControl},
+};
+use core::marker::PhantomData;
+use nitori_driver::{
+    call::Composition,
+    capability::Contribution,
+    component::Part as DriverPart,
+    driver::Driver,
+    id::Numbered,
+    nitori_hetero::{List, list},
+    react::NodeStarted,
+};
+use sakuya_connection::{
+    connection_driver::{PartKeeps, RetainPart},
+    dispatch::FrameReceivers,
+    feedback::FrameFeedback,
+    frame_source::driver::FrameWriters,
+    kind,
+    role::LinkPathRoleChanged,
+    share::LogicalPathKeys,
+    v1::{
+        Choices,
+        component_events::{
+            HandshakeConfirmed, LocalTransportParametersSent, PeerTransportParametersKnown,
+        },
+        confirmation::HandshakeConfirmation,
+        driver_declarations::WakeLinkPlanners,
+        parameters::{
+            LocalParameterResumers, LocalParameterWriters, LocalTransportParameters,
+            LocalTransportParametersArgs, PartResumedParametersPolicy, PartSlots,
+            RememberedParameterLimits, ResumePartParameters, UseConfiguredParameters,
+            WritePartParameters,
+        },
+        send::pending_driver::DriverContents,
+    },
+};
+use sakuya_wire_multipath::path_id::PathId;
+
+impl<T, P> PartKeeps<T, P> for Part {
+    type Kept = ();
+}
+
+impl<T, P, Q: Composition> RetainPart<T, P, Q> for Part {
+    fn retain(_: &mut Driver<Q>) {}
+}
+
+impl LocalTransportParametersArgs<Part> for Option<PathBudget> {
+    type ResumedParametersPolicy = UseConfiguredParameters;
+
+    fn configured(&self) -> PartSlots<Part> {
+        list![self.map(PathBudget::initial)]
+    }
+
+    fn resumed_parameters_policy(&self) -> UseConfiguredParameters {
+        UseConfiguredParameters
+    }
+}
+
+// RFC 10069 §2.1: no previous path limit can constrain this handshake.
+impl RememberedParameterLimits for Part {
+    fn limits_kept(_: &PartSlots<Self>, _: &PartSlots<Self>) -> bool {
+        true
+    }
+}
+
+/// The multipath driver part in a connection composition.
+pub struct MultipathDriverPart<T, P, A>(PhantomData<PartTypes<T, P, A>>);
+type PartTypes<T, P, A> = fn() -> (T, P, A);
+
+impl<T, P, A> Numbered for MultipathDriverPart<T, P, A> {
+    type Number = <Part as Numbered>::Number;
+}
+
+nitori_driver::part! {
+    pub impl<T, P, A: 'static, L> DriverPart<L> for MultipathDriverPart<T, P, A>
+    where
+        T: Choices<Host: MultipathChoices>,
+        P: LogicalPathKeys<Key = PathId, Admission = PathAdmissions> + 'static,
+    {
+        type Args = Option<PathBudget>;
+        type Contributions = List![
+            Contribution<FrameReceivers, ReceiveMultipath<T, P, A>>,
+            Contribution<DriverContents, GatherPathControl<T, P>>,
+            Contribution<FrameWriters, WritePathControl<T, P>>,
+            Contribution<FrameFeedback, ReturnPathControl<T>>,
+            Contribution<LocalParameterWriters, WritePartParameters<sakuya_connection_multipath::Part>>,
+            Contribution<LocalParameterResumers, ResumePartParameters<sakuya_connection_multipath::Part, UseConfiguredParameters>>,
+        ];
+        constructors [
+            kind::Connection<T, P>: [
+                One<LocalTransportParameters<sakuya_connection_multipath::Part>>,
+                One<PartResumedParametersPolicy<sakuya_connection_multipath::Part, UseConfiguredParameters>>,
+                One<PathTableOf<T>>,
+            ],
+        ];
+        reactions [
+            kind::Connection<T, P>: [
+                NodeStarted<kind::Connection<T, P>> => ConfigurePathOffer<T, P>,
+                LocalTransportParametersSent => NegotiatePaths<T, P, LocalTransportParametersSent>,
+                PeerTransportParametersKnown => NegotiatePaths<T, P, PeerTransportParametersKnown>,
+                HandshakeConfirmed => PrepareConfirmedPaths<T, P, HandshakeConfirmed>,
+                PathLimitSent => PrepareConfirmedPaths<T, P, PathLimitSent>,
+                PathControlPending => WakeLinkPlanners<T, P, PathControlPending, HandshakeConfirmation>,
+            ],
+            kind::LogicalPath<T, P>: [
+                NodeStarted<kind::LogicalPath<T, P>> => PrepareNextPath<T, P>,
+            ],
+            kind::LinkPath<T, P>: [
+                LinkPathRoleChanged => ActivatePreparedPath<T, P>,
+            ],
+        ];
+    }
+}
+
+/// Include the multipath receiver and its connection state.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __multipath_part_entry {
+    ([$($next:tt)+] [$($state:tt)*]) => {
+        $($next)+! { $($state)* [ext {
+            use $crate::driver_declarations::*;
+        } [MultipathDriverPart<Choices, Protocol, AckCapability>]
+          [write At<HandshakeConfirmation, List![
+              Mut<PathTableOf<Choices>>,
+              Mut<LogicalPathAdmissions<Protocol>>,
+              Defer<PathLimitSent>,
+          ]>]
+          [[RetainedPathControl<Choices, Protocol>]]] }
+    };
+}

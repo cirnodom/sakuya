@@ -34,6 +34,7 @@
 //! [RFC 9000 §18.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-18.2
 //! [RFC 9000 §19.16]: https://www.rfc-editor.org/rfc/rfc9000.html#section-19.16
 
+use super::factory::LocalConnectionIdStart;
 use core::{ops::Add, time::Duration};
 use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass};
 use std::collections::BTreeMap;
@@ -68,6 +69,17 @@ pub struct IssuedConnectionId<R> {
     pub registration: R,
 }
 
+/// A failure to generate a fresh local connection ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
+pub enum ConnectionIdGenerationError {
+    /// The generator has exhausted its supply of connection IDs.
+    #[snafu(display("connection ID generator exhausted"))]
+    Exhausted,
+    /// The generator reached its retry limit with consecutive repeated IDs.
+    #[snafu(display("connection ID generator reached its repetition limit"))]
+    Repeated,
+}
+
 /// What issues this side's connection IDs: it generates a connection ID
 /// and its stateless reset token, and registers the connection ID before
 /// it is disclosed.
@@ -75,9 +87,15 @@ pub trait ConnectionIdIssuer {
     /// Keeps a connection ID registered until it is dropped.
     type Registration;
 
-    /// Issue a connection ID. It cannot fail: a generated value already
-    /// taken is generated again.
-    fn issue(&mut self) -> IssuedConnectionId<Self::Registration>;
+    /// Generates and registers a fresh connection ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConnectionIdGenerationError`] if the generator is exhausted
+    /// or reaches its retry limit for repeated IDs.
+    fn issue(
+        &mut self,
+    ) -> Result<IssuedConnectionId<Self::Registration>, ConnectionIdGenerationError>;
 }
 
 /// The NEW_CONNECTION_ID frame of the connection ID numbered `sequence` is
@@ -268,23 +286,6 @@ impl RetiredByPeerViolationError {
 /// implementation may return `true` when neither did, but never `false`
 /// when one did.
 pub trait LocalConnectionIdStrategy<Id, I, R> {
-    /// The strategy of a new logical path whose handshake connection ID,
-    /// sequence number 0, is `first`, with its registration, which the
-    /// strategy keeps; `None` for a zero-length local connection ID, which
-    /// issues none (RFC 9000 §5.1.1).
-    ///
-    /// `preferred` is the connection ID of a server's `preferred_address`
-    /// transport parameter, sequence number 1, with its registration: the
-    /// handshake discloses it as it does the first, so no NEW_CONNECTION_ID
-    /// frame carries it, and it counts among the connection IDs issued
-    /// towards the peer's `active_connection_id_limit` (RFC 9000 §5.1.1,
-    /// §18.2). Every connection ID the strategy issues comes after it. It is
-    /// `None` without a preferred address, and dropped with a zero-length
-    /// `first`.
-    fn new(first: Option<IssuedConnectionId<R>>, preferred: Option<IssuedConnectionId<R>>) -> Self
-    where
-        Self: Sized;
-
     /// This side may issue up to `peer_limit` connection IDs, the one of
     /// the handshake included: the protocol's minimum of 2 holds from the
     /// start, when the strategy is made, and this is called with the
@@ -405,9 +406,51 @@ pub struct SequenceMapLocalConnectionIdStrategy<R, I> {
     next_sequence: u64,
     peer_limit: u64,
     confirmed: bool,
+    stopped: Option<ConnectionIdGenerationError>,
 }
 
 impl<R, I: Ord + Copy + Add<Duration, Output = I>> SequenceMapLocalConnectionIdStrategy<R, I> {
+    /// The handshake connection ID, and the one of the preferred address,
+    /// count as acknowledged: the handshake disclosed them, not a
+    /// NEW_CONNECTION_ID frame.
+    pub fn new(start: LocalConnectionIdStart<R>) -> Self {
+        let disclosed = |issued: IssuedConnectionId<R>| Issued {
+            id: issued.id,
+            token: issued.token,
+            registration: issued.registration,
+            deregister_at: None,
+            disclosure: Disclosure::Acknowledged,
+        };
+        let issued = match start {
+            LocalConnectionIdStart::Disabled => None,
+            LocalConnectionIdStart::Additional => Some(BTreeMap::new()),
+            LocalConnectionIdStart::Initial { first, preferred } => {
+                let mut issued = BTreeMap::from([(0, disclosed(first))]);
+                if let Some(preferred) = preferred {
+                    issued.insert(1, disclosed(preferred));
+                }
+                Some(issued)
+            }
+        };
+        let next_sequence = match &issued {
+            Some(issued) => issued.len() as u64,
+            None => 1,
+        };
+        Self {
+            issued,
+            next_sequence,
+            peer_limit: 2,
+            confirmed: false,
+            stopped: None,
+        }
+    }
+
+    /// The next sequence number available for issuance, absent once the
+    /// QUIC variable-length integer space is exhausted.
+    pub fn next_sequence_number(&self) -> Option<VarInt> {
+        VarInt::try_from(self.next_sequence).ok()
+    }
+
     /// The most connection IDs it keeps issued: 4.
     pub const DEFAULT_ACTIVE_LIMIT: u64 = 4;
 
@@ -427,12 +470,17 @@ impl<R, I: Ord + Copy + Add<Duration, Output = I>> SequenceMapLocalConnectionIdS
             .is_some_and(|issued| issued.contains_key(&sequence))
     }
 
-    /// Issues up to the target; whether it issued any.
+    /// Why this path could not obtain another connection ID, once observed.
+    pub fn issuance_error(&self) -> Option<ConnectionIdGenerationError> {
+        self.stopped
+    }
+
+    /// Issues up to the target or the first generation failure; whether it issued any.
     fn top_up<C>(&mut self, issuer: &mut C) -> bool
     where
         C: ConnectionIdIssuer<Registration = R>,
     {
-        if !self.confirmed {
+        if !self.confirmed || self.stopped.is_some() {
             return false;
         }
         let target = self.peer_limit.min(Self::DEFAULT_ACTIVE_LIMIT);
@@ -444,8 +492,14 @@ impl<R, I: Ord + Copy + Add<Duration, Output = I>> SequenceMapLocalConnectionIdS
             .filter(|each| each.deregister_at.is_none())
             .count() as u64;
         let before = active;
-        while active < target {
-            let new = issuer.issue();
+        while active < target && VarInt::try_from(self.next_sequence).is_ok() {
+            let new = match issuer.issue() {
+                Ok(new) => new,
+                Err(reason) => {
+                    self.stopped = Some(reason);
+                    break;
+                }
+            };
             let sequence = self.next_sequence;
             self.next_sequence += 1;
             issued.insert(
@@ -468,36 +522,6 @@ impl<Id, R, I> LocalConnectionIdStrategy<Id, I, R> for SequenceMapLocalConnectio
 where
     I: Ord + Copy + Add<Duration, Output = I>,
 {
-    /// The handshake connection ID, and the one of the preferred address,
-    /// count as acknowledged: the handshake disclosed them, not a
-    /// NEW_CONNECTION_ID frame.
-    fn new(first: Option<IssuedConnectionId<R>>, preferred: Option<IssuedConnectionId<R>>) -> Self {
-        let disclosed = |issued: IssuedConnectionId<R>| Issued {
-            id: issued.id,
-            token: issued.token,
-            registration: issued.registration,
-            deregister_at: None,
-            disclosure: Disclosure::Acknowledged,
-        };
-        let issued = first.map(|first| {
-            let mut issued = BTreeMap::from([(0, disclosed(first))]);
-            if let Some(preferred) = preferred {
-                issued.insert(1, disclosed(preferred));
-            }
-            issued
-        });
-        let next_sequence = match &issued {
-            Some(issued) => issued.len() as u64,
-            None => 1,
-        };
-        Self {
-            issued,
-            next_sequence,
-            peer_limit: 2,
-            confirmed: false,
-        }
-    }
-
     fn on_issuable<C>(&mut self, issuer: &mut C, peer_limit: u64) -> bool
     where
         C: ConnectionIdIssuer<Registration = R>,

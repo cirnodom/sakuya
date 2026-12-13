@@ -302,11 +302,7 @@ fn a_failed_handshake_closes_sends_the_close_and_ends_after_the_closing_period()
 
             // Its link path is closing, with the close packet sealed and sent.
             let link_path =
-                KeyAddress::<ClientRoot, ClientRoot>::below::<
-                    LogicalPath<ClientChoices, Parts>,
-                    _,
-                    _,
-                >(
+                LogicalPath::<ClientChoices, Parts>::below(
                     SoleLogicalPath,
                     KeyAddress::<
                         LogicalPath<ClientChoices, Parts>,
@@ -386,11 +382,7 @@ fn closing_and_draining_end_with_the_last_link_path() {
 
             let client_end = client
                 .operate(
-                    &KeyAddress::<ClientRoot, ClientRoot>::below::<
-                        LogicalPath<ClientChoices, Parts>,
-                        _,
-                        _,
-                    >(
+                    &LogicalPath::<ClientChoices, Parts>::below(
                         SoleLogicalPath,
                         KeyAddress::child::<LinkPath<ClientChoices, Parts>, _>(client_link.clone()),
                     ),
@@ -403,11 +395,7 @@ fn closing_and_draining_end_with_the_last_link_path() {
                 .expect("the closing client has its link path");
             let server_end = server
                 .operate(
-                    &KeyAddress::<ServerRoot, ServerRoot>::below::<
-                        LogicalPath<ServerChoices, Parts>,
-                        _,
-                        _,
-                    >(
+                    &LogicalPath::<ServerChoices, Parts>::below(
                         SoleLogicalPath,
                         KeyAddress::child::<LinkPath<ServerChoices, Parts>, _>(server_link.clone()),
                     ),

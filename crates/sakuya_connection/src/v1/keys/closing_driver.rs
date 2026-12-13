@@ -1,5 +1,6 @@
 //! Retain only the keys still needed by closing or draining paths.
 
+use crate::kind::PathEntryKey;
 use core::marker::PhantomData;
 
 use kasen_handshake::engine::CryptoLevel;
@@ -38,7 +39,6 @@ use crate::{
         crypto::send::CryptoSender,
         events::{ConnectionEventSink, ConnectionEvents, KeyChange},
         send_planning::core_driver::SendKeysChanged,
-        spaces::driver::PacketNumbers,
         state_choices::StateMakerChoices,
     },
 };
@@ -102,10 +102,10 @@ macro_rules! closing_key_needs {
             type Needs = SequentialNeeds<List![
                 List![
                     Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
-                    At<PacketNumbers, OwnKey<PathKey<P>>>,
+                    At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
                     OwnKey<LinkIdOf<T>>,
                     Under<HandshakeConfirmation, List![
-                        At<PacketNumbers, OwnKey<PathKey<P>>>, OwnKey<LinkIdOf<T>>,
+                        At<PathEntryKey<P>, OwnKey<PathKey<P>>>, OwnKey<LinkIdOf<T>>,
                         Ref<LinkPathRole<InstantOf<T>>>, Ref<ClosePacket>,
                     ]>,
                 ],

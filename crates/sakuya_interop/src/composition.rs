@@ -86,9 +86,7 @@ use sakuya_qlog_v1::{QlogConfig, QlogWriter};
 use sakuya_recovery_v1::loss::LossThresholds;
 use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
 use sakuya_var_int::VarInt;
-use sakuya_wire_v1::connection_id::{
-    ConnectionId, ConnectionIdLength, NonEmptyCid, StatelessResetToken,
-};
+use sakuya_wire_v1::connection_id::{ConnectionIdLength, NonEmptyCid, StatelessResetToken};
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
     stream_count::StreamCount,
@@ -98,7 +96,7 @@ use sakuya_wire_v1::{
             InitialMaxData, InitialMaxStreamDataBidiLocal, InitialMaxStreamDataBidiRemote,
             InitialMaxStreamDataUni, InitialMaxStreamsBidi, MaxIdleTimeout,
         },
-        preferred_address::{PreferredAddress, PreferredAddressFamilies},
+        preferred_address::PreferredAddressFamilies,
     },
 };
 use snafu::{ResultExt as _, Snafu};
@@ -120,7 +118,7 @@ impl EndpointChoices for Udp {
     type Crypto = AwsLcBackend;
     type Random = AwsLcBackend;
     type WallClock = SystemClock;
-    type ConnectionIds = RandomConnectionIds;
+    type ConnectionIds = sakuya_endpoint_v1::issuer::generator::Deduplicating<RandomConnectionIds>;
     type Recognizer = ConnectionIdLengths;
     /// The family of `std` locks: the programs spawn locally, yet keep the
     /// composition an endpoint on several threads would have.
@@ -579,14 +577,8 @@ impl ClientHandshakeConfig for ClientStarts {
 /// seconds (mvfst's HTTP/0.9 server resets the stream after 5 s), and the
 /// stream set raises a stream's limit only once half of it was read.
 macro_rules! v1_config {
-    ($t:ty, $qlog:expr) => {
-        v1_config!($t, $qlog, None::<PreferredAddress>)
-    };
-    ($t:ty, $qlog:expr, $preferred:expr) => {{
+    ($t:ty, $qlog:expr) => {{
         let mut parameters = TransportParameters::<Vec<u8>>::new();
-        if let Some(preferred) = $preferred {
-            parameters.set(preferred);
-        }
         parameters.set(MaxIdleTimeout::new(VarInt::from_u32(30_000)));
         parameters.set(InitialMaxData::new(VarInt::from_u32(16 << 20)));
         parameters.set(InitialMaxStreamDataBidiLocal::new(VarInt::from_u32(
@@ -677,7 +669,13 @@ where
         crypto: AwsLcBackend,
         random: AwsLcBackend,
         wall_clock: SystemClock,
-        connection_ids: RandomConnectionIds,
+        connection_ids: sakuya_endpoint_v1::issuer::generator::Deduplicating::new(
+            RandomConnectionIds,
+            sakuya_endpoint_v1::issuer::generator::ConnectionIdLimits {
+                total: core::num::NonZeroUsize::new(4096).unwrap(),
+                attempts: core::num::NonZeroUsize::new(3).unwrap(),
+            },
+        ),
         // invariant: 8 is a valid length
         recognizer: ConnectionIdLengths::new([
             ConnectionIdLength::new(CID_LENGTH.into()).expect("a length")
@@ -702,17 +700,6 @@ pub(crate) fn server_config(
     AeadAddressTokens<AwsLcBackend>,
     RetryPolicy,
 > {
-    // the connection ID and the token are placeholders: version 1 issues
-    // the connection ID and fills both in for each connection
-    let preferred = preferred.map(|addresses| PreferredAddress {
-        addresses,
-        // invariant: eight bytes are a connection ID that is not empty
-        connection_id: NonEmptyCid::new(
-            ConnectionId::new(&[0; 8]).expect("eight bytes are a connection ID"),
-        )
-        .expect("eight bytes are not empty"),
-        stateless_reset_token: StatelessResetToken::new([0; StatelessResetToken::LEN]),
-    });
     // invariant: the system's generator gives a key, and the defaults are
     // consistent
     let tokens = AeadAddressTokens::new(
@@ -726,21 +713,24 @@ pub(crate) fn server_config(
         sakuya_endpoint_v1::retry::CapacityFraction::new(1, NonZeroU32::new(2).expect("two"))
             .expect("a half"),
     );
-    ServerConfig::new(
+    let mut server = ServerConfig::new(
         starts,
         ServerCryptoReceiveCapacities {
             initial: 16 * 1024 + 4,
             handshake: 4096,
         },
         thresholds(),
-        part_configs!(v1_config!(ServerChoices, qlog_dir, preferred), extensions),
+        part_configs!(v1_config!(ServerChoices, qlog_dir), extensions),
         tokens,
         RetryPolicy {
             always: always_retry,
             load,
         },
     )
-    .expect("a consistent server configuration")
+    .expect("a consistent server configuration");
+    server.connection.preferred_address =
+        preferred.map(sakuya_endpoint_v1::config::PreferredAddressConfig::Required);
+    server
 }
 
 /// How many packets sealed with one generation of 1-RTT keys make the

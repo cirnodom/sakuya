@@ -1,5 +1,6 @@
 //! Migrate the client after handshake confirmation.
 
+use crate::kind::PathEntryKey;
 use core::{
     future::{Future, poll_fn},
     marker::PhantomData,
@@ -27,7 +28,7 @@ use crate::{
     kind::{self, ConnectionPriority, ConnectionRequest, LinkPathStart},
     part::{BaseTransportParameterPosition, DriverPart},
     role::LinkPathRole,
-    share::{LogicalPathKeys, PathKey},
+    share::{InitialLogicalPathKey, LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
         Choices, CloseCauseOf, DriverConnectionArgs, EventsOf, MigrationPolicyOf, Part,
@@ -181,7 +182,7 @@ macro_rules! preferred_address_needs {
             Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
             T: Choices<Clock: 'static>,
             P: ConnectionErrorsOf
-                + LogicalPathKeys
+                + InitialLogicalPathKey
                 + PartStarts<T, P>
                 + ParametersOf<TransportParameterSpace>
                 + BaseTransportParameterPosition<PreferredAddress>
@@ -214,7 +215,7 @@ preferred_address_needs! { [
         Mut<ConnectionEventSink<EventsOf<T, P>>>,
         Clock<ClockOf<Q>>,
         Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
-        OwnKey<PathKey<P>>,
+        nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
         Under<KeyPhaseNumbers, List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>]>,
         Under<HandshakeConfirmation, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
 ] }
@@ -226,7 +227,7 @@ pub async fn follow_preferred_address<T, P, O, W>(host: &mut impl LentAccess<Fam
 where
     T: Choices<Clock: 'static>,
     P: ConnectionErrorsOf
-        + LogicalPathKeys
+        + InitialLogicalPathKey
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + BaseTransportParameterPosition<PreferredAddress>
@@ -249,7 +250,7 @@ async fn migrate_to_offered_address<T, P, O, W>(host: &mut impl LentAccess<Famil
 where
     T: Choices<Clock: 'static>,
     P: ConnectionErrorsOf
-        + LogicalPathKeys
+        + InitialLogicalPathKey
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + BaseTransportParameterPosition<PreferredAddress>
@@ -273,9 +274,10 @@ where
         poll_fn(|cx| {
             host.with(|mut view| {
                 let list_pat![
-                    state, _, ids, closing, confirmed, peer, own, _, _, _, _, _, _
+                    state, _, ids, closing, confirmed, peer, own, _, _, _, path, _, _
                 ] = view.needs();
-                if closing.is_written() {
+                // The preferred address CID belongs to the initial path (RFC 10069 §2.2).
+                if path != &P::initial_key() || closing.is_written() {
                     state.0 = MigrationState::Idle;
                     return Poll::Ready(None);
                 }

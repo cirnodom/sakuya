@@ -1,5 +1,7 @@
 //! Feedback for records retained for a late acknowledgment.
 
+use crate::kind::PathEntryKey;
+use crate::v1::connection_ids::PathLocalIdsOf;
 use core::marker::PhantomData;
 
 use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
@@ -229,7 +231,7 @@ macro_rules! loss_feedback_inputs {
             ) {
                 let list_pat![
                     list_pat![
-                        path, journals, connection_ids, side, crypto, tokens,
+                        path, journals, connection_ids, local_ids, side, crypto, tokens,
                         obligations, timers, waker, publisher, set, planners,
                     ],
                     extra,
@@ -252,6 +254,7 @@ macro_rules! loss_feedback_inputs {
                         V1FeedbackFields::<T> {
                             journals,
                             connection_ids,
+                            local_ids,
                             side,
                             crypto,
                             tokens,
@@ -432,7 +435,7 @@ macro_rules! recovery_feedback {
             [$($bounds)+];
             [SequentialNeeds<List![
                 List![
-                    At<PacketNumbers, OwnKey<PathKey<P>>>,
+                    At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
                     OwnKey<LinkIdOf<T>>,
                     Clock<<T as ConnectionChoices>::Clock>,
                 ],
@@ -516,9 +519,9 @@ recovery_feedback! {
             LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
     ];
     [List![List![
-        At<PacketNumbers, OwnKey<PathKey<P>>>,
+        At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
         Mut<PathReceiveJournals<InstantOf<T>>>,
-        Mut<ConnectionIdsOf<T>>,
+        Mut<ConnectionIdsOf<T>>, Mut<PathLocalIdsOf<T>>,
         Mut<Own>,
         Mut<CryptoSender<CryptoSendBufferOf<T>>>,
         Mut<Tokens>,
@@ -528,7 +531,7 @@ recovery_feedback! {
         Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
         Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
         Under<HandshakeConfirmation, List![
-            At<PacketNumbers, OwnKey<PathKey<P>>>, Mut<DriverLinkPathPlannerOf<T, P>>,
+            At<PathEntryKey<P>, OwnKey<PathKey<P>>>, Mut<DriverLinkPathPlannerOf<T, P>>,
         ]>,
     ], Cap<Extra>]];
     pmtu_deadline_changed => [Fire<PmtuDeadlineChanged>];
@@ -609,7 +612,9 @@ mod tests {
     };
     use crate::{
         clock::ConnectionChoices,
-        connection_id::local::{ConnectionIdIssuer, IssuedConnectionId},
+        connection_id::local::{
+            ConnectionIdGenerationError, ConnectionIdIssuer, IssuedConnectionId,
+        },
         feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
         send_strategy::SendIntentPart,
         v1::{
@@ -700,7 +705,7 @@ mod tests {
     impl ConnectionIdIssuer for TestIssuer {
         type Registration = ();
 
-        fn issue(&mut self) -> IssuedConnectionId<()> {
+        fn issue(&mut self) -> Result<IssuedConnectionId<()>, ConnectionIdGenerationError> {
             unreachable!("not used in feedback driver unit tests")
         }
     }

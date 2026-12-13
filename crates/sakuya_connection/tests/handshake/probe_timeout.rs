@@ -148,11 +148,11 @@ fn client_with_recovery() -> (Driver<DriverChoices>, TestLinkId, RecoveryAddress
         ConnectionPriority::Normal,
     );
     let link = link();
-    let path = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let path = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
     );
-    let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let recovery = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
             link.clone(),

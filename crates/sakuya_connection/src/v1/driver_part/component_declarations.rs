@@ -2,6 +2,7 @@
 
 #[nitori_driver::reexport_declarations(Build, Component)]
 pub use crate::{
+    kind::{LogicalPathAdmissions, PathEntryKey},
     role::{LinkPathRole, driver::LinkPathExpiry},
     v1::{
         advancing::cancel_driver::HandshakeCancellation,
@@ -11,6 +12,7 @@ pub use crate::{
         ecn::LinkPathEcnState,
         link::LinkClone,
         loss_detection::{driver::RecoveryLossDetection, timer::LossTimer},
+        path_availability::driver::PathAvailabilityOf,
         preferred_address::driver::PreferredAddressMigration,
         pto::driver::RecoveryThresholds,
         recovery::{
@@ -45,8 +47,9 @@ pub use crate::v1::close_request::{CloseRequestCell, DatagramAcceptance};
 
 #[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::connection_ids::driver)]
 pub use crate::v1::connection_ids::{
-    ConnectionIdsOf, DestinationConnectionIdConfig, FirstLocalConnectionId,
-    InitialDestinationConnectionIds, LocalConnectionIdIssuer, PeerHandshakeConnectionId,
+    ConnectionIdFactoryStateOf, ConnectionIdsOf, FirstLocalConnectionId,
+    InitialDestinationConnectionIds, LocalConnectionIdIssuer, PathLocalIdsOf,
+    PeerHandshakeConnectionId,
 };
 
 #[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::connection_ids::reset_token_driver)]

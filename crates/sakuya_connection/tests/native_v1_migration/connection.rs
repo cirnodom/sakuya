@@ -134,7 +134,7 @@ impl Peer {
         );
         let outer = Outer::new();
         let spare_for = link();
-        let path = KeyAddress::<ServerRoot, ServerRoot>::child::<ServerPath, _>(SoleLogicalPath);
+        let path = ServerPath::at(SoleLogicalPath);
         for tick in 0..=100 {
             advance_to(ms(tick));
             poll_and_deliver(&outer, &mut server, &client_routing, &client_link);
@@ -351,7 +351,7 @@ impl Peer {
 }
 
 pub(super) fn link_at(link: &TestLinkId) -> KeyAddress<ServerRoot, LinkNode> {
-    KeyAddress::<ServerRoot, ServerRoot>::below::<ServerPath, _, _>(
+    ServerPath::below(
         SoleLogicalPath,
         KeyAddress::<ServerPath, ServerPath>::child::<LinkNode, _>(link.clone()),
     )
@@ -360,7 +360,7 @@ pub(super) fn link_at(link: &TestLinkId) -> KeyAddress<ServerRoot, LinkNode> {
 pub(super) fn recovery_at(
     link: &TestLinkId,
 ) -> KeyAddress<ServerRoot, Recovery<ServerChoices, Parts>> {
-    KeyAddress::<ServerRoot, ServerRoot>::below::<ServerPath, _, _>(
+    ServerPath::below(
         SoleLogicalPath,
         KeyAddress::<ServerPath, ServerPath>::below::<LinkNode, _, _>(
             link.clone(),
@@ -431,11 +431,7 @@ fn a_client_drops_a_packet_from_an_unknown_server_address() {
             .all(|(link, _)| link != &changed)
     );
     common::take_sent();
-    let candidate = KeyAddress::<ClientRoot, ClientRoot>::below::<
-        LogicalPath<ClientChoices, Parts>,
-        _,
-        _,
-    >(
+    let candidate = LogicalPath::<ClientChoices, Parts>::below(
         SoleLogicalPath,
         KeyAddress::<LogicalPath<ClientChoices, Parts>, LogicalPath<ClientChoices, Parts>>::child::<
             LinkPath<ClientChoices, Parts>,

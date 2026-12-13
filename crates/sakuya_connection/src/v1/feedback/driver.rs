@@ -1,5 +1,6 @@
 //! Return v1 frame summaries to their sources in the driver.
 
+use crate::v1::connection_ids::PathLocalIdsOf;
 use core::marker::PhantomData;
 
 use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
@@ -245,7 +246,7 @@ macro_rules! surviving_feedback_branches {
 surviving_feedback_branches! {
     sources => [List![
         Mut<PathReceiveJournals<InstantOf<T>>>,
-        Mut<ConnectionIdsOf<T>>,
+        Mut<ConnectionIdsOf<T>>, Mut<PathLocalIdsOf<T>>,
         Mut<Own>,
         Mut<CryptoSender<CryptoSendBufferOf<T>>>,
         Mut<Tokens>,
@@ -285,10 +286,11 @@ where
         space: PacketNumberSpaceKind,
     ) {
         let action = self.sources(
-            |list_pat![journals, connection_ids, side, crypto, tokens]| {
+            |list_pat![journals, connection_ids, local_ids, side, crypto, tokens]| {
                 V1FeedbackFields::<T> {
                     journals,
                     connection_ids,
+                    local_ids,
                     side,
                     crypto,
                     tokens,
@@ -329,6 +331,7 @@ pub enum FeedbackAction<I> {
 pub struct V1FeedbackFields<'a, T: Choices> {
     pub journals: &'a mut PathReceiveJournals<InstantOf<T>>,
     pub connection_ids: &'a mut ConnectionIdsOf<T>,
+    pub local_ids: &'a mut PathLocalIdsOf<T>,
     pub side: &'a mut <<T as V1Choices>::Side as Side>::Own,
     pub crypto: &'a mut CryptoSender<CryptoSendBufferOf<T>>,
     pub tokens: &'a mut <<T as V1Choices>::Side as StateSide>::NewTokens,
@@ -361,12 +364,7 @@ impl<T: Choices<Clock: 'static>> V1FeedbackFields<'_, T> {
             SourceSummary::HandshakeDone(summary) => settle(self.side, space, summary, lost),
             SourceSummary::Crypto(summary) => settle(self.crypto, space, summary, lost),
             SourceSummary::NewId(summary) => {
-                settle(
-                    self.connection_ids.local_strategy_mut(),
-                    space,
-                    summary,
-                    lost,
-                );
+                settle(self.local_ids.local_strategy_mut(), space, summary, lost);
             }
             SourceSummary::NewToken(summary) => settle(self.tokens, space, summary, lost),
             SourceSummary::Ignore | SourceSummary::Streams(_) => return FeedbackAction::None,

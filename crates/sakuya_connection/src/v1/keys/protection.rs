@@ -138,10 +138,12 @@ impl<B: CryptoBackend, V: VersionProtection<B>> OneRttProtection<B, V, SoleLogic
 }
 
 /// Protocol-level specification selecting the 1-RTT packet protection key type
-/// for a logical path key `PathKey`.
-pub trait OneRttProtectionSpec<PathKey>: 'static {
+/// for a logical path key `PathKey` and the composition's version `V`.
+pub trait OneRttProtectionSpec<PathKey, V>: 'static {
     /// The 1-RTT protection key type for crypto backend `B` and QUIC version `V`.
-    type Key<B: CryptoBackend, V: VersionProtection<B>>: OneRttProtection<B, V, PathKey>;
+    type Key<B: CryptoBackend>: OneRttProtection<B, V, PathKey>
+    where
+        V: VersionProtection<B>;
 }
 
 /// Baseline single-space 1-RTT protection specification for
@@ -149,8 +151,11 @@ pub trait OneRttProtectionSpec<PathKey>: 'static {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SingleSpaceOneRttSpec;
 
-impl OneRttProtectionSpec<SoleLogicalPath> for SingleSpaceOneRttSpec {
-    type Key<B: CryptoBackend, V: VersionProtection<B>> = SingleSpaceOneRtt<B, V>;
+impl<V> OneRttProtectionSpec<SoleLogicalPath, V> for SingleSpaceOneRttSpec {
+    type Key<B: CryptoBackend>
+        = SingleSpaceOneRtt<B, V>
+    where
+        V: VersionProtection<B>;
 }
 
 /// Minimal Initial key store interface shared by single-version and
@@ -322,9 +327,8 @@ mod tests {
 
     #[test]
     fn single_space_one_rtt_round_trips_and_tracks_version() {
-        let key = <SingleSpaceOneRttSpec as OneRttProtectionSpec<SoleLogicalPath>>::Key::<
+        let key = <SingleSpaceOneRttSpec as OneRttProtectionSpec<SoleLogicalPath, V1>>::Key::<
             AwsLcBackend,
-            V1,
         >::derive(V1, &AwsLcBackend, AeadAlgorithm::Aes128Gcm, &secret(7))
         .unwrap();
         assert_eq!(key.version(), V1);

@@ -41,7 +41,7 @@ fn new_connection_id(payload: &mut Vec<u8>, sequence: u8) {
 }
 
 fn offer(server: &mut Server, link: &TestLinkId) -> Vec<OfferedConnectionId> {
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     server
         .operate(&path, |view| {
             let ids = ViewField::<ConnectionIdsOf<ServerChoices>>::field(&view);
@@ -225,7 +225,7 @@ fn retiring_a_connection_id_never_issued_is_a_connection_error() {
 }
 
 fn role(server: &mut Server, link: &TestLinkId) -> LinkPathRole<Duration> {
-    let path = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let path = Path::below(
         SoleLogicalPath,
         KeyAddress::child::<LinkPath<ServerChoices, Parts>, _>(link.clone()),
     );

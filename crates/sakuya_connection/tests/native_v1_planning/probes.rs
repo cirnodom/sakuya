@@ -25,7 +25,7 @@ use super::*;
 use crate::congestion::{self, Observed};
 
 fn recovery(link: &TestLinkId) -> KeyAddress<Root, RecoveryNode> {
-    KeyAddress::<Root, Root>::below::<Path, _, _>(
+    Path::below(
         SoleLogicalPath,
         KeyAddress::below::<LinkNode, _, _>(link.clone(), KeyAddress::child::<RecoveryNode, _>(())),
     )
@@ -33,7 +33,7 @@ fn recovery(link: &TestLinkId) -> KeyAddress<Root, RecoveryNode> {
 
 fn record_ping(server: &mut Server, space: PacketNumberSpaceKind, at: Duration) -> PacketNumber {
     advance_to(at);
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let number = server
         .driver
         .operate(&path, |mut view| {

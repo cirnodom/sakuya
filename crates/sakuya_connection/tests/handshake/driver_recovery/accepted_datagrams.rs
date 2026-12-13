@@ -134,9 +134,9 @@ fn sealed_batch(
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let link = link();
-    let link_path = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let link_path = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
     );
@@ -218,7 +218,7 @@ fn sealed_batch(
 fn a_partial_send_receipt_records_only_the_accepted_initial_datagram() {
     let (mut driver, link_path, link, mut batch) = sealed_batch(NonZeroUsize::new(2).unwrap());
     let root = KeyAddress::<Root, Root>::here();
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let accepted = |driver: &mut Driver<SendChoices>| {
         driver
             .operate(&root, |view: RootView<'_>| {
@@ -300,7 +300,7 @@ fn the_native_sender_waits_for_the_link_and_settles_each_batch_prefix() {
         common::SendOutcome::Accept(1),
     ]);
 
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let records = |driver: &mut Driver<SendChoices>| {
         driver
             .operate(&path, |view: LogicalPathView<'_>| {

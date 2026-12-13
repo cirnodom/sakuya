@@ -397,6 +397,7 @@ where
     Ti: 'static,
 {
     type Receiver = ConnectionDatagramReceiver<E>;
+    type PathDelivery = crate::issuer::PathDelivery<E>;
 }
 
 /// The choices of the connections of a client role of an endpoint of the
@@ -456,6 +457,7 @@ where
     Rp: v1::retry::ClientRetryPolicy + Clone + 'static,
 {
     type Receiver = ConnectionDatagramReceiver<E>;
+    type PathDelivery = crate::issuer::PathDelivery<E>;
 }
 
 /// No server role: the endpoint takes no new connections and answers no

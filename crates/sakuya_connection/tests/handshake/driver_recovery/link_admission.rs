@@ -32,7 +32,7 @@ fn the_native_migration_policy_adds_a_candidate_without_switching_the_active_pat
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let active = link();
     let candidate = link();
     driver
@@ -60,7 +60,7 @@ fn the_native_migration_policy_adds_a_candidate_without_switching_the_active_pat
     type Entry = LinkEntry<RecordingChoices, ProtocolParts>;
     let entry = KeyAddress::<Root, Root>::child::<Entry, _>(candidate.clone());
     let role = |driver: &mut Driver<DriverChoices>, link: &TestLinkId| {
-        let at = KeyAddress::<Root, Root>::below::<Path, _, _>(
+        let at = Path::below(
             SoleLogicalPath,
             KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
         );

@@ -1,0 +1,270 @@
+//! Dispatch each decoded frame during the current packet loan.
+
+use core::marker::PhantomData;
+use nitori_driver::{
+    capability::{Contribute, DispatchRun},
+    need::{
+        At, Cap, Clock, Defer, EachChild, Members, Mut, OwnKey, Pos, Ref, Requests,
+        SequentialNeeds, Under, View,
+    },
+    nitori_hetero::{List, list_pat},
+    request::NodeRequest,
+    structure::KeyAddress,
+};
+use sakuya_connection::{
+    clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    dispatch::{DispatchFacts, FrameReceivers},
+    error::{ConnectionErrorOf, ConnectionErrorPosition, ConnectionErrorsOf},
+    kind::{self, ConnectionRequest, LogicalPathAdmissions, PathEntryKey},
+    role::LinkPathRole,
+    share::{LinkPathIdentifierOf, LogicalPathKeys},
+    start::PartStarts,
+    v1::{
+        Choices, LocalConnectionIdsOf,
+        close::roles_driver::close_rtt_estimate,
+        confirmation::HandshakeConfirmation,
+        connection_ids::{
+            ConnectionIdFactoryOf, ConnectionIdFactoryStateOf, LocalConnectionIdRegistrationOf,
+            receive_driver::{PendingPeerIds, retirement_pto},
+        },
+        dispatch::frames_driver::ReceiveAck,
+        driver_declarations::{
+            IdleTimeout, PacketNumbers, RecoveryPeerLimits, RecoveryRtt, RecoveryThresholds, RttOf,
+        },
+    },
+};
+use sakuya_wire::parts::{Alternative, PartsError};
+use sakuya_wire_multipath::{frame::Frame, path_id::PathId};
+
+use crate::{
+    LinkPathId, MultipathChoices, Part,
+    blocked::MultipathLocalConnectionIds,
+    error::ConnectionError,
+    paths::{Abandonment, MultipathConnectionIdsFactory, PathAdmissions},
+    preparation::PathTableOf,
+    receiving::{ReceivePathAck, ReceivePathLocalIds, ReceivePathNewId},
+    sending::PathControlPending,
+};
+
+type ReceiverTypes<T, P, A> = fn() -> (T, P, A);
+type Facts<T, P> = DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>;
+
+/// Frame receiver for the multipath protocol part.
+pub struct ReceiveMultipath<T, P, A>(PhantomData<ReceiverTypes<T, P, A>>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, A> Contribute<FrameReceivers> for ReceiveMultipath<T, P, A>
+where
+    T: Choices<Host: MultipathChoices, Clock: 'static>,
+    P: LogicalPathKeys<Key = PathId, Admission = PathAdmissions> + PartStarts<T, P> + 'static,
+    A: ReceiveAck<T, P>,
+{
+    type Needs = SequentialNeeds<
+        List![
+            Cap<ReceivePathAck<T, P, A>>,
+            Cap<ReceivePathNewId<T, P>>,
+            Cap<ReceivePathLocalIds<T, P>>,
+            EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<
+                PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
+                    List![
+                        Ref<PathEntryKey<P>>,
+                        OwnKey<LinkIdOf<T>>,
+                        Ref<LinkPathRole<InstantOf<T>>>,
+                        Under<LinkPathRole<InstantOf<T>>, Ref<RecoveryRtt<RttOf<T, P>>>>,
+                    ]
+                >
+            >>,
+            List![
+                Ref<RecoveryThresholds>,
+                Ref<RecoveryPeerLimits>,
+                Ref<IdleTimeout<InstantOf<T>>>,
+            ],
+            List![
+                Mut<PathTableOf<T>>,
+                Ref<HandshakeConfirmation>,
+                Mut<ConnectionIdFactoryStateOf<T, P>>,
+                Mut<LogicalPathAdmissions<P>>,
+                Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
+                Clock<<T as ConnectionChoices>::Clock>,
+                At<HandshakeConfirmation, Defer<PathControlPending>>,
+            ],
+        ],
+    >;
+}
+
+impl<T, P, A>
+    DispatchRun<FrameReceivers, Frame, (&Facts<T, P>, bool), Result<(), ConnectionErrorOf<P>>>
+    for ReceiveMultipath<T, P, A>
+where
+    T: Choices<Host: MultipathChoices, Clock: 'static>,
+    P: LogicalPathKeys<
+            Key = PathId,
+            Admission = PathAdmissions,
+            LinkPathIdentifier<LinkIdOf<T>> = LinkPathId<LinkIdOf<T>>,
+        > + PartStarts<T, P>
+        + ConnectionErrorsOf
+        + ConnectionErrorPosition<Part>
+        + 'static,
+    P::ConnectionErrors: Alternative<ConnectionError, <P as ConnectionErrorPosition<Part>>::Index>,
+    A: ReceiveAck<T, P>,
+    ConnectionIdFactoryOf<T>: MultipathConnectionIdsFactory,
+    LocalConnectionIdsOf<T>: MultipathLocalConnectionIds<LocalConnectionIdRegistrationOf<T>>,
+{
+    fn dispatch_run<I: Pos>(
+        steps: View<'_, Self::Needs, I>,
+        frame: Frame,
+        (packet, closing): (&Facts<T, P>, bool),
+    ) -> Result<(), ConnectionErrorOf<P>> {
+        if closing {
+            return Ok(());
+        }
+        let result = match frame {
+            Frame::PathAck(frame) => steps.next(|ack| ack.receive(&frame, packet)).0,
+            Frame::PathNewConnectionId(frame) => {
+                steps.skip().next(|ids| ids.receive(&frame)).0.map(drop)
+            }
+            Frame::PathRetireConnectionId(frame) => steps
+                .skip()
+                .skip()
+                .next(|ids| ids.retire(&frame, packet))
+                .0
+                .map(drop),
+            Frame::PathCidsBlocked(frame) => steps
+                .skip()
+                .skip()
+                .next(|ids| ids.blocked(&frame))
+                .0
+                .map(drop),
+            Frame::PathAbandon(frame) => {
+                let key = frame.path_id().get();
+                // Use the active link on the target. If there is none, use
+                // the carrying link's timeout, never an unrelated path's.
+                let (estimate, next) = steps.skip().skip().skip().next(|mut paths| {
+                    let mut target = None;
+                    let mut carrier = None;
+                    paths.for_each_mut(|_, mut children| {
+                        children.for_each_mut(|_, mut links| {
+                            links.for_each_mut(|_, list_pat![entry, link, role, rtts]| {
+                                let estimate =
+                                    || rtts.iter().next().map(|(_, rtt)| close_rtt_estimate(rtt));
+                                if entry.0 == key && matches!(role, LinkPathRole::Active) {
+                                    target = estimate();
+                                }
+                                if entry.0 == packet.link_path().path
+                                    && link == packet.link_path().link
+                                {
+                                    carrier = estimate();
+                                }
+                            });
+                        })
+                    });
+                    target.or(carrier)
+                });
+                let (pto, next) = next.next(|list_pat![thresholds, peer, idle]| {
+                    retirement_pto(thresholds, peer, idle, estimate.into_iter())
+                });
+                next.next(
+                    |list_pat![
+                        table,
+                        confirmation,
+                        factory,
+                        permissions,
+                        requests,
+                        clock,
+                        _
+                    ]| {
+                        let paths = table.negotiated_mut(frame.type_value())?;
+                        let keep_receiver = paths.has_receiver(&permissions.paths, key);
+                        let action = paths.receive_abandon_with(
+                            &mut permissions.paths,
+                            &frame,
+                            packet.at(),
+                            pto,
+                            |at, by| clock.checked_add(at, by),
+                        )?;
+                        if action != Abandonment::Ignore {
+                            PendingPeerIds::<T, P> {
+                                factory,
+                                admissions: permissions,
+                            }
+                            .cancel(&key);
+                            // A previous packet may have installed a peer strategy
+                            // without a receiver or local IDs to retain (§3.4).
+                            if !keep_receiver {
+                                requests.push(NodeRequest::new(
+                                    KeyAddress::here(),
+                                    ConnectionRequest::EndLogicalPath(key),
+                                ));
+                            }
+                            if let Some(next) = table.prepare(*confirmation, &mut permissions.paths)
+                            {
+                                requests.push(NodeRequest::new(
+                                    KeyAddress::here(),
+                                    ConnectionRequest::AddLogicalPath(next),
+                                ));
+                            }
+                        }
+                        Ok(())
+                    },
+                )
+                .0
+            }
+            other => {
+                steps
+                    .skip()
+                    .skip()
+                    .skip()
+                    .skip()
+                    .skip()
+                    .next(
+                        |list_pat![
+                            table,
+                            confirmation,
+                            factory,
+                            permissions,
+                            requests,
+                            _,
+                            pending
+                        ]| {
+                            match other {
+                                Frame::MaxPathId(frame) => {
+                                    if let Some(key) = table.receive_limit(
+                                        &frame,
+                                        *confirmation,
+                                        &mut permissions.paths,
+                                        factory.factory_mut(),
+                                    )? {
+                                        requests.push(NodeRequest::new(
+                                            KeyAddress::here(),
+                                            ConnectionRequest::AddLogicalPath(key),
+                                        ));
+                                    }
+                                    Ok(())
+                                }
+                                Frame::PathsBlocked(frame) => {
+                                    let paths = table.negotiated_mut(frame.type_value())?;
+                                    let before = paths.pending_max_path_id();
+                                    paths.receive_paths_blocked(&frame)?;
+                                    if paths.pending_max_path_id() != before {
+                                        pending.defer();
+                                    }
+                                    Ok(())
+                                }
+                                Frame::PathStatusAvailable(frame) => table
+                                    .negotiated(frame.type_value())?
+                                    .check_limit(frame.path_id().get(), frame.type_value()),
+                                Frame::PathStatusBackup(frame) => table
+                                    .negotiated(frame.type_value())?
+                                    .check_limit(frame.path_id().get(), frame.type_value()),
+                                _ => unreachable!("the other frames used their own target loans"),
+                            }
+                        },
+                    )
+                    .0
+            }
+        };
+        result
+            .map_err(P::ConnectionErrors::inject)
+            .map_err(PartsError)
+    }
+}

@@ -224,7 +224,7 @@ fn write_datagram(driver: &mut Driver<NativeChoices>) -> (DatagramKey, Summary) 
 fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
     let (mut driver, link) = server();
     let root = KeyAddress::<Root, Root>::here();
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
     let (key, summary) = write_datagram(&mut driver);
     // The fixture puts the genuine summary in the Initial journal to exercise
@@ -307,9 +307,9 @@ fn an_ack_declares_the_earlier_datagram_lost_and_settles_its_ticket() {
     type RecoveryNode = Recovery<ServerChoices, ProtocolParts>;
 
     let (mut driver, link) = server();
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
-    let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let recovery = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
             link.id().clone(),

@@ -250,6 +250,11 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
                 return MigrationStep::Await(decision.recovery);
             }
             decision.recovery
+        } else if self.opening {
+            // The first non-probing packet on an additional path is valid,
+            // but the server must validate the peer before sending data
+            // (RFC 10069 §3.1). There is no previous link to migrate from.
+            return MigrationStep::Await(SwitchRecovery::New);
         } else {
             // with no active link path, nothing else is there to send on
             SwitchRecovery::New
@@ -335,6 +340,7 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
     where
         M: MigrationPolicy<Lo, P, I>,
     {
+        self.opening = false;
         let has_layer = to.pto.is_some();
         let (layer, moved) = match recovery {
             _ if has_layer => (SwitchLayer::Keep, None),

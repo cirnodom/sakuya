@@ -86,8 +86,7 @@ impl CommonHostChoices<Self> for ServerChoices {
 
 impl StateHostChoices<Self> for ServerChoices {
     type Recovery<V: Clone + Eq + std::fmt::Debug + 'static> = congestion::RecordingRecovery<V>;
-    type DestinationConnectionIds = common::TestDestinationConnectionIds;
-    type LocalConnectionIds = common::TestLocalConnectionIds;
+    type ConnectionIdFactory = common::TestConnectionIdFactory;
     type MigrationPolicy = common::TestMigrationPolicy;
 }
 
@@ -306,7 +305,7 @@ impl Server {
 }
 
 pub(super) fn link_address(link: &TestLinkId) -> KeyAddress<Root, LinkNode> {
-    KeyAddress::<Root, Root>::below::<Path, _, _>(
+    Path::below(
         SoleLogicalPath,
         KeyAddress::child::<LinkNode, _>(link.clone()),
     )

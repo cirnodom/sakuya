@@ -3,7 +3,7 @@
 use core::time::Duration;
 use sakuya_wire::version::Version;
 
-use nitori_driver::{id::Numbered, request::NodeRequest, structure::KeyAddress};
+use nitori_driver::{id::Numbered, request::NodeRequest};
 
 use crate::{
     kind::{LogicalPath, LogicalPathRequest},
@@ -20,8 +20,7 @@ use super::processed::{
     ApplyProcessedPacket, MigrationMember, MigrationRequests, gather, switch_path,
 };
 use super::{
-    Choices, InstantOf, LinkIdOf, LinkPathRole, LocalOf, MigrationPolicy, MigrationPolicyOf,
-    PeerOf, Root,
+    Choices, InstantOf, LinkIdOf, LinkPathRole, LocalOf, MigrationPolicy, MigrationPolicyOf, PeerOf,
 };
 
 /// The migration phases and the independent token-issuance reaction.
@@ -74,6 +73,26 @@ where
     MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
     <T::Side as StateSide>::NewTokens: Numbered + NewTokenIssuance<PeerOf<T>>,
 {
+    apply_validation_at::<T, P>(phases, now).map_err(|failure| failure.reason)
+}
+
+/// Keep the identity of the failed link until the connection decides
+/// whether to close or to release just that link path.
+pub(crate) struct ValidationFailure<Id> {
+    pub(crate) reason: PathValidationClose,
+    pub(crate) over: Id,
+}
+
+pub(crate) fn apply_validation_at<T, P>(
+    phases: &mut impl ApplyValidation<T, P>,
+    now: InstantOf<T>,
+) -> Result<bool, ValidationFailure<LinkIdOf<T>>>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
+    <T::Side as StateSide>::NewTokens: Numbered + NewTokenIssuance<PeerOf<T>>,
+{
     let mut cursor = 0;
     while let Some((over, conclusion)) = phases
         .next_concluding_member(&mut cursor, |over, path| {
@@ -90,7 +109,7 @@ where
                 phases.new_token_pending_changed();
             }
         }
-        if result? {
+        if result.map_err(|reason| ValidationFailure { reason, over })? {
             return Ok(true);
         }
     }
@@ -231,7 +250,7 @@ where
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
 {
     phases.with_requests(|MigrationRequests { path, requests, .. }| {
-        let at = KeyAddress::<Root<T, P>, Root<T, P>>::child::<LogicalPath<T, P>, _>(path);
+        let at = LogicalPath::<T, P>::at(path);
         requests.push(NodeRequest::new(at, LogicalPathRequest::EndLinkPath(link)));
     });
 }

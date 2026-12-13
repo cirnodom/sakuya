@@ -21,7 +21,7 @@ use super::*;
 fn rejecting_early_data_clears_only_its_records_and_keeps_pto_backoff() {
     let (mut driver, link, recovery) = client_with_recovery();
     let root = KeyAddress::<Root, Root>::here();
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let record = |driver: &mut Driver<DriverChoices>, space, size, sent_at| {
         driver
             .operate(&path, |view: LogicalPathView<'_>| {

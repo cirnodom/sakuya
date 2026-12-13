@@ -285,7 +285,7 @@ fn a_datagram_the_link_gives_up_is_handed_back_as_lost_and_the_rest_is_sent() {
     let _ = read_ack(&open_short(sent_ack, 1));
     assert_eq!(server.recovery().0, 2 * MIN_DATAGRAM_SIZE);
 
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let records = server
         .driver
         .operate(&path, |mut view| {
@@ -335,7 +335,7 @@ fn a_datagram_given_up_owes_its_ack_again_and_keeps_its_record() {
     open_ping(second, 2);
     assert_eq!(open_short(replacement, 1), original_ack);
 
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let records: Vec<_> = server
         .driver
         .operate(&path, |mut view| {
@@ -600,7 +600,7 @@ fn a_link_path_that_ends_while_the_link_holds_its_batch_hands_back_its_packets()
     assert_eq!(common::take_batch_sizes(), [3]);
     assert!(common::take_sent().is_empty());
 
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let retirements = |server: &mut Server| {
         server
             .driver
@@ -631,7 +631,7 @@ fn a_link_path_that_ends_while_the_link_holds_its_batch_hands_back_its_packets()
 
     assert_eq!(retirements(&mut server), [0]);
 
-    let live = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let live = Path::below(
         SoleLogicalPath,
         KeyAddress::child::<LinkNode, _>(server.link.clone()),
     );
@@ -674,7 +674,7 @@ fn assert_returned_acks(server: &mut Server, destination: &[u8; 8]) {
     common::take_sent_markings();
     let replacement = link();
     let root = KeyAddress::<Root, Root>::here();
-    let path = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let path = Path::below(
         SoleLogicalPath,
         KeyAddress::child::<LinkNode, _>(replacement.clone()),
     );

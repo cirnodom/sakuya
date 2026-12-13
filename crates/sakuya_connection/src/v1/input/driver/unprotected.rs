@@ -1,5 +1,6 @@
 //! Handle the unprotected packets that can affect a client attempt.
 
+use crate::kind::PathEntryKey;
 use core::{ops::ControlFlow, time::Duration};
 
 use nitori_driver::{
@@ -63,8 +64,10 @@ pub type ValidateUnprotected<T, P = ::nitori_driver::nitori_hetero::List![Part]>
 ];
 /// The path journals from which a Retry removes old packet records.
 #[doc(hidden)]
-pub type RetryJournals<T, P> =
-    ::nitori_driver::nitori_hetero::List![OwnKey<PathKey<P>>, Mut<PathSendJournalsOf<T, P>>,];
+pub type RetryJournals<T, P> = ::nitori_driver::nitori_hetero::List![
+    nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
+    Mut<PathSendJournalsOf<T, P>>,
+];
 
 /// An owned old record, after it has left the send journal.
 #[doc(hidden)]

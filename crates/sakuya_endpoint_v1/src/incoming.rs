@@ -10,6 +10,7 @@
 //! or drops each; dropping one refuses it silently and revokes its
 //! registration.
 
+use crate::connection::RegisterFirstLocalError;
 use core::{
     convert::Infallible,
     fmt,
@@ -17,6 +18,7 @@ use core::{
     pin::Pin,
     task::{Context, Poll, Waker},
 };
+use sakuya_connection::connection_id::local::ConnectionIdGenerationError;
 use sakuya_connection::protocol::StreamResetsOf;
 use std::{
     collections::VecDeque,
@@ -72,7 +74,7 @@ use crate::{
         ConnectionDatagramReceiver, DatagramOf, EndpointChoices, LinkOf, PeerOf, SharedStateOf,
         SynchronizationOf, ZeroLengthOccupancyOf, claim_copied,
     },
-    config::{ServerConnectionConfig, thresholds_against_clock},
+    config::{PreferredAddressConfig, ServerConnectionConfig, thresholds_against_clock},
     connection::{make_connection, register_first_local},
     domain::{Born, Domain},
     dropped_input::DroppedInputCounts,
@@ -329,11 +331,11 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
     ///
     /// # Errors
     ///
-    /// [`AcceptIncomingError`], which gives the incoming connection back as
-    /// it was: once the endpoint has been closed, when it may still be
-    /// refused; when the timer granularity of its loss detection thresholds
-    /// is finer than the endpoint's clock, as it may be after its
-    /// configuration was replaced.
+    /// [`AcceptIncomingError`] ends the attempt if the handshake ID or an
+    /// ID for a required preferred address cannot be generated. A closed
+    /// endpoint, a timer granularity finer than its clock, or a required
+    /// address with a zero-length ID returns the incoming connection with
+    /// its existing registration. The application can still refuse it.
     #[expect(
         clippy::result_large_err,
         reason = "the error gives the incoming connection back by value"
@@ -389,7 +391,17 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
                 push_version(*version);
             }
         }
-        let first_local = match register_first_local(
+        let preferred = match (self.zero_length.is_some(), self.config.preferred_address) {
+            (true, Some(PreferredAddressConfig::Required(_))) => {
+                return Err(AcceptIncomingError::RequiredAddressWithZeroLength {
+                    half: self,
+                    source: RequiredAddressWithZeroLengthError,
+                });
+            }
+            (true, _) => None,
+            (false, configured) => configured,
+        };
+        let mut first_local = match register_first_local(
             &self.domain,
             &mut self.receiver,
             &link,
@@ -398,8 +410,25 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             route_versions,
         ) {
             Ok(first_local) => first_local,
-            Err(source) => return Err(AcceptIncomingError::EndpointClosed { half: self, source }),
+            Err(RegisterFirstLocalError::Closed { source }) => {
+                return Err(AcceptIncomingError::EndpointClosed { half: self, source });
+            }
+            Err(RegisterFirstLocalError::Generation { source }) => {
+                return Err(AcceptIncomingError::FirstLocalConnectionId { source });
+            }
         };
+        if let Some(preferred) = preferred {
+            let addresses = match preferred {
+                PreferredAddressConfig::Required(addresses)
+                | PreferredAddressConfig::BestEffort(addresses) => addresses,
+            };
+            if let Err(source) = first_local.issuer.prepare_preferred_address(addresses)
+                && matches!(preferred, PreferredAddressConfig::Required(_))
+            {
+                // Drop both the incoming registration and the new handshake ID.
+                return Err(AcceptIncomingError::PreferredAddressConnectionId { source });
+            }
+        }
         // From here the receiver is the connection's: what it takes in no
         // longer counts in the quota of the incoming connections, and what
         // it holds already stops counting in it.
@@ -936,10 +965,32 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> fmt::Debug for TerminableInc
     }
 }
 
-/// The incoming connection `H` could not be accepted. It is given back as it
-/// was, its registration kept, for the application to refuse, change or
-/// drop.
+/// A server cannot advertise a preferred address with a zero-length ID
+/// (RFC 9000 §18.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, snafu::Snafu)]
+#[snafu(display("a required preferred address needs a non-empty local connection ID"))]
+pub struct RequiredAddressWithZeroLengthError;
+
+/// An incoming connection could not be accepted. Configuration and endpoint
+/// errors return it to the application. Generation failures release it.
 pub enum AcceptIncomingError<H> {
+    /// The address is required but this connection uses a zero-length ID.
+    RequiredAddressWithZeroLength {
+        /// The incoming connection, before generation or registration.
+        half: H,
+        /// Why the two settings are incompatible.
+        source: RequiredAddressWithZeroLengthError,
+    },
+    /// The handshake ID was released because the required address lacked an ID.
+    PreferredAddressConnectionId {
+        /// The permanent reason issuance stopped.
+        source: ConnectionIdGenerationError,
+    },
+    /// The attempt ended before a first non-empty local ID could be registered.
+    FirstLocalConnectionId {
+        /// The permanent reason issuance stopped.
+        source: ConnectionIdGenerationError,
+    },
     /// The endpoint has been closed. The connection can still be refused.
     EndpointClosed {
         /// The incoming connection, as it was.
@@ -960,6 +1011,18 @@ pub enum AcceptIncomingError<H> {
 impl<H> fmt::Debug for AcceptIncomingError<H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::RequiredAddressWithZeroLength { source, .. } => f
+                .debug_struct("RequiredAddressWithZeroLength")
+                .field("source", source)
+                .finish_non_exhaustive(),
+            Self::PreferredAddressConnectionId { source } => f
+                .debug_struct("PreferredAddressConnectionId")
+                .field("source", source)
+                .finish(),
+            Self::FirstLocalConnectionId { source } => f
+                .debug_struct("FirstLocalConnectionId")
+                .field("source", source)
+                .finish(),
             Self::EndpointClosed { source, .. } => f
                 .debug_struct("EndpointClosed")
                 .field("source", source)
@@ -981,6 +1044,9 @@ impl<H> fmt::Display for AcceptIncomingError<H> {
 impl<H> core::error::Error for AcceptIncomingError<H> {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
+            Self::RequiredAddressWithZeroLength { source, .. } => Some(source),
+            Self::FirstLocalConnectionId { source }
+            | Self::PreferredAddressConnectionId { source } => Some(source),
             Self::EndpointClosed { source, .. } => Some(source),
             Self::TimerGranularity { source, .. } => Some(source),
         }

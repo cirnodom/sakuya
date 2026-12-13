@@ -87,7 +87,7 @@ fn set_role(
     link: &TestLinkId,
     role: LinkPathRole<std::time::Duration>,
 ) {
-    let at = KeyAddress::<ClientRoot, ClientRoot>::below::<ClientPath, _, _>(
+    let at = ClientPath::below(
         SoleLogicalPath,
         KeyAddress::<ClientPath, ClientPath>::child::<ClientLink, _>(link.clone()),
     );

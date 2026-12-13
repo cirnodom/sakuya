@@ -149,7 +149,7 @@ impl Server {
     }
 
     pub(super) fn has_recovery(&self, link: &TestLinkId) -> bool {
-        let recovery = KeyAddress::<ServerRoot, ServerRoot>::below::<ServerPath, _, _>(
+        let recovery = ServerPath::below(
             SoleLogicalPath,
             KeyAddress::below::<ServerLink, _, _>(
                 link.clone(),
@@ -174,7 +174,7 @@ impl Server {
 }
 
 pub(super) fn link_path(link: &TestLinkId) -> KeyAddress<ServerRoot, ServerLink> {
-    KeyAddress::<ServerRoot, ServerRoot>::below::<ServerPath, _, _>(
+    ServerPath::below(
         SoleLogicalPath,
         KeyAddress::child::<ServerLink, _>(link.clone()),
     )

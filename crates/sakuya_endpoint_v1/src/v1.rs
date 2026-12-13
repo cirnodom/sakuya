@@ -14,7 +14,7 @@ use sakuya_connection::{
     start::PartStart,
     v1::{
         self as connection, ConnectionArgs, amplification::AntiAmplificationFactor,
-        connection_ids::DestinationConnectionIdConfigOf, recovery::RecoveryConfigOf,
+        connection_ids::ConnectionIdFactoryConfigOf, recovery::RecoveryConfigOf,
     },
 };
 use sakuya_packet_protection_v1::version::VersionProtection;
@@ -51,15 +51,8 @@ pub struct ConnectionConfig<T: connection::Choices, L: LogicalPathKeys> {
     /// This side's transport parameters of version 1, among them its
     /// maximum idle timeout.
     ///
-    /// A server's `preferred_address` among them gives its addresses to
-    /// every connection (RFC 9000 §9.6); the connection ID and the
-    /// stateless reset token in it are placeholders, which each connection
-    /// replaces with the connection ID it issues for it, numbered 1. A
-    /// connection with a zero-length connection ID sends no preferred
-    /// address. The host binds the preferred address too, with a binding of
-    /// its own on the endpoint, which sakuya does not check: what arrives
-    /// there reaches the connection by its connection IDs. A client's is
-    /// never sent.
+    /// A server sets [`preferred_address`](crate::config::ServerConnectionConfig::preferred_address)
+    /// in its role configuration. The endpoint ignores any placeholder here.
     pub transport_parameters: TransportParameterSlots,
     /// The configuration the connection's recovery factory is made from.
     pub recovery: RecoveryConfigOf<T, L>,
@@ -82,9 +75,8 @@ pub struct ConnectionConfig<T: connection::Choices, L: LogicalPathKeys> {
     /// [`max_held_inputs`](Self::max_held_inputs) is reached first: the input
     /// that arrives then is dropped, and what is held stays. Zero holds none.
     pub max_held_input_bytes: usize,
-    /// The configuration each logical path's destination connection ID
-    /// strategy is made from.
-    pub destination_connection_ids: DestinationConnectionIdConfigOf<T>,
+    /// Settings for the connection's factory of local and destination ID strategies.
+    pub connection_id_factory: ConnectionIdFactoryConfigOf<T>,
     /// How many datagrams the sending call of a link path hands to its link
     /// at once at most.
     pub max_datagrams_per_send: NonZeroUsize,
@@ -104,7 +96,7 @@ where
     T: connection::Choices,
     L: LogicalPathKeys,
     RecoveryConfigOf<T, L>: Clone,
-    DestinationConnectionIdConfigOf<T>: Clone,
+    ConnectionIdFactoryConfigOf<T>: Clone,
 {
     fn clone(&self) -> Self {
         Self {
@@ -116,7 +108,7 @@ where
             max_datagrams_per_poll: self.max_datagrams_per_poll,
             max_held_inputs: self.max_held_inputs,
             max_held_input_bytes: self.max_held_input_bytes,
-            destination_connection_ids: self.destination_connection_ids.clone(),
+            connection_id_factory: self.connection_id_factory.clone(),
             max_datagrams_per_send: self.max_datagrams_per_send,
             immediate_close_policy: self.immediate_close_policy.clone(),
             resumed_parameters_policy: self.resumed_parameters_policy.clone(),
@@ -147,7 +139,7 @@ where
     T: connection::Choices,
     L: LogicalPathKeys,
     RecoveryConfigOf<T, L>: Default,
-    DestinationConnectionIdConfigOf<T>: Default,
+    ConnectionIdFactoryConfigOf<T>: Default,
     ImmediateClosePolicyOf<T>: Default,
     ResumedParametersPolicyOf<T>: Default,
 {
@@ -161,7 +153,7 @@ where
             max_datagrams_per_poll: SIXTEEN,
             max_held_inputs: 16,
             max_held_input_bytes: 256 << 10,
-            destination_connection_ids: DestinationConnectionIdConfigOf::<T>::default(),
+            connection_id_factory: ConnectionIdFactoryConfigOf::<T>::default(),
             max_datagrams_per_send: SIXTEEN,
             immediate_close_policy: ImmediateClosePolicyOf::<T>::default(),
             resumed_parameters_policy: ResumedParametersPolicyOf::<T>::default(),
@@ -221,12 +213,17 @@ where
     L: LogicalPathKeys,
     V: VersionProtection<T::Crypto>,
 {
+    let mut parameters = TransportParameters::<Vec<u8>>::new();
+    parameters.known = config.transport_parameters;
+    *parameters
+        .slot_mut::<sakuya_wire_v1::transport_parameters::preferred_address::PreferredAddress, _>(
+        ) = None;
     ConnectionArgs {
         common: CommonConnectionArgs {
             client_dcid: core.client_dcid,
             original_destination_connection_id: core.original_destination_connection_id,
             anti_amplification: config.anti_amplification,
-            transport_parameters: config.transport_parameters,
+            transport_parameters: parameters.known,
             first_link: core.first_link,
             resumed_parameters_policy: config.resumed_parameters_policy,
             close_request: core.close_request,
@@ -240,7 +237,7 @@ where
             max_ack_ranges: config.max_ack_ranges,
             key_update: config.key_update,
             crypto_receive: core.crypto_receive,
-            destination_connection_ids: config.destination_connection_ids,
+            connection_id_factory: config.connection_id_factory,
             reset_token_registry: core.reset_token_registry,
             first_local_connection_id: core.first_local_connection_id,
             local_connection_id_issuer: core.local_connection_id_issuer,
@@ -272,7 +269,7 @@ where
     VersionSpecOf<L>: PacketVersionSpec<Version = V1>,
     Self: PartStart<T, L, Input = ConnectionArgs<T, L>>,
     RecoveryConfigOf<T, L>: Clone,
-    DestinationConnectionIdConfigOf<T>: Clone,
+    ConnectionIdFactoryConfigOf<T>: Clone,
 {
     type Config = ConnectionConfig<T, L>;
 
@@ -294,7 +291,7 @@ where
     VersionSpecOf<L>: PacketVersionSpec<Version = V1>,
     Self: PartStart<T, L, Input = ConnectionArgs<T, L>>,
     RecoveryConfigOf<T, L>: Clone,
-    DestinationConnectionIdConfigOf<T>: Clone,
+    ConnectionIdFactoryConfigOf<T>: Clone,
 {
     fn original_version(_: &Self::Config) -> Version {
         VERSION

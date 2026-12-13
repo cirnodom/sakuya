@@ -8,10 +8,10 @@ use nitori_driver::{
 
 use crate::{
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
-    kind,
+    kind::{self, PathEntryKey},
     part::DriverPart,
     protocol::{InitialKeysOf, ProtocolList, VersionOf},
-    share::LogicalPathKeys,
+    share::{InitialLogicalPathKey, LogicalPathKeys},
     v1::{
         Choices, DriverConnectionArgs, Part,
         keys::{HandshakeKeys, InitialKeySlot},
@@ -58,6 +58,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
+        Ref<PathEntryKey<P>>,
         Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
         Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>
     ];
@@ -66,13 +67,18 @@ where
         _: &mut (),
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        ::nitori_driver::nitori_hetero::list_pat![initial, handshake]: View<
+        ::nitori_driver::nitori_hetero::list_pat![key, initial, handshake]: View<
             '_,
             Self::BuildNeeds,
             I,
         >,
     ) -> Self {
-        Self(live_spaces(initial, handshake, |_| Default::default()))
+        Self(live_spaces(
+            key.0 == P::initial_key(),
+            initial,
+            handshake,
+            |_| Default::default(),
+        ))
     }
 }
 

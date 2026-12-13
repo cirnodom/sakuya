@@ -610,6 +610,10 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>, V> LogicalPathInput<Lk, R, V>
 }
 
 impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>, V> LogicalPathInput<Lk, R, V> {
+    pub(super) fn receiver(&self) -> Option<&R> {
+        self.receiver.as_ref()
+    }
+
     /// The input of a logical path that takes datagrams from `receiver`, if
     /// any, within `limits`, and holds nothing yet.
     pub fn new(receiver: Option<R>, limits: LogicalPathReceivingLimits) -> Self {

@@ -1,23 +1,14 @@
-//! The connection IDs of a logical path, what issues this side's and what
-//! registers the reset tokens of the peer's.
+//! The connection's destination IDs live on a path entry. A peer can
+//! disclose IDs before a logical path or receiver exists. The first such
+//! frame builds the strategy in the connection's factory state, processes
+//! it immediately, then requests installation of that same instance.
 //!
-//! Each logical path keeps its [`ConnectionIds`]: this side's connection
-//! ID, which the long headers it sends carry as their Source Connection ID,
-//! as the connection node keeps it ([`FirstLocalConnectionId`]); the
-//! destination connection ID strategy, made from the configuration the
-//! connection node keeps ([`DestinationConnectionIdConfig`]) with the
-//! `active_connection_id_limit` this side sends; and the local connection
-//! ID strategy, made with the first local connection ID and its
-//! registration, which it takes from the connection node's
-//! [`LocalConnectionIdIssuer`]. The issuer there is lent to the local
-//! strategy's events: once the peer's transport parameters are known, with
-//! the peer's `active_connection_id_limit`, and before that, for a client
-//! that sends 0-RTT, with the remembered one; when the server rejected
-//! that 0-RTT, with this connection's, which may be smaller; once the
-//! handshake is
-//! confirmed; when a RETIRE_CONNECTION_ID frame arrives; and when its
-//! deadline comes. A client's strategy starts
-//! with the Destination Connection ID the client chose. The strategy learns
+//! A logical path keeps its own local issuance strategy. Only the initial
+//! path consumes the handshake registrations. Additional paths bind their
+//! own weak posting handle before receiving their first issuance event.
+//!
+//! A client's destination strategy starts with the CID the client chose.
+//! The strategy learns
 //! the connection ID the peer chose for the handshake once: the Source
 //! Connection ID of the first Initial packet that opens from the peer (RFC
 //! 9000 §7.2), whether a server's first flight was read before the
@@ -32,6 +23,7 @@
 //! [`StatelessResetSignal`], and tells the strategy when it is added and
 //! when it ends.
 
+pub mod delivery;
 pub(super) mod driver;
 pub(super) mod local_driver;
 #[doc(hidden)]
@@ -39,6 +31,10 @@ pub mod receive_driver;
 pub(super) mod reset_token_driver;
 pub(super) mod timer;
 
+use crate::connection_id::factory::{
+    ConnectionIdFactory, LocalConnectionIdFactory, LocalConnectionIdStart, PendingDestinations,
+};
+pub use crate::v1::state_choices::ConnectionIdFactoryOf;
 use crate::v1::state_choices::StateMakerChoices;
 use core::fmt;
 use std::sync::Arc;
@@ -49,7 +45,8 @@ use sakuya_wire_v1::connection_id::{ConnectionId, NonEmptyCid, StatelessResetTok
 use sakuya_wire_v1::{
     role::Role,
     transport_parameters::{
-        TransportParameterSlots, TransportParameters, preferred_address::PreferredAddress,
+        TransportParameterSlots, TransportParameters,
+        preferred_address::{PreferredAddress, PreferredAddressFamilies},
     },
 };
 
@@ -64,8 +61,8 @@ use crate::{
     connection_id::{
         DestinationConnectionIdStrategy, NewConnectionId,
         local::{
-            ConnectionIdIssuer, IssuedConnectionId, LocalConnectionIdStrategy,
-            RetiredByPeerViolationError,
+            ConnectionIdGenerationError, ConnectionIdIssuer, IssuedConnectionId,
+            LocalConnectionIdStrategy, RetiredByPeerViolationError,
         },
         reset_token::{ResetTokenRegistrar, ResetTokenRegistry},
         violation::NewConnectionIdViolationError,
@@ -89,21 +86,30 @@ pub type ResetTokenRegistrarOf<T> =
 pub type LocalConnectionIdRegistrationOf<T> =
     <<T as StateMakerChoices>::ConnectionIdIssuer as ConnectionIdIssuer>::Registration;
 
-/// The configuration the destination connection ID strategy of the
-/// choices `T` is made from.
-pub type DestinationConnectionIdConfigOf<T> =
-    <DestinationConnectionIdsOf<T> as DestinationConnectionIdStrategy<
-        LinkIdOf<T>,
-        InstantOf<T>,
-        ResetTokenRegistrarOf<T>,
-    >>::Config;
+/// Clonable settings used to create a single factory for this connection.
+pub type ConnectionIdFactoryConfigOf<T> = <ConnectionIdFactoryOf<T> as ConnectionIdFactory>::Config;
 
-// ---- the connection node ----
+/// The running factory and the peer strategies awaiting installation
+/// at the end of the current loan. One instance per connection.
+pub struct ConnectionIdFactoryState<F, K, D> {
+    factory: F,
+    pending: PendingDestinations<K, D>,
+}
 
-/// The configuration each logical path's destination connection ID
-/// strategy is made from, kept in the connection node.
-#[derive(Debug)]
-pub struct DestinationConnectionIdConfig<C>(C);
+impl<F, K, D> ConnectionIdFactoryState<F, K, D> {
+    /// Borrow this connection's factory to decide which paths to prepare.
+    #[doc(hidden)]
+    pub fn factory_mut(&mut self) -> &mut F {
+        &mut self.factory
+    }
+}
+
+/// The factory state for the choices and path keys of this composition.
+pub type ConnectionIdFactoryStateOf<T, P> = ConnectionIdFactoryState<
+    ConnectionIdFactoryOf<T>,
+    crate::share::PathKey<P>,
+    DestinationConnectionIdsOf<T>,
+>;
 
 /// The first of this side's connection IDs, as the connection was made
 /// with it, kept in the connection node: the Source Connection ID of the
@@ -153,9 +159,9 @@ impl FirstLocalConnectionId {
 /// The connection is made with one ([`StateConnectionArgs::local_connection_id_issuer`](super::state_args::StateConnectionArgs::local_connection_id_issuer)),
 /// which the connection node moves out of what it was made with.
 ///
-/// A server whose configured transport parameters have a
-/// `preferred_address` issues its connection ID, sequence number 1, as the
-/// connection node is built (RFC 9000 §5.1.1): it and its stateless reset
+/// A server may issue the preferred address ID before building the connection
+/// node, so acceptance can fail when the address is required. This ID has
+/// sequence number 1 (RFC 9000 §5.1.1). It and its stateless reset
 /// token go into the parameter, and the first logical path's strategy takes
 /// it with its registration. A connection that issues no other connection
 /// ID, with a zero-length one or without the first one's registration,
@@ -168,7 +174,12 @@ pub struct LocalConnectionIdIssuer<C: ConnectionIdIssuer> {
     first_registration: Option<C::Registration>,
     /// The connection ID of the preferred address, until the first logical
     /// path's strategy takes it.
-    preferred: Option<IssuedConnectionId<C::Registration>>,
+    preferred: Option<PreferredRegistration<C::Registration>>,
+}
+
+struct PreferredRegistration<R> {
+    addresses: PreferredAddressFamilies,
+    issued: Result<IssuedConnectionId<R>, ConnectionIdGenerationError>,
 }
 
 impl<C: ConnectionIdIssuer> LocalConnectionIdIssuer<C> {
@@ -199,6 +210,13 @@ impl<C: ConnectionIdIssuer> LocalConnectionIdIssuer<C> {
         }
     }
 
+    pub(super) fn issuer(&self) -> &C {
+        // The connection node took ownership during its own construction.
+        self.issuer
+            .as_ref()
+            .expect("the connection node owns the issuer")
+    }
+
     /// The issuer, to lend to an event of the local connection ID strategy.
     pub fn issuer_mut(&mut self) -> &mut C {
         // invariant: only what the connection was made with is left
@@ -218,7 +236,31 @@ impl<C: ConnectionIdIssuer> LocalConnectionIdIssuer<C> {
     /// The connection ID of the preferred address, the first time it is
     /// asked for; `None` afterwards, and without one.
     fn take_preferred(&mut self) -> Option<IssuedConnectionId<C::Registration>> {
-        self.preferred.take()
+        self.preferred.take()?.issued.ok()
+    }
+
+    /// Reserve the preferred address ID before the server commits to accepting
+    /// this connection. Subsequent calls return the original outcome.
+    ///
+    /// # Errors
+    ///
+    /// Returns the generation failure when the parameter cannot be supplied.
+    /// A best-effort server can still use the issuer and the handshake ID.
+    pub fn prepare_preferred_address(
+        &mut self,
+        addresses: PreferredAddressFamilies,
+    ) -> Result<(), ConnectionIdGenerationError> {
+        if self.preferred.is_none() {
+            let issued = self.issuer_mut().issue();
+            self.preferred = Some(PreferredRegistration { addresses, issued });
+        }
+        match &self.preferred {
+            Some(PreferredRegistration {
+                issued: Err(reason),
+                ..
+            }) => Err(*reason),
+            _ => Ok(()),
+        }
     }
 
     fn configure_preferred_address(
@@ -226,25 +268,33 @@ impl<C: ConnectionIdIssuer> LocalConnectionIdIssuer<C> {
         role: Role,
         first_local: FirstLocalConnectionId,
         slots: &mut TransportParameterSlots,
-    ) {
+    ) -> Result<(), ConnectionIdGenerationError> {
         let mut parameters = TransportParameters::<Bytes>::new();
         parameters.known = *slots;
         let slot = parameters.slot_mut::<PreferredAddress, _>();
-        let Some(preferred) = slot.as_mut() else {
-            return;
-        };
-        if role == Role::Server
-            && matches!(first_local, FirstLocalConnectionId::Issued { .. })
-            && self.first_registration.is_some()
-        {
-            let issued = self.issuer_mut().issue();
-            preferred.connection_id = issued.id;
-            preferred.stateless_reset_token = issued.token;
-            self.preferred = Some(issued);
-        } else {
-            *slot = None;
-        }
+        let requested = slot.take();
         *slots = parameters.known;
+        if role != Role::Server
+            || !matches!(first_local, FirstLocalConnectionId::Issued { .. })
+            || self.first_registration.is_none()
+        {
+            return Ok(());
+        }
+        // Direct driver users can supply the address through the parameter.
+        // The endpoint already requested its ID before returning the driver.
+        if let Some(requested) = requested {
+            self.prepare_preferred_address(requested.addresses)?;
+        }
+        if let Some(preferred) = &self.preferred {
+            let issued = preferred.issued.as_ref().map_err(|reason| *reason)?;
+            parameters.set(PreferredAddress {
+                addresses: preferred.addresses,
+                connection_id: issued.id,
+                stateless_reset_token: issued.token,
+            });
+            *slots = parameters.known;
+        }
+        Ok(())
     }
 }
 
@@ -336,18 +386,21 @@ impl<R> fmt::Debug for ConnectionResetTokenRegistry<R> {
     }
 }
 
-// ---- the logical path ----
+// ---- the path entry and its prepared logical path ----
 
-/// The connection IDs of a logical path: this side's, the destination
-/// connection ID strategy `D` and the local connection ID strategy `Lo`,
-/// with whether the destination strategy was told the peer's handshake
-/// connection ID and the local strategy the peer's limit and the
-/// confirmation.
-pub struct ConnectionIds<D, Lo> {
+/// The peer strategy on a path entry. The local long-header source ID
+/// is the fixed handshake ID, independent of the path's issuance on 1-RTT.
+pub struct ConnectionIds<D> {
     local: ConnectionId,
     destination: D,
-    local_strategy: Lo,
     handshake_known: bool,
+}
+
+/// Local issuance exists only while the logical path exists. Pre-reserving
+/// a peer ID does not construct this state or allocate a receive area.
+pub struct PathLocalIds<Lo, Target> {
+    delivery: delivery::Destination<Target>,
+    local_strategy: Lo,
     peer_limit_told: PeerLimitTold,
     confirmation_told: bool,
 }
@@ -365,18 +418,16 @@ enum PeerLimitTold {
     Known,
 }
 
-impl<D, Lo> fmt::Debug for ConnectionIds<D, Lo> {
+impl<D> fmt::Debug for ConnectionIds<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConnectionIds")
             .field("local", &self.local)
             .field("handshake_known", &self.handshake_known)
-            .field("peer_limit_told", &self.peer_limit_told)
-            .field("confirmation_told", &self.confirmation_told)
             .finish_non_exhaustive()
     }
 }
 
-impl<D, Lo> ConnectionIds<D, Lo> {
+impl<D> ConnectionIds<D> {
     /// This side's connection ID: the Source Connection ID of the long
     /// headers it sends.
     pub fn local(&self) -> ConnectionId {
@@ -392,17 +443,6 @@ impl<D, Lo> ConnectionIds<D, Lo> {
     /// choose a datagram's connection ID with.
     pub fn destination_mut(&mut self) -> &mut D {
         &mut self.destination
-    }
-
-    /// The local connection ID strategy.
-    pub fn local_strategy(&self) -> &Lo {
-        &self.local_strategy
-    }
-
-    /// The local connection ID strategy, to tell it of an event or to
-    /// write its NEW_CONNECTION_ID frames with.
-    pub fn local_strategy_mut(&mut self) -> &mut Lo {
-        &mut self.local_strategy
     }
 
     /// The peer chose `id` for the handshake; only the first time counts
@@ -427,15 +467,31 @@ impl<D, Lo> ConnectionIds<D, Lo> {
     }
 }
 
-/// The connection IDs of a logical path of the choices `T`.
-pub type ConnectionIdsOf<T> = ConnectionIds<DestinationConnectionIdsOf<T>, LocalConnectionIdsOf<T>>;
+impl<Lo, Target> PathLocalIds<Lo, Target> {
+    /// The local connection ID strategy.
+    pub fn local_strategy(&self) -> &Lo {
+        &self.local_strategy
+    }
 
-fn path_connection_ids<T: Choices>(
-    mut destination: DestinationConnectionIdsOf<T>,
+    /// The local connection ID strategy, to tell it of an event or to
+    /// write its NEW_CONNECTION_ID frames with.
+    pub fn local_strategy_mut(&mut self) -> &mut Lo {
+        &mut self.local_strategy
+    }
+}
+
+/// Destination IDs and handshake facts for one path entry.
+pub type ConnectionIdsOf<T> = ConnectionIds<DestinationConnectionIdsOf<T>>;
+
+/// The local issuance state of a prepared logical path.
+pub type PathLocalIdsOf<T> =
+    PathLocalIds<LocalConnectionIdsOf<T>, <T as super::MakerChoices>::PathDelivery>;
+
+fn initial_local_ids<T: Choices>(
+    factory: &mut ConnectionIdFactoryOf<T>,
     first_local: FirstLocalConnectionId,
     issuer: &mut LocalConnectionIdIssuer<T::ConnectionIdIssuer>,
-    made_with: ConnectionId,
-) -> ConnectionIdsOf<T> {
+) -> PathLocalIdsOf<T> {
     let first_issued = match (first_local, issuer.take_first_registration()) {
         (FirstLocalConnectionId::Issued { id, reset_token }, Some(registration)) => {
             Some(IssuedConnectionId {
@@ -448,11 +504,31 @@ fn path_connection_ids<T: Choices>(
             None
         }
     };
-    let local_strategy = <LocalConnectionIdsOf<T> as LocalConnectionIdStrategy<
+    let start = match first_issued {
+        Some(first) => LocalConnectionIdStart::Initial {
+            first,
+            preferred: issuer.take_preferred(),
+        },
+        None => LocalConnectionIdStart::Disabled,
+    };
+    let local_strategy = LocalConnectionIdFactory::<
         LinkIdOf<T>,
         InstantOf<T>,
         LocalConnectionIdRegistrationOf<T>,
-    >>::new(first_issued, issuer.take_preferred());
+    >::create_local(factory, start);
+    PathLocalIds {
+        delivery: delivery::Destination::Initial,
+        local_strategy,
+        peer_limit_told: PeerLimitTold::NotYet,
+        confirmation_told: false,
+    }
+}
+
+fn initial_peer_ids<T: Choices>(
+    mut destination: DestinationConnectionIdsOf<T>,
+    local: ConnectionId,
+    made_with: ConnectionId,
+) -> ConnectionIdsOf<T> {
     if let Some(id) = <T::Side as Side>::initial_destination_connection_id(made_with) {
         DestinationConnectionIdStrategy::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>::on_handshake_connection_id(
             &mut destination,
@@ -460,12 +536,9 @@ fn path_connection_ids<T: Choices>(
         );
     }
     ConnectionIds {
-        local: first_local.id(),
+        local,
         destination,
-        local_strategy,
         handshake_known: false,
-        peer_limit_told: PeerLimitTold::NotYet,
-        confirmation_told: false,
     }
 }
 
@@ -475,7 +548,7 @@ fn path_handshake_connection_id<T: Choices>(
     id: ConnectionId,
 ) {
     peer.opened(id);
-    // The logical path is still being built. Other components see its IDs
+    // The path entry is still being built. Other components see its IDs
     // once the node starts.
     drop(ids.handshake_connection_id::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>(id));
 }

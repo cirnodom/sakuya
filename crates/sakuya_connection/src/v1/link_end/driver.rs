@@ -6,31 +6,45 @@ use std::sync::Arc;
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
     call::{CallFamily, CallKind, Composition, Declared, LoanHost, LoanNeeds, RootOf},
-    driver::child_key_step,
     need::{
-        At, Fire, Members, Mut, OwnAddress, OwnKey, Ref, RequestBox, Requests, SequentialNeeds,
-        Under,
+        At, Clock, EachChild, Fire, Members, Mut, OwnKey, Ref, Requests, SequentialNeeds, Under,
+        WakerOf,
     },
     request::NodeRequest,
     structure::KeyAddress,
 };
+use nitori_driver_timer::TimerTable;
 use nitori_hetero::{List, list_pat};
 use sakuya_link::Link;
+use sakuya_recovery_v1::rtt::{RttEstimate, RttEstimator};
 use sakuya_stream_v1::connection::CloseReason;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     error::ConnectionErrorsOf,
-    kind::{self, ConnectionPriority, ConnectionRequest, LogicalPathRequest},
+    kind::{self, ConnectionPriority, ConnectionRequest, LogicalPathRequest, PathEntryKey},
     role::LinkPathRole,
-    share::{LogicalPathKeys, PathKey},
+    share::LogicalPathKeys,
     start::PartStarts,
     v1::{
         Choices, CloseCauseOf,
         close::{CloseReasonRecord, LocalCloseCause},
+        common_choices::CommonSide,
         component_events::CloseReasonWritten,
         confirmation::HandshakeConfirmation,
+        connection_ids::receive_driver::retirement_pto,
+        idle::IdleTimeout,
         link::LinkClone,
+        path_availability::{
+            NoViablePathContext, PathLossReason,
+            driver::{PathAvailabilityOf, RemainingPaths, wait_for_path},
+        },
+        pto::driver::RecoveryThresholds,
+        recovery::{
+            PmtuOf, RttOf, driver::RecoveryRtt, pmtu_driver::RecoveryPmtu,
+            timeout_driver::RecoveryPeerLimits,
+        },
+        spaces::driver::PacketNumbers,
     },
 };
 
@@ -48,82 +62,12 @@ enum LinkEndAction {
     Close,
 }
 
-/// Fields used to choose the next request after a link ends.
-struct LinkEndScan<'a, T, P>
-where
-    T: Choices,
-    P: ConnectionErrorsOf + LogicalPathKeys + PartStarts<T, P> + 'static,
-{
-    link: LinkIdOf<T>,
-    first: Option<PathKey<P>>,
-    other_live: bool,
-    close_reason: &'a mut CloseReasonRecord<CloseCauseOf<T, P>>,
-    path_requests: RequestBox<'a, NodeRequest<Root<T, P>, Path<T, P>>>,
-}
-
-impl<T, P> LinkEndScan<'_, T, P>
-where
-    T: Choices,
-    P: ConnectionErrorsOf + LogicalPathKeys + PartStarts<T, P> + 'static,
-{
-    /// Selects the first path over the ended link in tree order.
-    fn from_paths<'a, 'p>(
-        link: LinkIdOf<T>,
-        paths: impl Iterator<
-            Item = (
-                &'p LinkIdOf<T>,
-                &'p KeyAddress<Root<T, P>, kind::LinkPath<T, P>>,
-            ),
-        >,
-        close_reason: &'a mut CloseReasonRecord<CloseCauseOf<T, P>>,
-        path_requests: RequestBox<'a, NodeRequest<Root<T, P>, Path<T, P>>>,
-    ) -> LinkEndScan<'a, T, P> {
-        let mut first = None;
-        let mut other_live = false;
-        for (over, address) in paths {
-            if over == &link {
-                first.get_or_insert_with(|| {
-                    child_key_step::<Root<T, P>, Path<T, P>, _>(address.route())
-                        .expect("a link path is below a logical path")
-                        .key
-                        .clone()
-                });
-            } else {
-                other_live = true;
-            }
-        }
-        LinkEndScan {
-            link,
-            first,
-            other_live,
-            close_reason,
-            path_requests,
-        }
-    }
-
-    /// Writes a first close reason or queues the end of the first matching path.
-    fn end_next(self, reason: &<T::Link as Link>::RecvError) -> LinkEndAction {
-        let Some(path) = self.first else {
-            return LinkEndAction::Finished;
-        };
-        if !self.other_live
-            && self
-                .close_reason
-                .record(CloseReason::Local(Arc::new(LocalCloseCause::LinkEnded(
-                    reason.clone(),
-                ))))
-                .is_some()
-        {
-            LinkEndAction::Close
-        } else {
-            let address = KeyAddress::<Root<T, P>, Root<T, P>>::child::<Path<T, P>, _>(path);
-            self.path_requests.push(NodeRequest::new(
-                address,
-                LogicalPathRequest::EndLinkPath(self.link),
-            ));
-            LinkEndAction::EndPath
-        }
-    }
+/// Release non-active users of a shared link first, so a decision about
+/// the last active path still has that path's RTT.
+struct EndTarget<K> {
+    key: K,
+    active: bool,
+    rtt: Option<RttEstimate>,
 }
 
 /// Follow the end of a logical link through short declared borrows.
@@ -140,15 +84,31 @@ where
     type Needs = SequentialNeeds<
         List![
             Ref<LinkClone<<T as ConnectionChoices>::Link>>,
+            OwnKey<LinkIdOf<T>>,
+            EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<
+                PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
+                    List![
+                        Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
+                        Under<LinkPathRole<InstantOf<T>>, List![
+                            Ref<RecoveryRtt<RttOf<T, P>>>, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
+                        ]>,
+                    ]
+                >
+            >>,
             List![
-                OwnKey<LinkIdOf<T>>,
-                Under<HandshakeConfirmation, List![
-                    Ref<LinkPathRole<InstantOf<T>>>,
-                    OwnKey<LinkIdOf<T>>,
-                    OwnAddress<KeyAddress<RootOf<Q>, kind::LinkPath<T, P>>>,
-                ]>,
                 Mut<CloseReasonRecord<CloseCauseOf<T, P>>>,
                 Requests<NodeRequest<RootOf<Q>, kind::LogicalPath<T, P>>>,
+                Under<HandshakeConfirmation, List![
+                    OwnKey<LinkIdOf<T>>,
+                    Ref<LinkClone<<T as ConnectionChoices>::Link>>,
+                ]>,
+                Ref<RecoveryThresholds>,
+                Ref<RecoveryPeerLimits>,
+                Ref<IdleTimeout<InstantOf<T>>>,
+                Mut<PathAvailabilityOf<T, P>>,
+                Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+                WakerOf<PathAvailabilityOf<T, P>>,
+                Clock<<T as ConnectionChoices>::Clock>,
             ],
             At<HandshakeConfirmation, Fire<CloseReasonWritten>>,
             Requests<NodeRequest<RootOf<Q>, RootOf<Q>>>,
@@ -178,17 +138,97 @@ where
     let ended = host.with(|mut view| view.needs().reborrow().next(|link| link.0.ended()).0);
     let reason = ended.await;
     while let Some(settle) = host.with(|mut view| {
-        let (action, next) = view.needs().reborrow().skip().next(
-            |list_pat![link, paths, close_reason, path_requests]| {
-                LinkEndScan::<T, P>::from_paths(
-                    link,
-                    paths
-                        .iter()
-                        .map(|(_, list_pat![_, over, address])| (over, address)),
-                    close_reason,
-                    path_requests,
-                )
-                .end_next(&reason)
+        let (link, next) = view.needs().reborrow().skip().next(|id| id);
+        let mut target: Option<EndTarget<_>> = None;
+        let mut shared = false;
+        let mut remaining = RemainingPaths::<T>::new();
+        let ((), next) = next.next(|mut paths| {
+            paths.for_each_mut(|_, mut children| {
+                children.for_each_mut(|_, mut links| {
+                    links.for_each_mut(|_, list_pat![entry, id, role, recovery]| {
+                        let measured = recovery.iter().next().map(|(_, fields)| fields);
+                        if id != link {
+                            remaining.observe::<P>(
+                                id,
+                                role,
+                                measured.map(|list_pat![_, pmtu]| *pmtu),
+                            );
+                            return;
+                        }
+                        let active = matches!(role, LinkPathRole::Active);
+                        shared |= target.is_some();
+                        if target
+                            .as_ref()
+                            .is_none_or(|previous| previous.active && !active)
+                        {
+                            target = Some(EndTarget {
+                                key: entry.0.clone(),
+                                active,
+                                rtt: measured.map(|list_pat![rtt, _]| rtt.0.estimate()),
+                            });
+                        }
+                    });
+                });
+            });
+        });
+        let (action, next) = next.next(
+            |list_pat![
+                close_reason,
+                path_requests,
+                entries,
+                thresholds,
+                peer,
+                idle,
+                state,
+                timers,
+                waker,
+                clock
+            ]| {
+                let Some(EndTarget { key, rtt, .. }) = target else {
+                    return LinkEndAction::Finished;
+                };
+                // A candidate still has a chance to validate. An active
+                // link below the minimum cannot keep the connection alive.
+                if !shared
+                    && !remaining.has_candidate
+                    && !close_reason.is_written()
+                    && !entries.iter().any(|(_, list_pat![id, transport])| {
+                        remaining.usable_on::<P>(id, &transport.0)
+                    })
+                {
+                    let pto = rtt
+                        .map(|rtt| retirement_pto(thresholds, peer, idle, core::iter::once(rtt)));
+                    let cause = || LocalCloseCause::LinkEnded(reason.clone());
+                    let wait = wait_for_path::<T, P>(
+                        state,
+                        NoViablePathContext {
+                            role: <T::Side as CommonSide>::ROLE,
+                            reason: PathLossReason::LinkEnded,
+                            now: clock.now(),
+                            path: &key,
+                            link: Some(&link),
+                            rtt,
+                            pto,
+                            has_candidate: remaining.has_candidate,
+                        },
+                        cause,
+                        |deadline| {
+                            timers.set(deadline, &waker, ConnectionPriority::Timer);
+                        },
+                    );
+                    if !wait
+                        && close_reason
+                            .record(CloseReason::Local(Arc::new(cause())))
+                            .is_some()
+                    {
+                        return LinkEndAction::Close;
+                    }
+                }
+                path_requests.push(NodeRequest::new(
+                    Path::<T, P>::at(key),
+                    LogicalPathRequest::EndLinkPath(link),
+                ));
+                LinkEndAction::EndPath
             },
         );
         match action {

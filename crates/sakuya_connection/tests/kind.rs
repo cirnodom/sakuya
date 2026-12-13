@@ -24,7 +24,7 @@ use nitori_driver::{
     driver::{Driver, OperateError},
     export_needs,
     id::Numbered,
-    need::{EachChild, Pos, Requests, View},
+    need::{EachChild, Mut, OwnKey, Pos, Ref, Requests, SequentialNeeds, Under, View},
     part,
     react::NodeEnding,
     request::NodeRequest,
@@ -52,6 +52,7 @@ use sakuya_connection::{
 };
 #[nitori_driver::reexport_declarations(Build, Component)]
 use sakuya_connection::{
+    kind::{LogicalPathAdmissions, PathEntryKey},
     role::LinkPathRole,
     v1::{
         confirmation::HandshakeConfirmation, ecn::LinkPathEcnState, link::LinkClone,
@@ -63,6 +64,9 @@ use sakuya_stream_sets::resets::Rfc9000StreamResets;
 
 #[path = "kind/request_delivery.rs"]
 mod request_delivery;
+
+#[path = "kind/reservations.rs"]
+mod reservations;
 
 // ---------------------------------------------------------------- the choices
 
@@ -216,10 +220,10 @@ fn to_conn(r: ConnectionRequest<Key, Id, TestLink, Duration>) -> Sent {
     Sent::Connection(NodeRequest::new(KeyAddress::here(), r))
 }
 fn to_path(k: u32, r: LogicalPathRequest<Id>) -> Sent {
-    Sent::LogicalPath(NodeRequest::new(KeyAddress::child::<Path, _>(key(k)), r))
+    Sent::LogicalPath(NodeRequest::new(Path::at(key(k)), r))
 }
 fn link_path_at(k: u32, link: &Id) -> KeyAddress<Conn, LinkPath> {
-    KeyAddress::below::<Path, _, _>(key(k), KeyAddress::child::<LinkPath, _>(link.clone()))
+    Path::below(key(k), KeyAddress::child::<LinkPath, _>(link.clone()))
 }
 fn to_link(k: u32, link: &Id, r: LinkPathRequest) -> Sent {
     Sent::LinkPath(NodeRequest::new(link_path_at(k, link), r))
@@ -388,8 +392,9 @@ part! {
     impl<L> Part<L> for BasePart {
         type Args = ();
         components [
-            kind::Connection<Choices, Parts>: [Logged<Conn>, HandshakeConfirmation],
+            kind::Connection<Choices, Parts>: [Logged<Conn>, HandshakeConfirmation, LogicalPathAdmissions<Parts>],
             LinkEntry<Choices, Parts>: [Logged<Entry>, EntryStartNote, LinkClone<<Choices as ConnectionChoices>::Link>],
+            kind::PathEntry<Choices, Parts>: [PathEntryKey<Parts>],
             LogicalPath<Choices, Parts>: [Logged<Path>],
             kind::LinkPath<Choices, Parts>: [
                 Logged<LinkPath>, PathStartNote, LinkPathRole<InstantOf<Choices>>,
@@ -410,7 +415,19 @@ part! {
 /// The key of a logical path is one number.
 pub struct NumberedLogicalPath;
 
+/// Model an expired reservation with the last key.
+#[derive(Default)]
+pub struct NumberedAdmissions;
+
+impl sakuya_connection::share::PathAdmission<List![u32]> for NumberedAdmissions {
+    fn admit(&mut self, key: &List![u32]) -> bool {
+        let list_pat![number] = key;
+        *number != u32::MAX
+    }
+}
+
 impl LogicalPathSpec for NumberedLogicalPath {
+    type Admission = NumberedAdmissions;
     type Key = List![u32];
     type LinkPathIdentifier<Id: Clone + Eq + Debug + 'static> = (Self::Key, Id);
 
@@ -477,11 +494,11 @@ impl<
 
 pub struct NumberedOneRttProtectionSpec;
 
-impl OneRttProtectionSpec<List![u32]> for NumberedOneRttProtectionSpec {
-    type Key<
-        B: sakuya_packet_protection_v1::backend::CryptoBackend,
-        V: sakuya_packet_protection_v1::version::VersionProtection<B>,
-    > = NumberedOneRttKey<B, V>;
+impl<V> OneRttProtectionSpec<List![u32], V> for NumberedOneRttProtectionSpec {
+    type Key<B: sakuya_packet_protection_v1::backend::CryptoBackend>
+        = NumberedOneRttKey<B, V>
+    where
+        V: sakuya_packet_protection_v1::version::VersionProtection<B>;
 }
 
 pub struct BaseProtocol;
@@ -508,7 +525,8 @@ composition! {
         EstablishedView for Established under kind::Connection<Choices, Parts>;
         EntryView for LinkEntry<Choices, Parts> under kind::Connection<Choices, Parts>
             key LinkIdOf<Choices>;
-        PathView for LogicalPath<Choices, Parts> under kind::Connection<Choices, Parts> key PathKey<Parts>;
+        PathEntryView for kind::PathEntry<Choices, Parts> under kind::Connection<Choices, Parts> key PathKey<Parts>;
+        PathView for LogicalPath<Choices, Parts> under kind::PathEntry<Choices, Parts>;
         LinkPathView for kind::LinkPath<Choices, Parts> under LogicalPath<Choices, Parts>
             key LinkIdOf<Choices>;
         RecoveryView for Recovery under kind::LinkPath<Choices, Parts>;
@@ -533,9 +551,19 @@ composition! {
         [ListEntries] on [kind::Connection<Choices, Parts>]
             needs [EachChild<Logged<Conn>, Logged<Entry>, List![]>];
         [ListPaths] on [kind::Connection<Choices, Parts>]
-            needs [EachChild<Logged<Conn>, Logged<Path>, List![]>];
+            needs [EachChild<Logged<Conn>, PathEntryKey<Parts>, List![]>];
         [ListLinkPaths] on [LogicalPath<Choices, Parts>]
             needs [EachChild<Logged<Path>, Logged<LinkPath>, List![]>];
+        [CarrierBranches] on [kind::LinkPath<Choices, Parts>] needs [SequentialNeeds<List![
+            Under<HandshakeConfirmation, Mut<PathEntryKey<Parts>>>,
+            List![
+                OwnKey<LinkIdOf<Choices>>,
+                Ref<LinkPathRole<InstantOf<Choices>>>,
+                Under<HandshakeConfirmation, Mut<Logged<Path>>>,
+                Under<HandshakeConfirmation, Mut<LinkPathEcnState<Duration>>>,
+                Under<HandshakeConfirmation, Ref<LinkClone<<Choices as ConnectionChoices>::Link>>>,
+            ],
+        ]>];
     }
 }
 
@@ -586,7 +614,7 @@ fn paths(d: &mut Driver<Q>) -> Vec<u32> {
 /// The link paths of the logical path `k` as `(link, has a recovery
 /// layer)`, in order of the links.
 fn link_paths(d: &mut Driver<Q>, k: u32) -> Vec<(Id, bool)> {
-    let at = KeyAddress::<Conn, Conn>::child::<Path, _>(key(k));
+    let at = Path::at(key(k));
     let links = d
         .run_scoped::<Path, ListLinkPaths, _>(&at, |links| {
             links.keys().cloned().collect::<Vec<_>>()
@@ -596,7 +624,7 @@ fn link_paths(d: &mut Driver<Q>, k: u32) -> Vec<(Id, bool)> {
     let mut out = links
         .into_iter()
         .map(|id| {
-            let at = KeyAddress::<Conn, Conn>::below::<Path, _, _>(
+            let at = Path::below(
                 key(k),
                 KeyAddress::<Path, Path>::below::<LinkPath, _, _>(
                     id.clone(),

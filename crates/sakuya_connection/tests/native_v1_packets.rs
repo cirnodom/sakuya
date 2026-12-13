@@ -180,7 +180,7 @@ impl Server {
     }
 
     fn initial_space(&mut self) -> (bool, bool) {
-        let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+        let path = Path::at(SoleLogicalPath);
         self.driver
             .operate(&path, |view| {
                 let list_pat![numbers, sent] = view
@@ -196,7 +196,7 @@ impl Server {
     }
 
     fn recovery(&mut self) -> (usize, Option<Duration>, u32) {
-        let at = KeyAddress::<Root, Root>::below::<Path, _, _>(
+        let at = Path::below(
             SoleLogicalPath,
             KeyAddress::below::<LinkNode, _, _>(
                 self.link.clone(),

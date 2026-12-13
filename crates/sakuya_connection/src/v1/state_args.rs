@@ -10,7 +10,7 @@ use sakuya_wire_v1::header::V1;
 use super::{
     aead_usage::KeyUpdateThreshold,
     connection_ids::{
-        DestinationConnectionIdConfigOf, FirstLocalConnectionId, LocalConnectionIdIssuer,
+        ConnectionIdFactoryConfigOf, FirstLocalConnectionId, LocalConnectionIdIssuer,
     },
     crypto::{CryptoReceiveCapacities, CryptoReceiver},
     keys::InitialKeys,
@@ -38,9 +38,8 @@ pub struct StateConnectionArgs<T: StateChoices, L: LogicalPathKeys> {
     /// How much CRYPTO data each encryption level holds past what the
     /// handshake engine has read, for this side's role.
     pub crypto_receive: CryptoReceiveCapacities,
-    /// The configuration each logical path's destination connection ID
-    /// strategy is made from.
-    pub destination_connection_ids: DestinationConnectionIdConfigOf<T>,
+    /// Settings for the connection's factory of local and destination ID strategies.
+    pub connection_id_factory: ConnectionIdFactoryConfigOf<T>,
     /// What registers the reset tokens of the peer's connection IDs, as the
     /// endpoint shares it with the router that detects stateless resets.
     pub reset_token_registry: T::ResetTokenRegistry,
@@ -68,7 +67,7 @@ pub struct StateConnectionConfig<T: StateChoices, L: LogicalPathKeys> {
     /// How much CRYPTO data each encryption level holds.
     pub crypto_receive: CryptoReceiveCapacities,
     /// The configuration of each logical path's destination ID strategy.
-    pub destination_connection_ids: DestinationConnectionIdConfigOf<T>,
+    pub connection_id_factory: ConnectionIdFactoryConfigOf<T>,
     /// The peer reset token registry shared with the router.
     pub reset_token_registry: T::ResetTokenRegistry,
     /// The first local connection ID and its stateless reset token, if any.

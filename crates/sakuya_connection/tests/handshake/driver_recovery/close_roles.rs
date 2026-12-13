@@ -47,7 +47,7 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
     let active = link();
     let candidate = link();
     let address = |link: &TestLinkId| {
-        KeyAddress::<Root, Root>::below::<Path, _, _>(
+        Path::below(
             SoleLogicalPath,
             KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
         )
@@ -98,7 +98,7 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
 
     type Layer = Established<RecordingChoices, ProtocolParts>;
     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
-    let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let recovery = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
             active,

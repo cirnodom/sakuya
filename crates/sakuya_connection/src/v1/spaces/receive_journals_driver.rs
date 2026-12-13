@@ -14,10 +14,10 @@ use sakuya_recovery_v1::{
 
 use crate::{
     clock::InstantOf,
-    kind,
+    kind::{self, PathEntryKey},
     part::DriverPart,
     protocol::{InitialKeysOf, ProtocolList, VersionOf},
-    share::LogicalPathKeys,
+    share::{InitialLogicalPathKey, LogicalPathKeys},
     start::{ConnectionStartOf, PartStarts},
     v1::{
         Choices, DriverConnectionArgs, Part,
@@ -89,6 +89,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
+        Ref<PathEntryKey<P>>,
         Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
         Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
         Mut<FirstFlightStart<T, VersionOf<P>>>
@@ -98,19 +99,29 @@ where
         _: &mut (),
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        ::nitori_driver::nitori_hetero::list_pat![initial, handshake, first_flight]: View<
+        ::nitori_driver::nitori_hetero::list_pat![key, initial, handshake, first_flight]: View<
             '_,
             Self::BuildNeeds,
             I,
         >,
     ) -> Self {
-        let mut read = first_flight.take_initial_journals();
-        Self(live_spaces(initial, handshake, |space| match space {
-            PacketNumberSpaceKind::Initial => read.take().unwrap_or_default(),
-            PacketNumberSpaceKind::Handshake | PacketNumberSpaceKind::ApplicationData => {
-                ReceiveJournals::new()
-            }
-        }))
+        let is_initial_path = key.0 == P::initial_key();
+        let mut read = if is_initial_path {
+            first_flight.take_initial_journals()
+        } else {
+            None
+        };
+        Self(live_spaces(
+            is_initial_path,
+            initial,
+            handshake,
+            |space| match space {
+                PacketNumberSpaceKind::Initial => read.take().unwrap_or_default(),
+                PacketNumberSpaceKind::Handshake | PacketNumberSpaceKind::ApplicationData => {
+                    ReceiveJournals::new()
+                }
+            },
+        ))
     }
 }
 

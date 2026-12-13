@@ -8,8 +8,7 @@ use crate::{
     connection_id::datagram::DatagramConnectionId,
     send_strategy::{DatagramLimits, LeadingContent, PacketOverheads, PlannedPacketKind},
     v1::{
-        DestinationConnectionIdsOf,
-        connection_ids::{ConnectionIdsOf, ResetTokenRegistrarOf},
+        DestinationConnectionIdsOf, connection_ids::ResetTokenRegistrarOf,
         state_choices::StateChoices,
     },
 };
@@ -30,7 +29,7 @@ pub(super) struct DatagramStart<T: StateChoices> {
 }
 
 pub(super) fn choose_datagram_start<T: StateChoices, Id>(
-    ids: &ConnectionIdsOf<T>,
+    destination: &DestinationConnectionIdsOf<T>,
     link: &LinkIdOf<T>,
     limits: DatagramLimits,
     overheads: PacketOverheads,
@@ -55,7 +54,7 @@ pub(super) fn choose_datagram_start<T: StateChoices, Id>(
     let padded = leading.packet == PlannedPacketKind::Initial
         && (overheads.expands_every_initial || leading.class == FlightClass::InFlight);
     let capacity = pmtu_probe.unwrap_or_else(|| limits.capacity_for(leading.class));
-    let chosen = Chosen::<T>::choose_first(ids.destination(), link, |offered| {
+    let chosen = Chosen::<T>::choose_first(destination, link, |offered| {
         let overhead = leading_overhead + offered.id.len().saturating_sub(shortest);
         (!padded || in_flight_room >= MIN_DATAGRAM_SIZE)
             && capacity >= overhead + leading.min.as_last

@@ -164,11 +164,7 @@ fn a_probe_timeout_reports_recovery_metrics_without_an_ack() {
         ServerFirstFlight::Datagrams,
         1,
         |client, outer, _, link, _, _, _, _| {
-            let recovery = KeyAddress::<ClientRoot, ClientRoot>::below::<
-                LogicalPath<ClientChoices, Parts>,
-                _,
-                _,
-            >(
+            let recovery = LogicalPath::<ClientChoices, Parts>::below(
                 SoleLogicalPath,
                 KeyAddress::below::<LinkPath<ClientChoices, Parts>, _, _>(
                     link.clone(),

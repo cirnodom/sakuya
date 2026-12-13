@@ -168,7 +168,7 @@ impl Client {
     }
 
     fn recovery(&self) -> KeyAddress<Root, RecoveryNode> {
-        KeyAddress::<Root, Root>::below::<Path, _, _>(
+        Path::below(
             SoleLogicalPath,
             KeyAddress::below::<LinkNode, _, _>(
                 self.link.clone(),
@@ -179,7 +179,7 @@ impl Client {
 
     fn record(&mut self, space: PacketNumberSpaceKind, sent_at: Duration) -> PacketNumber {
         advance_to(sent_at);
-        let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+        let path = Path::at(SoleLogicalPath);
         let number = self
             .driver
             .operate(&path, |mut view| {
@@ -251,7 +251,7 @@ impl Client {
     }
 
     fn probe_pending(&mut self, space: PacketNumberSpaceKind) -> bool {
-        let link = KeyAddress::<Root, Root>::below::<Path, _, _>(
+        let link = Path::below(
             SoleLogicalPath,
             KeyAddress::child::<LinkNode, _>(self.link.clone()),
         );
@@ -278,9 +278,10 @@ impl Client {
 
     fn assert_handshake_space_retired(&mut self) {
         self.driver
-            .operate(&KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath), |view| {
+            .operate(&Path::at(SoleLogicalPath), |view| {
                 let list_pat![numbers, sent] = view
-                    .into_fields::<List![PacketNumbers, PathSendJournalsOf<ClientChoices, Parts>]>();
+                    .into_fields::<List![PacketNumbers, PathSendJournalsOf<ClientChoices, Parts>]>(
+                    );
                 assert!(numbers.0.handshake.is_none());
                 assert!(sent.journals_mut().handshake.is_none());
             })
@@ -295,26 +296,23 @@ impl Client {
         sent_at: Duration,
     ) {
         self.driver
-            .operate(
-                &KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath),
-                |mut view| {
-                    let sent =
-                        ViewField::<PathSendJournalsOf<ClientChoices, Parts>>::field_mut(&mut view);
-                    let records: Vec<_> = sent
-                        .journals_mut()
-                        .application_data
-                        .take_acknowledged(&(first..=last))
-                        .map(|record| (record.number, record.state, record.content_handed_back))
-                        .collect();
-                    assert_eq!(
-                        records,
-                        [
-                            (first, SentPacketState::Sent(sent_at), true),
-                            (last, SentPacketState::Sent(sent_at), true),
-                        ],
-                    );
-                },
-            )
+            .operate(&Path::at(SoleLogicalPath), |mut view| {
+                let sent =
+                    ViewField::<PathSendJournalsOf<ClientChoices, Parts>>::field_mut(&mut view);
+                let records: Vec<_> = sent
+                    .journals_mut()
+                    .application_data
+                    .take_acknowledged(&(first..=last))
+                    .map(|record| (record.number, record.state, record.content_handed_back))
+                    .collect();
+                assert_eq!(
+                    records,
+                    [
+                        (first, SentPacketState::Sent(sent_at), true),
+                        (last, SentPacketState::Sent(sent_at), true),
+                    ],
+                );
+            })
             .unwrap()
             .unwrap();
     }

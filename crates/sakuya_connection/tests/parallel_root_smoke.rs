@@ -198,12 +198,7 @@ macro_rules! send_choices {
 
         impl StateHostChoices<$name> for $name {
             type CryptoSendBuffer = OffsetMapCryptoSendBuffer;
-            type DestinationConnectionIds =
-                sakuya_connection::connection_id::sequence_map::SequenceMapDestinationConnectionIdStrategy<
-                    sakuya_connection::clock::LinkIdOf<Self>,
-                    sakuya_connection::v1::connection_ids::ResetTokenRegistrarOf<Self>,
-                >;
-            type LocalConnectionIds = common::TestLocalConnectionIds;
+            type ConnectionIdFactory = common::TestConnectionIdFactory;
             type MigrationPolicy = common::TestMigrationPolicy;
         }
     };

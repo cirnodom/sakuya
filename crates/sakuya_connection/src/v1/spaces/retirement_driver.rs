@@ -1,5 +1,6 @@
 //! Retire discarded packet number spaces in the connection driver.
 
+use crate::kind::PathEntryKey;
 use core::marker::PhantomData;
 
 use nitori_driver::{
@@ -103,7 +104,7 @@ macro_rules! retire_discarded_space {
                         Ref<$key_ty>,
                         Ref<RecoveryPeerLimits>,
                     ],
-                    EachChild<HandshakeConfirmation, PacketNumbers, Fire<RetirePathSpace>>,
+                    EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<PathEntryKey<P>, PacketNumbers, Fire<RetirePathSpace>>>,
                 ],
             >;
 
@@ -114,8 +115,10 @@ macro_rules! retire_discarded_space {
                     });
                 if let Some(peer) = peer {
                     steps.next(|mut paths| {
-                        paths.for_each_mut(|_, mut firing| {
-                            firing.fire((RetiringSpace::$space, peer));
+                        paths.for_each_mut(|_, mut children| {
+                            children.for_each_mut(|_, mut firing| {
+                                firing.fire((RetiringSpace::$space, peer));
+                            });
                         })
                     });
                 }

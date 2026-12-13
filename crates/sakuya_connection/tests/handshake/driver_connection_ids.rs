@@ -20,7 +20,6 @@ use sakuya_wire_v1::{
 };
 
 type ProtocolParts = sakuya_wire::parts::List![v1::Part];
-type ServerRoot = Connection<ServerChoices, ProtocolParts>;
 type ServerPath = LogicalPath<ServerChoices, ProtocolParts>;
 pub type ClientDriver = sakuya_v1_test_client::Composition<ClientChoices>;
 #[allow(
@@ -89,7 +88,7 @@ fn a_server_prepares_its_preferred_address_with_a_new_registered_id() {
                 assert_eq!(*advertised, expected, "{first:?}, {registration:?}");
 
                 // The issuer kept at the root was advanced exactly when it issued the ID.
-                let next = issuer.issuer_mut().issue();
+                let next = issuer.issuer_mut().issue().unwrap();
                 let index = 1 + u8::from(expects_preferred);
                 assert_eq!(next.id.as_bytes(), &[0xc0 + index; 8]);
                 assert_eq!(next.token, StatelessResetToken::new([0xd0 + index; 16]));
@@ -107,13 +106,18 @@ fn a_server_prepares_its_preferred_address_with_a_new_registered_id() {
             })
             .unwrap()
             .unwrap();
-        let path = KeyAddress::<ServerRoot, ServerRoot>::child::<ServerPath, _>(SoleLogicalPath);
+        let path = ServerPath::at(SoleLogicalPath);
         driver
             .operate(&path, |view| {
                 let ids =
                     ViewField::<v1::connection_ids::ConnectionIdsOf<ServerChoices>>::field(&view);
                 assert_eq!(ids.local(), first.id());
-                let actual: Vec<_> = ids.local_strategy().inner().active().collect();
+                let actual: Vec<_> =
+                    ViewField::<v1::connection_ids::PathLocalIdsOf<ServerChoices>>::field(&view)
+                        .local_strategy()
+                        .inner()
+                        .active()
+                        .collect();
                 if expects_preferred {
                     assert_eq!(
                         actual,
@@ -166,7 +170,10 @@ fn a_client_omits_a_configured_preferred_address() {
                     )
                     .is_none()
                 );
-                assert_eq!(issuer.issuer_mut().issue().id.as_bytes(), &[0xc1; 8]);
+                assert_eq!(
+                    issuer.issuer_mut().issue().unwrap().id.as_bytes(),
+                    &[0xc1; 8],
+                );
             },
         )
         .unwrap()

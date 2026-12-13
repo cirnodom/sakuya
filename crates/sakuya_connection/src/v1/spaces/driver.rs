@@ -11,10 +11,10 @@ use sakuya_recovery_v1::packet_number_space::{
 };
 
 use crate::{
-    kind,
+    kind::{self, PathEntryKey},
     part::DriverPart,
     protocol::{InitialKeysOf, ProtocolList, VersionOf},
-    share::LogicalPathKeys,
+    share::{InitialLogicalPathKey, LogicalPathKeys},
     v1::{
         Choices, DriverConnectionArgs, Part,
         keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore},
@@ -26,8 +26,9 @@ use crate::{
 #[derive(Numbered)]
 pub struct PacketNumbers(pub PacketNumberSpaces<PacketNumberSpaceState>);
 
-/// A value for each space whose keys have not been discarded.
+/// Application data on every path, with live handshake spaces on the initial path.
 pub(in crate::v1) fn live_spaces<B, V, IK, S>(
+    is_initial_path: bool,
     initial: &IK,
     handshake: &HandshakeKeys<B, V>,
     mut make: impl FnMut(PacketNumberSpaceKind) -> S,
@@ -37,11 +38,12 @@ where
     V: VersionProtection<B>,
     IK: InitialKeyStore<B, V>,
 {
-    let initial_live = initial.send_keys().is_some() || initial.has_receive_keys();
+    let initial_live =
+        is_initial_path && (initial.send_keys().is_some() || initial.has_receive_keys());
+    let handshake_live = is_initial_path && !matches!(handshake, HandshakeKeys::Discarded);
     PacketNumberSpaces {
         initial: initial_live.then(|| make(PacketNumberSpaceKind::Initial)),
-        handshake: (!matches!(handshake, HandshakeKeys::Discarded))
-            .then(|| make(PacketNumberSpaceKind::Handshake)),
+        handshake: handshake_live.then(|| make(PacketNumberSpaceKind::Handshake)),
         application_data: make(PacketNumberSpaceKind::ApplicationData),
     }
 }
@@ -58,6 +60,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
+        Ref<PathEntryKey<P>>,
         Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
         Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>
     ];
@@ -66,15 +69,18 @@ where
         _: &mut (),
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        ::nitori_driver::nitori_hetero::list_pat![initial, handshake]: View<
+        ::nitori_driver::nitori_hetero::list_pat![key, initial, handshake]: View<
             '_,
             Self::BuildNeeds,
             I,
         >,
     ) -> Self {
-        Self(live_spaces(initial, handshake, |_| {
-            PacketNumberSpaceState::new()
-        }))
+        Self(live_spaces(
+            key.0 == P::initial_key(),
+            initial,
+            handshake,
+            |_| PacketNumberSpaceState::new(),
+        ))
     }
 }
 

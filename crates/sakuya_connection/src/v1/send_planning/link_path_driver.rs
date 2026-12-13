@@ -1,5 +1,6 @@
 //! Create and end a planner with its link path in the driver.
 
+use crate::kind::PathEntryKey;
 use core::{
     marker::PhantomData,
     task::{Context, Poll},
@@ -130,7 +131,7 @@ fn publish_contents<T: Choices, P>(
     planner.observe_contents::<SendTypes<T, P>>(content, role, limits.as_ref(), overheads.as_ref());
 }
 
-type LinkContentsSteps<I> = <<<I as Pos>::Inner as Pos>::Inner as Pos>::Inner;
+type LinkContentsSteps<I> = <<<<I as Pos>::Inner as Pos>::Inner as Pos>::Inner as Pos>::Inner;
 type GatherContentsPosition<I> = <<<LinkContentsSteps<I> as Pos>::Tail as Pos>::Head as Pos>::Inner;
 type ContentObservationTypes<T, P, Q, Gather> = fn() -> (T, P, Q, Gather);
 
@@ -145,7 +146,7 @@ impl<T, P, Q: 'static, Gather> Reaction<CryptoOutputChanged>
     for ObserveDescendantContentsWithNeeds<T, P, Q, Gather>
 where
     T: Choices,
-    P: SendIntentsOf + 'static,
+    P: LogicalPathKeys + SendIntentsOf + 'static,
     SendTypes<T, P>: HostSendStrategyTypes + SendStrategyTypes<SendIntents = P::SendIntents>,
     <SendTypes<T, P> as SendStrategyTypes>::FrameSourceId: PartialEq,
     DriverLinkPathPlannerOf<T, P>: 'static,
@@ -154,22 +155,30 @@ where
 {
     type Needs = EachChild<
         HandshakeConfirmation,
-        KeyPhaseNumbers,
+        PathEntryKey<P>,
         EachChild<
+            PathEntryKey<P>,
             KeyPhaseNumbers,
-            LinkPathRole<InstantOf<T>>,
-            SequentialNeeds<List![Mut<DriverLinkPathPlannerOf<T, P>>, Cap<Gather>,]>,
+            EachChild<
+                KeyPhaseNumbers,
+                LinkPathRole<InstantOf<T>>,
+                SequentialNeeds<List![Mut<DriverLinkPathPlannerOf<T, P>>, Cap<Gather>,]>,
+            >,
         >,
     >;
 
     fn run<I: Pos>(mut paths: View<'_, Self::Needs, I>, _: ()) {
-        paths.for_each_mut(|_, mut links| {
-            links.for_each_mut(|_, mut steps| {
-                let (content, gather) = steps.reborrow().next(take_contents::<T, P>);
-                let Some(mut content) = content else { return };
-                gather.next(|loan| Gather::gather::<GatherContentsPosition<I>>(loan, &mut content));
-                steps.next(|planner| publish_contents::<T, P>(planner, content));
-            });
+        paths.for_each_mut(|_, mut children| {
+            children.for_each_mut(|_, mut links| {
+                links.for_each_mut(|_, mut steps| {
+                    let (content, gather) = steps.reborrow().next(take_contents::<T, P>);
+                    let Some(mut content) = content else { return };
+                    gather.next(|loan| {
+                        Gather::gather::<GatherContentsPosition<I>>(loan, &mut content)
+                    });
+                    steps.next(|planner| publish_contents::<T, P>(planner, content));
+                });
+            })
         });
     }
 }
@@ -245,6 +254,32 @@ where
     LinkPathSendPlannerOf<T, P>: Observe<DatagramLimits> + Observe<PacketOverheads>,
     Q: DriverContentPlans<Intents<T, P>>,
 {
+    poll_with_contents::<T, P>(
+        planner,
+        core,
+        publisher,
+        |content| Q::Branches::each(&mut contents, content),
+        limits,
+        overheads,
+        cx,
+    )
+}
+
+/// Gather from the live loan just before planning each datagram.
+pub(in crate::v1) fn poll_with_contents<'a, T, P>(
+    planner: &'a mut DriverLinkPathPlannerOf<T, P>,
+    core: &'a mut Core<T, P>,
+    publisher: &mut SendStrategyPublisher<PublisherOf<T, P>>,
+    gather: impl FnOnce(&mut DriverContent<Intents<T, P>>),
+    limits: DatagramLimits,
+    overheads: PacketOverheads,
+    cx: &mut Context<'_>,
+) -> Poll<PlannedDatagram<DatagramPlanOf<'a, T, P>>>
+where
+    T: Choices,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    LinkPathSendPlannerOf<T, P>: Observe<DatagramLimits> + Observe<PacketOverheads>,
+{
     let Some(planner) = planner.0.as_mut() else {
         return Poll::Pending;
     };
@@ -255,7 +290,7 @@ where
     planner.observe_conditions(limits, overheads);
     let (planner, content) = planner.planner_and_driver_content();
     let _ = planner.intents_changed(publisher.publisher_mut());
-    Q::Branches::each(&mut contents, content);
+    gather(content);
     planner.poll_plan(core, publisher.publisher_mut(), content, cx)
 }
 
@@ -267,7 +302,7 @@ pub struct NotifySendIntents<T, P>(PhantomData<fn() -> (T, P)>);
 impl<T, P> Reaction<SendIntentsChanged> for NotifySendIntents<T, P>
 where
     T: Choices,
-    P: 'static,
+    P: LogicalPathKeys + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     LinkPathSendPlannerOf<T, P>: 'static,
     PublisherOf<T, P>: 'static,
@@ -275,24 +310,30 @@ where
 {
     type Needs = EachChild<
         HandshakeConfirmation,
-        PacketNumbers,
+        PathEntryKey<P>,
         EachChild<
+            PathEntryKey<P>,
             PacketNumbers,
-            LinkPathRole<InstantOf<T>>,
-            List![
-                Mut<DriverLinkPathPlannerOf<T, P>>,
-                Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
-            ],
+            EachChild<
+                PacketNumbers,
+                LinkPathRole<InstantOf<T>>,
+                List![
+                    Mut<DriverLinkPathPlannerOf<T, P>>,
+                    Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+                ],
+            >,
         >,
     >;
 
     fn run<I: Pos>(mut paths: View<'_, Self::Needs, I>, _: ()) {
-        paths.for_each_mut(|_, mut links| {
-            links.for_each_mut(
-                |_, ::nitori_driver::nitori_hetero::list_pat![planner, publisher]| {
-                    notify_intents_changed::<T, P>(planner, publisher);
-                },
-            );
+        paths.for_each_mut(|_, mut children| {
+            children.for_each_mut(|_, mut links| {
+                links.for_each_mut(
+                    |_, ::nitori_driver::nitori_hetero::list_pat![planner, publisher]| {
+                        notify_intents_changed::<T, P>(planner, publisher);
+                    },
+                );
+            })
         });
     }
 }

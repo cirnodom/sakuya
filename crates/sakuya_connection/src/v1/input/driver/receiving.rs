@@ -303,7 +303,6 @@ where
         }
         DatagramCut::Skipped => Next::Wire,
         DatagramCut::End => {
-            phases.validate_after_handshake(&over);
             // A close packet is sealed only on a link path that was already
             // closing when this lend began, so a path seen open has nothing
             // to count.
@@ -358,6 +357,12 @@ where
         ReceiveProgress::Next => Next::Wire,
         ReceiveProgress::Stop => Next::Stop,
         ReceiveProgress::Processed { may_move_peer } => {
+            // Only the link carrying a successfully processed Handshake
+            // packet gains this proof of address ownership (RFC 9000 §8.1).
+            // The connection's Initial keys stay discarded on later paths.
+            if *level == EncryptionLevel::Handshake {
+                phases.validate_after_handshake(over);
+            }
             if phases.apply_processed(over, *destination, may_move_peer, *at) {
                 Next::SettleThenValidate
             } else {

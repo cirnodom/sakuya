@@ -27,7 +27,7 @@ use super::{
     ClientChoices, Parts,
     common::{self, ms},
     fixtures::{poll_now, ready},
-    loopback::{ClientRoot, Options, Run, handshake},
+    loopback::{Options, Run, handshake},
     stream_io::{exchange_measurement, read_now},
 };
 
@@ -42,7 +42,7 @@ fn set_role(run: &Run, role: LinkPathRole<Duration>) {
     type Path = LogicalPath<ClientChoices, Parts>;
     type Link = LinkPath<ClientChoices, Parts>;
 
-    let at = KeyAddress::<ClientRoot, ClientRoot>::below::<Path, _, _>(
+    let at = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<Link, _>(run.client_link.clone()),
     );

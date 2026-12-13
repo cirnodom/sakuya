@@ -150,8 +150,20 @@ pub fn has_viable_path<T: Choices, P: LogicalPathKeys>(
     recoveries: &SendPmtuRows<'_, T, P>,
     entries: &KeyedView<'_, LinkIdOf<T>, &LinkClone<T::Link>>,
 ) -> bool {
+    links
+        .iter()
+        .any(|(_, role)| matches!(role, LinkPathRole::Candidate))
+        || has_usable_active_path::<T, P>(links, recoveries, entries)
+}
+
+/// A candidate may keep the connection alive but cannot yet cancel a
+/// deadline that requires a usable active path.
+pub(super) fn has_usable_active_path<T: Choices, P: LogicalPathKeys>(
+    links: &KeyedView<'_, SendPathKey<T, P>, &LinkPathRole<InstantOf<T>>>,
+    recoveries: &SendPmtuRows<'_, T, P>,
+    entries: &KeyedView<'_, LinkIdOf<T>, &LinkClone<T::Link>>,
+) -> bool {
     links.iter().any(|(key, role)| match role {
-        LinkPathRole::Candidate => true,
         LinkPathRole::Active => {
             let list_pat![_, over] = key;
             let Some(link) = entries.get(over) else {

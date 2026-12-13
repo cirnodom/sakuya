@@ -1,5 +1,7 @@
 //! Reborrow each link during migration and validation.
 
+use crate::kind::PathEntryKey;
+use crate::v1::connection_ids::PathLocalIdsOf;
 use core::marker::PhantomData;
 
 use nitori_driver::{
@@ -116,13 +118,13 @@ crate::v1::input::driver::__v1_branch_tree! {
             SequentialNeeds<List![OwnKey<LinkIdOf<T>>, Fire<PathChallengePendingChanged>]>,
         >];
         used_id => [List![
-            Mut<ConnectionIdsOf<T>>,
+            Mut<PathLocalIdsOf<T>>,
             Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
         ]];
         id_deadlines => [Defer<ConnectionIdDeadlinesChanged>];
         local_ids => [Fire<LocalConnectionIdsChanged>];
         requests => [List![
-            OwnKey<PathKey<P>>,
+            nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::LinkPath<T, P>>>,
         ]];

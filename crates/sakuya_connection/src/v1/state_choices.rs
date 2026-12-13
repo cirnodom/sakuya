@@ -27,15 +27,16 @@ use super::{
     keys::{DirectionKeys, ZeroRttReceiveKeys, ZeroRttReceiving, ZeroRttSending},
     migration,
     new_token::{NewTokenIntent, NewTokenSource, NewTokenSummary, NoNewTokens},
-    send,
     stateless_reset::StatelessResetSignal,
 };
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     component_event::Happened,
     connection_id::{
-        DestinationConnectionIdStrategy,
-        local::{LocalConnectionIdStrategy, NewConnectionIdSummary},
+        factory::{
+            ConnectionIdFactory, DestinationConnectionIdFactory, LocalConnectionIdFactory,
+            SequenceMapConnectionIdFactory,
+        },
         reset_token::ResetTokenRegistry,
     },
     frame_source::FrameSource,
@@ -120,32 +121,16 @@ pub trait StateHostChoices<T: StateMakerChoices + ?Sized>: 'static {
     type SendJournals<S: 'static, P: Clone + Eq + Debug + 'static>: SendJournals<S, InstantOf<T>, P>
         + Default
         + 'static = sakuya_recovery_v1::send_journals::DequeSendJournals<InstantOf<T>, S, P>;
-    /// What decides which of the peer's connection IDs this side sends
-    /// with, one for each logical path; it registers reset tokens through
-    /// the registrars of the maker's
-    /// [`ResetTokenRegistry`](StateMakerChoices::ResetTokenRegistry), and
-    /// writes the RETIRE_CONNECTION_ID frames that retire the peer's
-    /// connection IDs.
-    // defaults: 5b
-    type DestinationConnectionIds: DestinationConnectionIdStrategy<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>
-        + for<'a> FrameSource<Item<'a> = u64, Summary = send::RetireConnectionIdSummary>
-        + 'static = crate::connection_id::sequence_map::SequenceMapDestinationConnectionIdStrategy<
-        LinkIdOf<T>,
-        ResetTokenRegistrarOf<T>,
-    >;
-    /// What decides how many of this side's connection IDs the peer holds
-    /// and when they are issued and dropped, one for each logical path; it
-    /// issues them with the maker's
-    /// [`ConnectionIdIssuer`](StateMakerChoices::ConnectionIdIssuer), keeps
-    /// their registrations, and writes the NEW_CONNECTION_ID frames that
-    /// disclose them.
-    // defaults: 5b
-    type LocalConnectionIds: LocalConnectionIdStrategy<LinkIdOf<T>, InstantOf<T>, LocalConnectionIdRegistrationOf<T>>
-        + for<'a> FrameSource<Item<'a> = u64, Summary = NewConnectionIdSummary>
-        + 'static = crate::connection_id::local::SequenceMapLocalConnectionIdStrategy<
-        LocalConnectionIdRegistrationOf<T>,
-        InstantOf<T>,
-    >;
+    /// One factory per connection creates the two strategies of every logical path.
+    type ConnectionIdFactory: ConnectionIdFactory
+        + DestinationConnectionIdFactory<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>
+        + LocalConnectionIdFactory<LinkIdOf<T>, InstantOf<T>, LocalConnectionIdRegistrationOf<T>> =
+        SequenceMapConnectionIdFactory;
+    /// Select a connection-wide policy for loss of the last usable path.
+    /// Mandatory closes and idle timeout take precedence over it.
+    type NoViablePathPolicy<K: crate::layer::LogicalPathKey>:
+        super::path_availability::NoViablePathPolicy<K, LinkIdOf<T>, InstantOf<T>>
+        + Default + 'static = super::path_availability::CloseWithoutPath;
     /// What decides the choices of connection migration that RFC 9000
     /// leaves to the endpoint, one for each logical path: which packets from
     /// a new logical link build a link path, when the active link path
@@ -166,11 +151,21 @@ pub type CryptoReceiveBufferOf<T> = <StateHostOf<T> as StateHostChoices<T>>::Cry
 pub type CryptoSendBufferOf<T> = <StateHostOf<T> as StateHostChoices<T>>::CryptoSendBuffer;
 /// The ACK obligation of the choices `T`.
 pub type AckObligationOf<T> = <StateHostOf<T> as StateHostChoices<T>>::AckObligation;
-/// The destination connection ID strategy of the choices `T`.
+/// The connection ID factory selected by the host.
+pub type ConnectionIdFactoryOf<T> = <StateHostOf<T> as StateHostChoices<T>>::ConnectionIdFactory;
+/// The destination strategy created by the connection's factory.
 pub type DestinationConnectionIdsOf<T> =
-    <StateHostOf<T> as StateHostChoices<T>>::DestinationConnectionIds;
-/// The local connection ID strategy of the choices `T`.
-pub type LocalConnectionIdsOf<T> = <StateHostOf<T> as StateHostChoices<T>>::LocalConnectionIds;
+    <ConnectionIdFactoryOf<T> as DestinationConnectionIdFactory<
+        LinkIdOf<T>,
+        InstantOf<T>,
+        ResetTokenRegistrarOf<T>,
+    >>::Destination;
+/// The local strategy created by the same factory.
+pub type LocalConnectionIdsOf<T> = <ConnectionIdFactoryOf<T> as LocalConnectionIdFactory<
+    LinkIdOf<T>,
+    InstantOf<T>,
+    LocalConnectionIdRegistrationOf<T>,
+>>::Local;
 /// The migration policy of the choices `T`.
 pub type MigrationPolicyOf<T> = <StateHostOf<T> as StateHostChoices<T>>::MigrationPolicy;
 

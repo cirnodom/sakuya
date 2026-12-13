@@ -132,7 +132,7 @@ crate::native_composition::native_composition! {
 macro_rules! learn_initial {
     ($driver:expr, $root:ty, $path:ty, $choices:ty, $views:ident, $link:expr, $sender:expr) => {{
         let root = KeyAddress::<$root, $root>::here();
-        let path = KeyAddress::<$root, $root>::child::<$path, _>(SoleLogicalPath);
+        let path = <$path>::at(SoleLogicalPath);
         $driver
             .operate(&root, |$views::RootView { requests, .. }| {
                 requests.push(NodeRequest::new(
@@ -288,7 +288,7 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
     let server_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
     let root = KeyAddress::<Server, Server>::here();
-    let path = KeyAddress::<Server, Server>::child::<ServerPath, _>(SoleLogicalPath);
+    let path = ServerPath::at(SoleLogicalPath);
     server
         .operate(&root, |server_views::RootView { requests, .. }| {
             requests.push(NodeRequest::new(
@@ -306,7 +306,7 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
         })
         .unwrap()
         .unwrap();
-    let server_link = KeyAddress::<Server, Server>::below::<ServerPath, _, _>(
+    let server_link = ServerPath::below(
         SoleLogicalPath,
         KeyAddress::<ServerPath, ServerPath>::child::<LinkPath<CapturedServer, P>, _>(
             link.id().clone(),

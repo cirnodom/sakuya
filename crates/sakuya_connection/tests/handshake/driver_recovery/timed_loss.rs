@@ -36,8 +36,8 @@ fn the_loss_timer_returns_sent_crypto_after_the_time_threshold() {
         mut driver, second, ..
     } = recovery_factory_fixture();
     add_recovery_layers(&mut driver, [(&second, Some(ms(10)))]);
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
-    let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let path = Path::at(SoleLogicalPath);
+    let recovery = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
             second.clone(),

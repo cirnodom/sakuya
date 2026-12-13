@@ -53,7 +53,7 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
     let request = |driver: &mut Driver<NativeChoices>, request| {
         driver

@@ -1,5 +1,6 @@
 //! Short loans for the frame contribution of a declared v1 part.
 
+use crate::kind::PathEntryKey;
 use core::marker::PhantomData;
 
 use nitori_driver::{
@@ -59,7 +60,7 @@ where
             List![
                 Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
                 Under<HandshakeConfirmation, List![
-                    At<PacketNumbers, OwnKey<PathKey<P>>>,
+                    At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
                     At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
                     Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
                     Ref<RecoveryRtt<RttOf<T, P>>>,
@@ -160,7 +161,7 @@ where
 {
     type Needs = SequentialNeeds<
         List![
-            OwnKey<PathKey<P>>,
+            nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
             EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
                 OwnKey<LinkIdOf<T>>,
                 Mut<PendingPathResponse>,
@@ -240,6 +241,6 @@ impl<T: Choices, P: LogicalPathKeys + 'static, I: Pos> ValidationFrameLoan<'_, T
     }
 }
 mod dispatch;
-pub use dispatch::ReceiveAck;
 #[nitori_driver::reexport_declarations(Contribute)]
 pub use dispatch::ReceiveFrames;
+pub use dispatch::{ReceiveAck, receive_ack_on_path};

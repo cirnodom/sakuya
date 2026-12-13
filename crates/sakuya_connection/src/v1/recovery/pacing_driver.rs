@@ -175,13 +175,18 @@ where
                         own = Some((&mut **part, &**rtt, &**pmtu, &mut **timer, *waker));
                     } else {
                         let path =
-                            child_key_step::<kind::Connection<T, P>, kind::LogicalPath<T, P>, _>(
+                            child_key_step::<kind::Connection<T, P>, kind::PathEntry<T, P>, _>(
                                 address.route(),
                             )
                             .expect("a recovery belongs to a logical path");
+                        let child =
+                            child_key_step::<kind::PathEntry<T, P>, kind::LogicalPath<T, P>, _>(
+                                path.below,
+                            )
+                            .expect("a recovery belongs to a prepared logical path");
                         let link =
                             child_key_step::<kind::LogicalPath<T, P>, kind::LinkPath<T, P>, _>(
-                                path.below,
+                                child.below,
                             )
                             .expect("a recovery belongs to a link path");
                         peers.push(CongestionPeer {

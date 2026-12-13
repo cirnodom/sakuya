@@ -4,6 +4,7 @@
 
 use sakuya_connection::{
     connection_driver::{ConnectionDriver, NativeComposition, PartsKeep},
+    connection_id::local::ConnectionIdGenerationError,
     error::ConnectionErrorsOf,
     protocol::{ProtocolList, VersionOf},
     share::InitialLogicalPathKey,
@@ -30,11 +31,22 @@ use crate::{
     },
     domain::Domain,
     endpoint::EndpointClosedError,
-    issuer::EndpointConnectionIdIssuer,
+    issuer::{
+        EndpointConnectionIdIssuer,
+        generator::{ConnectionIdSequence, GeneratedConnectionId, IntoConnectionIdSequence},
+    },
     part::{ConnectionFacts, ConnectionPartsOf, CoreFacts, PartConfigs},
     role::EndpointPartList,
     zero_length::ZeroLengthRegistration,
 };
+
+#[derive(Debug, snafu::Snafu)]
+pub(crate) enum RegisterFirstLocalError {
+    #[snafu(transparent)]
+    Closed { source: EndpointClosedError },
+    #[snafu(transparent)]
+    Generation { source: ConnectionIdGenerationError },
+}
 
 /// The first local connection ID of a connection, as
 /// [`register_first_local`] registered it, with what issues the later
@@ -75,6 +87,7 @@ enum Registered<E: EndpointChoices> {
 ///
 /// [`EndpointClosedError`] once the endpoint has been closed; nothing is
 /// registered then, and `zero_length` is left as it was.
+/// A failed first generation leaves no registration either.
 pub(crate) fn register_first_local<E: EndpointChoices>(
     domain: &Arc<Domain<E>>,
     receiver: &mut ConnectionDatagramReceiver<E>,
@@ -82,11 +95,13 @@ pub(crate) fn register_first_local<E: EndpointChoices>(
     zero_length: &mut Option<ZeroLengthOccupancyOf<E>>,
     generator: Option<E::ConnectionIds>,
     versions: SmallVec<[Version; 2]>,
-) -> Result<RegisteredFirstLocal<E>, EndpointClosedError> {
+) -> Result<RegisteredFirstLocal<E>, RegisterFirstLocalError> {
     if domain.is_closed() {
-        return Err(EndpointClosedError);
+        return Err(EndpointClosedError.into());
     }
-    let mut generator = generator.unwrap_or_else(|| E::ConnectionIds::new(&domain.connection_ids));
+    let mut generator = generator
+        .unwrap_or_else(|| E::ConnectionIds::new(&domain.connection_ids))
+        .into_sequence();
     let registered: Registered<E> = match zero_length.take() {
         Some(occupancy) => Registered::ZeroLength(
             domain.register(
@@ -97,7 +112,10 @@ pub(crate) fn register_first_local<E: EndpointChoices>(
             occupancy,
         ),
         None => {
-            let (id, reset_token) = generator.generate();
+            let GeneratedConnectionId {
+                id,
+                token: reset_token,
+            } = generator.generate_unique()?;
             Registered::Issued {
                 id,
                 reset_token,
@@ -117,7 +135,7 @@ pub(crate) fn register_first_local<E: EndpointChoices>(
         if let Registered::ZeroLength(_, occupancy) = registered {
             *zero_length = Some(occupancy);
         }
-        return Err(EndpointClosedError);
+        return Err(EndpointClosedError.into());
     }
     let (id, registration): (_, Option<RegistrationOf<E>>) = match registered {
         Registered::ZeroLength(registration, occupancy) => {
@@ -133,8 +151,7 @@ pub(crate) fn register_first_local<E: EndpointChoices>(
             Some(registration),
         ),
     };
-    let issuer =
-        EndpointConnectionIdIssuer::new(Arc::clone(domain), generator, receiver.poster(), versions);
+    let issuer = EndpointConnectionIdIssuer::new(Arc::clone(domain), generator, receiver, versions);
     Ok(RegisteredFirstLocal {
         id,
         issuer: LocalConnectionIdIssuer::new(issuer, registration),

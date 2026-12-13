@@ -75,8 +75,7 @@ impl CommonHostChoices<RecordingChoices> for RecordingChoices {
 impl StateHostChoices<RecordingChoices> for RecordingChoices {
     type Recovery<V: Clone + Eq + Debug + 'static> = SpyFactory<V>;
     type CryptoSendBuffer = RecordingCrypto;
-    type DestinationConnectionIds = common::TestDestinationConnectionIds;
-    type LocalConnectionIds = common::TestLocalConnectionIds;
+    type ConnectionIdFactory = common::TestConnectionIdFactory;
     type MigrationPolicy = common::TestMigrationPolicy;
 }
 
@@ -161,11 +160,11 @@ impl Server {
     }
 
     fn at_path() -> KeyAddress<Root, Path> {
-        KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath)
+        Path::at(SoleLogicalPath)
     }
 
     fn recovery(&self) -> KeyAddress<Root, RecoveryNode> {
-        KeyAddress::<Root, Root>::below::<Path, _, _>(
+        Path::below(
             SoleLogicalPath,
             KeyAddress::below::<LinkNode, _, _>(
                 self.link.clone(),

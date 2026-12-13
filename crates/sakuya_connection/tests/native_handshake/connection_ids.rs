@@ -9,14 +9,18 @@ use super::*;
 #[test]
 fn confirmed_connections_exchange_new_connection_ids_up_to_the_peers_limit() {
     macro_rules! count_connection_ids {
-        ($driver:expr, $root:ty, $choices:ty, $link:expr) => {{
-            let path = KeyAddress::<$root, $root>::child::<LogicalPath<$choices, Parts>, _>(
-                SoleLogicalPath,
-            );
+        ($driver:expr, $choices:ty, $link:expr) => {{
+            let path = LogicalPath::<$choices, Parts>::at(SoleLogicalPath);
             $driver
                 .operate(&path, |view| {
+                    let local = ViewField::<
+                        sakuya_connection::v1::connection_ids::PathLocalIdsOf<$choices>,
+                    >::field(&view)
+                    .local_strategy()
+                    .inner()
+                    .active()
+                    .count();
                     let ids = ViewField::<ConnectionIdsOf<$choices>>::into_field(view);
-                    let local = ids.local_strategy().inner().active().count();
                     let peer =
                         <common::TestDestinationConnectionIds as DestinationConnectionIdStrategy<
                             TestLinkId,
@@ -47,10 +51,8 @@ fn confirmed_connections_exchange_new_connection_ids_up_to_the_peers_limit() {
                 poll_and_deliver(server_outer, server, client_routing, client_link);
                 poll_and_deliver(client_outer, client, server_routing, server_link);
 
-                let client_ids =
-                    count_connection_ids!(client, ClientRoot, ClientChoices, client_link);
-                let server_ids =
-                    count_connection_ids!(server, ServerRoot, ServerChoices, server_link);
+                let client_ids = count_connection_ids!(client, ClientChoices, client_link);
+                let server_ids = count_connection_ids!(server, ServerChoices, server_link);
                 if client_ids == EXPECTED && server_ids == EXPECTED {
                     return;
                 }

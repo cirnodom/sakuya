@@ -74,7 +74,7 @@ fn add_link(driver: &mut Tree, link: &TestLinkId, role: LinkPathRole<Duration>) 
 }
 
 fn path(link: &TestLinkId) -> KeyAddress<Root, LinkNode> {
-    KeyAddress::<Root, Root>::below::<Path, _, _>(
+    Path::below(
         SoleLogicalPath,
         KeyAddress::child::<LinkNode, _>(link.clone()),
     )
@@ -89,7 +89,7 @@ fn role(driver: &mut Tree, link: &TestLinkId) -> Option<LinkPathRole<Duration>> 
 }
 
 fn recovery(driver: &mut Tree, link: &TestLinkId) -> bool {
-    let key = KeyAddress::<Root, Root>::below::<Path, _, _>(
+    let key = Path::below(
         SoleLogicalPath,
         KeyAddress::below::<LinkNode, _, _>(
             link.clone(),
@@ -184,7 +184,7 @@ fn a_later_link_path_is_a_candidate_over_an_entry_the_side_starts() {
         })
         .unwrap()
         .unwrap();
-    let path = KeyAddress::<ClientRoot, ClientRoot>::below::<ClientPath, _, _>(
+    let path = ClientPath::below(
         SoleLogicalPath,
         KeyAddress::child::<ClientLink, _>(later.clone()),
     );
@@ -320,7 +320,7 @@ fn a_closing_link_path_reads_only_for_a_close() {
             .unwrap()
     };
     assert_eq!(observed(&mut server), (None, false, Vec::new()));
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     assert_eq!(
         server.operate(&path, |view| ViewField::<PathInput<ServerChoices>>::field(
             &view

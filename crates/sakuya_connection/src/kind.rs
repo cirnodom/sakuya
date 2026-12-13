@@ -2,8 +2,9 @@
 //! and the requests each kind handles.
 //!
 //! The connection is the root. Under it are the established layer (at most
-//! one), the entries of the logical links by link and the logical paths by
-//! key. A logical path keeps its link paths by link, and a link path keeps
+//! one), the entries of the logical links by link and the path entries by
+//! key. An entry keeps at most one logical path, which keeps its link
+//! paths by link. A link path keeps
 //! at most one recovery layer. The connection creates a logical link's
 //! entry before the first path over that link and releases the entry when
 //! no path uses it.
@@ -33,7 +34,7 @@ use nitori_driver::{
         AddChildError, Driver, Edit, HandlerFor, OperateError, ReplaceChildError, ScopedOperation,
     },
     id::Numbered,
-    need::{At, EmptyPos, Members, OwnKey, Pos, Ref, Requests, Under, View},
+    need::{At, EmptyPos, Members, Mut, OwnKey, Pos, Ref, Requests, Under, View},
     react::{NodeEnding, Reaction},
     request::{HandleRequest, NodeRequest, UndeliveredReason},
     structure::{AtMostOne, KeyAddress, KeyRoute, KindFor, MoveError, NodeKind, SlotVec},
@@ -46,7 +47,7 @@ use crate::{
     kind,
     layer::EstablishedEnd,
     role::LinkPathRole,
-    share::{LogicalPathKeys, PathKey},
+    share::{LogicalPathKeys, PathAdmission, PathKey},
     start::{ConnectionStartOf, PartStarts},
     v1::{confirmation::HandshakeConfirmation, link::LinkClone},
 };
@@ -71,6 +72,10 @@ pub struct Connection<T, L>(PhantomData<fn() -> (T, L)>);
 /// The entry of a logical link: one for each logical link the connection
 /// uses, built with its first link path and ended after its last.
 pub struct LinkEntry<T, L>(PhantomData<fn() -> (T, L)>);
+/// The connection's persistent entry for a logical path key. Its peer
+/// connection IDs can arrive before a receiver is needed. The logical
+/// path, once prepared, is its only child and has the unit key.
+pub struct PathEntry<T, L>(PhantomData<fn() -> (T, L)>);
 /// A logical path.
 pub struct LogicalPath<T, L>(PhantomData<fn() -> (T, L)>);
 /// A link path: a logical path over one logical link.
@@ -86,7 +91,13 @@ pub struct Recovery<T, L>(PhantomData<fn() -> (T, L)>);
 mod numbers {
     use super::Numbered;
 
-    // A composition uses the same choices and parts for all six kinds.
+    #[derive(Numbered)]
+    pub struct LogicalPathAdmissions;
+
+    #[derive(Numbered)]
+    pub struct PathEntryKey;
+
+    // A composition uses the same choices and parts for all seven kinds.
     // Each of its kinds has a number independent of those parameters.
     macro_rules! number_kinds {
         ($($kind:ident),* $(,)?) => {$(
@@ -102,11 +113,127 @@ mod numbers {
     number_kinds!(
         Connection,
         LinkEntry,
+        PathEntry,
         LogicalPath,
         LinkPath,
         Established,
         Recovery
     );
+}
+
+/// The path key on the permanent entry. A prepared logical path has the
+/// unit key and borrows this component from its parent.
+pub struct PathEntryKey<P: LogicalPathKeys>(pub PathKey<P>);
+
+// EachChild's position hides its key. The connection stores PathEntry
+// children under PathKey<P> regardless of the receiving path.
+pub(crate) fn entry_key<P: LogicalPathKeys, K: 'static>(key: &PathKey<P>) -> &K {
+    (key as &dyn core::any::Any)
+        .downcast_ref()
+        .expect("the path-entry scope uses logical path keys")
+}
+
+impl<P: LogicalPathKeys> Numbered for PathEntryKey<P> {
+    type Number = <numbers::PathEntryKey as Numbered>::Number;
+}
+
+impl<P: LogicalPathKeys + 'static> nitori_driver::need::AtTarget for PathEntryKey<P> {
+    type Count = nitori_driver::need::ExactlyOne;
+}
+
+#[nitori_driver::export_needs(export)]
+impl<O, L, T, P> nitori_driver::component::Build<O, L, PathEntry<T, P>> for PathEntryKey<P>
+where
+    O: nitori_driver::component::Part<L>,
+    L: nitori_driver::component::PartList<L>,
+    T: ConnectionChoices,
+    P: LogicalPathKeys + 'static,
+{
+    type BuildNeeds = OwnKey<PathKey<P>>;
+    fn build<I: Pos>(
+        _: &mut (),
+        _: &O::Args,
+        _: &ArgsOf<L>,
+        key: View<'_, Self::BuildNeeds, I>,
+    ) -> Self {
+        Self(key)
+    }
+}
+
+#[nitori_driver::export_needs(export)]
+impl<O, L, T, P> nitori_driver::component::Component<O, L, PathEntry<T, P>> for PathEntryKey<P>
+where
+    O: nitori_driver::component::Part<L>,
+    L: nitori_driver::component::PartList<L>,
+    T: ConnectionChoices,
+    P: LogicalPathKeys + 'static,
+{
+}
+
+impl<T, P> LogicalPath<T, P>
+where
+    T: ConnectionChoices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    /// The prepared logical path belonging to this path key.
+    pub fn at(key: PathKey<P>) -> KeyAddress<Connection<T, P>, Self> {
+        Self::below(key, KeyAddress::here())
+    }
+
+    /// Address a descendant relative to this logical path's entry.
+    pub fn below<N>(
+        key: PathKey<P>,
+        below: KeyAddress<Self, N>,
+    ) -> KeyAddress<Connection<T, P>, N> {
+        KeyAddress::below::<PathEntry<T, P>, _, _>(key, KeyAddress::below::<Self, _, _>((), below))
+    }
+}
+
+/// Path reservations held at the connection until the driver processes
+/// their requests. Installation of a destination strategy does not
+/// authorize a receive queue or any local issuance.
+pub struct LogicalPathAdmissions<L: LogicalPathKeys> {
+    /// Permissions to construct the logical path itself.
+    pub paths: L::Admission,
+    // Shutdown invalidates both kinds of queued construction.
+    pub(crate) installations: Option<alloc::collections::BTreeSet<PathKey<L>>>,
+}
+
+impl<L: LogicalPathKeys> Numbered for LogicalPathAdmissions<L> {
+    type Number = <numbers::LogicalPathAdmissions as Numbered>::Number;
+}
+
+#[nitori_driver::export_needs(export)]
+impl<O, L, T, Parts> nitori_driver::component::Build<O, L, Connection<T, Parts>>
+    for LogicalPathAdmissions<Parts>
+where
+    O: nitori_driver::component::Part<L>,
+    L: nitori_driver::component::PartList<L>,
+    T: ConnectionChoices,
+    Parts: LogicalPathKeys + PartStarts<T, Parts> + 'static,
+{
+    fn build<P: Pos>(
+        _: &mut ConnectionStartOf<T, Parts>,
+        _: &O::Args,
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, P>,
+    ) -> Self {
+        Self {
+            paths: Default::default(),
+            installations: Some(Default::default()),
+        }
+    }
+}
+
+#[nitori_driver::export_needs(export)]
+impl<O, L, T, Parts> nitori_driver::component::Component<O, L, Connection<T, Parts>>
+    for LogicalPathAdmissions<Parts>
+where
+    O: nitori_driver::component::Part<L>,
+    L: nitori_driver::component::PartList<L>,
+    T: ConnectionChoices,
+    Parts: LogicalPathKeys + PartStarts<T, Parts> + 'static,
+{
 }
 
 impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static> NodeKind
@@ -115,7 +242,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static> Node
     type Children = ::nitori_driver::nitori_hetero::List![
         AtMostOne<Established<T, L>>,
         SlotVec<LinkIdOf<T>, LinkEntry<T, L>>,
-        SlotVec<PathKey<L>, LogicalPath<T, L>>,
+        SlotVec<PathKey<L>, PathEntry<T, L>>,
     ];
     type Start = ConnectionStartOf<T, L>;
     type Request = ConnectionRequest<PathKey<L>, LinkIdOf<T>, T::Link, InstantOf<T>>;
@@ -126,6 +253,9 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LinkEntry<
     /// The connection's clone of the logical link, from the first link
     /// path over it, taken once by the entry's link component.
     type Start = Option<T::Link>;
+}
+impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for PathEntry<T, L> {
+    type Children = ::nitori_driver::nitori_hetero::List![AtMostOne<LogicalPath<T, L>>];
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LogicalPath<T, L> {
     type Children = ::nitori_driver::nitori_hetero::List![SlotVec<LinkIdOf<T>, LinkPath<T, L>>];
@@ -231,6 +361,8 @@ pub struct RecoveryStart {
 /// link and `I` is an instant of the connection's clock.
 #[derive(Clone, Debug)]
 pub enum ConnectionRequest<K, Id, Lk, I> {
+    /// Install a peer strategy if its reservation is still live.
+    InstallPathEntry(K),
     /// Build the logical path kept under the key.
     AddLogicalPath(K),
     /// End the logical path kept under the key, and its link paths.
@@ -266,18 +398,49 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
 {
     // Look for paths across the connection. The role selects LinkPath
     // members, since LinkEntry also has LinkIdOf<T> as its key type.
-    type Needs = Under<
-        HandshakeConfirmation,
-        nitori_hetero::List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>],
-    >;
+    type Needs = nitori_hetero::List![
+        Mut<LogicalPathAdmissions<L>>,
+        Under<
+            HandshakeConfirmation,
+            nitori_hetero::List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>],
+        >,
+    ];
 
     fn handle<P: HandlerFor<Self, Self, ConnectionPriority>>(
         mut edit: Edit<'_, Self, P>,
         request: <Self as NodeKind>::Request,
     ) {
         match request {
+            ConnectionRequest::InstallPathEntry(key) => {
+                if edit.lend(|nitori_hetero::list_pat![admissions, _]| {
+                    admissions
+                        .installations
+                        .as_mut()
+                        .is_some_and(|keys| keys.remove(&key))
+                }) {
+                    ensure_path_entry(&mut edit, &key);
+                }
+            }
             ConnectionRequest::AddLogicalPath(key) => {
-                match edit.add_at::<LogicalPath<T, L>, _>(key, (), ConnectionPriority::Receive) {
+                if !edit.lend(|nitori_hetero::list_pat![admissions, _]| {
+                    let Some(keys) = &mut admissions.installations else {
+                        return false;
+                    };
+                    if !admissions.paths.admit(&key) {
+                        return false;
+                    }
+                    // Preparation may precede the queued installation. The
+                    // entry's build takes the same staged strategy either way.
+                    keys.remove(&key);
+                    true
+                }) {
+                    return;
+                }
+                ensure_path_entry(&mut edit, &key);
+                let mut entry = edit
+                    .child::<PathEntry<T, L>, _>(&key)
+                    .expect("the path entry was just ensured in this edit");
+                match entry.add_at::<LogicalPath<T, L>, _>((), (), ConnectionPriority::Receive) {
                     Ok(()) => {}
                     Err(AddChildError::Occupied { .. }) => {
                         panic!("logical path key is already occupied")
@@ -289,14 +452,17 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
             }
             ConnectionRequest::EndLogicalPath(key) => {
                 // Edit::end ensures the key is empty. An absent path already
-                // satisfies the request. No native call currently sends it.
-                edit.end::<LogicalPath<T, L>, _>(&key, ());
+                // satisfies the request, including a reservation with no child.
+                if let Some(mut entry) = edit.child::<PathEntry<T, L>, _>(&key) {
+                    entry.end::<LogicalPath<T, L>, _>(&(), ());
+                }
+                edit.end::<PathEntry<T, L>, _>(&key, ());
             }
             ConnectionRequest::AddLinkPath { path, link, start } => {
                 add_link_path(&mut edit, path, link, start);
             }
             ConnectionRequest::ReleaseEntryIfUnused(link) => {
-                let in_use = edit.lend(|paths| {
+                let in_use = edit.lend(|nitori_hetero::list_pat![_, paths]| {
                     paths
                         .iter()
                         .any(|(_, nitori_hetero::list_pat![key, _])| key == &link)
@@ -361,8 +527,9 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 | ConnectionRequest::EndConnection => {
                     // Another shutdown request already ended the whole tree.
                 }
-                ConnectionRequest::AddLogicalPath(_) => {
-                    panic!("cannot add a logical path after the connection ended")
+                ConnectionRequest::InstallPathEntry(_) | ConnectionRequest::AddLogicalPath(_) => {
+                    // Shutdown can overtake a deferred preparation. No receiver
+                    // has been allocated and the root's reservations are gone.
                 }
                 ConnectionRequest::AddEstablished => {
                     panic!("cannot add an established layer after the connection ended")
@@ -382,6 +549,18 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
     }
 }
 
+fn ensure_path_entry<T, L, P>(edit: &mut Edit<'_, Connection<T, L>, P>, key: &PathKey<L>)
+where
+    T: ConnectionChoices,
+    L: LogicalPathKeys + PartStarts<T, L> + 'static,
+    P: HandlerFor<Connection<T, L>, Connection<T, L>, ConnectionPriority>,
+{
+    if edit.child::<PathEntry<T, L>, _>(key).is_none() {
+        edit.add::<PathEntry<T, L>, _>(key.clone(), ())
+            .expect("a vacant entry is built once, barring node serial exhaustion");
+    }
+}
+
 fn add_link_path<T, L, P>(
     edit: &mut Edit<'_, Connection<T, L>, P>,
     path: PathKey<L>,
@@ -392,8 +571,11 @@ fn add_link_path<T, L, P>(
     L: LogicalPathKeys + PartStarts<T, L> + 'static,
     P: HandlerFor<Connection<T, L>, Connection<T, L>, ConnectionPriority>,
 {
-    let mut parent = edit
-        .child::<LogicalPath<T, L>, _>(&path)
+    let mut entry = edit
+        .child::<PathEntry<T, L>, _>(&path)
+        .expect("cannot add a link path without its logical path (missing entry)");
+    let mut parent = entry
+        .child::<LogicalPath<T, L>, _>(&())
         .expect("cannot add a link path without its logical path");
     assert!(
         parent.child::<LinkPath<T, L>, _>(&link).is_none(),
@@ -417,8 +599,11 @@ fn add_link_path<T, L, P>(
     }
     // Adding the sibling entry can enqueue requests, but the driver
     // applies them after this edit. The same parent and vacant key remain.
-    let mut parent = edit
-        .child::<LogicalPath<T, L>, _>(&path)
+    let mut entry = edit
+        .child::<PathEntry<T, L>, _>(&path)
+        .expect("cannot add a link path without its logical path (missing entry)");
+    let mut parent = entry
+        .child::<LogicalPath<T, L>, _>(&())
         .expect("the logical path must remain present while adding its link entry");
     match parent.add_at::<LinkPath<T, L>, _>(
         link,
@@ -595,7 +780,7 @@ pub fn start_initial_path<T, P, I: Pos>(
 {
     let id = link.id().clone();
     let root = KeyAddress::<Connection<T, P>, Connection<T, P>>::here();
-    let active = KeyAddress::<Connection<T, P>, Connection<T, P>>::below::<LogicalPath<T, P>, _, _>(
+    let active = LogicalPath::<T, P>::below(
         path.clone(),
         KeyAddress::<LogicalPath<T, P>, LogicalPath<T, P>>::child::<LinkPath<T, P>, _>(id.clone()),
     );
@@ -632,7 +817,9 @@ where
 {
     use nitori_driver::driver::child_key_step;
 
-    let path = child_key_step::<Connection<T, P>, LogicalPath<T, P>, _>(from)
+    let entry = child_key_step::<Connection<T, P>, PathEntry<T, P>, _>(from)
+        .expect("a link-entry loan must start below a path entry");
+    let path = child_key_step::<PathEntry<T, P>, LogicalPath<T, P>, _>(entry.below)
         .expect("a link-entry loan must start below a logical path");
     let link = child_key_step::<LogicalPath<T, P>, LinkPath<T, P>, _>(path.below)
         .expect("a link-entry loan must start at or below a link path");

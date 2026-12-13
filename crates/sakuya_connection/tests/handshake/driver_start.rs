@@ -141,7 +141,7 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
             .unwrap();
     }
 
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     driver
         .operate(&path, |view| {
             let key_phase = ViewField::<v1::key_phase::KeyPhaseNumbers>::field(&view);

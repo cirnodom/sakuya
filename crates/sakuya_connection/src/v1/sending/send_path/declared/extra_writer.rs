@@ -2,8 +2,8 @@
 
 use nitori_driver::{
     need::{
-        At, AtTarget, ExactlyOne, FromPart, MemberNeed, Mut, Need, Optional, Pos, Ref, Shape,
-        Single, SingleView, Under, View,
+        At, AtTarget, Defer, DeferredPoint, Deferring, ExactlyOne, FromPart, MemberNeed, Mut, Need,
+        Optional, Pos, Ref, Shape, Single, SingleView, Under, View,
     },
     nitori_hetero::{for_list_shapes, list::List0, list::List7},
 };
@@ -41,6 +41,20 @@ impl<V> ExtractUnderShape<V> for Optional {
 impl<V> ExtractUnderShape<V> for Single {
     fn extract_under<'a>(out: SingleView<V>) -> Option<V> {
         Some(out.into_inner())
+    }
+}
+
+impl<E: DeferredPoint> SendExtraWriter for Defer<E> {
+    type Loan<'a> = Deferring<'a, E>;
+
+    fn reborrow_loan<'s>(loan: &'s mut Self::Loan<'_>) -> Self::Loan<'s> {
+        *loan
+    }
+}
+
+impl<E: DeferredPoint, P: Pos> ExtractSendExtraWriter<P> for Defer<E> {
+    fn extract_extra<'a>(view: View<'a, Self, P>) -> Self::Loan<'a> {
+        view
     }
 }
 

@@ -593,10 +593,7 @@ mod contract {
 #[test]
 fn nothing_is_offered_before_the_handshake_connection_id() {
     let config = SequenceMapDestinationConnectionIdStrategyConfig::new(4);
-    let mut strategy = <Strategy as DestinationConnectionIdStrategy<u8, Instant, Registrar>>::new(
-        &config,
-        limit(2),
-    );
+    let mut strategy = Strategy::new(&config, limit(2));
     assert_eq!(offer(&strategy, 1), NONE);
     DestinationConnectionIdStrategy::<u8, Instant, Registrar>::on_handshake_connection_id(
         &mut strategy,

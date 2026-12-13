@@ -28,7 +28,7 @@ type RecoveryNode = Recovery<ServerChoices, Parts>;
 const DATAGRAM_BYTES: usize = MIN_DATAGRAM_SIZE;
 
 fn recovery_key(link: &TestLinkId) -> KeyAddress<Root, RecoveryNode> {
-    KeyAddress::<Root, Root>::below::<Path, _, _>(
+    Path::below(
         SoleLogicalPath,
         KeyAddress::below::<LinkNode, _, _>(link.clone(), KeyAddress::child::<RecoveryNode, _>(())),
     )
@@ -41,7 +41,7 @@ fn record_initial(
     ack_eliciting: bool,
 ) -> PacketNumber {
     advance_to(sent_at);
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let number = driver
         .operate(&path, |mut view| {
             let journal =
@@ -82,7 +82,7 @@ fn record_initial(
 
 fn acknowledge(driver: &mut Tree, over: &TestLinkId, number: PacketNumber, at: Duration) {
     advance_to(at);
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let facts = DispatchFacts::new(
         ReceivedProtection::Initial,
         cid(&SERVER_CID),
@@ -217,7 +217,7 @@ fn the_time_threshold_declares_lost_what_it_waits_on() {
     assert_eq!(settled.backoff, 0);
     assert_eq!((settled.loss_at, settled.probe_at), (None, None));
 
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let lost = server
         .operate(&path, |mut view| {
             let journal =

@@ -86,7 +86,7 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
             .unwrap()
     };
 
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let path = Path::at(SoleLogicalPath);
     let links = [link(), link(), link()];
     driver
         .operate_named()
@@ -112,7 +112,7 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
                             },
                         },
                     ));
-                    let at = KeyAddress::<Root, Root>::below::<Path, _, _>(
+                    let at = Path::below(
                         SoleLogicalPath,
                         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
                     );
@@ -160,7 +160,7 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
     };
     let recoveries = links.each_ref().map(|link| {
         let number = record_packet(&mut driver, link, Some(sent_at));
-        let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
+        let recovery = Path::below(
             SoleLogicalPath,
             KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
                 link.clone(),

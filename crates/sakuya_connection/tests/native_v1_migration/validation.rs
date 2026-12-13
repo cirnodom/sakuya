@@ -100,6 +100,25 @@ fn short_candidate(peer: &mut Peer, candidate: &TestLinkId) -> [u8; 8] {
 }
 
 #[test]
+fn the_handshake_validates_only_the_address_that_carried_it() {
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    let candidate = link();
+    let validated = Some((AddressValidation::Validated, None));
+    assert_eq!(credit(&mut peer, &original), validated);
+    let data = short_candidate(&mut peer, &candidate);
+    assert!(matches!(
+        credit(&mut peer, &candidate),
+        Some((AddressValidation::NotValidated, Some(_)))
+    ));
+    assert_eq!(credit(&mut peer, &original), validated);
+    respond(&mut peer, &candidate, data);
+    assert_eq!(credit(&mut peer, &candidate), validated);
+    assert_eq!(credit(&mut peer, &original), validated);
+    assert_eq!(challenge(&peer.sent(), &candidate).0, MIN_DATAGRAM_SIZE);
+}
+
+#[test]
 fn a_response_over_another_link_path_validates_the_candidate_and_lifts_the_limit() {
     let mut peer = Peer::with_live_initial_keys();
     let original = peer.original.clone();

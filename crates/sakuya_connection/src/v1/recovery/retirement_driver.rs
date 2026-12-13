@@ -1,5 +1,6 @@
 //! Remove a discarded packet space from a link's recovery.
 
+use crate::kind::PathEntryKey;
 use core::marker::PhantomData;
 
 use nitori_driver::{
@@ -28,7 +29,7 @@ use crate::{
         link::LinkClone,
         loss_detection::{driver::RecoveryLossDetection, timer::LossTimeChanged},
         pto::{ProbeTimeout, driver::ProbeTimeoutInputsChanged},
-        spaces::{driver::PacketNumbers, retirement_driver::RetiringSpace},
+        spaces::retirement_driver::RetiringSpace,
     },
 };
 
@@ -203,10 +204,10 @@ macro_rules! recovery_removal {
 
 recovery_removal! { [
     Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
-    At<PacketNumbers, OwnKey<PathKey<P>>>,
+    At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
     At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
     Under<HandshakeConfirmation, nitori_driver::nitori_hetero::List![
-        At<PacketNumbers, OwnKey<PathKey<P>>>,
+        At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
         At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
         Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
         Ref<RecoveryRtt<RttOf<T, P>>>,

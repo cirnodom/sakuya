@@ -23,12 +23,13 @@ use sakuya_datagram_routing_v1::{
         deliverer::DatagramDeliverer,
         queue::{
             DatagramDelivery, DatagramDeliveryPoster, DatagramDeliveryQueue, PostRefusedError,
+            QueueByteCapacityError,
         },
     },
     route::{
         acceptance::{ReflowHandoff, UnclaimedWork},
         index::RouteIndex,
-        recognizer::{ConnectionIdGenerator, ConnectionIdRecognizer},
+        recognizer::ConnectionIdRecognizer,
     },
 };
 use sakuya_link::{CopiedPayload, LinkBinding, ReceivedDatagram, byte_quota::ByteCharge};
@@ -74,7 +75,8 @@ pub trait EndpointChoices: 'static {
     /// What generates the connection IDs of each connection; the endpoint
     /// keeps its configuration and makes one generator for each
     /// connection.
-    type ConnectionIds: ConnectionIdGenerator;
+    type ConnectionIds: crate::issuer::generator::IntoConnectionIdSequence<Sequence: 'static>
+        + 'static;
     /// What tells the lengths of the destination connection IDs of short
     /// headers, by the encoding the connection ID generator uses.
     type Recognizer: ConnectionIdRecognizer<LocalOf<Self>, PeerOf<Self>>;
@@ -359,7 +361,7 @@ impl<E: EndpointChoices> fmt::Debug for EndpointDeliverer<E> {
     }
 }
 
-/// The datagram receiver of a connection of an endpoint of the choices `E`:
+/// A logical path's datagram receiver for the endpoint choices `E`:
 /// the [`Receiver`](sakuya_connection::v1::MakerChoices::Receiver) of its
 /// connections' choices.
 ///
@@ -372,17 +374,30 @@ impl<E: EndpointChoices> fmt::Debug for EndpointDeliverer<E> {
 /// connection's local connection ID strategy.
 pub struct ConnectionDatagramReceiver<E: EndpointChoices> {
     queue: ReceiveQueueOf<E>,
+    byte_capacity: usize,
     initial: Option<RegistrationOf<E>>,
     first_local: Option<ZeroLengthRegistration<RegistrationOf<E>, ZeroLengthOccupancyOf<E>>>,
 }
 
 impl<E: EndpointChoices> ConnectionDatagramReceiver<E> {
-    pub(crate) fn new(queue: ReceiveQueueOf<E>, initial: Option<RegistrationOf<E>>) -> Self {
-        Self {
-            queue,
-            initial,
+    pub(crate) fn new(byte_capacity: usize) -> Result<Self, QueueByteCapacityError> {
+        Ok(Self {
+            queue: ReceiveQueueOf::<E>::new(byte_capacity)?,
+            byte_capacity,
+            initial: None,
             first_local: None,
-        }
+        })
+    }
+
+    /// The configured limit, independent of the bytes currently held.
+    pub(crate) fn byte_capacity(&self) -> usize {
+        self.byte_capacity
+    }
+
+    /// The original destination ID belongs only to the server's initial path.
+    pub(crate) fn with_initial(mut self, registration: RegistrationOf<E>) -> Self {
+        self.initial = Some(registration);
+        self
     }
 
     /// A poster to the receiver's queue, for the deliverer of a new entry.

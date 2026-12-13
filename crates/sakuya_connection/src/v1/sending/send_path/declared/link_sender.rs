@@ -271,7 +271,7 @@ macro_rules! __v1_link_sender {
                     },
                     send::{
                         SendTypes, V1FrameWriterLoan,
-                        pending_driver::{DriverContentPlans, DriverContents, GatherV1Content},
+                        pending_driver::{DriverContentPlans, DriverContents, GatherV1Content, GatherWithWriters},
                     },
                 },
             };
@@ -320,6 +320,22 @@ macro_rules! __v1_link_sender {
 
             $crate::__v1_link_sender! {
                 @check_extra_writers [[$($g_decl_trail)*]] [$q] $writers
+            }
+
+            impl<'slot, $($g_decl_trail)*> GatherWithWriters<
+                <$($extra_need)+ as SendExtraWriter>::Loan<'slot>,
+                <SendTypes<$($t)+, $($p)+> as SendStrategyTypes>::SendIntents,
+            > for $q {
+                fn gather_with_writers(
+                    slots: &<$($extra_need)+ as SendExtraWriter>::Loan<'slot>,
+                    out: &mut DriverContent<<SendTypes<$($t)+, $($p)+> as SendStrategyTypes>::SendIntents>,
+                    base: impl FnOnce(&mut DriverContent<<SendTypes<$($t)+, $($p)+> as SendStrategyTypes>::SendIntents>),
+                ) {
+                    let _ = slots;
+                    $($crate::__v1_link_sender!(@gather_slot [$q] slots out $before_branch);)*
+                    base(out);
+                    $($crate::__v1_link_sender!(@gather_slot [$q] slots out $after_branch);)*
+                }
             }
 
             impl<$($g_decl_trail)*> FrameWritePlans<$($p)+> for $q {
@@ -401,6 +417,12 @@ macro_rules! __v1_link_sender {
     };
     (@base_branch [$p:ty] [$($before:tt)+] [$($owner:tt)+] [$q:ty]) => {
         ContributionOf<$($owner)+, FrameWriters, $q>
+    };
+    (@gather_slot [$q:ty] $slots:ident $out:ident [empty [$part:ty]]) => {};
+    (@gather_slot [$q:ty] $slots:ident $out:ident [write [$($owner:tt)+] [$idx:ty]]) => {
+        <ContributionOf<$($owner)+, DriverContents, $q> as $crate::v1::send::pending_driver::GatherWriterContent<_, _>>::gather_writer_content(
+            $crate::composition::__private::nitori_driver::nitori_hetero::list::At::<$idx>::at($slots), $out,
+        )
     };
     (@branch [$q:ty] [empty [$part:ty]]) => { EmptyBranch<$part> };
     (@branch [$q:ty] [write [$($owner:tt)+] [$idx:ty]]) => {

@@ -40,10 +40,10 @@ use super::frame_type_value;
 
 mod declared;
 #[doc(hidden)]
-pub use declared::ReceiveAck;
-#[doc(hidden)]
 #[nitori_driver::reexport_declarations(Contribute)]
 pub use declared::ReceiveFrames;
+#[doc(hidden)]
+pub use declared::{ReceiveAck, receive_ack_on_path};
 #[doc(hidden)]
 #[nitori_driver::reexport_declarations(Capability)]
 pub use declared::{ReceiveCryptoFrame, ReceiveValidationFrame};

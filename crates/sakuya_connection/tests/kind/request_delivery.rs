@@ -5,6 +5,24 @@ use nitori_driver::request::{HandleRequest, UndeliveredReason};
 use super::*;
 
 #[test]
+fn expired_reservations_do_not_construct_path_components() {
+    let mut d = driver();
+    ask(&mut d, [add_path(u32::MAX), add_path(1)]);
+    assert_eq!(log(), ["build LogicalPath"]);
+    assert_eq!(paths(&mut d), [1]);
+}
+
+#[test]
+fn ending_the_connection_cancels_queued_path_creation() {
+    let mut d = driver();
+    ask(
+        &mut d,
+        [to_conn(ConnectionRequest::EndConnection), add_path(1)],
+    );
+    assert_eq!(log(), ["end Connection ()"]);
+}
+
+#[test]
 #[should_panic(expected = "a logical path request must name a live path in its batch")]
 fn ending_a_link_path_at_a_nonexistent_logical_path_panics() {
     let mut d = driver();
@@ -152,10 +170,7 @@ fn all_three_handlers_accept_the_driver_dropped_reason() {
         reason,
     );
     <Path as HandleRequest<Path, ConnectionPriority>>::undelivered(
-        NodeRequest::new(
-            KeyAddress::<Conn, Conn>::child::<Path, _>(key(1)),
-            LogicalPathRequest::EndLinkPath(a.clone()),
-        ),
+        NodeRequest::new(Path::at(key(1)), LogicalPathRequest::EndLinkPath(a.clone())),
         reason,
     );
     <LinkPath as HandleRequest<LinkPath, ConnectionPriority>>::undelivered(
