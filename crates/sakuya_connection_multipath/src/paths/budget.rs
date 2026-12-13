@@ -51,9 +51,9 @@ impl PathBudget {
 
     /// The largest limit reserving at most one slot per remaining ID.
     /// Unprepared IDs, including holes awaiting the preparation cursor,
-    /// cost a slot too. A retaining node counts until actual removal.
-    pub(super) fn ceiling(self, through: PathId, retained: usize) -> PathId {
-        let free = self.capacity.get().saturating_sub(retained as u64);
+    /// cost a slot too. A prepared ID holds its slot until its entry ends.
+    pub(super) fn ceiling(self, through: PathId, held: usize) -> PathId {
+        let free = self.capacity.get().saturating_sub(held as u64);
         let limit = u64::from(through.get()) + free;
         PathId::new(u32::try_from(limit).unwrap_or(u32::MAX))
     }

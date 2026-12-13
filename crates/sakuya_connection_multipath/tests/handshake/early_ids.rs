@@ -29,6 +29,7 @@ type Root = Connection<ClientChoices, Parts>;
 type Entry = PathEntry<ClientChoices, Parts>;
 type Side = SendSide<ClientChoices, Parts>;
 type Path = LogicalPath<ClientChoices, Parts>;
+type Kept = Retention<ClientChoices, Parts>;
 type Keys = OneRttKeys<AwsLcBackend, Duration, VersionOf<Parts>, OneRttKeyOf<AwsLcBackend, Parts>>;
 
 fn pair() -> Connected {
@@ -575,6 +576,14 @@ fn nodes(pair: &mut Connected, path: PathId) -> (bool, bool, bool) {
     )
 }
 
+// Whether the logical path has a retention.
+fn retained(pair: &mut Connected, path: PathId) -> bool {
+    pair.client
+        .operate(&Kept::at(path), |_| ())
+        .unwrap()
+        .is_some()
+}
+
 #[test]
 fn early_ids_create_the_entry_and_send_side_before_the_logical_path() {
     let mut pair = with_reservation();
@@ -731,11 +740,59 @@ fn abandonment_after_preparation_keeps_the_receiver_for_late_packets() {
             else {
                 panic!("multipath was negotiated")
             };
-            assert!(matches!(
-                paths.state(ADDITIONAL_PATH),
-                Some(State::Retaining { .. })
-            ));
+            assert_eq!(paths.state(ADDITIONAL_PATH), None);
         })
         .unwrap()
         .unwrap();
+    assert!(retained(&mut pair, ADDITIONAL_PATH));
+}
+
+// The peer abandons path one, which never had a link path. Once the
+// retention interval has passed, the logical path ends, and the entry with
+// it; its slot lets the client advertise a higher limit.
+#[test]
+fn the_retention_ends_the_path_and_its_entry_and_frees_its_slot() {
+    let mut pair = with_reservation();
+    let mut payload = Vec::new();
+    write_max_path_id_frame(&mut payload, MaxPathIdFrame::new(target()));
+    deliver(&mut pair, 1001, &payload);
+    assert!(prepared(&mut pair));
+    // The peer would allow path two, but the client's budget is spent.
+    let next = PathId::new(2);
+    payload.clear();
+    write_max_path_id_frame(
+        &mut payload,
+        MaxPathIdFrame::new(VarIntField::shortest(next)),
+    );
+    abandon(&mut payload);
+    deliver(&mut pair, 1002, &payload);
+    assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (true, false, true));
+    assert!(retained(&mut pair, ADDITIONAL_PATH));
+    check_limit(&mut pair, ADDITIONAL_PATH);
+
+    let start = common::now();
+    let mut tick = 0;
+    while nodes(&mut pair, ADDITIONAL_PATH) != (false, false, false) {
+        tick += 1;
+        assert!(tick <= 2000, "the retention did not end within 2 s");
+        advance_to(start + ms(tick));
+        assert!(pair.client_outer.poll(&mut pair.client).is_pending());
+    }
+    assert_open(&mut pair);
+    // The released slot raised the limit the client sent, so the peer's
+    // grant now lets it prepare path two.
+    check_limit(&mut pair, next);
+    assert!(
+        pair.client
+            .operate(&Path::at(next), |_| ())
+            .unwrap()
+            .is_some()
+    );
+
+    // A late disclosure for the ended path builds nothing.
+    payload.clear();
+    disclose(&mut payload, 1, 0x52);
+    deliver(&mut pair, 1003, &payload);
+    assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (false, false, false));
+    assert_open(&mut pair);
 }

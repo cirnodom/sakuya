@@ -3,7 +3,7 @@ use sakuya_connection::v1::{close::TransportClose, confirmation::HandshakeConfir
 use sakuya_var_int::VarIntField;
 use sakuya_wire_v1::transport_error::TransportErrorCode;
 
-type Table = Paths<Duration>;
+type Table = Paths;
 
 fn ids() -> ConnectionId {
     ConnectionId::new(b"cid").unwrap()
@@ -235,41 +235,21 @@ fn blocked_reports_are_checked_against_the_target_and_do_not_raise_limits() {
 #[test]
 fn peer_can_abandon_an_unused_id_before_the_limits_converge() {
     let mut paths = table(3, 0);
-    let now = Duration::ZERO;
-    let pto = Duration::from_secs(1);
     assert_eq!(
         paths
-            .receive_abandon(
-                &mut PathAdmissions::default(),
-                &abandon(2),
-                now,
-                pto,
-                &Clock
-            )
+            .receive_abandon(&mut PathAdmissions::default(), &abandon(2))
             .unwrap(),
         Abandonment::Respond
     );
     assert_eq!(
         paths
-            .receive_abandon(
-                &mut PathAdmissions::default(),
-                &abandon(2),
-                now,
-                pto,
-                &Clock
-            )
+            .receive_abandon(&mut PathAdmissions::default(), &abandon(2))
             .unwrap(),
         Abandonment::Ignore
     );
     assert!(
         paths
-            .receive_abandon(
-                &mut PathAdmissions::default(),
-                &abandon(4),
-                now,
-                pto,
-                &Clock
-            )
+            .receive_abandon(&mut PathAdmissions::default(), &abandon(4))
             .is_err()
     );
     paths
@@ -280,20 +260,14 @@ fn peer_can_abandon_an_unused_id_before_the_limits_converge() {
     assert!(paths.skipped.is_empty());
     assert_eq!(
         paths
-            .receive_abandon(
-                &mut PathAdmissions::default(),
-                &abandon(2),
-                now,
-                pto,
-                &Clock
-            )
+            .receive_abandon(&mut PathAdmissions::default(), &abandon(2))
             .unwrap(),
         Abandonment::Ignore
     );
 }
 
 #[test]
-fn unanswered_abandonment_retains_receive_state_then_settles_only_once() {
+fn unanswered_abandonment_holds_the_slot_until_the_entry_ends_once() {
     let mut paths = table(3, 3);
     let path = prepare(&mut paths).unwrap();
     assert!(paths.validated(path));
@@ -303,46 +277,26 @@ fn unanswered_abandonment_retains_receive_state_then_settles_only_once() {
     assert!(!paths.validated(path));
     assert_eq!(paths.state(path), Some(State::AwaitingPeer));
     assert!(paths.has_open_path());
-    assert!(!paths.remove_settled(path, Duration::MAX, |_| unreachable!()));
-    let pto = Duration::from_secs(1);
     assert_eq!(
         paths
-            .receive_abandon(
-                &mut PathAdmissions::default(),
-                &abandon(1),
-                pto,
-                pto,
-                &Clock
-            )
+            .receive_abandon(&mut PathAdmissions::default(), &abandon(1))
             .unwrap(),
         Abandonment::Answered
     );
+    assert_eq!(paths.state(path), None);
+    assert!(!paths.retired(path));
     assert_eq!(
         paths
-            .receive_abandon(
-                &mut PathAdmissions::default(),
-                &abandon(1),
-                pto * 2,
-                pto,
-                &Clock
-            )
+            .receive_abandon(&mut PathAdmissions::default(), &abandon(1))
             .unwrap(),
         Abandonment::Ignore
     );
-    assert!(!paths.remove_settled(path, pto * 3, |_| unreachable!()));
-    let mut settled = Vec::new();
-    assert!(paths.remove_settled(path, pto * 4, |id| settled.push(id)));
-    assert!(!paths.remove_settled(path, pto * 5, |id| settled.push(id)));
-    assert_eq!(settled, [path]);
+    assert!(paths.release(path));
+    assert!(!paths.release(path));
+    assert!(paths.retired(path));
     assert_eq!(
         paths
-            .receive_abandon(
-                &mut PathAdmissions::default(),
-                &abandon(1),
-                pto * 6,
-                pto,
-                &Clock
-            )
+            .receive_abandon(&mut PathAdmissions::default(), &abandon(1))
             .unwrap(),
         Abandonment::Ignore
     );
@@ -354,16 +308,9 @@ fn peer_closing_path_zero_keeps_a_validated_alternative() {
     let mut paths = table(1, 1);
     let extra = prepare(&mut paths).unwrap();
     assert!(paths.validated(extra));
-    let pto = Duration::from_secs(1);
     assert_eq!(
         paths
-            .receive_abandon(
-                &mut PathAdmissions::default(),
-                &abandon(0),
-                pto,
-                pto,
-                &Clock
-            )
+            .receive_abandon(&mut PathAdmissions::default(), &abandon(0))
             .unwrap(),
         Abandonment::Respond
     );
@@ -371,60 +318,6 @@ fn peer_closing_path_zero_keeps_a_validated_alternative() {
     assert!(paths.has_open_path());
     assert!(paths.sent_abandon(&mut PathAdmissions::default(), extra));
     assert!(!paths.has_open_path());
-}
-
-#[derive(Clone)]
-struct Clock;
-impl sakuya_connection::clock::MonotonicClock for Clock {
-    type Instant = Duration;
-    type Sleep = core::future::Pending<()>;
-    fn now(&self) -> Duration {
-        unreachable!()
-    }
-    fn checked_add(&self, at: Duration, by: Duration) -> Option<Duration> {
-        at.checked_add(by)
-    }
-    fn sleep_until(&self, _: Duration) -> Self::Sleep {
-        unreachable!()
-    }
-    fn timer_granularity(&self) -> Duration {
-        Duration::ZERO
-    }
-}
-
-#[test]
-fn unrepresentable_retention_deadlines_never_release_early() {
-    for (now, pto) in [
-        (Duration::MAX, Duration::from_secs(1)),
-        (Duration::ZERO, Duration::MAX),
-    ] {
-        let reserved =
-            PathBudget::new(core::num::NonZeroU64::new(2).unwrap(), parameter(0)).unwrap();
-        let mut paths = Table::negotiate(
-            Some(reserved),
-            OnePathAtATime,
-            parameter(0),
-            ids(),
-            ids(),
-            12,
-        )
-        .unwrap()
-        .unwrap();
-        paths
-            .receive_abandon(
-                &mut PathAdmissions::default(),
-                &abandon(0),
-                now,
-                pto,
-                &Clock,
-            )
-            .unwrap();
-        assert_eq!(
-            paths.state(PathId::ZERO),
-            Some(State::Retaining { until: None })
-        );
-        assert!(!paths.remove_settled(PathId::ZERO, Duration::MAX, |_| unreachable!()));
-    }
 }
 
 #[test]
@@ -483,32 +376,37 @@ fn only_a_current_block_opens_one_reserved_slot_until_advertised() {
 }
 
 #[test]
-fn a_retaining_path_is_charged_until_removal_then_replaced_once() {
+fn an_abandoned_path_is_charged_until_its_entry_ends_then_replaced_once() {
     let mut paths = table(1, 8);
     let path = prepare(&mut paths).unwrap();
     assert!(paths.sent_abandon(&mut PathAdmissions::default(), path));
     assert!(!paths.local_open_blocked());
-    let pto = Duration::from_secs(1);
     paths
-        .receive_abandon(
-            &mut PathAdmissions::default(),
-            &abandon(1),
-            Duration::ZERO,
-            pto,
-            &Clock,
-        )
+        .receive_abandon(&mut PathAdmissions::default(), &abandon(1))
         .unwrap();
     assert!(!paths.local_open_blocked());
-    assert!(!paths.remove_settled(path, pto, |_| unreachable!()));
     assert!(paths.pending_max_path_id().is_none());
-    assert!(paths.remove_settled(path, pto * 3, |id| assert_eq!(id, path)));
-    assert!(!paths.remove_settled(path, pto * 3, |_| unreachable!()));
+    assert!(paths.release(path));
+    assert!(!paths.release(path));
     let grant = paths.pending_max_path_id().unwrap();
     assert_eq!(grant.maximum_path_id().get(), PathId::new(2));
     paths.sent_max_path_id(&grant);
     assert_eq!(prepare(&mut paths), Some(PathId::new(2)));
     assert_eq!(prepare(&mut paths), None);
     assert!(paths.retired(path));
+}
+
+#[test]
+fn an_id_never_prepared_holds_no_slot_to_release() {
+    let mut paths = table(1, 0);
+    assert_eq!(
+        paths
+            .receive_abandon(&mut PathAdmissions::default(), &abandon(1))
+            .unwrap(),
+        Abandonment::Respond
+    );
+    assert!(!paths.release(PathId::new(1)));
+    assert!(paths.pending_max_path_id().is_none());
 }
 
 #[test]
@@ -521,10 +419,9 @@ fn an_aggressive_policy_cannot_overcommit_or_reuse_path_ids() {
         }
     }
     let reserved = PathBudget::new(core::num::NonZeroU64::new(4).unwrap(), parameter(0)).unwrap();
-    let mut paths =
-        Paths::<Duration, _>::negotiate(Some(reserved), All, parameter(20), ids(), ids(), 12)
-            .unwrap()
-            .unwrap();
+    let mut paths = Paths::<_>::negotiate(Some(reserved), All, parameter(20), ids(), ids(), 12)
+        .unwrap()
+        .unwrap();
     assert!(paths.local_open_blocked());
     let grant = paths.pending_max_path_id().unwrap();
     assert_eq!(grant.maximum_path_id().get(), PathId::new(3));
@@ -602,15 +499,7 @@ fn only_live_admissions_can_allocate_a_receiver() {
             .unwrap();
     }
     assert!(paths.sent_abandon(&mut admissions, submitted[0]));
-    paths
-        .receive_abandon(
-            &mut admissions,
-            &abandon(2),
-            Duration::ZERO,
-            Duration::from_secs(1),
-            &Clock,
-        )
-        .unwrap();
+    paths.receive_abandon(&mut admissions, &abandon(2)).unwrap();
     assert!(!admissions.admit(&submitted[0]));
     assert!(!admissions.admit(&submitted[1]));
     assert!(admissions.admit(&submitted[2]));
@@ -714,15 +603,7 @@ fn losing_a_local_abandon_repeats_its_reason_without_restarting_closure() {
     // A transport ACK alone never releases local IDs.
     assert_eq!(paths.state(path), Some(State::AwaitingPeer));
     assert_eq!(
-        paths
-            .receive_abandon(
-                &mut admissions,
-                &abandon(1),
-                Duration::ZERO,
-                Duration::from_secs(1),
-                &Clock
-            )
-            .unwrap(),
+        paths.receive_abandon(&mut admissions, &abandon(1)).unwrap(),
         Abandonment::Answered
     );
     assert_eq!(paths.pending_abandonments().count(), 0);
@@ -734,15 +615,7 @@ fn an_unused_path_still_owes_one_reply_without_a_receiver() {
     let mut admissions = PathAdmissions::default();
     for expected in [Abandonment::Respond, Abandonment::Ignore] {
         assert_eq!(
-            paths
-                .receive_abandon(
-                    &mut admissions,
-                    &abandon(1),
-                    Duration::ZERO,
-                    Duration::from_secs(1),
-                    &Clock
-                )
-                .unwrap(),
+            paths.receive_abandon(&mut admissions, &abandon(1)).unwrap(),
             expected
         );
     }
@@ -844,13 +717,7 @@ fn a_peer_disclosure_or_abandonment_withdraws_only_its_own_hint() {
         second
     );
     paths
-        .receive_abandon(
-            &mut PathAdmissions::default(),
-            &abandon(2),
-            Duration::ZERO,
-            Duration::from_secs(1),
-            &Clock,
-        )
+        .receive_abandon(&mut PathAdmissions::default(), &abandon(2))
         .unwrap();
     assert!(paths.pending_first_ids().next().is_none());
 }

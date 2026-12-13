@@ -1,7 +1,7 @@
 //! The first peer connection ID for an unused path. The sequence space,
 //! actual IDs and retirement decisions stay with the destination strategy.
 
-use super::{PathCidsBlockedFrame, PathId, PathLimitPolicy, Paths, State, VarInt};
+use super::{PathCidsBlockedFrame, PathId, PathLimitPolicy, Paths, State, Target, VarInt};
 use alloc::collections::BTreeMap;
 use sakuya_var_int::VarIntField;
 
@@ -38,14 +38,16 @@ impl FirstIds {
     }
 }
 
-impl<I: Copy + Ord, F: PathLimitPolicy> Paths<I, F> {
+impl<F: PathLimitPolicy> Paths<F> {
     /// A validated disclosure may precede the local preparation. Even if
     /// it arrived out of order, never ask again for sequence zero.
     pub(crate) fn received_peer_id(&mut self, path: PathId) {
         if path != PathId::ZERO
             && path <= self.local
-            && !self.retired(path)
-            && self.state(path) != Some(State::Open)
+            && matches!(
+                self.target(path),
+                Target::Live(State::Prepared) | Target::Unused
+            )
         {
             self.first_ids.set(path, FirstId::Suppressed);
         }

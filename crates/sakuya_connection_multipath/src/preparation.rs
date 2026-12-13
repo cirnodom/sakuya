@@ -2,9 +2,9 @@
 
 use core::marker::PhantomData;
 use nitori_driver::{
-    component::{ArgsOf, Build, Component, Part as DriverPart, PartList},
+    component::{ArgsOf, Build, Component, EndCause, Part as DriverPart, PartList},
     id::Numbered,
-    need::{Mut, Pos, Ref, Requests, View},
+    need::{At, Defer, Mut, Pos, Ref, Requests, View},
     nitori_hetero::{List, list::List0, list_pat},
     react::{NodeStarted, Reaction, ReactionPoint},
     request::NodeRequest,
@@ -40,11 +40,12 @@ use crate::{
         MultipathConnectionIdsFactory, PathAdmissions, Paths,
         budget::{PathBudget, PathLimitPolicy},
     },
+    sending::PathControlPending,
 };
 
 /// The handshake consumes the local policy once. Remembered parameters
 /// never create a path table or grant any path IDs.
-pub enum PathTable<I, F> {
+pub enum PathTable<F> {
     /// Waiting for both sides' parameters of this handshake.
     Negotiating {
         budget: Option<PathBudget>,
@@ -54,7 +55,7 @@ pub enum PathTable<I, F> {
     SinglePath,
     /// Both sides advertised the parameter, possibly with value zero.
     Negotiated {
-        paths: Paths<I, F>,
+        paths: Paths<F>,
         prepare_through: PathId,
     },
 }
@@ -64,11 +65,11 @@ mod number {
     pub struct PathTable;
 }
 
-impl<I, F> Numbered for PathTable<I, F> {
+impl<F> Numbered for PathTable<F> {
     type Number = <number::PathTable as Numbered>::Number;
 }
 
-impl<I: Ord + Copy, F: PathLimitPolicy> PathTable<I, F> {
+impl<F: PathLimitPolicy> PathTable<F> {
     /// Apply the parameters once. The source and destination are the
     /// connection IDs used by the packet carrying the peer's parameter.
     ///
@@ -116,7 +117,7 @@ impl<I: Ord + Copy, F: PathLimitPolicy> PathTable<I, F> {
     pub(crate) fn negotiated(
         &self,
         value: sakuya_var_int::VarInt,
-    ) -> Result<&Paths<I, F>, ConnectionError> {
+    ) -> Result<&Paths<F>, ConnectionError> {
         match self {
             Self::Negotiated { paths, .. } => Ok(paths),
             _ => Err(Self::not_negotiated(value)),
@@ -126,7 +127,7 @@ impl<I: Ord + Copy, F: PathLimitPolicy> PathTable<I, F> {
     pub(crate) fn negotiated_mut(
         &mut self,
         value: sakuya_var_int::VarInt,
-    ) -> Result<&mut Paths<I, F>, ConnectionError> {
+    ) -> Result<&mut Paths<F>, ConnectionError> {
         match self {
             Self::Negotiated { paths, .. } => Ok(paths),
             _ => Err(Self::not_negotiated(value)),
@@ -221,7 +222,7 @@ impl<I: Ord + Copy, F: PathLimitPolicy> PathTable<I, F> {
 }
 
 /// The multipath part's connection component.
-pub type PathTableOf<T> = PathTable<InstantOf<T>, PathLimitPolicyOf<T>>;
+pub type PathTableOf<T> = PathTable<PathLimitPolicyOf<T>>;
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, O, L> Build<O, L, kind::Connection<T, P>> for PathTableOf<T>
@@ -320,12 +321,67 @@ where
     }
 }
 
-impl<I: Copy + Ord, F: PathLimitPolicy> PathTable<I, F> {
-    fn note_role(&mut self, path: PathId, role: &LinkPathRole<I>) -> bool {
+impl<F: PathLimitPolicy> PathTable<F> {
+    fn note_role<I>(&mut self, path: PathId, role: &LinkPathRole<I>) -> bool {
         let Self::Negotiated { paths, .. } = self else {
             return false;
         };
         path != PathId::ZERO && matches!(role, LinkPathRole::Active) && paths.validated(path)
+    }
+}
+
+/// The slot of the path ID kept under a path entry. When the entry ends
+/// with its path, the slot is released and may raise the local limit.
+/// Ending the whole connection, or dropping its driver, releases nothing.
+#[doc(hidden)]
+pub struct PathSlot;
+
+mod slot_number {
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct PathSlot;
+}
+
+impl Numbered for PathSlot {
+    type Number = <slot_number::PathSlot as Numbered>::Number;
+}
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, O, L> Build<O, L, kind::PathEntry<T, P>> for PathSlot
+where
+    T: Choices<Host: MultipathChoices>,
+    P: LogicalPathKeys<Key = PathId> + 'static,
+    O: DriverPart<L>,
+    L: PartList<L>,
+{
+    fn build<I: Pos>(_: &mut (), _: &O::Args, _: &ArgsOf<L>, _: View<'_, List0, I>) -> Self {
+        Self
+    }
+}
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, O, L> Component<O, L, kind::PathEntry<T, P>> for PathSlot
+where
+    T: Choices<Host: MultipathChoices>,
+    P: LogicalPathKeys<Key = PathId> + 'static,
+    O: DriverPart<L>,
+    L: PartList<L>,
+{
+    type Needs = List![
+        Ref<PathEntryKey<P>>,
+        Mut<PathTableOf<T>>,
+        At<HandshakeConfirmation, Defer<PathControlPending>>,
+    ];
+
+    fn end<I: Pos>(
+        list_pat![key, table, pending]: View<'_, Self::Needs, I>,
+        cause: EndCause<'_, ()>,
+    ) {
+        if let EndCause::Reason(()) = cause
+            && let PathTable::Negotiated { paths, .. } = table
+            && paths.release(key.0)
+        {
+            pending.defer();
+        }
     }
 }
 
@@ -373,7 +429,7 @@ mod tests {
         Some(InitialMaxPathId::new(PathId::new(limit)))
     }
 
-    fn waiting() -> PathTable<Duration, OnePathAtATime> {
+    fn waiting() -> PathTable<OnePathAtATime> {
         PathTable::Negotiating {
             budget: Some(PathBudget::new(NonZeroU64::new(4).unwrap(), None).unwrap()),
             policy: OnePathAtATime,
@@ -406,7 +462,7 @@ mod tests {
         let mut table = waiting();
         let mut admissions = PathAdmissions::default();
         let mut factory = SequenceMapConnectionIdFactory::new(&Default::default());
-        let active = LinkPathRole::Active;
+        let active = LinkPathRole::<Duration>::Active;
         let key = PathId::new(1);
         assert!(!table.note_role(key, &active));
         table.negotiate(parameter(3), parameter(2), id, id).unwrap();
@@ -415,7 +471,7 @@ mod tests {
         assert_eq!(table.prepare(Confirmed, &mut admissions), Some(key));
         assert!(admissions.admit(&key));
         assert!(!table.note_role(PathId::ZERO, &active));
-        assert!(!table.note_role(key, &LinkPathRole::Candidate));
+        assert!(!table.note_role(key, &LinkPathRole::<Duration>::Candidate));
         assert!(!table.note_role(key, &LinkPathRole::Settling(Duration::ZERO)));
         assert!(table.note_role(key, &active));
         assert!(!table.note_role(key, &active));
@@ -428,20 +484,12 @@ mod tests {
             VarIntField::shortest(key),
             VarIntField::shortest(TransportErrorCode::NO_ERROR),
         );
-        paths
-            .receive_abandon_with(
-                &mut admissions,
-                &frame,
-                Duration::ZERO,
-                Duration::from_secs(1),
-                Duration::checked_add,
-            )
-            .unwrap();
+        paths.receive_abandon(&mut admissions, &frame).unwrap();
         assert!(!table.note_role(key, &active));
         let PathTable::Negotiated { paths, .. } = &mut table else {
             unreachable!()
         };
-        assert!(paths.remove_settled(key, Duration::from_secs(3), |_| {}));
+        assert!(paths.release(key));
         assert!(!table.note_role(key, &active));
         let PathTable::Negotiated { paths, .. } = &table else {
             unreachable!()

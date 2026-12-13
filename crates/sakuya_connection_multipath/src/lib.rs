@@ -51,7 +51,7 @@ pub mod driver_declarations {
     #[nitori_driver::reexport_declarations(Capability)]
     pub use crate::feedback::RetainedPathControl;
     #[nitori_driver::reexport_declarations(Build, Component)]
-    pub use crate::preparation::PathTableOf;
+    pub use crate::preparation::{PathSlot, PathTableOf};
     #[nitori_driver::reexport_declarations(Capability)]
     pub use crate::receiving::{ReceivePathAck, ReceivePathLocalIds, ReceivePathNewId};
     pub use crate::sending::{PathControlPending, PathLimitSent};

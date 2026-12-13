@@ -27,7 +27,7 @@ impl Abandonments {
     }
 }
 
-impl<I: Ord + Copy, P: PathLimitPolicy> Paths<I, P> {
+impl<P: PathLimitPolicy> Paths<P> {
     /// Request an explicit abandonment of a live path. An earlier request
     /// or a peer's abandonment already supplies the required frame.
     pub fn request_abandon(&mut self, path: PathId, reason: TransportErrorCode) -> bool {

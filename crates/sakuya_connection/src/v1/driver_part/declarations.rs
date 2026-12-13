@@ -187,6 +187,7 @@ pub use crate::v1::{
         retirement_driver::{RemoveRejectedRecoveryPackets, RemoveRetiredRecoverySpace},
         timeout_driver::{HandleLossExpiry, HandleProbeExpiry, RefreshTimersFromPeer},
     },
+    retention::{EndRetainedWithLastLinkPath, StartRetention},
     send_planning::{
         core_driver::{
             RefreshSendStrategyWithNeeds, StartSendStrategyWithNeeds, WakeLinkPlanner,
@@ -355,6 +356,7 @@ nitori_driver::part! { pub
             ZeroRttRejection,
             PreferredAddressMigration<LinkIdOf<T>>,
         ],
+        kind::Retention<T, P>: [RetentionDeadline<InstantOf<T>>],
         kind::LinkPath<T, P>: [
             LinkPathRole<InstantOf<T>>,
             LinkPathExpiry<InstantOf<T>>,
@@ -435,6 +437,7 @@ nitori_driver::part! { pub
             NodeEnding<kind::LinkPath<T, P>> => ReturnEndingLinkPackets<T, P, Q, Own, Tokens, Extra>,
             NodeEnding<kind::LinkPath<T, P>> => kind::ReleaseLinkEntry<T, P>,
             NodeEnding<kind::LinkPath<T, P>> => EndWithLastLinkPath<T, P>,
+            NodeEnding<kind::LinkPath<T, P>> => EndRetainedWithLastLinkPath<T, P>,
             IdleDeadlineChanged => RefreshIdleTimeout<T>,
             LocalTransportParametersSent => RefreshIdleInputs<T, P, LocalTransportParametersSent>,
             PeerTransportParametersKnown => RefreshIdleInputs<T, P, PeerTransportParametersKnown>,
@@ -505,6 +508,9 @@ nitori_driver::part! { pub
             EarlyPacketContentsLost<T, P> => ReturnEarlyPacketFrames<T, P, EarlyFeedback>,
             RetirePathSpace => RemovePathSpace<T, P, Q>,
             RejectPathEarlyData => RejectEarlyPacketRecords<T, P>,
+        ],
+        kind::Retention<T, P>: [
+            NodeStarted<kind::Retention<T, P>> => StartRetention<T, P, Q>,
         ],
         kind::LinkPath<T, P>: [
             NodeStarted<kind::LinkPath<T, P>> => UpdateLinkPathExpiry<T, NodeStarted<kind::LinkPath<T, P>>, Q>,

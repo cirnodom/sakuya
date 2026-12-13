@@ -6,7 +6,8 @@ use core::marker::PhantomData;
 use nitori_driver::{
     capability::Capability,
     need::{
-        Cap, Defer, EachChild, Fire, Members, Mut, Pos, Ref, Requests, SequentialNeeds, Under, View,
+        Cap, Defer, EachChild, Fire, Members, Mut, Pos, Ref, Requests, Scope, SequentialNeeds,
+        Under, View,
     },
     nitori_hetero::{List, list_pat},
     request::NodeRequest,
@@ -148,6 +149,10 @@ where
     type Needs = SequentialNeeds<
         List![
             Ref<PathTableOf<T>>,
+            EachChild<HandshakeConfirmation, PathEntryKey<P>, List![
+                Ref<PathEntryKey<P>>,
+                Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
+            ]>,
             List![
                 Ref<RecoveryThresholds>,
                 Ref<RecoveryPeerLimits>,
@@ -180,6 +185,27 @@ where
     steps: View<'a, <ReceivePathLocalIds<T, P> as Capability>::Needs, I>,
 }
 
+/// Each entry's key and send side, as the loans below spell them.
+type EntrySides<T, P> = List![
+    Ref<PathEntryKey<P>>,
+    Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
+];
+
+// Whether the entry of the path remains without its send side: the peer
+// abandoned the path, and frames for its IDs are ignored (RFC 10069 §4).
+fn send_side_ended<T, P, I>(mut entries: Scope<'_, EntrySides<T, P>, I>, path: PathId) -> bool
+where
+    T: Choices,
+    P: LogicalPathKeys<Key = PathId> + 'static,
+    I: Pos,
+{
+    let mut ended = false;
+    entries.for_each_mut(|_, list_pat![entry, sides]| {
+        ended |= entry.0 == path && sides.is_empty();
+    });
+    ended
+}
+
 impl<T, P, I: Pos> LocalIdLoan<'_, T, P, I>
 where
     T: Choices<Host: MultipathChoices>,
@@ -198,6 +224,10 @@ where
         let Some(sequence) = sequence? else {
             return Ok(false);
         };
+        let (abandoned, next) = next.next(|entries| send_side_ended::<T, P, _>(entries, path));
+        if abandoned {
+            return Ok(false);
+        }
         let sequence = sequence.get();
         let (pto, next) = next.next(|list_pat![thresholds, peer, idle, rtts]| {
             retirement_pto(
@@ -232,6 +262,10 @@ where
             return Ok(false);
         }
         let path = frame.path_id().get();
+        let (abandoned, next) = next.next(|entries| send_side_ended::<T, P, _>(entries, path));
+        if abandoned {
+            return Ok(false);
+        }
         let unissued = || blocked::current(frame, VarInt::ZERO).map(|_| false);
         next.skip()
             .next(|entries| {
@@ -299,10 +333,10 @@ where
         frame: &PathAckFrame,
         packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
     ) -> Result<(), ConnectionError> {
-        let (state, next) = self
+        let (abandoned, next) = self
             .steps
             .next(|table| checked_ack(table.negotiated(frame.type_value())?, frame));
-        let Some(state) = state? else {
+        let Some(abandoned) = abandoned? else {
             return Ok(());
         };
         let path = frame.path_id().get();
@@ -312,7 +346,7 @@ where
             // (RFC 10069 §4). A retained journal still checks the ACK.
             match receive_ack_on_path::<T, P, A, _>(entries, &path, frame.ack(), packet)? {
                 Some(()) => Ok(()),
-                None if state.abandoned() => Ok(()),
+                None if abandoned => Ok(()),
                 None => Err(unsent_ack(frame)),
             }
         })

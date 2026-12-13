@@ -84,15 +84,13 @@ impl FrameSourceKind for PathControlFrames {
 
 /// Both transitions are committed only after the frame fits. A stale plan
 /// cannot grant a superseded limit or repeat an already delivered frame.
-pub struct PathControlSource<'a, I, F, S> {
-    pub paths: &'a mut Paths<I, F>,
+pub struct PathControlSource<'a, F, S> {
+    pub paths: &'a mut Paths<F>,
     pub admissions: &'a mut PathAdmissions,
     pub stop: S,
 }
 
-impl<I: Copy + Ord, F: PathLimitPolicy, S: FnMut(PathId)> FrameSource
-    for PathControlSource<'_, I, F, S>
-{
+impl<F: PathLimitPolicy, S: FnMut(PathId)> FrameSource for PathControlSource<'_, F, S> {
     type Summary = PathControlSummary;
     type Class = InFlightClass;
     type Item<'a> = &'a PathControlIntent;
@@ -156,7 +154,7 @@ impl<I: Copy + Ord, F: PathLimitPolicy, S: FnMut(PathId)> FrameSource
 }
 
 impl PathControlSummary {
-    pub(crate) fn delivered<I: Copy + Ord, F: PathLimitPolicy>(self, paths: &mut Paths<I, F>) {
+    pub(crate) fn delivered<F: PathLimitPolicy>(self, paths: &mut Paths<F>) {
         match self {
             Self::MaxPathId(limit) => paths.delivered_max_path_id(limit),
             Self::PathsBlocked(limit) => paths.delivered_paths_blocked(limit),
@@ -165,7 +163,7 @@ impl PathControlSummary {
         }
     }
 
-    pub(crate) fn lost<I: Copy + Ord, F: PathLimitPolicy>(self, paths: &mut Paths<I, F>) -> bool {
+    pub(crate) fn lost<F: PathLimitPolicy>(self, paths: &mut Paths<F>) -> bool {
         match self {
             Self::MaxPathId(limit) => {
                 let before = paths.pending_max_path_id();

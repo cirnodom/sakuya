@@ -257,16 +257,19 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
         let challenge = migrated.abandon(&client_state, 9, 2, third).await;
         migrated.check_settling(&server_state, &candidate).await;
         read_stream(third).await;
-        migrated
-            .check_silent(&client_state, &server_state, spare, challenge)
-            .await;
-        // A later packet from a new port is processed without a link path.
+        // A later packet from a new port, within the retention interval, is
+        // processed without a link path.
         let fourth = b"path one from a new port after abandonment";
         let late = migrated
             .arrive_after_abandon(&client_state, address, 10, 3, fourth)
             .await;
         read_stream(fourth).await;
         late.check_no_link_path(&server_state).await;
+        migrated
+            .check_silent(&client_state, &server_state, spare, challenge)
+            .await;
+        // The retention and the settling link path end the path and its entry.
+        migrated.check_path_ended(&server_state).await;
         exchange().await;
 
         client_conn.close(AppClose(7));

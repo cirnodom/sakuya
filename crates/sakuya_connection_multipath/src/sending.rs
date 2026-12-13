@@ -100,12 +100,12 @@ where
     J: Alternative<Intents, <P as PartPosition<Part>>::Index>,
 {
     fn each_run<I: Pos>(table: View<'_, Self::Needs, I>, out: &mut DriverContent<J>) {
-        gather::<_, _, _, <P as PartPosition<Part>>::Index>(table, out);
+        gather::<_, _, <P as PartPosition<Part>>::Index>(table, out);
     }
 }
 
-fn gather<I: Copy + Ord, F: PathLimitPolicy, J: Alternative<Intents, Idx>, Idx>(
-    table: &PathTable<I, F>,
+fn gather<F: PathLimitPolicy, J: Alternative<Intents, Idx>, Idx>(
+    table: &PathTable<F>,
     out: &mut DriverContent<J>,
 ) {
     let PathTable::Negotiated { paths, .. } = table else {
@@ -134,7 +134,7 @@ where
     J: Alternative<Intents, <P as PartPosition<Part>>::Index>,
 {
     fn gather_writer_content(slot: &Slot<'_, T, P>, out: &mut DriverContent<J>) {
-        gather::<_, _, _, <P as PartPosition<Part>>::Index>(slot.0, out);
+        gather::<_, _, <P as PartPosition<Part>>::Index>(slot.0, out);
     }
 }
 
@@ -210,7 +210,7 @@ where
 mod tests {
     use super::*;
     use crate::paths::budget::{OnePathAtATime, PathBudget};
-    use core::{num::NonZeroU64, time::Duration};
+    use core::num::NonZeroU64;
     use sakuya_connection::frame_source::{
         HandshakePacket, InitialPacket, OneRttPacket, OneRttProbePacket, SettlingProbePacket,
         ZeroRttPacket,
@@ -222,15 +222,14 @@ mod tests {
     fn regathering_observes_the_current_limit_once_and_only_for_active_one_rtt() {
         let initial = Some(InitialMaxPathId::new(PathId::ZERO));
         let budget = PathBudget::new(NonZeroU64::new(3).unwrap(), initial).unwrap();
-        let mut table = PathTable::<Duration, _>::Negotiating {
+        let mut table = PathTable::<_>::Negotiating {
             budget: Some(budget),
             policy: OnePathAtATime,
         };
         let mut out = DriverContent::<Sum1<Intents>>::new();
-        let read = |table: &PathTable<Duration, OnePathAtATime>,
-                    out: &mut DriverContent<Sum1<Intents>>| {
+        let read = |table: &PathTable<OnePathAtATime>, out: &mut DriverContent<Sum1<Intents>>| {
             out.clear();
-            gather::<_, _, _, In<0>>(table, out);
+            gather::<_, _, In<0>>(table, out);
         };
         read(&table, &mut out);
         assert!(out.intents.is_empty());

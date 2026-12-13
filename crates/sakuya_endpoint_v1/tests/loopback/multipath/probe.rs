@@ -6,7 +6,7 @@ use sakuya_connection::{
     clock::InstantOf,
     composition::__private::nitori_driver::need::{Ref, Under},
     connection_driver::{ConnectionDriver, NativeComposition},
-    kind::{LinkEntry, SendSide},
+    kind::{LinkEntry, PathEntry, SendSide},
     protocol::{OneRttKeyOf, VersionOf},
     role::LinkPathRole,
     v1::{
@@ -75,6 +75,11 @@ struct SeenLink {
 }
 
 fn links(server: &RefCell<ServerDriver>, path: PathId) -> Vec<SeenLink> {
+    links_if_any(server, path).expect("the logical path is prepared")
+}
+
+// The link paths of the logical path, if it has not ended.
+fn links_if_any(server: &RefCell<ServerDriver>, path: PathId) -> Option<Vec<SeenLink>> {
     type ReadLinks = Under<PacketNumbers, List![Ref<Role>, Ref<PendingPathResponse>]>;
     type Root = Connection<ServerChoices, Parts>;
     let mut driver = server.borrow_mut();
@@ -85,9 +90,8 @@ fn links(server: &RefCell<ServerDriver>, path: PathId) -> Vec<SeenLink> {
                 .map(|(link, list_pat![role, response])| (link.clone(), **role, response.data()))
                 .collect::<Vec<_>>()
         })
-        .unwrap()
-        .expect("the logical path is prepared");
-    members
+        .unwrap()?;
+    let seen = members
         .into_iter()
         .map(|(link, role, response)| {
             let peer = link.peer.extract();
@@ -105,10 +109,11 @@ fn links(server: &RefCell<ServerDriver>, path: PathId) -> Vec<SeenLink> {
                 validation,
             }
         })
-        .collect()
+        .collect();
+    Some(seen)
 }
 
-fn check_table(server: &RefCell<ServerDriver>, extra: State<InstantOf<ServerChoices>>) {
+fn check_table(server: &RefCell<ServerDriver>, extra: State) {
     type Root = Connection<ServerChoices, Parts>;
     server
         .borrow_mut()
@@ -806,7 +811,7 @@ impl Probe {
 
     // Call after the server has read the stream from `arrive_after_abandon`:
     // the port has no link path, and the server sends nothing to it, not
-    // even an answer to the challenge.
+    // even an answer to the challenge. The logical path can end meanwhile.
     pub(super) async fn check_no_link_path(&self, server: &RefCell<ServerDriver>) {
         let peer = self.binding.local_address();
         assert!(links(server, EXTRA).iter().all(|link| link.peer != peer));
@@ -815,7 +820,34 @@ impl Probe {
             sent.is_err(),
             "the server sent to a port without a link path"
         );
-        assert!(links(server, EXTRA).iter().all(|link| link.peer != peer));
+        assert!(
+            links_if_any(server, EXTRA)
+                .unwrap_or_default()
+                .iter()
+                .all(|link| link.peer != peer)
+        );
+        assert_eq!(links(server, PathId::ZERO), self.initial);
+    }
+
+    // Once the retention interval has passed and the settling link path
+    // has ended, whichever comes last, the server ends the logical path
+    // and, its send side already gone, the path entry.
+    pub(super) async fn check_path_ended(&self, server: &RefCell<ServerDriver>) {
+        type Root = Connection<ServerChoices, Parts>;
+        type Entry = PathEntry<ServerChoices, Parts>;
+        let entry = KeyAddress::<Root, _>::child::<Entry, _>(EXTRA);
+        within("the abandoned path ends", async {
+            while server
+                .borrow_mut()
+                .operate(&entry, |_| ())
+                .unwrap()
+                .is_some()
+            {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+        assert!(links_if_any(server, EXTRA).is_none());
         assert_eq!(links(server, PathId::ZERO), self.initial);
     }
 }

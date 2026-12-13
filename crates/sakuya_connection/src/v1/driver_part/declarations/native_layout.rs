@@ -1,4 +1,4 @@
-/// Declares the eight-node tree and cross-node locators shared by the native fixtures.
+/// Declares the nine-node tree and cross-node locators shared by the native fixtures.
 ///
 /// Needs use components as node anchors. Each selected component belongs to
 /// the indicated node throughout its lifetime: `HandshakeConfirmation` at
@@ -79,8 +79,10 @@ macro_rules! __v1_native_layout {
                     under kind::LogicalPath<$choices, $protocol> key $link_key;
                 pub RecoveryView for kind::Recovery<$choices, $protocol>
                     under kind::LinkPath<$choices, $protocol>;
-                // Views list the tree in preorder: the send side follows the
-                // logical path's whole subtree.
+                // Views list the tree in preorder: the retention follows the
+                // link paths, and the send side the logical path's subtree.
+                pub RetentionView for kind::Retention<$choices, $protocol>
+                    under kind::LogicalPath<$choices, $protocol>;
                 pub SendSideView for kind::SendSide<$choices, $protocol>
                     under kind::PathEntry<$choices, $protocol>;
             }

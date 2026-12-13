@@ -200,17 +200,17 @@ where
                         permissions,
                         requests,
                         clock,
-                        _
+                        pending
                     ]| {
                         let paths = table.negotiated_mut(frame.type_value())?;
                         let keep_receiver = paths.has_receiver(&permissions.paths, key);
-                        let action = paths.receive_abandon_with(
-                            &mut permissions.paths,
-                            &frame,
-                            packet.at(),
-                            pto,
-                            |at, by| clock.checked_add(at, by),
-                        )?;
+                        let action = paths.receive_abandon(&mut permissions.paths, &frame)?;
+                        // Without a receiver, the entry, if any, ends in this
+                        // batch: release the slot now, so that no later frame
+                        // can build the entry again.
+                        if action != Abandonment::Ignore && !keep_receiver && paths.release(key) {
+                            pending.defer();
+                        }
                         if action != Abandonment::Ignore {
                             PendingPeerIds::<T, P> {
                                 factory,
@@ -225,7 +225,20 @@ where
                             ));
                             // A previous packet may have installed a peer strategy
                             // without a receiver or local IDs to retain (§3.4).
-                            if !keep_receiver {
+                            if keep_receiver {
+                                // The logical path keeps receiving for three
+                                // PTOs, or indefinitely past what the clock
+                                // represents (§3.4).
+                                requests.push(NodeRequest::new(
+                                    KeyAddress::here(),
+                                    ConnectionRequest::AddRetention {
+                                        path: key,
+                                        until: pto
+                                            .checked_mul(3)
+                                            .and_then(|by| clock.checked_add(packet.at(), by)),
+                                    },
+                                ));
+                            } else {
                                 requests.push(NodeRequest::new(
                                     KeyAddress::here(),
                                     ConnectionRequest::EndLogicalPath(key),

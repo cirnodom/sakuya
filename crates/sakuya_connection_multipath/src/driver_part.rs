@@ -6,7 +6,9 @@ use crate::{
     feedback::ReturnPathControl,
     negotiation::{ConfigurePathOffer, NegotiatePaths},
     paths::{PathAdmissions, budget::PathBudget},
-    preparation::{ActivatePreparedPath, PathTableOf, PrepareConfirmedPaths, PrepareNextPath},
+    preparation::{
+        ActivatePreparedPath, PathSlot, PathTableOf, PrepareConfirmedPaths, PrepareNextPath,
+    },
     sending::{GatherPathControl, PathControlPending, PathLimitSent, WritePathControl},
 };
 use core::marker::PhantomData;
@@ -94,6 +96,9 @@ nitori_driver::part! {
             Contribution<FrameFeedback, ReturnPathControl<T>>,
             Contribution<LocalParameterWriters, WritePartParameters<sakuya_connection_multipath::Part>>,
             Contribution<LocalParameterResumers, ResumePartParameters<sakuya_connection_multipath::Part, UseConfiguredParameters>>,
+        ];
+        components [
+            kind::PathEntry<T, P>: [PathSlot],
         ];
         constructors [
             kind::Connection<T, P>: [

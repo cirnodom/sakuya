@@ -47,7 +47,7 @@ use sakuya_wire_v1::frame::{
 
 use crate::{
     error::{ConnectionError, PathAckSnafu, PathNewConnectionIdSnafu, PathRetireConnectionIdSnafu},
-    paths::{Paths, State},
+    paths::{Paths, Target},
 };
 use snafu::ResultExt;
 
@@ -85,17 +85,22 @@ pub(crate) fn unsent_ack(frame: &PathAckFrame) -> AckError {
     }
 }
 
-pub(crate) fn checked_ack<I: Copy + Ord>(
-    paths: &Paths<I, impl crate::paths::budget::PathLimitPolicy>,
+/// Check a PATH_ACK against the table. An absent result means the path
+/// has ended and the frame must be ignored; otherwise, whether its target
+/// may lack a packet number space because the path was abandoned.
+pub(crate) fn checked_ack(
+    paths: &Paths<impl crate::paths::budget::PathLimitPolicy>,
     frame: &PathAckFrame,
-) -> Result<Option<State<I>>, ConnectionError> {
+) -> Result<Option<bool>, ConnectionError> {
     let path = frame.path_id().get();
     paths.check_limit(path, frame.type_value())?;
-    match paths.state(path) {
-        Some(state) => Ok(Some(state)),
-        None if paths.retired(path) => Ok(None),
+    match paths.target(path) {
+        Target::Live(state) => Ok(Some(state.abandoned())),
+        // A retained journal still checks the ACK, if there is one.
+        Target::Held => Ok(Some(true)),
+        Target::Ended => Ok(None),
         // Even packet zero is unsent. A PATH_ACK never creates an entry.
-        None => Err(unsent_ack(frame)).context(PathAckSnafu {
+        Target::Unused => Err(unsent_ack(frame)).context(PathAckSnafu {
             path,
             ecn_counts: frame.ack().ecn_counts().is_some(),
         }),
@@ -109,8 +114,8 @@ impl<Prev: ApplicationAckSpec> MultipathAck<Prev> {
     /// # Errors
     ///
     /// The target exceeds the local limit or its ACK processing failed.
-    pub fn receive<I: Copy + Ord>(
-        paths: &Paths<I, impl crate::paths::budget::PathLimitPolicy>,
+    pub fn receive(
+        paths: &Paths<impl crate::paths::budget::PathLimitPolicy>,
         frame: &PathAckFrame,
         acknowledge: impl FnOnce(PathId, &AckFrame) -> Result<(), AckError>,
     ) -> Result<(), ConnectionError> {
@@ -154,9 +159,10 @@ impl<Prev: ApplicationAckSpec> MultipathAck<Prev> {
 }
 
 // Separate the table loan from the target loan. An absent result here
-// means the path is retired and the frame must be ignored.
-pub(crate) fn checked_disclosure<I: Copy + Ord>(
-    paths: &Paths<I, impl crate::paths::budget::PathLimitPolicy>,
+// means the path is retired and the frame must be ignored. A path the peer
+// abandoned passes: its entry, without a send side, ignores the frame.
+pub(crate) fn checked_disclosure(
+    paths: &Paths<impl crate::paths::budget::PathLimitPolicy>,
     frame: &PathNewConnectionIdFrame,
 ) -> Result<Option<NewConnectionId>, ConnectionError> {
     let path = frame.path_id().get();
@@ -178,8 +184,9 @@ fn received_id(frame: &PathNewConnectionIdFrame) -> NewConnectionId {
     NewConnectionId::from(&common)
 }
 
-pub(crate) fn checked_retirement<I: Copy + Ord>(
-    paths: &Paths<I, impl crate::paths::budget::PathLimitPolicy>,
+// As for a disclosure, a path the peer abandoned is left to its entry.
+pub(crate) fn checked_retirement(
+    paths: &Paths<impl crate::paths::budget::PathLimitPolicy>,
     frame: &PathRetireConnectionIdFrame,
 ) -> Result<Option<VarInt>, ConnectionError> {
     let path = frame.path_id().get();
@@ -188,7 +195,7 @@ pub(crate) fn checked_retirement<I: Copy + Ord>(
         return Ok(None);
     }
     let sequence = frame.sequence_number().get();
-    if paths.state(path).is_none() {
+    if paths.target(path) == Target::Unused {
         return Err(RetiredByPeerViolationError::NotIssued {
             sequence: sequence.get(),
         })
@@ -211,8 +218,8 @@ impl<Prev: ConnectionIdFramesSpec> MultipathCidFrames<Prev> {
     /// # Errors
     ///
     /// An excessive path ID or a violation reported by the target strategy.
-    pub fn receive_new<I: Copy + Ord>(
-        paths: &Paths<I, impl crate::paths::budget::PathLimitPolicy>,
+    pub fn receive_new(
+        paths: &Paths<impl crate::paths::budget::PathLimitPolicy>,
         frame: &PathNewConnectionIdFrame,
         apply: impl FnOnce(PathId, NewConnectionId) -> Result<bool, NewConnectionIdViolationError>,
     ) -> Result<bool, ConnectionError> {
@@ -228,8 +235,8 @@ impl<Prev: ConnectionIdFramesSpec> MultipathCidFrames<Prev> {
     /// # Errors
     ///
     /// An excessive path ID or a violation reported by the local strategy.
-    pub fn receive_retire<I: Copy + Ord>(
-        paths: &Paths<I, impl crate::paths::budget::PathLimitPolicy>,
+    pub fn receive_retire(
+        paths: &Paths<impl crate::paths::budget::PathLimitPolicy>,
         frame: &PathRetireConnectionIdFrame,
         apply: impl FnOnce(PathId, VarInt) -> Result<bool, RetiredByPeerViolationError>,
     ) -> Result<bool, ConnectionError> {

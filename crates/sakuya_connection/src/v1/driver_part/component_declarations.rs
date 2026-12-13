@@ -19,6 +19,7 @@ pub use crate::{
             LinkPathCongestionState, driver::ConnectionRecoveryFactory,
             pacing_driver::CongestionTimer, timeout_driver::RecoveryPeerLimits,
         },
+        retention::RetentionDeadline,
         send_planning::link_path_driver::DriverLinkPathPlannerOf,
         spaces::{
             ack_driver::PathAckObligationsOf,

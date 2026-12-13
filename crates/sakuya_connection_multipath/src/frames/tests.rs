@@ -247,7 +247,7 @@ fn disclosure_and_retirement_use_the_target_sequence_and_feedback() {
     assert!(peer.peek_pending(0).is_some());
 }
 
-fn negotiated() -> Paths<Duration> {
+fn negotiated() -> Paths {
     let limit = Some(InitialMaxPathId::new(PathId::new(2)));
     let cid = ConnectionId::new(b"handshake").unwrap();
     let budget =
@@ -411,7 +411,7 @@ fn an_early_disclosure_uses_only_the_local_limit_and_keeps_the_strategy_until_in
     let local = crate::paths::budget::PathBudget::new(core::num::NonZeroU64::new(3).unwrap(), None)
         .unwrap();
     let cid = ConnectionId::new(b"handshake").unwrap();
-    let paths = Paths::<Duration>::negotiate(
+    let paths = Paths::<_>::negotiate(
         Some(local),
         crate::paths::budget::OnePathAtATime,
         Some(InitialMaxPathId::new(PathId::ZERO)),
@@ -612,7 +612,7 @@ fn path_limit_feedback_cannot_revive_an_obsolete_plan() {
     let zero = Some(InitialMaxPathId::new(PathId::ZERO));
     let budget = PathBudget::new(core::num::NonZeroU64::new(3).unwrap(), zero).unwrap();
     let cid = ConnectionId::new(b"handshake").unwrap();
-    let mut paths = Paths::<Duration>::negotiate(Some(budget), OnePathAtATime, zero, cid, cid, 12)
+    let mut paths = Paths::<_>::negotiate(Some(budget), OnePathAtATime, zero, cid, cid, 12)
         .unwrap()
         .unwrap();
     let mut source = PathControlSource {

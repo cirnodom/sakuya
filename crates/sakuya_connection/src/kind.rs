@@ -4,8 +4,8 @@
 //! The connection is the root. Under it are the established layer (at most
 //! one), the entries of the logical links by link and the path entries by
 //! key. An entry keeps at most one logical path, which keeps its link
-//! paths by link, and at most one send side beside it. A link path keeps
-//! at most one recovery layer. The connection creates a logical link's
+//! paths by link and at most one retention, and at most one send side
+//! beside it. A link path keeps at most one recovery layer. The connection creates a logical link's
 //! entry before the first path over that link and releases the entry when
 //! no path uses it.
 //!
@@ -85,6 +85,12 @@ pub struct LogicalPath<T, L>(PhantomData<fn() -> (T, L)>);
 /// first, until the path is abandoned. The path can send only while it
 /// exists, and it is never built again for the same key.
 pub struct SendSide<T, L>(PhantomData<fn() -> (T, L)>);
+/// The retention of a logical path the peer abandoned: a child of the
+/// logical path, at most one, built on the peer's first PATH_ABANDON with
+/// the end of the retention interval. Once the interval has passed, the
+/// logical path ends with its last link path, and the entry with it when
+/// its send side has ended too.
+pub struct Retention<T, L>(PhantomData<fn() -> (T, L)>);
 /// A link path: a logical path over one logical link.
 pub struct LinkPath<T, L>(PhantomData<fn() -> (T, L)>);
 /// The established layer: a child of the connection, at most one, with
@@ -104,7 +110,7 @@ mod numbers {
     #[derive(Numbered)]
     pub struct PathEntryKey;
 
-    // A composition uses the same choices and parts for all eight kinds.
+    // A composition uses the same choices and parts for all nine kinds.
     // Each of its kinds has a number independent of those parameters.
     macro_rules! number_kinds {
         ($($kind:ident),* $(,)?) => {$(
@@ -125,7 +131,8 @@ mod numbers {
         LinkPath,
         Established,
         Recovery,
-        SendSide
+        SendSide,
+        Retention
     );
 }
 
@@ -219,6 +226,17 @@ where
     }
 }
 
+impl<T, P> Retention<T, P>
+where
+    T: ConnectionChoices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    /// The retention of the logical path belonging to this path key.
+    pub fn at(key: PathKey<P>) -> KeyAddress<Connection<T, P>, Self> {
+        LogicalPath::<T, P>::below(key, KeyAddress::child::<Self, _>(()))
+    }
+}
+
 /// Path reservations held at the connection until the driver processes
 /// their requests. Installation of a destination strategy does not
 /// authorize a receive queue or any local issuance.
@@ -294,9 +312,18 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for SendSide<T
     type Children = ::nitori_driver::nitori_hetero::list::List0;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LogicalPath<T, L> {
-    type Children = ::nitori_driver::nitori_hetero::List![SlotVec<LinkIdOf<T>, LinkPath<T, L>>];
+    type Children = ::nitori_driver::nitori_hetero::List![
+        SlotVec<LinkIdOf<T>, LinkPath<T, L>>,
+        AtMostOne<Retention<T, L>>,
+    ];
     type Request = LogicalPathRequest<LinkIdOf<T>>;
     type Handler = Self;
+}
+impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for Retention<T, L> {
+    type Children = ::nitori_driver::nitori_hetero::list::List0;
+    /// The end of the retention interval; `None` if the clock cannot
+    /// represent it, and the interval does not pass.
+    type Start = Option<InstantOf<T>>;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LinkPath<T, L> {
     type Children = ::nitori_driver::nitori_hetero::List![AtMostOne<Recovery<T, L>>];
@@ -409,6 +436,18 @@ pub enum ConnectionRequest<K, Id, Lk, I> {
     /// End the send side kept under the key: the path no longer sends.
     /// The entry ends with it when it keeps no logical path.
     EndSendSide(K),
+    /// Build the retention of the logical path kept under the key, ending
+    /// at `until`, unless the path is gone or already retained.
+    AddRetention {
+        /// The key of the retained logical path.
+        path: K,
+        /// The end of the retention interval, if the clock represents it.
+        until: Option<I>,
+    },
+    /// End the retained logical path kept under the key, with its link
+    /// paths. The entry ends with it when it keeps no send side. A path
+    /// without a retention is left as it is.
+    EndRetainedPath(K),
     /// Build a link path, creating its logical link entry first if needed.
     AddLinkPath {
         /// The logical path under which to build the link path.
@@ -511,6 +550,39 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                     edit.end::<PathEntry<T, L>, _>(&key, ());
                 }
             }
+            ConnectionRequest::AddRetention { path, until } => {
+                // A path already ended, or retained by an earlier
+                // abandonment, keeps what it has.
+                let Some(mut entry) = edit.child::<PathEntry<T, L>, _>(&path) else {
+                    return;
+                };
+                let Some(mut logical) = entry.child::<LogicalPath<T, L>, _>(&()) else {
+                    return;
+                };
+                match logical.add_at::<Retention<T, L>, _>((), until, ConnectionPriority::Normal) {
+                    Ok(()) | Err(AddChildError::Occupied { .. }) => {}
+                    Err(AddChildError::SerialsExhausted { .. }) => {
+                        panic!("process-wide node serials exhausted")
+                    }
+                }
+            }
+            ConnectionRequest::EndRetainedPath(key) => {
+                // The retention and the last link path can each queue the
+                // end, and an earlier end already satisfies it.
+                let Some(mut entry) = edit.child::<PathEntry<T, L>, _>(&key) else {
+                    return;
+                };
+                let retained = entry
+                    .child::<LogicalPath<T, L>, _>(&())
+                    .is_some_and(|mut logical| logical.child::<Retention<T, L>, _>(&()).is_some());
+                if !retained {
+                    return;
+                }
+                entry.end::<LogicalPath<T, L>, _>(&(), ());
+                if entry.child::<SendSide<T, L>, _>(&()).is_none() {
+                    edit.end::<PathEntry<T, L>, _>(&key, ());
+                }
+            }
             ConnectionRequest::AddLinkPath { path, link, start } => {
                 add_link_path(&mut edit, path, link, start);
             }
@@ -577,6 +649,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 }
                 ConnectionRequest::EndLogicalPath(_)
                 | ConnectionRequest::EndSendSide(_)
+                | ConnectionRequest::EndRetainedPath(_)
                 | ConnectionRequest::EndEstablished
                 | ConnectionRequest::EndConnection => {
                     // Another shutdown request already ended the whole tree.
@@ -584,6 +657,9 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 ConnectionRequest::InstallPathEntry(_) | ConnectionRequest::AddLogicalPath(_) => {
                     // Shutdown can overtake a deferred preparation. No receiver
                     // has been allocated and the root's reservations are gone.
+                }
+                ConnectionRequest::AddRetention { .. } => {
+                    // Shutdown ended the logical path the retention was for.
                 }
                 ConnectionRequest::AddEstablished => {
                     panic!("cannot add an established layer after the connection ended")

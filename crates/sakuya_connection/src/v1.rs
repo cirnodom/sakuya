@@ -104,6 +104,7 @@ pub use part::Part;
 pub mod pto;
 pub mod receive;
 pub mod recovery;
+pub mod retention;
 pub mod retry;
 pub mod send;
 pub mod send_planning;
