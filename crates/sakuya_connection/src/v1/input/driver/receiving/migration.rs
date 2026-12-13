@@ -102,7 +102,10 @@ crate::v1::input::driver::__v1_branch_tree! {
                 Ref<RecoveryRtt<RttOf<T, P>>>, At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
             ]>,
         ]];
-        state => [List![Mut<ConnectionMigrationOf<T>>, Clock<<T as ConnectionChoices>::Clock>]];
+        state => [List![
+            Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
+            Clock<<T as ConnectionChoices>::Clock>,
+        ]];
         links => [Under<PacketNumbers, List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>]>];
         member => [List![
             Under<PacketNumbers, List![
@@ -194,8 +197,11 @@ where
     fn with_migration<R>(
         &mut self,
         run: impl FnOnce(&mut ConnectionMigrationOf<T>, &LentClock<T::Clock>) -> R,
-    ) -> R {
-        self.state(|list_pat![migration, clock]| run(migration, clock))
+    ) -> Option<R> {
+        self.state(|list_pat![mut sides, clock]| {
+            let (_, migration) = sides.iter_mut().next()?;
+            Some(run(migration, clock))
+        })
     }
 
     fn link_keys(&mut self) -> Vec<LinkIdOf<T>> {

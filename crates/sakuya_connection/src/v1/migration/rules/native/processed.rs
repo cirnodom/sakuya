@@ -75,10 +75,12 @@ pub trait ApplyProcessedPacket<T: Choices, P: LogicalPathKeys + PartStarts<T, P>
         ) -> R,
     ) -> Option<R>;
     fn with_recovery_paths<R>(&mut self, read: impl FnOnce(RecoveryPaths<'_, T, P>) -> R) -> R;
+    /// Run `run` on the migration state, which an abandoned path no
+    /// longer has: then `None`.
     fn with_migration<R>(
         &mut self,
         run: impl FnOnce(&mut ConnectionMigrationOf<T>, &LentClock<T::Clock>) -> R,
-    ) -> R;
+    ) -> Option<R>;
     /// The current logical path's link keys in child storage order.
     fn link_keys(&mut self) -> Vec<LinkIdOf<T>>;
     fn with_member<R>(
@@ -124,7 +126,7 @@ where
         && on_active
         && phases.with_migration(|migration, _| {
             migration.failed_active().is_none() && migration.take_may_await()
-        })
+        }) == Some(true)
     {
         for key in phases.link_keys() {
             phases.with_member(&key, |path| {
@@ -157,7 +159,7 @@ where
     let switched_id = !zero && active.is_none_or(|index| paths[index].used != paths[arrival].used);
     let here = paths[arrival].state();
     let there = active.map(|index| paths[index].state());
-    let (step, effects) = phases.with_migration(|migration, clock| {
+    let Some((step, effects)) = phases.with_migration(|migration, clock| {
         let step = migration.on_processed(
             &here,
             paths[arrival].awaits,
@@ -180,7 +182,10 @@ where
             granularity,
         };
         (step, effects)
-    });
+    }) else {
+        // `arrival` found the send side in this same loan.
+        return false;
+    };
     let switch = match step {
         MigrationStep::Stay => return false,
         MigrationStep::Await(recovery) => {

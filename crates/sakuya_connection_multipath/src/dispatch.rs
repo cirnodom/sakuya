@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 use nitori_driver::{
     capability::{Contribute, DispatchRun},
     need::{
-        At, Cap, Clock, Defer, EachChild, Members, Mut, OwnKey, Pos, Ref, Requests,
+        At, Cap, Clock, Defer, EachChild, Fire, Members, Mut, OwnKey, Pos, Ref, Requests,
         SequentialNeeds, Under, View,
     },
     nitori_hetero::{List, list_pat},
@@ -15,8 +15,8 @@ use sakuya_connection::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     dispatch::{DispatchFacts, FrameReceivers},
     error::{ConnectionErrorOf, ConnectionErrorPosition, ConnectionErrorsOf},
-    kind::{self, ConnectionRequest, LogicalPathAdmissions, PathEntryKey},
-    role::LinkPathRole,
+    kind::{self, ConnectionRequest, LogicalPathAdmissions, LogicalPathRequest, PathEntryKey},
+    role::{LinkPathRole, LinkPathRoleChanged},
     share::{LinkPathIdentifierOf, LogicalPathKeys},
     start::PartStarts,
     v1::{
@@ -31,6 +31,14 @@ use sakuya_connection::{
         driver_declarations::{
             IdleTimeout, PacketNumbers, RecoveryPeerLimits, RecoveryRtt, RecoveryThresholds, RttOf,
         },
+        migration::{
+            MigrationPolicy,
+            rules::{
+                ConnectionMigrationOf,
+                native::{abandoned_settling, settle_abandoned_links},
+            },
+        },
+        state_choices::MigrationPolicyOf,
     },
 };
 use sakuya_wire::parts::{Alternative, PartsError};
@@ -46,6 +54,10 @@ use crate::{
     sending::PathControlPending,
 };
 
+/// This side's end of the links of the choices `T`.
+type LocalOf<T> = <<T as ConnectionChoices>::Link as sakuya_link::Link>::Local;
+/// The peer's end of the links of the choices `T`.
+type PeerOf<T> = <<T as ConnectionChoices>::Link as sakuya_link::Link>::Peer;
 type ReceiverTypes<T, P, A> = fn() -> (T, P, A);
 type Facts<T, P> = DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>;
 
@@ -79,6 +91,10 @@ where
                 Ref<RecoveryPeerLimits>,
                 Ref<IdleTimeout<InstantOf<T>>>,
             ],
+            // The tree projection reads need types as spelled: no aliases.
+            EachChild<HandshakeConfirmation, PathEntryKey<P>,
+                Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>,
+            >,
             List![
                 Mut<PathTableOf<T>>,
                 Ref<HandshakeConfirmation>,
@@ -88,6 +104,16 @@ where
                 Clock<<T as ConnectionChoices>::Clock>,
                 At<HandshakeConfirmation, Defer<PathControlPending>>,
             ],
+            EachChild<HandshakeConfirmation, PathEntryKey<P>, SequentialNeeds<List![
+                Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
+                EachChild<PathEntryKey<P>, PacketNumbers, SequentialNeeds<List![
+                    EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
+                        List![OwnKey<LinkIdOf<T>>, Mut<LinkPathRole<InstantOf<T>>>],
+                        Fire<LinkPathRoleChanged>,
+                    ]>>,
+                ]>>,
+            ]>>,
+            Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
         ],
     >;
 }
@@ -109,6 +135,7 @@ where
     A: ReceiveAck<T, P>,
     ConnectionIdFactoryOf<T>: MultipathConnectionIdsFactory,
     LocalConnectionIdsOf<T>: MultipathLocalConnectionIds<LocalConnectionIdRegistrationOf<T>>,
+    MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
 {
     fn dispatch_run<I: Pos>(
         steps: View<'_, Self::Needs, I>,
@@ -163,7 +190,9 @@ where
                 let (pto, next) = next.next(|list_pat![thresholds, peer, idle]| {
                     retirement_pto(thresholds, peer, idle, estimate.into_iter())
                 });
-                next.next(
+                let (settling, next) =
+                    next.next(|entries| abandoned_settling::<T, P, _>(entries, &key, pto));
+                let (settle, next) = next.next(
                     |list_pat![
                         table,
                         confirmation,
@@ -210,13 +239,36 @@ where
                                 ));
                             }
                         }
-                        Ok(())
+                        // An end past what the instant type represents is
+                        // none: the link path settles until now.
+                        Ok(settling
+                            .filter(|_| action != Abandonment::Ignore && keep_receiver)
+                            .map(|by| clock.checked_add(packet.at(), by).unwrap_or(packet.at())))
                     },
-                )
-                .0
+                );
+                match settle {
+                    // With its send side, the path loses its active link
+                    // path and its candidates in the same change (§3.4).
+                    Ok(Some(until)) => {
+                        let (candidates, next) = next.next(|entries| {
+                            settle_abandoned_links::<T, P, _>(entries, &key, until)
+                        });
+                        next.next(|path_requests| {
+                            for link in candidates {
+                                path_requests.push(NodeRequest::new(
+                                    kind::LogicalPath::<T, P>::at(key),
+                                    LogicalPathRequest::EndLinkPath(link),
+                                ));
+                            }
+                        });
+                        Ok(())
+                    }
+                    settle => settle.map(drop),
+                }
             }
             other => {
                 steps
+                    .skip()
                     .skip()
                     .skip()
                     .skip()

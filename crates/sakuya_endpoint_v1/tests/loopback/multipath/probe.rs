@@ -66,7 +66,7 @@ impl Arrival {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct SeenLink {
     peer: SocketAddr,
     role: Role,
@@ -693,6 +693,129 @@ impl Probe {
                 "the abandoned path answered a challenge"
             );
         }
+        assert_eq!(links(server, PathId::ZERO), self.initial);
+    }
+
+    // Before the abandonment, a probe from another port on this path makes
+    // the server build a candidate there.
+    pub(super) async fn start_candidate(
+        &self,
+        client: &RefCell<ClientDriver>,
+        server: &RefCell<ServerDriver>,
+        address: SocketAddr,
+        number: u8,
+    ) -> Probe {
+        let binding = bind();
+        let peer = binding.local_address();
+        let link = within("a candidate port on path one", binding.connect(address))
+            .await
+            .unwrap();
+        let datagram = packet(client, self.target, number, |payload| {
+            write_path_challenge_frame(payload, PathChallengeFrame::new(*b"candidat"));
+        });
+        send_on(&link, datagram).await;
+        within("the server builds the candidate", async {
+            while !links(server, EXTRA)
+                .iter()
+                .any(|seen| seen.peer == peer && seen.role == LinkPathRole::Candidate)
+            {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+        Probe {
+            initial: links(server, PathId::ZERO),
+            binding,
+            link,
+            target: self.target,
+        }
+    }
+
+    // Call right after `abandon` is sent. The abandonment ends the
+    // candidate at once and moves the active link path to `Settling`, which
+    // lasts three probe timeouts, far longer than this polls.
+    pub(super) async fn check_settling(&self, server: &RefCell<ServerDriver>, candidate: &Probe) {
+        let active = self.binding.local_address();
+        let candidate = candidate.binding.local_address();
+        let start = std::time::Instant::now();
+        let seen = loop {
+            let seen = links(server, EXTRA);
+            if seen
+                .iter()
+                .all(|link| link.role != LinkPathRole::Active && link.peer != candidate)
+            {
+                break seen;
+            }
+            assert!(start.elapsed() < DEADLINE, "the abandonment left {seen:?}");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        };
+        assert!(
+            seen.iter()
+                .any(|link| link.peer == active && matches!(link.role, LinkPathRole::Settling(_))),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter()
+                .all(|link| matches!(link.role, LinkPathRole::Settling(_))),
+            "{seen:?}"
+        );
+    }
+
+    // After the abandonment, a packet on this path from a new port goes to
+    // the receiver without a link path for the port. It carries a
+    // challenge and stream data that shows the server processed it.
+    pub(super) async fn arrive_after_abandon(
+        &self,
+        client: &RefCell<ClientDriver>,
+        address: SocketAddr,
+        number: u8,
+        index: u64,
+        data: &[u8],
+    ) -> Probe {
+        use sakuya_var_int::{VarIntField, VarIntWidth};
+        use sakuya_wire_v1::{
+            frame::stream::{StreamFrame, codec::write_stream_frame_with_length},
+            stream_id::{Directionality, Initiator, StreamId},
+        };
+
+        let binding = bind();
+        let link = within("a new port after the abandonment", binding.connect(address))
+            .await
+            .unwrap();
+        let id = StreamId::new(Initiator::Client, Directionality::Unidirectional, index).unwrap();
+        let stream = StreamFrame::with_length(
+            VarIntField::shortest(id),
+            None,
+            VarIntWidth::One,
+            data,
+            true,
+        )
+        .unwrap();
+        let datagram = packet(client, self.target, number, |payload| {
+            write_path_challenge_frame(payload, PathChallengeFrame::new(*b"too late"));
+            write_stream_frame_with_length(payload, stream);
+        });
+        send_on(&link, datagram).await;
+        Probe {
+            initial: self.initial.clone(),
+            binding,
+            link,
+            target: self.target,
+        }
+    }
+
+    // Call after the server has read the stream from `arrive_after_abandon`:
+    // the port has no link path, and the server sends nothing to it, not
+    // even an answer to the challenge.
+    pub(super) async fn check_no_link_path(&self, server: &RefCell<ServerDriver>) {
+        let peer = self.binding.local_address();
+        assert!(links(server, EXTRA).iter().all(|link| link.peer != peer));
+        let sent = tokio::time::timeout(Duration::from_millis(200), self.link.recv()).await;
+        assert!(
+            sent.is_err(),
+            "the server sent to a port without a link path"
+        );
+        assert!(links(server, EXTRA).iter().all(|link| link.peer != peer));
         assert_eq!(links(server, PathId::ZERO), self.initial);
     }
 }

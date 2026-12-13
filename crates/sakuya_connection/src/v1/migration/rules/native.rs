@@ -12,22 +12,145 @@ pub use processed::{
     apply_processed_packet,
 };
 
-use nitori_driver::{need::RequestBox, request::NodeRequest, structure::KeyAddress};
+use core::time::Duration;
+
+use nitori_driver::{
+    need::{
+        EachChild, Fire, Members as _, Mut, OwnKey, Pos, Ref, RequestBox, Scope, SequentialNeeds,
+        Under,
+    },
+    request::NodeRequest,
+    structure::KeyAddress,
+};
+use nitori_hetero::{List, list_pat};
 use sakuya_link::Link;
 
 use crate::{
-    kind::{Connection, ConnectionRequest, LinkPathStart, LogicalPath, LogicalPathRequest},
+    kind::{
+        Connection, ConnectionRequest, LinkPathStart, LogicalPath, LogicalPathRequest,
+        PathEntryKey, entry_key,
+    },
+    role::LinkPathRoleChanged,
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
-    v1::{Choices, Part},
+    v1::{Choices, Part, spaces::driver::PacketNumbers},
 };
 
 use super::{
     AddressValidation, AdmittedLinkPath, ConnectionId, ConnectionIdsOf, ConnectionMigrationOf,
     DisableActiveMigration, Gathered, InstantOf, LinkFacts, LinkIdOf, LinkPathMigrationOf,
     LinkPathRole, LocalConnectionIdUsedByPeer, LocalOf, LocalTransportParameters, Lookup,
-    MigrationPolicy, MigrationPolicyOf, PeerOf, admit_path,
+    MigrationPolicy, MigrationPolicyOf, PeerOf, SettlingContext, admit_path,
 };
+
+/// A path entry's migration state, on its send side.
+#[doc(hidden)]
+pub type AbandonedPathMigration<T, P> = Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>;
+
+/// A path entry's migration state, then the link paths of its logical
+/// path: what the abandonment of the path changes.
+#[doc(hidden)]
+pub type AbandonedPathLinks<T, P> = SequentialNeeds<
+    List![
+        Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
+        EachChild<
+            PathEntryKey<P>,
+            PacketNumbers,
+            SequentialNeeds<
+                List![EachChild<
+                    PacketNumbers,
+                    LinkPathRole<InstantOf<T>>,
+                    SequentialNeeds<
+                        List![
+                            List![OwnKey<LinkIdOf<T>>, Mut<LinkPathRole<InstantOf<T>>>],
+                            Fire<LinkPathRoleChanged>,
+                        ],
+                    >,
+                >],
+            >,
+        >,
+    ],
+>;
+
+/// How long the active link path of the path kept under `target` settles
+/// once the path is abandoned (RFC 10069 §3.4): as long as the migration
+/// policy keeps a link path that leaves the active role, given its probe
+/// timeout `pto`. `None` when the path has no send side: it was abandoned
+/// before, and its link paths changed then.
+#[doc(hidden)]
+pub fn abandoned_settling<T, P, I>(
+    mut entries: Scope<'_, AbandonedPathMigration<T, P>, I>,
+    target: &PathKey<P>,
+    pto: Duration,
+) -> Option<Duration>
+where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    I: Pos,
+    MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
+{
+    entries
+        .with_key(entry_key::<P, _>(target), |sides| {
+            sides
+                .iter()
+                .next()
+                .map(|(_, migration)| migration.policy().settling_for(&SettlingContext { pto }))
+        })
+        .flatten()
+}
+
+/// The path kept under `target` is abandoned while it still has its send
+/// side, which ends with the next structural change. Until then its
+/// migration state switches nothing, so that the rest of the packet and
+/// its validation conclusions do not make a link path active again. Its
+/// active link path enters `Settling`, ending at `until`
+/// ([`abandoned_settling`]); a link path settling, closing or draining
+/// keeps its role. Returns the candidates, which the caller ends.
+#[doc(hidden)]
+pub fn settle_abandoned_links<T, P, I>(
+    mut entries: Scope<'_, AbandonedPathLinks<T, P>, I>,
+    target: &PathKey<P>,
+    until: InstantOf<T>,
+) -> Vec<LinkIdOf<T>>
+where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    I: Pos,
+{
+    let mut candidates = Vec::new();
+    entries.with_key(entry_key::<P, _>(target), |steps| {
+        let (_, steps) = steps.next(|mut sides| {
+            if let Some((_, migration)) = sides.iter_mut().next() {
+                migration.abandon();
+            }
+        });
+        steps.next(|mut paths| {
+            paths.for_each_mut(|_, steps| {
+                steps.next(|mut links| {
+                    links.for_each_mut(|_, steps| {
+                        let (changed, steps) = steps.next(|list_pat![link, role]| match role {
+                            LinkPathRole::Candidate => {
+                                candidates.push(link.clone());
+                                false
+                            }
+                            LinkPathRole::Active => {
+                                *role = LinkPathRole::Settling(until);
+                                true
+                            }
+                            LinkPathRole::Settling(_)
+                            | LinkPathRole::Closing(_)
+                            | LinkPathRole::Draining(_) => false,
+                        });
+                        if changed {
+                            steps.next(|mut firing| firing.fire(()));
+                        }
+                    });
+                });
+            });
+        });
+    });
+    candidates
+}
 
 /// The migration facts of a link path and its matching logical link entry.
 #[doc(hidden)]

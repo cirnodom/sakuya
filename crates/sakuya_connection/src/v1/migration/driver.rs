@@ -5,14 +5,14 @@ use core::marker::PhantomData;
 use nitori_driver::{
     component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
-    need::{Clock, Mut, OwnKey, Pos, View},
+    need::{Clock, Members, Mut, OwnKey, Pos, Under, View},
     react::{NodeStarted, Reaction},
 };
 use nitori_hetero::list::List0;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
-    kind,
+    kind::{self, PathEntryKey},
     part::DriverPart,
     share::LogicalPathKeys,
     v1::{Choices, DriverConnectionArgs, Part},
@@ -143,14 +143,20 @@ where
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs =
-        ::nitori_driver::nitori_hetero::List![Mut<ConnectionMigrationOf<T>>, OwnKey<LinkIdOf<T>>];
+    // The migration state is on the send side, a sibling of the logical path.
+    type Needs = ::nitori_driver::nitori_hetero::List![
+        Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
+        OwnKey<LinkIdOf<T>>,
+    ];
 
     fn end<I: Pos>(
-        ::nitori_driver::nitori_hetero::list_pat![migration, link]: View<'_, Self::Needs, I>,
+        ::nitori_driver::nitori_hetero::list_pat![mut sides, link]: View<'_, Self::Needs, I>,
         _: EndCause<'_, ()>,
     ) {
-        migration.link_path_ended(&link);
+        // An abandoned path's migration state ended with its send side.
+        if let Some((_, migration)) = sides.iter_mut().next() {
+            migration.link_path_ended(&link);
+        }
     }
 }
 

@@ -206,8 +206,8 @@ macro_rules! preferred_address_needs {
 
 preferred_address_needs! { [
         Mut<PreferredAddressMigration<LinkIdOf<T>>>,
-        Mut<ConnectionMigrationOf<T>>,
-        Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
+        // The send side, a sibling of the logical path, holds both.
+        Under<PathEntryKey<P>, List![Mut<ConnectionMigrationOf<T>>, Ref<ConnectionIdsOf<T>>]>,
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
         Ref<HandshakeConfirmation>,
         Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
@@ -273,7 +273,7 @@ where
     let offered = poll_fn(|cx| {
         host.with(|mut view| {
             let list_pat![
-                state, _, sides, closing, confirmed, peer, own, _, _, _, path, _, _
+                state, sides, closing, confirmed, peer, own, _, _, _, path, _, _
             ] = view.needs();
             // The preferred address CID belongs to the initial path (RFC 10069 §2.2).
             if path != &P::initial_key() || closing.is_written() {
@@ -294,7 +294,7 @@ where
                 sides
                     .iter()
                     .next()
-                    .is_some_and(|(_, ids)| ids.local() != ConnectionId::EMPTY)
+                    .is_some_and(|(_, list_pat![_, ids])| ids.local() != ConnectionId::EMPTY)
                     && own.link_connector().is_some()
             }))
         })
@@ -306,7 +306,9 @@ where
 
     let mut failed = Vec::new();
     while let Some((address, connect)) = host.with(|mut view| {
-        let list_pat![_, migration, _, _, _, _, own, _, _, _, _, links, entries] = view.needs();
+        let list_pat![_, sides, _, _, _, own, _, _, _, _, links, entries] = view.needs();
+        // An abandoned path no longer migrates.
+        let (_, list_pat![migration, _]) = sides.iter_mut().next()?;
         let address =
             migration
                 .policy_mut()
@@ -331,7 +333,7 @@ where
         let mut connect = pin!(connect);
         let result = poll_fn(|cx| {
             let closed = host.with(|mut view| {
-                let list_pat![state, _, _, closing, _, _, _, _, _, _, _, _, _] = view.needs();
+                let list_pat![state, _, closing, _, _, _, _, _, _, _, _, _] = view.needs();
                 if closing.is_written() {
                     state.0 = MigrationState::Idle;
                     true
@@ -346,7 +348,7 @@ where
             let result = connect.as_mut().poll(cx);
             if result.is_ready() {
                 host.with(|mut view| {
-                    let list_pat![state, _, _, _, _, _, _, _, _, _, _, _, _] = view.needs();
+                    let list_pat![state, _, _, _, _, _, _, _, _, _, _, _] = view.needs();
                     state.0 = MigrationState::Idle;
                 });
             }
@@ -357,7 +359,7 @@ where
             None => return,
             Some(Ok(link)) => {
                 host.with(|mut view| {
-                    let list_pat![state, _, _, _, _, _, _, _, _, requests, path, links, _] =
+                    let list_pat![state, _, _, _, _, _, _, _, requests, path, links, _] =
                         view.needs();
                     let id = link.id().clone();
                     if links.iter().any(|(_, list_pat![key, _])| key == &id) {
@@ -383,8 +385,7 @@ where
             Some(Err(error)) => {
                 host.with(|mut view| {
                     if <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED {
-                        let list_pat![_, _, _, _, _, _, _, events, clock, _, _, _, _] =
-                            view.needs();
+                        let list_pat![_, _, _, _, _, _, events, clock, _, _, _, _] = view.needs();
                         if let Some(events) = events.active() {
                             events.preferred_address_connect_failed(clock.now(), address, &error);
                         }

@@ -213,6 +213,7 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
             .take()
             .is_some_and(|link| link == *arrival.link);
         if !moves
+            || self.abandoned
             || held_back
             || !matches!(
                 arrival.role,
@@ -281,6 +282,9 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
         if matches!(validated.role, LinkPathRole::Active) {
             // the active link path is validated: nothing to revert to
             self.fallback = None;
+            return MigrationStep::Stay;
+        }
+        if self.abandoned {
             return MigrationStep::Stay;
         }
         let Some(recovery) = awaiting else {
@@ -482,6 +486,9 @@ fn admit_path<T: StateChoices>(
 where
     MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
 {
+    if migration.abandoned {
+        return None;
+    }
     let fallback = migration.fallback();
     let facts: Vec<_> = gathered
         .iter()

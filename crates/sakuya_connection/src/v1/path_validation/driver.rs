@@ -13,7 +13,7 @@ use nitori_driver::{
     react::{Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
-use nitori_hetero::{List, list::List0, list_pat};
+use nitori_hetero::{List, list, list::List0, list_pat};
 use sakuya_recovery_v1::rtt::{INITIAL_RTT, RttEstimate, RttEstimator};
 
 use crate::{
@@ -116,14 +116,14 @@ where
 
 macro_rules! validation_wake_branches {
     ($($method:ident => [$($needs:tt)+];)+) => {
-        type ValidationWakeNeeds<T> = SequentialNeeds<List![$($($needs)+),+]>;
+        type ValidationWakeNeeds<T, P> = SequentialNeeds<List![$($($needs)+),+]>;
 
-        struct ValidationWake<'a, T: Choices<Clock: 'static>, I: Pos> {
-            steps: View<'a, ValidationWakeNeeds<T>, I>,
+        struct ValidationWake<'a, T: Choices<Clock: 'static>, P: LogicalPathKeys + 'static, I: Pos> {
+            steps: View<'a, ValidationWakeNeeds<T, P>, I>,
         }
 
         crate::__v1_receive_branches! {
-            @access [impl<T: Choices<Clock: 'static>, I: Pos> ValidationWake<'_, T, I>]
+            @access [impl<T: Choices<Clock: 'static>, P: LogicalPathKeys + 'static, I: Pos> ValidationWake<'_, T, P, I>]
                 [<I as Pos>::Inner] [];
             $($method => [$($needs)+];)+
         }
@@ -141,7 +141,7 @@ macro_rules! validation_wake_branches {
             type Needs = SequentialNeeds<List![$($($needs)+),+]>;
 
             fn wake<I: Pos>(steps: View<'_, Self::Needs, I>) {
-                let mut wake = ValidationWake::<T, I> { steps };
+                let mut wake = ValidationWake::<T, P, I> { steps };
                 let notice = wake.timer_and_role(
                     |list_pat![validation, table, waker, clock, role]| {
                         expire_validation::<T>(validation, table, waker, clock, role)
@@ -150,7 +150,9 @@ macro_rules! validation_wake_branches {
                 match notice {
                     Some(ValidationNotice::Failed { hold_fallback_at }) => {
                         let target = hold_fallback_at.and_then(|when| {
-                            wake.fallback_target(|list_pat![migration, thresholds, clock]| {
+                            wake.fallback_target(|list_pat![sides, thresholds, clock]| {
+                                // An abandoned path has no fallback to hold.
+                                let (_, migration) = sides.iter().next()?;
                                 fallback_target::<T>(migration, thresholds, clock, when)
                             })
                         });
@@ -169,7 +171,7 @@ macro_rules! validation_wake_branches {
             }
 
             fn end<I: Pos>(steps: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
-                ValidationWake::<T, I> { steps }
+                ValidationWake::<T, P, I> { steps }
                     .timer_and_role(|list_pat![_, table, waker, _, _]| table.clear(&waker));
             }
         }
@@ -185,7 +187,8 @@ validation_wake_branches! {
         Ref<LinkPathRole<InstantOf<T>>>,
     ]];
     fallback_target => [List![
-        Ref<ConnectionMigrationOf<T>>,
+        // The migration state is on the send side, a sibling of the logical path.
+        Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>,
         Ref<RecoveryThresholds>,
         Clock<<T as ConnectionChoices>::Clock>,
     ]];
@@ -293,13 +296,13 @@ where
                 ]>,
             ],
             List![
-                Mut<PathValidationOf<T>>, Ref<ConnectionMigrationOf<T>>,
+                Mut<PathValidationOf<T>>, Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>,
                 Ref<RecoveryThresholds>, Ref<LinkPathRole<InstantOf<T>>>,
                 Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
                 WakerOf<PathValidationOf<T>>, Clock<nitori_driver::call::ClockOf<Q>>,
             ],
             List![
-                Ref<ConnectionMigrationOf<T>>, Ref<RecoveryThresholds>,
+                Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>, Ref<RecoveryThresholds>,
                 Clock<nitori_driver::call::ClockOf<Q>>,
             ],
             EachChild<KeyPhaseNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
@@ -326,9 +329,19 @@ where
         } else {
             (ValidationRtts::default(), next.skip())
         };
-        let (when, next) = next.next(|fields| retime_validation::<T>(fields, rtts, max_ack_delay));
+        let (when, next) = next.next(
+            |list_pat![validation, sides, thresholds, role, table, waker, clock]| {
+                let migration = sides.iter().next().map(|(_, migration)| &**migration);
+                retime_validation::<T>(
+                    list![validation, migration, thresholds, role, table, waker, clock],
+                    rtts,
+                    max_ack_delay,
+                )
+            },
+        );
         if let Some(when) = when {
-            let (target, next) = next.next(|list_pat![migration, thresholds, clock]| {
+            let (target, next) = next.next(|list_pat![sides, thresholds, clock]| {
+                let (_, migration) = sides.iter().next()?;
                 fallback_target::<T>(migration, thresholds, clock, when)
             });
             if let Some((fallback, until)) = target {
@@ -339,10 +352,12 @@ where
 }
 
 /// Retime the validation and return the new fallback deadline, if needed.
+/// Without the migration state the path was abandoned: its validation
+/// stays untimed, and its link path ends with its expiry.
 fn retime_validation<T: Choices<Clock: 'static>>(
     list_pat![validation, migration, thresholds, role, table, waker, clock]: List![
         &mut PathValidationOf<T>,
-        &ConnectionMigrationOf<T>,
+        Option<&ConnectionMigrationOf<T>>,
         &RecoveryThresholds,
         &Role<T>,
         &mut TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>,
@@ -360,7 +375,9 @@ where
         >,
 {
     let mut hold_fallback_at = None;
-    if let Some(attempt) = validation.untimed_attempt() {
+    if let Some(migration) = migration
+        && let Some(attempt) = validation.untimed_attempt()
+    {
         let delay = max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
         let granularity = thresholds.0.granularity();
         let initial_pto = pto_of(&RttEstimate::initial(INITIAL_RTT), granularity, delay);
@@ -427,7 +444,7 @@ fn hold_validation_fallback<T: Choices, I: Pos>(
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::SendSide<T, P>>
     for ConnectionMigrationOf<T>
 where
     T: Choices,
@@ -453,7 +470,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::SendSide<T, P>>
     for ConnectionMigrationOf<T>
 where
     T: Choices,

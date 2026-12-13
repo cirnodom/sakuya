@@ -83,7 +83,10 @@ use crate::{
                 PathInput, ReceivePathPhases, ReceiveRetryPhases, RetrySideState,
                 ValidateUnprotected, count_closing_arrival, count_received_on_link, install_retry,
                 receive_can_validate_link,
-                receiving::recovery::{ReceiveEarlyRetirement, ReceiveRetryRecovery},
+                receiving::{
+                    CandidateRequest,
+                    recovery::{ReceiveEarlyRetirement, ReceiveRetryRecovery},
+                },
                 take_retry_records, validate_received_link,
             },
         },
@@ -246,9 +249,9 @@ crate::v1::input::driver::__v1_branch_tree! {
         ]];
         destinations_changed => [Defer<DestinationConnectionIdsChanged>];
         address_arrival => [EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, Mut<LinkPathMigrationOf<T>>>];
-        current_address => [Mut<ConnectionMigrationOf<T>>];
+        current_address => [Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>];
         old_address => [List![
-            Mut<ConnectionMigrationOf<T>>,
+            Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
             Under<PacketNumbers, List![
                 Ref<LinkPathRole<InstantOf<T>>>, Ref<LinkPathMigrationOf<T>>,
             ]>,
@@ -287,8 +290,8 @@ crate::v1::input::driver::__v1_branch_tree! {
         migration => [Cap<V1ReceiveMigration<T, P, Tokens>>];
         admission => [List![
             nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-            Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
-            Ref<LocalTransportParameters<Part>>, Mut<ConnectionMigrationOf<T>>,
+            Under<PathEntryKey<P>, List![Ref<ConnectionIdsOf<T>>, Mut<ConnectionMigrationOf<T>>]>,
+            Ref<LocalTransportParameters<Part>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
             Under<PacketNumbers, List![
@@ -606,21 +609,20 @@ where
         link: <T as ConnectionChoices>::Link,
         destination: ConnectionId,
         at: InstantOf<T>,
-    ) -> bool {
+    ) -> CandidateRequest {
         self.admission(
             |list_pat![
                 path,
-                sides,
+                mut sides,
                 parameters,
-                migration,
                 root_requests,
                 path_requests,
                 links,
                 entries
             ]| {
-                // An abandoned path takes no new link paths.
-                let Some((_, ids)) = sides.iter().next() else {
-                    return false;
+                // An abandoned path takes no new link paths (RFC 10069 §3.4).
+                let Some((_, list_pat![ids, migration])) = sides.iter_mut().next() else {
+                    return CandidateRequest::Abandoned;
                 };
                 let paths = links
                     .iter()
@@ -636,7 +638,7 @@ where
                         },
                     )
                     .collect();
-                request_link_path::<T, P, DisableActiveMigrationIndex>(
+                let requested = request_link_path::<T, P, DisableActiveMigrationIndex>(
                     RequestLinkPath {
                         admission: AdmitLinkPath {
                             paths,
@@ -651,7 +653,12 @@ where
                     link,
                     destination,
                     at,
-                )
+                );
+                if requested {
+                    CandidateRequest::Requested
+                } else {
+                    CandidateRequest::Refused
+                }
             },
         )
     }

@@ -378,8 +378,8 @@ pub use receiving::ReceiveLogicalPathWithNeeds;
 pub use receiving::validate_received_link;
 #[doc(hidden)]
 pub use receiving::{
-    DeclaredMigration, DeclaredReceive, ReceivePathPhases, count_received_on_link,
-    receive_can_validate_link,
+    CandidateRequest, DeclaredMigration, DeclaredReceive, ReceivePathPhases,
+    count_received_on_link, receive_can_validate_link,
 };
 #[doc(hidden)]
 #[nitori_driver::reexport_declarations(Capability)]

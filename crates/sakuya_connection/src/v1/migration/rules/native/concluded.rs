@@ -147,7 +147,8 @@ where
             let active = active
                 .filter(|path| &path.link != over)
                 .map(Gathered::state);
-            let Some((switch, effects)) = phases.with_migration(|migration, clock| {
+            // An abandoned path has no migration state, and switches no more.
+            let Some(Some((switch, effects))) = phases.with_migration(|migration, clock| {
                 let MigrationStep::Switch(switch) = migration.on_validated(
                     &here.state(),
                     awaiting,
@@ -181,14 +182,14 @@ where
         }
         PathValidationConclusion::MinimumSupported => {
             if was_active {
-                phases.with_migration(|migration, _| migration.drop_fallback());
+                let _ = phases.with_migration(|migration, _| migration.drop_fallback());
             }
             Ok(false)
         }
         PathValidationConclusion::Failed | PathValidationConclusion::MinimumUnsupported => {
             let address = matches!(conclusion, PathValidationConclusion::Failed);
             let others_await = paths.iter().any(|path| path.awaits && &path.link != over);
-            let Some((failed, nothing_left)) = phases.with_migration(|migration, clock| {
+            let Some(Some((failed, nothing_left))) = phases.with_migration(|migration, clock| {
                 let fallback = migration
                     .fallback()
                     .and_then(|link| paths.iter().find(|path| &path.link == link))

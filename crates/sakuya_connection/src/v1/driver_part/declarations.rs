@@ -337,7 +337,11 @@ nitori_driver::part! { pub
             DriverStreamSetOf<T, P>,
         ],
         kind::PathEntry<T, P>: [PathEntryKey<P>],
-        kind::SendSide<T, P>: [ConnectionIdsOf<T>, ConnectionIdTimer<InstantOf<T>>],
+        kind::SendSide<T, P>: [
+            ConnectionIdsOf<T>,
+            ConnectionIdTimer<InstantOf<T>>,
+            ConnectionMigrationOf<T>,
+        ],
         kind::LogicalPath<T, P>: [
             LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver, VersionOf<P>>,
             PathLocalIdsOf<T>,
@@ -345,7 +349,6 @@ nitori_driver::part! { pub
             PacketNumbers,
             PathReceiveJournals<InstantOf<T>>,
             PathAckObligationsOf<T>,
-            ConnectionMigrationOf<T>,
             PathSendJournalsOf<T, P>,
             PathResetSignal,
             PacketNumberSpaceRetirement,

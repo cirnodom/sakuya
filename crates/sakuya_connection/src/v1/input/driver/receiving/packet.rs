@@ -183,12 +183,22 @@ where
                 })
                 .is_some()
         });
-        if let Some(allowed) =
-            self.current_address(|migration| check_current_address::<T>(migration, over, number))
-        {
+        // An abandoned path's migration state ended with its send side:
+        // no address is old any more.
+        if let Some(allowed) = self.current_address(|mut sides| {
+            sides
+                .iter_mut()
+                .next()
+                .map_or(Some(true), |(_, migration)| {
+                    check_current_address::<T>(migration, over, number)
+                })
+        }) {
             return allowed;
         }
-        self.old_address(|list_pat![migration, links]| {
+        self.old_address(|list_pat![mut sides, links]| {
+            let Some((_, migration)) = sides.iter_mut().next() else {
+                return true;
+            };
             let largest = links
                 .iter()
                 .find(|(_, list_pat![role, _])| **role == LinkPathRole::Active)

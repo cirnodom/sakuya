@@ -99,9 +99,23 @@ where
         link: T::Link,
         destination: ConnectionId,
         at: InstantOf<T>,
-    ) -> bool;
+    ) -> CandidateRequest;
     fn validate_after_handshake(&mut self, over: &LinkIdOf<T>);
     fn note_closing_datagram(&mut self, over: &LinkIdOf<T>);
+}
+
+/// What came of asking for a link path over a link the logical path has
+/// none on.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CandidateRequest {
+    /// The link path is requested; it is built when the call settles.
+    Requested,
+    /// Connection migration did not admit it.
+    Refused,
+    /// The path is abandoned: it has no send side, and so no migration to
+    /// admit a link path. Its packet goes to the receiver without one.
+    Abandoned,
 }
 
 enum Next {
@@ -373,9 +387,11 @@ where
             let datagram =
                 datagram.expect("only a packet in an owned datagram can start a link path");
             match request_candidate::<T, P, VersionOf<P>>(phases, &opened) {
-                Ok(()) => {
+                Ok(requested) => {
                     datagram.opened = Some(opened);
-                    Next::Settle
+                    // Without a request there is nothing to settle: the next
+                    // turn processes the packet over the link as it is.
+                    if requested { Next::Settle } else { Next::Wire }
                 }
                 Err(reason) => {
                     finish_receive::<T, P>(
@@ -447,10 +463,12 @@ where
     Next::Stop
 }
 
+/// Whether a link path was requested for the packet's link; without one,
+/// on an abandoned path, the packet is processed over the link as it is.
 fn request_candidate<T, P, V>(
     phases: &mut impl ReceivePathPhases<T, P>,
     packet: &OpenedPacket<impl Sized, T::Link, V>,
-) -> Result<(), DropReason>
+) -> Result<bool, DropReason>
 where
     T: Choices,
     P: ProtocolList + LogicalPathKeys + FrameFieldsErrors<P> + StreamResetsOf + 'static,
@@ -459,10 +477,11 @@ where
     if !phases.allows_address(arrival.link().id(), packet.number().get()) {
         return Err(DropReason::OldLocalAddress);
     }
-    if !phases.request_link_path(arrival.link().clone(), packet.destination(), arrival.at()) {
-        return Err(DropReason::LinkPathNotAdmitted);
+    match phases.request_link_path(arrival.link().clone(), packet.destination(), arrival.at()) {
+        CandidateRequest::Requested => Ok(true),
+        CandidateRequest::Refused => Err(DropReason::LinkPathNotAdmitted),
+        CandidateRequest::Abandoned => Ok(false),
     }
-    Ok(())
 }
 
 /// Receive on a logical path using the composition's declared capability.

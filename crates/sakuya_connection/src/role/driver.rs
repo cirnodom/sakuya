@@ -18,7 +18,7 @@ use nitori_hetero::list::List0;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
-    kind::{self, ConnectionPriority, LogicalPathRequest},
+    kind::{self, ConnectionPriority, LogicalPathRequest, PathEntryKey},
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
@@ -114,7 +114,8 @@ where
         Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
         Clock<<T as ConnectionChoices>::Clock>,
         ::nitori_driver::nitori_hetero::List![
-            Ref<ConnectionMigrationOf<T>>,
+            // The migration state is on the send side, a sibling of the logical path.
+            Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>,
             Under<KeyPhaseNumbers, ::nitori_driver::nitori_hetero::List![
                 Ref<LinkPathRole<InstantOf<T>>>,
                 Ref<PathValidationOf<T>>,
@@ -146,8 +147,12 @@ where
         if role.end_time().is_some_and(|due| due <= now) {
             // Timers due together can be queued in registration order. Let
             // an already queued validation failure use its fallback first.
+            // An abandoned path has no migration state, so no fallback.
             if matches!(role, LinkPathRole::Settling(_))
-                && migration.fallback() == Some(&link)
+                && migration
+                    .iter()
+                    .next()
+                    .is_some_and(|(_, migration)| migration.fallback() == Some(&link))
                 && paths.iter().any(
                     |(_, ::nitori_driver::nitori_hetero::list_pat![role, validation, waker])| {
                         **role == LinkPathRole::Active

@@ -547,6 +547,10 @@ pub struct ConnectionMigration<M, Lo, P> {
     /// before a link path was built for it: it is not asked again once the
     /// link path is there.
     answered: Option<(LinkId<Lo, P>, u64, OldLocalAddressPacketHandling)>,
+    /// The path was abandoned in the current item: its send side, which
+    /// holds this state, ends with the next structural change. Until then
+    /// nothing switches (RFC 10069 §3.4).
+    abandoned: bool,
 }
 
 impl<M: Default, Lo, P> Default for ConnectionMigration<M, Lo, P> {
@@ -561,6 +565,7 @@ impl<M: Default, Lo, P> Default for ConnectionMigration<M, Lo, P> {
             holds_back: None,
             may_await: false,
             answered: None,
+            abandoned: false,
         }
     }
 }
@@ -634,6 +639,12 @@ impl<M, Lo, P> ConnectionMigration<M, Lo, P> {
     /// did: a server's original address once it moved to its preferred one.
     pub fn left_local(&self) -> Option<&Lo> {
         self.left_local.as_ref()
+    }
+
+    /// The path is abandoned: no switch, switch back or admission from
+    /// now until the send side, with this state, ends.
+    pub(crate) fn abandon(&mut self) {
+        self.abandoned = true;
     }
 
     /// The link path over `link` ended: it is no longer the fallback, and a

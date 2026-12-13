@@ -248,13 +248,25 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
             .retire_old_id(&client_state, &server_state, &migrated)
             .await;
         // The server stops sending on path one when the client abandons it,
-        // while path zero keeps carrying the connection.
+        // while path zero keeps carrying the connection. The abandonment
+        // ends a candidate and lets the active link path settle.
+        let candidate = migrated
+            .start_candidate(&client_state, &server_state, address, 8)
+            .await;
         let third = b"after the client abandons path one";
-        let challenge = migrated.abandon(&client_state, 8, 2, third).await;
+        let challenge = migrated.abandon(&client_state, 9, 2, third).await;
+        migrated.check_settling(&server_state, &candidate).await;
         read_stream(third).await;
         migrated
             .check_silent(&client_state, &server_state, spare, challenge)
             .await;
+        // A later packet from a new port is processed without a link path.
+        let fourth = b"path one from a new port after abandonment";
+        let late = migrated
+            .arrive_after_abandon(&client_state, address, 10, 3, fourth)
+            .await;
+        read_stream(fourth).await;
+        late.check_no_link_path(&server_state).await;
         exchange().await;
 
         client_conn.close(AppClose(7));
