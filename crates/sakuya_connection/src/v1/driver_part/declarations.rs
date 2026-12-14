@@ -137,6 +137,9 @@ pub use crate::v1::send::writer_driver::{
 pub use crate::v1::advancing::HandshakeBatch;
 
 #[nitori_driver::reexport_declarations(Capability)]
+pub use crate::v1::path_availability::driver::AbandonedPathLoss;
+
+#[nitori_driver::reexport_declarations(Capability)]
 pub use crate::v1::feedback::driver::ReturnSurvivingFeedback;
 #[nitori_driver::reexport_declarations(Contribute)]
 pub use crate::v1::feedback::driver::{ReturnEarlyFrameFeedback, ReturnFrameFeedback};

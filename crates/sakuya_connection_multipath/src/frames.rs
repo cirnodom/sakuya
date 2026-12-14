@@ -161,15 +161,15 @@ impl<Prev: ApplicationAckSpec> MultipathAck<Prev> {
 }
 
 // Separate the table loan from the target loan. An absent result here
-// means the path is retired and the frame must be ignored. A path the peer
-// abandoned passes: its entry, without a send side, ignores the frame.
+// means the path was abandoned or has ended and the frame must be ignored,
+// even later in the packet that carried the PATH_ABANDON.
 pub(crate) fn checked_disclosure(
     paths: &Paths<impl crate::paths::budget::PathLimitPolicy>,
     frame: &PathNewConnectionIdFrame,
 ) -> Result<Option<NewConnectionId>, ConnectionError> {
     let path = frame.path_id().get();
     paths.check_limit(path, frame.type_value())?;
-    if paths.retired(path) {
+    if paths.ignores_ids(path) {
         return Ok(None);
     }
     Ok(Some(received_id(frame)))
@@ -186,14 +186,14 @@ fn received_id(frame: &PathNewConnectionIdFrame) -> NewConnectionId {
     NewConnectionId::from(&common)
 }
 
-// As for a disclosure, a path the peer abandoned is left to its entry.
+// As for a disclosure, an abandoned path ignores it.
 pub(crate) fn checked_retirement(
     paths: &Paths<impl crate::paths::budget::PathLimitPolicy>,
     frame: &PathRetireConnectionIdFrame,
 ) -> Result<Option<VarInt>, ConnectionError> {
     let path = frame.path_id().get();
     paths.check_limit(path, frame.type_value())?;
-    if paths.retired(path) {
+    if paths.ignores_ids(path) {
         return Ok(None);
     }
     let sequence = frame.sequence_number().get();

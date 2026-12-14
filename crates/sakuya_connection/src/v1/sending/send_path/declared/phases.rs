@@ -53,7 +53,9 @@ use crate::{
         events::{ConnectionEvents, PacketEvents},
         feedback::FeedbackSummary,
         keys::OneRttProtection,
-        path_availability::{NoViablePathContext, PathLossReason, driver::wait_for_path},
+        path_availability::{
+            NoViablePathContext, NoViablePathDecision, PathLossReason, driver::wait_for_path,
+        },
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf,
             feedback_driver::AdditionalRetainedFeedback,
@@ -584,7 +586,7 @@ with_send_path_pos! {
 
     fn wait_below_minimum(
         &mut self, cause: impl FnOnce() -> CloseCauseOf<T, P>, cx: &mut Context<'_>,
-    ) -> bool {
+    ) -> NoViablePathDecision<Instant<T>> {
         use sakuya_recovery_v1::rtt::RttEstimator as _;
         let rtt = self.send_recovery(|own| own.map(|r| r.state.rtt.0.estimate()));
         let waiting = self.read_viability(|list_pat![_, _, _, key, over, thresholds, peer, idle, state, timers, waker, clock]| {
@@ -597,7 +599,8 @@ with_send_path_pos! {
                 timers.set(deadline, &waker, ConnectionPriority::Timer);
             })
         });
-        if waiting && self.planner(|planner| filling_ended::<T, P>(planner, false, true, cx)) {
+        if matches!(waiting, NoViablePathDecision::WaitUntil(_))
+            && self.planner(|planner| filling_ended::<T, P>(planner, false, true, cx)) {
             cx.waker().wake_by_ref();
         }
         waiting
@@ -613,6 +616,10 @@ with_send_path_pos! {
 
     fn end_data_sending(&mut self) {
         self.close(|mut closing| closing.begin_closing());
+    }
+
+    fn end_connection(&mut self) {
+        self.close(|mut closing| closing.end_connection());
     }
 
     fn prepare_handover(&mut self, batch: &mut DatagramBatchOf<T, P, S>, retry: Option<ConnectionId>) -> Option<Transport<T>> {

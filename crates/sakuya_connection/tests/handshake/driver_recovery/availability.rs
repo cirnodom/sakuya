@@ -7,6 +7,11 @@ use sakuya_connection::v1::path_availability::{
 #[derive(Default)]
 pub struct WaitForReplacement;
 
+thread_local! {
+    /// Whether the policy answers a silent close instead of waiting.
+    static SILENTLY: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
 impl<K> NoViablePathPolicy<K, TestLinkId, Duration> for WaitForReplacement {
     fn on_no_viable_path(
         &mut self,
@@ -20,6 +25,9 @@ impl<K> NoViablePathPolicy<K, TestLinkId, Duration> for WaitForReplacement {
         assert!(context.rtt.is_some());
         assert!(context.pto.is_some());
         assert!(!context.has_candidate);
+        if SILENTLY.get() {
+            return NoViablePathDecision::CloseSilently;
+        }
         NoViablePathDecision::WaitUntil(context.now + ms(20))
     }
 }
@@ -129,4 +137,28 @@ fn a_recovered_datagram_ceiling_cancels_the_wait_on_the_same_link() {
     assert_eq!(deadline(&mut driver), None);
     advance_to(ms(22));
     assert!(outer.poll(&mut driver).is_pending());
+}
+
+// A policy answering a silent close for a link below the minimum ends the
+// connection at once, without NO_VIABLE_PATH.
+#[test]
+fn a_silent_close_below_the_minimum_ends_the_connection_without_a_close() {
+    let RecoveryFactoryFixture {
+        mut driver,
+        first,
+        second,
+        ..
+    } = recovery_factory_fixture();
+    add_recovery_layers(&mut driver, [(&first, None), (&second, Some(ms(4)))]);
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driver).is_pending());
+    SILENTLY.set(true);
+    common::take_sent();
+    advance_to(ms(1));
+    common::set_link_ceiling(&second, 1172);
+    common::report_link_ceiling_changed(&second);
+    let ended = outer.poll(&mut driver).is_ready();
+    SILENTLY.set(false);
+    assert!(ended);
+    assert!(common::take_sent().is_empty());
 }

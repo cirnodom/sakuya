@@ -11,7 +11,9 @@
 //! adjust what goes out at each encryption level. The record keeps the
 //! reason, not the frames. The end of a link that leaves the connection no
 //! link path is this endpoint's reason too, and becomes no close: the
-//! connection ends at once, with nothing sent.
+//! connection ends at once, with nothing sent. So does the abandonment of
+//! the last open path: the abandoned path sends nothing more, and no other
+//! path is left to carry a close.
 pub(in crate::v1) mod driver;
 
 #[doc(hidden)]
@@ -37,7 +39,7 @@ use sakuya_wire_v1::{
 };
 use std::sync::{Arc, Mutex};
 
-use super::component_events::CloseReasonWritten;
+use super::{component_events::CloseReasonWritten, events::EventInitiator};
 use crate::{component_event::Happened, layer::EstablishedEnd};
 
 /// This endpoint's reason for closing a connection: the first one, with
@@ -47,8 +49,8 @@ use crate::{component_event::Happened, layer::EstablishedEnd};
 /// application's own error type for closing, `R` why a link ended (a
 /// link's `RecvError`). The close it becomes follows from the branch: a
 /// connection error and a handshake error become a transport close, an
-/// application close an application close; the end of a link becomes
-/// none.
+/// application close an application close; the end of a link and the
+/// abandonment of the last path become none.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LocalCloseCause<E, H, A, R> {
     /// An error of the connection: of processing a packet, of a frame, of
@@ -62,22 +64,34 @@ pub enum LocalCloseCause<E, H, A, R> {
     /// connection was left: the connection ended at once, with no close
     /// sent.
     LinkEnded(R),
+    /// The last open path was abandoned with PATH_ABANDON (RFC 10069
+    /// §3.4) and no usable path was left: the connection drains, or ends
+    /// at once, as the policy for loss of the last usable path answered,
+    /// with no close sent.
+    LastPathAbandoned {
+        /// Which side sent the PATH_ABANDON.
+        initiator: EventInitiator,
+        /// The Error Code of the PATH_ABANDON frame.
+        error_code: TransportErrorCode,
+    },
 }
 
 impl<E: TransportClose, H: TransportClose, A: ApplicationClose, R> LocalCloseCause<E, H, A, R> {
     /// The close this reason becomes, as its error gives it, before any
-    /// adjustment; `None` for the end of a link, which sends no close.
+    /// adjustment; `None` for the end of a link and the abandonment of the
+    /// last path, which send no close.
     pub fn immediate_close(&self) -> Option<ImmediateClose> {
         match self {
             Self::Connection(error) => Some(error.immediate_close().into()),
             Self::Handshake(error) => Some(error.immediate_close().into()),
             Self::Application(error) => Some(error.immediate_close().into()),
-            Self::LinkEnded(_) => None,
+            Self::LinkEnded(_) | Self::LastPathAbandoned { .. } => None,
         }
     }
 }
 
-/// It shows as the error it holds.
+/// It shows as the error it holds; the abandonment of the last path shows
+/// which side abandoned it and the error code.
 impl<E: fmt::Display, H: fmt::Display, A: fmt::Display, R: fmt::Display> fmt::Display
     for LocalCloseCause<E, H, A, R>
 {
@@ -87,11 +101,25 @@ impl<E: fmt::Display, H: fmt::Display, A: fmt::Display, R: fmt::Display> fmt::Di
             Self::Handshake(error) => error.fmt(f),
             Self::Application(error) => error.fmt(f),
             Self::LinkEnded(error) => error.fmt(f),
+            Self::LastPathAbandoned {
+                initiator,
+                error_code,
+            } => {
+                let side = match initiator {
+                    EventInitiator::Local => "this endpoint",
+                    EventInitiator::Remote => "the peer",
+                };
+                write!(
+                    f,
+                    "{side} abandoned the last open path with error code {error_code}"
+                )
+            }
         }
     }
 }
 
-/// Its source is the source of the error it holds.
+/// Its source is the source of the error it holds; the abandonment of the
+/// last path has none.
 impl<E: Error, H: Error, A: Error, R: Error> Error for LocalCloseCause<E, H, A, R> {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
@@ -99,6 +127,7 @@ impl<E: Error, H: Error, A: Error, R: Error> Error for LocalCloseCause<E, H, A, 
             Self::Handshake(error) => error.source(),
             Self::Application(error) => error.source(),
             Self::LinkEnded(error) => error.source(),
+            Self::LastPathAbandoned { .. } => None,
         }
     }
 }
@@ -251,7 +280,8 @@ pub trait ApplicationClose {
 /// level, with the reason, the level of the packet the frame goes in and the
 /// close the reason gives, and returns the close to send, error code
 /// included. It is never called for the end of a link
-/// ([`LocalCloseCause::LinkEnded`]), which gives no close. What follows does not depend on it: in Initial and Handshake
+/// ([`LocalCloseCause::LinkEnded`]) or the abandonment of the last path
+/// ([`LocalCloseCause::LastPathAbandoned`]), which give no close. What follows does not depend on it: in Initial and Handshake
 /// packets an application close becomes a transport close with
 /// APPLICATION_ERROR and no reason phrase (RFC 9000 §10.2.3), and a reason
 /// phrase that does not fit is truncated. The record keeps the reason as it
@@ -453,6 +483,24 @@ mod tests {
     #[test]
     fn the_end_of_a_link_becomes_no_close() {
         assert_eq!(Cause::LinkEnded(Terminated).immediate_close(), None);
+    }
+
+    #[test]
+    fn the_abandonment_of_the_last_path_becomes_no_close_and_names_its_side() {
+        let abandoned = |initiator| Cause::LastPathAbandoned {
+            initiator,
+            error_code: TransportErrorCode::NO_ERROR,
+        };
+        assert_eq!(abandoned(EventInitiator::Remote).immediate_close(), None);
+        assert_eq!(
+            abandoned(EventInitiator::Remote).to_string(),
+            "the peer abandoned the last open path with error code NO_ERROR (0x0)"
+        );
+        assert_eq!(
+            abandoned(EventInitiator::Local).to_string(),
+            "this endpoint abandoned the last open path with error code NO_ERROR (0x0)"
+        );
+        assert!(abandoned(EventInitiator::Local).source().is_none());
     }
 
     #[test]

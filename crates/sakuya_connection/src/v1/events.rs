@@ -569,6 +569,8 @@ pub enum CloseTrigger {
     Application,
     /// A link ended and no link path was left.
     LinkEnded,
+    /// The last open path was abandoned and no usable path was left.
+    LastPathAbandoned,
     /// The peer sent a CONNECTION_CLOSE frame.
     PeerClose,
     /// This side's idle timer expired.

@@ -31,6 +31,7 @@ use crate::{
         aead_usage::AeadLimitReachedError,
         close::LocalCloseCause,
         error::{ConnectionError, V1ConnectionErrorOf},
+        path_availability::NoViablePathDecision,
         receive::v1_error,
     },
 };
@@ -91,14 +92,18 @@ where
         ended: &Cell<bool>,
         cx: &mut Context<'_>,
     ) -> Result<Poll<()>, V1ConnectionErrorOf<P>>;
+    /// Ask the policy when the link path cannot carry the minimum
+    /// datagram; waiting arms the timer.
     fn wait_below_minimum(
         &mut self,
         cause: impl FnOnce() -> CloseCauseOf<T, P>,
         cx: &mut Context<'_>,
-    ) -> bool;
+    ) -> NoViablePathDecision<InstantOf<T>>;
     fn record_close(&mut self, reason: CloseReason<CloseCauseOf<T, P>>) -> bool;
     fn notify_close(&mut self);
     fn end_data_sending(&mut self);
+    /// End the connection at once, without a closing or draining period.
+    fn end_connection(&mut self);
     fn prepare_handover(
         &mut self,
         batch: &mut DatagramBatchOf<T, P, S>,
@@ -183,21 +188,36 @@ where
                 key_update.and_then(|()| needs.fill_batch(batch, Cell::from_mut(ended), cx));
             let error = match filled {
                 Ok(filled) => return filled.map(|()| true),
-                Err(ConnectionError::NoViablePath)
-                    if needs.wait_below_minimum(
-                        || {
-                            LocalCloseCause::Connection(v1_error::<P, Ie>(
-                                ConnectionError::NoViablePath,
-                            ))
-                        },
-                        cx,
-                    ) =>
-                {
-                    return if batch.is_empty() {
-                        Poll::Pending
-                    } else {
-                        Poll::Ready(true)
+                Err(ConnectionError::NoViablePath) => {
+                    let cause = || {
+                        LocalCloseCause::Connection(v1_error::<P, Ie>(
+                            ConnectionError::NoViablePath,
+                        ))
                     };
+                    match needs.wait_below_minimum(cause, cx) {
+                        NoViablePathDecision::WaitUntil(_) => {
+                            return if batch.is_empty() {
+                                Poll::Pending
+                            } else {
+                                Poll::Ready(true)
+                            };
+                        }
+                        // Nothing more goes out, NO_VIABLE_PATH included.
+                        NoViablePathDecision::CloseSilently => {
+                            if needs.record_close(CloseReason::Local(Arc::new(cause()))) {
+                                needs.notify_close();
+                            }
+                            needs.end_connection();
+                            if !batch.is_empty() {
+                                needs.give_up(batch.take_accepted(usize::MAX), now, None);
+                            }
+                            cx.waker().wake_by_ref();
+                            return Poll::Pending;
+                        }
+                        NoViablePathDecision::Close => {
+                            v1_error::<P, Ie>(ConnectionError::NoViablePath)
+                        }
+                    }
                 }
                 Err(error) => v1_error::<P, Ie>(error),
             };

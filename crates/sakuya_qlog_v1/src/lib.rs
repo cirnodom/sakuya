@@ -549,7 +549,9 @@ where
                     Some(ImmediateClose::Application(_)) => "application",
                     _ => "error",
                 },
-                CloseTrigger::LinkEnded | CloseTrigger::RetryAbandoned => "unspecified",
+                CloseTrigger::LinkEnded
+                | CloseTrigger::LastPathAbandoned
+                | CloseTrigger::RetryAbandoned => "unspecified",
             };
             data.str("trigger", trigger);
         });

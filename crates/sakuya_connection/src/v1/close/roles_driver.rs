@@ -85,6 +85,9 @@ where
         CloseReason::Peer(_) | CloseReason::StatelessReset => Disposition::Wait(CloseMode::Drain),
         CloseReason::Local(cause) => match &**cause {
             LocalCloseCause::LinkEnded(_) => Disposition::End,
+            // The abandoned path sends nothing more and no other path is
+            // left: the connection drains (RFC 10069 §3.4).
+            LocalCloseCause::LastPathAbandoned { .. } => Disposition::Wait(CloseMode::Drain),
             LocalCloseCause::Application(_)
                 if <T::Side as CommonSide>::ROLE == Role::Client
                     && acceptance == DatagramAcceptance::NoneAccepted =>

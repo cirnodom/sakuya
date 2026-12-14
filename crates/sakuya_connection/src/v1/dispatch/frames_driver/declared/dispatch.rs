@@ -343,6 +343,20 @@ where
         sequence: u64,
         packet: &Facts<T, P>,
     ) -> Result<(), RetiredByPeerViolationError> {
+        // Once path zero is abandoned its send side ends, and frames for its
+        // IDs are ignored (RFC 10069 §4): no retirement reissues an ID. A
+        // connection without multipath always keeps it.
+        let send_side_ended = self.destinations(|mut entries| {
+            entries
+                .with_key(
+                    entry_key::<P, _>(&P::initial_key()),
+                    |list_pat![sides, _, _]| sides.is_empty(),
+                )
+                .unwrap_or(false)
+        });
+        if send_side_ended {
+            return Ok(());
+        }
         let pto = self.retirement_timing(|list_pat![thresholds, peer, idle, rtts]| {
             use sakuya_recovery_v1::rtt::RttEstimator as _;
             retirement_pto(

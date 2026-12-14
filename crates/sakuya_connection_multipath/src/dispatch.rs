@@ -29,8 +29,10 @@ use sakuya_connection::{
         },
         dispatch::frames_driver::ReceiveAck,
         driver_declarations::{
-            IdleTimeout, PacketNumbers, RecoveryPeerLimits, RecoveryRtt, RecoveryThresholds, RttOf,
+            AbandonedPathLoss, IdleTimeout, PacketNumbers, RecoveryPeerLimits, RecoveryRtt,
+            RecoveryThresholds, RttOf,
         },
+        events::EventInitiator,
         migration::{
             MigrationPolicy,
             rules::{
@@ -38,6 +40,7 @@ use sakuya_connection::{
                 native::{abandoned_settling, settle_abandoned_links},
             },
         },
+        path_availability::driver::AbandonedPaths,
         state_choices::MigrationPolicyOf,
     },
 };
@@ -68,7 +71,10 @@ pub struct ReceiveMultipath<T, P, A>(PhantomData<ReceiverTypes<T, P, A>>);
 impl<T, P, A> Contribute<FrameReceivers> for ReceiveMultipath<T, P, A>
 where
     T: Choices<Host: MultipathChoices, Clock: 'static>,
-    P: LogicalPathKeys<Key = PathId, Admission = PathAdmissions> + PartStarts<T, P> + 'static,
+    P: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
+        + PartStarts<T, P>
+        + ConnectionErrorsOf
+        + 'static,
     A: ReceiveAck<T, P>,
 {
     type Needs = SequentialNeeds<
@@ -104,6 +110,7 @@ where
                 Clock<<T as ConnectionChoices>::Clock>,
                 At<HandshakeConfirmation, Defer<PathControlPending>>,
             ],
+            Cap<AbandonedPathLoss<T, P>>,
             EachChild<HandshakeConfirmation, PathEntryKey<P>, SequentialNeeds<List![
                 Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
                 EachChild<PathEntryKey<P>, PacketNumbers, SequentialNeeds<List![
@@ -250,6 +257,14 @@ where
                     // With its send side, the path loses its active link
                     // path and its candidates in the same change (§3.4).
                     Ok(Some(until)) => {
+                        // Without another usable path the policy decides
+                        // before the link paths settle (RFC 10069 §3.4).
+                        let ((), next) = next.next(|loss| {
+                            loss.abandoned(AbandonedPaths {
+                                paths: &[(key, frame.error_code().get())],
+                                initiator: EventInitiator::Remote,
+                            });
+                        });
                         let (candidates, next) = next.next(|mut entries| {
                             settle_abandoned_links::<T, P, _>(&mut entries, &key, until)
                         });

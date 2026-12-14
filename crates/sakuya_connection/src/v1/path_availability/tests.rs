@@ -84,3 +84,21 @@ fn absent_expired_and_unrepresentable_waits_leave_no_timer() {
         assert_eq!(paths.deadline(), None);
     }
 }
+
+struct DiscardState;
+
+impl NoViablePathPolicy<SoleLogicalPath, (), Duration> for DiscardState {
+    fn on_no_viable_path(
+        &mut self,
+        _: NoViablePathContext<'_, SoleLogicalPath, (), Duration>,
+    ) -> NoViablePathDecision<Duration> {
+        CloseSilently
+    }
+}
+
+#[test]
+fn a_silent_close_passes_through_without_a_timer() {
+    let mut paths = PathAvailability::new(DiscardState);
+    assert_eq!(paths.lost(loss(Duration::ZERO)), CloseSilently);
+    assert_eq!(paths.deadline(), None);
+}

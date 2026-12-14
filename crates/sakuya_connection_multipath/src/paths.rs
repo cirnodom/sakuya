@@ -475,9 +475,9 @@ impl<P: PathLimitPolicy> Paths<P> {
         let path = frame.path_id().get();
         self.check_limit(path, frame.type_value())?;
         match self.target(path) {
-            // The tree tells whether an abandoned path ignores it.
-            Target::Live(_) | Target::Held => Ok(true),
-            Target::Ended => Ok(false),
+            Target::Live(_) => Ok(true),
+            // An abandoned path ignores it (§4).
+            Target::Held | Target::Ended => Ok(false),
             Target::Unused => {
                 crate::blocked::current(frame, VarInt::ZERO)?;
                 Ok(false)
@@ -488,8 +488,17 @@ impl<P: PathLimitPolicy> Paths<P> {
     /// Whether the table alone rules out new connection IDs for a path ID:
     /// its entry has ended. Frames for an abandoned path reach its entry,
     /// which has no send side.
+    #[cfg(test)]
     pub(crate) fn retired(&self, path: PathId) -> bool {
         self.target(path) == Target::Ended
+    }
+
+    /// Whether the frames for a path's connection IDs are ignored (RFC
+    /// 10069 §4): either side abandoned it. The table says so as soon as
+    /// the PATH_ABANDON is processed or written, while its send side, if
+    /// any, ends only after the current loan.
+    pub(crate) fn ignores_ids(&self, path: PathId) -> bool {
+        matches!(self.target(path), Target::Held | Target::Ended)
     }
 
     /// This endpoint wrote the PATH_ABANDON of a path. A path neither side

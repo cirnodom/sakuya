@@ -1,10 +1,17 @@
 //! Client driver for the in-memory multipath handshake.
 
-use std::sync::Arc;
+use std::{
+    cell::{Cell, RefCell},
+    sync::Arc,
+    time::Duration,
+};
 
 use bytes::Bytes;
 use kasen_handshake::{clock::ManualClock, message::MessageLimits};
 use nitori_crypto_aws_lc::AwsLcBackend;
+use sakuya_connection::v1::path_availability::{
+    NoViablePathContext, NoViablePathDecision, NoViablePathPolicy, PathLossReason,
+};
 use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::{ConnectionDriver, NativeComposition},
@@ -19,7 +26,7 @@ use sakuya_wire_multipath::path_id::PathId;
 
 use crate::{
     Parts,
-    common::{self, TestClock, TestLink, TestReceiver},
+    common::{self, TestClock, TestLink, TestLinkId, TestReceiver},
     fixtures::{
         CLIENT_CID, ClientEngine, Routing, TlsSynchronization, args, client_capacities,
         client_engine, first_local,
@@ -29,7 +36,8 @@ use crate::{
 choices!(
     pub ClientChoices,
     v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
-    common::events::RecordingEvents
+    common::events::RecordingEvents,
+    no_viable_path = ScriptedNoViablePath
 );
 impl MultipathChoices for ClientChoices {}
 
@@ -37,6 +45,71 @@ pub(super) struct Mine;
 sakuya_connection::composition!(impl for Mine: client ClientChoices, [v1::Part, multipath::Part]);
 
 pub(super) type ClientDriver = <Mine as NativeComposition<ClientChoices, Parts>>::Composition;
+
+/// What the client's policy answers when it loses its last usable path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PathLossAnswer {
+    Close,
+    CloseSilently,
+    /// Wait this long from the loss.
+    Wait(Duration),
+}
+
+/// What the client's policy was told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PathLossAsked {
+    pub(super) reason: PathLossReason,
+    /// The path's key, as it shows in debug output.
+    pub(super) path: String,
+    pub(super) has_link: bool,
+    pub(super) has_rtt: bool,
+    pub(super) has_pto: bool,
+    pub(super) has_candidate: bool,
+}
+
+thread_local! {
+    static ANSWER: Cell<PathLossAnswer> = const { Cell::new(PathLossAnswer::Close) };
+    static ASKED: RefCell<Vec<PathLossAsked>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Answer `answer` from now on, forgetting what the policy was told.
+pub(super) fn answer_path_loss(answer: PathLossAnswer) {
+    ANSWER.set(answer);
+    ASKED.take();
+}
+
+/// What the policy was told since the last call.
+pub(super) fn take_path_loss_asked() -> Vec<PathLossAsked> {
+    ASKED.take()
+}
+
+/// The client's policy for loss of its last usable path, as the test sets
+/// it; by default it closes.
+#[derive(Debug, Default)]
+pub struct ScriptedNoViablePath;
+
+impl<K: core::fmt::Debug> NoViablePathPolicy<K, TestLinkId, Duration> for ScriptedNoViablePath {
+    fn on_no_viable_path(
+        &mut self,
+        context: NoViablePathContext<'_, K, TestLinkId, Duration>,
+    ) -> NoViablePathDecision<Duration> {
+        ASKED.with_borrow_mut(|asked| {
+            asked.push(PathLossAsked {
+                reason: context.reason,
+                path: format!("{:?}", context.path),
+                has_link: context.link.is_some(),
+                has_rtt: context.rtt.is_some(),
+                has_pto: context.pto.is_some(),
+                has_candidate: context.has_candidate,
+            });
+        });
+        match ANSWER.get() {
+            PathLossAnswer::Close => NoViablePathDecision::Close,
+            PathLossAnswer::CloseSilently => NoViablePathDecision::CloseSilently,
+            PathLossAnswer::Wait(by) => NoViablePathDecision::WaitUntil(context.now + by),
+        }
+    }
+}
 
 pub(super) fn start(
     multipath: MultipathConnectionArgs,

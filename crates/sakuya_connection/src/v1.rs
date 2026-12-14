@@ -529,6 +529,7 @@ where
                 }
                 LocalCloseCause::Application(_) => CloseTrigger::Application,
                 LocalCloseCause::LinkEnded(_) => CloseTrigger::LinkEnded,
+                LocalCloseCause::LastPathAbandoned { .. } => CloseTrigger::LastPathAbandoned,
             },
         ),
         CloseReason::Peer(close) => (

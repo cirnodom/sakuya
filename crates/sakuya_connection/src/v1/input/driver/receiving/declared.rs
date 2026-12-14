@@ -9,7 +9,7 @@ use crate::{
         connection_ids::receive_driver::retirement_pto,
         error::{ConnectionError, V1ConnectionErrorOf},
         path_availability::{
-            NoViablePathContext, PathLossReason,
+            NoViablePathContext, NoViablePathDecision, PathLossReason,
             driver::{PathAvailabilityOf, RemainingPaths, wait_for_path},
         },
         pto::driver::RecoveryThresholds,
@@ -20,6 +20,8 @@ use crate::{
 use core::marker::PhantomData;
 use nitori_hetero::sum::Alternative;
 use sakuya_recovery_v1::rtt::RttEstimator as _;
+use sakuya_stream_v1::connection::CloseReason;
+use std::sync::Arc;
 
 use crate::protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, StreamResetsOf, VersionOf};
 use nitori_driver::{
@@ -58,7 +60,7 @@ use crate::{
         aead_usage::AeadUsage,
         amplification::AntiAmplification,
         close::CloseReasonRecord,
-        close::roles_driver::CloseConnection,
+        close::roles_driver::{CloseConnection, CloseDisposition as _},
         close_packet::ClosePacket,
         component_events::{
             AckPendingChanged, AmplificationCreditChanged, ClosePacketChanged, CryptoOutputChanged,
@@ -87,7 +89,7 @@ use crate::{
                     CandidateRequest,
                     recovery::{ReceiveEarlyRetirement, ReceiveRetryRecovery},
                 },
-                take_retry_records, validate_received_link,
+                stop_receive_input, take_retry_records, validate_received_link,
             },
         },
         key_phase::KeyPhaseNumbers,
@@ -561,7 +563,7 @@ where
         });
         // Keep the failed link available to send a close if the policy
         // declines to wait. Otherwise remove it before polling more input.
-        self.minimum_failure(
+        let decision = self.minimum_failure(
             |list_pat![
                 entries, thresholds, peer, idle, state, timers, waker, clock, requests
             ]| {
@@ -571,7 +573,7 @@ where
                 if !other_active {
                     let pto = rtt
                         .map(|rtt| retirement_pto(thresholds, peer, idle, core::iter::once(rtt)));
-                    if !wait_for_path::<T, P>(
+                    match wait_for_path::<T, P>(
                         state,
                         NoViablePathContext {
                             role: <T::Side as CommonSide>::ROLE,
@@ -592,7 +594,8 @@ where
                             timers.set(deadline, &waker, ConnectionPriority::Timer);
                         },
                     ) {
-                        return Err(PathValidationClose::NoViablePath);
+                        NoViablePathDecision::WaitUntil(_) => {}
+                        close => return Err(close),
                     }
                 }
                 requests.push(NodeRequest::new(
@@ -601,7 +604,26 @@ where
                 ));
                 Ok(true)
             },
-        )
+        );
+        match decision {
+            Ok(settle) => Ok(settle),
+            // The connection ends at once without NO_VIABLE_PATH; the
+            // reason still records it.
+            Err(NoViablePathDecision::CloseSilently) => {
+                self.closing(|mut closing| {
+                    let cause = LocalCloseCause::Connection(v1_error::<P, BasePartIndex>(
+                        ConnectionError::NoViablePath,
+                    ));
+                    if closing.write_reason(CloseReason::Local(Arc::new(cause))) {
+                        closing.notify_close();
+                    }
+                    closing.end_connection();
+                });
+                self.queue(stop_receive_input::<T, _>);
+                Ok(true)
+            }
+            Err(_) => Err(PathValidationClose::NoViablePath),
+        }
     }
 
     fn request_link_path(

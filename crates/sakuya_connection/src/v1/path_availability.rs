@@ -52,8 +52,14 @@ pub struct NoViablePathContext<'a, K, Id, I> {
 /// The policy can only extend the connection's lifetime to a finite instant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoViablePathDecision<I> {
-    /// Apply the close appropriate to the cause of the loss.
+    /// Apply the close appropriate to the cause of the loss. When the last
+    /// path was abandoned, the connection drains: it sends nothing and ends
+    /// after three probe timeouts.
     Close,
+    /// End the connection at once, discarding its state without sending
+    /// and without a closing or draining period (RFC 9000 §10.1). For the
+    /// end of a link this is the same as [`Close`](Self::Close).
+    CloseSilently,
     /// Wait for a usable path until this instant on the connection clock.
     WaitUntil(I),
 }
@@ -67,7 +73,8 @@ pub trait NoViablePathPolicy<K, Id, I> {
     ) -> NoViablePathDecision<I>;
 }
 
-/// Close immediately when no usable path remains.
+/// Close when no usable path remains, as appropriate to the cause of the
+/// loss.
 #[derive(Debug, Default)]
 pub struct CloseWithoutPath;
 
@@ -132,7 +139,7 @@ impl<P, I: Copy + Ord, C> PathAvailability<P, I, C> {
     where
         P: NoViablePathPolicy<K, Id, I>,
     {
-        use NoViablePathDecision::{Close, WaitUntil};
+        use NoViablePathDecision::{Close, CloseSilently, WaitUntil};
         let now = context.now;
         if let Some(waiting) = &self.waiting {
             if waiting.deadline > now {
@@ -141,16 +148,16 @@ impl<P, I: Copy + Ord, C> PathAvailability<P, I, C> {
             self.waiting = None;
             return Close;
         }
-        if let WaitUntil(deadline) = self.policy.on_no_viable_path(context)
-            && deadline > now
-        {
-            self.waiting = Some(Wait {
-                deadline,
-                cause: cause(),
-            });
-            WaitUntil(deadline)
-        } else {
-            Close
+        match self.policy.on_no_viable_path(context) {
+            WaitUntil(deadline) if deadline > now => {
+                self.waiting = Some(Wait {
+                    deadline,
+                    cause: cause(),
+                });
+                WaitUntil(deadline)
+            }
+            WaitUntil(_) | Close => Close,
+            CloseSilently => CloseSilently,
         }
     }
 

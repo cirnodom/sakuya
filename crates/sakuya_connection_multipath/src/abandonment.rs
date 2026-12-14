@@ -14,7 +14,7 @@ use nitori_driver::{
     component::{ArgsOf, Build, Component, Part as DriverPart, PartList},
     id::Numbered,
     need::{
-        At, Clock, Defer, EachChild, Fire, Members, Mut, OwnKey, Pos, Ref, Requests,
+        At, Cap, Clock, Defer, EachChild, Fire, Members, Mut, OwnKey, Pos, Ref, Requests,
         SequentialNeeds, Under, View,
     },
     nitori_hetero::{List, list_pat},
@@ -24,6 +24,7 @@ use nitori_driver::{
 };
 use sakuya_connection::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    error::ConnectionErrorsOf,
     kind::{self, ConnectionRequest, LogicalPathAdmissions, LogicalPathRequest, PathEntryKey},
     role::{LinkPathRole, LinkPathRoleChanged},
     share::LogicalPathKeys,
@@ -34,8 +35,10 @@ use sakuya_connection::{
         confirmation::HandshakeConfirmation,
         connection_ids::{ConnectionIdsOf, receive_driver::retirement_pto},
         driver_declarations::{
-            IdleTimeout, PacketNumbers, RecoveryPeerLimits, RecoveryRtt, RecoveryThresholds, RttOf,
+            AbandonedPathLoss, IdleTimeout, PacketNumbers, RecoveryPeerLimits, RecoveryRtt,
+            RecoveryThresholds, RttOf,
         },
+        events::EventInitiator,
         migration::{
             MigrationPolicy,
             rules::{
@@ -43,6 +46,7 @@ use sakuya_connection::{
                 native::{abandoned_settling, settle_abandoned_links},
             },
         },
+        path_availability::driver::AbandonedPaths,
         sending::send_path::ExtraMembers,
         state_choices::MigrationPolicyOf,
     },
@@ -102,6 +106,11 @@ impl LocalAbandonFrame {
     /// The abandoned path.
     pub fn path(&self) -> PathId {
         self.path
+    }
+
+    /// The frame's error code.
+    pub fn error(&self) -> TransportErrorCode {
+        self.error
     }
 
     /// The frame, while it awaits its first transmission or a repeat
@@ -288,7 +297,10 @@ pub struct SettleWrittenAbandon<T, P>(PhantomData<SettleTypes<T, P>>);
 impl<T, P> Reaction<PathAbandonWritten> for SettleWrittenAbandon<T, P>
 where
     T: Choices<Host: MultipathChoices, Clock: 'static>,
-    P: LogicalPathKeys<Key = PathId, Admission = PathAdmissions> + PartStarts<T, P> + 'static,
+    P: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
+        + PartStarts<T, P>
+        + ConnectionErrorsOf
+        + 'static,
     MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
 {
     // The tree projection reads need types as spelled: no aliases.
@@ -323,6 +335,7 @@ where
                 Mut<LogicalPathAdmissions<P>>,
                 Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
             ],
+            Cap<AbandonedPathLoss<T, P>>,
             EachChild<HandshakeConfirmation, PathEntryKey<P>, SequentialNeeds<List![
                 Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
                 EachChild<PathEntryKey<P>, PacketNumbers, SequentialNeeds<List![
@@ -337,15 +350,19 @@ where
     >;
 
     fn run<I: Pos>(steps: View<'_, Self::Needs, I>, (): ()) {
-        let (written, next) = steps.next(|mut entries| {
-            let mut written = Vec::new();
+        let (abandoned, next) = steps.next(|mut entries| {
+            let mut abandoned = Vec::new();
             entries.for_each_mut(|_, list_pat![entry, records, sides]| {
-                if !sides.is_empty() && records.iter().any(|(_, record)| record.in_flight()) {
-                    written.push(entry.0);
+                if sides.is_empty() {
+                    return;
+                }
+                if let Some((_, record)) = records.iter().find(|(_, record)| record.in_flight()) {
+                    abandoned.push((entry.0, record.error()));
                 }
             });
-            written
+            abandoned
         });
+        let written = Vec::from_iter(abandoned.iter().map(|&(key, _)| key));
         if written.is_empty() {
             return;
         }
@@ -406,6 +423,14 @@ where
                 }))
             },
         );
+        // Without another usable path the policy decides before the link
+        // paths settle (RFC 10069 §3.4).
+        let ((), next) = next.next(|loss| {
+            loss.abandoned(AbandonedPaths {
+                paths: &abandoned,
+                initiator: EventInitiator::Local,
+            });
+        });
         let (candidates, next) = next.next(|mut entries| {
             Vec::from_iter(until.into_iter().flat_map(|(key, until)| {
                 settle_abandoned_links::<T, P, _>(&mut entries, &key, until)

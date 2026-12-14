@@ -36,7 +36,7 @@ use crate::{
         idle::IdleTimeout,
         link::LinkClone,
         path_availability::{
-            NoViablePathContext, PathLossReason,
+            NoViablePathContext, NoViablePathDecision, PathLossReason,
             driver::{PathAvailabilityOf, RemainingPaths, wait_for_path},
         },
         pto::driver::RecoveryThresholds,
@@ -216,7 +216,9 @@ where
                             timers.set(deadline, &waker, ConnectionPriority::Timer);
                         },
                     );
-                    if !wait
+                    // The end of a link sends nothing either way: a silent
+                    // close is the same as a close.
+                    if !matches!(wait, NoViablePathDecision::WaitUntil(_))
                         && close_reason
                             .record(CloseReason::Local(Arc::new(cause())))
                             .is_some()
