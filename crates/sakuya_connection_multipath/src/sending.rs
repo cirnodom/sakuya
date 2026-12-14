@@ -246,7 +246,7 @@ type Index<P> = <P as PartPosition<Part>>::Index;
 
 impl<'slot, 'loan, T, P, W, Position, Pub>
     DispatchBranch<
-        ExtensionWriterLoan<'loan, Pub, Slot<'slot, T, P>, SendPaths<'loan, T, P>>,
+        ExtensionWriterLoan<'loan, Pub, Slot<'slot, T, P>, SendPaths<'loan, T, P>, PathId>,
         FrameSourceItemsOf<'_, Part>,
         PacketForFrameSource<'_, W, Position>,
         Supplied<W, ClassOfSource, Position>,
@@ -264,7 +264,13 @@ where
     Position: PacketPosition,
 {
     fn run(
-        loan: &mut ExtensionWriterLoan<'loan, Pub, Slot<'slot, T, P>, SendPaths<'loan, T, P>>,
+        loan: &mut ExtensionWriterLoan<
+            'loan,
+            Pub,
+            Slot<'slot, T, P>,
+            SendPaths<'loan, T, P>,
+            PathId,
+        >,
         item: FrameSourceItemsOf<'_, Part>,
         packet: PacketForFrameSource<'_, W, Position>,
     ) -> Supplied<W, ClassOfSource, Position> {

@@ -1,7 +1,7 @@
 //! Version 1's contribution to writing planned frames.
 
 use crate::v1::connection_ids::PathLocalIdsOf;
-use core::{any::Any, cell::Cell, marker::PhantomData};
+use core::{cell::Cell, marker::PhantomData};
 
 use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
 use nitori_crypto::Random;
@@ -29,6 +29,7 @@ use crate::{
     kind::ConnectionPriority,
     part::BasePartIndex,
     role::LinkPathRole,
+    share::PathKey,
     v1::{
         Choices, CloseCauseOf, Part, SendParametersOf, Side, StreamSetFamilyOf,
         confirmation::HandshakeConfirmation,
@@ -71,28 +72,34 @@ use super::{PendingProbePings, RetireConnectionIdSummary, SendTypes};
 /// The v1 frame writer for one planned item at a time.
 struct WriteV1Frames<T, P>(PhantomData<fn() -> (T, P)>);
 
-/// The path whose datagrams a writer fills, and whether a frame written
-/// for it has ended its sending: the datagram being filled is then the
-/// last one this loan fills for the path.
+/// The path whose datagrams a writer fills, under its key `K`, and whether
+/// a frame written for it has ended its sending: the datagram being filled
+/// is then the last one this loan fills for the path.
 #[doc(hidden)]
-#[derive(Clone, Copy)]
-pub struct SendingPath<'a> {
-    path: &'a dyn Any,
+pub struct SendingPath<'a, K> {
+    path: &'a K,
     ended: &'a Cell<bool>,
 }
 
-impl<'a> SendingPath<'a> {
+impl<K> Clone for SendingPath<'_, K> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<K> Copy for SendingPath<'_, K> {}
+
+impl<'a, K: PartialEq> SendingPath<'a, K> {
     /// The path key of the datagrams, and the flag the sender reads after
     /// each datagram.
-    pub fn new(path: &'a dyn Any, ended: &'a Cell<bool>) -> Self {
+    pub fn new(path: &'a K, ended: &'a Cell<bool>) -> Self {
         Self { path, ended }
     }
 
     /// A written frame ends the sending of the path kept under `path`.
     /// Only the path being filled stops; another path is not this loan's.
-    pub fn end<K: PartialEq + 'static>(&self, path: &K) {
-        debug_assert!(self.path.is::<K>(), "the writer names paths by their keys");
-        if self.path.downcast_ref::<K>() == Some(path) {
+    pub fn end(&self, path: &K) {
+        if self.is(path) {
             self.ended.set(true);
         }
     }
@@ -103,9 +110,8 @@ impl<'a> SendingPath<'a> {
     }
 
     /// Whether `path` is the key of the path being filled.
-    pub fn is<K: PartialEq + 'static>(&self, path: &K) -> bool {
-        debug_assert!(self.path.is::<K>(), "the writer names paths by their keys");
-        self.path.downcast_ref::<K>() == Some(path)
+    pub fn is(&self, path: &K) -> bool {
+        self.path == path
     }
 }
 
@@ -117,12 +123,13 @@ pub use paths::{
 };
 
 /// The extension's borrowed writer slot and shared send-strategy publisher.
+/// `K` is the key of a logical path.
 #[doc(hidden)]
-pub struct ExtensionWriterLoan<'a, Pub, Slot, Paths> {
+pub struct ExtensionWriterLoan<'a, Pub, Slot, Paths, K> {
     pub slot: &'a mut Slot,
     pub publisher: &'a mut SendStrategyPublisher<Pub>,
     /// The path of the datagram being filled.
-    pub sending: SendingPath<'a>,
+    pub sending: SendingPath<'a, K>,
     /// Every path's columns that the fill loan holds ([`SendPaths`]): a
     /// frame for another path writes into that path's.
     pub paths: Paths,
@@ -166,7 +173,7 @@ where
     StreamsOf<T, P>: 'static,
     E: nitori_hetero::list::At<Index, Item = Slot>,
     B: for<'a> DispatchBranch<
-            ExtensionWriterLoan<'a, PublisherOf<T, P>, Slot, SendPaths<'a, T, P>>,
+            ExtensionWriterLoan<'a, PublisherOf<T, P>, Slot, SendPaths<'a, T, P>, PathKey<P>>,
             Item,
             Packet,
             Output,
@@ -207,7 +214,7 @@ where
     pub others: OtherPaths<'a, T, P>,
     pub extension: E,
     /// The path of the datagram being filled.
-    pub sending: SendingPath<'a>,
+    pub sending: SendingPath<'a, PathKey<P>>,
 }
 
 type V1WriterPosition = List![TreePosition<Optional, EmptyPos>];
@@ -227,7 +234,7 @@ where
     pub fn lend_extension<'s, Slot>(
         &'s mut self,
         slot: impl FnOnce(&'s mut E) -> &'s mut Slot,
-    ) -> ExtensionWriterLoan<'s, PublisherOf<T, P>, Slot, SendPaths<'s, T, P>> {
+    ) -> ExtensionWriterLoan<'s, PublisherOf<T, P>, Slot, SendPaths<'s, T, P>, PathKey<P>> {
         let list_pat![
             journals,
             obligations,

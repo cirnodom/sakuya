@@ -179,3 +179,22 @@ fn all_three_handlers_accept_the_driver_dropped_reason() {
     );
     assert_eq!(Rc::strong_count(&guard), 1, "the queued start is dropped");
 }
+
+// An abandoned path's send side has ended: a link path asked for it, such
+// as a candidate whose connect completes after the abandonment, is not
+// built, nor is its link's entry (RFC 10069 §3.4).
+#[test]
+fn a_path_without_its_send_side_takes_no_link_path() {
+    let mut d = driver();
+    let a = link_id();
+    let (first, guard) = start(&a, 1);
+    ask(&mut d, [add_path(1)]);
+    ask(&mut d, [to_conn(ConnectionRequest::EndSendSide(key(1)))]);
+    assert_eq!(log(), ["build LogicalPath"]);
+    ask(&mut d, [add_link_path(1, &a, first)]);
+    assert_eq!(log(), Vec::<String>::new(), "nothing is built");
+    assert_eq!(link_paths(&mut d, 1), []);
+    assert_eq!(entries(&mut d), []);
+    assert_eq!(Rc::strong_count(&guard), 1, "the start's link was dropped");
+    assert_eq!(paths(&mut d), [1], "the logical path keeps receiving");
+}

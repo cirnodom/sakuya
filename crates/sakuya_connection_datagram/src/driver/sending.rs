@@ -145,9 +145,15 @@ impl<T, P, I, S> BranchOwner for WriteDatagram<T, P, I, S> {
     type Part = Part;
 }
 
-impl<'loan, 'slot, 'item, 'packet, T, P, I, S, W, Position, Paths>
+impl<'loan, 'slot, 'item, 'packet, T, P, I, S, W, Position, Paths, K>
     DispatchBranch<
-        ExtensionWriterLoan<'loan, PublisherOf<T, P>, Option<&'slot mut LayerQueues<T, P>>, Paths>,
+        ExtensionWriterLoan<
+            'loan,
+            PublisherOf<T, P>,
+            Option<&'slot mut LayerQueues<T, P>>,
+            Paths,
+            K,
+        >,
         FrameSourceItemsOf<'item, Part>,
         PacketForFrameSource<'packet, W, Position>,
         Supplied<W, ClassOfSource, Position>,
@@ -169,6 +175,7 @@ where
             PublisherOf<T, P>,
             Option<&'slot mut LayerQueues<T, P>>,
             Paths,
+            K,
         >,
         item: FrameSourceItemsOf<'item, Part>,
         packet: PacketForFrameSource<'packet, W, Position>,

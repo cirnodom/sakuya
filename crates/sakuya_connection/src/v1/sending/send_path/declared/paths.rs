@@ -156,6 +156,15 @@ where
 /// Splits the paths once for a fill loan: the columns of the link path
 /// `link` of the logical path `path`, and the other paths. `None` once the
 /// path's send side has ended.
+///
+/// The other paths are linked on the stack, one level of recursion per
+/// path ([`split_sides`], [`split_logical`]), and so is each walk over
+/// them; the recursion depth grows linearly with the number of paths. Each
+/// datagram's walk over the other paths ([`OtherPaths::each_other`]) looks
+/// every send side up among the logical paths, at a cost quadratic in the
+/// number of paths. Path budgets of a few paths keep both small; a large
+/// budget that the peer fills risks the stack of the sending task. A
+/// structure without recursion is left to a later batch.
 pub(super) fn split_paths<'s, 't, T, P, R>(
     logical: &'s mut FillLogicalPaths<'t, T, P>,
     sides: &'s mut FillSendSides<'t, T, P>,

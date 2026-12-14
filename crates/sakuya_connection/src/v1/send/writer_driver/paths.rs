@@ -484,7 +484,7 @@ impl<T: Choices, P: LogicalPathKeys> SendPaths<'_, T, P> {
     /// `sending` fills it, another's otherwise.
     pub fn path_mut(
         &mut self,
-        sending: SendingPath<'_>,
+        sending: SendingPath<'_, PathKey<P>>,
         path: &PathKey<P>,
     ) -> Option<LogicalPathColumns<'_, T>> {
         if sending.is(path) {
@@ -498,7 +498,7 @@ impl<T: Choices, P: LogicalPathKeys> SendPaths<'_, T, P> {
     /// whether or not another path's logical path is there.
     pub fn send_side_mut(
         &mut self,
-        sending: SendingPath<'_>,
+        sending: SendingPath<'_, PathKey<P>>,
         path: &PathKey<P>,
     ) -> Option<&mut ConnectionIdsOf<T>> {
         if sending.is(path) {

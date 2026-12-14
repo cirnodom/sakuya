@@ -149,8 +149,25 @@ mod numbers {
 /// unit key and borrows this component from its parent.
 pub struct PathEntryKey<P: LogicalPathKeys>(pub PathKey<P>);
 
-// EachChild's position hides its key. The connection stores PathEntry
-// children under PathKey<P> regardless of the receiving path.
+/// `key` as the key type that an `EachChild` scope over the connection's
+/// path entries looks a child up with.
+///
+/// This works around a nitori limit: `Scope::with_key` takes the key type
+/// of the scope's lend position, `<<I as Pos>::Scope as ScopeSource>::Key`,
+/// and the needs that call it are generic over that position `I`. nitori
+/// gives no bound that equates the position's key type with the key of the
+/// child store the scope walks, so `PathKey<P>` cannot be passed as it is.
+///
+/// The keys agree by construction: the connection keeps its `PathEntry`
+/// children in a `SlotVec<PathKey<P>, _>`, whatever path the loan is lent
+/// from, and every caller scopes those children. A scope over another
+/// store fails the downcast on its first lookup, which every caller's
+/// tests reach.
+///
+/// It goes once nitori lets a need state its scope's key type, for example
+/// with a bound `<I::Scope as ScopeSource>::Key = PathKey<P>` that the
+/// lend position satisfies, or a `with_key` that takes the child store's
+/// key: the callers then pass `key` itself.
 pub(crate) fn entry_key<P: LogicalPathKeys, K: 'static>(key: &PathKey<P>) -> &K {
     (key as &dyn core::any::Any)
         .downcast_ref()
@@ -437,10 +454,16 @@ pub struct RecoveryStart {
 /// Structural changes handled by the connection. `K` is the key of a
 /// logical path, `Id` identifies a logical link, `Lk` is the type of the
 /// link and `I` is an instant of the connection's clock.
+///
+/// The hidden variants are for extension parts, such as multipath's: they
+/// change a path entry as the protocol's abandonment does, and a host that
+/// sent them would end or keep a path without its PATH_ABANDON (RFC 10069
+/// §3.4).
 #[derive(Clone, Debug)]
 pub enum ConnectionRequest<K, Id, Lk, I> {
     /// Install a peer strategy if its reservation is still live: build the
     /// entry with its send side, unless the entry already exists.
+    #[doc(hidden)]
     InstallPathEntry(K),
     /// Build the logical path kept under the key. An absent entry is built
     /// first, with its send side.
@@ -451,18 +474,22 @@ pub enum ConnectionRequest<K, Id, Lk, I> {
     /// End the send side kept under the key: the path no longer sends.
     /// The entry ends with it when it keeps no logical path and no local
     /// abandonment.
+    #[doc(hidden)]
     EndSendSide(K),
     /// Build the retention of the logical path kept under the key, ending
     /// at `until`, unless the path is gone or already retained.
+    #[doc(hidden)]
     AddRetention {
         /// The key of the retained logical path.
         path: K,
-        /// The end of the retention interval, if the clock represents it.
+        /// The end of the retention interval, if the clock represents it;
+        /// `None` passes the interval at once.
         until: Option<I>,
     },
     /// End the retained logical path kept under the key, with its link
     /// paths. The entry ends with it when it keeps no send side and no
     /// local abandonment. A path without a retention is left as it is.
+    #[doc(hidden)]
     EndRetainedPath(K),
     /// This endpoint abandons the path kept under the key with the error
     /// code: build the entry's local abandonment, unless the path has no
@@ -486,6 +513,8 @@ pub enum ConnectionRequest<K, Id, Lk, I> {
     #[doc(hidden)]
     EndLocalAbandon(K),
     /// Build a link path, creating its logical link entry first if needed.
+    /// A path whose send side has ended, abandoned, builds none: the
+    /// request is dropped.
     AddLinkPath {
         /// The logical path under which to build the link path.
         path: K,
@@ -665,7 +694,16 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 end_entry_if_empty(&mut edit, &key);
             }
             ConnectionRequest::AddLinkPath { path, link, start } => {
-                add_link_path(&mut edit, path, link, start);
+                // An abandoned path admits no link path: its send side has
+                // ended, and with it any link path, candidate or switch back
+                // (RFC 10069 §3.4). A request made before the abandonment,
+                // such as a connect that completes after it, is dropped.
+                let abandoned = edit
+                    .child::<PathEntry<T, L>, _>(&path)
+                    .is_some_and(|mut entry| entry.child::<SendSide<T, L>, _>(&()).is_none());
+                if !abandoned {
+                    add_link_path(&mut edit, path, link, start);
+                }
             }
             ConnectionRequest::ReleaseEntryIfUnused(link) => {
                 let in_use = edit.lend(|nitori_hetero::list_pat![_, paths]| {

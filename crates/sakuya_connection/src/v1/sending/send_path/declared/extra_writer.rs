@@ -213,8 +213,21 @@ impl<Anchor: 'static, T: UnderMemberExtra<P> + OptionalMemberExtra, P: Pos>
 /// extension writer, whatever the number of members: the components `R`
 /// of the nodes the anchor keeps, exclusive, without their keys.
 ///
-/// Extracting it from the loan's view boxes the view once; each datagram
-/// then reborrows the box.
+/// Extracting it from the loan's view boxes the view once per fill loan;
+/// each datagram then reborrows the box.
+///
+/// Why the view is erased and boxed: the view's type depends on the lend
+/// position `P` (its shape, and with a keyed shape the key type), while
+/// [`SendExtraWriter::Loan`] may depend only on the loan's lifetime, so the
+/// loan cannot name the view. Erasing it needs a place that lives as long
+/// as the loan. [`ExtractSendExtraWriter::extract_extra`] returns the loan
+/// by value, so that place cannot be a local of the caller, as it is for
+/// the other paths of a fill loan, which are linked on the stack of a
+/// callback (`split_paths`). Lending the view on the stack would take a
+/// callback in `extract_extra`, a change of that trait's shape; until then
+/// the box stays. A keyed view with two members or more gathers them into
+/// a vector of its own at each lend, so there the box adds one allocation
+/// to one already made.
 #[doc(hidden)]
 pub struct ExtraMembers<'a, R: 'static>(MembersLoan<'a, R>);
 

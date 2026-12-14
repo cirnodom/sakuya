@@ -24,7 +24,10 @@ use sakuya_wire::parts::Alternative;
 
 use crate::{
     clock::{InstantOf, LinkIdOf},
-    connection_id::{DestinationConnectionIdStrategy, local::LocalConnectionIdStrategy},
+    connection_id::{
+        DestinationConnectionIdStrategy,
+        local::{LocalConnectionIdStrategy, NewConnectionIdIntent},
+    },
     kind::PathEntryKey,
     send_strategy::{CloseResendFacts, DriverContent, SendIntentsOf},
     share::LogicalPathKeys,
@@ -43,8 +46,8 @@ use crate::{
 };
 
 use super::{
-    AckIntent, CryptoIntent, HandshakeDoneIntent, PendingProbePings, ProbePingIntent, SendIntents,
-    shortest_ack_frame,
+    AckIntent, CryptoIntent, HandshakeDoneIntent, PendingProbePings, ProbePingIntent,
+    RetireConnectionIdIntent, SendIntents, shortest_ack_frame,
 };
 
 const CRYPTO_LEVELS: [CryptoLevel; 3] = [
@@ -306,16 +309,25 @@ pub trait GatherWithWriters<Slots, Paths, J> {
 /// for an extension that writes those frames in its own form instead, such
 /// as multipath's PATH_ACK and PATH_*_CONNECTION_ID frames (RFC 10069 §2.3,
 /// §3.2). The Initial and Handshake ACK frames stay.
+///
+/// Only a writer that gathers after version 1 finds them: a composition
+/// gathers version 1 before the extensions it lists after it, and every
+/// extension of a host composition is listed after it. Before version 1,
+/// `out` holds none of its intents yet, and nothing is withdrawn.
 #[doc(hidden)]
 pub fn withdraw_application_ack_and_id_intents<J, I>(out: &mut DriverContent<J>)
 where
     J: Alternative<SendIntents, I>,
 {
+    // Each arm names the intent's type, so that a reordered `SendIntents`
+    // fails to compile here instead of withdrawing another intent.
     out.intents.retain(|intent| {
         !J::get(intent).is_some_and(|intent| match intent {
-            sum::Sum4::V0(ack) => ack.space == PacketNumberSpaceKind::ApplicationData,
-            sum::Sum4::V2(_) => true,
-            sum::Sum4::Next(sum::Sum7::V2(_)) => true,
+            sum::Sum4::V0(AckIntent { space, .. }) => {
+                *space == PacketNumberSpaceKind::ApplicationData
+            }
+            sum::Sum4::V2(RetireConnectionIdIntent { .. }) => true,
+            sum::Sum4::Next(sum::Sum7::V2(NewConnectionIdIntent { .. })) => true,
             _ => false,
         })
     });

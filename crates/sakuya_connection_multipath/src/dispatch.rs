@@ -234,9 +234,9 @@ where
                             push(ConnectionRequest::EndSendSide(key));
                         }
                         // A logical path, if there is one, keeps receiving for
-                        // three PTOs, or indefinitely past what the clock
-                        // represents (§3.4). One already retained keeps its
-                        // retention.
+                        // three PTOs, or ends at once if the clock cannot
+                        // represent that time (§3.4). One already retained
+                        // keeps its retention.
                         push(ConnectionRequest::AddRetention {
                             path: key,
                             until: pto

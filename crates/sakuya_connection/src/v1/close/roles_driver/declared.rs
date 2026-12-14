@@ -32,6 +32,7 @@ use crate::{
         close_request::DatagramAcceptance,
         component_events::CloseReasonWritten,
         confirmation::HandshakeConfirmation,
+        connection_ids::ConnectionIdsOf,
         idle::IdleTimeout,
         pto::driver::RecoveryThresholds,
         recovery::{RttOf, driver::RecoveryRtt, timeout_driver::RecoveryPeerLimits},
@@ -83,17 +84,21 @@ close_branches! {
         Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
         Clock<<T as ConnectionChoices>::Clock>,
     ]];
-    paths => [EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<PathEntryKey<P>, PacketNumbers, SequentialNeeds<List![
-        nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-        EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
-            List![OwnKey<LinkIdOf<T>>, Mut<LinkPathRole<InstantOf<T>>>],
-            Fire<LinkPathRoleChanged>,
-            List![
-                Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
-                Requests<NodeRequest<kind::Connection<T, P>, kind::LinkPath<T, P>>>,
-            ],
+    // Each entry's send side, if it still has one, then its logical path.
+    paths => [EachChild<HandshakeConfirmation, PathEntryKey<P>, SequentialNeeds<List![
+        Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
+        EachChild<PathEntryKey<P>, PacketNumbers, SequentialNeeds<List![
+            nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
+            EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
+                List![OwnKey<LinkIdOf<T>>, Mut<LinkPathRole<InstantOf<T>>>],
+                Fire<LinkPathRoleChanged>,
+                List![
+                    Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
+                    Requests<NodeRequest<kind::Connection<T, P>, kind::LinkPath<T, P>>>,
+                ],
+            ]>>,
         ]>>,
-    ]>>>];
+    ]>>];
     root_requests => [Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>];
 }
 
@@ -161,36 +166,43 @@ where
         });
         let keep = self.paths(|mut paths| {
             let mut keep = false;
-            paths.for_each_mut(|_, mut children| {
-                children.for_each_mut(|_, steps| {
-                    let (path, steps) = steps.next(|key| key);
-                    steps.next(|mut links| {
-                        links.for_each_mut(|_, steps| {
-                            let ((link, action), steps) = steps.next(|list_pat![link, role]| {
-                                (link, apply_link_role(role, mode, end))
-                            });
-                            match action {
-                                ClosingLinkAction::End => {
-                                    let at = LogicalPath::<T, P>::at(path.clone());
-                                    steps.skip().next(|list_pat![requests, _]| {
-                                        requests.push(NodeRequest::new(
-                                            at,
-                                            LogicalPathRequest::EndLinkPath(link),
-                                        ));
+            paths.for_each_mut(|_, steps| {
+                // An abandoned path sends nothing more, not even a close
+                // packet: its link paths drain, so that closing keeps only
+                // the receive keys once the others' close packets are sealed.
+                let (sends, steps) = steps.next(|sides| !sides.is_empty());
+                let mode = if sends { mode } else { CloseMode::Drain };
+                steps.next(|mut children| {
+                    children.for_each_mut(|_, steps| {
+                        let (path, steps) = steps.next(|key| key);
+                        steps.next(|mut links| {
+                            links.for_each_mut(|_, steps| {
+                                let ((link, action), steps) =
+                                    steps.next(|list_pat![link, role]| {
+                                        (link, apply_link_role(role, mode, end))
                                     });
-                                }
-                                ClosingLinkAction::Keep {
-                                    changed,
-                                    end_recovery,
-                                } => {
-                                    keep = true;
-                                    let steps = if changed {
-                                        steps.next(|mut firing| firing.fire(())).1
-                                    } else {
-                                        steps.skip()
-                                    };
-                                    if end_recovery {
-                                        let at =
+                                match action {
+                                    ClosingLinkAction::End => {
+                                        let at = LogicalPath::<T, P>::at(path.clone());
+                                        steps.skip().next(|list_pat![requests, _]| {
+                                            requests.push(NodeRequest::new(
+                                                at,
+                                                LogicalPathRequest::EndLinkPath(link),
+                                            ));
+                                        });
+                                    }
+                                    ClosingLinkAction::Keep {
+                                        changed,
+                                        end_recovery,
+                                    } => {
+                                        keep = true;
+                                        let steps = if changed {
+                                            steps.next(|mut firing| firing.fire(())).1
+                                        } else {
+                                            steps.skip()
+                                        };
+                                        if end_recovery {
+                                            let at =
                                                 LogicalPath::<T, P>::below(
                                                     path.clone(),
                                                     KeyAddress::<
@@ -200,18 +212,19 @@ where
                                                         link
                                                     ),
                                                 );
-                                        steps.next(|list_pat![_, requests]| {
-                                            requests.push(NodeRequest::new(
-                                                at,
-                                                LinkPathRequest::EndRecovery,
-                                            ));
-                                        });
+                                            steps.next(|list_pat![_, requests]| {
+                                                requests.push(NodeRequest::new(
+                                                    at,
+                                                    LinkPathRequest::EndRecovery,
+                                                ));
+                                            });
+                                        }
                                     }
                                 }
-                            }
+                            });
                         });
-                    });
-                })
+                    })
+                });
             });
             keep
         });

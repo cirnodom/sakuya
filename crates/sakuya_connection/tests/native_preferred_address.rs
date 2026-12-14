@@ -413,3 +413,113 @@ fn close_drops_a_pending_connect_without_polling_it_again() {
     assert_eq!(connector.0.borrow().drops, 1);
     assert!(link_path(&mut driver, &candidate).is_none());
 }
+
+// Abandon the sole path as a peer's PATH_ABANDON does: its send side ends,
+// its logical path is retained until `retained` (`None`: past what the
+// clock represents), and its active link path over `link` settles until
+// `until`.
+fn abandon(
+    driver: &mut Driver<MigrationChoices>,
+    link: &TestLinkId,
+    until: Duration,
+    retained: Option<Duration>,
+) {
+    let root = KeyAddress::<Root, Root>::here();
+    driver
+        .run_scoped::<Root, composition::QueuePaths, _>(&root, |requests| {
+            requests.push(NodeRequest::new(
+                root.clone(),
+                ConnectionRequest::EndSendSide(SoleLogicalPath),
+            ));
+            requests.push(NodeRequest::new(
+                root.clone(),
+                ConnectionRequest::AddRetention {
+                    path: SoleLogicalPath,
+                    until: retained,
+                },
+            ));
+        })
+        .unwrap()
+        .unwrap();
+    let path = Path::below(
+        SoleLogicalPath,
+        KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
+    );
+    driver
+        .run_scoped::<LinkNode, composition::ChangeRole, _>(&path, |phases| {
+            let ((), notify) = phases.next(|role| *role = LinkPathRole::Settling(until));
+            notify.next(|mut firing| firing.fire(()));
+        })
+        .unwrap()
+        .unwrap();
+}
+
+// Whether the sole logical path is still there.
+fn has_path(driver: &mut Driver<MigrationChoices>) -> bool {
+    matches!(
+        driver.operate(&Path::at(SoleLogicalPath), |_| ()),
+        Ok(Some(()))
+    )
+}
+
+// The path is abandoned while the connect to the preferred address is
+// pending. Once the connect completes, the abandoned path builds no
+// candidate over the new link (RFC 10069 §3.4), so nothing keeps it past
+// its retention and its settling link path.
+#[test]
+fn a_connect_completing_after_the_abandonment_builds_no_candidate() {
+    let connector = TestConnector::default();
+    let v4 = "192.0.2.1:4433".parse().unwrap();
+    let (mut driver, original) = client(&connector, PreferredAddressFamilies::Ipv4(v4), None);
+    let outer = Outer::new();
+
+    assert!(outer.poll(&mut driver).is_pending());
+    confirm(&mut driver);
+    assert!(outer.poll(&mut driver).is_pending());
+    assert_eq!(
+        connector.0.borrow().attempts,
+        [(original.clone(), v4.into())]
+    );
+    let until = common::now() + ms(50);
+    abandon(&mut driver, &original, until, Some(until));
+    assert!(outer.poll(&mut driver).is_pending());
+
+    let candidate = link();
+    let waker = {
+        let mut control = connector.0.borrow_mut();
+        control.results.push_back(Ok(TestLink(candidate.clone())));
+        control.waker.take().expect("the connect is pending")
+    };
+    waker.wake();
+    let _ = outer.poll(&mut driver);
+    assert_eq!(connector.0.borrow().drops, 1, "the connect completed");
+    assert!(link_path(&mut driver, &candidate).is_none());
+    assert!(has_path(&mut driver));
+
+    advance_to(until + ms(1));
+    let _ = outer.poll(&mut driver);
+    assert!(link_path(&mut driver, &original).is_none());
+    assert!(!has_path(&mut driver), "the retained path ended");
+}
+
+// A retention whose end the clock cannot represent passes at once, as a
+// link path settling past what the clock represents settles until now:
+// the logical path ends with its last link path.
+#[test]
+fn a_retention_past_what_the_clock_represents_passes_at_once() {
+    let connector = TestConnector::default();
+    let v4 = "192.0.2.1:4433".parse().unwrap();
+    let (mut driver, original) = client(&connector, PreferredAddressFamilies::Ipv4(v4), None);
+    let outer = Outer::new();
+
+    assert!(outer.poll(&mut driver).is_pending());
+    let until = common::now() + ms(50);
+    abandon(&mut driver, &original, until, None);
+    let _ = outer.poll(&mut driver);
+    assert!(has_path(&mut driver));
+
+    advance_to(until + ms(1));
+    let _ = outer.poll(&mut driver);
+    assert!(link_path(&mut driver, &original).is_none());
+    assert!(!has_path(&mut driver), "the retained path ended");
+}

@@ -216,6 +216,14 @@ with_send_path_pos! {
 
     /// Lend the packet writers and the selected recovery for one datagram.
     /// `None` once the path's send side has ended: it sends nothing more.
+    ///
+    /// Only for tests: it does not hand back whether a written frame ended
+    /// the path's sending, such as its own PATH_ABANDON, after which the
+    /// path must fill no further datagram. A sender fills through
+    /// [`SendPathPhases::fill_batch`](crate::v1::sending::send_path::SendPathPhases::fill_batch) or
+    /// [`poll_planned_batch`](crate::v1::sending::planned_batch::poll_planned_batch),
+    /// which stop after that datagram.
+    #[doc(hidden)]
     pub fn plan_and_fill_fields<R>(
         &mut self,
         run: impl for<'a> FnOnce(FillFields<'a, T, P, Extra>) -> R,

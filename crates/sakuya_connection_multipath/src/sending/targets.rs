@@ -220,7 +220,7 @@ pub(super) fn intent_item(intent: &Intents) -> super::Items<'_> {
 /// another, while the path still wants one.
 pub(super) fn write_ack<T, P, W, Position, Idx>(
     paths: &mut SendPaths<'_, T, P>,
-    sending: SendingPath<'_>,
+    sending: SendingPath<'_, PathId>,
     intent: PathAckIntent,
     packet: sakuya_connection::frame_source::driver::PacketForFrameSource<'_, W, Position>,
 ) -> Supplied<W, sakuya_connection::write::ClassOfSource, Position>
@@ -268,7 +268,7 @@ where
 pub(super) fn write_new_id<T, P, W, Position, Idx>(
     table: &Paths<impl PathLimitPolicy>,
     paths: &mut SendPaths<'_, T, P>,
-    sending: SendingPath<'_>,
+    sending: SendingPath<'_, PathId>,
     target: PathConnectionIdTarget,
     packet: sakuya_connection::frame_source::driver::PacketForFrameSource<'_, W, Position>,
 ) -> Supplied<W, sakuya_connection::write::ClassOfSource, Position>
@@ -303,7 +303,7 @@ where
 pub(super) fn write_retire_id<T, P, W, Position, Idx>(
     table: &Paths<impl PathLimitPolicy>,
     paths: &mut SendPaths<'_, T, P>,
-    sending: SendingPath<'_>,
+    sending: SendingPath<'_, PathId>,
     target: PathConnectionIdTarget,
     packet: sakuya_connection::frame_source::driver::PacketForFrameSource<'_, W, Position>,
 ) -> Supplied<W, sakuya_connection::write::ClassOfSource, Position>

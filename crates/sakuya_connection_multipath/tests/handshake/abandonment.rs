@@ -10,6 +10,8 @@ use sakuya_connection::v1::{
 };
 use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
 
+#[path = "abandonment/closing.rs"]
+mod closing;
 #[path = "abandonment/peer_limit.rs"]
 mod peer_limit;
 #[path = "abandonment/reset_tokens.rs"]

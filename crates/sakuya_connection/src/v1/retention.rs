@@ -5,7 +5,9 @@
 //! their own deadlines. The logical path ends once the interval has passed
 //! and its last link path has ended, whichever comes last: the retention
 //! asks for the end when it passes with no link path left, and the last
-//! link path when it ends after the interval.
+//! link path when it ends after the interval. An interval whose end the
+//! clock cannot represent passes at once, as a link path settling past
+//! what the clock represents settles until now.
 
 use core::marker::PhantomData;
 
@@ -34,8 +36,11 @@ use crate::{
 /// its timer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetentionDeadline<I> {
-    /// The interval runs until the instant, or, if the clock cannot
-    /// represent its end, does not pass.
+    /// The interval runs until the instant. A retention is not built
+    /// running with no instant: an end the clock cannot represent passes
+    /// the interval at once, and the retention starts [`Passed`].
+    ///
+    /// [`Passed`]: Self::Passed
     Running(Option<I>),
     /// The interval has passed: the logical path ends with its last link
     /// path.
@@ -89,7 +94,10 @@ where
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
     ) -> Self {
-        Self::Running(*until)
+        match *until {
+            Some(until) => Self::Running(Some(until)),
+            None => Self::Passed,
+        }
     }
 }
 
@@ -142,32 +150,44 @@ where
 
 type RetentionTypes<T, P, Q> = fn() -> (T, P, Q);
 
-/// Arms the timer of a new retention.
+/// Arms the timer of a new retention. One that starts passed ends its
+/// logical path at once if no link path is left.
 pub struct StartRetention<T, P, Q>(PhantomData<RetentionTypes<T, P, Q>>);
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, Q> Reaction<NodeStarted<kind::Retention<T, P>>> for StartRetention<T, P, Q>
 where
     T: ConnectionChoices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
     Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
 {
     type Needs = ::nitori_driver::nitori_hetero::List![
         Ref<RetentionDeadline<InstantOf<T>>>,
         Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
         WakerOf<RetentionDeadline<InstantOf<T>>>,
+        // The link paths of the retained logical path.
+        Under<PacketNumbers, Ref<LinkPathRole<InstantOf<T>>>>,
+        Ref<PathEntryKey<P>>,
+        Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
     ];
 
     fn run<I: Pos>(
-        ::nitori_driver::nitori_hetero::list_pat![retention, timers, waker]: View<
+        ::nitori_driver::nitori_hetero::list_pat![retention, timers, waker, links, key, requests]: View<
             '_,
             Self::Needs,
             I,
         >,
         (): (),
     ) {
-        if let RetentionDeadline::Running(Some(until)) = *retention {
-            timers.set(until, &waker, ConnectionPriority::Timer);
+        match *retention {
+            RetentionDeadline::Running(Some(until)) => {
+                timers.set(until, &waker, ConnectionPriority::Timer);
+            }
+            RetentionDeadline::Passed if links.is_empty() => {
+                end_retained_path::<T, P>(key, &requests);
+            }
+            // The last link path ends the passed retention's path.
+            RetentionDeadline::Passed | RetentionDeadline::Running(None) => {}
         }
     }
 }

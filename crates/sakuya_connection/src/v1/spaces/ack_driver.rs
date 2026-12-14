@@ -163,7 +163,9 @@ impl<I: Copy, A: AckObligation<I>> AckFrameState<I> for DriverAckFrameState<'_, 
 
 impl<I, A> PathAckObligations<I, A> {
     /// The obligation of each packet number space, for a test that stands
-    /// in for packet arrivals the test's links cannot carry.
+    /// in for packet arrivals the test's links cannot carry. Only tests
+    /// use it: it bypasses the obligations' invariants.
+    #[cfg(any(test, feature = "test-util"))]
     #[doc(hidden)]
     pub fn spaces_mut(&mut self) -> &mut PacketNumberSpaces<A> {
         &mut self.spaces

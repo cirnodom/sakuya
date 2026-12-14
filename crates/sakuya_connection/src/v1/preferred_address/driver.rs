@@ -359,8 +359,13 @@ where
             None => return,
             Some(Ok(link)) => {
                 host.with(|mut view| {
-                    let list_pat![state, _, _, _, _, _, _, _, requests, path, links, _] =
+                    let list_pat![state, sides, _, _, _, _, _, _, requests, path, links, _] =
                         view.needs();
+                    // The path may have been abandoned while the link
+                    // connected: it takes no candidate (RFC 10069 §3.4).
+                    if sides.is_empty() {
+                        return;
+                    }
                     let id = link.id().clone();
                     if links.iter().any(|(_, list_pat![key, _])| key == &id) {
                         return;

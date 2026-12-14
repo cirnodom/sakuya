@@ -2740,6 +2740,8 @@ mod client_hello_preread;
 #[path = "loopback/zero_rtt_initial_claims.rs"]
 mod zero_rtt_initial_claims;
 
+#[path = "loopback/preferred_address.rs"]
+mod preferred_address;
 #[path = "loopback/server_connection_config.rs"]
 mod server_connection_config;
 
