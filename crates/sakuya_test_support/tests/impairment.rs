@@ -87,7 +87,7 @@ use sakuya_endpoint_v1::{
     client_token::BoundedAddressTokenStore,
     config::{
         BindingDeclarations, ClientConfig, ClientCryptoReceiveCapacities, EndpointConfig,
-        ServerConfig, ServerCryptoReceiveCapacities,
+        PreferredAddressConfig, ServerConfig, ServerCryptoReceiveCapacities,
     },
     endpoint::Endpoint,
     handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
@@ -109,9 +109,7 @@ use sakuya_test_support::{
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{List, Sum, list};
-use sakuya_wire_v1::connection_id::{
-    ConnectionId, ConnectionIdLength, NonEmptyCid, StatelessResetToken,
-};
+use sakuya_wire_v1::connection_id::{ConnectionIdLength, NonEmptyCid, StatelessResetToken};
 use sakuya_wire_v1::{
     stream_count::StreamCount,
     transport_error::TransportErrorCode,
@@ -122,7 +120,7 @@ use sakuya_wire_v1::{
             InitialMaxData, InitialMaxStreamDataBidiLocal, InitialMaxStreamDataBidiRemote,
             InitialMaxStreamsBidi, MaxIdleTimeout,
         },
-        preferred_address::{PreferredAddress, PreferredAddressFamilies},
+        preferred_address::PreferredAddressFamilies,
     },
 };
 use tokio::task::{JoinHandle, spawn_local};
@@ -361,23 +359,16 @@ impl ClientHandshakeConfig for ClientStarts {
 }
 
 /// Version 1's configuration of the connections, which write qlog into
-/// `$qlog` when it is a directory, give the preferred address
-/// `$preferred` when there is one, and send `disable_active_migration` when
+/// `$qlog` when it is a directory, and send `disable_active_migration` when
 /// `$disable_active_migration` is true.
 macro_rules! v1_config {
     ($t:ty, $qlog:expr) => {
-        v1_config!($t, $qlog, None::<PreferredAddress>)
+        v1_config!($t, $qlog, false)
     };
-    ($t:ty, $qlog:expr, $preferred:expr) => {
-        v1_config!($t, $qlog, $preferred, false)
-    };
-    ($t:ty, $qlog:expr, $preferred:expr, $disable_active_migration:expr) => {{
+    ($t:ty, $qlog:expr, $disable_active_migration:expr) => {{
         let mut parameters = TransportParameters::<Vec<u8>>::new();
         if $disable_active_migration {
             parameters.set(DisableActiveMigration);
-        }
-        if let Some(preferred) = $preferred {
-            parameters.set(preferred);
         }
         let idle = u32::try_from(IDLE_TIMEOUT.as_millis()).unwrap();
         parameters.set(MaxIdleTimeout::new(VarInt::from_u32(idle)));
@@ -447,30 +438,23 @@ fn server_config(
         Default::default(),
     )
     .unwrap();
-    ServerConfig::new(
+    let mut server = ServerConfig::new(
         ServerStarts,
         ServerCryptoReceiveCapacities {
             initial: 16 * 1024 + 4,
             handshake: 4096,
         },
         thresholds(),
-        list![v1_config!(
-            ServerChoices,
-            qlog,
-            preferred.map(|addresses| PreferredAddress {
-                addresses,
-                // placeholders, which each connection replaces
-                connection_id: NonEmptyCid::new(ConnectionId::new(&[0; 8]).unwrap()).unwrap(),
-                stateless_reset_token: StatelessResetToken::new([0; 16]),
-            }),
-            disable_active_migration
-        )],
+        list![v1_config!(ServerChoices, qlog, disable_active_migration)],
         tokens,
         LoadStatelessRetryPolicy::new(
             CapacityFraction::new(1, NonZeroU32::new(2).unwrap()).unwrap(),
         ),
     )
-    .unwrap()
+    .unwrap();
+    // each connection issues the address's connection ID and reset token
+    server.connection.preferred_address = preferred.map(PreferredAddressConfig::Required);
+    server
 }
 
 fn client_config(
