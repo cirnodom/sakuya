@@ -50,6 +50,14 @@ fn limited(sent: u64) -> InFlightPacket<Duration, ()> {
     }
 }
 
+/// A marked packet sent at `sent`, an instant the link reported.
+fn limited_at(sent: Duration) -> InFlightPacket<Duration, ()> {
+    InFlightPacket {
+        sent_at: sent,
+        ..limited(0)
+    }
+}
+
 fn controller() -> NewReno<Duration> {
     NewReno::new(NewRenoConfig::RECOMMENDED, 1200)
 }
@@ -132,6 +140,87 @@ fn marked_packets_sent_after_the_window_was_used_up_do_not_grow_the_window() {
     // The one sent when the window was used up still grows it.
     reno.on_acked([limited(10)].into_iter(), &context(90));
     assert_eq!(reno.window(), 13200);
+}
+
+/// A link that reads its clock after sending reports a send time a little
+/// after the poll that sealed the packet.
+#[test]
+fn marked_packets_the_link_accepted_just_after_the_poll_that_used_the_window_up_grow_it() {
+    let mut reno = controller();
+    reno.on_packet_sealed(&sealed(6000, 10));
+    reno.on_packet_sealed(&sealed(12000, 10));
+    let accepted = ms(10) + Duration::from_micros(1);
+    reno.on_acked(
+        [limited_at(accepted), limited_at(accepted)].into_iter(),
+        &context(50),
+    );
+    assert_eq!(reno.window(), 12000 + 2 * 1200);
+}
+
+/// The first poll after the one that used the window up that seals a packet
+/// bounds the packets sent before it.
+#[test]
+fn a_later_poll_that_seals_a_packet_bounds_the_marked_packets_sent_before_it() {
+    let mut reno = controller();
+    reno.on_packet_sealed(&sealed(12000, 10));
+    reno.on_packet_sealed(&sealed(1200, 50));
+    // A third poll does not move the bound.
+    reno.on_packet_sealed(&sealed(2400, 60));
+    let micro = Duration::from_micros(1);
+    reno.on_acked(
+        [limited_at(ms(10) + micro), limited_at(ms(50) - micro)].into_iter(),
+        &context(90),
+    );
+    assert_eq!(reno.window(), 12000 + 2 * 1200);
+    let window = reno.window();
+    reno.on_acked(
+        [limited_at(ms(50)), limited_at(ms(50) + micro), limited(60)].into_iter(),
+        &context(90),
+    );
+    assert_eq!(reno.window(), window);
+}
+
+/// The approximation the documentation names: a datagram sealed before the
+/// later poll but accepted after it is taken for one sent after the window
+/// was used up.
+#[test]
+fn marked_packets_the_link_accepted_after_a_later_poll_are_treated_as_limited() {
+    let mut reno = controller();
+    reno.on_packet_sealed(&sealed(12000, 10));
+    reno.on_packet_sealed(&sealed(1200, 50));
+    reno.on_acked([limited_at(ms(51))].into_iter(), &context(90));
+    assert_eq!(reno.window(), 12000);
+}
+
+/// The window is used up when less than one `max_datagram_size` is free, not
+/// less than one packet.
+#[test]
+fn a_small_packet_uses_the_window_up_by_the_datagram_size() {
+    let small = |bytes_in_flight| SealedPacket {
+        bytes: 600,
+        ..sealed(bytes_in_flight, 10)
+    };
+    // 1100 free: room for the packet, not for a datagram.
+    let mut reno = controller();
+    reno.on_packet_sealed(&small(10900));
+    reno.on_acked([limited(10)].into_iter(), &context(50));
+    assert_eq!(reno.window(), 13200);
+    // Exactly one datagram free.
+    let mut reno = controller();
+    reno.on_packet_sealed(&small(10800));
+    reno.on_acked([limited(10)].into_iter(), &context(50));
+    assert_eq!(reno.window(), 12000);
+}
+
+#[test]
+fn the_window_is_used_up_by_the_datagram_size_of_the_moment() {
+    let mut reno = controller();
+    reno.on_max_datagram_size_changed(1452, true, &context(5));
+    assert_eq!(reno.window(), 14520);
+    // 1220 free: a datagram of 1200 would fit, one of 1452 would not.
+    reno.on_packet_sealed(&sealed(13300, 10));
+    reno.on_acked([limited(10)].into_iter(), &context(50));
+    assert_eq!(reno.window(), 14520 + 1200);
 }
 
 #[test]

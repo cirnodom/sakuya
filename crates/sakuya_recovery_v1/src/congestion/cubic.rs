@@ -9,8 +9,8 @@
 //! time since the stage started (§4.2), and at least the window Reno would
 //! have reached in the same time (`W_est`, §4.3). It does not grow while a
 //! recovery period lasts, nor for packets sealed while the link path was
-//! limited by the application, unless the window was used up after they
-//! were sealed (see [`Cubic`]); the time the stage counts leaves out the
+//! limited by the application, unless the window was used up at or after
+//! they were sealed (see [`Cubic`]); the time the stage counts leaves out the
 //! periods with nothing in flight and those whose acknowledgments only
 //! carried such packets (§4.2, §5.8).
 //!

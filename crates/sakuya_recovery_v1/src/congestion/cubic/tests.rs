@@ -331,6 +331,36 @@ fn marked_packets_do_not_grow_a_window_that_was_never_used_up() {
     assert_eq!(cubic.window(), 12000);
 }
 
+/// The window is used up when less than one `max_datagram_size` is free, not
+/// less than one packet.
+#[test]
+fn a_small_packet_uses_the_window_up_by_the_datagram_size() {
+    let small = |cubic: &mut Cubic<Duration>, bytes_in_flight| {
+        let sealed = SealedPacket {
+            bytes: 600,
+            app_limited: true,
+            bytes_in_flight,
+            now: ms(150),
+        };
+        InFlightPacket {
+            bytes: 600,
+            sent_at: ms(150),
+            app_limited: true,
+            sent_state: cubic.on_packet_sealed(&sealed),
+        }
+    };
+    // 1100 free: room for the packet, not for a datagram.
+    let mut cubic = controller();
+    let packet = small(&mut cubic, 10900);
+    cubic.on_acked([packet].into_iter(), &context(190));
+    assert!(cubic.window() > 12000, "{}", cubic.window());
+    // Exactly one datagram free.
+    let mut cubic = controller();
+    let packet = small(&mut cubic, 10800);
+    cubic.on_acked([packet].into_iter(), &context(190));
+    assert_eq!(cubic.window(), 12000);
+}
+
 /// The acknowledgment of a marked packet sealed before the window was used
 /// up counts for the time of the stage: with only marked packets sealed
 /// after it, the time is left out.

@@ -7,9 +7,9 @@
 //! grows by about one maximum datagram per window acknowledged. The window
 //! does not grow while a recovery period lasts, which is until a packet
 //! sent after it started is acknowledged, nor for packets sealed while the
-//! link path was limited by the application, unless the window was full
-//! after they were sent (see [`NewReno`]). NewReno does not undo spurious
-//! losses.
+//! link path was limited by the application, unless the window was used up
+//! at or after they were sent (see [`NewReno`]). NewReno does not undo
+//! spurious losses.
 //!
 //! [RFC 9002 §7]: https://www.rfc-editor.org/rfc/rfc9002.html#section-7
 use super::{
@@ -135,19 +135,25 @@ pub enum NewRenoConfigError {
 /// up at or after the instant it was sent. RFC 9002 §7.8 and Appendix B.5
 /// judge whether the sender is limited when the acknowledgment arrives, but
 /// the mark of a packet is taken when it is sealed: after an idle period,
-/// the packets of a whole window can carry it. So the controller notes the
-/// latest instant at which a packet sealed left less than one datagram of
-/// the window free (`bytes_in_flight + max_datagram_size > window`, the
-/// condition under which the mark ends); a marked packet sent at or before
-/// it is acknowledged as one that was not limited, as Appendix B.5 would
-/// find by then.
+/// the packets of a whole window can carry it. So the controller notes when
+/// a packet sealed left less than one datagram of the window free
+/// (`bytes_in_flight + max_datagram_size > window`, the condition under
+/// which the mark ends); a marked packet sent before the window was used up
+/// is acknowledged as one that was not limited, as Appendix B.5 would find
+/// by then.
 ///
-/// The comparison is by time: `SentState` is `()`, and the send time of a
-/// packet is the instant the link reported when it accepted it, which is
-/// the poll that sealed it or later. A link that accepts a datagram later
-/// than that poll makes the packet look later than it was, so it is still
-/// treated as limited; and packets sealed at the same instant as the window
-/// filled, after it, are treated as sent before it.
+/// The comparison is by time, because `SentState` is `()`, and the send time
+/// of a packet is the instant the link reported when it accepted it, which
+/// is the poll that sealed it or later; a link that reads its clock after
+/// sending reports a little later than the poll. So the instant of the poll
+/// that used the window up is not the bound: every packet sent so far counts
+/// as sent before the window was used up, until a later poll seals a packet.
+/// The instant of that poll becomes the bound, and a marked packet counts as
+/// sent before the window was used up if it was sent before that instant.
+/// This is exact when the link accepts a datagram in the poll that sealed
+/// it, or at least before the next poll seals one; a link that holds a
+/// sealed datagram past a later poll that seals a packet makes the packet
+/// look later than it was, and it is treated as limited.
 #[derive(Clone, Debug)]
 pub struct NewReno<I> {
     config: NewRenoConfig,
@@ -161,9 +167,22 @@ pub struct NewReno<I> {
     recovery_start: Option<I>,
     recovery_send: bool,
     duplicate_initial_crypto_answered: bool,
-    /// The instant of the latest packet sealed that left less than one
-    /// datagram of the window free.
-    window_full_at: Option<I>,
+    used_up: WindowUsedUp<I>,
+}
+
+/// When the window was last used up, that is, when a packet sealed left less
+/// than one datagram of it free, relative to the packets sent since.
+#[derive(Clone, Copy, Debug)]
+enum WindowUsedUp<I> {
+    /// Never.
+    Never,
+    /// In the poll at this instant, and no later poll has sealed a packet:
+    /// every packet sent so far counts as sent before it, or at it.
+    AtPoll(I),
+    /// Before the first later poll that sealed a packet, at this instant: a
+    /// packet sent before the instant counts as sent before the window was
+    /// used up, one sent at or after it as sent after.
+    BeforePoll(I),
 }
 
 impl<I> NewReno<I> {
@@ -179,7 +198,7 @@ impl<I> NewReno<I> {
             recovery_start: None,
             recovery_send: false,
             duplicate_initial_crypto_answered: false,
-            window_full_at: None,
+            used_up: WindowUsedUp::Never,
         }
     }
 
@@ -222,9 +241,11 @@ impl<I: Ord + Copy> NewReno<I> {
     /// or after the instant it was sent (Appendix B.5).
     fn limited_by_application(&self, packet: &InFlightPacket<I, ()>) -> bool {
         packet.app_limited
-            && !self
-                .window_full_at
-                .is_some_and(|full_at| packet.sent_at <= full_at)
+            && match self.used_up {
+                WindowUsedUp::Never => true,
+                WindowUsedUp::AtPoll(_) => false,
+                WindowUsedUp::BeforePoll(bound) => packet.sent_at >= bound,
+            }
     }
 
     /// A congestion event for a packet sent at `sent_at` (Appendix B.6).
@@ -263,14 +284,21 @@ impl<I: Ord + Copy> CongestionController<I> for NewReno<I> {
         self.window
     }
 
-    /// Notes the instant the window was used up, if this packet did it.
+    /// The first packet sealed by a poll after the one that used the window
+    /// up bounds the packets sent before it; a packet that uses the window
+    /// up notes its poll.
     fn on_packet_sealed(&mut self, packet: &SealedPacket<I>) {
+        if let WindowUsedUp::AtPoll(poll) = self.used_up
+            && packet.now > poll
+        {
+            self.used_up = WindowUsedUp::BeforePoll(packet.now);
+        }
         if packet
             .bytes_in_flight
             .saturating_add(self.max_datagram_size)
             > self.window
         {
-            self.window_full_at = self.window_full_at.max(Some(packet.now));
+            self.used_up = WindowUsedUp::AtPoll(packet.now);
         }
     }
 
