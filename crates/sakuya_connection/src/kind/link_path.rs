@@ -1,0 +1,254 @@
+//! The link path's start inputs and requests, the connection's reaction to a
+//! link path ending, and the building of a link path under a logical path.
+
+use core::{marker::PhantomData, time::Duration};
+
+use nitori_driver::{
+    driver::{AddChildError, Edit, HandlerFor},
+    need::{At, OwnKey, Pos, Ref, Requests, View},
+    react::{NodeEnding, Reaction},
+    request::{HandleRequest, NodeRequest, UndeliveredReason},
+    structure::{KeyAddress, NodeKind},
+};
+
+use super::{
+    Connection, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPath, LogicalPath, PathEntry,
+    Recovery,
+};
+use crate::{
+    clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    kind,
+    role::LinkPathRole,
+    share::{LogicalPathKeys, PathKey},
+    start::PartStarts,
+    v1::link::LinkClone,
+};
+
+/// What a link path starts from, which whoever asks for it gives; its
+/// logical path and its logical link are its keys.
+///
+/// `Lk` is the link type, `I` an instant of the connection's clock.
+#[derive(Clone, Debug)]
+pub struct LinkPathStart<Lk, I> {
+    /// The connection's clone of the logical link. A new entry takes its
+    /// own clone when this is the first path over the link. The start value
+    /// is dropped after the path starts, including when the entry already exists.
+    pub link: Lk,
+    /// The role the link path starts in: [`LinkPathRole::Active`] for the
+    /// connection's first link path, which the handshake runs over.
+    pub role: LinkPathRole<I>,
+    /// Whether the peer, on this link path, uses another of this side's
+    /// connection IDs than on the link path it came from; when it does
+    /// not, RFC 9000 §9.5 lets this side keep its connection ID towards the
+    /// new remote address. `false` for the connection's first link path.
+    pub peer_switched_local_id: bool,
+}
+
+/// Inputs prepared by the connection before building a link path.
+///
+/// The request handler sets the private path key from the parent it edits.
+/// Builders consume the request's initial state without choosing that key.
+#[doc(hidden)]
+pub struct LinkPathBuildStart<K, Lk, I> {
+    path: K,
+    /// Starting link and state from the request.
+    pub initial: LinkPathStart<Lk, I>,
+}
+
+impl<K, Lk, I> LinkPathBuildStart<K, Lk, I> {
+    /// The key of the parent that creates this path.
+    pub fn path(&self) -> &K {
+        &self.path
+    }
+}
+
+/// The construction input for a link path of this connection.
+///
+/// This type is internal to driver construction. Callers supply
+/// [`LinkPathStart`] in [`ConnectionRequest::AddLinkPath`].
+#[doc(hidden)]
+pub type LinkPathBuildStartOf<T, P> =
+    LinkPathBuildStart<PathKey<P>, <T as ConnectionChoices>::Link, InstantOf<T>>;
+
+/// Inputs prepared by a link path before building its recovery layer.
+///
+/// The handler obtains the private link from the entry that matches the
+/// path's key. Builders can read that link and consume the supplied RTT.
+/// Callers supply a [`RecoveryStart`] in [`LinkPathRequest::AddRecovery`].
+#[doc(hidden)]
+pub struct RecoveryBuildStart<Lk> {
+    link: Lk,
+    /// RTT measured before construction, if available.
+    pub initial_rtt: Option<Duration>,
+}
+
+impl<Lk> RecoveryBuildStart<Lk> {
+    /// The link held by the entry at the link path's key.
+    pub fn link(&self) -> &Lk {
+        &self.link
+    }
+}
+
+/// The payload of [`LinkPathRequest::AddRecovery`].
+#[derive(Clone, Debug, Default)]
+pub struct RecoveryStart {
+    /// The RTT measured before the layer is built: for a link path whose
+    /// new address was validated, the interval between sending a
+    /// PATH_CHALLENGE and receiving its PATH_RESPONSE on it (RFC 9002
+    /// §6.2.2); `None` for the connection's first link path.
+    pub initial_rtt: Option<Duration>,
+}
+
+pub(super) fn add_link_path<T, L, P>(
+    edit: &mut Edit<'_, Connection<T, L>, P>,
+    path: PathKey<L>,
+    link: LinkIdOf<T>,
+    start: LinkPathStart<T::Link, InstantOf<T>>,
+) where
+    T: ConnectionChoices,
+    L: LogicalPathKeys + PartStarts<T, L> + 'static,
+    P: HandlerFor<Connection<T, L>, Connection<T, L>, ConnectionPriority>,
+{
+    let mut entry = edit
+        .child::<PathEntry<T, L>, _>(&path)
+        .expect("cannot add a link path without its logical path (missing entry)");
+    let mut parent = entry
+        .child::<LogicalPath<T, L>, _>(&())
+        .expect("cannot add a link path without its logical path");
+    assert!(
+        parent.child::<LinkPath<T, L>, _>(&link).is_none(),
+        "link path key is already occupied"
+    );
+
+    if edit.child::<LinkEntry<T, L>, _>(&link).is_none() {
+        match edit.add_at::<LinkEntry<T, L>, _>(
+            link.clone(),
+            Some(start.link.clone()),
+            ConnectionPriority::Normal,
+        ) {
+            Ok(()) => {}
+            Err(AddChildError::Occupied { .. }) => {
+                panic!("link entry key must remain vacant until the entry is added")
+            }
+            Err(AddChildError::SerialsExhausted { .. }) => {
+                panic!("process-wide node serials exhausted")
+            }
+        }
+    }
+    // Adding the sibling entry can enqueue requests, but the driver
+    // applies them after this edit. The same parent and vacant key remain.
+    let mut entry = edit
+        .child::<PathEntry<T, L>, _>(&path)
+        .expect("cannot add a link path without its logical path (missing entry)");
+    let mut parent = entry
+        .child::<LogicalPath<T, L>, _>(&())
+        .expect("the logical path must remain present while adding its link entry");
+    match parent.add_at::<LinkPath<T, L>, _>(
+        link,
+        LinkPathBuildStart {
+            path,
+            initial: start,
+        },
+        ConnectionPriority::Normal,
+    ) {
+        Ok(()) => {}
+        Err(AddChildError::Occupied { .. }) => panic!("link path key is already occupied"),
+        Err(AddChildError::SerialsExhausted { .. }) => {
+            panic!("process-wide node serials exhausted")
+        }
+    }
+}
+
+/// The connection's reaction to a link path ending. The release request
+/// runs after the edit, when the connection can check which paths remain.
+pub struct ReleaseLinkEntry<T, L>(PhantomData<fn() -> (T, L)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
+    Reaction<NodeEnding<LinkPath<T, L>>> for ReleaseLinkEntry<T, L>
+{
+    type Needs = ::nitori_driver::nitori_hetero::List![
+        OwnKey<LinkIdOf<T>>,
+        Requests<NodeRequest<kind::Connection<T, L>, kind::Connection<T, L>>>
+    ];
+
+    fn run<P: Pos>(
+        ::nitori_driver::nitori_hetero::list_pat![link, requests]: View<'_, Self::Needs, P>,
+        _: (),
+    ) {
+        requests.push(NodeRequest::new(
+            KeyAddress::here(),
+            ConnectionRequest::ReleaseEntryIfUnused(link),
+        ));
+    }
+}
+
+/// What a link path is asked: its recovery layer added and ended.
+#[derive(Clone, Debug)]
+pub enum LinkPathRequest {
+    /// Build the recovery layer with the supplied initial RTT, if any.
+    AddRecovery(RecoveryStart),
+    /// End the recovery layer.
+    EndRecovery,
+}
+
+#[nitori_driver::export_needs(export)]
+impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, ConnectionPriority>
+    for LinkPath<T, L>
+{
+    #[rustfmt::skip]
+    type Needs = At<LinkClone<<T as ConnectionChoices>::Link>, Ref<LinkClone<<T as ConnectionChoices>::Link>>>;
+
+    fn handle<P: HandlerFor<Self, Self, ConnectionPriority>>(
+        mut edit: Edit<'_, Self, P>,
+        request: LinkPathRequest,
+    ) {
+        match request {
+            LinkPathRequest::AddRecovery(start) => {
+                // Link paths keep their same-key entry live until they end.
+                let link = edit.lend(|entry| entry.0.clone());
+                let start = RecoveryBuildStart {
+                    link,
+                    initial_rtt: start.initial_rtt,
+                };
+                match edit.add_at::<Recovery<T, L>, _>((), start, ConnectionPriority::Normal) {
+                    Ok(()) => {}
+                    Err(AddChildError::Occupied { .. }) => {
+                        panic!("recovery layer already exists on the link path")
+                    }
+                    Err(AddChildError::SerialsExhausted { .. }) => {
+                        panic!("process-wide node serials exhausted")
+                    }
+                }
+            }
+            LinkPathRequest::EndRecovery => {
+                // An earlier recovery move can already have removed the
+                // layer. The closing path can continue without recovery.
+                edit.end::<Recovery<T, L>, _>(&(), ());
+            }
+        }
+    }
+
+    fn undelivered<R: NodeKind>(request: NodeRequest<R, Self>, reason: UndeliveredReason) {
+        match reason {
+            UndeliveredReason::EndedThisBatch => match request.request {
+                LinkPathRequest::AddRecovery(_) | LinkPathRequest::EndRecovery => {
+                    // Validation or shutdown already ended the link path and
+                    // its children. There is no recovery layer to add or end.
+                }
+            },
+            UndeliveredReason::NoNode => match request.request {
+                LinkPathRequest::AddRecovery(_) => {
+                    panic!("recovery add request targets a nonexistent link path")
+                }
+                LinkPathRequest::EndRecovery => {
+                    panic!("recovery end request targets a nonexistent link path")
+                }
+            },
+            UndeliveredReason::DriverDropped => {
+                // The driver will deliver no further requests.
+            }
+            reason => panic!("unhandled undelivered reason for a link path request: {reason:?}"),
+        }
+    }
+}
