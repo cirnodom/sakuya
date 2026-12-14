@@ -31,7 +31,7 @@ use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire::parts::{Alternative, PartsError};
 use sakuya_wire_multipath::path_id::PathId;
 
-use super::LocalAbandonFrame;
+use super::LocalAbandonRecord;
 use crate::{
     MultipathChoices, Part,
     error::ConnectionError,
@@ -48,25 +48,25 @@ pub type UnansweredPathAbandonPolicyOf<T> =
 /// answer.
 #[doc(hidden)]
 #[derive(Debug, Default)]
-pub struct UnansweredAbandons<F>(F);
+pub struct ConnectionUnansweredPathAbandonPolicy<F>(F);
 
 mod number {
     #[derive(nitori_driver::id::Numbered)]
-    pub struct UnansweredAbandons;
+    pub struct ConnectionUnansweredPathAbandonPolicy;
 
     #[derive(nitori_driver::id::Numbered)]
-    pub struct AbandonAnswer;
+    pub struct PathAbandonAnswerState;
 }
 
-impl<F> Numbered for UnansweredAbandons<F> {
-    type Number = <number::UnansweredAbandons as Numbered>::Number;
+impl<F> Numbered for ConnectionUnansweredPathAbandonPolicy<F> {
+    type Number = <number::ConnectionUnansweredPathAbandonPolicy as Numbered>::Number;
 }
 
 /// Where a path entry stands between this endpoint's own PATH_ABANDON
 /// and the peer's answer.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AbandonAnswer<I> {
+pub enum PathAbandonAnswerState<I> {
     /// This endpoint has not sent a PATH_ABANDON of its own while the path
     /// was sending, and the peer has not abandoned the path.
     Unsent,
@@ -86,11 +86,11 @@ pub enum AbandonAnswer<I> {
     Settled,
 }
 
-impl<I> Numbered for AbandonAnswer<I> {
-    type Number = <number::AbandonAnswer as Numbered>::Number;
+impl<I> Numbered for PathAbandonAnswerState<I> {
+    type Number = <number::PathAbandonAnswerState as Numbered>::Number;
 }
 
-impl<I: Copy + Ord> AbandonAnswer<I> {
+impl<I: Copy + Ord> PathAbandonAnswerState<I> {
     /// The path's own PATH_ABANDON was first sent at `now`, while the path
     /// was sending.
     pub fn sent_first(&mut self, now: I, pto: Duration) {
@@ -119,7 +119,7 @@ impl<I: Copy + Ord> AbandonAnswer<I> {
     pub fn acknowledged<F: UnansweredPathAbandonPolicy<I>>(
         &mut self,
         policy: &mut F,
-        frame: &LocalAbandonFrame,
+        frame: &LocalAbandonRecord,
         receiving: bool,
         now: I,
         later: impl FnOnce(I, Duration) -> Option<I>,
@@ -159,7 +159,7 @@ impl<I: Copy + Ord> AbandonAnswer<I> {
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, O, L> Build<O, L, kind::Connection<T, P>>
-    for UnansweredAbandons<UnansweredPathAbandonPolicyOf<T>>
+    for ConnectionUnansweredPathAbandonPolicy<UnansweredPathAbandonPolicyOf<T>>
 where
     T: Choices<Host: MultipathChoices>,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
@@ -178,7 +178,7 @@ where
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, O, L> Component<O, L, kind::Connection<T, P>>
-    for UnansweredAbandons<UnansweredPathAbandonPolicyOf<T>>
+    for ConnectionUnansweredPathAbandonPolicy<UnansweredPathAbandonPolicyOf<T>>
 where
     T: Choices<Host: MultipathChoices>,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
@@ -188,7 +188,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, O, L> Build<O, L, kind::PathEntry<T, P>> for AbandonAnswer<InstantOf<T>>
+impl<T, P, O, L> Build<O, L, kind::PathEntry<T, P>> for PathAbandonAnswerState<InstantOf<T>>
 where
     T: Choices<Host: MultipathChoices>,
     P: LogicalPathKeys<Key = PathId> + 'static,
@@ -219,7 +219,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, O, L> Component<O, L, kind::PathEntry<T, P>> for AbandonAnswer<InstantOf<T>>
+impl<T, P, O, L> Component<O, L, kind::PathEntry<T, P>> for PathAbandonAnswerState<InstantOf<T>>
 where
     T: Choices<Host: MultipathChoices, Clock: 'static>,
     P: LogicalPathKeys<Key = PathId>
@@ -234,9 +234,9 @@ where
     type Needs = SequentialNeeds<
         List![
             List![
-                Mut<AbandonAnswer<InstantOf<T>>>,
+                Mut<PathAbandonAnswerState<InstantOf<T>>>,
                 Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-                WakerOf<AbandonAnswer<InstantOf<T>>>,
+                WakerOf<PathAbandonAnswerState<InstantOf<T>>>,
                 Ref<PathEntryKey<P>>,
             ],
             Cap<CloseConnection<T, P>>,
@@ -272,12 +272,12 @@ where
     P: LogicalPathKeys<Key = PathId> + 'static,
 {
     type Needs = List![
-        Ref<LocalAbandonFrame>,
-        Mut<AbandonAnswer<InstantOf<T>>>,
-        WakerOf<AbandonAnswer<InstantOf<T>>>,
+        Ref<LocalAbandonRecord>,
+        Mut<PathAbandonAnswerState<InstantOf<T>>>,
+        WakerOf<PathAbandonAnswerState<InstantOf<T>>>,
         Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
         Clock<<T as ConnectionChoices>::Clock>,
-        Mut<UnansweredAbandons<UnansweredPathAbandonPolicyOf<T>>>,
+        Mut<ConnectionUnansweredPathAbandonPolicy<UnansweredPathAbandonPolicyOf<T>>>,
         // The path's logical path, holding its receive state.
         Under<PathEntryKey<P>, Ref<PacketNumbers>>,
     ];
@@ -315,8 +315,8 @@ where
     P: LogicalPathKeys<Key = PathId> + 'static,
 {
     type Needs = List![
-        Mut<AbandonAnswer<InstantOf<T>>>,
-        WakerOf<AbandonAnswer<InstantOf<T>>>,
+        Mut<PathAbandonAnswerState<InstantOf<T>>>,
+        WakerOf<PathAbandonAnswerState<InstantOf<T>>>,
         Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
     ];
 
@@ -349,8 +349,8 @@ mod tests {
         }
     }
 
-    fn frame() -> LocalAbandonFrame {
-        LocalAbandonFrame::new(PathId::new(1), APPLICATION_ABANDON_PATH)
+    fn frame() -> LocalAbandonRecord {
+        LocalAbandonRecord::new(PathId::new(1), APPLICATION_ABANDON_PATH)
     }
 
     fn ms(n: u64) -> Duration {
@@ -358,7 +358,7 @@ mod tests {
     }
 
     fn ack(
-        answer: &mut AbandonAnswer<Duration>,
+        answer: &mut PathAbandonAnswerState<Duration>,
         policy: &mut Answer,
         receiving: bool,
         now: Duration,
@@ -370,7 +370,7 @@ mod tests {
 
     #[test]
     fn the_policy_is_asked_once_from_the_last_send_and_a_close_waits_three_ptos() {
-        let mut answer = AbandonAnswer::Unsent;
+        let mut answer = PathAbandonAnswerState::Unsent;
         answer.sent_first(ms(10), PTO);
         answer.sent_first(ms(20), ms(1));
         answer.sent_again(ms(50));
@@ -385,7 +385,7 @@ mod tests {
                 earliest_close: ms(350),
             }]
         );
-        assert_eq!(answer, AbandonAnswer::ClosingAt(ms(350)));
+        assert_eq!(answer, PathAbandonAnswerState::ClosingAt(ms(350)));
         assert_eq!(ack(&mut answer, &mut policy, true, ms(70)), None);
         assert_eq!(policy.1.len(), 1);
         assert!(answer.expired());
@@ -395,10 +395,10 @@ mod tests {
     #[test]
     fn a_kept_path_is_not_asked_again() {
         let mut policy = Answer(UnansweredPathAbandonDecision::Retain, Vec::new());
-        let mut answer = AbandonAnswer::Unsent;
+        let mut answer = PathAbandonAnswerState::Unsent;
         answer.sent_first(ms(10), PTO);
         assert_eq!(ack(&mut answer, &mut policy, true, ms(60)), None);
-        assert_eq!(answer, AbandonAnswer::Settled);
+        assert_eq!(answer, PathAbandonAnswerState::Settled);
         answer.sent_again(ms(70));
         assert_eq!(ack(&mut answer, &mut policy, true, ms(80)), None);
         assert_eq!(policy.1.len(), 1);
@@ -408,20 +408,20 @@ mod tests {
     #[test]
     fn an_answer_or_a_path_without_receive_state_settles_without_asking() {
         let mut policy = Answer(UnansweredPathAbandonDecision::CloseAt(ms(900)), Vec::new());
-        let mut answer = AbandonAnswer::Unsent;
+        let mut answer = PathAbandonAnswerState::Unsent;
         answer.sent_first(ms(10), PTO);
         assert!(!answer.answered());
         assert_eq!(ack(&mut answer, &mut policy, true, ms(60)), None);
-        let mut answer = AbandonAnswer::Unsent;
+        let mut answer = PathAbandonAnswerState::Unsent;
         answer.sent_first(ms(10), PTO);
         assert_eq!(ack(&mut answer, &mut policy, false, ms(60)), None);
         assert!(policy.1.is_empty());
         // Never sent while the path was sending: an answer to the peer.
-        let mut answer = AbandonAnswer::Unsent;
+        let mut answer = PathAbandonAnswerState::Unsent;
         answer.sent_again(ms(10));
         assert_eq!(ack(&mut answer, &mut policy, true, ms(60)), None);
         assert!(policy.1.is_empty());
-        let mut answer = AbandonAnswer::Unsent;
+        let mut answer = PathAbandonAnswerState::Unsent;
         answer.sent_first(ms(10), PTO);
         assert_eq!(ack(&mut answer, &mut policy, true, ms(60)), Some(ms(900)));
         assert!(answer.answered());

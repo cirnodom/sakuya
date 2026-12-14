@@ -26,8 +26,8 @@ use sakuya_wire_v1::{
     packet_number::PacketNumber,
 };
 
-type Ack = MultipathAck<Rfc9000ApplicationAck>;
-type Cids = MultipathCidFrames<Rfc9000ConnectionIdFrames>;
+type Ack = MultipathApplicationAck<Rfc9000ApplicationAck>;
+type Cids = MultipathConnectionIdFrames<Rfc9000ConnectionIdFrames>;
 type Summaries<S> = Sum![Sum![S]];
 
 struct Packet<S> {
@@ -368,7 +368,7 @@ fn retirement_checks_the_target_before_borrowing_the_issuer() {
     assert!(paths.sent_abandon(&mut crate::paths::PathAdmissions::default(), target));
     // The entry, without its send side, ignores the frames until it ends.
     assert!(!paths.retired(target));
-    assert!(paths.release(target));
+    assert!(paths.release_slot(target));
     assert!(!Cids::receive_retire(&paths, &retire(target), |_, _| unreachable!()).unwrap());
     assert!(!Cids::receive_new(&paths, &new, |_, _| unreachable!()).unwrap());
 }
@@ -409,7 +409,7 @@ fn early_id(target: PathId, sequence: u8, before: u8, byte: u8) -> PathNewConnec
 #[test]
 fn an_early_disclosure_uses_only_the_local_limit_and_keeps_the_strategy_until_install() {
     use sakuya_connection::connection_id::factory::{
-        ConnectionIdFactory, PendingDestinations, SequenceMapConnectionIdFactory,
+        ConnectionIdFactory, PendingDestinationStrategies, SequenceMapConnectionIdFactory,
     };
     let local = crate::paths::budget::PathBudget::new(core::num::NonZeroU64::new(3).unwrap(), None)
         .unwrap();
@@ -425,7 +425,7 @@ fn an_early_disclosure_uses_only_the_local_limit_and_keeps_the_strategy_until_in
     .unwrap()
     .unwrap();
     let target = PathId::new(2);
-    let mut pending = PendingDestinations::default();
+    let mut pending = PendingDestinationStrategies::default();
     let mut factory = SequenceMapConnectionIdFactory::new(&Default::default());
     let mut installs = Vec::new();
     for (frame, changed) in [
@@ -468,12 +468,12 @@ fn an_over_limit_disclosure_never_constructs_a_destination() {
 #[test]
 fn an_early_id_limit_violation_returns_on_that_frame_and_discards_the_pending_entry() {
     use sakuya_connection::connection_id::factory::{
-        ConnectionIdFactory, PendingDestinations, SequenceMapConnectionIdFactory,
+        ConnectionIdFactory, PendingDestinationStrategies, SequenceMapConnectionIdFactory,
     };
     use sakuya_connection::v1::close::TransportClose;
     let paths = negotiated();
     let target = PathId::new(2);
-    let mut pending = PendingDestinations::default();
+    let mut pending = PendingDestinationStrategies::default();
     let mut factory = SequenceMapConnectionIdFactory::new(&Default::default());
     let mut installs = Vec::new();
     let mut applied = 0;
@@ -511,13 +511,13 @@ fn an_early_id_limit_violation_returns_on_that_frame_and_discards_the_pending_en
 
 #[test]
 fn a_current_blocked_hint_can_issue_on_demand_and_an_old_one_cannot() {
-    use crate::blocked::{MultipathLocalConnectionIds, notify};
+    use crate::blocked::{MultipathLocalConnectionIdStrategy, notify};
     use sakuya_wire_multipath::frame::path_limits::PathCidsBlockedFrame;
     struct IssueWhenBlocked {
         next: Option<VarInt>,
         issued: Vec<IssuedConnectionId<u8>>,
     }
-    impl MultipathLocalConnectionIds<u8> for IssueWhenBlocked {
+    impl MultipathLocalConnectionIdStrategy<u8> for IssueWhenBlocked {
         fn next_sequence_number(&self) -> Option<VarInt> {
             self.next
         }
@@ -565,15 +565,15 @@ fn a_current_blocked_hint_can_issue_on_demand_and_an_old_one_cannot() {
 #[test]
 fn every_write_of_an_abandonment_stops_its_path_and_only_a_loss_repeats_it() {
     use super::control::{PathControlIntent, PathControlSource, PathControlSummary};
-    use crate::{abandonment::LocalAbandonFrame, paths::PathAdmissions};
+    use crate::{abandonment::LocalAbandonRecord, paths::PathAdmissions};
     use sakuya_connection::{frame_source::FrameSource, send_strategy::SendIntent};
     use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
 
     let mut paths = negotiated();
     let target = PathId::new(1);
-    let mut abandons = [LocalAbandonFrame::new(target, APPLICATION_ABANDON_PATH)];
+    let mut abandons = [LocalAbandonRecord::new(target, APPLICATION_ABANDON_PATH)];
     let frame = abandons[0].pending().unwrap();
-    let intent = PathControlIntent::Abandon(frame);
+    let intent = PathControlIntent::PathAbandon(frame);
     let size = intent.min_lengths().as_last;
     let mut stopped = Vec::new();
     let mut source = PathControlSource {
@@ -588,7 +588,7 @@ fn every_write_of_an_abandonment_stops_its_path_and_only_a_loss_repeats_it() {
     let mut first = Packet::new(size);
     let _ = source.supply(&intent, first.open());
     assert_eq!(first.frame(), Frame::PathAbandon(frame));
-    assert_eq!(first.summaries, [PathControlSummary::Abandon(target)]);
+    assert_eq!(first.summaries, [PathControlSummary::PathAbandon(target)]);
     // In flight, a stale plan writes nothing.
     let mut repeat = Packet::new(size);
     let _ = source.supply(&intent, repeat.open());
@@ -682,7 +682,7 @@ fn a_first_id_hint_uses_the_named_path_and_rechecks_need_before_writing() {
         .unwrap();
     assert!(paths.need_first_peer_id(path));
     let frame = paths.pending_first_ids().next().unwrap();
-    let intent = PathControlIntent::FirstIdBlocked(frame);
+    let intent = PathControlIntent::PathCidsBlocked(frame);
     let mut source = PathControlSource {
         paths: &mut paths,
         admissions: &mut admissions,
@@ -692,7 +692,10 @@ fn a_first_id_hint_uses_the_named_path_and_rechecks_need_before_writing() {
     let mut packet = Packet::new(intent.min_lengths().as_last);
     let _ = source.supply(&intent, packet.open());
     assert_eq!(packet.frame(), Frame::PathCidsBlocked(frame));
-    assert_eq!(packet.summaries, [PathControlSummary::FirstIdBlocked(path)]);
+    assert_eq!(
+        packet.summaries,
+        [PathControlSummary::PathCidsBlocked(path)]
+    );
     source.lost(ApplicationData, &packet.summaries[0]);
     assert!(source.paths.need_first_peer_id(path));
     source.paths.received_peer_id(path);

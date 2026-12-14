@@ -41,7 +41,7 @@ use sakuya_connection::{
         connection_ids::ConnectionIdsOf,
         feedback::AckSummary,
         send::{
-            GatherPaths, OtherPathReading, OtherPaths, PathAckState, RetireConnectionIdIntent,
+            GatherPaths, OtherPaths, PathAckState, PathReading, RetireConnectionIdIntent,
             RetireConnectionIdSummary, Rfc9000ApplicationAck, SendIntents, SendPaths, SendingPath,
             pending_driver::withdraw_application_ack_and_id_intents,
         },
@@ -57,8 +57,10 @@ use sakuya_wire_v1::frame::write::{AckOnlyClass, InFlightClass};
 
 use super::{Intents, PathControlPending};
 use crate::frames::{
-    MultipathAck, MultipathCidFrames, PathSummary,
-    control::{PathAckIntent, PathIdFrameKind, PathIdIntent, PathIdTarget},
+    MultipathApplicationAck, MultipathConnectionIdFrames, PathSummary,
+    control::{
+        PathAckIntent, PathConnectionIdFrameKind, PathConnectionIdIntent, PathConnectionIdTarget,
+    },
     new_id_frame, retire_id_frame,
 };
 
@@ -106,7 +108,7 @@ where
 // frames when `ids`.
 fn gather_path<T, J, Idx>(
     path: PathId,
-    reading: &OtherPathReading<'_, T>,
+    reading: &PathReading<'_, T>,
     ack: bool,
     ids: bool,
     out: &mut DriverContent<J>,
@@ -130,9 +132,9 @@ fn gather_path<T, J, Idx>(
     if let Some(local) = reading.local_strategy() {
         for disclosure in reading.waiting_disclosures() {
             if let Some(pending) = local.peek_pending(disclosure.sequence()) {
-                push(Sum3::V2(PathIdIntent {
-                    kind: PathIdFrameKind::New,
-                    target: PathIdTarget {
+                push(Sum3::V2(PathConnectionIdIntent {
+                    kind: PathConnectionIdFrameKind::New,
+                    target: PathConnectionIdTarget {
                         path,
                         sequence: disclosure.sequence(),
                     },
@@ -144,9 +146,9 @@ fn gather_path<T, J, Idx>(
     if let Some(destination) = reading.destination() {
         for retirement in reading.waiting_retirements() {
             if let Some(pending) = destination.peek_pending(retirement.sequence()) {
-                push(Sum3::V2(PathIdIntent {
-                    kind: PathIdFrameKind::Retire,
-                    target: PathIdTarget {
+                push(Sum3::V2(PathConnectionIdIntent {
+                    kind: PathConnectionIdFrameKind::Retire,
+                    target: PathConnectionIdTarget {
                         path,
                         sequence: retirement.sequence(),
                     },
@@ -162,13 +164,13 @@ pub(super) fn intent_item(intent: &Intents) -> super::Items<'_> {
     match intent {
         Sum3::V0(control) => sakuya_wire::parts::Sum4::V0(control),
         Sum3::V1(ack) => sakuya_wire::parts::Sum4::V1(*ack),
-        Sum3::V2(PathIdIntent {
-            kind: PathIdFrameKind::New,
+        Sum3::V2(PathConnectionIdIntent {
+            kind: PathConnectionIdFrameKind::New,
             target,
             ..
         }) => sakuya_wire::parts::Sum4::V2(*target),
-        Sum3::V2(PathIdIntent {
-            kind: PathIdFrameKind::Retire,
+        Sum3::V2(PathConnectionIdIntent {
+            kind: PathConnectionIdFrameKind::Retire,
             target,
             ..
         }) => sakuya_wire::parts::Sum4::V3(*target),
@@ -227,7 +229,7 @@ where
 pub(super) fn write_new_id<T, P, W, Position, Idx>(
     paths: &mut SendPaths<'_, T, P>,
     sending: SendingPath<'_>,
-    target: PathIdTarget,
+    target: PathConnectionIdTarget,
     packet: sakuya_connection::frame_source::driver::PacketForFrameSource<'_, W, Position>,
 ) -> Supplied<W, sakuya_connection::write::ClassOfSource, Position>
 where
@@ -257,7 +259,7 @@ where
 pub(super) fn write_retire_id<T, P, W, Position, Idx>(
     paths: &mut SendPaths<'_, T, P>,
     sending: SendingPath<'_>,
-    target: PathIdTarget,
+    target: PathConnectionIdTarget,
     packet: sakuya_connection::frame_source::driver::PacketForFrameSource<'_, W, Position>,
 ) -> Supplied<W, sakuya_connection::write::ClassOfSource, Position>
 where
@@ -308,7 +310,9 @@ where
         SummaryOf<W>: InjectSummary<Self::Summary, Idx>,
         P: PacketPosition,
     {
-        MultipathAck::<Rfc9000ApplicationAck>::supply(self.path, self.state, self.now, packet)
+        MultipathApplicationAck::<Rfc9000ApplicationAck>::supply(
+            self.path, self.state, self.now, packet,
+        )
     }
 
     fn delivered(&mut self, _: PacketNumberSpaceKind, _: Self::Summary) {}
@@ -338,7 +342,7 @@ impl<D: PendingNewConnectionIds> FrameSource for WriteNewId<'_, D> {
         SummaryOf<W>: InjectSummary<Self::Summary, Idx>,
         P: PacketPosition,
     {
-        MultipathCidFrames::<Rfc9000ConnectionIdFrames>::supply_new(
+        MultipathConnectionIdFrames::<Rfc9000ConnectionIdFrames>::supply_new(
             self.path,
             self.local,
             NewConnectionIdIntent::new(sequence),
@@ -373,7 +377,7 @@ impl<D: PendingRetireConnectionIds> FrameSource for WriteRetireId<'_, D> {
         SummaryOf<W>: InjectSummary<Self::Summary, Idx>,
         P: PacketPosition,
     {
-        MultipathCidFrames::<Rfc9000ConnectionIdFrames>::supply_retire(
+        MultipathConnectionIdFrames::<Rfc9000ConnectionIdFrames>::supply_retire(
             self.path,
             self.destination,
             RetireConnectionIdIntent::new(sequence),

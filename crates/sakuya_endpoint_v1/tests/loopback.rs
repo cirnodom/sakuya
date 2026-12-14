@@ -147,8 +147,9 @@ impl EndpointChoices for Udp {
     type Crypto = AwsLcBackend;
     type Random = AwsLcBackend;
     type WallClock = SystemClock;
-    type ConnectionIds =
-        sakuya_endpoint_v1::issuer::generator::Deduplicating<CountingConnectionIds>;
+    type ConnectionIds = sakuya_endpoint_v1::issuer::generator::DeduplicatingConnectionIdGenerator<
+        CountingConnectionIds,
+    >;
     type Recognizer = ConnectionIdLengths;
     /// The family of `std` locks, as an endpoint on several threads has,
     /// though the tests run on one.
@@ -688,13 +689,14 @@ where
         crypto: AwsLcBackend,
         random: AwsLcBackend,
         wall_clock: SystemClock,
-        connection_ids: sakuya_endpoint_v1::issuer::generator::Deduplicating::new(
-            CountingConnectionIds(Arc::new(AtomicU64::new(0x5e5e_0000_0000_0000))),
-            sakuya_endpoint_v1::issuer::generator::ConnectionIdLimits {
-                total: core::num::NonZeroUsize::new(1024).unwrap(),
-                attempts: core::num::NonZeroUsize::new(1).unwrap(),
-            },
-        ),
+        connection_ids:
+            sakuya_endpoint_v1::issuer::generator::DeduplicatingConnectionIdGenerator::new(
+                CountingConnectionIds(Arc::new(AtomicU64::new(0x5e5e_0000_0000_0000))),
+                sakuya_endpoint_v1::issuer::generator::ConnectionIdLimits {
+                    total: core::num::NonZeroUsize::new(1024).unwrap(),
+                    attempts: core::num::NonZeroUsize::new(1).unwrap(),
+                },
+            ),
         recognizer: ConnectionIdLengths::new([ConnectionIdLength::new(8).unwrap()]),
     }
 }

@@ -35,8 +35,8 @@ use sakuya_connection::{
         confirmation::HandshakeConfirmation,
         connection_ids::{ConnectionIdsOf, receive_driver::retirement_pto},
         driver_declarations::{
-            AbandonedPathLoss, IdleTimeout, PacketNumbers, RecoveryPeerLimits, RecoveryRtt,
-            RecoveryThresholds, RttOf,
+            AskNoViablePathAfterAbandon, IdleTimeout, PacketNumbers, RecoveryPeerLimits,
+            RecoveryRtt, RecoveryThresholds, RttOf,
         },
         events::EventInitiator,
         migration::{
@@ -61,7 +61,7 @@ use crate::{
 
 pub(crate) mod unanswered;
 
-use unanswered::AbandonAnswer;
+use unanswered::PathAbandonAnswerState;
 
 /// This side's end of the links of the choices `T`.
 type LocalOf<T> = <<T as ConnectionChoices>::Link as sakuya_link::Link>::Local;
@@ -85,7 +85,7 @@ enum Transmission {
 /// frame is pending or in flight.
 #[doc(hidden)]
 #[derive(Debug)]
-pub struct LocalAbandonFrame {
+pub struct LocalAbandonRecord {
     path: PathId,
     error: TransportErrorCode,
     transmission: Transmission,
@@ -93,14 +93,14 @@ pub struct LocalAbandonFrame {
 
 mod number {
     #[derive(nitori_driver::id::Numbered)]
-    pub struct LocalAbandonFrame;
+    pub struct LocalAbandonRecord;
 }
 
-impl Numbered for LocalAbandonFrame {
-    type Number = <number::LocalAbandonFrame as Numbered>::Number;
+impl Numbered for LocalAbandonRecord {
+    type Number = <number::LocalAbandonRecord as Numbered>::Number;
 }
 
-impl LocalAbandonFrame {
+impl LocalAbandonRecord {
     /// A frame not sent yet.
     pub fn new(path: PathId, error: TransportErrorCode) -> Self {
         Self {
@@ -182,9 +182,9 @@ impl LocalAbandonFrame {
 
 /// The local abandonments a frame writer or its feedback reaches.
 #[doc(hidden)]
-pub trait AbandonFrames {
+pub trait LocalAbandonRecords {
     /// Visit each local abandonment, exclusive.
-    fn each_mut(&mut self, f: &mut dyn FnMut(&mut LocalAbandonFrame));
+    fn each_mut(&mut self, f: &mut dyn FnMut(&mut LocalAbandonRecord));
 
     /// Whether the planned frame is still due for its path.
     fn due(&mut self, frame: &PathAbandonFrame) -> bool {
@@ -202,7 +202,7 @@ pub trait AbandonFrames {
         });
     }
 
-    /// See [`LocalAbandonFrame::delivered`].
+    /// See [`LocalAbandonRecord::delivered`].
     fn delivered(&mut self, path: PathId) -> bool {
         let mut ended = false;
         self.each_mut(&mut |record| {
@@ -213,7 +213,7 @@ pub trait AbandonFrames {
         ended
     }
 
-    /// See [`LocalAbandonFrame::lost`].
+    /// See [`LocalAbandonRecord::lost`].
     fn lost(&mut self, path: PathId) -> bool {
         let mut pending = false;
         self.each_mut(&mut |record| {
@@ -225,20 +225,20 @@ pub trait AbandonFrames {
     }
 }
 
-impl AbandonFrames for ExtraMembers<'_, LocalAbandonFrame> {
-    fn each_mut(&mut self, f: &mut dyn FnMut(&mut LocalAbandonFrame)) {
+impl LocalAbandonRecords for ExtraMembers<'_, LocalAbandonRecord> {
+    fn each_mut(&mut self, f: &mut dyn FnMut(&mut LocalAbandonRecord)) {
         self.for_each_mut(f);
     }
 }
 
-impl AbandonFrames for [LocalAbandonFrame] {
-    fn each_mut(&mut self, f: &mut dyn FnMut(&mut LocalAbandonFrame)) {
+impl LocalAbandonRecords for [LocalAbandonRecord] {
+    fn each_mut(&mut self, f: &mut dyn FnMut(&mut LocalAbandonRecord)) {
         self.iter_mut().for_each(f);
     }
 }
 
-impl<A: AbandonFrames + ?Sized> AbandonFrames for &mut A {
-    fn each_mut(&mut self, f: &mut dyn FnMut(&mut LocalAbandonFrame)) {
+impl<A: LocalAbandonRecords + ?Sized> LocalAbandonRecords for &mut A {
+    fn each_mut(&mut self, f: &mut dyn FnMut(&mut LocalAbandonRecord)) {
         (**self).each_mut(f);
     }
 }
@@ -246,8 +246,8 @@ impl<A: AbandonFrames + ?Sized> AbandonFrames for &mut A {
 /// The local abandonments a feedback loan reaches, by path entry.
 pub(crate) struct AbandonMembers<'m, M>(pub(crate) &'m mut M);
 
-impl<'t, M: Members<&'t mut LocalAbandonFrame>> AbandonFrames for AbandonMembers<'_, M> {
-    fn each_mut(&mut self, f: &mut dyn FnMut(&mut LocalAbandonFrame)) {
+impl<'t, M: Members<&'t mut LocalAbandonRecord>> LocalAbandonRecords for AbandonMembers<'_, M> {
+    fn each_mut(&mut self, f: &mut dyn FnMut(&mut LocalAbandonRecord)) {
         for (_, record) in self.0.iter_mut() {
             f(record);
         }
@@ -255,7 +255,7 @@ impl<'t, M: Members<&'t mut LocalAbandonFrame>> AbandonFrames for AbandonMembers
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, O, L> Build<O, L, kind::LocalAbandon<T, P>> for LocalAbandonFrame
+impl<T, P, O, L> Build<O, L, kind::LocalAbandon<T, P>> for LocalAbandonRecord
 where
     T: Choices<Host: MultipathChoices>,
     P: LogicalPathKeys<Key = PathId> + 'static,
@@ -275,7 +275,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, O, L> Component<O, L, kind::LocalAbandon<T, P>> for LocalAbandonFrame
+impl<T, P, O, L> Component<O, L, kind::LocalAbandon<T, P>> for LocalAbandonRecord
 where
     T: Choices<Host: MultipathChoices>,
     P: LogicalPathKeys<Key = PathId> + 'static,
@@ -334,8 +334,8 @@ where
             Clock<<T as ConnectionChoices>::Clock>,
             EachChild<HandshakeConfirmation, PathEntryKey<P>, List![
                 Ref<PathEntryKey<P>>,
-                Under<PathEntryKey<P>, Mut<LocalAbandonFrame>>,
-                Mut<AbandonAnswer<InstantOf<T>>>,
+                Under<PathEntryKey<P>, Mut<LocalAbandonRecord>>,
+                Mut<PathAbandonAnswerState<InstantOf<T>>>,
                 Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
             ]>,
             EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<
@@ -354,7 +354,7 @@ where
             ],
             EachChild<HandshakeConfirmation, PathEntryKey<P>, List![
                 Ref<PathEntryKey<P>>,
-                Mut<AbandonAnswer<InstantOf<T>>>,
+                Mut<PathAbandonAnswerState<InstantOf<T>>>,
             ]>,
             EachChild<HandshakeConfirmation, PathEntryKey<P>,
                 Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>,
@@ -366,7 +366,7 @@ where
                 Mut<LogicalPathAdmissions<P>>,
                 Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
             ],
-            Cap<AbandonedPathLoss<T, P>>,
+            Cap<AskNoViablePathAfterAbandon<T, P>>,
             EachChild<HandshakeConfirmation, PathEntryKey<P>, SequentialNeeds<List![
                 Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
                 EachChild<PathEntryKey<P>, PacketNumbers, SequentialNeeds<List![
@@ -505,7 +505,7 @@ mod tests {
     #[test]
     fn a_lost_frame_repeats_its_reason_until_any_copy_is_acknowledged() {
         let path = PathId::new(1);
-        let mut abandons = [LocalAbandonFrame::new(path, APPLICATION_ABANDON_PATH)];
+        let mut abandons = [LocalAbandonRecord::new(path, APPLICATION_ABANDON_PATH)];
         let frame = abandons[0].pending().unwrap();
         assert_eq!(frame.error_code().get(), APPLICATION_ABANDON_PATH);
         let abandons = &mut abandons[..];

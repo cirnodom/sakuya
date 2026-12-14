@@ -10,7 +10,7 @@ use sakuya_wire_multipath::frame::path_limits::PathCidsBlockedFrame;
 use crate::error::ConnectionError;
 
 /// The additional capability of a local ID strategy on a multipath connection.
-pub trait MultipathLocalConnectionIds<R> {
+pub trait MultipathLocalConnectionIdStrategy<R> {
     /// The next sequence this path would issue. Once all representable
     /// values have been issued, every possible hint is stale.
     fn next_sequence_number(&self) -> Option<VarInt>;
@@ -27,7 +27,7 @@ pub trait MultipathLocalConnectionIds<R> {
     }
 }
 
-impl<R, I: Ord + Copy + Add<Duration, Output = I>> MultipathLocalConnectionIds<R>
+impl<R, I: Ord + Copy + Add<Duration, Output = I>> MultipathLocalConnectionIdStrategy<R>
     for SequenceMapLocalConnectionIdStrategy<R, I>
 {
     fn next_sequence_number(&self) -> Option<VarInt> {
@@ -51,7 +51,7 @@ pub(crate) fn current(frame: &PathCidsBlockedFrame, next: VarInt) -> Result<bool
 
 pub(crate) fn notify<C: ConnectionIdIssuer>(
     frame: &PathCidsBlockedFrame,
-    strategy: &mut impl MultipathLocalConnectionIds<C::Registration>,
+    strategy: &mut impl MultipathLocalConnectionIdStrategy<C::Registration>,
     issuer: &mut C,
 ) -> Result<bool, ConnectionError> {
     let Some(next) = strategy.next_sequence_number() else {

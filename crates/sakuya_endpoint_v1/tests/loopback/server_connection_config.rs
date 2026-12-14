@@ -542,10 +542,12 @@ fn incoming_connection_does_not_clone_endpoint_retry_policy() {
 
 fn with_one_server_id() -> EndpointConfig<Udp, Server, NoClient> {
     use core::num::NonZeroUsize;
-    use sakuya_endpoint_v1::issuer::generator::{ConnectionIdLimits, Deduplicating};
+    use sakuya_endpoint_v1::issuer::generator::{
+        ConnectionIdLimits, DeduplicatingConnectionIdGenerator,
+    };
 
     let mut config = endpoint_config::<Server, NoClient>(server_config(), ());
-    config.connection_ids = Deduplicating::new(
+    config.connection_ids = DeduplicatingConnectionIdGenerator::new(
         CountingConnectionIds(Arc::new(AtomicU64::new(0x5e5e_0000_0000_0000))),
         ConnectionIdLimits {
             total: NonZeroUsize::MIN,

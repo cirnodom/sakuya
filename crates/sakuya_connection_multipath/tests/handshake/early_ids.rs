@@ -823,11 +823,11 @@ enum Answering {
 
 // The state of the client's own PATH_ABANDON for the path, if it has one.
 fn answer(pair: &mut Connected, path: PathId) -> Option<Answering> {
-    use multipath::driver_declarations::LocalAbandonFrame;
+    use multipath::driver_declarations::LocalAbandonRecord;
 
     pair.client
         .operate(&Answer::at(path), |view| {
-            let frame = ViewField::<LocalAbandonFrame>::field(&view);
+            let frame = ViewField::<LocalAbandonRecord>::field(&view);
             assert_eq!(frame.path(), path);
             if frame.in_flight() {
                 Answering::InFlight

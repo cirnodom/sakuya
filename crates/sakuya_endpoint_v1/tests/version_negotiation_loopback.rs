@@ -164,8 +164,9 @@ define_udp_endpoint!(UdpV1V2, V1OrV2Recognizer);
 #[derive(Clone)]
 pub struct CountingConnectionIds(Arc<AtomicU64>);
 
-type TestConnectionIds =
-    sakuya_endpoint_v1::issuer::generator::Deduplicating<CountingConnectionIds>;
+type TestConnectionIds = sakuya_endpoint_v1::issuer::generator::DeduplicatingConnectionIdGenerator<
+    CountingConnectionIds,
+>;
 
 impl ConnectionIdGenerator for CountingConnectionIds {
     type Config = Self;
@@ -359,13 +360,14 @@ where
         crypto: AwsLcBackend,
         random: AwsLcBackend,
         wall_clock: SystemClock,
-        connection_ids: sakuya_endpoint_v1::issuer::generator::Deduplicating::new(
-            CountingConnectionIds(Arc::new(AtomicU64::new(0x5e5e_0000_0000_0000))),
-            sakuya_endpoint_v1::issuer::generator::ConnectionIdLimits {
-                total: core::num::NonZeroUsize::new(1024).unwrap(),
-                attempts: core::num::NonZeroUsize::new(1).unwrap(),
-            },
-        ),
+        connection_ids:
+            sakuya_endpoint_v1::issuer::generator::DeduplicatingConnectionIdGenerator::new(
+                CountingConnectionIds(Arc::new(AtomicU64::new(0x5e5e_0000_0000_0000))),
+                sakuya_endpoint_v1::issuer::generator::ConnectionIdLimits {
+                    total: core::num::NonZeroUsize::new(1024).unwrap(),
+                    attempts: core::num::NonZeroUsize::new(1).unwrap(),
+                },
+            ),
         recognizer: ConnectionIdLengths::new([ConnectionIdLength::new(8).unwrap()]),
     }
 }

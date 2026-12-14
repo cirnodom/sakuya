@@ -2,12 +2,13 @@
 
 use crate::{
     MultipathChoices, Part,
-    abandonment::{LocalAbandonFrame, PathAbandonWritten},
+    abandonment::{LocalAbandonRecord, PathAbandonWritten},
     frames::{
         PathSummary,
         control::{
-            PathAckFrames, PathAckIntent, PathControlFrames, PathControlIntent, PathControlSource,
-            PathControlSummary, PathIdIntent, PathNewIdFrames, PathRetireIdFrames,
+            PathAckFrames, PathAckIntent, PathConnectionIdIntent, PathControlFrames,
+            PathControlIntent, PathControlSource, PathControlSummary, PathNewConnectionIdFrames,
+            PathRetireConnectionIdFrames,
         },
     },
     paths::{PathAdmissions, budget::PathLimitPolicy},
@@ -72,7 +73,7 @@ pub(crate) mod targets;
 
 pub use targets::WakeCarriers;
 
-type Intents = Sum3<PathControlIntent, PathAckIntent, PathIdIntent>;
+type Intents = Sum3<PathControlIntent, PathAckIntent, PathConnectionIdIntent>;
 type Items<'a> = FrameSourceItemsOf<'a, Part>;
 
 impl SendIntentPart for Part {
@@ -80,8 +81,8 @@ impl SendIntentPart for Part {
     type FrameSources = List![
         PathControlFrames,
         PathAckFrames,
-        PathNewIdFrames,
-        PathRetireIdFrames,
+        PathNewConnectionIdFrames,
+        PathRetireConnectionIdFrames,
     ];
 
     fn intent_item(intent: &Intents) -> Items<'_> {
@@ -102,7 +103,7 @@ type Slot<'a, T, P> = List![
         Deferring<'a, PathLimitSent>,
         Deferring<'a, PathAbandonWritten>,
     ],
-    ExtraMembers<'a, LocalAbandonFrame>,
+    ExtraMembers<'a, LocalAbandonRecord>,
 ];
 
 /// Read the pending controls for the planner, including while the writer is borrowed.
@@ -115,7 +116,7 @@ where
 {
     type Needs = List![
         Ref<PathTableOf<T>>,
-        Under<HandshakeConfirmation, Ref<LocalAbandonFrame>>,
+        Under<HandshakeConfirmation, Ref<LocalAbandonRecord>>,
     ];
 }
 
@@ -145,7 +146,7 @@ where
 // whichever path the datagram is for (RFC 10069 §3.4).
 fn gather<F: PathLimitPolicy, J: Alternative<Intents, Idx>, Idx>(
     table: &PathTable<F>,
-    abandons: impl FnOnce(&mut dyn FnMut(&LocalAbandonFrame)),
+    abandons: impl FnOnce(&mut dyn FnMut(&LocalAbandonRecord)),
     out: &mut DriverContent<J>,
 ) {
     let PathTable::Negotiated { paths, .. } = table else {
@@ -154,12 +155,12 @@ fn gather<F: PathLimitPolicy, J: Alternative<Intents, Idx>, Idx>(
     abandons(&mut |abandon| {
         if let Some(frame) = abandon.pending() {
             out.intents
-                .push(J::inject(Sum3::V0(PathControlIntent::Abandon(frame))));
+                .push(J::inject(Sum3::V0(PathControlIntent::PathAbandon(frame))));
         }
     });
     for frame in paths.pending_first_ids() {
         out.intents
-            .push(J::inject(Sum3::V0(PathControlIntent::FirstIdBlocked(
+            .push(J::inject(Sum3::V0(PathControlIntent::PathCidsBlocked(
                 frame,
             ))));
     }
@@ -230,7 +231,7 @@ where
                 Defer<PathAbandonWritten>,
             ],
         >,
-        Under<HandshakeConfirmation, List![Mut<LocalAbandonFrame>]>,
+        Under<HandshakeConfirmation, List![Mut<LocalAbandonRecord>]>,
     ];
 }
 

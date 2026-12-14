@@ -76,11 +76,11 @@ pub trait DestinationConnectionIdFactory<Id, I, R: ResetTokenRegistrar> {
 ///
 /// Only admitted, non-abandoned path keys enter this table. No frame or
 /// reference to a packet is retained.
-pub struct PendingDestinations<K, D> {
+pub struct PendingDestinationStrategies<K, D> {
     entries: BTreeMap<K, D>,
 }
 
-impl<K, D> Default for PendingDestinations<K, D> {
+impl<K, D> Default for PendingDestinationStrategies<K, D> {
     fn default() -> Self {
         Self {
             entries: BTreeMap::new(),
@@ -88,7 +88,7 @@ impl<K, D> Default for PendingDestinations<K, D> {
     }
 }
 
-impl<K: crate::layer::LogicalPathKey, D> PendingDestinations<K, D> {
+impl<K: crate::layer::LogicalPathKey, D> PendingDestinationStrategies<K, D> {
     /// Process an ID for a checked path that lacks an installed destination.
     /// Only the first successful frame for this key requests installation.
     /// Later frames in the loan see its effects immediately, including

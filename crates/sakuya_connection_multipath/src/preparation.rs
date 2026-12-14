@@ -378,7 +378,7 @@ where
     ) {
         if let EndCause::Reason(()) = cause
             && let PathTable::Negotiated { paths, .. } = table
-            && paths.release(key.0)
+            && paths.release_slot(key.0)
         {
             pending.defer();
         }
@@ -489,7 +489,7 @@ mod tests {
         let PathTable::Negotiated { paths, .. } = &mut table else {
             unreachable!()
         };
-        assert!(paths.release(key));
+        assert!(paths.release_slot(key));
         assert!(!table.note_role(key, &active));
         let PathTable::Negotiated { paths, .. } = &table else {
             unreachable!()

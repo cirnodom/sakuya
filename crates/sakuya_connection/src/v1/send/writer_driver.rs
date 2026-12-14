@@ -112,8 +112,8 @@ impl<'a> SendingPath<'a> {
 mod paths;
 #[doc(hidden)]
 pub use paths::{
-    GatherPaths, LogicalPathColumns, LogicalPathReading, OtherLogicalPaths, OtherPathReading,
-    OtherPaths, OtherSendSides, PathAckState, SendPaths, WantedAck, settle_retirement,
+    GatherPaths, LogicalPathColumns, LogicalPathReading, OtherLogicalPaths, OtherPaths,
+    OtherSendSides, PathAckState, PathReading, SendPaths, WantedAck, settle_retirement,
 };
 
 /// The extension's borrowed writer slot and shared send-strategy publisher.

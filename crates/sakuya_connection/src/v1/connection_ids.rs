@@ -35,7 +35,8 @@ pub(super) mod reset_token_driver;
 pub(super) mod timer;
 
 use crate::connection_id::factory::{
-    ConnectionIdFactory, LocalConnectionIdFactory, LocalConnectionIdStart, PendingDestinations,
+    ConnectionIdFactory, LocalConnectionIdFactory, LocalConnectionIdStart,
+    PendingDestinationStrategies,
 };
 pub use crate::v1::state_choices::ConnectionIdFactoryOf;
 use crate::v1::state_choices::StateMakerChoices;
@@ -96,7 +97,7 @@ pub type ConnectionIdFactoryConfigOf<T> = <ConnectionIdFactoryOf<T> as Connectio
 /// at the end of the current loan. One instance per connection.
 pub struct ConnectionIdFactoryState<F, K, D> {
     factory: F,
-    pending: PendingDestinations<K, D>,
+    pending: PendingDestinationStrategies<K, D>,
 }
 
 impl<F, K, D> ConnectionIdFactoryState<F, K, D> {

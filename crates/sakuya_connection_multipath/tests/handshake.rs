@@ -34,7 +34,7 @@ use sakuya_connection::{
 };
 use sakuya_connection_multipath::{
     self as multipath, MultipathChoices, MultipathConnectionArgs,
-    blocked::MultipathLocalConnectionIds,
+    blocked::MultipathLocalConnectionIdStrategy,
     paths::{
         MultipathConnectionIdsFactory, State,
         budget::{OnePathAtATime, PathBudget},
@@ -76,7 +76,7 @@ impl MultipathConnectionIdsFactory for common::TestConnectionIdFactory {
     }
 }
 
-impl MultipathLocalConnectionIds<()> for common::TestLocalConnectionIds {
+impl MultipathLocalConnectionIdStrategy<()> for common::TestLocalConnectionIds {
     fn next_sequence_number(&self) -> Option<VarInt> {
         common::TestLocalConnectionIds::next_sequence_number(self)
     }

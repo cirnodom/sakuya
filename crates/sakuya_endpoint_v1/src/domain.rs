@@ -741,11 +741,14 @@ mod tests {
     }
 
     use crate::issuer::generator::{
-        ConnectionIdSequence, Deduplicating, GeneratedConnectionId, IntoConnectionIdSequence,
+        ConnectionIdSequence, DeduplicatingConnectionIdGenerator, GeneratedConnectionId,
+        IntoConnectionIdSequence,
     };
     use sakuya_connection::connection_id::local::ConnectionIdGenerationError;
 
-    struct TestChoices<G = Deduplicating<CountingGenerator>>(core::marker::PhantomData<G>);
+    struct TestChoices<G = DeduplicatingConnectionIdGenerator<CountingGenerator>>(
+        core::marker::PhantomData<G>,
+    );
 
     impl<G: IntoConnectionIdSequence<Sequence: 'static> + 'static> EndpointChoices for TestChoices<G> {
         type Links = Sum![MemoryLink];
@@ -769,7 +772,7 @@ mod tests {
                 crypto: AwsLcBackend,
                 random: AwsLcBackend,
                 wall_clock: SystemClock,
-                connection_ids: crate::issuer::generator::Deduplicating::new(
+                connection_ids: crate::issuer::generator::DeduplicatingConnectionIdGenerator::new(
                     CountingGenerator::default(),
                     crate::issuer::generator::ConnectionIdLimits {
                         total: core::num::NonZeroUsize::new(128).unwrap(),
@@ -817,7 +820,7 @@ mod tests {
                 crypto: AwsLcBackend,
                 random: AwsLcBackend,
                 wall_clock: SystemClock,
-                connection_ids: crate::issuer::generator::Deduplicating::new(
+                connection_ids: crate::issuer::generator::DeduplicatingConnectionIdGenerator::new(
                     CountingGenerator::default(),
                     crate::issuer::generator::ConnectionIdLimits {
                         total: core::num::NonZeroUsize::new(128).unwrap(),
@@ -912,10 +915,10 @@ mod tests {
 
     #[test]
     fn connection_ids_share_a_generator_and_route_to_the_selected_receivers() {
-        use crate::issuer::PathDelivery;
+        use crate::issuer::PosterPathDelivery;
         use sakuya_connection::v1::connection_ids::delivery::PathDelivery as _;
 
-        let generator = crate::issuer::generator::Deduplicating::new(
+        let generator = crate::issuer::generator::DeduplicatingConnectionIdGenerator::new(
             CountingGenerator::default(),
             crate::issuer::generator::ConnectionIdLimits {
                 total: core::num::NonZeroUsize::new(4).unwrap(),
@@ -975,8 +978,8 @@ mod tests {
         assert_eq!(initial.lock().dropped(), 1);
 
         // Create a second receive area while the initial one is full.
-        let mut additional = PathDelivery::<TestChoices>::new_receiver(issuer).unwrap();
-        let delivery = PathDelivery::<TestChoices>::for_receiver(&additional);
+        let mut additional = PosterPathDelivery::<TestChoices>::new_receiver(issuer).unwrap();
+        let delivery = PosterPathDelivery::<TestChoices>::for_receiver(&additional);
         assert_eq!(additional.lock().held_bytes(), 0);
         assert_eq!(domain.router.index().registration_count(), 1);
         let extra = delivery.issue(issuer).unwrap();

@@ -30,8 +30,8 @@ use sakuya_connection::{
         },
         dispatch::frames_driver::ReceiveAck,
         driver_declarations::{
-            AbandonedPathLoss, IdleTimeout, PacketNumbers, RecoveryPeerLimits, RecoveryRtt,
-            RecoveryThresholds, RttOf,
+            AskNoViablePathAfterAbandon, IdleTimeout, PacketNumbers, RecoveryPeerLimits,
+            RecoveryRtt, RecoveryThresholds, RttOf,
         },
         events::EventInitiator,
         migration::{
@@ -50,12 +50,12 @@ use sakuya_wire_multipath::{frame::Frame, path_id::PathId};
 
 use crate::{
     LinkPathId, MultipathChoices, Part,
-    blocked::MultipathLocalConnectionIds,
+    blocked::MultipathLocalConnectionIdStrategy,
     error::ConnectionError,
     feedback::member_key,
-    paths::{Abandonment, MultipathConnectionIdsFactory, PathAdmissions},
+    paths::{MultipathConnectionIdsFactory, PathAdmissions, PeerAbandonAction},
     preparation::PathTableOf,
-    receiving::{ReceivePathAck, ReceivePathLocalIds, ReceivePathNewId},
+    receiving::{ReceivePathAck, ReceivePathLocalIds, ReceivePathNewConnectionId},
     sending::PathControlPending,
 };
 
@@ -82,7 +82,7 @@ where
     type Needs = SequentialNeeds<
         List![
             Cap<ReceivePathAck<T, P, A>>,
-            Cap<ReceivePathNewId<T, P>>,
+            Cap<ReceivePathNewConnectionId<T, P>>,
             Cap<ReceivePathLocalIds<T, P>>,
             EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<
                 PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
@@ -112,7 +112,7 @@ where
                 Clock<<T as ConnectionChoices>::Clock>,
                 At<HandshakeConfirmation, Defer<PathControlPending>>,
             ],
-            Cap<AbandonedPathLoss<T, P>>,
+            Cap<AskNoViablePathAfterAbandon<T, P>>,
             EachChild<HandshakeConfirmation, PathEntryKey<P>, SequentialNeeds<List![
                 Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
                 EachChild<PathEntryKey<P>, PacketNumbers, SequentialNeeds<List![
@@ -144,7 +144,7 @@ where
     P::ConnectionErrors: Alternative<ConnectionError, <P as ConnectionErrorPosition<Part>>::Index>,
     A: ReceiveAck<T, P>,
     ConnectionIdFactoryOf<T>: MultipathConnectionIdsFactory,
-    LocalConnectionIdsOf<T>: MultipathLocalConnectionIds<LocalConnectionIdRegistrationOf<T>>,
+    LocalConnectionIdsOf<T>: MultipathLocalConnectionIdStrategy<LocalConnectionIdRegistrationOf<T>>,
     MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
 {
     fn dispatch_run<I: Pos>(
@@ -214,13 +214,13 @@ where
                     ]| {
                         let paths = table.negotiated_mut(frame.type_value())?;
                         let action = paths.receive_abandon(&mut permissions.paths, &frame)?;
-                        if action == Abandonment::Ignore {
+                        if action == PeerAbandonAction::Ignore {
                             return Ok((false, None));
                         }
                         let push = |request| {
                             requests.push(NodeRequest::new(KeyAddress::here(), request));
                         };
-                        if action == Abandonment::Respond {
+                        if action == PeerAbandonAction::Respond {
                             PendingPeerIds::<T, P> {
                                 factory,
                                 admissions: permissions,
@@ -243,7 +243,7 @@ where
                                 .checked_mul(3)
                                 .and_then(|by| clock.checked_add(packet.at(), by)),
                         });
-                        if action == Abandonment::Respond
+                        if action == PeerAbandonAction::Respond
                             && let Some(next) = table.prepare(*confirmation, &mut permissions.paths)
                         {
                             push(ConnectionRequest::AddLogicalPath(next));
@@ -251,7 +251,7 @@ where
                         // Only a path that still had its send side changes its
                         // link paths. An end past what the instant type
                         // represents is none: the link path settles until now.
-                        let respond = action == Abandonment::Respond;
+                        let respond = action == PeerAbandonAction::Respond;
                         Ok((
                             respond,
                             settling.filter(|_| respond).map(|by| {

@@ -1148,8 +1148,8 @@ pub(super) mod writer_driver;
 #[doc(hidden)]
 pub use writer_driver::{
     ExtensionFrameWriterBranch, ExtensionWriterLoan, GatherPaths, LogicalPathColumns,
-    LogicalPathReading, OtherLogicalPaths, OtherPathReading, OtherPaths, OtherSendSides,
-    PathAckState, SendPaths, SendingPath, V1FrameWriterLoan, WantedAck, settle_retirement,
+    LogicalPathReading, OtherLogicalPaths, OtherPaths, OtherSendSides, PathAckState, PathReading,
+    SendPaths, SendingPath, V1FrameWriterLoan, WantedAck, settle_retirement,
 };
 
 #[cfg(test)]

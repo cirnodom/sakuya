@@ -99,7 +99,7 @@ where
         link: T::Link,
         destination: ConnectionId,
         at: InstantOf<T>,
-    ) -> CandidateRequest;
+    ) -> CandidateRequestOutcome;
     fn validate_after_handshake(&mut self, over: &LinkIdOf<T>);
     fn note_closing_datagram(&mut self, over: &LinkIdOf<T>);
 }
@@ -108,7 +108,7 @@ where
 /// none on.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CandidateRequest {
+pub enum CandidateRequestOutcome {
     /// The link path is requested; it is built when the call settles.
     Requested,
     /// Connection migration did not admit it.
@@ -478,9 +478,9 @@ where
         return Err(DropReason::OldLocalAddress);
     }
     match phases.request_link_path(arrival.link().clone(), packet.destination(), arrival.at()) {
-        CandidateRequest::Requested => Ok(true),
-        CandidateRequest::Refused => Err(DropReason::LinkPathNotAdmitted),
-        CandidateRequest::Abandoned => Ok(false),
+        CandidateRequestOutcome::Requested => Ok(true),
+        CandidateRequestOutcome::Refused => Err(DropReason::LinkPathNotAdmitted),
+        CandidateRequestOutcome::Abandoned => Ok(false),
     }
 }
 

@@ -26,7 +26,7 @@ use sakuya_connection::{
         NewConnectionId,
         factory::{
             ConnectionIdFactory, DestinationConnectionIdFactory, LocalConnectionIdFactory,
-            LocalConnectionIdStart, PendingDestinations, SequenceMapConnectionIdFactory,
+            LocalConnectionIdStart, PendingDestinationStrategies, SequenceMapConnectionIdFactory,
         },
         local::{
             ConnectionIdGenerationError, ConnectionIdIssuer, IssuedConnectionId,
@@ -131,7 +131,10 @@ impl ConnectionIdIssuer for Issuer {
 struct Anchor {
     issuer: Issuer,
     factory: SequenceMapConnectionIdFactory,
-    pending: PendingDestinations<Key, SequenceMapDestinationConnectionIdStrategy<Id, Registrar>>,
+    pending: PendingDestinationStrategies<
+        Key,
+        SequenceMapDestinationConnectionIdStrategy<Id, Registrar>,
+    >,
 }
 #[export_needs]
 impl<L: PartList<L>> Build<Fields, L, Root> for Anchor {
@@ -139,7 +142,7 @@ impl<L: PartList<L>> Build<Fields, L, Root> for Anchor {
         Self {
             issuer: Issuer::default(),
             factory: SequenceMapConnectionIdFactory::new(&Default::default()),
-            pending: PendingDestinations::default(),
+            pending: PendingDestinationStrategies::default(),
         }
     }
 }

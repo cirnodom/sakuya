@@ -1,7 +1,7 @@
 //! The first peer connection ID for an unused path. The sequence space,
 //! actual IDs and retirement decisions stay with the destination strategy.
 
-use super::{PathCidsBlockedFrame, PathId, PathLimitPolicy, Paths, State, Target, VarInt};
+use super::{PathCidsBlockedFrame, PathId, PathIdStatus, PathLimitPolicy, Paths, State, VarInt};
 use alloc::collections::BTreeMap;
 use sakuya_var_int::VarIntField;
 
@@ -46,7 +46,7 @@ impl<F: PathLimitPolicy> Paths<F> {
             && path <= self.local
             && matches!(
                 self.target(path),
-                Target::Live(State::Prepared) | Target::Unused
+                PathIdStatus::Live(State::Prepared) | PathIdStatus::Unused
             )
         {
             self.first_ids.set(path, FirstId::Suppressed);

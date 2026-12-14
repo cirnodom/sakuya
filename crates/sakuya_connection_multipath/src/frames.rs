@@ -49,7 +49,7 @@ use sakuya_wire_v1::frame::{
 
 use crate::{
     error::{ConnectionError, PathAckSnafu, PathNewConnectionIdSnafu, PathRetireConnectionIdSnafu},
-    paths::{Paths, Target},
+    paths::{PathIdStatus, Paths},
 };
 use snafu::ResultExt;
 
@@ -72,9 +72,9 @@ pub struct PathSummary<S> {
 }
 
 /// Application acknowledgment framing with RFC 10069 §4.1 support.
-pub struct MultipathAck<Prev>(PhantomData<fn() -> Prev>);
+pub struct MultipathApplicationAck<Prev>(PhantomData<fn() -> Prev>);
 
-impl<Prev: ApplicationAckSpec> ApplicationAckSpec for MultipathAck<Prev> {
+impl<Prev: ApplicationAckSpec> ApplicationAckSpec for MultipathApplicationAck<Prev> {
     type PeerSupport = PeerSupport<Prev::PeerSupport>;
 }
 
@@ -97,19 +97,19 @@ pub(crate) fn checked_ack(
     let path = frame.path_id().get();
     paths.check_limit(path, frame.type_value())?;
     match paths.target(path) {
-        Target::Live(_) => Ok(Some(false)),
+        PathIdStatus::Live(_) => Ok(Some(false)),
         // A retained journal still checks the ACK, if there is one.
-        Target::Held => Ok(Some(true)),
-        Target::Ended => Ok(None),
+        PathIdStatus::Held => Ok(Some(true)),
+        PathIdStatus::Ended => Ok(None),
         // Even packet zero is unsent. A PATH_ACK never creates an entry.
-        Target::Unused => Err(unsent_ack(frame)).context(PathAckSnafu {
+        PathIdStatus::Unused => Err(unsent_ack(frame)).context(PathAckSnafu {
             path,
             ecn_counts: frame.ack().ecn_counts().is_some(),
         }),
     }
 }
 
-impl<Prev: ApplicationAckSpec> MultipathAck<Prev> {
+impl<Prev: ApplicationAckSpec> MultipathApplicationAck<Prev> {
     /// Process an acknowledgment in the target packet number space.
     /// Retained journals can still settle outstanding packets (§3.4.3).
     ///
@@ -197,7 +197,7 @@ pub(crate) fn checked_retirement(
         return Ok(None);
     }
     let sequence = frame.sequence_number().get();
-    if paths.target(path) == Target::Unused {
+    if paths.target(path) == PathIdStatus::Unused {
         return Err(RetiredByPeerViolationError::NotIssued {
             sequence: sequence.get(),
         })
@@ -233,13 +233,13 @@ pub(crate) fn retire_id_frame(
 }
 
 /// Connection ID framing with RFC 10069 §§4.4–4.5 support.
-pub struct MultipathCidFrames<Prev>(PhantomData<fn() -> Prev>);
+pub struct MultipathConnectionIdFrames<Prev>(PhantomData<fn() -> Prev>);
 
-impl<Prev: ConnectionIdFramesSpec> ConnectionIdFramesSpec for MultipathCidFrames<Prev> {
+impl<Prev: ConnectionIdFramesSpec> ConnectionIdFramesSpec for MultipathConnectionIdFrames<Prev> {
     type PeerSupport = PeerSupport<Prev::PeerSupport>;
 }
 
-impl<Prev: ConnectionIdFramesSpec> MultipathCidFrames<Prev> {
+impl<Prev: ConnectionIdFramesSpec> MultipathConnectionIdFrames<Prev> {
     /// Deliver a disclosure to its target even if it arrived out of order
     /// on another path. A retired path cannot acquire new destination IDs.
     ///

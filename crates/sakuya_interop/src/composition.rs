@@ -118,7 +118,9 @@ impl EndpointChoices for Udp {
     type Crypto = AwsLcBackend;
     type Random = AwsLcBackend;
     type WallClock = SystemClock;
-    type ConnectionIds = sakuya_endpoint_v1::issuer::generator::Deduplicating<RandomConnectionIds>;
+    type ConnectionIds = sakuya_endpoint_v1::issuer::generator::DeduplicatingConnectionIdGenerator<
+        RandomConnectionIds,
+    >;
     type Recognizer = ConnectionIdLengths;
     /// The family of `std` locks: the programs spawn locally, yet keep the
     /// composition an endpoint on several threads would have.
@@ -669,13 +671,14 @@ where
         crypto: AwsLcBackend,
         random: AwsLcBackend,
         wall_clock: SystemClock,
-        connection_ids: sakuya_endpoint_v1::issuer::generator::Deduplicating::new(
-            RandomConnectionIds,
-            sakuya_endpoint_v1::issuer::generator::ConnectionIdLimits {
-                total: core::num::NonZeroUsize::new(4096).unwrap(),
-                attempts: core::num::NonZeroUsize::new(3).unwrap(),
-            },
-        ),
+        connection_ids:
+            sakuya_endpoint_v1::issuer::generator::DeduplicatingConnectionIdGenerator::new(
+                RandomConnectionIds,
+                sakuya_endpoint_v1::issuer::generator::ConnectionIdLimits {
+                    total: core::num::NonZeroUsize::new(4096).unwrap(),
+                    attempts: core::num::NonZeroUsize::new(3).unwrap(),
+                },
+            ),
         // invariant: 8 is a valid length
         recognizer: ConnectionIdLengths::new([
             ConnectionIdLength::new(CID_LENGTH.into()).expect("a length")

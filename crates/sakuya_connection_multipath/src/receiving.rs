@@ -1,7 +1,7 @@
 //! Select the packet number space and connection ID strategies by the
 //! path ID in the decoded frame. The caller retains the carrying packet.
 
-use crate::blocked::{self, MultipathLocalConnectionIds};
+use crate::blocked::{self, MultipathLocalConnectionIdStrategy};
 use core::marker::PhantomData;
 use nitori_driver::{
     capability::Capability,
@@ -57,10 +57,10 @@ use crate::{
 };
 
 /// The packet receiver's loans for PATH_NEW_CONNECTION_ID.
-pub struct ReceivePathNewId<T, P>(PhantomData<fn() -> (T, P)>);
+pub struct ReceivePathNewConnectionId<T, P>(PhantomData<fn() -> (T, P)>);
 
 #[nitori_driver::export_needs(export)]
-impl<T, P> Capability for ReceivePathNewId<T, P>
+impl<T, P> Capability for ReceivePathNewConnectionId<T, P>
 where
     T: Choices<Host: MultipathChoices>,
     P: LogicalPathKeys<Key = PathId, Admission = PathAdmissions> + PartStarts<T, P> + 'static,
@@ -82,21 +82,21 @@ where
             Mut<PathTableOf<T>>,
         ],
     >;
-    type Object<'a, I: Pos> = NewIdLoan<'a, T, P, I>;
+    type Object<'a, I: Pos> = PathNewConnectionIdLoan<'a, T, P, I>;
     fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
-        NewIdLoan { steps }
+        PathNewConnectionIdLoan { steps }
     }
 }
 
 /// A short loan that processes a disclosure before dispatch continues.
-pub struct NewIdLoan<'a, T, P, I: Pos>
+pub struct PathNewConnectionIdLoan<'a, T, P, I: Pos>
 where
-    ReceivePathNewId<T, P>: Capability,
+    ReceivePathNewConnectionId<T, P>: Capability,
 {
-    steps: View<'a, <ReceivePathNewId<T, P> as Capability>::Needs, I>,
+    steps: View<'a, <ReceivePathNewConnectionId<T, P> as Capability>::Needs, I>,
 }
 
-impl<T, P, I: Pos> NewIdLoan<'_, T, P, I>
+impl<T, P, I: Pos> PathNewConnectionIdLoan<'_, T, P, I>
 where
     T: Choices<Host: MultipathChoices>,
     P: LogicalPathKeys<Key = PathId, Admission = PathAdmissions> + PartStarts<T, P> + 'static,
@@ -251,7 +251,8 @@ where
     /// not started yet cannot have issued sequence zero.
     pub fn blocked(self, frame: &PathCidsBlockedFrame) -> Result<bool, ConnectionError>
     where
-        LocalConnectionIdsOf<T>: MultipathLocalConnectionIds<LocalConnectionIdRegistrationOf<T>>,
+        LocalConnectionIdsOf<T>:
+            MultipathLocalConnectionIdStrategy<LocalConnectionIdRegistrationOf<T>>,
     {
         let (eligible, next) = self.steps.next(|table| {
             table

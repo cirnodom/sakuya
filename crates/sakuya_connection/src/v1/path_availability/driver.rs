@@ -264,10 +264,10 @@ pub struct AbandonedPaths<'a, K> {
 /// timer; a close records [`LocalCloseCause::LastPathAbandoned`] and
 /// drains the connection, a silent close ends it at once.
 #[doc(hidden)]
-pub struct AbandonedPathLoss<T, P>(PhantomData<fn() -> (T, P)>);
+pub struct AskNoViablePathAfterAbandon<T, P>(PhantomData<fn() -> (T, P)>);
 
 #[nitori_driver::export_needs(export)]
-impl<T, P> Capability for AbandonedPathLoss<T, P>
+impl<T, P> Capability for AskNoViablePathAfterAbandon<T, P>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
@@ -301,20 +301,20 @@ where
             Cap<CloseConnection<T, P>>,
         ],
     >;
-    type Object<'a, I: Pos> = AbandonedPathLossLoan<'a, T, P, I>;
+    type Object<'a, I: Pos> = AskNoViablePathAfterAbandonLoan<'a, T, P, I>;
 
     fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
-        AbandonedPathLossLoan { steps }
+        AskNoViablePathAfterAbandonLoan { steps }
     }
 }
 
-/// The loan of [`AbandonedPathLoss`].
+/// The loan of [`AskNoViablePathAfterAbandon`].
 #[doc(hidden)]
-pub struct AbandonedPathLossLoan<'a, T, P, I: Pos>
+pub struct AskNoViablePathAfterAbandonLoan<'a, T, P, I: Pos>
 where
-    AbandonedPathLoss<T, P>: Capability,
+    AskNoViablePathAfterAbandon<T, P>: Capability,
 {
-    steps: View<'a, <AbandonedPathLoss<T, P> as Capability>::Needs, I>,
+    steps: View<'a, <AskNoViablePathAfterAbandon<T, P> as Capability>::Needs, I>,
 }
 
 /// The abandoned path the policy is told about: the first with an active
@@ -326,7 +326,7 @@ struct LostPath<'a, K, Id> {
     rtt: Option<RttEstimate>,
 }
 
-impl<T, P, I: Pos> AbandonedPathLossLoan<'_, T, P, I>
+impl<T, P, I: Pos> AskNoViablePathAfterAbandonLoan<'_, T, P, I>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,

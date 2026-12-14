@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{
-    abandonment::AbandonFrames,
+    abandonment::LocalAbandonRecords,
     paths::{PathAdmissions, budget::PathLimitPolicy},
 };
 use sakuya_connection::{
@@ -24,8 +24,8 @@ use sakuya_wire_multipath::frame::{
 pub enum PathControlIntent {
     MaxPathId(MaxPathIdFrame),
     PathsBlocked(PathsBlockedFrame),
-    FirstIdBlocked(PathCidsBlockedFrame),
-    Abandon(PathAbandonFrame),
+    PathCidsBlocked(PathCidsBlockedFrame),
+    PathAbandon(PathAbandonFrame),
 }
 
 /// Identifies the state to settle after loss or acknowledgment. The path
@@ -35,8 +35,8 @@ pub enum PathControlIntent {
 pub enum PathControlSummary {
     MaxPathId(PathId),
     PathsBlocked(PathId),
-    FirstIdBlocked(PathId),
-    Abandon(PathId),
+    PathCidsBlocked(PathId),
+    PathAbandon(PathId),
 }
 
 impl SendIntent for PathControlIntent {
@@ -49,10 +49,10 @@ impl SendIntent for PathControlIntent {
             Self::PathsBlocked(frame) => {
                 PathControlSummary::PathsBlocked(frame.maximum_path_id().get())
             }
-            Self::FirstIdBlocked(frame) => {
-                PathControlSummary::FirstIdBlocked(frame.path_id().get())
+            Self::PathCidsBlocked(frame) => {
+                PathControlSummary::PathCidsBlocked(frame.path_id().get())
             }
-            Self::Abandon(frame) => PathControlSummary::Abandon(frame.path_id().get()),
+            Self::PathAbandon(frame) => PathControlSummary::PathAbandon(frame.path_id().get()),
         }
     }
 
@@ -60,8 +60,8 @@ impl SendIntent for PathControlIntent {
         let len = match self {
             Self::MaxPathId(frame) => frame.encoded_len(),
             Self::PathsBlocked(frame) => frame.encoded_len(),
-            Self::FirstIdBlocked(frame) => frame.encoded_len(),
-            Self::Abandon(frame) => frame.encoded_len(),
+            Self::PathCidsBlocked(frame) => frame.encoded_len(),
+            Self::PathAbandon(frame) => frame.encoded_len(),
         };
         MinimumLengths {
             with_length: len,
@@ -97,7 +97,7 @@ pub struct PathControlSource<'a, F, A, S> {
     pub stop: S,
 }
 
-impl<F: PathLimitPolicy, A: AbandonFrames, S: FnMut(PathId)> FrameSource
+impl<F: PathLimitPolicy, A: LocalAbandonRecords, S: FnMut(PathId)> FrameSource
     for PathControlSource<'_, F, A, S>
 {
     type Summary = PathControlSummary;
@@ -130,14 +130,14 @@ impl<F: PathLimitPolicy, A: AbandonFrames, S: FnMut(PathId)> FrameSource
                     self.paths.sent_paths_blocked();
                 }
             }
-            PathControlIntent::FirstIdBlocked(frame) => {
+            PathControlIntent::PathCidsBlocked(frame) => {
                 if self.paths.awaits_first_id(&frame)
                     && packet.write_frame(frame, summary()).is_ok()
                 {
                     self.paths.sent_first_id_hint(frame.path_id().get());
                 }
             }
-            PathControlIntent::Abandon(frame) => {
+            PathControlIntent::PathAbandon(frame) => {
                 if self.abandons.due(&frame) && packet.write_frame(frame, summary()).is_ok() {
                     let path = frame.path_id().get();
                     self.abandons.wrote(&frame);
@@ -167,13 +167,13 @@ impl PathControlSummary {
     pub(crate) fn delivered<F: PathLimitPolicy>(
         self,
         paths: &mut Paths<F>,
-        abandons: &mut impl AbandonFrames,
+        abandons: &mut impl LocalAbandonRecords,
     ) -> bool {
         match self {
             Self::MaxPathId(limit) => paths.delivered_max_path_id(limit),
             Self::PathsBlocked(limit) => paths.delivered_paths_blocked(limit),
-            Self::FirstIdBlocked(path) => paths.delivered_first_id_hint(path),
-            Self::Abandon(path) => return abandons.delivered(path),
+            Self::PathCidsBlocked(path) => paths.delivered_first_id_hint(path),
+            Self::PathAbandon(path) => return abandons.delivered(path),
         }
         false
     }
@@ -182,7 +182,7 @@ impl PathControlSummary {
     pub(crate) fn lost<F: PathLimitPolicy>(
         self,
         paths: &mut Paths<F>,
-        abandons: &mut impl AbandonFrames,
+        abandons: &mut impl LocalAbandonRecords,
     ) -> bool {
         match self {
             Self::MaxPathId(limit) => {
@@ -194,11 +194,11 @@ impl PathControlSummary {
                 paths.lost_paths_blocked(limit);
                 false
             }
-            Self::FirstIdBlocked(path) => {
+            Self::PathCidsBlocked(path) => {
                 paths.lost_first_id_hint(path);
                 false
             }
-            Self::Abandon(path) => abandons.lost(path),
+            Self::PathAbandon(path) => abandons.lost(path),
         }
     }
 }
@@ -246,7 +246,7 @@ impl RankedIntent for PathAckIntent {
 
 /// Which connection ID frame of a path another path writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum PathIdFrameKind {
+pub enum PathConnectionIdFrameKind {
     /// PATH_NEW_CONNECTION_ID, from the path's local strategy.
     New,
     /// PATH_RETIRE_CONNECTION_ID, from the path's destination strategy.
@@ -255,7 +255,7 @@ pub enum PathIdFrameKind {
 
 /// The path and the sequence number a connection ID frame is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PathIdTarget {
+pub struct PathConnectionIdTarget {
     pub path: PathId,
     pub sequence: u64,
 }
@@ -264,13 +264,13 @@ pub struct PathIdTarget {
 /// written by another path (RFC 10069 §§4.4–4.5). The length is the
 /// frame's as the target's pending record encodes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PathIdIntent {
-    pub kind: PathIdFrameKind,
-    pub target: PathIdTarget,
+pub struct PathConnectionIdIntent {
+    pub kind: PathConnectionIdFrameKind,
+    pub target: PathConnectionIdTarget,
     pub len: usize,
 }
 
-impl SendIntent for PathIdIntent {
+impl SendIntent for PathConnectionIdIntent {
     type SourceKey = Self;
     type Class = InFlightClass;
 
@@ -286,7 +286,7 @@ impl SendIntent for PathIdIntent {
     }
 }
 
-impl RankedIntent for PathIdIntent {
+impl RankedIntent for PathConnectionIdIntent {
     fn rank(&self) -> SendRank {
         SendRank {
             priority: SendPriority::Control,
@@ -304,17 +304,17 @@ impl FrameSourceKind for PathAckFrames {
 }
 
 /// PATH_NEW_CONNECTION_ID frames of paths other than the carrier's.
-pub enum PathNewIdFrames {}
+pub enum PathNewConnectionIdFrames {}
 
-impl FrameSourceKind for PathNewIdFrames {
-    type Item<'a> = PathIdTarget;
+impl FrameSourceKind for PathNewConnectionIdFrames {
+    type Item<'a> = PathConnectionIdTarget;
     type Summary<I> = PathSummary<NewConnectionIdSummary>;
 }
 
 /// PATH_RETIRE_CONNECTION_ID frames of paths other than the carrier's.
-pub enum PathRetireIdFrames {}
+pub enum PathRetireConnectionIdFrames {}
 
-impl FrameSourceKind for PathRetireIdFrames {
-    type Item<'a> = PathIdTarget;
+impl FrameSourceKind for PathRetireConnectionIdFrames {
+    type Item<'a> = PathConnectionIdTarget;
     type Summary<I> = PathSummary<RetireConnectionIdSummary>;
 }

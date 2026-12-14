@@ -29,7 +29,7 @@ use sakuya_wire_multipath::path_id::PathId;
 
 use crate::{
     MultipathChoices, Part,
-    abandonment::{AbandonMembers, LocalAbandonFrame},
+    abandonment::{AbandonMembers, LocalAbandonRecord},
     frames::{PathSummary, control::PathControlSummary},
     preparation::{PathTable, PathTableOf},
     sending::PathControlPending,
@@ -69,7 +69,7 @@ fn settled<I: Copy>(summary: &Summaries<I>) -> Settled<I> {
 fn settle<'t, T: Choices<Host: MultipathChoices>>(
     table: &mut PathTableOf<T>,
     pending: &Deferring<'_, PathControlPending>,
-    abandons: &mut impl Members<&'t mut LocalAbandonFrame>,
+    abandons: &mut impl Members<&'t mut LocalAbandonRecord>,
     summary: PathControlSummary,
     lost: bool,
 ) -> Option<PathId> {
@@ -84,7 +84,7 @@ fn settle<'t, T: Choices<Host: MultipathChoices>>(
         return None;
     }
     match summary {
-        PathControlSummary::Abandon(path) => {
+        PathControlSummary::PathAbandon(path) => {
             summary.delivered(paths, &mut abandons).then_some(path)
         }
         _ => {
@@ -109,7 +109,7 @@ where
     type Needs = List![
         Mut<PathTableOf<T>>,
         At<HandshakeConfirmation, Defer<PathControlPending>>,
-        Under<HandshakeConfirmation, Mut<LocalAbandonFrame>>,
+        Under<HandshakeConfirmation, Mut<LocalAbandonRecord>>,
         Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
         Mut<TargetFeedbackOf<T>>,
         At<HandshakeConfirmation, Defer<TargetFeedbackPending>>,
@@ -164,7 +164,7 @@ impl<T: Choices<Host: MultipathChoices>, P: 'static> Capability for RetainedPath
     type Needs = List![
         Mut<PathTableOf<T>>,
         At<HandshakeConfirmation, Defer<PathControlPending>>,
-        Under<HandshakeConfirmation, Mut<LocalAbandonFrame>>,
+        Under<HandshakeConfirmation, Mut<LocalAbandonRecord>>,
         Mut<TargetFeedbackOf<T>>,
         At<HandshakeConfirmation, Defer<TargetFeedbackPending>>,
     ];

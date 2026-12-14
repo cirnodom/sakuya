@@ -3,10 +3,10 @@
 use crate::{
     MultipathChoices, Part,
     abandonment::{
-        LocalAbandonFrame, PathAbandonWritten, SettleWrittenAbandon, WakeAbandonWriters,
+        LocalAbandonRecord, PathAbandonWritten, SettleWrittenAbandon, WakeAbandonWriters,
         unanswered::{
-            AbandonAnswer, AskUnansweredAbandon, SettleAnsweredAbandon, UnansweredAbandons,
-            UnansweredPathAbandonPolicyOf,
+            AskUnansweredAbandon, ConnectionUnansweredPathAbandonPolicy, PathAbandonAnswerState,
+            SettleAnsweredAbandon, UnansweredPathAbandonPolicyOf,
         },
     },
     dispatch::ReceiveMultipath,
@@ -109,8 +109,8 @@ nitori_driver::part! {
             Contribution<LocalParameterResumers, ResumePartParameters<sakuya_connection_multipath::Part, UseConfiguredParameters>>,
         ];
         components [
-            kind::PathEntry<T, P>: [PathSlot, AbandonAnswer<InstantOf<T>>],
-            kind::LocalAbandon<T, P>: [LocalAbandonFrame],
+            kind::PathEntry<T, P>: [PathSlot, PathAbandonAnswerState<InstantOf<T>>],
+            kind::LocalAbandon<T, P>: [LocalAbandonRecord],
         ];
         constructors [
             kind::Connection<T, P>: [
@@ -118,7 +118,7 @@ nitori_driver::part! {
                 One<PartResumedParametersPolicy<sakuya_connection_multipath::Part, UseConfiguredParameters>>,
                 One<PathTableOf<T>>,
                 One<TargetFeedbackOf<T>>,
-                One<UnansweredAbandons<UnansweredPathAbandonPolicyOf<T>>>,
+                One<ConnectionUnansweredPathAbandonPolicy<UnansweredPathAbandonPolicyOf<T>>>,
             ],
         ];
         reactions [
@@ -169,7 +169,7 @@ macro_rules! __multipath_part_entry {
                   Defer<PathLimitSent>,
                   Defer<PathAbandonWritten>,
               ]>,
-              Under<HandshakeConfirmation, List![Mut<LocalAbandonFrame>]>,
+              Under<HandshakeConfirmation, List![Mut<LocalAbandonRecord>]>,
           ]]
           [[RetainedPathControl<Choices, Protocol>]]] }
     };

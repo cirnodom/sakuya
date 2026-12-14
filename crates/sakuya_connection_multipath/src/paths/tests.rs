@@ -225,7 +225,7 @@ fn blocked_reports_are_checked_against_the_target_and_do_not_raise_limits() {
     ));
     assert!(paths.sent_abandon(&mut PathAdmissions::default(), path));
     // The entry, without its send side, ignores the hint.
-    assert_eq!(paths.target(path), Target::Held);
+    assert_eq!(paths.target(path), PathIdStatus::Held);
     assert!(!paths.retired(path));
     assert_eq!(prepare(&mut paths), None);
 }
@@ -237,13 +237,13 @@ fn peer_can_abandon_an_unused_id_before_the_limits_converge() {
         paths
             .receive_abandon(&mut PathAdmissions::default(), &abandon(2))
             .unwrap(),
-        Abandonment::Respond
+        PeerAbandonAction::Respond
     );
     assert_eq!(
         paths
             .receive_abandon(&mut PathAdmissions::default(), &abandon(2))
             .unwrap(),
-        Abandonment::Ignore
+        PeerAbandonAction::Ignore
     );
     assert!(
         paths
@@ -260,7 +260,7 @@ fn peer_can_abandon_an_unused_id_before_the_limits_converge() {
         paths
             .receive_abandon(&mut PathAdmissions::default(), &abandon(2))
             .unwrap(),
-        Abandonment::Ignore
+        PeerAbandonAction::Ignore
     );
 }
 
@@ -281,19 +281,19 @@ fn unanswered_abandonment_holds_the_slot_until_the_entry_ends_once() {
             paths
                 .receive_abandon(&mut PathAdmissions::default(), &abandon(1))
                 .unwrap(),
-            Abandonment::Answered
+            PeerAbandonAction::Answered
         );
         assert_eq!(paths.state(path), None);
         assert!(!paths.retired(path));
     }
-    assert!(paths.release(path));
-    assert!(!paths.release(path));
+    assert!(paths.release_slot(path));
+    assert!(!paths.release_slot(path));
     assert!(paths.retired(path));
     assert_eq!(
         paths
             .receive_abandon(&mut PathAdmissions::default(), &abandon(1))
             .unwrap(),
-        Abandonment::Ignore
+        PeerAbandonAction::Ignore
     );
     assert_eq!(prepare(&mut paths), Some(PathId::new(2)));
 }
@@ -307,7 +307,7 @@ fn peer_closing_path_zero_keeps_a_validated_alternative() {
         paths
             .receive_abandon(&mut PathAdmissions::default(), &abandon(0))
             .unwrap(),
-        Abandonment::Respond
+        PeerAbandonAction::Respond
     );
     assert!(!paths.sent_abandon(&mut PathAdmissions::default(), PathId::ZERO));
     assert!(paths.has_open_path());
@@ -381,8 +381,8 @@ fn an_abandoned_path_is_charged_until_its_entry_ends_then_replaced_once() {
         .unwrap();
     assert!(!paths.local_open_blocked());
     assert!(paths.pending_max_path_id().is_none());
-    assert!(paths.release(path));
-    assert!(!paths.release(path));
+    assert!(paths.release_slot(path));
+    assert!(!paths.release_slot(path));
     let grant = paths.pending_max_path_id().unwrap();
     assert_eq!(grant.maximum_path_id().get(), PathId::new(2));
     paths.sent_max_path_id(&grant);
@@ -398,9 +398,9 @@ fn an_id_never_prepared_holds_no_slot_to_release() {
         paths
             .receive_abandon(&mut PathAdmissions::default(), &abandon(1))
             .unwrap(),
-        Abandonment::Respond
+        PeerAbandonAction::Respond
     );
-    assert!(!paths.release(PathId::new(1)));
+    assert!(!paths.release_slot(PathId::new(1)));
     assert!(paths.pending_max_path_id().is_none());
 }
 
@@ -580,7 +580,7 @@ fn the_running_factory_sees_only_advertised_limits_and_cannot_exceed_them() {
 fn an_unused_path_answered_once_holds_no_slot() {
     let mut paths = table(1, 0);
     let mut admissions = PathAdmissions::default();
-    for expected in [Abandonment::Respond, Abandonment::Ignore] {
+    for expected in [PeerAbandonAction::Respond, PeerAbandonAction::Ignore] {
         assert_eq!(
             paths.receive_abandon(&mut admissions, &abandon(1)).unwrap(),
             expected
@@ -589,7 +589,7 @@ fn an_unused_path_answered_once_holds_no_slot() {
     let key = PathId::new(1);
     assert_eq!(paths.state(key), None);
     assert!(paths.retired(key));
-    assert!(!paths.release(key));
+    assert!(!paths.release_slot(key));
 }
 
 #[test]

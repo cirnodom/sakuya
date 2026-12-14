@@ -51,13 +51,15 @@ mod sending;
 #[doc(hidden)]
 pub mod driver_declarations {
     #[nitori_driver::reexport_declarations(Build, Component)]
-    pub use crate::abandonment::LocalAbandonFrame;
+    pub use crate::abandonment::LocalAbandonRecord;
     pub use crate::abandonment::PathAbandonWritten;
     pub use crate::abandonment::unanswered::UnansweredPathAbandonPolicyOf;
-    #[nitori_driver::reexport_declarations(Build, Component)]
-    pub use crate::abandonment::unanswered::{AbandonAnswer, UnansweredAbandons};
     #[nitori_driver::reexport_declarations(Reaction)]
     pub use crate::abandonment::unanswered::{AskUnansweredAbandon, SettleAnsweredAbandon};
+    #[nitori_driver::reexport_declarations(Build, Component)]
+    pub use crate::abandonment::unanswered::{
+        ConnectionUnansweredPathAbandonPolicy, PathAbandonAnswerState,
+    };
     #[nitori_driver::reexport_declarations(Reaction)]
     pub use crate::abandonment::{SettleWrittenAbandon, WakeAbandonWriters};
     #[nitori_driver::reexport_declarations(Contribute)]
@@ -72,7 +74,7 @@ pub mod driver_declarations {
     #[nitori_driver::reexport_declarations(Build, Component)]
     pub use crate::preparation::{PathSlot, PathTableOf};
     #[nitori_driver::reexport_declarations(Capability)]
-    pub use crate::receiving::{ReceivePathAck, ReceivePathLocalIds, ReceivePathNewId};
+    pub use crate::receiving::{ReceivePathAck, ReceivePathLocalIds, ReceivePathNewConnectionId};
     pub use crate::sending::{PathControlPending, PathLimitSent};
     #[nitori_driver::reexport_declarations(Contribute)]
     pub use crate::{
@@ -169,8 +171,8 @@ where
     type StreamResets = Prev::StreamResets;
     type LogicalPath = Part;
     type OneRttProtection = Part;
-    type ApplicationAck = frames::MultipathAck<Prev::ApplicationAck>;
-    type ConnectionIdFrames = frames::MultipathCidFrames<Prev::ConnectionIdFrames>;
+    type ApplicationAck = frames::MultipathApplicationAck<Prev::ApplicationAck>;
+    type ConnectionIdFrames = frames::MultipathConnectionIdFrames<Prev::ConnectionIdFrames>;
 }
 
 /// A logical link within one logical path. A migration changes the link

@@ -218,12 +218,12 @@ pub struct WantedAck {
 /// path, absent before it is created and after it ends, and its send side,
 /// absent before the peer's IDs arrive and after it is abandoned.
 #[doc(hidden)]
-pub struct OtherPathReading<'a, T: Choices> {
+pub struct PathReading<'a, T: Choices> {
     pub logical: Option<LogicalPathReading<'a, T>>,
     pub ids: Option<&'a ConnectionIdsOf<T>>,
 }
 
-impl<T: Choices> OtherPathReading<'_, T> {
+impl<T: Choices> PathReading<'_, T> {
     /// Whether one of its link paths is active.
     pub fn has_active_link_path(&self) -> bool {
         self.logical.as_ref().is_some_and(|logical| logical.active)
@@ -419,7 +419,7 @@ impl<'a, T: Choices, P> OtherPaths<'a, T, P> {
 
     /// Reads each other path: those with a logical path in tree order, then
     /// those with only a send side.
-    pub fn each_other(&self, mut read: impl FnMut(&PathKey<P>, OtherPathReading<'_, T>))
+    pub fn each_other(&self, mut read: impl FnMut(&PathKey<P>, PathReading<'_, T>))
     where
         P: LogicalPathKeys,
     {
@@ -429,7 +429,7 @@ impl<'a, T: Choices, P> OtherPaths<'a, T, P> {
             logical.each(&mut |path, columns| {
                 read(
                     path,
-                    OtherPathReading {
+                    PathReading {
                         logical: Some(columns),
                         ids: sides.and_then(|sides| sides.get(path)),
                     },
@@ -441,7 +441,7 @@ impl<'a, T: Choices, P> OtherPaths<'a, T, P> {
                 if !logical.is_some_and(|logical| logical.contains(path)) {
                     read(
                         path,
-                        OtherPathReading {
+                        PathReading {
                             logical: None,
                             ids: Some(ids),
                         },
@@ -459,7 +459,7 @@ pub struct GatherPaths<'a, T: Choices, P: LogicalPathKeys> {
     /// The filled path's key.
     pub own_key: &'a PathKey<P>,
     /// The filled path: its logical path and its send side are both there.
-    pub own: OtherPathReading<'a, T>,
+    pub own: PathReading<'a, T>,
     /// The other paths.
     pub others: OtherPaths<'a, T, P>,
     /// Whether the handshake is confirmed.

@@ -25,8 +25,12 @@ impl ConnectionIdGenerator for Candidates {
     }
 }
 
-fn limited(samples: &'static [u8], total: usize, attempts: usize) -> Deduplicating<Candidates> {
-    Deduplicating::new(
+fn limited(
+    samples: &'static [u8],
+    total: usize,
+    attempts: usize,
+) -> DeduplicatingConnectionIdGenerator<Candidates> {
+    DeduplicatingConnectionIdGenerator::new(
         Candidates(samples),
         ConnectionIdLimits {
             total: NonZeroUsize::new(total).unwrap(),
@@ -67,7 +71,7 @@ fn a_run_of_any_previously_used_values_stops_the_sequence() {
 #[test]
 fn histories_are_per_connection_and_stateless_operations_are_independent() {
     let config = limited(&[7, 7], 2, 1);
-    type Adapter = Deduplicating<Candidates>;
+    type Adapter = DeduplicatingConnectionIdGenerator<Candidates>;
     let make = || <Adapter as ConnectionIdGenerator>::new(&config);
     let mut stateless = make();
     let (id, _) = stateless.generate();

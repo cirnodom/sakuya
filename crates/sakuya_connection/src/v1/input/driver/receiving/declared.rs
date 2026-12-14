@@ -86,7 +86,7 @@ use crate::{
                 ValidateUnprotected, count_closing_arrival, count_received_on_link, install_retry,
                 receive_can_validate_link,
                 receiving::{
-                    CandidateRequest,
+                    CandidateRequestOutcome,
                     recovery::{ReceiveEarlyRetirement, ReceiveRetryRecovery},
                 },
                 stop_receive_input, take_retry_records, validate_received_link,
@@ -631,7 +631,7 @@ where
         link: <T as ConnectionChoices>::Link,
         destination: ConnectionId,
         at: InstantOf<T>,
-    ) -> CandidateRequest {
+    ) -> CandidateRequestOutcome {
         self.admission(
             |list_pat![
                 path,
@@ -644,7 +644,7 @@ where
             ]| {
                 // An abandoned path takes no new link paths (RFC 10069 §3.4).
                 let Some((_, list_pat![ids, migration])) = sides.iter_mut().next() else {
-                    return CandidateRequest::Abandoned;
+                    return CandidateRequestOutcome::Abandoned;
                 };
                 let paths = links
                     .iter()
@@ -677,9 +677,9 @@ where
                     at,
                 );
                 if requested {
-                    CandidateRequest::Requested
+                    CandidateRequestOutcome::Requested
                 } else {
-                    CandidateRequest::Refused
+                    CandidateRequestOutcome::Refused
                 }
             },
         )

@@ -169,7 +169,8 @@ impl EndpointChoices for Udp {
     type Crypto = AwsLcBackend;
     type Random = AwsLcBackend;
     type WallClock = SystemClock;
-    type ConnectionIds = sakuya_endpoint_v1::issuer::generator::Deduplicating<Ids>;
+    type ConnectionIds =
+        sakuya_endpoint_v1::issuer::generator::DeduplicatingConnectionIdGenerator<Ids>;
     type Recognizer = ConnectionIdLengths;
     type Synchronization = UdpSynchronization;
 }
@@ -444,13 +445,14 @@ where
         crypto: AwsLcBackend,
         random: AwsLcBackend,
         wall_clock: SystemClock,
-        connection_ids: sakuya_endpoint_v1::issuer::generator::Deduplicating::new(
-            Ids::Counting(Arc::new(AtomicU64::new(first))),
-            sakuya_endpoint_v1::issuer::generator::ConnectionIdLimits {
-                total: core::num::NonZeroUsize::new(1024).unwrap(),
-                attempts: core::num::NonZeroUsize::new(1).unwrap(),
-            },
-        ),
+        connection_ids:
+            sakuya_endpoint_v1::issuer::generator::DeduplicatingConnectionIdGenerator::new(
+                Ids::Counting(Arc::new(AtomicU64::new(first))),
+                sakuya_endpoint_v1::issuer::generator::ConnectionIdLimits {
+                    total: core::num::NonZeroUsize::new(1024).unwrap(),
+                    attempts: core::num::NonZeroUsize::new(1).unwrap(),
+                },
+            ),
         recognizer: ConnectionIdLengths::new([ConnectionIdLength::new(8).unwrap()]),
     }
 }
@@ -867,13 +869,15 @@ async fn backend(
             continue;
         }
         let given = Arc::new(AtomicUsize::new(0));
-        half.use_connection_ids(sakuya_endpoint_v1::issuer::generator::Deduplicating::new(
-            Ids::Prepared(ids.iter().copied().collect(), Arc::clone(&given)),
-            sakuya_endpoint_v1::issuer::generator::ConnectionIdLimits {
-                total: core::num::NonZeroUsize::new(ids.len()).unwrap(),
-                attempts: core::num::NonZeroUsize::new(1).unwrap(),
-            },
-        ));
+        half.use_connection_ids(
+            sakuya_endpoint_v1::issuer::generator::DeduplicatingConnectionIdGenerator::new(
+                Ids::Prepared(ids.iter().copied().collect(), Arc::clone(&given)),
+                sakuya_endpoint_v1::issuer::generator::ConnectionIdLimits {
+                    total: core::num::NonZeroUsize::new(ids.len()).unwrap(),
+                    attempts: core::num::NonZeroUsize::new(1).unwrap(),
+                },
+            ),
+        );
         state
             .accepted
             .borrow_mut()

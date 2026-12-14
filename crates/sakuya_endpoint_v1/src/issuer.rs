@@ -92,13 +92,13 @@ impl<E: EndpointChoices> EndpointConnectionIdIssuer<E> {
 }
 
 /// The weak delivery destination kept with an additional path's ID strategies.
-pub struct PathDelivery<E: EndpointChoices>(ReceivePosterOf<E>);
+pub struct PosterPathDelivery<E: EndpointChoices>(ReceivePosterOf<E>);
 
 impl<E: EndpointChoices>
     sakuya_connection::v1::connection_ids::delivery::PathDelivery<
         ConnectionDatagramReceiver<E>,
         EndpointConnectionIdIssuer<E>,
-    > for PathDelivery<E>
+    > for PosterPathDelivery<E>
 {
     fn new_receiver(
         issuer: &EndpointConnectionIdIssuer<E>,

@@ -43,7 +43,7 @@ pub trait IntoConnectionIdSequence: ConnectionIdGenerator {
 /// Only conversion to a connection's sequence allocates a history as IDs
 /// are generated. A stateless response does not need a history.
 #[derive(Clone)]
-pub struct Deduplicating<G> {
+pub struct DeduplicatingConnectionIdGenerator<G> {
     inner: G,
     limits: ConnectionIdLimits,
 }
@@ -57,15 +57,15 @@ pub struct ConnectionIdLimits {
     pub attempts: NonZeroUsize,
 }
 
-impl<G> Deduplicating<G> {
+impl<G> DeduplicatingConnectionIdGenerator<G> {
     /// Wrap a generator or its configuration with explicit limits.
     pub const fn new(inner: G, limits: ConnectionIdLimits) -> Self {
         Self { inner, limits }
     }
 }
 
-impl<G: ConnectionIdGenerator> ConnectionIdGenerator for Deduplicating<G> {
-    type Config = Deduplicating<G::Config>;
+impl<G: ConnectionIdGenerator> ConnectionIdGenerator for DeduplicatingConnectionIdGenerator<G> {
+    type Config = DeduplicatingConnectionIdGenerator<G::Config>;
 
     fn new(config: &Self::Config) -> Self {
         Self::new(G::new(&config.inner), config.limits)
@@ -83,21 +83,21 @@ impl<G: ConnectionIdGenerator> ConnectionIdGenerator for Deduplicating<G> {
     }
 }
 
-/// The bounded, non-cloneable sequence made by [`Deduplicating`].
-pub struct UniqueConnectionIds<G> {
+/// The bounded, non-cloneable sequence made by [`DeduplicatingConnectionIdGenerator`].
+pub struct UniqueConnectionIdSequence<G> {
     state: Result<Generating<G>, ConnectionIdGenerationError>,
 }
 
 struct Generating<G> {
-    generator: Deduplicating<G>,
+    generator: DeduplicatingConnectionIdGenerator<G>,
     used: BTreeSet<NonEmptyCid>,
 }
 
-impl<G: ConnectionIdGenerator> IntoConnectionIdSequence for Deduplicating<G> {
-    type Sequence = UniqueConnectionIds<G>;
+impl<G: ConnectionIdGenerator> IntoConnectionIdSequence for DeduplicatingConnectionIdGenerator<G> {
+    type Sequence = UniqueConnectionIdSequence<G>;
 
     fn into_sequence(self) -> Self::Sequence {
-        UniqueConnectionIds {
+        UniqueConnectionIdSequence {
             state: Ok(Generating {
                 generator: self,
                 used: BTreeSet::new(),
@@ -106,7 +106,7 @@ impl<G: ConnectionIdGenerator> IntoConnectionIdSequence for Deduplicating<G> {
     }
 }
 
-impl<G: ConnectionIdGenerator> ConnectionIdSequence for UniqueConnectionIds<G> {
+impl<G: ConnectionIdGenerator> ConnectionIdSequence for UniqueConnectionIdSequence<G> {
     fn generate_unique(&mut self) -> Result<GeneratedConnectionId, ConnectionIdGenerationError> {
         let active = match &mut self.state {
             Ok(active) => active,

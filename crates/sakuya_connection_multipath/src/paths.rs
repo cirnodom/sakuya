@@ -87,7 +87,7 @@ pub enum State {
 
 /// What a PATH_ABANDON from the peer requires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Abandonment {
+pub enum PeerAbandonAction {
     /// Neither side had abandoned the path: stop sending, retire the
     /// peer's connection IDs and answer, unless an abandonment of this
     /// endpoint is already pending.
@@ -101,7 +101,7 @@ pub enum Abandonment {
 
 /// What the table knows of a path ID named by a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Target {
+pub(crate) enum PathIdStatus {
     /// A prepared path in this phase.
     Live(State),
     /// An abandoned path: its entry has not ended yet. Whether its send
@@ -210,15 +210,15 @@ impl<P: PathLimitPolicy> Paths<P> {
         path <= self.prepared_through || self.skipped.contains(&path)
     }
 
-    pub(crate) fn target(&self, path: PathId) -> Target {
+    pub(crate) fn target(&self, path: PathId) -> PathIdStatus {
         if let Some(state) = self.state(path) {
-            Target::Live(state)
+            PathIdStatus::Live(state)
         } else if self.held.contains(&path) {
-            Target::Held
+            PathIdStatus::Held
         } else if self.used(path) {
-            Target::Ended
+            PathIdStatus::Ended
         } else {
-            Target::Unused
+            PathIdStatus::Unused
         }
     }
 
@@ -476,10 +476,10 @@ impl<P: PathLimitPolicy> Paths<P> {
         let path = frame.path_id().get();
         self.check_limit(path, frame.type_value())?;
         match self.target(path) {
-            Target::Live(_) => Ok(true),
+            PathIdStatus::Live(_) => Ok(true),
             // An abandoned path ignores it (§4).
-            Target::Held | Target::Ended => Ok(false),
-            Target::Unused => {
+            PathIdStatus::Held | PathIdStatus::Ended => Ok(false),
+            PathIdStatus::Unused => {
                 crate::blocked::current(frame, VarInt::ZERO)?;
                 Ok(false)
             }
@@ -491,7 +491,7 @@ impl<P: PathLimitPolicy> Paths<P> {
     /// which has no send side.
     #[cfg(test)]
     pub(crate) fn retired(&self, path: PathId) -> bool {
-        self.target(path) == Target::Ended
+        self.target(path) == PathIdStatus::Ended
     }
 
     /// Whether the frames for a path's connection IDs are ignored (RFC
@@ -499,34 +499,34 @@ impl<P: PathLimitPolicy> Paths<P> {
     /// the PATH_ABANDON is processed or written, while its send side, if
     /// any, ends only after the current loan.
     pub(crate) fn ignores_ids(&self, path: PathId) -> bool {
-        matches!(self.target(path), Target::Held | Target::Ended)
+        matches!(self.target(path), PathIdStatus::Held | PathIdStatus::Ended)
     }
 
     /// This endpoint wrote the PATH_ABANDON of a path. A path neither side
     /// had abandoned leaves its phase, and a queued preparation of it is
     /// revoked; its slot stays held until its entry ends
-    /// ([`release`](Self::release)). An unused ID, which holds no slot, is
+    /// ([`release_slot`](Self::release_slot)). An unused ID, which holds no slot, is
     /// used from now on (§3.4). Return whether the path left its phase.
     pub fn sent_abandon(&mut self, admissions: &mut PathAdmissions, path: PathId) -> bool {
         match self.target(path) {
-            Target::Live(_) => {
+            PathIdStatus::Live(_) => {
                 self.nodes.remove(&path);
                 admissions.pending.remove(&path);
                 self.first_ids.forget(path);
                 true
             }
-            Target::Unused => {
+            PathIdStatus::Unused => {
                 self.first_ids.forget(path);
                 self.skipped.insert(path);
                 false
             }
-            Target::Held | Target::Ended => false,
+            PathIdStatus::Held | PathIdStatus::Ended => false,
         }
     }
 
     /// Record the peer's abandonment. A path neither side had abandoned
     /// leaves its phase; its slot stays held until its entry ends
-    /// ([`release`](Self::release)). An unused ID is used from now on.
+    /// ([`release_slot`](Self::release_slot)). An unused ID is used from now on.
     ///
     /// # Errors
     ///
@@ -535,19 +535,19 @@ impl<P: PathLimitPolicy> Paths<P> {
         &mut self,
         admissions: &mut PathAdmissions,
         frame: &PathAbandonFrame,
-    ) -> Result<Abandonment, ConnectionError> {
+    ) -> Result<PeerAbandonAction, ConnectionError> {
         let path = frame.path_id().get();
         self.check_limit(path, frame.type_value())?;
         Ok(match self.target(path) {
-            Target::Live(_) => {
+            PathIdStatus::Live(_) => {
                 self.sent_abandon(admissions, path);
-                Abandonment::Respond
+                PeerAbandonAction::Respond
             }
-            Target::Held => Abandonment::Answered,
-            Target::Ended => Abandonment::Ignore,
-            Target::Unused => {
+            PathIdStatus::Held => PeerAbandonAction::Answered,
+            PathIdStatus::Ended => PeerAbandonAction::Ignore,
+            PathIdStatus::Unused => {
                 self.sent_abandon(admissions, path);
-                Abandonment::Respond
+                PeerAbandonAction::Respond
             }
         })
     }
@@ -555,7 +555,7 @@ impl<P: PathLimitPolicy> Paths<P> {
     /// The path entry of a used ID ended: release the slot it held and
     /// consider a new limit. Return whether a MAX_PATH_ID is now
     /// pending. Releasing again, or an ID that held no slot, does nothing.
-    pub fn release(&mut self, path: PathId) -> bool {
+    pub fn release_slot(&mut self, path: PathId) -> bool {
         if !self.held.remove(&path) {
             return false;
         }

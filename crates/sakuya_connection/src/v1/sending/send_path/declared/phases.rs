@@ -61,7 +61,7 @@ use crate::{
             feedback_driver::AdditionalRetainedFeedback,
         },
         send::{
-            GatherPaths, LogicalPathReading, OtherPathReading, SendTypes, SendingPath,
+            GatherPaths, LogicalPathReading, PathReading, SendTypes, SendingPath,
             V1FrameWriterLoan,
             pending_driver::{GatherV1Content, GatherWithWriters},
         },
@@ -893,7 +893,7 @@ with_send_path_pos! {
                     ];
                     let paths = GatherPaths {
                         own_key: path,
-                        own: OtherPathReading {
+                        own: PathReading {
                             logical: Some(LogicalPathReading {
                                 local_ids: &*writer.local_ids,
                                 journals: &**journals,
