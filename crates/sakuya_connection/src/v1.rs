@@ -269,8 +269,8 @@ pub use self::common_choices::{
 };
 pub(crate) use self::state_choices::OwnZeroRttKeysOf;
 pub use self::state_choices::{
-    AckObligationOf, CryptoReceiveBufferOf, CryptoSendBufferOf, DestinationConnectionIdsOf,
-    LocalConnectionIdsOf, MigrationPolicyOf,
+    AckObligationOf, CryptoReceiveBufferOf, CryptoSendBufferOf, DestinationConnectionIdStrategyOf,
+    LocalConnectionIdStrategyOf, MigrationPolicyOf,
 };
 
 /// What the maker of a connection of version 1 fixes for its receiving and

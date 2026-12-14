@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use sakuya_connection::{
-    connection_id::DestinationConnectionIdStrategy, v1::connection_ids::ConnectionIdsOf,
+    connection_id::DestinationConnectionIdStrategy,
+    v1::connection_ids::PathDestinationConnectionIdsOf,
 };
 
 use super::*;
@@ -14,19 +15,20 @@ fn confirmed_connections_exchange_new_connection_ids_up_to_the_peers_limit() {
             let local = $driver
                 .operate(&path, |view| {
                     ViewField::<
-                                sakuya_connection::v1::connection_ids::PathLocalIdsOf<$choices>,
-                            >::field(&view)
-                            .local_strategy()
-                            .inner()
-                            .active()
-                            .count()
+                        sakuya_connection::v1::connection_ids::PathLocalConnectionIdsOf<$choices>,
+                    >::field(&view)
+                    .local_strategy()
+                    .inner()
+                    .active()
+                    .count()
                 })
                 .unwrap()
                 .expect("the confirmed connection has a logical path");
             let side = sakuya_connection::kind::SendSide::<$choices, Parts>::at(SoleLogicalPath);
             let peer = $driver
                 .operate(&side, |view| {
-                    let ids = ViewField::<ConnectionIdsOf<$choices>>::into_field(view);
+                    let ids =
+                        ViewField::<PathDestinationConnectionIdsOf<$choices>>::into_field(view);
                     <common::TestDestinationConnectionIds as DestinationConnectionIdStrategy<
                         TestLinkId,
                         Duration,

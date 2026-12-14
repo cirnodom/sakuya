@@ -33,7 +33,8 @@ use crate::{
         component_events::{DestinationConnectionIdsChanged, PeerTransportParametersKnown},
         confirmation::HandshakeConfirmation,
         connection_ids::{
-            ConnectionIdsOf, ResetTokenRegistrarOf, timer::ConnectionIdDeadlinesChanged,
+            PathDestinationConnectionIdsOf, ResetTokenRegistrarOf,
+            timer::ConnectionIdDeadlinesChanged,
         },
         parameters::PeerTransportParameters,
     },
@@ -51,7 +52,7 @@ type AfterParameters<I> = <<<I as Pos>::Inner as Pos>::Tail as Pos>::Head;
 
 type Update<T, P> = List![
     nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-    Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
+    Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>,
     Defer<ConnectionIdDeadlinesChanged>,
     Defer<DestinationConnectionIdsChanged>,
 ];
@@ -79,7 +80,7 @@ where
             Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
             EachChild<HandshakeConfirmation, PathEntryKey<P>, List![
                 nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-                Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
+                Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>,
                 Defer<ConnectionIdDeadlinesChanged>,
                 Defer<DestinationConnectionIdsChanged>,
             ]>,
@@ -124,7 +125,7 @@ where
             Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
             List![
                 nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-                Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
+                Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>,
                 Defer<ConnectionIdDeadlinesChanged>,
                 Defer<DestinationConnectionIdsChanged>,
             ],

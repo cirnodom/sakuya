@@ -1,6 +1,6 @@
 //! Return v1 frame summaries to their sources in the driver.
 
-use crate::v1::connection_ids::PathLocalIdsOf;
+use crate::v1::connection_ids::PathLocalConnectionIdsOf;
 use core::marker::PhantomData;
 
 use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
@@ -33,7 +33,7 @@ use crate::{
         common_choices::V1Choices,
         component_events::{AckPendingChanged, SendIntentsChanged},
         confirmation::HandshakeConfirmation,
-        connection_ids::ConnectionIdsOf,
+        connection_ids::PathDestinationConnectionIdsOf,
         crypto::send::CryptoSender,
         send::SendTypes,
         send_planning::{
@@ -255,7 +255,7 @@ macro_rules! surviving_feedback_branches {
 surviving_feedback_branches! {
     sources => [List![
         Mut<PathReceiveJournals<InstantOf<T>>>,
-        Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>, Mut<PathLocalIdsOf<T>>,
+        Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>, Mut<PathLocalConnectionIdsOf<T>>,
         Mut<Own>,
         Mut<CryptoSender<CryptoSendBufferOf<T>>>,
         Mut<Tokens>,
@@ -346,8 +346,8 @@ pub enum FeedbackAction<I> {
 pub struct V1FeedbackFields<'a, T: Choices> {
     pub journals: &'a mut PathReceiveJournals<InstantOf<T>>,
     /// Absent once the path is abandoned: its retirements are settled.
-    pub connection_ids: Option<&'a mut ConnectionIdsOf<T>>,
-    pub local_ids: &'a mut PathLocalIdsOf<T>,
+    pub connection_ids: Option<&'a mut PathDestinationConnectionIdsOf<T>>,
+    pub local_ids: &'a mut PathLocalConnectionIdsOf<T>,
     pub side: &'a mut <<T as V1Choices>::Side as Side>::Own,
     pub crypto: &'a mut CryptoSender<CryptoSendBufferOf<T>>,
     pub tokens: &'a mut <<T as V1Choices>::Side as StateSide>::NewTokens,

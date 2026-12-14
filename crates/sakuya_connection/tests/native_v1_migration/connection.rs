@@ -18,7 +18,7 @@ use sakuya_connection::{
         application_handles::connection::ExporterOf,
         close::{CloseReasonRecord, roles_driver::close_rtt_estimate},
         confirmation::HandshakeConfirmation,
-        connection_ids::ConnectionIdsOf,
+        connection_ids::PathDestinationConnectionIdsOf,
         driver_declarations::{RecoveryRtt, RttOf},
         first_flight::FirstFlight,
         handshake_done::ClientOnlyStart,
@@ -148,7 +148,8 @@ impl Peer {
             }
             let spares = server
                 .operate(&side, |view| {
-                    let ids = ViewField::<ConnectionIdsOf<ServerChoices>>::field(&view);
+                    let ids =
+                        ViewField::<PathDestinationConnectionIdsOf<ServerChoices>>::field(&view);
                     <common::TestDestinationConnectionIds as DestinationConnectionIdStrategy<
                         TestLinkId,
                         Duration,

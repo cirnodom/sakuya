@@ -110,8 +110,9 @@ fn a_server_prepares_its_preferred_address_with_a_new_registered_id() {
             sakuya_connection::kind::SendSide::<ServerChoices, ProtocolParts>::at(SoleLogicalPath);
         driver
             .operate(&side, |view| {
-                let ids =
-                    ViewField::<v1::connection_ids::ConnectionIdsOf<ServerChoices>>::field(&view);
+                let ids = ViewField::<
+                    v1::connection_ids::PathDestinationConnectionIdsOf<ServerChoices>,
+                >::field(&view);
                 assert_eq!(ids.local(), first.id());
             })
             .unwrap()
@@ -119,12 +120,13 @@ fn a_server_prepares_its_preferred_address_with_a_new_registered_id() {
         let path = ServerPath::at(SoleLogicalPath);
         driver
             .operate(&path, |view| {
-                let actual: Vec<_> =
-                    ViewField::<v1::connection_ids::PathLocalIdsOf<ServerChoices>>::field(&view)
-                        .local_strategy()
-                        .inner()
-                        .active()
-                        .collect();
+                let actual: Vec<_> = ViewField::<
+                    v1::connection_ids::PathLocalConnectionIdsOf<ServerChoices>,
+                >::field(&view)
+                .local_strategy()
+                .inner()
+                .active()
+                .collect();
                 if expects_preferred {
                     assert_eq!(
                         actual,

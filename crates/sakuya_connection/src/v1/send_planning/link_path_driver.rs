@@ -55,7 +55,7 @@ use crate::{
     v1::{
         OwnZeroRttKeysOf, Side,
         common_choices::V1Choices,
-        connection_ids::ConnectionIdsOf,
+        connection_ids::PathDestinationConnectionIdsOf,
         keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore, OneRttKeys},
         spaces::send_journals_driver::PathSendJournalsOf,
         state_choices::{StateMakerChoices, StateSide},
@@ -211,7 +211,7 @@ pub type PathOverheadNeeds<T, P> = ::nitori_driver::nitori_hetero::List![
 /// Initial token. No key or packet number is consumed in the calculation.
 /// Without a send side, no connection ID is offered.
 pub fn path_packet_overheads<T, P, I: Pos>(
-    ids: Option<&ConnectionIdsOf<T>>,
+    ids: Option<&PathDestinationConnectionIdsOf<T>>,
     ::nitori_driver::nitori_hetero::list_pat![
         numbers, journals, initial, handshake, early, one_rtt, own, link
     ]: View<'_, PathOverheadNeeds<T, P>, I>,

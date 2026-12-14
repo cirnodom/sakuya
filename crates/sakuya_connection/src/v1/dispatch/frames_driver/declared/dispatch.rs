@@ -3,7 +3,7 @@
 use crate::protocol::{
     InitialKeysOf, ProtocolList, StreamResetsOf, StreamResetsOfParts, VersionOf,
 };
-use crate::v1::connection_ids::PathLocalIdsOf;
+use crate::v1::connection_ids::PathLocalConnectionIdsOf;
 use core::marker::PhantomData;
 use nitori_driver::{
     capability::{Capability, Contribute, DispatchRun},
@@ -47,7 +47,7 @@ use crate::{
         },
         confirmation::{HandshakeConfirmation, confirm_handshake},
         connection_ids::{
-            ConnectionIdsOf, LocalConnectionIdIssuer,
+            LocalConnectionIdIssuer, PathDestinationConnectionIdsOf,
             receive_driver::{receive_at_entry, retire_at_entry, retirement_pto},
             timer::ConnectionIdDeadlinesChanged,
         },
@@ -195,16 +195,16 @@ receive_frame_branches! {
         Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
     ]];
     destinations => [EachChild<HandshakeConfirmation, PathEntryKey<P>, List![
-        Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
+        Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>,
         Defer<ConnectionIdDeadlinesChanged>,
         Defer<DestinationConnectionIdsChanged>,
     ]>];
     issuers => [EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<
         PathEntryKey<P>,
-        PathLocalIdsOf<T>,
+        PathLocalConnectionIdsOf<T>,
         SequentialNeeds<List![
             List![
-                Mut<PathLocalIdsOf<T>>,
+                Mut<PathLocalConnectionIdsOf<T>>,
                 Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
                 Defer<ConnectionIdDeadlinesChanged>,
             ],

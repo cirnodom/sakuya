@@ -37,7 +37,7 @@ use crate::{
     MultipathChoices, Part, PathLimitPolicyOf,
     error::ConnectionError,
     paths::{
-        MultipathConnectionIdsFactory, PathAdmissions, Paths,
+        MultipathConnectionIdFactory, PathAdmissions, Paths,
         budget::{PathBudget, PathLimitPolicy},
     },
     sending::PathControlPending,
@@ -142,7 +142,7 @@ impl<F: PathLimitPolicy> PathTable<F> {
         frame: &MaxPathIdFrame,
         confirmation: HandshakeConfirmation,
         admissions: &mut PathAdmissions,
-        factory: &mut impl MultipathConnectionIdsFactory,
+        factory: &mut impl MultipathConnectionIdFactory,
     ) -> Result<Option<PathId>, ConnectionError> {
         if !self
             .negotiated_mut(frame.type_value())?
@@ -186,7 +186,7 @@ impl<F: PathLimitPolicy> PathTable<F> {
     pub fn refresh(
         &mut self,
         confirmation: HandshakeConfirmation,
-        factory: &mut impl MultipathConnectionIdsFactory,
+        factory: &mut impl MultipathConnectionIdFactory,
     ) {
         if let Self::Negotiated {
             paths,
@@ -276,7 +276,7 @@ where
     E: PreparationPoint,
     T: Choices<Host: MultipathChoices>,
     P: LogicalPathKeys<Key = PathId, Admission = PathAdmissions> + PartStarts<T, P> + 'static,
-    ConnectionIdFactoryOf<T>: MultipathConnectionIdsFactory,
+    ConnectionIdFactoryOf<T>: MultipathConnectionIdFactory,
 {
     type Needs = List![
         Mut<PathTableOf<T>>,

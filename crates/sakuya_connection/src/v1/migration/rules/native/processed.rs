@@ -25,9 +25,9 @@ use crate::{
 
 use super::super::{MigrationStep, Switch, SwitchEffects, SwitchLayer, hold_fallback};
 use super::{
-    Choices, ConnectionId, ConnectionIdsOf, ConnectionMigrationOf, Gathered, InstantOf, LinkIdOf,
+    Choices, ConnectionId, ConnectionMigrationOf, Gathered, InstantOf, LinkIdOf,
     LinkPathMigrationOf, LinkPathRole, LocalConnectionIdUsedByPeer, LocalOf, MigrationPath,
-    MigrationPolicy, MigrationPolicyOf, PeerOf, Root,
+    MigrationPolicy, MigrationPolicyOf, PathDestinationConnectionIdsOf, PeerOf, Root,
 };
 
 /// Short mutable loan of a link path that can change role.
@@ -69,7 +69,7 @@ pub trait ApplyProcessedPacket<T: Choices, P: LogicalPathKeys + PartStarts<T, P>
         &mut self,
         link: &LinkIdOf<T>,
         read: impl FnOnce(
-            &ConnectionIdsOf<T>,
+            &PathDestinationConnectionIdsOf<T>,
             &LinkPathRole<InstantOf<T>>,
             &LocalConnectionIdUsedByPeer,
         ) -> R,

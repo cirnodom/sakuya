@@ -26,7 +26,7 @@ use crate::{
 };
 
 use super::{
-    ConnectionIdsOf, ConnectionResetTokenRegistry, LinkPathResetTokenRegistrar,
+    ConnectionResetTokenRegistry, LinkPathResetTokenRegistrar, PathDestinationConnectionIdsOf,
     ResetTokenRegistrarOf, timer::ConnectionIdDeadlinesChanged,
 };
 
@@ -157,7 +157,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type Needs = List![
-        Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
+        Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>,
         OwnKey<LinkIdOf<T>>,
         At<PacketNumbers, Defer<ConnectionIdDeadlinesChanged>>,
         At<PacketNumbers, Defer<DestinationConnectionIdsChanged>>,
@@ -195,7 +195,7 @@ where
 {
     type Needs = List![
         Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>>,
-        Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
+        Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>,
         OwnKey<LinkIdOf<T>>,
         At<PacketNumbers, Defer<ConnectionIdDeadlinesChanged>>,
         At<PacketNumbers, Defer<DestinationConnectionIdsChanged>>,

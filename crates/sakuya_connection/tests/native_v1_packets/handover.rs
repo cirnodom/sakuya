@@ -582,7 +582,7 @@ fn a_link_path_that_ends_while_the_link_holds_its_batch_hands_back_its_packets()
     use nitori_driver::request::NodeRequest;
     use sakuya_connection::{
         connection_id::DestinationConnectionIdStrategy, kind::LogicalPathRequest,
-        v1::connection_ids::ConnectionIdsOf,
+        v1::connection_ids::PathDestinationConnectionIdsOf,
     };
 
     let mut server = probe_server_with_first_payload(16, true, PING);
@@ -606,7 +606,7 @@ fn a_link_path_that_ends_while_the_link_holds_its_batch_hands_back_its_packets()
         server
             .driver
             .operate(&side, |view| {
-                let ids = ViewField::<ConnectionIdsOf<ServerChoices>>::field(&view);
+                let ids = ViewField::<PathDestinationConnectionIdsOf<ServerChoices>>::field(&view);
                 <common::TestDestinationConnectionIds as DestinationConnectionIdStrategy<
                     TestLinkId,
                     Duration,

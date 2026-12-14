@@ -1,7 +1,7 @@
 //! Reborrow each link during migration and validation.
 
 use crate::kind::PathEntryKey;
-use crate::v1::connection_ids::PathLocalIdsOf;
+use crate::v1::connection_ids::PathLocalConnectionIdsOf;
 use core::marker::PhantomData;
 
 use nitori_driver::{
@@ -31,7 +31,7 @@ use crate::{
         },
         confirmation::HandshakeConfirmation,
         connection_ids::{
-            ConnectionIdsOf, LocalConnectionIdIssuer, LocalConnectionIdUsedByPeer,
+            LocalConnectionIdIssuer, LocalConnectionIdUsedByPeer, PathDestinationConnectionIdsOf,
             receive_driver::LocalIdFields, timer::ConnectionIdDeadlinesChanged,
         },
         keys::{InitialKeySlot, InitialKeyStore as _},
@@ -86,7 +86,7 @@ crate::v1::input::driver::__v1_branch_tree! {
     ];
     branches {
         arrival_fields => [List![
-            Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
+            Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
             Under<PacketNumbers, List![
                 OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>, Ref<LocalConnectionIdUsedByPeer>,
             ]>,
@@ -121,7 +121,7 @@ crate::v1::input::driver::__v1_branch_tree! {
             SequentialNeeds<List![OwnKey<LinkIdOf<T>>, Fire<PathChallengePendingChanged>]>,
         >];
         used_id => [List![
-            Mut<PathLocalIdsOf<T>>,
+            Mut<PathLocalConnectionIdsOf<T>>,
             Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
         ]];
         id_deadlines => [Defer<ConnectionIdDeadlinesChanged>];
@@ -148,7 +148,7 @@ where
         &mut self,
         over: &LinkIdOf<T>,
         read: impl FnOnce(
-            &ConnectionIdsOf<T>,
+            &PathDestinationConnectionIdsOf<T>,
             &LinkPathRole<InstantOf<T>>,
             &LocalConnectionIdUsedByPeer,
         ) -> R,

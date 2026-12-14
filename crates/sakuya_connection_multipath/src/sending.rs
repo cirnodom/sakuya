@@ -37,7 +37,7 @@ use sakuya_connection::{
     send_strategy::{DriverContent, PlannedPacketKind, SendIntentPart, SendIntentsOf},
     share::LogicalPathKeys,
     v1::{
-        Choices, DestinationConnectionIdsOf, LocalConnectionIdsOf,
+        Choices, DestinationConnectionIdStrategyOf, LocalConnectionIdStrategyOf,
         confirmation::HandshakeConfirmation,
         feedback::AckSummary,
         send::{
@@ -187,8 +187,8 @@ where
     P: LogicalPathKeys<Key = PathId> + PartPosition<Part> + SendIntentsOf<SendIntents = J>,
     J: Alternative<Intents, <P as PartPosition<Part>>::Index>
         + Alternative<SendIntents, BasePartIndex>,
-    LocalConnectionIdsOf<T>: PendingNewConnectionIds,
-    DestinationConnectionIdsOf<T>: PendingRetireConnectionIds,
+    LocalConnectionIdStrategyOf<T>: PendingNewConnectionIds,
+    DestinationConnectionIdStrategyOf<T>: PendingRetireConnectionIds,
 {
     fn gather_writer_content(
         slot: &Slot<'_, T, P>,
@@ -254,8 +254,8 @@ impl<'slot, 'loan, T, P, W, Position, Pub>
 where
     T: Choices<Host: MultipathChoices, Clock: 'static>,
     P: LogicalPathKeys<Key = PathId, Admission = PathAdmissions> + PartPosition<Part> + 'static,
-    LocalConnectionIdsOf<T>: PendingNewConnectionIds,
-    DestinationConnectionIdsOf<T>: PendingRetireConnectionIds,
+    LocalConnectionIdStrategyOf<T>: PendingNewConnectionIds,
+    DestinationConnectionIdStrategyOf<T>: PendingRetireConnectionIds,
     W: PacketWriting,
     SummaryOf<W>: InjectSummary<PathControlSummary, (Index<P>, In<0>)>
         + InjectSummary<PathSummary<AckSummary<InstantOf<T>>>, (Index<P>, In<1>)>

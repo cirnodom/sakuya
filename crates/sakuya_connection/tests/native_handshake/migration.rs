@@ -3,7 +3,10 @@
 use sakuya_connection::{
     connection_id::DestinationConnectionIdStrategy,
     share::SoleLogicalPath,
-    v1::{connection_ids::ConnectionIdsOf, keys::OneRttProtection, migration::SwitchTiming},
+    v1::{
+        connection_ids::PathDestinationConnectionIdsOf, keys::OneRttProtection,
+        migration::SwitchTiming,
+    },
 };
 use sakuya_var_int::codec::read_var_int;
 use sakuya_wire_v1::{
@@ -157,7 +160,9 @@ pub(super) fn with_migration_handshake_with_idle_timeouts<const N: usize>(
             loop {
                 let spare = server
                     .operate(&path, |view| {
-                        let ids = ViewField::<ConnectionIdsOf<ServerChoices>>::field(&view);
+                        let ids = ViewField::<PathDestinationConnectionIdsOf<ServerChoices>>::field(
+                            &view,
+                        );
                         <common::TestDestinationConnectionIds as DestinationConnectionIdStrategy<
                             TestLinkId,
                             std::time::Duration,

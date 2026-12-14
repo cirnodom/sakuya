@@ -1,6 +1,6 @@
 //! Gather the protocol frames that the components have ready to send.
 
-use crate::v1::connection_ids::PathLocalIdsOf;
+use crate::v1::connection_ids::PathLocalConnectionIdsOf;
 use core::marker::PhantomData;
 
 use kasen_handshake::engine::CryptoLevel;
@@ -35,7 +35,7 @@ use crate::{
         AckObligationsOf, Choices, CryptoSendBufferOf, LocalConnectionIdRegistrationOf, Side,
         close_packet::ClosePacket,
         common_choices::V1Choices,
-        connection_ids::ConnectionIdsOf,
+        connection_ids::PathDestinationConnectionIdsOf,
         crypto::send::CryptoSender,
         path_response::{PathResponseIntent, PendingPathResponse},
         path_validation::{PathChallengeIntent, PathValidationOf},
@@ -71,8 +71,8 @@ pub(super) struct PendingFrames<'t, T: Choices> {
     pub(super) side: &'t <T::Side as Side>::Own,
     pub(super) new_tokens: &'t <T::Side as StateSide>::NewTokens,
     /// Absent once the path is abandoned: nothing is left to retire.
-    pub(super) ids: Option<&'t ConnectionIdsOf<T>>,
-    pub(super) local_ids: &'t PathLocalIdsOf<T>,
+    pub(super) ids: Option<&'t PathDestinationConnectionIdsOf<T>>,
+    pub(super) local_ids: &'t PathLocalConnectionIdsOf<T>,
     pub(super) probe_pings: &'t PendingProbePings,
     pub(super) path_response: &'t PendingPathResponse,
     pub(super) pmtu_probe: &'t PendingPmtuProbe,
@@ -156,8 +156,8 @@ type Needs<T, P> = List![
     Ref<<<T as V1Choices>::Side as Side>::Own>,
     Ref<<<T as V1Choices>::Side as StateSide>::NewTokens>,
     // The send side is a sibling of the logical path.
-    Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
-    Ref<PathLocalIdsOf<T>>,
+    Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
+    Ref<PathLocalConnectionIdsOf<T>>,
     Ref<PendingProbePings>,
     Ref<PendingPathResponse>,
     Ref<PendingPmtuProbe>,
@@ -231,8 +231,8 @@ impl<T: Choices, P: LogicalPathKeys + 'static, I, Own: 'static, Tokens: 'static>
         Ref<CryptoSender<CryptoSendBufferOf<T>>>,
         Ref<Own>,
         Ref<Tokens>,
-        Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
-        Ref<PathLocalIdsOf<T>>,
+        Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
+        Ref<PathLocalConnectionIdsOf<T>>,
         Ref<PendingProbePings>,
         Ref<PendingPathResponse>,
         Ref<PendingPmtuProbe>,

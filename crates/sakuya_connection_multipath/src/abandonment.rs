@@ -33,7 +33,7 @@ use sakuya_connection::{
         Choices,
         close::roles_driver::close_rtt_estimate,
         confirmation::HandshakeConfirmation,
-        connection_ids::{ConnectionIdsOf, receive_driver::retirement_pto},
+        connection_ids::{PathDestinationConnectionIdsOf, receive_driver::retirement_pto},
         driver_declarations::{
             AskNoViablePathAfterAbandon, IdleTimeout, PacketNumbers, RecoveryPeerLimits,
             RecoveryRtt, RecoveryThresholds, RttOf,
@@ -336,7 +336,7 @@ where
                 Ref<PathEntryKey<P>>,
                 Under<PathEntryKey<P>, Mut<LocalAbandonRecord>>,
                 Mut<PathAbandonAnswerState<InstantOf<T>>>,
-                Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
+                Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
             ]>,
             EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<
                 PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,

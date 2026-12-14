@@ -89,7 +89,7 @@ mod active {
                 Ref<LinkPathMigrationOf<Choices>>,
             ]];
             [InspectConnectionIds] on [kind::SendSide<Choices, Protocol>] needs [
-                Ref<ConnectionIdsOf<Choices>>
+                Ref<PathDestinationConnectionIdsOf<Choices>>
             ];
             [InspectInitialLocalParameters] on [kind::Connection<Choices, Protocol>] needs [List![
                 Ref<FirstLocalConnectionId>,

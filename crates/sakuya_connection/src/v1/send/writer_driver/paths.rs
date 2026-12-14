@@ -24,9 +24,12 @@ use crate::{
     kind::ConnectionPriority,
     share::{LogicalPathKeys, PathKey},
     v1::{
-        AckObligationOf, Choices, DestinationConnectionIdsOf, LocalConnectionIdsOf,
+        AckObligationOf, Choices, DestinationConnectionIdStrategyOf, LocalConnectionIdStrategyOf,
         confirmation::HandshakeConfirmation,
-        connection_ids::{ConnectionIdsOf, LocalConnectionIdRegistrationOf, PathLocalIdsOf},
+        connection_ids::{
+            LocalConnectionIdRegistrationOf, PathDestinationConnectionIdsOf,
+            PathLocalConnectionIdsOf,
+        },
         feedback::{AckSummary, driver::restore_ack_fields},
         key_phase::KeyPhaseNumbers,
         send::{
@@ -43,14 +46,14 @@ use crate::{
 /// One logical path's columns that a fill loan holds, exclusive.
 #[doc(hidden)]
 pub struct LogicalPathColumns<'a, T: Choices> {
-    pub local_ids: &'a mut PathLocalIdsOf<T>,
+    pub local_ids: &'a mut PathLocalConnectionIdsOf<T>,
     pub journals: &'a mut PathReceiveJournals<InstantOf<T>>,
     pub obligations: &'a mut PathAckObligationsOf<T>,
     pub key_phase: &'a mut KeyPhaseNumbers,
     /// The waker of the path's ACK timer.
     pub ack_waker: ComponentWaker,
     /// The path's send side; `None` once it has ended.
-    pub ids: Option<&'a mut ConnectionIdsOf<T>>,
+    pub ids: Option<&'a mut PathDestinationConnectionIdsOf<T>>,
 }
 
 /// What a written application ACK frame of a path settles: the path's
@@ -181,7 +184,7 @@ impl<T: Choices<Clock: 'static>> LogicalPathColumns<'_, T> {
 /// lost.
 #[doc(hidden)]
 pub fn settle_retirement<T: Choices>(
-    ids: &mut ConnectionIdsOf<T>,
+    ids: &mut PathDestinationConnectionIdsOf<T>,
     summary: RetireConnectionIdSummary,
     lost: bool,
 ) {
@@ -197,7 +200,7 @@ pub fn settle_retirement<T: Choices>(
 /// another path's datagram reads them.
 #[doc(hidden)]
 pub struct LogicalPathReading<'a, T: Choices> {
-    pub local_ids: &'a PathLocalIdsOf<T>,
+    pub local_ids: &'a PathLocalConnectionIdsOf<T>,
     pub journals: &'a PathReceiveJournals<InstantOf<T>>,
     pub obligations: &'a PathAckObligationsOf<T>,
     /// Whether one of its link paths is active.
@@ -220,7 +223,7 @@ pub struct WantedAck {
 #[doc(hidden)]
 pub struct PathReading<'a, T: Choices> {
     pub logical: Option<LogicalPathReading<'a, T>>,
-    pub ids: Option<&'a ConnectionIdsOf<T>>,
+    pub ids: Option<&'a PathDestinationConnectionIdsOf<T>>,
 }
 
 impl<T: Choices> PathReading<'_, T> {
@@ -249,12 +252,12 @@ impl<T: Choices> PathReading<'_, T> {
     }
 
     /// The path's local strategy, while its logical path is there.
-    pub fn local_strategy(&self) -> Option<&LocalConnectionIdsOf<T>> {
+    pub fn local_strategy(&self) -> Option<&LocalConnectionIdStrategyOf<T>> {
         Some(self.logical.as_ref()?.local_ids.local_strategy())
     }
 
     /// The path's destination strategy, while its send side is there.
-    pub fn destination(&self) -> Option<&DestinationConnectionIdsOf<T>> {
+    pub fn destination(&self) -> Option<&DestinationConnectionIdStrategyOf<T>> {
         Some(self.ids?.destination())
     }
 
@@ -314,7 +317,7 @@ pub trait OtherLogicalPaths<T: Choices, P> {
 #[doc(hidden)]
 pub trait OtherSendSides<T: Choices, P> {
     /// The send side under `path`.
-    fn find(&mut self, path: &PathKey<P>) -> Option<&mut ConnectionIdsOf<T>>
+    fn find(&mut self, path: &PathKey<P>) -> Option<&mut PathDestinationConnectionIdsOf<T>>
     where
         P: LogicalPathKeys;
 
@@ -324,17 +327,17 @@ pub trait OtherSendSides<T: Choices, P> {
         &mut self,
         first: &PathKey<P>,
         second: &PathKey<P>,
-    ) -> [Option<&mut ConnectionIdsOf<T>>; 2]
+    ) -> [Option<&mut PathDestinationConnectionIdsOf<T>>; 2]
     where
         P: LogicalPathKeys;
 
     /// The send side under `path`, shared.
-    fn get(&self, path: &PathKey<P>) -> Option<&ConnectionIdsOf<T>>
+    fn get(&self, path: &PathKey<P>) -> Option<&PathDestinationConnectionIdsOf<T>>
     where
         P: LogicalPathKeys;
 
     /// Reads each of them, in tree order.
-    fn each(&self, read: &mut dyn FnMut(&PathKey<P>, &ConnectionIdsOf<T>))
+    fn each(&self, read: &mut dyn FnMut(&PathKey<P>, &PathDestinationConnectionIdsOf<T>))
     where
         P: LogicalPathKeys;
 }
@@ -386,7 +389,10 @@ impl<'a, T: Choices, P> OtherPaths<'a, T, P> {
     }
 
     /// The send side under `path`, whether or not its logical path is there.
-    pub fn send_side_mut(&mut self, path: &PathKey<P>) -> Option<&mut ConnectionIdsOf<T>>
+    pub fn send_side_mut(
+        &mut self,
+        path: &PathKey<P>,
+    ) -> Option<&mut PathDestinationConnectionIdsOf<T>>
     where
         P: LogicalPathKeys,
     {
@@ -500,7 +506,7 @@ impl<T: Choices, P: LogicalPathKeys> SendPaths<'_, T, P> {
         &mut self,
         sending: SendingPath<'_, PathKey<P>>,
         path: &PathKey<P>,
-    ) -> Option<&mut ConnectionIdsOf<T>> {
+    ) -> Option<&mut PathDestinationConnectionIdsOf<T>> {
         if sending.is(path) {
             self.own.ids.as_deref_mut()
         } else {

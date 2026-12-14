@@ -48,8 +48,8 @@ pub use crate::v1::close_request::{CloseRequestCell, DatagramAcceptance};
 
 #[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::connection_ids::driver)]
 pub use crate::v1::connection_ids::{
-    ConnectionIdFactoryStateOf, ConnectionIdsOf, FirstLocalConnectionId,
-    InitialDestinationConnectionIds, LocalConnectionIdIssuer, PathLocalIdsOf,
+    ConnectionIdFactoryStateOf, FirstLocalConnectionId, InitialDestinationConnectionIds,
+    LocalConnectionIdIssuer, PathDestinationConnectionIdsOf, PathLocalConnectionIdsOf,
     PeerHandshakeConnectionId,
 };
 

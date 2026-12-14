@@ -29,7 +29,7 @@ use sakuya_stream_v1::connection::CloseReason;
 use super::{
     Choices,
     component_events::SendIntentsChanged,
-    connection_ids::{ConnectionIdsOf, ResetTokenRegistrarOf},
+    connection_ids::{PathDestinationConnectionIdsOf, ResetTokenRegistrarOf},
     send::SendTypes,
     spaces::SendJournalsOf,
 };
@@ -802,7 +802,7 @@ pub(super) struct SendKeyLevels {
 /// datagram the link path can send now.
 #[allow(clippy::too_many_arguments)] // each is a separate fact read elsewhere
 pub(super) fn link_path_packet_overheads<T, L>(
-    ids: Option<&ConnectionIdsOf<T>>,
+    ids: Option<&PathDestinationConnectionIdsOf<T>>,
     link: &LinkIdOf<T>,
     numbers: &PacketNumberSpaces<PacketNumberSpaceState>,
     journals: &SendJournalsOf<T, L>,

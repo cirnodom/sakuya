@@ -32,7 +32,7 @@ use crate::{
         close_request::DatagramAcceptance,
         component_events::CloseReasonWritten,
         confirmation::HandshakeConfirmation,
-        connection_ids::ConnectionIdsOf,
+        connection_ids::PathDestinationConnectionIdsOf,
         idle::IdleTimeout,
         pto::driver::RecoveryThresholds,
         recovery::{RttOf, driver::RecoveryRtt, timeout_driver::RecoveryPeerLimits},
@@ -86,7 +86,7 @@ close_branches! {
     ]];
     // Each entry's send side, if it still has one, then its logical path.
     paths => [EachChild<HandshakeConfirmation, PathEntryKey<P>, SequentialNeeds<List![
-        Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
+        Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
         EachChild<PathEntryKey<P>, PacketNumbers, SequentialNeeds<List![
             nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
             EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![

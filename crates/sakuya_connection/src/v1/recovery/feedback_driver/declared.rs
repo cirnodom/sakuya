@@ -1,7 +1,7 @@
 //! Feedback for records retained for a late acknowledgment.
 
 use crate::kind::PathEntryKey;
-use crate::v1::connection_ids::PathLocalIdsOf;
+use crate::v1::connection_ids::PathLocalConnectionIdsOf;
 use core::marker::PhantomData;
 
 use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
@@ -38,7 +38,7 @@ use crate::{
         Choices, CloseCauseOf, SendParametersOf, Side, StreamSetFamilyOf,
         component_events::{AckPendingChanged, PacketsLost, PmtuConcluded},
         confirmation::HandshakeConfirmation,
-        connection_ids::ConnectionIdsOf,
+        connection_ids::PathDestinationConnectionIdsOf,
         crypto::send::CryptoSender,
         ecn::LinkPathEcnState,
         feedback::{
@@ -522,8 +522,8 @@ recovery_feedback! {
         // The send sides by path key: a path entry anchor is ruled out
         // beside the root anchor that reaches the planners through the
         // entries, and so is a second `At` beside theirs.
-        Under<HandshakeConfirmation, Mut<ConnectionIdsOf<T>>>,
-        Mut<PathLocalIdsOf<T>>,
+        Under<HandshakeConfirmation, Mut<PathDestinationConnectionIdsOf<T>>>,
+        Mut<PathLocalConnectionIdsOf<T>>,
         Mut<Own>,
         Mut<CryptoSender<CryptoSendBufferOf<T>>>,
         Mut<Tokens>,

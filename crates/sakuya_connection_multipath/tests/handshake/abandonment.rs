@@ -487,7 +487,7 @@ fn id_frames_after_the_abandonment_in_the_same_packet_are_ignored() {
 // new ID for it.
 #[test]
 fn a_retirement_on_abandoned_path_zero_issues_no_id() {
-    use sakuya_connection::v1::connection_ids::PathLocalIdsOf;
+    use sakuya_connection::v1::connection_ids::PathLocalConnectionIdsOf;
     use sakuya_wire_v1::frame::retire_connection_id::{
         RetireConnectionIdFrame, codec::write_retire_connection_id_frame,
     };
@@ -497,7 +497,7 @@ fn a_retirement_on_abandoned_path_zero_issues_no_id() {
             .client
             .borrow_mut()
             .operate(&Path::at(PathId::ZERO), |view| {
-                ViewField::<PathLocalIdsOf<ClientChoices>>::field(&view)
+                ViewField::<PathLocalConnectionIdsOf<ClientChoices>>::field(&view)
                     .local_strategy()
                     .next_sequence_number()
                     .unwrap()

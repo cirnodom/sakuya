@@ -142,16 +142,16 @@ crate::native_composition::native_composition! {
         >];
         deliver_to_entry [DeliverToEntry] on [kind::LogicalPath<Choices, Protocol>] needs [EachChild<
             HandshakeConfirmation, PathEntryKey<Protocol>, List![
-                Under<PathEntryKey<Protocol>, Mut<ConnectionIdsOf<Choices>>>,
+                Under<PathEntryKey<Protocol>, Mut<PathDestinationConnectionIdsOf<Choices>>>,
                 Defer<ConnectionIdDeadlinesChanged>,
                 Defer<DestinationConnectionIdsChanged>,
             ]
         >];
         retire_on_target [RetireOnTarget] on [kind::LogicalPath<Choices, Protocol>] needs [EachChild<
             HandshakeConfirmation, PathEntryKey<Protocol>, EachChild<
-                PathEntryKey<Protocol>, PathLocalIdsOf<Choices>, SequentialNeeds<List![
+                PathEntryKey<Protocol>, PathLocalConnectionIdsOf<Choices>, SequentialNeeds<List![
                     List![
-                        Mut<PathLocalIdsOf<Choices>>,
+                        Mut<PathLocalConnectionIdsOf<Choices>>,
                         Mut<LocalConnectionIdIssuer<<Choices as StateMakerChoices>::ConnectionIdIssuer>>,
                         Defer<ConnectionIdDeadlinesChanged>,
                     ],
@@ -175,11 +175,11 @@ crate::native_composition::native_composition! {
             Ref<LocalTransportParameters<Part>>,
             Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>>>,
         ]];
-        entry_ids [EntryIds] on [kind::SendSide<Choices, Protocol>] needs [Mut<ConnectionIdsOf<Choices>>];
+        entry_ids [EntryIds] on [kind::SendSide<Choices, Protocol>] needs [Mut<PathDestinationConnectionIdsOf<Choices>>];
         prepared_ids [PreparedIds] on [kind::LogicalPath<Choices, Protocol>] needs [List![
             Ref<PathEntryKey<Protocol>>,
-            Under<PathEntryKey<Protocol>, Ref<ConnectionIdsOf<Choices>>>,
-            Ref<PathLocalIdsOf<Choices>>,
+            Under<PathEntryKey<Protocol>, Ref<PathDestinationConnectionIdsOf<Choices>>>,
+            Ref<PathLocalConnectionIdsOf<Choices>>,
         ]];
         path_requests [PathRequests] on [kind::Connection<Choices, Protocol>] needs [List![
             Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>>>,

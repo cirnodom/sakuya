@@ -18,7 +18,7 @@
 //! | NEW_TOKEN | the data only this side has ([`Side::on_new_token`](super::Side::on_new_token)): a client hands the token over |
 //! | HANDSHAKE_DONE | [`HandshakeConfirmation`](super::confirmation::HandshakeConfirmation): the handshake is confirmed |
 //! | CONNECTION_CLOSE | the [`CloseReasonRecord`](super::close::CloseReasonRecord), with the peer's close; every link path drains |
-//! | NEW_CONNECTION_ID | the destination connection ID strategy of the logical path ([`ConnectionIds`](super::connection_ids::ConnectionIds)) |
+//! | NEW_CONNECTION_ID | the destination connection ID strategy of the logical path ([`PathDestinationConnectionIds`](super::connection_ids::PathDestinationConnectionIds)) |
 //! | RETIRE_CONNECTION_ID | the local connection ID strategy of the logical path, with the Destination Connection ID of the packet, its arrival and the current probe timeout |
 //! | ACK | the send journals of its space, the recovery layers of the logical path's link paths, and the parts the summaries of the packets settled go back to ([`ack`](super::ack)) |
 //! | STREAM, RESET_STREAM, STOP_SENDING, MAX_DATA, MAX_STREAM_DATA, MAX_STREAMS, DATA_BLOCKED, STREAM_DATA_BLOCKED, STREAMS_BLOCKED | the [`StreamSet`](super::streams::StreamSet) of the established layer, with the handle of the send strategy's intake the connection node keeps; a STREAM frame with the level of its packet |

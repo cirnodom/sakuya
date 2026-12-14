@@ -154,14 +154,14 @@ pub type AckObligationOf<T> = <StateHostOf<T> as StateHostChoices<T>>::AckObliga
 /// The connection ID factory selected by the host.
 pub type ConnectionIdFactoryOf<T> = <StateHostOf<T> as StateHostChoices<T>>::ConnectionIdFactory;
 /// The destination strategy created by the connection's factory.
-pub type DestinationConnectionIdsOf<T> =
+pub type DestinationConnectionIdStrategyOf<T> =
     <ConnectionIdFactoryOf<T> as DestinationConnectionIdFactory<
         LinkIdOf<T>,
         InstantOf<T>,
         ResetTokenRegistrarOf<T>,
     >>::Destination;
 /// The local strategy created by the same factory.
-pub type LocalConnectionIdsOf<T> = <ConnectionIdFactoryOf<T> as LocalConnectionIdFactory<
+pub type LocalConnectionIdStrategyOf<T> = <ConnectionIdFactoryOf<T> as LocalConnectionIdFactory<
     LinkIdOf<T>,
     InstantOf<T>,
     LocalConnectionIdRegistrationOf<T>,

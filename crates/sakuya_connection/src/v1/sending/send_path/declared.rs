@@ -1,7 +1,7 @@
 //! Declare and consume the independently borrowed phases of the native link sender.
 
 use crate::kind::PathEntryKey;
-use crate::v1::connection_ids::PathLocalIdsOf;
+use crate::v1::connection_ids::PathLocalConnectionIdsOf;
 use core::marker::PhantomData;
 
 use crate::protocol::{
@@ -50,8 +50,9 @@ use crate::{
         },
         confirmation::HandshakeConfirmation,
         connection_ids::{
-            ConnectionIdsOf, InitialDestinationConnectionIds, LinkPathResetTokenRegistrar,
-            ResetTokenRegistrarOf, timer::ConnectionIdDeadlinesChanged,
+            InitialDestinationConnectionIds, LinkPathResetTokenRegistrar,
+            PathDestinationConnectionIdsOf, ResetTokenRegistrarOf,
+            timer::ConnectionIdDeadlinesChanged,
         },
         crypto::send::CryptoSender,
         ecn::LinkPathEcnState,
@@ -292,7 +293,7 @@ crate::v1::input::driver::__v1_branch_tree! {
             Ref<InitialDestinationConnectionIds>, Ref<LinkPathRole<InstantOf<T>>>,
             Clock<<T as ConnectionChoices>::Clock>, Ref<PathAvailabilityOf<T, P>>,
             // Whether the path still has its send side.
-            Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
+            Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
         ]];
         close => [Cap<CloseConnection<T, P>>];
         seal_facts => [List![
@@ -301,7 +302,7 @@ crate::v1::input::driver::__v1_branch_tree! {
                 Ref<LinkClone<<T as ConnectionChoices>::Link>>, Ref<LinkFacts>, Ref<AntiAmplification>,
             ]>,
             Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
-            Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>, Ref<RecoveryPeerLimits>,
+            Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>, Ref<RecoveryPeerLimits>,
             OwnKey<LinkIdOf<T>>,
         ]];
         seal_keys => [List![
@@ -323,7 +324,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         ]];
         reports => [Mut<ConnectionEventSink<EventsOf<T, P>>>];
         seal_store => [List![
-            Mut<ClosePacket>, Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
+            Mut<ClosePacket>, Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>,
             Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>>,
         ]];
         close_packet_changed => [Fire<ClosePacketChanged>];
@@ -378,7 +379,7 @@ crate::v1::input::driver::__v1_branch_tree! {
             Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
         ]];
         read_overheads => [List![
-            Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
+            Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
             Ref<PacketNumbers>, Ref<PathSendJournalsOf<T, P>>,
             Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
             Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
@@ -439,7 +440,7 @@ crate::v1::input::driver::__v1_branch_tree! {
             At<LinkPathRole<InstantOf<T>>, Defer<SharedSendInputsChanged>>,
             // The send sides by path key. A path entry anchor is ruled out
             // beside the root anchors whose routes pass through the entry.
-            Under<HandshakeConfirmation, Mut<ConnectionIdsOf<T>>>,
+            Under<HandshakeConfirmation, Mut<PathDestinationConnectionIdsOf<T>>>,
             // Every logical path with its link paths and their recoveries,
             // the filled one's among them, so that a frame for another path
             // writes into that path's columns. A column taken here cannot
@@ -447,12 +448,12 @@ crate::v1::input::driver::__v1_branch_tree! {
             // link path below a logical-path member must be taken through
             // a nested `Under`.
             Under<HandshakeConfirmation, List![
-                Mut<PathLocalIdsOf<T>>,
+                Mut<PathLocalConnectionIdsOf<T>>,
                 Mut<PathReceiveJournals<InstantOf<T>>>,
                 Mut<PathAckObligationsOf<T>>,
                 Mut<KeyPhaseNumbers>,
                 WakerOf<PathAckObligationsOf<T>>,
-                Under<PathLocalIdsOf<T>, List![
+                Under<PathLocalConnectionIdsOf<T>, List![
                     Mut<DriverLinkPathPlannerOf<T, P>>,
                     Ref<LinkPathRole<InstantOf<T>>>,
                     Mut<PendingPathResponse>,

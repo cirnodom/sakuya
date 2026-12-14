@@ -38,7 +38,7 @@ use crate::{
         common_choices::CommonSide,
         component_events::SharedSendInputsChanged,
         connection_ids::{
-            ConnectionIdsOf, LinkPathResetTokenRegistrar, ResetTokenRegistrarOf,
+            LinkPathResetTokenRegistrar, PathDestinationConnectionIdsOf, ResetTokenRegistrarOf,
             timer::ConnectionIdDeadlinesChanged,
         },
         crypto::send::CryptoSender,
@@ -110,7 +110,7 @@ pub struct PreparedDatagram<T: Choices> {
 }
 
 pub fn prepare_datagram<T: Choices, Id>(
-    ids: &ConnectionIdsOf<T>,
+    ids: &PathDestinationConnectionIdsOf<T>,
     own: &<T::Side as Side>::Own,
     pending: &PendingPmtuProbe,
     over: LinkIdOf<T>,
@@ -376,7 +376,7 @@ struct DatagramIdentity<T: Choices> {
 impl<T: Choices> DatagramIdentity<T> {
     fn used(
         self,
-        ids: &mut ConnectionIdsOf<T>,
+        ids: &mut PathDestinationConnectionIdsOf<T>,
         registrar: &mut LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>,
         len: usize,
     ) -> bool {
@@ -450,7 +450,7 @@ fn report_filled_datagram<T: Choices>(filled: FilledDatagram<T>) -> ReportFilled
 /// The columns a datagram's report changes under the fill loan.
 pub struct ReportColumns<'a, T: Choices> {
     /// The connection IDs the datagram's destination ID was drawn from.
-    pub ids: &'a mut ConnectionIdsOf<T>,
+    pub ids: &'a mut PathDestinationConnectionIdsOf<T>,
     /// The link path's reset-token registrar.
     pub registrar: &'a mut LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>,
     /// The probe PINGs the datagram answered.

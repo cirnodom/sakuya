@@ -37,10 +37,11 @@ use crate::{
 };
 
 use super::{
-    AddressValidation, AdmittedLinkPath, ConnectionId, ConnectionIdsOf, ConnectionMigrationOf,
+    AddressValidation, AdmittedLinkPath, ConnectionId, ConnectionMigrationOf,
     DisableActiveMigration, Gathered, InstantOf, LinkFacts, LinkIdOf, LinkPathMigrationOf,
     LinkPathRole, LocalConnectionIdUsedByPeer, LocalOf, LocalTransportParameters, Lookup,
-    MigrationPolicy, MigrationPolicyOf, PeerOf, SettlingContext, admit_path,
+    MigrationPolicy, MigrationPolicyOf, PathDestinationConnectionIdsOf, PeerOf, SettlingContext,
+    admit_path,
 };
 
 /// A path entry's migration state, on its send side.
@@ -181,7 +182,7 @@ impl<T: Choices> MigrationPath<'_, T> {
 /// The logical path's admission fields. Paths are in child storage order.
 pub struct AdmitLinkPath<'a, T: Choices> {
     pub paths: Vec<MigrationPath<'a, T>>,
-    pub ids: &'a ConnectionIdsOf<T>,
+    pub ids: &'a PathDestinationConnectionIdsOf<T>,
     pub parameters: &'a LocalTransportParameters<Part>,
     pub migration: &'a mut ConnectionMigrationOf<T>,
 }

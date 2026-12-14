@@ -6,7 +6,7 @@ use sakuya_connection::{
     composition::__private::nitori_driver::driver::ViewField,
     kind::{Connection, LogicalPath},
     v1::{
-        confirmation::HandshakeConfirmation, connection_ids::PathLocalIdsOf,
+        confirmation::HandshakeConfirmation, connection_ids::PathLocalConnectionIdsOf,
         driver_declarations::KeyAddress,
     },
 };
@@ -85,8 +85,8 @@ macro_rules! assert_registered {
         for path in [PathId::ZERO, extra, probe::CARRIER] {
             driver
                 .operate(&Path::at(path), |view| {
-                    let local =
-                        ViewField::<PathLocalIdsOf<$choices>>::field(&view).local_strategy();
+                    let local = ViewField::<PathLocalConnectionIdsOf<$choices>>::field(&view)
+                        .local_strategy();
                     assert_eq!(local.issuance_error(), None);
                     assert_eq!(local.next_sequence_number(), Some(VarInt::from_u32(2)));
                     for (sequence, id) in local.active() {
@@ -125,7 +125,7 @@ macro_rules! assert_disclosed_on_path_zero {
             kind::SendSide,
             role::LinkPathRole,
             v1::{
-                connection_ids::{ConnectionIdsOf, ResetTokenRegistrarOf},
+                connection_ids::{PathDestinationConnectionIdsOf, ResetTokenRegistrarOf},
                 driver_declarations::PathSendJournalsOf,
                 spaces::PacketNumbers,
             },
@@ -141,8 +141,8 @@ macro_rules! assert_disclosed_on_path_zero {
             $from
                 .borrow_mut()
                 .operate(&FromPath::at(path), |view| {
-                    let local =
-                        ViewField::<PathLocalIdsOf<$from_choices>>::field(&view).local_strategy();
+                    let local = ViewField::<PathLocalConnectionIdsOf<$from_choices>>::field(&view)
+                        .local_strategy();
                     let ids: Vec<_> = local
                         .active()
                         .map(|(sequence, id)| (sequence, id.get()))
@@ -174,7 +174,8 @@ macro_rules! assert_disclosed_on_path_zero {
             let mut known: Vec<_> = $to
                 .borrow_mut()
                 .operate(&ToSide::at(path), |view| {
-                    let ids = ViewField::<ConnectionIdsOf<$to_choices>>::field(&view);
+                    let ids =
+                        ViewField::<PathDestinationConnectionIdsOf<$to_choices>>::field(&view);
                     DestinationConnectionIdStrategy::<
                         LinkIdOf<$to_choices>,
                         InstantOf<$to_choices>,

@@ -58,9 +58,9 @@ use sakuya_connection::{
     send_strategy::DriverContent,
     share::LogicalPathKeys,
     v1::{
-        Choices, DestinationConnectionIdsOf, LocalConnectionIdsOf,
+        Choices, DestinationConnectionIdStrategyOf, LocalConnectionIdStrategyOf,
         confirmation::HandshakeConfirmation,
-        connection_ids::ConnectionIdsOf,
+        connection_ids::PathDestinationConnectionIdsOf,
         feedback::AckSummary,
         send::{
             GatherPaths, OtherPaths, PathAckState, PathReading, RetireConnectionIdIntent,
@@ -96,8 +96,8 @@ pub(super) fn gather_targets<T, P, J, Idx>(
     T: Choices,
     P: LogicalPathKeys<Key = PathId>,
     J: Alternative<Intents, Idx>,
-    LocalConnectionIdsOf<T>: PendingNewConnectionIds,
-    DestinationConnectionIdsOf<T>: PendingRetireConnectionIds,
+    LocalConnectionIdStrategyOf<T>: PendingNewConnectionIds,
+    DestinationConnectionIdStrategyOf<T>: PendingRetireConnectionIds,
 {
     paths.each_other(|&path, other| {
         let active = other.has_active_link_path();
@@ -129,8 +129,8 @@ pub(super) fn gather_own<T, P, J, Idx>(
     T: Choices,
     P: LogicalPathKeys<Key = PathId>,
     J: Alternative<Intents, Idx> + Alternative<SendIntents, BasePartIndex>,
-    LocalConnectionIdsOf<T>: PendingNewConnectionIds,
-    DestinationConnectionIdsOf<T>: PendingRetireConnectionIds,
+    LocalConnectionIdStrategyOf<T>: PendingNewConnectionIds,
+    DestinationConnectionIdStrategyOf<T>: PendingRetireConnectionIds,
 {
     withdraw_application_ack_and_id_intents::<J, BasePartIndex>(out);
     let path = *paths.own_key;
@@ -150,8 +150,8 @@ fn gather_path<T, J, Idx>(
 ) where
     T: Choices,
     J: Alternative<Intents, Idx>,
-    LocalConnectionIdsOf<T>: PendingNewConnectionIds,
-    DestinationConnectionIdsOf<T>: PendingRetireConnectionIds,
+    LocalConnectionIdStrategyOf<T>: PendingNewConnectionIds,
+    DestinationConnectionIdStrategyOf<T>: PendingRetireConnectionIds,
 {
     if !table.peer_allows(path) {
         return;
@@ -275,7 +275,7 @@ pub(super) fn write_new_id<T, P, W, Position, Idx>(
 where
     T: Choices,
     P: LogicalPathKeys<Key = PathId>,
-    LocalConnectionIdsOf<T>: PendingNewConnectionIds,
+    LocalConnectionIdStrategyOf<T>: PendingNewConnectionIds,
     W: PacketWriting,
     Position: PacketPosition,
     SummaryOf<W>: InjectSummary<PathSummary<NewConnectionIdSummary>, Idx>,
@@ -310,7 +310,7 @@ pub(super) fn write_retire_id<T, P, W, Position, Idx>(
 where
     T: Choices,
     P: LogicalPathKeys<Key = PathId>,
-    DestinationConnectionIdsOf<T>: PendingRetireConnectionIds,
+    DestinationConnectionIdStrategyOf<T>: PendingRetireConnectionIds,
     W: PacketWriting,
     Position: PacketPosition,
     SummaryOf<W>: InjectSummary<PathSummary<RetireConnectionIdSummary>, Idx>,
@@ -458,7 +458,7 @@ where
 {
     type Needs = List![
         Under<A, Ref<LinkPathRole<InstantOf<T>>>>,
-        Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
+        Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
         At<HandshakeConfirmation, Defer<PathControlPending>>,
     ];
 

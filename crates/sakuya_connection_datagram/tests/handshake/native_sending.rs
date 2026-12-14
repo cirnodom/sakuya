@@ -459,7 +459,7 @@ fn crypto_output_change_keeps_a_pending_datagram() {
         .operate(
             &kind::SendSide::<ServerChoices, Parts>::at(SoleLogicalPath),
             |view| {
-                let ids = ViewField::<ConnectionIdsOf<Choices>>::into_field(view);
+                let ids = ViewField::<PathDestinationConnectionIdsOf<Choices>>::into_field(view);
                 set_peer_connection_id(ids.destination_mut());
             },
         )

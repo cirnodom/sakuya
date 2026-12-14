@@ -68,8 +68,9 @@ use crate::{
         },
         confirmation::HandshakeConfirmation,
         connection_ids::{
-            ConnectionIdsOf, InitialDestinationConnectionIds, LocalConnectionIdUsedByPeer,
-            PeerHandshakeConnectionId, reset_token_driver::PathResetSignal,
+            InitialDestinationConnectionIds, LocalConnectionIdUsedByPeer,
+            PathDestinationConnectionIdsOf, PeerHandshakeConnectionId,
+            reset_token_driver::PathResetSignal,
         },
         crypto::send::CryptoSender,
         driver_declarations::{
@@ -247,7 +248,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         ]>];
         retire_early => [Cap<ReceiveEarlyRetirement<T, P, Early>>];
         learn_peer => [List![
-            Mut<PeerHandshakeConnectionId>, Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
+            Mut<PeerHandshakeConnectionId>, Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>,
         ]];
         destinations_changed => [Defer<DestinationConnectionIdsChanged>];
         address_arrival => [EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, Mut<LinkPathMigrationOf<T>>>];
@@ -292,7 +293,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         migration => [Cap<V1ReceiveMigration<T, P, Tokens>>];
         admission => [List![
             nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-            Under<PathEntryKey<P>, List![Ref<ConnectionIdsOf<T>>, Mut<ConnectionMigrationOf<T>>]>,
+            Under<PathEntryKey<P>, List![Ref<PathDestinationConnectionIdsOf<T>>, Mut<ConnectionMigrationOf<T>>]>,
             Ref<LocalTransportParameters<Part>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
@@ -313,7 +314,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         retry_install => [List![
             Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
             Mut<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
-            Mut<InitialDestinationConnectionIds>, Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
+            Mut<InitialDestinationConnectionIds>, Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>,
         ]];
         retry_recovery => [Cap<ReceiveRetryRecovery<T, P>>];
         initial_installed => [At<HandshakeConfirmation, Fire<KeysInstalled<Initial>>>];

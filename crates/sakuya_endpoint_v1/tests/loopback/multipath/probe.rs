@@ -143,7 +143,8 @@ fn destination(server: &RefCell<ServerDriver>, path: PathId, seq: u64) -> Destin
     let id = server
         .borrow_mut()
         .operate(&ServerPath::at(path), |view| {
-            let local = ViewField::<PathLocalIdsOf<ServerChoices>>::field(&view).local_strategy();
+            let local =
+                ViewField::<PathLocalConnectionIdsOf<ServerChoices>>::field(&view).local_strategy();
             assert!(local.is_registered(seq));
             local
                 .active()
@@ -263,7 +264,8 @@ fn client_id(client: &RefCell<ClientDriver>, path: PathId, sequence: u64) -> Non
     client
         .borrow_mut()
         .operate(&ClientPath::at(path), |view| {
-            let local = ViewField::<PathLocalIdsOf<ClientChoices>>::field(&view).local_strategy();
+            let local =
+                ViewField::<PathLocalConnectionIdsOf<ClientChoices>>::field(&view).local_strategy();
             assert!(local.is_registered(sequence));
             assert!(
                 local.peek_pending(sequence).is_none(),

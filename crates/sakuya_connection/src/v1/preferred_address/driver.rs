@@ -35,7 +35,7 @@ use crate::{
         close::CloseReasonRecord,
         common_choices::CommonSide,
         confirmation::HandshakeConfirmation,
-        connection_ids::ConnectionIdsOf,
+        connection_ids::PathDestinationConnectionIdsOf,
         events::{ConnectionEventSink, ConnectionEvents},
         key_phase::KeyPhaseNumbers,
         link::LinkClone,
@@ -207,7 +207,7 @@ macro_rules! preferred_address_needs {
 preferred_address_needs! { [
         Mut<PreferredAddressMigration<LinkIdOf<T>>>,
         // The send side, a sibling of the logical path, holds both.
-        Under<PathEntryKey<P>, List![Mut<ConnectionMigrationOf<T>>, Ref<ConnectionIdsOf<T>>]>,
+        Under<PathEntryKey<P>, List![Mut<ConnectionMigrationOf<T>>, Ref<PathDestinationConnectionIdsOf<T>>]>,
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
         Ref<HandshakeConfirmation>,
         Ref<PeerTransportParameters<TransportParameterSlots<P>>>,

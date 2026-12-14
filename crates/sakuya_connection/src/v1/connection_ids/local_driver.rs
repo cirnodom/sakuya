@@ -38,7 +38,8 @@ use crate::{
 };
 
 use super::{
-    LocalConnectionIdIssuer, LocalConnectionIdRegistrationOf, PathLocalIdsOf, PeerLimitTold,
+    LocalConnectionIdIssuer, LocalConnectionIdRegistrationOf, PathLocalConnectionIdsOf,
+    PeerLimitTold,
     delivery::{Destination, PathDelivery},
     timer::ConnectionIdDeadlinesChanged,
 };
@@ -49,7 +50,7 @@ type ActiveConnectionIdLimitSlot<P> =
 type Update<T, P> = SequentialNeeds<
     List![
         List![
-            Mut<PathLocalIdsOf<T>>,
+            Mut<PathLocalConnectionIdsOf<T>>,
             Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
             Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
             Ref<HandshakeConfirmation>,
@@ -92,11 +93,11 @@ where
         PathEntryKey<P>,
         EachChild<
             PathEntryKey<P>,
-            PathLocalIdsOf<T>,
+            PathLocalConnectionIdsOf<T>,
             SequentialNeeds<
                 List![
                     List![
-                        Mut<PathLocalIdsOf<T>>,
+                        Mut<PathLocalConnectionIdsOf<T>>,
                         Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
                         Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
                         Ref<HandshakeConfirmation>,
@@ -144,7 +145,7 @@ where
                         VersionOf<P>,
                     >,
                 >,
-                Mut<PathLocalIdsOf<T>>,
+                Mut<PathLocalConnectionIdsOf<T>>,
                 Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
                 Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
                 Ref<HandshakeConfirmation>,
@@ -195,7 +196,7 @@ where
 }
 
 fn apply_inputs<T, P>(
-    ids: &mut PathLocalIdsOf<T>,
+    ids: &mut PathLocalConnectionIdsOf<T>,
     issuer: &mut LocalConnectionIdIssuer<T::ConnectionIdIssuer>,
     peer: &PeerTransportParameters<TransportParameterSlots<P>>,
     confirmed: HandshakeConfirmation,

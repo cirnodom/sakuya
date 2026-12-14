@@ -35,11 +35,11 @@ use crate::{
 };
 
 use super::{
-    ConnectionIdFactoryOf, ConnectionIdFactoryState, ConnectionIdFactoryStateOf, ConnectionIds,
-    ConnectionIdsOf, FirstLocalConnectionId, InitialDestinationConnectionIds,
-    LocalConnectionIdIssuer, LocalTransportParameters, PathLocalIds, PathLocalIdsOf,
-    PeerHandshakeConnectionId, ResetTokenRegistrarOf, initial_local_ids, initial_peer_ids,
-    path_handshake_connection_id,
+    ConnectionIdFactoryOf, ConnectionIdFactoryState, ConnectionIdFactoryStateOf,
+    FirstLocalConnectionId, InitialDestinationConnectionIds, LocalConnectionIdIssuer,
+    LocalTransportParameters, PathDestinationConnectionIds, PathDestinationConnectionIdsOf,
+    PathLocalConnectionIds, PathLocalConnectionIdsOf, PeerHandshakeConnectionId,
+    ResetTokenRegistrarOf, initial_local_ids, initial_peer_ids, path_handshake_connection_id,
 };
 
 pub(super) fn active_limit(parameters: &LocalTransportParameters<Part>) -> ActiveConnectionIdLimit {
@@ -84,9 +84,9 @@ mod number {
     #[derive(Numbered)]
     pub struct ConnectionIdFactoryState;
     #[derive(Numbered)]
-    pub struct ConnectionIds;
+    pub struct PathDestinationConnectionIds;
     #[derive(Numbered)]
-    pub struct PathLocalIds;
+    pub struct PathLocalConnectionIds;
 }
 
 impl<C: ConnectionIdIssuer> Numbered for LocalConnectionIdIssuer<C> {
@@ -95,11 +95,11 @@ impl<C: ConnectionIdIssuer> Numbered for LocalConnectionIdIssuer<C> {
 impl<F, K, D> Numbered for ConnectionIdFactoryState<F, K, D> {
     type Number = <number::ConnectionIdFactoryState as Numbered>::Number;
 }
-impl<Lo, Target> Numbered for PathLocalIds<Lo, Target> {
-    type Number = <number::PathLocalIds as Numbered>::Number;
+impl<Lo, Target> Numbered for PathLocalConnectionIds<Lo, Target> {
+    type Number = <number::PathLocalConnectionIds as Numbered>::Number;
 }
-impl<D> Numbered for ConnectionIds<D> {
-    type Number = <number::ConnectionIds as Numbered>::Number;
+impl<D> Numbered for PathDestinationConnectionIds<D> {
+    type Number = <number::PathDestinationConnectionIds as Numbered>::Number;
 }
 
 #[nitori_driver::export_needs(export)]
@@ -317,7 +317,7 @@ where
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout>
     nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::SendSide<T, P>>
-    for ConnectionIdsOf<T>
+    for PathDestinationConnectionIdsOf<T>
 where
     T: Choices,
     P: LogicalPathKeys + ProtocolList + 'static,
@@ -350,7 +350,7 @@ where
             )
         });
         if *key != P::initial_key() {
-            return ConnectionIds {
+            return PathDestinationConnectionIds {
                 local: local.id(),
                 destination,
                 handshake_known: false,
@@ -367,7 +367,7 @@ where
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::SendSide<T, P>>
-    for ConnectionIdsOf<T>
+    for PathDestinationConnectionIdsOf<T>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
@@ -380,7 +380,7 @@ where
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout>
     nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
-    for PathLocalIdsOf<T>
+    for PathLocalConnectionIdsOf<T>
 where
     T: Choices,
     P: LogicalPathKeys + ProtocolList + 'static,
@@ -415,7 +415,7 @@ where
                 InstantOf<T>,
                 super::LocalConnectionIdRegistrationOf<T>,
             >::create_local(&mut factory.factory, LocalConnectionIdStart::Additional);
-        PathLocalIds {
+        PathLocalConnectionIds {
             delivery: super::delivery::Destination::AwaitingReceiver,
             local_strategy,
             peer_limit_told: super::PeerLimitTold::NotYet,
@@ -426,7 +426,7 @@ where
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
-    for PathLocalIdsOf<T>
+    for PathLocalConnectionIdsOf<T>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,

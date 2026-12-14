@@ -13,7 +13,9 @@ use crate::{
         Choices, OwnZeroRttKeysOf, Part,
         aead_usage::{AeadLimitReachedError, AeadUsage},
         common_choices::CommonSide,
-        connection_ids::{ConnectionIdsOf, PeerHandshakeConnectionId, ResetTokenRegistrarOf},
+        connection_ids::{
+            PathDestinationConnectionIdsOf, PeerHandshakeConnectionId, ResetTokenRegistrarOf,
+        },
         key_phase::KeyPhaseNumbers,
         keys::{HandshakeKeys, InitialKeySlot, OneRttKeys, OneRttProtection},
         spaces::receive_journals_driver::PathReceiveJournals,
@@ -145,8 +147,10 @@ where
 }
 
 /// The peer's handshake CID and the logical path's destination strategy.
-pub type NotePeerConnectionId<T> =
-    ::nitori_driver::nitori_hetero::List![Mut<PeerHandshakeConnectionId>, Mut<ConnectionIdsOf<T>>];
+pub type NotePeerConnectionId<T> = ::nitori_driver::nitori_hetero::List![
+    Mut<PeerHandshakeConnectionId>,
+    Mut<PathDestinationConnectionIdsOf<T>>
+];
 
 /// Use the Source Connection ID of the first Initial packet that opens
 /// as the peer's handshake connection ID. Returns whether the destination ID changed.

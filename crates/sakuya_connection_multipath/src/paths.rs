@@ -36,13 +36,13 @@ use crate::error::ConnectionError;
 
 /// The connection's ID factory chooses how far to prepare additional
 /// paths. This capability is required only for multipath compositions.
-pub trait MultipathConnectionIdsFactory: ConnectionIdFactory {
+pub trait MultipathConnectionIdFactory: ConnectionIdFactory {
     /// The highest ID to prepare after a handshake or limit change.
     /// The connection enforces both advertised limits.
     fn prepare_up_to(&mut self, peer_max: PathId, local_max: PathId, confirmed: bool) -> PathId;
 }
 
-impl MultipathConnectionIdsFactory for SequenceMapConnectionIdFactory {
+impl MultipathConnectionIdFactory for SequenceMapConnectionIdFactory {
     fn prepare_up_to(&mut self, peer_max: PathId, local_max: PathId, confirmed: bool) -> PathId {
         if confirmed {
             peer_max.min(local_max)
@@ -383,7 +383,7 @@ impl<P: PathLimitPolicy> Paths<P> {
     pub fn preparation_limit(
         &self,
         confirmation: HandshakeConfirmation,
-        factory: &mut impl MultipathConnectionIdsFactory,
+        factory: &mut impl MultipathConnectionIdFactory,
     ) -> PathId {
         let confirmed = confirmation == HandshakeConfirmation::Confirmed;
         let requested = factory.prepare_up_to(self.peer, self.local, confirmed);

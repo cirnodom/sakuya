@@ -58,7 +58,7 @@ use super::{
     Choices, Side, component_events::DestinationConnectionIdsChanged,
     parameters::LocalTransportParameters, stateless_reset::StatelessResetSignal,
 };
-use crate::v1::{DestinationConnectionIdsOf, LocalConnectionIdsOf};
+use crate::v1::{DestinationConnectionIdStrategyOf, LocalConnectionIdStrategyOf};
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     component_event::Happened,
@@ -112,7 +112,7 @@ impl<F, K, D> ConnectionIdFactoryState<F, K, D> {
 pub type ConnectionIdFactoryStateOf<T, P> = ConnectionIdFactoryState<
     ConnectionIdFactoryOf<T>,
     crate::share::PathKey<P>,
-    DestinationConnectionIdsOf<T>,
+    DestinationConnectionIdStrategyOf<T>,
 >;
 
 /// The first of this side's connection IDs, as the connection was made
@@ -394,7 +394,7 @@ impl<R> fmt::Debug for ConnectionResetTokenRegistry<R> {
 
 /// The peer strategy on a path entry's send side. The local long-header source ID
 /// is the fixed handshake ID, independent of the path's issuance on 1-RTT.
-pub struct ConnectionIds<D> {
+pub struct PathDestinationConnectionIds<D> {
     local: ConnectionId,
     destination: D,
     handshake_known: bool,
@@ -404,7 +404,7 @@ pub struct ConnectionIds<D> {
 
 /// Local issuance exists only while the logical path exists. Pre-reserving
 /// a peer ID does not construct this state or allocate a receive area.
-pub struct PathLocalIds<Lo, Target> {
+pub struct PathLocalConnectionIds<Lo, Target> {
     delivery: delivery::Destination<Target>,
     local_strategy: Lo,
     peer_limit_told: PeerLimitTold,
@@ -424,9 +424,9 @@ enum PeerLimitTold {
     Known,
 }
 
-impl<D> fmt::Debug for ConnectionIds<D> {
+impl<D> fmt::Debug for PathDestinationConnectionIds<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ConnectionIds")
+        f.debug_struct("PathDestinationConnectionIds")
             .field("local", &self.local)
             .field("handshake_known", &self.handshake_known)
             .field("ending", &self.ending)
@@ -434,7 +434,7 @@ impl<D> fmt::Debug for ConnectionIds<D> {
     }
 }
 
-impl<D> ConnectionIds<D> {
+impl<D> PathDestinationConnectionIds<D> {
     /// This side's connection ID: the Source Connection ID of the long
     /// headers it sends.
     pub fn local(&self) -> ConnectionId {
@@ -491,7 +491,7 @@ impl<D> ConnectionIds<D> {
     }
 }
 
-impl<Lo, Target> PathLocalIds<Lo, Target> {
+impl<Lo, Target> PathLocalConnectionIds<Lo, Target> {
     /// The local connection ID strategy.
     pub fn local_strategy(&self) -> &Lo {
         &self.local_strategy
@@ -505,17 +505,20 @@ impl<Lo, Target> PathLocalIds<Lo, Target> {
 }
 
 /// Destination IDs and handshake facts for one path entry.
-pub type ConnectionIdsOf<T> = ConnectionIds<DestinationConnectionIdsOf<T>>;
+pub type PathDestinationConnectionIdsOf<T> =
+    PathDestinationConnectionIds<DestinationConnectionIdStrategyOf<T>>;
 
 /// The local issuance state of a prepared logical path.
-pub type PathLocalIdsOf<T> =
-    PathLocalIds<LocalConnectionIdsOf<T>, <T as super::MakerChoices>::PathDelivery>;
+pub type PathLocalConnectionIdsOf<T> = PathLocalConnectionIds<
+    LocalConnectionIdStrategyOf<T>,
+    <T as super::MakerChoices>::PathDelivery,
+>;
 
 fn initial_local_ids<T: Choices>(
     factory: &mut ConnectionIdFactoryOf<T>,
     first_local: FirstLocalConnectionId,
     issuer: &mut LocalConnectionIdIssuer<T::ConnectionIdIssuer>,
-) -> PathLocalIdsOf<T> {
+) -> PathLocalConnectionIdsOf<T> {
     let first_issued = match (first_local, issuer.take_first_registration()) {
         (FirstLocalConnectionId::Issued { id, reset_token }, Some(registration)) => {
             Some(IssuedConnectionId {
@@ -540,7 +543,7 @@ fn initial_local_ids<T: Choices>(
         InstantOf<T>,
         LocalConnectionIdRegistrationOf<T>,
     >::create_local(factory, start);
-    PathLocalIds {
+    PathLocalConnectionIds {
         delivery: delivery::Destination::Initial,
         local_strategy,
         peer_limit_told: PeerLimitTold::NotYet,
@@ -549,17 +552,17 @@ fn initial_local_ids<T: Choices>(
 }
 
 fn initial_peer_ids<T: Choices>(
-    mut destination: DestinationConnectionIdsOf<T>,
+    mut destination: DestinationConnectionIdStrategyOf<T>,
     local: ConnectionId,
     made_with: ConnectionId,
-) -> ConnectionIdsOf<T> {
+) -> PathDestinationConnectionIdsOf<T> {
     if let Some(id) = <T::Side as Side>::initial_destination_connection_id(made_with) {
         DestinationConnectionIdStrategy::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>::on_handshake_connection_id(
             &mut destination,
             id,
         );
     }
-    ConnectionIds {
+    PathDestinationConnectionIds {
         local,
         destination,
         handshake_known: false,
@@ -568,7 +571,7 @@ fn initial_peer_ids<T: Choices>(
 }
 
 fn path_handshake_connection_id<T: Choices>(
-    ids: &mut ConnectionIdsOf<T>,
+    ids: &mut PathDestinationConnectionIdsOf<T>,
     peer: &mut PeerHandshakeConnectionId,
     id: ConnectionId,
 ) {

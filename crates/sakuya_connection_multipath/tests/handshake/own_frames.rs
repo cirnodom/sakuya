@@ -98,13 +98,13 @@ fn forms_from(from: usize) -> Vec<Forms> {
 
 // The next sequence number path zero's local strategy issues.
 fn next_local_sequence(links: &TwoLinks) -> VarInt {
-    use sakuya_connection::v1::connection_ids::PathLocalIdsOf;
+    use sakuya_connection::v1::connection_ids::PathLocalConnectionIdsOf;
 
     links
         .client
         .borrow_mut()
         .operate(&Path::at(PathId::ZERO), |view| {
-            ViewField::<PathLocalIdsOf<ClientChoices>>::field(&view)
+            ViewField::<PathLocalConnectionIdsOf<ClientChoices>>::field(&view)
                 .local_strategy()
                 .next_sequence_number()
                 .unwrap()

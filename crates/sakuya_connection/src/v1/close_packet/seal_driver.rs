@@ -31,7 +31,9 @@ use crate::{
         close::{CloseReasonRecord, ImmediateClosePolicy, LocalCloseCause, TransportClose},
         common_choices::{CommonSide, V1Choices},
         confirmation::HandshakeConfirmation,
-        connection_ids::{ConnectionIdsOf, LinkPathResetTokenRegistrar, ResetTokenRegistrarOf},
+        connection_ids::{
+            LinkPathResetTokenRegistrar, PathDestinationConnectionIdsOf, ResetTokenRegistrarOf,
+        },
         events::{ConnectionEventSink, ConnectionEvents, PacketEvents},
         keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore, OneRttKeys, OneRttProtection},
         link::{LinkClone, LinkFacts},
@@ -54,7 +56,7 @@ pub struct CloseSealFacts<'a, T: Choices, P: ConnectionErrorsOf> {
     pub role: &'a LinkPathRole<InstantOf<T>>,
     pub record: &'a CloseReasonRecord<CloseCauseOf<T, P>>,
     pub link: LinkIdOf<T>,
-    pub ids: Option<&'a ConnectionIdsOf<T>>,
+    pub ids: Option<&'a PathDestinationConnectionIdsOf<T>>,
     pub peer: &'a RecoveryPeerLimits,
     pub packets: Vec<&'a ClosePacket>,
     pub entry: &'a LinkClone<T::Link>,
@@ -90,7 +92,7 @@ pub type CloseSealState<T, P> = ::nitori_driver::nitori_hetero::List![
 pub struct CloseSealStore<'a, T: Choices> {
     pub packet: &'a mut ClosePacket,
     /// Absent once the path is abandoned.
-    pub ids: Option<&'a mut ConnectionIdsOf<T>>,
+    pub ids: Option<&'a mut PathDestinationConnectionIdsOf<T>>,
     pub registrar: &'a mut LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>,
 }
 /// Short loans and notifications used while preparing a closing path.

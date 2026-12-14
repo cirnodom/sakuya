@@ -579,7 +579,7 @@ fn the_running_factory_sees_only_advertised_limits_and_cannot_exceed_them() {
             }
         }
     }
-    impl MultipathConnectionIdsFactory for Select {
+    impl MultipathConnectionIdFactory for Select {
         fn prepare_up_to(&mut self, peer: PathId, local: PathId, confirmed: bool) -> PathId {
             self.calls.push((peer, local, confirmed));
             PathId::new(self.limit)

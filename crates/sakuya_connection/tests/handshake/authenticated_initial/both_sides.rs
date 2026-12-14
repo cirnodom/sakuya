@@ -177,7 +177,7 @@ macro_rules! learn_initial {
             .operate(&side, |view: $views::SendSideView<'_>| {
                 note_peer_connection_id::<$choices, EmptyPos, sakuya_wire_v1::header::V1>(
                     view.into_fields::<nitori_hetero::List![
-                        decl::PeerHandshakeConnectionId, decl::ConnectionIdsOf<$choices>,
+                        decl::PeerHandshakeConnectionId, decl::PathDestinationConnectionIdsOf<$choices>,
                     ]>(),
                     &opened,
                 )

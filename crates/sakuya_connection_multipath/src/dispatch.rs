@@ -20,12 +20,12 @@ use sakuya_connection::{
     share::{LinkPathIdentifierOf, LogicalPathKeys},
     start::PartStarts,
     v1::{
-        Choices, LocalConnectionIdsOf,
+        Choices, LocalConnectionIdStrategyOf,
         close::roles_driver::close_rtt_estimate,
         confirmation::HandshakeConfirmation,
         connection_ids::{
-            ConnectionIdFactoryOf, ConnectionIdFactoryStateOf, ConnectionIdsOf,
-            LocalConnectionIdRegistrationOf,
+            ConnectionIdFactoryOf, ConnectionIdFactoryStateOf, LocalConnectionIdRegistrationOf,
+            PathDestinationConnectionIdsOf,
             receive_driver::{PendingPeerIds, retirement_pto},
         },
         dispatch::frames_driver::ReceiveAck,
@@ -53,7 +53,7 @@ use crate::{
     blocked::MultipathLocalConnectionIdStrategy,
     error::ConnectionError,
     feedback::member_key,
-    paths::{MultipathConnectionIdsFactory, PathAdmissions, PeerAbandonAction},
+    paths::{MultipathConnectionIdFactory, PathAdmissions, PeerAbandonAction},
     preparation::PathTableOf,
     receiving::{ReceivePathAck, ReceivePathLocalIds, ReceivePathNewConnectionId},
     sending::PathControlPending,
@@ -124,7 +124,7 @@ where
                 ]>>,
             ]>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
-            Under<HandshakeConfirmation, Mut<ConnectionIdsOf<T>>>,
+            Under<HandshakeConfirmation, Mut<PathDestinationConnectionIdsOf<T>>>,
         ],
     >;
 }
@@ -144,8 +144,9 @@ where
         + 'static,
     P::ConnectionErrors: Alternative<ConnectionError, <P as ConnectionErrorPosition<Part>>::Index>,
     A: ReceiveAck<T, P>,
-    ConnectionIdFactoryOf<T>: MultipathConnectionIdsFactory,
-    LocalConnectionIdsOf<T>: MultipathLocalConnectionIdStrategy<LocalConnectionIdRegistrationOf<T>>,
+    ConnectionIdFactoryOf<T>: MultipathConnectionIdFactory,
+    LocalConnectionIdStrategyOf<T>:
+        MultipathLocalConnectionIdStrategy<LocalConnectionIdRegistrationOf<T>>,
     MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
 {
     fn dispatch_run<I: Pos>(

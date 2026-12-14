@@ -5,12 +5,14 @@ use super::*;
 
 fn local_state(pair: &mut Connected, path: PathId) -> (VarInt, Option<Duration>) {
     use sakuya_connection::{
-        connection_id::local::LocalConnectionIdStrategy, v1::connection_ids::PathLocalIdsOf,
+        connection_id::local::LocalConnectionIdStrategy,
+        v1::connection_ids::PathLocalConnectionIdsOf,
     };
 
     pair.client
         .operate(&Path::at(path), |view| {
-            let local = ViewField::<PathLocalIdsOf<ClientChoices>>::field(&view).local_strategy();
+            let local =
+                ViewField::<PathLocalConnectionIdsOf<ClientChoices>>::field(&view).local_strategy();
             (
                 local.next_sequence_number().unwrap(),
                 LocalConnectionIdStrategy::<TestLinkId, Duration, ()>::next_deadline(local),

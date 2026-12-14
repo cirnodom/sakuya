@@ -1,6 +1,6 @@
 //! Version 1's contribution to writing planned frames.
 
-use crate::v1::connection_ids::PathLocalIdsOf;
+use crate::v1::connection_ids::PathLocalConnectionIdsOf;
 use core::{cell::Cell, marker::PhantomData};
 
 use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
@@ -33,7 +33,7 @@ use crate::{
     v1::{
         Choices, CloseCauseOf, Part, SendParametersOf, Side, StreamSetFamilyOf,
         confirmation::HandshakeConfirmation,
-        connection_ids::ConnectionIdsOf,
+        connection_ids::PathDestinationConnectionIdsOf,
         crypto::send::CryptoSender,
         feedback::{AckSummary, CryptoSummary, HandshakeDoneSummary, ProbePingSummary},
         key_phase::KeyPhaseNumbers,
@@ -206,8 +206,8 @@ where
     pub pmtu_probe: &'a mut PendingPmtuProbe,
     pub protection: &'a PacketProtectionBackend<T::Crypto>,
     pub validation: &'a mut PathValidationOf<T>,
-    pub ids: &'a mut ConnectionIdsOf<T>,
-    pub local_ids: &'a mut PathLocalIdsOf<T>,
+    pub ids: &'a mut PathDestinationConnectionIdsOf<T>,
+    pub local_ids: &'a mut PathLocalConnectionIdsOf<T>,
     pub own: &'a mut <T::Side as Side>::Own,
     pub tokens: &'a mut <T::Side as StateSide>::NewTokens,
     /// The columns of the paths other than the filled one.
@@ -363,7 +363,7 @@ where
         Mut<PendingPmtuProbe>,
         Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
         Mut<PathValidationOf<T>>,
-        Mut<ConnectionIdsOf<T>>, Mut<PathLocalIdsOf<T>>,
+        Mut<PathDestinationConnectionIdsOf<T>>, Mut<PathLocalConnectionIdsOf<T>>,
         Mut<O>,
         Mut<N>,
     ];

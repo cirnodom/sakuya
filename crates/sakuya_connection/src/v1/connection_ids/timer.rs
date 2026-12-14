@@ -32,8 +32,8 @@ use crate::{
 };
 
 use super::{
-    ConnectionIdsOf, LocalConnectionIdIssuer, LocalConnectionIdRegistrationOf, PathLocalIdsOf,
-    ResetTokenRegistrarOf,
+    LocalConnectionIdIssuer, LocalConnectionIdRegistrationOf, PathDestinationConnectionIdsOf,
+    PathLocalConnectionIdsOf, ResetTokenRegistrarOf,
 };
 
 /// The earlier of the destination deadline and the local deadline.
@@ -170,20 +170,20 @@ connection_id_timer_branches! {
         Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
         WakerOf<ConnectionIdTimer<InstantOf<T>>>,
         Clock<<T as ConnectionChoices>::Clock>,
-        Mut<ConnectionIdsOf<T>>,
+        Mut<PathDestinationConnectionIdsOf<T>>,
         Mut<LocalConnectionIdIssuer<<T as crate::v1::state_choices::StateMakerChoices>::ConnectionIdIssuer>>,
         // The logical path is a sibling: reach it from the entry.
-        Under<PathEntryKey<P>, Mut<PathLocalIdsOf<T>>>,
+        Under<PathEntryKey<P>, Mut<PathLocalConnectionIdsOf<T>>>,
     ]];
     destination_ids_changed => [Defer<DestinationConnectionIdsChanged>];
-    local_ids_changed => [EachChild<PathEntryKey<P>, PathLocalIdsOf<T>, Fire<LocalConnectionIdsChanged>>];
+    local_ids_changed => [EachChild<PathEntryKey<P>, PathLocalConnectionIdsOf<T>, Fire<LocalConnectionIdsChanged>>];
 }
 
 fn expire_connection_ids<T: Choices<Clock: 'static>>(
     timer: &mut ConnectionIdTimer<InstantOf<T>>,
     list_pat![table, waker, clock]: View<'_, TimerNeeds<T>, EmptyPos>,
-    ids: &mut ConnectionIdsOf<T>,
-    mut child: Option<&mut PathLocalIdsOf<T>>,
+    ids: &mut PathDestinationConnectionIdsOf<T>,
+    mut child: Option<&mut PathLocalConnectionIdsOf<T>>,
     issuer: &mut Issuer<T>,
 ) -> (bool, bool) {
     let Some(armed) = timer.deadline else {
@@ -221,8 +221,8 @@ struct Deadlines<I> {
 }
 
 fn deadlines<T: Choices>(
-    ids: &ConnectionIdsOf<T>,
-    child: Option<&PathLocalIdsOf<T>>,
+    ids: &PathDestinationConnectionIdsOf<T>,
+    child: Option<&PathLocalConnectionIdsOf<T>>,
 ) -> Deadlines<InstantOf<T>> {
     Deadlines {
         destination: DestinationConnectionIdStrategy::<
@@ -243,8 +243,8 @@ fn deadlines<T: Choices>(
 fn update<T: Choices<Clock: 'static>>(
     timer: &mut ConnectionIdTimer<InstantOf<T>>,
     list_pat![table, waker, _]: View<'_, TimerNeeds<T>, EmptyPos>,
-    ids: &ConnectionIdsOf<T>,
-    child: Option<&PathLocalIdsOf<T>>,
+    ids: &PathDestinationConnectionIdsOf<T>,
+    child: Option<&PathLocalConnectionIdsOf<T>>,
 ) {
     let Deadlines { destination, local } = deadlines::<T>(ids, child);
     timer.deadline = destination.into_iter().chain(local).min();
@@ -279,9 +279,9 @@ where
         Under<PathEntryKey<P>, ::nitori_driver::nitori_hetero::List![
             Mut<ConnectionIdTimer<InstantOf<T>>>,
             WakerOf<ConnectionIdTimer<InstantOf<T>>>,
-            Ref<ConnectionIdsOf<T>>,
+            Ref<PathDestinationConnectionIdsOf<T>>,
         ]>,
-        Under<PathEntryKey<P>, Ref<PathLocalIdsOf<T>>>,
+        Under<PathEntryKey<P>, Ref<PathLocalConnectionIdsOf<T>>>,
     ];
 
     fn run<I: Pos>(

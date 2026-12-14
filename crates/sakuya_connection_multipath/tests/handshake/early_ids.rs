@@ -7,7 +7,7 @@ use sakuya_connection::{
     protocol::{OneRttKeyOf, VersionOf},
     v1::{
         close::{LocalCloseCause, TransportClose},
-        connection_ids::ConnectionIdsOf,
+        connection_ids::PathDestinationConnectionIdsOf,
         keys::{OneRttKeys, OneRttProtection},
     },
 };
@@ -50,7 +50,7 @@ fn prepared(pair: &mut Connected) -> bool {
 fn offers(pair: &mut Connected, path: PathId) -> Option<Vec<(u64, ConnectionId)>> {
     pair.client
         .operate(&Side::at(path), |view| {
-            let ids = ViewField::<ConnectionIdsOf<ClientChoices>>::field(&view);
+            let ids = ViewField::<PathDestinationConnectionIdsOf<ClientChoices>>::field(&view);
             DestinationConnectionIdStrategy::<
                 TestLinkId,
                 Duration,

@@ -29,8 +29,8 @@ use crate::{
         common_choices::{CommonSide, V1Choices},
         component_events::RetryReceived,
         connection_ids::{
-            ConnectionIdsOf, InitialDestinationConnectionIds, PeerHandshakeConnectionId,
-            ResetTokenRegistrarOf,
+            InitialDestinationConnectionIds, PathDestinationConnectionIdsOf,
+            PeerHandshakeConnectionId, ResetTokenRegistrarOf,
         },
         keys::{InitialKeySlot, InitialKeyStore, PacketProtectionBackend},
         retry::{RetryDecision, check_retry_for},
@@ -216,7 +216,7 @@ where
 #[doc(hidden)]
 pub fn install_retry<T: Choices, P: ProtocolList, I: Pos>(
     ::nitori_driver::nitori_hetero::list_pat![backend, keys, ids]: View<'_, InstallRetry<T, P>, I>,
-    path_ids: Option<&mut ConnectionIdsOf<T>>,
+    path_ids: Option<&mut PathDestinationConnectionIdsOf<T>>,
     source: sakuya_wire_v1::connection_id::ConnectionId,
 ) where
     VersionOf<P>: VersionProtection<T::Crypto>,

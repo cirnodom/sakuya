@@ -298,7 +298,7 @@ fn offers_of(links: &TwoLinks, path: PathId) -> Option<Vec<(u64, ConnectionId)>>
         .client
         .borrow_mut()
         .operate(&Side::at(path), |view| {
-            let ids = ViewField::<ConnectionIdsOf<ClientChoices>>::field(&view);
+            let ids = ViewField::<PathDestinationConnectionIdsOf<ClientChoices>>::field(&view);
             DestinationConnectionIdStrategy::<
                 TestLinkId,
                 Duration,

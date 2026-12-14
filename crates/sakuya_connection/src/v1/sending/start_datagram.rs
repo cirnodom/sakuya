@@ -8,13 +8,13 @@ use crate::{
     connection_id::datagram::DatagramConnectionId,
     send_strategy::{DatagramLimits, LeadingContent, PacketOverheads, PlannedPacketKind},
     v1::{
-        DestinationConnectionIdsOf, connection_ids::ResetTokenRegistrarOf,
+        DestinationConnectionIdStrategyOf, connection_ids::ResetTokenRegistrarOf,
         state_choices::StateChoices,
     },
 };
 
 type Chosen<T> = DatagramConnectionId<
-    DestinationConnectionIdsOf<T>,
+    DestinationConnectionIdStrategyOf<T>,
     ResetTokenRegistrarOf<T>,
     LinkIdOf<T>,
     InstantOf<T>,
@@ -29,7 +29,7 @@ pub(super) struct DatagramStart<T: StateChoices> {
 }
 
 pub(super) fn choose_datagram_start<T: StateChoices, Id>(
-    destination: &DestinationConnectionIdsOf<T>,
+    destination: &DestinationConnectionIdStrategyOf<T>,
     link: &LinkIdOf<T>,
     limits: DatagramLimits,
     overheads: PacketOverheads,

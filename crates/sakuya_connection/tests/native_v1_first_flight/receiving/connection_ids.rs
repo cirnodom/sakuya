@@ -3,7 +3,7 @@ use sakuya_connection::{
         DestinationConnectionIdStrategy, OfferedConnectionId, local::RetiredByPeerViolationError,
         violation::NewConnectionIdViolationError,
     },
-    v1::connection_ids::ConnectionIdsOf,
+    v1::connection_ids::PathDestinationConnectionIdsOf,
 };
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire::parts::Lookup;
@@ -44,7 +44,7 @@ fn offer(server: &mut Server, link: &TestLinkId) -> Vec<OfferedConnectionId> {
     let side = sakuya_connection::kind::SendSide::<ServerChoices, Parts>::at(SoleLogicalPath);
     server
         .operate(&side, |view| {
-            let ids = ViewField::<ConnectionIdsOf<ServerChoices>>::field(&view);
+            let ids = ViewField::<PathDestinationConnectionIdsOf<ServerChoices>>::field(&view);
             <common::TestDestinationConnectionIds as DestinationConnectionIdStrategy<
                 TestLinkId,
                 Duration,

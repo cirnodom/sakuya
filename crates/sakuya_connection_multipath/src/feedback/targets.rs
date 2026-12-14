@@ -27,7 +27,7 @@ use sakuya_connection::{
     v1::{
         Choices,
         confirmation::HandshakeConfirmation,
-        connection_ids::{ConnectionIdsOf, PathLocalIdsOf},
+        connection_ids::{PathDestinationConnectionIdsOf, PathLocalConnectionIdsOf},
         driver_declarations::{PathAckObligationsOf, PathReceiveJournals, TimerTable},
         feedback::AckSummary,
         key_phase::KeyPhaseNumbers,
@@ -168,13 +168,13 @@ where
         Mut<TargetFeedbackOf<T>>,
         Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
         Under<HandshakeConfirmation, List![
-            Mut<PathLocalIdsOf<T>>,
+            Mut<PathLocalConnectionIdsOf<T>>,
             Mut<PathReceiveJournals<InstantOf<T>>>,
             Mut<PathAckObligationsOf<T>>,
             Mut<KeyPhaseNumbers>,
             WakerOf<PathAckObligationsOf<T>>,
         ]>,
-        Under<HandshakeConfirmation, Mut<ConnectionIdsOf<T>>>,
+        Under<HandshakeConfirmation, Mut<PathDestinationConnectionIdsOf<T>>>,
         Defer<PathControlPending>,
     ];
 

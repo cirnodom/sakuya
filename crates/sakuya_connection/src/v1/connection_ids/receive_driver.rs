@@ -29,16 +29,17 @@ use crate::{
 };
 
 use super::{
-    ConnectionIdFactoryStateOf, ConnectionIdsOf, DestinationConnectionIdStrategy,
-    LocalConnectionIdIssuer, LocalConnectionIdRegistrationOf, LocalConnectionIdStrategy,
-    LocalTransportParameters, NewConnectionId, NewConnectionIdViolationError, PathLocalIdsOf,
-    ResetTokenRegistrarOf, RetiredByPeerViolationError, timer::ConnectionIdDeadlinesChanged,
+    ConnectionIdFactoryStateOf, DestinationConnectionIdStrategy, LocalConnectionIdIssuer,
+    LocalConnectionIdRegistrationOf, LocalConnectionIdStrategy, LocalTransportParameters,
+    NewConnectionId, NewConnectionIdViolationError, PathDestinationConnectionIdsOf,
+    PathLocalConnectionIdsOf, ResetTokenRegistrarOf, RetiredByPeerViolationError,
+    timer::ConnectionIdDeadlinesChanged,
 };
 
 /// Add the peer's connection ID, returning whether the destination changed.
 #[doc(hidden)]
 pub fn receive_new_id<T: Choices>(
-    ids: &mut ConnectionIdsOf<T>,
+    ids: &mut PathDestinationConnectionIdsOf<T>,
     issued: NewConnectionId,
 ) -> Result<bool, NewConnectionIdViolationError> {
     DestinationConnectionIdStrategy::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>::on_new_connection_id(
@@ -50,7 +51,7 @@ pub fn receive_new_id<T: Choices>(
 /// the received packet arrived on another logical path. The strategy is on
 /// the entry's send side.
 type DestinationUpdate<T, P> = List![
-    Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
+    Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>,
     Defer<ConnectionIdDeadlinesChanged>,
     Defer<DestinationConnectionIdsChanged>,
 ];
@@ -99,11 +100,11 @@ where
 
 type LocalUpdate<T, P> = EachChild<
     PathEntryKey<P>,
-    PathLocalIdsOf<T>,
+    PathLocalConnectionIdsOf<T>,
     SequentialNeeds<
         List![
             List![
-                Mut<PathLocalIdsOf<T>>,
+                Mut<PathLocalConnectionIdsOf<T>>,
                 Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
                 Defer<ConnectionIdDeadlinesChanged>,
             ],
@@ -240,7 +241,7 @@ impl<T: Choices, P: LogicalPathKeys + PartStarts<T, P> + 'static> PendingPeerIds
 #[doc(hidden)]
 pub struct LocalIdFields<'a, T: Choices> {
     /// Issuance on the prepared logical path.
-    pub ids: &'a mut PathLocalIdsOf<T>,
+    pub ids: &'a mut PathLocalConnectionIdsOf<T>,
     /// The connection's issuer for replacement IDs.
     pub issuer: &'a mut LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>,
 }
@@ -250,7 +251,7 @@ impl<T: Choices> LocalIdFields<'_, T> {
     pub fn with_issuer<R>(
         self,
         apply: impl FnOnce(
-            &mut super::LocalConnectionIdsOf<T>,
+            &mut super::LocalConnectionIdStrategyOf<T>,
             &mut super::delivery::BoundIssuer<'_, T>,
         ) -> R,
     ) -> Option<R> {

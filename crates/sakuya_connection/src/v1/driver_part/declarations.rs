@@ -342,13 +342,13 @@ nitori_driver::part! { pub
         ],
         kind::PathEntry<T, P>: [PathEntryKey<P>],
         kind::SendSide<T, P>: [
-            ConnectionIdsOf<T>,
+            PathDestinationConnectionIdsOf<T>,
             ConnectionIdTimer<InstantOf<T>>,
             ConnectionMigrationOf<T>,
         ],
         kind::LogicalPath<T, P>: [
             LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver, VersionOf<P>>,
-            PathLocalIdsOf<T>,
+            PathLocalConnectionIdsOf<T>,
             KeyPhaseNumbers,
             PacketNumbers,
             PathReceiveJournals<InstantOf<T>>,

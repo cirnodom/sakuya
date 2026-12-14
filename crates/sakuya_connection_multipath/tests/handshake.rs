@@ -36,7 +36,7 @@ use sakuya_connection_multipath::{
     self as multipath, MultipathChoices, MultipathConnectionArgs,
     blocked::MultipathLocalConnectionIdStrategy,
     paths::{
-        MultipathConnectionIdsFactory, State,
+        MultipathConnectionIdFactory, State,
         budget::{OnePathAtATime, PathBudget},
     },
     preparation::{PathTable, PathTableOf},
@@ -66,7 +66,7 @@ sakuya_connection::composition!(impl for Mine: server ServerChoices, [v1::Part, 
 
 type Parts = List![v1::Part, multipath::Part];
 
-impl MultipathConnectionIdsFactory for common::TestConnectionIdFactory {
+impl MultipathConnectionIdFactory for common::TestConnectionIdFactory {
     fn prepare_up_to(&mut self, peer_max: PathId, local_max: PathId, confirmed: bool) -> PathId {
         if confirmed {
             peer_max.min(local_max)

@@ -13,7 +13,7 @@ use nitori_driver::{
     request::NodeRequest,
 };
 use sakuya_connection::v1::{
-    LocalConnectionIdsOf,
+    LocalConnectionIdStrategyOf,
     connection_ids::{LocalConnectionIdRegistrationOf, receive_driver::update_local_at_entry},
 };
 use sakuya_connection::{
@@ -28,7 +28,8 @@ use sakuya_connection::{
         component_events::{DestinationConnectionIdsChanged, LocalConnectionIdsChanged},
         confirmation::HandshakeConfirmation,
         connection_ids::{
-            ConnectionIdFactoryStateOf, ConnectionIdsOf, LocalConnectionIdIssuer, PathLocalIdsOf,
+            ConnectionIdFactoryStateOf, LocalConnectionIdIssuer, PathDestinationConnectionIdsOf,
+            PathLocalConnectionIdsOf,
             receive_driver::{PendingPeerIds, receive_at_entry, retire_at_entry, retirement_pto},
         },
         dispatch::frames_driver::{ReceiveAck, receive_ack_on_path},
@@ -69,7 +70,7 @@ where
         List![
             Ref<PathTableOf<T>>,
             EachChild<HandshakeConfirmation, PathEntryKey<P>, List![
-                Under<PathEntryKey<P>, Mut<ConnectionIdsOf<T>>>,
+                Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>,
                 Defer<ConnectionIdDeadlinesChanged>,
                 Defer<DestinationConnectionIdsChanged>,
             ]>,
@@ -151,7 +152,7 @@ where
             Ref<PathTableOf<T>>,
             EachChild<HandshakeConfirmation, PathEntryKey<P>, List![
                 Ref<PathEntryKey<P>>,
-                Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
+                Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
             ]>,
             List![
                 Ref<RecoveryThresholds>,
@@ -160,9 +161,9 @@ where
                 Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
             ],
             EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<
-                PathEntryKey<P>, PathLocalIdsOf<T>, SequentialNeeds<List![
+                PathEntryKey<P>, PathLocalConnectionIdsOf<T>, SequentialNeeds<List![
                     List![
-                        Mut<PathLocalIdsOf<T>>,
+                        Mut<PathLocalConnectionIdsOf<T>>,
                         Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
                         Defer<ConnectionIdDeadlinesChanged>,
                     ],
@@ -188,7 +189,7 @@ where
 /// Each entry's key and send side, as the loans below spell them.
 type EntrySides<T, P> = List![
     Ref<PathEntryKey<P>>,
-    Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
+    Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
 ];
 
 // Whether the entry of the path remains without its send side: the peer
@@ -251,7 +252,7 @@ where
     /// not started yet cannot have issued sequence zero.
     pub fn blocked(self, frame: &PathCidsBlockedFrame) -> Result<bool, ConnectionError>
     where
-        LocalConnectionIdsOf<T>:
+        LocalConnectionIdStrategyOf<T>:
             MultipathLocalConnectionIdStrategy<LocalConnectionIdRegistrationOf<T>>,
     {
         let (eligible, next) = self.steps.next(|table| {

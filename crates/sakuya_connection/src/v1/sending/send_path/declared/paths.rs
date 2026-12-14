@@ -21,7 +21,8 @@ use crate::{
         Choices,
         close_packet::ClosePacket,
         connection_ids::{
-            ConnectionIdsOf, LinkPathResetTokenRegistrar, PathLocalIdsOf, ResetTokenRegistrarOf,
+            LinkPathResetTokenRegistrar, PathDestinationConnectionIdsOf, PathLocalConnectionIdsOf,
+            ResetTokenRegistrarOf,
         },
         key_phase::KeyPhaseNumbers,
         path_response::PendingPathResponse,
@@ -53,7 +54,7 @@ pub(super) type FillLinkPath<'a, T, P> = List![
 
 /// One logical path's columns in the fill phase's paths, with its link paths.
 pub(super) type FillLogicalPath<'a, T, P> = List![
-    &'a mut PathLocalIdsOf<T>,
+    &'a mut PathLocalConnectionIdsOf<T>,
     &'a mut PathReceiveJournals<InstantOf<T>>,
     &'a mut PathAckObligationsOf<T>,
     &'a mut KeyPhaseNumbers,
@@ -65,7 +66,8 @@ pub(super) type FillLogicalPath<'a, T, P> = List![
 pub(super) type FillLogicalPaths<'a, T, P> = KeyedView<'a, PathKey<P>, FillLogicalPath<'a, T, P>>;
 
 /// The send sides by path key.
-pub(super) type FillSendSides<'a, T, P> = KeyedView<'a, PathKey<P>, &'a mut ConnectionIdsOf<T>>;
+pub(super) type FillSendSides<'a, T, P> =
+    KeyedView<'a, PathKey<P>, &'a mut PathDestinationConnectionIdsOf<T>>;
 
 /// The recovery of the link path being filled, and the others' as its peers.
 pub(super) type TakenRecoveries<'a, T, P> =
@@ -84,12 +86,12 @@ where
     pub(super) validation: &'s mut PathValidationOf<T>,
     pub(super) close: &'s ClosePacket,
     pub(super) registrar: &'s mut LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>,
-    pub(super) local_ids: &'s mut PathLocalIdsOf<T>,
+    pub(super) local_ids: &'s mut PathLocalConnectionIdsOf<T>,
     pub(super) journals: &'s mut PathReceiveJournals<InstantOf<T>>,
     pub(super) obligations: &'s mut PathAckObligationsOf<T>,
     pub(super) key_phase: &'s mut KeyPhaseNumbers,
     pub(super) ack_waker: ComponentWaker,
-    pub(super) ids: &'s mut ConnectionIdsOf<T>,
+    pub(super) ids: &'s mut PathDestinationConnectionIdsOf<T>,
 }
 
 /// Whether another link path of the logical path `path` than `link` still
@@ -241,8 +243,12 @@ struct Linked<'n, K, V, Next: ?Sized> {
     next: Option<&'n mut Next>,
 }
 
-type LinkedSide<'n, 't, T, P> =
-    Linked<'n, PathKey<P>, &'t mut ConnectionIdsOf<T>, dyn OtherSendSides<T, P> + 'n>;
+type LinkedSide<'n, 't, T, P> = Linked<
+    'n,
+    PathKey<P>,
+    &'t mut PathDestinationConnectionIdsOf<T>,
+    dyn OtherSendSides<T, P> + 'n,
+>;
 
 type LinkedLogical<'n, 't, T, P> =
     Linked<'n, PathKey<P>, FillLogicalPath<'t, T, P>, dyn OtherLogicalPaths<T, P> + 'n>;
@@ -252,16 +258,21 @@ type LinkedLogical<'n, 't, T, P> =
 fn split_sides<'s, 'n, 't, T, P, I, F, R>(
     mut rest: I,
     own: &PathKey<P>,
-    found: Option<&'s mut ConnectionIdsOf<T>>,
+    found: Option<&'s mut PathDestinationConnectionIdsOf<T>>,
     linked: Option<&'n mut (dyn OtherSendSides<T, P> + 'n)>,
     run: F,
 ) -> R
 where
     T: Choices,
     P: LogicalPathKeys,
-    I: Iterator<Item = (&'s PathKey<P>, &'s mut &'t mut ConnectionIdsOf<T>)>,
+    I: Iterator<
+        Item = (
+            &'s PathKey<P>,
+            &'s mut &'t mut PathDestinationConnectionIdsOf<T>,
+        ),
+    >,
     F: for<'c> FnOnce(
-        Option<&'s mut ConnectionIdsOf<T>>,
+        Option<&'s mut PathDestinationConnectionIdsOf<T>>,
         Option<&'c mut (dyn OtherSendSides<T, P> + 'c)>,
     ) -> R,
     't: 's,
@@ -317,7 +328,7 @@ where
 }
 
 impl<T: Choices, P: LogicalPathKeys> OtherSendSides<T, P> for LinkedSide<'_, '_, T, P> {
-    fn find(&mut self, path: &PathKey<P>) -> Option<&mut ConnectionIdsOf<T>>
+    fn find(&mut self, path: &PathKey<P>) -> Option<&mut PathDestinationConnectionIdsOf<T>>
     where
         P: LogicalPathKeys,
     {
@@ -331,7 +342,7 @@ impl<T: Choices, P: LogicalPathKeys> OtherSendSides<T, P> for LinkedSide<'_, '_,
         &mut self,
         first: &PathKey<P>,
         second: &PathKey<P>,
-    ) -> [Option<&mut ConnectionIdsOf<T>>; 2]
+    ) -> [Option<&mut PathDestinationConnectionIdsOf<T>>; 2]
     where
         P: LogicalPathKeys,
     {
@@ -347,7 +358,7 @@ impl<T: Choices, P: LogicalPathKeys> OtherSendSides<T, P> for LinkedSide<'_, '_,
         found
     }
 
-    fn get(&self, path: &PathKey<P>) -> Option<&ConnectionIdsOf<T>>
+    fn get(&self, path: &PathKey<P>) -> Option<&PathDestinationConnectionIdsOf<T>>
     where
         P: LogicalPathKeys,
     {
@@ -357,7 +368,7 @@ impl<T: Choices, P: LogicalPathKeys> OtherSendSides<T, P> for LinkedSide<'_, '_,
         self.next.as_deref()?.get(path)
     }
 
-    fn each(&self, read: &mut dyn FnMut(&PathKey<P>, &ConnectionIdsOf<T>))
+    fn each(&self, read: &mut dyn FnMut(&PathKey<P>, &PathDestinationConnectionIdsOf<T>))
     where
         P: LogicalPathKeys,
     {

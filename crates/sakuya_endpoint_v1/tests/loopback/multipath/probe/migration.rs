@@ -324,7 +324,8 @@ fn old_registration(server: &RefCell<ServerDriver>) -> (bool, Option<InstantOf<S
     server
         .borrow_mut()
         .operate(&ServerPath::at(EXTRA), |view| {
-            let local = ViewField::<PathLocalIdsOf<ServerChoices>>::field(&view).local_strategy();
+            let local =
+                ViewField::<PathLocalConnectionIdsOf<ServerChoices>>::field(&view).local_strategy();
             let deadline = LocalConnectionIdStrategy::<
                 LinkIdOf<ServerChoices>,
                 InstantOf<ServerChoices>,
@@ -340,7 +341,8 @@ fn registered(server: &RefCell<ServerDriver>, path: PathId) -> Vec<(u64, NonEmpt
     server
         .borrow_mut()
         .operate(&ServerPath::at(path), |view| {
-            let local = ViewField::<PathLocalIdsOf<ServerChoices>>::field(&view).local_strategy();
+            let local =
+                ViewField::<PathLocalConnectionIdsOf<ServerChoices>>::field(&view).local_strategy();
             assert_eq!(local.issuance_error(), None);
             let active: Vec<_> = local.active().collect();
             for &(sequence, _) in &active {
