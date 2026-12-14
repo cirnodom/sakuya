@@ -888,6 +888,7 @@ dependencies = [
  "nitori_crypto_aws_lc",
  "nitori_crypto_ring",
  "nitori_driver",
+ "nitori_driver_timer",
  "nitori_io",
  "nitori_sync",
  "sakuya_connection",

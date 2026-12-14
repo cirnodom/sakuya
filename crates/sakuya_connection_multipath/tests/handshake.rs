@@ -213,6 +213,7 @@ fn connect_with_offer(
     common::events::reset();
     common::reset_links();
     client::answer_path_loss(client::PathLossAnswer::Close);
+    client::answer_unanswered_abandon(client::UnansweredAnswer::Retain);
     advance_to(ms(0));
     let clock = tls_clock();
     let (client_link, server_link) = (link(), link());

@@ -4,6 +4,10 @@ use crate::{
     MultipathChoices, Part,
     abandonment::{
         LocalAbandonFrame, PathAbandonWritten, SettleWrittenAbandon, WakeAbandonWriters,
+        unanswered::{
+            AbandonAnswer, AskUnansweredAbandon, SettleAnsweredAbandon, UnansweredAbandons,
+            UnansweredPathAbandonPolicyOf,
+        },
     },
     dispatch::ReceiveMultipath,
     feedback::{ReturnPathControl, SettleTargetFeedback, TargetFeedbackOf, TargetFeedbackPending},
@@ -24,9 +28,10 @@ use nitori_driver::{
     driver::Driver,
     id::Numbered,
     nitori_hetero::{List, list},
-    react::NodeStarted,
+    react::{NodeEnding, NodeStarted},
 };
 use sakuya_connection::{
+    clock::InstantOf,
     connection_driver::{PartKeeps, RetainPart},
     dispatch::FrameReceivers,
     feedback::FrameFeedback,
@@ -104,7 +109,7 @@ nitori_driver::part! {
             Contribution<LocalParameterResumers, ResumePartParameters<sakuya_connection_multipath::Part, UseConfiguredParameters>>,
         ];
         components [
-            kind::PathEntry<T, P>: [PathSlot],
+            kind::PathEntry<T, P>: [PathSlot, AbandonAnswer<InstantOf<T>>],
             kind::LocalAbandon<T, P>: [LocalAbandonFrame],
         ];
         constructors [
@@ -113,6 +118,7 @@ nitori_driver::part! {
                 One<PartResumedParametersPolicy<sakuya_connection_multipath::Part, UseConfiguredParameters>>,
                 One<PathTableOf<T>>,
                 One<TargetFeedbackOf<T>>,
+                One<UnansweredAbandons<UnansweredPathAbandonPolicyOf<T>>>,
             ],
         ];
         reactions [
@@ -131,6 +137,10 @@ nitori_driver::part! {
             ],
             kind::LocalAbandon<T, P>: [
                 NodeStarted<kind::LocalAbandon<T, P>> => WakeAbandonWriters<T, P>,
+                NodeEnding<kind::LocalAbandon<T, P>> => AskUnansweredAbandon<T, P>,
+            ],
+            kind::Retention<T, P>: [
+                NodeStarted<kind::Retention<T, P>> => SettleAnsweredAbandon<T, P>,
             ],
             kind::LogicalPath<T, P>: [
                 NodeStarted<kind::LogicalPath<T, P>> => PrepareNextPath<T, P>,

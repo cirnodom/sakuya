@@ -59,6 +59,10 @@ use crate::{
     MultipathChoices, paths::PathAdmissions, preparation::PathTableOf, sending::PathControlPending,
 };
 
+pub(crate) mod unanswered;
+
+use unanswered::AbandonAnswer;
+
 /// This side's end of the links of the choices `T`.
 type LocalOf<T> = <<T as ConnectionChoices>::Link as sakuya_link::Link>::Local;
 /// The peer's end of the links of the choices `T`.
@@ -68,6 +72,9 @@ type PeerOf<T> = <<T as ConnectionChoices>::Link as sakuya_link::Link>::Peer;
 enum Transmission {
     /// Awaiting its first transmission, or a repeat after loss.
     Pending,
+    /// Written, and in flight, but the time it was sent is not recorded
+    /// yet.
+    Written,
     InFlight,
     /// The local abandonment ends with the current batch.
     Acknowledged,
@@ -127,7 +134,25 @@ impl LocalAbandonFrame {
     /// Whether the frame has been written and is neither lost nor
     /// acknowledged since.
     pub fn in_flight(&self) -> bool {
-        self.transmission == Transmission::InFlight
+        matches!(
+            self.transmission,
+            Transmission::Written | Transmission::InFlight
+        )
+    }
+
+    /// Whether the packet carrying the frame was acknowledged.
+    pub fn acknowledged(&self) -> bool {
+        self.transmission == Transmission::Acknowledged
+    }
+
+    /// Return whether the frame was written since the last call, so that
+    /// the time it was sent is now to be recorded.
+    fn take_written(&mut self) -> bool {
+        if self.transmission != Transmission::Written {
+            return false;
+        }
+        self.transmission = Transmission::InFlight;
+        true
     }
 
     // A stale plan can name a frame already written or acknowledged.
@@ -140,7 +165,7 @@ impl LocalAbandonFrame {
     /// Repeat a lost frame with its original error code. Return whether it
     /// is pending again.
     pub fn lost(&mut self) -> bool {
-        if self.transmission != Transmission::InFlight {
+        if !self.in_flight() {
             return false;
         }
         self.transmission = Transmission::Pending;
@@ -172,7 +197,7 @@ pub trait AbandonFrames {
     fn wrote(&mut self, frame: &PathAbandonFrame) {
         self.each_mut(&mut |record| {
             if record.due(frame) {
-                record.transmission = Transmission::InFlight;
+                record.transmission = Transmission::Written;
             }
         });
     }
@@ -306,9 +331,11 @@ where
     // The tree projection reads need types as spelled: no aliases.
     type Needs = SequentialNeeds<
         List![
+            Clock<<T as ConnectionChoices>::Clock>,
             EachChild<HandshakeConfirmation, PathEntryKey<P>, List![
                 Ref<PathEntryKey<P>>,
-                Under<PathEntryKey<P>, Ref<LocalAbandonFrame>>,
+                Under<PathEntryKey<P>, Mut<LocalAbandonFrame>>,
+                Mut<AbandonAnswer<InstantOf<T>>>,
                 Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
             ]>,
             EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<
@@ -325,6 +352,10 @@ where
                 Ref<RecoveryPeerLimits>,
                 Ref<IdleTimeout<InstantOf<T>>>,
             ],
+            EachChild<HandshakeConfirmation, PathEntryKey<P>, List![
+                Ref<PathEntryKey<P>>,
+                Mut<AbandonAnswer<InstantOf<T>>>,
+            ]>,
             EachChild<HandshakeConfirmation, PathEntryKey<P>,
                 Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>,
             >,
@@ -350,10 +381,19 @@ where
     >;
 
     fn run<I: Pos>(steps: View<'_, Self::Needs, I>, (): ()) {
-        let (abandoned, next) = steps.next(|mut entries| {
+        let (now, next) = steps.next(|clock| clock.now());
+        let (abandoned, next) = next.next(|mut entries| {
             let mut abandoned = Vec::new();
-            entries.for_each_mut(|_, list_pat![entry, records, sides]| {
+            entries.for_each_mut(|_, list_pat![entry, mut records, answer, sides]| {
+                let mut written = false;
+                for (_, record) in records.iter_mut() {
+                    written |= record.take_written();
+                }
                 if sides.is_empty() {
+                    // Sent again after a loss, or in answer to the peer.
+                    if written {
+                        answer.sent_again(now);
+                    }
                     return;
                 }
                 if let Some((_, record)) = records.iter().find(|(_, record)| record.in_flight()) {
@@ -393,6 +433,14 @@ where
                     retirement_pto(thresholds, peer, idle, estimate.into_iter()),
                 )
             }))
+        });
+        // The peer's answer is awaited from now (RFC 10069 §3.4).
+        let ((), next) = next.next(|mut entries| {
+            entries.for_each_mut(|_, list_pat![entry, answer]| {
+                if let Some(&(_, pto)) = ptos.iter().find(|(key, _)| *key == entry.0) {
+                    answer.sent_first(now, pto);
+                }
+            });
         });
         let (settling, next) =
             next.next(|mut entries| {

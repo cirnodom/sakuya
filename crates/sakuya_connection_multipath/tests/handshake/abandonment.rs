@@ -12,6 +12,8 @@ use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
 
 #[path = "abandonment/settling.rs"]
 mod settling;
+#[path = "abandonment/unanswered.rs"]
+mod unanswered;
 
 // A PATH_ABANDON for `path` with the error code `code`.
 fn abandon_path(payload: &mut Vec<u8>, path: PathId, code: TransportErrorCode) {
@@ -298,6 +300,46 @@ fn abandoning_the_only_path_locally_drains_the_connection() {
         [asked(PathLossReason::LocalAbandonment, PathId::ZERO)]
     );
     ends_silently(&mut pair, Duration::from_secs(3));
+}
+
+// The datagram carrying the PATH_ABANDON for the only path was sealed
+// before the connection started draining: it still goes to the link.
+#[test]
+fn abandoning_the_only_path_locally_hands_its_frame_to_the_link() {
+    use core::marker::PhantomData;
+    use nitori_driver::nitori_hetero::sum::Sum2;
+    use sakuya_connection::kind::ConnectionRequest;
+    use sakuya_wire_multipath::frame::Frame;
+    use sakuya_wire_v1::{encryption_level::EncryptionLevel, frame::set::Frames};
+
+    let mut pair = pair();
+    common::take_sent();
+    common::take_given_up();
+    let from = sent_count();
+    request!(
+        pair.client,
+        ConnectionRequest::AbandonPath {
+            path: PathId::ZERO,
+            error: APPLICATION_ABANDON_PATH,
+        }
+    );
+    assert!(pair.client_outer.poll(&mut pair.client).is_pending());
+    assert!(draining(&mut pair));
+    // Whether each 1-RTT packet sent since carries the PATH_ABANDON.
+    let sent: Vec<bool> = common::events::sent_details(Role::Client)
+        .into_iter()
+        .skip(from)
+        .filter(|(level, ..)| *level == EncryptionLevel::OneRtt)
+        .map(|(_, _, _, payload)| {
+            Frames::new(&payload[..], PhantomData::<Parts>).any(|frame| {
+                matches!(frame.unwrap(), Sum2::V1(Frame::PathAbandon(abandon))
+                    if abandon.path_id().get() == PathId::ZERO)
+            })
+        })
+        .collect();
+    assert_eq!(sent.last(), Some(&true), "{sent:?}");
+    assert_eq!(common::take_sent().len(), sent.len());
+    assert!(common::take_given_up().is_empty());
 }
 
 // In the packet carrying PATH_ABANDON for path one, a later disclosure

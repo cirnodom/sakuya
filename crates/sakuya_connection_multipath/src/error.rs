@@ -114,6 +114,14 @@ pub enum ConnectionError {
         /// The local issuer's next sequence number.
         next: VarInt,
     },
+    /// The peer did not answer this endpoint's PATH_ABANDON for a path,
+    /// and the policy for unanswered abandonments closed the connection
+    /// (RFC 10069 §3.4). This is no protocol violation.
+    #[snafu(display("the peer did not answer PATH_ABANDON for path {path}"))]
+    PathAbandonUnanswered {
+        /// The abandoned path.
+        path: PathId,
+    },
 }
 
 impl TransportClose for ConnectionError {
@@ -132,12 +140,16 @@ impl TransportClose for ConnectionError {
             | Self::PathLimitExceeded { .. }
             | Self::BlockedLimitExceeded { .. }
             | Self::BlockedSequenceExceeded { .. } => TransportErrorCode::PROTOCOL_VIOLATION,
+            Self::PathAbandonUnanswered { .. } => TransportErrorCode::NO_ERROR,
         }
     }
 
     fn frame_type(&self) -> Option<VarInt> {
         match self {
-            Self::ParameterValue { .. } | Self::ShortNonce | Self::ZeroLengthConnectionId => None,
+            Self::ParameterValue { .. }
+            | Self::ShortNonce
+            | Self::ZeroLengthConnectionId
+            | Self::PathAbandonUnanswered { .. } => None,
             Self::ReadFrameFields { source } => Some(source.frame_type()),
             Self::PathAck { ecn_counts, .. } => {
                 Some(VarInt::from_u32(if *ecn_counts { 0x3f } else { 0x3e }))

@@ -20,9 +20,15 @@ use sakuya_connection::{
         first_flight::FirstFlight, handshake_done::ClientOnlyStart, retry::ContinueOnRetry,
     },
 };
-use sakuya_connection_multipath::{self as multipath, MultipathChoices, MultipathConnectionArgs};
+use sakuya_connection_multipath::{
+    self as multipath, MultipathChoices, MultipathConnectionArgs,
+    paths::unanswered_abandon::{
+        UnansweredPathAbandonContext, UnansweredPathAbandonDecision, UnansweredPathAbandonPolicy,
+    },
+};
 use sakuya_wire::parts::list;
 use sakuya_wire_multipath::path_id::PathId;
+use sakuya_wire_v1::transport_error::TransportErrorCode;
 
 use crate::{
     Parts,
@@ -39,7 +45,16 @@ choices!(
     common::events::RecordingEvents,
     no_viable_path = ScriptedNoViablePath
 );
-impl MultipathChoices for ClientChoices {}
+impl MultipathChoices for ClientChoices {
+    type UnansweredPathAbandonPolicy<
+        I: Ord
+            + Copy
+            + core::ops::Add<Duration, Output = I>
+            + core::ops::Sub<Output = Duration>
+            + core::fmt::Debug
+            + 'static,
+    > = ScriptedUnansweredAbandon;
+}
 
 pub(super) struct Mine;
 sakuya_connection::composition!(impl for Mine: client ClientChoices, [v1::Part, multipath::Part]);
@@ -107,6 +122,73 @@ impl<K: core::fmt::Debug> NoViablePathPolicy<K, TestLinkId, Duration> for Script
             PathLossAnswer::Close => NoViablePathDecision::Close,
             PathLossAnswer::CloseSilently => NoViablePathDecision::CloseSilently,
             PathLossAnswer::Wait(by) => NoViablePathDecision::WaitUntil(context.now + by),
+        }
+    }
+}
+
+/// What the client's policy answers when the server does not answer its
+/// PATH_ABANDON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum UnansweredAnswer {
+    Retain,
+    /// Close at the instant of the question, before the earliest close.
+    CloseNow,
+    /// Close this long after the earliest close.
+    CloseAfterEarliest(Duration),
+}
+
+/// What the client's policy for unanswered abandonments was told, with the
+/// instants as times since the decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct UnansweredAsked {
+    pub(super) path: PathId,
+    pub(super) error_code: TransportErrorCode,
+    /// How long after the decision the earliest close is.
+    pub(super) earliest_after: Duration,
+}
+
+thread_local! {
+    static UNANSWERED: Cell<UnansweredAnswer> = const { Cell::new(UnansweredAnswer::Retain) };
+    static UNANSWERED_ASKED: RefCell<Vec<UnansweredAsked>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Answer `answer` from now on, forgetting what the policy was told.
+pub(super) fn answer_unanswered_abandon(answer: UnansweredAnswer) {
+    UNANSWERED.set(answer);
+    UNANSWERED_ASKED.take();
+}
+
+/// What the policy was told since the last call.
+pub(super) fn take_unanswered_asked() -> Vec<UnansweredAsked> {
+    UNANSWERED_ASKED.take()
+}
+
+/// The client's policy for PATH_ABANDON frames the server does not answer,
+/// as the test sets it; by default it keeps the path.
+#[derive(Debug, Default)]
+pub struct ScriptedUnansweredAbandon;
+
+impl<I> UnansweredPathAbandonPolicy<I> for ScriptedUnansweredAbandon
+where
+    I: Ord + Copy + core::ops::Add<Duration, Output = I> + core::ops::Sub<Output = Duration>,
+{
+    fn on_unanswered_path_abandon(
+        &mut self,
+        context: UnansweredPathAbandonContext<I>,
+    ) -> UnansweredPathAbandonDecision<I> {
+        UNANSWERED_ASKED.with_borrow_mut(|asked| {
+            asked.push(UnansweredAsked {
+                path: context.path,
+                error_code: context.error_code,
+                earliest_after: context.earliest_close - context.now,
+            });
+        });
+        match UNANSWERED.get() {
+            UnansweredAnswer::Retain => UnansweredPathAbandonDecision::Retain,
+            UnansweredAnswer::CloseNow => UnansweredPathAbandonDecision::CloseAt(context.now),
+            UnansweredAnswer::CloseAfterEarliest(by) => {
+                UnansweredPathAbandonDecision::CloseAt(context.earliest_close + by)
+            }
         }
     }
 }

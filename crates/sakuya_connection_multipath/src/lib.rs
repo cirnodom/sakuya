@@ -10,7 +10,12 @@
 extern crate alloc;
 extern crate self as sakuya_connection_multipath;
 
-use core::marker::PhantomData;
+use core::{
+    fmt::Debug,
+    marker::PhantomData,
+    ops::{Add, Sub},
+    time::Duration,
+};
 
 use bytes::Buf;
 use nitori_io::SplitTo;
@@ -48,6 +53,11 @@ pub mod driver_declarations {
     #[nitori_driver::reexport_declarations(Build, Component)]
     pub use crate::abandonment::LocalAbandonFrame;
     pub use crate::abandonment::PathAbandonWritten;
+    pub use crate::abandonment::unanswered::UnansweredPathAbandonPolicyOf;
+    #[nitori_driver::reexport_declarations(Build, Component)]
+    pub use crate::abandonment::unanswered::{AbandonAnswer, UnansweredAbandons};
+    #[nitori_driver::reexport_declarations(Reaction)]
+    pub use crate::abandonment::unanswered::{AskUnansweredAbandon, SettleAnsweredAbandon};
     #[nitori_driver::reexport_declarations(Reaction)]
     pub use crate::abandonment::{SettleWrittenAbandon, WakeAbandonWriters};
     #[nitori_driver::reexport_declarations(Contribute)]
@@ -103,6 +113,14 @@ pub use crate::__multipath_part_entry as Part;
 pub trait MultipathChoices: 'static {
     /// Decides when to grant additional path IDs within the budget.
     type PathLimitPolicy: paths::budget::PathLimitPolicy + 'static = paths::budget::OnePathAtATime;
+    /// Decides, once per path, what to do when the peer does not answer
+    /// this endpoint's PATH_ABANDON; `I` is the instant of the connection's
+    /// clock, with the operations the clock guarantees. Each connection
+    /// builds its own with `Default`.
+    type UnansweredPathAbandonPolicy<
+        I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration> + Debug + 'static,
+    >: paths::unanswered_abandon::UnansweredPathAbandonPolicy<I> + Default + 'static =
+        paths::unanswered_abandon::RetainUnansweredPath;
 }
 
 /// The policy selected by the host.
