@@ -27,6 +27,14 @@ pub(super) enum Observed {
 
 thread_local! {
     static OBSERVED: RefCell<Vec<Observed>> = const { RefCell::new(Vec::new()) };
+    static SEALED: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Whether each packet sealed since the last call was sealed while sending
+/// was limited by the application, in sealing order. Kept apart from
+/// [`take`], which tests compare whole.
+pub(super) fn take_sealed() -> Vec<bool> {
+    SEALED.with(|sealed| std::mem::take(&mut *sealed.borrow_mut()))
 }
 
 pub(super) fn take() -> Vec<Observed> {
@@ -89,6 +97,7 @@ impl CongestionController<Duration> for RecordingAccess<'_> {
     }
 
     fn on_packet_sealed(&mut self, packet: &SealedPacket<Duration>) {
+        SEALED.with(|sealed| sealed.borrow_mut().push(packet.app_limited));
         self.0.on_packet_sealed(packet);
     }
 

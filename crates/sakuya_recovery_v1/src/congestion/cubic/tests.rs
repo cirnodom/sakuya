@@ -247,6 +247,30 @@ fn the_time_acknowledging_only_application_limited_packets_is_left_out() {
     assert_eq!(cubic.stage.unwrap().start, ms(200));
 }
 
+/// A packet sealed while sending was limited by the application shows how
+/// much the window was used: its acknowledgment does not grow the window
+/// (RFC 9002 §7.8), in slow start and in congestion avoidance alike.
+#[test]
+fn the_window_grows_only_for_packets_not_sealed_while_application_limited() {
+    let mut limited = packet(110, 1200);
+    limited.app_limited = true;
+
+    let mut start = controller();
+    start.on_acked([limited].into_iter(), &context(150));
+    assert_eq!(start.window(), 12000);
+    start.on_acked([packet(110, 1200)].into_iter(), &context(150));
+    assert!(start.window() > 12000, "{}", start.window());
+
+    let mut avoidance = after_one_loss();
+    let window = avoidance.window();
+    let mut limited = packet(110, 1200);
+    limited.app_limited = true;
+    avoidance.on_acked([limited].into_iter(), &context(150));
+    assert_eq!(avoidance.window(), window);
+    avoidance.on_acked([packet(110, 1200)].into_iter(), &context(150));
+    assert!(avoidance.window() > window, "{}", avoidance.window());
+}
+
 #[test]
 fn a_spurious_event_is_undone_once_all_its_losses_arrive() {
     let mut cubic = controller();

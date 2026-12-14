@@ -1154,6 +1154,9 @@ where
         let probe = self.probe && self.state.in_flight > 0;
         self.congestion
             .on_datagram_sealed(self.controller, self.state.in_flight, probe);
+        // the packets above were marked with the state before this datagram
+        // ended (RFC 9002 §7.8)
+        self.congestion.leave_app_limited(&*self.controller);
         self.anti_amplification.sent(len);
         self.outgoing.push_back(SealedSlot {
             start: self.state.start,

@@ -121,6 +121,7 @@ impl Server {
         events::reset();
         take_strategy_events();
         congestion::take();
+        congestion::take_sealed();
         advance_to(ms(0));
         let link = link();
         common::set_link_ceiling(&link, ceiling);

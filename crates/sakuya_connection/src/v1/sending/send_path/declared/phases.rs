@@ -954,7 +954,18 @@ with_send_path_pos! {
                     )
                 };
                 let filled = match planned {
-                    Poll::Pending => return Poll::Pending,
+                    Poll::Pending => {
+                        // The planner has nothing for this datagram: sending
+                        // is limited by the application if the window, pacing
+                        // and the amplification limit each leave room for one
+                        // (RFC 9002 §7.8). `room.limits` are this datagram's
+                        // conditions, measured after the ones sealed before
+                        // it in this loan.
+                        if let Some(recovery) = recovery.as_mut() {
+                            recovery.state.flight.enter_app_limited(&room.limits);
+                        }
+                        return Poll::Pending;
+                    }
                     Poll::Ready(PlannedDatagram::ResendClose) => {
                         return Poll::Ready(PlannedDatagram::ResendClose);
                     }

@@ -407,7 +407,9 @@ mod recovery {
     use crate::send_strategy::DatagramLimits;
     use core::time::Duration;
     use sakuya_recovery_v1::{
-        congestion::{CongestionController, new_reno::NewReno, new_reno::NewRenoConfig},
+        congestion::{
+            CongestionContext, CongestionController, new_reno::NewReno, new_reno::NewRenoConfig,
+        },
         pacing::{PacedCongestionController, TokenBucketPacer, TokenBucketPacerConfig},
         rtt::RttEstimate,
     };
@@ -485,5 +487,119 @@ mod recovery {
         // the first refill fills the bucket
         let allowance = state.pacing_allowance(&mut controller, Duration::ZERO, &rtt, 1200);
         assert!(allowance >= 12000, "{allowance}");
+    }
+
+    /// The limits of a datagram of a link path with a recovery layer, the
+    /// size quantities fixed, the three allowances given.
+    fn limits_with(
+        window_left: usize,
+        pacing_allowance: usize,
+        credit: Option<u64>,
+    ) -> DatagramLimits {
+        DatagramLimits {
+            link_ceiling: Some(1452),
+            peer_max_udp_payload: 65527,
+            pmtu_conclusion: 1200,
+            anti_amplification_credit: credit,
+            congestion_window_left: window_left,
+            nothing_in_flight: false,
+            pacing_allowance,
+            pacing_release_pending: false,
+            probe_permits: 0,
+        }
+    }
+
+    /// RFC 9002 §7.8 and the example of the specification: the window has
+    /// 6000 left and pacing allows 2400, so sending is limited by the
+    /// application; with pacing allowing 800, pacing holds it back.
+    #[test]
+    fn app_limited_is_entered_when_a_datagram_fits_everywhere() {
+        let mut state = LinkPathCongestionState::<Duration>::new();
+        state.enter_app_limited(&limits_with(6000, 800, None));
+        assert!(!state.app_limited(), "pacing holds sending back");
+        state.enter_app_limited(&limits_with(6000, 2400, None));
+        assert!(state.app_limited());
+    }
+
+    #[test]
+    fn app_limited_is_not_entered_when_the_window_or_the_credit_is_short() {
+        let mut state = LinkPathCongestionState::<Duration>::new();
+        state.enter_app_limited(&limits_with(1199, 2400, None));
+        assert!(!state.app_limited(), "the window cannot take a datagram");
+        state.enter_app_limited(&limits_with(6000, 2400, Some(1199)));
+        assert!(!state.app_limited(), "the amplification limit blocks");
+        state.enter_app_limited(&limits_with(6000, 2400, Some(0)));
+        assert!(!state.app_limited());
+        // exactly one datagram of each is enough
+        state.enter_app_limited(&limits_with(1200, 1200, Some(1200)));
+        assert!(state.app_limited());
+    }
+
+    /// The datagram size is the one the controller was last told of.
+    #[test]
+    fn app_limited_counts_a_datagram_of_the_size_told() {
+        let mut controller: PacedCongestionController<
+            NewReno<Duration>,
+            TokenBucketPacer<Duration>,
+        > = PacedCongestionController::new(
+            NewReno::new(NewRenoConfig::RECOMMENDED, 1400),
+            TokenBucketPacer::new(TokenBucketPacerConfig::recommended(Duration::from_millis(
+                1,
+            ))),
+        );
+        let mut state = LinkPathCongestionState::<Duration>::new();
+        let context = CongestionContext {
+            now: Duration::ZERO,
+            bytes_in_flight: 0,
+            rtt: RttEstimate::initial(Duration::from_millis(333)),
+            rtt_sampled: false,
+            max_datagram_size: 1400,
+        };
+        assert!(state.on_max_datagram_size(&mut controller, 1400, true, &context));
+        let sized = |window_left| DatagramLimits {
+            pmtu_conclusion: 1400,
+            ..limits_with(window_left, 5000, None)
+        };
+        state.enter_app_limited(&sized(1399));
+        assert!(!state.app_limited());
+        state.enter_app_limited(&sized(1400));
+        assert!(state.app_limited());
+    }
+
+    /// An entry whose conditions fall short does not clear the state: only
+    /// the end of a datagram does.
+    #[test]
+    fn app_limited_is_not_cleared_by_an_entry_that_falls_short() {
+        let mut state = LinkPathCongestionState::<Duration>::new();
+        state.enter_app_limited(&limits_with(6000, 2400, None));
+        state.enter_app_limited(&limits_with(0, 0, Some(0)));
+        assert!(state.app_limited());
+    }
+
+    #[test]
+    fn app_limited_is_left_when_the_window_cannot_take_another_datagram() {
+        let controller: PacedCongestionController<NewReno<Duration>, TokenBucketPacer<Duration>> =
+            PacedCongestionController::new(
+                NewReno::new(NewRenoConfig::RECOMMENDED, 1200),
+                TokenBucketPacer::new(TokenBucketPacerConfig::recommended(Duration::from_millis(
+                    1,
+                ))),
+            );
+        let window = controller.window();
+        let mut state = LinkPathCongestionState::<Duration>::new();
+        state.enter_app_limited(&limits_with(window, window, None));
+        assert!(state.app_limited());
+        // room for exactly one more datagram: still limited
+        state.add_in_flight(window - 1200);
+        state.leave_app_limited(&controller);
+        assert!(state.app_limited());
+        // less than a datagram left: not limited any more
+        state.add_in_flight(1);
+        state.leave_app_limited(&controller);
+        assert!(!state.app_limited());
+        // probes went past the window: nothing is left, and it stays so
+        state.add_in_flight(window);
+        state.leave_app_limited(&controller);
+        assert!(!state.app_limited());
     }
 }

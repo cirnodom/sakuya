@@ -15,6 +15,8 @@ use fixture::*;
 
 #[path = "native_v1_planning/ack.rs"]
 mod ack;
+#[path = "native_v1_planning/app_limited.rs"]
+mod app_limited;
 #[path = "native_v1_planning/batch.rs"]
 mod batch;
 #[path = "native_v1_planning/ceiling.rs"]

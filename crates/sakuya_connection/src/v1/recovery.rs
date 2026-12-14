@@ -313,6 +313,45 @@ impl<I: Copy> LinkPathCongestionState<I> {
         self.app_limited
     }
 
+    /// The size of one datagram for deciding whether sending is limited by
+    /// the application: the maximum datagram size the controller was last
+    /// told of, 1200 (RFC 9000 §14) before that.
+    fn app_limited_datagram_size(&self) -> usize {
+        self.max_datagram_size_told
+            .unwrap_or(DatagramLimits::MINIMUM)
+    }
+
+    /// The planner returned `Pending` for a datagram measured as `limits`:
+    /// sending is limited by the application (RFC 9002 §7.8) when the
+    /// window left, what pacing allows and the anti-amplification credit
+    /// (`None` once the peer's address is validated) each cover one
+    /// datagram. When pacing, the window or the amplification limit holds
+    /// sending back, it is not the application's doing, and the state is
+    /// left as it is: this never clears it. See the recovery specification,
+    /// "Shape of the components", sending limited by the application.
+    pub(crate) fn enter_app_limited(&mut self, limits: &DatagramLimits) {
+        let datagram = self.app_limited_datagram_size();
+        let credit_covers = limits
+            .anti_amplification_credit
+            .is_none_or(|credit| credit >= datagram as u64);
+        if limits.congestion_window_left >= datagram
+            && limits.pacing_allowance >= datagram
+            && credit_covers
+        {
+            self.app_limited = true;
+        }
+    }
+
+    /// A datagram ended, its bytes in flight already added: sending is no
+    /// longer limited by the application when the window left cannot cover
+    /// another datagram (RFC 9002 §7.8); otherwise the state is left as it
+    /// is.
+    pub(crate) fn leave_app_limited<C: CongestionController<I>>(&mut self, controller: &C) {
+        if self.window_left(controller) < self.app_limited_datagram_size() {
+            self.app_limited = false;
+        }
+    }
+
     /// When the first RTT sample arrived, for persistent congestion.
     pub fn first_rtt_sample_at(&self) -> Option<I> {
         self.first_rtt_sample_at

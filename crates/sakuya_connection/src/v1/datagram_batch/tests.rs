@@ -1,6 +1,7 @@
 //! Datagrams and packets written, read back with the receiving side's
 //! opening.
 
+mod app_limited;
 mod attempt_room;
 
 use core::num::NonZeroUsize;
@@ -71,13 +72,18 @@ pub(in crate::v1) type Batch =
 /// controller that gives each packet sealed the bytes in flight it was told
 /// of.
 #[derive(Debug, Default)]
-pub(in crate::v1) struct Charged(usize);
+pub(in crate::v1) struct Charged {
+    /// The bytes charged to the pacer.
+    pub(in crate::v1) charged: usize,
+    /// The congestion window; as large as can be when not set.
+    pub(in crate::v1) window: Option<usize>,
+}
 
 impl CongestionController<u64> for Charged {
     type SentState = usize;
     type LossState = ();
     fn window(&self) -> usize {
-        usize::MAX
+        self.window.unwrap_or(usize::MAX)
     }
     fn on_packet_sealed(&mut self, packet: &SealedPacket<u64>) -> usize {
         packet.bytes_in_flight
@@ -126,7 +132,7 @@ impl Pacer<u64> for Charged {
         false
     }
     fn on_charged(&mut self, bytes: usize) {
-        self.0 += bytes;
+        self.charged += bytes;
     }
 }
 
@@ -329,7 +335,7 @@ fn a_client_initial_and_a_handshake_packet_are_coalesced_and_padded_to_1200() {
 
     // the end of the datagram is charged once
     assert_eq!(accounts.congestion.bytes_in_flight(), 1200);
-    assert_eq!(accounts.pacer.0, 1200);
+    assert_eq!(accounts.pacer.charged, 1200);
     assert_eq!(accounts.credit(), 3000 - 1200);
 
     let entry = batch.take_accepted(1).next().unwrap();
@@ -691,7 +697,7 @@ fn a_packet_without_frames_takes_its_header_back() {
     assert!(batch.is_empty());
     assert_eq!(handshake.next_packet_number(), PacketNumber::ZERO);
     assert_eq!(accounts.congestion.bytes_in_flight(), 0);
-    assert_eq!(accounts.pacer.0, 0);
+    assert_eq!(accounts.pacer.charged, 0);
     assert_eq!(accounts.credit(), 3000);
 }
 
@@ -760,7 +766,7 @@ fn ack_only_content_is_not_limited_by_what_may_go_in_flight() {
     }
     let len = batch.datagrams().next().unwrap().len();
     assert_eq!(accounts.congestion.bytes_in_flight(), 0);
-    assert_eq!(accounts.pacer.0, 0);
+    assert_eq!(accounts.pacer.charged, 0);
     assert_eq!(accounts.credit(), 3000 - len as u64);
     let packet = batch.take_first().unwrap().handshake.unwrap();
     assert!(packet.in_flight.is_none());
@@ -789,7 +795,7 @@ fn a_probe_uses_a_permit() {
     let len = batch.datagrams().next().unwrap().len();
     assert_eq!(accounts.congestion.probe_permits(), 1);
     assert_eq!(accounts.congestion.bytes_in_flight(), len);
-    assert_eq!(accounts.pacer.0, len);
+    assert_eq!(accounts.pacer.charged, len);
 }
 
 #[test]
