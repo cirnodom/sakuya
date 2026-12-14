@@ -1410,3 +1410,6 @@ fn a_lost_abandonment_is_sent_again_on_another_path() {
     }
     panic!("the abandonment was not sent again within 10 s");
 }
+
+#[path = "cross_path.rs"]
+mod cross_path;

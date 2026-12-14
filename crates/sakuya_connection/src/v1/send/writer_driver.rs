@@ -29,7 +29,6 @@ use crate::{
     kind::ConnectionPriority,
     part::BasePartIndex,
     role::LinkPathRole,
-    share::{LogicalPathKeys, PathKey},
     v1::{
         Choices, CloseCauseOf, Part, SendParametersOf, Side, StreamSetFamilyOf,
         confirmation::HandshakeConfirmation,
@@ -104,6 +103,13 @@ impl<'a> SendingPath<'a> {
     }
 }
 
+mod paths;
+#[doc(hidden)]
+pub use paths::{
+    LogicalPathColumns, LogicalPathReading, OtherLogicalPaths, OtherPathReading, OtherPaths,
+    OtherSendSides, PathAckState, SendPaths, WantedAck, settle_retirement,
+};
+
 /// The extension's borrowed writer slot and shared send-strategy publisher.
 #[doc(hidden)]
 pub struct ExtensionWriterLoan<'a, Pub, Slot, Paths> {
@@ -114,134 +120,6 @@ pub struct ExtensionWriterLoan<'a, Pub, Slot, Paths> {
     /// Every path's columns that the fill loan holds ([`SendPaths`]): a
     /// frame for another path writes into that path's.
     pub paths: Paths,
-}
-
-/// One logical path's columns that a fill loan holds, exclusive.
-#[doc(hidden)]
-pub struct LogicalPathColumns<'a, T: Choices> {
-    pub local_ids: &'a mut PathLocalIdsOf<T>,
-    pub journals: &'a mut PathReceiveJournals<InstantOf<T>>,
-    pub obligations: &'a mut PathAckObligationsOf<T>,
-    /// The path's send side; `None` once it has ended.
-    pub ids: Option<&'a mut ConnectionIdsOf<T>>,
-}
-
-/// The logical-path columns of the paths other than the filled one.
-#[doc(hidden)]
-pub trait OtherLogicalPaths<T: Choices, P> {
-    /// The columns under `path`, without its send side.
-    fn find(&mut self, path: &PathKey<P>) -> Option<LogicalPathColumns<'_, T>>
-    where
-        P: LogicalPathKeys;
-
-    /// The columns under `first` and `second`, both at once, without their
-    /// send sides; the second is `None` when it names the first.
-    fn find_two(
-        &mut self,
-        first: &PathKey<P>,
-        second: &PathKey<P>,
-    ) -> [Option<LogicalPathColumns<'_, T>>; 2]
-    where
-        P: LogicalPathKeys;
-}
-
-/// The send sides of the paths other than the filled one.
-#[doc(hidden)]
-pub trait OtherSendSides<T: Choices, P> {
-    /// The send side under `path`.
-    fn find(&mut self, path: &PathKey<P>) -> Option<&mut ConnectionIdsOf<T>>
-    where
-        P: LogicalPathKeys;
-
-    /// The send sides under `first` and `second`, both at once; the second
-    /// is `None` when it names the first.
-    fn find_two(
-        &mut self,
-        first: &PathKey<P>,
-        second: &PathKey<P>,
-    ) -> [Option<&mut ConnectionIdsOf<T>>; 2]
-    where
-        P: LogicalPathKeys;
-}
-
-/// The columns of the paths other than the filled one, found by key.
-///
-/// The fill loan splits its paths once: the filled path's columns go to
-/// the writers as they are, and the others stay linked on the stack. The
-/// trait objects erase the lifetime of the loan's views, which a reborrow
-/// cannot shorten, so the writer loans keep a single lifetime. Finding a
-/// path walks the others in tree order.
-#[doc(hidden)]
-pub struct OtherPaths<'a, T: Choices, P> {
-    logical: Option<&'a mut (dyn OtherLogicalPaths<T, P> + 'a)>,
-    sides: Option<&'a mut (dyn OtherSendSides<T, P> + 'a)>,
-}
-
-impl<'a, T: Choices, P> OtherPaths<'a, T, P> {
-    /// The other paths' logical-path columns and send sides.
-    pub fn new(
-        logical: Option<&'a mut (dyn OtherLogicalPaths<T, P> + 'a)>,
-        sides: Option<&'a mut (dyn OtherSendSides<T, P> + 'a)>,
-    ) -> Self {
-        Self { logical, sides }
-    }
-
-    /// The same paths, for a shorter loan.
-    pub fn reborrow(&mut self) -> OtherPaths<'_, T, P> {
-        OtherPaths {
-            logical: match &mut self.logical {
-                Some(logical) => Some(&mut **logical),
-                None => None,
-            },
-            sides: match &mut self.sides {
-                Some(sides) => Some(&mut **sides),
-                None => None,
-            },
-        }
-    }
-
-    /// The columns under `path`, with its send side.
-    pub fn path_mut(&mut self, path: &PathKey<P>) -> Option<LogicalPathColumns<'_, T>>
-    where
-        P: LogicalPathKeys,
-    {
-        let mut columns = self.logical.as_deref_mut()?.find(path)?;
-        columns.ids = self.sides.as_deref_mut().and_then(|sides| sides.find(path));
-        Some(columns)
-    }
-
-    /// The columns under `first` and `second`, both at once, with their
-    /// send sides; the second is `None` when it names the first.
-    pub fn paths_mut(
-        &mut self,
-        first: &PathKey<P>,
-        second: &PathKey<P>,
-    ) -> [Option<LogicalPathColumns<'_, T>>; 2]
-    where
-        P: LogicalPathKeys,
-    {
-        let Some(logical) = self.logical.as_deref_mut() else {
-            return [None, None];
-        };
-        let mut found = logical.find_two(first, second);
-        if let Some(sides) = self.sides.as_deref_mut() {
-            for (columns, ids) in found.iter_mut().zip(sides.find_two(first, second)) {
-                if let Some(columns) = columns {
-                    columns.ids = ids;
-                }
-            }
-        }
-        found
-    }
-}
-
-/// Every path's columns that a fill loan lends an extension writer.
-#[doc(hidden)]
-pub struct SendPaths<'a, T: Choices, P> {
-    /// The filled path's.
-    pub own: LogicalPathColumns<'a, T>,
-    /// The other paths'.
-    pub others: OtherPaths<'a, T, P>,
 }
 
 /// Dispatches an extension's frame writer from its slot in [`V1FrameWriterLoan::extension`].
@@ -344,7 +222,13 @@ where
         &'s mut self,
         slot: impl FnOnce(&'s mut E) -> &'s mut Slot,
     ) -> ExtensionWriterLoan<'s, PublisherOf<T, P>, Slot, SendPaths<'s, T, P>> {
-        let list_pat![journals, obligations, _, _, _] = &mut self.ack;
+        let list_pat![
+            journals,
+            obligations,
+            key_phase,
+            list_pat![timers, ack_waker],
+            clock
+        ] = &mut self.ack;
         ExtensionWriterLoan {
             slot: slot(&mut self.extension),
             publisher: self.publisher,
@@ -354,9 +238,13 @@ where
                     local_ids: self.local_ids,
                     journals,
                     obligations,
+                    key_phase,
+                    ack_waker: *ack_waker,
                     ids: Some(self.ids),
                 },
                 others: self.others.reborrow(),
+                timers,
+                now: clock.now(),
             },
         }
     }

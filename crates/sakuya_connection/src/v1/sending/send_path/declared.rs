@@ -394,11 +394,7 @@ crate::v1::input::driver::__v1_branch_tree! {
                 Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
                 Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
                 List![
-                    Mut<KeyPhaseNumbers>,
-                    List![
-                        Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-                        WakerOf<PathAckObligationsOf<T>>,
-                    ],
+                    Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
                     Clock<<T as ConnectionChoices>::Clock>,
                 ],
                 Mut<CryptoSender<CryptoSendBufferOf<T>>>,
@@ -444,6 +440,8 @@ crate::v1::input::driver::__v1_branch_tree! {
                 Mut<PathLocalIdsOf<T>>,
                 Mut<PathReceiveJournals<InstantOf<T>>>,
                 Mut<PathAckObligationsOf<T>>,
+                Mut<KeyPhaseNumbers>,
+                WakerOf<PathAckObligationsOf<T>>,
                 Under<PathLocalIdsOf<T>, List![
                     Mut<DriverLinkPathPlannerOf<T, P>>,
                     Ref<LinkPathRole<InstantOf<T>>>,
@@ -540,7 +538,7 @@ pub(super) type FillStreamsPos<I> = Head<Head<Tail3<FillPos<I>>>>;
 pub(super) type FillEntriesPos<I> = Head<Tail<Tail3<Tail5<Tail5<FillPos<I>>>>>>;
 pub(super) type FillSendSidesPos<I> = Head<Tail5<Tail5<Tail5<Tail5<FillPos<I>>>>>>;
 pub(super) type FillPathsPos<I> = Head<Tail<Tail5<Tail5<Tail5<Tail5<FillPos<I>>>>>>>;
-pub(super) type FillLinkPathsPos<I> = Head<Tail3<Inner<FillPathsPos<I>>>>;
+pub(super) type FillLinkPathsPos<I> = Head<Tail5<Inner<FillPathsPos<I>>>>;
 pub(super) type FillRecoveryPos<I> = Head<Tail3<Tail5<Inner<FillLinkPathsPos<I>>>>>;
 pub(super) type RecoveryMembersPos<I> = Head<Tail<B3<B0<B1<Inner<I>>>>>>;
 pub(super) type AcceptRecoveryPos<I> = Head<Tail3<B0<B1<B1<Inner<I>>>>>>;

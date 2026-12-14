@@ -157,17 +157,6 @@ pub(crate) fn entry_key<P: LogicalPathKeys, K: 'static>(key: &PathKey<P>) -> &K 
         .expect("the path-entry scope uses logical path keys")
 }
 
-// A root `Under` over link paths hides its key too: the path key, then
-// the link's. The connection keeps them so regardless of the lend point.
-pub(crate) fn link_path_entry_key<P: LogicalPathKeys + 'static, Id: 'static, K: 'static>(
-    key: &K,
-) -> &PathKey<P> {
-    let nitori_hetero::list_pat![path, _] = (key as &dyn core::any::Any)
-        .downcast_ref::<nitori_hetero::List![PathKey<P>, Id]>()
-        .expect("a root scope over link paths keys them by path and link");
-    path
-}
-
 impl<P: LogicalPathKeys> Numbered for PathEntryKey<P> {
     type Number = <numbers::PathEntryKey as Numbered>::Number;
 }

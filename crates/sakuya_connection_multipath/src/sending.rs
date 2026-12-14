@@ -3,8 +3,12 @@
 use crate::{
     MultipathChoices, Part,
     abandonment::{LocalAbandonFrame, PathAbandonWritten},
-    frames::control::{
-        PathControlFrames, PathControlIntent, PathControlSource, PathControlSummary,
+    frames::{
+        PathSummary,
+        control::{
+            PathAckFrames, PathAckIntent, PathControlFrames, PathControlIntent, PathControlSource,
+            PathControlSummary, PathIdIntent, PathNewIdFrames, PathRetireIdFrames,
+        },
     },
     paths::{PathAdmissions, budget::PathLimitPolicy},
     preparation::{PathTable, PathTableOf},
@@ -17,6 +21,11 @@ use nitori_driver::{
     react::{Deferred, ReactionPoint},
 };
 use sakuya_connection::{
+    clock::InstantOf,
+    connection_id::{
+        local::{NewConnectionIdSummary, PendingNewConnectionIds},
+        sequence_map::PendingRetireConnectionIds,
+    },
     feedback::InjectSummary,
     frame_source::{
         FrameSourceItemsOf, FrameSourcePart, PacketKind,
@@ -27,17 +36,18 @@ use sakuya_connection::{
     send_strategy::{DriverContent, PlannedPacketKind, SendIntentPart, SendIntentsOf},
     share::LogicalPathKeys,
     v1::{
-        Choices,
+        Choices, DestinationConnectionIdsOf, LocalConnectionIdsOf,
         confirmation::HandshakeConfirmation,
+        feedback::AckSummary,
         send::{
-            ExtensionWriterLoan,
+            ExtensionWriterLoan, OtherPaths, RetireConnectionIdSummary, SendPaths,
             pending_driver::{DriverContents, GatherWriterContent},
         },
         sending::send_path::ExtraMembers,
     },
     write::{ClassOfSource, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
-use sakuya_wire::parts::{Alternative, In, Sum1};
+use sakuya_wire::parts::{Alternative, In, Sum3, Sum4};
 use sakuya_wire_multipath::path_id::PathId;
 
 /// Wake waiting senders when a control frame becomes pending.
@@ -58,17 +68,24 @@ impl ReactionPoint for PathLimitSent {
     type Timing = Deferred;
 }
 
-type Intents = Sum1<PathControlIntent>;
+pub(crate) mod targets;
+
+pub use targets::WakeCarriers;
+
+type Intents = Sum3<PathControlIntent, PathAckIntent, PathIdIntent>;
+type Items<'a> = FrameSourceItemsOf<'a, Part>;
 
 impl SendIntentPart for Part {
     type SendIntents = Intents;
-    type FrameSources = List![PathControlFrames];
+    type FrameSources = List![
+        PathControlFrames,
+        PathAckFrames,
+        PathNewIdFrames,
+        PathRetireIdFrames,
+    ];
 
-    fn intent_item(intent: &Intents) -> FrameSourceItemsOf<'_, Self> {
-        match intent {
-            Sum1::V0(intent) => Sum1::V0(intent),
-            Sum1::Next(never) => match *never {},
-        }
+    fn intent_item(intent: &Intents) -> Items<'_> {
+        targets::intent_item(intent)
     }
 }
 
@@ -137,34 +154,45 @@ fn gather<F: PathLimitPolicy, J: Alternative<Intents, Idx>, Idx>(
     abandons(&mut |abandon| {
         if let Some(frame) = abandon.pending() {
             out.intents
-                .push(J::inject(Sum1::V0(PathControlIntent::Abandon(frame))));
+                .push(J::inject(Sum3::V0(PathControlIntent::Abandon(frame))));
         }
     });
     for frame in paths.pending_first_ids() {
         out.intents
-            .push(J::inject(Sum1::V0(PathControlIntent::FirstIdBlocked(
+            .push(J::inject(Sum3::V0(PathControlIntent::FirstIdBlocked(
                 frame,
             ))));
     }
     if let Some(frame) = paths.pending_paths_blocked() {
         out.intents
-            .push(J::inject(Sum1::V0(PathControlIntent::PathsBlocked(frame))));
+            .push(J::inject(Sum3::V0(PathControlIntent::PathsBlocked(frame))));
     }
     if let Some(frame) = paths.pending_max_path_id() {
         out.intents
-            .push(J::inject(Sum1::V0(PathControlIntent::MaxPathId(frame))));
+            .push(J::inject(Sum3::V0(PathControlIntent::MaxPathId(frame))));
     }
 }
 
-impl<T, P, J> GatherWriterContent<Slot<'_, T, P>, J> for GatherPathControl<T, P>
+impl<T, P, J> GatherWriterContent<Slot<'_, T, P>, OtherPaths<'_, T, P>, J>
+    for GatherPathControl<T, P>
 where
     T: Choices<Host: MultipathChoices>,
-    P: LogicalPathKeys + PartPosition<Part> + SendIntentsOf<SendIntents = J>,
+    P: LogicalPathKeys<Key = PathId> + PartPosition<Part> + SendIntentsOf<SendIntents = J>,
     J: Alternative<Intents, <P as PartPosition<Part>>::Index>,
+    LocalConnectionIdsOf<T>: PendingNewConnectionIds,
+    DestinationConnectionIdsOf<T>: PendingRetireConnectionIds,
 {
-    fn gather_writer_content(slot: &Slot<'_, T, P>, out: &mut DriverContent<J>) {
+    fn gather_writer_content(
+        slot: &Slot<'_, T, P>,
+        paths: &OtherPaths<'_, T, P>,
+        out: &mut DriverContent<J>,
+    ) {
         let list_pat![list_pat![table, _, _, _], abandons] = slot;
         gather::<_, _, <P as PartPosition<Part>>::Index>(table, |f| abandons.for_each(f), out);
+        // Before the negotiation, no path but the initial one exists.
+        if let PathTable::Negotiated { .. } = **table {
+            targets::gather_targets::<T, P, J, <P as PartPosition<Part>>::Index>(paths, out);
+        }
     }
 }
 
@@ -197,34 +225,65 @@ where
     ];
 }
 
-impl<'slot, T, P, W, Position, Pub, Paths>
+type Index<P> = <P as PartPosition<Part>>::Index;
+
+impl<'slot, 'loan, T, P, W, Position, Pub>
     DispatchBranch<
-        ExtensionWriterLoan<'_, Pub, Slot<'slot, T, P>, Paths>,
+        ExtensionWriterLoan<'loan, Pub, Slot<'slot, T, P>, SendPaths<'loan, T, P>>,
         FrameSourceItemsOf<'_, Part>,
         PacketForFrameSource<'_, W, Position>,
         Supplied<W, ClassOfSource, Position>,
     > for WritePathControl<T, P>
 where
-    T: Choices<Host: MultipathChoices>,
+    T: Choices<Host: MultipathChoices, Clock: 'static>,
     P: LogicalPathKeys<Key = PathId, Admission = PathAdmissions> + PartPosition<Part> + 'static,
+    LocalConnectionIdsOf<T>: PendingNewConnectionIds,
+    DestinationConnectionIdsOf<T>: PendingRetireConnectionIds,
     W: PacketWriting,
-    SummaryOf<W>: InjectSummary<PathControlSummary, (<P as PartPosition<Part>>::Index, In<0>)>,
+    SummaryOf<W>: InjectSummary<PathControlSummary, (Index<P>, In<0>)>
+        + InjectSummary<PathSummary<AckSummary<InstantOf<T>>>, (Index<P>, In<1>)>
+        + InjectSummary<PathSummary<NewConnectionIdSummary>, (Index<P>, In<2>)>
+        + InjectSummary<PathSummary<RetireConnectionIdSummary>, (Index<P>, In<3>)>,
     Position: PacketPosition,
 {
     fn run(
-        loan: &mut ExtensionWriterLoan<'_, Pub, Slot<'slot, T, P>, Paths>,
+        loan: &mut ExtensionWriterLoan<'loan, Pub, Slot<'slot, T, P>, SendPaths<'loan, T, P>>,
         item: FrameSourceItemsOf<'_, Part>,
         packet: PacketForFrameSource<'_, W, Position>,
     ) -> Supplied<W, ClassOfSource, Position> {
+        let intent = match item {
+            Sum4::V0(intent) => intent,
+            Sum4::V1(ack) => {
+                return targets::write_ack::<T, P, W, Position, (Index<P>, In<1>)>(
+                    &mut loan.paths,
+                    ack,
+                    packet,
+                );
+            }
+            Sum4::V2(target) => {
+                return targets::write_new_id::<T, P, W, Position, (Index<P>, In<2>)>(
+                    &mut loan.paths,
+                    target,
+                    packet,
+                );
+            }
+            Sum4::V3(target) => {
+                return targets::write_retire_id::<T, P, W, Position, (Index<P>, In<3>)>(
+                    &mut loan.paths,
+                    target,
+                    packet,
+                );
+            }
+            Sum4::Next(never) => match never {},
+        };
         let list_pat![list_pat![table, permissions, sent, written], abandons] = &mut *loan.slot;
         let PathTable::Negotiated { paths, .. } = &mut **table else {
             return packet.unchanged();
         };
-        let intent = item.extract();
         let sending = loan.sending;
         let written = *written;
         let before = paths.local_limit();
-        let supplied = packet.supply::<_, (<P as PartPosition<Part>>::Index, In<0>)>(
+        let supplied = packet.supply::<_, (Index<P>, In<0>)>(
             &mut PathControlSource {
                 paths,
                 admissions: &mut permissions.paths,
@@ -254,6 +313,7 @@ mod tests {
         HandshakePacket, InitialPacket, OneRttPacket, OneRttProbePacket, SettlingProbePacket,
         ZeroRttPacket,
     };
+    use sakuya_wire::parts::Sum1;
     use sakuya_wire_multipath::transport_parameter::InitialMaxPathId;
     use sakuya_wire_v1::connection_id::ConnectionId;
 
@@ -285,7 +345,7 @@ mod tests {
         let [Sum1::V0(intent)] = out.intents.as_slice() else {
             panic!()
         };
-        assert_eq!(*intent, Sum1::V0(PathControlIntent::MaxPathId(first)));
+        assert_eq!(*intent, Sum3::V0(PathControlIntent::MaxPathId(first)));
         assert!(<Part as FrameSourcePart<OneRttPacket>>::item(intent).is_some());
         assert!(<Part as FrameSourcePart<InitialPacket>>::item(intent).is_none());
         assert!(<Part as FrameSourcePart<HandshakePacket>>::item(intent).is_none());
@@ -309,7 +369,7 @@ mod tests {
         read(&table, &mut out);
         assert_eq!(
             out.intents,
-            [Sum1::V0(Sum1::V0(PathControlIntent::MaxPathId(next)))]
+            [Sum1::V0(Sum3::V0(PathControlIntent::MaxPathId(next)))]
         );
     }
 }

@@ -1,4 +1,5 @@
-//! Exercise the additional receiver before and after it gets a return ID.
+//! Exercise the additional receiver. The client disclosed its IDs for
+//! path one on path zero, so the server answers on path one at once.
 
 use super::*;
 use nitori_hetero::list_pat;
@@ -16,9 +17,6 @@ use sakuya_connection::{
         path_response::PendingPathResponse,
         spaces::PacketNumbers,
     },
-};
-use sakuya_wire_multipath::frame::path_connection_id::{
-    PathNewConnectionIdFrame, codec::write_path_new_connection_id_frame,
 };
 use sakuya_wire_v1::{
     frame::path_challenge::{PathChallengeFrame, codec::write_path_challenge_frame},
@@ -162,6 +160,7 @@ fn packet(
     write: impl FnOnce(&mut Vec<u8>),
 ) -> Bytes {
     type Root = Connection<ClientChoices, Parts>;
+    occupy_number(client, destination.path, number);
     client
         .borrow_mut()
         .operate(&KeyAddress::<Root, _>::here(), |view| {
@@ -196,28 +195,83 @@ fn packet(
         .unwrap()
 }
 
-fn return_id(client: &RefCell<ClientDriver>, sequence: u64) -> PathNewConnectionIdFrame {
-    use sakuya_var_int::VarIntField;
+// The client sends nothing on paths one and two itself. A packet the
+// fixture writes there takes its number from the client's packet number
+// space of the path, as if the client had sent it: the server may
+// acknowledge it in a PATH_ACK on path zero (RFC 10069 §4.1), and the
+// client must find the number sent. No record stays, so the acknowledgment
+// settles nothing. A skipped number is used up as well.
+fn occupy_number(client: &RefCell<ClientDriver>, path: PathId, number: u8) {
+    use sakuya_connection::{
+        feedback::FeedbackSummaryOf, share::LogicalPathKeys,
+        v1::driver_declarations::PathSendJournalsOf, write::PaddingSummary,
+    };
+    use sakuya_recovery_v1::send_journals::{PacketSendAttempt as _, SendJournals as _};
     type ClientPath = LogicalPath<ClientChoices, Parts>;
-    let issued = client
-        .borrow_mut()
-        .operate(&ClientPath::at(EXTRA), |view| {
-            let local = ViewField::<PathLocalIdsOf<ClientChoices>>::field(&view).local_strategy();
-            assert!(local.is_registered(sequence));
-            local
-                .peek_pending(sequence)
-                .expect("the return ID awaits disclosure")
+    type ClientRole = LinkPathRole<InstantOf<ClientChoices>>;
+    type ReadLinks = Under<PacketNumbers, List![Ref<ClientRole>]>;
+    let number = PacketNumber::new(u64::from(number)).unwrap();
+    let mut driver = client.borrow_mut();
+    let link = driver
+        .lend::<ClientPath, ReadLinks, _>(&ClientPath::at(PathId::ZERO), |links| {
+            links.iter().map(|(link, _)| link.clone()).next()
         })
         .unwrap()
+        .flatten()
+        .expect("the client has its link path on path zero");
+    let link_path = <Parts as LogicalPathKeys>::link_path_identifier(&path, &link);
+    driver
+        .operate(&ClientPath::at(path), |view| {
+            // Once the client has dropped the space, nothing checks its
+            // numbers.
+            let Some(journals) =
+                ViewField::<PathSendJournalsOf<ClientChoices, Parts>>::into_field(view)
+                    .journals_mut()
+                    .get_mut(PacketNumberSpaceKind::ApplicationData)
+            else {
+                return;
+            };
+            assert!(
+                journals.next_packet_number() <= number,
+                "the client already used {number:?} on path {path}"
+            );
+            while journals.next_packet_number() <= number {
+                let mut attempt = journals.start_attempt(link_path.clone());
+                attempt.record_frame(
+                    FeedbackSummaryOf::<ClientChoices, Parts>::inject_summary(PaddingSummary),
+                    false,
+                    false,
+                );
+                attempt
+                    .seal(1200, false, EcnMarking::NotEct)
+                    .expect("the attempt has a frame");
+            }
+            journals.take_link_path(&link_path).for_each(drop);
+        })
         .unwrap();
-    PathNewConnectionIdFrame::new(
-        VarIntField::shortest(EXTRA),
-        VarIntField::shortest(issued.sequence()),
-        VarIntField::shortest(issued.retire_prior_to()),
-        issued.id(),
-        issued.reset_token(),
-    )
-    .unwrap()
+}
+
+// The ID the client issued for `path` with this sequence number. The
+// client disclosed it on path zero; the test does not write it.
+fn client_id(client: &RefCell<ClientDriver>, path: PathId, sequence: u64) -> NonEmptyCid {
+    type ClientPath = LogicalPath<ClientChoices, Parts>;
+    client
+        .borrow_mut()
+        .operate(&ClientPath::at(path), |view| {
+            let local = ViewField::<PathLocalIdsOf<ClientChoices>>::field(&view).local_strategy();
+            assert!(local.is_registered(sequence));
+            assert!(
+                local.peek_pending(sequence).is_none(),
+                "the client disclosed ID {sequence} of path {path}"
+            );
+            local
+                .active()
+                .find(|(issued, _)| *issued == sequence)
+                .unwrap()
+                .1
+        })
+        .unwrap()
+        .unwrap()
 }
 
 async fn receive_probe(
@@ -234,7 +288,7 @@ async fn receive_probe(
         };
         loop {
             let datagram = link.recv().await.unwrap();
-            replies.observe(client, id, datagram.payload());
+            replies.observe(client, EXTRA, id, datagram.payload());
             if let (Some(echo), Some(challenge)) = (replies.echoed, replies.challenge) {
                 assert_eq!(echo, expected);
                 break challenge;
@@ -252,11 +306,12 @@ pub(super) struct Probe {
 }
 
 impl Probe {
-    fn expected(&self, arrival: Arrival) -> SeenLink {
+    // The server answered every probe it received.
+    fn expected(&self) -> SeenLink {
         SeenLink {
             peer: self.binding.local_address(),
             role: LinkPathRole::Candidate,
-            response: Some(arrival.challenge()),
+            response: None,
             validation: AddressValidation::NotValidated,
         }
     }
@@ -264,15 +319,17 @@ impl Probe {
     fn check_isolation(&self, server: &RefCell<ServerDriver>) {
         check_table(server, State::Prepared);
         assert_eq!(links(server, PathId::ZERO), self.initial);
-        assert_eq!(links(server, EXTRA), [self.expected(Arrival::WithPing)]);
+        assert_eq!(links(server, EXTRA), [self.expected()]);
     }
 }
 
+// Returns the server's challenge of the new address and the number of the
+// packet that carried it.
 pub(super) async fn arrive(
     client: &RefCell<ClientDriver>,
     server: &RefCell<ServerDriver>,
     address: SocketAddr,
-) -> Probe {
+) -> (Probe, (PacketNumber, [u8; 8])) {
     let binding = bind();
     let link = within("a new link to the server", binding.connect(address))
         .await
@@ -291,8 +348,12 @@ pub(super) async fn arrive(
     assert_eq!(original.response, None);
     assert_ne!(original.peer, probe.binding.local_address());
     assert!(links(server, EXTRA).is_empty());
-    // A newer non-probing packet can signal migration, but cannot
-    // validate the peer address of a newly initiated path (RFC 10069 §3.1).
+    // The server has the client's return ID for path one, so it answers
+    // each probe on the new link path. A newer non-probing packet can
+    // signal migration, but cannot validate the peer address of a newly
+    // initiated path (RFC 10069 §3.1).
+    let return_id = client_id(client, EXTRA, 0);
+    let mut replies = Replies::default();
     for arrival in [Arrival::Probe, Arrival::WithPing] {
         let packet = packet(client, probe.target, arrival.number(), |payload| {
             write_path_challenge_frame(payload, PathChallengeFrame::new(arrival.challenge()));
@@ -300,57 +361,41 @@ pub(super) async fn arrive(
                 write_ping_frame(payload, PingFrame);
             }
         });
-        let start = std::time::Instant::now();
         send_on(&probe.link, packet).await;
-        loop {
-            let seen = links(server, EXTRA);
-            if seen
-                .iter()
-                .any(|link| link.response == Some(arrival.challenge()))
-            {
-                assert_eq!(seen, [probe.expected(arrival)]);
-                break;
+        within("the server echoes the probe on path one", async {
+            while replies.echoed != Some(arrival.challenge()) {
+                let datagram = probe.link.recv().await.unwrap();
+                replies.observe(client, EXTRA, return_id, datagram.payload());
             }
-            assert!(
-                start.elapsed() < DEADLINE,
-                "no matching probe on path one: {seen:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+        })
+        .await;
+        assert_eq!(links(server, EXTRA), [probe.expected()]);
         assert_eq!(links(server, PathId::ZERO), probe.initial);
     }
+    let challenge = within("the server challenges the client on path one", async {
+        loop {
+            if let Some(challenge) = replies.challenge {
+                break challenge;
+            }
+            let datagram = probe.link.recv().await.unwrap();
+            replies.observe(client, EXTRA, return_id, datagram.payload());
+        }
+    })
+    .await;
     probe.check_isolation(server);
-    probe
+    (probe, challenge)
 }
 
 impl Probe {
+    // `challenge` is what `arrive` returned.
     pub(super) async fn finish_validation(
         &self,
         client: &RefCell<ClientDriver>,
         server: &RefCell<ServerDriver>,
+        (number, remote_challenge): (PacketNumber, [u8; 8]),
     ) -> PacketNumber {
         self.check_isolation(server);
-        let disclose = return_id(client, 0);
-        send_on(
-            &self.link,
-            packet(client, self.target, 2, |payload| {
-                write_path_new_connection_id_frame(payload, disclose);
-            }),
-        )
-        .await;
-
-        let (number, remote_challenge) = receive_probe(
-            &self.link,
-            client,
-            disclose.connection_id(),
-            Arrival::WithPing.challenge(),
-            None,
-        )
-        .await;
-        let mut expected = self.expected(Arrival::WithPing);
-        expected.response = None;
-        assert_eq!(links(server, EXTRA), [expected]);
-        check_table(server, State::Prepared);
+        // Packet numbers need not be contiguous: this one skips 2.
         let response = packet(client, self.target, 3, |payload| {
             write_path_response_frame(payload, PathResponseFrame::new(remote_challenge));
         });
@@ -432,9 +477,10 @@ impl Probe {
         .unwrap();
         // Reuse the validated four-tuple, with a different destination
         // ID and packet number space. This is the carrier's first packet.
-        let spare = return_id(client, 1);
+        // The client disclosed this spare ID on path zero.
+        let spare = client_id(client, EXTRA, 1);
         let datagram = packet(client, carrier, 0, |payload| {
-            write_path_new_connection_id_frame(payload, spare);
+            write_ping_frame(payload, PingFrame);
             write_path_ack_frame(payload, ack)
         });
         let start = std::time::Instant::now();
@@ -452,6 +498,29 @@ impl Probe {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         assert_eq!(acknowledgments(server, CARRIER), before);
+        // The client disclosed its IDs for the carrier path as well, so
+        // the server validates the carrier's link path. The client answers.
+        let carrier_return_id = client_id(client, CARRIER, 0);
+        let (_, carrier_challenge) =
+            within("the server challenges the client on path two", async {
+                let mut replies = Replies::default();
+                loop {
+                    let datagram = self.link.recv().await.unwrap();
+                    let wire = datagram.payload();
+                    // Packets of path one also come to this port.
+                    if wire[1..].starts_with(carrier_return_id.as_bytes()) {
+                        replies.observe(client, CARRIER, carrier_return_id, wire);
+                    }
+                    if let Some(challenge) = replies.challenge {
+                        break challenge;
+                    }
+                }
+            })
+            .await;
+        let response = packet(client, carrier, 1, |payload| {
+            write_path_response_frame(payload, PathResponseFrame::new(carrier_challenge));
+        });
+        send_on(&self.link, response).await;
         let carrying = links(server, CARRIER);
         let [link] = carrying.as_slice() else {
             panic!("{carrying:?}")
@@ -461,7 +530,7 @@ impl Probe {
         assert_eq!(links(server, EXTRA), original_target);
         assert_eq!(links(server, PathId::ZERO), self.initial);
         check_table(server, State::Open);
-        spare.connection_id()
+        spare
     }
 
     pub(super) async fn migrate(
@@ -571,7 +640,7 @@ impl Probe {
         );
         // The packet uses sequence zero on a different path. Only the
         // target's sequence zero retires, however often it is reported.
-        let datagram = packet(client, destination(server, CARRIER, 0), 1, |payload| {
+        let datagram = packet(client, destination(server, CARRIER, 0), 2, |payload| {
             write_path_retire_connection_id_frame(payload, frame);
             write_path_retire_connection_id_frame(payload, frame);
         });
@@ -958,7 +1027,14 @@ struct Replies {
 }
 
 impl Replies {
-    fn observe(&mut self, client: &RefCell<ClientDriver>, id: NonEmptyCid, datagram: &[u8]) {
+    // `datagram` is a server packet on `path` to the client's `id`.
+    fn observe(
+        &mut self,
+        client: &RefCell<ClientDriver>,
+        path: PathId,
+        id: NonEmptyCid,
+        datagram: &[u8],
+    ) {
         use core::marker::PhantomData;
         use nitori_hetero::sum::Sum2;
         use sakuya_wire_v1::frame::{FrameRun, set::Frames};
@@ -978,7 +1054,7 @@ impl Replies {
                     .current()
                     .packet()
                     .open(
-                        &EXTRA,
+                        &path,
                         number,
                         &mut wire,
                         offset + truncated.encoded_len().get(),
@@ -993,7 +1069,10 @@ impl Replies {
                             self.challenge = Some((number, challenge.data()));
                         }
                         Sum2::V0(FrameRun::Padding(_)) => {}
-                        Sum2::V1(sakuya_wire_multipath::frame::Frame::PathAck(_)) => {}
+                        // The path's own packets may acknowledge its
+                        // packets with either frame.
+                        Sum2::V0(FrameRun::Ack(_))
+                        | Sum2::V1(sakuya_wire_multipath::frame::Frame::PathAck(_)) => {}
                         other => panic!("unexpected frame before address validation: {other:?}"),
                     }
                 }

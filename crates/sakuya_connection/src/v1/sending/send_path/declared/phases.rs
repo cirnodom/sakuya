@@ -59,7 +59,7 @@ use crate::{
             feedback_driver::AdditionalRetainedFeedback,
         },
         send::{
-            SendTypes, SendingPath, V1FrameWriterLoan,
+            OtherPaths, SendTypes, SendingPath, V1FrameWriterLoan,
             pending_driver::{GatherV1Content, GatherWithWriters},
         },
         send_planning::{
@@ -224,7 +224,7 @@ with_send_path_pos! {
             list_pat![
                 streams,
                 publisher,
-                list_pat![generation, timer, clock],
+                list_pat![timers, clock],
                 crypto,
                 protection,
                 own,
@@ -268,7 +268,13 @@ with_send_path_pos! {
                     writer: V1FrameWriterLoan {
                         streams,
                         publisher,
-                        ack: list![carrier.journals, carrier.obligations, generation, timer, clock],
+                        ack: list![
+                            carrier.journals,
+                            carrier.obligations,
+                            carrier.key_phase,
+                            list![timers, carrier.ack_waker],
+                            clock
+                        ],
                         crypto,
                         role: carrier.role,
                         response: carrier.response,
@@ -458,7 +464,7 @@ with_send_path_pos! {
         EventsOf<T, P>: ConnectionEvents<InstantOf<T>> + PacketEvents<InstantOf<T>, P> + 'static,
         ImmediateClosePolicyOf<T>: ImmediateClosePolicy<CloseCauseOf<T, P>>,
         Q: V1DriverContentLoan<T, P>
-            + for<'s> GatherWithWriters<Extra::Loan<'s>, <SendTypes<T, P> as SendStrategyTypes>::SendIntents>
+            + for<'s> GatherWithWriters<Extra::Loan<'s>, OtherPaths<'s, T, P>, <SendTypes<T, P> as SendStrategyTypes>::SendIntents>
             + V1FrameWriteLoan<T, P, Extra>
             + for<'e> WriteDatagram<T, P, crate::v1::sending::PacketSent<'e, EventsOf<T, P>, InstantOf<T>, P>>
             + nitori_driver::call::Composition<Clock = T::Clock, Priority = ConnectionPriority>
@@ -654,7 +660,7 @@ with_send_path_pos! {
             + 'static,
         EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
         Q: V1DriverContentLoan<T, P>
-            + for<'s> GatherWithWriters<Extra::Loan<'s>, <SendTypes<T, P> as SendStrategyTypes>::SendIntents>
+            + for<'s> GatherWithWriters<Extra::Loan<'s>, OtherPaths<'s, T, P>, <SendTypes<T, P> as SendStrategyTypes>::SendIntents>
             + V1FrameWriteLoan<T, P, Extra>
             + for<'e> WriteDatagram<T, P, crate::v1::sending::PacketSent<'e, EventsOf<T, P>, InstantOf<T>, P>>
             + nitori_driver::call::Composition<Clock = T::Clock, Priority = ConnectionPriority>
@@ -761,7 +767,7 @@ with_send_path_pos! {
             list_pat![
                 mut streams,
                 publisher,
-                list_pat![generation, list_pat![timers, waker], clock],
+                list_pat![timers, clock],
                 crypto,
                 protection,
                 own,
@@ -824,6 +830,8 @@ with_send_path_pos! {
                 local_ids,
                 journals,
                 obligations,
+                key_phase,
+                ack_waker,
                 ids,
             } = carrier;
             loop {
@@ -840,8 +848,8 @@ with_send_path_pos! {
                     ack: list![
                         &mut *journals,
                         &mut *obligations,
-                        &mut *generation,
-                        list![&mut *timers, waker],
+                        &mut *key_phase,
+                        list![&mut *timers, ack_waker],
                         clock,
                     ],
                     crypto: &mut *crypto,
@@ -879,7 +887,7 @@ with_send_path_pos! {
                         &mut *planner,
                         &mut *core,
                         &mut *writer.publisher,
-                        |out| Q::gather_with_writers(&writer.extension, out, |out| {
+                        |out| Q::gather_with_writers(&writer.extension, &writer.others, out, |out| {
                             <Q as crate::v1::send::pending_driver::DriverContentPlans<_>>::Branches::each(
                                 &mut Q::into_content_loan(contents), out,
                             );

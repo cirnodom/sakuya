@@ -273,23 +273,26 @@ pub type GatherV1Position = List![
 pub type GatherV1Content<'a, T, P> = View<'a, Needs<T, P>, GatherV1Position>;
 
 /// Read driver-owned intents from the writer fields already borrowed for
-/// this datagram. An extension that only publishes from application threads
-/// has no driver contents to gather here.
+/// this datagram, and from the other paths the fill loan holds (`paths`).
+/// An extension that only publishes from application threads has no
+/// driver contents to gather here.
 #[doc(hidden)]
-pub trait GatherWriterContent<Slot, J> {
-    fn gather_writer_content(slot: &Slot, out: &mut DriverContent<J>);
+pub trait GatherWriterContent<Slot, Paths, J> {
+    fn gather_writer_content(slot: &Slot, paths: &Paths, out: &mut DriverContent<J>);
 }
 
-impl<Slot, J> GatherWriterContent<Slot, J> for () {
-    fn gather_writer_content(_: &Slot, _: &mut DriverContent<J>) {}
+impl<Slot, Paths, J> GatherWriterContent<Slot, Paths, J> for () {
+    fn gather_writer_content(_: &Slot, _: &Paths, _: &mut DriverContent<J>) {}
 }
 
 /// Keep the base and the writer slots in composition order when a sender
-/// re-reads its pending contents for the next datagram in a batch.
+/// re-reads its pending contents for the next datagram in a batch. The
+/// writer slots also read the other paths the fill loan holds (`paths`).
 #[doc(hidden)]
-pub trait GatherWithWriters<Slots, J> {
+pub trait GatherWithWriters<Slots, Paths, J> {
     fn gather_with_writers(
         slots: &Slots,
+        paths: &Paths,
         out: &mut DriverContent<J>,
         base: impl FnOnce(&mut DriverContent<J>),
     );

@@ -1,4 +1,5 @@
-//! Settle control frames at their connection table, independently of the carrier.
+//! Settle control frames at their connection table, and the frames one path
+//! carried for another at the path they name, independently of the carrier.
 
 use core::marker::PhantomData;
 use nitori_driver::{
@@ -10,6 +11,7 @@ use nitori_driver::{
 };
 use sakuya_connection::{
     clock::InstantOf,
+    connection_id::local::NewConnectionIdSummary,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback},
     kind::{self, ConnectionRequest},
     part::PartPosition,
@@ -17,57 +19,83 @@ use sakuya_connection::{
     start::PartStarts,
     v1::{
         Choices, confirmation::HandshakeConfirmation,
-        driver_declarations::AdditionalRetainedFeedback,
+        driver_declarations::AdditionalRetainedFeedback, feedback::AckSummary,
+        send::RetireConnectionIdSummary,
     },
 };
-use sakuya_wire::parts::{Alternative, Sum1};
+use sakuya_wire::parts::{Alternative, Sum4};
+use sakuya_wire_multipath::path_id::PathId;
 
 use crate::{
     MultipathChoices, Part,
     abandonment::{AbandonMembers, LocalAbandonFrame},
-    frames::control::PathControlSummary,
+    frames::{PathSummary, control::PathControlSummary},
     preparation::{PathTable, PathTableOf},
     sending::PathControlPending,
 };
 
-type Summaries = Sum1<PathControlSummary>;
+pub(crate) mod targets;
+
+use targets::TargetSummary;
+pub use targets::{SettleTargetFeedback, TargetFeedbackOf, TargetFeedbackPending};
+
+type Summaries<I> = Sum4<
+    PathControlSummary,
+    PathSummary<AckSummary<I>>,
+    PathSummary<NewConnectionIdSummary>,
+    PathSummary<RetireConnectionIdSummary>,
+>;
+
+/// What a summary of the part settles: the connection's path table, or the
+/// state of the path a frame named.
+enum Settled<I> {
+    Control(PathControlSummary),
+    Target(TargetSummary<I>),
+}
+
+fn settled<I: Copy>(summary: &Summaries<I>) -> Settled<I> {
+    match summary {
+        Sum4::V0(control) => Settled::Control(*control),
+        Sum4::V1(ack) => Settled::Target(TargetSummary::Ack(*ack)),
+        Sum4::V2(new) => Settled::Target(TargetSummary::NewId(*new)),
+        Sum4::V3(retire) => Settled::Target(TargetSummary::RetireId(*retire)),
+        Sum4::Next(never) => match *never {},
+    }
+}
 
 // Return the path whose local abandonment ends with the acknowledgment.
 fn settle<'t, T: Choices<Host: MultipathChoices>>(
     table: &mut PathTableOf<T>,
     pending: &Deferring<'_, PathControlPending>,
     abandons: &mut impl Members<&'t mut LocalAbandonFrame>,
-    feedback: SummaryFeedback<'_, Summaries>,
-) -> Option<sakuya_wire_multipath::path_id::PathId> {
+    summary: PathControlSummary,
+    lost: bool,
+) -> Option<PathId> {
     let PathTable::Negotiated { paths, .. } = table else {
         return None;
     };
     let mut abandons = AbandonMembers(abandons);
-    match feedback {
-        SummaryFeedback::Delivered(summary) => {
-            let summary = summary.extract();
-            match summary {
-                PathControlSummary::Abandon(path) => {
-                    summary.delivered(paths, &mut abandons).then_some(path)
-                }
-                _ => {
-                    summary.delivered(paths, &mut abandons);
-                    None
-                }
-            }
+    if lost {
+        if summary.lost(paths, &mut abandons) {
+            pending.defer();
         }
-        SummaryFeedback::Lost(Sum1::V0(summary)) => {
-            if summary.lost(paths, &mut abandons) {
-                pending.defer();
-            }
+        return None;
+    }
+    match summary {
+        PathControlSummary::Abandon(path) => {
+            summary.delivered(paths, &mut abandons).then_some(path)
+        }
+        _ => {
+            summary.delivered(paths, &mut abandons);
             None
         }
-        SummaryFeedback::Lost(Sum1::Next(none)) => match *none {},
     }
 }
 
 /// Return acknowledgments and losses to the connection that advertised the
-/// limit, or to the path entry that abandons its path.
+/// limit, or to the path entry that abandons its path. Those of frames
+/// written for another path wait for that path's state, which this loan
+/// does not hold.
 pub struct ReturnPathControl<T, P>(PhantomData<fn() -> (T, P)>);
 
 #[nitori_driver::export_needs(export)]
@@ -81,26 +109,47 @@ where
         At<HandshakeConfirmation, Defer<PathControlPending>>,
         Under<HandshakeConfirmation, Mut<LocalAbandonFrame>>,
         Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
+        Mut<TargetFeedbackOf<T>>,
+        At<HandshakeConfirmation, Defer<TargetFeedbackPending>>,
     ];
 }
 
-impl<T, P, A> DispatchRun<FrameFeedback, SummaryFeedback<'_, Summaries>, A, ()>
+impl<T, P, A> DispatchRun<FrameFeedback, SummaryFeedback<'_, Summaries<InstantOf<T>>>, A, ()>
     for ReturnPathControl<T, P>
 where
     T: Choices<Host: MultipathChoices>,
-    P: LogicalPathKeys<Key = sakuya_wire_multipath::path_id::PathId> + PartStarts<T, P> + 'static,
+    P: LogicalPathKeys<Key = PathId> + PartStarts<T, P> + 'static,
 {
     fn dispatch_run<J: Pos>(
-        list_pat![table, pending, mut abandons, requests]: View<'_, Self::Needs, J>,
-        feedback: SummaryFeedback<'_, Summaries>,
+        list_pat![
+            table,
+            pending,
+            mut abandons,
+            requests,
+            targets,
+            targets_pending
+        ]: View<'_, Self::Needs, J>,
+        feedback: SummaryFeedback<'_, Summaries<InstantOf<T>>>,
         _: A,
     ) {
-        // The acknowledged PATH_ABANDON ends its local abandonment.
-        if let Some(path) = settle::<T>(table, &pending, &mut abandons, feedback) {
-            requests.push(NodeRequest::new(
-                KeyAddress::here(),
-                ConnectionRequest::EndLocalAbandon(path),
-            ));
+        let (summary, lost) = match &feedback {
+            SummaryFeedback::Delivered(summary) => (settled(summary), false),
+            SummaryFeedback::Lost(summary) => (settled(*summary), true),
+        };
+        match summary {
+            Settled::Control(summary) => {
+                // The acknowledged PATH_ABANDON ends its local abandonment.
+                if let Some(path) = settle::<T>(table, &pending, &mut abandons, summary, lost) {
+                    requests.push(NodeRequest::new(
+                        KeyAddress::here(),
+                        ConnectionRequest::EndLocalAbandon(path),
+                    ));
+                }
+            }
+            Settled::Target(summary) => {
+                targets.push(summary, lost);
+                targets_pending.defer();
+            }
         }
     }
 }
@@ -114,6 +163,8 @@ impl<T: Choices<Host: MultipathChoices>, P: 'static> Capability for RetainedPath
         Mut<PathTableOf<T>>,
         At<HandshakeConfirmation, Defer<PathControlPending>>,
         Under<HandshakeConfirmation, Mut<LocalAbandonFrame>>,
+        Mut<TargetFeedbackOf<T>>,
+        At<HandshakeConfirmation, Defer<TargetFeedbackPending>>,
     ];
     type Object<'a, I: Pos> = View<'a, Self::Needs, I>;
 
@@ -128,17 +179,28 @@ where
     P: PartPosition<Part>
         + FeedbackSummariesOf<
             FeedbackSummaries<InstantOf<T>>: Alternative<
-                Summaries,
+                Summaries<InstantOf<T>>,
                 <P as PartPosition<Part>>::Index,
             >,
         > + 'static,
 {
     fn report<I: Pos>(
-        list_pat![table, pending, abandons]: &mut Self::Object<'_, I>,
+        list_pat![table, pending, abandons, targets, targets_pending]: &mut Self::Object<'_, I>,
         summary: &FeedbackSummaryOf<T, P>,
     ) {
-        if let Some(summary) = Alternative::<_, <P as PartPosition<Part>>::Index>::get(summary) {
-            settle::<T>(table, pending, abandons, SummaryFeedback::Lost(summary));
+        let Some(summary) = Alternative::<_, <P as PartPosition<Part>>::Index>::get(summary) else {
+            return;
+        };
+        match settled(summary) {
+            Settled::Control(summary) => {
+                settle::<T>(table, pending, abandons, summary, true);
+            }
+            // The loan holds the carrier's columns, so the named path's
+            // state is settled after it.
+            Settled::Target(summary) => {
+                targets.push(summary, true);
+                targets_pending.defer();
+            }
         }
     }
 }

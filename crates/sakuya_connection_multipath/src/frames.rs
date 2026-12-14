@@ -12,10 +12,12 @@ use sakuya_connection::{
     connection_id::{
         ConnectionIdFramesSpec, NewConnectionId,
         local::{
-            NewConnectionIdIntent, NewConnectionIdSummary, PendingNewConnectionIds,
-            RetiredByPeerViolationError, supply_new_connection_id_with,
+            NewConnectionIdIntent, NewConnectionIdSummary, PendingNewConnectionId,
+            PendingNewConnectionIds, RetiredByPeerViolationError, supply_new_connection_id_with,
         },
-        sequence_map::{PendingRetireConnectionIds, supply_retire_connection_id_with},
+        sequence_map::{
+            PendingRetireConnectionId, PendingRetireConnectionIds, supply_retire_connection_id_with,
+        },
         violation::NewConnectionIdViolationError,
     },
     feedback::InjectSummary,
@@ -204,6 +206,32 @@ pub(crate) fn checked_retirement(
     Ok(Some(sequence))
 }
 
+/// The PATH_NEW_CONNECTION_ID frame of `path` for its pending disclosure.
+pub(crate) fn new_id_frame(
+    path: PathId,
+    pending: &PendingNewConnectionId,
+) -> PathNewConnectionIdFrame {
+    PathNewConnectionIdFrame::new(
+        VarIntField::shortest(path),
+        VarIntField::shortest(pending.sequence()),
+        VarIntField::shortest(pending.retire_prior_to()),
+        pending.id(),
+        pending.reset_token(),
+    )
+    .expect("PendingNewConnectionId already checked Retire Prior To")
+}
+
+/// The PATH_RETIRE_CONNECTION_ID frame of `path` for its pending retirement.
+pub(crate) fn retire_id_frame(
+    path: PathId,
+    pending: &PendingRetireConnectionId,
+) -> PathRetireConnectionIdFrame {
+    PathRetireConnectionIdFrame::new(
+        VarIntField::shortest(path),
+        VarIntField::shortest(pending.sequence()),
+    )
+}
+
 /// Connection ID framing with RFC 10069 §§4.4–4.5 support.
 pub struct MultipathCidFrames<Prev>(PhantomData<fn() -> Prev>);
 
@@ -265,16 +293,7 @@ impl<Prev: ConnectionIdFramesSpec> MultipathCidFrames<Prev> {
             state,
             intent.sequence(),
             packet,
-            |pending| {
-                PathNewConnectionIdFrame::new(
-                    VarIntField::shortest(path),
-                    VarIntField::shortest(pending.sequence()),
-                    VarIntField::shortest(pending.retire_prior_to()),
-                    pending.id(),
-                    pending.reset_token(),
-                )
-                .expect("PendingNewConnectionId already checked Retire Prior To")
-            },
+            |pending| new_id_frame(path, &pending),
             |pending| PathSummary {
                 path,
                 summary: NewConnectionIdSummary {
@@ -301,12 +320,7 @@ impl<Prev: ConnectionIdFramesSpec> MultipathCidFrames<Prev> {
             state,
             intent.sequence(),
             packet,
-            |pending| {
-                PathRetireConnectionIdFrame::new(
-                    VarIntField::shortest(path),
-                    VarIntField::shortest(pending.sequence()),
-                )
-            },
+            |pending| retire_id_frame(path, &pending),
             |pending| PathSummary {
                 path,
                 summary: RetireConnectionIdSummary {

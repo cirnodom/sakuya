@@ -57,6 +57,9 @@ pub mod driver_declarations {
     #[nitori_driver::reexport_declarations(Capability)]
     pub use crate::feedback::RetainedPathControl;
     #[nitori_driver::reexport_declarations(Build, Component)]
+    pub use crate::feedback::targets::TargetFeedbackOf;
+    pub use crate::feedback::targets::TargetFeedbackPending;
+    #[nitori_driver::reexport_declarations(Build, Component)]
     pub use crate::preparation::{PathSlot, PathTableOf};
     #[nitori_driver::reexport_declarations(Capability)]
     pub use crate::receiving::{ReceivePathAck, ReceivePathLocalIds, ReceivePathNewId};
@@ -66,6 +69,8 @@ pub mod driver_declarations {
         feedback::ReturnPathControl,
         sending::{GatherPathControl, WritePathControl},
     };
+    #[nitori_driver::reexport_declarations(Reaction)]
+    pub use crate::{feedback::targets::SettleTargetFeedback, sending::targets::WakeCarriers};
     #[nitori_driver::reexport_declarations(Reaction)]
     pub use crate::{
         negotiation::{ConfigurePathOffer, NegotiatePaths},

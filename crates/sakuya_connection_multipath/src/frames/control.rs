@@ -202,3 +202,119 @@ impl PathControlSummary {
         }
     }
 }
+
+/// An application ACK frame of a path whose own packets cannot carry it,
+/// written by another path as a PATH_ACK (RFC 10069 §4.1). The length is
+/// the shortest frame with the path ID as encoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PathAckIntent {
+    pub path: PathId,
+    pub len: usize,
+    /// It only rides along in a packet sent anyway.
+    pub piggyback: bool,
+}
+
+impl SendIntent for PathAckIntent {
+    type SourceKey = PathId;
+    type Class = AckOnlyClass;
+
+    fn source_key(&self) -> PathId {
+        self.path
+    }
+
+    fn min_lengths(&self) -> MinimumLengths {
+        MinimumLengths {
+            with_length: self.len,
+            as_last: self.len,
+        }
+    }
+
+    fn only_piggybacks(&self) -> bool {
+        self.piggyback
+    }
+}
+
+/// As for a path's own ACK frame, a due one holds its place.
+impl RankedIntent for PathAckIntent {
+    fn rank(&self) -> SendRank {
+        SendRank {
+            priority: SendPriority::Acknowledgment,
+            holds_place: !self.piggyback,
+        }
+    }
+}
+
+/// Which connection ID frame of a path another path writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PathIdFrameKind {
+    /// PATH_NEW_CONNECTION_ID, from the path's local strategy.
+    New,
+    /// PATH_RETIRE_CONNECTION_ID, from the path's destination strategy.
+    Retire,
+}
+
+/// The path and the sequence number a connection ID frame is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PathIdTarget {
+    pub path: PathId,
+    pub sequence: u64,
+}
+
+/// A connection ID frame of a path whose own packets cannot carry it,
+/// written by another path (RFC 10069 §§4.4–4.5). The length is the
+/// frame's as the target's pending record encodes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PathIdIntent {
+    pub kind: PathIdFrameKind,
+    pub target: PathIdTarget,
+    pub len: usize,
+}
+
+impl SendIntent for PathIdIntent {
+    type SourceKey = Self;
+    type Class = InFlightClass;
+
+    fn source_key(&self) -> Self {
+        *self
+    }
+
+    fn min_lengths(&self) -> MinimumLengths {
+        MinimumLengths {
+            with_length: self.len,
+            as_last: self.len,
+        }
+    }
+}
+
+impl RankedIntent for PathIdIntent {
+    fn rank(&self) -> SendRank {
+        SendRank {
+            priority: SendPriority::Control,
+            holds_place: true,
+        }
+    }
+}
+
+/// PATH_ACK frames of paths other than the carrier's.
+pub enum PathAckFrames {}
+
+impl FrameSourceKind for PathAckFrames {
+    type Item<'a> = PathAckIntent;
+    type Summary<I> = PathSummary<AckSummary<I>>;
+}
+
+/// PATH_NEW_CONNECTION_ID frames of paths other than the carrier's.
+pub enum PathNewIdFrames {}
+
+impl FrameSourceKind for PathNewIdFrames {
+    type Item<'a> = PathIdTarget;
+    type Summary<I> = PathSummary<NewConnectionIdSummary>;
+}
+
+/// PATH_RETIRE_CONNECTION_ID frames of paths other than the carrier's.
+pub enum PathRetireIdFrames {}
+
+impl FrameSourceKind for PathRetireIdFrames {
+    type Item<'a> = PathIdTarget;
+    type Summary<I> = PathSummary<RetireConnectionIdSummary>;
+}

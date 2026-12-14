@@ -50,12 +50,11 @@ use crate::{
         send::{PendingProbePings, SendTypes},
         send_planning::{
             ComponentPublishing, DriverLinkPathPlannerOf, HostSendStrategyTypes, PublisherOf,
-            SendStrategyPublisher, StrategyPublisherFor, core_driver::WakeLinkPlanners,
-            link_path_driver::notify_intents_changed,
+            SendStrategyPublisher, StrategyPublisherFor, link_path_driver::notify_intents_changed,
         },
         spaces::{
-            ack_driver::PathAckObligationsOf, driver::PacketNumbers,
-            receive_journals_driver::PathReceiveJournals, send_journals_driver::PathSendJournalsOf,
+            ack_driver::PathAckObligationsOf, receive_journals_driver::PathReceiveJournals,
+            send_journals_driver::PathSendJournalsOf,
         },
         state_choices::{CryptoSendBufferOf, StateSide},
         streams::{
@@ -169,8 +168,9 @@ type FeedbackLoanPosition<I> = <<<I as Pos>::Tail as Pos>::Head as Pos>::Inner;
 /// Return frame contents while their packet record is retained in a journal.
 ///
 /// The journal keeps non-clone summaries for a late ACK. Its loan and these
-/// disjoint fields stay live for one packet, with the same planner notifications
-/// as ACK restoration and source changes.
+/// disjoint fields stay live for one packet. A restored ACK defers
+/// `AckPendingChanged` like the other ACK restorations, and a changed source
+/// notifies the planners in place with `SendIntentsChanged`'s reaction.
 #[doc(hidden)]
 pub struct ReturnLostFramesInPlace<T, P, Q, Own, Tokens, Extra = NoAdditionalFeedback>(
     PhantomData<FeedbackTypes<T, P, Q, Own, Tokens, Extra>>,
@@ -232,7 +232,7 @@ macro_rules! loss_feedback_inputs {
                 let list_pat![
                     list_pat![
                         path, journals, sides, local_ids, side, crypto, tokens,
-                        obligations, timers, waker, publisher, set, planners,
+                        obligations, timers, waker, ack_pending, publisher, set, planners,
                     ],
                     extra,
                 ] = &mut self.fields;
@@ -266,19 +266,13 @@ macro_rules! loss_feedback_inputs {
                     match action {
                         FeedbackAction::None => {}
                         FeedbackAction::RestoreAck(before) => {
+                            // Deferred rather than run here: an extension may
+                            // add reactions to the point, and every reaction
+                            // registered on it runs.
                             if restore_ack_fields::<T>(
                                 obligations, timers, *waker, contents.space, before,
                             ) {
-                                WakeLinkPlanners::<
-                                    T, P, AckPendingChanged, PacketNumbers,
-                                >::wake(
-                                    planners.iter_mut().filter_map(|(key, planner)| {
-                                        let entry = crate::kind::link_path_entry_key::<
-                                            P, LinkIdOf<T>, _,
-                                        >(key);
-                                        (entry == &*path).then_some(&mut **planner)
-                                    }),
-                                );
+                                ack_pending.defer();
                             }
                         }
                         FeedbackAction::SendIntentsChanged => {
@@ -536,6 +530,7 @@ recovery_feedback! {
         Mut<PathAckObligationsOf<T>>,
         Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
         WakerOf<PathAckObligationsOf<T>>,
+        Defer<AckPendingChanged>,
         Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
         Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
         // Keyed by path and link: an `At` here is ruled out beside the
@@ -546,7 +541,8 @@ recovery_feedback! {
     pmtu_concluded => [Fire<PmtuConcluded>];
     packets_lost => [Fire<PacketsLost>];
 }
-/// Check the notifications that run while a retained packet record is lent.
+/// Check the notification that runs in place while a retained packet record is
+/// lent: `SendIntentsChanged`'s reaction. A restored ACK defers its point.
 #[doc(hidden)]
 #[macro_export]
 #[rustfmt::skip]
@@ -560,19 +556,12 @@ macro_rules! __v1_check_in_place_loss_feedback {
             fn __check_in_place_loss_feedback<$($g_decl_trail)*>() {
                 use $crate::composition::__private::nitori_driver::{driver::check_reactions, nitori_hetero::List};
                 use $crate::{
-                    kind::{Connection, LogicalPath},
+                    kind::Connection,
                     v1::{
-                        component_events::{AckPendingChanged, SendIntentsChanged},
-                        driver_declarations::{NotifySendIntents, PacketNumbers},
-                        operations::WakeLinkPlanners,
+                        component_events::SendIntentsChanged,
+                        driver_declarations::NotifySendIntents,
                     },
                 };
-                check_reactions::<
-                    $q,
-                    LogicalPath<$choices, $parts>,
-                    AckPendingChanged,
-                    List![WakeLinkPlanners<$choices, $parts, AckPendingChanged, PacketNumbers>],
-                >();
                 check_reactions::<
                     $q,
                     Connection<$choices, $parts>,

@@ -121,11 +121,13 @@ where
     supplied
 }
 
-struct DriverAckFrameState<'a, I, A> {
-    journals: &'a mut PacketNumberSpaces<ReceiveJournals<I>>,
-    obligations: &'a mut PacketNumberSpaces<A>,
-    key_phase: &'a mut KeyPhaseNumbers,
-    written: &'a mut bool,
+/// A logical path's ACK state while an ACK frame of it is written: what
+/// writing one changes, and whether one was written.
+pub(in crate::v1) struct DriverAckFrameState<'a, I, A> {
+    pub(in crate::v1) journals: &'a mut PacketNumberSpaces<ReceiveJournals<I>>,
+    pub(in crate::v1) obligations: &'a mut PacketNumberSpaces<A>,
+    pub(in crate::v1) key_phase: &'a mut KeyPhaseNumbers,
+    pub(in crate::v1) written: &'a mut bool,
 }
 
 impl<I: Copy, A: AckObligation<I>> AckFrameState<I> for DriverAckFrameState<'_, I, A> {
@@ -156,6 +158,15 @@ impl<I: Copy, A: AckObligation<I>> AckFrameState<I> for DriverAckFrameState<'_, 
         if let Some(obligation) = self.obligations.get_mut(space) {
             obligation.ack_lost(before);
         }
+    }
+}
+
+impl<I, A> PathAckObligations<I, A> {
+    /// The obligation of each packet number space, for a test that stands
+    /// in for packet arrivals the test's links cannot carry.
+    #[doc(hidden)]
+    pub fn spaces_mut(&mut self) -> &mut PacketNumberSpaces<A> {
+        &mut self.spaces
     }
 }
 

@@ -41,6 +41,15 @@ mod number {
     pub struct PathReceiveJournals;
 }
 
+impl<I> PathReceiveJournals<I> {
+    /// The receive journal of each packet number space, for a test that
+    /// stands in for packet arrivals the test's links cannot carry.
+    #[doc(hidden)]
+    pub fn spaces_mut(&mut self) -> &mut PacketNumberSpaces<ReceiveJournals<I>> {
+        &mut self.0
+    }
+}
+
 impl<I> Numbered for PathReceiveJournals<I> {
     type Number = <number::PathReceiveJournals as Numbered>::Number;
 }

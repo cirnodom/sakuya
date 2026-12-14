@@ -209,7 +209,7 @@ fn ecn_counts<I: Copy>(journals: &ReceiveJournals<I>) -> Option<EcnCounts> {
     })
 }
 
-fn shortest_frame<I: Copy>(journals: &ReceiveJournals<I>) -> Option<AckFrame> {
+pub(in crate::v1) fn shortest_frame<I: Copy>(journals: &ReceiveJournals<I>) -> Option<AckFrame> {
     let first = journals.ranges().first()?.clone();
     AckFrame::from_packet_ranges([first], var_int(0), ecn_counts(journals)).ok()
 }
@@ -1147,8 +1147,9 @@ where
 pub(super) mod writer_driver;
 #[doc(hidden)]
 pub use writer_driver::{
-    ExtensionFrameWriterBranch, ExtensionWriterLoan, LogicalPathColumns, OtherLogicalPaths,
-    OtherPaths, OtherSendSides, SendPaths, SendingPath, V1FrameWriterLoan,
+    ExtensionFrameWriterBranch, ExtensionWriterLoan, LogicalPathColumns, LogicalPathReading,
+    OtherLogicalPaths, OtherPathReading, OtherPaths, OtherSendSides, PathAckState, SendPaths,
+    SendingPath, V1FrameWriterLoan, WantedAck, settle_retirement,
 };
 
 #[cfg(test)]

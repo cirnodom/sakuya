@@ -112,6 +112,119 @@ macro_rules! assert_registered {
     }};
 }
 
+// Neither side has a link path on paths one and two, so path zero carries
+// their PATH_NEW_CONNECTION_ID frames (RFC 10069 §2.3), with nothing
+// written by the test. The receiver learns each path's IDs from sequence
+// number 0 on, and path zero's IDs stay as they were.
+macro_rules! assert_disclosed_on_path_zero {
+    ($from:ident, $from_choices:ty, $to:ident, $to_choices:ty) => {{
+        use sakuya_connection::{
+            clock::{InstantOf, LinkIdOf},
+            composition::__private::nitori_driver::need::{Ref, Under},
+            connection_id::DestinationConnectionIdStrategy,
+            kind::SendSide,
+            role::LinkPathRole,
+            v1::{
+                connection_ids::{ConnectionIdsOf, ResetTokenRegistrarOf},
+                driver_declarations::PathSendJournalsOf,
+                spaces::PacketNumbers,
+            },
+        };
+        use sakuya_recovery_v1::send_journals::SendJournals as _;
+        type FromPath = LogicalPath<$from_choices, Parts>;
+        type ToPath = LogicalPath<$to_choices, Parts>;
+        type ToSide = SendSide<$to_choices, Parts>;
+        type ToLinks = Under<PacketNumbers, List![Ref<LinkPathRole<InstantOf<$to_choices>>>]>;
+        // The IDs the sender issued for `path`, whether still waiting to
+        // be disclosed, and the next packet number of the path's space.
+        let issued = |path: PathId| {
+            $from
+                .borrow_mut()
+                .operate(&FromPath::at(path), |view| {
+                    let local =
+                        ViewField::<PathLocalIdsOf<$from_choices>>::field(&view).local_strategy();
+                    let ids: Vec<_> = local
+                        .active()
+                        .map(|(sequence, id)| (sequence, id.get()))
+                        .collect();
+                    let waiting = ids
+                        .iter()
+                        .any(|&(sequence, _)| local.peek_pending(sequence).is_some());
+                    let next =
+                        ViewField::<PathSendJournalsOf<$from_choices, Parts>>::into_field(view)
+                            .journals_mut()
+                            .get(PacketNumberSpaceKind::ApplicationData)
+                            .unwrap()
+                            .next_packet_number();
+                    (ids, waiting, u64::from(next))
+                })
+                .unwrap()
+                .unwrap()
+        };
+        let link = $to
+            .borrow_mut()
+            .lend::<ToPath, ToLinks, _>(&ToPath::at(PathId::ZERO), |links| {
+                links.iter().map(|(link, _)| link.clone()).next()
+            })
+            .unwrap()
+            .flatten()
+            .unwrap();
+        // The receiver's destination IDs for `path`, by sequence number.
+        let known = |path: PathId| {
+            let mut known: Vec<_> = $to
+                .borrow_mut()
+                .operate(&ToSide::at(path), |view| {
+                    let ids = ViewField::<ConnectionIdsOf<$to_choices>>::field(&view);
+                    DestinationConnectionIdStrategy::<
+                        LinkIdOf<$to_choices>,
+                        InstantOf<$to_choices>,
+                        ResetTokenRegistrarOf<$to_choices>,
+                    >::offer(ids.destination(), &link)
+                    .map(|offer| (offer.sequence, offer.id))
+                    .collect()
+                })
+                .unwrap()
+                .unwrap();
+            known.sort_unstable_by_key(|&(sequence, _)| sequence);
+            known
+        };
+        let extra = [PathId::new(1), probe::CARRIER];
+        within("the IDs of the other paths arrive on path zero", async {
+            while extra.iter().any(|&path| {
+                let (ids, waiting, _) = issued(path);
+                waiting || known(path) != ids
+            }) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+        let (zero, _, sent_on_zero) = issued(PathId::ZERO);
+        assert!(sent_on_zero > 0);
+        assert_eq!(known(PathId::ZERO), zero);
+        let mut all = zero.clone();
+        for path in extra {
+            let (ids, waiting, next) = issued(path);
+            assert!(!waiting);
+            // Nothing was sent in the path's own packet number space.
+            assert_eq!(next, 0, "the sender numbered a packet on path {path}");
+            assert_eq!(
+                ids.iter()
+                    .map(|&(sequence, _)| sequence)
+                    .collect::<Vec<_>>(),
+                [0, 1]
+            );
+            assert_eq!(known(path), ids);
+            all.extend(ids);
+        }
+        for (index, (_, id)) in all.iter().enumerate() {
+            assert!(
+                all[index + 1..].iter().all(|(_, other)| other != id),
+                "{all:?}"
+            );
+        }
+    }};
+}
+
 #[test]
 fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
     run(async {
@@ -205,9 +318,14 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
         assert_registered!(client_state, ClientChoices);
         assert_registered!(server_state, ServerChoices);
 
-        let probe = probe::arrive(&client_state, &server_state, address).await;
+        assert_disclosed_on_path_zero!(client_state, ClientChoices, server_state, ServerChoices);
+        assert_disclosed_on_path_zero!(server_state, ServerChoices, client_state, ClientChoices);
+
+        let (probe, challenge) = probe::arrive(&client_state, &server_state, address).await;
         exchange().await;
-        let challenged = probe.finish_validation(&client_state, &server_state).await;
+        let challenged = probe
+            .finish_validation(&client_state, &server_state, challenge)
+            .await;
 
         let layer = within("server established", server_conn.established())
             .await

@@ -9,7 +9,7 @@
 
 use alloc::vec::Vec;
 use nitori_driver::{
-    need::KeyedView,
+    need::{ComponentWaker, KeyedView},
     nitori_hetero::{List, list_pat},
 };
 
@@ -23,13 +23,14 @@ use crate::{
         connection_ids::{
             ConnectionIdsOf, LinkPathResetTokenRegistrar, PathLocalIdsOf, ResetTokenRegistrarOf,
         },
+        key_phase::KeyPhaseNumbers,
         path_response::PendingPathResponse,
         path_validation::PathValidationOf,
         pmtu_probe::PendingPmtuProbe,
         recovery::congestion_driver::CongestionPeer,
         send::{
-            LogicalPathColumns, OtherLogicalPaths, OtherPaths, OtherSendSides, PendingProbePings,
-            SendTypes,
+            LogicalPathColumns, LogicalPathReading, OtherLogicalPaths, OtherPaths, OtherSendSides,
+            PendingProbePings, SendTypes,
         },
         send_planning::{DriverLinkPathPlannerOf, HostSendStrategyTypes},
         sending::conditions_driver::SendRecoveryMember,
@@ -55,6 +56,8 @@ pub(super) type FillLogicalPath<'a, T, P> = List![
     &'a mut PathLocalIdsOf<T>,
     &'a mut PathReceiveJournals<InstantOf<T>>,
     &'a mut PathAckObligationsOf<T>,
+    &'a mut KeyPhaseNumbers,
+    ComponentWaker,
     KeyedView<'a, LinkIdOf<T>, FillLinkPath<'a, T, P>>,
 ];
 
@@ -84,6 +87,8 @@ where
     pub(super) local_ids: &'s mut PathLocalIdsOf<T>,
     pub(super) journals: &'s mut PathReceiveJournals<InstantOf<T>>,
     pub(super) obligations: &'s mut PathAckObligationsOf<T>,
+    pub(super) key_phase: &'s mut KeyPhaseNumbers,
+    pub(super) ack_waker: ComponentWaker,
     pub(super) ids: &'s mut ConnectionIdsOf<T>,
 }
 
@@ -97,16 +102,18 @@ pub(super) fn sibling_marks_outstanding<T: Choices, P: LogicalPathKeys>(
 where
     SendTypes<T, P>: HostSendStrategyTypes,
 {
-    logical.get(path).is_some_and(|list_pat![_, _, _, links]| {
-        links
-            .iter()
-            .any(|(other, list_pat![_, _, _, _, _, _, _, _, recovery])| {
-                other != link
-                    && recovery
-                        .as_ref()
-                        .is_some_and(|list_pat![_, _, _, _, ecn]| ecn.marked_outstanding() > 0)
-            })
-    })
+    logical
+        .get(path)
+        .is_some_and(|list_pat![_, _, _, _, _, links]| {
+            links
+                .iter()
+                .any(|(other, list_pat![_, _, _, _, _, _, _, _, recovery])| {
+                    other != link
+                        && recovery
+                            .as_ref()
+                            .is_some_and(|list_pat![_, _, _, _, ecn]| ecn.marked_outstanding() > 0)
+                })
+        })
 }
 
 /// Takes every recovery out of the paths for the loan, once the link path
@@ -120,12 +127,12 @@ pub(super) fn take_recoveries<'t, T: Choices, P: LogicalPathKeys>(
 where
     SendTypes<T, P>: HostSendStrategyTypes,
 {
-    let list_pat![_, _, _, links] = logical.get(path)?;
+    let list_pat![_, _, _, _, _, links] = logical.get(path)?;
     let list_pat![_, _, _, _, _, _, _, _, recovery] = links.get(link)?;
     recovery.as_ref()?;
     let mut current = None;
     let mut peers = Vec::new();
-    for (key, list_pat![_, _, _, links]) in logical.iter_mut() {
+    for (key, list_pat![_, _, _, _, _, links]) in logical.iter_mut() {
         for (other, list_pat![_, _, _, _, _, _, _, _, recovery]) in links.iter_mut() {
             let Some(member) = recovery.take() else {
                 continue;
@@ -170,8 +177,14 @@ where
             None,
             move |member, logical| {
                 // The loan is lent from the link path, below its logical path.
-                let list_pat![local_ids, journals, obligations, links] =
-                    member.expect("the filled link path's logical path is among the paths");
+                let list_pat![
+                    local_ids,
+                    journals,
+                    obligations,
+                    key_phase,
+                    ack_waker,
+                    links
+                ] = member.expect("the filled link path's logical path is among the paths");
                 let list_pat![
                     planner,
                     role,
@@ -198,6 +211,8 @@ where
                         local_ids,
                         journals,
                         obligations,
+                        key_phase,
+                        ack_waker: *ack_waker,
                         ids,
                     },
                     OtherPaths::new(
@@ -322,10 +337,35 @@ impl<T: Choices, P: LogicalPathKeys> OtherSendSides<T, P> for LinkedSide<'_, '_,
         }
         found
     }
+
+    fn get(&self, path: &PathKey<P>) -> Option<&ConnectionIdsOf<T>>
+    where
+        P: LogicalPathKeys,
+    {
+        if self.key == path {
+            return Some(&**self.value);
+        }
+        self.next.as_deref()?.get(path)
+    }
+
+    fn each(&self, read: &mut dyn FnMut(&PathKey<P>, &ConnectionIdsOf<T>))
+    where
+        P: LogicalPathKeys,
+    {
+        // The nodes link back to front: the earlier members come first.
+        if let Some(next) = self.next.as_deref() {
+            next.each(read);
+        }
+        read(self.key, &**self.value);
+    }
 }
 
 fn logical_columns<'a, T: Choices, P: LogicalPathKeys>(
-    list_pat![local_ids, journals, obligations, _]: &'a mut FillLogicalPath<'_, T, P>,
+    list_pat![local_ids, journals, obligations, key_phase, ack_waker, _]: &'a mut FillLogicalPath<
+        '_,
+        T,
+        P,
+    >,
 ) -> LogicalPathColumns<'a, T>
 where
     SendTypes<T, P>: HostSendStrategyTypes,
@@ -334,7 +374,25 @@ where
         local_ids,
         journals,
         obligations,
+        key_phase,
+        ack_waker: *ack_waker,
         ids: None,
+    }
+}
+
+fn logical_reading<'a, T: Choices, P: LogicalPathKeys>(
+    list_pat![local_ids, journals, obligations, _, _, links]: &'a FillLogicalPath<'_, T, P>,
+) -> LogicalPathReading<'a, T>
+where
+    SendTypes<T, P>: HostSendStrategyTypes,
+{
+    LogicalPathReading {
+        local_ids,
+        journals,
+        obligations,
+        active: links
+            .iter()
+            .any(|(_, list_pat![_, role, _, _, _, _, _, _, _])| **role == LinkPathRole::Active),
     }
 }
 
@@ -370,5 +428,23 @@ where
             found[1] = Some(logical_columns(self.value));
         }
         found
+    }
+
+    fn contains(&self, path: &PathKey<P>) -> bool
+    where
+        P: LogicalPathKeys,
+    {
+        self.key == path || self.next.as_deref().is_some_and(|next| next.contains(path))
+    }
+
+    fn each(&self, read: &mut dyn FnMut(&PathKey<P>, LogicalPathReading<'_, T>))
+    where
+        P: LogicalPathKeys,
+    {
+        // The nodes link back to front: the earlier members come first.
+        if let Some(next) = self.next.as_deref() {
+            next.each(read);
+        }
+        read(self.key, logical_reading(self.value));
     }
 }
