@@ -65,6 +65,7 @@ use crate::{
         },
         link::{LinkClone, LinkFacts},
         loss_detection::driver::RecoveryLossDetection,
+        migration::rules::ConnectionMigrationOf,
         path_availability::driver::PathAvailabilityOf,
         path_response::PendingPathResponse,
         path_validation::{PathValidationOf, driver::ValidationTimingChanged},
@@ -358,14 +359,23 @@ crate::v1::input::driver::__v1_branch_tree! {
             ]>,
         ]];
         read_viability => [List![
-            Under<HandshakeConfirmation, Ref<LinkPathRole<InstantOf<T>>>>,
-            Under<HandshakeConfirmation, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>>,
+            // The link paths, with their validations and recovery layers,
+            // and the send sides: the routes part below the path entries
+            // once, as the walk allows.
+            Under<HandshakeConfirmation, List![
+                Ref<LinkPathRole<InstantOf<T>>>, Ref<PathValidationOf<T>>,
+                Under<LinkPathRole<InstantOf<T>>, List![
+                    Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>, Ref<RecoveryRtt<RttOf<T, P>>>,
+                ]>,
+            ]>,
+            Under<HandshakeConfirmation, Ref<ConnectionMigrationOf<T>>>,
             Under<HandshakeConfirmation, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
             Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>,
             Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>, Ref<IdleTimeout<InstantOf<T>>>,
             Mut<PathAvailabilityOf<T, P>>,
             Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
             WakerOf<PathAvailabilityOf<T, P>>, Clock<<T as ConnectionChoices>::Clock>,
+            Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
         ]];
         read_overheads => [List![
             Under<PathEntryKey<P>, Ref<ConnectionIdsOf<T>>>,
@@ -531,7 +541,8 @@ pub(super) type SealEntriesPos<I> = Head<Tail<B0<B1<B0<Inner<I>>>>>>;
 pub(super) type CloseCopiesEntriesPos<I> = Head<Tail5<B1<B2<B0<Inner<I>>>>>>;
 pub(super) type DatagramFactsEntriesPos<I> = Head<Tail<Tail3<B3<B2<B0<Inner<I>>>>>>>;
 pub(super) type ViableLinksPos<I> = Head<B0<B3<B0<Inner<I>>>>>;
-pub(super) type ViableRecoveriesPos<I> = Head<Tail<B0<B3<B0<Inner<I>>>>>>;
+pub(super) type ViableRecoveryPos<I> = Head<Tail2<Inner<ViableLinksPos<I>>>>;
+pub(super) type ViableSendSidesPos<I> = Head<Tail<B0<B3<B0<Inner<I>>>>>>;
 pub(super) type ViableEntriesPos<I> = Head<Tail2<B0<B3<B0<Inner<I>>>>>>;
 pub(super) type FillAddressPos<I> = Head<FillPos<I>>;
 pub(super) type FillStreamsPos<I> = Head<Head<Tail3<FillPos<I>>>>;
@@ -573,16 +584,16 @@ macro_rules! with_send_path_pos {
             // 11. read_datagram_facts: entries
             $crate::v1::sending::send_path::declared::DatagramFactsEntriesPos<$i>:
                 ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Keyed<$crate::clock::LinkIdOf<$t>>>,
-            // 12. read_viability: links, recoveries, entries
+            // 12. read_viability: link paths with their recoveries, send sides, entries
             $crate::v1::sending::send_path::declared::ViableLinksPos<$i>: ::nitori_driver::need::Pos<
                 Shape = ::nitori_driver::need::Keyed<
                     ::nitori_hetero::List![$crate::share::PathKey<$p>, $crate::clock::LinkIdOf<$t>],
                 >,
             >,
-            $crate::v1::sending::send_path::declared::ViableRecoveriesPos<$i>: ::nitori_driver::need::Pos<
-                Shape = ::nitori_driver::need::Keyed<
-                    ::nitori_hetero::List![$crate::share::PathKey<$p>, $crate::clock::LinkIdOf<$t>],
-                >,
+            $crate::v1::sending::send_path::declared::ViableRecoveryPos<$i>:
+                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
+            $crate::v1::sending::send_path::declared::ViableSendSidesPos<$i>: ::nitori_driver::need::Pos<
+                Shape = ::nitori_driver::need::Keyed<$crate::share::PathKey<$p>>,
             >,
             $crate::v1::sending::send_path::declared::ViableEntriesPos<$i>:
                 ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Keyed<$crate::clock::LinkIdOf<$t>>>,

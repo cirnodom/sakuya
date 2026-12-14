@@ -93,12 +93,17 @@ where
         cx: &mut Context<'_>,
     ) -> Result<Poll<()>, V1ConnectionErrorOf<P>>;
     /// Ask the policy when the link path cannot carry the minimum
-    /// datagram; waiting arms the timer.
+    /// datagram; waiting arms the timer. While it waits the connection
+    /// counts as having a viable path, so the next fill goes on with the
+    /// path's content capacity 0: only a PMTU probe's datagram is filled.
     fn wait_below_minimum(
         &mut self,
         cause: impl FnOnce() -> CloseCauseOf<T, P>,
-        cx: &mut Context<'_>,
     ) -> NoViablePathDecision<InstantOf<T>>;
+    /// End a fill that returned without ending its filling, because the
+    /// link path cannot carry the minimum datagram and the connection waits
+    /// for a path: the planner keeps the waker.
+    fn end_filling_below_minimum(&mut self, cx: &mut Context<'_>);
     fn record_close(&mut self, reason: CloseReason<CloseCauseOf<T, P>>) -> bool;
     fn notify_close(&mut self);
     fn end_data_sending(&mut self);
@@ -194,13 +199,26 @@ where
                             ConnectionError::NoViablePath,
                         ))
                     };
-                    match needs.wait_below_minimum(cause, cx) {
+                    match needs.wait_below_minimum(cause) {
+                        // The connection now waits for a path, so the
+                        // fill goes on: with its content capacity 0 the
+                        // link path fills only what a PMTU probe sends,
+                        // and the policy sees the limit's changes.
                         NoViablePathDecision::WaitUntil(_) => {
-                            return if batch.is_empty() {
-                                Poll::Pending
-                            } else {
-                                Poll::Ready(true)
-                            };
+                            match needs.fill_batch(batch, Cell::from_mut(ended), cx) {
+                                Ok(filled) => return filled.map(|()| true),
+                                // Not reached while the connection waits;
+                                // stop the poll as the wait does.
+                                Err(ConnectionError::NoViablePath) => {
+                                    needs.end_filling_below_minimum(cx);
+                                    return if batch.is_empty() {
+                                        Poll::Pending
+                                    } else {
+                                        Poll::Ready(true)
+                                    };
+                                }
+                                Err(error) => v1_error::<P, Ie>(error),
+                            }
                         }
                         // Nothing more goes out, NO_VIABLE_PATH included.
                         NoViablePathDecision::CloseSilently => {

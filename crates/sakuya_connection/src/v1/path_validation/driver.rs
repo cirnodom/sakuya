@@ -28,7 +28,7 @@ use crate::{
         component_events::{PathChallengePendingChanged, PathValidationConcluded},
         key_phase::KeyPhaseNumbers,
         migration::{
-            ConnectionMigration, MigrationPolicy, PathChallengeContext,
+            ConnectionMigration, MigrationPolicy, PathChallengeContext, PathChallengeTiming,
             rules::{ConnectionMigrationOf, hold_fallback},
         },
         pto::driver::RecoveryThresholds,
@@ -247,10 +247,12 @@ fn update_timer<T: Choices<Clock: 'static>>(
     }
 }
 
-#[derive(Default)]
-struct ValidationRtts {
-    own: Option<RttEstimate>,
-    active: Option<RttEstimate>,
+/// The RTTs a PATH_CHALLENGE of a link path is timed by: the link path's
+/// own, and the active link path's on its logical path.
+#[derive(Default, Clone, Copy)]
+pub(in crate::v1) struct ValidationRtts {
+    pub(in crate::v1) own: Option<RttEstimate>,
+    pub(in crate::v1) active: Option<RttEstimate>,
 }
 
 impl ValidationRtts {
@@ -378,20 +380,16 @@ where
     if let Some(migration) = migration
         && let Some(attempt) = validation.untimed_attempt()
     {
-        let delay = max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
-        let granularity = thresholds.0.granularity();
-        let initial_pto = pto_of(&RttEstimate::initial(INITIAL_RTT), granularity, delay);
-        let path_pto = rtts.own.map(|rtt| pto_of(&rtt, granularity, delay));
-        let active_pto = rtts.active.map(|rtt| pto_of(&rtt, granularity, delay));
-        let timing = migration.policy().challenge_timing(&PathChallengeContext {
+        let timing = challenge_timing::<T>(
+            migration,
             attempt,
-            path_pto,
-            active_pto: active_pto.unwrap_or(initial_pto),
-            initial_pto,
-        });
+            rtts,
+            thresholds.0.granularity(),
+            max_ack_delay,
+        );
         validation.timed_with(
             clock.now(),
-            timing.resend_after.max(path_pto.unwrap_or(initial_pto)),
+            timing.resend_after,
             timing.abandon_after,
             |at, by| clock.checked_add(at, by),
         );
@@ -401,6 +399,42 @@ where
     }
     update_timer::<T>(validation, table, &waker);
     hold_fallback_at
+}
+
+/// The timing of the `attempt`th PATH_CHALLENGE of a link path's
+/// validation, 1 for the first, as the migration policy of its logical path
+/// gives it, with the time to the next kept at least the link path's probe
+/// timeout, or a new path's without a recovery layer (RFC 9000 §9.4,
+/// §8.2.1). The probe timeouts take the peer's `max_ack_delay`, its default
+/// while unknown.
+pub(in crate::v1) fn challenge_timing<T: Choices>(
+    migration: &ConnectionMigrationOf<T>,
+    attempt: u8,
+    rtts: ValidationRtts,
+    granularity: Duration,
+    max_ack_delay: Option<Duration>,
+) -> PathChallengeTiming
+where
+    MigrationPolicyOf<T>: MigrationPolicy<
+            <T::Link as sakuya_link::Link>::Local,
+            <T::Link as sakuya_link::Link>::Peer,
+            InstantOf<T>,
+        >,
+{
+    let delay = max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
+    let initial_pto = pto_of(&RttEstimate::initial(INITIAL_RTT), granularity, delay);
+    let path_pto = rtts.own.map(|rtt| pto_of(&rtt, granularity, delay));
+    let active_pto = rtts.active.map(|rtt| pto_of(&rtt, granularity, delay));
+    let timing = migration.policy().challenge_timing(&PathChallengeContext {
+        attempt,
+        path_pto,
+        active_pto: active_pto.unwrap_or(initial_pto),
+        initial_pto,
+    });
+    PathChallengeTiming {
+        resend_after: timing.resend_after.max(path_pto.unwrap_or(initial_pto)),
+        abandon_after: timing.abandon_after,
+    }
 }
 
 fn fallback_target<T: Choices<Clock: 'static>>(

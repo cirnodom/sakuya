@@ -10,7 +10,7 @@ use crate::{
         error::{ConnectionError, V1ConnectionErrorOf},
         path_availability::{
             NoViablePathContext, NoViablePathDecision, PathLossReason,
-            driver::{PathAvailabilityOf, RemainingPaths, wait_for_path},
+            driver::{PathAvailabilityOf, RemainingPaths, observe_remaining, wait_for_path},
         },
         pto::driver::RecoveryThresholds,
         receive::v1_error,
@@ -19,7 +19,6 @@ use crate::{
 };
 use core::marker::PhantomData;
 use nitori_hetero::sum::Alternative;
-use sakuya_recovery_v1::rtt::RttEstimator as _;
 use sakuya_stream_v1::connection::CloseReason;
 use std::sync::Arc;
 
@@ -110,6 +109,7 @@ use crate::{
         },
         new_token::NewTokenIssuance,
         parameters::{LocalTransportParameters, PartSlots},
+        path_validation::PathValidationOf,
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf, timeout_driver::RecoveryPeerLimits,
         },
@@ -319,16 +319,22 @@ crate::v1::input::driver::__v1_branch_tree! {
         initial_installed => [At<HandshakeConfirmation, Fire<KeysInstalled<Initial>>>];
         announce_retry => [At<HandshakeConfirmation, Fire<RetryReceived>>];
         send_keys_changed => [At<HandshakeConfirmation, Fire<SendKeysChanged>>];
-        validation_paths => [EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<
-            PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
+        validation_paths => [EachChild<HandshakeConfirmation, PathEntryKey<P>, SequentialNeeds<List![
+            EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
                 List![
                     Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
+                    Ref<PathValidationOf<T>>,
                     Under<LinkPathRole<InstantOf<T>>, List![
                         Ref<RecoveryRtt<RttOf<T, P>>>, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
                     ]>,
                 ]
-            >
-        >>];
+            >>,
+            List![
+                Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>,
+                Ref<RecoveryThresholds>,
+                Ref<RecoveryPeerLimits>,
+            ],
+        ]>>];
         minimum_failure => [List![
             Under<HandshakeConfirmation, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
             Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>, Ref<IdleTimeout<InstantOf<T>>>,
@@ -542,48 +548,42 @@ where
         let over = failure.over;
         let path = self.path_key_read(|key| key);
         let mut rtt = None;
-        let mut remaining = RemainingPaths::<T>::new();
-        self.validation_paths(|mut paths| {
-            paths.for_each_mut(|_, mut children| {
-                children.for_each_mut(|_, mut links| {
-                    links.for_each_mut(|_, list_pat![entry, id, role, recovery]| {
-                        let measured = recovery.iter().next().map(|(_, fields)| fields);
-                        if entry.0 == path && id == over {
-                            rtt = measured.map(|list_pat![rtt, _]| rtt.0.estimate());
-                        } else {
-                            remaining.observe::<P>(
-                                id,
-                                role,
-                                measured.map(|list_pat![_, pmtu]| *pmtu),
-                            );
-                        }
-                    });
-                });
+        let mut remaining = RemainingPaths::<T, P>::new();
+        self.validation_paths(|paths| {
+            observe_remaining::<T, P, _>(paths, &mut remaining, |walked| {
+                let failed = *walked.path == path && *walked.link == over;
+                if failed {
+                    rtt = walked.rtt;
+                }
+                failed
             });
         });
+        let closing = self.read_reason(|reason| reason.is_written());
         // Keep the failed link available to send a close if the policy
         // declines to wait. Otherwise remove it before polling more input.
         let decision = self.minimum_failure(
             |list_pat![
                 entries, thresholds, peer, idle, state, timers, waker, clock, requests
             ]| {
-                let other_active = entries.iter().any(|(_, list_pat![link, transport])| {
-                    remaining.usable_on::<P>(link, &transport.0)
-                });
-                if !other_active {
+                let other_active = entries
+                    .iter()
+                    .any(|(_, list_pat![link, transport])| remaining.usable_on(link, &transport.0));
+                if !other_active && !closing {
                     let pto = rtt
                         .map(|rtt| retirement_pto(thresholds, peer, idle, core::iter::once(rtt)));
+                    let now = clock.now();
                     match wait_for_path::<T, P>(
                         state,
                         NoViablePathContext {
                             role: <T::Side as CommonSide>::ROLE,
                             reason: PathLossReason::BelowMinimum,
-                            now: clock.now(),
+                            now,
                             path: &path,
                             link: Some(&over),
                             rtt,
                             pto,
-                            has_candidate: remaining.has_candidate,
+                            remaining_link_paths: remaining
+                                .link_paths(now, |at, by| clock.checked_add(at, by)),
                         },
                         || {
                             LocalCloseCause::Connection(v1_error::<P, BasePartIndex>(

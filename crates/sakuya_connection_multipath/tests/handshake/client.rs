@@ -9,8 +9,10 @@ use std::{
 use bytes::Bytes;
 use kasen_handshake::{clock::ManualClock, message::MessageLimits};
 use nitori_crypto_aws_lc::AwsLcBackend;
+use sakuya_connection::send_strategy::LinkPathRoleKind;
 use sakuya_connection::v1::path_availability::{
     NoViablePathContext, NoViablePathDecision, NoViablePathPolicy, PathLossReason,
+    RemainingLinkPath,
 };
 use sakuya_connection::{
     clock::ConnectionChoices,
@@ -68,6 +70,21 @@ pub(super) enum PathLossAnswer {
     CloseSilently,
     /// Wait this long from the loss.
     Wait(Duration),
+    /// Answer as the default policy does: wait until the latest instant a
+    /// candidate of a path not abandoned gives up at, else close.
+    AsDefault,
+}
+
+/// A link path that remains, as the client's policy was told of it, with
+/// the instant its validation gives up at as the time since the decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RemainingAsked {
+    /// The path's key, as it shows in debug output.
+    pub(super) path: String,
+    pub(super) link: TestLinkId,
+    pub(super) role: LinkPathRoleKind,
+    pub(super) path_abandoned: bool,
+    pub(super) gives_up_after: Option<Duration>,
 }
 
 /// What the client's policy was told.
@@ -79,7 +96,7 @@ pub(super) struct PathLossAsked {
     pub(super) has_link: bool,
     pub(super) has_rtt: bool,
     pub(super) has_pto: bool,
-    pub(super) has_candidate: bool,
+    pub(super) remaining: Vec<RemainingAsked>,
 }
 
 thread_local! {
@@ -104,10 +121,34 @@ pub(super) fn take_path_loss_asked() -> Vec<PathLossAsked> {
 pub struct ScriptedNoViablePath;
 
 impl<K: core::fmt::Debug> NoViablePathPolicy<K, TestLinkId, Duration> for ScriptedNoViablePath {
-    fn on_no_viable_path(
+    fn on_no_viable_path<'a>(
         &mut self,
-        context: NoViablePathContext<'_, K, TestLinkId, Duration>,
+        context: NoViablePathContext<
+            'a,
+            K,
+            TestLinkId,
+            Duration,
+            impl Iterator<Item = RemainingLinkPath<'a, K, TestLinkId, Duration>>,
+        >,
     ) -> NoViablePathDecision<Duration> {
+        let now = context.now;
+        let remaining: Vec<RemainingAsked> = context
+            .remaining_link_paths
+            .map(|remaining| RemainingAsked {
+                path: format!("{:?}", remaining.path),
+                link: remaining.link.clone(),
+                role: remaining.role,
+                path_abandoned: remaining.path_abandoned,
+                gives_up_after: remaining.validation_gives_up_at.map(|at| at - now),
+            })
+            .collect();
+        let latest_candidate = remaining
+            .iter()
+            .filter(|remaining| {
+                remaining.role == LinkPathRoleKind::Candidate && !remaining.path_abandoned
+            })
+            .filter_map(|candidate| candidate.gives_up_after)
+            .max();
         ASKED.with_borrow_mut(|asked| {
             asked.push(PathLossAsked {
                 reason: context.reason,
@@ -115,13 +156,17 @@ impl<K: core::fmt::Debug> NoViablePathPolicy<K, TestLinkId, Duration> for Script
                 has_link: context.link.is_some(),
                 has_rtt: context.rtt.is_some(),
                 has_pto: context.pto.is_some(),
-                has_candidate: context.has_candidate,
+                remaining,
             });
         });
         match ANSWER.get() {
             PathLossAnswer::Close => NoViablePathDecision::Close,
             PathLossAnswer::CloseSilently => NoViablePathDecision::CloseSilently,
-            PathLossAnswer::Wait(by) => NoViablePathDecision::WaitUntil(context.now + by),
+            PathLossAnswer::Wait(by) => NoViablePathDecision::WaitUntil(now + by),
+            PathLossAnswer::AsDefault => latest_candidate
+                .map_or(NoViablePathDecision::Close, |after| {
+                    NoViablePathDecision::WaitUntil(now + after)
+                }),
         }
     }
 }

@@ -88,7 +88,7 @@ fn asked(reason: PathLossReason, path: PathId) -> client::PathLossAsked {
         has_link: true,
         has_rtt: true,
         has_pto: true,
-        has_candidate: false,
+        remaining: Vec::new(),
     }
 }
 
@@ -202,46 +202,157 @@ fn another_active_path_keeps_the_connection_open() {
     assert!(take_path_loss_asked().is_empty());
 }
 
-// Path one only has a candidate link path, which may still validate.
-#[test]
-fn a_candidate_keeps_the_connection_open() {
-    use nitori_driver::nitori_hetero::list_pat;
-    use nitori_driver::request::NodeRequest;
+// Request a candidate link path for path one over the extra link, without
+// polling.
+fn request_candidate(links: &TwoLinks) {
     use sakuya_connection::{
-        kind::{ConnectionRequest, LinkPathStart, StartInitialPath},
+        kind::{ConnectionRequest, LinkPathStart},
         role::LinkPathRole,
     };
 
-    let mut links = TwoLinks::prepared();
-    answer_path_loss(PathLossAnswer::CloseSilently);
-    let extra = links.extra.clone();
-    let root = KeyAddress::<Root, Root>::here();
+    request!(
+        links.client.borrow_mut(),
+        ConnectionRequest::AddLinkPath {
+            path: ADDITIONAL_PATH,
+            link: links.extra.clone(),
+            start: LinkPathStart {
+                link: TestLink(links.extra.clone()),
+                role: LinkPathRole::Candidate,
+                peer_switched_local_id: false,
+            },
+        }
+    );
+}
+
+// The instant the validation of path one's link path over the extra link
+// gives up at, once its first challenge was sent.
+fn candidate_abandon_at(links: &TwoLinks) -> Duration {
+    use sakuya_connection::{kind::LinkPath, v1::path_validation::PathValidationOf};
+
+    let link = Path::below(
+        ADDITIONAL_PATH,
+        KeyAddress::child::<LinkPath<ClientChoices, Parts>, _>(links.extra.clone()),
+    );
     links
         .client
         .borrow_mut()
-        .lend::<_, StartInitialPath<ClientChoices, Parts>, _>(&root, |list_pat![requests, _]| {
-            requests.push(NodeRequest::new(
-                root.clone(),
-                ConnectionRequest::AddLinkPath {
-                    path: ADDITIONAL_PATH,
-                    link: extra.clone(),
-                    start: LinkPathStart {
-                        link: TestLink(extra.clone()),
-                        role: LinkPathRole::Candidate,
-                        peer_switched_local_id: false,
-                    },
-                },
-            ));
+        .operate(&link, |view| {
+            ViewField::<PathValidationOf<ClientChoices>>::field(&view).abandon_at()
         })
         .unwrap()
-        .unwrap();
+        .flatten()
+        .expect("the candidate's first challenge was sent")
+}
+
+// The candidate of path one, as the policy is told of it.
+fn candidate(links: &TwoLinks, gives_up_after: Option<Duration>) -> client::RemainingAsked {
+    use sakuya_connection::send_strategy::LinkPathRoleKind;
+
+    client::RemainingAsked {
+        path: format!("{ADDITIONAL_PATH:?}"),
+        link: links.extra.clone(),
+        role: LinkPathRoleKind::Candidate,
+        path_abandoned: false,
+        gives_up_after,
+    }
+}
+
+// Path one has a candidate link path, its first challenge sent, when the
+// peer abandons path zero. Return when that was.
+fn abandon_path_zero_beside_a_candidate(links: &mut TwoLinks) -> Duration {
+    answer_path_loss(PathLossAnswer::AsDefault);
+    request_candidate(links);
     links.poll();
+    let at = common::now();
     let mut payload = Vec::new();
     abandon_path(&mut payload, PathId::ZERO, APPLICATION_ABANDON_PATH);
     links.deliver(1002, &payload);
+    at
+}
+
+// Path one only has a candidate link path, which may still validate: the
+// policy is told of it and, by default, waits until it gives up.
+#[test]
+fn the_policy_is_told_of_a_candidate_and_by_default_waits_for_it() {
+    let mut links = TwoLinks::prepared();
+    let at = abandon_path_zero_beside_a_candidate(&mut links);
+    let abandon_at = candidate_abandon_at(&links);
+    let mut expected = asked(PathLossReason::PeerAbandonment, PathId::ZERO);
+    expected.remaining = vec![candidate(&links, Some(abandon_at - at))];
+    assert_eq!(take_path_loss_asked(), [expected]);
+    assert_eq!(deadline(&mut links.client.borrow_mut()), Some(abandon_at));
     let mut client = links.client.borrow_mut();
     assert!(confirmed!(client, ClientChoices, Role::Client));
+}
+
+// The candidate gives up before a path becomes usable: the connection ends
+// at that instant as for the abandonment, draining, and does not stay
+// open until its idle timeout.
+#[test]
+fn a_candidate_that_gives_up_ends_the_wait_with_the_connection() {
+    let mut links = TwoLinks::prepared();
+    abandon_path_zero_beside_a_candidate(&mut links);
+    let abandon_at = candidate_abandon_at(&links);
+    take_path_loss_asked();
+    advance_to(abandon_at - ms(1));
+    links.poll();
+    assert!(reason(&mut links.client.borrow_mut()).is_none());
+    advance_to(abandon_at);
+    links.poll();
+    assert_last_path_abandoned(
+        reason(&mut links.client.borrow_mut()),
+        EventInitiator::Remote,
+    );
+    assert!(closed_by_abandonment());
     assert!(take_path_loss_asked().is_empty());
+}
+
+// The candidate is requested in the same poll as the peer's PATH_ABANDON
+// arrives, before its first challenge is sent: the policy is told when its
+// validation would give up were the challenge sent at the decision.
+#[test]
+fn a_candidate_yet_to_send_its_first_challenge_is_timed_from_the_decision() {
+    let mut links = TwoLinks::prepared();
+    answer_path_loss(PathLossAnswer::AsDefault);
+    common::set_new_path_abandon(Some(ms(700)));
+    request_candidate(&links);
+    let at = common::now();
+    let mut payload = Vec::new();
+    abandon_path(&mut payload, PathId::ZERO, APPLICATION_ABANDON_PATH);
+    links.deliver(1002, &payload);
+    let asked = take_path_loss_asked();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].remaining, [candidate(&links, Some(ms(700)))]);
+    assert_eq!(deadline(&mut links.client.borrow_mut()), Some(at + ms(700)));
+}
+
+// Path one was abandoned locally and its link path still settles when the
+// peer abandons path zero: the policy is told of path one's link path as
+// that of an abandoned path, and not of path zero's.
+#[test]
+fn a_link_path_of_an_abandoned_path_is_told_as_abandoned() {
+    use sakuya_connection::send_strategy::LinkPathRoleKind;
+
+    let mut links = TwoLinks::new();
+    answer_path_loss(PathLossAnswer::Close);
+    links.abandon_path_one();
+    links.poll();
+    assert!(!links.has_send_side());
+    let mut payload = Vec::new();
+    abandon_path(&mut payload, PathId::ZERO, APPLICATION_ABANDON_PATH);
+    links.deliver(1002, &payload);
+    let asked = take_path_loss_asked();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(
+        asked[0].remaining,
+        [client::RemainingAsked {
+            path: format!("{ADDITIONAL_PATH:?}"),
+            link: links.extra.clone(),
+            role: LinkPathRoleKind::Settling,
+            path_abandoned: true,
+            gives_up_after: None,
+        }]
+    );
 }
 
 // The policy waits; at its deadline the connection drains as for a close.

@@ -52,7 +52,7 @@ pub(super) fn respond(peer: &mut Peer, link: &TestLinkId, data: [u8; PATH_DATA_L
     peer.receive(link, &response);
 }
 
-fn moved_and_validated_short(answer_old: bool) -> (Peer, TestLinkId) {
+pub(super) fn moved_and_validated_short(answer_old: bool) -> (Peer, TestLinkId) {
     let mut peer = Peer::with_live_initial_keys();
     peer.pending();
     peer.sent();

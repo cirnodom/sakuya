@@ -120,7 +120,26 @@ fn a_link_ceiling_notification_wakes_only_its_own_call() {
     };
     assert!(closures().is_empty());
 
+    // With no usable path, the connection waits for the candidate over
+    // `second` until its validation gives up, and still waits once that
+    // link ends too: it closes at the deadline.
     common::end_link(&second);
+    assert!(outer.poll(&mut driver).is_pending());
+    assert!(closures().is_empty());
+    let deadline = driver
+        .operate(&KeyAddress::<Root, Root>::here(), |view| {
+            ViewField::<
+                sakuya_connection::v1::path_availability::driver::PathAvailabilityOf<
+                    ServerChoices,
+                    ProtocolParts,
+                >,
+            >::field(&view)
+            .deadline()
+        })
+        .unwrap()
+        .expect("the connection root exists")
+        .expect("the connection waits for a usable path");
+    advance_to(deadline);
     assert!(outer.poll(&mut driver).is_ready());
     assert_eq!(
         closures(),

@@ -43,6 +43,10 @@ pub trait FillBatchNeeds<T: Choices, P: LogicalPathKeys + FeedbackSummariesOf, S
         measured: MeasuredDatagram,
     ) -> DatagramConditions<T::Link>;
     fn role(&mut self) -> LinkPathRole<InstantOf<T>>;
+    /// Whether the connection has another link path that can send, or
+    /// already waits for one: a link path below the minimum datagram then
+    /// goes on filling with content capacity 0, and only a PMTU probe's
+    /// datagram is filled.
     fn viable_path(&mut self) -> bool;
     fn overheads(&mut self, max_len: usize) -> (Option<usize>, PacketOverheads);
     fn plan_and_fill(

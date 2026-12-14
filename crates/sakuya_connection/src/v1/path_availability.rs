@@ -1,9 +1,15 @@
 //! Connection-wide decisions when the last usable path disappears.
 //!
-//! The driver consults the policy before releasing the path's state. It
-//! still enforces idle timeout and mandatory termination independently.
-//! In particular, an address validation failure requiring a silent close
-//! (RFC 9000 §9.3.2) is never a reason to ask this policy.
+//! The driver consults the policy before releasing the path's state, also
+//! when link paths still being validated remain: the policy sees the link
+//! paths that remain, and can wait for one of them. The default waits until
+//! the latest instant a remaining candidate's validation gives up at, and
+//! closes at once when no candidate is being validated. A wait ends when a
+//! path becomes usable again; at its end the connection closes as
+//! appropriate to the cause of the loss. The driver still enforces idle
+//! timeout and mandatory termination independently. In particular, an
+//! address validation failure requiring a silent close (RFC 9000 §9.3.2)
+//! is never a reason to ask this policy.
 
 #[doc(hidden)]
 pub mod driver;
@@ -12,6 +18,8 @@ use core::time::Duration;
 
 use sakuya_recovery_v1::rtt::RttEstimate;
 use sakuya_wire_v1::role::Role;
+
+use crate::send_strategy::LinkPathRoleKind;
 
 /// Why the connection lost its last usable path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,11 +34,32 @@ pub enum PathLossReason {
     PeerAbandonment,
 }
 
-/// The last usable path at the moment of its removal. A path without a
-/// recovery layer can lack timing measurements.
+/// A link path the connection still has when its last usable path is
+/// removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RemainingLinkPath<'a, K, Id, I> {
+    /// The logical path it belongs to.
+    pub path: &'a K,
+    /// The link it goes over.
+    pub link: &'a Id,
+    /// What it does.
+    pub role: LinkPathRoleKind,
+    /// Whether its logical path was abandoned (RFC 10069 §3.4), so that it
+    /// cannot become usable again.
+    pub path_abandoned: bool,
+    /// When its path validation gives up unless a response comes: for one
+    /// whose first challenge is yet to be sent, when it would give up were
+    /// the challenge sent now. `None` when no validation is under way.
+    pub validation_gives_up_at: Option<I>,
+}
+
+/// The last usable path at the moment of its removal, and the link paths
+/// that remain. A path without a recovery layer can lack timing
+/// measurements.
 #[derive(Debug)]
 #[non_exhaustive]
-pub struct NoViablePathContext<'a, K, Id, I> {
+pub struct NoViablePathContext<'a, K, Id, I, R> {
     /// This endpoint's role.
     pub role: Role,
     /// What removed the path from consideration.
@@ -45,8 +74,9 @@ pub struct NoViablePathContext<'a, K, Id, I> {
     pub rtt: Option<RttEstimate>,
     /// The path's probe timeout, when available.
     pub pto: Option<Duration>,
-    /// Whether another link path is undergoing validation.
-    pub has_candidate: bool,
+    /// The link paths that remain besides those being removed, as
+    /// [`RemainingLinkPath`] items.
+    pub remaining_link_paths: R,
 }
 
 /// The policy can only extend the connection's lifetime to a finite instant.
@@ -67,23 +97,48 @@ pub enum NoViablePathDecision<I> {
 /// What to do when no usable path remains and the protocol allows waiting.
 pub trait NoViablePathPolicy<K, Id, I> {
     /// Decide once for this loss of connectivity.
-    fn on_no_viable_path(
+    fn on_no_viable_path<'a>(
         &mut self,
-        context: NoViablePathContext<'_, K, Id, I>,
+        context: NoViablePathContext<
+            'a,
+            K,
+            Id,
+            I,
+            impl Iterator<Item = RemainingLinkPath<'a, K, Id, I>>,
+        >,
     ) -> NoViablePathDecision<I>;
 }
 
-/// Close when no usable path remains, as appropriate to the cause of the
-/// loss.
+/// Wait for the candidates being validated when no usable path remains,
+/// and close as appropriate to the cause of the loss when none is or when
+/// they all gave up.
+///
+/// It waits until the latest instant a remaining candidate's validation
+/// gives up at, among the candidates whose logical path was not abandoned.
+/// The wait ends when a path becomes usable again. Without such a
+/// candidate it closes at once.
 #[derive(Debug, Default)]
 pub struct CloseWithoutPath;
 
-impl<K, Id, I> NoViablePathPolicy<K, Id, I> for CloseWithoutPath {
-    fn on_no_viable_path(
+impl<K, Id, I: Ord + Copy> NoViablePathPolicy<K, Id, I> for CloseWithoutPath {
+    fn on_no_viable_path<'a>(
         &mut self,
-        _: NoViablePathContext<'_, K, Id, I>,
+        context: NoViablePathContext<
+            'a,
+            K,
+            Id,
+            I,
+            impl Iterator<Item = RemainingLinkPath<'a, K, Id, I>>,
+        >,
     ) -> NoViablePathDecision<I> {
-        NoViablePathDecision::Close
+        context
+            .remaining_link_paths
+            .filter(|remaining| {
+                remaining.role == LinkPathRoleKind::Candidate && !remaining.path_abandoned
+            })
+            .filter_map(|candidate| candidate.validation_gives_up_at)
+            .max()
+            .map_or(NoViablePathDecision::Close, NoViablePathDecision::WaitUntil)
     }
 }
 
@@ -113,12 +168,13 @@ impl<P, I: Copy + Ord> PathAvailability<P, I> {
     /// Record loss of the last usable path. Repeated observations while
     /// waiting cannot restart the timer or extend the deadline.
     #[must_use]
-    pub fn lost<K, Id>(
+    pub fn lost<'a, K, Id, R>(
         &mut self,
-        context: NoViablePathContext<'_, K, Id, I>,
+        context: NoViablePathContext<'a, K, Id, I, R>,
     ) -> NoViablePathDecision<I>
     where
         P: NoViablePathPolicy<K, Id, I>,
+        R: Iterator<Item = RemainingLinkPath<'a, K, Id, I>>,
     {
         self.decide(context, || ())
     }
@@ -131,13 +187,14 @@ impl<P, I: Copy + Ord> PathAvailability<P, I> {
 }
 
 impl<P, I: Copy + Ord, C> PathAvailability<P, I, C> {
-    fn decide<K, Id>(
+    fn decide<'a, K, Id, R>(
         &mut self,
-        context: NoViablePathContext<'_, K, Id, I>,
+        context: NoViablePathContext<'a, K, Id, I, R>,
         cause: impl FnOnce() -> C,
     ) -> NoViablePathDecision<I>
     where
         P: NoViablePathPolicy<K, Id, I>,
+        R: Iterator<Item = RemainingLinkPath<'a, K, Id, I>>,
     {
         use NoViablePathDecision::{Close, CloseSilently, WaitUntil};
         let now = context.now;

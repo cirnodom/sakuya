@@ -78,6 +78,7 @@ where
         + ConnectionErrorsOf
         + 'static,
     A: ReceiveAck<T, P>,
+    MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
 {
     type Needs = SequentialNeeds<
         List![

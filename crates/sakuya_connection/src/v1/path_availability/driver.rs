@@ -1,6 +1,6 @@
 //! A connection owns the policy, the reason being held and its timer.
 
-use core::marker::PhantomData;
+use core::{marker::PhantomData, time::Duration};
 use std::sync::Arc;
 
 use nitori_driver::{
@@ -28,6 +28,7 @@ use crate::{
     kind::{self, ConnectionPriority, PathEntryKey},
     part::DriverPart,
     role::{LinkPathRole, LinkPathRoleChanged},
+    send_strategy::LinkPathRoleKind,
     share::{LogicalPathKeys, PathKey},
     start::{ConnectionStartOf, PartStarts},
     v1::{
@@ -42,6 +43,11 @@ use crate::{
         events::EventInitiator,
         idle::IdleTimeout,
         link::LinkClone,
+        migration::{MigrationPolicy, rules::ConnectionMigrationOf},
+        path_validation::{
+            PathValidationOf,
+            driver::{ValidationRtts, challenge_timing},
+        },
         pto::driver::RecoveryThresholds,
         recovery::{
             PmtuOf, RttOf, driver::RecoveryRtt, pmtu_driver::RecoveryPmtu,
@@ -49,11 +55,13 @@ use crate::{
         },
         sending::conditions_driver::supports_minimum,
         spaces::driver::PacketNumbers,
-        state_choices::StateHostChoices,
+        state_choices::{MigrationPolicyOf, StateHostChoices},
     },
 };
 
-use super::{NoViablePathContext, NoViablePathDecision, PathAvailability, PathLossReason};
+use super::{
+    NoViablePathContext, NoViablePathDecision, PathAvailability, PathLossReason, RemainingLinkPath,
+};
 
 /// The cause is saved only when the policy chooses to wait.
 pub type PathAvailabilityOf<T, P> = PathAvailability<
@@ -185,55 +193,263 @@ where
     }
 }
 
-/// Match the remaining active paths against the current link ceilings.
-/// Path and link entries live on different branches of the connection.
-pub(in crate::v1) struct RemainingPaths<T: Choices> {
-    active: Vec<LinkIdOf<T>>,
-    pub(in crate::v1) has_candidate: bool,
+/// When the validation of a link path that remains gives up.
+#[derive(Clone, Copy)]
+enum GivesUp<I> {
+    /// No validation is under way, or the path was abandoned before its
+    /// first challenge was timed, which it now never is.
+    Never,
+    /// The first challenge of the validation under way is yet to be timed.
+    FirstChallenge,
+    /// At this instant.
+    At(I),
+    /// This long after the decision, were the first challenge sent then.
+    After(Duration),
 }
 
-impl<T: Choices> RemainingPaths<T> {
+/// A link path that remains, as observed before the policy is asked.
+struct Observed<T: Choices, P: LogicalPathKeys> {
+    path: PathKey<P>,
+    link: LinkIdOf<T>,
+    role: LinkPathRoleKind,
+    /// Active, and its recovery layer, if it has one, can carry the minimum
+    /// datagram.
+    active: bool,
+    rtt: Option<RttEstimate>,
+    path_abandoned: bool,
+    gives_up: GivesUp<InstantOf<T>>,
+}
+
+/// The link paths that remain besides those being removed. Path and link
+/// entries live on different branches of the connection: whether an
+/// active one is usable is matched against the current link ceilings when
+/// the link entries are lent.
+pub(in crate::v1) struct RemainingPaths<T: Choices, P: LogicalPathKeys> {
+    paths: Vec<Observed<T, P>>,
+}
+
+impl<T: Choices, P: LogicalPathKeys> RemainingPaths<T, P> {
     pub(in crate::v1) fn new() -> Self {
-        Self {
-            active: Vec::new(),
-            has_candidate: false,
-        }
+        Self { paths: Vec::new() }
     }
 
-    pub(in crate::v1) fn observe<P: LogicalPathKeys>(
+    /// Observe a link path of `path` that remains. `rtt` and `pmtu` are
+    /// its recovery layer's, if it has one. Its logical path's send side is
+    /// observed after its link paths ([`path_observed`](Self::path_observed)).
+    pub(in crate::v1) fn observe(
         &mut self,
-        over: LinkIdOf<T>,
+        path: &PathKey<P>,
+        link: LinkIdOf<T>,
         role: &LinkPathRole<InstantOf<T>>,
+        validation: &PathValidationOf<T>,
+        rtt: Option<RttEstimate>,
         pmtu: Option<&RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
     ) {
-        match role {
-            LinkPathRole::Candidate => self.has_candidate = true,
-            LinkPathRole::Active
-                if pmtu.is_none_or(|pmtu| {
-                    pmtu.policy.conclusion() >= sakuya_link::MIN_DATAGRAM_SIZE
-                }) =>
-            {
-                self.active.push(over)
+        let gives_up = match validation.abandon_at() {
+            Some(at) => GivesUp::At(at),
+            None if validation.is_validating() => GivesUp::FirstChallenge,
+            None => GivesUp::Never,
+        };
+        self.paths.push(Observed {
+            path: path.clone(),
+            link,
+            role: role.kind(),
+            active: matches!(role, LinkPathRole::Active)
+                && pmtu
+                    .is_none_or(|pmtu| pmtu.policy.conclusion() >= sakuya_link::MIN_DATAGRAM_SIZE),
+            rtt,
+            path_abandoned: false,
+            gives_up,
+        });
+    }
+
+    /// The link paths observed from the `from`th on are those of one
+    /// logical path, whose send side keeps `migration`: none once the path
+    /// was abandoned. Those whose validation has its first challenge yet to
+    /// time are timed as the validation would time it were it sent now,
+    /// with the peer's `max_ack_delay` and the timer `granularity`.
+    pub(in crate::v1) fn path_observed(
+        &mut self,
+        from: usize,
+        migration: Option<&ConnectionMigrationOf<T>>,
+        granularity: Duration,
+        max_ack_delay: Option<Duration>,
+    ) where
+        MigrationPolicyOf<T>: MigrationPolicy<
+                <T::Link as sakuya_link::Link>::Local,
+                <T::Link as sakuya_link::Link>::Peer,
+                InstantOf<T>,
+            >,
+    {
+        let observed = &mut self.paths[from..];
+        let active = observed
+            .iter()
+            .filter(|path| path.role == LinkPathRoleKind::Active)
+            .filter_map(|path| path.rtt)
+            .last();
+        for path in observed {
+            path.path_abandoned = migration.is_none();
+            if let GivesUp::FirstChallenge = path.gives_up {
+                path.gives_up = migration.map_or(GivesUp::Never, |migration| {
+                    let rtts = ValidationRtts {
+                        own: path.rtt,
+                        active,
+                    };
+                    let timing =
+                        challenge_timing::<T>(migration, 1, rtts, granularity, max_ack_delay);
+                    GivesUp::After(timing.abandon_after)
+                });
             }
-            _ => {}
         }
     }
 
-    pub(in crate::v1) fn usable_on<P: LogicalPathKeys>(
-        &self,
-        over: &LinkIdOf<T>,
-        link: &T::Link,
-    ) -> bool {
-        self.active.contains(over) && supports_minimum::<T, PmtuOf<T, P>>(link, None)
+    /// How many link paths were observed.
+    pub(in crate::v1) fn len(&self) -> usize {
+        self.paths.len()
     }
+
+    /// Whether an active link path that remains goes over `over`, whose
+    /// link is `link`, and can carry the minimum datagram.
+    pub(in crate::v1) fn usable_on(&self, over: &LinkIdOf<T>, link: &T::Link) -> bool {
+        self.paths
+            .iter()
+            .any(|path| path.active && path.link == *over)
+            && supports_minimum::<T, PmtuOf<T, P>>(link, None)
+    }
+
+    /// The link paths that remain, as the policy is told of them at `now`;
+    /// `checked_add` is the connection clock's.
+    pub(in crate::v1) fn link_paths<'a>(
+        &'a self,
+        now: InstantOf<T>,
+        checked_add: impl Fn(InstantOf<T>, Duration) -> Option<InstantOf<T>> + 'a,
+    ) -> impl Iterator<Item = RemainingLinkPath<'a, PathKey<P>, LinkIdOf<T>, InstantOf<T>>> + 'a
+    {
+        self.paths.iter().map(move |path| RemainingLinkPath {
+            path: &path.path,
+            link: &path.link,
+            role: path.role,
+            path_abandoned: path.path_abandoned,
+            validation_gives_up_at: match path.gives_up {
+                GivesUp::Never | GivesUp::FirstChallenge => None,
+                GivesUp::At(at) => Some(at),
+                GivesUp::After(after) => checked_add(now, after),
+            },
+        })
+    }
+}
+
+/// The link paths of a connection by their path entries, each entry's
+/// link paths first and then its send side, if it still has one.
+pub(in crate::v1) type LinkPathsByEntry<T, P> = EachChild<
+    HandshakeConfirmation,
+    PathEntryKey<P>,
+    SequentialNeeds<
+        List![
+            EachChild<
+                PathEntryKey<P>,
+                PacketNumbers,
+                EachChild<
+                    PacketNumbers,
+                    LinkPathRole<InstantOf<T>>,
+                    List![
+                        Ref<PathEntryKey<P>>,
+                        OwnKey<LinkIdOf<T>>,
+                        Ref<LinkPathRole<InstantOf<T>>>,
+                        Ref<PathValidationOf<T>>,
+                        Under<
+                            LinkPathRole<InstantOf<T>>,
+                            List![
+                                Ref<RecoveryRtt<RttOf<T, P>>>,
+                                Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
+                            ],
+                        >,
+                    ],
+                >,
+            >,
+            List![
+                Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>,
+                Ref<RecoveryThresholds>,
+                Ref<RecoveryPeerLimits>,
+            ],
+        ],
+    >,
+>;
+
+/// A link path a walk of [`LinkPathsByEntry`] comes to.
+pub(in crate::v1) struct WalkedLinkPath<'a, T: Choices, P: LogicalPathKeys> {
+    pub(in crate::v1) path: &'a PathKey<P>,
+    pub(in crate::v1) link: &'a LinkIdOf<T>,
+    pub(in crate::v1) role: &'a LinkPathRole<InstantOf<T>>,
+    /// Its recovery layer's RTT estimate, if it has one.
+    pub(in crate::v1) rtt: Option<RttEstimate>,
+}
+
+/// Walk the link paths of the connection and observe those `removed` does
+/// not say are being removed.
+pub(in crate::v1) fn observe_remaining<T, P, I: Pos>(
+    mut entries: View<'_, LinkPathsByEntry<T, P>, I>,
+    remaining: &mut RemainingPaths<T, P>,
+    mut removed: impl FnMut(WalkedLinkPath<'_, T, P>) -> bool,
+) where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    MigrationPolicyOf<T>: MigrationPolicy<
+            <T::Link as sakuya_link::Link>::Local,
+            <T::Link as sakuya_link::Link>::Peer,
+            InstantOf<T>,
+        >,
+{
+    entries.for_each_mut(|_, steps| {
+        let from = remaining.len();
+        let ((), steps) = steps.next(|mut children| {
+            children.for_each_mut(|_, mut links| {
+                links.for_each_mut(|_, list_pat![entry, id, role, validation, recovery]| {
+                    let measured = recovery.iter().next().map(|(_, fields)| fields);
+                    let rtt = measured.map(|list_pat![rtt, _]| rtt.0.estimate());
+                    let walked = WalkedLinkPath {
+                        path: &entry.0,
+                        link: &id,
+                        role,
+                        rtt,
+                    };
+                    if removed(walked) {
+                        return;
+                    }
+                    remaining.observe(
+                        &entry.0,
+                        id,
+                        role,
+                        validation,
+                        rtt,
+                        measured.map(|list_pat![_, pmtu]| *pmtu),
+                    );
+                });
+            });
+        });
+        steps.next(|list_pat![sides, thresholds, peer]| {
+            remaining.path_observed(
+                from,
+                sides.iter().next().map(|(_, migration)| &**migration),
+                thresholds.0.granularity(),
+                peer.max_ack_delay,
+            );
+        });
+    });
 }
 
 /// Ask before the last path is released, arming the timer when the answer
 /// is to wait. The caller applies [`Close`](NoViablePathDecision::Close)
 /// or [`CloseSilently`](NoViablePathDecision::CloseSilently) itself.
-pub fn wait_for_path<T, P>(
+pub fn wait_for_path<'a, T, P>(
     state: &mut PathAvailabilityOf<T, P>,
-    context: NoViablePathContext<'_, PathKey<P>, LinkIdOf<T>, InstantOf<T>>,
+    context: NoViablePathContext<
+        'a,
+        PathKey<P>,
+        LinkIdOf<T>,
+        InstantOf<T>,
+        impl Iterator<Item = RemainingLinkPath<'a, PathKey<P>, LinkIdOf<T>, InstantOf<T>>>,
+    >,
     cause: impl FnOnce() -> CloseCauseOf<T, P>,
     arm: impl FnOnce(InstantOf<T>),
 ) -> NoViablePathDecision<InstantOf<T>>
@@ -271,19 +487,30 @@ impl<T, P> Capability for AskNoViablePathAfterAbandon<T, P>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    MigrationPolicyOf<T>: MigrationPolicy<
+            <T::Link as sakuya_link::Link>::Local,
+            <T::Link as sakuya_link::Link>::Peer,
+            InstantOf<T>,
+        >,
 {
     type Needs = SequentialNeeds<
         List![
-            EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<
-                PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
+            EachChild<HandshakeConfirmation, PathEntryKey<P>, SequentialNeeds<List![
+                EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
                     List![
                         Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
+                        Ref<PathValidationOf<T>>,
                         Under<LinkPathRole<InstantOf<T>>, List![
                             Ref<RecoveryRtt<RttOf<T, P>>>, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
                         ]>,
                     ]
-                >
-            >>,
+                >>,
+                List![
+                    Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>,
+                    Ref<RecoveryThresholds>,
+                    Ref<RecoveryPeerLimits>,
+                ],
+            ]>>,
             List![
                 Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
                 Under<HandshakeConfirmation, List![
@@ -330,42 +557,39 @@ impl<T, P, I: Pos> AskNoViablePathAfterAbandonLoan<'_, T, P, I>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    MigrationPolicyOf<T>: MigrationPolicy<
+            <T::Link as sakuya_link::Link>::Local,
+            <T::Link as sakuya_link::Link>::Peer,
+            InstantOf<T>,
+        >,
 {
-    /// Apply the policy's answer if no candidate, no other usable active
-    /// link path and no close reason remain.
+    /// Apply the policy's answer if no other usable active link path and
+    /// no close reason remain. The link paths of other paths that remain,
+    /// candidates among them, are the policy's to weigh.
     pub fn abandoned(self, abandoned: AbandonedPaths<'_, PathKey<P>>) {
         let AbandonedPaths { paths, initiator } = abandoned;
         let Some((first, first_code)) = paths.first() else {
             return;
         };
         let mut lost: Option<LostPath<'_, PathKey<P>, LinkIdOf<T>>> = None;
-        let mut remaining = RemainingPaths::<T>::new();
-        let ((), next) = self.steps.next(|mut entries| {
-            entries.for_each_mut(|_, mut children| {
-                children.for_each_mut(|_, mut links| {
-                    links.for_each_mut(|_, list_pat![entry, id, role, recovery]| {
-                        let measured = recovery.iter().next().map(|(_, fields)| fields);
-                        let Some((key, error_code)) = paths.iter().find(|(key, _)| *key == entry.0)
-                        else {
-                            remaining.observe::<P>(
-                                id,
-                                role,
-                                measured.map(|list_pat![_, pmtu]| *pmtu),
-                            );
-                            return;
-                        };
-                        if lost.as_ref().is_none_or(|lost| lost.link.is_none())
-                            && matches!(role, LinkPathRole::Active)
-                        {
-                            lost = Some(LostPath {
-                                key,
-                                error_code: *error_code,
-                                link: Some(id),
-                                rtt: measured.map(|list_pat![rtt, _]| rtt.0.estimate()),
-                            });
-                        }
+        let mut remaining = RemainingPaths::<T, P>::new();
+        let ((), next) = self.steps.next(|entries| {
+            observe_remaining::<T, P, _>(entries, &mut remaining, |walked| {
+                let Some((key, error_code)) = paths.iter().find(|(key, _)| key == walked.path)
+                else {
+                    return false;
+                };
+                if lost.as_ref().is_none_or(|lost| lost.link.is_none())
+                    && matches!(walked.role, LinkPathRole::Active)
+                {
+                    lost = Some(LostPath {
+                        key,
+                        error_code: *error_code,
+                        link: Some(walked.link.clone()),
+                        rtt: walked.rtt,
                     });
-                });
+                }
+                true
             });
         });
         let LostPath {
@@ -395,17 +619,18 @@ where
                 waker,
                 clock
             ]| {
-                // A candidate still has a chance to validate.
-                if remaining.has_candidate
-                    || close_reason.is_written()
-                    || entries.iter().any(|(_, list_pat![id, transport])| {
-                        remaining.usable_on::<P>(id, &transport.0)
-                    })
+                if close_reason.is_written()
+                    || entries
+                        .iter()
+                        .any(|(_, list_pat![id, transport])| remaining.usable_on(id, &transport.0))
                 {
                     return None;
                 }
                 let pto =
                     rtt.map(|rtt| retirement_pto(thresholds, peer, idle, core::iter::once(rtt)));
+                let now = clock.now();
+                let remaining_link_paths =
+                    remaining.link_paths(now, |at, by| clock.checked_add(at, by));
                 Some(wait_for_path::<T, P>(
                     state,
                     NoViablePathContext {
@@ -414,12 +639,12 @@ where
                             EventInitiator::Local => PathLossReason::LocalAbandonment,
                             EventInitiator::Remote => PathLossReason::PeerAbandonment,
                         },
-                        now: clock.now(),
+                        now,
                         path: key,
                         link: link.as_ref(),
                         rtt,
                         pto,
-                        has_candidate: remaining.has_candidate,
+                        remaining_link_paths,
                     },
                     cause,
                     |deadline| {

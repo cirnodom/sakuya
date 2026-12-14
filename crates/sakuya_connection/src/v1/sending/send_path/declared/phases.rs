@@ -53,6 +53,7 @@ use crate::{
         events::{ConnectionEvents, PacketEvents},
         feedback::FeedbackSummary,
         keys::OneRttProtection,
+        migration::MigrationPolicy,
         path_availability::{
             NoViablePathContext, NoViablePathDecision, PathLossReason, driver::wait_for_path,
         },
@@ -76,8 +77,8 @@ use crate::{
             close_copies_driver::{FillCloseCopies, poll_close_copies},
             conditions_driver::{
                 DatagramConditions, EvaluateDatagramNeeds, MeasuredDatagram, SendRecoveryFields,
-                evaluate_datagram, has_usable_active_path, has_viable_path, select_send_recovery,
-                with_send_recovery,
+                evaluate_datagram, has_usable_active_path, remaining_link_paths,
+                select_send_recovery, with_send_recovery,
             },
             fill_datagram_driver::{
                 DatagramMarking, DatagramRoom, FillDatagramNeeds, ReportColumns, ReportNotices,
@@ -93,7 +94,7 @@ use crate::{
             },
             send_path::{SendPathPhases, SendPathState},
         },
-        state_choices::{StateMakerChoices, StateSide},
+        state_choices::{MigrationPolicyOf, StateMakerChoices, StateSide},
         streams::{StreamSet, StreamsOf, native_set::StreamSetPositions, send::StreamIntent},
     },
     write::PaddingSummary,
@@ -176,8 +177,8 @@ with_send_path_pos! {
             has_send_side: sides.iter().next().is_some(),
         }, availability.deadline().is_some()));
         if waiting && state.role == LinkPathRole::Active {
-            self.read_viability(|list_pat![links, recoveries, entries, _, _, _, _, _, availability, timers, waker, _]| {
-                if has_usable_active_path::<T, P>(&links, &recoveries, &entries) {
+            self.read_viability(|list_pat![links, _, entries, _, _, _, _, _, availability, timers, waker, _, _]| {
+                if has_usable_active_path::<T, P>(&links, &entries) {
                     availability.restored();
                     timers.clear(&waker);
                 }
@@ -450,6 +451,11 @@ with_send_path_pos! {
         for DeclaredSendPathLoan<'_, I, T, P, Q, Own, Tokens, Early, Retained, Extra, S, Ls>]
     where [
         T: Choices<Clock: 'static>,
+        MigrationPolicyOf<T>: MigrationPolicy<
+            <Transport<T> as sakuya_link::Link>::Local,
+            <Transport<T> as sakuya_link::Link>::Peer,
+            InstantOf<T>,
+        >,
         T::Side: Side<Own = Own>
             + StateSide<
                 NewTokens = Tokens,
@@ -594,25 +600,44 @@ with_send_path_pos! {
     }
 
     fn wait_below_minimum(
-        &mut self, cause: impl FnOnce() -> CloseCauseOf<T, P>, cx: &mut Context<'_>,
+        &mut self, cause: impl FnOnce() -> CloseCauseOf<T, P>,
     ) -> NoViablePathDecision<Instant<T>> {
         use sakuya_recovery_v1::rtt::RttEstimator as _;
         let rtt = self.send_recovery(|own| own.map(|r| r.state.rtt.0.estimate()));
-        let waiting = self.read_viability(|list_pat![_, _, _, key, over, thresholds, peer, idle, state, timers, waker, clock]| {
+        self.read_viability(|list_pat![
+            links, sides, _, key, over, thresholds, peer, idle, state, timers, waker, clock,
+            close_reason,
+        ]| {
+            // The connection already closes for another reason.
+            if close_reason.is_written() {
+                return NoViablePathDecision::Close;
+            }
             let pto = rtt.map(|rtt| retirement_pto(thresholds, peer, idle, core::iter::once(rtt)));
+            let now = clock.now();
+            let remaining_link_paths = remaining_link_paths::<T, P>(
+                &links,
+                &sides,
+                &key.0,
+                &over,
+                thresholds.0.granularity(),
+                peer.max_ack_delay,
+                now,
+                |at, by| clock.checked_add(at, by),
+            );
             wait_for_path::<T, P>(state, NoViablePathContext {
                 role: <T::Side as CommonSide>::ROLE,
                 reason: PathLossReason::BelowMinimum,
-                now: clock.now(), path: &key.0, link: Some(&over), rtt, pto, has_candidate: false,
+                now, path: &key.0, link: Some(&over), rtt, pto, remaining_link_paths,
             }, cause, |deadline| {
                 timers.set(deadline, &waker, ConnectionPriority::Timer);
             })
-        });
-        if matches!(waiting, NoViablePathDecision::WaitUntil(_))
-            && self.planner(|planner| filling_ended::<T, P>(planner, false, true, cx)) {
+        })
+    }
+
+    fn end_filling_below_minimum(&mut self, cx: &mut Context<'_>) {
+        if self.planner(|planner| filling_ended::<T, P>(planner, false, true, cx)) {
             cx.waker().wake_by_ref();
         }
-        waiting
     }
 
     fn record_close(&mut self, reason: CloseReason<CloseCauseOf<T, P>>) -> bool {
@@ -735,8 +760,9 @@ with_send_path_pos! {
     }
 
     fn viable_path(&mut self) -> bool {
-        self.read_viability(|list_pat![links, recoveries, entries, _, _, _, _, _, _, _, _, _]| {
-            has_viable_path::<T, P>(&links, &recoveries, &entries)
+        self.read_viability(|list_pat![links, _, entries, _, _, _, _, _, availability, _, _, _, _]| {
+            // A connection waiting for a path keeps filling.
+            availability.deadline().is_some() || has_usable_active_path::<T, P>(&links, &entries)
         })
     }
 

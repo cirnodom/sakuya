@@ -1,7 +1,11 @@
 //! A host can wait for a replacement after losing its last usable link.
 use super::*;
-use sakuya_connection::v1::path_availability::{
-    NoViablePathContext, NoViablePathDecision, NoViablePathPolicy, PathLossReason,
+use sakuya_connection::{
+    send_strategy::LinkPathRoleKind,
+    v1::path_availability::{
+        NoViablePathContext, NoViablePathDecision, NoViablePathPolicy, PathLossReason,
+        RemainingLinkPath,
+    },
 };
 
 #[derive(Default)]
@@ -13,9 +17,15 @@ thread_local! {
 }
 
 impl<K> NoViablePathPolicy<K, TestLinkId, Duration> for WaitForReplacement {
-    fn on_no_viable_path(
+    fn on_no_viable_path<'a>(
         &mut self,
-        context: NoViablePathContext<'_, K, TestLinkId, Duration>,
+        mut context: NoViablePathContext<
+            'a,
+            K,
+            TestLinkId,
+            Duration,
+            impl Iterator<Item = RemainingLinkPath<'a, K, TestLinkId, Duration>>,
+        >,
     ) -> NoViablePathDecision<Duration> {
         assert!(matches!(
             context.reason,
@@ -24,7 +34,11 @@ impl<K> NoViablePathPolicy<K, TestLinkId, Duration> for WaitForReplacement {
         assert!(context.link.is_some());
         assert!(context.rtt.is_some());
         assert!(context.pto.is_some());
-        assert!(!context.has_candidate);
+        assert!(
+            context
+                .remaining_link_paths
+                .all(|remaining| remaining.role != LinkPathRoleKind::Candidate)
+        );
         if SILENTLY.get() {
             return NoViablePathDecision::CloseSilently;
         }

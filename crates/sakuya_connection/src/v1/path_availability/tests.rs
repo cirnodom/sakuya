@@ -1,7 +1,12 @@
 use super::{NoViablePathDecision::*, *};
 use crate::share::SoleLogicalPath;
 
-fn loss(now: Duration) -> NoViablePathContext<'static, SoleLogicalPath, (), Duration> {
+type Remaining<'a> = RemainingLinkPath<'a, SoleLogicalPath, (), Duration>;
+
+fn loss_with<'a, R: Iterator<Item = Remaining<'a>>>(
+    now: Duration,
+    remaining_link_paths: R,
+) -> NoViablePathContext<'a, SoleLogicalPath, (), Duration, R> {
     NoViablePathContext {
         role: Role::Client,
         reason: PathLossReason::LinkEnded,
@@ -10,7 +15,33 @@ fn loss(now: Duration) -> NoViablePathContext<'static, SoleLogicalPath, (), Dura
         link: None,
         rtt: None,
         pto: None,
-        has_candidate: false,
+        remaining_link_paths,
+    }
+}
+
+fn loss(
+    now: Duration,
+) -> NoViablePathContext<
+    'static,
+    SoleLogicalPath,
+    (),
+    Duration,
+    core::iter::Empty<Remaining<'static>>,
+> {
+    loss_with(now, core::iter::empty())
+}
+
+fn remaining(
+    role: LinkPathRoleKind,
+    path_abandoned: bool,
+    validation_gives_up_at: Option<Duration>,
+) -> Remaining<'static> {
+    RemainingLinkPath {
+        path: &SoleLogicalPath,
+        link: &(),
+        role,
+        path_abandoned,
+        validation_gives_up_at,
     }
 }
 
@@ -21,12 +52,52 @@ fn losing_the_last_path_closes_by_default() {
     assert_eq!(paths.deadline(), None);
 }
 
+#[test]
+fn by_default_the_latest_candidate_of_a_path_not_abandoned_is_waited_for() {
+    let ms = Duration::from_millis;
+    let mut paths = PathAvailability::new(CloseWithoutPath);
+    let remaining = [
+        remaining(LinkPathRoleKind::Candidate, false, Some(ms(300))),
+        remaining(LinkPathRoleKind::Candidate, false, Some(ms(500))),
+        // A candidate of an abandoned path cannot become usable.
+        remaining(LinkPathRoleKind::Candidate, true, Some(ms(900))),
+        // Only a candidate is waited for.
+        remaining(LinkPathRoleKind::Settling, false, Some(ms(800))),
+        remaining(LinkPathRoleKind::Candidate, false, None),
+    ];
+    assert_eq!(
+        paths.lost(loss_with(ms(10), remaining.into_iter())),
+        WaitUntil(ms(500))
+    );
+    assert_eq!(paths.deadline(), Some(ms(500)));
+}
+
+#[test]
+fn by_default_no_candidate_being_validated_closes() {
+    let ms = Duration::from_millis;
+    for remaining in [
+        [remaining(LinkPathRoleKind::Candidate, false, None)],
+        [remaining(LinkPathRoleKind::Candidate, true, Some(ms(500)))],
+        [remaining(LinkPathRoleKind::Active, false, Some(ms(500)))],
+    ] {
+        let mut paths = PathAvailability::new(CloseWithoutPath);
+        assert_eq!(paths.lost(loss_with(ms(10), remaining.into_iter())), Close);
+        assert_eq!(paths.deadline(), None);
+    }
+}
+
 struct WaitForProbe;
 
 impl NoViablePathPolicy<SoleLogicalPath, (), Duration> for WaitForProbe {
-    fn on_no_viable_path(
+    fn on_no_viable_path<'a>(
         &mut self,
-        context: NoViablePathContext<'_, SoleLogicalPath, (), Duration>,
+        context: NoViablePathContext<
+            'a,
+            SoleLogicalPath,
+            (),
+            Duration,
+            impl Iterator<Item = Remaining<'a>>,
+        >,
     ) -> NoViablePathDecision<Duration> {
         assert_eq!(context.role, Role::Client);
         assert_eq!(context.reason, PathLossReason::LinkEnded);
@@ -88,9 +159,15 @@ fn absent_expired_and_unrepresentable_waits_leave_no_timer() {
 struct DiscardState;
 
 impl NoViablePathPolicy<SoleLogicalPath, (), Duration> for DiscardState {
-    fn on_no_viable_path(
+    fn on_no_viable_path<'a>(
         &mut self,
-        _: NoViablePathContext<'_, SoleLogicalPath, (), Duration>,
+        _: NoViablePathContext<
+            'a,
+            SoleLogicalPath,
+            (),
+            Duration,
+            impl Iterator<Item = Remaining<'a>>,
+        >,
     ) -> NoViablePathDecision<Duration> {
         CloseSilently
     }

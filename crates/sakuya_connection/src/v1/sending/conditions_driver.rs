@@ -16,6 +16,8 @@ use crate::{
         },
     },
 };
+use core::time::Duration;
+
 use sakuya_link::Link;
 use sakuya_recovery_v1::{
     congestion::{CongestionContext, CongestionController},
@@ -141,38 +143,110 @@ pub fn evaluate_datagram<L: Link>(
     }
 }
 
-type SendPmtuRows<'a, T, P> =
-    KeyedView<'a, SendPathKey<T, P>, &'a RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>;
+/// A link path's columns in a send loan's look at the link paths of the
+/// connection: its role, its path validation, and its recovery layer's PMTU
+/// and RTT, if it has one.
+pub(super) type ViableLinkPath<'a, T, P> = List![
+    &'a LinkPathRole<InstantOf<T>>,
+    &'a PathValidationOf<T>,
+    Option<
+        List![
+            &'a RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>,
+            &'a RecoveryRtt<RttOf<T, P>>
+        ],
+    >,
+];
 
-/// Test whether any path can sustain sending, including candidates still validating.
-pub fn has_viable_path<T: Choices, P: LogicalPathKeys>(
-    links: &KeyedView<'_, SendPathKey<T, P>, &LinkPathRole<InstantOf<T>>>,
-    recoveries: &SendPmtuRows<'_, T, P>,
+/// The link paths of the connection by their logical paths and links.
+pub(super) type ViableLinkPaths<'a, T, P> =
+    KeyedView<'a, SendPathKey<T, P>, ViableLinkPath<'a, T, P>>;
+
+/// Whether an active link path can carry the minimum datagram over its
+/// link. A candidate still being validated is not usable: when no such
+/// active link path remains, the policy for loss of the last usable path
+/// weighs the candidates, and only a usable active path ends its wait.
+pub(super) fn has_usable_active_path<T: Choices, P: LogicalPathKeys>(
+    links: &ViableLinkPaths<'_, T, P>,
     entries: &KeyedView<'_, LinkIdOf<T>, &LinkClone<T::Link>>,
 ) -> bool {
     links
         .iter()
-        .any(|(_, role)| matches!(role, LinkPathRole::Candidate))
-        || has_usable_active_path::<T, P>(links, recoveries, entries)
+        .any(|(key, list_pat![role, _, recovery])| match role {
+            LinkPathRole::Active => {
+                let list_pat![_, over] = key;
+                let Some(link) = entries.get(over) else {
+                    return false;
+                };
+                supports_minimum::<T, _>(&link.0, recovery.as_ref().map(|list_pat![pmtu, _]| *pmtu))
+            }
+            _ => false,
+        })
 }
 
-/// A candidate may keep the connection alive but cannot yet cancel a
-/// deadline that requires a usable active path.
-pub(super) fn has_usable_active_path<T: Choices, P: LogicalPathKeys>(
-    links: &KeyedView<'_, SendPathKey<T, P>, &LinkPathRole<InstantOf<T>>>,
-    recoveries: &SendPmtuRows<'_, T, P>,
-    entries: &KeyedView<'_, LinkIdOf<T>, &LinkClone<T::Link>>,
-) -> bool {
-    links.iter().any(|(key, role)| match role {
-        LinkPathRole::Active => {
-            let list_pat![_, over] = key;
-            let Some(link) = entries.get(over) else {
-                return false;
+/// The link paths besides the one over `removed` of `path`, as the policy
+/// for loss of the last usable path is told of them at `now`. `sides` are
+/// the send sides of the logical paths that have one. The first challenge
+/// of a validation yet to time one is timed as the validation would time it
+/// were it sent now, with the timer `granularity` and the peer's
+/// `max_ack_delay`; `checked_add` is the connection clock's.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the loan's columns and the clock's inputs"
+)]
+pub(super) fn remaining_link_paths<'a, T, P>(
+    links: &'a ViableLinkPaths<'_, T, P>,
+    sides: &'a KeyedView<'_, PathKey<P>, &ConnectionMigrationOf<T>>,
+    path: &'a PathKey<P>,
+    removed: &'a LinkIdOf<T>,
+    granularity: Duration,
+    max_ack_delay: Option<Duration>,
+    now: InstantOf<T>,
+    checked_add: impl Fn(InstantOf<T>, Duration) -> Option<InstantOf<T>> + 'a,
+) -> impl Iterator<Item = RemainingLinkPath<'a, PathKey<P>, LinkIdOf<T>, InstantOf<T>>> + 'a
+where
+    T: Choices,
+    P: LogicalPathKeys,
+    MigrationPolicyOf<T>:
+        MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
+{
+    let remains = move |list_pat![on, over]: &SendPathKey<T, P>| !(on == path && over == removed);
+    let rtt = |recovery: &Option<List![_, &RecoveryRtt<RttOf<T, P>>]>| {
+        recovery.as_ref().map(|list_pat![_, rtt]| rtt.0.estimate())
+    };
+    links.iter().filter(move |(key, _)| remains(key)).map(
+        move |(key, list_pat![role, validation, recovery])| {
+            let list_pat![on, over] = key;
+            let migration = sides.get(on).map(|migration| &**migration);
+            let first_challenge = || {
+                let active = links
+                    .iter()
+                    .filter(|(other, list_pat![role, _, _])| {
+                        let list_pat![other_on, _] = *other;
+                        other_on == on && remains(other) && matches!(role, LinkPathRole::Active)
+                    })
+                    .filter_map(|(_, list_pat![_, _, recovery])| rtt(recovery))
+                    .last();
+                let rtts = ValidationRtts {
+                    own: rtt(recovery),
+                    active,
+                };
+                let timing = challenge_timing::<T>(migration?, 1, rtts, granularity, max_ack_delay);
+                checked_add(now, timing.abandon_after)
             };
-            supports_minimum::<T, _>(&link.0, recoveries.get(key).copied())
-        }
-        _ => false,
-    })
+            let validation_gives_up_at = match validation.abandon_at() {
+                Some(at) => Some(at),
+                None if validation.is_validating() => first_challenge(),
+                None => None,
+            };
+            RemainingLinkPath {
+                path: on,
+                link: over,
+                role: role.kind(),
+                path_abandoned: migration.is_none(),
+                validation_gives_up_at,
+            }
+        },
+    )
 }
 
 pub fn supports_minimum<T: Choices, M: PmtuPolicy<T::Link>>(
@@ -190,12 +264,19 @@ use crate::{
     share::{LogicalPathKeys, PathKey},
     v1::{
         ecn::LinkPathEcnState,
+        migration::{MigrationPolicy, rules::ConnectionMigrationOf},
+        path_availability::RemainingLinkPath,
+        path_validation::{
+            PathValidationOf,
+            driver::{ValidationRtts, challenge_timing},
+        },
         recovery::{
             CongestionPartOf, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
             congestion_driver::{CongestionPeer, SelectedCongestion},
             driver::{ConnectionRecoveryFactory, RecoveryRtt},
             pmtu_driver::RecoveryPmtu,
         },
+        state_choices::MigrationPolicyOf,
     },
 };
 use sakuya_recovery_v1::{factory::LendCongestion, rtt::RttEstimator};
@@ -316,7 +397,7 @@ pub(crate) type SendRecoveryMember<'a, T, P> = List![
     &'a mut LinkPathEcnState<InstantOf<T>>,
 ];
 
-type SendPathKey<T, P> = List![PathKey<P>, LinkIdOf<T>];
+pub(super) type SendPathKey<T, P> = List![PathKey<P>, LinkIdOf<T>];
 
 type SendRecoveryMembers<'view, 'member, T, P> =
     KeyedView<'view, SendPathKey<T, P>, SendRecoveryMember<'member, T, P>>;

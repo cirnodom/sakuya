@@ -16,7 +16,7 @@ use nitori_driver::{
 use nitori_driver_timer::TimerTable;
 use nitori_hetero::{List, list_pat};
 use sakuya_link::Link;
-use sakuya_recovery_v1::rtt::{RttEstimate, RttEstimator};
+use sakuya_recovery_v1::rtt::RttEstimate;
 use sakuya_stream_v1::connection::CloseReason;
 
 use crate::{
@@ -35,16 +35,19 @@ use crate::{
         connection_ids::receive_driver::retirement_pto,
         idle::IdleTimeout,
         link::LinkClone,
+        migration::{MigrationPolicy, rules::ConnectionMigrationOf},
         path_availability::{
             NoViablePathContext, NoViablePathDecision, PathLossReason,
-            driver::{PathAvailabilityOf, RemainingPaths, wait_for_path},
+            driver::{PathAvailabilityOf, RemainingPaths, observe_remaining, wait_for_path},
         },
+        path_validation::PathValidationOf,
         pto::driver::RecoveryThresholds,
         recovery::{
             PmtuOf, RttOf, driver::RecoveryRtt, pmtu_driver::RecoveryPmtu,
             timeout_driver::RecoveryPeerLimits,
         },
         spaces::driver::PacketNumbers,
+        state_choices::MigrationPolicyOf,
     },
 };
 
@@ -80,21 +83,32 @@ where
     Q: Composition<Root = Root<T, P>, Priority = ConnectionPriority>,
     T: Choices,
     P: ConnectionErrorsOf + LogicalPathKeys + PartStarts<T, P> + 'static,
+    MigrationPolicyOf<T>: MigrationPolicy<
+            <T::Link as sakuya_link::Link>::Local,
+            <T::Link as sakuya_link::Link>::Peer,
+            InstantOf<T>,
+        >,
 {
     type Needs = SequentialNeeds<
         List![
             Ref<LinkClone<<T as ConnectionChoices>::Link>>,
             OwnKey<LinkIdOf<T>>,
-            EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<
-                PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
+            EachChild<HandshakeConfirmation, PathEntryKey<P>, SequentialNeeds<List![
+                EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
                     List![
                         Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
+                        Ref<PathValidationOf<T>>,
                         Under<LinkPathRole<InstantOf<T>>, List![
                             Ref<RecoveryRtt<RttOf<T, P>>>, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
                         ]>,
                     ]
-                >
-            >>,
+                >>,
+                List![
+                    Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>,
+                    Ref<RecoveryThresholds>,
+                    Ref<RecoveryPeerLimits>,
+                ],
+            ]>>,
             List![
                 Mut<CloseReasonRecord<CloseCauseOf<T, P>>>,
                 Requests<NodeRequest<RootOf<Q>, kind::LogicalPath<T, P>>>,
@@ -129,6 +143,11 @@ pub async fn follow_link_end<T, P, W>(host: &mut impl LentAccess<Family = W>)
 where
     T: Choices,
     P: ConnectionErrorsOf + LogicalPathKeys + PartStarts<T, P> + 'static,
+    MigrationPolicyOf<T>: MigrationPolicy<
+            <T::Link as sakuya_link::Link>::Local,
+            <T::Link as sakuya_link::Link>::Peer,
+            InstantOf<T>,
+        >,
     W: CallFamily<
             K = Entry<T, P>,
             C = WatchLinkEndWithNeeds<T, P>,
@@ -141,34 +160,25 @@ where
         let (link, next) = view.needs().reborrow().skip().next(|id| id);
         let mut target: Option<EndTarget<_>> = None;
         let mut shared = false;
-        let mut remaining = RemainingPaths::<T>::new();
-        let ((), next) = next.next(|mut paths| {
-            paths.for_each_mut(|_, mut children| {
-                children.for_each_mut(|_, mut links| {
-                    links.for_each_mut(|_, list_pat![entry, id, role, recovery]| {
-                        let measured = recovery.iter().next().map(|(_, fields)| fields);
-                        if id != link {
-                            remaining.observe::<P>(
-                                id,
-                                role,
-                                measured.map(|list_pat![_, pmtu]| *pmtu),
-                            );
-                            return;
-                        }
-                        let active = matches!(role, LinkPathRole::Active);
-                        shared |= target.is_some();
-                        if target
-                            .as_ref()
-                            .is_none_or(|previous| previous.active && !active)
-                        {
-                            target = Some(EndTarget {
-                                key: entry.0.clone(),
-                                active,
-                                rtt: measured.map(|list_pat![rtt, _]| rtt.0.estimate()),
-                            });
-                        }
+        let mut remaining = RemainingPaths::<T, P>::new();
+        let ((), next) = next.next(|paths| {
+            observe_remaining::<T, P, _>(paths, &mut remaining, |walked| {
+                if *walked.link != link {
+                    return false;
+                }
+                let active = matches!(walked.role, LinkPathRole::Active);
+                shared |= target.is_some();
+                if target
+                    .as_ref()
+                    .is_none_or(|previous| previous.active && !active)
+                {
+                    target = Some(EndTarget {
+                        key: walked.path.clone(),
+                        active,
+                        rtt: walked.rtt,
                     });
-                });
+                }
+                true
             });
         });
         let (action, next) = next.next(
@@ -187,29 +197,30 @@ where
                 let Some(EndTarget { key, rtt, .. }) = target else {
                     return LinkEndAction::Finished;
                 };
-                // A candidate still has a chance to validate. An active
-                // link below the minimum cannot keep the connection alive.
+                // An active link below the minimum cannot keep the
+                // connection alive; candidates are the policy's to weigh.
                 if !shared
-                    && !remaining.has_candidate
                     && !close_reason.is_written()
-                    && !entries.iter().any(|(_, list_pat![id, transport])| {
-                        remaining.usable_on::<P>(id, &transport.0)
-                    })
+                    && !entries
+                        .iter()
+                        .any(|(_, list_pat![id, transport])| remaining.usable_on(id, &transport.0))
                 {
                     let pto = rtt
                         .map(|rtt| retirement_pto(thresholds, peer, idle, core::iter::once(rtt)));
                     let cause = || LocalCloseCause::LinkEnded(reason.clone());
+                    let now = clock.now();
                     let wait = wait_for_path::<T, P>(
                         state,
                         NoViablePathContext {
                             role: <T::Side as CommonSide>::ROLE,
                             reason: PathLossReason::LinkEnded,
-                            now: clock.now(),
+                            now,
                             path: &key,
                             link: Some(&link),
                             rtt,
                             pto,
-                            has_candidate: remaining.has_candidate,
+                            remaining_link_paths: remaining
+                                .link_paths(now, |at, by| clock.checked_add(at, by)),
                         },
                         cause,
                         |deadline| {
