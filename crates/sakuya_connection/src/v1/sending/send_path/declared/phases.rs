@@ -73,7 +73,8 @@ use crate::{
             close_copies_driver::{FillCloseCopies, poll_close_copies},
             conditions_driver::{
                 DatagramConditions, EvaluateDatagramNeeds, MeasuredDatagram, SendRecoveryFields,
-                evaluate_datagram, has_usable_active_path, has_viable_path, with_send_recovery,
+                evaluate_datagram, has_usable_active_path, has_viable_path, select_send_recovery,
+                with_send_recovery,
             },
             fill_datagram_driver::{
                 DatagramMarking, DatagramRoom, FillDatagramNeeds, ReportColumns, ReportNotices,
@@ -97,6 +98,7 @@ use crate::{
 
 use super::{
     DeclaredSendPathLoan, SendExtraWriter, V1DriverContentLoan, V1FrameWriteLoan,
+    paths::{OwnPath, sibling_marks_outstanding, split_paths, take_recoveries},
     with_send_path_pos,
 };
 
@@ -218,25 +220,17 @@ with_send_path_pos! {
         self.fill_fields(|list_pat![
             at,
             over,
-            planner,
             core,
             list_pat![
                 streams,
                 publisher,
-                ack,
+                list_pat![generation, timer, clock],
                 crypto,
-                role,
-                response,
-                probe_pings,
-                pmtu_probe,
                 protection,
-                validation,
-                local_ids,
                 own,
                 tokens,
             ],
             extension,
-            close,
             numbers,
             initial,
             handshake,
@@ -245,7 +239,6 @@ with_send_path_pos! {
             sent,
             usage,
             factory,
-            members,
             events,
             mut entries,
             peer,
@@ -253,44 +246,45 @@ with_send_path_pos! {
             _,
             _,
             _,
-            _,
             mut sides,
+            mut logical,
         ]| {
             let path = child_key_step::<kind::Connection<T, P>, kind::PathEntry<T, P>, _>(at.route())
                 .expect("the send path has a logical parent")
                 .key;
-            let ids = sides.get_mut(path)?;
-            let hold_ecn = members.iter().any(|(list_pat![key, link], list_pat![_, _, _, _, ecn])| {
-                key == path && link != &over && ecn.marked_outstanding() > 0
-            });
+            let hold_ecn = sibling_marks_outstanding::<T, P>(&logical, path, &over);
+            let recovery = take_recoveries(&mut logical, path, &over)
+                .map(|(current, peers)| select_send_recovery(factory, current, peers));
             let mut extension = Extra::extract_extra(extension);
             let ended = Cell::new(false);
-            with_send_recovery::<T, P, _>(factory, members, |recovery| {
+            let link = over.clone();
+            split_paths(&mut logical, &mut sides, path, &link, |carrier, mut others| {
                 let entry = entries
                     .get_mut(&over)
                     .map(|list_pat![_, facts, credit]| (*facts, &mut **credit));
                 let fields = PlannedDatagramFields::<T, P, _> {
-                    planner,
+                    planner: carrier.planner,
                     core,
                     writer: V1FrameWriterLoan {
                         streams,
                         publisher,
-                        ack,
+                        ack: list![carrier.journals, carrier.obligations, generation, timer, clock],
                         crypto,
-                        role,
-                        response,
-                        probe_pings,
-                        pmtu_probe,
+                        role: carrier.role,
+                        response: carrier.response,
+                        probe_pings: carrier.probe_pings,
+                        pmtu_probe: carrier.pmtu_probe,
                         protection,
-                        validation,
-                        ids,
-                        local_ids,
+                        validation: carrier.validation,
+                        ids: carrier.ids,
+                        local_ids: carrier.local_ids,
                         own,
                         tokens,
+                        others: others.reborrow(),
                         extension: Extra::reborrow_loan(&mut extension),
                         sending: SendingPath::new(path, &ended),
                     },
-                    close,
+                    close: carrier.close,
                     over: over.clone(),
                     packet: list![
                         path.clone(),
@@ -310,7 +304,7 @@ with_send_path_pos! {
                     granularity: threshold_granularity(thresholds),
                     hold_ecn,
                 };
-                Some(run(fields))
+                run(fields)
             })
         })
     }
@@ -763,25 +757,17 @@ with_send_path_pos! {
         self.fill_fields(|list_pat![
             at,
             over,
-            planner,
             core,
             list_pat![
                 mut streams,
                 publisher,
-                list_pat![journals, obligations, generation, list_pat![timers, waker], clock],
+                list_pat![generation, list_pat![timers, waker], clock],
                 crypto,
-                role,
-                response,
-                probe_pings,
-                pmtu_probe,
                 protection,
-                validation,
-                local_ids,
                 own,
                 tokens,
             ],
             extension,
-            close,
             numbers,
             initial,
             handshake,
@@ -790,29 +776,24 @@ with_send_path_pos! {
             sent,
             usage,
             factory,
-            members,
             events,
             mut entries,
             peer,
             thresholds,
-            registrar,
             confirmed,
             connection_id_deadlines,
             shared_send_inputs,
             mut sides,
+            mut logical,
         ]| {
             let path = child_key_step::<kind::Connection<T, P>, kind::PathEntry<T, P>, _>(at.route())
                 .expect("the send path has a logical parent")
                 .key;
-            // The sender checked for its send side at the start of this poll,
-            // and the tree does not change within it; without one, it fills
-            // nothing.
-            let Some(ids) = sides.get_mut(path) else {
-                return Poll::Ready(PlannedDatagram::Fill(None));
-            };
-            let hold_ecn = members.iter().any(|(list_pat![key, link], list_pat![_, _, _, _, ecn])| {
-                key == path && link != &over && ecn.marked_outstanding() > 0
-            });
+            let hold_ecn = sibling_marks_outstanding::<T, P>(&logical, path, &over);
+            // The recoveries leave the paths for the loan, so that the
+            // writers can borrow the paths beside the filled one's recovery.
+            let mut recovery = take_recoveries(&mut logical, path, &over)
+                .map(|(current, peers)| select_send_recovery(factory, current, peers));
             let mut extension = Extra::extract_extra(extension);
             let granularity = threshold_granularity(thresholds);
             let peer = *peer;
@@ -827,7 +808,25 @@ with_send_path_pos! {
             // A writer can end the path's sending with the frame it writes
             // (RFC 10069 §3.4): no later datagram of this loan follows, and
             // the caller fills none after the loan.
-            with_send_recovery::<T, P, _>(factory, members, |mut recovery| loop {
+            // The sender checked for its send side at the start of this poll,
+            // and the tree does not change within it; without one, it fills
+            // nothing.
+            split_paths(&mut logical, &mut sides, path, &over, |carrier, mut others| {
+            let OwnPath {
+                planner,
+                role,
+                response,
+                probe_pings,
+                pmtu_probe,
+                validation,
+                close,
+                registrar,
+                local_ids,
+                journals,
+                obligations,
+                ids,
+            } = carrier;
+            loop {
                 let room = DatagramRoom {
                     link: &conditions.link,
                     at: now,
@@ -852,10 +851,11 @@ with_send_path_pos! {
                     pmtu_probe: &mut *pmtu_probe,
                     protection,
                     validation: &mut *validation,
-                    ids: *ids,
+                    ids: &mut *ids,
                     local_ids: &mut *local_ids,
                     own: &mut *own,
                     tokens: &mut *tokens,
+                    others: others.reborrow(),
                     extension: Extra::reborrow_loan(&mut extension),
                     sending: SendingPath::new(path, ended),
                 };
@@ -959,7 +959,7 @@ with_send_path_pos! {
                 let remainder = report_in_place(
                     filled,
                     ReportColumns {
-                        ids: *ids,
+                        ids: &mut *ids,
                         registrar: &mut *registrar,
                         probe_pings: &mut *probe_pings,
                         validation: &mut *validation,
@@ -1005,7 +1005,7 @@ with_send_path_pos! {
                     return done();
                 }
                 (shortest, overheads) = path_packet_overheads::<T, P, EmptyPos>(
-                    Some(*ids),
+                    Some(&*ids),
                     list![
                         &*numbers,
                         &*sent,
@@ -1021,7 +1021,9 @@ with_send_path_pos! {
                 );
                 conditions = next;
                 *previous = batch.len();
+            }
             })
+            .unwrap_or(Poll::Ready(PlannedDatagram::Fill(None)))
         })
     }
 

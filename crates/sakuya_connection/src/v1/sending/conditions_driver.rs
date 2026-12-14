@@ -304,10 +304,11 @@ where
 
 use nitori_driver::{
     need::KeyedView,
-    nitori_hetero::{List, list_pat},
+    nitori_hetero::{List, list, list_pat},
 };
 
-type SendRecoveryMember<'a, T, P> = List![
+/// One recovery's columns in a send loan.
+pub(crate) type SendRecoveryMember<'a, T, P> = List![
     &'a mut crate::v1::recovery::driver::RecoveryCongestion<CongestionPartOf<T, P>>,
     &'a RecoveryRtt<RttOf<T, P>>,
     &'a mut RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>,
@@ -330,34 +331,45 @@ pub fn with_send_recovery<T: Choices, P: LogicalPathKeys, R>(
     let (mut own, other) = members.split_own();
     let state = own.iter_mut().next().map(|(_, member)| {
         let list_pat![current, rtt, pmtu, flight, ecn] = &mut **member;
-        let peers = other
-            .iter()
-            .map(|(list_pat![path, link], member)| {
-                let list_pat![part, rtt, _, _, _] = *member;
-                CongestionPeer {
-                    path: path.clone(),
-                    link: link.clone(),
-                    part,
-                    rtt,
-                }
-            })
-            .collect();
-        SendRecoveryFields {
-            congestion: SelectedCongestion {
-                factory,
-                current,
-                peers,
-            },
-            state: SendRecoveryState {
-                flight,
-                pmtu,
-                ecn,
+        let peers = other.iter().map(|(list_pat![path, link], member)| {
+            let list_pat![part, rtt, _, _, _] = *member;
+            CongestionPeer {
+                path: path.clone(),
+                link: link.clone(),
+                part,
                 rtt,
-            },
-        }
+            }
+        });
+        select_send_recovery(
+            factory,
+            list![&mut **current, *rtt, &mut **pmtu, &mut **flight, &mut **ecn],
+            peers,
+        )
     });
     // A candidate can send before it has a recovery child.
     run(state)
+}
+
+/// The current recovery's fields, with the other recoveries as its peers
+/// in tree order.
+pub(crate) fn select_send_recovery<'a, T: Choices, P: LogicalPathKeys>(
+    factory: &'a mut ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>,
+    list_pat![current, rtt, pmtu, flight, ecn]: SendRecoveryMember<'a, T, P>,
+    peers: impl IntoIterator<Item = CongestionPeer<'a, T, P>>,
+) -> SendRecoveryFields<'a, T, P> {
+    SendRecoveryFields {
+        congestion: SelectedCongestion {
+            factory,
+            current,
+            peers: peers.into_iter().collect(),
+        },
+        state: SendRecoveryState {
+            flight,
+            pmtu,
+            ecn,
+            rtt,
+        },
+    }
 }
 
 #[doc(hidden)]

@@ -404,6 +404,46 @@ fn the_sender_holds_ecn_only_for_another_link_on_its_logical_path() {
 }
 
 #[cfg(feature = "test-util")]
+/// One fill loan lends an extension writer the filled path's logical-path
+/// columns and another logical path's, both exclusive at once.
+#[test]
+fn a_fill_loan_lends_an_extension_writer_its_own_path_and_another_at_once() {
+    let SendRecoveryFixture {
+        mut driver,
+        current_path,
+        ..
+    } = fixture();
+    let (primary, other): (PathKey<ProtocolParts>, PathKey<ProtocolParts>) = (list![1], list![2]);
+    let seen = driver
+        .run_scoped::<LinkNode, RunLinkPathSend, _>(&current_path, |mut loan| {
+            loan.plan_and_fill_fields(|fields| {
+                let mut writer = fields.writer;
+                let mut extension = writer.lend_extension(|slots| slots);
+                let paths = &mut extension.paths;
+                // The filled path is not among the others.
+                let own_among_others = paths.others.path_mut(&primary).is_some();
+                let [theirs, again] = paths.others.paths_mut(&other, &other);
+                let theirs = theirs.expect("the other logical path is lent");
+                let own = &mut paths.own;
+                // Both exclusive at once, and distinct.
+                let distinct = !core::ptr::eq(&*own.journals, &*theirs.journals)
+                    && !core::ptr::eq(&*own.obligations, &*theirs.obligations)
+                    && !core::ptr::eq(&*own.local_ids, &*theirs.local_ids);
+                (
+                    own_among_others,
+                    again.is_none(),
+                    distinct,
+                    own.ids.is_some(),
+                    theirs.ids.is_some(),
+                )
+            })
+            .expect("the path has its send side")
+        })
+        .unwrap()
+        .expect("the link path exists");
+    assert_eq!(seen, (false, true, true, true, true));
+}
+
 #[test]
 fn reset_on_a_draining_logical_path_checks_the_other_logical_paths() {
     use sakuya_connection::v1::input::driver::{ReceiveQueuePhases as _, ResetSignal};

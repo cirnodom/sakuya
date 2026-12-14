@@ -197,9 +197,9 @@ where
     ];
 }
 
-impl<'slot, T, P, W, Position, Pub>
+impl<'slot, T, P, W, Position, Pub, Paths>
     DispatchBranch<
-        ExtensionWriterLoan<'_, Pub, Slot<'slot, T, P>>,
+        ExtensionWriterLoan<'_, Pub, Slot<'slot, T, P>, Paths>,
         FrameSourceItemsOf<'_, Part>,
         PacketForFrameSource<'_, W, Position>,
         Supplied<W, ClassOfSource, Position>,
@@ -212,7 +212,7 @@ where
     Position: PacketPosition,
 {
     fn run(
-        loan: &mut ExtensionWriterLoan<'_, Pub, Slot<'slot, T, P>>,
+        loan: &mut ExtensionWriterLoan<'_, Pub, Slot<'slot, T, P>, Paths>,
         item: FrameSourceItemsOf<'_, Part>,
         packet: PacketForFrameSource<'_, W, Position>,
     ) -> Supplied<W, ClassOfSource, Position> {

@@ -588,9 +588,9 @@ pub mod custom_ext {
         type Part = Part;
     }
 
-    impl<'loan, 'slot, 'item, 'packet, T, P, S, W, Position>
+    impl<'loan, 'slot, 'item, 'packet, T, P, S, W, Position, Paths>
         DispatchBranch<
-            ExtensionWriterLoan<'loan, PublisherOf<T, P>, &'slot mut CustomQueue>,
+            ExtensionWriterLoan<'loan, PublisherOf<T, P>, &'slot mut CustomQueue, Paths>,
             FrameSourceItemsOf<'item, Part>,
             PacketForFrameSource<'packet, W, Position>,
             Supplied<W, ClassOfSource, Position>,
@@ -605,7 +605,7 @@ pub mod custom_ext {
         Position: PacketPosition,
     {
         fn run(
-            loan: &mut ExtensionWriterLoan<'loan, PublisherOf<T, P>, &'slot mut CustomQueue>,
+            loan: &mut ExtensionWriterLoan<'loan, PublisherOf<T, P>, &'slot mut CustomQueue, Paths>,
             item: FrameSourceItemsOf<'item, Part>,
             packet: PacketForFrameSource<'packet, W, Position>,
         ) -> Supplied<W, ClassOfSource, Position> {
