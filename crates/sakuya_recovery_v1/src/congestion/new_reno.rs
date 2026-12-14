@@ -7,8 +7,9 @@
 //! grows by about one maximum datagram per window acknowledged. The window
 //! does not grow while a recovery period lasts, which is until a packet
 //! sent after it started is acknowledged, nor for packets sealed while the
-//! link path was limited by the application. NewReno does not undo
-//! spurious losses.
+//! link path was limited by the application, unless the window was full
+//! after they were sent (see [`NewReno`]). NewReno does not undo spurious
+//! losses.
 //!
 //! [RFC 9002 §7]: https://www.rfc-editor.org/rfc/rfc9002.html#section-7
 use super::{
@@ -128,6 +129,25 @@ pub enum NewRenoConfigError {
 ///   9002 §6.2.3).
 /// - It tests ECN with ECT(0) ([`ect0_testing_marking`]) and does not
 ///   validate again after a failure.
+///
+/// A packet sealed while the link path was limited by the application does
+/// not grow the window when it is acknowledged, unless the window was used
+/// up at or after the instant it was sent. RFC 9002 §7.8 and Appendix B.5
+/// judge whether the sender is limited when the acknowledgment arrives, but
+/// the mark of a packet is taken when it is sealed: after an idle period,
+/// the packets of a whole window can carry it. So the controller notes the
+/// latest instant at which a packet sealed left less than one datagram of
+/// the window free (`bytes_in_flight + max_datagram_size > window`, the
+/// condition under which the mark ends); a marked packet sent at or before
+/// it is acknowledged as one that was not limited, as Appendix B.5 would
+/// find by then.
+///
+/// The comparison is by time: `SentState` is `()`, and the send time of a
+/// packet is the instant the link reported when it accepted it, which is
+/// the poll that sealed it or later. A link that accepts a datagram later
+/// than that poll makes the packet look later than it was, so it is still
+/// treated as limited; and packets sealed at the same instant as the window
+/// filled, after it, are treated as sent before it.
 #[derive(Clone, Debug)]
 pub struct NewReno<I> {
     config: NewRenoConfig,
@@ -141,6 +161,9 @@ pub struct NewReno<I> {
     recovery_start: Option<I>,
     recovery_send: bool,
     duplicate_initial_crypto_answered: bool,
+    /// The instant of the latest packet sealed that left less than one
+    /// datagram of the window free.
+    window_full_at: Option<I>,
 }
 
 impl<I> NewReno<I> {
@@ -156,6 +179,7 @@ impl<I> NewReno<I> {
             recovery_start: None,
             recovery_send: false,
             duplicate_initial_crypto_answered: false,
+            window_full_at: None,
         }
     }
 
@@ -191,6 +215,16 @@ impl<I: Ord + Copy> NewReno<I> {
     /// Whether a packet sent at `sent_at` belongs to the recovery period.
     fn in_recovery(&self, sent_at: I) -> bool {
         self.recovery_start.is_some_and(|start| sent_at <= start)
+    }
+
+    /// Whether an acknowledged packet counts as sent while limited by the
+    /// application: it carries the mark, and the window was not used up at
+    /// or after the instant it was sent (Appendix B.5).
+    fn limited_by_application(&self, packet: &InFlightPacket<I, ()>) -> bool {
+        packet.app_limited
+            && !self
+                .window_full_at
+                .is_some_and(|full_at| packet.sent_at <= full_at)
     }
 
     /// A congestion event for a packet sent at `sent_at` (Appendix B.6).
@@ -229,7 +263,16 @@ impl<I: Ord + Copy> CongestionController<I> for NewReno<I> {
         self.window
     }
 
-    fn on_packet_sealed(&mut self, _packet: &SealedPacket<I>) {}
+    /// Notes the instant the window was used up, if this packet did it.
+    fn on_packet_sealed(&mut self, packet: &SealedPacket<I>) {
+        if packet
+            .bytes_in_flight
+            .saturating_add(self.max_datagram_size)
+            > self.window
+        {
+            self.window_full_at = self.window_full_at.max(Some(packet.now));
+        }
+    }
 
     fn on_spurious_loss(
         &mut self,
@@ -272,7 +315,7 @@ impl<I: Ord + Copy> CongestionController<I> for NewReno<I> {
     ) {
         // Appendix B.5.
         for packet in packets {
-            if self.in_recovery(packet.sent_at) || packet.app_limited {
+            if self.in_recovery(packet.sent_at) || self.limited_by_application(&packet) {
                 continue;
             }
             if self.window < self.slow_start_threshold {

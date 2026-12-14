@@ -271,6 +271,89 @@ fn the_window_grows_only_for_packets_not_sealed_while_application_limited() {
     assert!(avoidance.window() > window, "{}", avoidance.window());
 }
 
+/// A packet sealed at `now` ms with `bytes_in_flight` in flight once it
+/// is, sealed while limited by the application.
+fn sealed_limited(
+    cubic: &mut Cubic<Duration>,
+    bytes_in_flight: usize,
+    now: u64,
+) -> InFlightPacket<Duration, CubicSendSequence> {
+    let sealed = SealedPacket {
+        app_limited: true,
+        bytes_in_flight,
+        ..sealed(1200, ms(now))
+    };
+    InFlightPacket {
+        bytes: 1200,
+        sent_at: ms(now),
+        app_limited: true,
+        sent_state: cubic.on_packet_sealed(&sealed),
+    }
+}
+
+/// RFC 9002 Appendix B.5 judges the limit when the acknowledgment arrives:
+/// marked packets sealed before the window was used up grow it, in slow
+/// start and in congestion avoidance alike.
+#[test]
+fn marked_packets_sealed_before_the_window_was_used_up_grow_the_window() {
+    let mut start = controller();
+    let early = [1200, 2400, 3600].map(|in_flight| sealed_limited(&mut start, in_flight, 150));
+    // 12000 in flight leaves less than one datagram of the 12000 window.
+    let full = sealed_limited(&mut start, 12000, 150);
+    start.on_acked(early.into_iter().chain([full]), &context(190));
+    assert_eq!(start.window(), 12000 + 4 * 1200);
+
+    let mut avoidance = after_one_loss();
+    let window = avoidance.window();
+    let early = sealed_limited(&mut avoidance, 1200, 150);
+    sealed_limited(&mut avoidance, window, 150);
+    avoidance.on_acked([early].into_iter(), &context(190));
+    assert!(avoidance.window() > window, "{}", avoidance.window());
+}
+
+#[test]
+fn marked_packets_sealed_after_the_window_was_used_up_do_not_grow_the_window() {
+    let mut cubic = controller();
+    let full = sealed_limited(&mut cubic, 12000, 150);
+    let later = sealed_limited(&mut cubic, 1200, 190);
+    cubic.on_acked([later].into_iter(), &context(230));
+    assert_eq!(cubic.window(), 12000);
+    cubic.on_acked([full].into_iter(), &context(230));
+    assert_eq!(cubic.window(), 13200);
+}
+
+#[test]
+fn marked_packets_do_not_grow_a_window_that_was_never_used_up() {
+    let mut cubic = controller();
+    // 10800 in flight leaves exactly one datagram free.
+    let packets = [1200, 10800].map(|in_flight| sealed_limited(&mut cubic, in_flight, 150));
+    cubic.on_acked(packets.into_iter(), &context(190));
+    assert_eq!(cubic.window(), 12000);
+}
+
+/// The acknowledgment of a marked packet sealed before the window was used
+/// up counts for the time of the stage: with only marked packets sealed
+/// after it, the time is left out.
+#[test]
+fn the_time_acknowledging_packets_sealed_before_the_window_was_used_up_is_counted() {
+    let mut cubic = after_one_loss();
+    cubic.on_acked([packet(110, 1200)].into_iter(), &context(200));
+    let early = sealed_limited(&mut cubic, 1200, 150);
+    let full = sealed_limited(&mut cubic, 8400, 150);
+    let later = sealed_limited(&mut cubic, 1200, 250);
+    let window = cubic.window();
+    cubic.on_acked([early].into_iter(), &context(300));
+    assert!(cubic.window() > window);
+    assert_eq!(cubic.stage.unwrap().start, ms(100));
+    let window = cubic.window();
+    cubic.on_acked([later].into_iter(), &context(400));
+    assert_eq!(cubic.window(), window);
+    assert_eq!(cubic.stage.unwrap().start, ms(200));
+    // the packet that used the window up grows it too
+    cubic.on_acked([full].into_iter(), &context(400));
+    assert!(cubic.window() > window);
+}
+
 #[test]
 fn a_spurious_event_is_undone_once_all_its_losses_arrive() {
     let mut cubic = controller();

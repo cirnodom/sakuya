@@ -9,9 +9,10 @@
 //! time since the stage started (§4.2), and at least the window Reno would
 //! have reached in the same time (`W_est`, §4.3). It does not grow while a
 //! recovery period lasts, nor for packets sealed while the link path was
-//! limited by the application; the time the stage counts leaves out the
+//! limited by the application, unless the window was used up after they
+//! were sealed (see [`Cubic`]); the time the stage counts leaves out the
 //! periods with nothing in flight and those whose acknowledgments only
-//! carried packets sealed while limited by the application (§4.2, §5.8).
+//! carried such packets (§4.2, §5.8).
 //!
 //! When every packet of the latest congestion event that counted as lost
 //! turns out to have arrived, it restores the state from before that event
@@ -159,6 +160,16 @@ pub struct CubicSendSequence(u64);
 
 /// The CUBIC congestion controller, with the default probe timeout and ECN
 /// policies, those of [`NewReno`](super::new_reno::NewReno).
+///
+/// As NewReno does, it treats a packet sealed while the link path was
+/// limited by the application as one that was not limited when the window
+/// was used up at or after it was sealed (RFC 9002 §7.8 and Appendix B.5
+/// judge this when the acknowledgment arrives). The controller notes the
+/// [`CubicSendSequence`] of the latest packet sealed that left less than one
+/// datagram of the window free (`bytes_in_flight + max_datagram_size >
+/// window`, the condition under which the mark ends). A marked packet with
+/// that sequence or an earlier one grows the window, and its acknowledgment
+/// counts for the time of the stage, as an unmarked one does.
 #[derive(Clone, Debug)]
 pub struct Cubic<I> {
     config: CubicConfig,
@@ -184,6 +195,9 @@ pub struct Cubic<I> {
     drained: bool,
     slow_start: HyStartPlusPlus,
     duplicate_initial_crypto_answered: bool,
+    /// The sequence of the latest packet sealed that left less than one
+    /// datagram of the window free.
+    window_full_at: Option<CubicSendSequence>,
 }
 
 /// One congestion avoidance stage.
@@ -269,6 +283,7 @@ impl<I> Cubic<I> {
             drained: false,
             slow_start: HyStartPlusPlus::new(config.hystart_plus_plus),
             duplicate_initial_crypto_answered: false,
+            window_full_at: None,
         }
     }
 
@@ -302,6 +317,12 @@ impl<I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>> Cubic<I
     /// Whether a packet sent at `sent_at` belongs to the recovery period.
     fn in_recovery(&self, sent_at: I) -> bool {
         self.recovery_start.is_some_and(|start| sent_at <= start)
+    }
+
+    /// Whether the window was used up by a packet sealed at or after the
+    /// one with `sequence`.
+    fn window_full_since(&self, sequence: CubicSendSequence) -> bool {
+        self.window_full_at.is_some_and(|full| sequence <= full)
     }
 
     /// A congestion event for a packet sent at `sent_at` (§4.6, §4.7);
@@ -421,14 +442,23 @@ impl<I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>> Congest
     }
 
     /// The first packet after nothing was in flight leaves the idle time
-    /// out of the stage.
+    /// out of the stage. A packet that leaves less than one datagram of the
+    /// window free notes that the window was used up.
     fn on_packet_sealed(&mut self, packet: &SealedPacket<I>) -> CubicSendSequence {
         if core::mem::take(&mut self.drained)
             && let Some(stage) = self.stage.as_mut()
         {
             stage.leave_out_until(packet.now);
         }
-        CubicSendSequence(self.slow_start.on_sealed())
+        let sequence = CubicSendSequence(self.slow_start.on_sealed());
+        if packet
+            .bytes_in_flight
+            .saturating_add(self.max_datagram_size)
+            > self.window
+        {
+            self.window_full_at = self.window_full_at.max(Some(sequence));
+        }
+        sequence
     }
 
     /// Restores the state from before the latest congestion event once
@@ -511,7 +541,7 @@ impl<I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>> Congest
             if self.in_recovery(packet.sent_at) {
                 continue;
             }
-            if packet.app_limited {
+            if packet.app_limited && !self.window_full_since(packet.sent_state) {
                 application_limited = true;
                 continue;
             }

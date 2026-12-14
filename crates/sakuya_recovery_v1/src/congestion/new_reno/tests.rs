@@ -1,6 +1,8 @@
 use super::{NewReno, NewRenoConfig, NewRenoConfigError};
 use crate::{
-    congestion::{CongestionContext, CongestionController, InFlightPacket, InitialWindow},
+    congestion::{
+        CongestionContext, CongestionController, InFlightPacket, InitialWindow, SealedPacket,
+    },
     pto::PtoPolicy,
     ratio::Ratio,
     rtt::RttEstimate,
@@ -27,6 +29,24 @@ fn packet(sent: u64, bytes: usize) -> InFlightPacket<Duration, ()> {
         sent_at: ms(sent),
         app_limited: false,
         sent_state: (),
+    }
+}
+
+/// A packet that counts as in flight, sealed at `now` ms with
+/// `bytes_in_flight` in flight once it is.
+fn sealed(bytes_in_flight: usize, now: u64) -> SealedPacket<Duration> {
+    SealedPacket {
+        bytes: 1200,
+        app_limited: true,
+        bytes_in_flight,
+        now: ms(now),
+    }
+}
+
+fn limited(sent: u64) -> InFlightPacket<Duration, ()> {
+    InFlightPacket {
+        app_limited: true,
+        ..packet(sent, 1200)
     }
 }
 
@@ -73,6 +93,53 @@ fn packets_sealed_while_application_limited_do_not_grow_the_window() {
     let mut limited = packet(0, 1200);
     limited.app_limited = true;
     reno.on_acked([limited].into_iter(), &context(40));
+    assert_eq!(reno.window(), 12000);
+}
+
+/// RFC 9002 Appendix B.5 judges the limit when the acknowledgment arrives:
+/// marked packets sent before the window was used up grow it.
+#[test]
+fn marked_packets_sent_before_the_window_was_used_up_grow_the_window() {
+    let mut reno = controller();
+    for in_flight in [1200, 2400, 3600] {
+        reno.on_packet_sealed(&sealed(in_flight, 10));
+    }
+    // 12000 in flight leaves less than one datagram of the 12000 window.
+    reno.on_packet_sealed(&sealed(12000, 10));
+    reno.on_acked(
+        [limited(10), limited(10), limited(10), limited(10)].into_iter(),
+        &context(50),
+    );
+    assert_eq!(reno.window(), 12000 + 4 * 1200);
+}
+
+#[test]
+fn a_window_that_still_has_a_datagram_free_is_not_used_up() {
+    let mut reno = controller();
+    // 10800 in flight leaves exactly one datagram free.
+    reno.on_packet_sealed(&sealed(10800, 10));
+    reno.on_acked([limited(10)].into_iter(), &context(50));
+    assert_eq!(reno.window(), 12000);
+}
+
+#[test]
+fn marked_packets_sent_after_the_window_was_used_up_do_not_grow_the_window() {
+    let mut reno = controller();
+    reno.on_packet_sealed(&sealed(12000, 10));
+    reno.on_packet_sealed(&sealed(1200, 50));
+    reno.on_acked([limited(50)].into_iter(), &context(90));
+    assert_eq!(reno.window(), 12000);
+    // The one sent when the window was used up still grows it.
+    reno.on_acked([limited(10)].into_iter(), &context(90));
+    assert_eq!(reno.window(), 13200);
+}
+
+#[test]
+fn marked_packets_do_not_grow_a_window_that_was_never_used_up() {
+    let mut reno = controller();
+    reno.on_packet_sealed(&sealed(1200, 10));
+    reno.on_packet_sealed(&sealed(2400, 10));
+    reno.on_acked([limited(10), limited(10)].into_iter(), &context(50));
     assert_eq!(reno.window(), 12000);
 }
 

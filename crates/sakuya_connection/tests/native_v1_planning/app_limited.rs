@@ -78,9 +78,11 @@ fn using_up_the_window_ends_the_limit_by_the_application() {
     let sealed = congestion::take_sealed();
     assert!(sealed.len() > 1, "{sealed:?}");
     assert!(sealed.iter().all(|limited| *limited), "{sealed:?}");
-    // An acknowledgment frees room for a datagram: the packet sealed in it
-    // is not marked, as the window had been used up.
+    // An acknowledgment frees room for a datagram, and grows the window by
+    // one more: the packet it acknowledges was marked, but the window was
+    // used up after it was sealed (RFC 9002 Appendix B.5). Neither packet
+    // sealed then is marked, as the window had been used up.
     server.receive(ms(45), initial(1, ACK_ONE));
     let sealed = congestion::take_sealed();
-    assert_eq!(sealed, [false]);
+    assert_eq!(sealed, [false, false]);
 }
