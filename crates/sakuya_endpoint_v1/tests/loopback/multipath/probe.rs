@@ -460,6 +460,7 @@ impl Probe {
     ) -> NonEmptyCid {
         use sakuya_var_int::VarIntField;
         use sakuya_wire_multipath::frame::path_ack::{PathAckFrame, codec::write_path_ack_frame};
+        use sakuya_wire_v1::frame::ack::{AckFrame, codec::write_ack_frame};
 
         assert!(links(server, CARRIER).is_empty());
         let original_target = links(server, EXTRA);
@@ -479,9 +480,21 @@ impl Probe {
         // ID and packet number space. This is the carrier's first packet.
         // The client disclosed this spare ID on path zero.
         let spare = client_id(client, EXTRA, 1);
+        // An ACK frame names path zero whichever path carries it (RFC 10069
+        // §2.3): here it acknowledges path zero's packets acknowledged so
+        // far again, and none of the carrier's, which has sent nothing.
+        let (_, path_zero) = acknowledgments(server, PathId::ZERO);
+        let path_zero = path_zero.expect("the client acknowledged path zero");
+        let plain = AckFrame::from_packet_ranges(
+            [PacketNumber::ZERO..=path_zero],
+            VarIntField::shortest(VarInt::ZERO),
+            None,
+        )
+        .unwrap();
         let datagram = packet(client, carrier, 0, |payload| {
             write_ping_frame(payload, PingFrame);
-            write_path_ack_frame(payload, ack)
+            write_path_ack_frame(payload, ack);
+            write_ack_frame(payload, plain);
         });
         let start = std::time::Instant::now();
         send_on(&self.link, datagram).await;
@@ -498,6 +511,7 @@ impl Probe {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         assert_eq!(acknowledgments(server, CARRIER), before);
+        assert!(acknowledgments(server, PathId::ZERO).1 >= Some(path_zero));
         // The client disclosed its IDs for the carrier path as well, so
         // the server validates the carrier's link path. The client answers.
         let carrier_return_id = client_id(client, CARRIER, 0);

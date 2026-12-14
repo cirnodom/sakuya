@@ -323,14 +323,14 @@ macro_rules! __v1_link_sender {
                 @check_extra_writers [[$($g_decl_trail)*]] [$q] $writers
             }
 
-            impl<'slot, $($g_decl_trail)*> GatherWithWriters<
+            impl<'slot, 'paths, $($g_decl_trail)*> GatherWithWriters<
                 <$($extra_need)+ as SendExtraWriter>::Loan<'slot>,
-                $crate::v1::send::OtherPaths<'slot, $($t)+, $($p)+>,
+                $crate::v1::send::GatherPaths<'paths, $($t)+, $($p)+>,
                 <SendTypes<$($t)+, $($p)+> as SendStrategyTypes>::SendIntents,
             > for $q {
                 fn gather_with_writers(
                     slots: &<$($extra_need)+ as SendExtraWriter>::Loan<'slot>,
-                    paths: &$crate::v1::send::OtherPaths<'slot, $($t)+, $($p)+>,
+                    paths: &$crate::v1::send::GatherPaths<'paths, $($t)+, $($p)+>,
                     out: &mut DriverContent<<SendTypes<$($t)+, $($p)+> as SendStrategyTypes>::SendIntents>,
                     base: impl FnOnce(&mut DriverContent<<SendTypes<$($t)+, $($p)+> as SendStrategyTypes>::SendIntents>),
                 ) {

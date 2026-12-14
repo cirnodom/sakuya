@@ -1,5 +1,6 @@
-//! Settle control frames at their connection table, and the frames one path
-//! carried for another at the path they name, independently of the carrier.
+//! Settle control frames at their connection table, and the PATH_ACK and
+//! PATH_*_CONNECTION_ID frames at the path they name, independently of the
+//! carrier, which may be that path itself.
 
 use core::marker::PhantomData;
 use nitori_driver::{
@@ -37,6 +38,7 @@ use crate::{
 pub(crate) mod targets;
 
 use targets::TargetSummary;
+pub(crate) use targets::member_key;
 pub use targets::{SettleTargetFeedback, TargetFeedbackOf, TargetFeedbackPending};
 
 type Summaries<I> = Sum4<
@@ -93,9 +95,9 @@ fn settle<'t, T: Choices<Host: MultipathChoices>>(
 }
 
 /// Return acknowledgments and losses to the connection that advertised the
-/// limit, or to the path entry that abandons its path. Those of frames
-/// written for another path wait for that path's state, which this loan
-/// does not hold.
+/// limit, or to the path entry that abandons its path. Those of the
+/// PATH_ACK and PATH_*_CONNECTION_ID frames wait for the state of the path
+/// they name, which this loan does not hold.
 pub struct ReturnPathControl<T, P>(PhantomData<fn() -> (T, P)>);
 
 #[nitori_driver::export_needs(export)]

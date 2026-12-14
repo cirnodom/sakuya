@@ -25,11 +25,13 @@ use crate::{
     share::{LogicalPathKeys, PathKey},
     v1::{
         AckObligationOf, Choices, DestinationConnectionIdsOf, LocalConnectionIdsOf,
+        confirmation::HandshakeConfirmation,
         connection_ids::{ConnectionIdsOf, LocalConnectionIdRegistrationOf, PathLocalIdsOf},
         feedback::{AckSummary, driver::restore_ack_fields},
         key_phase::KeyPhaseNumbers,
         send::{
-            AckFrameState, RetireConnectionIdIntent, RetireConnectionIdSummary, shortest_frame,
+            AckFrameState, RetireConnectionIdIntent, RetireConnectionIdSummary, SendingPath,
+            shortest_frame,
         },
         spaces::{
             ack_driver::{DriverAckFrameState, PathAckObligationsOf},
@@ -87,6 +89,20 @@ impl<T: Choices> AckFrameState<InstantOf<T>> for PathAckState<'_, T> {
         before: AckDue<InstantOf<T>>,
     ) {
         self.0.ack_lost(space, before);
+    }
+}
+
+impl<T: Choices> LogicalPathColumns<'_, T> {
+    /// The same columns, for a shorter loan.
+    pub fn reborrow(&mut self) -> LogicalPathColumns<'_, T> {
+        LogicalPathColumns {
+            local_ids: &mut *self.local_ids,
+            journals: &mut *self.journals,
+            obligations: &mut *self.obligations,
+            key_phase: &mut *self.key_phase,
+            ack_waker: self.ack_waker,
+            ids: self.ids.as_deref_mut(),
+        }
     }
 }
 
@@ -436,6 +452,20 @@ impl<'a, T: Choices, P> OtherPaths<'a, T, P> {
     }
 }
 
+/// Every path a fill loan holds, as the extension planners of the filled
+/// path's next datagram read them.
+#[doc(hidden)]
+pub struct GatherPaths<'a, T: Choices, P: LogicalPathKeys> {
+    /// The filled path's key.
+    pub own_key: &'a PathKey<P>,
+    /// The filled path: its logical path and its send side are both there.
+    pub own: OtherPathReading<'a, T>,
+    /// The other paths.
+    pub others: OtherPaths<'a, T, P>,
+    /// Whether the handshake is confirmed.
+    pub confirmation: HandshakeConfirmation,
+}
+
 /// Every path's columns that a fill loan lends an extension writer.
 #[doc(hidden)]
 pub struct SendPaths<'a, T: Choices, P> {
@@ -447,4 +477,34 @@ pub struct SendPaths<'a, T: Choices, P> {
     pub timers: &'a mut TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>,
     /// The time the frames are written at.
     pub now: InstantOf<T>,
+}
+
+impl<T: Choices, P: LogicalPathKeys> SendPaths<'_, T, P> {
+    /// The columns of `path`, with its send side: the filled path's when
+    /// `sending` fills it, another's otherwise.
+    pub fn path_mut(
+        &mut self,
+        sending: SendingPath<'_>,
+        path: &PathKey<P>,
+    ) -> Option<LogicalPathColumns<'_, T>> {
+        if sending.is(path) {
+            Some(self.own.reborrow())
+        } else {
+            self.others.path_mut(path)
+        }
+    }
+
+    /// The send side of `path`, as [`path_mut`](Self::path_mut) finds it,
+    /// whether or not another path's logical path is there.
+    pub fn send_side_mut(
+        &mut self,
+        sending: SendingPath<'_>,
+        path: &PathKey<P>,
+    ) -> Option<&mut ConnectionIdsOf<T>> {
+        if sending.is(path) {
+            self.own.ids.as_deref_mut()
+        } else {
+            self.others.send_side_mut(path)
+        }
+    }
 }

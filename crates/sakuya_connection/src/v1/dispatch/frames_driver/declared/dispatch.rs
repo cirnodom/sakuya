@@ -344,13 +344,19 @@ where
         packet: &Facts<T, P>,
     ) -> Result<(), RetiredByPeerViolationError> {
         // Once path zero is abandoned its send side ends, and frames for its
-        // IDs are ignored (RFC 10069 §4): no retirement reissues an ID. A
-        // connection without multipath always keeps it.
+        // IDs are ignored (RFC 10069 §4): no retirement reissues an ID. So
+        // are those later in the packet that abandoned it, before its send
+        // side ends. A connection without multipath always keeps it.
         let send_side_ended = self.destinations(|mut entries| {
             entries
                 .with_key(
                     entry_key::<P, _>(&P::initial_key()),
-                    |list_pat![sides, _, _]| sides.is_empty(),
+                    |list_pat![sides, _, _]| {
+                        sides
+                            .iter()
+                            .next()
+                            .is_none_or(|(_, ids)| ids.ends_after_loan())
+                    },
                 )
                 .unwrap_or(false)
         });

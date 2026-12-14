@@ -1147,9 +1147,9 @@ where
 pub(super) mod writer_driver;
 #[doc(hidden)]
 pub use writer_driver::{
-    ExtensionFrameWriterBranch, ExtensionWriterLoan, LogicalPathColumns, LogicalPathReading,
-    OtherLogicalPaths, OtherPathReading, OtherPaths, OtherSendSides, PathAckState, SendPaths,
-    SendingPath, V1FrameWriterLoan, WantedAck, settle_retirement,
+    ExtensionFrameWriterBranch, ExtensionWriterLoan, GatherPaths, LogicalPathColumns,
+    LogicalPathReading, OtherLogicalPaths, OtherPathReading, OtherPaths, OtherSendSides,
+    PathAckState, SendPaths, SendingPath, V1FrameWriterLoan, WantedAck, settle_retirement,
 };
 
 #[cfg(test)]

@@ -24,7 +24,8 @@ use sakuya_connection::{
         close::roles_driver::close_rtt_estimate,
         confirmation::HandshakeConfirmation,
         connection_ids::{
-            ConnectionIdFactoryOf, ConnectionIdFactoryStateOf, LocalConnectionIdRegistrationOf,
+            ConnectionIdFactoryOf, ConnectionIdFactoryStateOf, ConnectionIdsOf,
+            LocalConnectionIdRegistrationOf,
             receive_driver::{PendingPeerIds, retirement_pto},
         },
         dispatch::frames_driver::ReceiveAck,
@@ -51,6 +52,7 @@ use crate::{
     LinkPathId, MultipathChoices, Part,
     blocked::MultipathLocalConnectionIds,
     error::ConnectionError,
+    feedback::member_key,
     paths::{Abandonment, MultipathConnectionIdsFactory, PathAdmissions},
     preparation::PathTableOf,
     receiving::{ReceivePathAck, ReceivePathLocalIds, ReceivePathNewId},
@@ -121,6 +123,7 @@ where
                 ]>>,
             ]>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
+            Under<HandshakeConfirmation, Mut<ConnectionIdsOf<T>>>,
         ],
     >;
 }
@@ -212,7 +215,7 @@ where
                         let paths = table.negotiated_mut(frame.type_value())?;
                         let action = paths.receive_abandon(&mut permissions.paths, &frame)?;
                         if action == Abandonment::Ignore {
-                            return Ok(None);
+                            return Ok((false, None));
                         }
                         let push = |request| {
                             requests.push(NodeRequest::new(KeyAddress::here(), request));
@@ -248,38 +251,54 @@ where
                         // Only a path that still had its send side changes its
                         // link paths. An end past what the instant type
                         // represents is none: the link path settles until now.
-                        Ok(settling
-                            .filter(|_| action == Abandonment::Respond)
-                            .map(|by| clock.checked_add(packet.at(), by).unwrap_or(packet.at())))
+                        let respond = action == Abandonment::Respond;
+                        Ok((
+                            respond,
+                            settling.filter(|_| respond).map(|by| {
+                                clock.checked_add(packet.at(), by).unwrap_or(packet.at())
+                            }),
+                        ))
                     },
                 );
-                match settle {
-                    // With its send side, the path loses its active link
-                    // path and its candidates in the same change (§3.4).
-                    Ok(Some(until)) => {
-                        // Without another usable path the policy decides
-                        // before the link paths settle (RFC 10069 §3.4).
-                        let ((), next) = next.next(|loss| {
-                            loss.abandoned(AbandonedPaths {
-                                paths: &[(key, frame.error_code().get())],
-                                initiator: EventInitiator::Remote,
+                settle.map(|(respond, until)| {
+                    let next = match until {
+                        // With its send side, the path loses its active link
+                        // path and its candidates in the same change (§3.4).
+                        Some(until) => {
+                            // Without another usable path the policy decides
+                            // before the link paths settle (RFC 10069 §3.4).
+                            let ((), next) = next.next(|loss| {
+                                loss.abandoned(AbandonedPaths {
+                                    paths: &[(key, frame.error_code().get())],
+                                    initiator: EventInitiator::Remote,
+                                });
                             });
-                        });
-                        let (candidates, next) = next.next(|mut entries| {
-                            settle_abandoned_links::<T, P, _>(&mut entries, &key, until)
-                        });
-                        next.next(|path_requests| {
-                            for link in candidates {
-                                path_requests.push(NodeRequest::new(
-                                    kind::LogicalPath::<T, P>::at(key),
-                                    LogicalPathRequest::EndLinkPath(link),
-                                ));
+                            let (candidates, next) = next.next(|mut entries| {
+                                settle_abandoned_links::<T, P, _>(&mut entries, &key, until)
+                            });
+                            next.next(|path_requests| {
+                                for link in candidates {
+                                    path_requests.push(NodeRequest::new(
+                                        kind::LogicalPath::<T, P>::at(key),
+                                        LogicalPathRequest::EndLinkPath(link),
+                                    ));
+                                }
+                            })
+                            .1
+                        }
+                        None => next.skip().skip().skip(),
+                    };
+                    // The send side ends after this packet. The frames for
+                    // the path's connection IDs later in it, of version 1
+                    // as of multipath, are ignored meanwhile (§4).
+                    if respond {
+                        next.next(|mut sides| {
+                            if let Some(ids) = sides.get_mut(member_key(&key)) {
+                                ids.end_after_loan();
                             }
                         });
-                        Ok(())
                     }
-                    settle => settle.map(drop),
-                }
+                })
             }
             other => {
                 steps

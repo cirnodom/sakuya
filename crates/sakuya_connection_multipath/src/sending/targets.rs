@@ -1,7 +1,13 @@
-//! Frames of another path that the filled path's datagram carries.
+//! The application ACK and connection ID frames of the paths, in their
+//! multipath form, on the filled path's datagram.
 //!
-//! A path writes its own ACK and connection ID frames while it has an
-//! active link path and a send side. Otherwise another path carries them
+//! Once the handshake concludes with the multipath extension, the filled
+//! path writes its own as PATH_ACK, PATH_NEW_CONNECTION_ID and
+//! PATH_RETIRE_CONNECTION_ID frames in place of version 1's, which name
+//! path zero (RFC 10069 §2.3, §3.2), path zero included.
+//!
+//! A path writes its own frames while it has an active link path and a
+//! send side. Otherwise another path carries them
 //! (RFC 10069 §§4.1, 4.4–4.5): the ACK frames of a path without either,
 //! such as an abandoned path that still receives late packets
 //! (§3.4.3), and the connection ID frames of a path with a send side but
@@ -25,6 +31,7 @@ use sakuya_connection::{
     feedback::InjectSummary,
     frame_source::FrameSource,
     kind::PathEntryKey,
+    part::BasePartIndex,
     role::LinkPathRole,
     send_strategy::DriverContent,
     share::LogicalPathKeys,
@@ -34,8 +41,9 @@ use sakuya_connection::{
         connection_ids::ConnectionIdsOf,
         feedback::AckSummary,
         send::{
-            OtherPaths, PathAckState, RetireConnectionIdIntent, RetireConnectionIdSummary,
-            Rfc9000ApplicationAck, SendPaths,
+            GatherPaths, OtherPathReading, OtherPaths, PathAckState, RetireConnectionIdIntent,
+            RetireConnectionIdSummary, Rfc9000ApplicationAck, SendIntents, SendPaths, SendingPath,
+            pending_driver::withdraw_application_ack_and_id_intents,
         },
     },
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
@@ -63,52 +71,90 @@ where
     LocalConnectionIdsOf<T>: PendingNewConnectionIds,
     DestinationConnectionIdsOf<T>: PendingRetireConnectionIds,
 {
-    let mut push = |intent: Intents| out.intents.push(J::inject(intent));
     paths.each_other(|&path, other| {
         let active = other.has_active_link_path();
-        if (other.ids.is_none() || !active)
-            && let Some(ack) = other.wanted_ack()
-        {
-            push(Sum3::V1(PathAckIntent {
-                path,
-                len: PathAckFrame::new(VarIntField::shortest(path), ack.shortest).encoded_len(),
-                piggyback: ack.piggyback,
-            }));
-        }
         // An abandoned path writes no more connection ID frames: its local
         // strategy stops issuing, and its destination strategy is gone.
-        if other.ids.is_none() || active {
-            return;
-        }
-        if let Some(local) = other.local_strategy() {
-            for disclosure in other.waiting_disclosures() {
-                if let Some(pending) = local.peek_pending(disclosure.sequence()) {
-                    push(Sum3::V2(PathIdIntent {
-                        kind: PathIdFrameKind::New,
-                        target: PathIdTarget {
-                            path,
-                            sequence: disclosure.sequence(),
-                        },
-                        len: new_id_frame(path, &pending).encoded_len(),
-                    }));
-                }
-            }
-        }
-        if let Some(destination) = other.destination() {
-            for retirement in other.waiting_retirements() {
-                if let Some(pending) = destination.peek_pending(retirement.sequence()) {
-                    push(Sum3::V2(PathIdIntent {
-                        kind: PathIdFrameKind::Retire,
-                        target: PathIdTarget {
-                            path,
-                            sequence: retirement.sequence(),
-                        },
-                        len: retire_id_frame(path, &pending).encoded_len(),
-                    }));
-                }
-            }
-        }
+        gather_path::<T, J, Idx>(
+            path,
+            &other,
+            other.ids.is_none() || !active,
+            other.ids.is_some() && !active,
+            out,
+        );
     });
+}
+
+/// Gather the filled path's own application ACK and connection ID frames
+/// in their multipath form, in place of the frames version 1 gathered for
+/// it: with the multipath extension, those name path zero (RFC 10069 §2.3,
+/// §3.2). Once the handshake concludes, path zero uses the multipath form
+/// too (§2.3, SHOULD; §3.2, SHOULD).
+pub(super) fn gather_own<T, P, J, Idx>(paths: &GatherPaths<'_, T, P>, out: &mut DriverContent<J>)
+where
+    T: Choices,
+    P: LogicalPathKeys<Key = PathId>,
+    J: Alternative<Intents, Idx> + Alternative<SendIntents, BasePartIndex>,
+    LocalConnectionIdsOf<T>: PendingNewConnectionIds,
+    DestinationConnectionIdsOf<T>: PendingRetireConnectionIds,
+{
+    withdraw_application_ack_and_id_intents::<J, BasePartIndex>(out);
+    gather_path::<T, J, Idx>(*paths.own_key, &paths.own, true, true, out);
+}
+
+// Gather the frames of `path`: its ACK frame when `ack`, its connection ID
+// frames when `ids`.
+fn gather_path<T, J, Idx>(
+    path: PathId,
+    reading: &OtherPathReading<'_, T>,
+    ack: bool,
+    ids: bool,
+    out: &mut DriverContent<J>,
+) where
+    T: Choices,
+    J: Alternative<Intents, Idx>,
+    LocalConnectionIdsOf<T>: PendingNewConnectionIds,
+    DestinationConnectionIdsOf<T>: PendingRetireConnectionIds,
+{
+    let mut push = |intent: Intents| out.intents.push(J::inject(intent));
+    if ack && let Some(ack) = reading.wanted_ack() {
+        push(Sum3::V1(PathAckIntent {
+            path,
+            len: PathAckFrame::new(VarIntField::shortest(path), ack.shortest).encoded_len(),
+            piggyback: ack.piggyback,
+        }));
+    }
+    if !ids {
+        return;
+    }
+    if let Some(local) = reading.local_strategy() {
+        for disclosure in reading.waiting_disclosures() {
+            if let Some(pending) = local.peek_pending(disclosure.sequence()) {
+                push(Sum3::V2(PathIdIntent {
+                    kind: PathIdFrameKind::New,
+                    target: PathIdTarget {
+                        path,
+                        sequence: disclosure.sequence(),
+                    },
+                    len: new_id_frame(path, &pending).encoded_len(),
+                }));
+            }
+        }
+    }
+    if let Some(destination) = reading.destination() {
+        for retirement in reading.waiting_retirements() {
+            if let Some(pending) = destination.peek_pending(retirement.sequence()) {
+                push(Sum3::V2(PathIdIntent {
+                    kind: PathIdFrameKind::Retire,
+                    target: PathIdTarget {
+                        path,
+                        sequence: retirement.sequence(),
+                    },
+                    len: retire_id_frame(path, &pending).encoded_len(),
+                }));
+            }
+        }
+    }
 }
 
 /// The item of a planned intent of the multipath part.
@@ -130,9 +176,11 @@ pub(super) fn intent_item(intent: &Intents) -> super::Items<'_> {
     }
 }
 
-/// Write the PATH_ACK of `intent`'s path, while the path still wants one.
+/// Write the PATH_ACK of `intent`'s path, the filled one (`sending`) or
+/// another, while the path still wants one.
 pub(super) fn write_ack<T, P, W, Position, Idx>(
     paths: &mut SendPaths<'_, T, P>,
+    sending: SendingPath<'_>,
     intent: PathAckIntent,
     packet: sakuya_connection::frame_source::driver::PacketForFrameSource<'_, W, Position>,
 ) -> Supplied<W, sakuya_connection::write::ClassOfSource, Position>
@@ -144,19 +192,25 @@ where
     Position: PacketPosition,
     SummaryOf<W>: InjectSummary<PathSummary<AckSummary<InstantOf<T>>>, Idx>,
 {
+    let now = paths.now;
+    // The timer table is lent beside the columns.
     let SendPaths {
+        own,
         others,
         timers,
-        now,
         ..
     } = paths;
-    let Some(mut columns) = others.path_mut(&intent.path) else {
+    let columns = if sending.is(&intent.path) {
+        Some(own.reborrow())
+    } else {
+        others.path_mut(&intent.path)
+    };
+    let Some(mut columns) = columns else {
         return packet.unchanged();
     };
     if !columns.wants_application_ack() {
         return packet.unchanged();
     }
-    let now = *now;
     columns.write_ack(timers, |state| {
         packet.supply::<_, Idx>(
             &mut WriteAck {
@@ -172,6 +226,7 @@ where
 /// Write the PATH_NEW_CONNECTION_ID of `target`, while its path has a send side.
 pub(super) fn write_new_id<T, P, W, Position, Idx>(
     paths: &mut SendPaths<'_, T, P>,
+    sending: SendingPath<'_>,
     target: PathIdTarget,
     packet: sakuya_connection::frame_source::driver::PacketForFrameSource<'_, W, Position>,
 ) -> Supplied<W, sakuya_connection::write::ClassOfSource, Position>
@@ -183,7 +238,7 @@ where
     Position: PacketPosition,
     SummaryOf<W>: InjectSummary<PathSummary<NewConnectionIdSummary>, Idx>,
 {
-    let Some(columns) = paths.others.path_mut(&target.path) else {
+    let Some(columns) = paths.path_mut(sending, &target.path) else {
         return packet.unchanged();
     };
     if columns.ids.is_none() {
@@ -201,6 +256,7 @@ where
 /// Write the PATH_RETIRE_CONNECTION_ID of `target`, while its path has a send side.
 pub(super) fn write_retire_id<T, P, W, Position, Idx>(
     paths: &mut SendPaths<'_, T, P>,
+    sending: SendingPath<'_>,
     target: PathIdTarget,
     packet: sakuya_connection::frame_source::driver::PacketForFrameSource<'_, W, Position>,
 ) -> Supplied<W, sakuya_connection::write::ClassOfSource, Position>
@@ -212,7 +268,7 @@ where
     Position: PacketPosition,
     SummaryOf<W>: InjectSummary<PathSummary<RetireConnectionIdSummary>, Idx>,
 {
-    let Some(ids) = paths.others.send_side_mut(&target.path) else {
+    let Some(ids) = paths.send_side_mut(sending, &target.path) else {
         return packet.unchanged();
     };
     packet.supply::<_, Idx>(

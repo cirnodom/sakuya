@@ -354,6 +354,7 @@ where
                 local: local.id(),
                 destination,
                 handshake_known: false,
+                ending: false,
             };
         }
         let mut ids = initial_peer_ids::<T>(destination, local.id(), initial.made_with());

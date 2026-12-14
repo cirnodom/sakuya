@@ -61,7 +61,8 @@ use crate::{
             feedback_driver::AdditionalRetainedFeedback,
         },
         send::{
-            OtherPaths, SendTypes, SendingPath, V1FrameWriterLoan,
+            GatherPaths, LogicalPathReading, OtherPathReading, SendTypes, SendingPath,
+            V1FrameWriterLoan,
             pending_driver::{GatherV1Content, GatherWithWriters},
         },
         send_planning::{
@@ -466,7 +467,7 @@ with_send_path_pos! {
         EventsOf<T, P>: ConnectionEvents<InstantOf<T>> + PacketEvents<InstantOf<T>, P> + 'static,
         ImmediateClosePolicyOf<T>: ImmediateClosePolicy<CloseCauseOf<T, P>>,
         Q: V1DriverContentLoan<T, P>
-            + for<'s> GatherWithWriters<Extra::Loan<'s>, OtherPaths<'s, T, P>, <SendTypes<T, P> as SendStrategyTypes>::SendIntents>
+            + for<'s, 'p> GatherWithWriters<Extra::Loan<'s>, GatherPaths<'p, T, P>, <SendTypes<T, P> as SendStrategyTypes>::SendIntents>
             + V1FrameWriteLoan<T, P, Extra>
             + for<'e> WriteDatagram<T, P, crate::v1::sending::PacketSent<'e, EventsOf<T, P>, InstantOf<T>, P>>
             + nitori_driver::call::Composition<Clock = T::Clock, Priority = ConnectionPriority>
@@ -667,7 +668,7 @@ with_send_path_pos! {
             + 'static,
         EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
         Q: V1DriverContentLoan<T, P>
-            + for<'s> GatherWithWriters<Extra::Loan<'s>, OtherPaths<'s, T, P>, <SendTypes<T, P> as SendStrategyTypes>::SendIntents>
+            + for<'s, 'p> GatherWithWriters<Extra::Loan<'s>, GatherPaths<'p, T, P>, <SendTypes<T, P> as SendStrategyTypes>::SendIntents>
             + V1FrameWriteLoan<T, P, Extra>
             + for<'e> WriteDatagram<T, P, crate::v1::sending::PacketSent<'e, EventsOf<T, P>, InstantOf<T>, P>>
             + nitori_driver::call::Composition<Clock = T::Clock, Priority = ConnectionPriority>
@@ -849,7 +850,7 @@ with_send_path_pos! {
                     overheads,
                     shortest,
                 };
-                let writer = V1FrameWriterLoan::<T, P, _> {
+                let mut writer = V1FrameWriterLoan::<T, P, _> {
                     streams: streams.as_deref_mut(),
                     publisher: &mut *publisher,
                     ack: list![
@@ -890,11 +891,25 @@ with_send_path_pos! {
                         &*writer.validation,
                         close
                     ];
+                    let paths = GatherPaths {
+                        own_key: path,
+                        own: OtherPathReading {
+                            logical: Some(LogicalPathReading {
+                                local_ids: &*writer.local_ids,
+                                journals: &**journals,
+                                obligations: &**acks,
+                                active: *writer.role == LinkPathRole::Active,
+                            }),
+                            ids: Some(&*writer.ids),
+                        },
+                        others: writer.others.reborrow(),
+                        confirmation: confirmed,
+                    };
                     poll_with_contents::<T, P>(
                         &mut *planner,
                         &mut *core,
                         &mut *writer.publisher,
-                        |out| Q::gather_with_writers(&writer.extension, &writer.others, out, |out| {
+                        |out| Q::gather_with_writers(&writer.extension, &paths, out, |out| {
                             <Q as crate::v1::send::pending_driver::DriverContentPlans<_>>::Branches::each(
                                 &mut Q::into_content_loan(contents), out,
                             );

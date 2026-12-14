@@ -48,7 +48,9 @@ impl Carried {
     }
 }
 
-// The 1-RTT packets `role` sent from its `from`th sent packet on.
+// The 1-RTT packets `role` sent from its `from`th sent packet on, with
+// the frames they carry for other paths than their own: a path writes its
+// own in the same forms (`own_frames.rs`).
 fn carried_from(role: Role, from: usize) -> Vec<Carried> {
     let headers = common::events::sent_headers(role);
     common::events::sent_details(role)
@@ -79,6 +81,14 @@ fn carried_from(role: Role, from: usize) -> Vec<Carried> {
                     )),
                     _ => {}
                 }
+            }
+            let own = if packet.on_path_one {
+                ADDITIONAL_PATH
+            } else {
+                PathId::ZERO
+            };
+            for frames in [&mut packet.acks, &mut packet.new_ids, &mut packet.retired] {
+                frames.retain(|(path, _)| *path != own);
             }
             packet
         })
@@ -643,3 +653,6 @@ fn one_datagram_carries_two_paths_acks_and_retirements_and_each_returns_to_its_p
     assert_eq!(targets(&third), resent, "{third:?}");
     assert_open(&mut pair.client);
 }
+
+#[path = "own_frames.rs"]
+mod own_frames;

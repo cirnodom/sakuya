@@ -77,7 +77,13 @@ where
         .with_key(
             entry_key::<P, _>(target),
             |list_pat![mut sides, deadlines, destination]| {
-                let Some((_, ids)) = sides.iter_mut().next() else {
+                // Without a send side, or with one that ends after this
+                // loan, the path's IDs are no longer taken.
+                let Some((_, ids)) = sides
+                    .iter_mut()
+                    .next()
+                    .filter(|(_, ids)| !ids.ends_after_loan())
+                else {
                     return Ok(false);
                 };
                 let changed = receive_new_id::<T>(ids, issued)?;

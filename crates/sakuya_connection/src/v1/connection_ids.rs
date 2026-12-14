@@ -397,6 +397,8 @@ pub struct ConnectionIds<D> {
     local: ConnectionId,
     destination: D,
     handshake_known: bool,
+    /// Whether the send side ends after the current loan.
+    ending: bool,
 }
 
 /// Local issuance exists only while the logical path exists. Pre-reserving
@@ -426,6 +428,7 @@ impl<D> fmt::Debug for ConnectionIds<D> {
         f.debug_struct("ConnectionIds")
             .field("local", &self.local)
             .field("handshake_known", &self.handshake_known)
+            .field("ending", &self.ending)
             .finish_non_exhaustive()
     }
 }
@@ -446,6 +449,23 @@ impl<D> ConnectionIds<D> {
     /// choose a datagram's connection ID with.
     pub fn destination_mut(&mut self) -> &mut D {
         &mut self.destination
+    }
+
+    /// The send side ends after the current loan, as when the peer has
+    /// abandoned its path (RFC 10069 §3.4). The frames for the path's
+    /// connection IDs that the rest of the loan receives, such as those
+    /// later in the packet that carried the abandonment, are ignored as
+    /// after the send side has ended (§4).
+    #[doc(hidden)]
+    pub fn end_after_loan(&mut self) {
+        self.ending = true;
+    }
+
+    /// Whether the send side ends after the current loan
+    /// ([`end_after_loan`](Self::end_after_loan)).
+    #[doc(hidden)]
+    pub fn ends_after_loan(&self) -> bool {
+        self.ending
     }
 
     /// The peer chose `id` for the handshake; only the first time counts
@@ -542,6 +562,7 @@ fn initial_peer_ids<T: Choices>(
         local,
         destination,
         handshake_known: false,
+        ending: false,
     }
 }
 

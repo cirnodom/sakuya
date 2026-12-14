@@ -101,13 +101,19 @@ impl<'a> SendingPath<'a> {
     pub fn ended(&self) -> bool {
         self.ended.get()
     }
+
+    /// Whether `path` is the key of the path being filled.
+    pub fn is<K: PartialEq + 'static>(&self, path: &K) -> bool {
+        debug_assert!(self.path.is::<K>(), "the writer names paths by their keys");
+        self.path.downcast_ref::<K>() == Some(path)
+    }
 }
 
 mod paths;
 #[doc(hidden)]
 pub use paths::{
-    LogicalPathColumns, LogicalPathReading, OtherLogicalPaths, OtherPathReading, OtherPaths,
-    OtherSendSides, PathAckState, SendPaths, WantedAck, settle_retirement,
+    GatherPaths, LogicalPathColumns, LogicalPathReading, OtherLogicalPaths, OtherPathReading,
+    OtherPaths, OtherSendSides, PathAckState, SendPaths, WantedAck, settle_retirement,
 };
 
 /// The extension's borrowed writer slot and shared send-strategy publisher.

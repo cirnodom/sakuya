@@ -1,4 +1,5 @@
-//! Settle the frames one path carried for another at the path they name.
+//! Settle the PATH_ACK and PATH_*_CONNECTION_ID frames at the path they
+//! name, whether another path carried them or the path itself.
 //!
 //! The loans that learn a carrier's packet was acknowledged or lost hold
 //! the carrier's columns, and the losses found while its send journal is
@@ -55,8 +56,8 @@ impl<I> TargetSummary<I> {
     }
 }
 
-/// The summaries of frames written for other paths than their carriers',
-/// in the order their packets were acknowledged or lost, until the paths
+/// The summaries of the PATH_ACK and PATH_*_CONNECTION_ID frames, in the
+/// order their packets were acknowledged or lost, until the paths
 /// they name take them.
 #[doc(hidden)]
 pub struct TargetFeedback<I> {
@@ -125,7 +126,7 @@ impl ReactionPoint for TargetFeedbackPending {
 
 // A root `Under` over logical paths or send sides hides its key; the
 // connection keeps both under the path ID.
-fn member_key<K: 'static>(path: &PathId) -> &K {
+pub(crate) fn member_key<K: 'static>(path: &PathId) -> &K {
     (path as &dyn core::any::Any)
         .downcast_ref()
         .expect("a root scope over paths keys them by path ID")

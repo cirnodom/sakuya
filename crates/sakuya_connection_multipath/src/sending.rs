@@ -32,7 +32,7 @@ use sakuya_connection::{
         driver::{FrameWriters, PacketForFrameSource},
     },
     kind::LogicalPathAdmissions,
-    part::PartPosition,
+    part::{BasePartIndex, PartPosition},
     send_strategy::{DriverContent, PlannedPacketKind, SendIntentPart, SendIntentsOf},
     share::LogicalPathKeys,
     v1::{
@@ -40,7 +40,7 @@ use sakuya_connection::{
         confirmation::HandshakeConfirmation,
         feedback::AckSummary,
         send::{
-            ExtensionWriterLoan, OtherPaths, RetireConnectionIdSummary, SendPaths,
+            ExtensionWriterLoan, GatherPaths, RetireConnectionIdSummary, SendIntents, SendPaths,
             pending_driver::{DriverContents, GatherWriterContent},
         },
         sending::send_path::ExtraMembers,
@@ -173,25 +173,34 @@ fn gather<F: PathLimitPolicy, J: Alternative<Intents, Idx>, Idx>(
     }
 }
 
-impl<T, P, J> GatherWriterContent<Slot<'_, T, P>, OtherPaths<'_, T, P>, J>
+impl<T, P, J> GatherWriterContent<Slot<'_, T, P>, GatherPaths<'_, T, P>, J>
     for GatherPathControl<T, P>
 where
     T: Choices<Host: MultipathChoices>,
     P: LogicalPathKeys<Key = PathId> + PartPosition<Part> + SendIntentsOf<SendIntents = J>,
-    J: Alternative<Intents, <P as PartPosition<Part>>::Index>,
+    J: Alternative<Intents, <P as PartPosition<Part>>::Index>
+        + Alternative<SendIntents, BasePartIndex>,
     LocalConnectionIdsOf<T>: PendingNewConnectionIds,
     DestinationConnectionIdsOf<T>: PendingRetireConnectionIds,
 {
     fn gather_writer_content(
         slot: &Slot<'_, T, P>,
-        paths: &OtherPaths<'_, T, P>,
+        paths: &GatherPaths<'_, T, P>,
         out: &mut DriverContent<J>,
     ) {
         let list_pat![list_pat![table, _, _, _], abandons] = slot;
         gather::<_, _, <P as PartPosition<Part>>::Index>(table, |f| abandons.for_each(f), out);
         // Before the negotiation, no path but the initial one exists.
         if let PathTable::Negotiated { .. } = **table {
-            targets::gather_targets::<T, P, J, <P as PartPosition<Part>>::Index>(paths, out);
+            // The handshake has concluded once it is confirmed: the peer
+            // then knows the negotiation too (RFC 10069 §2.3).
+            if paths.confirmation == HandshakeConfirmation::Confirmed {
+                targets::gather_own::<T, P, J, <P as PartPosition<Part>>::Index>(paths, out);
+            }
+            targets::gather_targets::<T, P, J, <P as PartPosition<Part>>::Index>(
+                &paths.others,
+                out,
+            );
         }
     }
 }
@@ -256,6 +265,7 @@ where
             Sum4::V1(ack) => {
                 return targets::write_ack::<T, P, W, Position, (Index<P>, In<1>)>(
                     &mut loan.paths,
+                    loan.sending,
                     ack,
                     packet,
                 );
@@ -263,6 +273,7 @@ where
             Sum4::V2(target) => {
                 return targets::write_new_id::<T, P, W, Position, (Index<P>, In<2>)>(
                     &mut loan.paths,
+                    loan.sending,
                     target,
                     packet,
                 );
@@ -270,6 +281,7 @@ where
             Sum4::V3(target) => {
                 return targets::write_retire_id::<T, P, W, Position, (Index<P>, In<3>)>(
                     &mut loan.paths,
+                    loan.sending,
                     target,
                     packet,
                 );

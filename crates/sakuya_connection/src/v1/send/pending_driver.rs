@@ -273,9 +273,12 @@ pub type GatherV1Position = List![
 pub type GatherV1Content<'a, T, P> = View<'a, Needs<T, P>, GatherV1Position>;
 
 /// Read driver-owned intents from the writer fields already borrowed for
-/// this datagram, and from the other paths the fill loan holds (`paths`).
-/// An extension that only publishes from application threads has no
-/// driver contents to gather here.
+/// this datagram, and from the paths the fill loan holds (`paths`, a
+/// [`GatherPaths`](super::GatherPaths)). An extension gathers after version
+/// 1, and may take over the frames version 1 gathered for the filled path
+/// ([`withdraw_application_ack_and_id_intents`]). An extension that only
+/// publishes from application threads has no driver contents to gather
+/// here.
 #[doc(hidden)]
 pub trait GatherWriterContent<Slot, Paths, J> {
     fn gather_writer_content(slot: &Slot, paths: &Paths, out: &mut DriverContent<J>);
@@ -287,7 +290,7 @@ impl<Slot, Paths, J> GatherWriterContent<Slot, Paths, J> for () {
 
 /// Keep the base and the writer slots in composition order when a sender
 /// re-reads its pending contents for the next datagram in a batch. The
-/// writer slots also read the other paths the fill loan holds (`paths`).
+/// writer slots also read the paths the fill loan holds (`paths`).
 #[doc(hidden)]
 pub trait GatherWithWriters<Slots, Paths, J> {
     fn gather_with_writers(
@@ -296,6 +299,26 @@ pub trait GatherWithWriters<Slots, Paths, J> {
         out: &mut DriverContent<J>,
         base: impl FnOnce(&mut DriverContent<J>),
     );
+}
+
+/// Withdraw from `out` the intents version 1 gathered for the filled path's
+/// application data ACK, NEW_CONNECTION_ID and RETIRE_CONNECTION_ID frames,
+/// for an extension that writes those frames in its own form instead, such
+/// as multipath's PATH_ACK and PATH_*_CONNECTION_ID frames (RFC 10069 §2.3,
+/// §3.2). The Initial and Handshake ACK frames stay.
+#[doc(hidden)]
+pub fn withdraw_application_ack_and_id_intents<J, I>(out: &mut DriverContent<J>)
+where
+    J: Alternative<SendIntents, I>,
+{
+    out.intents.retain(|intent| {
+        !J::get(intent).is_some_and(|intent| match intent {
+            sum::Sum4::V0(ack) => ack.space == PacketNumberSpaceKind::ApplicationData,
+            sum::Sum4::V2(_) => true,
+            sum::Sum4::Next(sum::Sum7::V2(_)) => true,
+            _ => false,
+        })
+    });
 }
 
 /// Pending-content loans and branch order declared by a native composition.
