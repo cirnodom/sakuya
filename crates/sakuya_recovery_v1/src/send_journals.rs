@@ -186,6 +186,18 @@ pub trait SendJournals<S, I, P> {
 pub struct DequeSendJournals<I, S, P> {
     records: VecDeque<SentPacketRecord<I, S, P>>,
     next: PacketNumber,
+    /// No later than the earliest `retain_until` of a Lost record, and
+    /// `None` only while no record is Lost. Acknowledgments, path removal
+    /// and a drop that panics during cleanup may leave it earlier than
+    /// that, or set while no record is Lost, never later.
+    expiry_lower_bound: Option<I>,
+}
+
+/// Lowers `bound` to `until` if `until` is earlier, or sets it if unset.
+fn include_expiry<I: Ord + Copy>(bound: &mut Option<I>, until: I) {
+    if bound.is_none_or(|earliest| until < earliest) {
+        *bound = Some(until);
+    }
 }
 
 impl<I, S, P> Default for DequeSendJournals<I, S, P> {
@@ -193,6 +205,7 @@ impl<I, S, P> Default for DequeSendJournals<I, S, P> {
         Self {
             records: VecDeque::new(),
             next: PacketNumber::ZERO,
+            expiry_lower_bound: None,
         }
     }
 }
@@ -338,6 +351,7 @@ impl<I: Ord + Copy, S, P: PartialEq> SendJournals<S, I, P> for DequeSendJournals
             .index(packet.number)
             .expect("a sealed packet's record is kept until it is handed back");
         let record = &mut self.records[index];
+        include_expiry(&mut self.expiry_lower_bound, retain_until);
         record.state = SentPacketState::Lost {
             sent_at: None,
             retain_until,
@@ -376,6 +390,7 @@ impl<I: Ord + Copy, S, P: PartialEq> SendJournals<S, I, P> for DequeSendJournals
         let SentPacketState::Sent(sent_at) = record.state else {
             return None;
         };
+        include_expiry(&mut self.expiry_lower_bound, retain_until);
         record.state = SentPacketState::Lost {
             sent_at: Some(sent_at),
             retain_until,
@@ -412,10 +427,25 @@ impl<I: Ord + Copy, S, P: PartialEq> SendJournals<S, I, P> for DequeSendJournals
     }
 
     fn discard_expired(&mut self, now: I) {
+        // Nothing can expire before the bound: skip the walk.
+        if self.expiry_lower_bound.is_none_or(|at| now < at) {
+            return;
+        }
+        let mut next = None;
         self.records.retain(|r| match r.state {
-            SentPacketState::Lost { retain_until, .. } => retain_until > now,
+            SentPacketState::Lost { retain_until, .. } => {
+                if retain_until > now {
+                    include_expiry(&mut next, retain_until);
+                    true
+                } else {
+                    false
+                }
+            }
             SentPacketState::Sealed | SentPacketState::Sent(_) => true,
         });
+        // Replaced only once the walk is done, so a panicking drop leaves the
+        // old, earlier bound.
+        self.expiry_lower_bound = next;
     }
 }
 

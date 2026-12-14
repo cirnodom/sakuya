@@ -321,3 +321,5 @@ fn the_oldest_ack_eliciting_content_in_flight_is_handed_back_once() {
     let record = journals.declare_lost(pn(2), ms(100)).unwrap();
     assert!(record.content_handed_back);
 }
+
+mod expiry;
