@@ -203,8 +203,8 @@ impl PathControlSummary {
     }
 }
 
-/// An application ACK frame of a path whose own packets cannot carry it,
-/// written by another path as a PATH_ACK (RFC 10069 §4.1). The length is
+/// An application ACK frame of a path, written as a PATH_ACK (RFC 10069
+/// §4.1) by the path itself or by another path carrying it. The length is
 /// the shortest frame with the path ID as encoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PathAckIntent {
@@ -244,7 +244,7 @@ impl RankedIntent for PathAckIntent {
     }
 }
 
-/// Which connection ID frame of a path another path writes.
+/// Which connection ID frame of a path, in its PATH_* form, is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PathConnectionIdFrameKind {
     /// PATH_NEW_CONNECTION_ID, from the path's local strategy.
@@ -260,9 +260,9 @@ pub struct PathConnectionIdTarget {
     pub sequence: u64,
 }
 
-/// A connection ID frame of a path whose own packets cannot carry it,
-/// written by another path (RFC 10069 §§4.4–4.5). The length is the
-/// frame's as the target's pending record encodes it.
+/// A connection ID frame of a path in its PATH_* form (RFC 10069
+/// §§4.4–4.5), written by the path itself or by another path carrying it.
+/// The length is the frame's as the target's pending record encodes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PathConnectionIdIntent {
     pub kind: PathConnectionIdFrameKind,
@@ -295,7 +295,7 @@ impl RankedIntent for PathConnectionIdIntent {
     }
 }
 
-/// PATH_ACK frames of paths other than the carrier's.
+/// PATH_ACK frames, of the carrier's path or of another.
 pub enum PathAckFrames {}
 
 impl FrameSourceKind for PathAckFrames {
@@ -303,7 +303,7 @@ impl FrameSourceKind for PathAckFrames {
     type Summary<I> = PathSummary<AckSummary<I>>;
 }
 
-/// PATH_NEW_CONNECTION_ID frames of paths other than the carrier's.
+/// PATH_NEW_CONNECTION_ID frames, of the carrier's path or of another.
 pub enum PathNewConnectionIdFrames {}
 
 impl FrameSourceKind for PathNewConnectionIdFrames {
@@ -311,7 +311,7 @@ impl FrameSourceKind for PathNewConnectionIdFrames {
     type Summary<I> = PathSummary<NewConnectionIdSummary>;
 }
 
-/// PATH_RETIRE_CONNECTION_ID frames of paths other than the carrier's.
+/// PATH_RETIRE_CONNECTION_ID frames, of the carrier's path or of another.
 pub enum PathRetireConnectionIdFrames {}
 
 impl FrameSourceKind for PathRetireConnectionIdFrames {

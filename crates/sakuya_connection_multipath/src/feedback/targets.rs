@@ -38,7 +38,8 @@ use sakuya_wire_multipath::path_id::PathId;
 
 use crate::{frames::PathSummary, sending::PathControlPending};
 
-/// The summary of a frame written for a path other than its carrier's.
+/// The summary of a PATH_* frame, settled at the path it names, which may
+/// be its carrier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TargetSummary<I> {
     Ack(PathSummary<AckSummary<I>>),
@@ -124,8 +125,28 @@ impl ReactionPoint for TargetFeedbackPending {
     type Timing = Deferred;
 }
 
-// A root `Under` over logical paths or send sides hides its key; the
-// connection keeps both under the path ID.
+/// The key of a path's member in a connection-wide `Under` view, from its
+/// path ID.
+///
+/// It works around a limit of nitori: the members of a `Under` need are
+/// a `Members` whose `Key` the reaction cannot name. The view's type
+/// depends on the need's position `I`, which `Reaction::run` is generic
+/// over, and nitori offers no bound or associated type that ties that key
+/// to the key of the node kind the scope reaches (`PathEntryKey`), so
+/// `get_mut` cannot be called with a `PathId` directly.
+///
+/// The key is a `PathId` by construction: both scopes the callers use,
+/// over logical paths and over send sides, are children of the path
+/// entries, which a multipath connection keys by path ID
+/// (`LogicalPathKeys<Key = PathId>`); the view keys a member by the keys
+/// of the levels down to it, and the levels below the path entry have one
+/// child each (key `()`). The cast fails only if the tree's layout
+/// changed, which the tests settling any path's feedback would catch.
+///
+/// Once nitori exposes the key type of an `Under` view (for example as
+/// `Members<V, Key = …>` derivable from the node kinds, or a lookup by the
+/// node kind's key), the callers look the member up by `path` and this
+/// function goes.
 pub(crate) fn member_key<K: 'static>(path: &PathId) -> &K {
     (path as &dyn core::any::Any)
         .downcast_ref()

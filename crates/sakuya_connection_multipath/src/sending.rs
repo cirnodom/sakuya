@@ -143,7 +143,8 @@ where
 }
 
 // Each path entry's local abandonment may supply a pending PATH_ABANDON,
-// whichever path the datagram is for (RFC 10069 §3.4).
+// whichever path the datagram is for (RFC 10069 §3.4). A frame naming a
+// path ID above the peer's limit waits for a MAX_PATH_ID covering it (§4).
 fn gather<F: PathLimitPolicy, J: Alternative<Intents, Idx>, Idx>(
     table: &PathTable<F>,
     abandons: impl FnOnce(&mut dyn FnMut(&LocalAbandonRecord)),
@@ -153,12 +154,17 @@ fn gather<F: PathLimitPolicy, J: Alternative<Intents, Idx>, Idx>(
         return;
     };
     abandons(&mut |abandon| {
-        if let Some(frame) = abandon.pending() {
+        if let Some(frame) = abandon.pending()
+            && paths.peer_allows(frame.path_id().get())
+        {
             out.intents
                 .push(J::inject(Sum3::V0(PathControlIntent::PathAbandon(frame))));
         }
     });
-    for frame in paths.pending_first_ids() {
+    for frame in paths
+        .pending_first_ids()
+        .filter(|frame| paths.peer_allows(frame.path_id().get()))
+    {
         out.intents
             .push(J::inject(Sum3::V0(PathControlIntent::PathCidsBlocked(
                 frame,
@@ -192,13 +198,14 @@ where
         let list_pat![list_pat![table, _, _, _], abandons] = slot;
         gather::<_, _, <P as PartPosition<Part>>::Index>(table, |f| abandons.for_each(f), out);
         // Before the negotiation, no path but the initial one exists.
-        if let PathTable::Negotiated { .. } = **table {
+        if let PathTable::Negotiated { paths: table, .. } = &**table {
             // The handshake has concluded once it is confirmed: the peer
             // then knows the negotiation too (RFC 10069 §2.3).
             if paths.confirmation == HandshakeConfirmation::Confirmed {
-                targets::gather_own::<T, P, J, <P as PartPosition<Part>>::Index>(paths, out);
+                targets::gather_own::<T, P, J, <P as PartPosition<Part>>::Index>(table, paths, out);
             }
             targets::gather_targets::<T, P, J, <P as PartPosition<Part>>::Index>(
+                table,
                 &paths.others,
                 out,
             );
@@ -261,6 +268,12 @@ where
         item: FrameSourceItemsOf<'_, Part>,
         packet: PacketForFrameSource<'_, W, Position>,
     ) -> Supplied<W, ClassOfSource, Position> {
+        // Only a negotiated table gathers the intents of paths.
+        let list_pat![list_pat![table, _, _, _], _] = &*loan.slot;
+        let negotiated = match &**table {
+            PathTable::Negotiated { paths, .. } => Some(paths),
+            _ => None,
+        };
         let intent = match item {
             Sum4::V0(intent) => intent,
             Sum4::V1(ack) => {
@@ -272,7 +285,11 @@ where
                 );
             }
             Sum4::V2(target) => {
+                let Some(table) = negotiated else {
+                    return packet.unchanged();
+                };
                 return targets::write_new_id::<T, P, W, Position, (Index<P>, In<2>)>(
+                    table,
                     &mut loan.paths,
                     loan.sending,
                     target,
@@ -280,7 +297,11 @@ where
                 );
             }
             Sum4::V3(target) => {
+                let Some(table) = negotiated else {
+                    return packet.unchanged();
+                };
                 return targets::write_retire_id::<T, P, W, Position, (Index<P>, In<3>)>(
+                    table,
                     &mut loan.paths,
                     loan.sending,
                     target,

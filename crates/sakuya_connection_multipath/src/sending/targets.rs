@@ -14,6 +14,28 @@
 //! no active link path, such as a prepared path that the peer cannot use
 //! before it learns its IDs. Each frame is planned from, written into and
 //! settled at the state of the path it names, never the carrier's.
+//!
+//! No frame names a path ID above the peer's limit: the peer would close
+//! the connection (§4), and the frame waits for a MAX_PATH_ID covering
+//! it. Nor does a path's connection ID frame follow its PATH_ABANDON
+//! (§3.4): the path table knows of the abandonment as soon as the frame
+//! is written or received, while the send side ends after the loan.
+//!
+//! Unlike version 1's writers, these report no frame write event to the
+//! filling (`Ack`, `NewConnectionId`, `RetireConnectionId`), not even for
+//! the filled path's own frames. A datagram carrying them therefore
+//! defers no `SharedSendInputsChanged` and fires no
+//! `LocalConnectionIdsChanged`. Both only wake planners, those of the
+//! logical path's other link paths and, for the latter, the carriers of
+//! a path without an active link path (`WakeCarriers`). Writing a frame
+//! only takes it from what is pending, and every planner gathers again
+//! before it waits, so none of them needs the wake to send: at most a
+//! spurious wake is saved. No timing depends on the events either: the
+//! write rearms the path's ACK timer itself
+//! (`LogicalPathColumns::write_ack`), the filling refreshes the
+//! connection ID deadlines for every datagram, whatever it carries, and a
+//! frame that is pending again after loss wakes every sender through
+//! `PathControlPending` (`SettleTargetFeedback`).
 
 use core::{marker::PhantomData, ops::Sub, time::Duration};
 use nitori_driver::{
@@ -63,10 +85,14 @@ use crate::frames::{
     },
     new_id_frame, retire_id_frame,
 };
+use crate::paths::{Paths, budget::PathLimitPolicy};
 
 /// Gather the frames the other paths cannot carry themselves.
-pub(super) fn gather_targets<T, P, J, Idx>(paths: &OtherPaths<'_, T, P>, out: &mut DriverContent<J>)
-where
+pub(super) fn gather_targets<T, P, J, Idx>(
+    table: &Paths<impl PathLimitPolicy>,
+    paths: &OtherPaths<'_, T, P>,
+    out: &mut DriverContent<J>,
+) where
     T: Choices,
     P: LogicalPathKeys<Key = PathId>,
     J: Alternative<Intents, Idx>,
@@ -77,11 +103,14 @@ where
         let active = other.has_active_link_path();
         // An abandoned path writes no more connection ID frames: its local
         // strategy stops issuing, and its destination strategy is gone.
+        // Its send side ends only after the loan, while the table knows
+        // at once, even when this loan wrote its PATH_ABANDON (§3.4).
         gather_path::<T, J, Idx>(
+            table,
             path,
             &other,
             other.ids.is_none() || !active,
-            other.ids.is_some() && !active,
+            other.ids.is_some() && !active && !table.ignores_ids(path),
             out,
         );
     });
@@ -92,8 +121,11 @@ where
 /// it: with the multipath extension, those name path zero (RFC 10069 §2.3,
 /// §3.2). Once the handshake concludes, path zero uses the multipath form
 /// too (§2.3, SHOULD; §3.2, SHOULD).
-pub(super) fn gather_own<T, P, J, Idx>(paths: &GatherPaths<'_, T, P>, out: &mut DriverContent<J>)
-where
+pub(super) fn gather_own<T, P, J, Idx>(
+    table: &Paths<impl PathLimitPolicy>,
+    paths: &GatherPaths<'_, T, P>,
+    out: &mut DriverContent<J>,
+) where
     T: Choices,
     P: LogicalPathKeys<Key = PathId>,
     J: Alternative<Intents, Idx> + Alternative<SendIntents, BasePartIndex>,
@@ -101,12 +133,15 @@ where
     DestinationConnectionIdsOf<T>: PendingRetireConnectionIds,
 {
     withdraw_application_ack_and_id_intents::<J, BasePartIndex>(out);
-    gather_path::<T, J, Idx>(*paths.own_key, &paths.own, true, true, out);
+    let path = *paths.own_key;
+    gather_path::<T, J, Idx>(table, path, &paths.own, true, !table.ignores_ids(path), out);
 }
 
 // Gather the frames of `path`: its ACK frame when `ack`, its connection ID
-// frames when `ids`.
+// frames when `ids`. A frame of a path ID above the peer's limit waits for
+// a MAX_PATH_ID covering it (RFC 10069 §4).
 fn gather_path<T, J, Idx>(
+    table: &Paths<impl PathLimitPolicy>,
     path: PathId,
     reading: &PathReading<'_, T>,
     ack: bool,
@@ -118,6 +153,9 @@ fn gather_path<T, J, Idx>(
     LocalConnectionIdsOf<T>: PendingNewConnectionIds,
     DestinationConnectionIdsOf<T>: PendingRetireConnectionIds,
 {
+    if !table.peer_allows(path) {
+        return;
+    }
     let mut push = |intent: Intents| out.intents.push(J::inject(intent));
     if ack && let Some(ack) = reading.wanted_ack() {
         push(Sum3::V1(PathAckIntent {
@@ -225,8 +263,10 @@ where
     })
 }
 
-/// Write the PATH_NEW_CONNECTION_ID of `target`, while its path has a send side.
+/// Write the PATH_NEW_CONNECTION_ID of `target`, while its path has a send
+/// side and neither side has abandoned it in the `table`.
 pub(super) fn write_new_id<T, P, W, Position, Idx>(
+    table: &Paths<impl PathLimitPolicy>,
     paths: &mut SendPaths<'_, T, P>,
     sending: SendingPath<'_>,
     target: PathConnectionIdTarget,
@@ -240,6 +280,9 @@ where
     Position: PacketPosition,
     SummaryOf<W>: InjectSummary<PathSummary<NewConnectionIdSummary>, Idx>,
 {
+    if table.ignores_ids(target.path) {
+        return packet.unchanged();
+    }
     let Some(columns) = paths.path_mut(sending, &target.path) else {
         return packet.unchanged();
     };
@@ -255,8 +298,10 @@ where
     )
 }
 
-/// Write the PATH_RETIRE_CONNECTION_ID of `target`, while its path has a send side.
+/// Write the PATH_RETIRE_CONNECTION_ID of `target`, while its path has a
+/// send side and neither side has abandoned it in the `table`.
 pub(super) fn write_retire_id<T, P, W, Position, Idx>(
+    table: &Paths<impl PathLimitPolicy>,
     paths: &mut SendPaths<'_, T, P>,
     sending: SendingPath<'_>,
     target: PathConnectionIdTarget,
@@ -270,6 +315,9 @@ where
     Position: PacketPosition,
     SummaryOf<W>: InjectSummary<PathSummary<RetireConnectionIdSummary>, Idx>,
 {
+    if table.ignores_ids(target.path) {
+        return packet.unchanged();
+    }
     let Some(ids) = paths.send_side_mut(sending, &target.path) else {
         return packet.unchanged();
     };

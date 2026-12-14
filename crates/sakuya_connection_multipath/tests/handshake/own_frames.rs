@@ -280,3 +280,6 @@ fn a_retire_connection_id_after_path_zero_is_abandoned_in_the_same_packet_is_ign
     assert_eq!(next_local_sequence(&links), before);
     assert_open(&mut links.client.borrow_mut());
 }
+
+#[path = "own_acks.rs"]
+mod own_acks;

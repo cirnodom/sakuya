@@ -130,3 +130,44 @@ fn link_path_identity_preserves_both_path_and_link() {
     assert_ne!(original, migrated);
     assert_ne!(original, shared_link);
 }
+
+// The peer's initial_max_path_id is not remembered for a later connection
+// (RFC 10069 §2.1): no remembered value constrains the configured one when
+// resuming, nor the one a server accepting 0-RTT sends.
+#[test]
+fn initial_max_path_id_is_never_remembered() {
+    use crate::paths::budget::PathBudget;
+    use sakuya_connection::v1::parameters::{
+        AcceptedZeroRttParametersPart, LocalTransportParametersArgs, RememberedParameterLimits,
+        UseConfiguredParameters,
+    };
+    use sakuya_wire::parts::{In, list};
+
+    type Slots = List![Option<InitialMaxPathId>];
+    let limit = |path: u32| Some(InitialMaxPathId::new(PathId::new(path)));
+    let remembered = list![limit(5)];
+    for now in [list![limit(5)], list![limit(0)], list![None]] {
+        assert!(<Part as RememberedParameterLimits>::limits_kept(
+            &remembered,
+            &now
+        ));
+        assert!(
+            <Part as AcceptedZeroRttParametersPart<Parts, Slots, (In<0>,)>>::check_accepted(
+                &remembered,
+                &now
+            )
+            .is_ok()
+        );
+    }
+    let budget = PathBudget::new(core::num::NonZeroU64::new(2).unwrap(), limit(0)).unwrap();
+    let args = Some(budget);
+    assert_eq!(
+        <Option<PathBudget> as LocalTransportParametersArgs<Part>>::configured(&args),
+        list![limit(0)]
+    );
+    // A resuming server sends the configured value, never a remembered one.
+    let UseConfiguredParameters =
+        <Option<PathBudget> as LocalTransportParametersArgs<Part>>::resumed_parameters_policy(
+            &args,
+        );
+}

@@ -7,10 +7,24 @@ use crate::client::{
     UnansweredAnswer, UnansweredAsked, answer_unanswered_abandon, take_unanswered_asked,
 };
 
+// The client's probe timeout now, the one a path without an active link
+// path uses.
+fn probe_timeout(pair: &mut Connected) -> Duration {
+    use sakuya_connection::v1::driver_declarations::IdleTimeout;
+
+    pair.client
+        .operate(&KeyAddress::<Root, _>::here(), |view| {
+            ViewField::<IdleTimeout<Duration>>::field(&view).probe_timeout()
+        })
+        .unwrap()
+        .expect("the connection root exists")
+}
+
 // The client abandons prepared path one itself, with the policy answering
 // `answer`, and the server acknowledges the frame without answering it.
-// Return the instant of the decision.
-fn acknowledged_unanswered(policy: UnansweredAnswer) -> (Connected, Duration) {
+// Return the instant of the decision, and the earliest close: three probe
+// timeouts, as at the frame's only send, after that send (RFC 10069 §3.4).
+fn acknowledged_unanswered(policy: UnansweredAnswer) -> (Connected, Duration, Duration) {
     let mut pair = with_reservation();
     let mut payload = Vec::new();
     write_max_path_id_frame(&mut payload, MaxPathIdFrame::new(target()));
@@ -24,21 +38,24 @@ fn acknowledged_unanswered(policy: UnansweredAnswer) -> (Connected, Duration) {
             error: APPLICATION_ABANDON_PATH,
         }
     );
+    let sent = common::now();
     assert!(pair.client_outer.poll(&mut pair.client).is_pending());
     assert_eq!(
         answer(&mut pair, ADDITIONAL_PATH),
         Some(Answering::InFlight)
     );
+    let earliest = sent + probe_timeout(&mut pair) * 3;
     assert!(take_unanswered_asked().is_empty());
     advance_to(common::now() + ms(10));
     let at = common::now();
     acknowledge_path_zero(&mut pair, 1002);
     assert_eq!(answer(&mut pair, ADDITIONAL_PATH), None);
-    (pair, at)
+    (pair, at, earliest)
 }
 
-// What the policy was asked, once, for path one.
-fn asked_once() -> Duration {
+// What the policy was asked, once, at `at` for path one: the earliest
+// close is `earliest`.
+fn asked_once(at: Duration, earliest: Duration) {
     let asked = take_unanswered_asked();
     let [
         UnansweredAsked {
@@ -53,8 +70,7 @@ fn asked_once() -> Duration {
     assert_eq!(path, ADDITIONAL_PATH);
     assert_eq!(error_code, APPLICATION_ABANDON_PATH);
     // Three probe timeouts from the frame's send, 10 ms before.
-    assert!(earliest_after > ms(0), "{earliest_after:?}");
-    earliest_after
+    assert_eq!(at + earliest_after, earliest);
 }
 
 // Poll each millisecond from the client's current instant through `until`,
@@ -139,8 +155,8 @@ fn closes_at(pair: &mut Connected, at: Duration) {
 // another question.
 #[test]
 fn an_unanswered_abandonment_keeps_the_path_by_default() {
-    let (mut pair, at) = acknowledged_unanswered(UnansweredAnswer::Retain);
-    let earliest = at + asked_once();
+    let (mut pair, at, earliest) = acknowledged_unanswered(UnansweredAnswer::Retain);
+    asked_once(at, earliest);
     stays_open_through(&mut pair, earliest + ms(1000));
     assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (true, false, true));
     assert!(!retained(&mut pair, ADDITIONAL_PATH));
@@ -156,16 +172,17 @@ fn an_unanswered_abandonment_keeps_the_path_by_default() {
 // A close asked for before the earliest instant takes effect then.
 #[test]
 fn a_close_before_the_earliest_instant_waits_for_it() {
-    let (mut pair, at) = acknowledged_unanswered(UnansweredAnswer::CloseNow);
-    let earliest = at + asked_once();
+    let (mut pair, at, earliest) = acknowledged_unanswered(UnansweredAnswer::CloseNow);
+    asked_once(at, earliest);
     closes_at(&mut pair, earliest);
 }
 
 // A close asked for after the earliest instant takes effect at its own.
 #[test]
 fn a_close_takes_effect_at_the_chosen_instant() {
-    let (mut pair, at) = acknowledged_unanswered(UnansweredAnswer::CloseAfterEarliest(ms(30)));
-    let earliest = at + asked_once();
+    let (mut pair, at, earliest) =
+        acknowledged_unanswered(UnansweredAnswer::CloseAfterEarliest(ms(30)));
+    asked_once(at, earliest);
     closes_at(&mut pair, earliest + ms(30));
     assert!(take_unanswered_asked().is_empty());
 }
@@ -173,8 +190,8 @@ fn a_close_takes_effect_at_the_chosen_instant() {
 // The server answers before the close: the close is cancelled.
 #[test]
 fn the_answer_before_the_close_cancels_it() {
-    let (mut pair, at) = acknowledged_unanswered(UnansweredAnswer::CloseNow);
-    let earliest = at + asked_once();
+    let (mut pair, at, earliest) = acknowledged_unanswered(UnansweredAnswer::CloseNow);
+    asked_once(at, earliest);
     advance_to(earliest - ms(10));
     let mut payload = Vec::new();
     abandon(&mut payload);

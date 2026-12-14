@@ -2,9 +2,9 @@
 //!
 //! A path ID is its logical path key. The table does not own the path's
 //! connection IDs or packet number space. Those belong to the path node.
-//! It records which path IDs have been used, the slot each prepared ID
-//! holds until its path entry ends, and the phase of a path neither side
-//! has abandoned. An abandoned path is read from the tree: its entry
+//! It records which path IDs have been used, the slot each used ID holds
+//! until its path entry ends, and the phase of a path neither side has
+//! abandoned. An abandoned path is read from the tree: its entry
 //! remains without a send side, and with this endpoint's PATH_ABANDON
 //! until it is acknowledged.
 
@@ -104,10 +104,13 @@ pub enum PeerAbandonAction {
 pub(crate) enum PathIdStatus {
     /// A prepared path in this phase.
     Live(State),
-    /// An abandoned path: its entry has not ended yet. Whether its send
-    /// side remains is read from the tree.
+    /// An abandoned path, or an unused ID that either side abandoned: its
+    /// entry has not ended yet. Whether its send side remains is read
+    /// from the tree.
     Held,
-    /// A used path ID whose entry has ended, or which was never prepared.
+    /// A used path ID whose entry has ended. Every used ID had one: its
+    /// path's, or the entry that answered or carried the abandonment of
+    /// an ID never prepared.
     Ended,
     /// An ID not used yet.
     Unused,
@@ -152,9 +155,10 @@ pub struct Paths<P = OnePathAtATime> {
     prepared_through: PathId,
     // The phase of each held ID neither side has abandoned.
     nodes: BTreeMap<PathId, State>,
-    // Each prepared ID holds a slot of the budget until its path entry
-    // ends, or until abandonment overtakes the preparation of an ID with
-    // no entry. At most the budget's capacity.
+    // Each prepared ID, and each unused ID either side abandoned, holds a
+    // slot of the budget until its path entry ends (`release_slot`): the
+    // entry keeps the answer or the PATH_ABANDON until it is acknowledged.
+    // At most the budget's capacity.
     held: BTreeSet<PathId>,
     // A peer can abandon an unused ID out of order (§3.4). Keep only holes
     // ahead of prepared_through, never a tombstone per historical path.
@@ -288,8 +292,20 @@ impl<P: PathLimitPolicy> Paths<P> {
         }
     }
 
+    // An ID ahead of the cursor costs its slot by position, held or not,
+    // until its entry ends: a hole whose entry ended costs nothing.
+    fn ceiling(&self) -> PathId {
+        let held = self.held.range(..=self.prepared_through).count();
+        let released = self
+            .skipped
+            .iter()
+            .filter(|path| !self.held.contains(path))
+            .count();
+        self.budget.ceiling(self.prepared_through, held, released)
+    }
+
     fn request_increase(&mut self, demand: Demand) -> bool {
-        let ceiling = self.budget.ceiling(self.prepared_through, self.held.len());
+        let ceiling = self.ceiling();
         if self.proposed >= ceiling || (self.proposed != self.local && demand != Demand::Reclaimed)
         {
             return false;
@@ -314,6 +330,19 @@ impl<P: PathLimitPolicy> Paths<P> {
 
     pub(crate) fn local_limit(&self) -> PathId {
         self.local
+    }
+
+    pub(crate) fn peer_limit(&self) -> PathId {
+        self.peer
+    }
+
+    /// Whether a frame of this endpoint may name the path ID: the peer
+    /// treats one above the limit it advertised as a protocol violation
+    /// (RFC 10069 §4). A frame above it waits until a MAX_PATH_ID covers
+    /// it; the peer may abandon such an ID first (§3.2.1), and this
+    /// endpoint must still answer (§3.4).
+    pub(crate) fn peer_allows(&self, path: PathId) -> bool {
+        path <= self.peer
     }
 
     /// The latest limit waiting for transmission, including after loss.
@@ -386,9 +415,10 @@ impl<P: PathLimitPolicy> Paths<P> {
         while self.prepared_through < limit {
             // Strictly below a PathId, so the successor fits in u32.
             let next = PathId::new(self.prepared_through.get() + 1);
+            // Crossing a hole frees no slot: its entry's end does, if it
+            // has not already (`release_slot`).
             if self.skipped.remove(&next) {
                 self.prepared_through = next;
-                self.request_increase(Demand::Reclaimed);
                 continue;
             }
             submit(next)?;
@@ -505,8 +535,10 @@ impl<P: PathLimitPolicy> Paths<P> {
     /// This endpoint wrote the PATH_ABANDON of a path. A path neither side
     /// had abandoned leaves its phase, and a queued preparation of it is
     /// revoked; its slot stays held until its entry ends
-    /// ([`release_slot`](Self::release_slot)). An unused ID, which holds no slot, is
-    /// used from now on (§3.4). Return whether the path left its phase.
+    /// ([`release_slot`](Self::release_slot)). An unused ID is used from
+    /// now on (§3.4), and holds a slot for the entry that carries the
+    /// frame, or answers the peer's, until that entry ends. Return whether
+    /// the path left its phase.
     pub fn sent_abandon(&mut self, admissions: &mut PathAdmissions, path: PathId) -> bool {
         match self.target(path) {
             PathIdStatus::Live(_) => {
@@ -518,6 +550,7 @@ impl<P: PathLimitPolicy> Paths<P> {
             PathIdStatus::Unused => {
                 self.first_ids.forget(path);
                 self.skipped.insert(path);
+                self.held.insert(path);
                 false
             }
             PathIdStatus::Held | PathIdStatus::Ended => false,
@@ -526,7 +559,8 @@ impl<P: PathLimitPolicy> Paths<P> {
 
     /// Record the peer's abandonment. A path neither side had abandoned
     /// leaves its phase; its slot stays held until its entry ends
-    /// ([`release_slot`](Self::release_slot)). An unused ID is used from now on.
+    /// ([`release_slot`](Self::release_slot)). An unused ID is used from now
+    /// on, and holds a slot until the entry of its answer ends.
     ///
     /// # Errors
     ///

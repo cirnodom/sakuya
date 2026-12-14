@@ -879,34 +879,6 @@ fn path_zero_ack(client: &mut ConnectionDriver<client::ClientDriver>) -> Vec<u8>
     payload
 }
 
-// The peer abandons path one, whose ID it never used and the client never
-// prepared. The client answers, keeping an entry for the answer alone,
-// which ends with the acknowledgment.
-#[test]
-fn an_abandoned_unused_id_is_answered_until_the_answer_is_acknowledged() {
-    let mut pair = pair();
-    let mut payload = Vec::new();
-    abandon(&mut payload);
-    deliver(&mut pair, 1000, &payload);
-    assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (true, false, false));
-    assert_eq!(
-        answer(&mut pair, ADDITIONAL_PATH),
-        Some(Answering::InFlight)
-    );
-    // A repeated abandonment is not answered again.
-    deliver(&mut pair, 1001, &payload);
-    assert_eq!(
-        answer(&mut pair, ADDITIONAL_PATH),
-        Some(Answering::InFlight)
-    );
-    acknowledge_path_zero(&mut pair, 1002);
-    assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (false, false, false));
-    assert_eq!(answer(&mut pair, ADDITIONAL_PATH), None);
-    deliver(&mut pair, 1003, &payload);
-    assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (false, false, false));
-    assert_open(&mut pair);
-}
-
 // The client abandons prepared path one itself. The frame goes out on path
 // zero, path one's send side ends with it, and the logical path waits for
 // the peer's answer, which starts its retention and is not answered again.
@@ -1416,3 +1388,6 @@ mod abandonment;
 
 #[path = "cross_path.rs"]
 mod cross_path;
+
+#[path = "limits.rs"]
+mod limits;

@@ -239,11 +239,12 @@ fn peer_can_abandon_an_unused_id_before_the_limits_converge() {
             .unwrap(),
         PeerAbandonAction::Respond
     );
+    // The entry of the answer is still there.
     assert_eq!(
         paths
             .receive_abandon(&mut PathAdmissions::default(), &abandon(2))
             .unwrap(),
-        PeerAbandonAction::Ignore
+        PeerAbandonAction::Answered
     );
     assert!(
         paths
@@ -256,6 +257,13 @@ fn peer_can_abandon_an_unused_id_before_the_limits_converge() {
     assert_eq!(prepare(&mut paths), Some(PathId::new(1)));
     assert_eq!(prepare(&mut paths), Some(PathId::new(3)));
     assert!(paths.skipped.is_empty());
+    assert_eq!(
+        paths
+            .receive_abandon(&mut PathAdmissions::default(), &abandon(2))
+            .unwrap(),
+        PeerAbandonAction::Answered
+    );
+    assert!(paths.release_slot(PathId::new(2)));
     assert_eq!(
         paths
             .receive_abandon(&mut PathAdmissions::default(), &abandon(2))
@@ -391,8 +399,10 @@ fn an_abandoned_path_is_charged_until_its_entry_ends_then_replaced_once() {
     assert!(paths.retired(path));
 }
 
+// The entry answering the abandonment of an ID never prepared holds a
+// slot (CD「两层路径的生命周期」): its end releases it.
 #[test]
-fn an_id_never_prepared_holds_no_slot_to_release() {
+fn an_id_never_prepared_holds_a_slot_for_its_answer() {
     let mut paths = table(1, 0);
     assert_eq!(
         paths
@@ -400,8 +410,58 @@ fn an_id_never_prepared_holds_no_slot_to_release() {
             .unwrap(),
         PeerAbandonAction::Respond
     );
-    assert!(!paths.release_slot(PathId::new(1)));
     assert!(paths.pending_max_path_id().is_none());
+    assert!(paths.release_slot(PathId::new(1)));
+    assert!(!paths.release_slot(PathId::new(1)));
+    let grant = paths.pending_max_path_id().unwrap();
+    assert_eq!(grant.maximum_path_id().get(), PathId::new(2));
+}
+
+// The preparation cursor crosses a hole whose answer is not acknowledged
+// yet: the hole's entry still holds its slot, so the local limit stays.
+// Only the end of that entry raises it.
+#[test]
+fn crossing_an_answered_hole_frees_no_slot_until_its_entry_ends() {
+    let mut paths = table(2, 2);
+    let hole = PathId::new(1);
+    assert_eq!(
+        paths
+            .receive_abandon(&mut PathAdmissions::default(), &abandon(1))
+            .unwrap(),
+        PeerAbandonAction::Respond
+    );
+    assert_eq!(prepare(&mut paths), Some(PathId::new(2)));
+    assert!(paths.skipped.is_empty());
+    assert!(paths.pending_max_path_id().is_none());
+    assert!(!paths.local_open_blocked());
+    assert!(paths.pending_max_path_id().is_none());
+    assert!(paths.release_slot(hole));
+    let grant = paths.pending_max_path_id().unwrap();
+    assert_eq!(grant.maximum_path_id().get(), PathId::new(3));
+    assert!(paths.retired(hole));
+}
+
+// A hole whose entry ended before the cursor reaches it costs nothing:
+// the release raised the limit, and crossing it raises nothing more.
+#[test]
+fn a_hole_released_before_the_cursor_reaches_it_is_reclaimed_once() {
+    let mut paths = table(2, 2);
+    let hole = PathId::new(2);
+    paths
+        .receive_abandon(&mut PathAdmissions::default(), &abandon(2))
+        .unwrap();
+    assert!(paths.release_slot(hole));
+    let grant = paths.pending_max_path_id().unwrap();
+    assert_eq!(grant.maximum_path_id().get(), PathId::new(3));
+    paths.sent_max_path_id(&grant);
+    paths
+        .receive_max_path_id(&MaxPathIdFrame::new(field(3)))
+        .unwrap();
+    assert_eq!(prepare(&mut paths), Some(PathId::new(1)));
+    assert_eq!(prepare(&mut paths), Some(PathId::new(3)));
+    assert!(paths.pending_max_path_id().is_none());
+    assert!(!paths.local_open_blocked());
+    assert_eq!(prepare(&mut paths), None);
 }
 
 #[test]
@@ -422,7 +482,7 @@ fn an_aggressive_policy_cannot_overcommit_or_reuse_path_ids() {
     assert_eq!(grant.maximum_path_id().get(), PathId::new(3));
     paths.sent_max_path_id(&grant);
     assert!(!paths.local_open_blocked());
-    assert_eq!(reserved.ceiling(PathId::MAX, 0), PathId::MAX);
+    assert_eq!(reserved.ceiling(PathId::MAX, 0, 0), PathId::MAX);
 }
 
 #[test]
@@ -577,10 +637,10 @@ fn the_running_factory_sees_only_advertised_limits_and_cannot_exceed_them() {
 }
 
 #[test]
-fn an_unused_path_answered_once_holds_no_slot() {
+fn an_unused_path_answered_once_holds_its_slot_until_the_entry_ends() {
     let mut paths = table(1, 0);
     let mut admissions = PathAdmissions::default();
-    for expected in [PeerAbandonAction::Respond, PeerAbandonAction::Ignore] {
+    for expected in [PeerAbandonAction::Respond, PeerAbandonAction::Answered] {
         assert_eq!(
             paths.receive_abandon(&mut admissions, &abandon(1)).unwrap(),
             expected
@@ -588,8 +648,14 @@ fn an_unused_path_answered_once_holds_no_slot() {
     }
     let key = PathId::new(1);
     assert_eq!(paths.state(key), None);
+    assert_eq!(paths.target(key), PathIdStatus::Held);
+    assert!(paths.release_slot(key));
     assert!(paths.retired(key));
     assert!(!paths.release_slot(key));
+    assert_eq!(
+        paths.receive_abandon(&mut admissions, &abandon(1)).unwrap(),
+        PeerAbandonAction::Ignore
+    );
 }
 
 #[test]
@@ -597,8 +663,11 @@ fn abandoning_an_unused_id_locally_skips_it() {
     let mut paths = table(3, 3);
     let skipped = PathId::new(2);
     assert!(!paths.sent_abandon(&mut PathAdmissions::default(), skipped));
-    assert!(paths.retired(skipped));
+    assert!(paths.ignores_ids(skipped));
     assert_eq!(prepare(&mut paths), Some(PathId::new(1)));
+    // The entry carrying the frame held its slot until now.
+    assert!(paths.release_slot(skipped));
+    assert!(paths.retired(skipped));
 }
 
 #[test]

@@ -320,6 +320,7 @@ where
                         ]| {
                             match other {
                                 Frame::MaxPathId(frame) => {
+                                    let before = table.negotiated(frame.type_value())?.peer_limit();
                                     if let Some(key) = table.receive_limit(
                                         &frame,
                                         *confirmation,
@@ -330,6 +331,12 @@ where
                                             KeyAddress::here(),
                                             ConnectionRequest::AddLogicalPath(key),
                                         ));
+                                    }
+                                    // Frames naming the newly allowed path IDs,
+                                    // such as an answer to the peer's
+                                    // abandonment, waited for it (§4).
+                                    if table.negotiated(frame.type_value())?.peer_limit() > before {
+                                        pending.defer();
                                     }
                                     Ok(())
                                 }

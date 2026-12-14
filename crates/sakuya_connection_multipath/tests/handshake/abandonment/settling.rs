@@ -176,3 +176,118 @@ fn an_abandoned_paths_unacknowledged_data_is_sent_again_on_another_path() {
         "{again:?}"
     );
 }
+
+// Path one's 1-RTT packets with stream data from the client's `from`th
+// sent packet on: the packet number and the data ranges.
+fn path_one_packets(from: usize) -> Vec<(u64, Vec<Range<u64>>)> {
+    use core::marker::PhantomData;
+    use nitori_driver::nitori_hetero::sum::Sum2;
+    use sakuya_wire_v1::{
+        encryption_level::EncryptionLevel,
+        frame::{FrameRun, set::Frames},
+    };
+
+    let headers = common::events::sent_headers(Role::Client);
+    let mut packets = Vec::new();
+    for ((level, number, _, payload), header) in common::events::sent_details(Role::Client)
+        .into_iter()
+        .zip(headers)
+        .skip(from)
+    {
+        let on_path_one = header[1..9] == [0x51; 8] || header[1..9] == [0x52; 8];
+        if level != EncryptionLevel::OneRtt || !on_path_one {
+            continue;
+        }
+        let mut ranges = Vec::new();
+        for frame in Frames::new(&payload[..], PhantomData::<Parts>) {
+            if let Sum2::V0(FrameRun::Stream(stream)) = frame.unwrap() {
+                let start = stream.data_offset().get();
+                ranges.push(start..start + stream.data().len() as u64);
+            }
+        }
+        if !ranges.is_empty() {
+            packets.push((number, ranges));
+        }
+    }
+    packets
+}
+
+// How many of `ranges` cover each byte of `of`.
+fn coverage(of: &Range<u64>, ranges: &[Range<u64>]) -> Vec<usize> {
+    of.clone()
+        .map(|byte| ranges.iter().filter(|range| range.contains(&byte)).count())
+        .collect()
+}
+
+// The peer abandons path one, then acknowledges only the first of its
+// packets with stream data. When path one's link path stops settling, the
+// others are lost: path zero sends each of their bytes again exactly once,
+// and nothing of the acknowledged packet. Path zero's packets are
+// acknowledged as they go, so that only path one's loss sends data again.
+#[test]
+fn an_abandoned_paths_packets_are_settled_once() {
+    use sakuya_wire_multipath::frame::path_ack::{PathAckFrame, codec::write_path_ack_frame};
+
+    let (mut links, _stream) = TwoLinks::path_zero_full();
+    let from = sent_count();
+    links.drain_path_one();
+    let packets = path_one_packets(from);
+    let [(acknowledged, kept), lost @ ..] = &packets[..] else {
+        panic!("{packets:?}")
+    };
+    assert!(!lost.is_empty(), "{packets:?}");
+    let mut payload = path_zero_ack(&mut links.client.borrow_mut());
+    abandon(&mut payload);
+    let from = sent_count();
+    links.deliver(2000, &payload);
+    assert!(!links.has_send_side());
+    let mut payload = Vec::new();
+    let number = PacketNumber::new(*acknowledged).unwrap();
+    write_path_ack_frame(
+        &mut payload,
+        PathAckFrame::from_packet_ranges(
+            VarIntField::shortest(ADDITIONAL_PATH),
+            [number..=number],
+            VarIntField::shortest(VarInt::ZERO),
+            None,
+        )
+        .unwrap(),
+    );
+    links.deliver(2001, &payload);
+
+    let start = common::now();
+    let mut next = 2002;
+    let mut seen = sent_count();
+    for tick in 1..=5000 {
+        advance_to(start + ms(tick));
+        links.poll();
+        if sent_count() > seen {
+            seen = sent_count();
+            let payload = path_zero_ack(&mut links.client.borrow_mut());
+            links.deliver(next, &payload);
+            next += 1;
+        }
+    }
+    let again: Vec<_> = stream_ranges(from)
+        .into_iter()
+        .map(|(on_path_one, range)| {
+            assert!(
+                !on_path_one,
+                "path one sent {range:?} after its abandonment"
+            );
+            range
+        })
+        .collect();
+    for range in kept {
+        assert!(
+            coverage(range, &again).iter().all(|count| *count == 0),
+            "the acknowledged {range:?} was sent again: {again:?}"
+        );
+    }
+    for range in lost.iter().flat_map(|(_, ranges)| ranges) {
+        assert!(
+            coverage(range, &again).iter().all(|count| *count == 1),
+            "{range:?} was not sent again exactly once: {again:?}"
+        );
+    }
+}
