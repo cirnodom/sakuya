@@ -1007,11 +1007,10 @@ impl TwoLinks {
         use nitori_driver::{nitori_hetero::list_pat, request::NodeRequest};
         use sakuya_connection::{
             kind::{
-                ConnectionRequest, LinkEntry, LinkPath, LinkPathRequest, LinkPathStart,
-                RecoveryStart, StartInitialPath,
+                ConnectionRequest, LinkPath, LinkPathRequest, LinkPathStart, RecoveryStart,
+                StartInitialPath,
             },
             role::LinkPathRole,
-            v1::link::LinkFacts,
         };
 
         let extra = &self.extra;
@@ -1044,20 +1043,6 @@ impl TwoLinks {
             )
             .unwrap()
             .unwrap();
-        // The client's own address is exempt from the amplification limit,
-        // as on its first link.
-        client
-            .operate(
-                &KeyAddress::<Root, Root>::child::<LinkEntry<ClientChoices, Parts>, _>(
-                    extra.clone(),
-                ),
-                |view| {
-                    ViewField::<LinkFacts>::into_field(view).validation =
-                        AddressValidation::Validated;
-                },
-            )
-            .unwrap()
-            .expect("the second link has its entry");
     }
 
     // Path one prepared, and path zero's congestion window filled with

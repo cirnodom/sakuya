@@ -270,8 +270,7 @@ impl CommonHostChoices<Self> for ServerChoices {
 
 impl StateHostChoices<Self> for ServerChoices {
     type Recovery<V: Clone + Eq + Debug + 'static> = SetWindowRecovery<V>;
-    type DestinationConnectionIds = common::TestDestinationConnectionIds;
-    type LocalConnectionIds = common::TestLocalConnectionIds;
+    type ConnectionIdFactory = common::TestConnectionIdFactory;
     type MigrationPolicy = common::TestMigrationPolicy;
 }
 
