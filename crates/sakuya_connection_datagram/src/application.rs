@@ -256,6 +256,11 @@ pub trait Datagrams<I> {
     type SendCapability: DatagramSend;
     /// This endpoint's reason for closing, which the layer's end carries.
     type CloseCause;
+    /// The future of [`recv_datagram`](Self::recv_datagram).
+    type RecvDatagram<'a>: Future<Output = Result<Self::Received, LayerEndedError<Self::CloseCause>>>
+        + 'a
+    where
+        Self: 'a;
 
     /// A writer that sends on the layer, with no send options.
     fn datagram_writer(&self) -> DatagramWriter<Self::SendCapability, NoSendOptions>;
@@ -266,19 +271,19 @@ pub trait Datagrams<I> {
     ///
     /// [`LayerEndedError`] once the layer ended and every datagram it
     /// received was read.
-    fn recv_datagram(
-        &self,
-    ) -> impl Future<Output = Result<Self::Received, LayerEndedError<Self::CloseCause>>>;
+    fn recv_datagram(&self) -> Self::RecvDatagram<'_>;
 }
 
 /// Receiving datagrams with a future that does not borrow the handle
 /// (`DatagramsOwned`): it holds a clone of it, and may go to another task.
 /// Every handle that has datagrams, can be cloned and is `'static` has it.
 pub trait DatagramsOwned<I>: Datagrams<I> {
+    /// The future of [`recv_datagram_owned`](Self::recv_datagram_owned).
+    type RecvDatagramOwned: Future<Output = Result<Self::Received, LayerEndedError<Self::CloseCause>>>
+        + 'static;
+
     /// As [`Datagrams::recv_datagram`], with a future of its own.
-    fn recv_datagram_owned(
-        &self,
-    ) -> impl Future<Output = Result<Self::Received, LayerEndedError<Self::CloseCause>>> + 'static;
+    fn recv_datagram_owned(&self) -> Self::RecvDatagramOwned;
 }
 
 /// A clone of the handle goes into the future.
@@ -287,10 +292,10 @@ where
     H: Datagrams<I> + Clone + 'static,
     I: 'static,
 {
-    fn recv_datagram_owned(
-        &self,
-    ) -> impl Future<Output = Result<Self::Received, LayerEndedError<Self::CloseCause>>> + 'static
-    {
+    type RecvDatagramOwned =
+        impl Future<Output = Result<Self::Received, LayerEndedError<Self::CloseCause>>> + 'static;
+
+    fn recv_datagram_owned(&self) -> Self::RecvDatagramOwned {
         let handle = self.clone();
         async move { handle.recv_datagram().await }
     }

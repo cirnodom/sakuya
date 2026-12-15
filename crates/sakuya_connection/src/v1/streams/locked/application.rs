@@ -751,6 +751,14 @@ where
     type Destination = AnyActiveLinkPath;
     type CloseCause = Lc;
     type WriteLimitReason = WriteLimitReasonOf<Rs, P>;
+    type Flush<'a>
+        = impl Future<Output = Result<(), FlushError<Lc>>> + 'a
+    where
+        Self: 'a;
+    type AllAcknowledged<'a>
+        = impl Future<Output = Result<(), AllAcknowledgedError<Lc>>> + 'a
+    where
+        Self: 'a;
 
     fn poll_write_with<B: Buf + ?Sized>(
         &mut self,
@@ -775,11 +783,11 @@ where
 
     /// Writes go into the send buffer at once: nothing is held back, and it
     /// is done at once.
-    fn flush(&mut self) -> impl Future<Output = Result<(), FlushError<Lc>>> {
+    fn flush(&mut self) -> Self::Flush<'_> {
         ready(self.access().flush())
     }
 
-    fn all_acknowledged(&mut self) -> impl Future<Output = Result<(), AllAcknowledgedError<Lc>>> {
+    fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_> {
         poll_fn(|cx| self.access().poll_all_acknowledged(cx))
     }
 }
@@ -1416,10 +1424,8 @@ where
     type SendShare = LockedStreamSendShare<CloseCauseOf<T, L>, K, Rs, P, H, E>;
     type ReceiveShare = ReceiveShareOf<CloseCauseOf<T, L>, K, Rs, P, H, E, A>;
     type CloseCause = CloseCauseOf<T, L>;
-
-    fn open_bi_detached(
-        &self,
-    ) -> impl Future<
+    type OpenBiDetached<'a>
+        = impl Future<
         Output = Result<
             (
                 StreamWriter<Self::SendShare, NoSendOptions>,
@@ -1427,7 +1433,20 @@ where
             ),
             LayerEndedError<CloseCauseOf<T, L>>,
         >,
-    > {
+    >
+    where
+        Self: 'a;
+    type OpenUniDetached<'a>
+        = impl Future<
+        Output = Result<
+            StreamWriter<Self::SendShare, NoSendOptions>,
+            LayerEndedError<CloseCauseOf<T, L>>,
+        >,
+    >
+    where
+        Self: 'a;
+
+    fn open_bi_detached(&self) -> Self::OpenBiDetached<'_> {
         OpenDetachedFuture {
             handle: self,
             shared: None,
@@ -1439,14 +1458,7 @@ where
         }
     }
 
-    fn open_uni_detached(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            StreamWriter<Self::SendShare, NoSendOptions>,
-            LayerEndedError<CloseCauseOf<T, L>>,
-        >,
-    > {
+    fn open_uni_detached(&self) -> Self::OpenUniDetached<'_> {
         OpenDetachedFuture {
             handle: self,
             shared: None,
@@ -1678,10 +1690,8 @@ where
     type SendShare = LockedStreamSendShare<CloseCauseOf<T, L>, K, Rs, P, H, E>;
     type ReceiveShare = ReceiveShareOf<CloseCauseOf<T, L>, K, Rs, P, H, E, A>;
     type CloseCause = CloseCauseOf<T, L>;
-
-    fn accept_bi_detached(
-        &self,
-    ) -> impl Future<
+    type AcceptBiDetached<'a>
+        = impl Future<
         Output = Result<
             (
                 StreamWriter<Self::SendShare, NoSendOptions>,
@@ -1689,18 +1699,24 @@ where
             ),
             LayerEndedError<CloseCauseOf<T, L>>,
         >,
-    > {
+    >
+    where
+        Self: 'a;
+    type AcceptUniDetached<'a>
+        = impl Future<
+        Output = Result<StreamReader<Self::ReceiveShare>, LayerEndedError<CloseCauseOf<T, L>>>,
+    >
+    where
+        Self: 'a;
+
+    fn accept_bi_detached(&self) -> Self::AcceptBiDetached<'_> {
         poll_fn(move |cx| {
             self.with_set::<_, K, H, Rs, P, E>(|shared| poll_accept_bi(shared, cx))
                 .unwrap_or_else(|end| Poll::Ready(Err(LayerEndedError::new(end))))
         })
     }
 
-    fn accept_uni_detached(
-        &self,
-    ) -> impl Future<
-        Output = Result<StreamReader<Self::ReceiveShare>, LayerEndedError<CloseCauseOf<T, L>>>,
-    > {
+    fn accept_uni_detached(&self) -> Self::AcceptUniDetached<'_> {
         poll_fn(move |cx| {
             self.with_set::<_, K, H, Rs, P, E>(|shared| poll_accept_uni(shared, cx))
                 .unwrap_or_else(|end| Poll::Ready(Err(LayerEndedError::new(end))))

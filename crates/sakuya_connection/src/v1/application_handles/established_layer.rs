@@ -193,6 +193,28 @@ pub trait OpenStreams<I> {
     type ReceiveCapability;
     /// This endpoint's reason for closing, which the layer's end carries.
     type CloseCause;
+    /// The future of [`open_bi`](Self::open_bi).
+    #[allow(clippy::type_complexity)]
+    type OpenBi<'a>: Future<
+            Output = Result<
+                (
+                    StreamWriter<Self::SendCapability, NoSendOptions>,
+                    StreamReader<Self::ReceiveCapability>,
+                ),
+                LayerEndedError<Self::CloseCause>,
+            >,
+        > + 'a
+    where
+        Self: 'a;
+    /// The future of [`open_uni`](Self::open_uni).
+    type OpenUni<'a>: Future<
+            Output = Result<
+                StreamWriter<Self::SendCapability, NoSendOptions>,
+                LayerEndedError<Self::CloseCause>,
+            >,
+        > + 'a
+    where
+        Self: 'a;
 
     /// Opens a bidirectional stream, waiting while the peer's limit on this
     /// side's streams allows none (the peer's MAX_STREAMS raises it).
@@ -200,18 +222,7 @@ pub trait OpenStreams<I> {
     /// # Errors
     ///
     /// [`LayerEndedError`] once the layer ended.
-    #[allow(clippy::type_complexity)]
-    fn open_bi(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            (
-                StreamWriter<Self::SendCapability, NoSendOptions>,
-                StreamReader<Self::ReceiveCapability>,
-            ),
-            LayerEndedError<Self::CloseCause>,
-        >,
-    >;
+    fn open_bi(&self) -> Self::OpenBi<'_>;
 
     /// Opens a unidirectional stream, waiting as
     /// [`open_bi`](Self::open_bi) does.
@@ -219,14 +230,7 @@ pub trait OpenStreams<I> {
     /// # Errors
     ///
     /// [`LayerEndedError`] once the layer ended.
-    fn open_uni(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            StreamWriter<Self::SendCapability, NoSendOptions>,
-            LayerEndedError<Self::CloseCause>,
-        >,
-    >;
+    fn open_uni(&self) -> Self::OpenUni<'_>;
 
     /// Opens a bidirectional stream at once, or fails when the peer's limit
     /// allows none; the peer is then told this side is blocked
@@ -275,35 +279,42 @@ pub trait AcceptStreams<I> {
     type ReceiveCapability;
     /// This endpoint's reason for closing, which the layer's end carries.
     type CloseCause;
+    /// The future of [`accept_bi`](Self::accept_bi).
+    #[allow(clippy::type_complexity)]
+    type AcceptBi<'a>: Future<
+            Output = Result<
+                (
+                    StreamWriter<Self::SendCapability, NoSendOptions>,
+                    StreamReader<Self::ReceiveCapability>,
+                ),
+                LayerEndedError<Self::CloseCause>,
+            >,
+        > + 'a
+    where
+        Self: 'a;
+    /// The future of [`accept_uni`](Self::accept_uni).
+    type AcceptUni<'a>: Future<
+            Output = Result<
+                StreamReader<Self::ReceiveCapability>,
+                LayerEndedError<Self::CloseCause>,
+            >,
+        > + 'a
+    where
+        Self: 'a;
 
     /// The next bidirectional stream the peer opened.
     ///
     /// # Errors
     ///
     /// [`LayerEndedError`] once the layer ended.
-    #[allow(clippy::type_complexity)]
-    fn accept_bi(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            (
-                StreamWriter<Self::SendCapability, NoSendOptions>,
-                StreamReader<Self::ReceiveCapability>,
-            ),
-            LayerEndedError<Self::CloseCause>,
-        >,
-    >;
+    fn accept_bi(&self) -> Self::AcceptBi<'_>;
 
     /// The next unidirectional stream the peer opened.
     ///
     /// # Errors
     ///
     /// [`LayerEndedError`] once the layer ended.
-    fn accept_uni(
-        &self,
-    ) -> impl Future<
-        Output = Result<StreamReader<Self::ReceiveCapability>, LayerEndedError<Self::CloseCause>>,
-    >;
+    fn accept_uni(&self) -> Self::AcceptUni<'_>;
 }
 
 /// [`OpenStreams::try_open_bi`] and [`OpenStreams::try_open_uni`], or
@@ -327,29 +338,30 @@ pub enum TryOpenStreamError<C> {
 /// task. Every handle that opens streams, can be cloned and is `'static`
 /// has it.
 pub trait OpenStreamsOwned<I>: OpenStreams<I> {
-    /// As [`OpenStreams::open_bi`], with a future of its own.
+    /// The future of [`open_bi_owned`](Self::open_bi_owned).
     #[allow(clippy::type_complexity)]
-    fn open_bi_owned(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            (
+    type OpenBiOwned: Future<
+            Output = Result<
+                (
+                    StreamWriter<Self::SendCapability, NoSendOptions>,
+                    StreamReader<Self::ReceiveCapability>,
+                ),
+                LayerEndedError<Self::CloseCause>,
+            >,
+        > + 'static;
+    /// The future of [`open_uni_owned`](Self::open_uni_owned).
+    type OpenUniOwned: Future<
+            Output = Result<
                 StreamWriter<Self::SendCapability, NoSendOptions>,
-                StreamReader<Self::ReceiveCapability>,
-            ),
-            LayerEndedError<Self::CloseCause>,
-        >,
-    > + 'static;
+                LayerEndedError<Self::CloseCause>,
+            >,
+        > + 'static;
+
+    /// As [`OpenStreams::open_bi`], with a future of its own.
+    fn open_bi_owned(&self) -> Self::OpenBiOwned;
 
     /// As [`OpenStreams::open_uni`], with a future of its own.
-    fn open_uni_owned(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            StreamWriter<Self::SendCapability, NoSendOptions>,
-            LayerEndedError<Self::CloseCause>,
-        >,
-    > + 'static;
+    fn open_uni_owned(&self) -> Self::OpenUniOwned;
 }
 
 /// A clone of the handle goes into the future.
@@ -358,29 +370,28 @@ where
     H: OpenStreams<I> + Clone + 'static,
     I: 'static,
 {
-    fn open_bi_owned(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            (
+    type OpenBiOwned = impl Future<
+            Output = Result<
+                (
+                    StreamWriter<Self::SendCapability, NoSendOptions>,
+                    StreamReader<Self::ReceiveCapability>,
+                ),
+                LayerEndedError<Self::CloseCause>,
+            >,
+        > + 'static;
+    type OpenUniOwned = impl Future<
+            Output = Result<
                 StreamWriter<Self::SendCapability, NoSendOptions>,
-                StreamReader<Self::ReceiveCapability>,
-            ),
-            LayerEndedError<Self::CloseCause>,
-        >,
-    > + 'static {
+                LayerEndedError<Self::CloseCause>,
+            >,
+        > + 'static;
+
+    fn open_bi_owned(&self) -> Self::OpenBiOwned {
         let handle = self.clone();
         async move { handle.open_bi().await }
     }
 
-    fn open_uni_owned(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            StreamWriter<Self::SendCapability, NoSendOptions>,
-            LayerEndedError<Self::CloseCause>,
-        >,
-    > + 'static {
+    fn open_uni_owned(&self) -> Self::OpenUniOwned {
         let handle = self.clone();
         async move { handle.open_uni().await }
     }
@@ -389,26 +400,30 @@ where
 /// Accepting streams with futures that do not borrow the handle
 /// (`AcceptStreamsOwned`), as [`OpenStreamsOwned`] opens them.
 pub trait AcceptStreamsOwned<I>: AcceptStreams<I> {
-    /// As [`AcceptStreams::accept_bi`], with a future of its own.
+    /// The future of [`accept_bi_owned`](Self::accept_bi_owned).
     #[allow(clippy::type_complexity)]
-    fn accept_bi_owned(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            (
-                StreamWriter<Self::SendCapability, NoSendOptions>,
+    type AcceptBiOwned: Future<
+            Output = Result<
+                (
+                    StreamWriter<Self::SendCapability, NoSendOptions>,
+                    StreamReader<Self::ReceiveCapability>,
+                ),
+                LayerEndedError<Self::CloseCause>,
+            >,
+        > + 'static;
+    /// The future of [`accept_uni_owned`](Self::accept_uni_owned).
+    type AcceptUniOwned: Future<
+            Output = Result<
                 StreamReader<Self::ReceiveCapability>,
-            ),
-            LayerEndedError<Self::CloseCause>,
-        >,
-    > + 'static;
+                LayerEndedError<Self::CloseCause>,
+            >,
+        > + 'static;
+
+    /// As [`AcceptStreams::accept_bi`], with a future of its own.
+    fn accept_bi_owned(&self) -> Self::AcceptBiOwned;
 
     /// As [`AcceptStreams::accept_uni`], with a future of its own.
-    fn accept_uni_owned(
-        &self,
-    ) -> impl Future<
-        Output = Result<StreamReader<Self::ReceiveCapability>, LayerEndedError<Self::CloseCause>>,
-    > + 'static;
+    fn accept_uni_owned(&self) -> Self::AcceptUniOwned;
 }
 
 /// A clone of the handle goes into the future.
@@ -417,26 +432,28 @@ where
     H: AcceptStreams<I> + Clone + 'static,
     I: 'static,
 {
-    fn accept_bi_owned(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            (
-                StreamWriter<Self::SendCapability, NoSendOptions>,
+    type AcceptBiOwned = impl Future<
+            Output = Result<
+                (
+                    StreamWriter<Self::SendCapability, NoSendOptions>,
+                    StreamReader<Self::ReceiveCapability>,
+                ),
+                LayerEndedError<Self::CloseCause>,
+            >,
+        > + 'static;
+    type AcceptUniOwned = impl Future<
+            Output = Result<
                 StreamReader<Self::ReceiveCapability>,
-            ),
-            LayerEndedError<Self::CloseCause>,
-        >,
-    > + 'static {
+                LayerEndedError<Self::CloseCause>,
+            >,
+        > + 'static;
+
+    fn accept_bi_owned(&self) -> Self::AcceptBiOwned {
         let handle = self.clone();
         async move { handle.accept_bi().await }
     }
 
-    fn accept_uni_owned(
-        &self,
-    ) -> impl Future<
-        Output = Result<StreamReader<Self::ReceiveCapability>, LayerEndedError<Self::CloseCause>>,
-    > + 'static {
+    fn accept_uni_owned(&self) -> Self::AcceptUniOwned {
         let handle = self.clone();
         async move { handle.accept_uni().await }
     }
@@ -463,17 +480,9 @@ pub trait OpenDetachedStreams<I> {
     type ReceiveShare;
     /// This endpoint's reason for closing, which the layer's end carries.
     type CloseCause;
-
-    /// Opens a bidirectional stream, waiting while the peer's limit on this
-    /// side's streams allows none (the peer's MAX_STREAMS raises it).
-    ///
-    /// # Errors
-    ///
-    /// [`LayerEndedError`] once the layer ended.
+    /// The future of [`open_bi_detached`](Self::open_bi_detached).
     #[allow(clippy::type_complexity)]
-    fn open_bi_detached(
-        &self,
-    ) -> impl Future<
+    type OpenBiDetached<'a>: Future<
         Output = Result<
             (
                 StreamWriter<Self::SendShare, NoSendOptions>,
@@ -481,7 +490,26 @@ pub trait OpenDetachedStreams<I> {
             ),
             LayerEndedError<Self::CloseCause>,
         >,
-    >;
+    >
+    where
+        Self: 'a;
+    /// The future of [`open_uni_detached`](Self::open_uni_detached).
+    type OpenUniDetached<'a>: Future<
+        Output = Result<
+            StreamWriter<Self::SendShare, NoSendOptions>,
+            LayerEndedError<Self::CloseCause>,
+        >,
+    >
+    where
+        Self: 'a;
+
+    /// Opens a bidirectional stream, waiting while the peer's limit on this
+    /// side's streams allows none (the peer's MAX_STREAMS raises it).
+    ///
+    /// # Errors
+    ///
+    /// [`LayerEndedError`] once the layer ended.
+    fn open_bi_detached(&self) -> Self::OpenBiDetached<'_>;
 
     /// Opens a unidirectional stream, waiting as
     /// [`open_bi_detached`](Self::open_bi_detached) does.
@@ -489,14 +517,7 @@ pub trait OpenDetachedStreams<I> {
     /// # Errors
     ///
     /// [`LayerEndedError`] once the layer ended.
-    fn open_uni_detached(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            StreamWriter<Self::SendShare, NoSendOptions>,
-            LayerEndedError<Self::CloseCause>,
-        >,
-    >;
+    fn open_uni_detached(&self) -> Self::OpenUniDetached<'_>;
 
     /// Opens a bidirectional stream at once, or fails when the peer's limit
     /// allows none; the peer is then told this side is blocked
@@ -542,62 +563,69 @@ pub trait AcceptDetachedStreams<I> {
     type ReceiveShare;
     /// This endpoint's reason for closing, which the layer's end carries.
     type CloseCause;
+    /// The future of [`accept_bi_detached`](Self::accept_bi_detached).
+    #[allow(clippy::type_complexity)]
+    type AcceptBiDetached<'a>: Future<
+        Output = Result<
+            (
+                StreamWriter<Self::SendShare, NoSendOptions>,
+                StreamReader<Self::ReceiveShare>,
+            ),
+            LayerEndedError<Self::CloseCause>,
+        >,
+    >
+    where
+        Self: 'a;
+    /// The future of [`accept_uni_detached`](Self::accept_uni_detached).
+    type AcceptUniDetached<'a>: Future<
+        Output = Result<StreamReader<Self::ReceiveShare>, LayerEndedError<Self::CloseCause>>,
+    >
+    where
+        Self: 'a;
 
     /// The next bidirectional stream the peer opened.
     ///
     /// # Errors
     ///
     /// [`LayerEndedError`] once the layer ended.
-    #[allow(clippy::type_complexity)]
-    fn accept_bi_detached(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            (
-                StreamWriter<Self::SendShare, NoSendOptions>,
-                StreamReader<Self::ReceiveShare>,
-            ),
-            LayerEndedError<Self::CloseCause>,
-        >,
-    >;
+    fn accept_bi_detached(&self) -> Self::AcceptBiDetached<'_>;
 
     /// The next unidirectional stream the peer opened.
     ///
     /// # Errors
     ///
     /// [`LayerEndedError`] once the layer ended.
-    fn accept_uni_detached(
-        &self,
-    ) -> impl Future<Output = Result<StreamReader<Self::ReceiveShare>, LayerEndedError<Self::CloseCause>>>;
+    fn accept_uni_detached(&self) -> Self::AcceptUniDetached<'_>;
 }
 
 /// Opening streams with independent shares and futures that do not borrow
 /// the handle (`OpenDetachedStreamsOwned`), as [`OpenStreamsOwned`] opens
 /// them.
 pub trait OpenDetachedStreamsOwned<I>: OpenDetachedStreams<I> {
-    /// As [`OpenDetachedStreams::open_bi_detached`], with a future of its own.
+    /// The future of [`open_bi_detached_owned`](Self::open_bi_detached_owned).
     #[allow(clippy::type_complexity)]
-    fn open_bi_detached_owned(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            (
+    type OpenBiDetachedOwned: Future<
+            Output = Result<
+                (
+                    StreamWriter<Self::SendShare, NoSendOptions>,
+                    StreamReader<Self::ReceiveShare>,
+                ),
+                LayerEndedError<Self::CloseCause>,
+            >,
+        > + 'static;
+    /// The future of [`open_uni_detached_owned`](Self::open_uni_detached_owned).
+    type OpenUniDetachedOwned: Future<
+            Output = Result<
                 StreamWriter<Self::SendShare, NoSendOptions>,
-                StreamReader<Self::ReceiveShare>,
-            ),
-            LayerEndedError<Self::CloseCause>,
-        >,
-    > + 'static;
+                LayerEndedError<Self::CloseCause>,
+            >,
+        > + 'static;
+
+    /// As [`OpenDetachedStreams::open_bi_detached`], with a future of its own.
+    fn open_bi_detached_owned(&self) -> Self::OpenBiDetachedOwned;
 
     /// As [`OpenDetachedStreams::open_uni_detached`], with a future of its own.
-    fn open_uni_detached_owned(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            StreamWriter<Self::SendShare, NoSendOptions>,
-            LayerEndedError<Self::CloseCause>,
-        >,
-    > + 'static;
+    fn open_uni_detached_owned(&self) -> Self::OpenUniDetachedOwned;
 }
 
 /// A clone of the handle goes into the future.
@@ -606,29 +634,28 @@ where
     H: OpenDetachedStreams<I> + Clone + 'static,
     I: 'static,
 {
-    fn open_bi_detached_owned(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            (
+    type OpenBiDetachedOwned = impl Future<
+            Output = Result<
+                (
+                    StreamWriter<Self::SendShare, NoSendOptions>,
+                    StreamReader<Self::ReceiveShare>,
+                ),
+                LayerEndedError<Self::CloseCause>,
+            >,
+        > + 'static;
+    type OpenUniDetachedOwned = impl Future<
+            Output = Result<
                 StreamWriter<Self::SendShare, NoSendOptions>,
-                StreamReader<Self::ReceiveShare>,
-            ),
-            LayerEndedError<Self::CloseCause>,
-        >,
-    > + 'static {
+                LayerEndedError<Self::CloseCause>,
+            >,
+        > + 'static;
+
+    fn open_bi_detached_owned(&self) -> Self::OpenBiDetachedOwned {
         let handle = self.clone();
         async move { handle.open_bi_detached().await }
     }
 
-    fn open_uni_detached_owned(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            StreamWriter<Self::SendShare, NoSendOptions>,
-            LayerEndedError<Self::CloseCause>,
-        >,
-    > + 'static {
+    fn open_uni_detached_owned(&self) -> Self::OpenUniDetachedOwned {
         let handle = self.clone();
         async move { handle.open_uni_detached().await }
     }
@@ -638,26 +665,26 @@ where
 /// borrow the handle (`AcceptDetachedStreamsOwned`), as
 /// [`AcceptStreamsOwned`] accepts them.
 pub trait AcceptDetachedStreamsOwned<I>: AcceptDetachedStreams<I> {
-    /// As [`AcceptDetachedStreams::accept_bi_detached`], with a future of its own.
+    /// The future of [`accept_bi_detached_owned`](Self::accept_bi_detached_owned).
     #[allow(clippy::type_complexity)]
-    fn accept_bi_detached_owned(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            (
-                StreamWriter<Self::SendShare, NoSendOptions>,
-                StreamReader<Self::ReceiveShare>,
-            ),
-            LayerEndedError<Self::CloseCause>,
-        >,
-    > + 'static;
+    type AcceptBiDetachedOwned: Future<
+            Output = Result<
+                (
+                    StreamWriter<Self::SendShare, NoSendOptions>,
+                    StreamReader<Self::ReceiveShare>,
+                ),
+                LayerEndedError<Self::CloseCause>,
+            >,
+        > + 'static;
+    /// The future of [`accept_uni_detached_owned`](Self::accept_uni_detached_owned).
+    type AcceptUniDetachedOwned: Future<Output = Result<StreamReader<Self::ReceiveShare>, LayerEndedError<Self::CloseCause>>>
+        + 'static;
+
+    /// As [`AcceptDetachedStreams::accept_bi_detached`], with a future of its own.
+    fn accept_bi_detached_owned(&self) -> Self::AcceptBiDetachedOwned;
 
     /// As [`AcceptDetachedStreams::accept_uni_detached`], with a future of its own.
-    fn accept_uni_detached_owned(
-        &self,
-    ) -> impl Future<
-        Output = Result<StreamReader<Self::ReceiveShare>, LayerEndedError<Self::CloseCause>>,
-    > + 'static;
+    fn accept_uni_detached_owned(&self) -> Self::AcceptUniDetachedOwned;
 }
 
 /// A clone of the handle goes into the future.
@@ -666,26 +693,24 @@ where
     H: AcceptDetachedStreams<I> + Clone + 'static,
     I: 'static,
 {
-    fn accept_bi_detached_owned(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            (
-                StreamWriter<Self::SendShare, NoSendOptions>,
-                StreamReader<Self::ReceiveShare>,
-            ),
-            LayerEndedError<Self::CloseCause>,
-        >,
-    > + 'static {
+    type AcceptBiDetachedOwned = impl Future<
+            Output = Result<
+                (
+                    StreamWriter<Self::SendShare, NoSendOptions>,
+                    StreamReader<Self::ReceiveShare>,
+                ),
+                LayerEndedError<Self::CloseCause>,
+            >,
+        > + 'static;
+    type AcceptUniDetachedOwned = impl Future<Output = Result<StreamReader<Self::ReceiveShare>, LayerEndedError<Self::CloseCause>>>
+        + 'static;
+
+    fn accept_bi_detached_owned(&self) -> Self::AcceptBiDetachedOwned {
         let handle = self.clone();
         async move { handle.accept_bi_detached().await }
     }
 
-    fn accept_uni_detached_owned(
-        &self,
-    ) -> impl Future<
-        Output = Result<StreamReader<Self::ReceiveShare>, LayerEndedError<Self::CloseCause>>,
-    > + 'static {
+    fn accept_uni_detached_owned(&self) -> Self::AcceptUniDetachedOwned {
         let handle = self.clone();
         async move { handle.accept_uni_detached().await }
     }

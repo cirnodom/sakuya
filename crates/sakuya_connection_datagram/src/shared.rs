@@ -277,6 +277,10 @@ where
     type Received = ReceivedOf<T>;
     type SendCapability = SharedDatagramSend<T, L, S, (Ix, In<0>)>;
     type CloseCause = CloseCauseOf<T, L>;
+    type RecvDatagram<'a>
+        = impl Future<Output = Result<ReceivedOf<T>, LayerEndedError<CloseCauseOf<T, L>>>> + 'a
+    where
+        Self: 'a;
 
     fn datagram_writer(&self) -> DatagramWriter<Self::SendCapability, NoSendOptions> {
         DatagramWriter::new(SharedDatagramSend {
@@ -285,9 +289,7 @@ where
         })
     }
 
-    fn recv_datagram(
-        &self,
-    ) -> impl Future<Output = Result<ReceivedOf<T>, LayerEndedError<CloseCauseOf<T, L>>>> {
+    fn recv_datagram(&self) -> Self::RecvDatagram<'_> {
         poll_fn(move |cx| {
             reach_queues::<T, L, Q, S, _>(self.reach(), |reach| match reach {
                 QueuesReach::Queues(queues, _) => queues.poll_receive(cx),

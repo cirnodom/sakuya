@@ -709,18 +709,29 @@ where
     type SendCapability = SendOf<T, L, S, I>;
     type ReceiveCapability = ReceiveOf<T, L, S, I, A>;
     type CloseCause = CloseCauseOf<T, L>;
-
-    fn open_bi(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            (
+    type OpenBi<'a>
+        = impl Future<
+            Output = Result<
+                (
+                    StreamWriter<Self::SendCapability, NoSendOptions>,
+                    StreamReader<Self::ReceiveCapability>,
+                ),
+                LayerEndedError<CloseCauseOf<T, L>>,
+            >,
+        > + 'a
+    where
+        Self: 'a;
+    type OpenUni<'a>
+        = impl Future<
+            Output = Result<
                 StreamWriter<Self::SendCapability, NoSendOptions>,
-                StreamReader<Self::ReceiveCapability>,
-            ),
-            LayerEndedError<CloseCauseOf<T, L>>,
-        >,
-    > {
+                LayerEndedError<CloseCauseOf<T, L>>,
+            >,
+        > + 'a
+    where
+        Self: 'a;
+
+    fn open_bi(&self) -> Self::OpenBi<'_> {
         OpenHeldFuture {
             handle: self,
             directionality: Directionality::Bidirectional,
@@ -736,14 +747,7 @@ where
         }
     }
 
-    fn open_uni(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            StreamWriter<Self::SendCapability, NoSendOptions>,
-            LayerEndedError<CloseCauseOf<T, L>>,
-        >,
-    > {
+    fn open_uni(&self) -> Self::OpenUni<'_> {
         OpenHeldFuture {
             handle: self,
             directionality: Directionality::Unidirectional,
@@ -957,18 +961,29 @@ where
     type SendCapability = SendOf<T, L, S, I>;
     type ReceiveCapability = ReceiveOf<T, L, S, I, A>;
     type CloseCause = CloseCauseOf<T, L>;
-
-    fn accept_bi(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            (
-                StreamWriter<Self::SendCapability, NoSendOptions>,
+    type AcceptBi<'a>
+        = impl Future<
+            Output = Result<
+                (
+                    StreamWriter<Self::SendCapability, NoSendOptions>,
+                    StreamReader<Self::ReceiveCapability>,
+                ),
+                LayerEndedError<CloseCauseOf<T, L>>,
+            >,
+        > + 'a
+    where
+        Self: 'a;
+    type AcceptUni<'a>
+        = impl Future<
+            Output = Result<
                 StreamReader<Self::ReceiveCapability>,
-            ),
-            LayerEndedError<CloseCauseOf<T, L>>,
-        >,
-    > {
+                LayerEndedError<CloseCauseOf<T, L>>,
+            >,
+        > + 'a
+    where
+        Self: 'a;
+
+    fn accept_bi(&self) -> Self::AcceptBi<'_> {
         poll_fn(move |cx| {
             self.poll_accept_held_now::<Q, I>(cx, Directionality::Bidirectional)
                 .map_ok(|credential| {
@@ -980,11 +995,7 @@ where
         })
     }
 
-    fn accept_uni(
-        &self,
-    ) -> impl Future<
-        Output = Result<StreamReader<Self::ReceiveCapability>, LayerEndedError<CloseCauseOf<T, L>>>,
-    > {
+    fn accept_uni(&self) -> Self::AcceptUni<'_> {
         poll_fn(move |cx| {
             self.poll_accept_held_now::<Q, I>(cx, Directionality::Unidirectional)
                 .map_ok(|credential| self.held_reader(credential))
@@ -1163,6 +1174,14 @@ where
         SendTypes<T, L>,
         StreamResetsOfParts<L>,
     >>::WriteLimitReason;
+    type Flush<'a>
+        = impl Future<Output = Result<(), FlushError<CloseCauseOf<T, L>>>> + 'a
+    where
+        Self: 'a;
+    type AllAcknowledged<'a>
+        = impl Future<Output = Result<(), AllAcknowledgedError<CloseCauseOf<T, L>>>> + 'a
+    where
+        Self: 'a;
 
     fn poll_write_with<B: Buf + ?Sized>(
         &mut self,
@@ -1187,16 +1206,14 @@ where
             .unwrap_or_else(|ended| Err(ended.into()))
     }
 
-    fn flush(&mut self) -> impl Future<Output = Result<(), FlushError<CloseCauseOf<T, L>>>> {
+    fn flush(&mut self) -> Self::Flush<'_> {
         poll_fn(|cx| {
             self.with_held(|set, _, held| set.poll_flushed(held, cx))
                 .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
         })
     }
 
-    fn all_acknowledged(
-        &mut self,
-    ) -> impl Future<Output = Result<(), AllAcknowledgedError<CloseCauseOf<T, L>>>> {
+    fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_> {
         poll_fn(|cx| {
             self.with_held(|set, _, held| set.poll_all_acknowledged(held, cx))
                 .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))

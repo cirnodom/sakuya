@@ -56,6 +56,15 @@ pub trait StreamWrite {
     type CloseCause;
     /// The reason the termination policy gives for a write limit.
     type WriteLimitReason;
+    /// The future of [`flush`](Self::flush).
+    type Flush<'a>: Future<Output = Result<(), FlushError<Self::CloseCause>>> + 'a
+    where
+        Self: 'a;
+    /// The future of [`all_acknowledged`](Self::all_acknowledged).
+    type AllAcknowledged<'a>: Future<Output = Result<(), AllAcknowledgedError<Self::CloseCause>>>
+        + 'a
+    where
+        Self: 'a;
 
     /// Takes as much of `input` as the stream's and the connection's limits
     /// allow now, copying `parameters` and `destination` onto it, and
@@ -121,7 +130,7 @@ pub trait StreamWrite {
     /// # Errors
     ///
     /// The sending part's [`FlushError`].
-    fn flush(&mut self) -> impl Future<Output = Result<(), FlushError<Self::CloseCause>>>;
+    fn flush(&mut self) -> Self::Flush<'_>;
 
     /// Done once every byte and the end of the stream were acknowledged by
     /// the peer: after [`close`](Self::close).
@@ -130,9 +139,7 @@ pub trait StreamWrite {
     ///
     /// [`AllAcknowledgedError`] once the stream was reset or the layer
     /// ended before.
-    fn all_acknowledged(
-        &mut self,
-    ) -> impl Future<Output = Result<(), AllAcknowledgedError<Self::CloseCause>>>;
+    fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_>;
 }
 
 /// [`StreamWrite::all_acknowledged`] cannot be done; `C` is this
@@ -175,6 +182,14 @@ impl<E: StreamWrite + ?Sized> StreamWrite for &mut E {
     type Destination = E::Destination;
     type CloseCause = E::CloseCause;
     type WriteLimitReason = E::WriteLimitReason;
+    type Flush<'a>
+        = E::Flush<'a>
+    where
+        Self: 'a;
+    type AllAcknowledged<'a>
+        = E::AllAcknowledged<'a>
+    where
+        Self: 'a;
 
     fn poll_write_with<B: Buf + ?Sized>(
         &mut self,
@@ -194,13 +209,11 @@ impl<E: StreamWrite + ?Sized> StreamWrite for &mut E {
         (**self).reset(code)
     }
 
-    fn flush(&mut self) -> impl Future<Output = Result<(), FlushError<E::CloseCause>>> {
+    fn flush(&mut self) -> Self::Flush<'_> {
         (**self).flush()
     }
 
-    fn all_acknowledged(
-        &mut self,
-    ) -> impl Future<Output = Result<(), AllAcknowledgedError<E::CloseCause>>> {
+    fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_> {
         (**self).all_acknowledged()
     }
 }
@@ -294,6 +307,14 @@ impl<E: StreamWrite, O> StreamWrite for StreamWriter<E, O> {
     type Destination = E::Destination;
     type CloseCause = E::CloseCause;
     type WriteLimitReason = E::WriteLimitReason;
+    type Flush<'a>
+        = E::Flush<'a>
+    where
+        Self: 'a;
+    type AllAcknowledged<'a>
+        = E::AllAcknowledged<'a>
+    where
+        Self: 'a;
 
     fn poll_write_with<B: Buf + ?Sized>(
         &mut self,
@@ -314,13 +335,11 @@ impl<E: StreamWrite, O> StreamWrite for StreamWriter<E, O> {
         self.share.reset(code)
     }
 
-    fn flush(&mut self) -> impl Future<Output = Result<(), FlushError<E::CloseCause>>> {
+    fn flush(&mut self) -> Self::Flush<'_> {
         self.share.flush()
     }
 
-    fn all_acknowledged(
-        &mut self,
-    ) -> impl Future<Output = Result<(), AllAcknowledgedError<E::CloseCause>>> {
+    fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_> {
         self.share.all_acknowledged()
     }
 }

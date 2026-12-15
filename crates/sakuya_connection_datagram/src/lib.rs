@@ -42,7 +42,11 @@
 //!   peer's limit (§3).
 //!
 //! [RFC 9221]: https://www.rfc-editor.org/rfc/rfc9221.html
-#![feature(allow_internal_unstable, associated_type_defaults)]
+#![feature(
+    allow_internal_unstable,
+    associated_type_defaults,
+    impl_trait_in_assoc_type
+)]
 #![expect(
     internal_features,
     reason = "`composition!` writes the inferred queue binding for crates that do not enable it"
