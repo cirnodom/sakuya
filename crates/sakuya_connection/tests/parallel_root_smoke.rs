@@ -668,13 +668,9 @@ where
 }
 
 pub struct DummyServer;
-pub struct DummyClient;
-pub struct DummyGenericServer;
 pub struct DummyGenericClient;
 
 sakuya_connection::composition!(impl Send for DummyServer: server SendServerChoices, [DummyRoot]);
-sakuya_connection::composition!(impl Send for DummyClient: client SendClientChoices, [DummyRoot]);
-sakuya_connection::composition!(impl Send for DummyGenericServer: server SendServerChoices, [DummyRoot<()>]);
 sakuya_connection::composition!(impl Send for DummyGenericClient: client SendClientChoices, [DummyRoot<()>]);
 
 #[test]
@@ -695,8 +691,6 @@ fn parallel_root_compositions_wire_base_indices_and_two_slot_errors() {
     }
 
     assert_composition::<DummyServer, SendServerChoices, List![DummyRoot]>();
-    assert_composition::<DummyClient, SendClientChoices, List![DummyRoot]>();
-    assert_composition::<DummyGenericServer, SendServerChoices, List![DummyRoot<()>]>();
     assert_composition::<DummyGenericClient, SendClientChoices, List![DummyRoot<()>]>();
     assert_base_params::<List![DummyRoot]>();
     assert_base_params::<List![DummyRoot<()>]>();

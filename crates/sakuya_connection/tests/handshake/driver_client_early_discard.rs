@@ -12,54 +12,33 @@ use kasen_handshake::{
 };
 use nitori_call::LentAccess;
 use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
-use nitori_driver::{driver::Driver, driver::ViewField, need::EmptyPos, structure::KeyAddress};
+use nitori_driver::{
+    driver::{Driver, Lend},
+    structure::KeyAddress,
+};
 use sakuya_connection::{
-    kind::{Connection, ConnectionPriority, start_initial_path},
-    part::TransportParameterPosition,
+    kind::{Connection, ConnectionPriority, StartInitialPath, start_initial_path},
     share::SoleLogicalPath,
-    start::PartStart,
     v1::{
-        advancing::client_driver::RunClientHandshake,
         events::ConnectionState,
         keys::{OneRttKeys, ZeroRttSending},
-        parameters::NoParameters,
     },
 };
-use sakuya_wire::parts::In;
+use sakuya_v1_test_client::Protocol as ProtocolParts;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     role::Role,
     transport_parameters::{
-        TransportParameterSlots, TransportParameters,
-        codec::write_transport_parameters,
-        connection_id::{
-            InitialSourceConnectionId, OriginalDestinationConnectionId, RetrySourceConnectionId,
-        },
-        integer::{
-            ActiveConnectionIdLimit, InitialMaxData, InitialMaxStreamDataBidiLocal,
-            InitialMaxStreamDataBidiRemote, InitialMaxStreamDataUni, InitialMaxStreamsBidi,
-            InitialMaxStreamsUni, MaxAckDelay, MaxUdpPayloadSize,
-        },
+        TransportParameterSlots, TransportParameters, codec::write_transport_parameters,
     },
 };
 
 use super::*;
 
-type ProtocolParts = sakuya_wire::parts::List![v1::Part, watch::Part];
 type Root = Connection<RejectClientChoices, ProtocolParts>;
-
-impl PartStart<RejectClientChoices, ProtocolParts> for watch::Part {}
-impl sakuya_connection::connection_driver::PartKeeps<RejectClientChoices, ProtocolParts>
-    for watch::Part
-{
-    type Kept = ();
-}
-impl<Q: nitori_driver::call::Composition>
-    sakuya_connection::connection_driver::RetainPart<RejectClientChoices, ProtocolParts, Q>
-    for watch::Part
-{
-    fn retain(_: &mut Driver<Q>) {}
-}
+type RejectEarlyChoices = sakuya_v1_test_client::Composition<RejectClientChoices>;
+type StartPath = StartInitialPath<RejectClientChoices, ProtocolParts>;
+type StartPosition = <RejectEarlyChoices as Lend<Root, StartPath>>::Position;
 
 pub struct RejectingEarlyClientEngine {
     remembered_parameters: Bytes,
@@ -173,46 +152,6 @@ choices!(
     common::events::RecordingEvents
 );
 
-type ParamIndex<P> = <ProtocolParts as TransportParameterPosition<v1::Part, P>>::Index;
-type MaxUdp = ParamIndex<MaxUdpPayloadSize>;
-type MaxAck = ParamIndex<MaxAckDelay>;
-type InitialSource = ParamIndex<InitialSourceConnectionId>;
-type OriginalDestination = ParamIndex<OriginalDestinationConnectionId>;
-type RetrySource = ParamIndex<RetrySourceConnectionId>;
-type Check = sakuya_wire::parts::List![
-    ((
-        ParamIndex<ActiveConnectionIdLimit>,
-        ParamIndex<InitialMaxData>,
-        ParamIndex<InitialMaxStreamDataBidiLocal>,
-        ParamIndex<InitialMaxStreamDataBidiRemote>,
-        ParamIndex<InitialMaxStreamDataUni>,
-        ParamIndex<InitialMaxStreamsBidi>,
-        ParamIndex<InitialMaxStreamsUni>,
-    ),),
-    NoParameters
-];
-type RejectClientHandshake = RunClientHandshake<
-    RejectClientChoices,
-    ProtocolParts,
-    In<0>,
-    InitialSource,
-    OriginalDestination,
-    RetrySource,
-    MaxUdp,
-    MaxAck,
-    Check,
->;
-
-pub struct RejectEarlyChoices;
-crate::native_composition::native_composition! {
-    mod views for RejectEarlyChoices, RejectClientChoices, ProtocolParts;
-    side client;
-    watch [watch::Part];
-    watch_handshake [RejectClientHandshake];
-
-    operations {}
-}
-
 #[test]
 fn client_discards_zero_rtt_keys_on_encrypted_extensions_rejection_before_server_finished() {
     common::reset_links();
@@ -250,14 +189,14 @@ fn client_discards_zero_rtt_keys_on_encrypted_extensions_rejection_before_server
     .into_driver_inputs();
     let mut driver = Driver::<RejectEarlyChoices>::new(
         TestClock,
-        nitori_hetero::list![start, ()],
-        nitori_hetero::list![args, (), ()],
+        nitori_hetero::list![start],
+        nitori_hetero::list![args, ()],
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();
     driver
-        .run_scoped::<Root, views::EnqueueInitialPath, _>(&root, |needs| {
-            start_initial_path::<RejectClientChoices, ProtocolParts, EmptyPos>(
+        .lend::<Root, StartPath, _>(&root, |needs| {
+            start_initial_path::<RejectClientChoices, ProtocolParts, StartPosition>(
                 needs,
                 SoleLogicalPath,
                 TestLink(over.clone()),
@@ -271,7 +210,7 @@ fn client_discards_zero_rtt_keys_on_encrypted_extensions_rejection_before_server
     assert!(Outer::new().poll(&mut driver).is_pending());
 
     let (early_closed, one_rtt_not_yet) = driver
-        .operate(&root, |view: views::RootView<'_>| {
+        .operate(&root, |view| {
             let nitori_hetero::list_pat![early, one_rtt] = view.into_fields::<nitori_hetero::List![
                 ZeroRttSending<AwsLcBackend>,
                 OneRttKeys<AwsLcBackend, Duration>,

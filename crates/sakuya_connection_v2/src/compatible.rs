@@ -427,6 +427,9 @@ mod tests {
             CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V2, V1OrV2::V1]).unwrap();
         // Pure v1 server when no upgrade occurred (RFC 9368 §8).
         CompatibleV1V2::validate_client(&client_args, V1OrV2::V1, V1OrV2::V1, None).unwrap();
+        // The same exemption applies after VN even without a recorded version list.
+        let reacted = client_args.clone().with_reacted_to_vn(true);
+        CompatibleV1V2::validate_client(&reacted, V1OrV2::V1, V1OrV2::V1, None).unwrap();
 
         // Missing server VI when v2 was used -> error.
         let err = CompatibleV1V2::validate_client(&client_args, V1OrV2::V2, V1OrV2::V2, None)

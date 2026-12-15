@@ -1,12 +1,3 @@
-#![feature(impl_trait_in_assoc_type)]
-#![recursion_limit = "2048"]
-#![allow(
-    clippy::arc_with_non_send_sync,
-    reason = "in-memory routing domains run on the test thread"
-)]
-
-mod common;
-
 use std::task::Poll;
 
 use bytes::Bytes;
@@ -24,16 +15,13 @@ use sakuya_connection::{
         keys::{DirectionKeys, InitialKeySlot, InitialKeyStore as _},
     },
 };
-use sakuya_connection_v2::{
-    CompatibleV1V2ClientArgs, CompatibleV1V2Part, CompatibleV1V2ServerArgs,
-};
+use sakuya_connection_v2::{CompatibleV1V2ClientArgs, CompatibleV1V2ServerArgs};
 use sakuya_connection_version_negotiation::VnConnectionArgs;
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_packet_protection_v1::{initial::INITIAL_AEAD, version::VersionProtection as _};
 use sakuya_packet_protection_v2::{V1OrV2, V1OrV2Recognizer};
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
-use sakuya_wire::parts::List;
 use sakuya_wire_v1::{
     connection_id::{ConnectionId, ConnectionIdLength},
     header::{LongPacketHeader, codec::write_long_packet_header},
@@ -42,18 +30,12 @@ use sakuya_wire_v1::{
     role::Role,
 };
 
-use common::{
-    CLIENT_CID, CLIENT_DCID, ClientChoices, Endpoint, Routing, SERVER_CID, ServerChoices,
+use crate::common::{
+    self, CLIENT_CID, CLIENT_DCID, ClientChoices, Endpoint, Routing, SERVER_CID, ServerChoices,
     build_sealed_initial_with_frames, cid, client_base_args, client_engine, link, poll_now,
     reset_test_env, server_base_args, server_engine, tls_clock,
 };
-
-struct CompatibleHost;
-
-sakuya_connection::composition!(impl for CompatibleHost: client ClientChoices, [CompatibleV1V2Part]);
-sakuya_connection::composition!(impl for CompatibleHost: server ServerChoices, [CompatibleV1V2Part]);
-
-type CompatibleProtocol = List![CompatibleV1V2Part];
+use crate::{CompatibleHost, CompatibleProtocol, close_reason_of, complete_pair_with};
 
 fn build_forged_v2_header_v1_keys_initial(
     dcid: ConnectionId,

@@ -1,64 +1,22 @@
 //! Advance the native server from a ClientHello parsed with its first flight.
 
-use nitori_driver::driver::ViewField;
-use sakuya_connection::v1::driver_declarations as decl;
-
 use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
 use sakuya_connection::{
     kind::{Connection, ConnectionPriority, ConnectionRequest},
-    part::TransportParameterPosition,
     share::SoleLogicalPath,
-    start::PartStart,
     v1::{
-        advancing::server_driver::RunServerHandshake,
+        driver_declarations as decl,
         first_flight::{FirstFlightReadState, read_first_flight},
     },
 };
-use sakuya_wire::parts::In;
-use sakuya_wire_v1::transport_parameters::{
-    connection_id::InitialSourceConnectionId,
-    integer::{MaxAckDelay, MaxUdpPayloadSize},
-};
+use sakuya_v1_test_server::Protocol as ProtocolParts;
+use sakuya_wire_v1::transport_parameters::connection_id::InitialSourceConnectionId;
 
 use super::*;
 
-type ProtocolParts = sakuya_wire::parts::List![v1::Part, watch::Part];
 type Root = Connection<ServerChoices, ProtocolParts>;
-
-impl PartStart<ServerChoices, ProtocolParts> for watch::Part {}
-impl sakuya_connection::connection_driver::PartKeeps<ServerChoices, ProtocolParts> for watch::Part {
-    type Kept = ();
-}
-impl<Q: nitori_driver::call::Composition>
-    sakuya_connection::connection_driver::RetainPart<ServerChoices, ProtocolParts, Q>
-    for watch::Part
-{
-    fn retain(_: &mut nitori_driver::driver::Driver<Q>) {}
-}
-
-type ParamIndex<P> = <ProtocolParts as TransportParameterPosition<v1::Part, P>>::Index;
-type MaxUdp = ParamIndex<MaxUdpPayloadSize>;
-type MaxAck = ParamIndex<MaxAckDelay>;
-type InitialSource = ParamIndex<InitialSourceConnectionId>;
-type ServerHello = RunServerHandshake<
-    ServerChoices,
-    ProtocolParts,
-    In<0>,
-    InitialSource,
-    common::TestNewTokenIssuer,
-    MaxUdp,
-    MaxAck,
->;
-
-pub struct ServerHelloChoices;
-crate::native_composition::native_composition! {
-    mod views for ServerHelloChoices, ServerChoices, ProtocolParts;
-    watch [watch::Part];
-    watch_handshake [ServerHello];
-
-    operations {}
-}
+type ServerHelloChoices = sakuya_v1_test_server::Composition<ServerChoices>;
 
 #[test]
 fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
@@ -113,29 +71,27 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
     assert!(start.first_client_hello.is_some());
     let mut driver = Driver::<ServerHelloChoices>::new(
         TestClock,
-        nitori_hetero::list![start, ()],
-        nitori_hetero::list![args, (), ()],
+        nitori_hetero::list![start],
+        nitori_hetero::list![args, ()],
         ConnectionPriority::Normal,
     );
 
     // Building the first logical path transfers the pre-read peer CID
     // into the root before the server validates its transport parameters.
+    let root = KeyAddress::<Root, Root>::here();
     driver
-        .operate(
-            &KeyAddress::here(),
-            |views::RootView { requests, .. }| {
-                requests.push(NodeRequest::new(
-                    KeyAddress::here(),
-                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
-                ));
-            },
-        )
+        .operate(&root, |view| {
+            view.requests.push(NodeRequest::new(
+                KeyAddress::here(),
+                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+            ));
+        })
         .unwrap()
         .unwrap();
 
     let observe = |driver: &mut Driver<ServerHelloChoices>| {
         driver
-            .operate(&KeyAddress::here(), |view: views::RootView<'_>| {
+            .operate(&root, |view| {
                 let nitori_hetero::list_pat![sender, local, peer, closed, keys, early] = view
                     .into_fields::<nitori_hetero::List![
                         decl::CryptoSender<decl::CryptoSendBufferOf<ServerChoices>>,
@@ -190,7 +146,7 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
     assert_eq!(driver.operate(&layer, |_| ()), Ok(Some(())));
     assert!(task.poll(&mut driver).is_pending());
     driver
-        .operate(&KeyAddress::here(), |view: views::RootView<'_>| {
+        .operate(&root, |view| {
             let nitori_hetero::list_pat![sender, keys] = view.into_fields::<nitori_hetero::List![
                 decl::CryptoSender<decl::CryptoSendBufferOf<ServerChoices>>,
                 decl::OneRttKeys<AwsLcBackend, Duration>,

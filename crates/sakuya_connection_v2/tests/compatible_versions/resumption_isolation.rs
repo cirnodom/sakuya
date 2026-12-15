@@ -1,12 +1,3 @@
-#![feature(impl_trait_in_assoc_type)]
-#![recursion_limit = "1024"]
-#![allow(
-    clippy::arc_with_non_send_sync,
-    reason = "in-memory routing domains run on the test thread"
-)]
-
-mod common;
-
 use std::{cell::RefCell, num::NonZeroUsize, rc::Rc, task::Poll};
 
 use bytes::Bytes;
@@ -24,32 +15,24 @@ use sakuya_connection::{
         confirmation::HandshakeConfirmation,
     },
 };
-use sakuya_connection_v2::{
-    CompatibleV1V2ClientArgs, CompatibleV1V2Part, CompatibleV1V2ServerArgs,
-};
+use sakuya_connection_v2::{CompatibleV1V2ClientArgs, CompatibleV1V2ServerArgs};
 use sakuya_connection_version_negotiation::VnConnectionArgs;
 use sakuya_packet_protection_v2::{V1OrV2, V1OrV2Recognizer};
 use sakuya_stream_v1::connection::LayerEnd;
-use sakuya_wire::parts::List;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel, header::VERSION as V1_VERSION, role::Role,
 };
 use sakuya_wire_v2::VERSION as V2_VERSION;
 
-use common::{
+use crate::common::{
     CLIENT_CID, CLIENT_DCID, ClientChoices, ClientTickets, DEADLINE_MILLIS, Endpoint, Routing,
     SERVER_CID, ServerChoices, ServerTickets, TicketOp, TlsClock, WirePacketKind, cid,
     client_base_args, client_engine_with_tickets, client_tickets, handle_for, inspect_datagram,
     link, poll_now, reset_test_env, server_base_args, server_engine_with_tickets, server_tickets,
     step_pair, step_rc_pair, test_common, tls_clock,
 };
+use crate::{CompatibleHost, CompatibleProtocol, complete_pair_with, handshake_complete};
 
-struct CompatibleHost;
-
-sakuya_connection::composition!(impl for CompatibleHost: client ClientChoices, [CompatibleV1V2Part]);
-sakuya_connection::composition!(impl for CompatibleHost: server ServerChoices, [CompatibleV1V2Part]);
-
-type CompatibleProtocol = List![CompatibleV1V2Part];
 type ClientDriverQ =
     <CompatibleHost as NativeComposition<ClientChoices, CompatibleProtocol>>::Composition;
 type ServerDriverQ =

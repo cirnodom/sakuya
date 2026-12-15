@@ -239,7 +239,7 @@ type ClientChoicesCompat = ClientConnectionChoices<
     ContinueOnRetry,
 >;
 
-sakuya_connection::composition!(impl Send for ObservedHost: server ServerChoicesV1, [v1::Part]);
+sakuya_connection::composition!(impl Send for ObservedHost: ServerChoicesV1 => sakuya_v1_test_server);
 sakuya_connection::composition!(
     impl Send for ObservedHost: server ServerChoicesV1,
     [vn::Part<OnlyV1>]
@@ -250,7 +250,7 @@ sakuya_connection::composition!(
     [CompatibleV1V2Part]
 );
 
-sakuya_connection::composition!(impl Send for ObservedHost: client ClientChoicesV1, [v1::Part]);
+sakuya_connection::composition!(impl Send for ObservedHost: ClientChoicesV1 => sakuya_v1_test_client);
 sakuya_connection::composition!(
     impl Send for ObservedHost: client ClientChoicesV1,
     [vn::Part<OnlyV1>]

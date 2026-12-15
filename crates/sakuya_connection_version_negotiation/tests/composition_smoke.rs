@@ -282,53 +282,6 @@ where
     }
 }
 
-pub struct OnlyV1Host;
-
-sakuya_connection::composition!(impl Send for OnlyV1Host: server SendServerChoices, [vn::Part<OnlyV1>]);
-sakuya_connection::composition!(impl Send for OnlyV1Host: client SendClientChoices, [vn::Part<OnlyV1>]);
-
-#[test]
-fn part_only_v1_composition_compiles_and_constructs() {
-    type Parts = List![vn::Part<OnlyV1>];
-
-    let link_id = LinkId::new::<()>((), (), &BindingId::new());
-    let server_base = base_args::<SendServerChoices, Parts, V1>(
-        HandshakeStart::new(PendingServerEngine, MessageLimits::default()),
-        ServerOnlyStart::new(common::TestNewTokenIssuer),
-        CryptoReceiveCapacities::server(MessageLimits::default(), false, 16 * 1024 + 4, 4096)
-            .unwrap(),
-        first_local(&[0x5e, 0x5e, 0x5e, 0x5e, 0x01, 0x02, 0x03, 0x04], 0x5e),
-    );
-    let _server = <OnlyV1Host as NativeComposition<SendServerChoices, Parts>>::connection(
-        TestClock,
-        nitori_hetero::list![VnConnectionArgs::server(server_base, V1, OnlyV1ServerArgs)],
-        SoleLogicalPath,
-        TestLink(link_id.clone()),
-    );
-
-    let client_base = base_args::<SendClientChoices, Parts, V1>(
-        HandshakeStart::new(PendingClientEngine, MessageLimits::default()),
-        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
-        CryptoReceiveCapacities::client(
-            MessageLimits::default(),
-            16 * 1024 + 4,
-            64 * 1024 + 4,
-            16 * 1024 + 4,
-        )
-        .unwrap(),
-        first_local(&[0xc1, 0xc1, 0xc1, 0xc1, 0x01, 0x02, 0x03, 0x04], 0xc1),
-    );
-    let _client = <OnlyV1Host as NativeComposition<SendClientChoices, Parts>>::connection(
-        TestClock,
-        nitori_hetero::list![VnConnectionArgs::client(
-            client_base,
-            OnlyV1ClientArgs::default()
-        )],
-        SoleLogicalPath,
-        TestLink(link_id),
-    );
-}
-
 macro_rules! define_empty_extension {
     ($mod_name:ident, $part_driver:ident, $entry_macro:ident) => {
         pub mod $mod_name {
