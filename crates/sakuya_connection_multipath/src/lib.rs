@@ -66,7 +66,10 @@ pub mod driver_declarations {
     #[nitori_driver::reexport_declarations(Build, Component)]
     pub use crate::application::states::PathHandleStates;
     #[nitori_driver::reexport_declarations(Reaction)]
-    pub use crate::application::states::{KeepPathHandleWaker, NotePreparedPath, WakePathOpeners};
+    pub use crate::application::states::{
+        DropPathRecord, KeepPathHandleWaker, NotePreparedPath, NoteSendingStopped,
+        NoteValidationOutcome, WakePathOpeners, WakePathTasks,
+    };
     #[nitori_driver::reexport_declarations(Contribute)]
     pub use crate::dispatch::ReceiveMultipath;
     #[nitori_driver::reexport_declarations(part)]

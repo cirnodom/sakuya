@@ -37,13 +37,17 @@
 //! the second one failing says the path cannot carry 1200 bytes, and is
 //! unusable (§8.2.4, §14). The conclusions wait in the link path, in
 //! order, for the logical path's receiving call to apply the
-//! [migration rules](super::migration::rules).
+//! [migration rules](super::migration::rules); each is told as it is
+//! reached, with what it concluded, at the point
+//! [`ValidationOutcomeReached`], for other parts to follow a path's
+//! validation.
 
 pub(super) mod driver;
 
 #[doc(hidden)]
 #[nitori_driver::reexport_declarations(Reaction)]
 pub use driver::UpdateValidationTiming;
+pub use driver::ValidationOutcomeReached;
 #[doc(hidden)]
 pub use driver::ValidationTimingChanged;
 
@@ -183,6 +187,50 @@ pub(crate) enum PathValidationConclusion {
     /// The validation of the path's ability to carry 1200 bytes, after its
     /// address, gave up: the path is unusable (RFC 9000 §8.2.4, §14).
     MinimumUnsupported,
+}
+
+/// What a link path's path validation concluded (`PathValidationOutcome`),
+/// as the point [`ValidationOutcomeReached`] tells it: each conclusion once,
+/// as it is reached, before the rules of connection migration act on it.
+///
+/// A path is usable once both its address and its ability to carry 1200
+/// bytes are validated (RFC 9000 §8.2.4, §14): by one response to a
+/// challenge whose datagram was expanded
+/// ([`Validated`](Self::Validated)), or by a response to an unexpanded
+/// one ([`AddressValidated`](Self::AddressValidated)) followed by a second
+/// validation ([`Validated`](Self::Validated) again, or
+/// [`MinimumUnsupported`](Self::MinimumUnsupported)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PathValidationOutcome {
+    /// The address is validated; the path's ability to carry 1200 bytes is
+    /// validated next.
+    AddressValidated,
+    /// Both the address and the path's ability to carry 1200 bytes are
+    /// validated.
+    Validated,
+    /// The validation of the address gave up.
+    AddressFailed,
+    /// The validation of the path's ability to carry 1200 bytes, after its
+    /// address, gave up: the path is unusable (RFC 9000 §8.2.4, §14).
+    MinimumUnsupported,
+}
+
+impl From<PathValidationConclusion> for PathValidationOutcome {
+    fn from(conclusion: PathValidationConclusion) -> Self {
+        match conclusion {
+            PathValidationConclusion::Validated {
+                supports_minimum: false,
+                ..
+            } => Self::AddressValidated,
+            PathValidationConclusion::Validated {
+                supports_minimum: true,
+                ..
+            }
+            | PathValidationConclusion::MinimumSupported => Self::Validated,
+            PathValidationConclusion::Failed => Self::AddressFailed,
+            PathValidationConclusion::MinimumUnsupported => Self::MinimumUnsupported,
+        }
+    }
 }
 
 /// The path validation of a link path (`PathValidation`), in the link
@@ -440,6 +488,12 @@ impl<I: Copy + Ord + core::ops::Sub<Output = Duration>> PathValidation<I> {
     /// closes.
     fn dropped(&mut self) {
         self.finish();
+    }
+
+    /// What the latest conclusion still waiting for the rules of connection
+    /// migration is: the one just reached, as its point is fired.
+    pub(crate) fn latest_outcome(&self) -> Option<PathValidationOutcome> {
+        self.conclusions.back().copied().map(Into::into)
     }
 
     /// Whether any validation conclusion is waiting to be applied.

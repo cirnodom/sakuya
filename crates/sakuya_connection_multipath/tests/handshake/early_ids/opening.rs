@@ -14,29 +14,10 @@ use sakuya_connection_multipath::{
     application::{OpenPathWaitError, OpenPaths, TryOpenPathError},
     paths::claim::OpenPathBlocked,
 };
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::Arc;
 
 type Handle =
     ConnectionHandle<ClientChoices, Parts, Rc<RefCell<ConnectionDriver<client::ClientDriver>>>>;
-
-// A task that counts how often it is woken.
-#[derive(Default)]
-struct Woken(AtomicUsize);
-
-impl std::task::Wake for Woken {
-    fn wake(self: Arc<Self>) {
-        self.0.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
-impl Woken {
-    fn take(&self) -> usize {
-        self.0.swap(0, Ordering::SeqCst)
-    }
-}
 
 // The client of a connected pair, shared with its handle, and the server
 // that seals the packets delivered to it on path zero.

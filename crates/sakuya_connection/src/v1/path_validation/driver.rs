@@ -38,10 +38,20 @@ use crate::{
     },
 };
 
-use super::{PathValidation, PathValidationOf, pto_of};
+use super::{PathValidation, PathValidationOf, PathValidationOutcome, pto_of};
 
 #[doc(hidden)]
 pub struct ValidationTimingChanged;
+
+/// A link path's path validation reached a conclusion
+/// (`ValidationOutcomeReached`), told with what it concluded
+/// ([`PathValidationOutcome`]): a response validated the address, or the
+/// address and the path's ability to carry 1200 bytes, or a validation
+/// gave up. It is fired at the link path, once for each conclusion, as the
+/// conclusion is reached, beside
+/// [`PathValidationConcluded`](crate::v1::component_events::PathValidationConcluded);
+/// the rules of connection migration act on the conclusion later.
+pub struct ValidationOutcomeReached;
 
 mod number {
     #[derive(nitori_driver::id::Numbered)]
@@ -54,6 +64,8 @@ mod number {
     pub struct PathValidationConcluded;
     #[derive(nitori_driver::id::Numbered)]
     pub struct ValidationTimingChanged;
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct ValidationOutcomeReached;
 }
 
 impl<I> Numbered for PathValidation<I> {
@@ -84,9 +96,19 @@ impl ReactionPoint for ValidationTimingChanged {
     type Payload<'a> = Option<Duration>;
 }
 
+impl Numbered for ValidationOutcomeReached {
+    type Number = <number::ValidationOutcomeReached as Numbered>::Number;
+}
+impl ReactionPoint for ValidationOutcomeReached {
+    type Payload<'a> = PathValidationOutcome;
+}
+
 type Role<T> = LinkPathRole<InstantOf<T>>;
 enum ValidationNotice<I> {
-    Failed { hold_fallback_at: Option<I> },
+    Failed {
+        hold_fallback_at: Option<I>,
+        outcome: PathValidationOutcome,
+    },
     ChallengeDue,
 }
 
@@ -148,7 +170,10 @@ macro_rules! validation_wake_branches {
                     },
                 );
                 match notice {
-                    Some(ValidationNotice::Failed { hold_fallback_at }) => {
+                    Some(ValidationNotice::Failed {
+                        hold_fallback_at,
+                        outcome,
+                    }) => {
                         let target = hold_fallback_at.and_then(|when| {
                             wake.fallback_target(|list_pat![sides, thresholds, clock]| {
                                 // An abandoned path has no fallback to hold.
@@ -162,6 +187,7 @@ macro_rules! validation_wake_branches {
                             });
                         }
                         wake.validation_concluded(|mut firing| firing.fire(()));
+                        wake.validation_outcome(|mut firing| firing.fire(outcome));
                     }
                     Some(ValidationNotice::ChallengeDue) => {
                         wake.challenge_pending_changed(|mut firing| firing.fire(()));
@@ -196,6 +222,7 @@ validation_wake_branches! {
         Mut<LinkPathRole<InstantOf<T>>>, Fire<LinkPathRoleChanged>,
     ]>>];
     validation_concluded => [Fire<PathValidationConcluded>];
+    validation_outcome => [Fire<ValidationOutcomeReached>];
     challenge_pending_changed => [Fire<PathChallengePendingChanged>];
 }
 
@@ -215,17 +242,21 @@ fn expire_validation<T: Choices<Clock: 'static>>(
     let (failed, challenge) =
         if matches!(role, LinkPathRole::Closing(_) | LinkPathRole::Draining(_)) {
             validation.dropped();
-            (false, false)
+            (None, false)
         } else if validation.deadline().is_some_and(|at| at <= now) {
-            let failed = validation.expired(now);
+            let failed = validation
+                .expired(now)
+                .then(|| validation.latest_outcome())
+                .flatten();
             (failed, validation.is_due())
         } else {
-            (false, false)
+            (None, false)
         };
     update_timer::<T>(validation, table, &waker);
-    if failed {
+    if let Some(outcome) = failed {
         Some(ValidationNotice::Failed {
             hold_fallback_at: (*role == LinkPathRole::Active).then_some(now),
+            outcome,
         })
     } else if challenge {
         Some(ValidationNotice::ChallengeDue)

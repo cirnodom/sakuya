@@ -10,7 +10,8 @@ use crate::{
         },
     },
     application::states::{
-        KeepPathHandleWaker, NotePreparedPath, PathHandleStates, WakePathOpeners,
+        DropPathRecord, KeepPathHandleWaker, NotePreparedPath, NoteSendingStopped,
+        NoteValidationOutcome, PathHandleStates, WakePathOpeners, WakePathTasks,
     },
     dispatch::ReceiveMultipath,
     feedback::{ReturnPathControl, SettleTargetFeedback, TargetFeedbackOf, TargetFeedbackPending},
@@ -57,6 +58,7 @@ use sakuya_connection::{
             RememberedParameterLimits, ResumePartParameters, UseConfiguredParameters,
             WritePartParameters,
         },
+        path_validation::ValidationOutcomeReached,
         send::pending_driver::DriverContents,
     },
 };
@@ -136,7 +138,7 @@ nitori_driver::part! {
                 PeerTransportParametersKnown => NegotiatePaths<T, P, PeerTransportParametersKnown>,
                 HandshakeConfirmed => PrepareConfirmedPaths<T, P, HandshakeConfirmed>,
                 HandshakeConfirmed => WakePathOpeners<HandshakeConfirmed>,
-                CloseReasonWritten => WakePathOpeners<CloseReasonWritten>,
+                CloseReasonWritten => WakePathTasks<CloseReasonWritten>,
                 PathLimitSent => PrepareConfirmedPaths<T, P, PathLimitSent>,
                 PathControlPending => WakeLinkPlanners<T, P, PathControlPending, HandshakeConfirmation>,
                 PathAbandonWritten => SettleWrittenAbandon<T, P>,
@@ -144,6 +146,10 @@ nitori_driver::part! {
             ],
             kind::PathEntry<T, P>: [
                 DestinationConnectionIdsChanged => WakeCarriers<T, P, PathEntryKey<P>>,
+                NodeEnding<kind::PathEntry<T, P>> => DropPathRecord<T, P>,
+            ],
+            kind::SendSide<T, P>: [
+                NodeEnding<kind::SendSide<T, P>> => NoteSendingStopped<T, P>,
             ],
             kind::LocalAbandon<T, P>: [
                 NodeStarted<kind::LocalAbandon<T, P>> => WakeAbandonWriters<T, P>,
@@ -161,6 +167,7 @@ nitori_driver::part! {
             ],
             kind::LinkPath<T, P>: [
                 LinkPathRoleChanged => ActivatePreparedPath<T, P>,
+                ValidationOutcomeReached => NoteValidationOutcome<P>,
             ],
         ];
     }

@@ -69,7 +69,7 @@ pub use crate::v1::{
     keys::{InitialKeyStore, OneRttProtection, timer::OneRttGenerationChanged},
     loss_detection::timer::LossTimeChanged,
     parameters::{LocalParameterResumers, LocalParameterWriters, PartSlots},
-    path_validation::driver::ValidationTimingChanged,
+    path_validation::driver::{ValidationOutcomeReached, ValidationTimingChanged},
     pto::driver::{ProbeTimeoutExpired, ProbeTimeoutInputsChanged},
     recovery::{
         CongestionPartOf, LossStateOf, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf, SentStateOf,

@@ -30,7 +30,7 @@ use crate::{
         },
         link::{LinkClone, LinkFacts},
         path_response::PendingPathResponse,
-        path_validation::{PathValidationOf, ValidationTimingChanged},
+        path_validation::{PathValidationOf, ValidationOutcomeReached, ValidationTimingChanged},
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf, RttOf,
             congestion_driver::{CongestionPeer, SelectedCongestion},
@@ -173,6 +173,7 @@ where
                     Fire<AmplificationCreditChanged>,
                 ]>>,
                 Fire<PathValidationConcluded>,
+                Fire<ValidationOutcomeReached>,
                 Fire<PathChallengePendingChanged>,
             ]>>,
         ],
@@ -217,11 +218,14 @@ impl<T: Choices, P: LogicalPathKeys + 'static, I: Pos> ValidationFrameLoan<'_, T
                 }
                 let (link, steps) = steps.next(|link| link);
                 let here = &P::link_path_identifier(&path, &link) == packet.link_path();
-                let (due, steps) = steps
-                    .skip()
-                    .skip()
-                    .next(|validation| accept_path_echo::<T>(validation, data, here, packet.at()));
-                let Some(due) = due else { return };
+                let (accepted_echo, steps) = steps.skip().skip().next(|validation| {
+                    let due = accept_path_echo::<T>(validation, data, here, packet.at())?;
+                    // An accepted echo concluded just now: its conclusion is the latest.
+                    Some((due, validation.latest_outcome()?))
+                });
+                let Some((due, outcome)) = accepted_echo else {
+                    return;
+                };
                 accepted = true;
                 let (_, steps) = steps.next(|mut firing| firing.fire(None));
                 let (_, steps) = steps.next(|entry| {
@@ -233,6 +237,7 @@ impl<T: Choices, P: LogicalPathKeys + 'static, I: Pos> ValidationFrameLoan<'_, T
                     }
                 });
                 let (_, steps) = steps.next(|mut firing| firing.fire(()));
+                let (_, steps) = steps.next(|mut firing| firing.fire(outcome));
                 if due {
                     steps.next(|mut firing| firing.fire(()));
                 }

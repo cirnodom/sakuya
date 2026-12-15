@@ -1,6 +1,8 @@
 //! What the host does with the paths of a connection through its
 //! connection handle: a client opens additional paths ([`OpenPaths`]) and
-//! is given the handle of each ([`PathHandle`]).
+//! is given the handle of each ([`PathHandle`]); either side waits for a
+//! path's validation ([`AwaitPathValidation`]), abandons a path and waits
+//! until it stopped sending on it ([`AbandonPaths`]).
 //!
 //! The capability is a trait of the multipath part, implemented on the
 //! connection handle; it borrows the connection node through the handle's
@@ -10,7 +12,8 @@
 //!
 //! Only a client opens a path (RFC 10069 §3.1): the capability is
 //! implemented for the connection handle of a client, and a server's has
-//! none.
+//! none. The other capabilities work on any path, by its ID, on the
+//! connection handle of either side, and a path's handle forwards them.
 
 use core::{
     future::{Future, poll_fn},
@@ -51,6 +54,7 @@ use sakuya_connection::{
 use sakuya_link::Link as _;
 use sakuya_stream_v1::connection::ConnectionClosedError;
 use sakuya_wire_multipath::path_id::PathId;
+use sakuya_wire_v1::transport_error::TransportErrorCode;
 use snafu::Snafu;
 
 use crate::{
@@ -64,7 +68,7 @@ use crate::{
 
 pub(crate) mod states;
 
-use states::PathHandleStates;
+use states::{PathHandleStates, PathValidity, PathView};
 
 /// Open additional paths of a connection, as its client (`OpenPaths`).
 ///
@@ -184,10 +188,6 @@ pub enum OpenPathWaitError<C> {
 /// A server opens no path, so it is given none.
 #[derive(Clone, Debug)]
 pub struct PathHandle<H> {
-    #[expect(
-        dead_code,
-        reason = "the path's capabilities that go through the connection come next"
-    )]
     connection: H,
     path: PathId,
 }
@@ -197,6 +197,115 @@ impl<H> PathHandle<H> {
     pub fn id(&self) -> PathId {
         self.path
     }
+}
+
+impl<H: AwaitPathValidation> PathHandle<H> {
+    /// Wait until the path is validated, as
+    /// [`AwaitPathValidation::path_validated`] for the path's ID.
+    pub fn validated(&self) -> H::PathValidated<'_> {
+        self.connection.path_validated(self.path)
+    }
+}
+
+impl<H: AbandonPaths> PathHandle<H> {
+    /// Ask the connection to abandon the path, with the PATH_ABANDON
+    /// error code `error`, as [`AbandonPaths::abandon_path`] for the
+    /// path's ID.
+    pub fn abandon(&self, error: TransportErrorCode) {
+        self.connection.abandon_path(self.path, error);
+    }
+
+    /// Wait until this endpoint stopped sending on the path, as
+    /// [`AbandonPaths::path_sending_stopped`] for the path's ID.
+    pub fn sending_stopped(&self) -> H::PathSendingStopped<'_> {
+        self.connection.path_sending_stopped(self.path)
+    }
+}
+
+/// Wait for the validation of a path of a connection
+/// (`AwaitPathValidation`), on either side.
+///
+/// A path is validated once both its address and its ability to carry
+/// 1200-byte datagrams are (RFC 9000 §8.2.4, §14; RFC 10069 §3.1.2): the
+/// wait reports success only then, and which of the two gave up first
+/// otherwise. A later validation of a validated path, such as one of a
+/// migration, changes nothing. The connection's initial path is validated
+/// by the handshake, and reported validated.
+pub trait AwaitPathValidation: ConnectionCloseCause {
+    /// The future of [`path_validated`](Self::path_validated).
+    type PathValidated<'a>: Future<Output = Result<(), PathValidationError<Self::CloseCause>>> + 'a
+    where
+        Self: 'a;
+
+    /// Wait until the path `path` is validated.
+    ///
+    /// Dropping the future only stops this wait: the validation goes on.
+    ///
+    /// # Errors
+    ///
+    /// [`PathValidationError`] when the path was not validated: its
+    /// validation gave up, it was abandoned before it was validated, or
+    /// the connection has no such path or is closed.
+    fn path_validated(&self, path: PathId) -> Self::PathValidated<'_>;
+}
+
+/// The path waited for was not validated ([`AwaitPathValidation`]); `C`
+/// is this endpoint's reason for closing, which the connection's close
+/// reason carries.
+#[derive(Debug, Clone, PartialEq, Eq, Snafu)]
+#[snafu(module(path_validation_error))]
+pub enum PathValidationError<C> {
+    /// The validation of the path's address gave up (RFC 9000 §8.2.4).
+    #[snafu(display("the path's address was not validated"))]
+    AddressNotValidated,
+    /// The path cannot carry 1200-byte datagrams: its validation, after
+    /// its address, gave up (RFC 9000 §8.2.4, §14; RFC 10069 §3.1).
+    #[snafu(display("the path cannot carry 1200-byte datagrams"))]
+    MinimumUnsupported,
+    /// The path was abandoned, by either side, before it was validated, or
+    /// the connection has no such path.
+    #[snafu(display("the path was abandoned"))]
+    PathAbandoned,
+    /// The connection is closed, or closing.
+    #[snafu(transparent)]
+    ConnectionClosed {
+        /// Why it closed.
+        source: ConnectionClosedError<C>,
+    },
+}
+
+/// Abandon a path of a connection, and wait until this endpoint stopped
+/// sending on it (`AbandonPaths`), on either side.
+///
+/// Abandoning a path and waiting for it to stop are apart: the connection
+/// takes the request and goes on with the abandonment by itself.
+pub trait AbandonPaths: ConnectionCloseCause {
+    /// The future of [`path_sending_stopped`](Self::path_sending_stopped).
+    type PathSendingStopped<'a>: Future<Output = ()> + 'a
+    where
+        Self: 'a;
+
+    /// Ask the connection to abandon the path `path`, with `error` as the
+    /// error code of its PATH_ABANDON frame.
+    ///
+    /// A host that abandons a path at the request of the application gives
+    /// [`APPLICATION_ABANDON_PATH`](sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH);
+    /// [`error`](sakuya_wire_multipath::error) has the other codes of RFC
+    /// 10069 §4.2.1, such as one for an interface observed to be unstable.
+    /// It returns once the connection took the request: it waits neither
+    /// for the peer's answer nor for the path's receive state to be freed.
+    /// This endpoint stops sending on the path once it sent the
+    /// PATH_ABANDON frame; [`path_sending_stopped`](Self::path_sending_stopped)
+    /// waits for that. A path already abandoned, by either side, one the
+    /// connection does not have, and a connection closed or closing, take
+    /// nothing.
+    fn abandon_path(&self, path: PathId, error: TransportErrorCode);
+
+    /// Wait until this endpoint stopped sending on the path `path`: it
+    /// sent its PATH_ABANDON frame, or received the peer's (RFC 10069
+    /// §3.4). It completes at once when the connection has no such path,
+    /// and when the connection is closed or closing.
+    fn path_sending_stopped(&self, path: PathId) -> Self::PathSendingStopped<'_>;
 }
 
 /// What the path capabilities borrow of the connection node to open a
@@ -216,13 +325,34 @@ pub type OpenPathNeeds<T, L> = List![
     Wakes<ConnectionPriority>,
 ];
 
+/// What the path capabilities borrow of the connection node to wait on a
+/// path: what the host's path capabilities keep, and the close reason.
+#[doc(hidden)]
+pub type PathWaitNeeds<T, L> = List![
+    Mut<PathHandleStates>,
+    Ref<CloseReasonRecord<CloseCauseOf<T, L>>>
+];
+
+/// What the path capabilities borrow of the connection node to abandon a
+/// path: the close reason, and the request to abandon it.
+#[doc(hidden)]
+pub type AbandonPathNeeds<T, L> = List![
+    Ref<CloseReasonRecord<CloseCauseOf<T, L>>>,
+    Requests<NodeRequest<kind::Connection<T, L>, kind::Connection<T, L>>>,
+];
+
 /// A composition whose connections the path capabilities work with
 /// (`PathAccess`): the connection handle works with it
 /// ([`ConnectionAccess`]), and its connection node lends what an open
-/// borrows ([`OpenPathNeeds`]). Every composition `composition!` writes
-/// with the multipath part is one.
+/// borrows ([`OpenPathNeeds`]), what a wait on a path borrows
+/// ([`PathWaitNeeds`]), and what an abandonment borrows
+/// ([`AbandonPathNeeds`]). Every composition `composition!` writes with
+/// the multipath part is one.
 pub trait PathAccess<T, L>:
-    ConnectionAccess<T, L> + Lend<kind::Connection<T, L>, OpenPathNeeds<T, L>>
+    ConnectionAccess<T, L>
+    + Lend<kind::Connection<T, L>, OpenPathNeeds<T, L>>
+    + Lend<kind::Connection<T, L>, PathWaitNeeds<T, L>>
+    + Lend<kind::Connection<T, L>, AbandonPathNeeds<T, L>>
 where
     T: Choices<Host: MultipathChoices>,
     L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
@@ -233,7 +363,10 @@ impl<Q, T, L> PathAccess<T, L> for Q
 where
     T: Choices<Host: MultipathChoices>,
     L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
-    Q: ConnectionAccess<T, L> + Lend<kind::Connection<T, L>, OpenPathNeeds<T, L>>,
+    Q: ConnectionAccess<T, L>
+        + Lend<kind::Connection<T, L>, OpenPathNeeds<T, L>>
+        + Lend<kind::Connection<T, L>, PathWaitNeeds<T, L>>
+        + Lend<kind::Connection<T, L>, AbandonPathNeeds<T, L>>,
 {
 }
 
@@ -289,6 +422,134 @@ where
     ) -> Result<PathHandle<Self>, TryOpenPathError<CloseCauseOf<T, L>>> {
         open::<T, L, S, Q>(self, &mut Some(link), None).map(|path| path_handle(self, path))
     }
+}
+
+/// Waiting for the validation of a path on the connection handle of
+/// either side: each poll borrows the connection once.
+impl<T, L, S, Q> AwaitPathValidation for ConnectionHandle<T, L, S>
+where
+    T: Choices<Host: MultipathChoices>,
+    L: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: PathAccess<T, L>,
+{
+    type PathValidated<'a>
+        = impl Future<Output = Result<(), PathValidationError<CloseCauseOf<T, L>>>> + 'a
+    where
+        Self: 'a;
+
+    fn path_validated(&self, path: PathId) -> Self::PathValidated<'_> {
+        poll_fn(move |cx| {
+            poll_path::<T, L, S, Q, _>(
+                self,
+                path,
+                cx.waker(),
+                |record| match record.map(|record| record.validity) {
+                    Some(PathValidity::Pending) => None,
+                    Some(PathValidity::Validated) => Some(Ok(())),
+                    Some(PathValidity::AddressFailed) => {
+                        Some(Err(PathValidationError::AddressNotValidated))
+                    }
+                    Some(PathValidity::MinimumUnsupported) => {
+                        Some(Err(PathValidationError::MinimumUnsupported))
+                    }
+                    Some(PathValidity::Abandoned) | None => {
+                        Some(Err(PathValidationError::PathAbandoned))
+                    }
+                },
+                |source| Err(PathValidationError::ConnectionClosed { source }),
+            )
+        })
+    }
+}
+
+/// Abandoning paths on the connection handle of either side: each call,
+/// and each poll of a wait, borrows the connection once.
+impl<T, L, S, Q> AbandonPaths for ConnectionHandle<T, L, S>
+where
+    T: Choices<Host: MultipathChoices>,
+    L: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: PathAccess<T, L>,
+{
+    type PathSendingStopped<'a>
+        = impl Future<Output = ()> + 'a
+    where
+        Self: 'a;
+
+    fn abandon_path(&self, path: PathId, error: TransportErrorCode) {
+        self.lend_connection::<AbandonPathNeeds<T, L>, (), _>(|loan| {
+            if let ConnectionLoan::Live(list_pat![record, requests]) = loan
+                && record.reason().is_none()
+            {
+                requests.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    ConnectionRequest::AbandonPath { path, error },
+                ));
+            }
+        });
+    }
+
+    fn path_sending_stopped(&self, path: PathId) -> Self::PathSendingStopped<'_> {
+        poll_fn(move |cx| {
+            poll_path::<T, L, S, Q, _>(
+                self,
+                path,
+                cx.waker(),
+                |record| match record {
+                    Some(record) if !record.sending_stopped => None,
+                    _ => Some(()),
+                },
+                |_| (),
+            )
+        })
+    }
+}
+
+/// Poll a wait on the path `path` of `handle`'s connection, in one borrow
+/// of it: what `settled` makes of the path's record (`None` without one),
+/// or of `closed` once the connection is closed or closing. While
+/// `settled` makes nothing of it, `waker` is kept to be woken as the
+/// record changes or is dropped.
+fn poll_path<T, L, S, Q, R>(
+    handle: &ConnectionHandle<T, L, S>,
+    path: PathId,
+    waker: &Waker,
+    settled: impl FnOnce(Option<PathView>) -> Option<R>,
+    closed: impl FnOnce(ConnectionClosedError<CloseCauseOf<T, L>>) -> R,
+) -> Poll<R>
+where
+    T: Choices<Host: MultipathChoices>,
+    L: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: PathAccess<T, L>,
+{
+    handle.lend_connection::<PathWaitNeeds<T, L>, (), _>(|loan| match loan {
+        ConnectionLoan::Live(list_pat![states, record]) => {
+            if let Some(reason) = record.reason() {
+                return Poll::Ready(closed(ConnectionClosedError::new(reason.clone())));
+            }
+            match settled(states.path(path)) {
+                Some(done) => Poll::Ready(done),
+                None => {
+                    states.keep_path_waiter(path, waker);
+                    Poll::Pending
+                }
+            }
+        }
+        ConnectionLoan::Ended(ConnectionEnded { reason, .. }) => {
+            Poll::Ready(closed(ConnectionClosedError::new(reason)))
+        }
+    })
 }
 
 /// The handle of the path `path` of `connection`'s connection.

@@ -584,8 +584,52 @@ fn sent_count() -> usize {
     common::events::sent_details(Role::Client).len()
 }
 
+// A task that counts how often it is woken.
+#[derive(Default)]
+struct Woken(std::sync::atomic::AtomicUsize);
+
+impl std::task::Wake for Woken {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Woken {
+    fn take(&self) -> usize {
+        self.0.swap(0, std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+// A task that polls futures and counts how often it is woken.
+struct Task {
+    woken: std::sync::Arc<Woken>,
+    waker: core::task::Waker,
+}
+
+impl Task {
+    fn new() -> Self {
+        let woken = std::sync::Arc::new(Woken::default());
+        Self {
+            waker: core::task::Waker::from(std::sync::Arc::clone(&woken)),
+            woken,
+        }
+    }
+
+    fn poll<F: Future>(&self, future: core::pin::Pin<&mut F>) -> core::task::Poll<F::Output> {
+        future.poll(&mut core::task::Context::from_waker(&self.waker))
+    }
+
+    // How often it was woken since the last call.
+    fn woken(&self) -> usize {
+        self.woken.take()
+    }
+}
+
 #[path = "abandonment.rs"]
 mod abandonment;
+
+#[path = "early_ids/abandoning.rs"]
+mod abandoning;
 
 #[path = "cross_path.rs"]
 mod cross_path;
@@ -604,3 +648,6 @@ mod opening;
 
 #[path = "early_ids/peer_abandonment.rs"]
 mod peer_abandonment;
+
+#[path = "early_ids/validating.rs"]
+mod validating;
