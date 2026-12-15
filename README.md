@@ -53,6 +53,7 @@ Each package has its own documentation in its `src/lib.rs`; `cargo doc --workspa
 ### Diagnostics and testing
 
 - `crates/sakuya_qlog_v1`: `QlogWriter`, which writes the events of a connection as a qlog JSON-SEQ file; it depends on `sakuya_connection` and `nitori_clock`.
+- `crates/sakuya_connection_id_strategy_checks` provides contract checks for destination connection ID strategies.
 - `crates/sakuya_test_support`: what the tests and test programs of the workspace share (test certificates, a verifier for test roots, measuring counters, a network in memory with impairments); not for production use.
 - `crates/sakuya_v1_test_compositions`: shared trait bounds for reusable generic QUIC version 1 test compositions; not for production use.
 - `crates/sakuya_v1_test_compositions/client`: shared generic QUIC version 1 client driver composition for tests (`sakuya_v1_test_client`), enabled behind its `active` feature; not for production use.
@@ -102,6 +103,10 @@ It checks formatting, the sources of the Git dependencies, the package list of t
 For development against local checkouts of nitori, kasen or SNAFU, an ignored `.cargo/config.toml` may patch their Git sources to local paths under `[patch."https://github.com/opengensokyonet/nitori"]`, `[patch."https://github.com/opengensokyonet/kasen"]` and `[patch."https://github.com/opengensokyonet/snafu"]`. Keep that configuration and the resulting lockfile changes out of commits; the committed lockfile records the public sources.
 
 ### Connection ID and path tests
+
+To check your own destination connection ID strategy, add `sakuya_connection_id_strategy_checks` as a dev-dependency from the same checkout or Git source and revision as `sakuya_connection`. If migrating, remove the `connection_id_strategy_checks` feature from `sakuya_connection` and replace `use sakuya_connection::connection_id::strategy_checks;` with `use sakuya_connection_id_strategy_checks as strategy_checks;`.
+
+The [contract tests](crates/sakuya_connection_id_strategy_checks/tests/contract.rs) show how to run the checks against the built-in strategy. They also use `sakuya_wire_v1` for connection IDs, reset tokens and limits. Run them with `cargo test -p sakuya_connection_id_strategy_checks --test contract`. Selecting only `sakuya_connection` skips these tests.
 
 From the repository root on Linux, run the following checks with UDP loopback available.
 

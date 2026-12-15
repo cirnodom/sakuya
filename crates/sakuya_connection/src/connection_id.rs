@@ -49,9 +49,8 @@
 //! [`StatelessResetTokens`](sakuya_datagram_routing_v1::route::reset::StatelessResetTokens).
 //!
 //! [`SequenceMapDestinationConnectionIdStrategy`](sequence_map::SequenceMapDestinationConnectionIdStrategy)
-//! is the strategy sakuya provides. With the `connection_id_strategy_checks` feature,
-//! `strategy_checks` holds functions that check any strategy against the
-//! contract above.
+//! is the strategy sakuya provides. The `sakuya_connection_id_strategy_checks`
+//! crate checks any strategy against the contract above.
 //!
 //! [RFC 9000 §5.1]: https://www.rfc-editor.org/rfc/rfc9000.html#section-5.1
 //! [RFC 9000 §5.1.1]: https://www.rfc-editor.org/rfc/rfc9000.html#section-5.1.1
@@ -74,8 +73,6 @@ pub mod factory;
 pub mod local;
 pub mod reset_token;
 pub mod sequence_map;
-#[cfg(feature = "connection_id_strategy_checks")]
-pub mod strategy_checks;
 pub mod violation;
 
 /// How connection ID disclosure and retirement frames of a composition are

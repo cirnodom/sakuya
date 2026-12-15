@@ -1,0 +1,16 @@
+[package]
+name = "sakuya_connection_id_strategy_checks"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Contract checks for QUIC destination connection ID strategies"
+
+[dependencies]
+bytes.workspace = true
+nitori_hetero.workspace = true
+sakuya_connection.workspace = true
+sakuya_link.workspace = true
+sakuya_recovery_v1.workspace = true
+sakuya_var_int.workspace = true
+sakuya_wire_v1.workspace = true

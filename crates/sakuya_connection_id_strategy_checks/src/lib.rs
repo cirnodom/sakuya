@@ -18,6 +18,7 @@
 //! their frames as the sending call would, into a packet of their own; they
 //! take a strategy that writes the RETIRE_CONNECTION_ID frames of QUIC
 //! version 1.
+#![warn(missing_docs)]
 
 use sakuya_wire_v1::frame::write::FlightClass;
 use std::{
@@ -41,11 +42,11 @@ use sakuya_recovery_v1::{
 };
 use sakuya_wire_v1::packet_number::PacketNumber;
 
-use super::{
-    DestinationConnectionIdStrategy, NewConnectionId, OfferedConnectionId, ResetTokenRegistrar,
-    datagram::DatagramConnectionId,
-};
-use crate::{
+use sakuya_connection::{
+    connection_id::{
+        DestinationConnectionIdStrategy, NewConnectionId, OfferedConnectionId,
+        datagram::DatagramConnectionId, reset_token::ResetTokenRegistrar,
+    },
     frame_source::FrameSource,
     v1::send::RetireConnectionIdSummary,
     write::{NotLast, OpenPacket, PacketWriting, Supplied},
