@@ -78,7 +78,7 @@ use self::codec::read_datagram_frame;
 use bytes::{Buf, BytesMut};
 use core::ops::RangeInclusive;
 use either::Either;
-use nitori_io::SplitTo;
+use nitori_bytes::SplitTo;
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
 use sakuya_wire::parts::{In, List, List0};
 use sakuya_wire_v1::frame::write::{
@@ -592,7 +592,8 @@ pub mod codec {
     use super::{DatagramFrame, DatagramTypeValue, type_value};
     use bytes::{Buf, BufMut};
     use either::Either;
-    use nitori_io::{SplitTo, error::IncompleteError};
+    use nitori_bytes::SplitTo;
+    use nitori_io::error::IncompleteError;
     use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
     use sakuya_wire::source::{read_payload, read_payload_to_end};
     use sakuya_wire_v1::frame::{NoLength, read_field, type_var_int};

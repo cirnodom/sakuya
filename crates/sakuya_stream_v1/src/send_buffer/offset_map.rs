@@ -13,7 +13,7 @@ use crate::send_options::urgency::{SendUrgency, Urgency};
 use bytes::Buf;
 use core::fmt;
 use core::ops::Range;
-use nitori_io::SplitTo;
+use nitori_bytes::SplitTo;
 use sakuya_var_int::VarInt;
 use smallvec::SmallVec;
 use snafu::{IntoError, ResultExt};

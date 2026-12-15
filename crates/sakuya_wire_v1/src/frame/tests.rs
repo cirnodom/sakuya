@@ -40,7 +40,7 @@ use crate::{
 };
 use bytes::{Buf, Bytes};
 use core::{marker::PhantomData, num::NonZeroUsize};
-use nitori_io::SplitTo;
+use nitori_bytes::SplitTo;
 use sakuya_var_int::{
     VarInt, VarIntField, VarIntWidth,
     codec::{read_var_int, write_var_int_field},

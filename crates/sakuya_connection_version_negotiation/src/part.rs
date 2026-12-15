@@ -4,6 +4,7 @@ use core::{fmt, marker::PhantomData};
 
 use bytes::Buf;
 use futures_util::future::{AbortHandle, AbortRegistration};
+use nitori_bytes::SplitTo;
 use nitori_driver::{
     call::Composition,
     component::{ArgsOf, Build, Component, Part as DriverPart, PartList},
@@ -18,7 +19,7 @@ use nitori_driver::{
     },
     react::Reaction,
 };
-use nitori_io::{SplitTo, error::IncompleteError};
+use nitori_io::error::IncompleteError;
 use sakuya_connection::{
     connection_driver::{PartKeeps, RetainPart},
     connection_id::Rfc9000ConnectionIdFrames,

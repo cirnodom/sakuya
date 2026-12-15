@@ -124,7 +124,8 @@ fn out_of_order_pieces_pin_whole_receive_blocks() {
         let pinned = holding - live();
 
         let tight_bound = touched_pages * (PAGE_SIZE + BITMAP_BYTES_PER_PAGE) + CONTAINER_OVERHEAD;
-        // `ReceivePool` keeps at most 1 current block + 4 retired blocks (5 * 256 KiB);
+        // The receive pool (`RetiringPool`) keeps at most 1 current block + 4
+        // retired blocks (5 * 256 KiB);
         // 64 rounds (> 16 MiB total UDP traffic) must not retain 64 blocks.
         let pool_bound = 6 * BLOCK;
 

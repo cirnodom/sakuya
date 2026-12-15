@@ -201,7 +201,8 @@ use super::{encryption_level::EncryptionLevel, role::Role};
 use bytes::Buf;
 use core::{convert::Infallible, num::NonZeroUsize, ops::RangeInclusive};
 use either::Either;
-use nitori_io::{SplitTo, error::IncompleteError};
+use nitori_bytes::SplitTo;
+use nitori_io::error::IncompleteError;
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth, codec::read_var_int_field};
 use snafu::Snafu;
 

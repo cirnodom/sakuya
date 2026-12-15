@@ -18,6 +18,7 @@ test-util = []
 [dependencies]
 bytes.workspace = true
 futures-util.workspace = true
+nitori_bytes.workspace = true
 nitori_call.workspace = true
 nitori_crypto.workspace = true
 nitori_io.workspace = true

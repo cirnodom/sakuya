@@ -8,6 +8,7 @@ description = "Multipath extension for QUIC (RFC 10069) wire formats: initial_ma
 
 [dependencies]
 bytes.workspace = true
+nitori_bytes.workspace = true
 nitori_io.workspace = true
 sakuya_var_int.workspace = true
 sakuya_wire.workspace = true

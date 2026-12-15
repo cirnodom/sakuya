@@ -62,7 +62,7 @@ pub mod driver_declarations {
 use core::marker::PhantomData;
 
 use bytes::{Buf, Bytes};
-use nitori_io::SplitTo;
+use nitori_bytes::SplitTo;
 use sakuya_connection::{
     protocol::{OnResetStreamErrorOf, Protocol, ProtocolStep, StreamResetsOf, StreamResetsOfParts},
     share::LogicalPathKeys,

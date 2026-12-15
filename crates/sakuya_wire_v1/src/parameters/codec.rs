@@ -14,7 +14,8 @@ use super::{
 };
 use bytes::{Buf, BufMut};
 use core::marker::PhantomData;
-use nitori_io::{SplitTo, error::IncompleteError};
+use nitori_bytes::SplitTo;
+use nitori_io::error::IncompleteError;
 use sakuya_var_int::{VarInt, codec::read_var_int};
 use sakuya_wire::{
     parts::{ErrorSum, PartsError},

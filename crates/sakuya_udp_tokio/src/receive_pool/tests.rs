@@ -1,14 +1,16 @@
 use super::*;
-use nitori_bytes::ReclaimableSlice;
+use nitori_buffer::reclaimable::{ReclaimableBufferPool, block::ReclaimableSlice};
 
 /// Reads `len` bytes, as a receive does: splits them off the room.
 fn read(pool: &mut ReceivePool, len: usize) -> ReclaimableSlice {
-    pool.room().split_to(len)
+    pool.room()
+        .split_to(len)
+        .expect("the room holds more than a receive")
 }
 
 #[test]
 fn a_block_whose_slices_are_gone_is_reused() {
-    let mut pool = ReceivePool::new();
+    let mut pool = new_receive_pool();
     // Each receive takes the most a receive can: the fourth leaves less
     // than a receive's room.
     for _ in 0..4 {
@@ -33,7 +35,7 @@ fn a_block_whose_slices_are_gone_is_reused() {
 
 #[test]
 fn a_block_with_a_slice_left_is_not_reused() {
-    let mut pool = ReceivePool::new();
+    let mut pool = new_receive_pool();
     let kept = read(&mut pool, 1200);
     for _ in 0..4 {
         drop(read(&mut pool, sys::RECEIVE_SIZE));
@@ -55,7 +57,7 @@ fn a_block_with_a_slice_left_is_not_reused() {
 
 #[test]
 fn the_pool_keeps_a_bounded_number_of_used_up_blocks() {
-    let mut pool = ReceivePool::new();
+    let mut pool = new_receive_pool();
     let mut kept = Vec::new();
     for _ in 0..(MAX_RETIRED_BLOCKS + 3) {
         kept.push(read(&mut pool, 1200));
@@ -63,5 +65,12 @@ fn the_pool_keeps_a_bounded_number_of_used_up_blocks() {
             drop(read(&mut pool, sys::RECEIVE_SIZE - 1200));
         }
     }
-    assert!(pool.retired.len() <= MAX_RETIRED_BLOCKS);
+    // Every round fills a block and moves on to another, and each block
+    // is pinned by a slice kept, so none was reclaimed. The pool holds the
+    // current block and the last `MAX_RETIRED_BLOCKS` used-up ones: the
+    // others were let go, though their slices live on.
+    assert_eq!(pool.allocated, MAX_RETIRED_BLOCKS + 3);
+    assert_eq!(pool.reclaimed, 0);
+    assert_eq!(counted::live_blocks(), 1 + MAX_RETIRED_BLOCKS);
+    drop(kept);
 }

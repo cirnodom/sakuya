@@ -12,6 +12,7 @@ qlog = ["dep:sakuya_qlog_v1"]
 [dependencies]
 bytes.workspace = true
 kasen_handshake.workspace = true
+nitori_bytes.workspace = true
 nitori_crypto.workspace = true
 nitori_driver.workspace = true
 nitori_driver_timer.workspace = true

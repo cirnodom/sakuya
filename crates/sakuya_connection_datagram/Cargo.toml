@@ -8,6 +8,7 @@ description = "The DATAGRAM extension of QUIC (RFC 9221) as a part of sakuya's c
 
 [dependencies]
 bytes.workspace = true
+nitori_bytes.workspace = true
 nitori_driver.workspace = true
 nitori_io.workspace = true
 sakuya_connection.workspace = true

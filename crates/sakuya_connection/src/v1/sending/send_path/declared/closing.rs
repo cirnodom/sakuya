@@ -3,7 +3,7 @@
 use crate::protocol::{OneRttKeyOf, ProtocolList, StreamResetsOf, StreamResetsOfParts, VersionOf};
 use nitori_driver::{
     call::Composition,
-    need::{EmptyPos, Members as _},
+    need::{EmptyPos, Members as _, OwnSplit},
 };
 use nitori_hetero::{list_pat, sum::Alternative};
 use sakuya_recovery_v1::factory::LendCongestion;
@@ -97,7 +97,7 @@ with_send_path_pos! {
     fn close_facts<R>(&mut self, run: impl FnOnce(CloseSealFacts<'_, T, P>) -> R) -> Option<R> {
         self.seal_facts(|list_pat![mut links, entries, record, sides, peer, link]| {
             let ids = sides.iter().next().map(|(_, ids)| *ids);
-            let (own, other) = links.split_own();
+            let OwnSplit { own, others: other } = links.split_own();
             let (_, list_pat![packet, role]) = own
                 .iter()
                 .next()

@@ -14,7 +14,7 @@
 use super::{Kind, compare_quinn, compare_s2n, decode_s2n, read_quinn};
 use crate::tally::{self, Comparison};
 use bytes::BytesMut;
-use nitori_io::{SplitTo, SplitToError};
+use nitori_bytes::{SplitTo, SplitToError};
 use quinn_proto::{FixedLengthConnectionIdParser, LongType, PartialDecode, ProtectedHeader};
 use sakuya_wire_v1::connection_id::ConnectionIdLength;
 use sakuya_wire_v1::{

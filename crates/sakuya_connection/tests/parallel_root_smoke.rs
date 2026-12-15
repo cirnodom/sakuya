@@ -13,6 +13,7 @@ use kasen_handshake::{
     schedule::Exporter,
     server::{engine::ServerHandshakeSteps, targets::SelectedTarget},
 };
+use nitori_bytes::SplitTo;
 use nitori_call::{LentAccess, call};
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{
@@ -21,7 +22,6 @@ use nitori_driver::{
     id::Numbered,
 };
 use nitori_hetero::sum::Sum;
-use nitori_io::SplitTo;
 use sakuya_connection::{
     clock::{ConnectionChoices, InstantOf},
     connection_driver::{NativeComposition, PartKeeps, RetainPart},

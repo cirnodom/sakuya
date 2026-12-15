@@ -17,14 +17,18 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
 
-use nitori_bytes::ReclaimableSlice;
+use nitori_buffer::reclaimable::{
+    ReclaimableBuffer, ReclaimableBufferPool, block::ReclaimableSlice,
+};
 use nitori_clock::MonotonicClock;
 use nix::errno::Errno;
 use sakuya_link::{BindingId, EcnCodepoint, LinkId};
 use tokio::{io::Interest, sync::Notify, sync::Semaphore};
 
 use crate::{
-    SocketFailedError, UdpBindingConfig, UdpLink, UdpLocal, receive_pool::ReceivePool, sys,
+    SocketFailedError, UdpBindingConfig, UdpLink, UdpLocal,
+    receive_pool::{ReceivePool, new_receive_pool},
+    sys,
 };
 
 /// How many receives the reader makes before it lets its task do other
@@ -378,7 +382,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
             may_mark_ecn: AtomicBool::new(true),
             reader: Semaphore::new(1),
             buffers: Mutex::new(ReadBuffers {
-                pool: ReceivePool::new(),
+                pool: new_receive_pool(),
                 control: sys::control_space(),
             }),
             demux: Mutex::new(Demux {
@@ -542,9 +546,14 @@ impl<C: MonotonicClock + 'static> Shared<C> {
             let payload = match &mut *charge {
                 Charge::Taken => {
                     // `charge` stays `Taken` for the whole loop, so `offset`
-                    // advances only by what `split_to` removes from `block`.
+                    // advances only by what `split_to` removes from `block`,
+                    // which held at least `sys::RECEIVE_SIZE` bytes before
+                    // the receive, of which it read `received.len`: the
+                    // `seg_len` bytes are within what is left.
                     offset += seg_len;
-                    Some(QueuedPayload::Pooled(block.split_to(seg_len)))
+                    Some(QueuedPayload::Pooled(block.split_to(seg_len).expect(
+                        "the block holds the rest of the datagrams of the receive",
+                    )))
                 }
                 Charge::Unaccepted { datagrams, bytes } => {
                     let segment = &block[offset..offset + seg_len];

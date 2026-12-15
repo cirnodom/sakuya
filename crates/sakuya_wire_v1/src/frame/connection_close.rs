@@ -158,7 +158,8 @@ pub mod codec {
     use super::{CloseErrorCode, ConnectionCloseFrame};
     use crate::frame::read_field;
     use bytes::{Buf, BufMut};
-    use nitori_io::{SplitTo, error::IncompleteError};
+    use nitori_bytes::SplitTo;
+    use nitori_io::error::IncompleteError;
     use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
     use sakuya_wire::source::read_payload;
     use snafu::{ResultExt, Snafu};

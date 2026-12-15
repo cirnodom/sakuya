@@ -31,7 +31,7 @@ use bytes::{Buf, Bytes};
 use kasen_handshake::engine::CryptoLevel;
 
 use crate::protocol::StreamResetsOf;
-use nitori_io::SplitTo;
+use nitori_bytes::SplitTo;
 use sakuya_stream_v1::connection::{
     ApplicationImmediateClose, ImmediateClose, TransportImmediateClose,
 };

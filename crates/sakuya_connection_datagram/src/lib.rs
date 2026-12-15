@@ -94,7 +94,7 @@ use sakuya_wire_v1::frame::write::InFlightClass;
 use std::{collections::VecDeque, sync::Mutex};
 
 use bytes::{Buf, Bytes};
-use nitori_io::SplitTo;
+use nitori_bytes::SplitTo;
 use sakuya_link::record_queue::{BoxedRecordQueue, RecordQueue as _};
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},

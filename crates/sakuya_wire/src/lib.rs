@@ -49,7 +49,7 @@
 //! the `codec` module of its type: readers take a [`bytes::Buf`], writers a
 //! [`bytes::BufMut`]. A source that ends early is an incomplete failure
 //! ([`nitori_io::error::IncompleteError`]). Payload fields are pieces of the
-//! source cut off with [`nitori_io::SplitTo`], so a byte slice yields
+//! source cut off with [`nitori_bytes::SplitTo`], so a byte slice yields
 //! subslices and `Bytes` yields `Bytes` that share its storage. Writers have
 //! no failure: a `Vec` or `BytesMut` grows, and a fixed buffer without room
 //! panics, as `BufMut` does.

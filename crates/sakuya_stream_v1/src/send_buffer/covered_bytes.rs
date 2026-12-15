@@ -3,7 +3,7 @@
 //! from the application's input ([`TakePrefix`]).
 use crate::connection_send_credit::ConnectionCreditReservation;
 use bytes::{Buf, Bytes};
-use nitori_io::{SplitTo, SplitToError};
+use nitori_bytes::{SplitTo, SplitToError};
 use sakuya_var_int::VarInt;
 use snafu::{Snafu, ensure};
 

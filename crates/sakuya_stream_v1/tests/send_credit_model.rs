@@ -2,7 +2,7 @@
 //! commit, release and drop sequences, and reservations dropped on other
 //! threads.
 
-use nitori_io::SplitTo;
+use nitori_bytes::SplitTo;
 use proptest::prelude::*;
 use sakuya_stream_v1::connection_send_credit::{
     AtomicConnectionCreditReservation, AtomicConnectionSendFlowController,

@@ -73,7 +73,7 @@
 use self::codec::read_reset_stream_at_frame;
 use bytes::{Buf, BufMut, BytesMut};
 use core::ops::RangeInclusive;
-use nitori_io::SplitTo;
+use nitori_bytes::SplitTo;
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire::parts::{In, List, List0};
 use sakuya_wire_v1::frame::write::{

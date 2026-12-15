@@ -6,7 +6,7 @@
 //! assumed a field lies within one, would read differently here.
 use bytes::{Buf, Bytes};
 use core::{marker::PhantomData, num::NonZeroUsize, ops::Range};
-use nitori_io::{SplitTo, SplitToError};
+use nitori_bytes::{SplitTo, SplitToError};
 use proptest::prelude::*;
 use sakuya_var_int::{
     VarInt, VarIntField,

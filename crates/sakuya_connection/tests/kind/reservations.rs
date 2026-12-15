@@ -9,7 +9,7 @@ use nitori_driver::{
     driver::{Driver, Edit, HandlerFor, child_key_step},
     export_needs,
     id::Numbered,
-    need::{EachChild, Mut, OwnKey, Pos, Ref, Requests, Under, View},
+    need::{EachChild, Mut, OwnKey, OwnSplit, Pos, Ref, Requests, Under, View},
     part,
     react::{NodeStarted, Reaction},
     request::{HandleRequest, NodeRequest, UndeliveredReason},
@@ -504,7 +504,7 @@ fn a_shared_link_has_one_entry_but_separate_carrier_branches() {
     for (k, sibling, marked) in [(1, 0, 0), (0, 1, 1)] {
         d.run_scoped::<LinkPath, CarrierBranches, _>(&link_path_at(k, &link), |phases| {
             let (carrier, phases) = phases.next(|mut parents| {
-                let (own, other) = parents.split_own();
+                let OwnSplit { own, others: other } = parents.split_own();
                 assert_eq!(own.len(), 1);
                 assert_eq!(other.get(&key(sibling)).unwrap().0, key(sibling));
                 own.get(&key(k)).unwrap().0
@@ -515,11 +515,14 @@ fn a_shared_link_has_one_entry_but_separate_carrier_branches() {
                 assert_eq!(*role, LinkPathRole::Active);
                 assert_eq!(entries.len(), 1);
                 assert_eq!(entries.get(&id).unwrap().0.tag, 0);
-                let (path, _) = paths.split_own();
+                let OwnSplit { own: path, .. } = paths.split_own();
                 assert_eq!(path.len(), 1);
                 assert!(path.get(&carrier).is_some());
 
-                let (mut own, other) = recovery.split_own();
+                let OwnSplit {
+                    mut own,
+                    others: other,
+                } = recovery.split_own();
                 let current = own.get_mut(&list![carrier, id.clone()]).unwrap();
                 assert_eq!(current.marked_outstanding(), 0);
                 current.on_accepted(PacketNumberSpaceKind::ApplicationData, EcnMarking::Ect0);

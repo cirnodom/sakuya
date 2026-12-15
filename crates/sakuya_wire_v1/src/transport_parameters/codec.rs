@@ -22,7 +22,7 @@ use crate::parameters::{
 use crate::{role::Role, transport_parameters::InvalidTransportParametersError};
 use bytes::{Buf, BufMut};
 use core::marker::PhantomData;
-use nitori_io::SplitTo;
+use nitori_bytes::SplitTo;
 use sakuya_wire::parts::List;
 
 /// Failures that [`read_transport_parameters`] can produce, for the list of

@@ -103,7 +103,7 @@
 use crate::{encryption_level::EncryptionLevel, role::Role, transport_error::TransportErrorCode};
 use bytes::Buf;
 use core::{iter::FusedIterator, marker::PhantomData, ops::RangeInclusive};
-use nitori_io::SplitTo;
+use nitori_bytes::SplitTo;
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{
     FullList, FullSum, List0, List7, PartsError, Sum0, for_list_sum_shapes, for_sum_shapes,

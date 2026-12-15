@@ -9,7 +9,7 @@ description = "UDP link bindings and links for sakuya over a tokio runtime"
 [dependencies]
 futures-util.workspace = true
 nix.workspace = true
-nitori_bytes.workspace = true
+nitori_buffer.workspace = true
 rustix.workspace = true
 nitori_clock.workspace = true
 sakuya_link.workspace = true
@@ -17,5 +17,6 @@ snafu.workspace = true
 tokio = { workspace = true, features = ["net", "sync"] }
 
 [dev-dependencies]
+nitori_bytes.workspace = true
 nitori_clock_tokio.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }

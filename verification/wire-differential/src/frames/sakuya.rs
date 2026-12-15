@@ -5,7 +5,7 @@ use super::{Decoded, Frame};
 use bytes::Buf;
 use core::{fmt::Display, marker::PhantomData, num::NonZeroUsize, ops::Range};
 use either::Either;
-use nitori_io::SplitTo;
+use nitori_bytes::SplitTo;
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
 use sakuya_wire::parts::{List, uninject};
 use sakuya_wire_datagram::{self as datagram, DatagramFrame, codec::write_datagram_frame};

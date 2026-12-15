@@ -462,7 +462,8 @@ pub mod codec {
     use crate::frame::{DataEndError, NoLength, read_field};
     use bytes::{Buf, BufMut};
     use either::Either;
-    use nitori_io::{SplitTo, error::IncompleteError};
+    use nitori_bytes::SplitTo;
+    use nitori_io::error::IncompleteError;
     use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
     use sakuya_wire::source::{read_payload, read_payload_to_end};
     use snafu::{ResultExt, Snafu};

@@ -79,7 +79,8 @@ use super::{
 };
 use crate::connection_id::{ConnectionId, ConnectionIdLength, ConnectionIdLengthError};
 use bytes::{Buf, BufMut};
-use nitori_io::{SplitTo, error::IncompleteError};
+use nitori_bytes::SplitTo;
+use nitori_io::error::IncompleteError;
 use sakuya_var_int::{
     VarInt, VarIntField, VarIntWidth,
     codec::{read_var_int_field, write_var_int_field},

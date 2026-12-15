@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use bytes::{Buf, Bytes, BytesMut};
 use kasen_handshake::message::MessageLimits;
+use nitori_bytes::SplitTo;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::Driver, id::Numbered};
-use nitori_io::SplitTo;
 use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::{NativeComposition, PartKeeps, RetainPart},

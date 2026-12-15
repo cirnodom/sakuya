@@ -49,7 +49,7 @@ use crate::{
 };
 use alloc::boxed::Box;
 use core::{iter::FusedIterator, ops::Range};
-use nitori_io::SplitTo;
+use nitori_bytes::SplitTo;
 use sakuya_wire::header::{
     HeaderForm, VersionNegotiation,
     codec::{

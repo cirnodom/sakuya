@@ -58,7 +58,7 @@ impl<F> FrameSetPart for Part<F> {
         match *run {}
     }
 
-    fn read_run<S: bytes::Buf + nitori_io::SplitTo>(
+    fn read_run<S: bytes::Buf + nitori_bytes::SplitTo>(
         _: &mut S,
         type_value: Sum0,
     ) -> Result<Sum0, Sum0> {

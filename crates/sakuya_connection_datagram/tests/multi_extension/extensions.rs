@@ -4,6 +4,7 @@ use core::{fmt, marker::PhantomData};
 use std::collections::VecDeque;
 
 use bytes::{Buf, BufMut, BytesMut};
+use nitori_bytes::SplitTo;
 use nitori_driver::{
     call::Composition,
     capability::{
@@ -19,7 +20,6 @@ use nitori_driver::{
         sum::{Alternative, Sum, Sum0, Sum1},
     },
 };
-use nitori_io::SplitTo;
 use sakuya_connection::{
     clock::InstantOf,
     connection_driver::{PartKeeps, RetainPart},

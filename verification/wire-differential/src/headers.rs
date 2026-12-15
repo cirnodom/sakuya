@@ -8,7 +8,7 @@
 //! disagree with sakuya.
 use crate::tally::{self, Comparison};
 use bytes::{Buf, BytesMut};
-use nitori_io::SplitTo;
+use nitori_bytes::SplitTo;
 use quinn_proto::{
     FixedLengthConnectionIdParser, LongType, PacketDecodeError, PartialDecode, ProtectedHeader,
 };

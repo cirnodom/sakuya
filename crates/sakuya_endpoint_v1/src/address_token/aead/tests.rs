@@ -1,9 +1,9 @@
 use std::{net::SocketAddr, time::Duration};
 
 use bytes::{Buf, BufMut};
+use nitori_bytes::SplitTo;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_hetero::sum::Sum2;
-use nitori_io::SplitTo;
 use sakuya_link::{PeerAddress, PeerAddressCodec, PeerAddressReadError};
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::{connection_id::ConnectionId, header::VERSION};

@@ -18,7 +18,7 @@ use core::{
 };
 
 use bytes::Buf;
-use nitori_io::SplitTo;
+use nitori_bytes::SplitTo;
 use sakuya_connection::{
     protocol::{PacketVersionSpec, Protocol, ProtocolStep},
     share::LogicalPathSpec,

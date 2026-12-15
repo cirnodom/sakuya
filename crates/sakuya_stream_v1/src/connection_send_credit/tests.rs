@@ -1,5 +1,5 @@
 use super::*;
-use nitori_io::{SplitTo, SplitToError};
+use nitori_bytes::{SplitTo, SplitToError};
 
 fn v(value: u32) -> VarInt {
     VarInt::from_u32(value)

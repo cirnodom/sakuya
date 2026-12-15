@@ -38,7 +38,7 @@
 use core::fmt;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::task::Waker;
-use nitori_io::{SplitTo, SplitToError};
+use nitori_bytes::{SplitTo, SplitToError};
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::stream_id::StreamId;
 use snafu::{Snafu, ensure};
@@ -100,7 +100,7 @@ pub trait ConnectionSendFlowController {
 /// other writes at once. Moving the handle, for example into a send buffer
 /// together with the data it covers, is not a cancellation.
 ///
-/// Splitting follows nitori_io's [`SplitTo`], counting the amount in bytes of
+/// Splitting follows nitori_bytes's [`SplitTo`], counting the amount in bytes of
 /// stream data: [`split_to(at)`](SplitTo::split_to) moves `at` of the amount
 /// into a new reservation for the same stream and fails with
 /// [`SplitToError`], changing nothing, if `at`

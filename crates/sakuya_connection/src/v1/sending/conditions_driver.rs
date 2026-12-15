@@ -384,7 +384,7 @@ where
 }
 
 use nitori_driver::{
-    need::KeyedView,
+    need::{KeyedView, OwnSplit},
     nitori_hetero::{List, list, list_pat},
 };
 
@@ -409,11 +409,14 @@ pub fn with_send_recovery<T: Choices, P: LogicalPathKeys, R>(
     mut members: SendRecoveryMembers<'_, '_, T, P>,
     run: impl for<'a> FnOnce(Option<SendRecoveryFields<'a, T, P>>) -> R,
 ) -> R {
-    let (mut own, other) = members.split_own();
+    let OwnSplit {
+        mut own,
+        others: other,
+    } = members.split_own();
     let state = own.iter_mut().next().map(|(_, member)| {
-        let list_pat![current, rtt, pmtu, flight, ecn] = &mut **member;
+        let list_pat![current, rtt, pmtu, flight, ecn] = &mut *member;
         let peers = other.iter().map(|(list_pat![path, link], member)| {
-            let list_pat![part, rtt, _, _, _] = *member;
+            let list_pat![part, rtt, _, _, _] = member;
             CongestionPeer {
                 path: path.clone(),
                 link: link.clone(),

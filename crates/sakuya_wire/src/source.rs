@@ -7,7 +7,8 @@
 //! reading copies no payload. A source that ends before a field is complete
 //! is an [`IncompleteError`]; the bytes that were there stay consumed.
 use bytes::Buf;
-use nitori_io::{SplitTo, error::IncompleteError};
+use nitori_bytes::SplitTo;
+use nitori_io::error::IncompleteError;
 
 /// The failure of a field of `expected` bytes of which `offset` have been
 /// read, when `src` holds fewer than the rest; consumes what is left.

@@ -4,8 +4,8 @@ use core::fmt;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
 use bytes::{Buf, BufMut};
+use nitori_bytes::SplitTo;
 use nitori_hetero::sum::{FullSum, Sum0, Sum1, Sum2, Sum3, Sum4, Sum5, Sum6, Sum7};
-use nitori_io::SplitTo;
 
 /// The address of a link's peer, as a transport that tells its network layer
 /// apart from its own routing.

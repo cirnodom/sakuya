@@ -16,7 +16,7 @@ use crate::{
 };
 use bytes::Buf;
 use core::{marker::PhantomData, num::NonZeroUsize, ops::RangeInclusive};
-use nitori_io::SplitTo;
+use nitori_bytes::SplitTo;
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{List, Sum, Sum0, Sum1, Sum7};
 

@@ -38,7 +38,8 @@ use crate::{
     version::Version,
 };
 use bytes::{Buf, BufMut};
-use nitori_io::{SplitTo, error::IncompleteError};
+use nitori_bytes::SplitTo;
+use nitori_io::error::IncompleteError;
 use snafu::{ResultExt, Snafu};
 
 /// Reads the version-independent fields of the long header at the start of

@@ -16,7 +16,7 @@ use crate::send_options::destination::{
 use crate::send_options::urgency::Urgency;
 use crate::stream_end::{BeyondFinalSizeError, FinalSizeChangeError};
 use bytes::{Buf as _, Bytes};
-use nitori_io::SplitTo;
+use nitori_bytes::SplitTo;
 use sakuya_wire_v1::stream_id::StreamId;
 
 mod selection;

@@ -104,7 +104,8 @@ use super::{
 use crate::frame::type_var_int;
 use crate::{stream_id::Directionality, transport_error::TransportErrorCode};
 use bytes::{Buf, BufMut};
-use nitori_io::{SplitTo, error::IncompleteError};
+use nitori_bytes::SplitTo;
+use nitori_io::error::IncompleteError;
 use sakuya_var_int::VarInt;
 use snafu::{ResultExt, Snafu};
 

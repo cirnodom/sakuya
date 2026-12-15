@@ -17,7 +17,7 @@
 use core::ops::RangeInclusive;
 
 use bytes::Buf;
-use nitori_io::SplitTo;
+use nitori_bytes::SplitTo;
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{In, List, List0};
 use sakuya_wire_v1::frame::set::{FrameSetPart, FrameTypeValues};
