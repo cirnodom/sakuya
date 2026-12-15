@@ -87,20 +87,17 @@ Byte IO, the call mechanism, process-unique identities, cryptographic capabiliti
 
 ## Development
 
-Install [rustup](https://rustup.rs/). The repository pins `nightly-2026-11-25` with rustfmt and Clippy in `rust-toolchain.toml`; run commands from the repository root so rustup selects this toolchain. Nightly language features are required. Packages remain unpublished (`publish = false`).
+Install [rustup](https://rustup.rs/). The repository pins `nightly-2026-11-25` with rustfmt, Clippy and the `x86_64-unknown-none` target in `rust-toolchain.toml`; run commands from the repository root so rustup selects this toolchain. Nightly language features are required. Packages remain unpublished (`publish = false`).
 
 The `nitori_*` packages used by the workspace (`nitori_bytes`, `nitori_buffer`, `nitori_call`, `nitori_clock`, `nitori_clock_tokio`, `nitori_codec`, `nitori_crypto`, `nitori_crypto_aws_lc`, `nitori_crypto_ring`, `nitori_driver`, `nitori_driver_timer`, `nitori_hetero`, `nitori_id`, `nitori_io` and `nitori_sync`) are Git dependencies on [nitori](https://github.com/opengensokyonet/nitori), `kasen_handshake` is a Git dependency on [kasen](https://github.com/opengensokyonet/kasen), and `snafu` is a Git dependency, each pinned to a specific commit in `Cargo.toml`; Cargo fetches them automatically. The workspace takes `nitori_call`, `nitori_codec`, `nitori_hetero`, `nitori_io`, `nitori_sync` and `kasen_handshake` without their default `std` feature, and the packages and tests that use what needs the standard library turn it on. `sakuya_interop`, `sakuya_test_support` and the tests of `sakuya_connection`, `sakuya_connection_datagram`, `sakuya_connection_reset_stream_at` and `sakuya_endpoint_v1` also use `nitori_crypto_aws_lc`, which builds aws-lc-rs from C sources and needs a C compiler and CMake.
 
 From the repository root:
 
 ```sh
-cargo fmt --all --check
-for package in $(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json, sys; print(" ".join(sorted(p["name"] for p in json.load(sys.stdin)["packages"])))'); do cargo clippy --locked -p "$package" --all-targets -- -D warnings; done
-cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-cargo test --locked --workspace --all-targets
-cargo test --locked --workspace --all-targets --all-features
-cargo test --locked --workspace --doc
+scripts/check.sh
 ```
+
+It checks formatting, the sources of the Git dependencies, the package list of the README Layout, Clippy on each package alone and on the whole workspace with all features, the `no_std` build and Clippy of `sakuya_var_int` for `x86_64-unknown-none`, the tests, the doctests, and the documentation with warnings denied. A failed item does not stop the others; the script lists them at the end. Environment variables that Cargo reads, such as `CARGO_NET_OFFLINE`, `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS` and `CARGO_TARGET_DIR`, apply to it.
 
 For development against local checkouts of nitori, kasen or SNAFU, an ignored `.cargo/config.toml` may patch their Git sources to local paths under `[patch."https://github.com/opengensokyonet/nitori"]`, `[patch."https://github.com/opengensokyonet/kasen"]` and `[patch."https://github.com/opengensokyonet/snafu"]`. Keep that configuration and the resulting lockfile changes out of commits; the committed lockfile records the public sources.
 
