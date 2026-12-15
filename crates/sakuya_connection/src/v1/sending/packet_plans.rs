@@ -303,7 +303,9 @@ where
                 &mut $cursor,
                 sources,
                 $check,
-                events,
+                events.map(|events| {
+                    events.for_packet(<$kind as crate::frame_source::PacketKind>::KIND)
+                }),
             )
         }};
     }
@@ -343,7 +345,9 @@ where
                 &mut $cursor,
                 sources,
                 $check,
-                events,
+                events.map(|events| {
+                    events.for_packet(<$kind as crate::frame_source::PacketKind>::KIND)
+                }),
             )
         }};
     }

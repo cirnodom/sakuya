@@ -46,7 +46,7 @@
 //! make, and which link path is active; a client's second call of the
 //! logical path migrates it to its server's preferred address
 //! ([`preferred_address`]), on a link its connector takes
-//! ([`link_connector`]).
+//! ([`socket_link_connector`]).
 
 pub mod ack;
 pub mod address_token;
@@ -86,7 +86,6 @@ pub mod key_update;
 pub mod keys;
 pub mod link;
 pub mod link_ceiling;
-pub mod link_connector;
 pub mod link_end;
 pub mod long_header_claim;
 pub mod loss_detection;
@@ -98,6 +97,7 @@ mod part;
 pub mod path_availability;
 pub mod path_response;
 mod path_send_state;
+pub mod socket_link_connector;
 
 pub mod path_validation;
 pub mod pmtu_probe;
@@ -279,6 +279,9 @@ pub use self::state_choices::{
 /// sending: the endpoint, or a test. What it fixes of the connection's
 /// state is [`StateMakerChoices`].
 pub trait MakerChoices: StateMakerChoices {
+    /// The connector supplied by the maker. Only components that take
+    /// links require it to implement [`socket_link_connector::SocketLinkConnector`].
+    type SocketLinkConnector: 'static;
     /// The datagram receiver of a logical path.
     type Receiver: LogicalPathDatagramReceiver<Self::Link> + 'static;
     /// The weak posting handle for IDs issued on additional paths.
@@ -420,33 +423,32 @@ where
     }
 }
 
-impl<Tls, Tk, Rp, Lc> Side for Client<Tls, Tk, Rp, Lc>
+impl<Tls, Tk, Rp> Side for Client<Tls, Tk, Rp>
 where
     Tls: ClientHandshakeSteps + 'static,
     Tls::AlertError: 'static,
     Tk: AddressTokenSink + 'static,
     Rp: ClientRetryPolicy + 'static,
-    Lc: 'static,
 {
     type Tls = Tls;
     type Advancing = ClientAdvancingKind<Tls>;
-    type Start = ClientOnlyStart<Tk, Rp, Lc>;
-    type Own = ClientOnlyState<Tk, Rp, Lc>;
-    fn handshake_done_waiting(_: &ClientOnlyState<Tk, Rp, Lc>) -> bool {
+    type Start = ClientOnlyStart<Tk, Rp>;
+    type Own = ClientOnlyState<Tk, Rp>;
+    fn handshake_done_waiting(_: &ClientOnlyState<Tk, Rp>) -> bool {
         false
     }
-    fn initial_token(own: &ClientOnlyState<Tk, Rp, Lc>) -> Bytes {
+    fn initial_token(own: &ClientOnlyState<Tk, Rp>) -> Bytes {
         own.initial_token().clone()
     }
     fn on_new_token(
-        own: &mut ClientOnlyState<Tk, Rp, Lc>,
+        own: &mut ClientOnlyState<Tk, Rp>,
         token: Bytes,
         version: sakuya_wire::version::Version,
     ) {
         own.new_token(token, version);
     }
     fn on_retry(
-        own: &mut ClientOnlyState<Tk, Rp, Lc>,
+        own: &mut ClientOnlyState<Tk, Rp>,
         retry: &ReceivedRetry,
         token: Bytes,
     ) -> RetryDecision {
@@ -478,6 +480,8 @@ pub struct ConnectionArgs<
     /// [`ServerOnlyStart`] for a server, a [`ClientOnlyStart`] for a
     /// client.
     pub side: <T::Side as Side>::Start,
+    /// The connector for the socket used by this connection.
+    pub socket_link_connector: T::SocketLinkConnector,
     /// The first flight: the first datagrams, or what reading them before
     /// deciding left.
     pub first_flight: FirstFlight<T, V>,

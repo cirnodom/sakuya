@@ -171,9 +171,13 @@ where
         use_fields: impl for<'a> FnOnce(View<'a, AckPeer<P>, EmptyPos>) -> R,
     ) -> R;
     fn recoveries(&mut self, visit: impl for<'a> FnMut(Self::Recovery<'a>));
-    /// The link of the link path application data is sent on, if there is
-    /// one.
-    fn active_link(&mut self) -> Option<LinkIdOf<T>>;
+    /// Record new acknowledgments on active sending link paths and return
+    /// the first active link for the stream set's congestion window.
+    fn record_new_acks_on_active_link(
+        &mut self,
+        packets: &[DeliveredPacket<T, P>],
+        at: InstantOf<T>,
+    ) -> Option<LinkIdOf<T>>;
     fn report_delivered(
         &mut self,
         packets: Vec<DeliveredPacket<T, P>>,
@@ -291,7 +295,7 @@ where
     };
     let mut deferred = Vec::new();
     let mut ecn_attributed = false;
-    let active = needs.active_link();
+    let active = needs.record_new_acks_on_active_link(&packets.acknowledged, at);
     let mut active_window = None;
     needs.recoveries(|mut recovery| {
         let Some(SettledRecovery {

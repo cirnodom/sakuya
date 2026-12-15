@@ -147,7 +147,6 @@ choices!(
         RejectingEarlyClientEngine,
         common::TestTokenSink,
         v1::retry::ContinueOnRetry,
-        (),
     >,
     common::events::RecordingEvents
 );
@@ -177,7 +176,6 @@ fn client_discards_zero_rtt_keys_on_encrypted_extensions_rejection_before_server
             Bytes::new(),
             common::TestTokenSink,
             v1::retry::ContinueOnRetry,
-            (),
         ),
         AddressValidation::Validated,
         client_capacities(),

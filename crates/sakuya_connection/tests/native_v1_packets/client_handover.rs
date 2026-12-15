@@ -73,7 +73,7 @@ fn a_client_sends_the_initial_packets_it_sealed_before_its_first_handshake_packe
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let (start, inputs) = args::<ClientChoices, Parts>(
         HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
-        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
         FirstFlight::Datagrams(Vec::new()),

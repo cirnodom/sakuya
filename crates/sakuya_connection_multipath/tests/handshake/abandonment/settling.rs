@@ -98,6 +98,47 @@ fn path_ack(links: &TwoLinks, path: PathId) -> Vec<u8> {
     payload
 }
 
+#[test]
+fn a_path_ack_arriving_on_zero_updates_only_the_active_sender_on_one() {
+    use sakuya_connection::{kind::LinkPath, v1::migration::rules::LinkPathMigrationOf};
+
+    let (mut links, _stream) = TwoLinks::path_zero_full();
+    sent_on_path_one(&links);
+    let last_ack = |links: &TwoLinks, path, link: &TestLinkId| {
+        let at = Path::below(
+            path,
+            KeyAddress::child::<LinkPath<ClientChoices, Parts>, _>(link.clone()),
+        );
+        links
+            .client
+            .borrow_mut()
+            .operate(&at, |view| {
+                ViewField::<LinkPathMigrationOf<ClientChoices>>::field(&view).last_new_ack_at()
+            })
+            .unwrap()
+            .unwrap()
+    };
+    let on_zero = last_ack(&links, PathId::ZERO, &links.path_zero);
+    assert_eq!(last_ack(&links, ADDITIONAL_PATH, &links.extra), None);
+    let payload = path_ack(&links, ADDITIONAL_PATH);
+    let received = common::now() + ms(1);
+    advance_to(received);
+    links.deliver(2000, &payload);
+    assert_eq!(
+        last_ack(&links, ADDITIONAL_PATH, &links.extra),
+        Some(received)
+    );
+    assert_eq!(last_ack(&links, PathId::ZERO, &links.path_zero), on_zero);
+
+    advance_to(received + ms(1));
+    links.deliver(2001, &payload);
+    assert_eq!(
+        last_ack(&links, ADDITIONAL_PATH, &links.extra),
+        Some(received)
+    );
+    assert_eq!(last_ack(&links, PathId::ZERO, &links.path_zero), on_zero);
+}
+
 // Poll each millisecond for five seconds, past the three probe timeouts
 // path one's link path settles for, which then has ended. The connection
 // stays open.

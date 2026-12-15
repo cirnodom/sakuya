@@ -10,7 +10,7 @@ pub use declared::{CombinedRetainedFeedback, NoAdditionalFeedback, ReturnLostFra
 pub use declared::{FillProbeDatagrams, ReturnEndingLinkPackets, ReturnTimedPacketLosses};
 
 use nitori_driver::{
-    component::{ArgsOf, Build, Component, PartList},
+    component::{ArgsOf, Build, Component, Part, PartList},
     id::Numbered,
     need::{Pos, View},
     react::ReactionPoint,
@@ -25,13 +25,12 @@ use sakuya_recovery_v1::{
 use sakuya_wire_v1::packet_number::PacketNumber;
 
 use crate::{
-    clock::InstantOf,
+    clock::{ConnectionChoices, InstantOf},
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     kind,
-    part::DriverPart,
     share::LogicalPathKeys,
     v1::{
-        Choices, DriverConnectionArgs, Part,
+        Choices,
         component_events::{PacketsLost, ProbePingsChanged},
         send::PendingProbePings,
         spaces::send_journals_driver::PathSendJournalsOf,
@@ -141,18 +140,16 @@ impl ReactionPoint for ProbePingsChanged {
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LinkPath<T, P>>
-    for PendingProbePings
+impl<T, P, L, O> Build<O, L, kind::LinkPath<T, P>> for PendingProbePings
 where
-    T: Choices,
+    T: ConnectionChoices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P, Layout>:
-        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    O: Part<L>,
 {
     fn build<I: Pos>(
         _: &mut kind::LinkPathBuildStartOf<T, P>,
-        _: &DriverConnectionArgs<T, P>,
+        _: &O::Args,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
     ) -> Self {
@@ -161,14 +158,12 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LinkPath<T, P>>
-    for PendingProbePings
+impl<T, P, L, O> Component<O, L, kind::LinkPath<T, P>> for PendingProbePings
 where
-    T: Choices,
+    T: ConnectionChoices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P, Layout>:
-        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    O: Part<L>,
 {
 }
 

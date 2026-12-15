@@ -157,7 +157,7 @@ fn a_later_link_path_is_a_candidate_over_an_entry_the_side_starts() {
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let (params, args) = args::<ClientChoices, Parts>(
         HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
-        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
         FirstFlight::Datagrams(Vec::new()),

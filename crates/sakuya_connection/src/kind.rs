@@ -32,7 +32,7 @@ use nitori_driver::{
     component::ArgsOf,
     driver::{AddChildError, Edit, HandlerFor, ReplaceChildError},
     id::Numbered,
-    need::{Members, Mut, OwnKey, Pos, Ref, Under, View},
+    need::{Defer, EachChild, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under, View},
     request::{HandleRequest, NodeRequest, UndeliveredReason},
     structure::{AtMostOne, KeyAddress, MoveError, NodeKind, SlotVec},
 };
@@ -45,7 +45,10 @@ use crate::{
     role::LinkPathRole,
     share::{LogicalPathKeys, PathAdmission, PathKey},
     start::{ConnectionStartOf, PartStarts},
-    v1::confirmation::HandshakeConfirmation,
+    v1::{
+        component_events::ProbePingsChanged, confirmation::HandshakeConfirmation,
+        send::PendingProbePings,
+    },
 };
 
 mod initial_path;
@@ -298,6 +301,17 @@ pub enum ConnectionRequest<K, Id, Lk, I> {
     /// local abandonment. A path without a retention is left as it is.
     #[doc(hidden)]
     EndRetainedPath(K),
+    /// Request one PING in a normal 1-RTT packet on the link path active
+    /// when the request is handled. Requests coalesce until the PING is
+    /// sealed. Leaving the active role or abandoning the path cancels it.
+    /// The request grants no probe allowance and loss does not requeue it.
+    ///
+    /// A path with no active link path, already being abandoned or no
+    /// longer sending ignores the request. There is no reply.
+    PingPath {
+        /// The key of the logical path.
+        path: K,
+    },
     /// A component of the connection abandons the path kept under the
     /// key with the error code, as the application asks for (RFC 10069
     /// §4.2.1): build the entry's local abandonment, which sends the
@@ -363,19 +377,52 @@ macro_rules! add_local_abandon {
     };
 }
 
+// Scope by logical path first: the same logical link can carry several paths.
+fn set_path_ping<T, L, P>(
+    edit: &mut Edit<'_, Connection<T, L>, P>,
+    path: &PathKey<L>,
+    pending: bool,
+) where
+    T: ConnectionChoices,
+    L: LogicalPathKeys + PartStarts<T, L> + 'static,
+    P: HandlerFor<Connection<T, L>, Connection<T, L>, ConnectionPriority>,
+{
+    edit.lend(|steps| {
+        steps.skip().skip().next(|mut entries| {
+            entries.with_key(entry_key::<L, _>(path), |mut links| {
+                for (_, nitori_hetero::list_pat![role, pings, notify]) in links.iter_mut() {
+                    if matches!(role, LinkPathRole::Active) {
+                        if pings.set_requested(pending).is_some() {
+                            notify.defer();
+                        }
+                        break;
+                    }
+                }
+            });
+        });
+    });
+}
+
 #[nitori_driver::export_needs(export)]
 impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
     HandleRequest<Self, ConnectionPriority> for Connection<T, L>
 {
     // Look for paths across the connection. The role selects LinkPath
     // members, since LinkEntry also has LinkIdOf<T> as its key type.
-    type Needs = nitori_hetero::List![
-        Mut<LogicalPathAdmissions<L>>,
-        Under<
-            HandshakeConfirmation,
-            nitori_hetero::List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>],
-        >,
-    ];
+    type Needs = SequentialNeeds<
+        nitori_hetero::List![
+            Mut<LogicalPathAdmissions<L>>,
+            Under<
+                HandshakeConfirmation,
+                nitori_hetero::List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>],
+            >,
+            EachChild<HandshakeConfirmation, PathEntryKey<L>,
+                Under<PathEntryKey<L>, nitori_hetero::List![
+                    Ref<LinkPathRole<InstantOf<T>>>, Mut<PendingProbePings>, Defer<ProbePingsChanged>,
+                ]>,
+            >,
+        ],
+    >;
 
     fn handle<P: HandlerFor<Self, Self, ConnectionPriority>>(
         mut edit: Edit<'_, Self, P>,
@@ -383,27 +430,35 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
     ) {
         match request {
             ConnectionRequest::InstallPathEntry(key) => {
-                if edit.lend(|nitori_hetero::list_pat![admissions, _]| {
-                    admissions
-                        .installations
-                        .as_mut()
-                        .is_some_and(|keys| keys.remove(&key))
+                if edit.lend(|steps| {
+                    steps
+                        .next(|admissions| {
+                            admissions
+                                .installations
+                                .as_mut()
+                                .is_some_and(|keys| keys.remove(&key))
+                        })
+                        .0
                 }) {
                     ensure_path_entry(&mut edit, &key);
                 }
             }
             ConnectionRequest::AddLogicalPath(key) => {
-                if !edit.lend(|nitori_hetero::list_pat![admissions, _]| {
-                    let Some(keys) = &mut admissions.installations else {
-                        return false;
-                    };
-                    if !admissions.paths.admit(&key) {
-                        return false;
-                    }
-                    // Preparation may precede the queued installation. The
-                    // entry's build takes the same staged strategy either way.
-                    keys.remove(&key);
-                    true
+                if !edit.lend(|steps| {
+                    steps
+                        .next(|admissions| {
+                            let Some(keys) = &mut admissions.installations else {
+                                return false;
+                            };
+                            if !admissions.paths.admit(&key) {
+                                return false;
+                            }
+                            // Preparation may precede the queued installation. The
+                            // entry's build takes the same staged strategy either way.
+                            keys.remove(&key);
+                            true
+                        })
+                        .0
                 }) {
                     return;
                 }
@@ -430,6 +485,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 edit.end::<PathEntry<T, L>, _>(&key, ());
             }
             ConnectionRequest::EndSendSide(key) => {
+                set_path_ping(&mut edit, &key, false);
                 // An earlier end of the whole entry, or of the send side,
                 // already satisfies the request.
                 let Some(mut entry) = edit.child::<PathEntry<T, L>, _>(&key) else {
@@ -473,6 +529,16 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 entry.end::<LogicalPath<T, L>, _>(&(), ());
                 end_entry_if_empty(&mut edit, &key);
             }
+            ConnectionRequest::PingPath { path } => {
+                let Some(mut entry) = edit.child::<PathEntry<T, L>, _>(&path) else {
+                    return;
+                };
+                if entry.child::<SendSide<T, L>, _>(&()).is_some()
+                    && entry.child::<LocalAbandon<T, L>, _>(&()).is_none()
+                {
+                    set_path_ping(&mut edit, &path, true);
+                }
+            }
             ConnectionRequest::AbandonPath { path, error } => {
                 // Only a path that still sends can start abandoning; a
                 // peer's abandonment ended the send side and answered it.
@@ -483,8 +549,10 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                     return;
                 }
                 add_local_abandon!(entry, T, L, error);
+                set_path_ping(&mut edit, &path, false);
             }
             ConnectionRequest::AnswerAbandon(key) => {
+                set_path_ping(&mut edit, &key, false);
                 let Some(mut entry) = edit.child::<PathEntry<T, L>, _>(&key) else {
                     edit.add::<PathEntry<T, L>, _>(key.clone(), ())
                         .expect("a vacant entry is built once, barring node serial exhaustion");
@@ -521,10 +589,15 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 }
             }
             ConnectionRequest::ReleaseEntryIfUnused(link) => {
-                let in_use = edit.lend(|nitori_hetero::list_pat![_, paths]| {
-                    paths
-                        .iter()
-                        .any(|(_, nitori_hetero::list_pat![key, _])| key == &link)
+                let in_use = edit.lend(|steps| {
+                    steps
+                        .skip()
+                        .next(|paths| {
+                            paths
+                                .iter()
+                                .any(|(_, nitori_hetero::list_pat![key, _])| key == &link)
+                        })
+                        .0
                 });
                 if !in_use {
                     // Several paths on the link can end in one edit. The
@@ -596,7 +669,9 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 ConnectionRequest::AddRetention { .. } => {
                     // Shutdown ended the logical path the retention was for.
                 }
-                ConnectionRequest::AbandonPath { .. } | ConnectionRequest::AnswerAbandon(_) => {
+                ConnectionRequest::PingPath { .. }
+                | ConnectionRequest::AbandonPath { .. }
+                | ConnectionRequest::AnswerAbandon(_) => {
                     // Shutdown ended every path: nothing more is sent.
                 }
                 ConnectionRequest::AddEstablished => {

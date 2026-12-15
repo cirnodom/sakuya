@@ -28,7 +28,7 @@ pub mod receive;
 choices!(
     #[doc = "Connection choices for the shared native client."]
     pub ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
+    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents
 );
 choices!(
@@ -72,7 +72,7 @@ mod client {
 
     sakuya_connection::__v1_native_calls! {
         for [Q, Choices, Protocol, TestClock, TestLinkId];
-        side client [ClientOnlyState<common::TestTokenSink, ContinueOnRetry, ()>];
+        side client [ClientOnlyState<common::TestTokenSink, ContinueOnRetry>];
         extra_parts [ObserveReceive];
 
         scoped {

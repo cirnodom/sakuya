@@ -10,7 +10,10 @@
 //!    PROTOCOL_VIOLATION (RFC 9000 §13.1). It takes the records of the
 //!    acknowledged ranges out of the space's send journals, dropping first
 //!    what is past its retention: a record still sent is newly
-//!    acknowledged, one declared lost is acknowledged late. It moves the
+//!    acknowledged, one declared lost is acknowledged late. The active
+//!    link path keeps the latest arrival time of an acknowledgment of
+//!    any newly acknowledged packet sent on it, even if the acknowledgment
+//!    came back over a different link path. The logical path moves the
 //!    space's largest and smallest acknowledged packet numbers outward. In
 //!    the Application Data space the frame is checked against the 1-RTT
 //!    key generations first, and may confirm the current sending one, as

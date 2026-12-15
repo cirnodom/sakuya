@@ -8,7 +8,7 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_hetero::{List, Sum, sum::Sum1};
 use sakuya_connection::connection_id::local::ConnectionIdIssuer;
 use sakuya_datagram_routing_v1::route::recognizer::{ConnectionIdGenerator, ConnectionIdLengths};
-use sakuya_link::ArrivalFacts;
+use sakuya_link::{ArrivalFacts, LinkBinding};
 use sakuya_wire_v1::{
     connection_id::{ConnectionIdLength, NonEmptyCid, StatelessResetToken},
     header::VERSION,
@@ -143,7 +143,7 @@ fn releasing_bindings_removes_declarations_and_shrinks_capacity() {
 }
 
 #[test]
-fn dropping_stale_declaration_guard_does_not_remove_overwritten_declaration() {
+fn an_old_link_cannot_take_the_replacement_binding_or_unregister_it() {
     let (endpoint, _reflow) = Endpoint::<TestChoices, NoServer, NoClient>::new(EndpointConfig {
         server: (),
         client: (),
@@ -162,32 +162,53 @@ fn dropping_stale_declaration_guard_does_not_remove_overwritten_declaration() {
     })
     .unwrap();
 
-    let id = sakuya_link::BindingId::new();
-    let first_guard = endpoint.domain().declare(
-        id.clone(),
-        BindingDeclarations {
-            transport_validated: false,
-            ..Default::default()
-        },
+    let binding = MemoryBinding::new();
+    let id = binding.id().clone();
+    let (_first, first_driver) = endpoint
+        .add_accepting_binding(binding.clone(), BindingDeclarations::default())
+        .unwrap();
+    let original = endpoint
+        .domain()
+        .shared
+        .with(|state| state.declarations.values().next().unwrap().binding.clone());
+    let shared = match original.as_ref() {
+        Sum1::V0(shared) => shared,
+        Sum1::Next(never) => match *never {},
+    };
+    let (member, _peer) = MemoryLink::new(1, ([127, 0, 0, 1], 443).into(), &id);
+    let link = shared.admit_connected(member).unwrap();
+    assert!(Arc::ptr_eq(
+        &endpoint.domain().binding_for(&link.registration()).unwrap(),
+        &original
+    ));
+
+    let (_second, second_driver) = endpoint
+        .add_accepting_binding(
+            binding,
+            BindingDeclarations {
+                transport_validated: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    assert_eq!(endpoint.domain().declarations_len_and_capacity().0, 2);
+    assert!(Arc::ptr_eq(
+        &endpoint.domain().binding_for(&link.registration()).unwrap(),
+        &original
+    ));
+    assert!(!endpoint.domain().transport_validated(&link.registration()));
+
+    drop(first_driver);
+    assert!(
+        endpoint
+            .domain()
+            .binding_for(&link.registration())
+            .is_none()
     );
-    let second_guard = endpoint.domain().declare(
-        id.clone(),
-        BindingDeclarations {
-            transport_validated: true,
-            ..Default::default()
-        },
-    );
-
     assert_eq!(endpoint.domain().declarations_len_and_capacity().0, 1);
-    assert!(endpoint.domain().transport_validated(&id));
-
-    drop(first_guard);
-    assert_eq!(endpoint.domain().declarations_len_and_capacity().0, 1);
-    assert!(endpoint.domain().transport_validated(&id));
-
-    drop(second_guard);
+    drop(second_driver);
     assert_eq!(endpoint.domain().declarations_len_and_capacity().0, 0);
-    assert!(!endpoint.domain().transport_validated(&id));
 }
 
 // No candidates were allocated for this connection. The routing generator

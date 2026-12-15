@@ -430,7 +430,7 @@ mod locked_client {
 
     choices!(
         pub LockedClientChoices,
-        v1::Client<fixtures::ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
+        v1::Client<fixtures::ClientEngine, common::TestTokenSink, ContinueOnRetry>,
         common::events::RecordingEvents,
         common::ending::IntentEndingSendStrategy<I>,
         LockedStreamSetFamily
@@ -454,7 +454,7 @@ mod locked_client {
             list![
                 args(
                     HsStart::new(fixtures::client_engine(clock, 1), MessageLimits::default()),
-                    ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+                    ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
                     AddressValidation::Validated,
                     fixtures::client_capacities(),
                     Ff::Datagrams(Vec::new()),

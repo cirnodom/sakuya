@@ -72,6 +72,7 @@ impl StateMakerChoices for ServerChoices {
 }
 
 impl v1::MakerChoices for ServerChoices {
+    type SocketLinkConnector = ();
     type Receiver = TestReceiver;
 }
 

@@ -25,7 +25,7 @@ macro_rules! with_datagram {
 
         sakuya_connection::__v1_native_calls! {
             for [Q, Choices, Protocol, TestClock, TestLinkId];
-            side client [ClientOnlyState<common::TestTokenSink, crate::ContinueOnRetry, ()>];
+            side client [ClientOnlyState<common::TestTokenSink, crate::ContinueOnRetry>];
             extensions before []; after [[$($part)+] [sakuya_connection_datagram::Part] [$($writer)+]];
             retained [$($retained)+];
             contributions [];

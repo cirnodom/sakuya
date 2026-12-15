@@ -230,13 +230,13 @@ fn a_sealed_datagram_counts_one_probe_off_in_each_space_it_carries_ack_eliciting
     assert_eq!(pings.second(), Some(SecondProbe::TakesRest));
     // a datagram whose Initial packet CRYPTO made ack-eliciting, without
     // a PING, and a Handshake packet of ACK frames only
-    assert!(pings.sealed([Initial]).is_some());
+    assert!(pings.sealed([Initial], false).is_some());
     assert_eq!((pings.pending(Initial), pings.pending(Handshake)), (1, 2));
     // a space without a probe to send is left as it is
-    assert!(pings.sealed([ApplicationData]).is_none());
-    assert!(pings.sealed([Initial, Handshake]).is_some());
+    assert!(pings.sealed([ApplicationData], false).is_none());
+    assert!(pings.sealed([Initial, Handshake], false).is_some());
     assert_eq!((pings.pending(Initial), pings.pending(Handshake)), (0, 1));
-    assert!(pings.sealed([Initial]).is_none());
+    assert!(pings.sealed([Initial], false).is_none());
     assert_eq!(pings.spaces().collect::<Vec<_>>(), [Handshake]);
     // the next expiry replaces them all
     drop(pings.probe([ApplicationData], ProbeCount::One));
@@ -428,4 +428,85 @@ fn supply_ack_with_writes_frame_and_updates_state() {
         nitori_hetero::sum::get::<AckSummary<Instant>, _, _>(&summaries[0].extract()),
         Some(AckSummary { largest, .. }) if *largest == pn(9)
     ));
+}
+
+#[test]
+fn a_request_waits_for_a_one_rtt_ping_independently_of_timeout_counts() {
+    use PacketNumberSpaceKind::{ApplicationData, Initial};
+
+    let mut pings = PendingProbePings::default();
+    assert!(pings.set_requested(true).is_some());
+    assert!(pings.set_requested(true).is_none());
+    assert_eq!(pings.pending(ApplicationData), 0);
+    let ping = Some(FrameSourceId::ProbePing(ApplicationData));
+    let intents = |pings: &PendingProbePings| {
+        pings
+            .intents()
+            .map(|intent| carried_by_each(SendIntents::inject(intent)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(intents(&pings), [[None, None, None, ping, None, None]]);
+
+    drop(pings.probe([ApplicationData], ProbeCount::One));
+    assert_eq!(intents(&pings), [[None, None, ping, ping, None, None]]);
+    // A packet with other ack-eliciting frames (or a 0-RTT timeout
+    // probe) accounts for the timeout alone.
+    assert!(pings.sealed([ApplicationData], false).is_some());
+    assert_eq!(pings.pending(ApplicationData), 0);
+    assert!(pings.is_pending(ApplicationData));
+    drop(pings.probe([Initial, ApplicationData], ProbeCount::One));
+    assert!(pings.set_requested(false).is_some());
+    assert_eq!(pings.pending(Initial), 1);
+    assert_eq!(pings.pending(ApplicationData), 1);
+    assert!(pings.set_requested(true).is_some());
+    assert!(pings.sealed([ApplicationData], true).is_some());
+    assert_eq!(pings.spaces().collect::<Vec<_>>(), [Initial]);
+}
+
+#[test]
+fn only_a_ping_that_fits_is_reported_and_sealing_answers_the_request() {
+    use crate::{
+        frame_source::driver::{FrameWriteEvent, FrameWriteRecorder, PacketForFrameSource},
+        v1::{
+            aead_usage::AeadUsage,
+            datagram_batch::tests::{Accounts, Batch, one_rtt_keys},
+            packet_writer::FILL_TOKEN,
+        },
+    };
+    use PacketNumberSpaceKind::ApplicationData;
+    use core::num::NonZeroUsize;
+    use sakuya_recovery_v1::send_journals::{DequeSendJournals, SendJournals as _};
+    use sakuya_wire_v1::role::Role;
+
+    let mut pings = PendingProbePings::default();
+    assert!(pings.set_requested(true).is_some());
+    let (sender, _) = one_rtt_keys();
+    let mut journals = DequeSendJournals::<u64, Sum1<FeedbackSummary<Instant>>, ()>::new();
+    let mut usage = AeadUsage::new();
+    let mut accounts = Accounts::new();
+    for room in [0, 1200] {
+        let mut batch = Batch::new(NonZeroUsize::MIN);
+        let mut datagram = accounts.start(&mut batch, Role::Server, 1200, room, false);
+        let packet = datagram
+            .start_one_rtt_packet(
+                journals.start_attempt(()),
+                sender.send().unwrap(),
+                &mut usage,
+                None,
+            )
+            .unwrap();
+        let recorder = FrameWriteRecorder::default();
+        let supplied = PacketForFrameSource::new(packet.open(), &FILL_TOKEN)
+            .recording(Some(recorder.for_packet(PlannedPacketKind::OneRtt)))
+            .supply_reporting(&mut pings, ApplicationData, FrameWriteEvent::OneRttPing);
+        assert!(pings.is_pending(ApplicationData));
+        supplied.conclude(&FILL_TOKEN, false);
+        let ping = recorder.into_events().contains(FrameWriteEvent::OneRttPing);
+        assert_eq!(ping, room != 0);
+        assert_eq!(datagram.finish().is_some(), room != 0);
+        if room != 0 {
+            assert!(pings.sealed([ApplicationData], ping).is_some());
+        }
+        assert_eq!(pings.is_pending(ApplicationData), room == 0);
+    }
 }

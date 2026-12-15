@@ -126,7 +126,7 @@ pub(super) fn handshake(
     let client = Rc::new(RefCell::new(new_client(
         fixtures::args::<ClientChoices, Parts>(
             HandshakeStart::new(client_engine(&clock, 1), limits),
-            ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+            ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
             AddressValidation::Validated,
             client_capacities(),
             FirstFlight::Datagrams(Vec::new()),

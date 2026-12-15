@@ -62,7 +62,7 @@ fn preread_server_args() -> v1::ConnectionArgs<ServerChoices, Parts> {
     let (client_routing, client_receiver) = Routing::new(&[dcid]);
     let client_args = args::<ClientChoices, Parts>(
         HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
-        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
         FirstFlight::Datagrams(Vec::new()),

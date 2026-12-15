@@ -505,6 +505,12 @@ where
         match item {
             Sum6::V0(never) => match never {},
             Sum6::V1(space) => supply_ack::<T, W, Position, Slot<Ack>>(ack, space, packet),
+            Sum6::V2(space) if packet.recording_one_rtt() => packet
+                .supply_reporting::<_, Slot<ProbePing>>(
+                    probe_pings,
+                    space,
+                    FrameWriteEvent::OneRttPing,
+                ),
             Sum6::V2(space) => packet.supply::<_, Slot<ProbePing>>(probe_pings, space),
             Sum6::V3(sequence) => packet.supply_reporting::<_, Slot<RetireConnectionId>>(
                 ids.destination_mut(),

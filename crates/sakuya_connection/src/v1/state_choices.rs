@@ -331,7 +331,7 @@ impl<Tls: 'static, Ti: 'static> StateSide for Server<Tls, Ti> {
     }
 }
 
-impl<Tls: 'static, Tk: 'static, Rp: 'static, Lc: 'static> StateSide for Client<Tls, Tk, Rp, Lc> {
+impl<Tls: 'static, Tk: 'static, Rp: 'static> StateSide for Client<Tls, Tk, Rp> {
     type NewTokens = NoNewTokens;
     type OwnZeroRttKeys<
         B: CryptoBackend + 'static,

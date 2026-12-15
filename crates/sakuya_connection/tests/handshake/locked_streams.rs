@@ -286,3 +286,49 @@ fn dropping_open_bi_detached_future_releases_its_waker_before_limit_grows() {
     });
     assert!(tested, "established layer was reached");
 }
+
+#[test]
+fn switching_back_to_an_active_link_path_does_not_revive_its_ping() {
+    use super::loopback::ClientRoot;
+    use nitori_driver::{driver::ViewField, request::NodeRequest};
+    use sakuya_connection::{kind::ConnectionRequest, v1::send::PendingProbePings};
+    use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind::ApplicationData;
+
+    handshake(Options::default(), |run| {
+        if !run.confirmed() {
+            return false;
+        }
+        let here = KeyAddress::<ClientRoot, ClientRoot>::here();
+        let at = LogicalPath::<ClientChoices, Parts>::below(
+            SoleLogicalPath,
+            KeyAddress::child::<LinkPath<ClientChoices, Parts>, _>(run.client_link.clone()),
+        );
+        let pending = || {
+            run.client
+                .borrow_mut()
+                .operate(&at, |view| {
+                    ViewField::<PendingProbePings>::field(&view).is_pending(ApplicationData)
+                })
+                .unwrap()
+                .unwrap()
+        };
+        run.client
+            .borrow_mut()
+            .operate(&here, |view| {
+                view.requests.push(NodeRequest::new(
+                    here.clone(),
+                    ConnectionRequest::PingPath {
+                        path: SoleLogicalPath,
+                    },
+                ));
+            })
+            .unwrap()
+            .unwrap();
+        assert!(pending());
+        set_role(run, LinkPathRole::Settling(common::now() + ms(60_000)));
+        assert!(!pending());
+        set_role(run, LinkPathRole::Active);
+        assert!(!pending());
+        true
+    });
+}

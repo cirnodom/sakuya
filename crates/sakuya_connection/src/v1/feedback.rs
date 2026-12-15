@@ -79,9 +79,8 @@ pub struct CryptoSummary {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct HandshakeDoneSummary;
 
-/// The summary of the PING of a probe timeout: nothing is done when it is
-/// acknowledged or lost; the probe timeout sends a new probe when it
-/// expires again.
+/// The summary of a timeout or component-requested PING. Acknowledgment
+/// and loss do not schedule another PING.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct ProbePingSummary;
 

@@ -32,6 +32,7 @@ use sakuya_link::{ArrivalFacts, Link, LinkId, OutgoingDatagram, ReceivedDatagram
 use sakuya_wire::parts::PartsError;
 
 use self::sum::{Arrived, LentBytes, LinkSum};
+use crate::domain::{BindingGeneration, BindingRegistration};
 
 /// What the endpoint itself keeps of one link: the member and the count of
 /// its uses, which this does not add to.
@@ -49,6 +50,7 @@ pub struct LinkCore<M: LinkSum> {
 /// its uses.
 struct Shared<Local, Peer> {
     id: LinkId<Local, Peer>,
+    generation: BindingGeneration,
     /// How many uses of the link exist: how many [`EndpointLink`]s.
     uses: AtomicUsize,
     /// Woken when the last use is gone.
@@ -58,12 +60,18 @@ struct Shared<Local, Peer> {
 impl<M: LinkSum> LinkCore<M> {
     /// The core of `member`, a link of one of the bindings injected into
     /// the sum, with no use yet.
+    #[cfg(test)]
     pub(crate) fn from_member(member: M) -> Self {
+        Self::on_binding(member, BindingGeneration::default())
+    }
+
+    pub(crate) fn on_binding(member: M, generation: BindingGeneration) -> Self {
         let id = member.injected_id();
         Self {
             member,
             shared: Arc::new(Shared {
                 id,
+                generation,
                 uses: AtomicUsize::new(0),
                 unused: AtomicWaker::new(),
             }),
@@ -163,6 +171,13 @@ pub struct EndpointLink<M: LinkSum> {
 }
 
 impl<M: LinkSum> EndpointLink<M> {
+    pub(crate) fn registration(&self) -> BindingRegistration {
+        BindingRegistration {
+            id: self.core.id().binding.clone(),
+            generation: self.core.shared.generation,
+        }
+    }
+
     /// How many uses of this link exist, this one included.
     #[cfg(test)]
     pub(crate) fn uses(&self) -> usize {

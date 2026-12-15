@@ -347,13 +347,12 @@ where
     }
 }
 
-impl<Tls, Si, Rp, Lc, VS> VersionNegotiationSide<VS> for connection::Client<Tls, Si, Rp, Lc>
+impl<Tls, Si, Rp, VS> VersionNegotiationSide<VS> for connection::Client<Tls, Si, Rp>
 where
     Self: Side + ClientSideTypes,
     Tls: 'static,
     Si: 'static,
     Rp: 'static,
-    Lc: 'static,
     VS: VersionSuite,
     VS::ClientArgs: Clone,
 {

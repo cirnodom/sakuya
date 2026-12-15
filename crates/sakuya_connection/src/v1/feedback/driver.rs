@@ -496,7 +496,7 @@ fn source_summary<I>(summary: FeedbackSummary<I>) -> SourceSummary<I> {
     match summary {
         Sum6::V0(_) => Ignore, // PADDING
         Sum6::V1(summary) => Ack(summary),
-        Sum6::V2(_) => Ignore, // PTO PING
+        Sum6::V2(_) => Ignore, // timeout or requested PING
         Sum6::V3(summary) => RetireId(summary),
         Sum6::V4(summary) => HandshakeDone(summary),
         Sum6::V5(summary) => Crypto(summary),

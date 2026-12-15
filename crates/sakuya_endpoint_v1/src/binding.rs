@@ -46,6 +46,7 @@ use sakuya_link::{AcceptingLinkBinding, Link, LinkBinding, LinkId, ReceivedDatag
 use self::driving::{AcceptMode, FirstDatagram, LoopEnd, RouteDatagram, StopSignal};
 use self::shared::{Admitted, BindingShared, NewLink};
 use crate::{
+    domain::BindingRegistration,
     link::{EndpointLink, LinkCore, sum::LinkSum},
     synchronization::EndpointSynchronization,
 };
@@ -88,6 +89,9 @@ where
     shared: Arc<BindingShared<B, M, Y>>,
     route: R,
     stop: S,
+    // Only the driver owns the registration. A binding kept by the
+    // domain must not hold a guard that keeps the domain alive.
+    unregister: Option<fn(&S, &BindingRegistration)>,
     /// The accept loop, if it runs, and the receive loops.
     loops: FuturesUnordered<A::Loop>,
 }
@@ -113,8 +117,14 @@ where
             shared,
             route,
             stop,
+            unregister: None,
             loops,
         }
+    }
+
+    pub(crate) fn registered(mut self, unregister: fn(&S, &BindingRegistration)) -> Self {
+        self.unregister = Some(unregister);
+        self
     }
 
     /// Acts on the end of one loop.
@@ -150,7 +160,7 @@ where
         let this = self.get_mut();
         if this.stop.poll_stop(cx).is_ready() {
             this.loops.clear();
-            this.shared.release_all();
+            this.release();
             return Poll::Ready(());
         }
         this.shared.register_driver(cx.waker());
@@ -184,6 +194,21 @@ where
     }
 }
 
+impl<B, M, R, S, A, Y> BindingDriver<B, M, R, S, A, Y>
+where
+    B: LinkBinding,
+    M: LinkSum,
+    A: AcceptMode<B, M, R, Y>,
+    Y: EndpointSynchronization,
+{
+    fn release(&mut self) {
+        self.shared.release_all();
+        if let Some(unregister) = self.unregister.take() {
+            unregister(&self.stop, &self.shared.registration);
+        }
+    }
+}
+
 impl<B, M, R, S, A, Y> Drop for BindingDriver<B, M, R, S, A, Y>
 where
     B: LinkBinding,
@@ -193,7 +218,7 @@ where
 {
     fn drop(&mut self) {
         self.loops.clear();
-        self.shared.release_all();
+        self.release();
     }
 }
 

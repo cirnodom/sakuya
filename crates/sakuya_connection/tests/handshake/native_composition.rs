@@ -8,7 +8,7 @@ macro_rules! native_composition {
     ) => {
         crate::native_composition::native_composition! {
             @compose mod $module for $driver, $choices, $protocol;
-            side client [ClientOnlyState<common::TestTokenSink, ContinueOnRetry, ()>];
+            side client [ClientOnlyState<common::TestTokenSink, ContinueOnRetry>];
             $($rest)*
         }
     };

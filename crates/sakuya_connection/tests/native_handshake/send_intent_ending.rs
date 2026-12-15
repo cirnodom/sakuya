@@ -66,7 +66,7 @@ use sakuya_wire_v1::{
 handshake_args!();
 choices!(
     pub ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
+    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents,
     common::ending::IntentEndingSendStrategy<I>,
     LockedStreamSetFamily
@@ -115,7 +115,7 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let (start, client_args) = args::<ClientChoices, Parts>(
         HandshakeStart::new(client_engine(&clock, 1), limits),
-        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
         FirstFlight::Datagrams(Vec::new()),

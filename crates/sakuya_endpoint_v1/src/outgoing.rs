@@ -40,9 +40,9 @@ use crate::{
     domain::Domain,
     endpoint::{EndpointClosedError, receive_area_capacity},
     handshake::ClientHandshakeConfig,
-    link_connector::EndpointLinkConnector,
     part::{ConnectionPartsOf, CoreFacts, EndpointRootConfig},
     role::ConnectingClientRole,
+    socket_link_connector::EndpointSocketLinkConnector,
     zero_length::{ZeroLengthLocalCidInUseError, ZeroLengthLocals as _},
 };
 
@@ -57,7 +57,7 @@ pub struct Outgoing<E: EndpointChoices, C: ConnectingClientRole<E>> {
     config: C::Config,
     /// The binding the link is of, on which the connection takes the links
     /// it migrates to.
-    binding: SharedBindingOf<E>,
+    binding: Arc<SharedBindingOf<E>>,
     link: LinkOf<E>,
     server_name: <C::Handshake as ClientHandshakeConfig>::ServerName,
     zero_length: Option<ZeroLengthOccupancyOf<E>>,
@@ -68,7 +68,7 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
     pub(crate) fn new(
         domain: Arc<Domain<E>>,
         config: C::Config,
-        binding: SharedBindingOf<E>,
+        binding: Arc<SharedBindingOf<E>>,
         link: LinkOf<E>,
         server_name: <C::Handshake as ClientHandshakeConfig>::ServerName,
     ) -> Self {
@@ -241,11 +241,10 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
         let core = CoreFacts {
             crypto: domain.crypto.clone(),
             handshake,
-            side: ClientOnlyStart::new(
-                token,
-                sink,
-                config.retry_policy.clone(),
-                EndpointLinkConnector::new(binding, domain.closed_flag()),
+            side: ClientOnlyStart::new(token, sink, config.retry_policy.clone()),
+            socket_link_connector: EndpointSocketLinkConnector::new(
+                Some(binding),
+                domain.closed_flag(),
             ),
             client_dcid,
             original_destination_connection_id: None,

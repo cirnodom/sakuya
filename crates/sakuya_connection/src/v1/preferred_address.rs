@@ -8,7 +8,7 @@
 //! it asks the migration policy which address to go to
 //! ([`choose_preferred_address`](super::migration::MigrationPolicy::choose_preferred_address)),
 //! and takes a link to it with the client's
-//! [`LinkConnector`](super::link_connector::LinkConnector), beside the link
+//! [`SocketLinkConnector`](super::socket_link_connector::SocketLinkConnector), beside the link
 //! of the active link path, awaiting it in the call:
 //!
 //! - With the link, it asks for a `Candidate` link path over it, unless the

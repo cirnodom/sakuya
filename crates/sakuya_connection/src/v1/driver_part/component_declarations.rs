@@ -81,6 +81,9 @@ pub use crate::v1::{
 #[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::handshake_done::driver)]
 pub use crate::v1::handshake_done::{ClientOnlyState, HandshakeDoneSource};
 
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::socket_link_connector::driver)]
+pub use crate::v1::socket_link_connector::ConnectionSocketLinkConnector;
+
 #[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::idle::driver)]
 pub use crate::v1::idle::IdleTimeout;
 

@@ -261,7 +261,7 @@ pub struct ManualPathCalls;
 
 // The calls are named once and reused by each formal layout's part declaration.
 macro_rules! with_declared_v1_calls {
-    ($declare:ident [$mode:ty] $(handshake $handshake:ident)? $(paths [$receiver:ident, $sender:ident])?) => {
+    ($declare:ident [$mode:ty] $(handshake $handshake:ident)? $(paths [$receiver:ident, $sender:ident $(, $migration:ident)?])?) => {
         $declare! {
             mode [$mode];
             calls [
@@ -269,7 +269,7 @@ macro_rules! with_declared_v1_calls {
                 $(
                     kind::LogicalPath<T, P>: [
                         ReceiveLogicalPathWithNeeds<T, P, BasePartIndex, BasePartIndex, $receiver>,
-                        PreferredAddressMigrationWithNeeds<T, P, Own>,
+                        $( $migration<T, P>, )?
                     ],
                     kind::LinkPath<T, P>: [
                         SendLinkPathWithNeeds<T, P, SentStateOf<T, P>, BasePartIndex, $sender>
@@ -396,6 +396,7 @@ nitori_driver::part! { pub
             One<CryptoReceiver<CryptoReceiveBufferOf<T>>>,
             One<CryptoSender<CryptoSendBufferOf<T>>>,
             One<InitialPathReceiver<<T as MakerChoices>::Receiver>>,
+            One<ConnectionSocketLinkConnector<<T as MakerChoices>::SocketLinkConnector>>,
             One<FirstFlightStart<T, VersionOf<P>>>,
             One<LogicalPathReceivingLimits>,
             One<FirstLinkStart>,
@@ -569,7 +570,19 @@ nitori_driver::part! { pub
     };
 }
 
-with_declared_v1_calls!(declare_v1_part [()] handshake H paths [R, S]);
+with_declared_v1_calls!(declare_v1_part [()] handshake H paths [R, S, PreferredAddressMigrationWithNeeds]);
+
+/// Servers receive and send on each path without initiating preferred address migration.
+#[doc(hidden)]
+pub mod server_calls {
+    use super::*;
+
+    pub use super::DriverPart;
+
+    pub struct ServerCalls;
+
+    with_declared_v1_calls!(declare_v1_part [ServerCalls] handshake H paths [R, S]);
+}
 
 /// The v1 part with a root handshake and a fixture-controlled path schedule.
 #[doc(hidden)]

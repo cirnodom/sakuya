@@ -1,7 +1,7 @@
-//! What a client connection of the endpoint takes its own links with: the
-//! endpoint's [`LinkConnector`].
+//! What a connection of the endpoint takes its own links with: the
+//! endpoint's [`SocketLinkConnector`].
 //!
-//! Each client connection's [`EndpointLinkConnector`] keeps the binding the
+//! Each connection's [`EndpointSocketLinkConnector`] keeps the binding the
 //! connection was started on, as one of the types the endpoint's choices
 //! list ([`EndpointChoices::Bindings`]): nothing is erased, so whether the
 //! connector, its errors and the taking of a link are `Send` is checked
@@ -25,7 +25,7 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use sakuya_connection::v1::link_connector::LinkConnector;
+use sakuya_connection::v1::socket_link_connector::SocketLinkConnector;
 use sakuya_link::Link as _;
 use sakuya_wire::parts::ErrorSum;
 
@@ -35,69 +35,71 @@ use crate::{
     endpoint::EndpointClosedError,
 };
 
-/// Why an [`EndpointLinkConnector`] of an endpoint of the choices `E` took
+/// Why an [`EndpointSocketLinkConnector`] of an endpoint of the choices `E` took
 /// no link.
-pub type EndpointLinkConnectErrorOf<E> = EndpointLinkConnectError<
+pub type EndpointSocketLinkConnectErrorOf<E> = EndpointSocketLinkConnectError<
     <SharedBindingOf<E> as ConnectingBindingSum<<E as EndpointChoices>::Links>>::ConnectError,
 >;
 
-/// The link connector of a client connection of an endpoint of the choices
+/// The link connector of a connection of an endpoint of the choices
 /// `E`: it connects the binding the connection was started on, when that
 /// binding corresponds strictly to the local end of the link it is given,
 /// as the [module documentation](self) says.
-pub struct EndpointLinkConnector<E: EndpointChoices> {
-    /// The binding the connection was started on.
-    binding: SharedBindingOf<E>,
+pub struct EndpointSocketLinkConnector<E: EndpointChoices> {
+    /// The original binding, absent if its driver ended before the
+    /// incoming connection was published.
+    binding: Option<Arc<SharedBindingOf<E>>>,
     /// Whether the endpoint has been closed.
     closed: Arc<AtomicBool>,
 }
 
-impl<E: EndpointChoices> EndpointLinkConnector<E> {
-    pub(crate) fn new(binding: SharedBindingOf<E>, closed: Arc<AtomicBool>) -> Self {
+impl<E: EndpointChoices> EndpointSocketLinkConnector<E> {
+    pub(crate) fn new(binding: Option<Arc<SharedBindingOf<E>>>, closed: Arc<AtomicBool>) -> Self {
         Self { binding, closed }
     }
 }
 
-impl<E: EndpointChoices> fmt::Debug for EndpointLinkConnector<E> {
+impl<E: EndpointChoices> fmt::Debug for EndpointSocketLinkConnector<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EndpointLinkConnector")
+        f.debug_struct("EndpointSocketLinkConnector")
             .field("closed", &self.closed.load(Ordering::Acquire))
             .finish_non_exhaustive()
     }
 }
 
-impl<E> LinkConnector<LinkOf<E>> for EndpointLinkConnector<E>
+impl<E> SocketLinkConnector<LinkOf<E>> for EndpointSocketLinkConnector<E>
 where
     E: EndpointChoices,
     SharedBindingOf<E>: ConnectingBindingSum<E::Links>,
 {
-    type Error = EndpointLinkConnectErrorOf<E>;
-    type Connect = impl Future<Output = Result<LinkOf<E>, EndpointLinkConnectErrorOf<E>>>;
+    type Error = EndpointSocketLinkConnectErrorOf<E>;
+    type Connect = impl Future<Output = Result<LinkOf<E>, EndpointSocketLinkConnectErrorOf<E>>>;
 
-    /// Fails at once once the endpoint has been closed, when the binding
+    /// Fails immediately when the endpoint is closed, the driver ended, the binding
     /// does not correspond strictly to the local end of `beside`, and when
     /// `peer` is no remote of the binding; then as the binding's connect
     /// does.
     fn connect_beside(&self, beside: &LinkOf<E>, peer: SocketAddr) -> Self::Connect {
-        let connect = (!self.closed.load(Ordering::Acquire))
-            .then(|| self.binding.connect_beside(&beside.id().local, peer));
-        async move {
-            match connect {
-                Some(connect) => connect.await,
-                None => Err(EndpointLinkConnectError::EndpointClosed(
-                    EndpointClosedError,
-                )),
-            }
-        }
+        let connect = if self.closed.load(Ordering::Acquire) {
+            Err(EndpointSocketLinkConnectError::EndpointClosed(
+                EndpointClosedError,
+            ))
+        } else {
+            self.binding
+                .as_ref()
+                .ok_or(EndpointSocketLinkConnectError::NoBinding)
+                .map(|binding| binding.connect_beside(&beside.id().local, peer))
+        };
+        async move { connect?.await }
     }
 }
 
-/// An [`EndpointLinkConnector`] took no link; `Es` is the sum of the
+/// An [`EndpointSocketLinkConnector`] took no link; `Es` is the sum of the
 /// reasons of the endpoint's bindings, one member for each binding type.
 #[derive(Debug)]
-pub enum EndpointLinkConnectError<Es> {
-    /// The binding of the connection does not correspond strictly to the
-    /// local end of the link the new one was to be beside.
+pub enum EndpointSocketLinkConnectError<Es> {
+    /// The original binding is unavailable or does not correspond strictly
+    /// to the local end of the link the new one was to be beside.
     NoBinding,
     /// The peer's address is no remote the binding connects to.
     UnaddressablePeer,
@@ -108,19 +110,19 @@ pub enum EndpointLinkConnectError<Es> {
     Binding(Es),
 }
 
-impl<Es> EndpointLinkConnectError<Es> {
+impl<Es> EndpointSocketLinkConnectError<Es> {
     /// The same failure, with the binding's reason put into another sum.
-    fn map_binding<Fs>(self, map: impl FnOnce(Es) -> Fs) -> EndpointLinkConnectError<Fs> {
+    fn map_binding<Fs>(self, map: impl FnOnce(Es) -> Fs) -> EndpointSocketLinkConnectError<Fs> {
         match self {
-            Self::NoBinding => EndpointLinkConnectError::NoBinding,
-            Self::UnaddressablePeer => EndpointLinkConnectError::UnaddressablePeer,
-            Self::EndpointClosed(source) => EndpointLinkConnectError::EndpointClosed(source),
-            Self::Binding(reason) => EndpointLinkConnectError::Binding(map(reason)),
+            Self::NoBinding => EndpointSocketLinkConnectError::NoBinding,
+            Self::UnaddressablePeer => EndpointSocketLinkConnectError::UnaddressablePeer,
+            Self::EndpointClosed(source) => EndpointSocketLinkConnectError::EndpointClosed(source),
+            Self::Binding(reason) => EndpointSocketLinkConnectError::Binding(map(reason)),
         }
     }
 }
 
-impl<Es: DisplaySum> fmt::Display for EndpointLinkConnectError<Es> {
+impl<Es: DisplaySum> fmt::Display for EndpointSocketLinkConnectError<Es> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoBinding => f.write_str("no binding has the local end of the link"),
@@ -131,7 +133,7 @@ impl<Es: DisplaySum> fmt::Display for EndpointLinkConnectError<Es> {
     }
 }
 
-impl<Es: DisplaySum + ErrorSum + fmt::Debug> Error for EndpointLinkConnectError<Es> {
+impl<Es: DisplaySum + ErrorSum + fmt::Debug> Error for EndpointSocketLinkConnectError<Es> {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::NoBinding | Self::UnaddressablePeer => None,
@@ -150,7 +152,7 @@ pub(crate) mod sum {
     use nitori_hetero::sum::{FullSum, Sum0, for_sum_shapes};
     use sakuya_link::ConnectingLinkBinding;
 
-    use super::{EndpointClosedError, EndpointLinkConnectError};
+    use super::{EndpointClosedError, EndpointSocketLinkConnectError};
     use crate::{
         binding::shared::BindingShared,
         link::{EndpointLink, sum::LinkSum},
@@ -164,7 +166,7 @@ pub(crate) mod sum {
         type ConnectError: DisplaySum;
         /// The taking of one link, under way.
         type Connect: Future<
-            Output = Result<EndpointLink<M>, EndpointLinkConnectError<Self::ConnectError>>,
+            Output = Result<EndpointLink<M>, EndpointSocketLinkConnectError<Self::ConnectError>>,
         >;
 
         /// The taking of a link from `local` to `peer` on the member's
@@ -177,7 +179,7 @@ pub(crate) mod sum {
     impl<M: LinkSum> ConnectingBindingSum<M> for Sum0 {
         type ConnectError = Sum0;
         type Connect =
-            core::future::Pending<Result<EndpointLink<M>, EndpointLinkConnectError<Sum0>>>;
+            core::future::Pending<Result<EndpointLink<M>, EndpointSocketLinkConnectError<Sum0>>>;
 
         fn connect_beside(&self, _: &M::Local, _: SocketAddr) -> Self::Connect {
             match *self {}
@@ -198,7 +200,7 @@ pub(crate) mod sum {
             {
                 type ConnectError = $krate::sum::$segment<$($binding::ConnectError,)+ $rest::ConnectError>;
                 type Connect = impl Future<
-                    Output = Result<EndpointLink<M>, EndpointLinkConnectError<Self::ConnectError>>,
+                    Output = Result<EndpointLink<M>, EndpointSocketLinkConnectError<Self::ConnectError>>,
                 >;
 
                 fn connect_beside(&self, local: &M::Local, peer: SocketAddr) -> Self::Connect {
@@ -245,8 +247,9 @@ pub(crate) mod sum {
         shared: &Arc<BindingShared<B, M, Y>>,
         local: &M::Local,
         peer: SocketAddr,
-    ) -> impl Future<Output = Result<EndpointLink<M>, EndpointLinkConnectError<B::ConnectError>>>
-    + use<B, M, Y>
+    ) -> impl Future<
+        Output = Result<EndpointLink<M>, EndpointSocketLinkConnectError<B::ConnectError>>,
+    > + use<B, M, Y>
     where
         M: LinkSum,
         Y: EndpointSynchronization,
@@ -254,23 +257,28 @@ pub(crate) mod sum {
         B::Remote: TryFrom<SocketAddr>,
     {
         let remote = if shared.local() == local {
-            B::Remote::try_from(peer).map_err(|_| EndpointLinkConnectError::UnaddressablePeer)
+            B::Remote::try_from(peer).map_err(|_| EndpointSocketLinkConnectError::UnaddressablePeer)
         } else {
-            Err(EndpointLinkConnectError::NoBinding)
+            Err(EndpointSocketLinkConnectError::NoBinding)
         };
         let shared = Arc::clone(shared);
         async move {
+            // The driver can be dropped after the incoming connection
+            // captured its binding or before this future is first polled.
+            if shared.ended() {
+                return Err(EndpointSocketLinkConnectError::NoBinding);
+            }
             let remote = remote?;
             let member = shared
                 .binding()
                 .connect(remote)
                 .await
-                .map_err(EndpointLinkConnectError::Binding)?;
+                .map_err(EndpointSocketLinkConnectError::Binding)?;
             // The binding's driver ends once the endpoint was closed and
             // nothing is registered, which can be while the binding connected.
             shared
                 .admit_connected(member)
-                .map_err(|_| EndpointLinkConnectError::EndpointClosed(EndpointClosedError))
+                .map_err(|_| EndpointSocketLinkConnectError::EndpointClosed(EndpointClosedError))
         }
     }
 

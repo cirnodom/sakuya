@@ -179,7 +179,7 @@ pub(super) fn make_client(
     let clock = tls_clock();
     let args = fixtures::args::<ClientChoices, Parts>(
         HandshakeStart::new(client_engine(&clock, seed), MessageLimits::default()),
-        ClientOnlyStart::new(token, common::TestTokenSink, ContinueOnRetry, ()),
+        ClientOnlyStart::new(token, common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
         FirstFlight::Datagrams(Vec::new()),

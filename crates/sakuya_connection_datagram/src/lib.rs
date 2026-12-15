@@ -277,9 +277,9 @@ pub trait DatagramSide {
 }
 
 /// A client reads the bytes.
-impl<Tls, Tk, Rp, Lc> DatagramSide for Client<Tls, Tk, Rp, Lc>
+impl<Tls, Tk, Rp> DatagramSide for Client<Tls, Tk, Rp>
 where
-    Client<Tls, Tk, Rp, Lc>: Side,
+    Client<Tls, Tk, Rp>: Side,
 {
     type Received = Bytes;
 

@@ -35,10 +35,10 @@ use crate::{
     handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
     incoming::IncomingShared,
     issuer::EndpointConnectionIdIssuer,
-    link_connector::EndpointLinkConnector,
     part::{ConnectionPartsOf, EndpointMarkers, EndpointRootConfig, PartConfigs},
     reflow::{NoServerReflow, ReflowQueues, ReflowSteps, ServerReflow},
     retry::StatelessRetryPolicy,
+    socket_link_connector::EndpointSocketLinkConnector,
 };
 
 /// What keeps the role traits to the role types of this crate: their hidden
@@ -218,17 +218,15 @@ pub type AcceptingServerSide<E, H, Ti> = v1::Server<
     DatedNewTokenIssuer<Ti, Arc<<E as EndpointChoices>::WallClock>>,
 >;
 
-/// The side of the connections of a client role of an endpoint of the
-/// choices `E` whose handshakes `H` starts, with the store `St` of address
+/// The side of the connections of a client role whose
+/// handshakes `H` starts, with the store `St` of address
 /// validation tokens and the Retry policy `Rp`: each connection puts the
 /// tokens its server gives into the store, under the server name it was
-/// made for, and takes the links it migrates to on the endpoint's bindings
-/// ([`EndpointLinkConnector`]).
-pub type ConnectingClientSide<E, H, St, Rp> = v1::Client<
+/// made for.
+pub type ConnectingClientSide<H, St, Rp> = v1::Client<
     <H as ClientHandshakeConfig>::Start,
     KeyedAddressTokenSink<St, <H as ClientHandshakeConfig>::ServerName>,
     Rp,
-    EndpointLinkConnector<E>,
 >;
 
 /// The role of an endpoint that is a client: it starts connections.
@@ -248,7 +246,7 @@ pub trait ConnectingClientRole<E: EndpointChoices>:
     /// [`ClientConnectionChoices`] of the host's choices.
     type Choices: EndpointConnectionChoices<
             E,
-            Side = ConnectingClientSide<E, Self::Handshake, Self::AddressTokens, Self::RetryPolicy>,
+            Side = ConnectingClientSide<Self::Handshake, Self::AddressTokens, Self::RetryPolicy>,
         >;
     /// The list of parts of the endpoint the role makes its connections
     /// with; they are connections of the list it stands for
@@ -279,6 +277,7 @@ pub trait EndpointConnectionChoices<E: EndpointChoices>:
         Link = LinkOf<E>,
         Crypto = E::Crypto,
         Receiver = ConnectionDatagramReceiver<E>,
+        SocketLinkConnector = EndpointSocketLinkConnector<E>,
         ResetTokenRegistry = ResetTokensOf<E>,
         ConnectionIdIssuer = EndpointConnectionIdIssuer<E>,
     >
@@ -291,6 +290,7 @@ impl<E: EndpointChoices, T> EndpointConnectionChoices<E> for T where
             Link = LinkOf<E>,
             Crypto = E::Crypto,
             Receiver = ConnectionDatagramReceiver<E>,
+            SocketLinkConnector = EndpointSocketLinkConnector<E>,
             ResetTokenRegistry = ResetTokensOf<E>,
             ConnectionIdIssuer = EndpointConnectionIdIssuer<E>,
         >
@@ -397,6 +397,7 @@ where
     Ti: 'static,
 {
     type Receiver = ConnectionDatagramReceiver<E>;
+    type SocketLinkConnector = EndpointSocketLinkConnector<E>;
     type PathDelivery = crate::issuer::PosterPathDelivery<E>;
 }
 
@@ -432,7 +433,7 @@ where
     St: AddressTokenStore<H::ServerName> + Clone + 'static,
     Rp: v1::retry::ClientRetryPolicy + Clone + 'static,
 {
-    type Side = ConnectingClientSide<E, H, St, Rp>;
+    type Side = ConnectingClientSide<H, St, Rp>;
     type Host = U;
 }
 impl<E, U, H, St, Rp> v1::state_choices::StateMakerChoices
@@ -457,6 +458,7 @@ where
     Rp: v1::retry::ClientRetryPolicy + Clone + 'static,
 {
     type Receiver = ConnectionDatagramReceiver<E>;
+    type SocketLinkConnector = EndpointSocketLinkConnector<E>;
     type PathDelivery = crate::issuer::PosterPathDelivery<E>;
 }
 

@@ -62,8 +62,8 @@ use sakuya_connection::{
         handshake_done::ClientOnlyStart,
         input::InitialPathReceiver,
         link::LinkFacts,
-        link_connector::LinkConnector,
         retry::ContinueOnRetry,
+        socket_link_connector::SocketLinkConnector,
     },
 };
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
@@ -91,8 +91,9 @@ const PREFERRED_TOKEN: [u8; 16] = [0x2b; 16];
 
 choices!(
     pub MigrationClient,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, TestConnector>,
-    events::RecordingEvents
+    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
+    events::RecordingEvents,
+    socket_link_connector = TestConnector
 );
 
 type Parts = sakuya_wire::parts::List![v1::Part];
@@ -100,6 +101,45 @@ type Root = Connection<MigrationClient, Parts>;
 type Path = LogicalPath<MigrationClient, Parts>;
 type LinkNode = LinkPath<MigrationClient, Parts>;
 pub type MigrationChoices = sakuya_v1_test_client::Composition<MigrationClient>;
+
+// An accepting socket need not support outbound connections.
+#[derive(Default)]
+struct AcceptOnlyConnector(Rc<()>);
+
+choices!(
+    ServerChoices,
+    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
+    events::RecordingEvents,
+    socket_link_connector = AcceptOnlyConnector
+);
+
+#[test]
+fn a_server_lends_the_supplied_connector_without_requiring_connect() {
+    use nitori_driver::need::Ref;
+    use v1::socket_link_connector::ConnectionSocketLinkConnector;
+
+    type ServerRoot = Connection<ServerChoices, Parts>;
+    type Connector = ConnectionSocketLinkConnector<AcceptOnlyConnector>;
+
+    common::reset_links();
+    events::reset();
+    advance_to(ms(0));
+    let args = server_driver_args!(Parts);
+    let supplied = Rc::clone(&args.socket_link_connector.0);
+    let mut server = sakuya_v1_test_server::connection::<ServerChoices>(
+        TestClock,
+        list![args],
+        SoleLogicalPath,
+        TestLink(link()),
+    );
+    let root = KeyAddress::<ServerRoot, ServerRoot>::here();
+    assert_eq!(
+        server.lend::<_, Ref<Connector>, _>(&root, |component| {
+            Rc::ptr_eq(&component.connector().0, &supplied)
+        }),
+        Ok(Some(true)),
+    );
+}
 
 #[derive(Default)]
 struct ConnectControl {
@@ -115,7 +155,7 @@ pub struct TestConnector(Rc<RefCell<ConnectControl>>);
 
 pub struct ConnectAttempt(Rc<RefCell<ConnectControl>>);
 
-impl LinkConnector<TestLink> for TestConnector {
+impl SocketLinkConnector<TestLink> for TestConnector {
     type Error = &'static str;
     type Connect = ConnectAttempt;
 
@@ -162,22 +202,18 @@ fn client(
     advance_to(ms(0));
     let original = link();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&CLIENT_CID)]);
-    let (start, args) = args::<MigrationClient, Parts>(
+    let mut args = args::<MigrationClient, Parts>(
         HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
-        ClientOnlyStart::new(
-            Bytes::new(),
-            common::TestTokenSink,
-            ContinueOnRetry,
-            connector.clone(),
-        ),
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
         FirstFlight::Datagrams(Vec::new()),
         receiver,
         &routing,
         first_local(&CLIENT_CID, 0xc1),
-    )
-    .into_driver_inputs();
+    );
+    args.socket_link_connector = connector.clone();
+    let (start, args) = args.into_driver_inputs();
     let mut driver = Driver::<MigrationChoices>::new(
         TestClock,
         list![start],

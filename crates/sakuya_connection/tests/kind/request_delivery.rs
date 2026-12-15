@@ -198,3 +198,61 @@ fn a_path_without_its_send_side_takes_no_link_path() {
     assert_eq!(Rc::strong_count(&guard), 1, "the start's link was dropped");
     assert_eq!(paths(&mut d), [1], "the logical path keeps receiving");
 }
+
+#[test]
+fn ping_selects_the_active_link_path_of_just_the_requested_path_until_abandonment() {
+    use nitori_driver::driver::ViewField;
+    use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind::ApplicationData;
+    use sakuya_wire_v1::transport_error::TransportErrorCode;
+
+    let mut d = driver();
+    let shared = link_id();
+    let other = link_id();
+    let (mut candidate, _) = start(&other, 1);
+    candidate.role = LinkPathRole::Candidate;
+    let ping = |n| to_conn(ConnectionRequest::PingPath { path: key(n) });
+    let pending = |d: &mut Driver<Q>, n, link: &Id| {
+        d.operate(&link_path_at(n, link), |view| {
+            ViewField::<PendingProbePings>::field(&view).is_pending(ApplicationData)
+        })
+        .unwrap()
+        .unwrap()
+    };
+    ask(
+        &mut d,
+        [
+            ping(1),
+            add_path(1),
+            add_path(2),
+            add_link_path(1, &other, candidate),
+            add_link_path(2, &shared, start(&shared, 2).0),
+            ping(1),
+            add_link_path(1, &shared, start(&shared, 3).0),
+        ],
+    );
+    assert!(!pending(&mut d, 1, &shared));
+    assert!(!pending(&mut d, 1, &other));
+    ask(&mut d, [ping(1)]);
+    assert!(pending(&mut d, 1, &shared));
+    assert!(!pending(&mut d, 1, &other));
+    assert!(!pending(&mut d, 2, &shared));
+
+    ask(
+        &mut d,
+        [
+            to_conn(ConnectionRequest::AbandonPath {
+                path: key(1),
+                error: TransportErrorCode::NO_ERROR,
+            }),
+            ping(1),
+            ping(2),
+        ],
+    );
+    assert!(!pending(&mut d, 1, &shared));
+    assert!(pending(&mut d, 2, &shared));
+    ask(
+        &mut d,
+        [to_conn(ConnectionRequest::EndSendSide(key(2))), ping(2)],
+    );
+    assert!(!pending(&mut d, 2, &shared));
+}

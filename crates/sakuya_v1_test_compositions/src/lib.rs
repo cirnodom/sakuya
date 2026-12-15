@@ -30,13 +30,13 @@ use sakuya_connection::{
         events::PacketEvents,
         handshake_done::{ClientOnlyStart, ClientOnlyState, HandshakeDoneSource},
         keys::{ZeroRttReceiving, ZeroRttSending},
-        link_connector::LinkConnector,
         migration::MigrationPolicy,
         new_token::{NewTokenSource, NoNewTokens, ServerOnlyStart},
         recovery::{CongestionPartOf, OtherCongestionParts},
         retry::ClientRetryPolicy,
         send::SendTypes,
         send_planning::{ComponentIntake, ComponentPublishing, StrategyPublisherFor},
+        socket_link_connector::SocketLinkConnector,
         state_choices::{StateHostChoices, StateMakerChoices, StateSide},
         streams::{StreamSet, StreamSetFamily, native_set::StreamSetPositions, send::StreamIntent},
     },
@@ -259,7 +259,8 @@ where
 /// Bounds for ordinary `[v1::Part]` client choices.
 pub trait ClientFamily:
     V1Family
-    + V1Choices<Side = Client<Self::Tls, Self::TokenSink, Self::RetryPolicy, Self::LinkConnector>>
+    + v1::MakerChoices<SocketLinkConnector: SocketLinkConnector<Self::Link>>
+    + V1Choices<Side = Client<Self::Tls, Self::TokenSink, Self::RetryPolicy>>
     + V1Choices<
         Side: CommonSide<
             Exporter = Exporter<<Self::Tls as ClientHandshakeSteps>::Crypto>,
@@ -268,8 +269,8 @@ pub trait ClientFamily:
             AlertError = <Self::Tls as ClientHandshakeSteps>::AlertError,
         > + Side<
             Tls = Self::Tls,
-            Own = ClientOnlyState<Self::TokenSink, Self::RetryPolicy, Self::LinkConnector>,
-            Start = ClientOnlyStart<Self::TokenSink, Self::RetryPolicy, Self::LinkConnector>,
+            Own = ClientOnlyState<Self::TokenSink, Self::RetryPolicy>,
+            Start = ClientOnlyStart<Self::TokenSink, Self::RetryPolicy>,
         > + StateSide<
             NewTokens = NoNewTokens,
             OwnZeroRttKeys<
@@ -289,23 +290,21 @@ pub trait ClientFamily:
     type TokenSink: AddressTokenSink + 'static;
     /// The client retry policy.
     type RetryPolicy: ClientRetryPolicy + 'static;
-    /// The client link connector.
-    type LinkConnector: LinkConnector<Self::Link> + 'static;
 }
 
-impl<T, Tls, Tk, Rp, Lc> ClientFamily for T
+impl<T, Tls, Tk, Rp> ClientFamily for T
 where
     Tls: ClientHandshakeSteps<AlertError: 'static, Crypto: 'static> + 'static,
     Tk: AddressTokenSink + 'static,
     Rp: ClientRetryPolicy + 'static,
-    T: V1Family + V1Choices<Side = Client<Tls, Tk, Rp, Lc>>,
-    Lc: LinkConnector<T::Link> + 'static,
-    Client<Tls, Tk, Rp, Lc>: CommonSide<
+    T: V1Family + V1Choices<Side = Client<Tls, Tk, Rp>>,
+    T::SocketLinkConnector: SocketLinkConnector<T::Link>,
+    Client<Tls, Tk, Rp>: CommonSide<
             Exporter = Exporter<<Tls as ClientHandshakeSteps>::Crypto>,
             HandshakeFacts = ClientHandshakeFacts,
             LayerSelection = Option<ProtocolName<Bytes>>,
             AlertError = <Tls as ClientHandshakeSteps>::AlertError,
-        > + Side<Tls = Tls, Own = ClientOnlyState<Tk, Rp, Lc>, Start = ClientOnlyStart<Tk, Rp, Lc>>
+        > + Side<Tls = Tls, Own = ClientOnlyState<Tk, Rp>, Start = ClientOnlyStart<Tk, Rp>>
         + StateSide<
             NewTokens = NoNewTokens,
             OwnZeroRttKeys<
@@ -321,7 +320,6 @@ where
     type Tls = Tls;
     type TokenSink = Tk;
     type RetryPolicy = Rp;
-    type LinkConnector = Lc;
 }
 
 /// Bounds for ordinary `[v1::Part]` server choices.

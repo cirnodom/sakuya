@@ -31,27 +31,26 @@ use crate::{
     share::{InitialLogicalPathKey, LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
-        Choices, CloseCauseOf, DriverConnectionArgs, EventsOf, MigrationPolicyOf, Part,
+        Choices, CloseCauseOf, DriverConnectionArgs, EventsOf, MakerChoices, MigrationPolicyOf,
+        Part,
         close::CloseReasonRecord,
-        common_choices::CommonSide,
         confirmation::HandshakeConfirmation,
         connection_ids::{LocalHandshakeConnectionId, PathDestinationConnectionIdsOf},
         events::{ConnectionEventSink, ConnectionEvents},
         key_phase::KeyPhaseNumbers,
         link::LinkClone,
-        link_connector::{LinkConnector, OwnLinkConnector},
         migration::{
             MigrationPolicy, PreferredAddressContext, SwitchRecovery,
             rules::{ConnectionMigrationOf, LinkPathMigrationOf},
         },
         parameters::PeerTransportParameters,
+        socket_link_connector::{ConnectionSocketLinkConnector, SocketLinkConnector},
     },
 };
 
 use sakuya_wire_v1::{
     connection_id::ConnectionId,
     parameters::ParametersOf,
-    role::Role,
     transport_parameters::{
         TransportParameterSlots, TransportParameterSpace, preferred_address::PreferredAddress,
     },
@@ -164,20 +163,20 @@ impl<T: Choices, P: LogicalPathKeys + 'static> Reaction<NodeStarted<kind::LinkPa
 
 type PreferredAddressSlot<P> = <P as BaseTransportParameterPosition<PreferredAddress>>::Index;
 
-/// Migrate a logical path using its concrete side state.
+/// Migrate a logical path to the server’s preferred address.
 #[doc(hidden)]
 #[allow(
     clippy::type_complexity,
     reason = "the marker names the components and choices of the declared loan"
 )]
-pub struct PreferredAddressMigrationWithNeeds<T, P, O>(PhantomData<fn() -> (T, P, O)>);
+pub struct PreferredAddressMigrationWithNeeds<T, P>(PhantomData<fn() -> (T, P)>);
 
 macro_rules! preferred_address_needs {
     ([$($fields:tt)+]) => {
-        type PreferredAddressNeeds<T, P, O, Q> = List![$($fields)+];
+        type PreferredAddressNeeds<T, P, Q> = List![$($fields)+];
 
         #[nitori_driver::export_needs(export)]
-        impl<Q, T, P, O> CallKind<Q, kind::LogicalPath<T, P>> for PreferredAddressMigrationWithNeeds<T, P, O>
+        impl<Q, T, P> CallKind<Q, kind::LogicalPath<T, P>> for PreferredAddressMigrationWithNeeds<T, P>
         where
             Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
             T: Choices<Clock: 'static>,
@@ -188,14 +187,14 @@ macro_rules! preferred_address_needs {
                 + BaseTransportParameterPosition<PreferredAddress>
                 + 'static,
             TransportParameterSlots<P>: Lookup<Option<PreferredAddress>, PreferredAddressSlot<P>> + 'static,
-            O: OwnLinkConnector<T::Link> + 'static,
+            T::SocketLinkConnector: SocketLinkConnector<T::Link>,
             MigrationPolicyOf<T>:
                 MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
             EventsOf<T, P>: 'static,
         {
             type Needs = List![$($fields)+];
             type Plan = Declared<Self>;
-            type Op = FollowPreferredAddress<T, P, O>;
+            type Op = FollowPreferredAddress<T, P>;
 
             fn start(_: &mut ()) -> Self::Op {
                 FollowPreferredAddress::new()
@@ -211,7 +210,7 @@ preferred_address_needs! { [
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
         Ref<HandshakeConfirmation>,
         Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
-        Ref<O>,
+        Ref<ConnectionSocketLinkConnector<<T as MakerChoices>::SocketLinkConnector>>,
         Mut<ConnectionEventSink<EventsOf<T, P>>>,
         Clock<ClockOf<Q>>,
         Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
@@ -221,10 +220,10 @@ preferred_address_needs! { [
         Ref<LocalHandshakeConnectionId>,
 ] }
 
-/// Connect to the preferred address through the concrete client side state.
+/// Connect to the preferred address using the connection’s socket.
 #[doc(hidden)]
 #[call]
-pub async fn follow_preferred_address<T, P, O, W>(host: &mut impl LentAccess<Family = W>)
+pub async fn follow_preferred_address<T, P, W>(host: &mut impl LentAccess<Family = W>)
 where
     T: Choices<Clock: 'static>,
     P: ConnectionErrorsOf
@@ -234,20 +233,20 @@ where
         + BaseTransportParameterPosition<PreferredAddress>
         + 'static,
     TransportParameterSlots<P>: Lookup<Option<PreferredAddress>, PreferredAddressSlot<P>> + 'static,
-    O: OwnLinkConnector<T::Link> + 'static,
+    T::SocketLinkConnector: SocketLinkConnector<T::Link>,
     MigrationPolicyOf<T>:
         MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
     EventsOf<T, P>: 'static,
     W: CallFamily<
-            C = PreferredAddressMigrationWithNeeds<T, P, O>,
+            C = PreferredAddressMigrationWithNeeds<T, P>,
             K = kind::LogicalPath<T, P>,
             Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
         >,
 {
-    migrate_to_offered_address::<T, P, O, W>(host).await;
+    migrate_to_offered_address::<T, P, W>(host).await;
 }
 
-async fn migrate_to_offered_address<T, P, O, W>(host: &mut impl LentAccess<Family = W>)
+async fn migrate_to_offered_address<T, P, W>(host: &mut impl LentAccess<Family = W>)
 where
     T: Choices<Clock: 'static>,
     P: ConnectionErrorsOf
@@ -257,7 +256,7 @@ where
         + BaseTransportParameterPosition<PreferredAddress>
         + 'static,
     TransportParameterSlots<P>: Lookup<Option<PreferredAddress>, PreferredAddressSlot<P>> + 'static,
-    O: OwnLinkConnector<T::Link> + 'static,
+    T::SocketLinkConnector: SocketLinkConnector<T::Link>,
     MigrationPolicyOf<T>:
         MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
     EventsOf<T, P>: 'static,
@@ -265,47 +264,43 @@ where
             K = kind::LogicalPath<T, P>,
             Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
         >,
-    W::C: CallKind<W::Q, W::K, Needs = PreferredAddressNeeds<T, P, O, W::Q>>,
+    W::C: CallKind<W::Q, W::K, Needs = PreferredAddressNeeds<T, P, W::Q>>,
 {
-    if <T::Side as CommonSide>::ROLE != Role::Client {
-        return;
-    }
     host.with(|mut view| view.set_wake_priority(ConnectionPriority::Normal));
-    let offered = poll_fn(|cx| {
-        host.with(|mut view| {
-            let list_pat![
-                state, sides, closing, confirmed, peer, own, _, _, _, path, _, _, local
-            ] = view.needs();
-            // The preferred address CID belongs to the initial path (RFC 10069 §2.2).
-            if path != &P::initial_key() || closing.is_written() {
+    let offered =
+        poll_fn(|cx| {
+            host.with(|mut view| {
+                let list_pat![
+                    state, sides, closing, confirmed, peer, _, _, _, _, path, _, _, local
+                ] = view.needs();
+                // The preferred address CID belongs to the initial path (RFC 10069 §2.2).
+                if path != &P::initial_key() || closing.is_written() {
+                    state.0 = MigrationState::Idle;
+                    return Poll::Ready(None);
+                }
+                if **confirmed != HandshakeConfirmation::Confirmed {
+                    state.0 = MigrationState::Waiting(cx.waker().clone());
+                    return Poll::Pending;
+                }
                 state.0 = MigrationState::Idle;
-                return Poll::Ready(None);
-            }
-            if **confirmed != HandshakeConfirmation::Confirmed {
-                state.0 = MigrationState::Waiting(cx.waker().clone());
-                return Poll::Pending;
-            }
-            state.0 = MigrationState::Idle;
-            let offered = peer
-                .known()
-                .and_then(|slots| *Lookup::<_, PreferredAddressSlot<P>>::get(slots))
-                .map(|preferred| preferred.addresses);
-            // An abandoned path has no send side, and does not migrate.
-            Poll::Ready(offered.filter(|_| {
-                sides.iter().next().is_some()
-                    && local.get() != ConnectionId::EMPTY
-                    && own.link_connector().is_some()
-            }))
+                let offered = peer
+                    .known()
+                    .and_then(|slots| *Lookup::<_, PreferredAddressSlot<P>>::get(slots))
+                    .map(|preferred| preferred.addresses);
+                // An abandoned path has no send side, and does not migrate.
+                Poll::Ready(offered.filter(|_| {
+                    sides.iter().next().is_some() && local.get() != ConnectionId::EMPTY
+                }))
+            })
         })
-    })
-    .await;
+        .await;
     let Some(offered) = offered else {
         return;
     };
 
     let mut failed = Vec::new();
     while let Some((address, connect)) = host.with(|mut view| {
-        let list_pat![_, sides, _, _, _, own, _, _, _, _, links, entries, _] = view.needs();
+        let list_pat![_, sides, _, _, _, connector, _, _, _, _, links, entries, _] = view.needs();
         // An abandoned path no longer migrates.
         let (_, list_pat![migration, _]) = sides.iter_mut().next()?;
         let address =
@@ -326,7 +321,7 @@ where
             .find_map(|(_, list_pat![id, entry])| (id == active).then_some(entry))?;
         Some((
             address,
-            own.link_connector()?.connect_beside(&beside.0, address),
+            connector.connector().connect_beside(&beside.0, address),
         ))
     }) {
         let mut connect = pin!(connect);

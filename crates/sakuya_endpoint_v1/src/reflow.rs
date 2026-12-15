@@ -468,7 +468,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ServerReflow<E, S> {
         domain: &Arc<Domain<E>>,
         pending: PendingVersionNegotiation<LinkOf<E>>,
     ) {
-        let offered = domain.offered_versions(&pending.link.id().binding);
+        let offered = domain.offered_versions(&pending.link.registration());
         let Ok(packet) = encode_version_negotiation(
             &pending.client_dcid,
             &pending.client_scid,

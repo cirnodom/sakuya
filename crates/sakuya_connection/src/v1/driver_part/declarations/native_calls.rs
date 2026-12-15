@@ -104,6 +104,15 @@ macro_rules! __v1_native_calls {
             @formal_extensions $gen [[] [] [NoAdditionalFeedback] []]; $($rest)*
         }
     };
+    (@formal_extensions $gen:tt [$before:tt $after:tt $retained:tt $contributions:tt];
+        for $layout:tt; side server; $($rest:tt)*) => {
+        $crate::__v1_native_calls! {
+            @paths @gen $gen; before $before; after $after;
+            driver [server_calls::DriverPart]; mode [server_calls::ServerCalls];
+            retained $retained; contributions $contributions;
+            for $layout; side server; $($rest)*
+        }
+    };
     (@formal_extensions $gen:tt [$before:tt $after:tt $retained:tt $contributions:tt]; $($rest:tt)*) => {
         $crate::__v1_native_calls! {
             @paths @gen $gen; before $before; after $after;

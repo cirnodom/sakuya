@@ -101,7 +101,7 @@ impl Client {
         let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
         let mut inputs = args::<ClientChoices, Parts>(
             HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
-            ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+            ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
             AddressValidation::Validated,
             client_capacities(),
             FirstFlight::Datagrams(Vec::new()),

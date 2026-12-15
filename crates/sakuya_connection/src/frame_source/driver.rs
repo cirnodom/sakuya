@@ -6,6 +6,7 @@ use nitori_driver::{capability::BranchParts, id::Numbered};
 
 use crate::{
     feedback::InjectSummary,
+    send_strategy::PlannedPacketKind,
     write::{ClassOfSource, OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 
@@ -25,6 +26,7 @@ pub(crate) enum FrameWriteEvent {
     PathResponse,
     PathChallenge,
     NewToken,
+    OneRttPing,
 }
 
 #[derive(Clone, Copy)]
@@ -35,7 +37,20 @@ pub(crate) struct FrameWriteEvents(u8);
 #[derive(Default)]
 pub(crate) struct FrameWriteRecorder(AtomicU8);
 
+#[derive(Clone, Copy)]
+pub(crate) struct PacketFrameWrites<'a> {
+    recorder: &'a FrameWriteRecorder,
+    kind: PlannedPacketKind,
+}
+
 impl FrameWriteRecorder {
+    pub(crate) fn for_packet(&self, kind: PlannedPacketKind) -> PacketFrameWrites<'_> {
+        PacketFrameWrites {
+            recorder: self,
+            kind,
+        }
+    }
+
     fn record(&self, event: FrameWriteEvent) {
         self.0.fetch_or(1 << event as u8, Ordering::Relaxed);
     }
@@ -67,7 +82,7 @@ impl FrameWriteEvents {
 pub struct PacketForFrameSource<'a, W: PacketWriting, P> {
     packet: OpenPacket<W, ClassOfSource, P>,
     token: &'a W::FillToken,
-    events: Option<&'a FrameWriteRecorder>,
+    events: Option<PacketFrameWrites<'a>>,
 }
 
 impl<'a, W: PacketWriting, P: PacketPosition> PacketForFrameSource<'a, W, P> {
@@ -79,9 +94,14 @@ impl<'a, W: PacketWriting, P: PacketPosition> PacketForFrameSource<'a, W, P> {
         }
     }
 
-    pub(crate) fn recording(mut self, events: Option<&'a FrameWriteRecorder>) -> Self {
+    pub(crate) fn recording(mut self, events: Option<PacketFrameWrites<'a>>) -> Self {
         self.events = events;
         self
+    }
+
+    pub(crate) fn recording_one_rtt(&self) -> bool {
+        self.events
+            .is_some_and(|events| events.kind == PlannedPacketKind::OneRtt)
     }
 
     /// Remember a written frame's change until the plan lends its planner back.
@@ -100,7 +120,7 @@ impl<'a, W: PacketWriting, P: PacketPosition> PacketForFrameSource<'a, W, P> {
         if let Some(events) = events
             && supplied.buffer_len() > before
         {
-            events.record(event);
+            events.recorder.record(event);
         }
         supplied
     }

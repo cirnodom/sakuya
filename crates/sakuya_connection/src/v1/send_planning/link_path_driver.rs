@@ -36,7 +36,7 @@ use crate::{
         confirmation::HandshakeConfirmation,
         key_phase::KeyPhaseNumbers,
         send::{
-            SendTypes,
+            PendingProbePings, SendTypes,
             pending_driver::{DriverContentPlans, GatherDriverContents},
         },
         spaces::driver::PacketNumbers,
@@ -468,6 +468,7 @@ where
             nitori_driver::nitori_hetero::List![
                 Mut<DriverLinkPathPlannerOf<T, P>>,
                 Ref<LinkPathRole<InstantOf<T>>>,
+                Mut<PendingProbePings>,
                 Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
                 Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
             ],
@@ -483,12 +484,16 @@ where
 
     fn run<I: Pos>(needs: View<'_, Self::Needs, I>, _: ()) {
         let ((intents, draining), notify) = needs.next(
-            |::nitori_hetero::list_pat![planner, role, core, publisher]| {
+            |::nitori_hetero::list_pat![planner, role, pings, core, publisher]| {
                 let planner = planner
                     .0
                     .as_mut()
                     .expect("a live link path has its planner");
                 let role = role.kind();
+                if role != LinkPathRoleKind::Active {
+                    // This same reaction wakes the planner on the role change.
+                    let _ = pings.set_requested(false);
+                }
                 let mut intents = Vec::new();
                 if role != planner.role {
                     planner.role = role;

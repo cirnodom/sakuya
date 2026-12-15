@@ -29,7 +29,7 @@ use sakuya_connection::{
 
 choices!(
     pub ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
+    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents,
     common::ending::IntentEndingSendStrategy<I>
 );
@@ -131,12 +131,7 @@ fn client_with_recovery() -> (Driver<DriverChoices>, TestLinkId, RecoveryAddress
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&CLIENT_CID)]);
     let (start, args) = args::<ClientChoices, ProtocolParts>(
         HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
-        ClientOnlyStart::new(
-            bytes::Bytes::new(),
-            common::TestTokenSink,
-            ContinueOnRetry,
-            (),
-        ),
+        ClientOnlyStart::new(bytes::Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
         FirstFlight::Datagrams(Vec::new()),

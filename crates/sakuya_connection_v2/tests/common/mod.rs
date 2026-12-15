@@ -153,6 +153,7 @@ macro_rules! define_choices {
         }
 
         impl v1::MakerChoices for $name {
+            type SocketLinkConnector = ();
             type Receiver = TestReceiver;
         }
 
@@ -176,7 +177,7 @@ macro_rules! define_choices {
 
 define_choices!(
     ClientChoices,
-    v1::Client<ClientEngine, test_common::TestTokenSink, ContinueOnRetry, ()>,
+    v1::Client<ClientEngine, test_common::TestTokenSink, ContinueOnRetry>,
     test_common::events::RecordingEvents<NoPartEvents>
 );
 define_choices!(
@@ -186,7 +187,7 @@ define_choices!(
 );
 define_choices!(
     DatagramClientChoices,
-    v1::Client<ClientEngine, test_common::TestTokenSink, ContinueOnRetry, ()>,
+    v1::Client<ClientEngine, test_common::TestTokenSink, ContinueOnRetry>,
     test_common::events::RecordingEvents<sakuya_wire::parts::Sum![sakuya_connection_datagram::DatagramEvent]>
 );
 define_choices!(
@@ -287,6 +288,7 @@ where
             Crypto = AwsLcBackend,
             Link = TestLink,
             Receiver = TestReceiver,
+            SocketLinkConnector = (),
             ResetTokenRegistry = test_common::TestResetTokenRegistry,
             ConnectionIdIssuer = test_common::TestConnectionIdIssuer,
             Host: v1::HostChoices<
@@ -340,6 +342,7 @@ where
         },
         handshake,
         side,
+        socket_link_connector: (),
         first_flight,
         initial_receiver: InitialPathReceiver::new(receiver),
         max_datagrams_per_poll: NonZeroUsize::new(16).expect("non-zero"),
@@ -360,9 +363,10 @@ where
             Crypto = AwsLcBackend,
             Link = TestLink,
             Receiver = TestReceiver,
+            SocketLinkConnector = (),
             ResetTokenRegistry = test_common::TestResetTokenRegistry,
             ConnectionIdIssuer = test_common::TestConnectionIdIssuer,
-            Side = v1::Client<ClientEngine, test_common::TestTokenSink, ContinueOnRetry, ()>,
+            Side = v1::Client<ClientEngine, test_common::TestTokenSink, ContinueOnRetry>,
             Host: v1::HostChoices<
                 C,
                 ConnectionIdFactory = test_common::TestConnectionIdFactory,
@@ -384,12 +388,7 @@ where
     .expect("valid client capacities");
     base_args(
         HandshakeStart::new(engine, MessageLimits::default()),
-        ClientOnlyStart::new(
-            Bytes::new(),
-            test_common::TestTokenSink,
-            ContinueOnRetry,
-            (),
-        ),
+        ClientOnlyStart::new(Bytes::new(), test_common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         capacities,
         FirstFlight::Datagrams(Vec::new()),
@@ -415,6 +414,7 @@ where
             Crypto = AwsLcBackend,
             Link = TestLink,
             Receiver = TestReceiver,
+            SocketLinkConnector = (),
             ResetTokenRegistry = test_common::TestResetTokenRegistry,
             ConnectionIdIssuer = test_common::TestConnectionIdIssuer,
             Side = v1::Server<ServerEngine, test_common::TestNewTokenIssuer>,

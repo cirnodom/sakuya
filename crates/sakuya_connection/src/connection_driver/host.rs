@@ -344,8 +344,6 @@ macro_rules! __native_composition {
                     as $crate::v1::common_choices::ClientSideTypes>::TokenSink,
                 <<Choices as $crate::v1::common_choices::V1Choices>::Side
                     as $crate::v1::common_choices::ClientSideTypes>::RetryPolicy,
-                <<Choices as $crate::v1::common_choices::V1Choices>::Side
-                    as $crate::v1::common_choices::ClientSideTypes>::LinkConnector,
             >];
             $($rest)*
             contributions [];
@@ -366,8 +364,6 @@ macro_rules! __native_composition {
                     as $crate::v1::common_choices::ClientSideTypes>::TokenSink,
                 <<Choices as $crate::v1::common_choices::V1Choices>::Side
                     as $crate::v1::common_choices::ClientSideTypes>::RetryPolicy,
-                <<Choices as $crate::v1::common_choices::V1Choices>::Side
-                    as $crate::v1::common_choices::ClientSideTypes>::LinkConnector,
             >];
             handshake_op [$($client_call)+];
             $($rest)*

@@ -1,5 +1,5 @@
 //! What QUIC version 1 sends through the send strategy: acknowledgments of
-//! each packet number space, the PING of a probe timeout, the retirement of
+//! each packet number space, PING requests and timeout probes, the retirement of
 //! the peer's connection IDs, the CRYPTO data of each encryption level, a
 //! server's HANDSHAKE_DONE, the frames of the streams, the disclosure of
 //! this side's connection IDs, the response to the peer's PATH_CHALLENGE,
@@ -225,17 +225,21 @@ impl RankedIntent for AckIntent {
     }
 }
 
-/// A probe timeout of a packet number space wants an ack-eliciting packet
-/// sent (RFC 9002 §6.2.4), and nothing else is there to send.
+/// A PING for a probe timeout (RFC 9002 §6.2.4) or a component's
+/// request on the active link path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ProbePingIntent {
     space: PacketNumberSpaceKind,
+    one_rtt_only: bool,
 }
 
 impl ProbePingIntent {
-    /// A probe of `space`.
+    /// A timeout probe of `space`.
     pub fn new(space: PacketNumberSpaceKind) -> Self {
-        Self { space }
+        Self {
+            space,
+            one_rtt_only: false,
+        }
     }
 
     /// The packet number space.
@@ -483,8 +487,8 @@ pub type SendIntents = Sum![
 ];
 
 /// The kinds of version 1's frame sources: PADDING, which the packet
-/// writer writes, the ACK frames of each packet number space, the PING of
-/// a probe timeout, the RETIRE_CONNECTION_ID frames of the destination
+/// writer writes, the ACK frames of each packet number space, PINGs for
+/// timeouts and requests, the RETIRE_CONNECTION_ID frames of the destination
 /// connection ID strategy, a server's HANDSHAKE_DONE, the CRYPTO frames
 /// of each encryption level, the nine frames of the streams
 /// ([`streams::send`](super::streams::send)), the NEW_CONNECTION_ID
@@ -517,8 +521,8 @@ pub type FrameSources = List![
 ];
 
 /// One planned item of version 1: an item of one of [`FrameSources`].
-/// PADDING is never planned; the ACK frames and the PING of a probe are
-/// planned for a packet number space.
+/// PADDING is never planned. ACK frames, probe timeout PINGs and requested
+/// PINGs are planned for a packet number space.
 pub type SendItem = FrameSourceItemsOf<'static, Part>;
 
 /// The level of the CRYPTO frames a packet of `kind` carries: those of its
@@ -618,6 +622,7 @@ impl<K: PacketKind> FrameSourcePart<K> for Part {
     fn item(intent: &SendIntents) -> Option<SendItem> {
         let carried = match intent {
             Sum4::V0(ack) => carries(K::KIND, ack.space, true),
+            Sum4::V1(ping) if ping.one_rtt_only => K::KIND == PlannedPacketKind::OneRtt,
             Sum4::V1(ping) => carries(K::KIND, ping.space, false),
             Sum4::V2(_) | Sum4::V3(HandshakeDoneIntent) => K::KIND == PlannedPacketKind::OneRtt,
             Sum4::Next(Sum7::V0(crypto)) => crypto_level(K::KIND) == Some(crypto.level),
@@ -876,8 +881,13 @@ where
 /// The count is not lowered when an ACK takes the permits back: one probe
 /// datagram more than the permits left can then go, ack-eliciting as any
 /// probe and within the window, until the next expiry.
+///
+/// A component can also request one 1-RTT PING. Repeated requests
+/// coalesce independently of the timeout counts. Only a sealed 1-RTT
+/// PING from this source answers the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PendingProbePings {
+    requested: bool,
     spaces: [u8; 3],
     second: Option<SecondProbe>,
 }
@@ -893,7 +903,21 @@ fn ping_space_index(space: PacketNumberSpaceKind) -> usize {
 impl PendingProbePings {
     /// Whether a PING of `space` is to be sent.
     pub fn is_pending(&self, space: PacketNumberSpaceKind) -> bool {
-        self.spaces[ping_space_index(space)] > 0
+        self.pending(space) > 0
+            || (self.requested && space == PacketNumberSpaceKind::ApplicationData)
+    }
+
+    pub(crate) fn set_requested(&mut self, requested: bool) -> Option<Happened<ProbePingsChanged>> {
+        (core::mem::replace(&mut self.requested, requested) != requested).then(Happened::new)
+    }
+
+    fn intents(&self) -> impl Iterator<Item = ProbePingIntent> + '_ {
+        // A timeout can still probe in 0-RTT. Such a packet leaves a
+        // component's request for 1-RTT pending.
+        self.spaces().map(|space| ProbePingIntent {
+            space,
+            one_rtt_only: self.pending(space) == 0,
+        })
     }
 
     /// How many probe datagrams of `space` are still to be sent.
@@ -908,14 +932,18 @@ impl PendingProbePings {
     }
 
     /// A datagram was sealed with an ack-eliciting packet of each of
-    /// `spaces`: each counts one probe datagram of its space off. What
-    /// happened, when a count went down.
+    /// `spaces`. Each counts one probe datagram of its space off. Only a
+    /// 1-RTT PING written by this source also answers a component request.
     pub(crate) fn sealed(
         &mut self,
         spaces: impl IntoIterator<Item = PacketNumberSpaceKind>,
+        one_rtt_ping: bool,
     ) -> Option<Happened<ProbePingsChanged>> {
         let mut changed = false;
         for space in spaces {
+            if space == PacketNumberSpaceKind::ApplicationData && one_rtt_ping {
+                changed |= core::mem::take(&mut self.requested);
+            }
             let count = &mut self.spaces[ping_space_index(space)];
             changed |= *count > 0;
             *count = count.saturating_sub(1);
@@ -952,9 +980,8 @@ impl PendingProbePings {
     }
 }
 
-/// A PING is written when its space has a probe datagram to send; the
-/// datagram it is sealed in counts it off, as any ack-eliciting packet of
-/// the space does. Nothing is done when it is acknowledged or lost.
+/// Write a pending PING. The datagram's report accounts for it after
+/// sealing. Acknowledgment and loss leave the pending state alone.
 impl FrameSource for PendingProbePings {
     type Summary = ProbePingSummary;
     type Class = InFlightClass;
@@ -981,8 +1008,7 @@ impl FrameSource for PendingProbePings {
 
     fn lost(&mut self, _: PacketNumberSpaceKind, _: &ProbePingSummary) {}
 
-    /// A probe's PING is the driver's content, which no strategy ends; the
-    /// next expiry of the probe timeout decides afresh.
+    /// The driver's pending PINGs outlive an unfulfilled plan.
     fn unfulfilled(&mut self, _: PacketNumberSpaceKind, _: Unfulfilled) {}
 }
 
@@ -998,7 +1024,7 @@ impl FrameSourceKind for AckFrames {
     type Summary<I> = AckSummary<I>;
 }
 
-/// The PING of a probe timeout, as a kind of frame source.
+/// Timeout and component-requested PINGs, as a kind of frame source.
 #[derive(Debug)]
 pub enum ProbePingFrames {}
 

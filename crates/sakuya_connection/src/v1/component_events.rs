@@ -152,8 +152,8 @@ component_events! {
 
     /// The sending call settled a batch of packets sent on the link path.
     PacketsSent: LinkPath;
-    /// The PINGs to send changed: the probe timeout came and asked for
-    /// PINGs, or a PING was written.
+    /// The sender needs to replan after a probe timeout or a change
+    /// to a component's pending PING request.
     ProbePingsChanged: LinkPath;
     /// A datagram filled on this link path changed send inputs it shares
     /// with the other link paths of its logical path: it wrote an ACK

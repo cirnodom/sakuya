@@ -24,9 +24,7 @@ use sakuya_datagram_routing_v1::route::{
     reset::{StatelessResetDetector, StatelessResetTokens},
     router::DatagramRouter,
 };
-use sakuya_link::{
-    BindingId, CopiedPayload, Link as _, LinkId, ReceivedDatagram, byte_quota::ByteQuota,
-};
+use sakuya_link::{BindingId, CopiedPayload, LinkId, ReceivedDatagram, byte_quota::ByteQuota};
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::connection_id::StatelessResetToken;
 use sakuya_wire_v1::header::VersionRecognizer as _;
@@ -37,10 +35,9 @@ use crate::{
     choices::{
         ConnectionDatagramReceiver, DatagramOf, EndpointChoices, EndpointDeliverer, HashBuilderOf,
         LinkOf, LocalOf, PeerOf, ReceivePosterOf, ReflowPosterOf, RegistrationOf, ResetTokensOf,
-        RouteIndexOf, SharedStateOf, SynchronizationOf, ZeroLengthLocalsOf,
+        RouteIndexOf, SharedBindingOf, SharedStateOf, SynchronizationOf, ZeroLengthLocalsOf,
     },
     config::BindingDeclarations,
-    synchronization::EndpointSynchronization,
     version_negotiation::NegotiatingVersionService,
     zero_length::ZeroLengthLocalRecognizer,
 };
@@ -108,55 +105,34 @@ pub struct Domain<E: EndpointChoices> {
     /// of the server's connections.
     pub(crate) wall_clock: Arc<E::WallClock>,
     /// Whether the endpoint has been closed, shared with the link
-    /// connectors of the client connections.
+    /// connectors of both sides.
     closed: Arc<AtomicBool>,
     /// What the drivers waiting for the close and the bindings' declarations
     /// share, in the wrapper the host chose.
-    shared: SharedStateOf<E, DomainState<HashBuilderOf<E>>>,
+    shared: SharedStateOf<E, DomainState<E>>,
 }
 
-/// The state of a domain other than whether it is closed; `S` builds the
-/// hashers of the declarations.
-pub(crate) struct DomainState<S> {
+/// The bindings currently driven by the endpoint and their declarations.
+struct DomainState<E: EndpointChoices> {
     close_wakers: Vec<Waker>,
-    next_declaration_generation: u64,
-    declarations: HashMap<BindingId, (u64, BindingDeclarations), S>,
+    next_declaration_generation: BindingGeneration,
+    declarations: HashMap<BindingRegistration, DeclaredBinding<E>, HashBuilderOf<E>>,
 }
 
-/// Removes a binding's declarations from the domain when its binding is
-/// released.
-pub(crate) struct DeclarationGuard<Y: EndpointSynchronization> {
-    id: BindingId,
-    generation: u64,
-    shared: Y::SharedState<DomainState<Y::HashBuilder>>,
+/// A distinct generation for each driver, even when the host adds a
+/// clone of a binding whose previous driver is still receiving.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) struct BindingGeneration(u64);
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct BindingRegistration {
+    pub(crate) id: BindingId,
+    pub(crate) generation: BindingGeneration,
 }
 
-impl<Y: EndpointSynchronization> Drop for DeclarationGuard<Y> {
-    fn drop(&mut self) {
-        let removed = self.shared.with(|state| {
-            let should_remove = state
-                .declarations
-                .get(&self.id)
-                .is_some_and(|&(generation, _)| generation == self.generation);
-            if should_remove {
-                let removed = state.declarations.remove(&self.id);
-                shrink_declarations(&mut state.declarations);
-                removed
-            } else {
-                None
-            }
-        });
-        drop(removed);
-    }
-}
-
-fn shrink_declarations<S: core::hash::BuildHasher>(
-    declarations: &mut HashMap<BindingId, (u64, BindingDeclarations), S>,
-) {
-    let capacity = declarations.capacity();
-    if capacity >= 64 && declarations.len().saturating_mul(4) <= capacity {
-        declarations.shrink_to(capacity / 2);
-    }
+struct DeclaredBinding<E: EndpointChoices> {
+    declarations: BindingDeclarations,
+    binding: Arc<SharedBindingOf<E>>,
 }
 
 /// The parts of a domain other than its router and its births.
@@ -244,27 +220,60 @@ impl<E: EndpointChoices> Domain<E> {
         }
     }
 
-    /// Records the declarations of the binding `id`, returning a guard that
-    /// removes them when dropped.
+    pub(crate) fn next_registration(&self, id: BindingId) -> BindingRegistration {
+        let generation = self.shared.with(|state| {
+            let next = &mut state.next_declaration_generation;
+            let generation = *next;
+            next.0 = next.0.wrapping_add(1);
+            generation
+        });
+        BindingRegistration { id, generation }
+    }
+
+    /// Keep the binding beside its declarations until its driver ends.
     pub(crate) fn declare(
         &self,
-        id: BindingId,
+        registration: BindingRegistration,
         declarations: BindingDeclarations,
-    ) -> DeclarationGuard<E::Synchronization> {
-        let (generation, replaced) = self.shared.with(|state| {
-            let generation = state.next_declaration_generation;
-            state.next_declaration_generation = generation.wrapping_add(1);
-            let replaced = state
-                .declarations
-                .insert(id.clone(), (generation, declarations));
-            (generation, replaced)
+        binding: Arc<SharedBindingOf<E>>,
+    ) {
+        let replaced = self.shared.with(|state| {
+            state.declarations.insert(
+                registration,
+                DeclaredBinding {
+                    declarations,
+                    binding,
+                },
+            )
         });
         drop(replaced);
-        DeclarationGuard {
-            id,
-            generation,
-            shared: self.shared.clone(),
-        }
+    }
+
+    pub(crate) fn release_binding(&self, registration: &BindingRegistration) {
+        let removed = self.shared.with(|state| {
+            let declarations = &mut state.declarations;
+            let removed = declarations.remove(registration);
+            let capacity = declarations.capacity();
+            if capacity >= 64 && declarations.len().saturating_mul(4) <= capacity {
+                declarations.shrink_to(capacity / 2);
+            }
+            removed
+        });
+        // Drop the binding outside the borrow.
+        drop(removed);
+    }
+
+    /// A later registration of the same binding cannot replace this driver.
+    pub(crate) fn binding_for(
+        &self,
+        registration: &BindingRegistration,
+    ) -> Option<Arc<SharedBindingOf<E>>> {
+        self.shared.with(|state| {
+            state
+                .declarations
+                .get(registration)
+                .map(|entry| Arc::clone(&entry.binding))
+        })
     }
 
     /// Length and capacity of `declarations`, for regression tests.
@@ -276,25 +285,25 @@ impl<E: EndpointChoices> Domain<E> {
 
     /// Whether the binding `id` declared that its transport validates the
     /// peer's address.
-    pub(crate) fn transport_validated(&self, id: &BindingId) -> bool {
+    pub(crate) fn transport_validated(&self, id: &BindingRegistration) -> bool {
         self.shared.with(|state| {
             state
                 .declarations
                 .get(id)
-                .is_some_and(|(_, declarations)| declarations.transport_validated)
+                .is_some_and(|entry| entry.declarations.transport_validated)
         })
     }
 
     /// The versions a Version Negotiation packet sent on the binding `id`
     /// lists.
-    pub(crate) fn offered_versions(&self, id: &BindingId) -> Vec<Version> {
+    pub(crate) fn offered_versions(&self, id: &BindingRegistration) -> Vec<Version> {
         self.births.offered_versions(id)
     }
 
     /// The effective `fully_deployed_versions` for the binding `id`, falling
     /// back from binding override -> server config -> binding `offered_versions`
     /// -> server `offered_versions`.
-    pub(crate) fn fully_deployed_versions(&self, id: &BindingId) -> Vec<Version> {
+    pub(crate) fn fully_deployed_versions(&self, id: &BindingRegistration) -> Vec<Version> {
         self.births.fully_deployed_versions(id)
     }
 
@@ -302,7 +311,7 @@ impl<E: EndpointChoices> Domain<E> {
     /// on binding `id` starting with `initial_version`.
     pub(crate) fn initial_route_versions(
         &self,
-        id: &BindingId,
+        id: &BindingRegistration,
         initial_version: Version,
     ) -> SmallVec<[Version; 2]> {
         self.births
@@ -424,7 +433,7 @@ pub struct Births<E: EndpointChoices> {
     /// Server-level fully deployed versions fallback.
     fully_deployed_versions: Option<Vec<Version>>,
     /// Shared domain state containing per-binding declarations.
-    shared: SharedStateOf<E, DomainState<HashBuilderOf<E>>>,
+    shared: SharedStateOf<E, DomainState<E>>,
 }
 
 /// A receiver routing published for a new connection, with the datagram
@@ -455,30 +464,30 @@ impl<E: EndpointChoices> Births<E> {
             fully_deployed_versions,
             shared: SynchronizationOf::<E>::share(DomainState {
                 close_wakers: Vec::new(),
-                next_declaration_generation: 0,
+                next_declaration_generation: BindingGeneration::default(),
                 declarations: HashMap::with_hasher(HashBuilderOf::<E>::default()),
             }),
         }
     }
 
-    pub(crate) fn shared(&self) -> &SharedStateOf<E, DomainState<HashBuilderOf<E>>> {
+    fn shared(&self) -> &SharedStateOf<E, DomainState<E>> {
         &self.shared
     }
 
-    pub(crate) fn offered_versions(&self, id: &BindingId) -> Vec<Version> {
+    pub(crate) fn offered_versions(&self, id: &BindingRegistration) -> Vec<Version> {
         self.shared
             .with(|state| {
                 state
                     .declarations
                     .get(id)
-                    .and_then(|(_, declarations)| declarations.offered_versions.clone())
+                    .and_then(|entry| entry.declarations.offered_versions.clone())
             })
             .unwrap_or_else(|| self.offered_versions.clone())
     }
 
-    pub(crate) fn fully_deployed_versions(&self, id: &BindingId) -> Vec<Version> {
+    pub(crate) fn fully_deployed_versions(&self, id: &BindingRegistration) -> Vec<Version> {
         let from_binding = self.shared.with(|state| {
-            let decl = state.declarations.get(id).map(|(_, d)| d);
+            let decl = state.declarations.get(id).map(|entry| &entry.declarations);
             if let Some(deployed) = decl.and_then(|d| d.fully_deployed_versions.as_ref()) {
                 return Some(deployed.clone());
             }
@@ -492,7 +501,7 @@ impl<E: EndpointChoices> Births<E> {
 
     fn initial_route_versions(
         &self,
-        binding: Option<&BindingId>,
+        binding: Option<&BindingRegistration>,
         initial_version: Version,
     ) -> SmallVec<[Version; 2]> {
         let recognizer = E::VersionRecognizer::default();
@@ -600,7 +609,7 @@ impl<E: EndpointChoices> InitialReceiverFactory<CopiedPayload, LinkOf<E>, RouteI
     ) -> Option<PreparedReceiver<EndpointDeliverer<E>, PreparedBirth<E>>> {
         let versions = self
             .births
-            .initial_route_versions(Some(&datagram.link().id().binding), initial.version());
+            .initial_route_versions(Some(&datagram.link().registration()), initial.version());
         self.prepare_with_versions(versions)
     }
 }

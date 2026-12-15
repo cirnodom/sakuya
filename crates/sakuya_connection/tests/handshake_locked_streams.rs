@@ -35,7 +35,7 @@ static ALLOCATOR: sakuya_test_support::measure::CountingAllocator =
 include!("common/choices.rs");
 choices!(
     pub ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
+    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents,
     common::ending::IntentEndingSendStrategy<I>,
     LockedStreamSetFamily

@@ -43,7 +43,7 @@ use sakuya_wire_reset_stream_at::ResetStreamAt;
 type Events = common::events::RecordingEvents<sakuya_wire::parts::Sum![datagram::DatagramEvent]>;
 choices!(
     pub ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
+    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
     Events
 );
 choices!(
@@ -145,7 +145,7 @@ fn client_args(
 ) -> v1::ConnectionArgs<ClientChoices, ClientParts> {
     args(
         HandshakeStart::new(engine, MessageLimits::default()),
-        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
         FirstFlight::Datagrams(Vec::new()),

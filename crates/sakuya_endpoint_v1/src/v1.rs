@@ -243,6 +243,7 @@ where
         },
         handshake: core.handshake,
         side: core.side,
+        socket_link_connector: core.socket_link_connector,
         first_flight: core.first_flight,
         initial_receiver: core.initial_receiver,
         max_datagrams_per_poll: config.max_datagrams_per_poll,

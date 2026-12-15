@@ -52,7 +52,6 @@ mod active {
         side client [ClientOnlyState<
             <<Choices as V1Choices>::Side as ClientSideTypes>::TokenSink,
             <<Choices as V1Choices>::Side as ClientSideTypes>::RetryPolicy,
-            <<Choices as V1Choices>::Side as ClientSideTypes>::LinkConnector,
         >];
         extensions before [];
         after [];

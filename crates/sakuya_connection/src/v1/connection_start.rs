@@ -32,6 +32,7 @@ pub struct ConnectionStart<T: Choices, V: VersionProtection<T::Crypto> = V1> {
     pub(super) handshake_cancellation: HandshakeCancellationStart,
     /// What the components specific to this side start with.
     pub side: <T::Side as Side>::Start,
+    pub(super) socket_link_connector: Option<T::SocketLinkConnector>,
     /// The first ClientHello if it was read before the connection was made.
     pub first_client_hello: Option<FirstClientHello>,
     pub(super) first_flight: Option<FirstFlightStart<T, V>>,
@@ -71,6 +72,7 @@ impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> Connection
             state,
             handshake,
             side,
+            socket_link_connector,
             mut first_flight,
             initial_receiver,
             max_datagrams_per_poll,
@@ -101,6 +103,7 @@ impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> Connection
             handshake,
             handshake_cancellation: HandshakeCancellationStart::new(),
             side,
+            socket_link_connector: Some(socket_link_connector),
             first_client_hello: first_flight.take_first_client_hello(),
             first_flight: Some(first_flight.take_start(dcid_len)),
             initial_receiver,

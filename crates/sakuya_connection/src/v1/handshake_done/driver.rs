@@ -41,7 +41,7 @@ impl ReactionPoint for HandshakeDonePendingChanged {
     type Payload<'a> = ();
 }
 
-impl<Tk, Rp, Lc> Numbered for ClientOnlyState<Tk, Rp, Lc> {
+impl<Tk, Rp> Numbered for ClientOnlyState<Tk, Rp> {
     type Number = <number::ClientOnlyState as Numbered>::Number;
 }
 
@@ -50,14 +50,13 @@ impl Numbered for HandshakeDoneSource {
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Tls, Tk, Rp, Lc, Layout>
-    Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>> for ClientOnlyState<Tk, Rp, Lc>
+impl<T, P, L, Tls, Tk, Rp, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for ClientOnlyState<Tk, Rp>
 where
-    T: Choices<Side = Client<Tls, Tk, Rp, Lc>>,
-    Client<Tls, Tk, Rp, Lc>: Side<Start = ClientOnlyStart<Tk, Rp, Lc>>,
+    T: Choices<Side = Client<Tls, Tk, Rp>>,
+    Client<Tls, Tk, Rp>: Side<Start = ClientOnlyStart<Tk, Rp>>,
     Tk: 'static,
     Rp: 'static,
-    Lc: 'static,
     P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
@@ -75,14 +74,12 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Tk, Rp, Lc, Layout>
-    Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for ClientOnlyState<Tk, Rp, Lc>
+impl<T, P, L, Tk, Rp, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for ClientOnlyState<Tk, Rp>
 where
     T: Choices,
     Tk: 'static,
     Rp: 'static,
-    Lc: 'static,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:

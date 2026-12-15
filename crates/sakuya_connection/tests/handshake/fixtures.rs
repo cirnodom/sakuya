@@ -14,7 +14,7 @@ choices!(
 // a test marks when its link path's role next changes
 choices!(
     pub ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
+    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents,
     common::ending::IntentEndingSendStrategy<I>
 );
@@ -40,7 +40,7 @@ fn first_flight_client(
     type Protocol = sakuya_wire::parts::List![v1::Part];
     let (start, args) = args::<FirstFlightClientChoices, Protocol>(
         HandshakeStart::new(client_engine(clock, 1), MessageLimits::default()),
-        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
         FirstFlight::Datagrams(Vec::new()),

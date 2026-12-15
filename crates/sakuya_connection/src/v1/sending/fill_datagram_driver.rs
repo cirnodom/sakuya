@@ -396,12 +396,17 @@ impl<T: Choices> DatagramIdentity<T> {
 }
 /// Take the probe pings the datagram answered off the pending ones. Nothing
 /// is published: the sender plans again before it waits.
-fn answer_probe_pings(ack_eliciting: [bool; 3], pings: &mut PendingProbePings) {
+fn answer_probe_pings(
+    ack_eliciting: [bool; 3],
+    writes: &WrittenFrames,
+    pings: &mut PendingProbePings,
+) {
     let _ = pings.sealed(
         PacketNumberSpaceKind::ALL
             .into_iter()
             .zip(ack_eliciting)
             .filter_map(|(s, ack)| ack.then_some(s)),
+        writes.0.contains(FrameWriteEvent::OneRttPing),
     );
 }
 struct WrittenFrames(FrameWriteEvents);
@@ -559,7 +564,7 @@ pub fn report_in_place<T: Choices>(
         // The pings the datagram answered change the planner's next plan
         // only; the filling asks it again before it waits, so there is no
         // `ProbePingsChanged` to defer for its own sender.
-        answer_probe_pings(ack_eliciting, probe_pings);
+        answer_probe_pings(ack_eliciting, &writes, probe_pings);
         // Without a challenge waiting for its timing, the validation timer
         // is already armed for the current resend and abandon times.
         effects.validation_timing = note_validation::<T>(validation, len);

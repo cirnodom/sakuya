@@ -165,6 +165,7 @@ macro_rules! send_choices {
         }
 
         impl v1::MakerChoices for $name {
+            type SocketLinkConnector = ();
             type Receiver = SendReceiver;
         }
 
@@ -186,7 +187,7 @@ macro_rules! send_choices {
 
 send_choices!(
     SendClientChoices,
-    v1::Client<PendingClientEngine, common::TestTokenSink, ContinueOnRetry, ()>
+    v1::Client<PendingClientEngine, common::TestTokenSink, ContinueOnRetry>
 );
 send_choices!(
     SendServerChoices,
@@ -215,6 +216,7 @@ where
             Crypto = AwsLcBackend,
             Link = TestLink,
             Receiver = SendReceiver,
+            SocketLinkConnector = (),
             ResetTokenRegistry = SendResetTokenRegistry,
             ConnectionIdIssuer = common::TestConnectionIdIssuer,
             Host: v1::HostChoices<
@@ -270,6 +272,7 @@ where
         },
         handshake,
         side,
+        socket_link_connector: (),
         first_flight: FirstFlight::Datagrams(Vec::new()),
         initial_receiver: InitialPathReceiver::new(SendReceiver::new()),
         max_datagrams_per_poll: NonZeroUsize::new(16).expect("not zero"),
@@ -562,7 +565,7 @@ fn part_only_v1_with_six_tail_extensions_compiles_and_resolves_second_error_slot
 
     let client_base = base_args::<SendClientChoices, Parts, V1>(
         HandshakeStart::new(PendingClientEngine, MessageLimits::default()),
-        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         CryptoReceiveCapacities::client(
             MessageLimits::default(),
             16 * 1024 + 4,

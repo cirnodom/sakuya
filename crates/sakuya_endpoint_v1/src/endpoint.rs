@@ -15,7 +15,7 @@ use sakuya_link::{AcceptingLinkBinding, ConnectingLinkBinding, Link, LinkBinding
 use snafu::{ResultExt as _, Snafu};
 
 use crate::{
-    binding::{Accepting, BindingDriver, ConnectOnly, shared::BindingShared},
+    binding::{Accepting, BindingDriver, ConnectOnly, driving::AcceptMode, shared::BindingShared},
     choices::{
         EndpointChoices, LinkOf, ListedBinding, LocalOf, ResetTokensOf, RouteIndexOf,
         SharedBindingOf, ZeroLengthLocalsOf,
@@ -214,13 +214,7 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
         E::Links: Alternative<B::Link, I>,
         LocalOf<E>: Alternative<<B::Link as Link>::Local, I>,
     {
-        let shared = self.add_binding::<B, I>(binding, declarations)?;
-        let driver = BindingDriver::new(
-            Arc::clone(&shared),
-            Arc::clone(&self.domain),
-            Arc::clone(&self.domain),
-        );
-        Ok((self.handle(shared, B::listed), driver))
+        self.add_binding::<B, I, J, _>(binding, declarations)
     }
 
     /// Adds `binding`, on which the endpoint only connects: its driver takes
@@ -249,22 +243,18 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
         E::Links: Alternative<B::Link, I>,
         LocalOf<E>: Alternative<<B::Link as Link>::Local, I>,
     {
-        let shared = self.add_binding::<B, I>(binding, declarations)?;
-        let driver = BindingDriver::new(
-            Arc::clone(&shared),
-            Arc::clone(&self.domain),
-            Arc::clone(&self.domain),
-        );
-        Ok((self.handle(shared, B::listed), driver))
+        self.add_binding::<B, I, J, _>(binding, declarations)
     }
 
-    fn add_binding<B, I>(
+    #[expect(clippy::type_complexity, reason = "the driver's type names its parts")]
+    fn add_binding<B, I, J, A>(
         &self,
         binding: B,
         declarations: BindingDeclarations,
-    ) -> Result<Arc<BindingSharedOf<B, E>>, AddBindingError>
+    ) -> Result<(BindingHandle<B, E, C>, EndpointBindingDriver<E, B, A>), AddBindingError>
     where
-        B: LinkBinding,
+        A: AcceptMode<B, E::Links, Arc<Domain<E>>, E::Synchronization>,
+        B: LinkBinding + ListedBinding<E::Bindings, J>,
         E::Links: Alternative<B::Link, I>,
         LocalOf<E>: Alternative<<B::Link as Link>::Local, I>,
     {
@@ -278,24 +268,27 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
         if let Some(deployed) = &declarations.fully_deployed_versions {
             check_fully_deployed_versions(deployed).context(BindingFullyDeployedVersionsSnafu)?;
         }
-        let declaration = self.domain.declare(binding.id().clone(), declarations);
-        Ok(Arc::new(BindingShared::with_declaration::<I>(
-            binding,
-            declaration,
-        )))
-    }
-
-    fn handle<B: LinkBinding>(
-        &self,
-        shared: Arc<BindingSharedOf<B, E>>,
-        listed: ListingOf<B, E>,
-    ) -> BindingHandle<B, E, C> {
-        BindingHandle {
+        let registration = self.domain.next_registration(binding.id().clone());
+        let shared = Arc::new(BindingShared::registered::<I>(binding, registration));
+        let listed = Arc::new(B::listed(Arc::clone(&shared)));
+        let driver = BindingDriver::new(
+            Arc::clone(&shared),
+            Arc::clone(&self.domain),
+            Arc::clone(&self.domain),
+        )
+        .registered(|domain, registration| domain.release_binding(registration));
+        self.domain.declare(
+            shared.registration.clone(),
+            declarations,
+            Arc::clone(&listed),
+        );
+        let handle = BindingHandle {
             shared,
             listed,
             domain: Arc::clone(&self.domain),
             client: self.client.clone(),
-        }
+        };
+        Ok((handle, driver))
     }
 }
 
@@ -325,17 +318,12 @@ pub(crate) fn receive_area_capacity(bytes: usize) -> usize {
     bytes.min(MAX_QUEUE_BYTE_CAPACITY)
 }
 
-/// What puts the shared state of a binding `B` of an endpoint of the
-/// choices `E` into the sum of the endpoint's binding types.
-type ListingOf<B, E> = fn(Arc<BindingSharedOf<B, E>>) -> SharedBindingOf<E>;
-
 /// What the endpoint gives for each binding the host adds: where
 /// connections on the binding are started.
 pub struct BindingHandle<B: LinkBinding, E: EndpointChoices, C: ClientRole<E>> {
     shared: Arc<BindingSharedOf<B, E>>,
-    /// Puts the binding's shared state into the sum of the endpoint's
-    /// binding types, which its type is in.
-    listed: ListingOf<B, E>,
+    /// The same state as a member of the endpoint's binding sum.
+    listed: Arc<SharedBindingOf<E>>,
     domain: Arc<Domain<E>>,
     client: C::Kept,
 }
@@ -359,7 +347,7 @@ where
     /// preferred address, on this binding, when the binding corresponds
     /// strictly to the local end of its link ([`LinkBinding::local`]); the
     /// binding's type is in the endpoint's list, as adding it checked
-    /// ([`EndpointLinkConnector`](crate::link_connector::EndpointLinkConnector)).
+    /// ([`EndpointSocketLinkConnector`](crate::socket_link_connector::EndpointSocketLinkConnector)).
     ///
     /// # Errors
     ///
@@ -396,7 +384,7 @@ where
         Ok(Outgoing::new(
             Arc::clone(&self.domain),
             (*self.client).clone(),
-            (self.listed)(Arc::clone(&self.shared)),
+            Arc::clone(&self.listed),
             link,
             server_name,
         ))
@@ -422,7 +410,7 @@ where
         Ok(Outgoing::new(
             Arc::clone(&self.domain),
             (*self.client).clone(),
-            (self.listed)(Arc::clone(&self.shared)),
+            Arc::clone(&self.listed),
             link,
             server_name,
         ))

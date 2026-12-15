@@ -62,7 +62,7 @@ include!("../../sakuya_connection/tests/common/choices.rs");
 type DatagramEventSink = common::events::RecordingEvents<Sum![datagram::DatagramEvent]>;
 choices!(
     pub ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
+    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
     DatagramEventSink
 );
 choices!(
@@ -252,7 +252,7 @@ fn exchange_with_loss(sender: Role) {
     let client = Rc::new(RefCell::new(new_client(
         fixtures::args::<ClientChoices, ClientParts>(
             HandshakeStart::new(client_engine(&clock, 1), limits),
-            ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+            ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
             AddressValidation::Validated,
             client_capacities(),
             FirstFlight::Datagrams(Vec::new()),
@@ -437,7 +437,7 @@ fn writes_custom_frame_when_optional_datagram_queue_is_absent_and_returns_loans(
     let mut driver = new_client(
         fixtures::args::<ClientChoices, ClientParts>(
             HandshakeStart::new(client_engine(&clock, 1), limits),
-            ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+            ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
             AddressValidation::Validated,
             client_capacities(),
             FirstFlight::Datagrams(Vec::new()),

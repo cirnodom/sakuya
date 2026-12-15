@@ -124,7 +124,7 @@ fn connected_server() -> (SharedServer, Outer, TestLinkId) {
 
     let (client_start, client_args) = args::<ClientChoices, Parts>(
         HandshakeStart::new(client_engine(&clock, 1), limits),
-        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
         FirstFlight::Datagrams(Vec::new()),

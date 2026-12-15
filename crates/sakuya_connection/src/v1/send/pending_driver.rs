@@ -46,8 +46,8 @@ use crate::{
 };
 
 use super::{
-    AckIntent, CryptoIntent, HandshakeDoneIntent, PendingProbePings, ProbePingIntent,
-    RetireConnectionIdIntent, SendIntents, shortest_ack_frame,
+    AckIntent, CryptoIntent, HandshakeDoneIntent, PendingProbePings, RetireConnectionIdIntent,
+    SendIntents, shortest_ack_frame,
 };
 
 const CRYPTO_LEVELS: [CryptoLevel; 3] = [
@@ -97,9 +97,8 @@ impl<T: Choices> PendingFrames<'_, T> {
                 out.intents.push(inject(sum::inject(make(space, shortest))));
             }
         }
-        for space in self.probe_pings.spaces() {
-            out.intents
-                .push(inject(sum::inject(ProbePingIntent::new(space))));
+        for ping in self.probe_pings.intents() {
+            out.intents.push(inject(sum::inject(ping)));
         }
         for retirement in self.ids.into_iter().flat_map(|ids| {
             DestinationConnectionIdStrategy::<

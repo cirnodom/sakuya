@@ -845,6 +845,7 @@ mod tests {
     }
 
     impl MakerChoices for TestChoices {
+        type SocketLinkConnector = ();
         type Receiver = RefCellDatagramDeliveryQueue<
             ReceivedDatagram<bytes::BytesMut, TestLink>,
             TestLink,

@@ -35,6 +35,7 @@ use nitori_hetero::{List, list, list_pat};
 use sakuya_connection::kind::LogicalPath;
 #[nitori_driver::reexport_declarations(Reaction)]
 use sakuya_connection::kind::ReleaseLinkEntry;
+use sakuya_connection::v1::component_events::ProbePingsChanged;
 use sakuya_connection::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     connection_id::Rfc9000ConnectionIdFrames,
@@ -55,8 +56,8 @@ use sakuya_connection::{
     kind::{LogicalPathAdmissions, PathEntryKey},
     role::LinkPathRole,
     v1::{
-        confirmation::HandshakeConfirmation, ecn::LinkPathEcnState, link::LinkClone,
-        recovery::LinkPathCongestionState,
+        confirmation::HandshakeConfirmation, driver_declarations::PendingProbePings,
+        ecn::LinkPathEcnState, link::LinkClone, recovery::LinkPathCongestionState,
     },
 };
 use sakuya_link::{BindingId, Link, LinkId, OutgoingDatagram, ReceivedDatagram, SendAcceptance};
@@ -426,7 +427,7 @@ part! {
             LogicalPath<Choices, Parts>: [Logged<Path>],
             kind::Retention<Choices, Parts>: [RetentionStartNote],
             kind::LinkPath<Choices, Parts>: [
-                Logged<LinkPath>, PathStartNote, LinkPathRole<InstantOf<Choices>>,
+                Logged<LinkPath>, PathStartNote, LinkPathRole<InstantOf<Choices>>, PendingProbePings,
             ],
             Established: [Logged<Established>],
             Recovery: [

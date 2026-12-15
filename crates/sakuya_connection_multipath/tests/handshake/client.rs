@@ -43,7 +43,7 @@ use crate::{
 
 choices!(
     pub ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
+    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents,
     no_viable_path = ScriptedNoViablePath
 );
@@ -250,7 +250,7 @@ pub(super) fn start(
         list![
             args(
                 HandshakeStart::new(client_engine(clock, 1), MessageLimits::default()),
-                ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+                ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
                 AddressValidation::Validated,
                 client_capacities(),
                 FirstFlight::Datagrams(Vec::new()),

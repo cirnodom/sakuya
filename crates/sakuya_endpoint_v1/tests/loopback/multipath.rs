@@ -284,6 +284,7 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
         )
         .await
         .unwrap();
+        let client_link = outgoing.link().clone();
         let client_state = Rc::new(RefCell::new(outgoing.start().unwrap()));
         let client_conn = ConnectionHandle::new(client_state.clone());
         let client_task =
@@ -318,6 +319,63 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
         exchange().await;
         assert_registered!(client_state, ClientChoices);
         assert_registered!(server_state, ServerChoices);
+
+        // Borrow the connector supplied by accept, then release the
+        // driver before waiting for the new link.
+        {
+            use sakuya_connection::{
+                composition::__private::nitori_driver::need::{Ref, Under},
+                v1::{
+                    link::LinkClone,
+                    socket_link_connector::{ConnectionSocketLinkConnector, SocketLinkConnector},
+                },
+            };
+            use sakuya_endpoint_v1::{
+                choices::LinkOf,
+                socket_link_connector::{
+                    EndpointSocketLinkConnectError, EndpointSocketLinkConnector,
+                },
+            };
+            use sakuya_link::Link as _;
+
+            type Root = Connection<ServerChoices, Parts>;
+            type Connector = ConnectionSocketLinkConnector<EndpointSocketLinkConnector<Udp>>;
+            type LinksOnServer = Under<HandshakeConfirmation, Ref<LinkClone<LinkOf<Udp>>>>;
+            let root = KeyAddress::<Root, Root>::here();
+            let original = server_state
+                .borrow_mut()
+                .lend::<Root, LinksOnServer, _>(&root, |links| {
+                    links.iter().next().unwrap().1.0.clone()
+                })
+                .unwrap()
+                .unwrap();
+            let peer = bind();
+            let connect = |beside: &LinkOf<Udp>| {
+                server_state
+                    .borrow_mut()
+                    .lend::<Root, Ref<Connector>, _>(&root, |component| {
+                        component
+                            .connector()
+                            .connect_beside(beside, peer.local_address())
+                    })
+                    .unwrap()
+                    .unwrap()
+            };
+            assert!(matches!(
+                connect(&client_link).await,
+                Err(EndpointSocketLinkConnectError::NoBinding)
+            ));
+            let new_link = within(
+                "server takes a link on the accepting socket",
+                connect(&original),
+            )
+            .await
+            .unwrap();
+            assert_eq!(new_link.id().binding, original.id().binding);
+            assert_eq!(new_link.id().local, original.id().local);
+            assert_eq!(new_link.id().peer.extract(), peer.local_address());
+        }
+        drop(client_link);
 
         assert_disclosed_on_path_zero!(client_state, ClientChoices, server_state, ServerChoices);
         assert_disclosed_on_path_zero!(server_state, ServerChoices, client_state, ClientChoices);

@@ -26,7 +26,7 @@ use super::*;
 
 choices!(
     pub CapturedClient,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
+    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents,
     sakuya_connection::send_strategy::ranked::RankedSendStrategy<I>,
     v1::streams::owned::OwnedStreamSetFamily,
@@ -174,7 +174,7 @@ fn captured_client() -> (Driver<ClientBridge>, CryptoCapture) {
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
     let (start, client_args) = args::<CapturedClient, ProtocolParts>(
         HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
-        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
         FirstFlight::Datagrams(Vec::new()),

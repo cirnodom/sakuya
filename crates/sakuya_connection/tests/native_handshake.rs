@@ -368,7 +368,7 @@ fn with_native_drivers_with_engines(
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let mut client_args = args::<ClientChoices, Parts>(
         HandshakeStart::new(client_tls, limits),
-        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
         FirstFlight::Datagrams(Vec::new()),

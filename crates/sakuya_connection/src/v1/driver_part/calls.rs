@@ -40,14 +40,13 @@ pub trait HandshakeCall<T> {
     type Call;
 }
 
-impl<T, Tls, Tk, Rp, Lc> HandshakeCall<T> for Client<Tls, Tk, Rp, Lc>
+impl<T, Tls, Tk, Rp> HandshakeCall<T> for Client<Tls, Tk, Rp>
 where
     T: Choices<Side = Self>,
     Tls: ClientHandshakeSteps<Crypto: 'static> + 'static,
     Tls::AlertError: 'static,
     Tk: AddressTokenSink + 'static,
     Rp: ClientRetryPolicy + 'static,
-    Lc: 'static,
     T::Side: Side<Tls = Tls>
         + CommonSide<
             AlertError = Tls::AlertError,

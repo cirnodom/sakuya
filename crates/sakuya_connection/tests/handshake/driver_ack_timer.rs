@@ -103,6 +103,7 @@ impl StateMakerChoices for AckChoices {
 }
 
 impl MakerChoices for AckChoices {
+    type SocketLinkConnector = ();
     type Receiver = TestReceiver;
 }
 

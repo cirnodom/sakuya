@@ -635,6 +635,7 @@ impl StateMakerChoices for Mine {
     type ConnectionIdIssuer = TestConnectionIdIssuer;
 }
 impl sakuya_connection::v1::MakerChoices for Mine {
+    type SocketLinkConnector = ();
     type Receiver = TestReceiver;
 }
 impl CommonHostChoices<Mine> for Mine {

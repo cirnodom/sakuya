@@ -142,7 +142,7 @@ fn a_client_omits_a_configured_preferred_address() {
     let first = first_local(&CLIENT_CID, 0xc1);
     let mut args = args::<ClientChoices, ProtocolParts>(
         HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
-        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
         FirstFlight::Datagrams(Vec::new()),

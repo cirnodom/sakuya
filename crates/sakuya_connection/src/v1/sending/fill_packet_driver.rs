@@ -6,7 +6,7 @@ use nitori_hetero::sum::Sum;
 use crate::{
     frame_source::{
         PartsFrameSources,
-        driver::{FrameWritePlans, FrameWriteRecorder, PacketForFrameSource},
+        driver::{FrameWritePlans, PacketForFrameSource, PacketFrameWrites},
     },
     send_strategy::{FrameSourceCursor, FrameSourceSet},
     write::{ClassOfSource, Last, NotLast, OpenPacket, PacketWriting, Supplied},
@@ -104,7 +104,7 @@ pub(super) fn fill_from_sources<P, K, C, W, Q>(
     cursor: &mut C,
     sources: &mut Q::Loan<'_>,
     requires_leading_probe: impl FnMut(bool) -> bool,
-    events: Option<&FrameWriteRecorder>,
+    events: Option<PacketFrameWrites<'_>>,
 ) -> (Supplied<W, ClassOfSource, Last>, PacketItems)
 where
     for<'a> PartsFrameSources<K, P>: FrameSourceSet<Item<'a>: Sum>,

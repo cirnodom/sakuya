@@ -9,7 +9,10 @@ use nitori_driver::{
     need::{Cap, EachChild, EmptyPos, Members, Mut, OwnKey, Pos, Ref, Under, View},
 };
 use nitori_hetero::{List, list_pat, sum::Alternative};
-use sakuya_recovery_v1::{factory::LendCongestion, packet_number_space::PacketNumberSpaceKind};
+use sakuya_recovery_v1::{
+    factory::LendCongestion, packet_number_space::PacketNumberSpaceKind,
+    send_journals::SentPacketState,
+};
 use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::{
     frame::ack::AckFrame,
@@ -24,10 +27,10 @@ use crate::{
     dispatch::DispatchFacts,
     error::ConnectionErrorsOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, SummaryFeedback},
-    kind::ConnectionPriority,
+    kind::{ConnectionPriority, PathEntryKey},
     part::{BasePartIndex, BaseTransportParameterPosition},
     role::LinkPathRole,
-    share::{LinkPathIdentifierOf, LogicalPathKeys},
+    share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     v1::{
         Choices, CloseCauseOf, EventsOf, SendParametersOf, Side, StreamSetFamilyOf,
         ack::{
@@ -40,6 +43,7 @@ use crate::{
         feedback::FeedbackSummary,
         key_phase::KeyPhaseNumbers,
         keys::{OneRttKeys, OneRttProtection},
+        migration::rules::LinkPathMigrationOf,
         parameters::PeerTransportParameters,
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf, RttOf,
@@ -196,9 +200,12 @@ crate::v1::input::driver::__v1_branch_tree! {
         ]];
         sizes => [Cap<SettleAckSizes<T, P>>];
         streams => [Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>];
-        roles => [Under<PacketNumbers, List![
-            OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
-        ]>];
+        roles => [List![
+            nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
+            Under<PacketNumbers, List![
+                OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>, Mut<LinkPathMigrationOf<T>>,
+            ]>,
+        ]];
     }
 }
 
@@ -389,12 +396,31 @@ where
         });
     }
 
-    fn active_link(&mut self) -> Option<LinkIdOf<T>> {
-        self.roles(|links| {
-            links
-                .iter()
-                .find(|(_, list_pat![_, role])| **role == LinkPathRole::Active)
-                .map(|(_, list_pat![key, _])| key.clone())
+    fn record_new_acks_on_active_link(
+        &mut self,
+        packets: &[DeliveredPacket<T, P>],
+        at: InstantOf<T>,
+    ) -> Option<LinkIdOf<T>> {
+        self.roles(|list_pat![path, mut links]| {
+            let mut first = None;
+            for (_, list_pat![key, role, migration]) in links.iter_mut() {
+                if **role != LinkPathRole::Active {
+                    continue;
+                }
+                first.get_or_insert_with(|| key.clone());
+                if packets.is_empty() {
+                    break;
+                }
+                // Recovery can move to another link after the packet was sent.
+                let identifier = P::link_path_identifier(&path, key);
+                if packets.iter().any(|record| {
+                    matches!(record.state, SentPacketState::Sent(_))
+                        && record.link_path == identifier
+                }) {
+                    migration.record_new_ack(at);
+                }
+            }
+            first
         })
     }
 

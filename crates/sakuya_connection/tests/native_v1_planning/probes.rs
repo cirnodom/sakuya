@@ -146,8 +146,8 @@ fn each_of_two_probe_timeouts_gathers_a_ping_and_sends_it_in_exactly_two_datagra
         assert_eq!(
             probe_ping_events(),
             [
-                "path 0: content ProbePingIntent { space: Initial }",
-                "path 0: gone ProbePingIntent { space: Initial }",
+                "path 0: content ProbePingIntent { space: Initial, one_rtt_only: false }",
+                "path 0: gone ProbePingIntent { space: Initial, one_rtt_only: false }",
             ]
         );
         let sent = common::take_sent();
@@ -371,4 +371,69 @@ fn losing_a_size_probe_removes_its_bytes_and_a_late_ack_raises_the_size_in_use()
     assert!(events::recorded(Role::Server).iter().all(|event| {
         !matches!(event, events::Recorded::Lost { number, .. } if *number != expected.get())
     }));
+}
+
+fn request_ping(server: &mut Server) {
+    use nitori_driver::request::NodeRequest;
+    use sakuya_connection::kind::ConnectionRequest;
+    let here = KeyAddress::<Root, Root>::here();
+    server
+        .driver
+        .operate(&here, |view| {
+            view.requests.push(NodeRequest::new(
+                here.clone(),
+                ConnectionRequest::PingPath {
+                    path: SoleLogicalPath,
+                },
+            ));
+        })
+        .unwrap()
+        .unwrap();
+}
+
+fn ping_pending(server: &mut Server) -> bool {
+    use sakuya_connection::v1::send::PendingProbePings;
+    server
+        .driver
+        .operate(&link_address(&server.link), |view| {
+            ViewField::<PendingProbePings>::field(&view).is_pending(ApplicationData)
+        })
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn a_component_wakes_an_idle_sender_and_repeated_requests_seal_one_ping() {
+    let mut server = before_confirmation();
+    request_ping(&mut server);
+    request_ping(&mut server);
+    assert!(ping_pending(&mut server));
+    assert!(server.poll(ms(14)).is_pending());
+    let sent = common::take_sent();
+    let [(_, datagram)] = sent.as_slice() else {
+        panic!("expected just one datagram, got {}", sent.len());
+    };
+    let payload = open_one_rtt(datagram, PacketNumber::ZERO);
+    assert_eq!(payload[0], 0x01);
+    assert!(payload[1..].iter().all(|&byte| byte == 0));
+    assert!(!ping_pending(&mut server));
+    assert!(server.poll(ms(15)).is_pending());
+    assert!(common::take_sent().is_empty());
+}
+
+#[test]
+fn a_request_without_credit_gets_no_permit_and_waits_for_the_write() {
+    let mut server = Server::new(AddressValidation::NotValidated, MIN_DATAGRAM_SIZE, None);
+    server.install_application_keys();
+    assert!(server.poll(ms(1)).is_pending());
+    request_ping(&mut server);
+    assert!(server.poll(ms(2)).is_pending());
+    let limits = strategy::observed_limits(0).unwrap();
+    assert_eq!(limits.anti_amplification_credit, Some(0));
+    assert_eq!(limits.probe_permits, 0);
+    assert!(common::take_sent().is_empty());
+    assert!(ping_pending(&mut server));
+    server.receive(ms(3), initial(0, &[0]));
+    assert!(!common::take_sent().is_empty());
+    assert!(!ping_pending(&mut server));
 }

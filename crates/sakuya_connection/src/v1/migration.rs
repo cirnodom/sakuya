@@ -70,11 +70,11 @@
 //!   recovery layer, the peer's address having changed; a failed one leaves
 //!   it on the server's original address (MUST). Until then the candidate
 //!   only probes (§21.5.3). It takes the link with its
-//!   [`LinkConnector`](super::link_connector::LinkConnector), from the local
-//!   end of the active link path: only a binding whose own local end is that
-//!   one gives it, so an address of the other family, which no specific
-//!   local address reaches, is never taken, and asking again after a
-//!   failure lands on the family of the same.
+//!   [`SocketLinkConnector`](super::socket_link_connector::SocketLinkConnector),
+//!   from the local end of the active link path: only a binding whose own
+//!   local end is that one gives it, so an address of the other family,
+//!   which no specific local address reaches, is never taken, and asking
+//!   again after a failure lands on the family of the same.
 //! - A link path whose local end differs from the active one's, which only
 //!   a server's preferred address makes, waits for validation whatever the
 //!   policy would say of the peer's move: the active link path switches to
@@ -712,6 +712,7 @@ pub struct LinkPathMigration<Lo, P, I> {
     /// The recovery layer the policy chose for a switch that waits for the
     /// link path's validation.
     awaiting: Option<SwitchRecovery<Lo, P>>,
+    last_new_ack_at: Option<I>,
     /// The largest number of the packets that opened on the link path.
     largest_received: Option<u64>,
     /// What the request for the link path said of its logical path in
@@ -725,6 +726,7 @@ impl<Lo, P, I> Default for LinkPathMigration<Lo, P, I> {
         Self {
             since: None,
             awaiting: None,
+            last_new_ack_at: None,
             largest_received: None,
             peer_address_may_change: false,
         }
@@ -735,6 +737,20 @@ impl<Lo, P, I: Copy> LinkPathMigration<Lo, P, I> {
     /// When the link path entered its role, once it started.
     pub fn since(&self) -> Option<I> {
         self.since
+    }
+
+    /// The latest arrival time of an ACK that newly acknowledged a packet
+    /// sent on this link path. Only ACKs processed while it is active count.
+    /// This starts at `None` and stays with the link path when recovery moves.
+    pub fn last_new_ack_at(&self) -> Option<I> {
+        self.last_new_ack_at
+    }
+
+    pub(crate) fn record_new_ack(&mut self, at: I)
+    where
+        I: Ord,
+    {
+        self.last_new_ack_at = self.last_new_ack_at.max(Some(at));
     }
 
     /// Whether a switch to the link path waits for its validation.
@@ -788,6 +804,7 @@ impl<Lo, P, I: fmt::Debug> fmt::Debug for LinkPathMigration<Lo, P, I> {
         f.debug_struct("LinkPathMigration")
             .field("since", &self.since)
             .field("awaiting", &self.awaiting.is_some())
+            .field("last_new_ack_at", &self.last_new_ack_at)
             .field("largest_received", &self.largest_received)
             .finish()
     }

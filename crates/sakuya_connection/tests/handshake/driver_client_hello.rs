@@ -123,7 +123,7 @@ fn client_driver() -> Driver<ClientHelloChoices> {
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), first_id]);
     let (start, args) = args::<ClientChoices, ProtocolParts>(
         HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
-        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
         FirstFlight::Datagrams(Vec::new()),

@@ -24,7 +24,6 @@ use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::frame::handshake_done::HandshakeDoneFrame;
 
-use super::link_connector::{LinkConnector, OwnLinkConnector};
 use super::{
     address_token::AddressTokenSink,
     component_events::HandshakeDonePendingChanged,
@@ -37,7 +36,6 @@ use crate::{
     frame_source::FrameSource,
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
-use sakuya_link::Link;
 
 /// Where a server's HANDSHAKE_DONE frame stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -119,29 +117,27 @@ impl FrameSource for HandshakeDoneSource {
 
 /// What a client's [`ClientOnlyState`] is made from, which the connection
 /// node takes once when it is built.
-pub struct ClientOnlyStart<Tk, Rp, Lc> {
-    start: Option<(Bytes, Tk, Rp, Lc)>,
+pub struct ClientOnlyStart<Tk, Rp> {
+    start: Option<(Bytes, Tk, Rp)>,
 }
 
-impl<Tk, Rp, Lc> ClientOnlyStart<Tk, Rp, Lc> {
+impl<Tk, Rp> ClientOnlyStart<Tk, Rp> {
     /// A connection attempt that sends `token` in its Initial packets, an
     /// empty one for none, puts the tokens its server gives into `sink`,
-    /// decides with `retry_policy` whether to go on after a Retry, and
-    /// takes the links it migrates to with `connector`
-    /// ([`LinkConnector`]).
+    /// and decides with `retry_policy` whether to go on after a Retry.
     ///
     /// `token` is a token from a NEW_TOKEN frame of an earlier connection
     /// to the same server (RFC 9000 §8.1.3); whoever makes the connection
     /// leaves out one that does not fit in an Initial packet
     /// ([`fits_initial_packet`](super::address_token::fits_initial_packet)).
-    pub fn new(token: Bytes, sink: Tk, retry_policy: Rp, connector: Lc) -> Self {
+    pub fn new(token: Bytes, sink: Tk, retry_policy: Rp) -> Self {
         Self {
-            start: Some((token, sink, retry_policy, connector)),
+            start: Some((token, sink, retry_policy)),
         }
     }
 }
 
-impl<Tk, Rp, Lc> fmt::Debug for ClientOnlyStart<Tk, Rp, Lc> {
+impl<Tk, Rp> fmt::Debug for ClientOnlyStart<Tk, Rp> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClientOnlyStart")
             .field("taken", &self.start.is_none())
@@ -156,19 +152,18 @@ const REMEMBERED_TOKENS: usize = 4;
 
 /// What only a client keeps in its connection node: the token every
 /// Initial packet of the connection attempt carries, where the tokens its
-/// server gives go, its Retry policy, the tokens received last, to drop
-/// one that comes again, and what takes the links it migrates to.
-pub struct ClientOnlyState<Tk, Rp, Lc> {
+/// server gives go, its Retry policy, and the most recent tokens, so it
+/// can drop duplicates.
+pub struct ClientOnlyState<Tk, Rp> {
     initial_token: Bytes,
     sink: Tk,
     retry_policy: Rp,
     received: VecDeque<Bytes>,
-    connector: Lc,
 }
 
-impl<Tk, Rp, Lc> ClientOnlyState<Tk, Rp, Lc> {
-    fn take_start(start: &mut ClientOnlyStart<Tk, Rp, Lc>) -> Self {
-        let (initial_token, sink, retry_policy, connector) = start
+impl<Tk, Rp> ClientOnlyState<Tk, Rp> {
+    fn take_start(start: &mut ClientOnlyStart<Tk, Rp>) -> Self {
+        let (initial_token, sink, retry_policy) = start
             .start
             .take()
             .expect("the connection node is built once");
@@ -177,7 +172,6 @@ impl<Tk, Rp, Lc> ClientOnlyState<Tk, Rp, Lc> {
             sink,
             retry_policy,
             received: VecDeque::new(),
-            connector,
         }
     }
 
@@ -190,15 +184,9 @@ impl<Tk, Rp, Lc> ClientOnlyState<Tk, Rp, Lc> {
     pub fn retry_policy_mut(&mut self) -> &mut Rp {
         &mut self.retry_policy
     }
-
-    /// What takes the links the connection migrates to
-    /// ([`LinkConnector`]).
-    pub fn connector(&self) -> &Lc {
-        &self.connector
-    }
 }
 
-impl<Tk, Rp: ClientRetryPolicy, Lc> ClientOnlyState<Tk, Rp, Lc> {
+impl<Tk, Rp: ClientRetryPolicy> ClientOnlyState<Tk, Rp> {
     /// A valid Retry `retry` with `token` arrived: the policy decides, and
     /// going on, the later Initial packets carry `token`.
     pub(super) fn retry(&mut self, retry: &ReceivedRetry, token: Bytes) -> RetryDecision {
@@ -210,7 +198,7 @@ impl<Tk, Rp: ClientRetryPolicy, Lc> ClientOnlyState<Tk, Rp, Lc> {
     }
 }
 
-impl<Tk: AddressTokenSink, Rp, Lc> ClientOnlyState<Tk, Rp, Lc> {
+impl<Tk: AddressTokenSink, Rp> ClientOnlyState<Tk, Rp> {
     /// The server gave `token` under `version`: it goes to the sink unless
     /// it is one of the tokens received last (RFC 9000 §19.7).
     pub(super) fn new_token(&mut self, token: Bytes, version: Version) {
@@ -225,7 +213,7 @@ impl<Tk: AddressTokenSink, Rp, Lc> ClientOnlyState<Tk, Rp, Lc> {
     }
 }
 
-impl<Tk, Rp, Lc> fmt::Debug for ClientOnlyState<Tk, Rp, Lc> {
+impl<Tk, Rp> fmt::Debug for ClientOnlyState<Tk, Rp> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClientOnlyState")
             .field("initial_token_len", &self.initial_token.len())
@@ -236,7 +224,7 @@ impl<Tk, Rp, Lc> fmt::Debug for ClientOnlyState<Tk, Rp, Lc> {
 
 /// A client sends no HANDSHAKE_DONE frame (RFC 9000 §19.20): it never has
 /// one waiting, and writes nothing when given one.
-impl<Tk, Rp, Lc> FrameSource for ClientOnlyState<Tk, Rp, Lc> {
+impl<Tk, Rp> FrameSource for ClientOnlyState<Tk, Rp> {
     type Summary = HandshakeDoneSummary;
     type Class = InFlightClass;
     type Item<'a> = ();
@@ -260,24 +248,6 @@ impl<Tk, Rp, Lc> FrameSource for ClientOnlyState<Tk, Rp, Lc> {
 
     /// A client has no HANDSHAKE_DONE waiting, so none goes unfulfilled.
     fn unfulfilled(&mut self, (): (), _: Unfulfilled) {}
-}
-
-/// A client keeps the connector it was started with.
-impl<L: Link, Tk, Rp, Lc: LinkConnector<L>> OwnLinkConnector<L> for ClientOnlyState<Tk, Rp, Lc> {
-    type Connector = Lc;
-
-    fn link_connector(&self) -> Option<&Lc> {
-        Some(self.connector())
-    }
-}
-
-/// A server keeps none.
-impl<L: Link> OwnLinkConnector<L> for HandshakeDoneSource {
-    type Connector = ();
-
-    fn link_connector(&self) -> Option<&()> {
-        None
-    }
 }
 
 #[cfg(test)]

@@ -237,6 +237,7 @@ where
             Crypto = AwsLcBackend,
             Link = TestLink,
             Receiver = TestReceiver,
+            SocketLinkConnector: Default,
             ResetTokenRegistry = common::TestResetTokenRegistry,
             ConnectionIdIssuer = common::TestConnectionIdIssuer,
             Host: v1::HostChoices<
@@ -294,6 +295,7 @@ where
         },
         handshake,
         side,
+        socket_link_connector: Default::default(),
         first_flight,
         initial_receiver: InitialPathReceiver::new(receiver),
         max_datagrams_per_poll: NonZeroUsize::new(16).expect("not zero"),

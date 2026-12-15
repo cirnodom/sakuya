@@ -182,9 +182,8 @@ where
 
 /// The client's side, with the handshake engine whose start state is
 /// `Tls`, the sink `Tk` of the address validation tokens its server gives
-/// it, the Retry policy `Rp` and the connector `Lc` of the links it
-/// migrates to ([`LinkConnector`](super::link_connector::LinkConnector)).
-pub struct Client<Tls, Tk, Rp, Lc>(Marker<(Tls, Tk, Rp, Lc)>);
+/// it, and the Retry policy `Rp`.
+pub struct Client<Tls, Tk, Rp>(Marker<(Tls, Tk, Rp)>);
 
 /// What a side type holds of its parameters: nothing.
 type Marker<T> = PhantomData<fn() -> T>;
@@ -211,29 +210,25 @@ pub trait ClientSideTypes {
     type TokenSink;
     /// The Retry policy `Rp` of [`Client`].
     type RetryPolicy;
-    /// The link connector `Lc` of [`Client`].
-    type LinkConnector;
 }
 
-impl<Tls, Tk, Rp, Lc> ClientSideTypes for Client<Tls, Tk, Rp, Lc> {
+impl<Tls, Tk, Rp> ClientSideTypes for Client<Tls, Tk, Rp> {
     type TokenSink = Tk;
     type RetryPolicy = Rp;
-    type LinkConnector = Lc;
 }
 
-impl<Tls, Tk, Rp, Lc> Debug for Client<Tls, Tk, Rp, Lc> {
+impl<Tls, Tk, Rp> Debug for Client<Tls, Tk, Rp> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("Client")
     }
 }
 
-impl<Tls, Tk, Rp, Lc> CommonSide for Client<Tls, Tk, Rp, Lc>
+impl<Tls, Tk, Rp> CommonSide for Client<Tls, Tk, Rp>
 where
     Tls: ClientHandshakeSteps + 'static,
     Tls::AlertError: 'static,
     Tk: 'static,
     Rp: 'static,
-    Lc: 'static,
 {
     const ROLE: Role = Role::Client;
     type Exporter = Exporter<Tls::Crypto>;

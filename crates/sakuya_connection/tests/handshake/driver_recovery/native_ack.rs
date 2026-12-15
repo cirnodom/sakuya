@@ -3,7 +3,7 @@
 use nitori_driver::driver::ViewField;
 use sakuya_connection::v1::driver_declarations as decl;
 
-use core::num::NonZeroUsize;
+use core::{num::NonZeroUsize, ops::RangeInclusive};
 
 use bytes::Bytes;
 use kasen_handshake::engine::CryptoLevel;
@@ -23,6 +23,7 @@ use sakuya_connection::{
         recovery::LinkPathCongestionState,
         sending::DatagramBatchOf,
     },
+    write::PaddingSummary,
 };
 use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::{
@@ -198,19 +199,31 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
 
     let received_at = ms(15);
     advance_to(received_at);
-    let packet = DispatchFacts::new(
-        ReceivedProtection::Initial,
-        cid(&SERVER_CID),
-        received_at,
-        links[1].clone(),
-    );
-    let ack = |driver: &mut Driver<DriverChoices>, largest: PacketNumber| {
-        let frame = AckFrame::from_packet_ranges(
-            [largest..=largest],
-            VarIntField::shortest(VarInt::ZERO),
-            None,
+    let link_address = |link: &common::TestLinkId| {
+        Path::below(
+            SoleLogicalPath,
+            KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
         )
-        .unwrap();
+    };
+    let last_new_ack = |driver: &mut Driver<DriverChoices>, link: &common::TestLinkId| {
+        driver
+            .operate(&link_address(link), |view: LinkPathView<'_>| {
+                ViewField::<decl::LinkPathMigrationOf<RecordingChoices>>::into_field(view)
+                    .last_new_ack_at()
+            })
+            .unwrap()
+            .unwrap()
+    };
+    let ack = |driver: &mut Driver<DriverChoices>, range: RangeInclusive<PacketNumber>, at| {
+        let packet = DispatchFacts::new(
+            ReceivedProtection::Initial,
+            cid(&SERVER_CID),
+            at,
+            links[1].clone(),
+        );
+        let frame =
+            AckFrame::from_packet_ranges([range], VarIntField::shortest(VarInt::ZERO), None)
+                .unwrap();
         driver
             .operate_named()
             .receive_ack(&path, |mut loan| {
@@ -251,15 +264,23 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
     let unsent = recoveries[2].1.checked_add(1).unwrap();
     assert_eq!(observe(&mut driver), (None, [BYTES, BYTES, BYTES]));
     assert!(matches!(
-        ack(&mut driver, unsent),
+        ack(&mut driver, unsent..=unsent, received_at),
         Err(AckError::UnsentPacketAcknowledged { space: Initial, largest, next, .. })
             if largest == unsent && next == unsent
     ));
     assert_eq!(observe(&mut driver), (None, [BYTES, BYTES, BYTES]));
     assert_eq!(unsent_crypto(&mut driver), Some(VarInt::ZERO));
 
+    assert_eq!(
+        links.each_ref().map(|link| last_new_ack(&mut driver, link)),
+        [None; 3]
+    );
     events.borrow_mut().clear();
-    ack(&mut driver, first).unwrap();
+    ack(&mut driver, first..=first, received_at).unwrap();
+    assert_eq!(
+        links.each_ref().map(|link| last_new_ack(&mut driver, link)),
+        [Some(received_at), None, None]
+    );
     assert_eq!(
         events.borrow().as_slice(),
         &[
@@ -279,7 +300,8 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
     );
     assert_eq!(observe(&mut driver), (Some(first), [0, BYTES, BYTES]));
     assert_eq!(unsent_crypto(&mut driver), Some(VarInt::from_u32(1)));
-    ack(&mut driver, first).unwrap();
+    ack(&mut driver, first..=first, ms(16)).unwrap();
+    assert_eq!(last_new_ack(&mut driver, &links[0]), Some(received_at));
     assert_eq!(observe(&mut driver), (Some(first), [0, BYTES, BYTES]));
     assert_eq!(unsent_crypto(&mut driver), Some(VarInt::from_u32(1)));
 
@@ -412,6 +434,53 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
         Ok(Some(0)),
     );
     assert_eq!(unsent_crypto(&mut driver), Some(VarInt::from_u32(1)));
-    ack(&mut driver, recoveries[1].1).unwrap();
+    ack(&mut driver, recoveries[1].1..=recoveries[1].1, ms(16)).unwrap();
     assert_eq!(unsent_crypto(&mut driver), None);
+    assert_eq!(last_new_ack(&mut driver, &links[1]), Some(ms(16)));
+
+    // PADDING alone yields no RTT sample. Include a late acknowledgment
+    // in the same range so the largest packet is not newly acknowledged.
+    let padding = |driver: &mut Driver<DriverChoices>, link: &common::TestLinkId, lost: bool| {
+        driver
+            .operate(&path, |view: LogicalPathView<'_>| {
+                let journals = ViewField::<
+                    decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
+                >::into_field(view);
+                let journal = journals.journals_mut().get_mut(Initial).unwrap();
+                let mut packet = journal.start_attempt(link.clone());
+                let number = packet.packet_number();
+                packet.record_frame(InjectSummary::inject_summary(PaddingSummary), false, true);
+                let sealed = packet.seal(BYTES, false, EcnMarking::NotEct).unwrap();
+                journal.sent(sealed, ms(16));
+                if lost {
+                    journal.declare_lost(number, ms(100)).unwrap();
+                }
+                number
+            })
+            .unwrap()
+            .unwrap()
+    };
+    let fresh = padding(&mut driver, &links[2], false);
+    let lost = padding(&mut driver, &links[1], true);
+    ack(&mut driver, fresh..=lost, ms(20)).unwrap();
+    assert_eq!(last_new_ack(&mut driver, &links[2]), Some(ms(20)));
+    assert_eq!(last_new_ack(&mut driver, &links[1]), Some(ms(16)));
+
+    let earlier = padding(&mut driver, &links[2], false);
+    ack(&mut driver, earlier..=earlier, ms(19)).unwrap();
+    assert_eq!(last_new_ack(&mut driver, &links[2]), Some(ms(20)));
+
+    let late = padding(&mut driver, &links[2], true);
+    ack(&mut driver, late..=late, ms(21)).unwrap();
+    assert_eq!(last_new_ack(&mut driver, &links[2]), Some(ms(20)));
+
+    let inactive = padding(&mut driver, &links[2], false);
+    driver
+        .operate(&link_address(&links[2]), |view: LinkPathView<'_>| {
+            *ViewField::<decl::LinkPathRole<Duration>>::into_field(view) = LinkPathRole::Candidate;
+        })
+        .unwrap()
+        .unwrap();
+    ack(&mut driver, inactive..=inactive, ms(22)).unwrap();
+    assert_eq!(last_new_ack(&mut driver, &links[2]), Some(ms(20)));
 }
