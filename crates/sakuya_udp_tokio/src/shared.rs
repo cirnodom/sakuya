@@ -26,7 +26,7 @@ use sakuya_link::{BindingId, EcnCodepoint, LinkId};
 use tokio::{io::Interest, sync::Notify, sync::Semaphore};
 
 use crate::{
-    SocketFailedError, UdpBindingConfig, UdpLink, UdpLocal,
+    SocketFailedError, UdpBindingConfig, UdpLink,
     receive_pool::{ReceivePool, new_receive_pool},
     sys,
 };
@@ -187,7 +187,7 @@ impl<I> Drop for GsoProbeGuard<I> {
 /// One link: its identity, the datagrams that arrived for it, and how many
 /// clones of it exist.
 pub(crate) struct LinkEntry<I> {
-    pub(crate) id: LinkId<UdpLocal, SocketAddr>,
+    pub(crate) id: LinkId<SocketAddr, SocketAddr>,
     pub(crate) queue: Mutex<VecDeque<Arrived<I>>>,
     /// Notified once for each datagram queued, and for all waiters when the
     /// socket fails.
@@ -216,7 +216,7 @@ pub(crate) enum Charge {
 
 impl<I> LinkEntry<I> {
     pub(crate) fn key(&self) -> Key {
-        (self.id.local.address().ip(), self.id.peer)
+        (self.id.local.ip(), self.id.peer)
     }
 
     pub(crate) fn pop(&self) -> Option<Arrived<I>> {
@@ -351,8 +351,6 @@ pub(crate) struct Shared<C: MonotonicClock + 'static> {
     pub(crate) clock: C,
     pub(crate) id: BindingId,
     pub(crate) bound: SocketAddr,
-    /// The binding's own end: its identity and the bound address.
-    pub(crate) local: UdpLocal,
     pub(crate) config: UdpBindingConfig,
     pub(crate) no_fragment_v4: bool,
     pub(crate) no_fragment_v6: bool,
@@ -373,7 +371,6 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         Ok(Self {
             socket: tokio::net::UdpSocket::from_std(opened.socket)?,
             clock,
-            local: UdpLocal::new(id.clone(), opened.local),
             id,
             bound: opened.local,
             config,
@@ -517,10 +514,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                 && demux.unaccepted.len() < config.max_unaccepted_links
                 && demux.unaccepted_room(config, first_len) =>
             {
-                let local = UdpLocal::new(
-                    self.id.clone(),
-                    SocketAddr::new(local_ip, self.bound.port()),
-                );
+                let local = SocketAddr::new(local_ip, self.bound.port());
                 let charge = Charge::Unaccepted {
                     datagrams: 0,
                     bytes: 0,
@@ -595,7 +589,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
 /// A new link's entry, with one clone counted: the caller makes that
 /// clone.
 pub(crate) fn new_entry<C: MonotonicClock + 'static>(
-    local: UdpLocal,
+    local: SocketAddr,
     peer: SocketAddr,
     binding: &BindingId,
     charge: Charge,

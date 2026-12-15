@@ -13,7 +13,7 @@ use sakuya_link::{
 };
 
 use crate::{
-    UdpBinding, UdpBindingConfig, UdpLink, UdpLocal,
+    UdpBinding, UdpBindingConfig, UdpLink,
     shared::{
         Charge, GSO_INITIAL_RETRY_DELAY, GSO_MAX_RETRY_DELAY, GSO_MIN_SINGLE_SENDS_BEFORE_RETRY,
         LinkEntry, LinkGsoState, gso_backoff_delay, lock, new_entry,
@@ -100,10 +100,7 @@ fn bind(clock: ManualClock) -> UdpBinding<ManualClock> {
 
 fn test_entry(port: u16) -> Arc<LinkEntry<Duration>> {
     let binding = BindingId::new();
-    let local = UdpLocal::new(
-        binding.clone(),
-        SocketAddr::from((Ipv4Addr::LOCALHOST, 4000)),
-    );
+    let local = SocketAddr::from((Ipv4Addr::LOCALHOST, 4000));
     let peer = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     new_entry::<ManualClock>(local, peer, &binding, Charge::Taken)
 }

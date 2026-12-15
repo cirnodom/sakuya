@@ -16,38 +16,14 @@ use futures_util::future::{Either, select};
 use nitori_clock::MonotonicClock;
 use nix::errno::Errno;
 use sakuya_link::{
-    ArrivalFacts, BindingId, EcnMarking, Link, LinkId, MIN_DATAGRAM_SIZE, OutgoingDatagram,
-    ReceivedDatagram, SendAcceptance,
+    ArrivalFacts, EcnMarking, Link, LinkId, MIN_DATAGRAM_SIZE, OutgoingDatagram, ReceivedDatagram,
+    SendAcceptance,
 };
 use snafu::Snafu;
 use tokio::io::Interest;
 
 use crate::shared::{GsoProbeGuard, LinkEntry, QueuedPayload, Shared};
 use crate::sys;
-
-/// This side's end of a UDP link: the socket, named by its binding, and
-/// the local address.
-///
-/// On a socket bound to the unspecified address, the local address is the
-/// one each datagram arrived at, so one socket has links from several
-/// local addresses.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct UdpLocal {
-    binding: BindingId,
-    address: SocketAddr,
-}
-
-impl UdpLocal {
-    pub(crate) fn new(binding: BindingId, address: SocketAddr) -> Self {
-        Self { binding, address }
-    }
-
-    /// The local address and port.
-    #[must_use]
-    pub fn address(&self) -> SocketAddr {
-        self.address
-    }
-}
 
 /// The socket of a UDP link failed: why the link, its binding and all of
 /// the binding's other links ended.
@@ -163,7 +139,7 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
         batch: &[OutgoingDatagram<'_>],
     ) -> Result<SendAcceptance<C::Instant>, SendDatagramError> {
         let peer = entry.id.peer;
-        let local_ip = shared.unspecified().then(|| entry.id.local.address.ip());
+        let local_ip = shared.unspecified().then(|| entry.id.local.ip());
         // What this send has left out after the kernel refused it: a link
         // pauses GSO only once a send without it went through, and the
         // binding stops marking ECN only once a send without it went through,
@@ -409,14 +385,16 @@ impl<C: MonotonicClock + 'static> fmt::Debug for UdpLink<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UdpLink")
             .field("id", &self.entry.id)
-            .field("local", &self.entry.id.local.address)
+            .field("local", &self.entry.id.local)
             .field("peer", &self.entry.id.peer)
             .finish()
     }
 }
 
 impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
-    type Local = UdpLocal;
+    // Only the address: the socket the link belongs to is named by
+    // `LinkId::binding`.
+    type Local = SocketAddr;
     type Peer = SocketAddr;
     type LentPayload<'a>
         = UdpLentPayload<'a>
@@ -436,7 +414,7 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
         impl Future<Output = Result<SendAcceptance<C::Instant>, SendDatagramError>> + 'a;
     type MaxDatagramSizeChanged = Pending<()>;
 
-    fn id(&self) -> &LinkId<UdpLocal, SocketAddr> {
+    fn id(&self) -> &LinkId<SocketAddr, SocketAddr> {
         &self.entry.id
     }
 

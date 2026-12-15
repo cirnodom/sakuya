@@ -53,14 +53,15 @@ pub const MIN_DATAGRAM_SIZE: usize = 1200;
 /// [`record_queue`](crate::record_queue).
 pub trait Link: Clone {
     /// This side's end of a link, chosen by the transport: for UDP, for
-    /// example, the identity of the socket and its local address.
+    /// example, the local address. It names only the end; the binding the
+    /// link came from is in [`LinkId::binding`](crate::LinkId::binding).
     ///
-    /// It is not only the link binding: a socket bound to a wildcard address
-    /// has several local addresses, and a connection that moves to the
-    /// server's preferred address keeps its peer and changes its local
-    /// address (RFC 9000 §9.6). Zero-length connection IDs are looked up by
-    /// it, since a client that chooses them identifies its connections by
-    /// local address and port (RFC 9000 §5.2.1).
+    /// It is not always the link binding's own end: a socket bound to a
+    /// wildcard address has several local addresses, and a connection that
+    /// moves to the server's preferred address keeps its peer and changes
+    /// its local address (RFC 9000 §9.6). Zero-length connection IDs are
+    /// looked up by it, since a client that chooses them identifies its
+    /// connections by local address and port (RFC 9000 §5.2.1).
     type Local: Clone + Eq + Hash;
     /// The peer's end of a link, chosen by the transport: for UDP, for
     /// example, the peer's address.

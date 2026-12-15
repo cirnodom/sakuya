@@ -86,7 +86,7 @@ fn a_new_peer_makes_a_link_whose_first_receive_delivers_its_datagram() {
 
         let to_client = within(server.accept()).await.unwrap();
         assert_eq!(to_client.id().peer, client.local_address());
-        assert_eq!(to_client.id().local.address(), server.local_address());
+        assert_eq!(to_client.id().local, server.local_address());
         assert_eq!(&to_client.id().binding, server.id());
         assert_eq!(
             receive(&to_client).await,
@@ -276,7 +276,7 @@ fn a_dual_stack_socket_gives_ipv4_peers_as_ipv4() {
         let to_client = within(server.accept()).await.unwrap();
         assert_eq!(to_client.id().peer, client.local_address());
         assert_eq!(
-            to_client.id().local.address(),
+            to_client.id().local,
             SocketAddr::from((Ipv4Addr::LOCALHOST, port))
         );
         assert_eq!(
@@ -346,7 +346,7 @@ fn a_socket_on_the_unspecified_address_connects_from_the_address_that_routes_to_
             .unwrap();
         let port = unspecified.local_address().port();
         assert_eq!(
-            link.id().local.address(),
+            link.id().local,
             SocketAddr::from((Ipv4Addr::LOCALHOST, port))
         );
         send_all(&link, &[datagram(b"from loopback", EcnMarking::NotEct)]).await;
@@ -368,7 +368,7 @@ fn a_binding_on_a_specific_address_is_the_local_end_of_its_links() {
     run(async {
         let binding = bind(v4());
         let peer = bind(v4());
-        assert_eq!(binding.local().address(), binding.local_address());
+        assert_eq!(*binding.local(), binding.local_address());
         let link = within(binding.connect(peer.local_address())).await.unwrap();
         assert_eq!(&link.id().local, binding.local());
         send_all(&link, &[datagram(b"hello", EcnMarking::NotEct)]).await;
@@ -381,7 +381,7 @@ fn a_binding_on_a_specific_address_is_the_local_end_of_its_links() {
 fn a_binding_on_the_unspecified_address_is_the_local_end_of_none_of_its_links() {
     run(async {
         let unspecified = bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)));
-        assert!(unspecified.local().address().ip().is_unspecified());
+        assert!(unspecified.local().ip().is_unspecified());
         let peer = bind(v4());
         let link = within(unspecified.connect(peer.local_address()))
             .await
@@ -405,7 +405,7 @@ fn a_binding_on_the_unspecified_address_is_the_local_end_of_none_of_its_links() 
         send_all(&to_unspecified, &[datagram(b"new", EcnMarking::NotEct)]).await;
         let accepted = within(unspecified.accept()).await.unwrap();
         assert_ne!(&accepted.id().local, unspecified.local());
-        assert!(!accepted.id().local.address().ip().is_unspecified());
+        assert!(!accepted.id().local.ip().is_unspecified());
     });
 }
 

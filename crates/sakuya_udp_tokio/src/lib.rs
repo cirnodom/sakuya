@@ -56,8 +56,6 @@ mod sys;
 #[cfg(target_os = "linux")]
 pub use binding::{ConnectError, UdpBinding, UdpBindingConfig};
 #[cfg(target_os = "linux")]
-pub use link::{
-    LinkEndedError, SendDatagramError, SocketFailedError, UdpLentPayload, UdpLink, UdpLocal,
-};
+pub use link::{LinkEndedError, SendDatagramError, SocketFailedError, UdpLentPayload, UdpLink};
 #[cfg(target_os = "linux")]
 pub use sys::BindError;

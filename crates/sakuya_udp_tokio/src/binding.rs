@@ -13,7 +13,7 @@ use sakuya_link::{AcceptingLinkBinding, BindingId, ConnectingLinkBinding, LinkBi
 use snafu::{ResultExt, Snafu};
 
 use crate::{
-    SocketFailedError, UdpLink, UdpLocal,
+    SocketFailedError, UdpLink,
     shared::{Charge, Shared, new_entry},
     sys::{self, BindError, RegisterSnafu},
 };
@@ -211,8 +211,7 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
                 entry
             }
             None => {
-                let local =
-                    UdpLocal::new(shared.id.clone(), SocketAddr::new(local_ip, bound.port()));
+                let local = SocketAddr::new(local_ip, bound.port());
                 let entry = new_entry::<C>(local, peer, &shared.id, Charge::Taken);
                 demux.links.insert(key, Arc::clone(&entry));
                 entry
@@ -257,12 +256,11 @@ impl<C: MonotonicClock + 'static> LinkBinding for UdpBinding<C> {
         &self.shared.id
     }
 
-    /// The binding's identity and the address it is bound to, with the
-    /// port the kernel chose. On the unspecified address no link has it as
-    /// its local end: each link's is the specific address its datagrams
-    /// arrive at.
-    fn local(&self) -> &UdpLocal {
-        &self.shared.local
+    /// The address the socket is bound to, with the port the kernel chose.
+    /// On the unspecified address no link has it as its local end: each
+    /// link's is the specific address its datagrams arrive at.
+    fn local(&self) -> &SocketAddr {
+        &self.shared.bound
     }
 }
 
