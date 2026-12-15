@@ -172,6 +172,10 @@ pub struct Paths<P = OnePathAtATime> {
     // A peer can abandon an unused ID out of order (§3.4). Keep only holes
     // ahead of prepared_through, never a tombstone per historical path.
     skipped: BTreeSet<PathId>,
+    // The prepared paths whose logical path started with no connection ID
+    // of this endpoint to disclose and none it can issue: none of them can
+    // open. Only a prepared path is here.
+    no_local_ids: BTreeSet<PathId>,
 }
 
 impl<P: PathLimitPolicy> Paths<P> {
@@ -211,6 +215,7 @@ impl<P: PathLimitPolicy> Paths<P> {
             nodes: BTreeMap::from([(PathId::ZERO, State::Open)]),
             held: BTreeSet::from([PathId::ZERO]),
             skipped: BTreeSet::new(),
+            no_local_ids: BTreeSet::new(),
         }))
     }
 
@@ -447,6 +452,7 @@ impl<P: PathLimitPolicy> Paths<P> {
     pub fn validated(&mut self, path: PathId) -> bool {
         if let Some(state @ (State::Prepared | State::Claimed)) = self.nodes.get_mut(&path) {
             self.first_ids.forget(path);
+            self.no_local_ids.remove(&path);
             *state = State::Open;
             return true;
         }
@@ -556,6 +562,7 @@ impl<P: PathLimitPolicy> Paths<P> {
                 self.nodes.remove(&path);
                 admissions.pending.remove(&path);
                 self.first_ids.forget(path);
+                self.no_local_ids.remove(&path);
                 true
             }
             PathIdStatus::Unused => {
@@ -606,6 +613,7 @@ impl<P: PathLimitPolicy> Paths<P> {
         }
         self.nodes.remove(&path);
         self.first_ids.forget(path);
+        self.no_local_ids.remove(&path);
         self.request_increase(Demand::Reclaimed)
     }
 }

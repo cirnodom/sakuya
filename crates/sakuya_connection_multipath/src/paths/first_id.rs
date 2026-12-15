@@ -42,17 +42,24 @@ impl FirstIds {
 
 impl<F: PathLimitPolicy> Paths<F> {
     /// A validated disclosure may precede the local preparation. Even if
-    /// it arrived out of order, never ask again for sequence zero.
-    pub(crate) fn received_peer_id(&mut self, path: PathId) {
+    /// it arrived out of order, never ask again for sequence zero. Return
+    /// whether a prepared path got its first ID now: an open the missing ID
+    /// held back can go on.
+    pub(crate) fn received_peer_id(&mut self, path: PathId) -> bool {
+        let target = self.target(path);
         if path != PathId::ZERO
             && path <= self.local
             && matches!(
-                self.target(path),
+                target,
                 PathIdStatus::Live(State::Prepared | State::Claimed) | PathIdStatus::Unused
             )
         {
+            let before = self.first_ids.states.get(&path).copied();
             self.first_ids.set(path, FirstId::Disclosed);
+            return target == PathIdStatus::Live(State::Prepared)
+                && before != Some(FirstId::Disclosed);
         }
+        false
     }
 
     /// Whether the path's first peer ID has not arrived, as far as the

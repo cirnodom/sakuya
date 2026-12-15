@@ -51,8 +51,9 @@ fn prepare_started(
     path
 }
 
-fn disclosed(table: &mut PathTable<OnePathAtATime>, path: PathId) {
-    paths(table).received_peer_id(path);
+// Whether the ID let a prepared path go on.
+fn disclosed(table: &mut PathTable<OnePathAtATime>, path: PathId) -> bool {
+    paths(table).received_peer_id(path)
 }
 
 // Claim the next path, counting how often the sender is woken.
@@ -61,12 +62,7 @@ fn next(
     admissions: &PathAdmissions,
 ) -> (Result<PathId, OpenPathError>, u32) {
     let woken = Cell::new(0);
-    let result = table.claim_next(
-        Confirmed,
-        admissions,
-        |_| true,
-        || woken.set(woken.get() + 1),
-    );
+    let result = table.claim_next(Confirmed, admissions, || woken.set(woken.get() + 1));
     (result, woken.get())
 }
 
@@ -111,13 +107,13 @@ fn an_unconfirmed_handshake_or_unfinished_negotiation_blocks() {
     let admissions = PathAdmissions::default();
     for confirmation in [Confirmed, NotConfirmed] {
         assert_eq!(
-            waiting.claim_next(confirmation, &admissions, |_| true, || ()),
+            waiting.claim_next(confirmation, &admissions, || ()),
             blocked(OpenPathBlocked::HandshakeUnconfirmed)
         );
     }
     let mut table = table(budget(2), 2);
     assert_eq!(
-        table.claim_next(NotConfirmed, &admissions, |_| true, || ()),
+        table.claim_next(NotConfirmed, &admissions, || ()),
         blocked(OpenPathBlocked::HandshakeUnconfirmed)
     );
 }
@@ -127,7 +123,7 @@ fn without_multipath_no_path_is_claimed() {
     let mut single = PathTable::<OnePathAtATime>::SinglePath;
     let admissions = PathAdmissions::default();
     assert_eq!(
-        single.claim_next(Confirmed, &admissions, |_| true, || ()),
+        single.claim_next(Confirmed, &admissions, || ()),
         Err(OpenPathError::NotNegotiated)
     );
     assert_eq!(
@@ -192,8 +188,16 @@ fn a_missing_first_peer_id_blocks_and_sends_path_cids_blocked_once() {
         next(&mut table, &admissions),
         (blocked(OpenPathBlocked::NoPeerConnectionId), 0)
     );
-    disclosed(&mut table, path);
+    assert!(disclosed(&mut table, path));
+    // A second ID is not the first: nothing new goes on.
+    assert!(!disclosed(&mut table, path));
     assert_eq!(next(&mut table, &admissions), (Ok(path), 0));
+    // Nor does an ID for a claimed path.
+    let mut table = self::table(budget(2), 2);
+    let mut admissions = PathAdmissions::default();
+    let path = prepare_started(&mut table, &mut admissions);
+    assert_eq!(table.claim(path, &admissions), Ok(()));
+    assert!(!disclosed(&mut table, path));
 }
 
 #[test]
@@ -241,21 +245,40 @@ fn a_path_whose_connection_ids_cannot_be_issued_is_not_claimed() {
     let mut admissions = PathAdmissions::default();
     let path = prepare_started(&mut table, &mut admissions);
     disclosed(&mut table, path);
-    let asked = Cell::new(None);
+    table.note_local_ids_exhausted(path);
     assert_eq!(
-        table.claim_next(
-            Confirmed,
-            &admissions,
-            |path| {
-                asked.set(Some(path));
-                false
-            },
-            || ()
-        ),
-        Err(OpenPathError::ConnectionIdsExhausted)
+        next(&mut table, &admissions),
+        (Err(OpenPathError::ConnectionIdsExhausted), 0)
     );
-    assert_eq!(asked.get(), Some(path));
     assert_eq!(paths(&mut table).state(path), Some(State::Prepared));
+    // Only a prepared path is noted: path zero is open, the next is unused.
+    table.note_local_ids_exhausted(PathId::ZERO);
+    table.note_local_ids_exhausted(id(2));
+    assert!(paths(&mut table).no_local_ids.iter().eq([&path]));
+    // Abandoning the path forgets it.
+    assert!(paths(&mut table).sent_abandon(&mut admissions, path));
+    assert!(paths(&mut table).no_local_ids.is_empty());
+}
+
+#[test]
+fn a_path_with_local_ids_is_claimed_beside_one_without() {
+    let mut table = table(budget(3), 3);
+    let mut admissions = PathAdmissions::default();
+    let first = prepare_started(&mut table, &mut admissions);
+    disclosed(&mut table, first);
+    let second = prepare_started(&mut table, &mut admissions);
+    disclosed(&mut table, second);
+    table.note_local_ids_exhausted(second);
+    // Only the smallest prepared path counts: the first opens.
+    assert_eq!(next(&mut table, &admissions), (Ok(first), 0));
+    assert_eq!(
+        next(&mut table, &admissions),
+        (Err(OpenPathError::ConnectionIdsExhausted), 0)
+    );
+    // A claimed path is not noted, and opening forgets nothing else.
+    table.note_local_ids_exhausted(first);
+    assert!(paths(&mut table).validated(first));
+    assert!(paths(&mut table).no_local_ids.iter().eq([&second]));
 }
 
 #[test]

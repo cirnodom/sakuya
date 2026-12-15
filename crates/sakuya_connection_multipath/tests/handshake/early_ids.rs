@@ -599,5 +599,8 @@ mod limits;
 #[path = "early_ids/local_abandonment.rs"]
 mod local_abandonment;
 
+#[path = "early_ids/opening.rs"]
+mod opening;
+
 #[path = "early_ids/peer_abandonment.rs"]
 mod peer_abandonment;

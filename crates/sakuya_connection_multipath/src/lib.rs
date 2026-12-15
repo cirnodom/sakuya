@@ -3,7 +3,7 @@
 //! The initial logical path is keyed by path ID zero, including when only
 //! one endpoint advertises the extension. Each additional logical path
 //! has its own application packet number and connection ID sequences.
-#![feature(associated_type_defaults)]
+#![feature(associated_type_defaults, impl_trait_in_assoc_type)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
@@ -41,6 +41,7 @@ use sakuya_wire_v1::{
 };
 
 mod abandonment;
+pub mod application;
 pub mod blocked;
 mod dispatch;
 mod driver_part;
@@ -62,6 +63,10 @@ pub mod driver_declarations {
     };
     #[nitori_driver::reexport_declarations(Reaction)]
     pub use crate::abandonment::{SettleWrittenAbandon, WakeAbandonWriters};
+    #[nitori_driver::reexport_declarations(Build, Component)]
+    pub use crate::application::states::PathHandleStates;
+    #[nitori_driver::reexport_declarations(Reaction)]
+    pub use crate::application::states::{KeepPathHandleWaker, NotePreparedPath, WakePathOpeners};
     #[nitori_driver::reexport_declarations(Contribute)]
     pub use crate::dispatch::ReceiveMultipath;
     #[nitori_driver::reexport_declarations(part)]

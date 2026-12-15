@@ -9,6 +9,9 @@ use crate::{
             SettleAnsweredAbandon, UnansweredPathAbandonPolicyOf,
         },
     },
+    application::states::{
+        KeepPathHandleWaker, NotePreparedPath, PathHandleStates, WakePathOpeners,
+    },
     dispatch::ReceiveMultipath,
     feedback::{ReturnPathControl, SettleTargetFeedback, TargetFeedbackOf, TargetFeedbackPending},
     negotiation::{ConfigurePathOffer, NegotiatePaths},
@@ -42,8 +45,9 @@ use sakuya_connection::{
     v1::{
         Choices,
         component_events::{
-            AckPendingChanged, DestinationConnectionIdsChanged, HandshakeConfirmed,
-            LocalConnectionIdsChanged, LocalTransportParametersSent, PeerTransportParametersKnown,
+            AckPendingChanged, CloseReasonWritten, DestinationConnectionIdsChanged,
+            HandshakeConfirmed, LocalConnectionIdsChanged, LocalTransportParametersSent,
+            PeerTransportParametersKnown,
         },
         confirmation::HandshakeConfirmation,
         driver_declarations::{PacketNumbers, PathEntryKey, WakeLinkPlanners},
@@ -121,14 +125,18 @@ nitori_driver::part! {
                 One<PathTableOf<T>>,
                 One<TargetFeedbackOf<T>>,
                 One<ConnectionUnansweredPathAbandonPolicy<UnansweredPathAbandonPolicyOf<T>>>,
+                One<PathHandleStates>,
             ],
         ];
         reactions [
             kind::Connection<T, P>: [
                 NodeStarted<kind::Connection<T, P>> => ConfigurePathOffer<T, P>,
+                NodeStarted<kind::Connection<T, P>> => KeepPathHandleWaker<T, P>,
                 LocalTransportParametersSent => NegotiatePaths<T, P, LocalTransportParametersSent>,
                 PeerTransportParametersKnown => NegotiatePaths<T, P, PeerTransportParametersKnown>,
                 HandshakeConfirmed => PrepareConfirmedPaths<T, P, HandshakeConfirmed>,
+                HandshakeConfirmed => WakePathOpeners<HandshakeConfirmed>,
+                CloseReasonWritten => WakePathOpeners<CloseReasonWritten>,
                 PathLimitSent => PrepareConfirmedPaths<T, P, PathLimitSent>,
                 PathControlPending => WakeLinkPlanners<T, P, PathControlPending, HandshakeConfirmation>,
                 PathAbandonWritten => SettleWrittenAbandon<T, P>,
@@ -139,6 +147,7 @@ nitori_driver::part! {
             ],
             kind::LocalAbandon<T, P>: [
                 NodeStarted<kind::LocalAbandon<T, P>> => WakeAbandonWriters<T, P>,
+                NodeStarted<kind::LocalAbandon<T, P>> => WakePathOpeners<NodeStarted<kind::LocalAbandon<T, P>>>,
                 NodeEnding<kind::LocalAbandon<T, P>> => AskUnansweredAbandon<T, P>,
             ],
             kind::Retention<T, P>: [
@@ -146,6 +155,7 @@ nitori_driver::part! {
             ],
             kind::LogicalPath<T, P>: [
                 NodeStarted<kind::LogicalPath<T, P>> => PrepareNextPath<T, P>,
+                NodeStarted<kind::LogicalPath<T, P>> => NotePreparedPath<T, P>,
                 LocalConnectionIdsChanged => WakeCarriers<T, P, PacketNumbers>,
                 AckPendingChanged => WakeCarriers<T, P, PacketNumbers>,
             ],

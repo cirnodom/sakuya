@@ -51,6 +51,7 @@ use snafu::ResultExt;
 
 use crate::{
     MultipathChoices,
+    application::states::PathHandleStates,
     error::{ConnectionError, PathAckSnafu, PathNewConnectionIdSnafu, PathRetireConnectionIdSnafu},
     frames::{checked_ack, checked_disclosure, checked_retirement, unsent_ack},
     paths::PathAdmissions,
@@ -80,7 +81,7 @@ where
                 Ref<LocalTransportParameters<Part>>,
                 Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
             ],
-            Mut<PathTableOf<T>>,
+            List![Mut<PathTableOf<T>>, Mut<PathHandleStates>],
         ],
     >;
     type Object<'a, I: Pos> = PathNewConnectionIdLoan<'a, T, P, I>;
@@ -128,10 +129,14 @@ where
                 (result.context(PathNewConnectionIdSnafu { path })?, next)
             }
         };
-        next.next(|table| {
-            table
+        next.next(|list_pat![table, states]| {
+            // An open the missing ID held back can go on.
+            if table
                 .negotiated_mut(frame.type_value())?
-                .received_peer_id(path);
+                .received_peer_id(path)
+            {
+                states.wake_openers();
+            }
             Ok(changed)
         })
         .0

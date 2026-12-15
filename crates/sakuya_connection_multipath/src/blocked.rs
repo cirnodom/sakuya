@@ -25,6 +25,16 @@ pub trait MultipathLocalConnectionIdStrategy<R> {
     ) -> bool {
         false
     }
+
+    /// Whether the path has no connection ID of this endpoint left that
+    /// the peer can use, and the strategy can issue none any more: its
+    /// generator failed. An open that needs a new ID then fails rather
+    /// than waits. The connection asks as the path's
+    /// logical path starts, once the strategy was told what it starts with.
+    /// The default answers `false`, as of a strategy that can always issue.
+    fn issuance_exhausted(&self) -> bool {
+        false
+    }
 }
 
 impl<R, I: Ord + Copy + Add<Duration, Output = I>> MultipathLocalConnectionIdStrategy<R>
@@ -32,6 +42,11 @@ impl<R, I: Ord + Copy + Add<Duration, Output = I>> MultipathLocalConnectionIdStr
 {
     fn next_sequence_number(&self) -> Option<VarInt> {
         self.next_sequence_number()
+    }
+
+    // It stops issuing at the first failure of its generator.
+    fn issuance_exhausted(&self) -> bool {
+        self.issuance_error().is_some() && self.active().next().is_none()
     }
     // The built-in strategy already tops up to its target on issuance
     // and retirement. A hint changes neither the target nor the limit.

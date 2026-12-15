@@ -112,10 +112,9 @@ impl<F: PathLimitPolicy> PathTable<F> {
     /// writes it. Preparing a path, and the other obstacles, call it not.
     ///
     /// `admissions` is the connection's permissions of the paths in
-    /// preparation, and `has_local_ids` says, for the path to claim,
-    /// whether its logical path has a connection ID of this endpoint to
-    /// disclose or can still issue one. Only the logical path knows, and
-    /// the table cannot see it: a path that cannot issue one is not
+    /// preparation. A path whose logical path started with no connection
+    /// ID of this endpoint to disclose and none it could issue
+    /// ([`note_local_ids_exhausted`](Self::note_local_ids_exhausted)) is not
     /// claimed, and the open fails with
     /// [`OpenPathError::ConnectionIdsExhausted`]. Any ID the generator
     /// issued already is enough.
@@ -132,7 +131,6 @@ impl<F: PathLimitPolicy> PathTable<F> {
         &mut self,
         confirmation: HandshakeConfirmation,
         admissions: &PathAdmissions,
-        has_local_ids: impl FnOnce(PathId) -> bool,
         wake: impl FnOnce(),
     ) -> Result<PathId, OpenPathError> {
         match self {
@@ -143,13 +141,20 @@ impl<F: PathLimitPolicy> PathTable<F> {
             Self::Negotiated {
                 paths,
                 prepare_through,
-            } => paths.claim_next(
-                confirmation,
-                *prepare_through,
-                admissions,
-                has_local_ids,
-                wake,
-            ),
+            } => paths.claim_next(confirmation, *prepare_through, admissions, wake),
+        }
+    }
+
+    /// The logical path of the prepared `path` started with no connection
+    /// ID of this endpoint to disclose, and its strategy can issue none:
+    /// the path cannot open, and [`claim_next`](Self::claim_next) fails with
+    /// [`OpenPathError::ConnectionIdsExhausted`] when it is the smallest
+    /// prepared one. Nothing happens for a path that is not prepared.
+    pub(crate) fn note_local_ids_exhausted(&mut self, path: PathId) {
+        if let Self::Negotiated { paths, .. } = self
+            && paths.state(path) == Some(State::Prepared)
+        {
+            paths.no_local_ids.insert(path);
         }
     }
 
@@ -187,7 +192,6 @@ impl<F: PathLimitPolicy> Paths<F> {
         confirmation: HandshakeConfirmation,
         prepare_through: PathId,
         admissions: &PathAdmissions,
-        has_local_ids: impl FnOnce(PathId) -> bool,
         wake: impl FnOnce(),
     ) -> Result<PathId, OpenPathError> {
         use OpenPathBlocked::*;
@@ -212,7 +216,7 @@ impl<F: PathLimitPolicy> Paths<F> {
         if admissions.pending.contains(&path) {
             return Err(OpenPathError::Blocked { reason: Preparing });
         }
-        if !has_local_ids(path) {
+        if self.no_local_ids.contains(&path) {
             return Err(OpenPathError::ConnectionIdsExhausted);
         }
         if self.lacks_first_peer_id(path) {

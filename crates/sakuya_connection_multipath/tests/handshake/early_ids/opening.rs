@@ -1,0 +1,319 @@
+//! The client's host opens a path through its connection handle: at once,
+//! or waiting until the connection has one to open.
+
+use super::*;
+use core::{
+    pin::pin,
+    task::{Context, Poll, Waker},
+};
+use sakuya_connection::{
+    kind::{LinkPath, Recovery},
+    role::LinkPathRole,
+};
+use sakuya_connection_multipath::{
+    application::{OpenPathWaitError, OpenPaths, TryOpenPathError},
+    paths::claim::OpenPathBlocked,
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+type Handle =
+    ConnectionHandle<ClientChoices, Parts, Rc<RefCell<ConnectionDriver<client::ClientDriver>>>>;
+
+// A task that counts how often it is woken.
+#[derive(Default)]
+struct Woken(AtomicUsize);
+
+impl std::task::Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl Woken {
+    fn take(&self) -> usize {
+        self.0.swap(0, Ordering::SeqCst)
+    }
+}
+
+// The client of a connected pair, shared with its handle, and the server
+// that seals the packets delivered to it on path zero.
+struct Opening {
+    client: Rc<RefCell<ConnectionDriver<client::ClientDriver>>>,
+    server: ConnectionDriver<ServerDriver>,
+    routing: Routing,
+    path_zero: TestLinkId,
+    outer: Outer,
+    woken: Arc<Woken>,
+    waker: Waker,
+}
+
+impl Opening {
+    fn new(pair: Connected) -> Self {
+        let Connected {
+            client,
+            server,
+            client_routing,
+            client_link,
+            client_outer,
+            ..
+        } = pair;
+        let woken = Arc::new(Woken::default());
+        Self {
+            client: Rc::new(RefCell::new(client)),
+            server,
+            routing: client_routing,
+            path_zero: client_link,
+            outer: client_outer,
+            waker: Waker::from(Arc::clone(&woken)),
+            woken,
+        }
+    }
+
+    fn handle(&self) -> Handle {
+        ConnectionHandle::new(Rc::clone(&self.client))
+    }
+
+    fn poll(&self) {
+        assert!(self.outer.poll(&mut *self.client.borrow_mut()).is_pending());
+    }
+
+    // Deliver one server packet on path zero.
+    fn deliver(&mut self, number: u32, payload: &[u8]) {
+        let packet = server_packet(&mut self.server, number, payload);
+        self.routing.deliver(packet, &self.path_zero);
+        self.poll();
+    }
+
+    fn poll_open<F: Future>(&self, open: core::pin::Pin<&mut F>) -> Poll<F::Output> {
+        open.poll(&mut Context::from_waker(&self.waker))
+    }
+
+    fn state(&self, path: PathId) -> Option<State> {
+        self.client
+            .borrow_mut()
+            .operate(&KeyAddress::<Root, _>::here(), |view| {
+                match ViewField::<PathTableOf<ClientChoices>>::into_field(view) {
+                    PathTable::Negotiated { paths, .. } => paths.state(path),
+                    _ => panic!("multipath is negotiated"),
+                }
+            })
+            .unwrap()
+            .unwrap()
+    }
+}
+
+// The kinds of path hints in the client's 1-RTT packets from its `from`th
+// sent packet on: PATHS_BLOCKED and PATH_CIDS_BLOCKED, in that order.
+fn hints_from(from: usize) -> (usize, usize) {
+    use core::marker::PhantomData;
+    use nitori_driver::nitori_hetero::sum::Sum2;
+    use sakuya_wire_multipath::frame::Frame;
+    use sakuya_wire_v1::{encryption_level::EncryptionLevel, frame::set::Frames};
+
+    let mut hints = (0, 0);
+    for (level, _, _, payload) in common::events::sent_details(Role::Client)
+        .into_iter()
+        .skip(from)
+    {
+        if level != EncryptionLevel::OneRtt {
+            continue;
+        }
+        for frame in Frames::new(&payload[..], PhantomData::<Parts>) {
+            match frame.unwrap() {
+                Sum2::V1(Frame::PathsBlocked(_)) => hints.0 += 1,
+                Sum2::V1(Frame::PathCidsBlocked(_)) => hints.1 += 1,
+                _ => {}
+            }
+        }
+    }
+    hints
+}
+
+fn grant_path_one(payload: &mut Vec<u8>) {
+    write_max_path_id_frame(payload, MaxPathIdFrame::new(target()));
+}
+
+#[test]
+fn a_prepared_path_opens_at_once_with_an_active_link_path_and_its_recovery() {
+    let links = TwoLinks::prepared();
+    let handle = ConnectionHandle::<ClientChoices, Parts, _>::new(Rc::clone(&links.client));
+    let opened = handle
+        .try_open_path(TestLink(links.extra.clone()))
+        .expect("path one is prepared");
+    assert_eq!(opened.id(), ADDITIONAL_PATH);
+    let again = opened.clone();
+    drop(opened);
+    assert_eq!(again.id(), ADDITIONAL_PATH);
+    links.poll();
+
+    let link_path = Path::below(
+        ADDITIONAL_PATH,
+        KeyAddress::child::<LinkPath<ClientChoices, Parts>, _>(links.extra.clone()),
+    );
+    let mut client = links.client.borrow_mut();
+    let role = client
+        .operate(&link_path, |view| {
+            *ViewField::<LinkPathRole<Duration>>::field(&view)
+        })
+        .unwrap()
+        .expect("the open asked for the link path");
+    assert_eq!(role, LinkPathRole::Active);
+    let recovery = Path::below(
+        ADDITIONAL_PATH,
+        KeyAddress::below::<LinkPath<ClientChoices, Parts>, _, _>(
+            links.extra.clone(),
+            KeyAddress::child::<Recovery<ClientChoices, Parts>, _>(()),
+        ),
+    );
+    assert!(client.operate(&recovery, |_| ()).unwrap().is_some());
+    // Dropping the handles abandoned nothing.
+    drop(again);
+    assert!(
+        client
+            .operate(&Side::at(ADDITIONAL_PATH), |_| ())
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn a_second_open_finds_the_path_taken_and_says_why() {
+    let links = TwoLinks::prepared();
+    let handle = ConnectionHandle::<ClientChoices, Parts, _>::new(Rc::clone(&links.client));
+    let first = handle.try_open_path(TestLink(links.extra.clone())).unwrap();
+    assert_eq!(first.id(), ADDITIONAL_PATH);
+    // The same borrow of the table sees the claim: the peer's limit of
+    // one is used.
+    assert!(matches!(
+        handle.try_open_path(TestLink(link())),
+        Err(TryOpenPathError::Blocked {
+            reason: OpenPathBlocked::PeerPathLimit
+        })
+    ));
+}
+
+#[test]
+fn an_unconfirmed_handshake_blocks_an_open() {
+    common::events::reset();
+    common::reset_links();
+    advance_to(ms(0));
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
+    let client = client::start(
+        multipath_args(Some(ADDITIONAL_PATH)),
+        &tls_clock(),
+        TestLink(link()),
+        receiver,
+        &routing,
+    );
+    let handle = ConnectionHandle::<ClientChoices, Parts, _>::new(Rc::new(RefCell::new(client)));
+    assert!(matches!(
+        handle.try_open_path(TestLink(link())),
+        Err(TryOpenPathError::Blocked {
+            reason: OpenPathBlocked::HandshakeUnconfirmed
+        })
+    ));
+}
+
+#[test]
+fn without_multipath_no_path_opens_and_none_is_waited_for() {
+    let pair = connect(multipath_args(Some(ADDITIONAL_PATH)), multipath_args(None));
+    let opening = Opening::new(pair);
+    let handle = opening.handle();
+    assert!(matches!(
+        handle.try_open_path(TestLink(link())),
+        Err(TryOpenPathError::NotNegotiated)
+    ));
+    let open = pin!(handle.open_path(TestLink(link())));
+    assert!(matches!(
+        opening.poll_open(open),
+        Poll::Ready(Err(OpenPathWaitError::NotNegotiated))
+    ));
+}
+
+#[test]
+fn a_waiting_open_asks_for_a_path_and_opens_once_the_path_has_the_peers_id() {
+    let mut opening = Opening::new(pair());
+    let handle = opening.handle();
+    let mut open = pin!(handle.open_path(TestLink(link())));
+    // The server's limit is zero: the open waits, and has the sender write
+    // a PATHS_BLOCKED at once.
+    let from = sent_count();
+    assert!(opening.poll_open(open.as_mut()).is_pending());
+    assert_eq!(opening.woken.take(), 0);
+    opening.poll();
+    assert_eq!(hints_from(from), (1, 0));
+
+    // The server grants path one: the client prepares it, which wakes the
+    // open, but the server gave no ID for it yet.
+    let mut payload = Vec::new();
+    grant_path_one(&mut payload);
+    opening.deliver(1000, &payload);
+    assert_eq!(opening.state(ADDITIONAL_PATH), Some(State::Prepared));
+    assert!(opening.woken.take() > 0);
+    let from = sent_count();
+    assert!(opening.poll_open(open.as_mut()).is_pending());
+    opening.poll();
+    assert_eq!(hints_from(from), (0, 1));
+
+    // Its first ID wakes the open, which opens path one.
+    let mut payload = Vec::new();
+    disclose(&mut payload, 0, 0x51);
+    opening.deliver(1001, &payload);
+    assert!(opening.woken.take() > 0);
+    let Poll::Ready(opened) = opening.poll_open(open.as_mut()) else {
+        panic!("path one opens")
+    };
+    assert_eq!(opened.unwrap().id(), ADDITIONAL_PATH);
+    assert!(matches!(
+        opening.state(ADDITIONAL_PATH),
+        Some(State::Claimed | State::Open)
+    ));
+}
+
+#[test]
+fn an_open_dropped_while_it_waits_claims_nothing() {
+    let mut opening = Opening::new(with_reservation());
+    let handle = opening.handle();
+    {
+        let open = pin!(handle.open_path(TestLink(link())));
+        assert!(opening.poll_open(open).is_pending());
+    }
+    let mut payload = Vec::new();
+    grant_path_one(&mut payload);
+    opening.deliver(1001, &payload);
+    assert_eq!(opening.state(ADDITIONAL_PATH), Some(State::Prepared));
+    assert_eq!(
+        handle.try_open_path(TestLink(link())).unwrap().id(),
+        ADDITIONAL_PATH
+    );
+}
+
+#[test]
+fn a_waiting_open_ends_as_the_connection_closes() {
+    use sakuya_connection::v1::application_handles::capabilities::CloseConnection;
+
+    let opening = Opening::new(with_reservation());
+    let handle = opening.handle();
+    let mut open = pin!(handle.open_path(TestLink(link())));
+    assert!(opening.poll_open(open.as_mut()).is_pending());
+    handle.close(common::AppClose(7));
+    opening.poll();
+    assert!(opening.woken.take() > 0);
+    let Poll::Ready(Err(OpenPathWaitError::ConnectionClosed { source })) =
+        opening.poll_open(open.as_mut())
+    else {
+        panic!("the open ends with the connection")
+    };
+    assert!(
+        matches!(source.reason(), CloseReason::Local(_)),
+        "{:?}",
+        source.reason()
+    );
+    assert!(matches!(
+        handle.try_open_path(TestLink(link())),
+        Err(TryOpenPathError::ConnectionClosed { .. })
+    ));
+}
