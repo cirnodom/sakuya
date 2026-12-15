@@ -31,8 +31,9 @@ use crate::{
         },
         confirmation::HandshakeConfirmation,
         connection_ids::{
-            LocalConnectionIdIssuer, LocalConnectionIdUsedByPeer, PathDestinationConnectionIdsOf,
-            receive_driver::LocalIdFields, timer::ConnectionIdDeadlinesChanged,
+            LocalConnectionIdIssuer, LocalConnectionIdUsedByPeer, LocalHandshakeConnectionId,
+            PathDestinationConnectionIdsOf, receive_driver::LocalIdFields,
+            timer::ConnectionIdDeadlinesChanged,
         },
         keys::{InitialKeySlot, InitialKeyStore as _},
         link::LinkFacts,
@@ -90,6 +91,7 @@ crate::v1::input::driver::__v1_branch_tree! {
             Under<PacketNumbers, List![
                 OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>, Ref<LocalConnectionIdUsedByPeer>,
             ]>,
+            Ref<LocalHandshakeConnectionId>,
         ]];
         paths => [List![
             Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
@@ -148,18 +150,18 @@ where
         &mut self,
         over: &LinkIdOf<T>,
         read: impl FnOnce(
-            &PathDestinationConnectionIdsOf<T>,
+            &LocalHandshakeConnectionId,
             &LinkPathRole<InstantOf<T>>,
             &LocalConnectionIdUsedByPeer,
         ) -> R,
     ) -> Option<R> {
-        self.arrival_fields(|list_pat![sides, paths]| {
+        self.arrival_fields(|list_pat![sides, paths, local]| {
             // An abandoned path no longer migrates: without its send side,
             // the packet is processed as if over an unknown link.
-            let (_, ids) = sides.iter().next()?;
+            sides.iter().next()?;
             let (_, list_pat![_, role, used]) =
                 paths.iter().find(|(_, fields)| &fields.0 == over)?;
-            Some(read(ids, role, used))
+            Some(read(local, role, used))
         })
     }
 

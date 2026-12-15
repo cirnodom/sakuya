@@ -48,7 +48,7 @@ use crate::{
     v1::{
         MigrationPolicyOf,
         amplification::AddressValidation,
-        connection_ids::{LocalConnectionIdUsedByPeer, PathDestinationConnectionIdsOf},
+        connection_ids::{LocalConnectionIdUsedByPeer, LocalHandshakeConnectionId},
         link::LinkFacts,
         parameters::LocalTransportParameters,
     },

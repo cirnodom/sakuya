@@ -260,6 +260,7 @@ with_send_path_pos! {
             _,
             mut sides,
             mut logical,
+            _,
         ]| {
             let path = child_key_step::<kind::Connection<T, P>, kind::PathEntry<T, P>, _>(at.route())
                 .expect("the send path has a logical parent")
@@ -767,10 +768,10 @@ with_send_path_pos! {
     }
 
     fn overheads(&mut self, max_len: usize) -> (Option<usize>, PacketOverheads) {
-        self.read_overheads(|list_pat![sides, numbers, journals, initial, handshake, early, one_rtt, own, link]| {
+        self.read_overheads(|list_pat![sides, numbers, journals, initial, handshake, early, one_rtt, own, local, link]| {
             path_packet_overheads::<T, P, EmptyPos>(
                 sides.iter().next().map(|(_, ids)| *ids),
-                list![numbers, journals, initial, handshake, early, one_rtt, own, link],
+                list![numbers, journals, initial, handshake, early, one_rtt, own, local, link],
                 max_len,
             )
         })
@@ -833,6 +834,7 @@ with_send_path_pos! {
             shared_send_inputs,
             mut sides,
             mut logical,
+            local,
         ]| {
             let path = child_key_step::<kind::Connection<T, P>, kind::PathEntry<T, P>, _>(at.route())
                 .expect("the send path has a logical parent")
@@ -972,6 +974,7 @@ with_send_path_pos! {
                     Poll::Ready(PlannedDatagram::Fill(mut plan)) => (|| {
                         let prepared = prepare_datagram::<T, _>(
                             writer.ids,
+                            local,
                             writer.own,
                             writer.pmtu_probe,
                             over.clone(),
@@ -1089,6 +1092,7 @@ with_send_path_pos! {
                         &*zero_rtt,
                         &*one_rtt,
                         &*own,
+                        &*local,
                         over.clone()
                     ],
                     next.limits

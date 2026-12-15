@@ -69,7 +69,7 @@ use crate::{
         confirmation::HandshakeConfirmation,
         connection_ids::{
             InitialDestinationConnectionIds, LocalConnectionIdUsedByPeer,
-            PathDestinationConnectionIdsOf, PeerHandshakeConnectionId,
+            LocalHandshakeConnectionId, PathDestinationConnectionIdsOf, PeerHandshakeConnectionId,
             reset_token_driver::PathResetSignal,
         },
         crypto::send::CryptoSender,
@@ -302,6 +302,7 @@ crate::v1::input::driver::__v1_branch_tree! {
                 Ref<LinkPathMigrationOf<T>>, Ref<LocalConnectionIdUsedByPeer>,
             ]>,
             Under<HandshakeConfirmation, List![OwnKey<LinkIdOf<T>>, Ref<LinkFacts>]>,
+            Ref<LocalHandshakeConnectionId>,
         ]];
         validate_unprotected_fields => [List![
             Ref<InitialDestinationConnectionIds>, Ref<PeerHandshakeConnectionId>,
@@ -641,10 +642,11 @@ where
                 root_requests,
                 path_requests,
                 links,
-                entries
+                entries,
+                local
             ]| {
                 // An abandoned path takes no new link paths (RFC 10069 §3.4).
-                let Some((_, list_pat![ids, migration])) = sides.iter_mut().next() else {
+                let Some((_, list_pat![_, migration])) = sides.iter_mut().next() else {
                     return CandidateRequestOutcome::Abandoned;
                 };
                 let paths = links
@@ -665,7 +667,7 @@ where
                     RequestLinkPath {
                         admission: AdmitLinkPath {
                             paths,
-                            ids,
+                            local,
                             parameters,
                             migration,
                         },

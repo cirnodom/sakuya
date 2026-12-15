@@ -13,6 +13,7 @@ use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceState, send_journals::SendJournals,
 };
 use sakuya_stream_v1::connection::CloseReason;
+use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::packet_number::PacketNumber;
 
 use crate::{
@@ -32,7 +33,8 @@ use crate::{
         common_choices::{CommonSide, V1Choices},
         confirmation::HandshakeConfirmation,
         connection_ids::{
-            LinkPathResetTokenRegistrar, PathDestinationConnectionIdsOf, ResetTokenRegistrarOf,
+            LinkPathResetTokenRegistrar, LocalHandshakeConnectionId,
+            PathDestinationConnectionIdsOf, ResetTokenRegistrarOf,
         },
         events::{ConnectionEventSink, ConnectionEvents, PacketEvents},
         keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore, OneRttKeys, OneRttProtection},
@@ -83,6 +85,7 @@ pub type CloseSealState<T, P> = ::nitori_driver::nitori_hetero::List![
     Ref<PacketNumbers>,
     Ref<HandshakeConfirmation>,
     Ref<<<T as V1Choices>::Side as Side>::Own>,
+    Ref<LocalHandshakeConnectionId>,
     Ref<ConnectionHandleStateOf<T, P>>,
     Mut<ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>>,
     Mut<AeadUsage>,
@@ -180,7 +183,7 @@ where
             }
             let shape = ClosePacketShape {
                 dcid: offered.id,
-                scid: ids.local(),
+                scid: ConnectionId::EMPTY,
                 initial_token: Bytes::new(),
                 role: <T::Side as CommonSide>::ROLE,
                 max_len,
@@ -202,8 +205,9 @@ where
         .close_keys(|state| {
             let ::nitori_driver::nitori_hetero::list_pat![
                 path_key, initial, handshake, early, one_rtt, journals, numbers, confirmed, own,
-                handle, policy, usage
+                local, handle, policy, usage
             ] = state;
+            shape.scid = local.get();
             shape.initial_token = <T::Side as Side>::initial_token(own);
             let confirmed = *confirmed == HandshakeConfirmation::Confirmed;
             let keys = CloseKeys {

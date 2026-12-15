@@ -38,7 +38,8 @@ use crate::{
         common_choices::CommonSide,
         component_events::SharedSendInputsChanged,
         connection_ids::{
-            LinkPathResetTokenRegistrar, PathDestinationConnectionIdsOf, ResetTokenRegistrarOf,
+            LinkPathResetTokenRegistrar, LocalHandshakeConnectionId,
+            PathDestinationConnectionIdsOf, ResetTokenRegistrarOf,
             timer::ConnectionIdDeadlinesChanged,
         },
         crypto::send::CryptoSender,
@@ -109,8 +110,13 @@ pub struct PreparedDatagram<T: Choices> {
     over: LinkIdOf<T>,
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is a separate field read under the one fill loan"
+)]
 pub fn prepare_datagram<T: Choices, Id>(
     ids: &PathDestinationConnectionIdsOf<T>,
+    local: &LocalHandshakeConnectionId,
     own: &<T::Side as Side>::Own,
     pending: &PendingPmtuProbe,
     over: LinkIdOf<T>,
@@ -129,7 +135,7 @@ pub fn prepare_datagram<T: Choices, Id>(
     )?;
     Some(PreparedDatagram {
         start,
-        scid: ids.local(),
+        scid: local.get(),
         token: <T::Side as Side>::initial_token(own),
         role: role.kind(),
         over,

@@ -400,6 +400,7 @@ nitori_driver::part! { pub
             One<ConnectionIdFactoryStateOf<T, P>>,
             One<ConnectionResetTokenRegistry<<T as StateMakerChoices>::ResetTokenRegistry>>,
             One<InitialDestinationConnectionIds>,
+            One<LocalHandshakeConnectionId>,
             One<PeerHandshakeConnectionId>,
             One<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
             One<RecoveryThresholds>,

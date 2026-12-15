@@ -39,8 +39,8 @@ use crate::{
 use super::{
     AddressValidation, AdmittedLinkPath, ConnectionId, ConnectionMigrationOf,
     DisableActiveMigration, Gathered, InstantOf, LinkFacts, LinkIdOf, LinkPathMigrationOf,
-    LinkPathRole, LocalConnectionIdUsedByPeer, LocalOf, LocalTransportParameters, Lookup,
-    MigrationPolicy, MigrationPolicyOf, PathDestinationConnectionIdsOf, PeerOf, SettlingContext,
+    LinkPathRole, LocalConnectionIdUsedByPeer, LocalHandshakeConnectionId, LocalOf,
+    LocalTransportParameters, Lookup, MigrationPolicy, MigrationPolicyOf, PeerOf, SettlingContext,
     admit_path,
 };
 
@@ -182,7 +182,7 @@ impl<T: Choices> MigrationPath<'_, T> {
 /// The logical path's admission fields. Paths are in child storage order.
 pub struct AdmitLinkPath<'a, T: Choices> {
     pub paths: Vec<MigrationPath<'a, T>>,
-    pub ids: &'a PathDestinationConnectionIdsOf<T>,
+    pub local: &'a LocalHandshakeConnectionId,
     pub parameters: &'a LocalTransportParameters<Part>,
     pub migration: &'a mut ConnectionMigrationOf<T>,
 }
@@ -257,12 +257,12 @@ where
 {
     let AdmitLinkPath {
         paths,
-        ids,
+        local,
         parameters,
         migration,
     } = fields;
     let gathered: Vec<_> = paths.iter().map(MigrationPath::gathered).collect();
-    let zero_length = ids.local() == ConnectionId::EMPTY;
+    let zero_length = local.get() == ConnectionId::EMPTY;
     let disabled = parameters
         .sent()
         .is_some_and(|slots| Lookup::<Option<DisableActiveMigration>, D>::get(slots).is_some());

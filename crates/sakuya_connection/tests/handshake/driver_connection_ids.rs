@@ -68,15 +68,17 @@ fn a_server_prepares_its_preferred_address_with_a_new_registered_id() {
 
         driver
             .operate(&KeyAddress::here(), |view| {
-                let nitori_hetero::list_pat![first_local, issuer, local] = view
+                let nitori_hetero::list_pat![first_local, issuer, local, handshake_id] = view
                     .into_fields::<nitori_hetero::List![
                     v1::connection_ids::FirstLocalConnectionId,
                     v1::connection_ids::LocalConnectionIdIssuer<
                         <ServerChoices as v1::state_choices::StateMakerChoices>::ConnectionIdIssuer,
                     >,
-                    v1::parameters::LocalTransportParameters<v1::Part>
+                    v1::parameters::LocalTransportParameters<v1::Part>,
+                    v1::connection_ids::LocalHandshakeConnectionId,
                 ]>();
                 assert_eq!(*first_local, first);
+                assert_eq!(handshake_id.get(), first.id());
                 let advertised = sakuya_wire::parts::Lookup::<Option<PreferredAddress>, _>::get(
                     local.configured().unwrap(),
                 );
@@ -103,17 +105,6 @@ fn a_server_prepares_its_preferred_address_with_a_new_registered_id() {
                     KeyAddress::here(),
                     ConnectionRequest::AddLogicalPath(SoleLogicalPath),
                 ));
-            })
-            .unwrap()
-            .unwrap();
-        let side =
-            sakuya_connection::kind::SendSide::<ServerChoices, ProtocolParts>::at(SoleLogicalPath);
-        driver
-            .operate(&side, |view| {
-                let ids = ViewField::<
-                    v1::connection_ids::PathDestinationConnectionIdsOf<ServerChoices>,
-                >::field(&view);
-                assert_eq!(ids.local(), first.id());
             })
             .unwrap()
             .unwrap();

@@ -51,7 +51,7 @@ use crate::{
         confirmation::HandshakeConfirmation,
         connection_ids::{
             InitialDestinationConnectionIds, LinkPathResetTokenRegistrar,
-            PathDestinationConnectionIdsOf, ResetTokenRegistrarOf,
+            LocalHandshakeConnectionId, PathDestinationConnectionIdsOf, ResetTokenRegistrarOf,
             timer::ConnectionIdDeadlinesChanged,
         },
         crypto::send::CryptoSender,
@@ -319,7 +319,7 @@ crate::v1::input::driver::__v1_branch_tree! {
                 >,
             >,
             Ref<PathSendJournalsOf<T, P>>, Ref<PacketNumbers>, Ref<HandshakeConfirmation>,
-            Ref<Own>, Ref<ConnectionHandleStateOf<T, P>>,
+            Ref<Own>, Ref<LocalHandshakeConnectionId>, Ref<ConnectionHandleStateOf<T, P>>,
             Mut<ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>>, Mut<AeadUsage>,
         ]];
         reports => [Mut<ConnectionEventSink<EventsOf<T, P>>>];
@@ -392,7 +392,7 @@ crate::v1::input::driver::__v1_branch_tree! {
                     OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>,
                 >,
             >,
-            Ref<Own>, OwnKey<LinkIdOf<T>>,
+            Ref<Own>, Ref<LocalHandshakeConnectionId>, OwnKey<LinkIdOf<T>>,
         ]];
         planner => [Mut<DriverLinkPathPlannerOf<T, P>>];
         publisher => [Mut<SendStrategyPublisher<PublisherOf<T, P>>>];
@@ -471,6 +471,7 @@ crate::v1::input::driver::__v1_branch_tree! {
                     ]>,
                 ]>,
             ]>,
+            Ref<LocalHandshakeConnectionId>,
         ]];
         initial_discard => [List![
             Mut<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,

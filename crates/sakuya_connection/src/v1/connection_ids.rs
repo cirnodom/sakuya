@@ -379,6 +379,24 @@ impl PeerHandshakeConnectionId {
     }
 }
 
+/// The connection ID this side puts in the Source Connection ID of its
+/// long headers, kept in the connection node: the first local connection
+/// ID ([`FirstLocalConnectionId`]), fixed from the connection's making,
+/// whatever its paths issue on 1-RTT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, nitori_driver::id::Numbered)]
+pub struct LocalHandshakeConnectionId(ConnectionId);
+
+impl LocalHandshakeConnectionId {
+    pub(super) fn new(first: &FirstLocalConnectionId) -> Self {
+        Self(first.id())
+    }
+
+    /// The connection ID, of zero length when this side chose none.
+    pub fn get(&self) -> ConnectionId {
+        self.0
+    }
+}
+
 /// What the connection holds to register the reset tokens of the peer's
 /// connection IDs, kept in the connection node.
 pub struct ConnectionResetTokenRegistry<R>(R);
@@ -392,10 +410,8 @@ impl<R> fmt::Debug for ConnectionResetTokenRegistry<R> {
 
 // ---- the path entry's send side and its prepared logical path ----
 
-/// The peer strategy on a path entry's send side. The local long-header source ID
-/// is the fixed handshake ID, independent of the path's issuance on 1-RTT.
+/// The peer strategy on a path entry's send side.
 pub struct PathDestinationConnectionIds<D> {
-    local: ConnectionId,
     destination: D,
     handshake_known: bool,
     /// Whether the send side ends after the current loan.
@@ -427,7 +443,6 @@ enum PeerLimitTold {
 impl<D> fmt::Debug for PathDestinationConnectionIds<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PathDestinationConnectionIds")
-            .field("local", &self.local)
             .field("handshake_known", &self.handshake_known)
             .field("ending", &self.ending)
             .finish_non_exhaustive()
@@ -435,12 +450,6 @@ impl<D> fmt::Debug for PathDestinationConnectionIds<D> {
 }
 
 impl<D> PathDestinationConnectionIds<D> {
-    /// This side's connection ID: the Source Connection ID of the long
-    /// headers it sends.
-    pub fn local(&self) -> ConnectionId {
-        self.local
-    }
-
     /// The destination connection ID strategy.
     pub fn destination(&self) -> &D {
         &self.destination
@@ -553,7 +562,6 @@ fn initial_local_ids<T: Choices>(
 
 fn initial_peer_ids<T: Choices>(
     mut destination: DestinationConnectionIdStrategyOf<T>,
-    local: ConnectionId,
     made_with: ConnectionId,
 ) -> PathDestinationConnectionIdsOf<T> {
     if let Some(id) = <T::Side as Side>::initial_destination_connection_id(made_with) {
@@ -563,7 +571,6 @@ fn initial_peer_ids<T: Choices>(
         );
     }
     PathDestinationConnectionIds {
-        local,
         destination,
         handshake_known: false,
         ending: false,

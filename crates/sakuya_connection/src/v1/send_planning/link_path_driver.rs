@@ -55,7 +55,7 @@ use crate::{
     v1::{
         OwnZeroRttKeysOf, Side,
         common_choices::V1Choices,
-        connection_ids::PathDestinationConnectionIdsOf,
+        connection_ids::{LocalHandshakeConnectionId, PathDestinationConnectionIdsOf},
         keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore, OneRttKeys},
         spaces::send_journals_driver::PathSendJournalsOf,
         state_choices::{StateMakerChoices, StateSide},
@@ -204,6 +204,7 @@ pub type PathOverheadNeeds<T, P> = ::nitori_driver::nitori_hetero::List![
         >,
     >,
     Ref<<<T as V1Choices>::Side as Side>::Own>,
+    Ref<LocalHandshakeConnectionId>,
     OwnKey<LinkIdOf<T>>,
 ];
 
@@ -213,7 +214,7 @@ pub type PathOverheadNeeds<T, P> = ::nitori_driver::nitori_hetero::List![
 pub fn path_packet_overheads<T, P, I: Pos>(
     ids: Option<&PathDestinationConnectionIdsOf<T>>,
     ::nitori_driver::nitori_hetero::list_pat![
-        numbers, journals, initial, handshake, early, one_rtt, own, link
+        numbers, journals, initial, handshake, early, one_rtt, own, local, link
     ]: View<'_, PathOverheadNeeds<T, P>, I>,
     max_len: usize,
 ) -> (Option<usize>, PacketOverheads)
@@ -224,6 +225,7 @@ where
 {
     link_path_packet_overheads::<T, P>(
         ids,
+        local.get(),
         &link,
         &numbers.0,
         &journals.0,

@@ -35,7 +35,7 @@ use crate::{
         close::CloseReasonRecord,
         common_choices::CommonSide,
         confirmation::HandshakeConfirmation,
-        connection_ids::PathDestinationConnectionIdsOf,
+        connection_ids::{LocalHandshakeConnectionId, PathDestinationConnectionIdsOf},
         events::{ConnectionEventSink, ConnectionEvents},
         key_phase::KeyPhaseNumbers,
         link::LinkClone,
@@ -218,6 +218,7 @@ preferred_address_needs! { [
         nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
         Under<KeyPhaseNumbers, List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>]>,
         Under<HandshakeConfirmation, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
+        Ref<LocalHandshakeConnectionId>,
 ] }
 
 /// Connect to the preferred address through the concrete client side state.
@@ -273,7 +274,7 @@ where
     let offered = poll_fn(|cx| {
         host.with(|mut view| {
             let list_pat![
-                state, sides, closing, confirmed, peer, own, _, _, _, path, _, _
+                state, sides, closing, confirmed, peer, own, _, _, _, path, _, _, local
             ] = view.needs();
             // The preferred address CID belongs to the initial path (RFC 10069 §2.2).
             if path != &P::initial_key() || closing.is_written() {
@@ -291,10 +292,8 @@ where
                 .map(|preferred| preferred.addresses);
             // An abandoned path has no send side, and does not migrate.
             Poll::Ready(offered.filter(|_| {
-                sides
-                    .iter()
-                    .next()
-                    .is_some_and(|(_, list_pat![_, ids])| ids.local() != ConnectionId::EMPTY)
+                sides.iter().next().is_some()
+                    && local.get() != ConnectionId::EMPTY
                     && own.link_connector().is_some()
             }))
         })
@@ -306,7 +305,7 @@ where
 
     let mut failed = Vec::new();
     while let Some((address, connect)) = host.with(|mut view| {
-        let list_pat![_, sides, _, _, _, own, _, _, _, _, links, entries] = view.needs();
+        let list_pat![_, sides, _, _, _, own, _, _, _, _, links, entries, _] = view.needs();
         // An abandoned path no longer migrates.
         let (_, list_pat![migration, _]) = sides.iter_mut().next()?;
         let address =
@@ -333,7 +332,7 @@ where
         let mut connect = pin!(connect);
         let result = poll_fn(|cx| {
             let closed = host.with(|mut view| {
-                let list_pat![state, _, closing, _, _, _, _, _, _, _, _, _] = view.needs();
+                let list_pat![state, _, closing, _, _, _, _, _, _, _, _, _, _] = view.needs();
                 if closing.is_written() {
                     state.0 = MigrationState::Idle;
                     true
@@ -348,7 +347,7 @@ where
             let result = connect.as_mut().poll(cx);
             if result.is_ready() {
                 host.with(|mut view| {
-                    let list_pat![state, _, _, _, _, _, _, _, _, _, _, _] = view.needs();
+                    let list_pat![state, _, _, _, _, _, _, _, _, _, _, _, _] = view.needs();
                     state.0 = MigrationState::Idle;
                 });
             }
@@ -359,7 +358,7 @@ where
             None => return,
             Some(Ok(link)) => {
                 host.with(|mut view| {
-                    let list_pat![state, sides, _, _, _, _, _, _, requests, path, links, _] =
+                    let list_pat![state, sides, _, _, _, _, _, _, requests, path, links, _, _] =
                         view.needs();
                     // The path may have been abandoned while the link
                     // connected: it takes no candidate (RFC 10069 §3.4).
@@ -390,7 +389,8 @@ where
             Some(Err(error)) => {
                 host.with(|mut view| {
                     if <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED {
-                        let list_pat![_, _, _, _, _, _, events, clock, _, _, _, _] = view.needs();
+                        let list_pat![_, _, _, _, _, _, events, clock, _, _, _, _, _] =
+                            view.needs();
                         if let Some(events) = events.active() {
                             events.preferred_address_connect_failed(clock.now(), address, &error);
                         }

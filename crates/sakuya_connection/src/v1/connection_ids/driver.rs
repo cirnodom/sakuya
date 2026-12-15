@@ -37,9 +37,10 @@ use crate::{
 use super::{
     ConnectionIdFactoryOf, ConnectionIdFactoryState, ConnectionIdFactoryStateOf,
     FirstLocalConnectionId, InitialDestinationConnectionIds, LocalConnectionIdIssuer,
-    LocalTransportParameters, PathDestinationConnectionIds, PathDestinationConnectionIdsOf,
-    PathLocalConnectionIds, PathLocalConnectionIdsOf, PeerHandshakeConnectionId,
-    ResetTokenRegistrarOf, initial_local_ids, initial_peer_ids, path_handshake_connection_id,
+    LocalHandshakeConnectionId, LocalTransportParameters, PathDestinationConnectionIds,
+    PathDestinationConnectionIdsOf, PathLocalConnectionIds, PathLocalConnectionIdsOf,
+    PeerHandshakeConnectionId, ResetTokenRegistrarOf, initial_local_ids, initial_peer_ids,
+    path_handshake_connection_id,
 };
 
 pub(super) fn active_limit(parameters: &LocalTransportParameters<Part>) -> ActiveConnectionIdLimit {
@@ -284,6 +285,39 @@ where
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout>
     nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for LocalHandshakeConnectionId
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+    fn build<I: Pos>(
+        _: &mut ConnectionStartOf<T, P>,
+        own: &DriverConnectionArgs<T, P>,
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, I>,
+    ) -> Self {
+        Self::new(&own.state.first_local_connection_id)
+    }
+}
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for LocalHandshakeConnectionId
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+}
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout>
+    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for PeerHandshakeConnectionId
 where
     T: Choices,
@@ -330,7 +364,6 @@ where
         Ref<PathEntryKey<P>>,
         Mut<ConnectionIdFactoryStateOf<T, P>>,
         Ref<LocalTransportParameters<Part>>,
-        Ref<FirstLocalConnectionId>,
         Ref<InitialDestinationConnectionIds>,
         Mut<FirstFlightStart<T, VersionOf<P>>>,
         Mut<PeerHandshakeConnectionId>,
@@ -340,7 +373,7 @@ where
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         ::nitori_driver::nitori_hetero::list_pat![
-            key, factory, parameters, local, initial, first, peer
+            key, factory, parameters, initial, first, peer
         ]: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
         let key = &key.0;
@@ -351,13 +384,12 @@ where
         });
         if *key != P::initial_key() {
             return PathDestinationConnectionIds {
-                local: local.id(),
                 destination,
                 handshake_known: false,
                 ending: false,
             };
         }
-        let mut ids = initial_peer_ids::<T>(destination, local.id(), initial.made_with());
+        let mut ids = initial_peer_ids::<T>(destination, initial.made_with());
         if let Some(id) = first.take_handshake_connection_id() {
             path_handshake_connection_id::<T>(&mut ids, peer, id);
         }

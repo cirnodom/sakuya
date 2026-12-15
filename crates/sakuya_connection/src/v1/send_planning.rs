@@ -16,6 +16,7 @@ use sakuya_wire_v1::frame::write::FlightClass;
 use sakuya_packet_protection_v1::{backend::AEAD_TAG_LEN, packet_number::TruncatedPacketNumber};
 use sakuya_var_int::{VarInt, VarIntWidth};
 
+use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::header::SAMPLE_DISTANCE;
 use sakuya_wire_v1::{encryption_level::EncryptionLevel, packet_number::PacketNumber, role::Role};
 
@@ -794,8 +795,9 @@ pub(super) struct SendKeyLevels {
 /// What each kind of packet takes beyond its frames on the link path over
 /// `link` now, and the length of the shortest connection ID offered for
 /// it, `None` when none is: from the destination connection IDs offered
-/// for the link path and this side's connection ID in `ids`, absent with
-/// the path's send side, the next
+/// for the link path in `ids`, absent with the path's send side, this
+/// side's handshake connection ID `local`, which the packets of a path
+/// without a send side do not count, the next
 /// packet numbers of the spaces whose levels have keys in `keys`, as
 /// `journals` and `numbers` give them, the length `initial_token_len` of
 /// the token of this side's Initial packets, and `max_len`, the largest
@@ -803,6 +805,7 @@ pub(super) struct SendKeyLevels {
 #[allow(clippy::too_many_arguments)] // each is a separate fact read elsewhere
 pub(super) fn link_path_packet_overheads<T, L>(
     ids: Option<&PathDestinationConnectionIdsOf<T>>,
+    local: ConnectionId,
     link: &LinkIdOf<T>,
     numbers: &PacketNumberSpaces<PacketNumberSpaceState>,
     journals: &SendJournalsOf<T, L>,
@@ -836,7 +839,7 @@ where
     };
     let overheads = packet_overheads(
         shortest,
-        ids.map_or(0, |ids| ids.local().len()),
+        ids.map_or(0, |_| local.len()),
         initial_token_len,
         max_len,
         next(PacketNumberSpaceKind::Initial, keys.initial),

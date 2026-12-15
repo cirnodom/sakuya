@@ -26,8 +26,8 @@ use crate::{
 use super::super::{MigrationStep, Switch, SwitchEffects, SwitchLayer, hold_fallback};
 use super::{
     Choices, ConnectionId, ConnectionMigrationOf, Gathered, InstantOf, LinkIdOf,
-    LinkPathMigrationOf, LinkPathRole, LocalConnectionIdUsedByPeer, LocalOf, MigrationPath,
-    MigrationPolicy, MigrationPolicyOf, PathDestinationConnectionIdsOf, PeerOf, Root,
+    LinkPathMigrationOf, LinkPathRole, LocalConnectionIdUsedByPeer, LocalHandshakeConnectionId,
+    LocalOf, MigrationPath, MigrationPolicy, MigrationPolicyOf, PeerOf, Root,
 };
 
 /// Short mutable loan of a link path that can change role.
@@ -69,7 +69,7 @@ pub trait ApplyProcessedPacket<T: Choices, P: LogicalPathKeys + PartStarts<T, P>
         &mut self,
         link: &LinkIdOf<T>,
         read: impl FnOnce(
-            &PathDestinationConnectionIdsOf<T>,
+            &LocalHandshakeConnectionId,
             &LinkPathRole<InstantOf<T>>,
             &LocalConnectionIdUsedByPeer,
         ) -> R,
@@ -110,8 +110,8 @@ where
     MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
 {
     let moves = moves && <T::Side as CommonSide>::ROLE == Role::Server;
-    let Some((zero, quick, on_active)) = phases.arrival(link, |ids, role, used| {
-        let zero = ids.local() == ConnectionId::EMPTY;
+    let Some((zero, quick, on_active)) = phases.arrival(link, |local, role, used| {
+        let zero = local.get() == ConnectionId::EMPTY;
         let same_id = zero || used.get() == Some(destination);
         let may_switch = matches!(role, LinkPathRole::Candidate | LinkPathRole::Settling(_));
         (
