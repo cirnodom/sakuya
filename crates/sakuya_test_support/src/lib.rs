@@ -11,6 +11,8 @@
 //!   with link bindings an endpoint takes and impairments (loss,
 //!   reordering, duplication, corruption, blackholes, path MTU changes,
 //!   rebinding) that follow from a seed, on tokio's paused time.
+//! - `tls`, with the `handshake-state` feature, supplies the handshake
+//!   engines, manual clocks and ticket stores used in connection tests.
 //! - `common` and `connection_driver`, with the `native-driver`
 //!   feature: the fixtures of `sakuya_connection`'s integration tests and the
 //!   native client and server driver compositions they share, so that each
@@ -43,4 +45,6 @@ pub mod connection_driver;
 pub mod measure;
 pub mod network;
 pub mod pki;
+#[cfg(feature = "handshake-state")]
+pub mod tls;
 pub mod verify;

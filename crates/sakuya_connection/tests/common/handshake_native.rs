@@ -10,38 +10,11 @@ use std::{
     pin::pin,
     sync::Arc,
     task::{Context, Poll, Waker},
-    time::Duration,
 };
 
 use crate::common::{self, TestLink, TestReceiver, ms, now};
 use bytes::{Bytes, BytesMut};
-use kasen_handshake::{
-    cipher_suite::CipherSuite,
-    client::{
-        ServerTarget,
-        engine::{ClientHandshake, ClientHandshakeSettings},
-        identity::NoClientCertificate,
-        offering::PreferenceOffering,
-        ticket::TakeOnceTicketMap,
-    },
-    clock::ManualClock,
-    extension::alpn::{ProtocolName, ProtocolNameList},
-    message::{MessageLimits, new_session_ticket::TicketLifetime},
-    server::{
-        choice::{GroupPreference, PreferenceTable},
-        engine::{ServerHandshake, ServerHandshakeSettings},
-        identity::CertifiedKey,
-        layers::PassThroughLayers,
-        peer::NoCertificateRequest,
-        targets::SniTargets,
-        ticket::ZeroRttOnceTicketTable,
-    },
-    verify::{
-        AnchorStore, NoRevocationCheck, SpkiDistrustList, WebPkiVerifier,
-        transparency::{EmbeddedSctPolicy, LogList, StaleLogListAction},
-    },
-};
-use nitori_crypto::NamedGroup;
+use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::{
     share::SoleLogicalPath,
@@ -79,6 +52,7 @@ use sakuya_datagram_routing_v1::{
 use sakuya_link::{ArrivalFacts, BindingId, LinkId, ReceivedDatagram};
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
+pub(crate) use sakuya_test_support::tls::*;
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{
     connection_id::{ConnectionId, ConnectionIdLength, NonEmptyCid, StatelessResetToken},
@@ -92,7 +66,6 @@ use sakuya_wire_v1::{
         },
     },
 };
-use time::UtcDateTime;
 
 pub(crate) const PATH: SoleLogicalPath = SoleLogicalPath;
 
@@ -115,40 +88,6 @@ pub(crate) fn first_local(bytes: &[u8; 8], token: u8) -> FirstLocalConnectionId 
     }
 }
 
-// ---- the certificates ----
-
-/// The certificates and keys of the tests: Ed25519, signed with
-/// nitori_crypto_aws_lc.
-pub(crate) mod pki {
-    use super::*;
-
-    pub use sakuya_test_support::pki::{key, root};
-
-    /// The certificate of `key(2)` for example.com, issued by `root(1)`.
-    pub fn leaf() -> Vec<u8> {
-        sakuya_test_support::pki::leaf(2, 1, "example.com")
-    }
-
-    /// The client's verifier: it trusts `root(seed)` alone, and skips the
-    /// check of certificate transparency, as the certificates carry no
-    /// SCTs and the log list is past its age.
-    pub fn verifier(seed: u8, clock: &Arc<ManualClock<TlsSynchronization>>) -> Verifier {
-        let transparency = EmbeddedSctPolicy::with_list_age(
-            LogList::new(Vec::new(), UtcDateTime::UNIX_EPOCH),
-            Duration::ZERO,
-            StaleLogListAction::SkipCheck,
-        );
-        WebPkiVerifier::new(
-            AwsLcBackend,
-            AnchorStore::from_certificates([root(seed).as_slice()]).unwrap(),
-            SpkiDistrustList::default(),
-            NoRevocationCheck,
-            transparency,
-            Arc::clone(clock),
-        )
-    }
-}
-
 /// The output of a future that is ready at once.
 pub(crate) fn ready<F: Future>(future: F) -> F::Output {
     match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
@@ -156,35 +95,6 @@ pub(crate) fn ready<F: Future>(future: F) -> F::Output {
         Poll::Pending => panic!("future not ready"),
     }
 }
-
-/// 2026-11-04T00:00:00Z, for the validity of the certificates.
-pub(crate) fn tls_now() -> UtcDateTime {
-    UtcDateTime::UNIX_EPOCH + Duration::from_secs(1_793_750_400)
-}
-
-#[path = "tls_types.rs"]
-mod tls_types;
-pub(crate) use tls_types::*;
-
-pub(crate) fn h3() -> ProtocolName<Bytes> {
-    ProtocolName::new(Bytes::from_static(b"h3")).unwrap()
-}
-
-pub(crate) fn server_engine(clock: &Arc<ManualClock<TlsSynchronization>>) -> ServerEngine {
-    server_engine_with_tickets(clock, server_tickets(clock))
-}
-
-/// The client's engine, whose verifier trusts `root(root_seed)`.
-pub(crate) fn client_engine(
-    clock: &Arc<ManualClock<TlsSynchronization>>,
-    root_seed: u8,
-) -> ClientEngine {
-    client_engine_with_tickets(clock, root_seed, client_tickets(clock))
-}
-
-#[path = "handshake_engines.rs"]
-mod handshake_engines;
-pub(crate) use handshake_engines::*;
 
 // ---- the network ----
 
@@ -400,10 +310,6 @@ where
 }
 
 handshake_args!(pub(crate));
-
-pub(crate) fn tls_clock() -> Arc<ManualClock<TlsSynchronization>> {
-    Arc::new(ManualClock::new(tls_now()))
-}
 
 /// The output of `future` if it is ready on its first poll.
 pub(crate) fn poll_now<F: Future>(future: F) -> Poll<F::Output> {

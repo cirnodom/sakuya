@@ -6,7 +6,6 @@ use std::{
     time::Duration,
 };
 
-use bytes::Bytes;
 use kasen_handshake::{
     cipher_suite::CipherSuite,
     client::{
@@ -16,45 +15,18 @@ use kasen_handshake::{
         offering::PreferenceOffering,
         ticket::{ClientTicketStore, StoredTicket, TakeOnceTicketMap},
     },
-    clock::ManualClock,
     engine::ResumptionScope,
-    extension::alpn::{ProtocolName, ProtocolNameList},
-    message::new_session_ticket::TicketLifetime,
-    server::{
-        choice::{GroupPreference, PreferenceTable},
-        engine::{ServerHandshake, ServerHandshakeSettings},
-        identity::CertifiedKey,
-        layers::PassThroughLayers,
-        peer::NoCertificateRequest,
-        targets::SniTargets,
-        ticket::ZeroRttOnceTicketTable,
-    },
-    verify::{
-        AnchorStore, NoRevocationCheck, SpkiDistrustList, WebPkiVerifier,
-        transparency::{EmbeddedSctPolicy, LogList, StaleLogListAction},
-    },
+    extension::alpn::ProtocolNameList,
 };
 use nitori_crypto::NamedGroup;
-use nitori_crypto_aws_lc::{AwsLcBackend, Ed25519SigningKey};
-use nitori_sync::MutexSynchronization;
-use sakuya_test_support::pki::{key as pki_key, leaf as pki_leaf, root as pki_root};
-use time::UtcDateTime;
-
-pub type TlsSynchronization = MutexSynchronization;
-pub type TlsClock = Arc<ManualClock<TlsSynchronization>>;
-
-pub type Verifier = WebPkiVerifier<
-    AwsLcBackend,
-    AnchorStore<TlsSynchronization>,
-    SpkiDistrustList<TlsSynchronization>,
-    NoRevocationCheck,
-    EmbeddedSctPolicy<TlsSynchronization>,
-    TlsClock,
->;
+use nitori_crypto_aws_lc::AwsLcBackend;
+pub use sakuya_test_support::tls::{
+    ServerEngine, ServerTickets, TlsClock, TlsSynchronization, Verifier, server_engine,
+    server_engine_with_tickets, server_tickets, tls_clock,
+};
+use sakuya_test_support::tls::{h3, pki};
 
 pub type InnerClientTickets = TakeOnceTicketMap<TlsClock, TlsSynchronization, RandomState>;
-pub type ServerTickets =
-    ZeroRttOnceTicketTable<&'static str, AwsLcBackend, TlsClock, TlsSynchronization, RandomState>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TicketOp {
@@ -135,82 +107,12 @@ pub type ClientEngine = ClientHandshake<
     (),
 >;
 
-pub type ServerEngine = ServerHandshake<
-    AwsLcBackend,
-    PreferenceTable,
-    ServerTickets,
-    PassThroughLayers,
-    SniTargets<&'static str>,
-    CertifiedKey<Ed25519SigningKey>,
-    NoCertificateRequest,
-    TlsClock,
-    (),
->;
-
-pub fn tls_clock() -> TlsClock {
-    Arc::new(ManualClock::new(
-        UtcDateTime::UNIX_EPOCH + Duration::from_secs(1_793_750_400),
-    ))
-}
-
-fn h3() -> ProtocolName<Bytes> {
-    ProtocolName::new(Bytes::from_static(b"h3")).unwrap()
-}
-
-pub fn server_tickets(clock: &TlsClock) -> ServerTickets {
-    ZeroRttOnceTicketTable::new(
-        AwsLcBackend,
-        Arc::clone(clock),
-        2,
-        TicketLifetime::new(3600).unwrap(),
-        true,
-        16,
-    )
-}
-
 pub fn client_tickets(clock: &TlsClock) -> ClientTickets {
     ObservedTicketStore::new(clock)
 }
 
-pub fn server_engine_with_tickets(clock: &TlsClock, tickets: ServerTickets) -> ServerEngine {
-    let mut targets = SniTargets::new();
-    targets.insert("example.com", "web", vec![h3()]);
-    let leaf = pki_leaf(2, 1, "example.com");
-    ServerHandshake::new(
-        AwsLcBackend,
-        PreferenceTable::new(
-            vec![
-                CipherSuite::TLS_AES_128_GCM_SHA256,
-                CipherSuite::TLS_AES_256_GCM_SHA384,
-            ],
-            vec![NamedGroup::X25519, NamedGroup::SECP256R1],
-            GroupPreference::KeyShareFirst,
-        ),
-        tickets,
-        PassThroughLayers,
-        targets,
-        CertifiedKey::new(vec![Bytes::from(leaf)], pki_key(2)).unwrap(),
-        NoCertificateRequest,
-        Arc::clone(clock),
-        (),
-        ServerHandshakeSettings::default(),
-    )
-}
-
 pub fn client_engine_with_tickets(clock: &TlsClock, tickets: ClientTickets) -> ClientEngine {
-    let transparency = EmbeddedSctPolicy::with_list_age(
-        LogList::new(Vec::new(), UtcDateTime::UNIX_EPOCH),
-        Duration::ZERO,
-        StaleLogListAction::SkipCheck,
-    );
-    let verifier = WebPkiVerifier::new(
-        AwsLcBackend,
-        AnchorStore::from_certificates([pki_root(1).as_slice()]).unwrap(),
-        SpkiDistrustList::default(),
-        NoRevocationCheck,
-        transparency,
-        Arc::clone(clock),
-    );
+    let verifier = pki::verifier(1, clock);
     ClientHandshake::new(
         AwsLcBackend,
         PreferenceOffering::new(
@@ -235,8 +137,4 @@ pub fn client_engine_with_tickets(clock: &TlsClock, tickets: ClientTickets) -> C
 
 pub fn client_engine(clock: &TlsClock) -> ClientEngine {
     client_engine_with_tickets(clock, client_tickets(clock))
-}
-
-pub fn server_engine(clock: &TlsClock) -> ServerEngine {
-    server_engine_with_tickets(clock, server_tickets(clock))
 }

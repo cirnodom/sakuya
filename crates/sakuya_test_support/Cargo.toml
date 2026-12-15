@@ -15,9 +15,9 @@ native-driver = [
     "dep:sakuya_datagram_routing_v1",
     "dep:sakuya_var_int",
     "dep:sakuya_wire",
-    "nitori_sync/std",
 ]
 handshake-state = [
+    "nitori_sync/std",
     "dep:sakuya_connection",
     "dep:sakuya_recovery_v1",
     "dep:sakuya_stream_v1",
