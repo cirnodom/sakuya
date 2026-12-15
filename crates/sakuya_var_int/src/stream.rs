@@ -6,7 +6,7 @@
 //! types implement [`DecodeOn`] and [`EncodeOn`] for their byte accesses.
 //! `nitori_codec` supplies [`DecodeFrom`](nitori_codec::DecodeFrom) and
 //! [`EncodeInto`](nitori_codec::EncodeInto) from those implementations.
-//! Both types report their byte length through [`KnownLen`] and [`EncodedLen`].
+//! Both types report their byte length through [`KnownLen`].
 //! The formats that are read and written whole in memory use
 //! [`codec`](super::codec) instead; the two read and write the same
 //! encoding.
@@ -80,7 +80,7 @@
 use super::{VarInt, VarIntField, VarIntWidth};
 use core::fmt;
 use nitori_call::ReceiverAccess;
-use nitori_codec::{DecodeOn, EncodeOn, EncodedLen, KnownLen};
+use nitori_codec::{DecodeOn, EncodeOn, KnownLen};
 use nitori_io::{
     Combine, Read, Write,
     calls::{ReadArrayError, ReadArrayExt as _, WriteAllError, WriteAllExt as _},
@@ -177,39 +177,15 @@ where
     }
 }
 
-/// The length of the shortest encoding.
-impl EncodedLen for VarInt {
-    type Length = usize;
-    type LengthError = !;
-    type Measuring<'a>
-        = core::future::Ready<Result<usize, !>>
-    where
-        Self: 'a;
-    fn encoded_len(&mut self) -> Self::Measuring<'_> {
-        core::future::ready(Ok(self.known_len()))
-    }
-}
-
 impl KnownLen for VarInt {
+    type Length = usize;
     fn known_len(&self) -> Self::Length {
         VarInt::encoded_len(*self)
     }
 }
 
-/// The length of the field's width.
-impl<T> EncodedLen for VarIntField<T> {
-    type Length = usize;
-    type LengthError = !;
-    type Measuring<'a>
-        = core::future::Ready<Result<usize, !>>
-    where
-        Self: 'a;
-    fn encoded_len(&mut self) -> Self::Measuring<'_> {
-        core::future::ready(Ok(self.known_len()))
-    }
-}
-
 impl<T> KnownLen for VarIntField<T> {
+    type Length = usize;
     fn known_len(&self) -> Self::Length {
         self.encoded_len()
     }
