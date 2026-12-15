@@ -499,6 +499,29 @@ mod tests {
     }
 
     #[test]
+    fn the_first_activation_of_a_claimed_path_opens_it() {
+        use crate::paths::State;
+
+        let id = ConnectionId::new(b"handshake").unwrap();
+        let mut table = waiting();
+        let mut admissions = PathAdmissions::default();
+        let mut factory = SequenceMapConnectionIdFactory::new(&Default::default());
+        let active = LinkPathRole::<Duration>::Active;
+        table.negotiate(parameter(3), parameter(2), id, id).unwrap();
+        table.refresh(Confirmed, &mut factory);
+        let key = table.prepare(Confirmed, &mut admissions).unwrap();
+        assert!(admissions.admit(&key));
+        table.claim(key, &admissions).unwrap();
+        assert!(!table.note_role(key, &LinkPathRole::<Duration>::Candidate));
+        assert!(table.note_role(key, &active));
+        assert!(!table.note_role(key, &active));
+        let PathTable::Negotiated { paths, .. } = &table else {
+            unreachable!()
+        };
+        assert_eq!(paths.state(key), Some(State::Open));
+    }
+
+    #[test]
     fn confirmation_and_limit_updates_allow_one_outstanding_preparation_at_a_time() {
         let id = ConnectionId::new(b"handshake").unwrap();
         let mut table = waiting();

@@ -9,6 +9,7 @@
 //! until it is acknowledged.
 
 pub mod budget;
+pub mod claim;
 mod first_id;
 pub mod unanswered_abandon;
 
@@ -76,11 +77,19 @@ impl PathAdmission<PathId> for PathAdmissions {
     }
 }
 
-/// The phase of a logical path neither side has abandoned.
+/// The phase of a logical path neither side has abandoned. A path goes
+/// from `Prepared` through `Claimed` to `Open`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
-    /// The node can receive traffic but has no validated link yet.
+    /// The node can receive traffic but has no validated link yet, and
+    /// no component or host has claimed it.
     Prepared,
+    /// A component or the host claimed the path ([`claim`]) to request
+    /// its first link path, and no link path has become active yet.
+    /// Nothing else can claim it.
+    ///
+    /// [`claim`]: crate::preparation::PathTable::claim
+    Claimed,
     /// The path has been validated.
     Open,
 }
@@ -257,6 +266,7 @@ impl<P: PathLimitPolicy> Paths<P> {
     /// Only a shortage of path IDs merits a limit hint. A prepared path
     /// that still lacks a peer ID needs a different frame.
     pub(crate) fn request_path_id(&mut self) -> bool {
+        // A claimed path is no longer there to open.
         if self.nodes.values().any(|s| *s == State::Prepared) {
             return false;
         }
@@ -431,10 +441,11 @@ impl<P: PathLimitPolicy> Paths<P> {
         Ok(None)
     }
 
-    /// Complete validation once. A migration or late validation never opens
-    /// a second packet number space or reopens an abandoned path.
+    /// Complete validation once, of a prepared path or one that was
+    /// claimed. A migration or late validation never opens a second packet
+    /// number space or reopens an abandoned path.
     pub fn validated(&mut self, path: PathId) -> bool {
-        if let Some(state @ State::Prepared) = self.nodes.get_mut(&path) {
+        if let Some(state @ (State::Prepared | State::Claimed)) = self.nodes.get_mut(&path) {
             self.first_ids.forget(path);
             *state = State::Open;
             return true;

@@ -9,9 +9,11 @@ use sakuya_var_int::VarIntField;
 enum FirstId {
     Pending,
     InFlight,
-    // A disclosure or an ACK of the hint rules out another hint for
-    // sequence zero. Only the destination strategy can offer an ID.
+    // An ACK of the hint rules out another hint for sequence zero. Only
+    // the destination strategy can offer an ID, and none has arrived.
     Suppressed,
+    // The peer's first ID for the path arrived.
+    Disclosed,
 }
 
 #[derive(Default, Debug)]
@@ -46,15 +48,24 @@ impl<F: PathLimitPolicy> Paths<F> {
             && path <= self.local
             && matches!(
                 self.target(path),
-                PathIdStatus::Live(State::Prepared) | PathIdStatus::Unused
+                PathIdStatus::Live(State::Prepared | State::Claimed) | PathIdStatus::Unused
             )
         {
-            self.first_ids.set(path, FirstId::Suppressed);
+            self.first_ids.set(path, FirstId::Disclosed);
         }
     }
 
+    /// Whether the path's first peer ID has not arrived, as far as the
+    /// table was told ([`received_peer_id`](Self::received_peer_id)). An
+    /// ID that arrived after the path opened is not recorded.
+    pub(super) fn lacks_first_peer_id(&self, path: PathId) -> bool {
+        self.first_ids.states.get(&path) != Some(&FirstId::Disclosed)
+    }
+
     pub(crate) fn need_first_peer_id(&mut self, path: PathId) -> bool {
-        if self.state(path) != Some(State::Prepared) || self.first_ids.states.contains_key(&path) {
+        if !matches!(self.state(path), Some(State::Prepared | State::Claimed))
+            || self.first_ids.states.contains_key(&path)
+        {
             return false;
         }
         self.first_ids.set(path, FirstId::Pending);
@@ -87,7 +98,9 @@ impl<F: PathLimitPolicy> Paths<F> {
     }
 
     pub(crate) fn delivered_first_id_hint(&mut self, path: PathId) {
-        if self.state(path) == Some(State::Prepared) {
+        if matches!(self.state(path), Some(State::Prepared | State::Claimed))
+            && self.first_ids.states.get(&path) != Some(&FirstId::Disclosed)
+        {
             // A late ACK can also cancel a second request after loss.
             self.first_ids.set(path, FirstId::Suppressed);
         }

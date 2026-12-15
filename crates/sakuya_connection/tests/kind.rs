@@ -378,6 +378,31 @@ impl<L: PartList<L>> Build<BasePart, L, Recovery> for RecoveryStartNote {
 #[export_needs]
 impl<L: PartList<L>> Component<BasePart, L, Recovery> for RecoveryStartNote {}
 
+/// On a retention: notes the end of its interval and the error code of its start.
+#[derive(Numbered)]
+pub struct RetentionStartNote;
+#[export_needs]
+impl<L: PartList<L>> Build<BasePart, L, kind::Retention<Choices, Parts>> for RetentionStartNote {
+    fn build<P: Pos>(
+        start: &mut kind::RetentionStart<Duration>,
+        _: &(),
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, P>,
+    ) -> Self {
+        put(format!(
+            "retention starts {:?} {:?}",
+            start.until, start.error
+        ));
+        Self
+    }
+}
+
+#[export_needs]
+impl<L: PartList<L>> Component<BasePart, L, kind::Retention<Choices, Parts>>
+    for RetentionStartNote
+{
+}
+
 // ---------------------------------------------------------------- the part
 
 #[derive(Numbered)]
@@ -396,6 +421,7 @@ part! {
             LinkEntry<Choices, Parts>: [Logged<Entry>, EntryStartNote, LinkClone<<Choices as ConnectionChoices>::Link>],
             kind::PathEntry<Choices, Parts>: [PathEntryKey<Parts>],
             LogicalPath<Choices, Parts>: [Logged<Path>],
+            kind::Retention<Choices, Parts>: [RetentionStartNote],
             kind::LinkPath<Choices, Parts>: [
                 Logged<LinkPath>, PathStartNote, LinkPathRole<InstantOf<Choices>>,
             ],
@@ -680,6 +706,48 @@ fn a_logical_path_is_added_and_ended_by_key() {
         "ending a logical path ends it, with no reason of its own"
     );
     assert_eq!(paths(&mut d), [2], "only the one under the key ended");
+}
+
+#[test]
+fn a_retention_starts_with_the_peers_error_code_once_per_logical_path() {
+    use sakuya_wire_v1::transport_error::TransportErrorCode;
+
+    let retain = |k: u32, until, error| {
+        to_conn(ConnectionRequest::AddRetention {
+            path: key(k),
+            until,
+            error,
+        })
+    };
+    let mut d = driver();
+    ask(&mut d, [add_path(1)]);
+    log();
+    ask(
+        &mut d,
+        [retain(
+            1,
+            Some(Duration::from_secs(3)),
+            TransportErrorCode::PROTOCOL_VIOLATION,
+        )],
+    );
+    assert_eq!(
+        log(),
+        [format!(
+            "retention starts Some(3s) {:?}",
+            TransportErrorCode::PROTOCOL_VIOLATION
+        )],
+        "the retention starts with the instant and the code of the request"
+    );
+    // A retained path keeps the code it started with; a path that is gone
+    // builds no retention, so no code appears.
+    ask(
+        &mut d,
+        [
+            retain(1, None, TransportErrorCode::NO_ERROR),
+            retain(2, None, TransportErrorCode::NO_ERROR),
+        ],
+    );
+    assert_eq!(log(), Vec::<String>::new());
 }
 
 #[test]

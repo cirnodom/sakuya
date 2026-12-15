@@ -435,6 +435,7 @@ fn abandon(
                 ConnectionRequest::AddRetention {
                     path: SoleLogicalPath,
                     until: retained,
+                    error: sakuya_wire_v1::transport_error::TransportErrorCode::NO_ERROR,
                 },
             ));
         })

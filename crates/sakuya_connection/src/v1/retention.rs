@@ -25,7 +25,7 @@ use nitori_hetero::list::List0;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf},
-    kind::{self, ConnectionPriority, ConnectionRequest, PathEntryKey},
+    kind::{self, ConnectionPriority, ConnectionRequest, PathEntryKey, RetentionStart},
     role::LinkPathRole,
     share::LogicalPathKeys,
     start::PartStarts,
@@ -89,12 +89,12 @@ where
     P: LogicalPathKeys + 'static,
 {
     fn build<I: Pos>(
-        until: &mut Option<InstantOf<T>>,
+        start: &mut RetentionStart<InstantOf<T>>,
         _: &O::Args,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
     ) -> Self {
-        match *until {
+        match start.until {
             Some(until) => Self::Running(Some(until)),
             None => Self::Passed,
         }

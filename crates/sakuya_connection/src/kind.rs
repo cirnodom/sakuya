@@ -64,7 +64,7 @@ pub use link_path::{
 pub(crate) use path_entry::entry_key;
 pub use path_entry::{
     __nitori_Build_PathEntryKey, __nitori_Component_PathEntryKey, LocalAbandon, PathEntry,
-    PathEntryKey, Retention, SendSide,
+    PathEntryKey, Retention, RetentionStart, SendSide,
 };
 use path_entry::{end_entry_if_empty, ensure_path_entry};
 
@@ -274,6 +274,13 @@ pub enum ConnectionRequest<K, Id, Lk, I> {
     EndSendSide(K),
     /// Build the retention of the logical path kept under the key, ending
     /// at `until`, unless the path is gone or already retained.
+    ///
+    /// The retention starts with `until` and `error` as a
+    /// [`RetentionStart`], which a component of the node reads when it is
+    /// built. A logical path that is gone, or already retained, builds no
+    /// node, and `error` does not appear in a
+    /// [`NodeStarted`](nitori_driver::react::NodeStarted) of the
+    /// retention: this endpoint abandoned that path earlier.
     #[doc(hidden)]
     AddRetention {
         /// The key of the retained logical path.
@@ -281,16 +288,22 @@ pub enum ConnectionRequest<K, Id, Lk, I> {
         /// The end of the retention interval, if the clock represents it;
         /// `None` passes the interval at once.
         until: Option<I>,
+        /// The error code of the peer's PATH_ABANDON frame.
+        error: TransportErrorCode,
     },
     /// End the retained logical path kept under the key, with its link
     /// paths. The entry ends with it when it keeps no send side and no
     /// local abandonment. A path without a retention is left as it is.
     #[doc(hidden)]
     EndRetainedPath(K),
-    /// This endpoint abandons the path kept under the key with the error
-    /// code: build the entry's local abandonment, unless the path has no
-    /// entry, no longer sends, or is already being abandoned.
-    #[doc(hidden)]
+    /// A component of the connection abandons the path kept under the
+    /// key with the error code, as the application asks for (RFC 10069
+    /// §4.2.1): build the entry's local abandonment, which sends the
+    /// PATH_ABANDON frame and, once written, stops the path's send side.
+    ///
+    /// A path with no entry, whose send side has ended, or that is
+    /// already being abandoned ignores the request. The request has no
+    /// reply.
     AbandonPath {
         /// The key of the abandoned path.
         path: K,
@@ -423,7 +436,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 entry.end::<SendSide<T, L>, _>(&(), ());
                 end_entry_if_empty(&mut edit, &key);
             }
-            ConnectionRequest::AddRetention { path, until } => {
+            ConnectionRequest::AddRetention { path, until, error } => {
                 // A path already ended, or retained by an earlier
                 // abandonment, keeps what it has.
                 let Some(mut entry) = edit.child::<PathEntry<T, L>, _>(&path) else {
@@ -432,7 +445,11 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 let Some(mut logical) = entry.child::<LogicalPath<T, L>, _>(&()) else {
                     return;
                 };
-                match logical.add_at::<Retention<T, L>, _>((), until, ConnectionPriority::Normal) {
+                match logical.add_at::<Retention<T, L>, _>(
+                    (),
+                    RetentionStart { until, error },
+                    ConnectionPriority::Normal,
+                ) {
                     Ok(()) | Err(AddChildError::Occupied { .. }) => {}
                     Err(AddChildError::SerialsExhausted { .. }) => {
                         panic!("process-wide node serials exhausted")

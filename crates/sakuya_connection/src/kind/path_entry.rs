@@ -161,9 +161,20 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LocalAband
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for Retention<T, L> {
     type Children = ::nitori_driver::nitori_hetero::list::List0;
+    type Start = RetentionStart<InstantOf<T>>;
+}
+
+/// What a [`Retention`] starts with: the end of its interval and the
+/// error code of the peer's PATH_ABANDON that began it. A component of
+/// the retention reads it when the node is built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetentionStart<I> {
     /// The end of the retention interval; `None` if the clock cannot
     /// represent it, and the interval does not pass.
-    type Start = Option<InstantOf<T>>;
+    pub until: Option<I>,
+    /// The error code of the peer's PATH_ABANDON frame (RFC 10069
+    /// §4.2.1).
+    pub error: TransportErrorCode,
 }
 
 // An entry ends once it keeps none of its children.

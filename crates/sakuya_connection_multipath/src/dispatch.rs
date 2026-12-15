@@ -244,6 +244,7 @@ where
                             until: pto
                                 .checked_mul(3)
                                 .and_then(|by| clock.checked_add(packet.at(), by)),
+                            error: frame.error_code().get(),
                         });
                         if action == PeerAbandonAction::Respond
                             && let Some(next) = table.prepare(*confirmation, &mut permissions.paths)
