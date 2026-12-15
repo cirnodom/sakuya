@@ -551,6 +551,12 @@ pub struct ConnectionMigration<M, Lo, P> {
     /// holds this state, ends with the next structural change. Until then
     /// nothing switches (RFC 10069 §3.4).
     abandoned: bool,
+    /// Whether this client follows the peer to a new address at the local
+    /// end of one of the path's link paths, validating it before switching:
+    /// `None` until the path's first link path started, which sets it from
+    /// what its request said. A server, which follows the peer on every
+    /// path, keeps it `Some(false)`.
+    follows_peer: Option<bool>,
 }
 
 impl<M: Default, Lo, P> Default for ConnectionMigration<M, Lo, P> {
@@ -566,6 +572,7 @@ impl<M: Default, Lo, P> Default for ConnectionMigration<M, Lo, P> {
             may_await: false,
             answered: None,
             abandoned: false,
+            follows_peer: None,
         }
     }
 }
@@ -641,6 +648,22 @@ impl<M, Lo, P> ConnectionMigration<M, Lo, P> {
         self.left_local.as_ref()
     }
 
+    /// A link path of the path started; `follows_peer` is whether this
+    /// client is to follow the peer to a new address on the path, which
+    /// only the path's first link path sets.
+    pub(crate) fn link_path_started(&mut self, follows_peer: bool) {
+        self.follows_peer.get_or_insert(follows_peer);
+    }
+
+    /// Whether this client follows the peer to a new address at the local
+    /// end of one of the path's link paths, validating it before switching
+    /// to it: what the request for the path's first link path said in
+    /// [`LinkPathStart::peer_address_may_change`](crate::kind::LinkPathStart::peer_address_may_change).
+    /// Always `false` for a server.
+    pub fn follows_peer(&self) -> bool {
+        self.follows_peer == Some(true)
+    }
+
     /// The path is abandoned: no switch, switch back or admission from
     /// now until the send side, with this state, ends.
     pub(crate) fn abandon(&mut self) {
@@ -691,6 +714,10 @@ pub struct LinkPathMigration<Lo, P, I> {
     awaiting: Option<SwitchRecovery<Lo, P>>,
     /// The largest number of the packets that opened on the link path.
     largest_received: Option<u64>,
+    /// What the request for the link path said of its logical path in
+    /// [`LinkPathStart::peer_address_may_change`](crate::kind::LinkPathStart::peer_address_may_change),
+    /// which the path's migration state takes if this is its first link path.
+    peer_address_may_change: bool,
 }
 
 impl<Lo, P, I> Default for LinkPathMigration<Lo, P, I> {
@@ -699,6 +726,7 @@ impl<Lo, P, I> Default for LinkPathMigration<Lo, P, I> {
             since: None,
             awaiting: None,
             largest_received: None,
+            peer_address_may_change: false,
         }
     }
 }
@@ -717,6 +745,12 @@ impl<Lo, P, I: Copy> LinkPathMigration<Lo, P, I> {
     /// The link path started at `now`, in the role it was built with.
     pub(crate) fn started(&mut self, now: I) {
         self.since.get_or_insert(now);
+    }
+
+    /// Whether the request for the link path said the peer's address on
+    /// its logical path may change.
+    pub(crate) fn peer_address_may_change(&self) -> bool {
+        self.peer_address_may_change
     }
 
     /// The link path entered a role at `now`; nothing waits for it.

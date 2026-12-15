@@ -231,6 +231,12 @@ where
                 link,
                 role: LinkPathRole::Candidate,
                 peer_switched_local_id: admitted.peer_switched_local_id,
+                // The peer's packet came first: what is sent answers it,
+                // within three times what arrived (RFC 9000 §8, §9.3), for a
+                // client on a path it follows the peer on too.
+                amplification_prepayment: 0,
+                validation: Some(AddressValidation::NotValidated),
+                peer_address_may_change: false,
             },
         },
     ));

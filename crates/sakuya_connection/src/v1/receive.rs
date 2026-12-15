@@ -553,17 +553,26 @@ pub(super) fn destination_of<P, V>(packet: &ProtectedPacket<P, V>) -> Connection
 }
 
 /// Reject packets that cannot belong to this path or peer before trying the keys.
+///
+/// `follows_peer` says, for a packet over a link the path has no link path
+/// on, whether this client follows the peer to that link: the path's first
+/// link path was asked for with
+/// [`peer_address_may_change`](crate::kind::LinkPathStart::peer_address_may_change),
+/// and the link's local end is that of one of the path's link paths.
 fn check_packet_route<P, I, V>(
     packet: &ProtectedPacket<P, V>,
     path: Option<LinkPathRole<I>>,
     side: Role,
+    follows_peer: bool,
     peer: &PeerHandshakeConnectionId,
 ) -> Result<bool, DropReason> {
     if matches!(path, Some(LinkPathRole::Draining(_))) {
         return Err(DropReason::Draining);
     }
-    // Only a server's 1-RTT packet can be from a peer on a new logical link.
-    if path.is_none() && (side != Role::Server || packet.level() != EncryptionLevel::OneRtt) {
+    // Only a 1-RTT packet can be from a peer on a new logical link: to a
+    // server, or to a client on a path it follows the peer on.
+    let new_link = side == Role::Server || follows_peer;
+    if path.is_none() && (!new_link || packet.level() != EncryptionLevel::OneRtt) {
         return Err(DropReason::NoLinkPath);
     }
     if side == Role::Client && carries_token(packet) {
@@ -1187,6 +1196,31 @@ mod tests {
         assert!(!reserved_bits_set(EncryptionLevel::OneRtt, 0x67));
         assert!(reserved_bits_set(EncryptionLevel::OneRtt, 0x48));
         assert!(reserved_bits_set(EncryptionLevel::OneRtt, 0x50));
+    }
+
+    #[test]
+    fn a_packet_over_a_new_link_reaches_a_client_only_on_a_path_it_follows_the_peer_on() {
+        use sakuya_wire_v1::{
+            connection_id::ConnectionIdLength,
+            protected_packet::{Packet, into_packets},
+        };
+
+        let datagram = bytes::BytesMut::from(&sealed(&keys(), 0x40, 0, &[0x01; 20])[..]);
+        let Some(Ok(Packet::Protected(packet))) =
+            into_packets(datagram, ConnectionIdLength::new(1).unwrap()).next()
+        else {
+            panic!("a 1-RTT packet")
+        };
+        let peer = PeerHandshakeConnectionId::default();
+        let route = |side, follows_peer| {
+            check_packet_route::<_, Duration, _>(&packet, None, side, follows_peer, &peer)
+        };
+        assert!(matches!(route(Role::Server, false), Ok(false)));
+        assert!(matches!(
+            route(Role::Client, false),
+            Err(DropReason::NoLinkPath)
+        ));
+        assert!(matches!(route(Role::Client, true), Ok(false)));
     }
 
     #[test]

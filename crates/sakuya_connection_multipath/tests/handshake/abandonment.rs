@@ -219,6 +219,9 @@ fn request_candidate(links: &TwoLinks) {
                 link: TestLink(links.extra.clone()),
                 role: LinkPathRole::Candidate,
                 peer_switched_local_id: false,
+                amplification_prepayment: 0,
+                validation: None,
+                peer_address_may_change: false,
             },
         }
     );

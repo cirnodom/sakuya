@@ -53,6 +53,9 @@ pub use crate::v1::connection_ids::{
     PathLocalConnectionIdsOf, PeerHandshakeConnectionId,
 };
 
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::amplification::driver)]
+pub use crate::v1::amplification::PendingPrepayment;
+
 #[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::connection_ids::reset_token_driver)]
 pub use crate::v1::connection_ids::{ConnectionResetTokenRegistry, LinkPathResetTokenRegistrar};
 

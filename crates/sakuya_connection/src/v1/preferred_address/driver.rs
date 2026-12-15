@@ -380,6 +380,9 @@ where
                                 role: LinkPathRole::Candidate,
                                 // A new server address needs a fresh destination connection ID.
                                 peer_switched_local_id: true,
+                                amplification_prepayment: 0,
+                                validation: None,
+                                peer_address_may_change: false,
                             },
                         },
                     ));

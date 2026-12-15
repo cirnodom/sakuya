@@ -16,6 +16,7 @@ use super::{
 };
 use crate::{role::LinkPathRole, v1::amplification::AddressValidation};
 
+mod following;
 mod opening;
 
 type Id = LinkId<(), SocketAddr>;
@@ -273,6 +274,7 @@ fn the_fixed_part_ends_neither_the_active_link_path_nor_the_fallback() {
         may_await: false,
         answered: None,
         abandoned: false,
+        follows_peer: None,
     };
     assert_eq!(
         migration.admit(&admission_cx(&new, &link_paths)),
@@ -330,6 +332,7 @@ fn a_dropped_admission_builds_nothing() {
         may_await: false,
         answered: None,
         abandoned: false,
+        follows_peer: None,
     };
     assert_eq!(migration.admit(&admission_cx(&new, &link_paths)), None);
 }
@@ -569,6 +572,7 @@ fn a_move_that_names_other_link_paths_gets_a_new_layer() {
         may_await: false,
         answered: None,
         abandoned: false,
+        follows_peer: None,
     };
     let step = migration.on_processed(
         &state(&b, LinkPathRole::Candidate, false),

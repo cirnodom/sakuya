@@ -6,7 +6,7 @@ use nitori_driver::{
 use sakuya_link::Link;
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::{factory::LendCongestion, receive_journals::Admission};
-use sakuya_wire_v1::frame::set::FrameSet;
+use sakuya_wire_v1::{frame::set::FrameSet, role::Role};
 
 use crate::{
     clock::{InstantOf, LinkIdOf},
@@ -19,6 +19,7 @@ use crate::{
     v1::{
         Choices, EventsOf, Side,
         aead_usage::{AeadLimitReachedError, AeadUsage},
+        common_choices::CommonSide,
         driver_declarations::{DispatchFeedbackCapability, DispatchFrameCapability},
         events::{ConnectionEventSink, PacketEvents},
         key_phase::KeyPhaseNumbers,
@@ -141,7 +142,25 @@ where
         role: Option<LinkPathRole<InstantOf<T>>>,
     ) -> Result<Opening<B, T::Link, VersionOf<P>>, AeadLimitReachedError> {
         let path = self.path_key();
-        self.open_packet(|inputs| open_packet_for::<T, P, _, EmptyPos>(inputs, &path, packet, role))
+        // A client takes a packet over a new link only on a path it follows
+        // the peer on, from a new address of the peer at a local end of the
+        // path's (RFC 9000 §9: the client's own local end changing is its
+        // own migration).
+        let follows_peer = role.is_none()
+            && <T::Side as CommonSide>::ROLE == Role::Client
+            && self.admission(|list_pat![_, mut sides, _, _, _, links, _, _]| {
+                let over = packet.arrival().link().id();
+                sides
+                    .iter_mut()
+                    .next()
+                    .is_some_and(|(_, list_pat![_, migration])| migration.follows_peer())
+                    && links
+                        .iter()
+                        .any(|(_, list_pat![link, _, _, _])| link.local == over.local)
+            });
+        self.open_packet(|inputs| {
+            open_packet_for::<T, P, _, EmptyPos>(inputs, &path, packet, role, follows_peer)
+        })
     }
 
     fn admit<B>(

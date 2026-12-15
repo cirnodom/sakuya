@@ -345,6 +345,9 @@ fn recovery_factory_fixture() -> RecoveryFactoryFixture {
                             link: TestLink(link.clone()),
                             role,
                             peer_switched_local_id: false,
+                            amplification_prepayment: 0,
+                            validation: None,
+                            peer_address_may_change: false,
                         },
                     },
                 ));
@@ -558,6 +561,9 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
                                 link: TestLink(link.clone()),
                                 role: LinkPathRole::Active,
                                 peer_switched_local_id: false,
+                                amplification_prepayment: 0,
+                                validation: None,
+                                peer_address_may_change: false,
                             },
                         },
                     ));

@@ -40,12 +40,17 @@ where
     P: LogicalPathKeys + 'static,
 {
     fn build<I: Pos>(
-        link: &mut Option<T::Link>,
+        start: &mut kind::LinkEntryStart<T::Link>,
         _: &O::Args,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        Self(link.take().expect("the entry takes its link clone once"))
+        Self(
+            start
+                .link
+                .take()
+                .expect("the entry takes its link clone once"),
+        )
     }
 }
 

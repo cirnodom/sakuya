@@ -57,9 +57,9 @@ pub use initial_path::{
 };
 use link_path::add_link_path;
 pub use link_path::{
-    __nitori_HandleRequest_LinkPath, __nitori_Reaction_ReleaseLinkEntry, LinkPathBuildStart,
-    LinkPathBuildStartOf, LinkPathRequest, LinkPathStart, RecoveryBuildStart, RecoveryStart,
-    ReleaseLinkEntry,
+    __nitori_HandleRequest_LinkPath, __nitori_Reaction_ReleaseLinkEntry, LinkEntryStart,
+    LinkPathBuildStart, LinkPathBuildStartOf, LinkPathRequest, LinkPathStart, RecoveryBuildStart,
+    RecoveryStart, ReleaseLinkEntry,
 };
 pub(crate) use path_entry::entry_key;
 pub use path_entry::{
@@ -216,9 +216,8 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static> Node
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LinkEntry<T, L> {
     type Children = ::nitori_driver::nitori_hetero::list::List0;
-    /// The connection's clone of the logical link, from the first link
-    /// path over it, taken once by the entry's link component.
-    type Start = Option<T::Link>;
+    /// What the first link path over the logical link was asked for.
+    type Start = LinkEntryStart<T::Link>;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LogicalPath<T, L> {
     type Children = ::nitori_driver::nitori_hetero::List![

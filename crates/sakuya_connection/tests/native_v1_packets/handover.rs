@@ -691,6 +691,9 @@ fn assert_returned_acks(server: &mut Server, destination: &[u8; 8]) {
                         link: TestLink(replacement.clone()),
                         role: LinkPathRole::Active,
                         peer_switched_local_id: true,
+                        amplification_prepayment: 0,
+                        validation: None,
+                        peer_address_may_change: false,
                     },
                 },
             ));

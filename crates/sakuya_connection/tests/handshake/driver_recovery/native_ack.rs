@@ -109,6 +109,9 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
                                 link: TestLink(link.clone()),
                                 role: LinkPathRole::Active,
                                 peer_switched_local_id: false,
+                                amplification_prepayment: 0,
+                                validation: None,
+                                peer_address_may_change: false,
                             },
                         },
                     ));

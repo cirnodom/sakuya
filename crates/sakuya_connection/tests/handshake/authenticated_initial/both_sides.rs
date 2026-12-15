@@ -309,6 +309,9 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
                         link: link.clone(),
                         role: LinkPathRole::Active,
                         peer_switched_local_id: false,
+                        amplification_prepayment: 0,
+                        validation: None,
+                        peer_address_may_change: false,
                     },
                 },
             ));

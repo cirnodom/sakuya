@@ -349,13 +349,17 @@ where
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![Mut<FirstLinkStart>];
     fn build<I: Pos>(
-        _: &mut Option<T::Link>,
+        start: &mut kind::LinkEntryStart<T::Link>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         ::nitori_driver::nitori_hetero::list_pat![first_link]: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
+        // The first link keeps what the connection was made with; a later
+        // one takes what its link path was asked for, or the side's default.
         first_link.take_facts().unwrap_or_else(|| Self {
-            validation: T::Side::later_link_validation(),
+            validation: start
+                .validation
+                .unwrap_or_else(T::Side::later_link_validation),
         })
     }
 }
@@ -389,7 +393,7 @@ where
         Mut<FirstFlightStart<T, VersionOf<P>>>
     ];
     fn build<I: Pos>(
-        _: &mut Option<T::Link>,
+        start: &mut kind::LinkEntryStart<T::Link>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         ::nitori_driver::nitori_hetero::list_pat![factor, first_flight]: View<
@@ -398,7 +402,9 @@ where
             I,
         >,
     ) -> Self {
-        Self::with_received(*factor, first_flight.take_received_bytes())
+        let mut limit = Self::with_received(*factor, first_flight.take_received_bytes());
+        limit.add_prepayment(start.amplification_prepayment);
+        limit
     }
 }
 

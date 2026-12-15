@@ -193,7 +193,10 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
     /// ([`OldLocalAddressPacketHandling::Process`])
     /// moves nothing. A link path at another local end than the active
     /// one's waits for its validation, with a new recovery layer, without
-    /// asking the policy (RFC 9000 §9.6.2).
+    /// asking the policy (RFC 9000 §9.6.2). On a path whose client
+    /// [follows the peer](ConnectionMigration::follows_peer), a link path
+    /// whose address is not validated waits for its validation too, whatever
+    /// the policy says.
     #[allow(clippy::too_many_arguments)]
     pub fn on_processed<I: Copy>(
         &mut self,
@@ -247,11 +250,13 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
                 peer_switched_local_id,
                 now,
             });
-            if decision.timing == SwitchTiming::AfterValidation {
+            // a client that follows the peer on this path validates the
+            // new address first (RFC 9000 §9.3 lets a client not migrate)
+            if decision.timing == SwitchTiming::AfterValidation || self.follows_peer() {
                 return MigrationStep::Await(decision.recovery);
             }
             decision.recovery
-        } else if self.opening {
+        } else if self.opening || self.follows_peer() {
             // The first non-probing packet on an additional path is valid,
             // but the server must validate the peer before sending data
             // (RFC 10069 §3.1). There is no previous link to migrate from.

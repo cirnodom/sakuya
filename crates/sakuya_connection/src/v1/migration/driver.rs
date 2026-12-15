@@ -15,8 +15,9 @@ use crate::{
     kind::{self, PathEntryKey},
     part::DriverPart,
     share::LogicalPathKeys,
-    v1::{Choices, DriverConnectionArgs, Part},
+    v1::{Choices, DriverConnectionArgs, Part, common_choices::CommonSide},
 };
+use sakuya_wire_v1::role::Role;
 
 use super::{
     LinkPathMigration,
@@ -124,12 +125,15 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut kind::LinkPathBuildStartOf<T, P>,
+        start: &mut kind::LinkPathBuildStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
     ) -> Self {
-        Self::default()
+        Self {
+            peer_address_may_change: start.initial.peer_address_may_change,
+            ..Self::default()
+        }
     }
 }
 
@@ -161,7 +165,9 @@ where
 }
 
 /// Record when the link path entered its initial role so migration can
-/// account for how long it has held that role.
+/// account for how long it has held that role, and give the logical path's
+/// migration state what the request for its first link path said of
+/// following the peer to a new address: only a client follows it so.
 pub struct NoteLinkPathStarted<T, P>(PhantomData<fn() -> (T, P)>);
 
 #[nitori_driver::export_needs(export)]
@@ -170,13 +176,25 @@ impl<T: Choices<Clock: 'static>, P: LogicalPathKeys + 'static>
 {
     type Needs = ::nitori_driver::nitori_hetero::List![
         Mut<LinkPathMigrationOf<T>>,
-        Clock<<T as ConnectionChoices>::Clock>
+        Clock<<T as ConnectionChoices>::Clock>,
+        // The migration state is on the send side, a sibling of the logical path.
+        Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
     ];
 
     fn run<I: Pos>(
-        ::nitori_driver::nitori_hetero::list_pat![migration, clock]: View<'_, Self::Needs, I>,
+        ::nitori_driver::nitori_hetero::list_pat![migration, clock, mut sides]: View<
+            '_,
+            Self::Needs,
+            I,
+        >,
         _: (),
     ) {
         migration.started(clock.now());
+        let follows =
+            <T::Side as CommonSide>::ROLE == Role::Client && migration.peer_address_may_change();
+        // An abandoned path has no send side, and takes no link paths.
+        if let Some((_, path)) = sides.iter_mut().next() {
+            path.link_path_started(follows);
+        }
     }
 }

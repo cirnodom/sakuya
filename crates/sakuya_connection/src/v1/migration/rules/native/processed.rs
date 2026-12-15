@@ -109,7 +109,11 @@ where
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
 {
-    let moves = moves && <T::Side as CommonSide>::ROLE == Role::Server;
+    // A client moves only on a path it follows the peer on, and there only
+    // after validating the new address (`on_processed`).
+    let moves = moves
+        && (<T::Side as CommonSide>::ROLE == Role::Server
+            || phases.with_migration(|migration, _| migration.follows_peer()) == Some(true));
     let Some((zero, quick, on_active)) = phases.arrival(link, |local, role, used| {
         let zero = local.get() == ConnectionId::EMPTY;
         let same_id = zero || used.get() == Some(destination);

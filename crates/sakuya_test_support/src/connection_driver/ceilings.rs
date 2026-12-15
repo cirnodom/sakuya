@@ -49,7 +49,7 @@ nitori_driver::part! {
 #[nitori_driver::export_needs]
 impl<L: PartList<L>> Build<ObserveCeilings, L, Entry> for SeenCeilings {
     fn build<I: Pos>(
-        _: &mut Option<TestLink>,
+        _: &mut kind::LinkEntryStart<TestLink>,
         enabled: &bool,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,

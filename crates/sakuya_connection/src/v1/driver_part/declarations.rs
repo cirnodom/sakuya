@@ -158,7 +158,7 @@ pub use crate::v1::send_planning::unfulfilled_driver::ReturnV1EndedIntent;
 #[nitori_driver::reexport_declarations(Reaction)]
 pub use crate::v1::{
     advancing::{cancel_driver::CancelHandshake, exporter_driver::ReleaseExporter},
-    amplification::driver::RefreshCreditPtoWithNeeds,
+    amplification::driver::{AddPendingPrepayment, RefreshCreditPtoWithNeeds},
     application_handles::connection::driver::UpdateHandleCloseReason,
     close::EndWithLastLinkPath,
     close_request::driver::KeepApplicationCloseWaker,
@@ -371,6 +371,7 @@ nitori_driver::part! { pub
             LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>,
             PathValidationOf<T>,
             LinkPathMigrationOf<T>,
+            PendingPrepayment,
             ClosePacket,
             DriverLinkPathPlannerOf<T, P>,
         ],
@@ -532,6 +533,7 @@ nitori_driver::part! { pub
             PathResponsePendingChanged => WakeLinkPlanner<T, P>,
             NodeStarted<kind::LinkPath<T, P>> => AddLinkPathToConnectionIds<T, P>,
             NodeStarted<kind::LinkPath<T, P>> => NoteLinkPathStarted<T, P>,
+            NodeStarted<kind::LinkPath<T, P>> => AddPendingPrepayment<T, P>,
             NodeStarted<kind::LinkPath<T, P>> => RestorePathAvailability<T, P, NodeStarted<kind::LinkPath<T, P>>>,
             LinkPathRoleChanged => RestorePathAvailability<T, P, LinkPathRoleChanged>,
             NodeStarted<kind::LinkPath<T, P>> => AwaitPreferredAddressValidation<T, P>,

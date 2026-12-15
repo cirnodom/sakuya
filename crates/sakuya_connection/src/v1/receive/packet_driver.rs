@@ -65,11 +65,14 @@ where
         &SoleLogicalPath,
         received,
         path_role,
+        false,
     )
 }
 
 /// Check that a packet belongs to `path` and open it, or hold it while
-/// its receive keys are being installed.
+/// its receive keys are being installed. `follows_peer` is whether this
+/// client takes a packet over a link `path` has no link path on, from a new
+/// address of the peer.
 pub fn open_packet_for<T, P, Pay, I>(
     ::nitori_driver::nitori_hetero::list_pat![
         initial, handshake, one_rtt, zero_rtt, journals, phases, peer, usage
@@ -77,6 +80,7 @@ pub fn open_packet_for<T, P, Pay, I>(
     path: &PathKey<P>,
     received: ReceivedPacket<Pay, T::Link, VersionOf<P>>,
     path_role: Option<LinkPathRole<InstantOf<T>>>,
+    follows_peer: bool,
 ) -> Result<Opening<Pay, T::Link, VersionOf<P>>, AeadLimitReachedError>
 where
     T: Choices,
@@ -90,6 +94,7 @@ where
         received.packet(),
         path_role,
         <T::Side as CommonSide>::ROLE,
+        follows_peer,
         peer,
     ) {
         Ok(closing) => closing,

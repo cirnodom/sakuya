@@ -131,7 +131,7 @@ where
     type Plan = Declared<Self>;
     type Op = FollowLinkEnd<T, P>;
 
-    fn start(_: &mut Option<T::Link>) -> Self::Op {
+    fn start(_: &mut kind::LinkEntryStart<T::Link>) -> Self::Op {
         FollowLinkEnd::new()
     }
 }

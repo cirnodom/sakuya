@@ -508,6 +508,9 @@ mod authenticated_initial {
                             link: link.clone(),
                             role: LinkPathRole::Active,
                             peer_switched_local_id: false,
+                            amplification_prepayment: 0,
+                            validation: None,
+                            peer_address_may_change: false,
                         },
                     },
                 ));

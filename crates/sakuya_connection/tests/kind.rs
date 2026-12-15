@@ -176,6 +176,9 @@ fn start(id: &Id, tag: u32) -> (Start, Rc<()>) {
         link,
         role: LinkPathRole::Active,
         peer_switched_local_id: false,
+        amplification_prepayment: 0,
+        validation: None,
+        peer_address_may_change: false,
     };
     (start, guard)
 }
@@ -320,12 +323,12 @@ pub struct EntryStartNote;
 #[export_needs]
 impl<L: PartList<L>> Build<BasePart, L, Entry> for EntryStartNote {
     fn build<P: Pos>(
-        start: &mut Option<TestLink>,
+        start: &mut kind::LinkEntryStart<TestLink>,
         _: &(),
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, P>,
     ) -> Self {
-        put(format!("entry link {}", start.as_ref().unwrap().tag));
+        put(format!("entry link {}", start.link.as_ref().unwrap().tag));
         Self
     }
 }

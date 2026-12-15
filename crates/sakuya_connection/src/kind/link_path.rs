@@ -21,7 +21,7 @@ use crate::{
     role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
-    v1::link::LinkClone,
+    v1::{amplification::AddressValidation, link::LinkClone},
 };
 
 /// What a link path starts from, which whoever asks for it gives; its
@@ -42,6 +42,53 @@ pub struct LinkPathStart<Lk, I> {
     /// not, RFC 9000 §9.5 lets this side keep its connection ID towards the
     /// new remote address. `false` for the connection's first link path.
     pub peer_switched_local_id: bool,
+    /// The anti-amplification credit, in bytes, prepaid to the logical
+    /// link: before anything arrives from its address, this side may send
+    /// it up to this much, and the bytes received from it times the factor
+    /// add to it (RFC 9000 §8 counts only those). Nothing limits a validated
+    /// address.
+    ///
+    /// The prepayment goes to the entry of the logical link: a new entry
+    /// starts with it, and an entry already there, which other link paths
+    /// over the same logical link share, has it added to its credit. A
+    /// probe that the prepayment does not cover up to 1200 bytes is not
+    /// expanded to 1200 (RFC 9000 §8.2.1). `0` for an ordinary link path.
+    pub amplification_prepayment: u64,
+    /// Whether the address of the logical link is validated when its entry
+    /// is made: `None` takes this side's default for a link after the first,
+    /// which is validated for a client and not for a server.
+    ///
+    /// [`AddressValidation::NotValidated`] limits what a client sends over a
+    /// new link too, to the prepayment and the factor times what it
+    /// received. It applies only when the request makes the entry; an entry
+    /// already there keeps its state. `None` for an ordinary link path.
+    pub validation: Option<AddressValidation>,
+    /// Whether, on this link path's logical path, a client accepts packets
+    /// from a new address of the peer at the same local end: it builds a
+    /// link path for that address, validates it, and only then switches to
+    /// it. It is a property of the logical path, which only the request for
+    /// its first link path sets; later requests for the same logical path
+    /// do not change it, whatever they give. A server, which follows the
+    /// peer's address on every logical path, ignores it. `false` for an
+    /// ordinary link path.
+    pub peer_address_may_change: bool,
+}
+
+/// What the entry of a logical link starts from: what the link path that
+/// makes it was asked for.
+///
+/// `Lk` is the link type.
+#[derive(Clone, Debug)]
+pub struct LinkEntryStart<Lk> {
+    /// The connection's clone of the logical link, from the first link
+    /// path over it, taken once by the entry's link component.
+    pub link: Option<Lk>,
+    /// The anti-amplification credit prepaid to the logical link, from
+    /// [`LinkPathStart::amplification_prepayment`].
+    pub amplification_prepayment: u64,
+    /// Whether the address of the logical link is validated, from
+    /// [`LinkPathStart::validation`]; `None` leaves it to the default.
+    pub validation: Option<AddressValidation>,
 }
 
 /// Inputs prepared by the connection before building a link path.
@@ -51,6 +98,10 @@ pub struct LinkPathStart<Lk, I> {
 #[doc(hidden)]
 pub struct LinkPathBuildStart<K, Lk, I> {
     path: K,
+    /// The prepayment to add to the entry of the logical link, which was
+    /// already there; `0` when the request made the entry, which started
+    /// with it.
+    prepayment_for_existing_entry: u64,
     /// Starting link and state from the request.
     pub initial: LinkPathStart<Lk, I>,
 }
@@ -59,6 +110,13 @@ impl<K, Lk, I> LinkPathBuildStart<K, Lk, I> {
     /// The key of the parent that creates this path.
     pub fn path(&self) -> &K {
         &self.path
+    }
+
+    /// The anti-amplification prepayment of the request that the entry of
+    /// the logical link has not taken: all of it when the entry was already
+    /// there, `0` when the request made the entry.
+    pub fn prepayment_for_existing_entry(&self) -> u64 {
+        self.prepayment_for_existing_entry
     }
 }
 
@@ -120,10 +178,16 @@ pub(super) fn add_link_path<T, L, P>(
         "link path key is already occupied"
     );
 
-    if edit.child::<LinkEntry<T, L>, _>(&link).is_none() {
+    let entry_exists = edit.child::<LinkEntry<T, L>, _>(&link).is_some();
+    if !entry_exists {
+        let entry_start = LinkEntryStart {
+            link: Some(start.link.clone()),
+            amplification_prepayment: start.amplification_prepayment,
+            validation: start.validation,
+        };
         match edit.add_at::<LinkEntry<T, L>, _>(
             link.clone(),
-            Some(start.link.clone()),
+            entry_start,
             ConnectionPriority::Normal,
         ) {
             Ok(()) => {}
@@ -147,6 +211,11 @@ pub(super) fn add_link_path<T, L, P>(
         link,
         LinkPathBuildStart {
             path,
+            prepayment_for_existing_entry: if entry_exists {
+                start.amplification_prepayment
+            } else {
+                0
+            },
             initial: start,
         },
         ConnectionPriority::Normal,

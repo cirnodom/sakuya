@@ -70,6 +70,9 @@ fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
                                 link: TestLink(link.clone()),
                                 role: LinkPathRole::Active,
                                 peer_switched_local_id: false,
+                                amplification_prepayment: 0,
+                                validation: None,
+                                peer_address_may_change: false,
                             },
                         },
                     ));

@@ -295,6 +295,9 @@ fn fixture() -> SendRecoveryFixture {
                                 link: TestLink(link.clone()),
                                 role: LinkPathRole::Active,
                                 peer_switched_local_id: false,
+                                amplification_prepayment: 0,
+                                validation: None,
+                                peer_address_may_change: false,
                             },
                         },
                     ));
@@ -740,6 +743,9 @@ fn a_shared_link_loses_its_candidate_before_the_last_active_recovery() {
                             link: TestLink(shared.clone()),
                             role: LinkPathRole::Candidate,
                             peer_switched_local_id: false,
+                            amplification_prepayment: 0,
+                            validation: None,
+                            peer_address_may_change: false,
                         },
                     },
                 ));

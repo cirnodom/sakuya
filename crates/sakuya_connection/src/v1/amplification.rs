@@ -74,15 +74,19 @@ pub struct AntiAmplificationFactorError {
 }
 
 /// The bytes this side may still send to an address not yet validated:
-/// the bytes received from it times the factor, less what was sent to it.
+/// what was prepaid to it, plus the bytes received from it times the
+/// factor, less what was sent to it.
 ///
-/// It counts whole datagrams, before packet protection is removed: a
+/// The prepayment is `0` unless a link path over the logical link was asked
+/// for one, which lets this side send first, before anything arrives. It
+/// counts whole datagrams, before packet protection is removed: a
 /// datagram whose packets are all dropped counts too (RFC 9000 §8.1). A
 /// link path whose datagrams the limit holds back waits on it, and is woken
 /// when the credit grows.
 #[derive(Debug, nitori_driver::id::Numbered)]
 pub struct AntiAmplification {
     factor: AntiAmplificationFactor,
+    prepayment: u64,
     received: u64,
     sent: u64,
     waiters: Vec<Waker>,
@@ -99,6 +103,7 @@ impl AntiAmplification {
     pub fn new(factor: AntiAmplificationFactor) -> Self {
         Self {
             factor,
+            prepayment: 0,
             received: 0,
             sent: 0,
             waiters: Vec::new(),
@@ -113,6 +118,7 @@ impl AntiAmplification {
             AddressValidation::NotValidated => Some(
                 self.received
                     .saturating_mul(u64::from(self.factor.get()))
+                    .saturating_add(self.prepayment)
                     .saturating_sub(self.sent),
             ),
         }
@@ -122,6 +128,19 @@ impl AntiAmplification {
     /// credit grows, and what waits on it is woken.
     pub fn received(&mut self, bytes: usize) {
         self.received = self.received.saturating_add(bytes as u64);
+        for waker in self.waiters.drain(..) {
+            waker.wake();
+        }
+    }
+
+    /// `bytes` more were prepaid to the address, which this side may send
+    /// before anything more arrives from it: the credit grows, and what
+    /// waits on it is woken.
+    pub fn add_prepayment(&mut self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        self.prepayment = self.prepayment.saturating_add(bytes);
         for waker in self.waiters.drain(..) {
             waker.wake();
         }
@@ -147,3 +166,26 @@ impl AntiAmplification {
         }
     }
 }
+
+/// The anti-amplification prepayment a link path was asked for that the
+/// entry of its logical link has yet to take, in the link path's node: the
+/// entry was already there, so the prepayment did not start it. It is
+/// added to the entry's [`AntiAmplification`] when the link path starts,
+/// and is `0` from then on.
+#[derive(Debug, Default, nitori_driver::id::Numbered)]
+pub struct PendingPrepayment(u64);
+
+impl PendingPrepayment {
+    /// `bytes` to add to the entry's credit.
+    pub fn new(bytes: u64) -> Self {
+        Self(bytes)
+    }
+
+    /// The bytes to add, leaving none.
+    pub fn take(&mut self) -> u64 {
+        core::mem::take(&mut self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests;
