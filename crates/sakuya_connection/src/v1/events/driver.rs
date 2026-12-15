@@ -58,7 +58,7 @@ where
         if <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED {
             // The root starts during construction. A wake records startup at
             // poll time and precedes the calls of paths added to the root.
-            wakes.wake(&waker, ConnectionPriority::Receive);
+            wakes.wake(&waker, ConnectionPriority::StartOrClose);
         }
     }
 }

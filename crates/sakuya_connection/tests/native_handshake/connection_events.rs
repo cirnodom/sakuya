@@ -59,6 +59,34 @@ fn first_poll_reports_start_before_any_packet_events() {
 }
 
 #[test]
+fn closing_before_the_first_poll_precedes_processing_the_first_flight() {
+    with_native_drivers(
+        ServerFirstFlight::Read,
+        1,
+        |_, _, _, _, server, _, _, outer| {
+            sakuya_test_support::connection_driver::application_close::close(
+                server,
+                common::AppClose(7),
+            );
+            assert!(events::recorded(Role::Server).is_empty());
+            let _ = outer.poll(server);
+            let recorded = events::recorded(Role::Server);
+            assert_eq!(recorded.first(), Some(&Recorded::Started));
+            let close = recorded
+                .iter()
+                .position(|event| matches!(event, Recorded::Closed { .. }))
+                .expect("the application closed the connection");
+            assert!(
+                !recorded[..close]
+                    .iter()
+                    .any(|event| matches!(event, Recorded::Received { .. })),
+                "the application closed before the first poll: {recorded:?}",
+            );
+        },
+    );
+}
+
+#[test]
 fn dropping_before_first_poll_reports_no_connection_events() {
     with_native_drivers(
         ServerFirstFlight::Read,

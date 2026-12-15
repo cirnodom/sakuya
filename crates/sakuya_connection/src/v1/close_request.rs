@@ -8,8 +8,8 @@
 //! reason into the record when it has none, so the first reason is the
 //! first request that finds the record empty, gives the handle's state the
 //! reason at once, and wakes the connection's [`ApplicationCloseRequest`].
-//! The wake is the connection's next poll's first call, so that no later
-//! call of that poll goes on as if the connection were not closing. It
+//! The next poll applies the request after reporting the connection's
+//! start and before polling any call, including one ready to receive. It
 //! tells the reactions of the reason, and the connection closes as it does
 //! for any reason of this endpoint:
 //!

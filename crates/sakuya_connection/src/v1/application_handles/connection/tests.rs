@@ -96,7 +96,8 @@ fn a_handshake_that_completed_stays_completed_once_the_connection_closed() {
     let mut state = TestState::new();
     // a client: no layer before the handshake completes
     state.no_early_layer();
-    assert!(matches!(state.kept().early(), Some(Ok(None))));
+    assert!(matches!(state.take_early(), Some(Ok(None))));
+    assert!(!state.early_taken());
     state.keep_selection(1);
     state.handshake_completed(7, Some(Arc::new("secret")));
     assert_eq!(state.kept().handshake_completed(), Some(Ok(7)));
@@ -135,10 +136,13 @@ fn a_handshake_that_completed_stays_completed_once_the_connection_closed() {
 fn a_server_gives_its_layer_before_the_handshake_completes() {
     let mut state = TestState::new();
     state.keep_selection(1);
+    assert!(state.take_early().is_none());
     state.layer_built();
-    let Some(Ok(Some((early, _)))) = state.kept().early() else {
+    assert!(!state.early_taken());
+    let Some(Ok(Some((early, _)))) = state.take_early() else {
         panic!("the early layer is given");
     };
+    assert!(state.early_taken());
     assert!(
         state.kept().established().is_none(),
         "established waits for the handshake"

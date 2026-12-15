@@ -104,6 +104,7 @@ impl<C, F, A> RetainedHandleState<C, F, A> {
 
     /// Read the first close reason once the root's end hooks have finished,
     /// or the state was dropped with the tree.
+    #[cfg(feature = "test-util")]
     #[doc(hidden)]
     pub fn closed(&self) -> Option<CloseReason<C>> {
         self.records

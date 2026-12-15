@@ -6,7 +6,7 @@
 //! «没有发出关闭帧的结束», «panic 之后流与数据报上的等待怎样结束»).
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     panic::{AssertUnwindSafe, catch_unwind, panic_any, resume_unwind},
     pin::pin,
     rc::Rc,
@@ -17,12 +17,16 @@ use std::{
 use nitori_driver::request::NodeRequest;
 use nitori_io::ReadChunkHostExt as _;
 use sakuya_connection::{
+    error::ConnectionErrorsOf,
     kind::{ConnectionRequest, StartInitialPath},
     prelude::*,
+    share::LogicalPathKeys,
     shared::{DrivenFromOutside, SharedConnection, SharedConnectionDriver},
+    start::PartStarts,
     v1::{
+        Choices,
         application_handles::{
-            connection::{ConnectionHandle, LayerSelectionOf},
+            connection::{ConnectionAccess, ConnectionHandle, LayerSelectionOf},
             entry::LayerLoan,
             established_layer::{AcceptStreams, EstablishedLayerHandle, OpenStreams},
             stream::{AllAcknowledgedError, StreamWrite},
@@ -42,17 +46,26 @@ type ServerCause = v1::CloseCauseOf<ServerChoices, Parts>;
 
 /// The driver the fixture lends, shared with the handles for the length of
 /// a test (`Shared`), as the host's wrapper shares it.
-struct Shared<'a, D>(Rc<RefCell<&'a mut D>>);
+struct Shared<'a, D> {
+    driver: Rc<RefCell<&'a mut D>>,
+    borrows: Rc<Cell<usize>>,
+}
 
 impl<'a, D> Shared<'a, D> {
     fn new(driver: &'a mut D) -> Self {
-        Self(Rc::new(RefCell::new(driver)))
+        Self {
+            driver: Rc::new(RefCell::new(driver)),
+            borrows: Rc::new(Cell::new(0)),
+        }
     }
 }
 
 impl<D> Clone for Shared<'_, D> {
     fn clone(&self) -> Self {
-        Self(Rc::clone(&self.0))
+        Self {
+            driver: Rc::clone(&self.driver),
+            borrows: Rc::clone(&self.borrows),
+        }
     }
 }
 
@@ -60,7 +73,8 @@ impl<D> SharedConnection for Shared<'_, D> {
     type Driver = D;
 
     fn with<R>(&self, op: impl FnOnce(&mut D) -> R) -> R {
-        op(&mut self.0.borrow_mut())
+        self.borrows.set(self.borrows.get() + 1);
+        op(&mut self.driver.borrow_mut())
     }
 }
 
@@ -127,6 +141,17 @@ fn assert_injected_panic(operation: impl FnOnce()) {
     }
 }
 
+/// Reading the exporter needs no ability to clone the handshake facts.
+fn exporter_available<T, L, S, Q>(handle: &ConnectionHandle<T, L, S>) -> bool
+where
+    T: Choices,
+    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: ConnectionAccess<T, L>,
+{
+    matches!(poll_now(handle.exporter()), Poll::Ready(Ok(Some(_))))
+}
+
 #[test]
 fn the_handles_read_the_handshake_and_the_layer_through_the_driver() {
     with_native_handshake(|server, _, _, _| {
@@ -137,12 +162,11 @@ fn the_handles_read_the_handshake_and_the_layer_through_the_driver() {
             poll_now(handle.handshake_completed()),
             Poll::Ready(Ok(_))
         ));
-        assert!(matches!(
-            poll_now(handle.exporter()),
-            Poll::Ready(Ok(Some(_)))
-        ));
+        assert!(exporter_available(&handle));
         // The server's layer is there before the handshake completes.
+        let before = shared.borrows.get();
         assert!(matches!(poll_now(handle.early()), Poll::Ready(Ok(Some(_)))));
+        assert_eq!(shared.borrows.get(), before + 1);
         assert!(poll_now(handle.closed()).is_pending());
         assert!(poll_now(layer.ended()).is_pending());
         assert!(
@@ -198,6 +222,9 @@ fn closing_through_the_handle_keeps_the_first_reason_and_ends_after_the_closing_
             )
         ));
         // What happened before the end stays.
+        let before = shared.borrows.get();
+        assert!(matches!(poll_now(handle.early()), Poll::Ready(Ok(Some(_)))));
+        assert_eq!(shared.borrows.get(), before + 1);
         assert!(matches!(
             poll_now(handle.handshake_completed()),
             Poll::Ready(Ok(_))

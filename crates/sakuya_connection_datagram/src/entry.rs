@@ -3,15 +3,9 @@
 //! runs, and in the part's cell outside it once it ended, where it is kept
 //! as the same type, the DATAGRAM part's record ([`RemainsOfPart`]).
 
-use nitori_driver::{
-    call::RootOf,
-    driver::Lend,
-    need::Mut,
-    nitori_hetero::{List, list_pat},
-    structure::KeyAddress,
-};
+use nitori_driver::{call::RootOf, driver::Lend, need::Mut, nitori_hetero::List};
 use sakuya_connection::{
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::ConnectionComposition,
     v1::application_handles::{
         connection::LayerId,
         entry::{KeptOutside, LayerRemains, RemainsOfPart},
@@ -36,15 +30,5 @@ where
 
     fn layer_mut(&mut self, id: LayerId) -> Option<&mut X> {
         self.layer(id)
-    }
-
-    fn lend_at_connection<R>(
-        driver: &mut ConnectionDriver<Q>,
-        op: impl FnOnce(&mut Self) -> R,
-    ) -> Option<R> {
-        driver
-            .lend::<_, List![Mut<Self>], _>(&KeyAddress::here(), |list_pat![kept]| op(kept))
-            .ok()
-            .flatten()
     }
 }

@@ -310,7 +310,7 @@ pub struct ConnectionHandleState<C, F, X, A> {
     /// Whether the application took the handle of the layer before the
     /// handshake completed: a client's application asks for 0-RTT so
     /// (RFC 9001 §5.6).
-    pub(super) early_taken: bool,
+    early_taken: bool,
     wakers: Vec<Waker>,
 }
 
@@ -334,6 +334,16 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
     /// handshake completed.
     pub(crate) fn early_taken(&self) -> bool {
         self.early_taken
+    }
+
+    /// Mark the layer taken in the same loan that finds it: a close can
+    /// seal its packet as soon as the loan ends.
+    pub(super) fn take_early(&mut self) -> Waited<Option<(LayerId, Arc<A>)>, C> {
+        let early = self.kept.early();
+        if matches!(early, Some(Ok(Some(_)))) {
+            self.early_taken = true;
+        }
+        early
     }
 
     /// Change the state with `change`, and wake every waiter.
@@ -608,7 +618,16 @@ where
             },
             ConnectionLoan::Ended(ConnectionEnded { reason, kept }) => {
                 // A record lent in place of one missing has no reason yet.
-                kept.closed.get_or_insert(reason);
+                let fallback;
+                let kept = if kept.closed.is_some() {
+                    kept
+                } else {
+                    fallback = ConnectionHandleRemains {
+                        closed: Some(reason),
+                        ..Default::default()
+                    };
+                    &fallback
+                };
                 match look(kept, &None) {
                     Some(found) => Poll::Ready(found),
                     None => {

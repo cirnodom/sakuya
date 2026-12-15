@@ -165,9 +165,9 @@ pub enum AbortCause {
     /// A panic unwound through the connection's driver.
     Panicked,
     /// The connection's driver was dropped before the connection ended and
-    /// before any reason was recorded. A close the application asked for
-    /// that the driver had not recorded yet is not the reason: the peer
-    /// received nothing.
+    /// before any reason was recorded. An application close recorded
+    /// through the connection handle remains the reason even if the
+    /// driver is dropped before its next poll.
     DriverDropped,
     /// The connection did not form: at the deadline, no valid Initial
     /// packet was in the first datagrams. Only a server ends a connection

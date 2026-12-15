@@ -77,6 +77,9 @@ pub enum ConnectionPriority {
     Timer,
     /// Processing received datagrams, which can move a deadline.
     Receive,
+    /// Report the start and apply an application close before receiving.
+    /// The start is queued at construction, before any such close.
+    StartOrClose,
 }
 
 impl TimerCallPriority for ConnectionPriority {

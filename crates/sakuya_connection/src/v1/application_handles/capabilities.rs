@@ -22,13 +22,14 @@ use core::{
     task::Poll,
 };
 
-use nitori_driver::{nitori_hetero::list_pat, structure::KeyAddress};
+use nitori_driver::nitori_hetero::list_pat;
 use sakuya_stream_v1::connection::{CloseReason, ConnectionClosedError, LayerEnd};
 
 use super::{
     connection::{
-        CloseRequestNeeds, ConnectionAccess, ConnectionHandle, ExporterOf, HandleStateNeeds,
-        HandshakeFactsOf, LayerSelectionOf, driver::note_close_reason, poll_kept,
+        CloseRequestNeeds, ConnectionAccess, ConnectionHandle, ConnectionHandleRemainsOf,
+        ExporterOf, HandleStateNeeds, HandshakeFactsOf, LayerSelectionOf,
+        driver::note_close_reason, poll_kept,
     },
     entry::ConnectionLoan,
     established_layer::EstablishedLayerHandle,
@@ -88,7 +89,8 @@ pub trait AwaitHandshake: ConnectionCloseCause {
     type HandshakeCompleted<'a>: Future<Output = Result<Self::HandshakeFacts, ConnectionClosedError<Self::CloseCause>>>
         + 'a
     where
-        Self: 'a;
+        Self: 'a,
+        Self::HandshakeFacts: Clone;
     /// The future of [`exporter`](Self::exporter).
     type Exporter<'a>: Future<
             Output = Result<
@@ -106,7 +108,9 @@ pub trait AwaitHandshake: ConnectionCloseCause {
     ///
     /// [`ConnectionClosedError`] when the connection closed before the
     /// handshake completed.
-    fn handshake_completed(&self) -> Self::HandshakeCompleted<'_>;
+    fn handshake_completed(&self) -> Self::HandshakeCompleted<'_>
+    where
+        Self::HandshakeFacts: Clone;
 
     /// The exporter of the handshake, once it completed: the connection's
     /// own, shared, until the connection closes, and `None` afterwards. A
@@ -203,7 +207,7 @@ where
                         note_close_reason::<T, L>(state, reason);
                     }
                     if let Some(waker) = request.ask_begin() {
-                        wakes.wake(&waker, kind::ConnectionPriority::Receive);
+                        wakes.wake(&waker, kind::ConnectionPriority::StartOrClose);
                     }
                 }
             }
@@ -223,7 +227,6 @@ where
     L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
     S: SharedConnection<Driver = ConnectionDriver<Q>>,
     Q: ConnectionAccess<T, L>,
-    HandshakeFactsOf<T>: Clone,
 {
     type HandshakeFacts = HandshakeFactsOf<T>;
     type HandshakeExporter = ExporterOf<T>;
@@ -231,7 +234,8 @@ where
         = impl Future<Output = Result<HandshakeFactsOf<T>, ConnectionClosedError<CloseCauseOf<T, L>>>>
         + 'a
     where
-        Self: 'a;
+        Self: 'a,
+        Self::HandshakeFacts: Clone;
     type Exporter<'a>
         = impl Future<
             Output = Result<Option<Arc<ExporterOf<T>>>, ConnectionClosedError<CloseCauseOf<T, L>>>,
@@ -239,7 +243,10 @@ where
     where
         Self: 'a;
 
-    fn handshake_completed(&self) -> Self::HandshakeCompleted<'_> {
+    fn handshake_completed(&self) -> Self::HandshakeCompleted<'_>
+    where
+        Self::HandshakeFacts: Clone,
+    {
         poll_fn(|cx| {
             poll_kept::<T, L, Q, S, _>(&self.connection, cx, |kept, _| kept.handshake_completed())
         })
@@ -283,20 +290,24 @@ where
 
     fn early(&self) -> Self::Early<'_> {
         poll_fn(|cx| {
-            let taken = poll_kept::<T, L, Q, S, _>(&self.connection, cx, |kept, _| {
-                kept.early()
-                    .map(|early| early.map(|given| given.map(|given| self.layer(given))))
-            });
-            if let Poll::Ready(Ok(Some(_))) = &taken {
-                // an ended connection has nothing left to mark
-                self.connection.with(|driver| {
-                    let _ = driver.lend::<_, HandleStateNeeds<T, L>, _>(
-                        &KeyAddress::here(),
-                        |list_pat![state]| state.early_taken = true,
-                    );
-                });
-            }
-            taken
+            self.lend_connection::<HandleStateNeeds<T, L>, ConnectionHandleRemainsOf<T, L>, _>(
+                |loan| {
+                    let early = match loan {
+                        ConnectionLoan::Live(list_pat![state]) => {
+                            let Some(early) = state.take_early() else {
+                                state.keep_waker(cx.waker());
+                                return Poll::Pending;
+                            };
+                            early
+                        }
+                        ConnectionLoan::Ended(ended) => ended
+                            .kept
+                            .early()
+                            .unwrap_or_else(|| Err(ConnectionClosedError::new(ended.reason))),
+                    };
+                    Poll::Ready(early.map(|layer| layer.map(|given| self.layer(given))))
+                },
+            )
         })
     }
 
