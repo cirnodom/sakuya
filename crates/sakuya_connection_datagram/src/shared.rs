@@ -19,9 +19,8 @@
 //! does not.
 //!
 //! Once the layer ended, a capability reads what its queues left
-//! ([`DatagramLayerRemains`]) in a second borrow of the connection. If the
-//! connection node cannot be lent then, the capability reads the part's
-//! slot outside the tree
+//! ([`DatagramLayerRemains`]), lent by the same entry: at the connection
+//! node, or, once the tree ended, in the part's slot outside it
 //! ([`RetainedDatagramRemains`](super::RetainedDatagramRemains)), held by
 //! the connection's driver. A receive drains the unread datagrams, then
 //! reports the end. Who waits on the queues is woken by the queues as their
@@ -47,7 +46,6 @@ use nitori_driver::{
     driver::Lend,
     need::{At, Fire, Mut, SequentialNeeds},
     nitori_hetero::{List, list_pat},
-    structure::KeyAddress,
 };
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
@@ -58,7 +56,6 @@ use sakuya_wire::parts::In;
 use super::{
     DatagramChoices, DatagramLayerRemains, DatagramLayerRemainsOf, DatagramQueues,
     DatagramQueuesFamilyOf, DatagramQueuesOf, DatagramQueuesRemainsOf, DatagramSide, Part,
-    RetainedDatagramRemainsOf,
     application::{
         DatagramFrameLimits, DatagramSend, DatagramWriter, Datagrams, DroppedDatagrams,
         SendDatagramError,
@@ -70,7 +67,7 @@ use super::{
     },
 };
 use sakuya_connection::{
-    connection_driver::{ConnectionDriver, FindPartKept, part_kept},
+    connection_driver::{ConnectionDriver, FindPartKept},
     error::ConnectionErrorsOf,
     kind,
     part::PartPosition,
@@ -81,6 +78,7 @@ use sakuya_connection::{
         Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
         application_handles::{
             credential::CredentialPointer,
+            entry::{LayerEnded, LayerLoan, LayerRemains},
             established_layer::{EstablishedLayerHandle, SharedEstablishedLayer},
             shared_stream::StreamAccess,
         },
@@ -121,14 +119,12 @@ pub type KeptQueuesNeeds<T> = List![Mut<DatagramQueuesRemainsOf<T>>];
 /// shared connection work with (`DatagramAccess`): the streams through the
 /// shared connection work with it ([`StreamAccess`]), its established
 /// layer lends the queues with the send strategy's publisher and the
-/// reactions to the changed send intents ([`QueuesNeeds`]), its connection
-/// node lends what it keeps ([`KeptQueuesNeeds`]), and its connection's
-/// driver holds the part's slot ([`retained_remains`](Self::retained_remains)).
-/// Every composition `composition!` writes with the extension is one.
+/// reactions to the changed send intents ([`QueuesNeeds`]), and the
+/// layer's entry lends what the part keeps of the layers that ended, at
+/// its connection node ([`KeptQueuesNeeds`]) or outside the tree. Every
+/// composition `composition!` writes with the extension is one.
 pub trait DatagramAccess<T, L>:
-    StreamAccess<T, L>
-    + Lend<kind::Established<T, L>, QueuesNeeds<T, L>>
-    + Lend<kind::Connection<T, L>, KeptQueuesNeeds<T>>
+    StreamAccess<T, L> + Lend<kind::Established<T, L>, QueuesNeeds<T, L>>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
     L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + StreamSetPositions + 'static,
@@ -139,10 +135,10 @@ where
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
     DatagramQueuesOf<T, L>: 'static,
 {
-    /// The DATAGRAM part's slot among what the parts keep outside the
-    /// tree, which `driver` holds.
+    /// What the part keeps of the layers that ended, as the layer's entry
+    /// lends it: [`DatagramQueuesRemainsOf`].
     #[doc(hidden)]
-    fn retained_remains(driver: &ConnectionDriver<Self>) -> &RetainedDatagramRemainsOf<T>;
+    type Remains: LayerRemains<Self, Layer = DatagramLayerRemainsOf<T>>;
 }
 
 impl<Q, T, L> DatagramAccess<T, L> for Q
@@ -161,16 +157,13 @@ where
     L: FindPartKept<Part, T, L>,
     DatagramLayerRemainsOf<T>: 'static,
 {
-    fn retained_remains(driver: &ConnectionDriver<Q>) -> &RetainedDatagramRemainsOf<T> {
-        part_kept::<Part, T, L>(driver.parts_kept())
-    }
+    type Remains = DatagramQueuesRemainsOf<T>;
 }
 
 /// What an operation through the shared connection reaches of the queues
 /// of a layer: the queues and the publisher they are lent, while the layer
 /// is there; otherwise how it ended and what its queues left, which is
-/// there unless the layer had no queues, or the tree is not yet dropped
-/// after a panic.
+/// there unless the layer had no queues.
 enum QueuesReach<'a, T: Choices<Side: DatagramSide, Host: DatagramChoices>, L: ConnectionErrorsOf>
 where
     SendTypes<T, L>: HostSendStrategyTypes,
@@ -183,11 +176,9 @@ where
     ),
 }
 
-/// Lend what `op` reaches of the queues of the layer `layer` once: see
-/// [`QueuesReach`]. When the publisher changed there, the reactions to the
-/// changed send intents run afterwards. Once the layer is gone, a second
-/// borrow of the connection lends the connection node. If that loan
-/// fails, the part's slot held by the connection's driver is read.
+/// Lend what `op` reaches of the queues of the layer `layer` once, through
+/// the layer's entry: see [`QueuesReach`]. When the publisher changed
+/// there, the reactions to the changed send intents run afterwards.
 fn reach_queues<T, L, Q, S, R>(
     layer: &SharedEstablishedLayer<S>,
     op: impl FnOnce(QueuesReach<'_, T, L>) -> R,
@@ -204,48 +195,21 @@ where
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
     DatagramQueuesOf<T, L>: 'static,
 {
-    let id = layer.id();
-    let mut op = Some(op);
-    let reached = layer.with_layer_needs::<T, L, Q, QueuesNeeds<T, L>, _>(|needs| {
-        // invariant: the loan runs at most once, and only then is `op` taken
-        let op = op.take().expect("called once");
-        let ((result, changed), notify) = needs.next(|list_pat![queues, publisher]| {
-            let result = op(QueuesReach::Queues(
-                &mut queues.0,
-                publisher.publisher_mut(),
-            ));
-            (result, publisher.take_changed().is_some())
-        });
-        if changed {
-            notify.next(|mut firing| firing.fire(()));
-        }
-        result
-    });
-    let end = match reached {
-        Ok(done) => return done,
-        Err(end) => end,
-    };
-    // invariant: `with_layer_needs` gives how the layer ended only when it did
-    // not lend it
-    let mut rest = Some((op.take().expect("not called"), end));
-    let mut run = |remains: Option<&mut DatagramLayerRemainsOf<T>>| {
-        // invariant: each path below runs `op` at most once
-        let (op, end) = rest.take().expect("called once");
-        op(QueuesReach::Gone(remains, end))
-    };
-    layer.connection().with(|driver| {
-        let lent = driver
-            .lend::<_, KeptQueuesNeeds<T>, _>(&KeyAddress::here(), |list_pat![kept]| {
-                run(kept.layer_mut(id))
+    layer.lend_layer::<QueuesNeeds<T, L>, Q::Remains, _>(|loan| match loan {
+        LayerLoan::Live(needs) => {
+            let ((result, changed), notify) = needs.next(|list_pat![queues, publisher]| {
+                let result = op(QueuesReach::Queues(
+                    &mut queues.0,
+                    publisher.publisher_mut(),
+                ));
+                (result, publisher.take_changed().is_some())
             });
-        if let Ok(Some(done)) = lent {
-            return done;
+            if changed {
+                notify.next(|mut firing| firing.fire(()));
+            }
+            result
         }
-        // The tree ended: what the connection node kept is in the part's
-        // slot, unless the tree is not yet dropped after a panic.
-        Q::retained_remains(driver)
-            .read_layer(id, &mut run)
-            .unwrap_or_else(|| run(None))
+        LayerLoan::Ended(LayerEnded { end, left }) => op(QueuesReach::Gone(left, end)),
     })
 }
 

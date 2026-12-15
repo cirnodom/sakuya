@@ -121,6 +121,7 @@ use sakuya_connection::{
         Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
         application_handles::{
             connection::{keep_waker, wake_all},
+            entry::LayerLoan,
             established_layer::EstablishedLayerHandle,
         },
         events::{DataLocation, NoEvents, SharedEvents},
@@ -947,11 +948,14 @@ where
     type SendShare = LockedDatagramSendShare<CloseCauseOf<T, L>, K, D, H, E>;
 
     fn datagram_writer_detached(&self) -> DatagramWriter<Self::SendShare, NoSendOptions> {
-        let queue = self
-            .with_layer_needs::<DetachedQueuesNeeds<T, L>, _>(|list_pat![queues]| {
-                SendQueueReach::Queues(queues.0.handle().shared)
-            })
-            .unwrap_or_else(SendQueueReach::Ended);
+        let queue =
+            self.reach()
+                .lend_layer::<DetachedQueuesNeeds<T, L>, (), _>(|loan| match loan {
+                    LayerLoan::Live(list_pat![queues]) => {
+                        SendQueueReach::Queues(queues.0.handle().shared)
+                    }
+                    LayerLoan::Ended(ended) => SendQueueReach::Ended(ended.end),
+                });
         DatagramWriter::new(LockedDatagramSendShare { queue })
     }
 }
