@@ -61,6 +61,7 @@ use nitori_hetero::{
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
+pub mod datagram_room;
 pub mod ranked;
 
 use crate::write::{ClassOfSource, OpenPacket, PacketWriting, Supplied};

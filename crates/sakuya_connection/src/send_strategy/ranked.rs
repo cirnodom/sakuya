@@ -127,6 +127,7 @@ use super::{
     PlannedItem, PlannedPacket, PlannedPacketKind, PublishOutcome, PublishTo, SendIntent,
     SendIntentIntake, SendIntentPublisher, SendStrategy, SendStrategyTypes, SharedPublishTo,
     SharedSendStrategy, SupplyFeedback,
+    datagram_room::{AnswerDatagramRoom, LinkPathDatagramRoom},
 };
 use sakuya_wire_v1::frame::write::FlightClass;
 
@@ -1355,6 +1356,30 @@ where
             published: Arc::clone(&shared.published),
             zone: Arc::clone(&shared.zone),
         }
+    }
+}
+
+/// Any active link path, the one destination, may send content as large as
+/// the largest room of the active link paths: content too large for them
+/// all waits ([`IntentState::WaitingTooLarge`]), so the answer counts as
+/// the same link paths do. Candidate, settling, closing and draining link
+/// paths send no application data, and are not counted; with no active
+/// link path there is no answer.
+impl<I> AnswerDatagramRoom<I> for RankedSendStrategy<I>
+where
+    I: SendStrategyTypes,
+    I::SendIntents: RankedIntent,
+    I::LinkPathIdentifier: Clone + PartialEq,
+{
+    fn frame_room(
+        &self,
+        _: &AnyActiveLinkPath,
+        link_paths: impl Iterator<Item = LinkPathDatagramRoom<I::LinkPathIdentifier>>,
+    ) -> Option<usize> {
+        link_paths
+            .filter(|link_path| link_path.role == LinkPathRoleKind::Active)
+            .map(|link_path| link_path.frame_room)
+            .max()
     }
 }
 

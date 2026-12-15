@@ -812,6 +812,7 @@ fn a_draining_link_path_resends_nothing() {
     assert!(!resends(&mut planner, &mut core, &sealed(1), &waker));
 }
 
+mod datagram_room;
 mod intake;
 mod publisher;
 

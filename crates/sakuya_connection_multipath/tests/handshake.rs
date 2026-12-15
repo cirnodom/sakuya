@@ -173,6 +173,8 @@ macro_rules! assert_paths {
     }};
 }
 
+#[path = "handshake/datagram_room.rs"]
+mod datagram_room;
 #[path = "handshake/early_ids.rs"]
 mod early_ids;
 

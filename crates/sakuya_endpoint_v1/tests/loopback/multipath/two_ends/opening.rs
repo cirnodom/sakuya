@@ -101,3 +101,67 @@ fn an_open_waits_until_the_server_allows_another_path() {
         assert_eq!(second.id(), CARRIER);
     });
 }
+
+// Once path one is validated beside path zero, both of the client's link
+// paths are active: the room of a datagram's frames for any active link
+// path is the larger of their rooms, each read from its own components.
+#[test]
+fn two_active_link_paths_answer_with_the_larger_room() {
+    use sakuya_connection::{
+        kind::Established,
+        send_strategy::{
+            AnyActiveLinkPath, LinkPathRoleKind,
+            datagram_room::{AnswerDatagramRoom as _, LinkPathDatagramRoom},
+        },
+        v1::datagram_room::{DatagramRoomNeeds, LendDatagramRoom},
+    };
+    type Composition = <Host as NativeComposition<ClientChoices, Parts>>::Composition;
+    type Root = Connection<ClientChoices, Parts>;
+    type Needs = DatagramRoomNeeds<ClientChoices, Parts, List![]>;
+    run(async {
+        let ends = Ends::start(paths()).await;
+        let (link, _relay) = ends.relayed_link().await;
+        let path = ends
+            .client_conn
+            .try_open_path(link)
+            .expect("path one opens at once");
+        within("path one is validated", path.validated())
+            .await
+            .expect("path one is validated");
+
+        let lent = ends.client_state.borrow_mut().lend::<_, Needs, _>(
+            &KeyAddress::<Root, Root>::child::<Established<ClientChoices, Parts>, _>(()),
+            |view| {
+                <Composition as LendDatagramRoom<ClientChoices, Parts, List![]>>::lend_datagram_rooms(
+                    view,
+                    |_| (),
+                    |core, rooms| {
+                        let answer = core.strategy().and_then(|strategy| {
+                            strategy.frame_room(&AnyActiveLinkPath, rooms.iter().cloned())
+                        });
+                        (rooms.to_vec(), answer)
+                    },
+                )
+            },
+        );
+        let Ok(Some(((), (rooms, answer)))) = lent else {
+            panic!("the established layer is lent: {lent:?}");
+        };
+        let mut active = rooms
+            .iter()
+            .filter(|room| room.role == LinkPathRoleKind::Active)
+            .map(|LinkPathDatagramRoom { link_path, .. }| link_path.path)
+            .collect::<Vec<_>>();
+        active.sort();
+        assert_eq!(active, [PathId::ZERO, EXTRA], "{rooms:?}");
+        assert!(
+            rooms.iter().all(|room| room.frame_room >= 1171),
+            "{rooms:?}"
+        );
+        assert_eq!(
+            answer,
+            rooms.iter().map(|room| room.frame_room).max(),
+            "{rooms:?}"
+        );
+    });
+}

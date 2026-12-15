@@ -65,6 +65,8 @@ pub mod connection_ids;
 mod connection_start;
 pub mod crypto;
 pub mod datagram_batch;
+#[doc(hidden)]
+pub mod datagram_room;
 pub mod dispatch;
 mod driver_part;
 #[doc(hidden)]

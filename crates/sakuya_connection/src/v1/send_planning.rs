@@ -93,6 +93,11 @@ pub type LinkPathSendPlannerOf<T, L> =
 /// parts `L`.
 pub type PublisherOf<T, L> = <SendStrategyOf<T, L> as SendStrategy<SendTypes<T, L>>>::Publisher;
 
+/// Where the send strategy of the choices `T` and the list of parts `L`
+/// sends an intent.
+pub type SendDestinationOf<T, L> =
+    <SendStrategyOf<T, L> as SendStrategy<SendTypes<T, L>>>::Destination;
+
 /// The publisher of the send strategy that the strategy types `I` of a
 /// host run on.
 pub type StrategyPublisherOf<I> =

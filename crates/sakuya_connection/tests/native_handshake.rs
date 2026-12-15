@@ -37,6 +37,8 @@ mod connection_driver;
 mod connection_events;
 #[path = "native_handshake/connection_ids.rs"]
 mod connection_ids;
+#[path = "native_handshake/datagram_room.rs"]
+mod datagram_room;
 #[path = "native_handshake/handles.rs"]
 mod handles;
 #[path = "native_handshake/idle.rs"]
