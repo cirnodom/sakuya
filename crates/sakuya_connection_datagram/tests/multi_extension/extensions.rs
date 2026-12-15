@@ -68,188 +68,169 @@ use sakuya_wire_v1::{
     transport_parameters::TransportParameterSpace,
 };
 
-macro_rules! define_empty_extension {
-    ($mod_name:ident, $part_driver:ident, $entry_macro:ident) => {
-        pub mod $mod_name {
-            use super::*;
+pub mod empty {
+    use super::*;
 
-            #[derive(Debug, Numbered)]
-            pub struct Part;
+    #[derive(Debug, Numbered)]
+    pub struct Part;
 
-            pub use crate::$entry_macro as Part;
+    pub use crate::__empty_part_entry as Part;
 
-            #[derive(Debug)]
-            pub struct EmptyError;
+    #[derive(Debug)]
+    pub struct EmptyError;
 
-            impl fmt::Display for EmptyError {
-                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    f.write_str("empty test extension error")
-                }
-            }
-
-            impl core::error::Error for EmptyError {}
-
-            impl TransportClose for EmptyError {
-                fn code(&self) -> TransportErrorCode {
-                    TransportErrorCode::INTERNAL_ERROR
-                }
-
-                fn frame_type(&self) -> Option<VarInt> {
-                    None
-                }
-            }
-
-            impl<T, P> PartKeeps<T, P> for Part {
-                type Kept = ();
-            }
-
-            impl<T, P, Q: Composition> RetainPart<T, P, Q> for Part {
-                fn retain(_: &mut Driver<Q>) {}
-            }
-
-            impl<L> ConnectionErrorPart<L> for Part {
-                type ConnectionError = EmptyError;
-            }
-
-            impl<Prev: Protocol> ProtocolStep<Prev> for Part {
-                type Output = Prev;
-            }
-
-            impl SharedEventsPart for Part {
-                type SharedEvent = core::convert::Infallible;
-            }
-
-            impl ParametersPart<TransportParameterSpace> for Part {
-                type Parameters = List0;
-            }
-
-            impl<P: KeyedParameter<Space = TransportParameterSpace>>
-                ParameterOffset<TransportParameterSpace, P> for Part
-            {
-                type Offset = List0;
-                type LocalIndex = In<0>;
-            }
-
-            impl SendIntentPart for Part {
-                type SendIntents = Sum0;
-                type FrameSources = List0;
-
-                fn intent_item(intent: &Sum0) -> Sum0 {
-                    match *intent {}
-                }
-            }
-
-            impl<K: PacketKind> FrameSourcePart<K> for Part {
-                fn item(intent: &Sum0) -> Option<Sum0> {
-                    match *intent {}
-                }
-            }
-
-            impl<T, P> PartStart<T, P> for Part {}
-
-            #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-            pub enum EmptyFrameKind {}
-
-            impl FrameKind for EmptyFrameKind {
-                fn can_appear_in(self, _: EncryptionLevel) -> bool {
-                    match self {}
-                }
-
-                fn is_ack_eliciting(self) -> bool {
-                    match self {}
-                }
-
-                fn counts_in_flight(self) -> bool {
-                    match self {}
-                }
-
-                fn is_probing(self) -> bool {
-                    match self {}
-                }
-
-                fn receivable_by(self, _: Role) -> bool {
-                    match self {}
-                }
-            }
-
-            impl FrameSetPart for Part {
-                type Run<D> = Sum0;
-                type Kind = EmptyFrameKind;
-                type TypeValue = Sum0;
-                type FieldsError = EmptyError;
-
-                const FRAME_TYPE_VALUES: &'static FrameTypeValues = &FrameTypeValues::new(&[]);
-
-                fn type_value_of(_: VarInt) -> Option<Sum0> {
-                    None
-                }
-
-                fn kind_of(type_value: Sum0) -> EmptyFrameKind {
-                    match type_value {}
-                }
-
-                fn run_kind<D>(run: &Sum0) -> EmptyFrameKind {
-                    match *run {}
-                }
-
-                fn read_run<S: Buf + SplitTo>(
-                    _: &mut S,
-                    type_value: Sum0,
-                ) -> Result<Sum0, EmptyError> {
-                    match type_value {}
-                }
-            }
-
-            impl<L> FrameFieldsErrorPart<L> for Part {
-                fn fields_error(error: EmptyError) -> EmptyError {
-                    error
-                }
-            }
-
-            pub struct $part_driver;
-
-            impl Numbered for $part_driver {
-                type Number = <Part as Numbered>::Number;
-            }
-
-            nitori_driver::part! {
-                pub impl<L> DriverPart<L> for $part_driver {
-                    type Args = ();
-                    type Contributions = List![];
-                    components [];
-                }
-            }
-
-            #[allow(
-                unused_imports,
-                reason = "driver declarations are read by composition!"
-            )]
-            pub mod driver_declarations {
-                #[nitori_driver::reexport_declarations(part)]
-                pub use super::$part_driver;
-            }
+    impl fmt::Display for EmptyError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("empty test extension error")
         }
-    };
+    }
+
+    impl core::error::Error for EmptyError {}
+
+    impl TransportClose for EmptyError {
+        fn code(&self) -> TransportErrorCode {
+            TransportErrorCode::INTERNAL_ERROR
+        }
+
+        fn frame_type(&self) -> Option<VarInt> {
+            None
+        }
+    }
+
+    impl<T, P> PartKeeps<T, P> for Part {
+        type Kept = ();
+    }
+
+    impl<T, P, Q: Composition> RetainPart<T, P, Q> for Part {
+        fn retain(_: &mut Driver<Q>) {}
+    }
+
+    impl<L> ConnectionErrorPart<L> for Part {
+        type ConnectionError = EmptyError;
+    }
+
+    impl<Prev: Protocol> ProtocolStep<Prev> for Part {
+        type Output = Prev;
+    }
+
+    impl SharedEventsPart for Part {
+        type SharedEvent = core::convert::Infallible;
+    }
+
+    impl ParametersPart<TransportParameterSpace> for Part {
+        type Parameters = List0;
+    }
+
+    impl<P: KeyedParameter<Space = TransportParameterSpace>>
+        ParameterOffset<TransportParameterSpace, P> for Part
+    {
+        type Offset = List0;
+        type LocalIndex = In<0>;
+    }
+
+    impl SendIntentPart for Part {
+        type SendIntents = Sum0;
+        type FrameSources = List0;
+
+        fn intent_item(intent: &Sum0) -> Sum0 {
+            match *intent {}
+        }
+    }
+
+    impl<K: PacketKind> FrameSourcePart<K> for Part {
+        fn item(intent: &Sum0) -> Option<Sum0> {
+            match *intent {}
+        }
+    }
+
+    impl<T, P> PartStart<T, P> for Part {}
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum EmptyFrameKind {}
+
+    impl FrameKind for EmptyFrameKind {
+        fn can_appear_in(self, _: EncryptionLevel) -> bool {
+            match self {}
+        }
+
+        fn is_ack_eliciting(self) -> bool {
+            match self {}
+        }
+
+        fn counts_in_flight(self) -> bool {
+            match self {}
+        }
+
+        fn is_probing(self) -> bool {
+            match self {}
+        }
+
+        fn receivable_by(self, _: Role) -> bool {
+            match self {}
+        }
+    }
+
+    impl FrameSetPart for Part {
+        type Run<D> = Sum0;
+        type Kind = EmptyFrameKind;
+        type TypeValue = Sum0;
+        type FieldsError = EmptyError;
+
+        const FRAME_TYPE_VALUES: &'static FrameTypeValues = &FrameTypeValues::new(&[]);
+
+        fn type_value_of(_: VarInt) -> Option<Sum0> {
+            None
+        }
+
+        fn kind_of(type_value: Sum0) -> EmptyFrameKind {
+            match type_value {}
+        }
+
+        fn run_kind<D>(run: &Sum0) -> EmptyFrameKind {
+            match *run {}
+        }
+
+        fn read_run<S: Buf + SplitTo>(_: &mut S, type_value: Sum0) -> Result<Sum0, EmptyError> {
+            match type_value {}
+        }
+    }
+
+    impl<L> FrameFieldsErrorPart<L> for Part {
+        fn fields_error(error: EmptyError) -> EmptyError {
+            error
+        }
+    }
+
+    pub struct EmptyDriverPart;
+
+    impl Numbered for EmptyDriverPart {
+        type Number = <Part as Numbered>::Number;
+    }
+
+    nitori_driver::part! {
+        pub impl<L> DriverPart<L> for EmptyDriverPart {
+            type Args = ();
+            type Contributions = List![];
+            components [];
+        }
+    }
+
+    #[allow(
+        unused_imports,
+        reason = "driver declarations are read by composition!"
+    )]
+    pub mod driver_declarations {
+        #[nitori_driver::reexport_declarations(part)]
+        pub use super::EmptyDriverPart;
+    }
 }
 
-define_empty_extension!(empty_a, EmptyADriverPart, __empty_a_part_entry);
-define_empty_extension!(empty_b, EmptyBDriverPart, __empty_b_part_entry);
-
 #[macro_export]
-macro_rules! __empty_a_part_entry {
+macro_rules! __empty_part_entry {
     ([$($next:tt)+] [$($state:tt)*]) => {
         $($next)+! { $($state)* [ext {
-            use $crate::extensions::empty_a::driver_declarations::*;
-        } [EmptyADriverPart] [empty] []] }
-    };
-}
-
-#[macro_export]
-macro_rules! __empty_b_part_entry {
-    ([$($next:tt)+] [$($state:tt)*]) => {
-        $($next)+! { $($state)* [ext {
-            use $crate::extensions::empty_b::driver_declarations::*;
-        } [EmptyBDriverPart] [empty] []] }
+            use $crate::extensions::empty::driver_declarations::*;
+        } [EmptyDriverPart] [empty] []] }
     };
 }
 
@@ -350,7 +331,7 @@ pub mod custom_ext {
         type Summary<I> = CustomSummary;
     }
 
-    #[derive(Debug, Default, Numbered)]
+    #[derive(Clone, Debug, Default, Numbered)]
     pub struct CustomQueue {
         pub pending: VecDeque<u8>,
         pub written: Vec<u8>,

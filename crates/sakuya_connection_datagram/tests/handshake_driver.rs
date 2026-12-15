@@ -1,75 +1,40 @@
-//! Direct observations of DATAGRAM and v1 driver fields and capabilities.
+//! DATAGRAM driver observations, locked queue tickets and detached writers.
 #![recursion_limit = "1024"]
 
-#[path = "../../sakuya_connection/tests/common/mod.rs"]
-mod common;
-#[path = "../../sakuya_connection/tests/common/handshake_native.rs"]
-mod fixtures;
+include!("handshake/pair.rs");
+
+use datagram::locked::{LockedDatagramQueuesConfig, LockedDatagramQueuesFamily};
+type QueueConfig = LockedDatagramQueuesConfig;
+type QueueFamily = LockedDatagramQueuesFamily;
+type ClientStrategy<I> = common::ending::IntentEndingSendStrategy<I>;
+
+pair!([v1::Part, datagram::Part]; |v1, datagram| list![v1, datagram]; role_change);
+
+#[path = "handshake/locked_cases.rs"]
+mod cases;
+
+#[path = "handshake/client_role.rs"]
+mod client_role;
 
 use bytes::Bytes;
-use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
+use common::{Outer, advance_to, ms};
 use fixtures::*;
 use kasen_handshake::message::MessageLimits;
-use nitori_crypto_aws_lc::AwsLcBackend;
-use sakuya_connection::{
-    clock::ConnectionChoices,
-    v1::{
-        self,
-        advancing::HandshakeStart,
-        amplification::AddressValidation,
-        first_flight::{FirstFlight, FirstFlightReadState, read_first_flight},
-        handshake_done::ClientOnlyStart,
-        new_token::ServerOnlyStart,
-        retry::ContinueOnRetry,
-    },
-};
-use sakuya_connection_datagram::{
-    self as datagram, DatagramChoices, DatagramConnectionArgs,
-    locked::{LockedDatagramQueuesConfig, LockedDatagramQueuesFamily},
+use sakuya_connection::v1::{
+    advancing::HandshakeStart,
+    amplification::AddressValidation,
+    first_flight::{FirstFlight, FirstFlightReadState, read_first_flight},
+    handshake_done::ClientOnlyStart,
+    new_token::ServerOnlyStart,
 };
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{List, Sum, list};
+use sakuya_wire::parts::List;
 use sakuya_wire_v1::{role::Role, transport_parameters::TransportParameters};
 use std::task::Poll;
 
-include!("../../sakuya_connection/tests/common/choices.rs");
-
-type DatagramEventSink = common::events::RecordingEvents<Sum![datagram::DatagramEvent]>;
-choices!(pub ServerChoices, v1::Server<ServerEngine, common::TestNewTokenIssuer>, DatagramEventSink);
-impl DatagramChoices for ServerChoices {
-    type DatagramQueues = LockedDatagramQueuesFamily;
-}
-choices!(ClientChoices, v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>, DatagramEventSink);
-impl DatagramChoices for ClientChoices {
-    type DatagramQueues = LockedDatagramQueuesFamily;
-}
 choices!(pub OwnedServerChoices, v1::Server<ServerEngine, common::TestNewTokenIssuer>, DatagramEventSink);
 impl DatagramChoices for OwnedServerChoices {}
-
-struct ClientHost;
-sakuya_connection::composition!(impl for ClientHost: client ClientChoices, [v1::Part, datagram::Part]);
-
-fn make_server_args<P: sakuya_connection::share::LogicalPathKeys>(
-    clock: &std::sync::Arc<kasen_handshake::clock::ManualClock<TlsSynchronization>>,
-    receiver: TestReceiver,
-    routing: &Routing,
-    flight: FirstFlight<ServerChoices>,
-) -> v1::ConnectionArgs<ServerChoices, P>
-where
-    v1::recovery::RecoveryConfigOf<ServerChoices, P>: Default,
-{
-    args::<ServerChoices, P>(
-        HandshakeStart::new(server_engine(clock), MessageLimits::default()),
-        ServerOnlyStart::new(common::TestNewTokenIssuer),
-        AddressValidation::NotValidated,
-        server_capacities(),
-        flight,
-        receiver,
-        routing,
-        first_local(&SERVER_CID, 0x5e),
-    )
-}
 
 macro_rules! empty_server_args {
     ($parts:ty) => {{
@@ -87,61 +52,61 @@ macro_rules! empty_server_args {
     }};
 }
 
-macro_rules! preread_server_args {
-    ($parts:ty) => {{
-        use sakuya_connection::{connection_driver::NativeComposition, share::SoleLogicalPath};
-        common::reset_links();
-        advance_to(ms(0));
-        let clock = tls_clock();
-        let dcid = cid(&CLIENT_DCID);
-        let (client_routing, client_receiver) = Routing::new(&[dcid]);
-        let client_args = args::<ClientChoices, List![v1::Part, datagram::Part]>(
-            HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
-            ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
-            AddressValidation::Validated,
-            client_capacities(),
-            FirstFlight::Datagrams(Vec::new()),
-            client_receiver,
-            &client_routing,
-            first_local(&CLIENT_CID, 0xc1),
-        );
-        let mut client = <ClientHost as NativeComposition<
-            ClientChoices,
-            List![v1::Part, datagram::Part],
-        >>::connection(
-            TestClock,
-            list![client_args, datagram_args()],
-            SoleLogicalPath,
-            TestLink(link()),
-        );
-        assert!(Outer::new().poll(&mut client).is_pending());
-        let sent = common::take_sent();
-        assert!(!sent.is_empty(), "the client sends its first flight");
+// Only the first flight is needed. No intent is marked and the client
+// does not change roles before the server reads it.
+fn preread_server_args() -> v1::ConnectionArgs<ServerChoices, Parts> {
+    common::reset_links();
+    advance_to(ms(0));
+    let clock = tls_clock();
+    let dcid = cid(&CLIENT_DCID);
+    let (client_routing, client_receiver) = Routing::new(&[dcid]);
+    let client_args = args::<ClientChoices, Parts>(
+        HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+        AddressValidation::Validated,
+        client_capacities(),
+        FirstFlight::Datagrams(Vec::new()),
+        client_receiver,
+        &client_routing,
+        first_local(&CLIENT_CID, 0xc1),
+    );
+    let mut client = new_client(client_args, datagram_args(), TestLink(link()));
+    assert!(Outer::new().poll(&mut client).is_pending());
+    let sent = common::take_sent();
+    assert!(!sent.is_empty(), "the client sends its first flight");
 
-        let server_link = link();
-        let (routing, mut receiver) = Routing::new(&[dcid, cid(&SERVER_CID)]);
-        let mut read = FirstFlightReadState::<ServerChoices>::new(
-            &AwsLcBackend,
-            &dcid,
-            &server_capacities(),
-            MaxAckRanges::DEFAULT,
-            16,
-            64 << 10,
-        );
-        let datagrams = sent
-            .into_iter()
-            .map(|(_, payload)| arrived(payload, &server_link));
-        assert!(matches!(
-            poll_now(read_first_flight::<ServerChoices, $parts, _, _, _, _>(
-                &mut read,
-                datagrams,
-                &mut receiver,
-                MessageLimits::default(),
-            )),
-            Poll::Ready(Ok(()))
-        ));
-        make_server_args::<$parts>(&clock, receiver, &routing, FirstFlight::Read(read))
-    }};
+    let server_link = link();
+    let (routing, mut receiver) = Routing::new(&[dcid, cid(&SERVER_CID)]);
+    let mut read = FirstFlightReadState::<ServerChoices>::new(
+        &AwsLcBackend,
+        &dcid,
+        &server_capacities(),
+        MaxAckRanges::DEFAULT,
+        16,
+        64 << 10,
+    );
+    let datagrams = sent
+        .into_iter()
+        .map(|(_, payload)| arrived(payload, &server_link));
+    assert!(matches!(
+        poll_now(read_first_flight::<ServerChoices, Parts, _, _, _, _>(
+            &mut read,
+            datagrams,
+            &mut receiver,
+            MessageLimits::default(),
+        )),
+        Poll::Ready(Ok(()))
+    ));
+    args::<ServerChoices, Parts>(
+        HandshakeStart::new(server_engine(&clock), MessageLimits::default()),
+        ServerOnlyStart::new(common::TestNewTokenIssuer),
+        AddressValidation::NotValidated,
+        server_capacities(),
+        FirstFlight::Read(read),
+        receiver,
+        &routing,
+        first_local(&SERVER_CID, 0x5e),
+    )
 }
 
 #[macro_use]

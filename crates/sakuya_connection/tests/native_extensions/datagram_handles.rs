@@ -25,7 +25,7 @@ use sakuya_connection::{
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
 
 use super::{
-    Protocol, ServerChoices, client_engine, common, datagram, fixtures::poll_now, link::Pair,
+    ServerChoices, ServerParts, client_engine, common, datagram, fixtures::poll_now, link::Pair,
     server, server_engine, tls_clock, v1,
 };
 use datagram::{
@@ -33,8 +33,8 @@ use datagram::{
     send::{DatagramSettlement, DatagramState, DatagramWithdrawCause},
 };
 
-type ServerRoot = Connection<ServerChoices, Protocol>;
-type ServerCause = v1::CloseCauseOf<ServerChoices, Protocol>;
+type ServerRoot = Connection<ServerChoices, ServerParts>;
+type ServerCause = v1::CloseCauseOf<ServerChoices, ServerParts>;
 type Server<'a> = SharedServer<'a>;
 
 /// The server's driver in the pair, shared with its handles for the length
@@ -99,7 +99,7 @@ fn two_unread_at_server(server: &Server<'_>) {
 #[test]
 fn a_datagram_sent_through_the_handle_goes_out_and_is_acknowledged() {
     with_server(|server| {
-        let handle = ConnectionHandle::<ServerChoices, Protocol, _>::new(server.clone());
+        let handle = ConnectionHandle::<ServerChoices, ServerParts, _>::new(server.clone());
         let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
             panic!("the handshake completed");
         };
@@ -134,7 +134,7 @@ fn a_datagram_sent_through_the_handle_goes_out_and_is_acknowledged() {
 #[test]
 fn what_the_queues_left_is_read_after_the_connection_closed() {
     with_server(|server| {
-        let handle = ConnectionHandle::<ServerChoices, Protocol, _>::new(server.clone());
+        let handle = ConnectionHandle::<ServerChoices, ServerParts, _>::new(server.clone());
         let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
             panic!("the handshake completed");
         };
@@ -180,7 +180,7 @@ fn what_the_queues_left_is_read_after_the_connection_closed() {
 #[test]
 fn what_the_queues_left_is_read_after_a_panic() {
     with_server(|server| {
-        let handle = ConnectionHandle::<ServerChoices, Protocol, _>::new(server.clone());
+        let handle = ConnectionHandle::<ServerChoices, ServerParts, _>::new(server.clone());
         let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
             panic!("the handshake completed");
         };
@@ -240,7 +240,7 @@ fn assert_pending_datagram_waits_end(
     expected: impl Fn(&CloseReason<ServerCause>) -> bool,
 ) {
     with_server(|server| {
-        let handle = ConnectionHandle::<ServerChoices, Protocol, _>::new(server.clone());
+        let handle = ConnectionHandle::<ServerChoices, ServerParts, _>::new(server.clone());
         let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
             panic!("the handshake completed");
         };
@@ -338,7 +338,7 @@ fn link_deadline() -> u64 {
 #[test]
 fn the_closing_period_ends_the_connection() {
     with_server(|server| {
-        let handle = ConnectionHandle::<ServerChoices, Protocol, _>::new(server.clone());
+        let handle = ConnectionHandle::<ServerChoices, ServerParts, _>::new(server.clone());
         handle.close(common::AppClose(4));
         let start = common::now();
         let mut ended = false;

@@ -23,6 +23,7 @@ use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::{ConnectionDriver, NativeComposition},
     kind,
+    part::PartPosition,
     send_strategy::SendStrategy,
     share::SoleLogicalPath,
     shared::SharedConnectionDriver,
@@ -44,14 +45,14 @@ use sakuya_connection_datagram::{
     self as datagram, DatagramChoices, DatagramConnectionArgs, application::Datagrams,
     owned::OwnedDatagramQueuesConfig, send::DatagramState,
 };
-use sakuya_wire::parts::{Sum, list};
-use sakuya_wire_v1::encryption_level::EncryptionLevel;
+use sakuya_wire::parts::{In, List, Sum, list};
+use sakuya_wire_v1::{encryption_level::EncryptionLevel, role::Role};
 
 use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
-use extensions::{custom_ext, empty_a, empty_b};
+use extensions::{custom_ext, empty};
 use fixtures::{
     CLIENT_CID, CLIENT_DCID, ClientEngine, Routing, SERVER_CID, ServerEngine, arrived, cid,
-    client_capacities, client_engine, first_local, link, poll_now, server_capacities,
+    client_capacities, client_engine, first_local, link, poll_now, ready, server_capacities,
     server_engine, tls_clock,
 };
 
@@ -72,30 +73,173 @@ choices!(
 impl DatagramChoices for ClientChoices {}
 impl DatagramChoices for ServerChoices {}
 
-mod three_parts_handshake {
-    use super::*;
+struct Host;
 
-    pub type Parts = sakuya_wire::parts::List![v1::Part, empty_a::Part, empty_b::Part];
-    pub struct Host;
+type ClientParts = List![v1::Part, datagram::Part, empty::Part, custom_ext::Part];
+type ServerParts = List![v1::Part, custom_ext::Part, datagram::Part];
 
-    mod server_side {
-        use super::*;
-        sakuya_connection::composition!(
-            impl for Host: server ServerChoices, [v1::Part, empty_a::Part, empty_b::Part]
+sakuya_connection::composition!(
+    impl for Host: client ClientChoices, [v1::Part, datagram::Part, empty::Part, custom_ext::Part]
+);
+sakuya_connection::composition!(
+    impl for Host: server ServerChoices, [v1::Part, custom_ext::Part, datagram::Part]
+);
+
+type ClientComp = <Host as NativeComposition<ClientChoices, ClientParts>>::Composition;
+type ServerComp = <Host as NativeComposition<ServerChoices, ServerParts>>::Composition;
+type ClientRoot = kind::Connection<ClientChoices, ClientParts>;
+type ServerRoot = kind::Connection<ServerChoices, ServerParts>;
+type ClientSlot = (
+    <ClientParts as PartPosition<custom_ext::Part>>::Index,
+    In<0>,
+);
+type ServerSlot = (
+    <ServerParts as PartPosition<custom_ext::Part>>::Index,
+    In<0>,
+);
+
+fn new_client(
+    v1: v1::ConnectionArgs<ClientChoices, ClientParts>,
+    datagram: DatagramConnectionArgs<OwnedDatagramQueuesConfig>,
+    link: TestLink,
+) -> ConnectionDriver<ClientComp> {
+    <Host as NativeComposition<ClientChoices, ClientParts>>::connection(
+        TestClock,
+        list![v1, datagram, (), ()],
+        SoleLogicalPath,
+        link,
+    )
+}
+
+fn enqueue_client_custom(driver: &mut ConnectionDriver<ClientComp>, tag: u8) {
+    driver
+        .lend::<ClientRoot, SequentialNeeds<
+            List![
+                List![
+                    Mut<custom_ext::CustomQueue>,
+                    Mut<SendStrategyPublisher<PublisherOf<ClientChoices, ClientParts>>>,
+                ],
+                Fire<SendIntentsChanged>,
+            ],
+        >, _>(&KeyAddress::here(), |steps| {
+            let (_, notify) = steps.next(|list_pat![queue, publisher]| {
+                queue.enqueue::<_, ClientSlot>(publisher.publisher_mut(), tag);
+            });
+            notify.next(|mut firing| firing.fire(()));
+        })
+        .unwrap()
+        .unwrap();
+}
+
+fn read_client_custom(driver: &mut ConnectionDriver<ClientComp>) -> custom_ext::CustomQueue {
+    driver
+        .lend::<ClientRoot, Ref<custom_ext::CustomQueue>, _>(&KeyAddress::here(), |q| q.clone())
+        .unwrap()
+        .unwrap()
+}
+
+fn new_server(
+    v1: v1::ConnectionArgs<ServerChoices, ServerParts>,
+    datagram: DatagramConnectionArgs<OwnedDatagramQueuesConfig>,
+    link: TestLink,
+) -> ConnectionDriver<ServerComp> {
+    <Host as NativeComposition<ServerChoices, ServerParts>>::connection(
+        TestClock,
+        list![v1, (), datagram],
+        SoleLogicalPath,
+        link,
+    )
+}
+
+fn enqueue_server_custom(driver: &mut ConnectionDriver<ServerComp>, tag: u8) {
+    driver
+        .lend::<ServerRoot, SequentialNeeds<
+            List![
+                List![
+                    Mut<custom_ext::CustomQueue>,
+                    Mut<SendStrategyPublisher<PublisherOf<ServerChoices, ServerParts>>>,
+                ],
+                Fire<SendIntentsChanged>,
+            ],
+        >, _>(&KeyAddress::here(), |steps| {
+            let (_, notify) = steps.next(|list_pat![queue, publisher]| {
+                queue.enqueue::<_, ServerSlot>(publisher.publisher_mut(), tag);
+            });
+            notify.next(|mut firing| firing.fire(()));
+        })
+        .unwrap()
+        .unwrap();
+}
+
+fn read_server_custom(driver: &mut ConnectionDriver<ServerComp>) -> custom_ext::CustomQueue {
+    driver
+        .lend::<ServerRoot, Ref<custom_ext::CustomQueue>, _>(&KeyAddress::here(), |q| q.clone())
+        .unwrap()
+        .unwrap()
+}
+
+// The ticket types depend on the sender's local part list.
+fn check_loss<T>(
+    sender: Role,
+    mut step: impl FnMut(&mut bool) -> bool,
+    send: impl Fn(u8, Bytes) -> T,
+    state: impl Fn(&T) -> DatagramState,
+    release: impl Fn(T),
+    sent: impl Fn() -> custom_ext::CustomQueue,
+    peer: impl Fn() -> custom_ext::CustomQueue,
+) {
+    let (first, reply) = match sender {
+        Role::Client => (0x11, 0x22),
+        Role::Server => (0x22, 0x11),
+    };
+    let lost = send(0x33, Bytes::from_static(b"lost-dg"));
+    let mut drop_next = true;
+    while drop_next {
+        assert!(
+            step(&mut drop_next),
+            "{sender:?} did not send the loss probe"
         );
     }
-    mod client_side {
-        use super::*;
-        sakuya_connection::composition!(
-            impl for Host: client ClientChoices, [v1::Part, empty_a::Part, empty_b::Part]
-        );
+
+    // Deliver the follow-up so recovery can distinguish a loss from a stalled path.
+    let after = send(0x44, Bytes::from_static(b"after-loss"));
+    while step(&mut drop_next) {
+        let queue = sent();
+        if queue.retained_lost == [0x33]
+            && state(&lost) == DatagramState::Lost
+            && state(&after) == DatagramState::Acknowledged
+        {
+            let other = peer();
+            assert_eq!(other.received, [first, 0x44]);
+            assert!(other.retained_lost.is_empty());
+            assert_eq!(queue.received, [reply]);
+            assert_eq!(queue.written, [first, 0x33, 0x44]);
+            assert_eq!(queue.delivered, [first, 0x44]);
+            release(lost);
+            release(after);
+            return;
+        }
     }
+    panic!(
+        "{sender:?} loss feedback timed out: sender={:?} peer={:?} lost={:?} after={:?}",
+        sent(),
+        peer(),
+        state(&lost),
+        state(&after),
+    );
 }
 
 #[test]
-fn three_parts_with_no_retained_feedback_handshake() {
-    use three_parts_handshake::{Host, Parts};
+fn exchanges_both_extensions_and_dispatches_retained_loss_without_crosstalk() {
+    exchange_with_loss(Role::Client);
+}
 
+#[test]
+fn dispatches_server_retained_loss_without_crosstalk() {
+    exchange_with_loss(Role::Server);
+}
+
+fn exchange_with_loss(sender: Role) {
     common::events::reset();
     common::reset_links();
     advance_to(ms(0));
@@ -104,29 +248,20 @@ fn three_parts_with_no_retained_feedback_handshake() {
     let limits = MessageLimits::default();
     let (client_link, server_link) = (link(), link());
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-    let client = Rc::new(RefCell::new(<Host as NativeComposition<
-        ClientChoices,
-        Parts,
-    >>::connection(
-        TestClock,
-        list![
-            fixtures::args::<ClientChoices, Parts>(
-                HandshakeStart::new(client_engine(&clock, 1), limits),
-                ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
-                AddressValidation::Validated,
-                client_capacities(),
-                FirstFlight::Datagrams(Vec::new()),
-                client_receiver,
-                &client_routing,
-                first_local(&CLIENT_CID, 0xc1),
-            ),
-            (),
-            ()
-        ],
-        SoleLogicalPath,
+    let client = Rc::new(RefCell::new(new_client(
+        fixtures::args::<ClientChoices, ClientParts>(
+            HandshakeStart::new(client_engine(&clock, 1), limits),
+            ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+            AddressValidation::Validated,
+            client_capacities(),
+            FirstFlight::Datagrams(Vec::new()),
+            client_receiver,
+            &client_routing,
+            first_local(&CLIENT_CID, 0xc1),
+        ),
+        DatagramConnectionArgs::default(),
         TestLink(client_link.clone()),
     )));
-
     let outer = Outer::new();
     let mut client_driver = SharedConnectionDriver::new(client.clone());
     assert!(outer.poll(&mut client_driver).is_pending());
@@ -134,474 +269,213 @@ fn three_parts_with_no_retained_feedback_handshake() {
     assert!(!first_flight.is_empty());
 
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    let server = Rc::new(RefCell::new(<Host as NativeComposition<
-        ServerChoices,
-        Parts,
-    >>::connection(
-        TestClock,
-        list![
-            fixtures::args::<ServerChoices, Parts>(
-                HandshakeStart::new(server_engine(&clock), limits),
-                ServerOnlyStart::new(common::TestNewTokenIssuer),
-                AddressValidation::NotValidated,
-                server_capacities(),
-                FirstFlight::Datagrams(
-                    first_flight
-                        .into_iter()
-                        .map(|(_, payload)| arrived(payload, &server_link))
-                        .collect(),
-                ),
-                server_receiver,
-                &server_routing,
-                first_local(&SERVER_CID, 0x5e),
+    let server = Rc::new(RefCell::new(new_server(
+        fixtures::args::<ServerChoices, ServerParts>(
+            HandshakeStart::new(server_engine(&clock), limits),
+            ServerOnlyStart::new(common::TestNewTokenIssuer),
+            AddressValidation::NotValidated,
+            server_capacities(),
+            FirstFlight::Datagrams(
+                first_flight
+                    .into_iter()
+                    .map(|(_, payload)| arrived(payload, &server_link))
+                    .collect(),
             ),
-            (),
-            ()
-        ],
-        SoleLogicalPath,
+            server_receiver,
+            &server_routing,
+            first_local(&SERVER_CID, 0x5e),
+        ),
+        DatagramConnectionArgs::default(),
         TestLink(server_link.clone()),
     )));
     let mut server_driver = SharedConnectionDriver::new(server.clone());
-    let client_handle = ConnectionHandle::new(client);
-    let server_handle = ConnectionHandle::new(server);
+    let client_handle = ConnectionHandle::new(client.clone());
+    let server_handle = ConnectionHandle::new(server.clone());
 
-    for tick in 0..500 {
+    let mut ticks = 0..3000;
+    let mut step = |drop_next: &mut bool| {
+        let Some(tick) = ticks.next() else {
+            return false;
+        };
         advance_to(ms(tick));
         loop {
             let _ = outer.poll(&mut server_driver);
-            let mut moved = false;
-            for (_, payload) in common::take_sent() {
-                moved = true;
+            let server_sent = common::take_sent();
+            let mut moved = !server_sent.is_empty();
+            for (_, payload) in server_sent {
+                if sender == Role::Server && std::mem::take(drop_next) {
+                    continue;
+                }
                 client_routing.deliver(payload, &client_link);
             }
             let _ = outer.poll(&mut client_driver);
-            for (_, payload) in common::take_sent() {
-                moved = true;
+            let client_sent = common::take_sent();
+            moved |= !client_sent.is_empty();
+            for (_, payload) in client_sent {
+                if sender == Role::Client && std::mem::take(drop_next) {
+                    continue;
+                }
                 server_routing.deliver(payload, &server_link);
             }
             if !moved {
-                break;
-            }
-        }
-        if matches!(poll_now(client_handle.established()), Poll::Ready(Ok(_)))
-            && matches!(poll_now(server_handle.established()), Poll::Ready(Ok(_)))
-        {
-            return;
-        }
-    }
-    panic!("3-part composition with 0 retained feedback did not complete handshake");
-}
-
-macro_rules! multi_extension_suite {
-    ($mod_name:ident; [$($module:ident::$part:ident),+]; |$v1:ident, $datagram:ident| $make_args:expr) => {
-        mod $mod_name {
-            use super::*;
-            use sakuya_connection::part::PartPosition;
-            use sakuya_wire::parts::In;
-
-            type Parts = sakuya_wire::parts::List![$($module::$part),+];
-
-            struct Host;
-
-            mod server_side {
-                use super::*;
-                sakuya_connection::composition!(
-                    impl for Host: server ServerChoices, [$($module::$part),+]
-                );
-            }
-
-            mod client_side {
-                use super::*;
-                sakuya_connection::composition!(
-                    impl for Host: client ClientChoices, [$($module::$part),+]
-                );
-            }
-
-            type ClientComp = <Host as NativeComposition<ClientChoices, Parts>>::Composition;
-            type ServerComp = <Host as NativeComposition<ServerChoices, Parts>>::Composition;
-            type ClientRoot = kind::Connection<ClientChoices, Parts>;
-            type ServerRoot = kind::Connection<ServerChoices, Parts>;
-            type CustomSlot = (<Parts as PartPosition<custom_ext::Part>>::Index, In<0>);
-
-            fn new_client(
-                $v1: v1::ConnectionArgs<ClientChoices, Parts>,
-                $datagram: DatagramConnectionArgs<OwnedDatagramQueuesConfig>,
-                link: TestLink,
-            ) -> ConnectionDriver<ClientComp> {
-                <Host as NativeComposition<ClientChoices, Parts>>::connection(
-                    TestClock,
-                    $make_args,
-                    SoleLogicalPath,
-                    link,
-                )
-            }
-
-            fn new_server(
-                $v1: v1::ConnectionArgs<ServerChoices, Parts>,
-                $datagram: DatagramConnectionArgs<OwnedDatagramQueuesConfig>,
-                link: TestLink,
-            ) -> ConnectionDriver<ServerComp> {
-                <Host as NativeComposition<ServerChoices, Parts>>::connection(
-                    TestClock,
-                    $make_args,
-                    SoleLogicalPath,
-                    link,
-                )
-            }
-
-            fn enqueue_client_custom(driver: &mut ConnectionDriver<ClientComp>, tag: u8) {
-                driver
-                    .lend::<
-                        ClientRoot,
-                        SequentialNeeds<
-                            sakuya_wire::parts::List![
-                                sakuya_wire::parts::List![
-                                    Mut<custom_ext::CustomQueue>,
-                                    Mut<SendStrategyPublisher<PublisherOf<ClientChoices, Parts>>>,
-                                ],
-                                Fire<SendIntentsChanged>,
-                            ],
-                        >,
-                        _,
-                    >(&KeyAddress::here(), |steps| {
-                        let (_, notify) = steps.next(|list_pat![queue, publisher]| {
-                            queue.enqueue::<_, CustomSlot>(publisher.publisher_mut(), tag);
-                        });
-                        notify.next(|mut firing| firing.fire(()));
-                    })
-                    .unwrap()
-                    .unwrap();
-            }
-
-            fn enqueue_server_custom(driver: &mut ConnectionDriver<ServerComp>, tag: u8) {
-                driver
-                    .lend::<
-                        ServerRoot,
-                        SequentialNeeds<
-                            sakuya_wire::parts::List![
-                                sakuya_wire::parts::List![
-                                    Mut<custom_ext::CustomQueue>,
-                                    Mut<SendStrategyPublisher<PublisherOf<ServerChoices, Parts>>>,
-                                ],
-                                Fire<SendIntentsChanged>,
-                            ],
-                        >,
-                        _,
-                    >(&KeyAddress::here(), |steps| {
-                        let (_, notify) = steps.next(|list_pat![queue, publisher]| {
-                            queue.enqueue::<_, CustomSlot>(publisher.publisher_mut(), tag);
-                        });
-                        notify.next(|mut firing| firing.fire(()));
-                    })
-                    .unwrap()
-                    .unwrap();
-            }
-
-            fn read_client_custom(driver: &mut ConnectionDriver<ClientComp>) -> custom_ext::CustomQueue {
-                driver
-                    .lend::<ClientRoot, Ref<custom_ext::CustomQueue>, _>(&KeyAddress::here(), |q| {
-                        custom_ext::CustomQueue {
-                            pending: q.pending.clone(),
-                            written: q.written.clone(),
-                            delivered: q.delivered.clone(),
-                            lost: q.lost.clone(),
-                            retained_lost: q.retained_lost.clone(),
-                            unfulfilled: q.unfulfilled.clone(),
-                            received: q.received.clone(),
-                        }
-                    })
-                    .unwrap()
-                    .unwrap()
-            }
-
-            fn read_server_custom(driver: &mut ConnectionDriver<ServerComp>) -> custom_ext::CustomQueue {
-                driver
-                    .lend::<ServerRoot, Ref<custom_ext::CustomQueue>, _>(&KeyAddress::here(), |q| {
-                        custom_ext::CustomQueue {
-                            pending: q.pending.clone(),
-                            written: q.written.clone(),
-                            delivered: q.delivered.clone(),
-                            lost: q.lost.clone(),
-                            retained_lost: q.retained_lost.clone(),
-                            unfulfilled: q.unfulfilled.clone(),
-                            received: q.received.clone(),
-                        }
-                    })
-                    .unwrap()
-                    .unwrap()
-            }
-
-            #[test]
-            fn exchanges_both_extensions_and_dispatches_retained_loss_without_crosstalk() {
-                common::events::reset();
-                common::reset_links();
-                advance_to(ms(0));
-
-                let clock = tls_clock();
-                let limits = MessageLimits::default();
-                let (client_link, server_link) = (link(), link());
-                let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-                let client = Rc::new(RefCell::new(new_client(
-                    fixtures::args::<ClientChoices, Parts>(
-                        HandshakeStart::new(client_engine(&clock, 1), limits),
-                        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
-                        AddressValidation::Validated,
-                        client_capacities(),
-                        FirstFlight::Datagrams(Vec::new()),
-                        client_receiver,
-                        &client_routing,
-                        first_local(&CLIENT_CID, 0xc1),
-                    ),
-                    DatagramConnectionArgs::default(),
-                    TestLink(client_link.clone()),
-                )));
-                let outer = Outer::new();
-                let mut client_driver = SharedConnectionDriver::new(client.clone());
-                assert!(outer.poll(&mut client_driver).is_pending());
-                let first_flight = common::take_sent();
-                assert!(!first_flight.is_empty());
-
-                let (server_routing, server_receiver) =
-                    Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-                let server = Rc::new(RefCell::new(new_server(
-                    fixtures::args::<ServerChoices, Parts>(
-                        HandshakeStart::new(server_engine(&clock), limits),
-                        ServerOnlyStart::new(common::TestNewTokenIssuer),
-                        AddressValidation::NotValidated,
-                        server_capacities(),
-                        FirstFlight::Datagrams(
-                            first_flight
-                                .into_iter()
-                                .map(|(_, payload)| arrived(payload, &server_link))
-                                .collect(),
-                        ),
-                        server_receiver,
-                        &server_routing,
-                        first_local(&SERVER_CID, 0x5e),
-                    ),
-                    DatagramConnectionArgs::default(),
-                    TestLink(server_link.clone()),
-                )));
-                let mut server_driver = SharedConnectionDriver::new(server.clone());
-                let client_handle = ConnectionHandle::new(client.clone());
-                let server_handle = ConnectionHandle::new(server.clone());
-
-                let mut phase = 0u8;
-                let mut client_datagram_ok = None;
-                let mut server_datagram_ok = None;
-                let mut lost_ticket = None;
-                let mut after_loss_ticket = None;
-                let mut drop_next_client_packet = false;
-                let mut dropped_packets = 0usize;
-
-                for tick in 0..3000 {
-                    advance_to(ms(tick));
-                    loop {
-                        let _ = outer.poll(&mut server_driver);
-                        let server_sent = common::take_sent();
-                        let mut moved = !server_sent.is_empty();
-                        for (_, payload) in server_sent {
-                            client_routing.deliver(payload, &client_link);
-                        }
-                        let _ = outer.poll(&mut client_driver);
-                        let client_sent = common::take_sent();
-                        moved |= !client_sent.is_empty();
-                        for (_, payload) in client_sent {
-                            if drop_next_client_packet {
-                                drop_next_client_packet = false;
-                                dropped_packets += 1;
-                                continue;
-                            }
-                            server_routing.deliver(payload, &server_link);
-                        }
-                        if !moved {
-                            break;
-                        }
-                    }
-
-                    if phase == 0
-                        && let (Poll::Ready(Ok(c)), Poll::Ready(Ok(s))) = (
-                            poll_now(client_handle.established()),
-                            poll_now(server_handle.established()),
-                        )
-                    {
-                        enqueue_client_custom(&mut client.borrow_mut(), 0x11);
-                        client_datagram_ok = Some(
-                            c.datagram_writer()
-                                .send(Bytes::from_static(b"hello-1"))
-                                .expect("peer supports datagrams"),
-                        );
-                        enqueue_server_custom(&mut server.borrow_mut(), 0x22);
-                        server_datagram_ok = Some(
-                            s.datagram_writer()
-                                .send(Bytes::from_static(b"reply-1"))
-                                .expect("peer supports datagrams"),
-                        );
-                        phase = 1;
-                    } else if phase == 1 {
-                        let c_custom = read_client_custom(&mut client.borrow_mut());
-                        let s_custom = read_server_custom(&mut server.borrow_mut());
-                        let c_dg = client_datagram_ok.as_ref().unwrap().state();
-                        let s_dg = server_datagram_ok.as_ref().unwrap().state();
-                        if c_custom.received == [0x22]
-                            && s_custom.received == [0x11]
-                            && c_dg == DatagramState::Acknowledged
-                            && s_dg == DatagramState::Acknowledged
-                        {
-                            let Poll::Ready(Ok(c)) = poll_now(client_handle.established()) else {
-                                panic!("client established");
-                            };
-                            let Poll::Ready(Ok(s)) = poll_now(server_handle.established()) else {
-                                panic!("server established");
-                            };
-                            let Poll::Ready(Ok(got_s)) = poll_now(s.recv_datagram()) else {
-                                panic!("server datagram");
-                            };
-                            assert_eq!(got_s.into_bytes(), Bytes::from_static(b"hello-1"));
-                            let Poll::Ready(Ok(got_c)) = poll_now(c.recv_datagram()) else {
-                                panic!("client datagram");
-                            };
-                            assert_eq!(got_c, Bytes::from_static(b"reply-1"));
-
-                            // Drop the next client 1-RTT packet carrying both a custom frame and a datagram.
-                            drop_next_client_packet = true;
-                            enqueue_client_custom(&mut client.borrow_mut(), 0x33);
-                            lost_ticket = Some(
-                                c.datagram_writer()
-                                    .send(Bytes::from_static(b"lost-dg"))
-                                    .expect("peer supports datagrams"),
-                            );
-                            phase = 2;
-                        }
-                    } else if phase == 2 && dropped_packets == 1 {
-                        // Send follow-up packets that DO arrive so packet-threshold loss detection triggers.
-                        let Poll::Ready(Ok(c)) = poll_now(client_handle.established()) else {
-                            panic!("client established");
-                        };
-                        enqueue_client_custom(&mut client.borrow_mut(), 0x44);
-                        after_loss_ticket = Some(
-                            c.datagram_writer()
-                                .send(Bytes::from_static(b"after-loss"))
-                                .expect("peer supports datagrams"),
-                        );
-                        phase = 3;
-                    } else if phase == 3 {
-                        let c_custom = read_client_custom(&mut client.borrow_mut());
-                        let lost_state = lost_ticket.as_ref().unwrap().state();
-                        let after_state = after_loss_ticket.as_ref().unwrap().state();
-                        if c_custom.retained_lost == [0x33]
-                            && lost_state == DatagramState::Lost
-                            && after_state == DatagramState::Acknowledged
-                        {
-                            let s_custom = read_server_custom(&mut server.borrow_mut());
-                            assert_eq!(s_custom.received, [0x11, 0x44]);
-                            assert!(s_custom.retained_lost.is_empty());
-                            assert_eq!(c_custom.written, [0x11, 0x33, 0x44]);
-                            assert_eq!(c_custom.delivered, [0x11, 0x44]);
-                            let Poll::Ready(Ok(s)) = poll_now(server_handle.established()) else {
-                                panic!("server established");
-                            };
-                            let Poll::Ready(Ok(got)) = poll_now(s.recv_datagram()) else {
-                                panic!("server datagram after loss");
-                            };
-                            assert_eq!(got.into_bytes(), Bytes::from_static(b"after-loss"));
-                            client_datagram_ok.take().unwrap().release();
-                            server_datagram_ok.take().unwrap().release();
-                            lost_ticket.take().unwrap().release();
-                            after_loss_ticket.take().unwrap().release();
-                            return;
-                        }
-                    }
-                }
-                let c_custom = read_client_custom(&mut client.borrow_mut());
-                let s_custom = read_server_custom(&mut server.borrow_mut());
-                panic!(
-                    "scenario did not finish at phase {phase}: client={c_custom:?} server={s_custom:?} lost={:?} after={:?}",
-                    lost_ticket.as_ref().map(|t| t.state()),
-                    after_loss_ticket.as_ref().map(|t| t.state()),
-                );
-            }
-
-            #[test]
-            fn writes_custom_frame_when_optional_datagram_queue_is_absent_and_returns_loans() {
-                use kasen_handshake::schedule::TrafficSecret;
-                use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
-
-                common::events::reset();
-                common::reset_links();
-                advance_to(ms(0));
-
-                let clock = tls_clock();
-                let limits = MessageLimits::default();
-                let (client_link, _server_link) = (link(), link());
-                let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-                let mut driver = new_client(
-                    fixtures::args::<ClientChoices, Parts>(
-                        HandshakeStart::new(client_engine(&clock, 1), limits),
-                        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
-                        AddressValidation::Validated,
-                        client_capacities(),
-                        FirstFlight::Datagrams(Vec::new()),
-                        client_receiver,
-                        &client_routing,
-                        first_local(&CLIENT_CID, 0xc1),
-                    ),
-                    DatagramConnectionArgs::default(),
-                    TestLink(client_link),
-                );
-
-                let _ = poll_now(&mut driver);
-
-                // Install 1-RTT keys without building Established, so DATAGRAM's optional queue is None.
-                driver
-                    .lend::<
-                        ClientRoot,
-                        sakuya_wire::parts::List![
-                            Mut<OneRttKeys<AwsLcBackend, std::time::Duration>>,
-                            Mut<SendStrategyCore<SendStrategyOf<ClientChoices, Parts>>>,
-                        ],
-                        _,
-                    >(&KeyAddress::here(), |list_pat![keys, core]| {
-                        let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
-                        let receive =
-                            TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
-                        let _ =
-                            keys.install(AwsLcBackend, AeadAlgorithm::Aes128Gcm, send, receive);
-                        let _ = core
-                            .strategy_mut()
-                            .unwrap()
-                            .send_keys_available(EncryptionLevel::OneRtt);
-                    })
-                    .unwrap()
-                    .unwrap();
-
-                enqueue_client_custom(&mut driver, 0x55);
-                let _ = common::take_sent();
-                let _ = poll_now(&mut driver);
-                let sent = common::take_sent();
-                assert!(!sent.is_empty(), "custom frame wrote a 1-RTT packet while Established was absent");
-                let custom = read_client_custom(&mut driver);
-                assert_eq!(custom.written, [0x55]);
-                assert!(custom.pending.is_empty());
+                return true;
             }
         }
     };
+
+    let mut drop_next = false;
+    loop {
+        assert!(step(&mut drop_next), "handshake did not complete");
+        if let (Poll::Ready(Ok(_)), Poll::Ready(Ok(_))) = (
+            poll_now(client_handle.established()),
+            poll_now(server_handle.established()),
+        ) {
+            break;
+        }
+    }
+    let send_client = |tag, payload| {
+        let Poll::Ready(Ok(c)) = poll_now(client_handle.established()) else {
+            panic!("client established");
+        };
+        enqueue_client_custom(&mut client.borrow_mut(), tag);
+        c.datagram_writer()
+            .send(payload)
+            .expect("server supports datagrams")
+    };
+    let send_server = |tag, payload| {
+        let Poll::Ready(Ok(s)) = poll_now(server_handle.established()) else {
+            panic!("server established");
+        };
+        enqueue_server_custom(&mut server.borrow_mut(), tag);
+        s.datagram_writer()
+            .send(payload)
+            .expect("client supports datagrams")
+    };
+    let client_queue = || read_client_custom(&mut client.borrow_mut());
+    let server_queue = || read_server_custom(&mut server.borrow_mut());
+    let hello = send_client(0x11, Bytes::from_static(b"hello-1"));
+    let reply = send_server(0x22, Bytes::from_static(b"reply-1"));
+    loop {
+        assert!(
+            step(&mut drop_next),
+            "exchange timed out: client={:?} server={:?} hello={:?} reply={:?}",
+            client_queue(),
+            server_queue(),
+            hello.state(),
+            reply.state(),
+        );
+        if client_queue().received == [0x22]
+            && server_queue().received == [0x11]
+            && hello.state() == DatagramState::Acknowledged
+            && reply.state() == DatagramState::Acknowledged
+        {
+            break;
+        }
+    }
+    let receive_server = || {
+        let Poll::Ready(Ok(s)) = poll_now(server_handle.established()) else {
+            panic!("server established");
+        };
+        ready(s.recv_datagram())
+            .expect("server datagram")
+            .into_bytes()
+    };
+    let receive_client = || {
+        let Poll::Ready(Ok(c)) = poll_now(client_handle.established()) else {
+            panic!("client established");
+        };
+        ready(c.recv_datagram()).expect("client datagram")
+    };
+    assert_eq!(receive_server(), Bytes::from_static(b"hello-1"));
+    assert_eq!(receive_client(), Bytes::from_static(b"reply-1"));
+
+    let received = match sender {
+        Role::Client => {
+            check_loss(
+                sender,
+                step,
+                send_client,
+                |ticket| ticket.state(),
+                |ticket| ticket.release(),
+                client_queue,
+                server_queue,
+            );
+            receive_server()
+        }
+        Role::Server => {
+            check_loss(
+                sender,
+                step,
+                send_server,
+                |ticket| ticket.state(),
+                |ticket| ticket.release(),
+                server_queue,
+                client_queue,
+            );
+            receive_client()
+        }
+    };
+    assert_eq!(received, Bytes::from_static(b"after-loss"));
+    hello.release();
+    reply.release();
 }
 
-multi_extension_suite!(
-    custom_before_datagram;
-    [v1::Part, custom_ext::Part, datagram::Part];
-    |v1, datagram| list![v1, (), datagram]
-);
+#[test]
+fn writes_custom_frame_when_optional_datagram_queue_is_absent_and_returns_loans() {
+    use kasen_handshake::schedule::TrafficSecret;
+    use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
 
-multi_extension_suite!(
-    datagram_before_custom;
-    [v1::Part, datagram::Part, custom_ext::Part];
-    |v1, datagram| list![v1, datagram, ()]
-);
+    common::events::reset();
+    common::reset_links();
+    advance_to(ms(0));
 
-multi_extension_suite!(
-    four_parts_with_empty_and_two_writers_and_two_retained;
-    [v1::Part, custom_ext::Part, empty_a::Part, datagram::Part];
-    |v1, datagram| list![v1, (), (), datagram]
-);
+    let clock = tls_clock();
+    let limits = MessageLimits::default();
+    let client_link = link();
+    let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
+    let mut driver = new_client(
+        fixtures::args::<ClientChoices, ClientParts>(
+            HandshakeStart::new(client_engine(&clock, 1), limits),
+            ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+            AddressValidation::Validated,
+            client_capacities(),
+            FirstFlight::Datagrams(Vec::new()),
+            client_receiver,
+            &client_routing,
+            first_local(&CLIENT_CID, 0xc1),
+        ),
+        DatagramConnectionArgs::default(),
+        TestLink(client_link),
+    );
+
+    let _ = poll_now(&mut driver);
+
+    // Install 1-RTT keys without building Established, so DATAGRAM's optional queue is None.
+    driver
+        .lend::<ClientRoot, List![
+            Mut<OneRttKeys<AwsLcBackend, std::time::Duration>>,
+            Mut<SendStrategyCore<SendStrategyOf<ClientChoices, ClientParts>>>,
+        ], _>(&KeyAddress::here(), |list_pat![keys, core]| {
+            let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
+            let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
+            let _ = keys.install(AwsLcBackend, AeadAlgorithm::Aes128Gcm, send, receive);
+            let _ = core
+                .strategy_mut()
+                .unwrap()
+                .send_keys_available(EncryptionLevel::OneRtt);
+        })
+        .unwrap()
+        .unwrap();
+
+    enqueue_client_custom(&mut driver, 0x55);
+    let _ = common::take_sent();
+    let _ = poll_now(&mut driver);
+    let sent = common::take_sent();
+    assert!(
+        !sent.is_empty(),
+        "custom frame wrote a 1-RTT packet while Established was absent"
+    );
+    let custom = read_client_custom(&mut driver);
+    assert_eq!(custom.written, [0x55]);
+    assert!(custom.pending.is_empty());
+}

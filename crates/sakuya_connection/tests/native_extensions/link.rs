@@ -1,4 +1,4 @@
-//! Exercise both formal drivers over the same routed link as the v1 handshake tests.
+//! Exercise the two drivers over the same routed link as the v1 handshake tests.
 
 #[macro_use]
 #[path = "../common/native_link.rs"]
@@ -36,9 +36,8 @@ use sakuya_wire_v1::{role::Role, transport_parameters::TransportParameterSlots};
 use super::*;
 use native_link::poll_and_deliver;
 
-type ClientRoot = Connection<ClientChoices, Protocol>;
-type ServerRoot = Connection<ServerChoices, Protocol>;
-type Slots = TransportParameterSlots<Protocol>;
+type ClientRoot = Connection<ClientChoices, ClientParts>;
+type ServerRoot = Connection<ServerChoices, ServerParts>;
 
 pub(super) const DEADLINE_MILLIS: u64 = 100;
 
@@ -55,21 +54,44 @@ pub(super) struct Pair {
 
 macro_rules! endpoint {
     (
-        $driver:ident, $link:ident, $choices:ty, $root:ty;
+        $driver:ident, $link:ident, $choices:ty, $parts:ty, $root:ty;
+        check $check:ident;
         send $send:ident; receive $receive:ident -> $received:ty;
     ) => {
-        pub(super) fn $send(&mut self, payload: &'static [u8]) {
-            type Publisher = SendStrategyPublisher<PublisherOf<$choices, Protocol>>;
-            type Queues = datagram::driver::DriverDatagramQueuesOf<$choices, Protocol>;
+        fn $check(&mut self) {
+            type Slots = TransportParameterSlots<$parts>;
+            self.$driver
+                .operate(&KeyAddress::<$root, $root>::here(), |view| {
+                    let parameters = ViewField::<PeerTransportParameters<Slots>>::into_field(view);
+                    let slots = parameters.known().expect("the peer's parameters are known");
+                    let maximum = MaxDatagramFrameSize::new(VarInt::from(
+                        datagram::RECOMMENDED_MAX_DATAGRAM_FRAME_SIZE,
+                    ));
+                    assert_eq!(
+                        *Lookup::<Option<MaxDatagramFrameSize>, _>::get(slots),
+                        Some(maximum)
+                    );
+                    assert_eq!(
+                        *Lookup::<Option<ResetStreamAt>, _>::get(slots),
+                        Some(ResetStreamAt)
+                    );
+                })
+                .unwrap()
+                .expect("the connection root exists");
+        }
 
-            let layer = KeyAddress::<$root, $root>::child::<Established<$choices, Protocol>, _>(());
+        pub(super) fn $send(&mut self, payload: &'static [u8]) {
+            type Publisher = SendStrategyPublisher<PublisherOf<$choices, $parts>>;
+            type Queues = datagram::driver::DriverDatagramQueuesOf<$choices, $parts>;
+
+            let layer = KeyAddress::<$root, $root>::child::<Established<$choices, $parts>, _>(());
             self.$driver
                 .operate(&layer, |view| {
                     let list_pat![queues, publisher] =
                         view.into_fields::<List![Queues, Publisher]>();
                     datagram::DatagramQueues::<
-                        v1::CloseCauseOf<$choices, Protocol>,
-                        SendTypes<$choices, Protocol>,
+                        v1::CloseCauseOf<$choices, $parts>,
+                        SendTypes<$choices, $parts>,
                     >::send_held::<_, _>(
                         &mut queues.0,
                         publisher.publisher_mut(),
@@ -83,15 +105,15 @@ macro_rules! endpoint {
                 .unwrap()
                 .expect("the established layer exists");
 
-            let link = LogicalPath::<$choices, Protocol>::below(
+            let link = LogicalPath::<$choices, $parts>::below(
                 SoleLogicalPath,
-                KeyAddress::child::<LinkPath<$choices, Protocol>, _>(self.$link.clone()),
+                KeyAddress::child::<LinkPath<$choices, $parts>, _>(self.$link.clone()),
             );
             self.$driver
                 .operate(&link, |view| {
                     let planner =
-                        ViewField::<DriverLinkPathPlannerOf<$choices, Protocol>>::into_field(view);
-                    WakeLinkPlanners::<$choices, Protocol, SendIntentsChanged, HandshakeConfirmation>::wake(
+                        ViewField::<DriverLinkPathPlannerOf<$choices, $parts>>::into_field(view);
+                    WakeLinkPlanners::<$choices, $parts, SendIntentsChanged, HandshakeConfirmation>::wake(
                         std::iter::once(planner),
                     );
                 })
@@ -100,16 +122,16 @@ macro_rules! endpoint {
         }
 
         pub(super) fn $receive(&mut self) -> Option<$received> {
-            type Queues = datagram::driver::DriverDatagramQueuesOf<$choices, Protocol>;
-            let layer = KeyAddress::<$root, $root>::child::<Established<$choices, Protocol>, _>(());
+            type Queues = datagram::driver::DriverDatagramQueuesOf<$choices, $parts>;
+            let layer = KeyAddress::<$root, $root>::child::<Established<$choices, $parts>, _>(());
             let received = self
                 .$driver
                 .operate(&layer, |view| {
                     let queues = ViewField::<Queues>::into_field(view);
                     let mut cx = Context::from_waker(Waker::noop());
                     datagram::DatagramQueues::<
-                        v1::CloseCauseOf<$choices, Protocol>,
-                        SendTypes<$choices, Protocol>,
+                        v1::CloseCauseOf<$choices, $parts>,
+                        SendTypes<$choices, $parts>,
                     >::poll_receive(&mut queues.0, &mut cx)
                 })
                 .unwrap()
@@ -193,14 +215,14 @@ impl Pair {
                 self.client,
                 ClientRoot,
                 ClientChoices,
-                Protocol,
+                ClientParts,
                 Role::Client
             );
             let server_done = handshake_complete!(
                 self.server,
                 ServerRoot,
                 ServerChoices,
-                Protocol,
+                ServerParts,
                 Role::Server
             );
             if client_done && server_done {
@@ -215,25 +237,14 @@ impl Pair {
     }
 
     endpoint!(
-        client, client_link, ClientChoices, ClientRoot;
+        client, client_link, ClientChoices, ClientParts, ClientRoot;
+        check check_parameters_at_client;
         send send_from_client; receive receive_at_client -> Bytes;
     );
     endpoint!(
-        server, server_link, ServerChoices, ServerRoot;
+        server, server_link, ServerChoices, ServerParts, ServerRoot;
+        check check_parameters_at_server;
         send send_from_server; receive receive_at_server -> datagram::ServerReceivedDatagram;
-    );
-}
-
-fn check_peer_parameters(slots: &Slots) {
-    let maximum =
-        MaxDatagramFrameSize::new(VarInt::from(datagram::RECOMMENDED_MAX_DATAGRAM_FRAME_SIZE));
-    assert_eq!(
-        *Lookup::<Option<MaxDatagramFrameSize>, _>::get(slots),
-        Some(maximum)
-    );
-    assert_eq!(
-        *Lookup::<Option<ResetStreamAt>, _>::get(slots),
-        Some(ResetStreamAt)
     );
 }
 
@@ -243,28 +254,8 @@ fn negotiates_both_extensions_and_exchanges_datagrams_after_handshake() {
     let mut pair = Pair::start(client_engine(&clock, 1), server_engine(&clock));
     pair.complete();
 
-    pair.client
-        .operate(&KeyAddress::<ClientRoot, ClientRoot>::here(), |view| {
-            let parameters = ViewField::<PeerTransportParameters<Slots>>::into_field(view);
-            check_peer_parameters(
-                parameters
-                    .known()
-                    .expect("the server's parameters are known"),
-            );
-        })
-        .unwrap()
-        .expect("the client root exists");
-    pair.server
-        .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
-            let parameters = ViewField::<PeerTransportParameters<Slots>>::into_field(view);
-            check_peer_parameters(
-                parameters
-                    .known()
-                    .expect("the client's parameters are known"),
-            );
-        })
-        .unwrap()
-        .expect("the server root exists");
+    pair.check_parameters_at_client();
+    pair.check_parameters_at_server();
 
     let to_server = b"client to server";
     let to_client = b"server to client";

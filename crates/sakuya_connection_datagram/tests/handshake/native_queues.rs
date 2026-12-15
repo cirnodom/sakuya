@@ -182,7 +182,7 @@ fn the_native_driver_writes_each_parts_local_parameters_once() {
 
 #[test]
 fn the_formal_datagram_handshake_writes_its_local_limit() {
-    let (start, v1) = preread_server_args!(ProtocolParts).into_driver_inputs();
+    let (start, v1) = preread_server_args().into_driver_inputs();
     let maximum = MaxDatagramFrameSize::new(VarInt::from_u32(4096));
     let mut datagram = datagram_args();
     datagram.transport_parameters = list![Some(maximum)];

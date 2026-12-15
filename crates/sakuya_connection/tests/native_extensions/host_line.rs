@@ -1,65 +1,194 @@
-//! The host's line composes both roles from the parts it lists, starting
-//! with version 1 before the extensions; the drivers it makes negotiate both
-//! extensions over the link and exchange datagrams.
+//! Each host lists the same two extensions in its own order. Negotiate
+//! both parameters and exchange datagrams over the routed link.
 #![feature(impl_trait_in_assoc_type)]
 #![recursion_limit = "1024"]
 #![allow(
     clippy::arc_with_non_send_sync,
     reason = "the in-memory routing domains run on one thread"
 )]
-#![allow(
-    unused_macros,
-    reason = "the host's line replaces the fixtures' composition macros"
-)]
 
-include!("fixtures.rs");
+#[path = "../common/mod.rs"]
+mod common;
+#[path = "../common/handshake_native.rs"]
+mod fixtures;
+include!("../common/choices.rs");
 
-type Protocol = sakuya_wire::parts::List![v1::Part, reset::Part, datagram::Part];
+use bytes::Bytes;
+use common::{TestClock, TestLink, TestLinkId, TestReceiver, ms};
+use fixtures::{
+    CLIENT_CID, CLIENT_DCID, ClientEngine, Routing, SERVER_CID, ServerEngine, args, arrived, cid,
+    client_capacities, client_engine, first_local, link, server_capacities, server_engine,
+    tls_clock,
+};
+use kasen_handshake::message::MessageLimits;
+use nitori_crypto_aws_lc::AwsLcBackend;
+use nitori_driver::structure::KeyAddress;
+use sakuya_connection::{
+    clock::ConnectionChoices,
+    connection_driver::{ConnectionDriver, NativeComposition},
+    kind,
+    share::SoleLogicalPath,
+    v1::{
+        self, advancing::HandshakeStart, amplification::AddressValidation,
+        first_flight::FirstFlight, handshake_done::ClientOnlyStart, new_token::ServerOnlyStart,
+        parameters::UseConfiguredParameters, retry::ContinueOnRetry,
+    },
+};
+use sakuya_connection_datagram as datagram;
+use sakuya_connection_reset_stream_at as reset;
+use sakuya_var_int::VarInt;
+use sakuya_wire::parts::{List, list};
+use sakuya_wire_reset_stream_at::ResetStreamAt;
 
-/// The host, whose line composes its connections.
+type Events = common::events::RecordingEvents<sakuya_wire::parts::Sum![datagram::DatagramEvent]>;
+choices!(
+    pub ClientChoices,
+    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
+    Events
+);
+choices!(
+    pub ServerChoices,
+    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
+    Events
+);
+
+impl datagram::DatagramChoices for ClientChoices {}
+impl datagram::DatagramChoices for ServerChoices {}
+impl reset::ResetStreamAtChoices for ClientChoices {}
+impl reset::ResetStreamAtChoices for ServerChoices {}
+
+type ClientParts = List![v1::Part, datagram::Part, reset::Part];
+type ServerParts = List![v1::Part, reset::Part, datagram::Part];
+
 struct Mine;
 
-sakuya_connection::composition!(impl for Mine: server super::ServerChoices, [v1::Part, reset::Part, datagram::Part]);
-mod client_host {
-    use super::{ClientChoices, Mine, datagram, reset, v1};
+fn reset_args() -> reset::ResetStreamAtConnectionArgs {
+    reset::ResetStreamAtConnectionArgs {
+        transport_parameters: list![Some(ResetStreamAt)],
+        resumed_parameters_policy: UseConfiguredParameters,
+    }
+}
+
+mod client {
+    use super::*;
 
     type Choices = ClientChoices;
+    sakuya_connection::composition!(
+        impl for Mine: client Choices, [v1::Part, datagram::Part, reset::Part]
+    );
+    pub(super) type Q = <Mine as NativeComposition<Choices, ClientParts>>::Composition;
 
-    sakuya_connection::composition!(impl for Mine: client Choices, [v1::Part, reset::Part, datagram::Part]);
+    pub(super) fn new_driver(
+        args: v1::ConnectionArgs<Choices, ClientParts>,
+        link: &TestLinkId,
+    ) -> ConnectionDriver<Q> {
+        let mut driver = <Mine as NativeComposition<Choices, ClientParts>>::connection(
+            TestClock,
+            list![
+                args,
+                datagram::DatagramConnectionArgs::default(),
+                reset_args()
+            ],
+            SoleLogicalPath,
+            TestLink(link.clone()),
+        );
+        let recovery = kind::LogicalPath::<Choices, ClientParts>::below(
+            SoleLogicalPath,
+            KeyAddress::below::<kind::LinkPath<Choices, ClientParts>, _, _>(
+                link.clone(),
+                KeyAddress::child::<kind::Recovery<Choices, ClientParts>, _>(()),
+            ),
+        );
+        assert_eq!(driver.operate(&recovery, |_| ()), Ok(Some(())));
+        driver
+    }
 }
 
-macro_rules! host_side {
-    ($module:ident, $choices:ident) => {
-        mod $module {
-            use sakuya_connection::connection_driver::{ConnectionDriver, NativeComposition};
+mod server {
+    use super::*;
 
-            use super::{Mine, Protocol, SoleLogicalPath, TestClock, TestLink, TestLinkId, v1};
+    sakuya_connection::composition!(
+        impl for Mine: server super::ServerChoices, [v1::Part, reset::Part, datagram::Part]
+    );
+    pub(super) type Q = <Mine as NativeComposition<ServerChoices, ServerParts>>::Composition;
 
-            type Choices = super::$choices;
-
-            pub type Q = <Mine as NativeComposition<Choices, Protocol>>::Composition;
-
-            pub(super) fn new_driver(
-                args: v1::ConnectionArgs<Choices, Protocol>,
-                link: &TestLinkId,
-            ) -> ConnectionDriver<Q> {
-                <Mine as NativeComposition<Choices, Protocol>>::connection(
-                    TestClock,
-                    ::nitori_driver::nitori_hetero::list![
-                        args,
-                        extension_args!(reset),
-                        extension_args!(datagram),
-                    ],
-                    SoleLogicalPath,
-                    TestLink(link.clone()),
-                )
-            }
-        }
-    };
+    pub(super) fn new_driver(
+        args: v1::ConnectionArgs<ServerChoices, ServerParts>,
+        link: &TestLinkId,
+    ) -> ConnectionDriver<Q> {
+        let mut driver = <Mine as NativeComposition<ServerChoices, ServerParts>>::connection(
+            TestClock,
+            list![
+                args,
+                reset_args(),
+                datagram::DatagramConnectionArgs::default()
+            ],
+            SoleLogicalPath,
+            TestLink(link.clone()),
+        );
+        let recovery = kind::LogicalPath::<ServerChoices, ServerParts>::below(
+            SoleLogicalPath,
+            KeyAddress::below::<kind::LinkPath<ServerChoices, ServerParts>, _, _>(
+                link.clone(),
+                KeyAddress::child::<kind::Recovery<ServerChoices, ServerParts>, _>(()),
+            ),
+        );
+        assert_eq!(driver.operate(&recovery, |_| ()), Ok(Some(())));
+        driver
+    }
 }
 
-host_side!(client, ClientChoices);
-host_side!(server, ServerChoices);
+fn client_args(
+    engine: ClientEngine,
+    receiver: TestReceiver,
+    routing: &Routing,
+) -> v1::ConnectionArgs<ClientChoices, ClientParts> {
+    args(
+        HandshakeStart::new(engine, MessageLimits::default()),
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+        AddressValidation::Validated,
+        client_capacities(),
+        FirstFlight::Datagrams(Vec::new()),
+        receiver,
+        routing,
+        first_local(&CLIENT_CID, 0xc1),
+    )
+}
+
+fn server_args(
+    engine: ServerEngine,
+    first_flight: FirstFlight<ServerChoices>,
+    receiver: TestReceiver,
+    routing: &Routing,
+) -> v1::ConnectionArgs<ServerChoices, ServerParts> {
+    args(
+        HandshakeStart::new(engine, MessageLimits::default()),
+        ServerOnlyStart::new(common::TestNewTokenIssuer),
+        AddressValidation::NotValidated,
+        server_capacities(),
+        first_flight,
+        receiver,
+        routing,
+        first_local(&SERVER_CID, 0x5e),
+    )
+}
+
+#[test]
+fn constructs_both_drivers_before_polling() {
+    let clock = tls_clock();
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
+    let client = client_args(client_engine(&clock, 1), receiver, &routing);
+    let _client = client::new_driver(client, &link());
+
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+    let server = server_args(
+        server_engine(&clock),
+        FirstFlight::Datagrams(Vec::new()),
+        receiver,
+        &routing,
+    );
+    let _server = server::new_driver(server, &link());
+}
 
 mod datagram_handles;
 mod link;

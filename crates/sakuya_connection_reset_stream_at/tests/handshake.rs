@@ -11,6 +11,23 @@ mod client;
 #[path = "handshake/extension_args.rs"]
 mod extension_args;
 
+macro_rules! native_stream_set_order {
+    () => {
+        native_stream_set!(
+            v1_first,
+            [v1::Part, reset_stream_at::Part],
+            start,
+            [start, ()],
+            [v1, extension],
+            v1,
+            extension
+        );
+    };
+}
+
+#[path = "handshake/native_set.rs"]
+mod native_set;
+
 use std::{cell::RefCell, num::NonZeroUsize, rc::Rc, sync::Arc, task::Poll};
 
 use bytes::Bytes;
@@ -24,8 +41,9 @@ use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::{ConnectionDriver, NativeComposition},
-    kind::{Connection, ConnectionPriority},
+    kind::{Connection, ConnectionPriority, LinkPath, LogicalPath, Recovery},
     share::SoleLogicalPath,
+    start::PartStarts,
     v1::{
         self,
         advancing::HandshakeStart,
@@ -168,6 +186,43 @@ impl Run {
     }
 }
 
+fn initial_recovery<T: ConnectionChoices<Link = TestLink>>(
+    link: &common::TestLinkId,
+) -> KeyAddress<Connection<T, Parts>, Recovery<T, Parts>>
+where
+    Parts: PartStarts<T, Parts>,
+{
+    LogicalPath::<T, Parts>::below(
+        SoleLogicalPath,
+        KeyAddress::below::<LinkPath<T, Parts>, _, _>(
+            link.clone(),
+            KeyAddress::child::<Recovery<T, Parts>, _>(()),
+        ),
+    )
+}
+
+#[test]
+fn constructs_server_before_receiving_a_first_flight() {
+    let server_link = link();
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+    let args = server_args(
+        &tls_clock(),
+        FirstFlight::Datagrams(Vec::new()),
+        receiver,
+        &routing,
+    );
+    let mut server = <Mine as NativeComposition<ServerChoices, Parts>>::connection(
+        TestClock,
+        list![args, extension_args(true)],
+        SoleLogicalPath,
+        TestLink(server_link.clone()),
+    );
+    assert_eq!(
+        server.operate(&initial_recovery::<ServerChoices>(&server_link), |_| ()),
+        Ok(Some(()))
+    );
+}
+
 /// Drive both ends for up to three seconds of the test clock.
 fn run_announcing(
     server_announces: bool,
@@ -187,6 +242,12 @@ fn run_announcing(
         client_receiver,
         &client_routing,
     )));
+    assert_eq!(
+        client
+            .borrow_mut()
+            .operate(&initial_recovery::<ClientChoices>(&client_link), |_| ()),
+        Ok(Some(()))
+    );
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut *client.borrow_mut()).is_pending());
     let first_flight: Vec<_> = common::take_sent()
@@ -213,6 +274,12 @@ fn run_announcing(
         SoleLogicalPath,
         TestLink(server_link.clone()),
     )));
+    assert_eq!(
+        server
+            .borrow_mut()
+            .operate(&initial_recovery::<ServerChoices>(&server_link), |_| ()),
+        Ok(Some(()))
+    );
     let run = Run {
         client_handle: ConnectionHandle::new(Rc::clone(&client)),
         server_handle: ConnectionHandle::new(Rc::clone(&server)),

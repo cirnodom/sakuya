@@ -9,9 +9,14 @@ use std::{
 
 use bytes::Bytes;
 use kasen_handshake::message::MessageLimits;
+use nitori_driver::structure::KeyAddress;
 use sakuya_connection::{
+    clock::ConnectionChoices,
     connection_driver::ConnectionDriver,
+    kind::{Connection, LinkPath, LogicalPath, Recovery},
+    share::SoleLogicalPath,
     shared::SharedConnectionDriver,
+    start::PartStarts,
     v1::{
         advancing::HandshakeStart, amplification::AddressValidation,
         application_handles::connection::ConnectionHandle, first_flight::FirstFlight,
@@ -67,6 +72,45 @@ impl Run {
     }
 }
 
+fn initial_recovery<T: ConnectionChoices<Link = TestLink>>(
+    link: &common::TestLinkId,
+) -> KeyAddress<Connection<T, Parts>, Recovery<T, Parts>>
+where
+    Parts: PartStarts<T, Parts>,
+{
+    LogicalPath::<T, Parts>::below(
+        SoleLogicalPath,
+        KeyAddress::below::<LinkPath<T, Parts>, _, _>(
+            link.clone(),
+            KeyAddress::child::<Recovery<T, Parts>, _>(()),
+        ),
+    )
+}
+
+#[test]
+fn constructs_server_before_receiving_a_first_flight() {
+    let server_link = link();
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+    let mut server = new_server(
+        fixtures::args::<ServerChoices, Parts>(
+            HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
+            ServerOnlyStart::new(common::TestNewTokenIssuer),
+            AddressValidation::NotValidated,
+            server_capacities(),
+            FirstFlight::Datagrams(Vec::new()),
+            receiver,
+            &routing,
+            first_local(&SERVER_CID, 0x5e),
+        ),
+        Default::default(),
+        TestLink(server_link.clone()),
+    );
+    assert_eq!(
+        server.operate(&initial_recovery::<ServerChoices>(&server_link), |_| ()),
+        Ok(Some(()))
+    );
+}
+
 pub(super) fn handshake(
     extension: impl Fn(Role) -> sakuya_connection_datagram::DatagramConnectionArgs<QueueConfig>,
     mut done: impl FnMut(&Run) -> bool,
@@ -93,6 +137,12 @@ pub(super) fn handshake(
         extension(Role::Client),
         TestLink(client_link.clone()),
     )));
+    assert_eq!(
+        client
+            .borrow_mut()
+            .operate(&initial_recovery::<ClientChoices>(&client_link), |_| ()),
+        Ok(Some(()))
+    );
     let outer = Outer::new();
     let mut client_driver = Some(SharedConnectionDriver::new(client.clone()));
     assert!(outer.poll(client_driver.as_mut().unwrap()).is_pending());
@@ -122,6 +172,12 @@ pub(super) fn handshake(
         extension(Role::Server),
         TestLink(server_link.clone()),
     )));
+    assert_eq!(
+        server
+            .borrow_mut()
+            .operate(&initial_recovery::<ServerChoices>(&server_link), |_| ()),
+        Ok(Some(()))
+    );
     let mut server_driver = SharedConnectionDriver::new(server.clone());
     let mut run = Run {
         client_handle: ConnectionHandle::new(client.clone()),
