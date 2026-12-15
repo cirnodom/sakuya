@@ -13,7 +13,7 @@ use core::{
 };
 use nitori_call::{ReceiverAccess, call};
 use nitori_codec::prelude::*;
-use nitori_io::{Combine, Read, ReadSegment, Value, Write, WriteSegment, bridge::Std};
+use nitori_io::{Combine, KnownLen, Read, ReadSegment, Value, Write, WriteSegment, bridge::Std};
 use std::io;
 
 #[test]

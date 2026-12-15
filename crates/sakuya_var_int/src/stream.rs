@@ -31,6 +31,7 @@
 //!
 //! ```
 //! use nitori_codec::prelude::*;
+//! use nitori_io::KnownLen;
 //! use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
 //!
 //! let mut output = Vec::new();
@@ -80,9 +81,9 @@
 use super::{VarInt, VarIntField, VarIntWidth};
 use core::fmt;
 use nitori_call::ReceiverAccess;
-use nitori_codec::{DecodeOn, EncodeOn, KnownLen};
+use nitori_codec::{DecodeOn, EncodeOn};
 use nitori_io::{
-    Combine, Read, Write,
+    Combine, KnownLen, Read, Write,
     calls::{ReadArrayError, ReadArrayExt as _, WriteAllError, WriteAllExt as _},
     error::{IncompleteError, WriteZeroError},
 };
