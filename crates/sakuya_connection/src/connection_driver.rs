@@ -9,7 +9,9 @@
 //! no end hook runs, the component hands it over as it is dropped with the
 //! tree. A panic in an operation from outside (a handle's) does not reach
 //! the future that drives the connection: the driver wakes that future, so
-//! that its next poll drops the tree and wakes the handles that wait.
+//! that its next poll ends it. The tree is dropped, and the handles that
+//! wait are woken, by the next entry through the driver or as that future
+//! is dropped, whichever comes first.
 
 mod host;
 mod kept;
@@ -197,6 +199,9 @@ impl<Q: ConnectionComposition> ConnectionDriver<Q> {
 
     /// Run `op` on the driver, and wake the future that drives the
     /// connection if `op` unwinds. `Ended` once that future was dropped.
+    /// When an operation panicked through the driver before, the tree is
+    /// dropped here, so that what its components keep is outside it before
+    /// the caller reads it.
     fn enter<R>(
         &mut self,
         op: impl FnOnce(&mut Driver<Q>) -> Result<R, OperateError>,
@@ -207,6 +212,10 @@ impl<Q: ConnectionComposition> ConnectionDriver<Q> {
         let notice = UnwindNotice(self.outer.as_ref());
         let out = op(driver);
         notice.disarm();
+        if let Err(OperateError::Panicked) = out {
+            // No longer unwinding: the panic was an earlier entry's.
+            drop(self.driver.take());
+        }
         out
     }
 
@@ -316,8 +325,8 @@ impl<Q: ConnectionComposition> Drop for ConnectionDriver<Q> {
 impl<Q: ConnectionComposition> Unpin for ConnectionDriver<Q> {}
 
 /// Wakes the future that drives the connection when dropped armed: an
-/// operation unwound through the driver, and only that future's next poll
-/// drops the tree and wakes the handles that wait.
+/// operation unwound through the driver, and that future's next poll ends
+/// it, whether or not an entry comes first and drops the tree.
 struct UnwindNotice<'a>(Option<&'a Waker>);
 
 impl UnwindNotice<'_> {

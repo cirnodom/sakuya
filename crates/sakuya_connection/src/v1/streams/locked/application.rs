@@ -110,6 +110,7 @@ use crate::{
         application_handles::{
             connection::keep_waker,
             credential::CredentialPointer,
+            entry::LayerLoan,
             established_layer::{
                 AcceptDetachedStreams, EstablishedLayerHandle, LayerSelection, OpenDetachedStreams,
                 TryOpenStreamError,
@@ -1368,10 +1369,14 @@ where
                 Handle = LockedStreamSetHandle<CloseCauseOf<T, L>, K, H, Rs, P, E>,
             >,
     {
-        self.with_layer_needs::<DetachedSetNeeds<T, L>, _>(|list_pat![set]| {
-            let shared = set.streams_mut().handle().shared;
-            op(&shared)
-        })
+        self.reach()
+            .lend_layer::<DetachedSetNeeds<T, L>, (), _>(|loan| match loan {
+                LayerLoan::Live(list_pat![set]) => {
+                    let shared = set.streams_mut().handle().shared;
+                    Ok(op(&shared))
+                }
+                LayerLoan::Ended(ended) => Err(ended.end),
+            })
     }
 }
 

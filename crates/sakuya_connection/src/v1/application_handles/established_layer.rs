@@ -91,8 +91,8 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
 /// connection holds one; a clone is the same layer.
 #[derive(Clone)]
 pub struct SharedEstablishedLayer<S> {
-    connection: S,
-    id: LayerId,
+    pub(super) connection: S,
+    pub(super) id: LayerId,
 }
 
 impl<S> SharedEstablishedLayer<S> {

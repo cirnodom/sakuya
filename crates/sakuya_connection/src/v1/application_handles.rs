@@ -3,7 +3,8 @@
 //! layer ([`established_layer`]), the stream writers and readers
 //! ([`stream`]), the capabilities of a stream's parts through the shared
 //! connection ([`shared_stream`]), and the credential a capability holds
-//! ([`credential`]).
+//! ([`credential`]); the two entries through which they borrow the
+//! connection ([`entry`]).
 //!
 //! The connection handle and the handles of the established layers hold
 //! the connection in the wrapper the host chose
@@ -30,6 +31,7 @@
 
 pub mod connection;
 pub mod credential;
+pub mod entry;
 pub mod established_layer;
 pub mod shared_stream;
 pub mod stream;

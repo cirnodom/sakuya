@@ -20,6 +20,7 @@ use crate::{
     start::{ConnectionStartOf, PartStarts},
     v1::{
         Choices, CloseCauseOf, DriverConnectionArgs, Part,
+        application_handles::established_layer::unknown_end,
         close::{CloseReasonRecord, RetainedCloseReason},
         component_events::CloseReasonWritten,
     },
@@ -116,6 +117,48 @@ impl<C, F, A> RetainedHandleState<C, F, A> {
             .remains
             .as_ref()
             .map(read)
+    }
+
+    /// Run `op` on the records kept, `None` before the tree ended.
+    pub(crate) fn lend<R>(
+        &self,
+        op: impl FnOnce(Option<&mut ConnectionHandleRemains<C, F, A>>) -> R,
+    ) -> R {
+        op(self
+            .records
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remains
+            .as_mut())
+    }
+
+    /// The reason the connection closed for, read once the tree ended:
+    /// from the records kept, or, should they be missing, the first reason
+    /// recorded, `Aborted(Panicked)` if none was.
+    pub(crate) fn reason_once_ended(&self) -> CloseReason<C> {
+        if let Some(Some(reason)) = self.read(ConnectionHandleRemains::closed) {
+            return reason;
+        }
+        // invariant: before any entry finds the tree ended, its root's end
+        // hook, or the state's drop with the tree, kept the records, and
+        // what they keep has its reason
+        debug_assert!(false, "the connection ended without its reason kept");
+        self.first_close
+            .reason()
+            .unwrap_or(CloseReason::Aborted(AbortCause::Panicked))
+    }
+
+    /// How the layer `id` ended, read once the tree ended: from the
+    /// records kept, or, should they be missing, as after a panic.
+    pub(crate) fn layer_end_once_ended(&self, id: LayerId) -> LayerEnd<C> {
+        match self.read(|kept| kept.layer_end(id)) {
+            Some(end) => end.unwrap_or_else(unknown_end),
+            None => {
+                // invariant: as for `reason_once_ended`
+                debug_assert!(false, "the connection ended without its records kept");
+                self.layer_end_after_panic(Some(id))
+            }
+        }
     }
 
     /// Read the first close reason after the root's end hooks have finished.

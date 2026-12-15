@@ -23,12 +23,12 @@
 //!
 //! The connection handle holds the connection in its wrapper
 //! ([`SharedConnection`]) and nothing else: each of its operations borrows
-//! the connection once and is lent the state at the connection node
-//! ([`Lend`]). A wait reads the state and keeps its waker there until the
-//! state changes. Once the connection's tree ended, the state is gone, and
-//! the waits read what it kept outside the tree
-//! ([`ConnectionHandleRemains`], through
-//! [`ConnectionDriver::remains`](crate::connection_driver::ConnectionDriver::remains)).
+//! the connection once through the connection's entry
+//! ([`lend_connection`](ConnectionHandle::lend_connection)) and is lent the
+//! state at the connection node. A wait reads the state and keeps its
+//! waker there until the state changes. Once the connection's tree ended,
+//! the state is gone, and the waits read what it kept outside the tree
+//! ([`ConnectionHandleRemains`]), which the entry lends in its place.
 //!
 //! What a wait gives depends on what happened, not on when it is called
 //! (application-handles «连接先结束时各个等待的结果»): a handshake that
@@ -70,6 +70,7 @@ use sakuya_stream_v1::connection::{AbortCause, CloseReason, ConnectionClosedErro
 
 use nitori_driver::{driver::Lend, need::Mut, nitori_hetero::list_pat, structure::KeyAddress};
 
+use super::entry::{ConnectionEnded, ConnectionLoan, lend_connection_of};
 use super::established_layer::EstablishedLayerHandle;
 use crate::connection_driver::{ConnectionDriver, ConnectionOperations};
 use crate::kind;
@@ -561,13 +562,14 @@ where
 
 /// `Ready` with what `look` finds in what the state of the connection
 /// node keeps, and in its exporter, or `Pending` with the waker of `cx`
-/// kept in the state until it changes: `connection` is borrowed once, and
-/// lent the connection node. Once the tree ended, `look` reads what the
-/// state kept outside it, without an exporter, and finds something.
+/// kept in the state until it changes: `connection` is borrowed once
+/// through the connection's entry ([`lend_connection_of`]). Once the tree
+/// ended, `look` reads what the state kept outside it, without an
+/// exporter.
 pub(crate) fn poll_kept<T, L, Q, S, R>(
     connection: &S,
     cx: &mut Context<'_>,
-    look: impl Fn(&ConnectionHandleRemainsOf<T, L>, &Option<Arc<ExporterOf<T>>>) -> Option<R>,
+    look: impl FnOnce(&ConnectionHandleRemainsOf<T, L>, &Option<Arc<ExporterOf<T>>>) -> Option<R>,
 ) -> Poll<R>
 where
     T: Choices,
@@ -575,31 +577,31 @@ where
     S: SharedConnection<Driver = ConnectionDriver<Q>>,
     Q: ConnectionAccess<T, L>,
 {
-    connection.with(|driver| {
-        let lent =
-            driver.lend::<_, HandleStateNeeds<T, L>, _>(&KeyAddress::here(), |list_pat![state]| {
-                let found = look(&state.kept, &state.exporter);
-                if found.is_none() {
-                    state.keep_waker(cx.waker());
-                }
-                found
-            });
-        match lent {
-            Ok(Some(Some(found))) => Poll::Ready(found),
-            Ok(Some(None)) => Poll::Pending,
-            // The tree ended: its root's end hook, the driving future's
-            // drop or the state's drop after a panic kept the records.
-            Ok(None) | Err(_) => match driver.remains().read(|kept| look(kept, &None)).flatten() {
+    lend_connection_of::<T, L, Q, S, HandleStateNeeds<T, L>, ConnectionHandleRemainsOf<T, L>, _>(
+        connection,
+        |loan| match loan {
+            ConnectionLoan::Live(list_pat![state]) => match look(&state.kept, &state.exporter) {
                 Some(found) => Poll::Ready(found),
                 None => {
-                    // invariant: with the reason there, every wait finds
-                    // its result
-                    debug_assert!(false, "a wait finds nothing once the connection ended");
+                    state.keep_waker(cx.waker());
                     Poll::Pending
                 }
             },
-        }
-    })
+            ConnectionLoan::Ended(ConnectionEnded { reason, kept }) => {
+                // A record lent in place of one missing has no reason yet.
+                kept.closed.get_or_insert(reason);
+                match look(kept, &None) {
+                    Some(found) => Poll::Ready(found),
+                    None => {
+                        // invariant: with the reason there, every wait finds
+                        // its result
+                        debug_assert!(false, "a wait finds nothing once the connection ended");
+                        Poll::Pending
+                    }
+                }
+            }
+        },
+    )
 }
 
 // ---- the connection handle ----
@@ -618,7 +620,7 @@ where
 /// The connection is a [`ConnectionDriver`] of a composition with
 /// [`ConnectionAccess`]: every composition `composition!` writes.
 pub struct ConnectionHandle<T, L, S> {
-    connection: S,
+    pub(super) connection: S,
     types: PhantomData<fn() -> (T, L)>,
 }
 

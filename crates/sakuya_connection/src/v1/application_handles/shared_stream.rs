@@ -58,6 +58,7 @@ use nitori_driver::{
 use super::{
     connection::ConnectionAccess,
     credential::CredentialPointer,
+    entry::LayerLoan,
     established_layer::{
         AcceptStreams, EstablishedLayerHandle, LayerSelection, OpenStreams, SharedEstablishedLayer,
         TryOpenStreamError,
@@ -404,8 +405,8 @@ where
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
 {
-    layer
-        .with_layer_needs::<T, L, Q, HeldSetNeeds<T, L>, _>(|needs| {
+    layer.lend_layer::<HeldSetNeeds<T, L>, (), _>(|loan| match loan {
+        LayerLoan::Live(needs) => {
             let ((result, changed), notify) = needs.next(|list_pat![set, publisher]| {
                 let result = op(set.streams_mut(), publisher.publisher_mut());
                 (result, publisher.take_changed().is_some())
@@ -413,9 +414,10 @@ where
             if changed {
                 notify.next(|mut firing| firing.fire(()));
             }
-            result
-        })
-        .map_err(LayerEndedError::new)
+            Ok(result)
+        }
+        LayerLoan::Ended(ended) => Err(LayerEndedError::new(ended.end)),
+    })
 }
 
 /// Opening, accepting and handing back, written once for every stream set.
