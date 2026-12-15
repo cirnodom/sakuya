@@ -13,10 +13,14 @@ Each package has its own documentation in its `src/lib.rs`; `cargo doc --workspa
 - `crates/sakuya_var_int`: the variable-length integers of QUIC (RFC 9000 §16), read and written whole in memory over `Buf` and `BufMut`, and decoded and encoded with `nitori_codec` on sources and sinks for formats on byte streams; it depends on `nitori_codec`, `nitori_io` and `nitori_call`, and builds without the standard library, for the HTTP packages of iku.
 - `crates/sakuya_wire`: the wire-level value types that every QUIC version shares (RFC 8999: versions, raw connection IDs, version-independent headers) and the composition of parts (`parts`), read and written whole in memory over `Buf` and `BufMut`; it depends on `nitori_io`.
 - `crates/sakuya_wire_v1`: the wire-level value types of QUIC version 1 (RFC 9000: connection IDs, stream IDs, packet numbers, version 1 headers and packets, frames, parameters and transport parameters); it depends on `sakuya_wire`, `sakuya_var_int` and `nitori_io`.
+- `crates/sakuya_wire_v2`: the QUIC version 2 header definitions (RFC 9369: the version number, long-header packet type bits, a recognizer for version 1 and 2 long headers), sharing the frames, parameters and short headers of version 1; it depends on `sakuya_wire` and `sakuya_wire_v1`.
+- `crates/sakuya_wire_version_negotiation`: the `version_information` transport parameter and the `VERSION_NEGOTIATION_ERROR` code of Compatible Version Negotiation (RFC 9368); it depends on `sakuya_wire`, `sakuya_wire_v1`, `sakuya_var_int` and `nitori_io`.
 
 ### Packet protection
 
 - `crates/sakuya_packet_protection_v1`: the packet protection primitives of RFC 9001 (Initial secrets, key derivation, header protection, AEAD protection, the Retry integrity tag) built directly on the cryptographic traits of `nitori_crypto`; it depends on `sakuya_wire_v1`, `kasen_handshake` and `nitori_crypto`.
+- `crates/sakuya_packet_protection_v2`: the packet protection primitives of QUIC version 2 (RFC 9369 §3.3: the version 2 marker and its labels and constants); it depends on `sakuya_packet_protection_v1`, `sakuya_wire`, `sakuya_wire_v1`, `sakuya_wire_v2`, `kasen_handshake` and `nitori_crypto`.
+- `crates/sakuya_packet_protection_multipath`: the 1-RTT packet protection of Multipath QUIC (RFC 10069 §2.4), whose AEAD nonce combines the path ID and the packet number; it depends on `sakuya_packet_protection_v1`, `sakuya_wire_v1`, `sakuya_wire_multipath`, `kasen_handshake` and `nitori_crypto`.
 
 ### Recovery
 
@@ -32,6 +36,8 @@ Each package has its own documentation in its `src/lib.rs`; `cargo doc --workspa
 ### Connections
 
 - `crates/sakuya_connection`: the structure a QUIC connection is composed in, a tree of nodes driven as one future, with QUIC version 1 as its first part; it depends on `sakuya_stream_sets`, `sakuya_receive_buffer_paged`, `sakuya_stream_receive_buffer_fragmented`, `sakuya_stream_v1`, `sakuya_recovery_v1`, `sakuya_packet_protection_v1`, `sakuya_datagram_routing_v1`, `sakuya_link`, `nitori_clock`, `sakuya_wire`, `sakuya_wire_v1` and `sakuya_var_int`.
+- `crates/sakuya_connection_version_negotiation`: Compatible Version Negotiation (RFC 9368) as a root part of a connection composition in place of the version 1 part; it depends on `sakuya_connection`, `sakuya_wire_version_negotiation`, `sakuya_packet_protection_v1`, `sakuya_stream_sets`, `sakuya_stream_v1`, `sakuya_wire`, `sakuya_wire_v1`, `sakuya_var_int`, `kasen_handshake`, `nitori_bytes`, `nitori_call`, `nitori_driver`, `nitori_hetero` and `nitori_io`.
+- `crates/sakuya_connection_v2`: the version suites for that part, QUIC version 2 only or compatible negotiation between versions 1 and 2 (RFC 9369, RFC 9368); it depends on `sakuya_connection_version_negotiation`, `sakuya_packet_protection_v2`, `sakuya_wire_version_negotiation`, `sakuya_wire` and `sakuya_wire_v1`.
 
 ### Endpoints
 
@@ -83,7 +89,7 @@ Byte IO, the call mechanism, process-unique identities, cryptographic capabiliti
 
 Install [rustup](https://rustup.rs/). The repository pins `nightly-2026-11-25` with rustfmt and Clippy in `rust-toolchain.toml`; run commands from the repository root so rustup selects this toolchain. Nightly language features are required. Packages remain unpublished (`publish = false`).
 
-`nitori_call`, `nitori_codec`, `nitori_crypto`, `nitori_id`, `nitori_io` and `nitori_sync` are Git dependencies on [nitori](https://github.com/opengensokyonet/nitori), `kasen_handshake` is a Git dependency on [kasen](https://github.com/opengensokyonet/kasen), and `snafu` is a Git dependency, each pinned to a specific commit in `Cargo.toml`; Cargo fetches them automatically. The workspace takes `nitori_call`, `nitori_codec`, `nitori_io`, `nitori_sync` and `kasen_handshake` without their default `std` feature, and the packages and tests that use what needs the standard library turn it on. `sakuya_interop`, `sakuya_test_support` and the tests of `sakuya_connection`, `sakuya_connection_datagram`, `sakuya_connection_reset_stream_at` and `sakuya_endpoint_v1` also use `nitori_crypto_aws_lc`, which builds aws-lc-rs from C sources and needs a C compiler and CMake.
+The `nitori_*` packages used by the workspace (`nitori_bytes`, `nitori_buffer`, `nitori_call`, `nitori_clock`, `nitori_clock_tokio`, `nitori_codec`, `nitori_crypto`, `nitori_crypto_aws_lc`, `nitori_crypto_ring`, `nitori_driver`, `nitori_driver_timer`, `nitori_hetero`, `nitori_id`, `nitori_io` and `nitori_sync`) are Git dependencies on [nitori](https://github.com/opengensokyonet/nitori), `kasen_handshake` is a Git dependency on [kasen](https://github.com/opengensokyonet/kasen), and `snafu` is a Git dependency, each pinned to a specific commit in `Cargo.toml`; Cargo fetches them automatically. The workspace takes `nitori_call`, `nitori_codec`, `nitori_hetero`, `nitori_io`, `nitori_sync` and `kasen_handshake` without their default `std` feature, and the packages and tests that use what needs the standard library turn it on. `sakuya_interop`, `sakuya_test_support` and the tests of `sakuya_connection`, `sakuya_connection_datagram`, `sakuya_connection_reset_stream_at` and `sakuya_endpoint_v1` also use `nitori_crypto_aws_lc`, which builds aws-lc-rs from C sources and needs a C compiler and CMake.
 
 From the repository root:
 
