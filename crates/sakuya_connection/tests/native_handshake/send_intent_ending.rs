@@ -34,7 +34,6 @@ use sakuya_connection::{
             stream::StreamWrite,
         },
         close::CloseReasonRecord,
-        close_request::CloseRequestCell,
         confirmation::HandshakeConfirmation,
         connection_ids::FirstLocalConnectionId,
         crypto::CryptoReceiveCapacities,

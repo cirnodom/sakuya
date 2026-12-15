@@ -66,7 +66,6 @@ use sakuya_connection::{
         amplification::{AddressValidation, AntiAmplificationFactor},
         application_handles::connection::{ConnectionHandleStateOf, ExporterOf},
         close::CloseReasonRecord,
-        close_request::CloseRequestCell,
         confirmation::HandshakeConfirmation,
         connection_ids::FirstLocalConnectionId,
         crypto::CryptoReceiveCapacities,

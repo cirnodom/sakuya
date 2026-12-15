@@ -14,6 +14,7 @@ use sakuya_connection::{
     v1::{
         close::LocalCloseCause,
         close_packet::ClosePacket,
+        close_request::ApplicationCloseRequest,
         events::{CloseTrigger, EventInitiator},
     },
 };
@@ -146,10 +147,7 @@ fn assert_named_operation_panic_ends(run_operation: bool) {
             Some(CloseReason::Aborted(AbortCause::Panicked))
         ));
         assert_eq!(
-            server.lend::<_, nitori_driver::need::Ref<CloseRequestCell<common::AppClose>>, _>(
-                &root,
-                |_| ()
-            ),
+            server.lend::<_, nitori_driver::need::Ref<ApplicationCloseRequest>, _>(&root, |_| ()),
             Err(OperateError::Panicked)
         );
     });

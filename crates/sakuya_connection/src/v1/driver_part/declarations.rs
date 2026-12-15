@@ -410,7 +410,6 @@ nitori_driver::part! { pub
             One<CloseReasonRecord<CloseCauseOf<T, P>>>,
             One<ConnectionHandleStateOf<T, P>>,
             One<ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>>,
-            One<CloseRequestCell<ApplicationErrorOf<T>>>,
             One<ApplicationCloseRequest>,
             One<DatagramAcceptance>,
             One<LinkPathSendingLimits>,

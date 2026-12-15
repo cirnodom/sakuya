@@ -56,7 +56,6 @@ use sakuya_connection::{
         advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
         close::LocalCloseCause,
-        close_request::CloseRequestCell,
         connection_ids::{FirstLocalConnectionId, ResetTokenRegistrarOf},
         crypto::CryptoReceiveCapacities,
         first_flight::FirstFlight,

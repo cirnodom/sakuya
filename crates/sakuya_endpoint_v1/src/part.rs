@@ -23,9 +23,8 @@ use sakuya_connection::{
     protocol::{ProtocolList, VersionOf},
     start::PartStart,
     v1::{
-        self, ApplicationErrorOf, Side,
+        self, Side,
         advancing::HandshakeStart,
-        close_request::CloseRequestCell,
         connection_ids::{FirstLocalConnectionId, LocalConnectionIdIssuer},
         crypto::CryptoReceiveCapacities,
         first_flight::FirstFlight,
@@ -290,7 +289,6 @@ pub(crate) struct CoreFacts<T: v1::Choices, V: VersionProtection<T::Crypto> = V1
     pub(crate) reset_token_registry: T::ResetTokenRegistry,
     pub(crate) first_local_connection_id: FirstLocalConnectionId,
     pub(crate) local_connection_id_issuer: LocalConnectionIdIssuer<T::ConnectionIdIssuer>,
-    pub(crate) close_request: CloseRequestCell<ApplicationErrorOf<T>>,
 }
 
 impl<T: v1::Choices, V: VersionProtection<T::Crypto>> ConnectionFacts<T, V> {

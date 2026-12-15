@@ -44,7 +44,6 @@ use sakuya_connection::{
         CryptoReceiveBufferOf,
         advancing::HandshakeStart,
         amplification::AddressValidation,
-        close_request::CloseRequestCell,
         error::V1ConnectionErrorOf,
         first_flight::{
             FirstFlight, FirstFlightReadState, ReadFirstFlightError, read_first_flight_for,
@@ -487,7 +486,6 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             reset_token_registry: domain.reset_tokens.clone(),
             first_local_connection_id: first_local.id,
             local_connection_id_issuer: first_local.issuer,
-            close_request: CloseRequestCell::new(),
         };
         Ok(make_connection::<S::Choices, S::Parts, S::Composition>(
             domain.clock.clone(),

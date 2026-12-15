@@ -31,7 +31,6 @@ use sakuya_connection::{
         aead_usage::{AeadUsage, KeyUpdateThreshold},
         amplification::{AddressValidation, AntiAmplificationFactor},
         close::{CloseReasonRecord, LocalCloseCause, roles_driver::CloseDisposition},
-        close_request::CloseRequestCell,
         connection_ids::FirstLocalConnectionId,
         crypto::{CryptoReceiveCapacities, send::CryptoSender},
         driver_declarations::PathSendJournalsOf,

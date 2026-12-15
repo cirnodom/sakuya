@@ -35,7 +35,6 @@ use sakuya_connection::{
         amplification::{AddressValidation, AntiAmplificationFactor},
         application_handles::{connection::ConnectionHandle, entry::ConnectionLoan},
         close::LocalCloseCause,
-        close_request::CloseRequestCell,
         connection_ids::FirstLocalConnectionId,
         crypto::CryptoReceiveCapacities,
         first_flight::FirstFlight,

@@ -226,7 +226,6 @@ where
             transport_parameters: parameters.known,
             first_link: core.first_link,
             resumed_parameters_policy: config.resumed_parameters_policy,
-            close_request: core.close_request,
             stream_set: Default::default(),
             events: config.events,
         },

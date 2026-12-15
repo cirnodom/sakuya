@@ -19,9 +19,8 @@ use sakuya_connection::{
     start::PartStarts,
     v1::{
         address_token::fits_initial_packet, advancing::HandshakeStart,
-        amplification::AddressValidation, close_request::CloseRequestCell,
-        first_flight::FirstFlight, handshake_done::ClientOnlyStart, input::InitialPathReceiver,
-        link::LinkFacts,
+        amplification::AddressValidation, first_flight::FirstFlight,
+        handshake_done::ClientOnlyStart, input::InitialPathReceiver, link::LinkFacts,
     },
 };
 use sakuya_link::Link as _;
@@ -257,7 +256,6 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
             reset_token_registry: domain.reset_tokens.clone(),
             first_local_connection_id: first_local.id,
             local_connection_id_issuer: first_local.issuer,
-            close_request: CloseRequestCell::new(),
         };
         Ok(make_connection::<C::Choices, C::Parts, C::Composition>(
             domain.clock.clone(),

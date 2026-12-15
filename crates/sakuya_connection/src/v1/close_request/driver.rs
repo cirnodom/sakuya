@@ -14,21 +14,14 @@ use crate::{
     part::DriverPart,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
-    v1::{
-        Choices, DriverConnectionArgs, Part, close::roles_driver::CloseConnection,
-        common_choices::ApplicationErrorOf,
-    },
+    v1::{Choices, DriverConnectionArgs, Part, close::roles_driver::CloseConnection},
 };
 
-use super::{
-    ApplicationCloseRequest, CloseRequestCell, DatagramAcceptance, begin_closing_in_driver,
-};
+use super::{ApplicationCloseRequest, DatagramAcceptance, begin_closing_in_driver};
 
 mod number {
     #[derive(nitori_driver::id::Numbered)]
     pub struct ApplicationCloseRequest;
-    #[derive(nitori_driver::id::Numbered)]
-    pub struct CloseRequestCell;
     #[derive(nitori_driver::id::Numbered)]
     pub struct DatagramAcceptance;
 }
@@ -37,44 +30,8 @@ impl Numbered for ApplicationCloseRequest {
     type Number = <number::ApplicationCloseRequest as Numbered>::Number;
 }
 
-impl<A> Numbered for CloseRequestCell<A> {
-    type Number = <number::CloseRequestCell as Numbered>::Number;
-}
-
 impl Numbered for DatagramAcceptance {
     type Number = <number::DatagramAcceptance as Numbered>::Number;
-}
-
-#[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for CloseRequestCell<ApplicationErrorOf<T>>
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-    L: PartList<L>,
-    DriverPart<Part, T, P, Layout>:
-        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
-{
-    fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
-        args: &DriverConnectionArgs<T, P>,
-        _: &ArgsOf<L>,
-        _: View<'_, List0, I>,
-    ) -> Self {
-        args.common.close_request.clone()
-    }
-}
-
-#[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for CloseRequestCell<ApplicationErrorOf<T>>
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-    L: PartList<L>,
-    DriverPart<Part, T, P, Layout>:
-        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
-{
 }
 
 #[nitori_driver::export_needs(export)]

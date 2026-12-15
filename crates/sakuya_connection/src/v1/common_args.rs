@@ -7,10 +7,7 @@ use sakuya_wire_v1::{connection_id::ConnectionId, transport_parameters::Transpor
 
 use super::{
     amplification::AntiAmplificationFactor,
-    close_request::CloseRequestCell,
-    common_choices::{
-        ApplicationErrorOf, EventsConfigOf, ResumedParametersPolicyOf, StreamSetConfigOf, V1Choices,
-    },
+    common_choices::{EventsConfigOf, ResumedParametersPolicyOf, StreamSetConfigOf, V1Choices},
     link::LinkFacts,
 };
 
@@ -39,12 +36,6 @@ pub struct CommonConnectionArgs<T: V1Choices, L> {
     /// What decides how version 1's transport parameters go when a server
     /// resumes a connection; a client does not use it.
     pub resumed_parameters_policy: ResumedParametersPolicyOf<T>,
-    /// The cell the application's request to close the connection is put
-    /// in; the connection node keeps a clone of it, and whoever lets the
-    /// application ask keeps another. The connection no longer takes the
-    /// request out: the connection handle asks through the connection's
-    /// entry.
-    pub close_request: CloseRequestCell<ApplicationErrorOf<T>>,
     /// What the stream set of the established layer is configured with;
     /// the connection node keeps it until the layer is built.
     pub stream_set: StreamSetConfigOf<T>,
