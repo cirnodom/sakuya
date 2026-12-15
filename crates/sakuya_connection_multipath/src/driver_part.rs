@@ -3,7 +3,8 @@
 use crate::{
     MultipathChoices, Part,
     abandonment::{
-        LocalAbandonRecord, PathAbandonWritten, SettleWrittenAbandon, WakeAbandonWriters,
+        AbandonPathFailingValidation, LocalAbandonRecord, PathAbandonWritten, SettleWrittenAbandon,
+        WakeAbandonWriters,
         unanswered::{
             AskUnansweredAbandon, ConnectionUnansweredPathAbandonPolicy, PathAbandonAnswerState,
             SettleAnsweredAbandon, UnansweredPathAbandonPolicyOf,
@@ -58,7 +59,7 @@ use sakuya_connection::{
             RememberedParameterLimits, ResumePartParameters, UseConfiguredParameters,
             WritePartParameters,
         },
-        path_validation::ValidationOutcomeReached,
+        path_validation::{AdditionalPathValidationFailed, ValidationOutcomeReached},
         send::pending_driver::DriverContents,
     },
 };
@@ -168,6 +169,7 @@ nitori_driver::part! {
             kind::LinkPath<T, P>: [
                 LinkPathRoleChanged => ActivatePreparedPath<T, P>,
                 ValidationOutcomeReached => NoteValidationOutcome<P>,
+                AdditionalPathValidationFailed => AbandonPathFailingValidation<T, P>,
             ],
         ];
     }

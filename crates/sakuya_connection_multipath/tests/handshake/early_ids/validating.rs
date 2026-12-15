@@ -17,8 +17,9 @@ use sakuya_connection::{
     v1::path_validation::{PathValidationOf, PathValidationOutcome, ValidationOutcomeReached},
 };
 use sakuya_connection_multipath::application::{
-    AwaitPathValidation, OpenPaths, PathHandle, PathValidationError,
+    AbandonPaths, AwaitPathValidation, OpenPaths, PathHandle, PathValidationError,
 };
+use sakuya_wire_multipath::error::{APPLICATION_ABANDON_PATH, PATH_UNSTABLE_OR_POOR};
 
 type Handle =
     ConnectionHandle<ClientChoices, Parts, Rc<RefCell<ConnectionDriver<client::ClientDriver>>>>;
@@ -127,6 +128,7 @@ fn a_candidate_that_gives_up_leaves_its_path_unvalidated() {
     let task = Task::new();
     let mut validated = pin!(handle.path_validated(ADDITIONAL_PATH));
     assert!(task.poll(validated.as_mut()).is_pending());
+    let from = sent_count();
     advance_to(abandon_at);
     links.poll();
     assert!(task.woken() > 0);
@@ -134,6 +136,13 @@ fn a_candidate_that_gives_up_leaves_its_path_unvalidated() {
         task.poll(validated.as_mut()),
         Poll::Ready(Err(PathValidationError::AddressNotValidated))
     ));
+    // The path was not the host's to abandon: a candidate's failure only
+    // ends its link path.
+    assert!(
+        sent_from(from)
+            .iter()
+            .all(|packet| packet.abandons.is_none())
+    );
     let open = links
         .client
         .borrow_mut()
@@ -157,4 +166,144 @@ fn the_initial_path_is_validated() {
         task.poll(pin!(handle.path_validated(PathId::ZERO))),
         Poll::Ready(Ok(()))
     ));
+}
+
+// How long the validation of a path's link path waits for a response, once
+// its challenge was sent: `None` without a challenge sent.
+fn gives_up_at(links: &TwoLinks, path: PathId, link: &TestLinkId) -> Option<Duration> {
+    links
+        .client
+        .borrow_mut()
+        .operate(
+            &Path::below(
+                path,
+                KeyAddress::child::<LinkPath<ClientChoices, Parts>, _>(link.clone()),
+            ),
+            |view| ViewField::<PathValidationOf<ClientChoices>>::field(&view).abandon_at(),
+        )
+        .unwrap()
+        .expect("the link path is there")
+}
+
+fn has_link_path(links: &TwoLinks) -> bool {
+    links
+        .client
+        .borrow_mut()
+        .operate(&link_path(links), |_| ())
+        .unwrap()
+        .is_some()
+}
+
+fn closed(links: &TwoLinks) -> bool {
+    !links
+        .client
+        .borrow_mut()
+        .operate(&KeyAddress::<Root, _>::here(), |view| {
+            ViewField::<CloseReasonRecord<v1::CloseCauseOf<ClientChoices, Parts>>>::field(&view)
+                .reason()
+                .is_none()
+        })
+        .unwrap()
+        .unwrap()
+}
+
+// A link path an endpoint opens over a link on a path other than the
+// initial one has to validate the peer's address (RFC 10069 §3.1) as a
+// candidate does, though it starts active; the initial path's, which the
+// handshake validated, sends no challenge. A client's link address needs
+// no validation, so the challenge's datagram is expanded to 1200 bytes,
+// and one response would validate both the address and the minimum.
+#[test]
+fn an_opened_path_challenges_its_address_but_the_initial_path_does_not() {
+    let links = TwoLinks::prepared();
+    common::take_sent();
+    common::take_sent_markings();
+    let _path = opened(&links);
+
+    let sent = common::take_sent();
+    let markings = common::take_sent_markings();
+    assert_eq!(sent.len(), markings.len());
+    let on_extra = sent
+        .iter()
+        .zip(&markings)
+        .filter(|(_, (link, _))| *link == links.extra)
+        .map(|((_, datagram), _)| datagram.len())
+        .collect::<Vec<_>>();
+    assert!(
+        on_extra.iter().any(|&len| len >= 1200),
+        "the challenge was sent expanded over the extra link: {on_extra:?}"
+    );
+    assert!(gives_up_at(&links, ADDITIONAL_PATH, &links.extra).is_some());
+    assert!(gives_up_at(&links, PathId::ZERO, &links.path_zero).is_none());
+}
+
+// The path opened over a link that cannot be validated fails its address
+// validation when the deadline passes: the connection stays open, the
+// path's link path ends, the path is abandoned for its poor performance,
+// and the host waiting on its validation learns that the address was not.
+#[test]
+fn an_opened_path_that_fails_validation_is_abandoned_and_the_connection_stays() {
+    let links = TwoLinks::prepared();
+    let path = opened(&links);
+    let task = Task::new();
+    let mut validated = pin!(path.validated());
+    assert!(task.poll(validated.as_mut()).is_pending());
+    let deadline =
+        gives_up_at(&links, ADDITIONAL_PATH, &links.extra).expect("the path's challenge was sent");
+
+    let from = sent_count();
+    advance_to(deadline);
+    links.poll();
+    assert!(task.woken() > 0);
+    assert!(matches!(
+        task.poll(validated.as_mut()),
+        Poll::Ready(Err(PathValidationError::AddressNotValidated))
+    ));
+    assert!(!closed(&links), "the connection stays open");
+    assert!(!has_link_path(&links), "the failed link path ended");
+
+    let sent = sent_from(from);
+    assert!(
+        sent.iter()
+            .any(|packet| packet.abandons == Some(PATH_UNSTABLE_OR_POOR)),
+        "{sent:?}"
+    );
+    assert!(!links.has_send_side(), "the path stopped sending");
+    let stopped = pin!(path.sending_stopped());
+    assert!(task.poll(stopped).is_ready());
+
+    // The initial path goes on.
+    let handle: Handle = ConnectionHandle::new(Rc::clone(&links.client));
+    assert!(matches!(
+        task.poll(pin!(handle.path_validated(PathId::ZERO))),
+        Poll::Ready(Ok(()))
+    ));
+    assert!(
+        task.poll(pin!(handle.path_sending_stopped(PathId::ZERO)))
+            .is_pending()
+    );
+}
+
+// With no other path to carry anything, the connection's policy for losing
+// its last usable path decides, as for any path lost: the default closes.
+#[test]
+fn an_opened_path_that_fails_validation_with_no_other_path_asks_the_policy() {
+    let links = TwoLinks::prepared();
+    let _path = opened(&links);
+    let deadline =
+        gives_up_at(&links, ADDITIONAL_PATH, &links.extra).expect("the path's challenge was sent");
+    // Path zero is abandoned, and its PATH_ABANDON written, over path one.
+    request!(
+        links.client.borrow_mut(),
+        ConnectionRequest::AbandonPath {
+            path: PathId::ZERO,
+            error: APPLICATION_ABANDON_PATH,
+        }
+    );
+    links.poll();
+    assert!(!closed(&links));
+
+    advance_to(deadline);
+    links.poll();
+    assert!(closed(&links), "no path is left to go on over");
 }

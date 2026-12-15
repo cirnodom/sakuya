@@ -346,15 +346,22 @@ fn a_link_path_of_an_abandoned_path_is_told_as_abandoned() {
     links.deliver(1002, &payload);
     let asked = take_path_loss_asked();
     assert_eq!(asked.len(), 1, "{asked:?}");
+    // The link path of path one, opened as an active one, challenged the
+    // peer's address when it was built, and no response came: its
+    // validation would still give up, though the path is abandoned.
+    let [remaining] = &asked[0].remaining[..] else {
+        panic!("{asked:?}");
+    };
+    assert!(remaining.gives_up_after.is_some(), "{asked:?}");
     assert_eq!(
-        asked[0].remaining,
-        [client::RemainingAsked {
+        *remaining,
+        client::RemainingAsked {
             path: format!("{ADDITIONAL_PATH:?}"),
             link: links.extra.clone(),
             role: LinkPathRoleKind::Settling,
             path_abandoned: true,
-            gives_up_after: None,
-        }]
+            gives_up_after: remaining.gives_up_after,
+        }
     );
 }
 

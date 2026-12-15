@@ -148,13 +148,19 @@ pub enum FailedValidation<Lo, P, I> {
 /// How the connection closes for what its path validations concluded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathValidationClose {
-    /// The active link path's address failed validation with no validated
-    /// address left to revert to: the connection closes silently,
+    /// The active link path's address failed validation, on the initial
+    /// logical path, with no validated address left to revert to: the
+    /// connection closes silently,
     /// discarding its state without sending (RFC 9000 §9.3.2).
     Silently,
     /// The active link path cannot carry 1200 bytes, its address
     /// validated, and no fallback is left: the connection closes with
     /// NO_VIABLE_PATH (RFC 9000 §8.2.4, §14).
+    ///
+    /// On a logical path other than the initial one, either failure
+    /// ends here instead of closing the connection: the link path ends,
+    /// and the connection's policy for losing its last usable path decides
+    /// whether the connection goes on without it.
     NoViablePath,
 }
 

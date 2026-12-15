@@ -53,6 +53,15 @@ pub struct ValidationTimingChanged;
 /// the rules of connection migration act on the conclusion later.
 pub struct ValidationOutcomeReached;
 
+/// A link path of a logical path other than the initial one failed its
+/// validation, with nothing to fall back to (`AdditionalPathValidationFailed`).
+/// It is fired at the link path as the connection ends it, once, unless the
+/// connection is closing: the connection stays open, unlike when the
+/// initial path's active link path fails. A part that can take the logical
+/// path away, such as by abandoning it, follows this point; without one the
+/// logical path is left without the link path.
+pub struct AdditionalPathValidationFailed;
+
 mod number {
     #[derive(nitori_driver::id::Numbered)]
     pub struct PathValidation;
@@ -66,6 +75,8 @@ mod number {
     pub struct ValidationTimingChanged;
     #[derive(nitori_driver::id::Numbered)]
     pub struct ValidationOutcomeReached;
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct AdditionalPathValidationFailed;
 }
 
 impl<I> Numbered for PathValidation<I> {
@@ -103,6 +114,13 @@ impl ReactionPoint for ValidationOutcomeReached {
     type Payload<'a> = PathValidationOutcome;
 }
 
+impl Numbered for AdditionalPathValidationFailed {
+    type Number = <number::AdditionalPathValidationFailed as Numbered>::Number;
+}
+impl ReactionPoint for AdditionalPathValidationFailed {
+    type Payload<'a> = ();
+}
+
 type Role<T> = LinkPathRole<InstantOf<T>>;
 enum ValidationNotice<I> {
     Failed {
@@ -117,7 +135,7 @@ impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LinkPath<T,
     for PathValidationOf<T>
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: InitialLogicalPathKey + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -129,7 +147,19 @@ where
         _: View<'_, List0, I>,
     ) -> Self {
         let mut validation = Self::default();
-        if start.initial.role == LinkPathRole::Candidate {
+        // A candidate is validated before it is used. So is the first link
+        // path of a logical path other than the initial one, which the
+        // handshake did not validate, though it starts active: its address
+        // and its ability to carry the minimum size are what the
+        // connection waits for before it counts on the path.
+        let validates_at_start = match start.initial.role {
+            LinkPathRole::Candidate => true,
+            LinkPathRole::Active => *start.path() != P::initial_key(),
+            LinkPathRole::Settling(_) | LinkPathRole::Closing(_) | LinkPathRole::Draining(_) => {
+                false
+            }
+        };
+        if validates_at_start {
             let _ = validation.challenge_due();
         }
         validation

@@ -47,9 +47,9 @@ pub(super) mod driver;
 #[doc(hidden)]
 #[nitori_driver::reexport_declarations(Reaction)]
 pub use driver::UpdateValidationTiming;
-pub use driver::ValidationOutcomeReached;
 #[doc(hidden)]
 pub use driver::ValidationTimingChanged;
+pub use driver::{AdditionalPathValidationFailed, ValidationOutcomeReached};
 
 use alloc::collections::VecDeque;
 use core::time::Duration;

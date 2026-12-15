@@ -52,7 +52,7 @@ use crate::{
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, SummaryFeedback},
     kind::{self, ConnectionPriority},
     role::LinkPathRole,
-    share::{LogicalPathKeys, PathKey},
+    share::{InitialLogicalPathKey, LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
         Choices, CloseCauseOf, EventsOf, MakerChoices, Part, Side,
@@ -103,8 +103,8 @@ use crate::{
             rules::{
                 ConnectionMigrationOf, LinkPathMigrationOf, PathValidationClose,
                 native::{
-                    AdmitLinkPath, MigrationPath, RequestLinkPath, apply_processed_packet,
-                    apply_validation_at, request_link_path,
+                    AdmitLinkPath, ApplyValidation as _, MigrationPath, RequestLinkPath,
+                    apply_processed_packet, apply_validation_at, request_link_path,
                 },
             },
         },
@@ -549,6 +549,8 @@ where
         }
         let over = failure.over;
         let path = self.path_key_read(|key| key);
+        let additional = path != <P as InitialLogicalPathKey>::initial_key();
+        let failed_link = over.clone();
         let mut rtt = None;
         let mut remaining = RemainingPaths::<T, P>::new();
         self.validation_paths(|paths| {
@@ -608,7 +610,15 @@ where
             },
         );
         match decision {
-            Ok(settle) => Ok(settle),
+            Ok(settle) => {
+                // A logical path other than the initial one is not the
+                // connection: with its link path ended, it is left to
+                // whatever follows the failure to take the path away.
+                if additional && !closing {
+                    self.migration(|mut fields| fields.additional_path_failed(&failed_link));
+                }
+                Ok(settle)
+            }
             // The connection ends at once without NO_VIABLE_PATH; the
             // reason still records it.
             Err(NoViablePathDecision::CloseSilently) => {

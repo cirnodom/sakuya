@@ -62,7 +62,9 @@ pub mod driver_declarations {
         ConnectionUnansweredPathAbandonPolicy, PathAbandonAnswerState,
     };
     #[nitori_driver::reexport_declarations(Reaction)]
-    pub use crate::abandonment::{SettleWrittenAbandon, WakeAbandonWriters};
+    pub use crate::abandonment::{
+        AbandonPathFailingValidation, SettleWrittenAbandon, WakeAbandonWriters,
+    };
     #[nitori_driver::reexport_declarations(Build, Component)]
     pub use crate::application::states::PathHandleStates;
     #[nitori_driver::reexport_declarations(Reaction)]

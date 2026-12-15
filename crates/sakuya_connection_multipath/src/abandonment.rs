@@ -47,12 +47,15 @@ use sakuya_connection::{
             },
         },
         path_availability::driver::AbandonedPaths,
+        path_validation::AdditionalPathValidationFailed,
         sending::send_path::ExtraMembers,
         state_choices::MigrationPolicyOf,
     },
 };
 use sakuya_var_int::VarIntField;
-use sakuya_wire_multipath::{frame::path_abandon::PathAbandonFrame, path_id::PathId};
+use sakuya_wire_multipath::{
+    error::PATH_UNSTABLE_OR_POOR, frame::path_abandon::PathAbandonFrame, path_id::PathId,
+};
 use sakuya_wire_v1::transport_error::TransportErrorCode;
 
 use crate::{
@@ -282,6 +285,40 @@ where
     O: DriverPart<L>,
     L: PartList<L>,
 {
+}
+
+/// Abandon the additional path whose link path failed its validation, with
+/// `PATH_UNSTABLE_OR_POOR`: the endpoint "MUST NOT use the path" and "MUST
+/// explicitly close" it (RFC 10069 §3.1). RFC 10069 §4.2.1 gives no code for
+/// a path that cannot be validated; this is the one nearest to a path whose
+/// performance is considered poor.
+///
+/// The connection stays open. Once the PATH_ABANDON is written,
+/// [`SettleWrittenAbandon`] asks the connection's policy whether to go on,
+/// when no usable path remains.
+#[doc(hidden)]
+pub struct AbandonPathFailingValidation<T, P>(PhantomData<fn() -> (T, P)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P> Reaction<AdditionalPathValidationFailed> for AbandonPathFailingValidation<T, P>
+where
+    T: Choices<Host: MultipathChoices>,
+    P: LogicalPathKeys<Key = PathId> + PartStarts<T, P> + 'static,
+{
+    type Needs = List![
+        Ref<PathEntryKey<P>>,
+        Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
+    ];
+
+    fn run<I: Pos>(list_pat![key, requests]: View<'_, Self::Needs, I>, (): ()) {
+        requests.push(NodeRequest::new(
+            KeyAddress::here(),
+            ConnectionRequest::AbandonPath {
+                path: key.0,
+                error: PATH_UNSTABLE_OR_POOR,
+            },
+        ));
+    }
 }
 
 /// Wake the senders for a new local abandonment's frame.

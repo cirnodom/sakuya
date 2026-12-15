@@ -44,7 +44,7 @@ use crate::{
                 MigrationRequests, RecoveryPath, RecoveryPaths,
             },
         },
-        path_validation::PathValidationOf,
+        path_validation::{AdditionalPathValidationFailed, PathValidationOf},
         pto::driver::RecoveryThresholds,
         recovery::{RttOf, driver::RecoveryRtt, timeout_driver::RecoveryPeerLimits},
         spaces::driver::PacketNumbers,
@@ -121,6 +121,9 @@ crate::v1::input::driver::__v1_branch_tree! {
         >];
         challenge_notices => [EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
             SequentialNeeds<List![OwnKey<LinkIdOf<T>>, Fire<PathChallengePendingChanged>]>,
+        >];
+        failure_notices => [EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
+            SequentialNeeds<List![OwnKey<LinkIdOf<T>>, Fire<AdditionalPathValidationFailed>]>,
         >];
         used_id => [List![
             Mut<PathLocalConnectionIdsOf<T>>,
@@ -300,6 +303,17 @@ where
 
     fn new_token_pending_changed(&mut self) {
         self.token_notice(|mut firing| firing.fire(()));
+    }
+
+    fn additional_path_failed(&mut self, over: &LinkIdOf<T>) {
+        self.failure_notices(|mut links| {
+            links.for_each_mut(|_, steps| {
+                let (key, steps) = steps.next(|key| key);
+                if &key == over {
+                    steps.next(|mut firing| firing.fire(()));
+                }
+            });
+        });
     }
 
     fn next_concluding_member<R>(

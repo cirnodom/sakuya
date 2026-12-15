@@ -7,7 +7,7 @@ use nitori_driver::{id::Numbered, request::NodeRequest};
 
 use crate::{
     kind::{LogicalPath, LogicalPathRequest},
-    share::LogicalPathKeys,
+    share::{InitialLogicalPathKey, LogicalPathKeys},
     start::PartStarts,
     v1::{
         new_token::NewTokenIssuance, path_validation::PathValidationConclusion,
@@ -33,6 +33,12 @@ pub trait ApplyValidation<T: Choices, P: LogicalPathKeys + PartStarts<T, P> + 's
         run: impl FnOnce(&mut <T::Side as StateSide>::NewTokens) -> R,
     ) -> R;
     fn new_token_pending_changed(&mut self);
+    /// Tell the link path over `link` that its validation failed with
+    /// nothing to fall back to, on a logical path other than the initial
+    /// one ([`AdditionalPathValidationFailed`]).
+    ///
+    /// [`AdditionalPathValidationFailed`]: crate::v1::path_validation::AdditionalPathValidationFailed
+    fn additional_path_failed(&mut self, link: &LinkIdOf<T>);
 
     /// Visit the next member in storage order from `*cursor` onward that has
     /// a pending validation conclusion, updating `*cursor` to its storage index.
@@ -69,7 +75,7 @@ pub fn apply_validation<T, P>(
 ) -> Result<bool, PathValidationClose>
 where
     T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    P: InitialLogicalPathKey + PartStarts<T, P> + 'static,
     MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
     <T::Side as StateSide>::NewTokens: Numbered + NewTokenIssuance<PeerOf<T>>,
 {
@@ -89,7 +95,7 @@ pub(crate) fn apply_validation_at<T, P>(
 ) -> Result<bool, ValidationFailure<LinkIdOf<T>>>
 where
     T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    P: InitialLogicalPathKey + PartStarts<T, P> + 'static,
     MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
     <T::Side as StateSide>::NewTokens: Numbered + NewTokenIssuance<PeerOf<T>>,
 {
@@ -109,7 +115,7 @@ where
                 phases.new_token_pending_changed();
             }
         }
-        if result.map_err(|reason| ValidationFailure { reason, over })? {
+        if result? {
             return Ok(true);
         }
     }
@@ -121,10 +127,10 @@ fn apply_conclusion<T, P>(
     over: &LinkIdOf<T>,
     now: InstantOf<T>,
     conclusion: PathValidationConclusion,
-) -> Result<bool, PathValidationClose>
+) -> Result<bool, ValidationFailure<LinkIdOf<T>>>
 where
     T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    P: InitialLogicalPathKey + PartStarts<T, P> + 'static,
     MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
 {
     let (paths, _) = phases.with_recovery_paths(gather::<T, P>);
@@ -189,6 +195,11 @@ where
         PathValidationConclusion::Failed | PathValidationConclusion::MinimumUnsupported => {
             let address = matches!(conclusion, PathValidationConclusion::Failed);
             let others_await = paths.iter().any(|path| path.awaits && &path.link != over);
+            // A logical path other than the initial one is not the
+            // connection: its failed validation costs that path, not the
+            // connection, which the connection's path policy and the
+            // path's abandonment settle (RFC 10069 §3.1).
+            let additional = on_additional_path::<T, P>(phases);
             let Some(Some((failed, nothing_left))) = phases.with_migration(|migration, clock| {
                 let fallback = migration
                     .fallback()
@@ -204,11 +215,17 @@ where
                     now,
                     |at, by| clock.checked_add(at, by),
                 );
-                let nothing_left = matches!(failed, FailedValidation::End(_))
-                    && migration.failed_active().is_some()
-                    && migration.failed_active() == active.map(|path| &path.link)
-                    && !others_await;
-                if nothing_left {
+                // The failed active link path, when this was the last one
+                // the connection waited on.
+                let nothing_left = if matches!(failed, FailedValidation::End(_)) && !others_await {
+                    migration
+                        .failed_active()
+                        .cloned()
+                        .filter(|failed| Some(failed) == active.map(|path| &path.link))
+                } else {
+                    None
+                };
+                if nothing_left.is_some() {
                     migration.set_failed_active(None);
                 }
                 Some((failed, nothing_left))
@@ -221,10 +238,16 @@ where
                         let _ = path.migration.take_awaiting();
                     });
                     end_path::<T, P>(phases, link);
-                    if nothing_left {
-                        Err(PathValidationClose::Silently)
-                    } else {
-                        Ok(true)
+                    match nothing_left {
+                        None => Ok(true),
+                        Some(over) if additional => Err(ValidationFailure {
+                            reason: PathValidationClose::NoViablePath,
+                            over,
+                        }),
+                        Some(over) => Err(ValidationFailure {
+                            reason: PathValidationClose::Silently,
+                            over,
+                        }),
                     }
                 }
                 FailedValidation::Revert { switch, end } => {
@@ -238,11 +261,27 @@ where
                     end_path::<T, P>(phases, end);
                     Ok(true)
                 }
-                FailedValidation::NoFallback if address => Err(PathValidationClose::Silently),
-                FailedValidation::NoFallback => Err(PathValidationClose::NoViablePath),
+                FailedValidation::NoFallback => Err(ValidationFailure {
+                    reason: if address && !additional {
+                        PathValidationClose::Silently
+                    } else {
+                        PathValidationClose::NoViablePath
+                    },
+                    over: over.clone(),
+                }),
             }
         }
     }
+}
+
+/// Whether the logical path being edited is not the connection's initial
+/// one, whose address the handshake validated.
+fn on_additional_path<T, P>(phases: &mut impl ApplyProcessedPacket<T, P>) -> bool
+where
+    T: Choices,
+    P: InitialLogicalPathKey + PartStarts<T, P> + 'static,
+{
+    phases.with_requests(|MigrationRequests { path, .. }| path != P::initial_key())
 }
 
 fn end_path<T, P>(phases: &mut impl ApplyProcessedPacket<T, P>, link: LinkIdOf<T>)
