@@ -94,14 +94,17 @@ use snafu::{IntoError, Snafu};
 ///
 /// Bytes read before a failure stay consumed;
 /// [`ReadVarIntError::completed`] reports how many there were.
-impl<S> DecodeOn<S> for VarInt
+impl<'x, S> DecodeOn<&'x mut S> for VarInt
 where
     S: ReceiverAccess<Family: Read<Metadata = ()>>,
 {
     type Error = ReadVarIntError<<S::Family as Read>::Error>;
-    async fn decode_on(source: &mut S) -> Result<Self, Self::Error> {
-        let (value, _) = read_with_width(source).await?;
-        Ok(value)
+    type DecodingOn = impl Future<Output = Result<Self, Self::Error>>;
+    fn decode_on(source: &'x mut S) -> Self::DecodingOn {
+        async move {
+            let (value, _) = read_with_width(source).await?;
+            Ok(value)
+        }
     }
 }
 
@@ -112,20 +115,23 @@ where
 /// for a type that rejects some values, decode a `VarIntField<VarInt>` and
 /// convert it, as [`codec::read_var_int_field`](super::codec::read_var_int_field)
 /// does in memory.
-impl<S, T> DecodeOn<S> for VarIntField<T>
+impl<'x, S, T> DecodeOn<&'x mut S> for VarIntField<T>
 where
     S: ReceiverAccess<Family: Read<Metadata = ()>>,
     T: Copy + Into<VarInt> + From<VarInt>,
 {
     type Error = ReadVarIntError<<S::Family as Read>::Error>;
-    async fn decode_on(source: &mut S) -> Result<Self, Self::Error> {
-        let (value, width) = read_with_width(source).await?;
-        // The encoding of `width` holds the value it was read with, and `T`
-        // converts back to it.
-        Ok(VarIntField {
-            value: T::from(value),
-            width,
-        })
+    type DecodingOn = impl Future<Output = Result<Self, Self::Error>>;
+    fn decode_on(source: &'x mut S) -> Self::DecodingOn {
+        async move {
+            let (value, width) = read_with_width(source).await?;
+            // The encoding of `width` holds the value it was read with, and `T`
+            // converts back to it.
+            Ok(VarIntField {
+                value: T::from(value),
+                width,
+            })
+        }
     }
 }
 
@@ -134,15 +140,18 @@ where
 /// Acceptance by the receiver does not imply flushing or delivery. Bytes
 /// accepted before a failure stay written; [`WriteVarIntError::completed`]
 /// reports how many there were.
-impl<S> EncodeOn<S> for VarInt
+impl<'x, S> EncodeOn<&'x mut S> for VarInt
 where
     S: ReceiverAccess<Family: Write<(), Report: Combine>>,
 {
     type Output = <S::Family as Write<()>>::Report;
     type Error = WriteVarIntError<<S::Family as Write<()>>::Error>;
-    async fn encode_on(self, sink: &mut S) -> Result<Self::Output, Self::Error> {
-        let (encoding, encoded_len) = self.to_encoding();
-        Ok(sink.write_all(&encoding[..encoded_len], ()).await?)
+    type EncodingOn = impl Future<Output = Result<Self::Output, Self::Error>>;
+    fn encode_on(self, sink: &'x mut S) -> Self::EncodingOn {
+        async move {
+            let (encoding, encoded_len) = self.to_encoding();
+            Ok(sink.write_all(&encoding[..encoded_len], ()).await?)
+        }
     }
 }
 
@@ -152,16 +161,19 @@ where
 /// writes back the bytes it was read from.
 ///
 /// As for a `VarInt`, bytes accepted before a failure stay written.
-impl<S, T> EncodeOn<S> for VarIntField<T>
+impl<'x, S, T> EncodeOn<&'x mut S> for VarIntField<T>
 where
     S: ReceiverAccess<Family: Write<(), Report: Combine>>,
     T: Copy + Into<VarInt> + TryFrom<VarInt>,
 {
     type Output = <S::Family as Write<()>>::Report;
     type Error = WriteVarIntError<<S::Family as Write<()>>::Error>;
-    async fn encode_on(self, sink: &mut S) -> Result<Self::Output, Self::Error> {
-        let (encoding, encoded_len) = self.to_encoding();
-        Ok(sink.write_all(&encoding[..encoded_len], ()).await?)
+    type EncodingOn = impl Future<Output = Result<Self::Output, Self::Error>>;
+    fn encode_on(self, sink: &'x mut S) -> Self::EncodingOn {
+        async move {
+            let (encoding, encoded_len) = self.to_encoding();
+            Ok(sink.write_all(&encoding[..encoded_len], ()).await?)
+        }
     }
 }
 
@@ -169,8 +181,12 @@ where
 impl EncodedLen for VarInt {
     type Length = usize;
     type LengthError = !;
-    async fn encoded_len(&mut self) -> Result<Self::Length, Self::LengthError> {
-        Ok(self.known_len())
+    type Measuring<'a>
+        = core::future::Ready<Result<usize, !>>
+    where
+        Self: 'a;
+    fn encoded_len(&mut self) -> Self::Measuring<'_> {
+        core::future::ready(Ok(self.known_len()))
     }
 }
 
@@ -184,8 +200,12 @@ impl KnownLen for VarInt {
 impl<T> EncodedLen for VarIntField<T> {
     type Length = usize;
     type LengthError = !;
-    async fn encoded_len(&mut self) -> Result<Self::Length, Self::LengthError> {
-        Ok(self.known_len())
+    type Measuring<'a>
+        = core::future::Ready<Result<usize, !>>
+    where
+        Self: 'a;
+    fn encoded_len(&mut self) -> Self::Measuring<'_> {
+        core::future::ready(Ok(self.known_len()))
     }
 }
 

@@ -22,7 +22,7 @@
 //! [RFC 9000 §16]: https://www.rfc-editor.org/rfc/rfc9000.html#section-16
 
 #![cfg_attr(not(test), no_std)]
-#![cfg_attr(test, feature(impl_trait_in_assoc_type))]
+#![feature(impl_trait_in_assoc_type)]
 
 use core::fmt;
 use snafu::Snafu;
