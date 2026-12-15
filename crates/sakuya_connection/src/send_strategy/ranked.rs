@@ -127,9 +127,12 @@ use super::{
     PlannedItem, PlannedPacket, PlannedPacketKind, PublishOutcome, PublishTo, SendIntent,
     SendIntentIntake, SendIntentPublisher, SendStrategy, SendStrategyTypes, SharedPublishTo,
     SharedSendStrategy, SupplyFeedback,
-    datagram_room::{AnswerDatagramRoom, LinkPathDatagramRoom},
+    datagram_room::{AnswerDatagramRoom, LinkPathDatagramRoom, WatchDatagramRoom},
 };
 use sakuya_wire_v1::frame::write::FlightClass;
+
+mod room_watch;
+use room_watch::RoomWatch;
 
 // ---- ranks ----
 
@@ -978,6 +981,9 @@ pub struct RankedSendStrategy<I: SendStrategyTypes> {
     next_serial: u64,
     /// `None` until a component asks for an intake.
     shared: Option<Shared<I>>,
+    /// The changes that may change the datagram room, shared with the
+    /// planners of the link paths.
+    room_watch: Arc<RoomWatch>,
 }
 
 impl<I: SendStrategyTypes> fmt::Debug for RankedSendStrategy<I> {
@@ -1033,6 +1039,7 @@ impl<I: SendStrategyTypes> RankedSendStrategy<I> {
             next_order: 0,
             next_serial: 0,
             shared: None,
+            room_watch: Arc::default(),
         }
     }
 
@@ -1280,6 +1287,7 @@ where
                 .link_paths
                 .push(LinkPathWait::new(serial, role == LinkPathRoleKind::Active));
         }
+        self.room_watch.changed();
         RankedLinkPathSendPlanner {
             serial,
             zone: None,
@@ -1289,6 +1297,7 @@ where
             thresholds: Thresholds::default(),
             turns: [None; URGENCIES],
             close_resends: CloseResends::default(),
+            room_watch: Arc::clone(&self.room_watch),
             types: PhantomData,
         }
     }
@@ -1299,6 +1308,7 @@ where
             return PlanChange::None;
         }
         self.keys[index] = true;
+        self.room_watch.changed();
         PlanChange::Possible
     }
 
@@ -1307,11 +1317,13 @@ where
             return PlanChange::None;
         }
         self.handshake_confirmed = true;
+        self.room_watch.changed();
         PlanChange::Possible
     }
 
     fn no_more_active_link_paths(&mut self, reason: CloseReason<I::CloseCause>) {
         self.closed = true;
+        self.room_watch.changed();
         self.keyed.clear();
         for entry in self.celled.drain(..) {
             entry.state.leave_waiting(ENDED);
@@ -1380,6 +1392,24 @@ where
             .filter(|link_path| link_path.role == LinkPathRoleKind::Active)
             .map(|link_path| link_path.frame_room)
             .max()
+    }
+}
+
+/// The room may change with what changes the link paths and their roles, and
+/// with what the planners are told of the limits and the overheads of a
+/// packet; more is reported than changes an answer, none is missed.
+impl<I> WatchDatagramRoom<I> for RankedSendStrategy<I>
+where
+    I: SendStrategyTypes,
+    I::SendIntents: RankedIntent,
+    I::LinkPathIdentifier: Clone + PartialEq,
+{
+    fn datagram_room_generation(&self) -> u64 {
+        self.room_watch.generation()
+    }
+
+    fn wake_on_datagram_room_change(&mut self, waker: &Waker) {
+        self.room_watch.wake_on_change(waker);
     }
 }
 
@@ -1537,6 +1567,9 @@ pub struct RankedLinkPathSendPlanner<I: SendStrategyTypes> {
     /// last: the next datagram starts after it.
     turns: [Option<IntentOrder>; URGENCIES],
     close_resends: CloseResends,
+    /// The core's changes of the datagram room: what this planner is told
+    /// of the room's inputs is reported there, with no access to the core.
+    room_watch: Arc<RoomWatch>,
     types: PhantomData<fn() -> I>,
 }
 
@@ -1654,7 +1687,23 @@ impl<I: SendStrategyTypes> Observe<DatagramLimits> for RankedLinkPathSendPlanner
         if self.limits == Some(limits) {
             return PlanChange::None;
         }
+        // the room is read from the link's ceiling, the peer's limit and
+        // the conclusion of path MTU discovery; the rest does not move it
+        let room_moved = self.limits.is_none_or(|before| {
+            (
+                before.link_ceiling,
+                before.peer_max_udp_payload,
+                before.pmtu_conclusion,
+            ) != (
+                limits.link_ceiling,
+                limits.peer_max_udp_payload,
+                limits.pmtu_conclusion,
+            )
+        });
         self.limits = Some(limits);
+        if room_moved {
+            self.room_watch.changed();
+        }
         // both are asked: the room in the zone follows the limits
         let zone_fits = self.zone_content_fits(&limits);
         if self.thresholds.reached_by(&limits) || zone_fits {
@@ -1670,7 +1719,11 @@ impl<I: SendStrategyTypes> Observe<PacketOverheads> for RankedLinkPathSendPlanne
         if self.overheads == overheads {
             return PlanChange::None;
         }
+        let room_moved = self.overheads.one_rtt != overheads.one_rtt;
         self.overheads = overheads;
+        if room_moved {
+            self.room_watch.changed();
+        }
         PlanChange::Possible
     }
 }
@@ -2203,6 +2256,7 @@ where
         {
             entry.role = role;
         }
+        core.room_watch.changed();
         if let Some(shared) = &core.shared
             && let Some(wait) = lock(&shared.zone.waits)
                 .link_paths
@@ -2217,6 +2271,7 @@ where
     /// The planner holds no intents of its own: nothing ends with it.
     fn ended(self, core: &mut Self::Core, _: &mut impl Extend<I::SendIntents>) {
         core.link_paths.retain(|entry| entry.serial != self.serial);
+        core.room_watch.changed();
         if let Some(shared) = &core.shared {
             lock(&shared.zone.waits)
                 .link_paths

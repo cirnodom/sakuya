@@ -7,7 +7,10 @@
 //! ([`LinkPathDatagramRoom`]), and hands them to the strategy, which
 //! answers for the destination from them. Nothing keeps a copy of them.
 //! Answering is a capability a strategy may have: what asks for the answer
-//! asks for it on its own `where` clause.
+//! asks for it on its own `where` clause. So is telling when the answer may
+//! have changed ([`WatchDatagramRoom`]), apart from answering.
+
+use core::task::Waker;
 
 use super::{LinkPathRoleKind, SendStrategy, SendStrategyTypes};
 
@@ -41,4 +44,34 @@ pub trait AnswerDatagramRoom<I: SendStrategyTypes>: SendStrategy<I> {
         destination: &Self::Destination,
         link_paths: impl Iterator<Item = LinkPathDatagramRoom<I::LinkPathIdentifier>>,
     ) -> Option<usize>;
+}
+
+/// A send strategy that tells when an answer of
+/// [`frame_room`](AnswerDatagramRoom::frame_room) may have changed
+/// (`WatchDatagramRoom`): a capability a strategy may have beside
+/// [`AnswerDatagramRoom`], polled by what waits for the change.
+///
+/// The change carries no value: the answer is read again. It may be told
+/// of a change that did not happen, and never misses one. What waits makes
+/// its record of the generation before it reads the answer, so a change
+/// after the read is not lost:
+///
+/// ```ignore
+/// let seen = strategy.datagram_room_generation();
+/// let room = strategy.frame_room(&destination, link_paths);
+/// // use the room; later, to wait for a change:
+/// if strategy.datagram_room_generation() == seen {
+///     strategy.wake_on_datagram_room_change(cx.waker());
+///     // pending
+/// }
+/// ```
+pub trait WatchDatagramRoom<I: SendStrategyTypes>: AnswerDatagramRoom<I> {
+    /// A count that changes whenever an answer of
+    /// [`frame_room`](AnswerDatagramRoom::frame_room) may have changed: it
+    /// may change when no answer did, and never stays when one did.
+    fn datagram_room_generation(&self) -> u64;
+
+    /// Wake `waker` at the next change of the generation, once; waking
+    /// the same task again before then keeps one record of it.
+    fn wake_on_datagram_room_change(&mut self, waker: &Waker);
 }

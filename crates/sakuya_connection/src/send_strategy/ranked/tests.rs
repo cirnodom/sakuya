@@ -815,6 +815,7 @@ fn a_draining_link_path_resends_nothing() {
 mod datagram_room;
 mod intake;
 mod publisher;
+mod room_watch;
 
 fn gated_limits() -> DatagramLimits {
     DatagramLimits {
