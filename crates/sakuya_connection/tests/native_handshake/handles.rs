@@ -22,6 +22,7 @@ use sakuya_connection::{
     v1::{
         application_handles::{
             connection::{ConnectionHandle, LayerSelectionOf},
+            entry::LayerLoan,
             established_layer::{AcceptStreams, EstablishedLayerHandle, OpenStreams},
             stream::{AllAcknowledgedError, StreamWrite},
         },
@@ -145,8 +146,11 @@ fn the_handles_read_the_handshake_and_the_layer_through_the_driver() {
         assert!(poll_now(layer.ended()).is_pending());
         assert!(
             layer
-                .with_layer_needs::<nitori_hetero::List![], _>(|_| ())
-                .is_ok(),
+                .reach()
+                .lend_layer::<nitori_hetero::List![], (), _>(|loan| matches!(
+                    loan,
+                    LayerLoan::Live(_)
+                )),
             "the layer is the connection's"
         );
     });
@@ -185,9 +189,12 @@ fn closing_through_the_handle_keeps_the_first_reason_and_ends_after_the_closing_
             ended_now(&layer),
             LayerEnd::ConnectionClosed(reason) if is_application(&reason, 7)
         ));
-        assert!(matches!(
-            layer.with_layer_needs::<nitori_hetero::List![], _>(|_| ()),
-            Err(LayerEnd::ConnectionClosed(reason)) if is_application(&reason, 7)
+        assert!(layer.reach().lend_layer::<nitori_hetero::List![], (), _>(
+            |loan| matches!(
+                loan,
+                LayerLoan::Ended(ended)
+                    if matches!(&ended.end, LayerEnd::ConnectionClosed(reason) if is_application(reason, 7))
+            )
         ));
         // What happened before the end stays.
         assert!(matches!(
@@ -516,10 +523,10 @@ fn a_panic_during_layer_end_keeps_the_layer_end_for_streams() {
             "the stream end hook was interrupted"
         );
         assert!(matches!(
-            shared.with(|driver| driver
-                .remains()
-                .layer_end_after_panic(Some(layer.reach().id()))),
-            LayerEnd::ZeroRttRejected
+            shared.with(|driver| ended::once_ended(driver, |ended| ended
+                .kept
+                .layer_end(layer.reach().id()))),
+            Some(Some(LayerEnd::ZeroRttRejected))
         ));
         assert_eq!(shared.with(|driver| outer.poll(driver)), Poll::Ready(()));
 

@@ -44,7 +44,7 @@ fn the_root_ending_hands_the_records_out_and_wakes_waits() {
         assert_eq!(outer.poll(server), Poll::Ready(()));
         assert!(waiter.wakes() > 0);
         assert!(matches!(
-            server.remains().closed(),
+            ended::closed(server),
             Some(CloseReason::Local(cause)) if matches!(*cause, LocalCloseCause::LinkEnded(()))
         ));
         let root = KeyAddress::<ServerRoot, ServerRoot>::here();
@@ -62,7 +62,7 @@ fn dropping_the_driving_future_ends_the_tree_and_keeps_the_records() {
 
         assert!(waiter.wakes() > 0);
         assert!(matches!(
-            server.remains().closed(),
+            ended::closed(server),
             Some(CloseReason::Aborted(AbortCause::DriverDropped))
         ));
         assert_eq!(outer.poll(server), Poll::Ready(()));
@@ -94,9 +94,11 @@ fn a_panic_in_an_operation_wakes_the_driving_future_which_then_ends() {
         assert_eq!(outer.poll(server), Poll::Ready(()));
         assert!(waiter.wakes() > 0);
         assert!(matches!(
-            server.remains().closed(),
+            ended::closed(server),
             Some(CloseReason::Aborted(AbortCause::Panicked))
         ));
+        // The entry above dropped the tree; later entries still report the
+        // panic.
         assert_eq!(server.operate(&root, |_| ()), Err(OperateError::Panicked));
     });
 }
@@ -139,7 +141,7 @@ fn assert_named_operation_panic_ends(run_operation: bool) {
         assert_eq!(outer.poll(server), Poll::Ready(()));
         assert!(waiter.wakes() > 0);
         assert!(matches!(
-            server.remains().closed(),
+            ended::closed(server),
             Some(CloseReason::Aborted(AbortCause::Panicked))
         ));
         assert_eq!(
@@ -171,7 +173,7 @@ fn a_panic_keeps_a_reason_already_recorded() {
         assert!(unwound.is_err());
         assert_eq!(outer.poll(server), Poll::Ready(()));
         assert!(matches!(
-            server.remains().closed(),
+            ended::closed(server),
             Some(CloseReason::Local(cause))
                 if matches!(*cause, LocalCloseCause::Application(common::AppClose(7)))
         ));
@@ -298,7 +300,7 @@ fn a_failed_handshake_closes_sends_the_close_and_ends_after_the_closing_period()
                 .unwrap()
                 .expect("the closing client still has its root");
             assert!(handshake_failure(reason), "not a handshake failure");
-            assert!(client.remains().closed().is_none(), "not ended yet");
+            assert!(ended::closed(client).is_none(), "not ended yet");
 
             // Its link path is closing, with the close packet sealed and sent.
             let link_path =
@@ -348,7 +350,7 @@ fn a_failed_handshake_closes_sends_the_close_and_ends_after_the_closing_period()
             // Past the closing period, the driver ends and keeps the same reason.
             advance_to(common::now() + ms(60_000));
             assert_eq!(client_outer.poll(client), Poll::Ready(()));
-            assert!(handshake_failure(client.remains().closed()));
+            assert!(handshake_failure(ended::closed(client)));
         },
     );
 }

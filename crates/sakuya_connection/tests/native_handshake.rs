@@ -83,7 +83,7 @@ use sakuya_connection::{
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_test_support::connection_driver::{
-    ClientChoices, ClientDriver, ServerChoices, ServerDriver,
+    ClientChoices, ClientDriver, ServerChoices, ServerDriver, ended,
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::Lookup;

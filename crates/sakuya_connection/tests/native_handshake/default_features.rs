@@ -12,14 +12,18 @@ mod common;
 #[path = "../common/handshake.rs"]
 mod fixtures;
 
-use std::{num::NonZeroUsize, task::Poll};
+use std::{cell::RefCell, num::NonZeroUsize, rc::Rc, task::Poll};
 
 use bytes::Bytes;
 use common::{TestClock, TestLink, TestLinkId, TestReceiver, ms};
 use fixtures::*;
 use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
-use nitori_driver::{driver::OperateError, nitori_hetero::list, structure::KeyAddress};
+use nitori_driver::{
+    driver::OperateError,
+    nitori_hetero::{List, list},
+    structure::KeyAddress,
+};
 use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::ConnectionDriver,
@@ -29,6 +33,7 @@ use sakuya_connection::{
         self, Side,
         advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
+        application_handles::{connection::ConnectionHandle, entry::ConnectionLoan},
         close::LocalCloseCause,
         close_request::CloseRequestCell,
         connection_ids::FirstLocalConnectionId,
@@ -149,8 +154,14 @@ fn constructs_both_v1_drivers_before_polling() {
     // client had no datagram accepted by its link, so it ends with nothing sent.
     assert_eq!(common::Outer::new().poll(&mut client), Poll::Ready(()));
     assert_eq!(client.operate(&root, |_| ()), Err(OperateError::Ended));
+    let client = Rc::new(RefCell::new(client));
+    let closed = ConnectionHandle::<ClientChoices, Protocol, _>::new(client)
+        .lend_connection::<List![], (), _>(|loan| match loan {
+            ConnectionLoan::Live(_) => None,
+            ConnectionLoan::Ended(ended) => Some(ended.reason),
+        });
     assert!(matches!(
-        client.remains().closed(),
+        closed,
         Some(CloseReason::Local(cause))
             if matches!(*cause, LocalCloseCause::Application(common::AppClose(42)))
     ));

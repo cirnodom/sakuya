@@ -36,7 +36,7 @@ use sakuya_connection::{
     },
 };
 use sakuya_test_support::connection_driver::{
-    ClientChoices, ClientDriver, ServerChoices, ServerDriver,
+    ClientChoices, ClientDriver, ServerChoices, ServerDriver, ended,
 };
 
 type Parts = sakuya_wire::parts::List![v1::Part];
@@ -220,7 +220,7 @@ fn an_external_loan_applies_its_request_and_wakes_the_driving_future() {
     );
     assert!(outer.poll(&mut server).is_ready());
     assert!(matches!(
-        server.remains().closed(),
+        ended::closed(&mut server),
         Some(CloseReason::IdleTimeout)
     ));
 }

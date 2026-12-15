@@ -18,6 +18,8 @@ include!("../../sakuya_connection/tests/common/choices.rs");
 
 /// Observations of link ceiling changes.
 pub mod ceilings;
+/// How a connection ended, read through the connection's entry.
+pub mod ended;
 /// Observations used by the routed receive tests.
 pub mod receive;
 

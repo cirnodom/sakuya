@@ -116,10 +116,13 @@ fn rebuilding_ends_the_old_layer_as_rejected_and_assigns_a_fresh_identity() {
         server.with(|server| server.operate(&layer(), |_| ())),
         Ok(None)
     );
-    assert!(server.with(|server| server.remains().closed().is_none()));
+    assert!(server.with(|server| ended::closed(server).is_none()));
 
     common::end_link(&link);
     assert!(server.with(|server| outer.poll(server)).is_ready());
+    // The replacement's handle was never given, so the handle's records
+    // have no end of it to lend; its end is in the slot the panic path
+    // keeps, read without entering the driver.
     assert!(matches!(
         server.with(|server| server.remains().layer_end_after_panic(Some(replacement))),
         LayerEnd::ConnectionClosed(reason) if is_application(&reason, 8)
@@ -147,10 +150,7 @@ fn application_close_ends_the_layer_before_the_link_path_and_root() {
         assert_eq!(server.operate(&layer(), |_| ()), Ok(None));
         assert_eq!(latest_layer(server), Some(id), "the layer was not replaced");
         assert_eq!(server.operate(&entry, |_| ()), Ok(Some(())));
-        assert!(
-            server.remains().closed().is_none(),
-            "the root is still live"
-        );
+        assert!(ended::closed(server).is_none(), "the root is still live");
         let Ok(Some(LinkPathRole::Closing(deadline))) = server.operate(&path, |view| {
             *ViewField::<LinkPathRole<Duration>>::field(&view)
         }) else {
@@ -272,6 +272,7 @@ fn a_panic_in_the_poll_is_kept_if_the_host_catches_it_then_drops_the_driver() {
     let panic = catch_unwind(AssertUnwindSafe(|| outer.poll(&mut driving)))
         .expect_err("the close observer unwinds through the poll");
     assert!(panic.is::<InjectedPanic>());
+    // Read without entering the driver: an entry would drop the tree here.
     assert!(server.with(|server| server.remains().closed().is_none()));
 
     drop(driving);
@@ -346,7 +347,7 @@ fn ending_established_without_close_reason_notifies_layer_and_streams() {
             .unwrap()
             .expect("the established layer exists");
         assert!(accept.is_pending());
-        assert!(server.remains().closed().is_none());
+        assert!(ended::closed(server).is_none());
         request(server, ConnectionRequest::EndEstablished);
     });
 

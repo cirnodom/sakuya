@@ -116,8 +116,9 @@ type StartPosition<Q, T, P> = <Q as Lend<kind::Connection<T, P>, StartInitialPat
 /// the protocol parts keep outside the tree stays readable too
 /// ([`parts_kept`](Self::parts_kept)).
 pub struct ConnectionDriver<Q: ConnectionComposition> {
-    /// The driver, until the future that drives the connection is dropped.
-    driver: Option<Driver<Q>>,
+    /// The driver, until the future that drives the connection is dropped,
+    /// or an entry after a panic drops it.
+    tree: Tree<Q>,
     kept: RetainedHandleStateOf<Q::Choices, Q::Protocol>,
     /// The protocol parts' slots, taken as the driver was made.
     parts_kept: PartsKeptOf<Q::Choices, Q::Protocol>,
@@ -174,7 +175,7 @@ where
             "the root is there until the first poll"
         );
         Self {
-            driver: Some(driver),
+            tree: Tree::Running(driver),
             kept,
             parts_kept,
             close,
@@ -201,20 +202,23 @@ impl<Q: ConnectionComposition> ConnectionDriver<Q> {
     /// connection if `op` unwinds. `Ended` once that future was dropped.
     /// When an operation panicked through the driver before, the tree is
     /// dropped here, so that what its components keep is outside it before
-    /// the caller reads it.
+    /// the caller reads it; this entry and the later ones report the panic
+    /// until that future is dropped.
     fn enter<R>(
         &mut self,
         op: impl FnOnce(&mut Driver<Q>) -> Result<R, OperateError>,
     ) -> Result<R, OperateError> {
-        let Some(driver) = &mut self.driver else {
-            return Err(OperateError::Ended);
+        let driver = match &mut self.tree {
+            Tree::Running(driver) => driver,
+            Tree::Dropped(after) => return Err(*after),
         };
         let notice = UnwindNotice(self.outer.as_ref());
         let out = op(driver);
         notice.disarm();
         if let Err(OperateError::Panicked) = out {
-            // No longer unwinding: the panic was an earlier entry's.
-            drop(self.driver.take());
+            // No longer unwinding: the panic was an earlier entry's. Later
+            // entries still report it, until the driving future is dropped.
+            self.tree = Tree::Dropped(OperateError::Panicked);
         }
         out
     }
@@ -282,7 +286,7 @@ impl<Q: ConnectionOperations> Future for ConnectionDriver<Q> {
     /// an entry, or once the future that drives it was dropped.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let this = self.get_mut();
-        let Some(driver) = &mut this.driver else {
+        let Tree::Running(driver) = &mut this.tree else {
             return Poll::Ready(());
         };
         match &mut this.outer {
@@ -309,7 +313,7 @@ impl<Q: ConnectionOperations> DrivenFromOutside for ConnectionDriver<Q> {
     fn driving_dropped(&mut self) {
         self.outer = None;
         self.close.clear_waker();
-        drop(self.driver.take());
+        self.tree = Tree::Dropped(OperateError::Ended);
     }
 }
 
@@ -323,6 +327,16 @@ impl<Q: ConnectionComposition> Drop for ConnectionDriver<Q> {
 /// Nothing of it is pinned structurally: the driver keeps its calls in
 /// boxes of their own.
 impl<Q: ConnectionComposition> Unpin for ConnectionDriver<Q> {}
+
+/// The driver of a connection's tree, or what an entry reports once the
+/// tree was dropped (`Tree`).
+enum Tree<Q: ConnectionComposition> {
+    /// The driver runs the tree.
+    Running(Driver<Q>),
+    /// The tree was dropped: `Panicked` by an entry after a panic, until
+    /// the driving future is dropped; `Ended` from then on.
+    Dropped(OperateError),
+}
 
 /// Wakes the future that drives the connection when dropped armed: an
 /// operation unwound through the driver, and that future's next poll ends

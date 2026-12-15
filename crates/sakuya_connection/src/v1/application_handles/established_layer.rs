@@ -34,21 +34,13 @@ use sakuya_stream_v1::{
 };
 use snafu::Snafu;
 
-use nitori_driver::{
-    driver::{Lend, Lent},
-    need::Need,
-    nitori_hetero::list_pat,
-    structure::KeyAddress,
-};
-
 use super::{
-    connection::{ConnectionAccess, HandleStateNeeds, LayerId, poll_kept},
+    connection::{ConnectionAccess, LayerId, poll_kept},
     stream::{StreamReader, StreamWriter},
 };
 use crate::{
     connection_driver::ConnectionDriver,
     error::ConnectionErrorsOf,
-    kind,
     share::LogicalPathKeys,
     shared::SharedConnection,
     start::PartStarts,
@@ -100,13 +92,6 @@ impl<S> SharedEstablishedLayer<S> {
     pub fn id(&self) -> LayerId {
         self.id
     }
-
-    /// The connection the layer is of, in its wrapper: a part's capability
-    /// borrows it for the connection node once the layer is gone.
-    #[doc(hidden)]
-    pub fn connection(&self) -> &S {
-        &self.connection
-    }
 }
 
 /// It shows which layer it is, not the connection.
@@ -134,20 +119,6 @@ where
             })
         })
     }
-
-    /// Lend the needs `N` of the layer to `op` once, while it is this
-    /// handle's: the connection is borrowed for it, and has the layer's
-    /// node. Otherwise how the layer ended.
-    #[doc(hidden)]
-    pub fn with_layer_needs<N: Need, R>(
-        &self,
-        op: impl for<'a> FnOnce(Lent<'a, Q, kind::Established<T, L>, N>) -> R,
-    ) -> Result<R, LayerEnd<CloseCauseOf<T, L>>>
-    where
-        Q: Lend<kind::Established<T, L>, N>,
-    {
-        self.layer.with_layer_needs::<T, L, Q, N, R>(op)
-    }
 }
 
 impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
@@ -155,60 +126,6 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
     /// its wrapper and the layer's identity.
     pub fn reach(&self) -> &SharedEstablishedLayer<S> {
         &self.layer
-    }
-}
-
-impl<S> SharedEstablishedLayer<S> {
-    /// Lend the needs `N` of the layer to `op` once, while it is the
-    /// connection's: the connection is borrowed for it, and has the
-    /// layer's node. Otherwise how the layer ended, read at the connection
-    /// node, or outside the tree once it ended.
-    #[doc(hidden)]
-    pub fn with_layer_needs<T, L, Q, N: Need, R>(
-        &self,
-        op: impl for<'a> FnOnce(Lent<'a, Q, kind::Established<T, L>, N>) -> R,
-    ) -> Result<R, LayerEnd<CloseCauseOf<T, L>>>
-    where
-        T: Choices,
-        L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
-        S: SharedConnection<Driver = ConnectionDriver<Q>>,
-        Q: ConnectionAccess<T, L> + Lend<kind::Established<T, L>, N>,
-    {
-        let id = self.id;
-        self.connection.with(|driver| {
-            let root = KeyAddress::here();
-            // The layer's identity is read first, at the connection node:
-            // both loans run in the same borrow of the connection.
-            let current = driver.lend::<_, HandleStateNeeds<T, L>, _>(&root, |list_pat![state]| {
-                if state.is_current(id) {
-                    None
-                } else {
-                    Some(state.kept().layer_end(id).unwrap_or_else(unknown_end))
-                }
-            });
-            let ended = |driver: &ConnectionDriver<Q>| {
-                driver
-                    .remains()
-                    .read(|kept| kept.layer_end(id))
-                    .flatten()
-                    .unwrap_or_else(unknown_end)
-            };
-            match current {
-                Ok(Some(None)) => {}
-                Ok(Some(Some(end))) => return Err(end),
-                Ok(None) | Err(_) => return Err(ended(driver)),
-            }
-            let layer = KeyAddress::<kind::Connection<T, L>, kind::Connection<T, L>>::child::<
-                kind::Established<T, L>,
-                _,
-            >(());
-            match driver.lend::<_, N, _>(&layer, op) {
-                Ok(Some(done)) => Ok(done),
-                // The layer is missing or the tree has ended. A panic in
-                // `op` unwinds out of this call.
-                Ok(None) | Err(_) => Err(ended(driver)),
-            }
-        })
     }
 }
 
