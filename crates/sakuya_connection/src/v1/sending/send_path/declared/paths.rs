@@ -5,11 +5,12 @@
 //! that path's columns. A datagram's plan borrows the filled link path's
 //! planner while the writers borrow the other columns, so the loan splits
 //! the collection once: the filled path's columns as they are, and the
-//! other paths linked on the stack of the split, without allocating.
+//! other paths without allocating: the logical paths where the view left
+//! them, the send sides linked on the stack of the split.
 
 use alloc::vec::Vec;
 use nitori_driver::{
-    need::{ComponentWaker, KeyedView},
+    need::{ComponentWaker, KeyedView, OwnSplit},
     nitori_hetero::{List, list_pat},
 };
 
@@ -159,20 +160,24 @@ where
 /// `link` of the logical path `path`, and the other paths. `None` once the
 /// path's send side has ended.
 ///
-/// The other paths are linked on the stack, one level of recursion per
-/// path ([`split_sides`], [`split_logical`]), and so is each walk over
-/// them; the recursion depth grows linearly with the number of paths. Each
-/// datagram's walk over the other paths ([`OtherPaths::each_other`]) looks
-/// every send side up among the logical paths, at a cost quadratic in the
-/// number of paths. Path budgets of a few paths keep both small; a large
-/// budget that the peer fills risks the stack of the sending task. A
-/// structure without recursion is left to a later batch.
+/// The other logical paths stay in the view they were split from
+/// ([`KeyedView::split_own`]), which nothing is allocated for. The other
+/// send sides are linked on the stack, one level of recursion per path
+/// ([`split_sides`]), and so is each walk over them: a send side is of a
+/// kind beside the logical path's, so the view cannot cut it by the own
+/// branch. The recursion depth grows linearly with the number of paths.
+/// Each datagram's walk over the other paths ([`OtherPaths::each_other`])
+/// looks every send side up among the logical paths, at a cost quadratic
+/// in the number of paths. Path budgets of a few paths keep both small; a
+/// large budget that the peer fills risks the stack of the sending task.
+/// A structure without recursion for the send sides is left to a later
+/// batch.
 pub(super) fn split_paths<'s, 't, T, P, R>(
     logical: &'s mut FillLogicalPaths<'t, T, P>,
     sides: &'s mut FillSendSides<'t, T, P>,
     path: &PathKey<P>,
     link: &LinkIdOf<T>,
-    run: impl for<'c> FnOnce(OwnPath<'s, T, P>, OtherPaths<'c, T, P>) -> R,
+    run: impl for<'o, 'c> FnOnce(OwnPath<'o, T, P>, OtherPaths<'c, T, P>) -> R,
 ) -> Option<R>
 where
     T: Choices,
@@ -181,57 +186,57 @@ where
 {
     split_sides(sides.iter_mut(), path, None, None, move |ids, sides| {
         let ids = ids?;
-        Some(split_logical(
-            logical.iter_mut(),
-            path,
-            None,
-            None,
-            move |member, logical| {
-                // The loan is lent from the link path, below its logical path.
-                let list_pat![
-                    local_ids,
-                    journals,
-                    obligations,
-                    key_phase,
-                    ack_waker,
-                    links
-                ] = member.expect("the filled link path's logical path is among the paths");
-                let list_pat![
-                    planner,
-                    role,
-                    response,
-                    probe_pings,
-                    pmtu_probe,
-                    validation,
-                    close,
-                    registrar,
-                    _
-                ] = links
-                    .get_mut(link)
-                    .expect("the filled link path is among its logical path's");
-                run(
-                    OwnPath {
-                        planner,
-                        role,
-                        response,
-                        probe_pings,
-                        pmtu_probe,
-                        validation,
-                        close,
-                        registrar,
-                        local_ids,
-                        journals,
-                        obligations,
-                        key_phase,
-                        ack_waker: *ack_waker,
-                        ids,
-                    },
-                    OtherPaths::new(
-                        logical.map(|logical| logical as &mut dyn OtherLogicalPaths<T, P>),
-                        sides.map(|sides| sides as &mut dyn OtherSendSides<T, P>),
-                    ),
-                )
+        let OwnSplit {
+            mut own,
+            mut others,
+        } = logical.split_own();
+        // The loan is lent from the link path, below its logical path.
+        let (_, member) = own
+            .iter_mut()
+            .next()
+            .expect("the filled link path's logical path is among the paths");
+        let list_pat![
+            local_ids,
+            journals,
+            obligations,
+            key_phase,
+            ack_waker,
+            links
+        ] = member;
+        let list_pat![
+            planner,
+            role,
+            response,
+            probe_pings,
+            pmtu_probe,
+            validation,
+            close,
+            registrar,
+            _
+        ] = links
+            .get_mut(link)
+            .expect("the filled link path is among its logical path's");
+        Some(run(
+            OwnPath {
+                planner,
+                role,
+                response,
+                probe_pings,
+                pmtu_probe,
+                validation,
+                close,
+                registrar,
+                local_ids,
+                journals,
+                obligations,
+                key_phase,
+                ack_waker: *ack_waker,
+                ids,
             },
+            OtherPaths::new(
+                Some(&mut others as &mut dyn OtherLogicalPaths<T, P>),
+                sides.map(|sides| sides as &mut dyn OtherSendSides<T, P>),
+            ),
         ))
     })
 }
@@ -249,9 +254,6 @@ type LinkedSide<'n, 't, T, P> = Linked<
     &'t mut PathDestinationConnectionIdsOf<T>,
     dyn OtherSendSides<T, P> + 'n,
 >;
-
-type LinkedLogical<'n, 't, T, P> =
-    Linked<'n, PathKey<P>, FillLogicalPath<'t, T, P>, dyn OtherLogicalPaths<T, P> + 'n>;
 
 /// Links every send side but `own`'s, and runs `run` with `own`'s and the
 /// others.
@@ -288,41 +290,6 @@ where
                 next: linked,
             };
             split_sides(rest, own, found, Some(&mut node), run)
-        }
-    }
-}
-
-/// Links every logical path but `own`'s, and runs `run` with `own`'s and
-/// the others.
-fn split_logical<'s, 'n, 't, T, P, I, F, R>(
-    mut rest: I,
-    own: &PathKey<P>,
-    found: Option<&'s mut FillLogicalPath<'t, T, P>>,
-    linked: Option<&'n mut (dyn OtherLogicalPaths<T, P> + 'n)>,
-    run: F,
-) -> R
-where
-    T: Choices,
-    P: LogicalPathKeys,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    I: Iterator<Item = (&'s PathKey<P>, &'s mut FillLogicalPath<'t, T, P>)>,
-    F: for<'c> FnOnce(
-        Option<&'s mut FillLogicalPath<'t, T, P>>,
-        Option<&'c mut (dyn OtherLogicalPaths<T, P> + 'c)>,
-    ) -> R,
-    't: 's,
-    's: 'n,
-{
-    match rest.next() {
-        None => run(found, linked),
-        Some((key, member)) if key == own => split_logical(rest, own, Some(member), linked, run),
-        Some((key, value)) => {
-            let mut node: LinkedLogical<'_, 't, T, P> = Linked {
-                key,
-                value,
-                next: linked,
-            };
-            split_logical(rest, own, found, Some(&mut node), run)
         }
     }
 }
@@ -416,7 +383,8 @@ where
     }
 }
 
-impl<T: Choices, P: LogicalPathKeys> OtherLogicalPaths<T, P> for LinkedLogical<'_, '_, T, P>
+impl<T: Choices, P: LogicalPathKeys> OtherLogicalPaths<T, P>
+    for KeyedView<'_, PathKey<P>, FillLogicalPath<'_, T, P>>
 where
     SendTypes<T, P>: HostSendStrategyTypes,
 {
@@ -424,10 +392,7 @@ where
     where
         P: LogicalPathKeys,
     {
-        if self.key == path {
-            return Some(logical_columns(self.value));
-        }
-        self.next.as_deref_mut()?.find(path)
+        self.get_mut(path).map(logical_columns)
     }
 
     fn find_two(
@@ -438,14 +403,13 @@ where
     where
         P: LogicalPathKeys,
     {
-        let mut found = match self.next.as_deref_mut() {
-            Some(next) => next.find_two(first, second),
-            None => [None, None],
-        };
-        if self.key == first {
-            found[0] = Some(logical_columns(self.value));
-        } else if self.key == second {
-            found[1] = Some(logical_columns(self.value));
+        let mut found = [None, None];
+        for (key, member) in self.iter_mut() {
+            if key == first {
+                found[0] = Some(logical_columns(member));
+            } else if key == second {
+                found[1] = Some(logical_columns(member));
+            }
         }
         found
     }
@@ -454,17 +418,15 @@ where
     where
         P: LogicalPathKeys,
     {
-        self.key == path || self.next.as_deref().is_some_and(|next| next.contains(path))
+        self.get(path).is_some()
     }
 
     fn each(&self, read: &mut dyn FnMut(&PathKey<P>, LogicalPathReading<'_, T>))
     where
         P: LogicalPathKeys,
     {
-        // The nodes link back to front: the earlier members come first.
-        if let Some(next) = self.next.as_deref() {
-            next.each(read);
+        for (key, member) in self.iter() {
+            read(key, logical_reading(member));
         }
-        read(self.key, logical_reading(self.value));
     }
 }

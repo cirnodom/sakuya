@@ -345,7 +345,8 @@ pub trait OtherSendSides<T: Choices, P> {
 /// The columns of the paths other than the filled one, found by key.
 ///
 /// The fill loan splits its paths once: the filled path's columns go to
-/// the writers as they are, and the others stay linked on the stack. The
+/// the writers as they are, and the others stay where the split left them
+/// (the send sides linked on the stack). The
 /// trait objects erase the lifetime of the loan's views, which a reborrow
 /// cannot shorten, so the writer loans keep a single lifetime. Finding a
 /// path walks the others in tree order.
