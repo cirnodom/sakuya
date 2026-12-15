@@ -1,7 +1,7 @@
 //! How the layer's entry finds what the queues of the layers that ended
 //! left ([`DatagramQueuesRemains`]): at the connection node while the tree
-//! runs, and in the part's slot outside it once it ended
-//! ([`RetainedDatagramRemains`]), where it is kept as the same type.
+//! runs, and in the part's cell outside it once it ended, where it is kept
+//! as the same type, the DATAGRAM part's record ([`RemainsOfPart`]).
 
 use nitori_driver::{
     call::RootOf,
@@ -11,34 +11,18 @@ use nitori_driver::{
     structure::KeyAddress,
 };
 use sakuya_connection::{
-    connection_driver::{
-        ConnectionComposition, ConnectionDriver, FindPartKept, PartKeeps, part_kept,
-    },
-    v1::{
-        Choices,
-        application_handles::{
-            connection::LayerId,
-            entry::{KeptOutside, LayerRemains},
-        },
+    connection_driver::{ConnectionComposition, ConnectionDriver},
+    v1::application_handles::{
+        connection::LayerId,
+        entry::{KeptOutside, LayerRemains, RemainsOfPart},
     },
 };
 
-use super::{DatagramChoices, DatagramQueuesRemains, DatagramSide, Part, RetainedDatagramRemains};
+use super::{DatagramQueuesRemains, Part};
 
-/// Kept outside the tree in the DATAGRAM part's slot.
-impl<T, P, X> KeptOutside<T, P> for DatagramQueuesRemains<X>
-where
-    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    P: FindPartKept<Part, T, P>,
-    Part: PartKeeps<T, P, Kept = RetainedDatagramRemains<X>>,
-    X: 'static,
-{
-    fn lend_kept<Q, R>(driver: &ConnectionDriver<Q>, op: impl FnOnce(Option<&mut Self>) -> R) -> R
-    where
-        Q: ConnectionComposition<Choices = T, Protocol = P>,
-    {
-        part_kept::<Part, T, P>(driver.parts_kept()).lend(op)
-    }
+/// Kept outside the tree in the DATAGRAM part's cell.
+impl<X> RemainsOfPart for DatagramQueuesRemains<X> {
+    type Part = Part;
 }
 
 /// Kept by layer: a component of the connection node while the tree runs.

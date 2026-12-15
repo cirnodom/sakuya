@@ -1,18 +1,24 @@
-//! The handle state follows the connection driver's close record.
+//! The handle state follows the connection driver's close record, and
+//! what version 1 keeps of it outside the connection's tree.
 
+use alloc::vec::Vec;
 use core::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 
 use nitori_driver::{
+    call::Composition,
     component::{ArgsOf, Build, Component, EndCause, PartList},
+    driver::{Driver, Lend},
     id::Numbered,
     need::{Mut, Pos, Ref, View},
     react::Reaction,
+    structure::KeyAddress,
 };
 use nitori_hetero::list::List0;
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
 
 use crate::{
+    connection_driver::{PartKeeps, RetainPart, Retained},
     error::ConnectionErrorsOf,
     kind,
     part::DriverPart,
@@ -27,8 +33,8 @@ use crate::{
 };
 
 use super::{
-    ConnectionHandleRemains, ConnectionHandleState, ConnectionHandleStateOf, HandshakeFactsOf,
-    LayerId, LayerSelectionOf, wake_all,
+    ConnectionHandleRemains, ConnectionHandleRemainsOf, ConnectionHandleState,
+    ConnectionHandleStateOf, HandshakeFactsOf, LayerId, LayerSelectionOf, wake_all,
 };
 
 mod number {
@@ -36,20 +42,22 @@ mod number {
     pub struct ConnectionHandleState;
 }
 
-/// The close reason and layer ends as they are recorded, and the handle
-/// records transferred out of the driver after the root ends.
+/// What version 1 keeps outside the connection's tree (`RetainedHandleState`):
+/// the cell its handle's records go into as the tree ends
+/// ([`ConnectionHandleRemains`]), and, for the components of a layer
+/// dropped with the tree after a panic, the first close reason and the
+/// layer ends as they are recorded. A clone is the same.
 pub struct RetainedHandleState<C, F, A> {
     first_close: Arc<RetainedCloseReason<C>>,
-    records: Arc<Mutex<RetainedRecords<C, F, A>>>,
+    layer_ends: Arc<Mutex<LayerEnds<C>>>,
+    records: Retained<ConnectionHandleRemains<C, F, A>>,
 }
 
-struct RetainedRecords<C, F, A> {
-    layer_ends: Vec<(LayerId, LayerEnd<C>)>,
-    remains: Option<ConnectionHandleRemains<C, F, A>>,
-}
+/// The ends of the layers whose handles were given, as they are recorded.
+type LayerEnds<C> = Vec<(LayerId, LayerEnd<C>)>;
 
-/// The records of the choices `T` and the list of parts `L` kept after the
-/// root ends.
+/// What version 1 of the choices `T` and the list of parts `L` keeps
+/// outside the tree.
 pub type RetainedHandleStateOf<T, L> =
     RetainedHandleState<CloseCauseOf<T, L>, HandshakeFactsOf<T>, LayerSelectionOf<T>>;
 
@@ -57,10 +65,8 @@ impl<C, F, A> RetainedHandleState<C, F, A> {
     fn new() -> Self {
         Self {
             first_close: Arc::new(RetainedCloseReason::new()),
-            records: Arc::new(Mutex::new(RetainedRecords {
-                layer_ends: Vec::new(),
-                remains: None,
-            })),
+            layer_ends: Arc::new(Mutex::new(Vec::new())),
+            records: Retained::new(),
         }
     }
 
@@ -69,10 +75,9 @@ impl<C, F, A> RetainedHandleState<C, F, A> {
     }
 
     pub(super) fn keep_layer_end(&self, id: LayerId, end: LayerEnd<C>) {
-        self.records
+        self.layer_ends
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .layer_ends
             .push((id, end));
     }
 
@@ -81,10 +86,9 @@ impl<C, F, A> RetainedHandleState<C, F, A> {
     #[doc(hidden)]
     pub fn layer_end_after_panic(&self, id: Option<LayerId>) -> LayerEnd<C> {
         let end = id.and_then(|id| {
-            self.records
+            self.layer_ends
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .layer_ends
                 .iter()
                 .find(|(layer, _)| *layer == id)
                 .map(|(_, end)| end.clone())
@@ -98,73 +102,12 @@ impl<C, F, A> RetainedHandleState<C, F, A> {
         })
     }
 
-    fn store(&self, remains: ConnectionHandleRemains<C, F, A>) {
-        self.records
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remains = Some(remains);
-    }
-
-    /// Run `read` on the records kept, once they were: `None` before the
-    /// tree ended.
-    pub(crate) fn read<R>(
-        &self,
-        read: impl FnOnce(&ConnectionHandleRemains<C, F, A>) -> R,
-    ) -> Option<R> {
-        self.records
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remains
-            .as_ref()
-            .map(read)
-    }
-
-    /// Run `op` on the records kept, `None` before the tree ended.
-    pub(crate) fn lend<R>(
-        &self,
-        op: impl FnOnce(Option<&mut ConnectionHandleRemains<C, F, A>>) -> R,
-    ) -> R {
-        op(self
-            .records
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remains
-            .as_mut())
-    }
-
-    /// The reason the connection closed for, read once the tree ended:
-    /// from the records kept, or, should they be missing, the first reason
-    /// recorded, `Aborted(Panicked)` if none was.
-    pub(crate) fn reason_once_ended(&self) -> CloseReason<C> {
-        if let Some(Some(reason)) = self.read(ConnectionHandleRemains::closed) {
-            return reason;
-        }
-        // invariant: before any entry finds the tree ended, its root's end
-        // hook, or the state's drop with the tree, kept the records, and
-        // what they keep has its reason
-        debug_assert!(false, "the connection ended without its reason kept");
-        self.first_close
-            .reason()
-            .unwrap_or(CloseReason::Aborted(AbortCause::Panicked))
-    }
-
-    /// How the layer `id` ended, read once the tree ended: from the
-    /// records kept, or, should they be missing, as after a panic.
-    pub(crate) fn layer_end_once_ended(&self, id: LayerId) -> LayerEnd<C> {
-        match self.read(|kept| kept.layer_end(id)) {
-            Some(end) => end.unwrap_or_else(unknown_end),
-            None => {
-                // invariant: as for `reason_once_ended`
-                debug_assert!(false, "the connection ended without its records kept");
-                self.layer_end_after_panic(Some(id))
-            }
-        }
-    }
-
-    /// Read the first close reason after the root's end hooks have finished.
+    /// Read the first close reason once the root's end hooks have finished,
+    /// or the state was dropped with the tree.
     #[doc(hidden)]
     pub fn closed(&self) -> Option<CloseReason<C>> {
-        self.read(ConnectionHandleRemains::closed).flatten()
+        self.records
+            .lend(|kept| kept.and_then(|kept| kept.closed()))
     }
 }
 
@@ -172,8 +115,104 @@ impl<C, F, A> Clone for RetainedHandleState<C, F, A> {
     fn clone(&self) -> Self {
         Self {
             first_close: Arc::clone(&self.first_close),
-            records: Arc::clone(&self.records),
+            layer_ends: Arc::clone(&self.layer_ends),
+            records: self.records.clone(),
         }
+    }
+}
+
+impl<C, F, A> ConnectionHandleRemains<C, F, A> {
+    /// The reason the connection closed for, read once the tree ended in
+    /// what version 1 kept outside it, `kept`: should it be missing,
+    /// `Aborted(Panicked)`.
+    pub(crate) fn reason_once_ended(kept: Option<&Self>) -> CloseReason<C> {
+        if let Some(reason) = kept.and_then(Self::closed) {
+            return reason;
+        }
+        // invariant: before any entry finds the tree ended, its root's end
+        // hook, or the state's drop with the tree, kept the records, and
+        // what they keep has its reason
+        debug_assert!(false, "the connection ended without its reason kept");
+        CloseReason::Aborted(AbortCause::Panicked)
+    }
+
+    /// How the layer `id` ended, read once the tree ended in what version
+    /// 1 kept outside it, `kept`: should it be missing, as the connection
+    /// closed for `Aborted(Panicked)`.
+    pub(crate) fn layer_end_once_ended(kept: Option<&Self>, id: LayerId) -> LayerEnd<C> {
+        match kept {
+            Some(kept) => kept.layer_end(id).unwrap_or_else(unknown_end),
+            None => {
+                // invariant: as for `reason_once_ended`
+                debug_assert!(false, "the connection ended without its records kept");
+                LayerEnd::ConnectionClosed(CloseReason::Aborted(AbortCause::Panicked))
+            }
+        }
+    }
+}
+
+/// Version 1 keeps its connection handle's records outside the tree, as
+/// the connection's base part.
+impl<T, P> PartKeeps<T, P> for Part
+where
+    T: Choices,
+    P: ConnectionErrorsOf + 'static,
+{
+    type Remains = ConnectionHandleRemainsOf<T, P>;
+}
+
+/// The cell is taken from the connection handle's state
+/// ([`retain_handle_records`]).
+impl<T, P, Q> RetainPart<T, P, Q> for Part
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    Q: Composition<Root = kind::Connection<T, P>>
+        + Lend<kind::Connection<T, P>, RetainHandleNeeds<T, P>>,
+{
+    fn retain(driver: &mut Driver<Q>) -> Retained<ConnectionHandleRemainsOf<T, P>> {
+        retain_handle_records(driver)
+    }
+}
+
+/// What the connection's base part borrows of the connection node as the
+/// connection's driver is made ([`retain_handle_records`]): the
+/// connection handle's state and the close record.
+#[doc(hidden)]
+pub type RetainHandleNeeds<T, P> = ::nitori_driver::nitori_hetero::List![
+    Mut<ConnectionHandleStateOf<T, P>>,
+    Mut<CloseReasonRecord<CloseCauseOf<T, P>>>,
+];
+
+/// The cell of the connection handle's records, taken from the fresh
+/// `driver` by the connection's base part, which keeps them
+/// ([`RetainPart`]): the state fills it as the tree ends, or as it is
+/// dropped after a panic, and the close record shares its first reason
+/// with what the state keeps as the reason is written.
+#[doc(hidden)]
+pub fn retain_handle_records<T, P, Q>(
+    driver: &mut Driver<Q>,
+) -> Retained<ConnectionHandleRemainsOf<T, P>>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    Q: Composition<Root = kind::Connection<T, P>>
+        + Lend<kind::Connection<T, P>, RetainHandleNeeds<T, P>>,
+{
+    let lent = driver.lend::<_, RetainHandleNeeds<T, P>, _>(
+        &KeyAddress::here(),
+        |::nitori_driver::nitori_hetero::list_pat![state, record]| {
+            let kept = state.retain_after_end();
+            record.retain_reason(kept.close_record_slot());
+            kept.records
+        },
+    );
+    match lent {
+        Ok(Some(records)) => records,
+        // A panic in `Driver::new` unwinds out of it, and no reaction
+        // to the root's start ends a connection: a fresh driver has
+        // its root.
+        Ok(None) | Err(_) => unreachable!("a fresh connection driver has its root"),
     }
 }
 
@@ -206,7 +245,7 @@ impl<C, F, X, A> Drop for ConnectionHandleState<C, F, X, A> {
                     .unwrap_or(CloseReason::Aborted(AbortCause::Panicked)),
             );
             self.exporter = None;
-            keeps.store(self.take_remains());
+            keeps.records.keep(self.take_remains());
         }
         wake_all(&mut self.wakers);
     }
@@ -264,7 +303,7 @@ where
                 state.kept.closed = reason;
             }
             state.exporter = None;
-            keeps.store(state.take_remains());
+            keeps.records.keep(state.take_remains());
             wake_all(&mut state.wakers);
         } else if let Some(reason) = reason {
             state.connection_closed(reason);
@@ -303,7 +342,7 @@ pub(crate) fn note_close_reason<T: Choices, P: ConnectionErrorsOf + 'static>(
     reason: &CloseReason<CloseCauseOf<T, P>>,
 ) {
     // A raw nitori driver can retain the handle's state without
-    // binding the close record to its slot in ConnectionDriver::new.
+    // binding the close record to it (`retain_handle_records`).
     if let Some(kept) = &state.kept_on_end {
         kept.first_close.keep(reason);
     }

@@ -2,8 +2,9 @@
 //! connection ID, making the issuer of the later ones and making the
 //! connection.
 
+use sakuya_connection::v1::application_handles::connection::ConnectionHandleRemainsOf;
 use sakuya_connection::{
-    connection_driver::{ConnectionDriver, NativeComposition, PartsKeep},
+    connection_driver::{BasePartRetained, ConnectionDriver, NativeComposition},
     connection_id::local::ConnectionIdGenerationError,
     error::ConnectionErrorsOf,
     protocol::{ProtocolList, VersionOf},
@@ -174,7 +175,11 @@ where
     ConnectionPartsOf<EL>: ProtocolList
         + ConnectionErrorsOf
         + PartStarts<T, ConnectionPartsOf<EL>>
-        + PartsKeep<T, ConnectionPartsOf<EL>>,
+        + BasePartRetained<
+            T,
+            ConnectionPartsOf<EL>,
+            Remains = ConnectionHandleRemainsOf<T, ConnectionPartsOf<EL>>,
+        >,
     VersionOf<ConnectionPartsOf<EL>>: VersionProtection<T::Crypto>,
     C: NativeComposition<T, ConnectionPartsOf<EL>>,
 {

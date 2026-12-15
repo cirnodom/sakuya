@@ -59,6 +59,16 @@ fn assert_layer_closed(layer: &LayerHandle, code: u32) {
     ));
 }
 
+/// What version 1 keeps outside the tree, taken from the connection
+/// handle's state while the tree runs: read where no entry reads, while
+/// the driver is borrowed or after it was dropped.
+fn retained(server: &mut Server) -> RetainedHandleStateOf<ServerChoices, Parts> {
+    server
+        .lend::<_, Mut<State>, _>(&root(), State::retain_after_end)
+        .expect("the driver is live")
+        .expect("the root exists")
+}
+
 fn link_path(link: TestLinkId) -> KeyAddress<Root, LinkPath<ServerChoices, Parts>> {
     LogicalPath::<ServerChoices, Parts>::below(
         SoleLogicalPath,
@@ -84,7 +94,7 @@ fn rebuilding_ends_the_old_layer_as_rejected_and_assigns_a_fresh_identity() {
         Poll::Ready(LayerEnd::ZeroRttRejected)
     ));
     let replacement_waiter = Outer::new();
-    let replacement = server.with(|server| {
+    let (replacement, retained) = server.with(|server| {
         let replacement = latest_layer(server).expect("the replacement was built");
         assert_ne!(replacement, id);
         // The handshake has already given its layer selection away. Wait on
@@ -104,7 +114,7 @@ fn rebuilding_ends_the_old_layer_as_rejected_and_assigns_a_fresh_identity() {
             .unwrap()
             .expect("the replacement exists");
         assert!(accept.is_pending());
-        replacement
+        (replacement, retained(server))
     });
 
     handle.close(common::AppClose(8));
@@ -123,10 +133,10 @@ fn rebuilding_ends_the_old_layer_as_rejected_and_assigns_a_fresh_identity() {
     common::end_link(&link);
     assert!(server.with(|server| outer.poll(server)).is_ready());
     // The replacement's handle was never given, so the handle's records
-    // have no end of it to lend; its end is in the slot the panic path
-    // keeps, read without entering the driver.
+    // have no end of it to lend; its end is in what the panic path keeps,
+    // taken from the state while the tree ran.
     assert!(matches!(
-        server.with(|server| server.remains().layer_end_after_panic(Some(replacement))),
+        retained.layer_end_after_panic(Some(replacement)),
         LayerEnd::ConnectionClosed(reason) if is_application(&reason, 8)
     ));
     assert!(matches!(
@@ -199,7 +209,7 @@ fn dropping_the_driving_future_ends_the_layer_and_keeps_the_drop_reason() {
     let mut driving = SharedConnectionDriver::new(Rc::clone(&server));
     assert!(outer.poll(&mut driving).is_pending());
     let observed = Arc::new(ObserveLayerEnd {
-        retained: server.with(|server| server.remains().clone()),
+        retained: server.with(retained),
         id: live_layer.reach().id(),
         observed: Mutex::new(Vec::new()),
     });
@@ -268,6 +278,7 @@ fn a_panic_in_the_poll_is_kept_if_the_host_catches_it_then_drops_the_driver() {
     let waiter = Outer::new();
     let mut ended = pin!(live_layer.ended());
     assert!(waiter.poll(&mut ended).is_pending());
+    let retained = server.with(retained);
 
     events::on_close(Role::Server, || panic_any(InjectedPanic));
     common::end_link(&link);
@@ -275,7 +286,7 @@ fn a_panic_in_the_poll_is_kept_if_the_host_catches_it_then_drops_the_driver() {
         .expect_err("the close observer unwinds through the poll");
     assert!(panic.is::<InjectedPanic>());
     // Read without entering the driver: an entry would drop the tree here.
-    assert!(server.with(|server| server.remains().closed().is_none()));
+    assert!(retained.closed().is_none());
 
     drop(driving);
 
@@ -291,7 +302,7 @@ fn dropping_during_an_unrelated_unwind_still_ends_the_driver_as_dropped() {
     let mut server = server();
     let outer = Outer::new();
     assert!(outer.poll(&mut server).is_pending());
-    let retained = server.remains().clone();
+    let retained = retained(&mut server);
 
     let panic = catch_unwind(AssertUnwindSafe(move || {
         let _server = server;
@@ -308,7 +319,7 @@ fn dropping_during_an_unrelated_unwind_still_ends_the_driver_as_dropped() {
 #[test]
 fn dropping_after_an_operation_panic_reports_panicked_without_a_close_reason() {
     let mut server = server();
-    let retained = server.remains().clone();
+    let retained = retained(&mut server);
     let panic = catch_unwind(AssertUnwindSafe(|| {
         let _ = server.operate(&root(), |_| panic_any(InjectedPanic));
     }))

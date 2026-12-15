@@ -34,6 +34,7 @@ use nitori_driver::{
     react::Reaction,
 };
 use sakuya_connection::{
+    connection_driver::Retained,
     error::ConnectionErrorsOf,
     kind,
     layer::EstablishedEnd,
@@ -66,9 +67,9 @@ use sakuya_wire_v1::{
 use super::{
     DatagramChoices, DatagramConnectionArgs, DatagramEvent, DatagramEventSink, DatagramIntent,
     DatagramLayerRemainsOf, DatagramQueues, DatagramQueuesConfig, DatagramQueuesConfigOf,
-    DatagramQueuesFacts, DatagramQueuesFamilyOf, DatagramQueuesOf, DatagramQueuesRemainsOf,
-    DatagramResumedParametersPolicyOf, DatagramSide, Lookup, MaxDatagramFrameSize,
-    RetainedDatagramRemains, Urgency,
+    DatagramQueuesFacts, DatagramQueuesFamilyOf, DatagramQueuesOf, DatagramQueuesRemains,
+    DatagramQueuesRemainsOf, DatagramResumedParametersPolicyOf, DatagramSide, Lookup,
+    MaxDatagramFrameSize, Urgency,
 };
 
 /// The contribution that locates the DATAGRAM parameter, intent and event.
@@ -88,7 +89,7 @@ impl<B: 'static> Contribute<DatagramQueueBinding> for DatagramQueueContribution<
 ///
 /// Dropped with the tree after a panic, where no end hook runs, the
 /// queues are told how their layer ended, and what they
-/// leave goes into the part's slot outside the tree: `R` is the
+/// leave goes into the part's cell outside the tree: `R` is the
 /// connection handle's records outside the tree, and `Y` what one layer's
 /// queues leave.
 pub struct DriverDatagramQueues<X, R, Y>(pub X, Option<QueuesAfterPanic<X, R, Y>>);
@@ -107,18 +108,18 @@ pub type DriverDatagramQueuesOf<T, P> = DriverDatagramQueues<
 struct QueuesAfterPanic<X, R, Y> {
     /// The connection handle's records outside the tree.
     handle: R,
-    /// The part's slot outside the tree.
-    remains: RetainedDatagramRemains<Y>,
+    /// The part's cell outside the tree.
+    remains: Retained<DatagramQueuesRemains<Y>>,
     /// The layer the queues are of.
     layer: LayerId,
-    /// Tells the queues their end and moves what they leave into the slot;
+    /// Tells the queues their end and moves what they leave into the cell;
     /// written where the queues' operations are known.
     notify: fn(&mut X, &Self),
 }
 
 /// Dropped without the end hook having run, which happens only after a
 /// panic through an entry of the driver: the queues are told the layer
-/// ended, and what they leave goes into the part's slot.
+/// ended, and what they leave goes into the part's cell.
 impl<X, R, Y> Drop for DriverDatagramQueues<X, R, Y> {
     fn drop(&mut self) {
         if let Some(after) = self.1.take() {
@@ -141,11 +142,11 @@ type ConfiguredQueues<T> = DatagramQueuesConfig<DatagramQueuesConfigOf<T>>;
 type Queues<T, P> = DatagramQueuesOf<T, P>;
 
 /// The queues are dropped with the tree after a panic: they are told the
-/// layer's end, and what they leave goes into the part's slot.
+/// layer's end, and what they leave goes into the part's cell.
 ///
 /// It does not panic, as it runs while the panic unwinds: the queues'
 /// `driver_panicked` and `remains` only mark and move, and the records and
-/// the slot take their locks whatever a holder that panicked left of them.
+/// the cell take their locks whatever a holder that panicked left of them.
 fn queues_panicked<T, P>(
     queues: &mut Queues<T, P>,
     after: &QueuesAfterPanic<Queues<T, P>, RetainedHandleStateOf<T, P>, DatagramLayerRemainsOf<T>>,
@@ -160,7 +161,10 @@ fn queues_panicked<T, P>(
     // Both the layer end and the first close reason are retained as they
     // are recorded, before the tree is dropped.
     queues.driver_panicked(after.handle.layer_end_after_panic(Some(after.layer)));
-    after.remains.append_layer(after.layer, queues.remains());
+    let remains = queues.remains();
+    after
+        .remains
+        .keep_with(|kept| kept.keep(after.layer, remains));
 }
 
 /// Save the ending layer's remaining datagrams after notifying send planners.
@@ -373,7 +377,7 @@ where
 
     /// The queues are built with what tells them their end if they are
     /// dropped with the tree after a panic: the connection handle's
-    /// records outside the tree, the part's slot, and the layer's
+    /// records outside the tree, the part's cell, and the layer's
     /// identity.
     fn build<I: Pos>(
         _: &mut (),

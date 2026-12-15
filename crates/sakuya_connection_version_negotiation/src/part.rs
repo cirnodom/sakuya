@@ -8,7 +8,7 @@ use nitori_bytes::SplitTo;
 use nitori_driver::{
     call::Composition,
     component::{ArgsOf, Build, Component, Part as DriverPart, PartList},
-    driver::Driver,
+    driver::{Driver, Lend},
     id::Numbered,
     need::{Pos, Ref, View},
     nitori_hetero::{
@@ -21,12 +21,12 @@ use nitori_driver::{
 };
 use nitori_io::error::IncompleteError;
 use sakuya_connection::{
-    connection_driver::{PartKeeps, RetainPart},
+    connection_driver::{PartKeeps, RetainPart, Retained},
     connection_id::Rfc9000ConnectionIdFrames,
     dispatch::FrameFieldsErrorPart,
     error::{
-        ConnectionErrorPart, ErrorPrependMode, ShiftErrorWithinSegment, SumErrorSlotShift,
-        TransportParameterValueErrorPart,
+        ConnectionErrorPart, ConnectionErrorsOf, ErrorPrependMode, ShiftErrorWithinSegment,
+        SumErrorSlotShift, TransportParameterValueErrorPart,
     },
     frame_source::{FrameSourceItemsOf, FrameSourcePart, PacketKind},
     kind,
@@ -36,10 +36,15 @@ use sakuya_connection::{
     },
     send_strategy::SendIntentPart,
     share::{LogicalPathKeys, SingleLogicalPath},
-    start::{ConnectionStartOf, FindPartStart, IntoDriverInputs, PartStart, part_start},
+    start::{
+        ConnectionStartOf, FindPartStart, IntoDriverInputs, PartStart, PartStarts, part_start,
+    },
     v1::{
         self, BaseConnectionStart, Choices, ConnectionArgs, ConnectionStart, DriverConnectionArgs,
         HasBaseStart,
+        application_handles::connection::{
+            ConnectionHandleRemainsOf, RetainHandleNeeds, retain_handle_records,
+        },
         common_choices::{ClientSideTypes, CommonSide, ServerSideTypes},
         component_events::CloseReasonWritten,
         error::{ConnectionError as V1ConnectionError, V1ConnectionErrorOf},
@@ -481,12 +486,26 @@ where
     type DriverArgs = DriverConnectionArgs<T, P>;
 }
 
-impl<T, P, VS> PartKeeps<T, P> for Part<VS> {
-    type Kept = ();
+/// The part stands in for version 1 as the connection's base part, and so
+/// keeps the connection handle's records outside the tree.
+impl<T, P, VS> PartKeeps<T, P> for Part<VS>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + 'static,
+{
+    type Remains = ConnectionHandleRemainsOf<T, P>;
 }
 
-impl<T, P, VS, Q: Composition> RetainPart<T, P, Q> for Part<VS> {
-    fn retain(_: &mut Driver<Q>) {}
+impl<T, P, VS, Q> RetainPart<T, P, Q> for Part<VS>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    Q: Composition<Root = kind::Connection<T, P>>
+        + Lend<kind::Connection<T, P>, RetainHandleNeeds<T, P>>,
+{
+    fn retain(driver: &mut Driver<Q>) -> Retained<ConnectionHandleRemainsOf<T, P>> {
+        retain_handle_records(driver)
+    }
 }
 
 impl<T, P, VS> HasBaseStart<T, P> for Part<VS>

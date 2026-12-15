@@ -13,7 +13,7 @@ use nitori_driver::{
     structure::KeyAddress,
 };
 use sakuya_connection::{
-    connection_driver::{PartKeeps, RetainPart},
+    connection_driver::{PartKeeps, RetainPart, Retained},
     dispatch::FrameReceivers,
     error::ConnectionErrorPosition,
     feedback::FrameFeedback,
@@ -42,10 +42,10 @@ where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
     DatagramLayerRemainsOf<T>: 'static,
 {
-    type Kept = RetainedDatagramRemainsOf<T>;
+    type Remains = DatagramQueuesRemainsOf<T>;
 }
 
-/// The slot is taken from what the connection node keeps, which fills it
+/// The cell is taken from what the connection node keeps, which fills it
 /// as the tree ends, or as it is dropped after a panic.
 impl<T, P, Q> RetainPart<T, P, Q> for Part
 where
@@ -55,14 +55,14 @@ where
         + Lend<kind::Connection<T, P>, KeptQueuesNeeds<T>>,
     DatagramLayerRemainsOf<T>: 'static,
 {
-    fn retain(driver: &mut Driver<Q>) -> RetainedDatagramRemainsOf<T> {
+    fn retain(driver: &mut Driver<Q>) -> Retained<DatagramQueuesRemainsOf<T>> {
         let lent = driver
             .lend::<_, KeptQueuesNeeds<T>, _>(&KeyAddress::here(), |list_pat![kept]| {
                 kept.retain_after_end()
             });
         match lent {
-            Ok(Some(slot)) => slot,
-            // invariant: the connection's driver takes the slots as it is
+            Ok(Some(cell)) => cell,
+            // invariant: the connection's driver takes the cells as it is
             // made, and a fresh driver has its root
             Ok(None) | Err(_) => unreachable!("a fresh connection driver has its root"),
         }
@@ -84,7 +84,7 @@ impl<C, R: Clone + 'static> LocalTransportParametersArgs<Part> for DatagramConne
 use super::{
     DatagramChoices, DatagramConnectionArgs, DatagramLayerRemainsOf, DatagramQueuesConfig,
     DatagramQueuesConfigOf, DatagramQueuesRemains, DatagramQueuesRemainsOf,
-    DatagramResumedParametersPolicyOf, DatagramSide, Part, RetainedDatagramRemainsOf,
+    DatagramResumedParametersPolicyOf, DatagramSide, Part,
     driver::{BuildDatagramQueues, DatagramQueueBinding, DatagramQueueContribution},
     shared::KeptQueuesNeeds,
 };
@@ -183,7 +183,7 @@ where
 }
 
 /// As the tree ends, what the queues of the layers that ended left goes
-/// into the part's slot, which the connection's driver holds
+/// into the part's cell, which the connection's driver holds
 /// (`DatagramQueuesRemains::tree_ended`); the layers end before it.
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Owner> Component<Owner, L, kind::Connection<T, P>> for DatagramQueuesRemainsOf<T>

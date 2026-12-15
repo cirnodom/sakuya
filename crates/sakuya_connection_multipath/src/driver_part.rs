@@ -32,7 +32,7 @@ use nitori_driver::{
 };
 use sakuya_connection::{
     clock::InstantOf,
-    connection_driver::{PartKeeps, RetainPart},
+    connection_driver::{PartKeeps, RetainPart, Retained},
     dispatch::FrameReceivers,
     feedback::FrameFeedback,
     frame_source::driver::FrameWriters,
@@ -59,11 +59,13 @@ use sakuya_connection::{
 use sakuya_wire_multipath::path_id::PathId;
 
 impl<T, P> PartKeeps<T, P> for Part {
-    type Kept = ();
+    type Remains = ();
 }
 
 impl<T, P, Q: Composition> RetainPart<T, P, Q> for Part {
-    fn retain(_: &mut Driver<Q>) {}
+    fn retain(_: &mut Driver<Q>) -> Retained<()> {
+        Retained::new()
+    }
 }
 
 impl LocalTransportParametersArgs<Part> for Option<PathBudget> {

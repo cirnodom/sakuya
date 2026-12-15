@@ -12,7 +12,7 @@ use nitori_driver::{
     need::{EmptyPos, Pos, View},
 };
 use sakuya_connection::{
-    connection_driver::{PartKeeps, RetainPart},
+    connection_driver::{PartKeeps, RetainPart, Retained},
     dispatch::FrameReceivers,
     kind,
     part::FirstParameterPosition,
@@ -42,11 +42,13 @@ pub use receiving::ReceiveResetStreamAt;
 
 /// The extension keeps nothing outside the connection's tree.
 impl<T, P> PartKeeps<T, P> for Part {
-    type Kept = ();
+    type Remains = ();
 }
 
 impl<T, P, Q: Composition> RetainPart<T, P, Q> for Part {
-    fn retain(_: &mut Driver<Q>) {}
+    fn retain(_: &mut Driver<Q>) -> Retained<()> {
+        Retained::new()
+    }
 }
 
 impl<R: Clone + 'static> LocalTransportParametersArgs<Part> for ResetStreamAtConnectionArgs<R> {

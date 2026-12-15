@@ -46,13 +46,17 @@ type Layer = Established<ClientChoices, ProtocolParts>;
 
 impl PartStart<ClientChoices, ProtocolParts> for watch::Part {}
 impl sakuya_connection::connection_driver::PartKeeps<ClientChoices, ProtocolParts> for watch::Part {
-    type Kept = ();
+    type Remains = ();
 }
 impl<Q: nitori_driver::call::Composition>
     sakuya_connection::connection_driver::RetainPart<ClientChoices, ProtocolParts, Q>
     for watch::Part
 {
-    fn retain(_: &mut nitori_driver::driver::Driver<Q>) {}
+    fn retain(
+        _: &mut nitori_driver::driver::Driver<Q>,
+    ) -> sakuya_connection::connection_driver::Retained<()> {
+        sakuya_connection::connection_driver::Retained::new()
+    }
 }
 
 type ParamIndex<P> = <ProtocolParts as TransportParameterPosition<v1::Part, P>>::Index;

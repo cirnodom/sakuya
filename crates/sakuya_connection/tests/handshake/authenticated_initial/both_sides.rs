@@ -51,21 +51,29 @@ type ServerLayer = Established<CapturedServer, P>;
 
 impl PartStart<CapturedClient, P> for watch::Part {}
 impl sakuya_connection::connection_driver::PartKeeps<CapturedClient, P> for watch::Part {
-    type Kept = ();
+    type Remains = ();
 }
 impl<Q: nitori_driver::call::Composition>
     sakuya_connection::connection_driver::RetainPart<CapturedClient, P, Q> for watch::Part
 {
-    fn retain(_: &mut nitori_driver::driver::Driver<Q>) {}
+    fn retain(
+        _: &mut nitori_driver::driver::Driver<Q>,
+    ) -> sakuya_connection::connection_driver::Retained<()> {
+        sakuya_connection::connection_driver::Retained::new()
+    }
 }
 impl PartStart<CapturedServer, P> for watch::Part {}
 impl sakuya_connection::connection_driver::PartKeeps<CapturedServer, P> for watch::Part {
-    type Kept = ();
+    type Remains = ();
 }
 impl<Q: nitori_driver::call::Composition>
     sakuya_connection::connection_driver::RetainPart<CapturedServer, P, Q> for watch::Part
 {
-    fn retain(_: &mut nitori_driver::driver::Driver<Q>) {}
+    fn retain(
+        _: &mut nitori_driver::driver::Driver<Q>,
+    ) -> sakuya_connection::connection_driver::Retained<()> {
+        sakuya_connection::connection_driver::Retained::new()
+    }
 }
 type ParamIndex<Param> = <P as TransportParameterPosition<v1::Part, Param>>::Index;
 type MaxUdp = ParamIndex<MaxUdpPayloadSize>;

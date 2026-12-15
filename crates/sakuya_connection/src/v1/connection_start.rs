@@ -3,14 +3,12 @@
 use core::num::NonZeroUsize;
 
 use kasen_handshake::server::engine::FirstClientHello;
-use nitori_driver::{call::Composition, driver::Driver};
 use nitori_hetero::list::{At, FullList, NonEmpty};
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_wire::parts::for_list_shapes;
 use sakuya_wire_v1::header::V1;
 
 use crate::{
-    connection_driver::{PartKeeps, RetainPart},
     protocol::{InitialKeysOf, Protocol, ProtocolList, ProtocolOf, VersionOf},
     share::LogicalPathKeys,
     start::{IntoDriverInputs, PartStart, PartStarts},
@@ -44,16 +42,6 @@ impl<T: Choices, P: LogicalPathKeys> PartStart<T, P> for Part {
     type Input = ConnectionArgs<T, P>;
     type Start = ConnectionStart<T>;
     type DriverArgs = DriverConnectionArgs<T, P>;
-}
-
-/// Version 1 keeps nothing outside the tree of its own: the connection's
-/// driver holds the connection handle's records itself.
-impl<T, P> PartKeeps<T, P> for Part {
-    type Kept = ();
-}
-
-impl<T, P, Q: Composition> RetainPart<T, P, Q> for Part {
-    fn retain(_: &mut Driver<Q>) {}
 }
 
 /// The version 1 construction arguments that the driver keeps.

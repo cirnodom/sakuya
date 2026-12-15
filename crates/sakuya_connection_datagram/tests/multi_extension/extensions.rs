@@ -22,7 +22,7 @@ use nitori_driver::{
 };
 use sakuya_connection::{
     clock::InstantOf,
-    connection_driver::{PartKeeps, RetainPart},
+    connection_driver::{PartKeeps, RetainPart, Retained},
     dispatch::{DispatchFacts, FrameFieldsErrorPart, FrameReceivers},
     error::{ConnectionErrorOf, ConnectionErrorPart, ConnectionErrorsOf},
     feedback::{
@@ -98,11 +98,13 @@ pub mod empty {
     }
 
     impl<T, P> PartKeeps<T, P> for Part {
-        type Kept = ();
+        type Remains = ();
     }
 
     impl<T, P, Q: Composition> RetainPart<T, P, Q> for Part {
-        fn retain(_: &mut Driver<Q>) {}
+        fn retain(_: &mut Driver<Q>) -> Retained<()> {
+            Retained::new()
+        }
     }
 
     impl<L> ConnectionErrorPart<L> for Part {
@@ -382,11 +384,13 @@ pub mod custom_ext {
     }
 
     impl<T, P> PartKeeps<T, P> for Part {
-        type Kept = ();
+        type Remains = ();
     }
 
     impl<T, P, Q: Composition> RetainPart<T, P, Q> for Part {
-        fn retain(_: &mut Driver<Q>) {}
+        fn retain(_: &mut Driver<Q>) -> Retained<()> {
+            Retained::new()
+        }
     }
 
     impl<L> ConnectionErrorPart<L> for Part {

@@ -20,8 +20,7 @@
 //!
 //! Once the layer ended, a capability reads what its queues left
 //! ([`DatagramLayerRemains`]), lent by the same entry: at the connection
-//! node, or, once the tree ended, in the part's slot outside it
-//! ([`RetainedDatagramRemains`](super::RetainedDatagramRemains)), held by
+//! node, or, once the tree ended, in the part's cell outside it, held by
 //! the connection's driver. A receive drains the unread datagrams, then
 //! reports the end. Who waits on the queues is woken by the queues as their
 //! layer ends, also after a panic.
@@ -67,7 +66,7 @@ use super::{
     },
 };
 use sakuya_connection::{
-    connection_driver::{ConnectionDriver, FindPartKept},
+    connection_driver::{ConnectionComposition, ConnectionDriver, FindPartRetained},
     error::ConnectionErrorsOf,
     kind,
     part::PartPosition,
@@ -78,7 +77,7 @@ use sakuya_connection::{
         Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
         application_handles::{
             credential::CredentialPointer,
-            entry::{LayerEnded, LayerLoan, LayerRemains},
+            entry::{LayerEnded, LayerLoan},
             established_layer::{EstablishedLayerHandle, SharedEstablishedLayer},
             shared_stream::StreamAccess,
         },
@@ -121,10 +120,14 @@ pub type KeptQueuesNeeds<T> = List![Mut<DatagramQueuesRemainsOf<T>>];
 /// layer lends the queues with the send strategy's publisher and the
 /// reactions to the changed send intents ([`QueuesNeeds`]), and the
 /// layer's entry lends what the part keeps of the layers that ended, at
-/// its connection node ([`KeptQueuesNeeds`]) or outside the tree. Every
-/// composition `composition!` writes with the extension is one.
+/// its connection node ([`KeptQueuesNeeds`]) or outside the tree, in the
+/// part's cell among its parts' ([`FindPartRetained`]). Every composition
+/// `composition!` writes with the extension is one.
 pub trait DatagramAccess<T, L>:
-    StreamAccess<T, L> + Lend<kind::Established<T, L>, QueuesNeeds<T, L>>
+    StreamAccess<T, L>
+    + Lend<kind::Established<T, L>, QueuesNeeds<T, L>>
+    + Lend<kind::Connection<T, L>, KeptQueuesNeeds<T>>
+    + ConnectionComposition<Protocol: FindPartRetained<Part, T, L>>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
     L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + StreamSetPositions + 'static,
@@ -135,10 +138,6 @@ where
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
     DatagramQueuesOf<T, L>: 'static,
 {
-    /// What the part keeps of the layers that ended, as the layer's entry
-    /// lends it: [`DatagramQueuesRemainsOf`].
-    #[doc(hidden)]
-    type Remains: LayerRemains<Self, Layer = DatagramLayerRemainsOf<T>>;
 }
 
 impl<Q, T, L> DatagramAccess<T, L> for Q
@@ -154,10 +153,8 @@ where
     Q: StreamAccess<T, L>
         + Lend<kind::Established<T, L>, QueuesNeeds<T, L>>
         + Lend<kind::Connection<T, L>, KeptQueuesNeeds<T>>,
-    L: FindPartKept<Part, T, L>,
-    DatagramLayerRemainsOf<T>: 'static,
+    L: FindPartRetained<Part, T, L>,
 {
-    type Remains = DatagramQueuesRemainsOf<T>;
 }
 
 /// What an operation through the shared connection reaches of the queues
@@ -195,7 +192,7 @@ where
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
     DatagramQueuesOf<T, L>: 'static,
 {
-    layer.lend_layer::<QueuesNeeds<T, L>, Q::Remains, _>(|loan| match loan {
+    layer.lend_layer::<QueuesNeeds<T, L>, DatagramQueuesRemainsOf<T>, _>(|loan| match loan {
         LayerLoan::Live(needs) => {
             let ((result, changed), notify) = needs.next(|list_pat![queues, publisher]| {
                 let result = op(QueuesReach::Queues(
@@ -216,7 +213,7 @@ where
 /// Reading how many datagrams were dropped on the handle of the
 /// established layer `T`, `L`, `S`, `A`, whatever its queues: `Q` is the
 /// composition of the connection, and `I` as for [`Datagrams`]. Once the
-/// connection's tree ended, it reads the part's slot.
+/// connection's tree ended, it reads the part's cell.
 impl<T, L, S, A, Q, Ix> DroppedDatagrams<(Ix, In<0>)> for EstablishedLayerHandle<T, L, S, A>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
@@ -251,7 +248,7 @@ where
 /// connection and the layer's identity; a ticket also holds its datagram's
 /// key and its credential. Once the layer ended, a receive reads what the
 /// queues left until nothing is left, then reports the end; once the
-/// connection's tree ended, it reads the part's slot.
+/// connection's tree ended, it reads the part's cell.
 /// `Q` is the composition of the connection, and `I`, the place of the
 /// datagram intents in its sum of intents, is that of the part's first
 /// intent.
@@ -484,7 +481,7 @@ const GONE: DatagramWithdrawCause = DatagramWithdrawCause::LayerEnded;
 
 /// The ticket's operations, whatever the queues; `Q` and `I` are as for
 /// [`Datagrams`]. Once the connection's tree ended, they read what the
-/// queues left in the part's slot. `C` lends the credential it points to
+/// queues left in the part's cell. `C` lends the credential it points to
 /// ([`CredentialPointer::credential`]), as the credential itself,
 /// [`Arc`](alloc::sync::Arc) and [`Rc`](alloc::rc::Rc) do.
 impl<T, L, S, C, Q, Ix> SharedDatagramTicket<T, L, S, (Ix, In<0>), C>

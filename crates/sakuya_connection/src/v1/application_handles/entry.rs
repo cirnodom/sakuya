@@ -12,8 +12,9 @@
 //!
 //! What the parts keep is found by its type. While the tree runs, the
 //! connection node has it; once the tree ended, it is kept outside the
-//! tree ([`KeptOutside`]), where the components that kept it handed it as
-//! they ended, or as they were dropped with the tree after a panic. What a
+//! tree ([`KeptOutside`]), in its part's cell, where the components that
+//! kept it handed it as they ended, or as they were dropped with the tree
+//! after a panic; the record names its part ([`RemainsOfPart`]). What a
 //! part keeps of the layers that ended is kept by layer ([`LayerRemains`]).
 //! `()` keeps nothing.
 
@@ -28,12 +29,15 @@ use sakuya_stream_v1::connection::{CloseReason, LayerEnd};
 
 use super::{
     connection::{
-        ConnectionAccess, ConnectionHandle, ConnectionHandleRemainsOf, HandleStateNeeds, LayerId,
+        ConnectionAccess, ConnectionHandle, ConnectionHandleRemains, ConnectionHandleRemainsOf,
+        HandleStateNeeds, LayerId,
     },
     established_layer::{SharedEstablishedLayer, unknown_end},
 };
 use crate::{
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::{
+        BasePartRetained, ConnectionComposition, ConnectionDriver, FindPartRetained, PartKeeps,
+    },
     error::ConnectionErrorsOf,
     kind,
     share::LogicalPathKeys,
@@ -91,7 +95,8 @@ pub struct LayerEnded<'a, C, X> {
 
 /// A record the parts keep outside the tree of a connection of the
 /// choices `T` and the protocol parts `P`, found by its type
-/// (`KeptOutside`). `()` keeps nothing.
+/// (`KeptOutside`): a part's record, in the part's cell
+/// ([`RemainsOfPart`]). `()` keeps nothing.
 ///
 /// The record is there as soon as the tree ended; it is `Default` so that
 /// an entry still lends one should it be missing, which no part allows.
@@ -104,6 +109,14 @@ pub trait KeptOutside<T, P>: Default + 'static {
         Q: ConnectionComposition<Choices = T, Protocol = P>;
 }
 
+/// The protocol part whose record kept outside the tree `Self` is
+/// (`RemainsOfPart`): the part's cell among the parts' is where the
+/// connection's entry finds it ([`KeptOutside`]).
+pub trait RemainsOfPart {
+    /// The part that keeps it ([`PartKeeps`]).
+    type Part;
+}
+
 /// Nothing is kept.
 impl<T, P> KeptOutside<T, P> for () {
     fn lend_kept<Q, R>(_: &ConnectionDriver<Q>, op: impl FnOnce(Option<&mut Self>) -> R) -> R
@@ -114,18 +127,48 @@ impl<T, P> KeptOutside<T, P> for () {
     }
 }
 
-/// What the connection handle's state keeps once the connection ended.
-impl<T, P> KeptOutside<T, P> for ConnectionHandleRemainsOf<T, P>
+/// A part's record, in the part's cell.
+impl<X, T, P> KeptOutside<T, P> for X
 where
-    T: Choices,
-    P: ConnectionErrorsOf,
+    X: RemainsOfPart + Default + 'static,
+    X::Part: PartKeeps<T, P, Remains = X>,
+    P: FindPartRetained<X::Part, T, P>,
 {
     fn lend_kept<Q, R>(driver: &ConnectionDriver<Q>, op: impl FnOnce(Option<&mut Self>) -> R) -> R
     where
         Q: ConnectionComposition<Choices = T, Protocol = P>,
     {
-        driver.remains().lend(op)
+        P::find(driver.outside()).lend(op)
     }
+}
+
+/// The connection handle's records, in the cell of the connection's base
+/// part, the first of its parts: version 1, or a part that stands in for
+/// it, keeps them ([`ConnectionComposition`]), so they ask nothing more of
+/// the parts.
+impl<T, P> KeptOutside<T, P> for ConnectionHandleRemainsOf<T, P>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + 'static,
+{
+    fn lend_kept<Q, R>(driver: &ConnectionDriver<Q>, op: impl FnOnce(Option<&mut Self>) -> R) -> R
+    where
+        Q: ConnectionComposition<Choices = T, Protocol = P>,
+    {
+        lend_connection_record(driver, op)
+    }
+}
+
+/// Run `op` on the connection handle's records kept outside the tree of
+/// `driver`, `None` when they are not there.
+fn lend_connection_record<Q, R>(
+    driver: &ConnectionDriver<Q>,
+    op: impl FnOnce(Option<&mut ConnectionHandleRemainsOf<Q::Choices, Q::Protocol>>) -> R,
+) -> R
+where
+    Q: ConnectionComposition,
+{
+    <Q::Protocol as BasePartRetained<Q::Choices, Q::Protocol>>::base(driver.outside()).lend(op)
 }
 
 /// What a part keeps of the layers that ended, by layer, for the
@@ -207,7 +250,9 @@ where
         // invariant: the loan took `op` only when it ran, and then gave its
         // result
         let op = op.take().expect("the connection node was not lent");
-        let reason = driver.remains().reason_once_ended();
+        let reason = lend_connection_record(driver, |kept| {
+            ConnectionHandleRemains::reason_once_ended(kept.as_deref())
+        });
         lend_kept_outside::<Q, K, _>(driver, |kept| {
             op(ConnectionLoan::Ended(ConnectionEnded { reason, kept }))
         })
@@ -306,7 +351,9 @@ where
             // invariant: each loan above took `op` only when it ran, and then
             // gave its result
             let op = op.take().expect("the layer was not lent");
-            let end = driver.remains().layer_end_once_ended(id);
+            let end = lend_connection_record(driver, |kept| {
+                ConnectionHandleRemains::layer_end_once_ended(kept.as_deref(), id)
+            });
             lend_kept_outside::<Q, K, _>(driver, |kept| {
                 op(LayerLoan::Ended(LayerEnded {
                     end,

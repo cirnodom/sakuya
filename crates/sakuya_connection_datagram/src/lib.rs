@@ -83,7 +83,7 @@ pub mod owned;
 pub mod send;
 pub mod shared;
 
-use alloc::{sync::Arc, vec::Vec};
+use alloc::vec::Vec;
 use core::{
     fmt,
     num::NonZeroUsize,
@@ -92,7 +92,7 @@ use core::{
 
 use sakuya_connection::v1::common_choices::V1Choices;
 use sakuya_wire_v1::frame::write::InFlightClass;
-use std::{collections::VecDeque, sync::Mutex};
+use std::collections::VecDeque;
 
 use bytes::{Buf, Bytes};
 use nitori_bytes::SplitTo;
@@ -128,6 +128,7 @@ use self::{
     },
 };
 use sakuya_connection::{
+    connection_driver::Retained,
     dispatch::FrameFieldsErrorPart,
     error::{ConnectionErrorPart, TransportParameterValueErrorPart},
     feedback::InjectSummary,
@@ -1007,9 +1008,12 @@ where
 /// What the queues of the layers that ended leave (`DatagramQueuesRemains`),
 /// by layer: `X` is what one layer's leave ([`DatagramQueues::Remains`]).
 /// The connection node keeps it from the first layer's end on; once the
-/// connection's tree ended, it is kept outside it, in the part's slot
-/// ([`RetainedDatagramRemains`]), which the connection's driver takes as
-/// it is made and holds. The capabilities through the shared connection
+/// connection's tree ended, it is kept outside it, the DATAGRAM part's
+/// record ([`PartKeeps`](sakuya_connection::connection_driver::PartKeeps)),
+/// in the part's cell, which the connection's driver takes as it is made
+/// and holds. The connection node adds what it kept there as the tree
+/// ends, and after a panic the queues of the layer the connection had add
+/// theirs as they are dropped; in whichever order, both stay. The capabilities through the shared connection
 /// are lent it, in either place, by the layer's entry
 /// ([`LayerRemains`](sakuya_connection::v1::application_handles::entry::LayerRemains)).
 /// Who waits on the queues is woken by the queues themselves, as their
@@ -1018,8 +1022,8 @@ pub struct DatagramQueuesRemains<X> {
     /// What the queues of each layer that ended left.
     layers: Vec<(LayerId, X)>,
     /// Where the layers go once the tree ended, once the driver took it;
-    /// `None` in the slot itself.
-    kept_on_end: Option<RetainedDatagramRemains<X>>,
+    /// `None` in the cell itself.
+    kept_on_end: Option<Retained<Self>>,
 }
 
 impl<X> Default for DatagramQueuesRemains<X> {
@@ -1052,87 +1056,28 @@ impl<X> DatagramQueuesRemains<X> {
             .find_map(|(kept, remains)| (*kept == id).then_some(remains))
     }
 
-    /// The slot what is kept goes into once the tree ended: the same for
+    /// The cell what is kept goes into once the tree ended: the same for
     /// every caller.
-    pub(crate) fn retain_after_end(&mut self) -> RetainedDatagramRemains<X> {
-        self.kept_on_end
-            .get_or_insert_with(RetainedDatagramRemains::new)
-            .clone()
+    pub(crate) fn retain_after_end(&mut self) -> Retained<Self> {
+        self.kept_on_end.get_or_insert_with(Retained::new).clone()
     }
 
-    /// The tree ends: what is kept goes into the slot, if one was taken.
+    /// The tree ends: what is kept goes into the cell, if one was taken.
     pub(crate) fn tree_ended(&mut self) {
-        if let Some(slot) = self.kept_on_end.take() {
-            slot.append(core::mem::take(&mut self.layers));
+        if let Some(cell) = self.kept_on_end.take() {
+            let layers = core::mem::take(&mut self.layers);
+            cell.keep_with(|kept| kept.layers.extend(layers));
         }
     }
 }
 
 /// Dropped with the tree; without the tree's end having run, which happens
 /// only after a panic through an entry of the driver, what is kept goes
-/// into the slot here. The queues of the layer the connection had then
+/// into the cell here. The queues of the layer the connection had then
 /// add theirs as they are dropped ([`driver::DriverDatagramQueues`]).
 impl<X> Drop for DatagramQueuesRemains<X> {
     fn drop(&mut self) {
         self.tree_ended();
-    }
-}
-
-/// What the queues of the layers that ended left, kept outside the
-/// connection's tree once it ended (`RetainedDatagramRemains`): the
-/// DATAGRAM part's slot ([`PartKeeps`](sakuya_connection::connection_driver::PartKeeps)),
-/// which the connection's driver takes as it is made and holds. It keeps
-/// a [`DatagramQueuesRemains`] of its own, the type the connection node
-/// keeps. The connection node adds what it kept as the tree ends, and
-/// after a panic the queues of the layer the connection had add theirs as
-/// they are dropped; in whichever order, both stay. A clone is the same
-/// slot.
-#[doc(hidden)]
-pub struct RetainedDatagramRemains<X>(Arc<Mutex<Option<DatagramQueuesRemains<X>>>>);
-
-/// The slot of what the queues of the choices `T` left.
-#[doc(hidden)]
-pub type RetainedDatagramRemainsOf<T> = RetainedDatagramRemains<DatagramLayerRemainsOf<T>>;
-
-impl<X> RetainedDatagramRemains<X> {
-    fn new() -> Self {
-        Self(Arc::new(Mutex::new(None)))
-    }
-
-    /// Add `layers` to what the slot keeps. It takes the lock whatever a
-    /// holder that panicked left of it, as it may run while a panic
-    /// unwinds.
-    fn append(&self, layers: Vec<(LayerId, X)>) {
-        lock(&self.0)
-            .get_or_insert_with(DatagramQueuesRemains::default)
-            .layers
-            .extend(layers);
-    }
-
-    /// Add what the queues of the layer `id` left; as
-    /// [`append`](Self::append).
-    pub(crate) fn append_layer(&self, id: LayerId, remains: X) {
-        lock(&self.0)
-            .get_or_insert_with(DatagramQueuesRemains::default)
-            .keep(id, remains);
-    }
-
-    /// Run `op` on what the slot keeps: `None` before the tree ended.
-    pub(crate) fn lend<R>(&self, op: impl FnOnce(Option<&mut DatagramQueuesRemains<X>>) -> R) -> R {
-        op(lock(&self.0).as_mut())
-    }
-}
-
-impl<X> Clone for RetainedDatagramRemains<X> {
-    fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
-    }
-}
-
-impl<X> fmt::Debug for RetainedDatagramRemains<X> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RetainedDatagramRemains")
-            .finish_non_exhaustive()
     }
 }
 

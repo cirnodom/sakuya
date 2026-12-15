@@ -34,9 +34,10 @@ use kasen_handshake::{clock::Clock as _, server::engine::FirstClientHello};
 use nitori_clock::MonotonicClock as _;
 use nitori_crypto::RandomError;
 use nitori_sync::{SharedState as _, Synchronization as _};
+use sakuya_connection::v1::application_handles::connection::ConnectionHandleRemainsOf;
 use sakuya_connection::v1::input::LogicalPathDatagramReceiver as _;
 use sakuya_connection::{
-    connection_driver::{ConnectionDriver, NativeComposition, PartsKeep},
+    connection_driver::{BasePartRetained, ConnectionDriver, NativeComposition},
     dispatch::FrameFieldsErrors,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     start::PartStarts,
@@ -354,7 +355,11 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
     where
         ConnectionPartsOf<S::Parts>: ConnectionErrorsOf
         + PartStarts<S::Choices, ConnectionPartsOf<S::Parts>>
-        + PartsKeep<S::Choices, ConnectionPartsOf<S::Parts>>,
+        + BasePartRetained<
+            S::Choices,
+            ConnectionPartsOf<S::Parts>,
+            Remains = ConnectionHandleRemainsOf<S::Choices, ConnectionPartsOf<S::Parts>>,
+        >,
 {
         if self.domain.is_closed() {
             return Err(AcceptIncomingError::EndpointClosed {

@@ -18,13 +18,13 @@ use nitori_call::{LentAccess, call};
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{
     call::{CallFamily, Composition, LoanNeeds},
-    driver::Driver,
+    driver::{Driver, Lend},
     id::Numbered,
 };
 use nitori_hetero::sum::Sum;
 use sakuya_connection::{
     clock::{ConnectionChoices, InstantOf},
-    connection_driver::{NativeComposition, PartKeeps, RetainPart},
+    connection_driver::{NativeComposition, PartKeeps, RetainPart, Retained},
     dispatch::FrameFieldsErrorPart,
     error::{
         ConnectionErrorOf, ConnectionErrorPart, ConnectionErrorsOf, ErrorPrependMode,
@@ -56,7 +56,10 @@ use sakuya_connection::{
             },
             read_peer_transport_parameters, version_resumption_scope,
         },
-        application_handles::connection::{ClientHandshakeFacts, ServerHandshakeFacts},
+        application_handles::connection::{
+            ClientHandshakeFacts, ConnectionHandleRemainsOf, RetainHandleNeeds,
+            ServerHandshakeFacts, retain_handle_records,
+        },
         close::TransportClose,
         common_choices::{CommonHostChoices, CommonSide, ServerSideTypes, V1Choices},
         crypto::send::OffsetMapCryptoSendBuffer,
@@ -396,12 +399,24 @@ impl<M, T: Choices, P: LogicalPathKeys> PartStart<T, P> for DummyRoot<M> {
     type DriverArgs = DriverConnectionArgs<T, P>;
 }
 
-impl<M, T, P> PartKeeps<T, P> for DummyRoot<M> {
-    type Kept = ();
+impl<M, T, P> PartKeeps<T, P> for DummyRoot<M>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + 'static,
+{
+    type Remains = ConnectionHandleRemainsOf<T, P>;
 }
 
-impl<M, T, P, Q: Composition> RetainPart<T, P, Q> for DummyRoot<M> {
-    fn retain(_: &mut Driver<Q>) {}
+impl<M, T, P, Q> RetainPart<T, P, Q> for DummyRoot<M>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    Q: Composition<Root = kind::Connection<T, P>>
+        + Lend<kind::Connection<T, P>, RetainHandleNeeds<T, P>>,
+{
+    fn retain(driver: &mut Driver<Q>) -> Retained<ConnectionHandleRemainsOf<T, P>> {
+        retain_handle_records(driver)
+    }
 }
 
 impl<M, T, P> HasBaseStart<T, P> for DummyRoot<M>

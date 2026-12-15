@@ -48,7 +48,9 @@
 pub(in crate::v1) mod driver;
 pub(in crate::v1) mod established_driver;
 #[doc(hidden)]
-pub use driver::{RetainedHandleState, RetainedHandleStateOf};
+pub use driver::{
+    RetainHandleNeeds, RetainedHandleState, RetainedHandleStateOf, retain_handle_records,
+};
 
 use crate::v1::common_choices::CommonSide;
 use alloc::{sync::Arc, vec::Vec};

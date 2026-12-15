@@ -13,8 +13,9 @@ use core::fmt;
 use nitori_clock::MonotonicClock as _;
 use nitori_crypto::{Random as _, RandomError};
 use sakuya_connection::connection_id::local::ConnectionIdGenerationError;
+use sakuya_connection::v1::application_handles::connection::ConnectionHandleRemainsOf;
 use sakuya_connection::{
-    connection_driver::{ConnectionDriver, NativeComposition, PartsKeep},
+    connection_driver::{BasePartRetained, ConnectionDriver, NativeComposition},
     error::ConnectionErrorsOf,
     start::PartStarts,
     v1::{
@@ -169,7 +170,11 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
     where
         ConnectionPartsOf<C::Parts>: ConnectionErrorsOf
         + PartStarts<C::Choices, ConnectionPartsOf<C::Parts>>
-        + PartsKeep<C::Choices, ConnectionPartsOf<C::Parts>>,
+        + BasePartRetained<
+            C::Choices,
+            ConnectionPartsOf<C::Parts>,
+            Remains = ConnectionHandleRemainsOf<C::Choices, ConnectionPartsOf<C::Parts>>,
+        >,
 {
         if self.domain.is_closed() {
             return Err(StartOutgoingError::EndpointClosed {

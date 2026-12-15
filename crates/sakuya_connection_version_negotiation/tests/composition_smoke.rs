@@ -14,7 +14,7 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::Driver, id::Numbered};
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{NativeComposition, PartKeeps, RetainPart},
+    connection_driver::{NativeComposition, PartKeeps, RetainPart, Retained},
     connection_id::sequence_map::SequenceMapDestinationConnectionIdStrategyConfig,
     dispatch::FrameFieldsErrorPart,
     error::{ConnectionErrorPart, ConnectionErrorsOf, SecondConnectionErrorIndex},
@@ -312,11 +312,13 @@ macro_rules! define_empty_extension {
             }
 
             impl<T, P> PartKeeps<T, P> for Part {
-                type Kept = ();
+                type Remains = ();
             }
 
             impl<T, P, Q: nitori_driver::call::Composition> RetainPart<T, P, Q> for Part {
-                fn retain(_: &mut Driver<Q>) {}
+                fn retain(_: &mut Driver<Q>) -> Retained<()> {
+                    Retained::new()
+                }
             }
 
             impl<L> ConnectionErrorPart<L> for Part {
