@@ -16,6 +16,8 @@ mod tls_types;
 
 include!("../../sakuya_connection/tests/common/choices.rs");
 
+/// Asking a connection to close as the application's handle does.
+pub mod application_close;
 /// Observations of link ceiling changes.
 pub mod ceilings;
 /// How a connection ended, read through the connection's entry.
@@ -96,10 +98,7 @@ mod client {
                 ]>
             ];
             [ApplyApplicationClose] on [kind::Connection<Choices, Protocol>] needs [
-                SequentialNeeds<List![
-                    Ref<CloseRequestCell<ApplicationErrorOf<Choices>>>,
-                    Cap<CloseConnection<Choices, Protocol>>,
-                ]>
+                Cap<CloseConnection<Choices, Protocol>>
             ];
             [ClosingPathPlan] on [kind::LogicalPath<Choices, Protocol>] needs [EachChild<
                 PacketNumbers,

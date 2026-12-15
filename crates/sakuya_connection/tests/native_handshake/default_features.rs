@@ -109,7 +109,6 @@ fn constructs_both_v1_drivers_before_polling() {
         &routing,
         first_local(&CLIENT_CID, 0xc1),
     );
-    let close = client_args.common.close_request.clone();
     let (start, client_args) = client_args.into_driver_inputs();
     let mut client = ConnectionDriver::<client::Q>::new(
         TestClock,
@@ -149,9 +148,12 @@ fn constructs_both_v1_drivers_before_polling() {
     );
 
     let root = KeyAddress::here();
-    close.request(common::AppClose(42));
-    // The request is applied at the start of the poll, before any call: the
-    // client had no datagram accepted by its link, so it ends with nothing sent.
+    sakuya_test_support::connection_driver::application_close::close(
+        &mut client,
+        common::AppClose(42),
+    );
+    // The close begins in the next poll, before any call: the client had no
+    // datagram accepted by its link, so it ends with nothing sent.
     assert_eq!(common::Outer::new().poll(&mut client), Poll::Ready(()));
     assert_eq!(client.operate(&root, |_| ()), Err(OperateError::Ended));
     let client = Rc::new(RefCell::new(client));

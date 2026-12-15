@@ -34,7 +34,6 @@ use sakuya_connection::{
         self,
         advancing::{HandshakeStart, cancel_driver::HandshakeCancellation},
         amplification::AntiAmplificationFactor,
-        close_request::CloseRequestCell,
         common_choices::{CommonHostChoices, V1Choices},
         first_flight::FirstFlight,
         keys::DirectionKeys,
@@ -287,13 +286,10 @@ impl Server {
     }
 
     pub(super) fn application_close(&mut self) {
-        self.driver
-            .operate(&KeyAddress::<Root, Root>::here(), |view| {
-                ViewField::<CloseRequestCell<common::AppClose>>::field(&view)
-                    .request(common::AppClose(7));
-            })
-            .unwrap()
-            .unwrap();
+        sakuya_test_support::connection_driver::application_close::close(
+            &mut self.driver,
+            common::AppClose(7),
+        );
     }
 
     pub(super) fn role(&mut self, link: &TestLinkId) -> Option<LinkPathRole<Duration>> {

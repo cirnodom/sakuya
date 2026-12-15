@@ -68,13 +68,22 @@ use kasen_handshake::{
 
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, ConnectionClosedError, LayerEnd};
 
-use nitori_driver::{driver::Lend, need::Mut, nitori_hetero::list_pat, structure::KeyAddress};
+use nitori_driver::{
+    driver::Lend,
+    need::{Mut, Wakes},
+    nitori_hetero::list_pat,
+    structure::KeyAddress,
+};
 
 use super::entry::{ConnectionEnded, ConnectionLoan, lend_connection_of};
 use super::established_layer::EstablishedLayerHandle;
-use crate::connection_driver::{ConnectionDriver, ConnectionOperations};
+use crate::connection_driver::{ConnectionComposition, ConnectionDriver};
 use crate::kind;
 use crate::start::PartStarts;
+use crate::v1::{
+    close::CloseReasonRecord,
+    close_request::{ApplicationCloseRequest, application_reason},
+};
 use crate::{
     error::ConnectionErrorsOf,
     share::LogicalPathKeys,
@@ -538,14 +547,26 @@ pub type ConnectionHandleRemainsOf<T, L> =
 #[doc(hidden)]
 pub type HandleStateNeeds<T, L> = nitori_hetero::List![Mut<ConnectionHandleStateOf<T, L>>];
 
+/// What the connection handle borrows of the connection node to ask for
+/// the close: the record of why it closed, its own state, the application's
+/// close request that begins the closing, and the wakes.
+#[doc(hidden)]
+pub type CloseRequestNeeds<T, L> = nitori_hetero::List![
+    Mut<CloseReasonRecord<CloseCauseOf<T, L>>>,
+    Mut<ConnectionHandleStateOf<T, L>>,
+    Mut<ApplicationCloseRequest>,
+    Wakes<kind::ConnectionPriority>,
+];
+
 /// A composition whose connections the connection handle works with
 /// (`ConnectionAccess`): its root is a connection of the choices `T` with
-/// the parts `L`, it lends the state of the connection node
-/// ([`HandleStateNeeds`]), and it has the application's close. Every
-/// composition `composition!` writes is one.
+/// the parts `L`, and it lends the state of the connection node
+/// ([`HandleStateNeeds`]) and what the application's close borrows
+/// ([`CloseRequestNeeds`]). Every composition `composition!` writes is one.
 pub trait ConnectionAccess<T: Choices, L>:
-    ConnectionOperations<Choices = T, Protocol = L, Root = kind::Connection<T, L>>
+    ConnectionComposition<Choices = T, Protocol = L, Root = kind::Connection<T, L>>
     + Lend<kind::Connection<T, L>, HandleStateNeeds<T, L>>
+    + Lend<kind::Connection<T, L>, CloseRequestNeeds<T, L>>
 where
     L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
 {
@@ -555,8 +576,9 @@ impl<Q, T, L> ConnectionAccess<T, L> for Q
 where
     T: Choices,
     L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
-    Q: ConnectionOperations<Choices = T, Protocol = L, Root = kind::Connection<T, L>>
-        + Lend<kind::Connection<T, L>, HandleStateNeeds<T, L>>,
+    Q: ConnectionComposition<Choices = T, Protocol = L, Root = kind::Connection<T, L>>
+        + Lend<kind::Connection<T, L>, HandleStateNeeds<T, L>>
+        + Lend<kind::Connection<T, L>, CloseRequestNeeds<T, L>>,
 {
 }
 
@@ -643,16 +665,29 @@ where
 {
     /// Ask to close the connection with `error`. When the connection's
     /// record of why it closed has no reason yet, the request becomes the
-    /// reason at once; it does not wait for data to be sent, and tells
-    /// nothing of which reason is first: that is [`closed`]'s. A client
-    /// whose link accepted no datagram of the connection yet ends it at
-    /// once, with nothing sent. Once the connection ended, nothing happens.
+    /// reason at once, and [`closed`] finds it; it does not wait for data to
+    /// be sent, and tells nothing of which reason is first: that is
+    /// [`closed`]'s. The rest of the close, ending the established layer and
+    /// sealing the close packet, goes on in the connection driver's next
+    /// poll. A client whose link accepted no datagram of the connection yet
+    /// ends it then, with nothing sent. Once the connection ended, nothing
+    /// happens.
     ///
     /// [`closed`]: Self::closed
     pub fn close(&self, error: ApplicationErrorOf<T>) {
-        self.connection.with(|driver| {
+        self.lend_connection::<CloseRequestNeeds<T, L>, (), _>(|loan| match loan {
+            ConnectionLoan::Live(list_pat![record, state, request, wakes]) => {
+                if record.record(application_reason::<T, L>(error)).is_some() {
+                    if let Some(reason) = record.reason() {
+                        driver::note_close_reason::<T, L>(state, reason);
+                    }
+                    if let Some(waker) = request.ask_begin() {
+                        wakes.wake(&waker, kind::ConnectionPriority::Receive);
+                    }
+                }
+            }
             // an ended connection has nothing to close
-            let _ = driver.close_application(error);
+            ConnectionLoan::Ended(_) => {}
         });
     }
 

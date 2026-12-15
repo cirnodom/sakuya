@@ -17,7 +17,7 @@ use crate::{
     v1,
 };
 
-use super::{ConnectionDriver, ConnectionOperations};
+use super::{ConnectionComposition, ConnectionDriver};
 
 /// The host's composition of the connections of the choices `T` with the
 /// protocol parts `L` on the nitori driver (`NativeComposition`):
@@ -26,7 +26,7 @@ use super::{ConnectionDriver, ConnectionOperations};
 pub trait NativeComposition<T: v1::Choices, L: LogicalPathKeys + PartStarts<T, L>> {
     /// The composition the line generates.
     #[doc(hidden)]
-    type Composition: ConnectionOperations<Choices = T, Protocol = L>;
+    type Composition: ConnectionComposition<Choices = T, Protocol = L>;
 
     /// The driver of a new connection: its parts made from `connection`,
     /// read on `clock`, with the logical path `path` and its active link

@@ -44,7 +44,7 @@ pub use crate::v1::close::CloseReasonRecord;
 pub use crate::v1::close_packet::{ClosePacket, ConnectionImmediateClosePolicy};
 
 #[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::close_request::driver)]
-pub use crate::v1::close_request::{CloseRequestCell, DatagramAcceptance};
+pub use crate::v1::close_request::{ApplicationCloseRequest, CloseRequestCell, DatagramAcceptance};
 
 #[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::connection_ids::driver)]
 pub use crate::v1::connection_ids::{

@@ -33,7 +33,7 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::v1::close::LocalCloseCause;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionComposition, ConnectionDriver, ConnectionOperations},
+    connection_driver::{ConnectionComposition, ConnectionDriver},
     connection_id::sequence_map::SequenceMapDestinationConnectionIdStrategyConfig,
     protocol::ProtocolList,
     send_strategy::{SendStrategyTypes, ranked::RankedSendStrategy},
@@ -464,7 +464,7 @@ pub struct Endpoint<Q: ConnectionComposition> {
     pub link: TestLinkId,
 }
 
-impl<Q: ConnectionComposition + ConnectionOperations> Endpoint<Q> {
+impl<Q: ConnectionComposition> Endpoint<Q> {
     pub fn new(driver: ConnectionDriver<Q>, routing: Routing, link: TestLinkId) -> Self {
         Self {
             driver,
@@ -589,8 +589,8 @@ pub fn step_pair<CQ, SQ>(
     c2s_log: &mut Vec<Bytes>,
     s2c_log: &mut Vec<Bytes>,
 ) where
-    CQ: ConnectionComposition + ConnectionOperations,
-    SQ: ConnectionComposition + ConnectionOperations,
+    CQ: ConnectionComposition,
+    SQ: ConnectionComposition,
 {
     test_common::advance_to(now() + ms(1));
     for d in server.poll_outbound() {
@@ -625,8 +625,8 @@ pub fn step_rc_pair<CQ, SQ>(
     c2s_log: &mut Vec<Bytes>,
     s2c_log: &mut Vec<Bytes>,
 ) where
-    CQ: ConnectionComposition + ConnectionOperations,
-    SQ: ConnectionComposition + ConnectionOperations,
+    CQ: ConnectionComposition,
+    SQ: ConnectionComposition,
 {
     test_common::advance_to(now() + ms(1));
     let s_out = server.borrow_mut().poll_outbound();

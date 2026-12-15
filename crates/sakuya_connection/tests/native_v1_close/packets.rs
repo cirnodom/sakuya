@@ -188,8 +188,8 @@ fn a_server_connection_starts_with_live_initial_keys_and_an_active_link_path() {
 #[test]
 fn a_close_asked_for_before_the_first_flight_is_received_is_taken_in_first() {
     let mut server = Server::new(NotValidated, &[client_initial(0, PING)]);
-    server.close_requests().request(AppClose(9));
-    assert!(poll_now(server.handle.closed()).is_pending());
+    server.handle.close(AppClose(9));
+    assert!(poll_now(server.handle.closed()).is_ready());
     assert!(server.poll().is_pending());
 
     let sent = common::take_sent();

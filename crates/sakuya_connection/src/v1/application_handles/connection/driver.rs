@@ -289,12 +289,23 @@ impl<T: Choices, P: ConnectionErrorsOf + 'static> Reaction<CloseReasonWritten>
         _: (),
     ) {
         if let Some(reason) = record.reason() {
-            // A raw nitori driver can retain the handle's state without
-            // binding the close record to its slot in ConnectionDriver::new.
-            if let Some(kept) = &state.kept_on_end {
-                kept.first_close.keep(reason);
-            }
-            state.connection_closed(reason.clone());
+            note_close_reason::<T, P>(state, reason);
         }
     }
+}
+
+/// What the handle's state takes of the first close reason: kept outside
+/// the tree, and the waits for the close woken. The connection handle's
+/// close does it as it writes the reason, and the reaction to
+/// [`CloseReasonWritten`] again, which changes nothing.
+pub(crate) fn note_close_reason<T: Choices, P: ConnectionErrorsOf + 'static>(
+    state: &mut ConnectionHandleStateOf<T, P>,
+    reason: &CloseReason<CloseCauseOf<T, P>>,
+) {
+    // A raw nitori driver can retain the handle's state without
+    // binding the close record to its slot in ConnectionDriver::new.
+    if let Some(kept) = &state.kept_on_end {
+        kept.first_close.keep(reason);
+    }
+    state.connection_closed(reason.clone());
 }

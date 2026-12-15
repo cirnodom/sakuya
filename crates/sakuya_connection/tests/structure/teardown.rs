@@ -108,6 +108,8 @@ fn rebuilding_ends_the_old_layer_as_rejected_and_assigns_a_fresh_identity() {
     });
 
     handle.close(common::AppClose(8));
+    // closing goes on in the driver's next poll
+    assert!(server.with(|server| outer.poll(server)).is_pending());
     assert!(
         replacement_waiter.wakes() > 0,
         "the replacement's stream set ended"
@@ -373,7 +375,7 @@ fn completed_and_cancelled_shared_drivers_release_outer_waker_while_handles_live
         }
     }
 
-    // Normal completion releases both ConnectionDriver::outer and CloseRequestCell's taker.
+    // Normal completion releases ConnectionDriver::outer.
     {
         let (server, _outer, link) = connected_server();
         let (handle, live_layer) = handles(&server);
@@ -387,7 +389,7 @@ fn completed_and_cancelled_shared_drivers_release_outer_waker_while_handles_live
         );
         assert!(
             Arc::strong_count(&counted) > 2,
-            "the active driver retains outer and close wakers"
+            "the active driver retains the outer waker"
         );
 
         common::end_link(&link);
@@ -403,12 +405,12 @@ fn completed_and_cancelled_shared_drivers_release_outer_waker_while_handles_live
         assert_eq!(
             Arc::strong_count(&counted),
             1,
-            "normal completion releases outer and close wakers even while handles stay alive"
+            "normal completion releases the outer waker even while handles stay alive"
         );
         drop((driving, handle, live_layer));
     }
 
-    // Cancelling the driving future before completion also releases both waker slots.
+    // Cancelling the driving future before completion also releases the outer waker.
     {
         let (server, _outer, _link) = connected_server();
         let (handle, live_layer) = handles(&server);
@@ -429,7 +431,7 @@ fn completed_and_cancelled_shared_drivers_release_outer_waker_while_handles_live
         assert_eq!(
             Arc::strong_count(&counted),
             1,
-            "dropping the driving future releases outer and close wakers while handles stay alive"
+            "dropping the driving future releases the outer waker while handles stay alive"
         );
         drop((handle, live_layer));
     }

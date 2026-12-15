@@ -11,9 +11,9 @@
 //! logical link and from its first flight
 //! ([`first_flight`]) in the connection node, with the
 //! recovery factory, the record of why the connection closed
-//! ([`close`]) and the cell of the application's request to close
-//! ([`close_request`]), which at the start of every poll takes the request
-//! into the record, and the state the application's connection handle
+//! ([`close`]) and the application's request to close
+//! ([`close_request`]), which the connection handle writes into the record
+//! and which begins the closing in the next poll, and the state the application's connection handle
 //! reads, which follows the record, the handshake and the established
 //! layer ([`application_handles`]); the connection's one call, the advancing call, runs the
 //! handshake and keeps its exporter ([`advancing`]); the clone of the

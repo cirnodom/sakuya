@@ -1,30 +1,27 @@
-//! The application's request to close a connection: the cell it is put
-//! in, and how the connection takes it into the record of why it closed.
+//! The application's request to close a connection: how it is put into
+//! the connection, and how the connection takes it into the record of why
+//! it closed.
 //!
-//! A [`CloseRequestCell`] is shared by whoever lets the application ask
-//! and the connection node, which keeps a clone of the cell the connection
-//! was made with ([`CommonConnectionArgs::close_request`](super::common_args::CommonConnectionArgs::close_request)). The application asks
-//! from outside the connection's tree, where the record of why the
-//! connection closed is kept. Asking only puts the request in the cell and
-//! wakes the connection; whether it becomes the reason is decided where
-//! the record is written, by which reason is first.
+//! The application asks from outside the connection's tree, through the
+//! connection handle's entry ([`ConnectionHandle::lend_connection`]), where
+//! the record of why the connection closed is kept. Asking writes the
+//! reason into the record when it has none, so the first reason is the
+//! first request that finds the record empty, gives the handle's state the
+//! reason at once, and wakes the connection's [`ApplicationCloseRequest`].
+//! The wake is the connection's next poll's first call, so that no later
+//! call of that poll goes on as if the connection were not closing. It
+//! tells the reactions of the reason, and the connection closes as it does
+//! for any reason of this endpoint:
 //!
-//! The cell acts before the calls: at the start of every poll of the
-//! connection, before any call, it takes the request out, so that no call
-//! of that poll goes on as if the connection were not closing. Its waker is
-//! the connection's. With a request taken:
-//!
-//! - when the record is written already, the request is dropped: the first
-//!   reason stays;
 //! - when this side is the client and the link has accepted no datagram of
 //!   the connection yet ([`DatagramAcceptance`]), the peer cannot know of
-//!   the connection: the reason, an application close, goes into the record
-//!   and the connection ends at once, with nothing sent;
-//! - otherwise the reason goes into the record, and the connection closes
-//!   as it does for any reason of this endpoint: each link path enters
-//!   `Closing` and seals its close packet once the peer's connection ID is
-//!   known. A server always closes so: what the client sent before the
-//!   server accepted it shows the client knows of the connection.
+//!   the connection: the connection ends at once, with nothing sent;
+//! - otherwise each link path enters `Closing` and seals its close packet
+//!   once the peer's connection ID is known. A server always closes so:
+//!   what the client sent before the server accepted it shows the client
+//!   knows of the connection.
+//!
+//! [`ConnectionHandle::lend_connection`]: super::application_handles::connection::ConnectionHandle::lend_connection
 
 pub(in crate::v1) mod driver;
 
@@ -36,22 +33,21 @@ use core::{
 use std::sync::{Mutex, MutexGuard};
 
 use futures_util::task::AtomicWaker;
-use nitori_driver::{
-    need::{BranchSource, Cap, Pos, Ref, Sequential},
-    nitori_hetero::List,
-};
+use nitori_driver::need::ComponentWaker;
 use sakuya_stream_v1::connection::CloseReason;
 
 use super::{
     Choices, CloseCauseOf,
-    close::{LocalCloseCause, roles_driver::CloseConnection},
+    close::{LocalCloseCause, roles_driver::CloseDisposition},
 };
+use crate::error::ConnectionErrorsOf;
 use crate::v1::ApplicationErrorOf;
-use crate::{error::ConnectionErrorsOf, share::LogicalPathKeys, start::PartStarts};
 
 /// The cell an application's request to close a connection is put in,
 /// shared by its clones: the application's side puts the request in, the
-/// connection takes it out.
+/// connection takes it out. The connection driver no longer takes it: the
+/// connection handle asks through the connection's entry
+/// ([`ApplicationCloseRequest`]); the cell stays until its removal.
 ///
 /// `A` is the application's own error type for closing. The cell holds the
 /// first request; a later one is dropped, also once the first was taken.
@@ -136,11 +132,6 @@ impl<A> CloseRequestCell<A> {
         drop(self.shared.taker.take());
         request.map_or(Poll::Pending, Poll::Ready)
     }
-
-    /// Release the registered taker waker once the connection stops polling.
-    pub(crate) fn clear_waker(&self) {
-        drop(self.shared.taker.take());
-    }
 }
 
 /// A clone is the same cell.
@@ -170,82 +161,74 @@ impl<A> fmt::Debug for CloseRequestCell<A> {
     }
 }
 
-/// Continue with the close operation after taking the application's request.
+/// The application's request to close, waiting to be applied
+/// (`ApplicationCloseRequest`): a component of the connection node. The
+/// connection handle marks it through a lend of the connection together
+/// with the reason it wrote into the record, and wakes it; its wake tells
+/// the reactions of the reason and begins closing, in the connection's
+/// next poll.
 ///
-/// The first step returns the pending or ready request and the remaining state.
-/// This lets a driver release the request cell before borrowing close effects.
-#[doc(hidden)]
-pub fn poll_application_close<S, A, R>(
-    take: impl FnOnce() -> (Poll<A>, S),
-    close: impl FnOnce(S, A) -> R,
-) -> Option<R> {
-    let (request, state) = take();
-    match request {
-        Poll::Ready(error) => Some(close(state, error)),
-        Poll::Pending => None,
+/// It keeps its own waker, since a lend from outside the tree cannot take
+/// the waker of a component.
+pub struct ApplicationCloseRequest {
+    begin: bool,
+    waker: Option<ComponentWaker>,
+}
+
+impl ApplicationCloseRequest {
+    /// A request with nothing to apply and no waker yet.
+    pub(crate) fn new() -> Self {
+        Self {
+            begin: false,
+            waker: None,
+        }
+    }
+
+    /// Keep the waker of this component.
+    pub(crate) fn keep_waker(&mut self, waker: ComponentWaker) {
+        self.waker = Some(waker);
+    }
+
+    /// Mark that closing is to begin, and give the waker to wake it with;
+    /// `None` before the connection node started.
+    pub(crate) fn ask_begin(&mut self) -> Option<ComponentWaker> {
+        self.begin = true;
+        self.waker
+    }
+
+    /// Whether closing is to begin; clears it.
+    pub(crate) fn take_begin(&mut self) -> bool {
+        core::mem::take(&mut self.begin)
     }
 }
 
-type ApplicationCloseSteps<T, P> = List![
-    Ref<CloseRequestCell<ApplicationErrorOf<T>>>,
-    Cap<CloseConnection<T, P>>
-];
-
-/// Apply a pending application close in the current driver operation.
-#[doc(hidden)]
-pub fn poll_application_close_in_driver<T, P>(
-    steps: Sequential<'_, ApplicationCloseSteps<T, P>, impl Pos, impl BranchSource>,
-    cx: &mut Context<'_>,
-) -> Option<()>
-where
-    T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
-{
-    poll_application_close(
-        || steps.next(|cell| cell.poll_take(cx)),
-        |remaining, error| {
-            remaining.next(|closing| close_in_driver::<T, P>(closing, error));
-        },
-    )
+impl Default for ApplicationCloseRequest {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
-// Construct the application reason once and act only when it was recorded.
-fn close_into_record<T, P, State, Written, R>(
-    state: State,
-    error: ApplicationErrorOf<T>,
-    record: impl FnOnce(State, CloseReason<CloseCauseOf<T, P>>) -> (Option<Written>, State),
-    close: impl FnOnce(State, Written) -> R,
-) -> Option<R>
+/// The reason an application's close writes into the record of why the
+/// connection closed.
+#[doc(hidden)]
+pub fn application_reason<T, P>(error: ApplicationErrorOf<T>) -> CloseReason<CloseCauseOf<T, P>>
 where
     T: Choices,
     P: ConnectionErrorsOf,
 {
-    let reason = CloseReason::Local(Arc::new(LocalCloseCause::Application(error)));
-    let (written, state) = record(state, reason);
-    written.map(|written| close(state, written))
+    CloseReason::Local(Arc::new(LocalCloseCause::Application(error)))
 }
 
-/// Record an application close and apply it through a formal driver's close loan.
-///
-/// The loan publishes the first reason and enqueues the disposition on its
-/// composition.
+/// Tell the reactions of the reason the application's close wrote, and
+/// begin closing as its disposition says.
 #[doc(hidden)]
-pub fn close_in_driver<T, P>(
-    closing: impl super::close::roles_driver::CloseDisposition<T, P>,
-    error: ApplicationErrorOf<T>,
-) where
+pub fn begin_closing_in_driver<T, P>(mut closing: impl CloseDisposition<T, P>)
+where
     T: Choices,
     P: ConnectionErrorsOf,
 {
-    close_into_record::<T, P, _, _, _>(
-        closing,
-        error,
-        |mut closing, reason| (closing.write_reason(reason).then_some(()), closing),
-        |mut closing, ()| {
-            closing.notify_close();
-            closing.begin_closing();
-        },
-    );
+    closing.notify_close();
+    closing.begin_closing();
 }
 
 /// Whether a link has accepted a datagram of the connection: whether the

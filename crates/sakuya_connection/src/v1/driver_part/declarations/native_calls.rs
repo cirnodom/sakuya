@@ -18,9 +18,6 @@
 /// `FrameFeedback`, `EarlyFrameFeedback`, `LocalParameterWriters`,
 /// `LocalParameterResumers`, and `DriverContents` in the caller's module.
 ///
-/// The macro also declares the scoped operation `CloseFromApplication` and
-/// implements [`ConnectionOperations`](crate::connection_driver::ConnectionOperations).
-///
 /// The watch fixtures supply a `WatchDriver` and a `RunLinkPathSend` scope.
 /// The `manual_paths` server fixtures run the declared root handshake and
 /// use `RunLinkPathSend` and a receive scope to drive their paths explicitly.
@@ -453,25 +450,9 @@ macro_rules! __v1_native_calls {
             parts [$($($before)+,)* $($owner)+, $($($after)+,)* $($extra,)* $crate::composition::__private::nitori_driver_timer::Part<$q>];
             $(contributions [$($contributions)*];)?
             scoped {
-                [CloseFromApplication] on [kind::Connection<$choices, $protocol>]
-                    needs [Cap<CloseConnection<$choices, $protocol>>];
                 $($scoped)*
             }
             $(@host $host)?
-        }
-        impl<$($g_decl_trail)*> $crate::connection_driver::ConnectionOperations for $q {
-            fn close_application(
-                driver: &mut $crate::composition::__private::nitori_driver::driver::Driver<Self>,
-                error: $crate::v1::ApplicationErrorOf<$choices>,
-            ) -> ::core::result::Result<
-                ::core::option::Option<()>,
-                $crate::composition::__private::nitori_driver::driver::OperateError,
-            > {
-                driver.run_scoped::<kind::Connection<$choices, $protocol>, CloseFromApplication, _>(
-                    &KeyAddress::here(),
-                    |closing| $crate::v1::close_request::close_in_driver::<$choices, $protocol>(closing, error),
-                )
-            }
         }
         $crate::__v1_check_in_place_loss_feedback!(@gen [[$($g_decl_trail)*]]; $q, $choices, $protocol);
     };

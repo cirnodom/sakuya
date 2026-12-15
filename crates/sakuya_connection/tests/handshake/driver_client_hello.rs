@@ -98,10 +98,9 @@ crate::native_composition::native_composition! {
             Mut<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
             Fire<CloseReasonWritten>,
         ]>];
-        apply_application_close [ApplyApplicationClose] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
-            Ref<CloseRequestCell<ApplicationErrorOf<Choices>>>,
-            Cap<CloseConnection<Choices, Protocol>>,
-        ]>];
+        apply_application_close [ApplyApplicationClose] on [kind::Connection<Choices, Protocol>] needs [
+            Cap<CloseConnection<Choices, Protocol>>
+        ];
         discard_initial_keys [DiscardInitialKeys] on [kind::Connection<Choices, Protocol>] needs [
             SequentialNeeds<List![
                 Mut<InitialKeySlot<InitialKeysOf<<Choices as StateMakerChoices>::Crypto, Protocol>>>,
@@ -417,43 +416,33 @@ fn closing_wakes_the_waiting_handshake_and_stops_it_reading_crypto() {
 
 #[test]
 fn an_application_close_ends_the_client_before_its_first_flight() {
-    use std::task::{Context, Waker};
-
     use nitori_driver::driver::OperateError;
+    use sakuya_connection::v1::close::roles_driver::CloseDisposition;
 
     let mut driver = client_driver();
     let root = KeyAddress::<Root, Root>::here();
     driver
         .operate(&root, |view: views::RootView<'_>| {
-            let nitori_hetero::list_pat![sender, close] = view.into_fields::<nitori_hetero::List![
+            let sender = ViewField::<
                 decl::CryptoSender<decl::CryptoSendBufferOf<ClientChoices>>,
-                decl::CloseRequestCell<decl::ApplicationErrorOf<ClientChoices>>,
-            ]>();
+            >::into_field(view);
 
             assert!(!sender.has_unsent(CryptoLevel::Initial));
-            close.request(common::AppClose(42));
         })
         .unwrap()
         .expect("the client root exists before polling");
 
-    let mut cx = Context::from_waker(Waker::noop());
     driver
         .operate_named()
-        .apply_application_close(&root, |phases| {
-            v1::close_request::poll_application_close(
-                || phases.next(|cell| cell.poll_take(&mut cx)),
-                |closing, error| {
-                    closing.next(|loan| {
-                        v1::close_request::close_in_driver::<ClientChoices, ProtocolParts>(
-                            loan, error,
-                        );
-                    });
-                },
-            )
-            .expect("the application requested close");
+        .apply_application_close(&root, |mut closing| {
+            let reason = v1::close_request::application_reason::<ClientChoices, ProtocolParts>(
+                common::AppClose(42),
+            );
+            assert!(closing.write_reason(reason), "the first reason");
+            v1::close_request::begin_closing_in_driver::<ClientChoices, ProtocolParts>(closing);
         })
         .unwrap()
-        .expect("the application close was consumed at the root");
+        .expect("the application close was applied at the root");
     assert_eq!(driver.operate(&root, |_| ()), Err(OperateError::Ended));
     assert_eq!(Outer::new().poll(&mut driver), Poll::Ready(()));
     assert!(common::take_sent().is_empty());

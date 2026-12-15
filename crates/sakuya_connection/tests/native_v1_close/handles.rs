@@ -266,16 +266,11 @@ fn a_close_of_this_side_closes_the_link_paths_and_ends_the_connection_after_them
 fn a_close_the_application_asks_for_wakes_the_connection_and_closes_it() {
     let mut server = Server::new(NotValidated, &[]);
     assert_eq!(server.poll(), Poll::Pending);
-    let request = server.close_requests();
     advance_to(ms(20));
     let wakes = server.outer.wakes();
-    std::thread::spawn(move || {
-        request.request(AppClose(9));
-        request.request(AppClose(10));
-    })
-    .join()
-    .expect("the thread requesting a close");
-    assert_eq!(server.outer.wakes(), wakes + 1);
+    server.handle.close(AppClose(9));
+    assert!(server.outer.wakes() > wakes, "the connection is woken");
+    server.handle.close(AppClose(10));
 
     assert_eq!(server.poll(), Poll::Pending);
     let end = ms(20) + initial_closing_period();
@@ -295,7 +290,7 @@ fn a_close_asked_for_once_another_reason_is_written_is_dropped() {
     assert_eq!(server.poll(), Poll::Pending);
     let recorded = events::recorded(Role::Server);
 
-    server.close_requests().request(AppClose(9));
+    server.handle.close(AppClose(9));
     assert_eq!(server.poll(), Poll::Pending);
     assert_eq!(events::recorded(Role::Server), recorded);
     drop(server.driver);
@@ -309,7 +304,6 @@ fn a_close_asked_for_once_another_reason_is_written_is_dropped() {
 fn a_connection_dropped_with_no_reason_recorded_ends_aborted() {
     let mut server = Server::new(NotValidated, &[]);
     assert_eq!(server.poll(), Poll::Pending);
-    server.close_requests().request(AppClose(9));
     drop(server.driver);
     assert!(matches!(
         poll_now(server.handle.closed()),
@@ -321,6 +315,18 @@ fn a_connection_dropped_with_no_reason_recorded_ends_aborted() {
             trigger: CloseTrigger::Aborted,
         })
     );
+}
+
+#[test]
+fn a_close_asked_for_is_the_reason_though_the_driver_is_dropped_before_it_is_applied() {
+    let mut server = Server::new(NotValidated, &[]);
+    assert_eq!(server.poll(), Poll::Pending);
+    server.handle.close(AppClose(9));
+    drop(server.driver);
+    let Poll::Ready(reason) = poll_now(server.handle.closed()) else {
+        panic!("the reason the handle wrote remains after the driver ends");
+    };
+    assert_application_close(&reason, 9);
 }
 
 #[test]

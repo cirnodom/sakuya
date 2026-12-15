@@ -15,7 +15,6 @@ use sakuya_connection::{
         advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
         application_handles::connection::ConnectionHandle,
-        close_request::CloseRequestCell,
         first_flight::FirstFlight,
         handshake_done::ClientOnlyStart,
         new_token::ServerOnlyStart,
@@ -105,16 +104,6 @@ impl Server {
 
     pub(super) fn poll(&mut self) -> Poll<()> {
         self.outer.poll(&mut self.driver)
-    }
-
-    pub(super) fn close_requests(&self) -> CloseRequestCell<common::AppClose> {
-        self.connection
-            .borrow_mut()
-            .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
-                ViewField::<CloseRequestCell<common::AppClose>>::into_field(view).clone()
-            })
-            .unwrap()
-            .expect("the connection still has a root")
     }
 
     pub(super) fn add_link(&mut self, link: &TestLinkId, role: LinkPathRole<Duration>) {

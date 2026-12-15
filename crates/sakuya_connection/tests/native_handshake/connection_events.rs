@@ -109,13 +109,10 @@ fn a_sealed_close_keeps_receiving_keys_and_draining_releases_both_halves() {
     use v1::send_planning::{SendStrategyCore, SendStrategyOf};
 
     with_native_handshake_drivers(|client, co, _, _, server, sr, sl, so| {
-        let close = client
-            .operate(&KeyAddress::<ClientRoot, ClientRoot>::here(), |view| {
-                ViewField::<CloseRequestCell<common::AppClose>>::into_field(view).clone()
-            })
-            .unwrap()
-            .expect("the connected client has a live root");
-        close.request(common::AppClose(5));
+        sakuya_test_support::connection_driver::application_close::close(
+            client,
+            common::AppClose(5),
+        );
         poll_and_deliver(co, client, sr, sl);
 
         let (sends, receives) = client

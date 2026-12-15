@@ -32,7 +32,7 @@ use nitori_driver::{
     call::{ClockOf, Composition, PartsOf, RootOf},
     component::ArgsOf,
     driver::{Driver, Lend, Lent, OperateError, OperationSet, OperationView},
-    need::{Mut, Need, Ref},
+    need::{Mut, Need},
     structure::{KeyAddress, KindFor, NodeKind},
 };
 
@@ -43,10 +43,9 @@ use crate::{
     shared::DrivenFromOutside,
     start::PartStarts,
     v1::{
-        self, ApplicationErrorOf, CloseCauseOf,
+        self, CloseCauseOf,
         application_handles::connection::{ConnectionHandleStateOf, RetainedHandleStateOf},
         close::CloseReasonRecord,
-        close_request::CloseRequestCell,
     },
 };
 
@@ -75,26 +74,11 @@ where
     type Protocol = P;
 }
 
-/// The operations of a connection's composition that the driver lends
-/// in `scoped` loans (`ConnectionOperations`), since external lending does
-/// not reach every reaction they fire. `__v1_native_calls!` implements it.
-#[doc(hidden)]
-pub trait ConnectionOperations: ConnectionComposition {
-    /// Record the application's close with `error` and begin closing, as
-    /// [`close_in_driver`](crate::v1::close_request::close_in_driver) does.
-    fn close_application(
-        driver: &mut Driver<Self>,
-        error: ApplicationErrorOf<Self::Choices>,
-    ) -> Result<Option<()>, OperateError>;
-}
-
 /// What the driver lends at the root when it is made: the connection
-/// handle's state and close record, to keep their values outside the tree,
-/// and the cell of the application's close request.
+/// handle's state and close record, to keep their values outside the tree.
 type RootRecords<T, P> = ::nitori_driver::nitori_hetero::List![
     Mut<ConnectionHandleStateOf<T, P>>,
     Mut<CloseReasonRecord<CloseCauseOf<T, P>>>,
-    Ref<CloseRequestCell<ApplicationErrorOf<T>>>,
 ];
 
 /// Where the composition `Q` lends the requests that start the first path.
@@ -104,9 +88,10 @@ type StartPosition<Q, T, P> = <Q as Lend<kind::Connection<T, P>, StartInitialPat
 /// composition `Q`'s tree until its root ends, and lends the tree's nodes
 /// to operations from outside it, such as the application's handles.
 ///
-/// The application's close request ([`CloseRequestCell`]) is applied at
-/// the start of every poll, before any call. A request made while a poll
-/// runs wakes the future, and the next poll applies it.
+/// The application's close request
+/// ([`ApplicationCloseRequest`](crate::v1::close_request::ApplicationCloseRequest))
+/// is not the driver's: the connection handle lends the connection node and wakes
+/// the request's component, whose call runs first in the next poll.
 ///
 /// The connection handle's records stay readable after the tree ended
 /// ([`remains`](Self::remains)): the reason the connection closed for,
@@ -122,7 +107,6 @@ pub struct ConnectionDriver<Q: ConnectionComposition> {
     kept: RetainedHandleStateOf<Q::Choices, Q::Protocol>,
     /// The protocol parts' slots, taken as the driver was made.
     parts_kept: PartsKeptOf<Q::Choices, Q::Protocol>,
-    close: CloseRequestCell<ApplicationErrorOf<Q::Choices>>,
     /// The waker of the last poll, woken after a panic in an operation.
     outer: Option<Waker>,
 }
@@ -152,13 +136,13 @@ where
         let root = KeyAddress::here();
         let lent = driver.lend::<_, RootRecords<T, P>, _>(
             &root,
-            |::nitori_driver::nitori_hetero::list_pat![state, record, close]| {
+            |::nitori_driver::nitori_hetero::list_pat![state, record]| {
                 let kept = state.retain_after_end();
                 record.retain_reason(kept.close_record_slot());
-                (kept, close.clone())
+                kept
             },
         );
-        let (kept, close) = match lent {
+        let kept = match lent {
             Ok(Some(records)) => records,
             // A panic in `Driver::new` unwinds out of it, and no reaction
             // to the root's start ends a connection: a fresh driver has
@@ -178,7 +162,6 @@ where
             tree: Tree::Running(driver),
             kept,
             parts_kept,
-            close,
             outer: None,
         }
     }
@@ -237,20 +220,6 @@ impl<Q: ConnectionComposition> ConnectionDriver<Q> {
         self.enter(|driver| driver.operate(at, f))
     }
 
-    /// Record the application's close with `error` and begin closing at
-    /// once, as [`ConnectionOperations::close_application`] does; nothing
-    /// once the tree ended. A panic stops the driver as in
-    /// [`operate`](Self::operate).
-    pub(crate) fn close_application(
-        &mut self,
-        error: ApplicationErrorOf<Q::Choices>,
-    ) -> Result<Option<()>, OperateError>
-    where
-        Q: ConnectionOperations,
-    {
-        self.enter(|driver| Q::close_application(driver, error))
-    }
-
     /// Borrow the needs `N` at `at` for `f`; see [`Driver::lend`]. A panic
     /// in `f` stops the driver as in [`operate`](Self::operate).
     pub fn lend<K: NodeKind, N: Need, R>(
@@ -278,12 +247,12 @@ impl<Q: ConnectionComposition> ConnectionDriver<Q> {
     }
 }
 
-impl<Q: ConnectionOperations> Future for ConnectionDriver<Q> {
+impl<Q: ConnectionComposition> Future for ConnectionDriver<Q> {
     type Output = ();
 
-    /// Apply the application's close request, then run the tree; see
-    /// [`Driver`]'s poll. Ready once the root ended, after a panic through
-    /// an entry, or once the future that drives it was dropped.
+    /// Run the tree; see [`Driver`]'s poll. Ready once the root ended, after
+    /// a panic through an entry, or once the future that drives it was
+    /// dropped.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let this = self.get_mut();
         let Tree::Running(driver) = &mut this.tree else {
@@ -293,14 +262,9 @@ impl<Q: ConnectionOperations> Future for ConnectionDriver<Q> {
             Some(outer) => outer.clone_from(cx.waker()),
             outer @ None => *outer = Some(cx.waker().clone()),
         }
-        if let Poll::Ready(error) = this.close.poll_take(cx) {
-            // An ended connection has nothing to close.
-            let _ = Q::close_application(driver, error);
-        }
         let polled = Pin::new(driver).poll(cx);
         if polled.is_ready() {
             this.outer = None;
-            this.close.clear_waker();
         }
         polled
     }
@@ -309,10 +273,9 @@ impl<Q: ConnectionOperations> Future for ConnectionDriver<Q> {
 /// The future that drives it is dropped: the tree ends as when the driver
 /// is dropped, or, after a panic through an entry, is dropped as it is.
 /// What the connection handle reads stays.
-impl<Q: ConnectionOperations> DrivenFromOutside for ConnectionDriver<Q> {
+impl<Q: ConnectionComposition> DrivenFromOutside for ConnectionDriver<Q> {
     fn driving_dropped(&mut self) {
         self.outer = None;
-        self.close.clear_waker();
         self.tree = Tree::Dropped(OperateError::Ended);
     }
 }
@@ -320,7 +283,6 @@ impl<Q: ConnectionOperations> DrivenFromOutside for ConnectionDriver<Q> {
 impl<Q: ConnectionComposition> Drop for ConnectionDriver<Q> {
     fn drop(&mut self) {
         self.outer = None;
-        self.close.clear_waker();
     }
 }
 

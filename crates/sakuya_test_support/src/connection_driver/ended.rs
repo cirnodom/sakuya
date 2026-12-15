@@ -20,7 +20,7 @@ use sakuya_stream_v1::connection::CloseReason;
 
 /// A connection driver a test holds itself, borrowed for one entry
 /// (`BorrowedConnection`).
-struct BorrowedConnection<'c, 'd, D>(&'c RefCell<&'d mut D>);
+pub(super) struct BorrowedConnection<'c, 'd, D>(pub(super) &'c RefCell<&'d mut D>);
 
 impl<D> Clone for BorrowedConnection<'_, '_, D> {
     fn clone(&self) -> Self {

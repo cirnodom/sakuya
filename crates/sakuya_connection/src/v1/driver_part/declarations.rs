@@ -161,6 +161,7 @@ pub use crate::v1::{
     amplification::driver::RefreshCreditPtoWithNeeds,
     application_handles::connection::driver::UpdateHandleCloseReason,
     close::EndWithLastLinkPath,
+    close_request::driver::KeepApplicationCloseWaker,
     connection_ids::{
         driver::CancelPendingPeerIds,
         local_driver::{RefreshLocalConnectionIds, StartLocalConnectionIds},
@@ -410,6 +411,7 @@ nitori_driver::part! { pub
             One<ConnectionHandleStateOf<T, P>>,
             One<ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>>,
             One<CloseRequestCell<ApplicationErrorOf<T>>>,
+            One<ApplicationCloseRequest>,
             One<DatagramAcceptance>,
             One<LinkPathSendingLimits>,
             One<IdleTimeout<InstantOf<T>>>,
@@ -437,6 +439,7 @@ nitori_driver::part! { pub
     reactions [
         kind::Connection<T, P>: [
             NodeStarted<kind::Connection<T, P>> => ScheduleConnectionStart<T, P>,
+            NodeStarted<kind::Connection<T, P>> => KeepApplicationCloseWaker<T, P>,
             NodeStarted<kind::Connection<T, P>> => ConfigurePreferredAddress<T, P>,
             NodeEnding<kind::LinkPath<T, P>> => ReturnEndingLinkPackets<T, P, Q, Own, Tokens, Extra>,
             NodeEnding<kind::LinkPath<T, P>> => kind::ReleaseLinkEntry<T, P>,

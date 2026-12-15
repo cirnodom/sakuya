@@ -2,7 +2,6 @@
 
 use std::{
     num::{NonZeroU64, NonZeroUsize},
-    task::{Context, Waker},
     time::Duration,
 };
 
@@ -31,7 +30,7 @@ use sakuya_connection::{
         advancing::{HandshakeStart, cancel_driver::HandshakeCancellation},
         aead_usage::{AeadUsage, KeyUpdateThreshold},
         amplification::{AddressValidation, AntiAmplificationFactor},
-        close::{CloseReasonRecord, LocalCloseCause},
+        close::{CloseReasonRecord, LocalCloseCause, roles_driver::CloseDisposition},
         close_request::CloseRequestCell,
         connection_ids::FirstLocalConnectionId,
         crypto::{CryptoReceiveCapacities, send::CryptoSender},
@@ -332,26 +331,12 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
         .unwrap()
         .unwrap();
 
-    let close = driver
-        .operate(&root, |view| {
-            let close_request = ViewField::<
-                v1::close_request::CloseRequestCell<
-                    v1::common_choices::ApplicationErrorOf<SendClient>,
-                >,
-            >::field(&view);
-            close_request.clone()
-        })
-        .unwrap()
-        .unwrap();
-    close.request(common::AppClose(42));
-    let mut close_poll = Context::from_waker(Waker::noop());
     driver
-        .run_scoped::<Root, ApplyApplicationClose, _>(&root, |steps| {
-            v1::close_request::poll_application_close_in_driver::<SendClient, Parts>(
-                steps,
-                &mut close_poll,
-            )
-            .expect("the application requested close");
+        .run_scoped::<Root, ApplyApplicationClose, _>(&root, |mut closing| {
+            let reason =
+                v1::close_request::application_reason::<SendClient, Parts>(common::AppClose(42));
+            assert!(closing.write_reason(reason), "the first reason");
+            v1::close_request::begin_closing_in_driver::<SendClient, Parts>(closing);
         })
         .unwrap()
         .unwrap();

@@ -18,6 +18,7 @@ use sakuya_connection::{
     },
 };
 use sakuya_stream_v1::connection::{AbortCause, CloseReason};
+use sakuya_test_support::connection_driver::application_close;
 
 use super::*;
 
@@ -158,13 +159,7 @@ fn assert_named_operation_panic_ends(run_operation: bool) {
 fn a_panic_keeps_a_reason_already_recorded() {
     with_native_handshake(|server, _, _, outer| {
         let root = KeyAddress::<ServerRoot, ServerRoot>::here();
-        let close = server
-            .operate(&root, |view| {
-                ViewField::<CloseRequestCell<common::AppClose>>::into_field(view).clone()
-            })
-            .unwrap()
-            .expect("the connected server has a live root");
-        close.request(common::AppClose(7));
+        application_close::close(server, common::AppClose(7));
         assert!(outer.poll(server).is_pending(), "the server is closing");
 
         let unwound = catch_unwind(AssertUnwindSafe(|| {
@@ -199,14 +194,7 @@ fn an_application_close_is_applied_before_what_was_received() {
             for (_, datagram) in sent {
                 server_routing.deliver(datagram, server_link);
             }
-            let root = KeyAddress::<ServerRoot, ServerRoot>::here();
-            let close = server
-                .operate(&root, |view| {
-                    ViewField::<CloseRequestCell<common::AppClose>>::into_field(view).clone()
-                })
-                .unwrap()
-                .expect("the connected server has a live root");
-            close.request(common::AppClose(9));
+            application_close::close(server, common::AppClose(9));
             let before = events::recorded(Role::Server).len();
 
             assert!(server_outer.poll(server).is_pending());
@@ -369,13 +357,7 @@ fn closing_and_draining_end_with_the_last_link_path() {
          server_routing,
          server_link,
          server_outer| {
-            let close = client
-                .operate(&KeyAddress::<ClientRoot, ClientRoot>::here(), |view| {
-                    ViewField::<CloseRequestCell<common::AppClose>>::into_field(view).clone()
-                })
-                .unwrap()
-                .expect("the connected client has a live root");
-            close.request(common::AppClose(5));
+            application_close::close(client, common::AppClose(5));
             assert!(client_outer.poll(client).is_pending());
             for (_, datagram) in common::take_sent() {
                 server_routing.deliver(datagram, server_link);
