@@ -54,9 +54,10 @@ use kasen_handshake::{
     engine::{CryptoInput, CryptoLevel},
     message::{MessageLimits, ReceivedMessageType},
 };
+use nitori_buffer::reassembly::ReassemblyBuffer;
 use nitori_call::{BorrowedReceiver, family_receiver};
 use nitori_io::{Read, ReadSegment};
-use sakuya_receive_buffer_paged::{PageChunk, PagedReceiveBuffer};
+use sakuya_receive_buffer_paged::ReassemblyReceiveBuffer;
 use sakuya_stream_receive_buffer_fragmented::FragmentedStreamReceiveBuffer;
 use sakuya_stream_v1::receive_buffer::{StreamDataInput, StreamReceiveBuffer};
 use sakuya_var_int::VarInt;
@@ -224,15 +225,16 @@ impl CryptoReceiveBuffer for FragmentedCryptoReceiveBuffer {
     }
 }
 
-/// The CRYPTO data of one level kept in pages aligned to its offsets, as the
-/// data of a stream is; the read position and the received end are the
-/// stream's delivered end and accounted end.
+/// The CRYPTO data of one level kept in a [`ReassemblyBuffer`], as the data
+/// of a stream is; the read position and the received end are the stream's
+/// delivered end and accounted end.
 ///
-/// Since a level's frames end within its capacity past the read position,
-/// a level holds at most the capacity rounded out to whole pages, plus one
-/// page where that window straddles a page boundary.
-impl<const PAGE_SIZE: usize> CryptoReceiveBuffer for PagedReceiveBuffer<PAGE_SIZE> {
-    type Chunk = PageChunk;
+/// With the paged storage (`PagedReceiveBuffer`), since a level's frames end
+/// within its capacity past the read position, a level holds at most the
+/// capacity rounded out to whole pages, plus one page where that window
+/// straddles a page boundary.
+impl<R: ReassemblyBuffer<VarInt>> CryptoReceiveBuffer for ReassemblyReceiveBuffer<R> {
+    type Chunk = R::Chunk;
 
     fn receive(&mut self, offset: VarInt, data: &[u8]) {
         let end = VarInt::try_from(data.len())
@@ -259,7 +261,7 @@ impl<const PAGE_SIZE: usize> CryptoReceiveBuffer for PagedReceiveBuffer<PAGE_SIZ
         self.delivered_end()
     }
 
-    fn read_chunk(&mut self, limit: VarInt) -> Option<PageChunk> {
+    fn read_chunk(&mut self, limit: VarInt) -> Option<R::Chunk> {
         StreamReceiveBuffer::read_chunk(self, limit)
     }
 

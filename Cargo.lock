@@ -846,6 +846,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "kasen_handshake",
+ "nitori_buffer",
  "nitori_bytes",
  "nitori_call",
  "nitori_clock",
@@ -1232,6 +1233,7 @@ name = "sakuya_receive_buffer_paged"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "nitori_buffer",
  "proptest",
  "sakuya_stream_v1",
  "sakuya_var_int",

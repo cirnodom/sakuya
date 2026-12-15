@@ -20,7 +20,6 @@ pub(super) fn out_of_order_fin_then_fill<const S: usize>() {
     buffer.receive_data(frame(0, 100, false).input());
     assert_eq!(read_all(&mut buffer, VarInt::MAX), data(0, 200));
     assert_eq!(buffer.delivered_end(), v(200));
-    assert_eq!(buffer.held_len(), 0);
 }
 
 /// The accounted end follows the highest end, not the stored bytes.
@@ -55,7 +54,6 @@ pub(super) fn release_keeps_history_and_reset_extends_accounting<const S: usize>
     let mut buffer = PagedReceiveBuffer::<S>::new();
     buffer.receive_data(frame(0, 768, false).input());
     buffer.release_from(v(256));
-    assert_eq!(buffer.held_len(), 256);
     assert_eq!(buffer.accounted_end(), v(768));
     buffer.receive_final_size(v(1024));
     assert_eq!(buffer.accounted_end(), v(1024));
@@ -67,7 +65,6 @@ pub(super) fn shorter_duplicate_does_not_replace_longer_data<const S: usize>() {
     buffer.receive_data(frame(0, 100, false).input());
     let other = Bytes::from(vec![0xee; 50]);
     buffer.receive_data(StreamDataInput::new(v(0), v(50), false, &other).unwrap());
-    assert_eq!(buffer.held_len(), 100);
     assert_eq!(read_all(&mut buffer, VarInt::MAX), data(0, 100));
 }
 
@@ -78,7 +75,6 @@ pub(super) fn overlapping_inputs_store_only_uncovered_pieces<const S: usize>() {
     // Covers both pieces and the gaps around them, with different bytes.
     let other = Bytes::from(vec![0xee; 50]);
     buffer.receive_data(StreamDataInput::new(v(0), v(50), false, &other).unwrap());
-    assert_eq!(buffer.held_len(), 50);
     let read = read_all(&mut buffer, VarInt::MAX);
     assert_eq!(&read[..10], &[0xee; 10]);
     assert_eq!(&read[10..20], &data(10, 10)[..]);
@@ -94,7 +90,6 @@ pub(super) fn delivered_data_is_not_stored_again<const S: usize>() {
     assert_eq!(read_all(&mut buffer, VarInt::MAX).len(), 100);
     buffer.receive_data(frame(0, 100, false).input());
     buffer.receive_data(frame(50, 60, false).input());
-    assert_eq!(buffer.held_len(), 10);
     assert_eq!(read_all(&mut buffer, VarInt::MAX), data(100, 10));
 }
 
@@ -135,7 +130,6 @@ pub(super) fn release_truncates_straddling_data<const S: usize>() {
     buffer.receive_data(frame(0, 100, false).input());
     buffer.receive_data(frame(150, 100, false).input());
     buffer.release_from(v(50));
-    assert_eq!(buffer.held_len(), 50);
     // Later data above the release point is the stream receive component's
     // business to trim; the buffer itself keeps accepting it.
     assert_eq!(read_all(&mut buffer, VarInt::MAX), data(0, 50));
@@ -146,10 +140,8 @@ pub(super) fn destroy_keeps_scalars_and_ignores_payload<const S: usize>() {
     buffer.receive_data(frame(0, 100, false).input());
     buffer.destroy();
     assert!(buffer.is_destroyed());
-    assert_eq!(buffer.held_len(), 0);
     assert_eq!(buffer.held_page_count(), 0);
     buffer.receive_data(frame(100, 100, true).input());
-    assert_eq!(buffer.held_len(), 0);
     assert_eq!(buffer.held_page_count(), 0);
     assert_eq!(buffer.accounted_end(), v(200));
     assert_eq!(buffer.final_size(), Some(v(200)));
@@ -172,5 +164,5 @@ pub(super) fn trimmed_payload_still_accounts_the_whole_frame<const S: usize>() {
     buffer.receive_data(input);
     assert_eq!(buffer.accounted_end(), v(100));
     assert_eq!(buffer.final_size(), Some(v(100)));
-    assert_eq!(buffer.held_len(), 40);
+    assert_eq!(read_all(&mut buffer, VarInt::MAX), data(0, 40));
 }

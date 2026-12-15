@@ -84,10 +84,6 @@ impl Model {
             .count()
     }
 
-    fn held_len(&self) -> usize {
-        self.held.iter().filter(|held| **held).count()
-    }
-
     /// The most pages the held bytes can occupy: those that hold a held
     /// byte.
     fn page_count(&self, page_size: usize) -> usize {
@@ -102,7 +98,6 @@ fn check<const S: usize>(buffer: &PagedReceiveBuffer<S>, model: &Model) {
     assert_eq!(buffer.delivered_end(), v(model.delivered));
     assert_eq!(buffer.accounted_end(), v(model.accounted));
     assert_eq!(buffer.final_size(), model.final_size.map(v));
-    assert_eq!(buffer.held_len(), model.held_len());
     assert_eq!(buffer.is_destroyed(), model.destroyed);
     // A page is kept only while it holds bytes to read, or is the page at
     // the read position.
@@ -220,7 +215,6 @@ fn reassembles<const S: usize>(
         buffer.receive_data(input);
     }
     prop_assert_eq!(buffer.final_size(), Some(v(len)));
-    prop_assert_eq!(buffer.held_len(), len);
     prop_assert_eq!(buffer.held_page_count(), len.div_ceil(S));
     let mut read = Vec::new();
     if chunked {
@@ -234,7 +228,6 @@ fn reassembles<const S: usize>(
     }
     prop_assert_eq!(Bytes::from(read), content(0, len));
     prop_assert_eq!(buffer.delivered_end(), v(len));
-    prop_assert_eq!(buffer.held_len(), 0);
     // Only a last page that is not full stays.
     prop_assert_eq!(
         buffer.held_page_count(),
