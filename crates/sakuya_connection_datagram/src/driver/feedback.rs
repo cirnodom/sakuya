@@ -19,8 +19,8 @@ use sakuya_connection::{
         driver_declarations::EndedIntentFeedback,
         send::SendTypes,
         send_planning::{
-            ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendStrategyPublisher,
-            StrategyPublisherFor,
+            ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendDestinationOf,
+            SendStrategyPublisher, StrategyPublisherFor,
         },
     },
 };
@@ -137,8 +137,11 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
     Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
-    PublisherOf<T, P>:
-        StrategyPublisherFor<DatagramIntent<Urgency>, DatagramIntentSlot<P>> + 'static,
+    PublisherOf<T, P>: StrategyPublisherFor<
+            DatagramIntent<Urgency>,
+            DatagramIntentSlot<P>,
+            SendDestinationOf<T, P>,
+        > + 'static,
 {
     fn each_run<I: Pos>(needs: View<'_, Self::Needs, I>, intent: &mut &P::SendIntents) {
         let Some(Sum1::V0(datagram)) =

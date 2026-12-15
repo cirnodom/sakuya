@@ -48,7 +48,7 @@ use nitori_driver::{
 };
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
-    send_options::{NoSendOptions, destination::AnyActiveLinkPath, urgency::Urgency},
+    send_options::{NoSendOptions, urgency::Urgency},
 };
 use sakuya_wire::parts::In;
 
@@ -84,8 +84,8 @@ use sakuya_connection::{
         component_events::SendIntentsChanged,
         send::SendTypes,
         send_planning::{
-            ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendStrategyPublisher,
-            StrategyPublisherFor,
+            ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendDestinationOf,
+            SendStrategyPublisher, StrategyPublisherFor,
         },
         streams::{StreamsOf, native_set::StreamSetPositions, send::StreamIntent},
     },
@@ -272,7 +272,8 @@ where
     DatagramQueuesOf<T, L>:
         DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>, Received = ReceivedOf<T>> + 'static,
     DatagramLayerRemainsOf<T>: DatagramLayerRemains<Received = ReceivedOf<T>>,
-    PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, (Ix, In<0>)>,
+    PublisherOf<T, L>:
+        StrategyPublisherFor<DatagramIntent<Urgency>, (Ix, In<0>), SendDestinationOf<T, L>>,
 {
     type Received = ReceivedOf<T>;
     type SendCapability = SharedDatagramSend<T, L, S, (Ix, In<0>)>;
@@ -328,7 +329,7 @@ impl<T, L, S, I> fmt::Debug for SharedDatagramSend<T, L, S, I> {
     }
 }
 
-/// Datagrams are sent with an urgency, to any active link path; each send
+/// Datagrams use the send strategy's destination and an urgency; each send
 /// lends the layer once, and the queues keep the datagram for its ticket.
 impl<T, L, S, Q, Ix> DatagramSend for SharedDatagramSend<T, L, S, (Ix, In<0>)>
 where
@@ -349,10 +350,11 @@ where
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
     DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>> + 'static,
     DatagramLayerRemainsOf<T>: DatagramLayerRemains,
-    PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, (Ix, In<0>)>,
+    PublisherOf<T, L>:
+        StrategyPublisherFor<DatagramIntent<Urgency>, (Ix, In<0>), SendDestinationOf<T, L>>,
 {
     type Parameters = Urgency;
-    type Destination = AnyActiveLinkPath;
+    type Destination = SendDestinationOf<T, L>;
     type CloseCause = CloseCauseOf<T, L>;
     type Ticket = SharedDatagramTicket<T, L, S, (Ix, In<0>), DatagramTicketCredential>;
 
@@ -360,7 +362,7 @@ where
         &self,
         payload: Bytes,
         parameters: &Urgency,
-        destination: &AnyActiveLinkPath,
+        destination: &SendDestinationOf<T, L>,
     ) -> Result<Self::Ticket, SendDatagramError<CloseCauseOf<T, L>>> {
         let key = reach_queues::<T, L, Q, S, _>(&self.layer, |reach| match reach {
             QueuesReach::Queues(queues, publish) => {
@@ -505,7 +507,8 @@ where
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
     DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>> + 'static,
     DatagramLayerRemainsOf<T>: DatagramLayerRemains,
-    PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, (Ix, In<0>)>,
+    PublisherOf<T, L>:
+        StrategyPublisherFor<DatagramIntent<Urgency>, (Ix, In<0>), SendDestinationOf<T, L>>,
     C: CredentialPointer<DatagramTicketCredential>,
 {
     /// Hand `credential` back: the queues forget the datagram it names for
@@ -572,7 +575,8 @@ where
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
     DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>> + 'static,
     DatagramLayerRemainsOf<T>: DatagramLayerRemains,
-    PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, (Ix, In<0>)>,
+    PublisherOf<T, L>:
+        StrategyPublisherFor<DatagramIntent<Urgency>, (Ix, In<0>), SendDestinationOf<T, L>>,
     C: CredentialPointer<DatagramTicketCredential>,
 {
     /// The datagram as this holder names it to the queues.
@@ -640,7 +644,8 @@ where
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
     DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>> + 'static,
     DatagramLayerRemainsOf<T>: DatagramLayerRemains,
-    PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, (Ix, In<0>)>,
+    PublisherOf<T, L>:
+        StrategyPublisherFor<DatagramIntent<Urgency>, (Ix, In<0>), SendDestinationOf<T, L>>,
 {
     /// Withdraw the datagram, as
     /// [`DatagramTicket::withdraw`](super::send::DatagramTicket::withdraw)

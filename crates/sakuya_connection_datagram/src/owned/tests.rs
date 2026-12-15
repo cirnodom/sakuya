@@ -847,3 +847,5 @@ fn the_queues_are_send() {
     fn send<X: Send>() {}
     send::<Queues>();
 }
+
+mod destination;

@@ -85,7 +85,7 @@ use sakuya_connection::{
         events::{DataLocation, NoEvents, SharedEvents},
         send_planning::{
             ComponentIntake, ComponentPublishing, HostSendStrategyTypes, PublishedTicketOf,
-            StrategyPublisherForTicket, StrategyPublisherOf,
+            StrategyDestinationOf, StrategyPublisherForTicket, StrategyPublisherOf,
         },
     },
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
@@ -109,9 +109,9 @@ pub struct OwnedDatagramQueuesConfig {
 /// datagram's intent, which the send strategy's publisher gives, `S` the
 /// side, which gives what a datagram received is, and `E` the handle the
 /// events of the datagrams are given through, by default [`NoEvents`], as
-/// for the locked queues. Datagrams are sent with an [`Urgency`], to any
-/// active link path.
-pub struct OwnedDatagramQueues<Lc, K, S: DatagramSide, E = NoEvents> {
+/// for the locked queues. Datagrams are sent with an [`Urgency`], to the
+/// send strategy's destination `D`.
+pub struct OwnedDatagramQueues<Lc, K, S: DatagramSide, E = NoEvents, D = AnyActiveLinkPath> {
     /// The largest payload the peer takes; `None` when it takes no
     /// DATAGRAM frames.
     peer_limit: Option<usize>,
@@ -131,7 +131,7 @@ pub struct OwnedDatagramQueues<Lc, K, S: DatagramSide, E = NoEvents> {
     /// Who waits for a datagram received.
     receivers: Vec<Waker>,
     /// One record for each datagram sent that is still kept, by its key.
-    datagrams: BTreeMap<DatagramKey, OwnedDatagram<K>>,
+    datagrams: BTreeMap<DatagramKey, OwnedDatagram<K, D>>,
     /// How many of them wait to be sent, and their bytes of payload.
     waiting: usize,
     waiting_bytes: usize,
@@ -141,7 +141,8 @@ pub struct OwnedDatagramQueues<Lc, K, S: DatagramSide, E = NoEvents> {
 }
 
 /// The default queues of the established layer.
-pub type DefaultDatagramQueues<Lc, K, S, E = NoEvents> = OwnedDatagramQueues<Lc, K, S, E>;
+pub type DefaultDatagramQueues<Lc, K, S, E = NoEvents, D = AnyActiveLinkPath> =
+    OwnedDatagramQueues<Lc, K, S, E, D>;
 
 /// Whether the layer runs, ended, or ended as the driver panicked.
 #[derive(Debug)]
@@ -157,7 +158,7 @@ enum Phase<Lc> {
 
 /// One datagram sent, as the queues keep it (`OwnedDatagram`), sent to the
 /// destination `D`.
-struct OwnedDatagram<K, D = AnyActiveLinkPath> {
+struct OwnedDatagram<K, D> {
     payload: Bytes,
     parameters: Urgency,
     destination: D,
@@ -185,7 +186,7 @@ impl<K, D> OwnedDatagram<K, D> {
     /// strategy's ticket through `publish`: whether it waited.
     fn withdraw<H>(&mut self, withdrawal: Withdrawal, publish: &mut H) -> bool
     where
-        H: IntentPublisher<DatagramIntent<Urgency>, AnyActiveLinkPath, Ticket = K>,
+        H: IntentPublisher<DatagramIntent<Urgency>, D, Ticket = K>,
     {
         if !self.progress.is_waiting() {
             return false;
@@ -204,8 +205,8 @@ impl<K, D> OwnedDatagram<K, D> {
     /// still waits.
     fn unfulfilled<H>(&mut self, key: DatagramKey, cause: Unfulfilled, publish: &mut H) -> bool
     where
-        D: SendDestination<Current = AnyActiveLinkPath>,
-        H: IntentPublisher<DatagramIntent<Urgency>, AnyActiveLinkPath, Ticket = K>,
+        D: SendDestination,
+        H: IntentPublisher<DatagramIntent<Urgency>, D::Current, Ticket = K>,
     {
         if !self.progress.is_waiting() {
             return false;
@@ -288,6 +289,7 @@ impl super::DatagramQueuesFamily for OwnedDatagramQueuesFamily {
         <Self as ComponentPublishing<I, DatagramIntent<Urgency>>>::Ticket,
         S,
         E,
+        StrategyDestinationOf<I>,
     >
     where
         Self: ComponentPublishing<I, DatagramIntent<Urgency>>;
@@ -299,9 +301,9 @@ impl super::DatagramQueuesFamily for OwnedDatagramQueuesFamily {
 impl<I> ComponentPublishing<I, DatagramIntent<Urgency>> for OwnedDatagramQueuesFamily
 where
     I: HostSendStrategyTypes,
-    StrategyPublisherOf<I>: PublishOutcome<DatagramIntent<Urgency>, AnyActiveLinkPath>,
+    StrategyPublisherOf<I>: PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>>,
 {
-    type Ticket = PublishedTicketOf<I, DatagramIntent<Urgency>>;
+    type Ticket = PublishedTicketOf<I, DatagramIntent<Urgency>, StrategyDestinationOf<I>>;
     type Intake = ();
 }
 
@@ -311,12 +313,12 @@ impl<I, Idx> ComponentIntake<I, DatagramIntent<Urgency>, Idx> for OwnedDatagramQ
 where
     I: HostSendStrategyTypes,
     DatagramIntent<Urgency>: SendIntent,
-    StrategyPublisherOf<I>: PublishTo<DatagramIntent<Urgency>, AnyActiveLinkPath, Idx>,
+    StrategyPublisherOf<I>: PublishTo<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Idx>,
 {
     fn intake(_: &mut I::Strategy) -> Self::Intake {}
 }
 
-impl<Lc, K, S: DatagramSide, E> fmt::Debug for OwnedDatagramQueues<Lc, K, S, E> {
+impl<Lc, K, S: DatagramSide, E, D> fmt::Debug for OwnedDatagramQueues<Lc, K, S, E, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OwnedDatagramQueues")
             .field("config", &self.config)
@@ -328,7 +330,7 @@ impl<Lc, K, S: DatagramSide, E> fmt::Debug for OwnedDatagramQueues<Lc, K, S, E> 
 /// Everything the queues do, over whatever they publish through, `H`: the
 /// strategy's publisher placed for the datagram intents when they are lent
 /// one ([`DatagramQueues`]), or anything else that publishes them.
-impl<Lc, K, S, E> OwnedDatagramQueues<Lc, K, S, E>
+impl<Lc, K, S, E, D> OwnedDatagramQueues<Lc, K, S, E, D>
 where
     S: DatagramSide,
     E: SharedEvents,
@@ -401,7 +403,7 @@ where
 
     /// The record of the held datagram of `held`; `None` once its
     /// credential came back.
-    fn held(&self, held: &DatagramTicketCredential) -> Option<&OwnedDatagram<K>> {
+    fn held(&self, held: &DatagramTicketCredential) -> Option<&OwnedDatagram<K, D>> {
         self.datagrams
             .get(&held.key())
             .filter(|datagram| datagram.held)
@@ -475,10 +477,11 @@ where
         publish: &mut H,
         payload: Bytes,
         parameters: Urgency,
-        destination: AnyActiveLinkPath,
+        destination: D,
     ) -> Result<DatagramKey, SendDatagramError<Lc>>
     where
-        H: IntentPublisher<DatagramIntent<Urgency>, AnyActiveLinkPath, Ticket = K>,
+        D: SendDestination<Current = D>,
+        H: IntentPublisher<DatagramIntent<Urgency>, D, Ticket = K>,
     {
         let Some(limit) = self.peer_limit else {
             return Err(SendDatagramError::NotSupportedByPeer);
@@ -556,7 +559,7 @@ where
         packet: OpenPacket<W, InFlightClass, Q>,
     ) -> Supplied<W, InFlightClass, Q>
     where
-        H: IntentPublisher<DatagramIntent<Urgency>, AnyActiveLinkPath, Ticket = K>,
+        H: IntentPublisher<DatagramIntent<Urgency>, D, Ticket = K>,
         W: PacketWriting,
         SummaryOf<W>: InjectSummary<DatagramSummary, Idx>,
         Q: PacketPosition,
@@ -599,7 +602,8 @@ where
         key: DatagramKey,
         cause: Unfulfilled,
     ) where
-        H: IntentPublisher<DatagramIntent<Urgency>, AnyActiveLinkPath, Ticket = K>,
+        D: SendDestination<Current = D>,
+        H: IntentPublisher<DatagramIntent<Urgency>, D, Ticket = K>,
     {
         let Some(datagram) = self.datagrams.get_mut(&key) else {
             return;
@@ -663,7 +667,7 @@ where
         held: &DatagramTicketCredential,
     ) -> WithdrawReport
     where
-        H: IntentPublisher<DatagramIntent<Urgency>, AnyActiveLinkPath, Ticket = K>,
+        H: IntentPublisher<DatagramIntent<Urgency>, D, Ticket = K>,
     {
         let key = held.key();
         let panicked = self.panicked();
@@ -720,7 +724,7 @@ where
     /// and who waits hears of it.
     fn layer_ended_now<H>(&mut self, publish: &mut H, end: LayerEnd<Lc>)
     where
-        H: IntentPublisher<DatagramIntent<Urgency>, AnyActiveLinkPath, Ticket = K>,
+        H: IntentPublisher<DatagramIntent<Urgency>, D, Ticket = K>,
     {
         if !matches!(self.phase, Phase::Running) {
             return;
@@ -790,10 +794,17 @@ fn placed<R, Ij>(publish: &mut R) -> PlacedPublisher<'_, R, DatagramIntent<Urgen
 /// they are lent, placed for the datagram intents at `Ij`; the tickets they
 /// keep are the publisher's, which the publisher tells too large for now.
 impl<Lc, I, S, E> DatagramQueues<Lc, I>
-    for OwnedDatagramQueues<Lc, PublishedTicketOf<I, DatagramIntent<Urgency>>, S, E>
+    for OwnedDatagramQueues<
+        Lc,
+        PublishedTicketOf<I, DatagramIntent<Urgency>, StrategyDestinationOf<I>>,
+        S,
+        E,
+        StrategyDestinationOf<I>,
+    >
 where
     I: HostSendStrategyTypes,
-    StrategyPublisherOf<I>: PublishOutcome<DatagramIntent<Urgency>, AnyActiveLinkPath>,
+    StrategyDestinationOf<I>: SendDestination<Current = StrategyDestinationOf<I>> + Clone,
+    StrategyPublisherOf<I>: PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>>,
     S: DatagramSide,
     E: SharedEvents,
 {
@@ -826,7 +837,8 @@ where
 
     fn layer_ended<Ij, Kp>(&mut self, publish: &mut StrategyPublisherOf<I>, end: LayerEnd<Lc>)
     where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp>,
+        StrategyPublisherOf<I>:
+            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
     {
         self.layer_ended_now(&mut placed::<_, Ij>(publish), end);
     }
@@ -846,7 +858,8 @@ where
         packet: OpenPacket<W, InFlightClass, Q>,
     ) -> Supplied<W, InFlightClass, Q>
     where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp>,
+        StrategyPublisherOf<I>:
+            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
         W: PacketWriting,
         SummaryOf<W>: InjectSummary<DatagramSummary, Idx>,
         Q: PacketPosition,
@@ -868,7 +881,8 @@ where
         key: DatagramKey,
         cause: Unfulfilled,
     ) where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp>,
+        StrategyPublisherOf<I>:
+            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
     {
         self.on_intent_unfulfilled_through(&mut placed::<_, Ij>(publish), key, cause);
     }
@@ -878,16 +892,17 @@ where
         publish: &mut StrategyPublisherOf<I>,
         payload: Bytes,
         parameters: &Urgency,
-        destination: &AnyActiveLinkPath,
+        destination: &StrategyDestinationOf<I>,
     ) -> Result<DatagramKey, SendDatagramError<Lc>>
     where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp>,
+        StrategyPublisherOf<I>:
+            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
     {
         self.send_held_through(
             &mut placed::<_, Ij>(publish),
             payload,
             *parameters,
-            *destination,
+            destination.clone(),
         )
     }
 
@@ -914,7 +929,7 @@ where
         held: &DatagramTicketCredential,
     ) -> DatagramState
     where
-        StrategyPublisherOf<I>: PublishOutcome<DatagramIntent<Urgency>, AnyActiveLinkPath, Outcome = Kp>
+        StrategyPublisherOf<I>: PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>
             + IntentTicketChanges<Kp>,
     {
         self.held_state(held, |ticket| publish.waits_too_large(ticket))
@@ -934,7 +949,8 @@ where
         held: &DatagramTicketCredential,
     ) -> WithdrawReport
     where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp>,
+        StrategyPublisherOf<I>:
+            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
     {
         self.withdraw_held_through(&mut placed::<_, Ij>(publish), held)
     }

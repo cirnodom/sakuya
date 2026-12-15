@@ -54,7 +54,8 @@ use sakuya_connection::{
         send::SendTypes,
         send_planning::{
             ComponentIntake, ComponentPublishing, HostSendStrategyTypes, PublisherOf,
-            SendStrategyCore, SendStrategyOf, SendStrategyPublisher, StrategyPublisherFor,
+            SendDestinationOf, SendStrategyCore, SendStrategyOf, SendStrategyPublisher,
+            StrategyPublisherFor,
         },
     },
 };
@@ -238,7 +239,7 @@ where
             >>::Intake,
         >,
     TransportParameterSlots<P>: Lookup<Option<MaxDatagramFrameSize>, Ip>,
-    PublisherOf<T, P>: StrategyPublisherFor<DatagramIntent<Urgency>, Ii>,
+    PublisherOf<T, P>: StrategyPublisherFor<DatagramIntent<Urgency>, Ii, SendDestinationOf<T, P>>,
     <SharedEventsOf<T, P> as SharedEvents>::PartEvents: PartEventSum<DatagramEvent, Ie>,
 {
     Bind::<T, P, Ip, Ii, Ie>(PhantomData)
@@ -261,7 +262,7 @@ where
             >>::Intake,
         >,
     TransportParameterSlots<P>: Lookup<Option<MaxDatagramFrameSize>, Ip>,
-    PublisherOf<T, P>: StrategyPublisherFor<DatagramIntent<Urgency>, Ii>,
+    PublisherOf<T, P>: StrategyPublisherFor<DatagramIntent<Urgency>, Ii, SendDestinationOf<T, P>>,
     <SharedEventsOf<T, P> as SharedEvents>::PartEvents: PartEventSum<DatagramEvent, Ie>,
 {
     fn peer(slots: &TransportParameterSlots<P>) -> MaxDatagramFrameSize {

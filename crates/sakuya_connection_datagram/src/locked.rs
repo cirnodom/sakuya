@@ -128,7 +128,8 @@ use sakuya_connection::{
         send::SendTypes,
         send_planning::{
             ComponentIntake, ComponentPublishing, HostSendStrategyTypes, IntakeOf, IntakeTicketOf,
-            PlacedIntakeHandle, PublisherOf, StrategyPublisherForTicket, StrategyPublisherOf,
+            PlacedIntakeHandle, PublisherOf, SendDestinationOf, StrategyDestinationOf,
+            StrategyPublisherForTicket, StrategyPublisherOf,
         },
         streams::{StreamsOf, native_set::StreamSetPositions, send::StreamIntent},
     },
@@ -157,16 +158,16 @@ pub struct LockedDatagramQueuesConfig {
 /// send queue takes and one a read gives the application move between the
 /// application and the transport, and each one a queue drops for its bounds
 /// is dropped ([`SharedEvents`]); each is given under the queues' lock.
-/// Datagrams are sent with an [`Urgency`], to any active link path.
-pub struct LockedDatagramQueues<Lc, K, S: DatagramSide, H, E = NoEvents> {
-    shared: Arc<QueuesShare<Lc, K, S, H, E>>,
+/// Datagrams are sent with an [`Urgency`], to the send strategy's destination `D`.
+pub struct LockedDatagramQueues<Lc, K, S: DatagramSide, H, E = NoEvents, D = AnyActiveLinkPath> {
+    shared: Arc<QueuesShare<Lc, K, S, H, E, D>>,
 }
 
 /// A datagram to send, as the send queue holds it.
-type SendCell<K> = DatagramCell<K, AnyActiveLinkPath, Urgency>;
+type SendCell<K, D> = DatagramCell<K, D, Urgency>;
 
 /// What the queues and their handles share.
-struct QueuesShare<Lc, K, S: DatagramSide, H, E> {
+struct QueuesShare<Lc, K, S: DatagramSide, H, E, D> {
     config: LockedDatagramQueuesConfig,
     /// The side, which makes what the application reads of a datagram
     /// received.
@@ -178,7 +179,7 @@ struct QueuesShare<Lc, K, S: DatagramSide, H, E> {
     /// Whether the driver panicked, as the cells of the datagrams sent
     /// read it.
     panicked: Arc<DriverPanicFlag>,
-    state: Mutex<QueuesState<Lc, K>>,
+    state: Mutex<QueuesState<Lc, K, D>>,
     /// The handle the events of the datagrams are given through.
     events: DatagramEventSink<E>,
     /// The handle of the send strategy's intake the datagrams' intents are
@@ -186,7 +187,7 @@ struct QueuesShare<Lc, K, S: DatagramSide, H, E> {
     intake: H,
 }
 
-struct QueuesState<Lc, K> {
+struct QueuesState<Lc, K, D> {
     /// The largest payload the peer takes; `None` when it takes no
     /// DATAGRAM frames.
     peer_limit: Option<usize>,
@@ -202,21 +203,21 @@ struct QueuesState<Lc, K> {
     /// The datagrams waiting to be sent, by their keys: the first is the
     /// oldest. Those withdrawn apart from the queues leave it the next
     /// time the queue looks.
-    waiting: BTreeMap<DatagramKey, Arc<SendCell<K>>>,
+    waiting: BTreeMap<DatagramKey, Arc<SendCell<K, D>>>,
     waiting_bytes: usize,
     /// The datagrams written into a packet whose fate is not known yet, or
     /// declared lost, so that a late acknowledgment may come, while their
     /// tickets are held: what an acknowledgment or a loss finds, and what a
     /// panic of the driver wakes the tickets of. Those settled or let go
     /// leave it each time the send queue is resolved.
-    in_flight: BTreeMap<DatagramKey, Weak<SendCell<K>>>,
+    in_flight: BTreeMap<DatagramKey, Weak<SendCell<K, D>>>,
     /// The key the next datagram gets.
     next_key: DatagramKey,
     /// How the layer ended, once it did.
     end: Option<LayerEnd<Lc>>,
     /// The datagrams whose tickets are held through the shared connection,
     /// by their keys, until the tickets' credentials come back.
-    tickets: BTreeMap<DatagramKey, Arc<SendCell<K>>>,
+    tickets: BTreeMap<DatagramKey, Arc<SendCell<K, D>>>,
 }
 
 /// What the queues of one layer leave once it ended
@@ -274,7 +275,7 @@ impl<R> DatagramLayerRemains for LockedDatagramQueuesRemains<R> {
     }
 }
 
-impl<Lc, K, S: DatagramSide, H, E> fmt::Debug for LockedDatagramQueues<Lc, K, S, H, E> {
+impl<Lc, K, S: DatagramSide, H, E, D> fmt::Debug for LockedDatagramQueues<Lc, K, S, H, E, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LockedDatagramQueues")
             .field("config", &self.shared.config)
@@ -282,11 +283,12 @@ impl<Lc, K, S: DatagramSide, H, E> fmt::Debug for LockedDatagramQueues<Lc, K, S,
     }
 }
 
-impl<Lc, K, S, H, E> QueuesShare<Lc, K, S, H, E>
+impl<Lc, K, S, H, E, D> QueuesShare<Lc, K, S, H, E, D>
 where
     K: IntentTicketWithdraw,
     S: DatagramSide,
-    H: SendIntentHandle<DatagramIntent<Urgency>, AnyActiveLinkPath, Outcome = K>,
+    D: SendDestination<Current = D>,
+    H: SendIntentHandle<DatagramIntent<Urgency>, D, Outcome = K>,
     E: SharedEvents,
 {
     /// A datagram of `level` and `frame` arrived: kept, or dropped as the
@@ -371,11 +373,11 @@ where
         &self,
         payload: Bytes,
         parameters: Urgency,
-        destination: AnyActiveLinkPath,
-    ) -> Result<DatagramTicket<K, AnyActiveLinkPath, Urgency>, SendDatagramError<Lc>> {
+        destination: D,
+    ) -> Result<DatagramTicket<K, D, Urgency>, SendDatagramError<Lc>> {
         let mut state = lock(&self.state);
         self.send_cell(&mut state, payload, parameters, destination)
-            .map(|(_, cell)| DatagramTicket::new(cell))
+            .map(DatagramTicket::new)
     }
 
     /// Take `payload` into the send queue as [`send`](Self::send) does,
@@ -385,24 +387,25 @@ where
         &self,
         payload: Bytes,
         parameters: Urgency,
-        destination: AnyActiveLinkPath,
+        destination: D,
     ) -> Result<DatagramKey, SendDatagramError<Lc>> {
         let mut state = lock(&self.state);
-        let (key, cell) = self.send_cell(&mut state, payload, parameters, destination)?;
+        let cell = self.send_cell(&mut state, payload, parameters, destination)?;
+        let key = cell.key();
         state.tickets.insert(key, cell);
         Ok(key)
     }
 
     /// Take `payload` into the send queue of `state`, publishing its intent
     /// through the intake, with `parameters`, to `destination`: the
-    /// datagram's key, the next of `state`, and its cell.
+    /// datagram's cell, with the next key of `state`.
     fn send_cell(
         &self,
-        state: &mut QueuesState<Lc, K>,
+        state: &mut QueuesState<Lc, K, D>,
         payload: Bytes,
         parameters: Urgency,
-        destination: AnyActiveLinkPath,
-    ) -> Result<(DatagramKey, Arc<SendCell<K>>), SendDatagramError<Lc>> {
+        destination: D,
+    ) -> Result<Arc<SendCell<K, D>>, SendDatagramError<Lc>> {
         let Some(limit) = state.peer_limit else {
             return Err(SendDatagramError::NotSupportedByPeer);
         };
@@ -419,7 +422,7 @@ where
             return Err(SendDatagramError::QueueFull);
         }
         Self::resolve_waiting(state);
-        let fits = |state: &QueuesState<Lc, K>| {
+        let fits = |state: &QueuesState<Lc, K, D>| {
             state.waiting.len() < bounds.datagrams.get()
                 && state.waiting_bytes.saturating_add(len) <= bounds.bytes
         };
@@ -460,13 +463,13 @@ where
                 to: DataLocation::Transport,
             });
         }
-        Ok((key, cell))
+        Ok(cell)
     }
 
     /// What was withdrawn apart from the queues leaves the send queue of
     /// `state`, and what was settled or let go leaves the datagrams in
     /// flight.
-    fn resolve_waiting(state: &mut QueuesState<Lc, K>) {
+    fn resolve_waiting(state: &mut QueuesState<Lc, K, D>) {
         state.in_flight.retain(|_, cell| {
             cell.upgrade()
                 .is_some_and(|cell| cell.awaits_acknowledgment())
@@ -544,7 +547,7 @@ where
 
     /// The datagram of the held ticket `key`, taken out of the table when
     /// `take` says so.
-    fn held_ticket(&self, key: DatagramKey, take: bool) -> Option<Arc<SendCell<K>>> {
+    fn held_ticket(&self, key: DatagramKey, take: bool) -> Option<Arc<SendCell<K, D>>> {
         let mut state = lock(&self.state);
         if take {
             state.tickets.remove(&key)
@@ -606,6 +609,7 @@ impl super::DatagramQueuesFamily for LockedDatagramQueuesFamily {
         S,
         <Self as ComponentPublishing<I, DatagramIntent<Urgency>>>::Intake,
         E,
+        StrategyDestinationOf<I>,
     >
     where
         Self: ComponentPublishing<I, DatagramIntent<Urgency>>;
@@ -619,11 +623,15 @@ impl<I> ComponentPublishing<I, DatagramIntent<Urgency>> for LockedDatagramQueues
 where
     I: HostSendStrategyTypes,
     I::Strategy: SharedSendStrategy<I>,
-    IntakeOf<I>: PublishOutcome<DatagramIntent<Urgency>, AnyActiveLinkPath>,
+    IntakeOf<I>: PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>>,
 {
-    type Ticket = IntakeTicketOf<I, DatagramIntent<Urgency>>;
-    type Intake =
-        PlacedIntakeHandle<IntakeOf<I>, DatagramIntent<Urgency>, AnyActiveLinkPath, Self::Ticket>;
+    type Ticket = IntakeTicketOf<I, DatagramIntent<Urgency>, StrategyDestinationOf<I>>;
+    type Intake = PlacedIntakeHandle<
+        IntakeOf<I>,
+        DatagramIntent<Urgency>,
+        StrategyDestinationOf<I>,
+        Self::Ticket,
+    >;
 }
 
 /// The intake is the core's, with the place of the datagram intents fixed.
@@ -631,7 +639,7 @@ impl<I, Idx> ComponentIntake<I, DatagramIntent<Urgency>, Idx> for LockedDatagram
 where
     I: HostSendStrategyTypes,
     I::Strategy: SharedSendStrategy<I>,
-    IntakeOf<I>: SharedPublishTo<DatagramIntent<Urgency>, AnyActiveLinkPath, Idx>,
+    IntakeOf<I>: SharedPublishTo<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Idx>,
 {
     fn intake(strategy: &mut I::Strategy) -> Self::Intake {
         PlacedIntakeHandle::new::<Idx>(strategy.intake())
@@ -641,16 +649,18 @@ where
 /// The queues ignore the publisher they are lent: they publish through the
 /// intake they keep, and their tickets, the intake's, tell by themselves
 /// whether a datagram waits as too large for now.
-impl<Lc, I, K, S, H, E> DatagramQueues<Lc, I> for LockedDatagramQueues<Lc, K, S, H, E>
+impl<Lc, I, K, S, H, E> DatagramQueues<Lc, I>
+    for LockedDatagramQueues<Lc, K, S, H, E, StrategyDestinationOf<I>>
 where
     I: HostSendStrategyTypes,
+    StrategyDestinationOf<I>: SendDestination<Current = StrategyDestinationOf<I>> + Clone,
     K: IntentTicketWithdraw + IntentTicketState,
     S: DatagramSide,
-    H: SendIntentHandle<DatagramIntent<Urgency>, AnyActiveLinkPath, Outcome = K>,
+    H: SendIntentHandle<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = K>,
     E: SharedEvents,
 {
     type Config = LockedDatagramQueuesConfig;
-    type Handle = LockedDatagramQueuesHandle<Lc, K, S, H, E>;
+    type Handle = LockedDatagramQueuesHandle<Lc, K, S, H, E, StrategyDestinationOf<I>>;
     type Events = E;
     type Intake = H;
     type Remains = LockedDatagramQueuesRemains<S::Received>;
@@ -688,7 +698,7 @@ where
         }
     }
 
-    fn handle(&self) -> LockedDatagramQueuesHandle<Lc, K, S, H, E> {
+    fn handle(&self) -> LockedDatagramQueuesHandle<Lc, K, S, H, E, StrategyDestinationOf<I>> {
         LockedDatagramQueuesHandle {
             shared: Arc::clone(&self.shared),
         }
@@ -729,7 +739,8 @@ where
         packet: OpenPacket<W, InFlightClass, Q>,
     ) -> Supplied<W, InFlightClass, Q>
     where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp>,
+        StrategyPublisherOf<I>:
+            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
         W: PacketWriting,
         SummaryOf<W>: InjectSummary<DatagramSummary, Idx>,
         Q: PacketPosition,
@@ -752,7 +763,8 @@ where
         key: DatagramKey,
         cause: Unfulfilled,
     ) where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp>,
+        StrategyPublisherOf<I>:
+            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
     {
         self.shared.unfulfilled(key, cause);
     }
@@ -763,12 +775,14 @@ where
         _: &mut StrategyPublisherOf<I>,
         payload: Bytes,
         parameters: &Urgency,
-        destination: &AnyActiveLinkPath,
+        destination: &StrategyDestinationOf<I>,
     ) -> Result<DatagramKey, SendDatagramError<Lc>>
     where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp>,
+        StrategyPublisherOf<I>:
+            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
     {
-        self.shared.send_held(payload, *parameters, *destination)
+        self.shared
+            .send_held(payload, *parameters, destination.clone())
     }
 
     fn poll_receive(
@@ -794,7 +808,7 @@ where
         held: &DatagramTicketCredential,
     ) -> DatagramState
     where
-        StrategyPublisherOf<I>: PublishOutcome<DatagramIntent<Urgency>, AnyActiveLinkPath, Outcome = Kp>
+        StrategyPublisherOf<I>: PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>
             + IntentTicketChanges<Kp>,
     {
         let gone = || DatagramState::Withdrawn(held_datagram_gone(held.key()));
@@ -828,7 +842,8 @@ where
         held: &DatagramTicketCredential,
     ) -> WithdrawReport
     where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp>,
+        StrategyPublisherOf<I>:
+            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
     {
         match self.shared.held_ticket(held.key(), true) {
             Some(cell) => cell.withdraw_for_holder(),
@@ -849,11 +864,18 @@ where
 /// The handle of a [`LockedDatagramQueues`] (`LockedDatagramQueuesHandle`):
 /// it shares the queues' state. The capability of the established layer's
 /// handle takes it from the queues it is lent. A clone is the same handle.
-pub struct LockedDatagramQueuesHandle<Lc, K, S: DatagramSide, H, E = NoEvents> {
-    shared: Arc<QueuesShare<Lc, K, S, H, E>>,
+pub struct LockedDatagramQueuesHandle<
+    Lc,
+    K,
+    S: DatagramSide,
+    H,
+    E = NoEvents,
+    D = AnyActiveLinkPath,
+> {
+    shared: Arc<QueuesShare<Lc, K, S, H, E, D>>,
 }
 
-impl<Lc, K, S: DatagramSide, H, E> Clone for LockedDatagramQueuesHandle<Lc, K, S, H, E> {
+impl<Lc, K, S: DatagramSide, H, E, D> Clone for LockedDatagramQueuesHandle<Lc, K, S, H, E, D> {
     fn clone(&self) -> Self {
         Self {
             shared: Arc::clone(&self.shared),
@@ -861,7 +883,7 @@ impl<Lc, K, S: DatagramSide, H, E> Clone for LockedDatagramQueuesHandle<Lc, K, S
     }
 }
 
-impl<Lc, K, S: DatagramSide, H, E> QueuesShare<Lc, K, S, H, E> {
+impl<Lc, K, S: DatagramSide, H, E, D> QueuesShare<Lc, K, S, H, E, D> {
     /// The driver panicked: mark the end in what the queues share with
     /// their handles and wake who waits to receive and who waits for a
     /// datagram in the send queue, or one in flight, to settle; nothing is
@@ -890,14 +912,14 @@ impl<Lc, K, S: DatagramSide, H, E> QueuesShare<Lc, K, S, H, E> {
     }
 }
 
-impl<Lc, K, S: DatagramSide, H, E> fmt::Debug for LockedDatagramQueuesHandle<Lc, K, S, H, E> {
+impl<Lc, K, S: DatagramSide, H, E, D> fmt::Debug for LockedDatagramQueuesHandle<Lc, K, S, H, E, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LockedDatagramQueuesHandle")
             .finish_non_exhaustive()
     }
 }
 
-impl<Lc, K, S: DatagramSide, H, E> LockedDatagramQueuesHandle<Lc, K, S, H, E> {
+impl<Lc, K, S: DatagramSide, H, E, D> LockedDatagramQueuesHandle<Lc, K, S, H, E, D> {
     /// How many datagrams received were dropped because the receive queue
     /// was full; it only grows.
     pub fn dropped_datagrams(&self) -> u64 {
@@ -941,11 +963,20 @@ where
     DatagramQueuesOf<T, L>: DatagramQueues<
             CloseCauseOf<T, L>,
             SendTypes<T, L>,
-            Handle = LockedDatagramQueuesHandle<CloseCauseOf<T, L>, K, D, H, E>,
+            Handle = LockedDatagramQueuesHandle<
+                CloseCauseOf<T, L>,
+                K,
+                D,
+                H,
+                E,
+                SendDestinationOf<T, L>,
+            >,
         > + 'static,
-    H: SendIntentHandle<DatagramIntent<Urgency>, AnyActiveLinkPath, Outcome = K>,
+    SendDestinationOf<T, L>: SendDestination<Current = SendDestinationOf<T, L>> + Clone,
+    H: SendIntentHandle<DatagramIntent<Urgency>, SendDestinationOf<T, L>, Outcome = K>,
 {
-    type SendShare = LockedDatagramSendShare<CloseCauseOf<T, L>, K, D, H, E>;
+    type SendShare =
+        LockedDatagramSendShare<CloseCauseOf<T, L>, K, D, H, E, SendDestinationOf<T, L>>;
 
     fn datagram_writer_detached(&self) -> DatagramWriter<Self::SendShare, NoSendOptions> {
         let queue =
@@ -964,19 +995,19 @@ where
 /// (`LockedDatagramSendShare`), whose intents are published through the
 /// handle `H` the queues keep; one taken once its layer ended reports the
 /// end.
-pub struct LockedDatagramSendShare<Lc, K, S: DatagramSide, H, E = NoEvents> {
-    queue: SendQueueReach<Lc, K, S, H, E>,
+pub struct LockedDatagramSendShare<Lc, K, S: DatagramSide, H, E = NoEvents, D = AnyActiveLinkPath> {
+    queue: SendQueueReach<Lc, K, S, H, E, D>,
 }
 
 /// What a share of the send queue reaches.
-enum SendQueueReach<Lc, K, S: DatagramSide, H, E> {
+enum SendQueueReach<Lc, K, S: DatagramSide, H, E, D> {
     /// The queues' shared state.
-    Queues(Arc<QueuesShare<Lc, K, S, H, E>>),
+    Queues(Arc<QueuesShare<Lc, K, S, H, E, D>>),
     /// Nothing: the layer had ended when the share was taken.
     Ended(LayerEnd<Lc>),
 }
 
-impl<Lc, K, S: DatagramSide, H, E> Clone for LockedDatagramSendShare<Lc, K, S, H, E> {
+impl<Lc, K, S: DatagramSide, H, E, D> Clone for LockedDatagramSendShare<Lc, K, S, H, E, D> {
     fn clone(&self) -> Self {
         let queue = match &self.queue {
             SendQueueReach::Queues(shared) => SendQueueReach::Queues(Arc::clone(shared)),
@@ -986,34 +1017,37 @@ impl<Lc, K, S: DatagramSide, H, E> Clone for LockedDatagramSendShare<Lc, K, S, H
     }
 }
 
-impl<Lc, K, S: DatagramSide, H, E> fmt::Debug for LockedDatagramSendShare<Lc, K, S, H, E> {
+impl<Lc, K, S: DatagramSide, H, E, D> fmt::Debug for LockedDatagramSendShare<Lc, K, S, H, E, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LockedDatagramSendShare")
             .finish_non_exhaustive()
     }
 }
 
-/// Datagrams are sent with an urgency, to any active link path.
-impl<Lc, K, S, H, E> DatagramSend for LockedDatagramSendShare<Lc, K, S, H, E>
+/// Datagrams are sent with an urgency, to the send strategy's destination `D`.
+impl<Lc, K, S, H, E, D> DatagramSend for LockedDatagramSendShare<Lc, K, S, H, E, D>
 where
     K: IntentTicketWithdraw,
     S: DatagramSide,
     E: SharedEvents,
-    H: SendIntentHandle<DatagramIntent<Urgency>, AnyActiveLinkPath, Outcome = K>,
+    D: SendDestination<Current = D> + Clone,
+    H: SendIntentHandle<DatagramIntent<Urgency>, D, Outcome = K>,
 {
     type Parameters = Urgency;
-    type Destination = AnyActiveLinkPath;
+    type Destination = D;
     type CloseCause = Lc;
-    type Ticket = DatagramTicket<K, AnyActiveLinkPath, Urgency>;
+    type Ticket = DatagramTicket<K, D, Urgency>;
 
     fn send_with(
         &self,
         payload: Bytes,
         parameters: &Urgency,
-        destination: &AnyActiveLinkPath,
+        destination: &D,
     ) -> Result<Self::Ticket, SendDatagramError<Lc>> {
         match &self.queue {
-            SendQueueReach::Queues(shared) => shared.send(payload, *parameters, *destination),
+            SendQueueReach::Queues(shared) => {
+                shared.send(payload, *parameters, destination.clone())
+            }
             SendQueueReach::Ended(end) => Err(LayerEndedError::new(end.clone()).into()),
         }
     }

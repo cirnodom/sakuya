@@ -103,10 +103,7 @@ use nitori_bytes::SplitTo;
 use sakuya_link::record_queue::{BoxedRecordQueue, RecordQueue as _};
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
-    send_options::{
-        destination::{AnyActiveLinkPath, Unfulfilled},
-        urgency::Urgency,
-    },
+    send_options::{destination::Unfulfilled, urgency::Urgency},
 };
 use sakuya_var_int::{VarInt, VarIntWidth};
 use sakuya_wire::parts::{List, Lookup, PartsError, Sum, Sum1, list};
@@ -151,8 +148,8 @@ use sakuya_connection::{
         },
         send::SendTypes,
         send_planning::{
-            ComponentPublishing, HostSendStrategyTypes, StrategyPublisherForTicket,
-            StrategyPublisherOf,
+            ComponentPublishing, HostSendStrategyTypes, StrategyDestinationOf,
+            StrategyPublisherForTicket, StrategyPublisherOf,
         },
     },
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
@@ -437,7 +434,8 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     /// rejected 0-RTT, and a layer built anew publishes its own.
     fn layer_ended<Ij, Kp>(&mut self, publish: &mut StrategyPublisherOf<I>, end: LayerEnd<Lc>)
     where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp>;
+        StrategyPublisherOf<I>:
+            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>;
 
     /// The driver panicked, and the layer ended as `end`; it is told instead
     /// of [`layer_ended`](Self::layer_ended), which is never called then.
@@ -472,7 +470,8 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
         packet: OpenPacket<W, InFlightClass, Q>,
     ) -> Supplied<W, InFlightClass, Q>
     where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp>,
+        StrategyPublisherOf<I>:
+            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
         W: PacketWriting,
         SummaryOf<W>: InjectSummary<DatagramSummary, Idx>,
         Q: PacketPosition;
@@ -501,7 +500,8 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
         key: DatagramKey,
         cause: Unfulfilled,
     ) where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp>;
+        StrategyPublisherOf<I>:
+            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>;
 
     /// Takes `payload` as one datagram for a holder through the shared
     /// connection, sent with `parameters` to `destination`, and gives back
@@ -520,10 +520,11 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
         publish: &mut StrategyPublisherOf<I>,
         payload: Bytes,
         parameters: &Urgency,
-        destination: &AnyActiveLinkPath,
+        destination: &StrategyDestinationOf<I>,
     ) -> Result<DatagramKey, SendDatagramError<Lc>>
     where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp>;
+        StrategyPublisherOf<I>:
+            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>;
 
     /// The next datagram received, in the order they arrived; `Pending`
     /// with the waker of `cx` kept while none is there.
@@ -556,7 +557,7 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
         held: &DatagramTicketCredential,
     ) -> DatagramState
     where
-        StrategyPublisherOf<I>: PublishOutcome<DatagramIntent<Urgency>, AnyActiveLinkPath, Outcome = Kp>
+        StrategyPublisherOf<I>: PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>
             + IntentTicketChanges<Kp>;
 
     /// The settlement of the datagram of `held`, once there is one;
@@ -579,7 +580,8 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
         held: &DatagramTicketCredential,
     ) -> WithdrawReport
     where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp>;
+        StrategyPublisherOf<I>:
+            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>;
 
     /// The holder of `held` gives its credential back without withdrawing
     /// the datagram: it is still sent, and nothing hears whether it is

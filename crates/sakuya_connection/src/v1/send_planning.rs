@@ -103,50 +103,48 @@ pub type SendDestinationOf<T, L> =
 pub type StrategyPublisherOf<I> =
     <<I as HostSendStrategyTypes>::Strategy as SendStrategy<I>>::Publisher;
 
-/// What the publisher of the send strategy that the strategy types `I` run
-/// on gives back for an intent `J` for any active link path: the ticket a
-/// component keeps for it.
-pub type PublishedTicketOf<I, J> =
-    <StrategyPublisherOf<I> as PublishOutcome<J, AnyActiveLinkPath>>::Outcome;
+/// Where the send strategy of the host strategy types `I` sends an intent.
+pub type StrategyDestinationOf<I> =
+    <<I as HostSendStrategyTypes>::Strategy as SendStrategy<I>>::Destination;
 
-/// `R: StrategyPublisherFor<J, Idx>`: `R`, the publisher of a send
-/// strategy, takes intents `J` for any active link path at the place `Idx`
+/// What the publisher of the send strategy that the strategy types `I` run
+/// on gives back for an intent `J` for destination `D`: the ticket a
+/// component keeps for it.
+pub type PublishedTicketOf<I, J, D = AnyActiveLinkPath> =
+    <StrategyPublisherOf<I> as PublishOutcome<J, D>>::Outcome;
+
+/// `R: StrategyPublisherFor<J, Idx, D>`: `R`, the publisher of a send
+/// strategy, takes intents `J` for destination `D` at the place `Idx`
 /// through `&mut`, and resizes, withdraws and lets go the tickets it gives
 /// back for them. A component lent the publisher publishes through it
 /// placed ([`PlacedPublisher`]); this bound is what that asks of it.
-pub trait StrategyPublisherFor<J: SendIntent, Idx>:
-    PublishTo<J, AnyActiveLinkPath, Idx>
-    + IntentTicketChanges<<Self as PublishOutcome<J, AnyActiveLinkPath>>::Outcome>
+pub trait StrategyPublisherFor<J: SendIntent, Idx, D = AnyActiveLinkPath>:
+    PublishTo<J, D, Idx> + IntentTicketChanges<<Self as PublishOutcome<J, D>>::Outcome>
 {
 }
 
-impl<R, J, Idx> StrategyPublisherFor<J, Idx> for R
+impl<R, J, Idx, D> StrategyPublisherFor<J, Idx, D> for R
 where
     J: SendIntent,
-    R: PublishTo<J, AnyActiveLinkPath, Idx>
-        + IntentTicketChanges<<R as PublishOutcome<J, AnyActiveLinkPath>>::Outcome>,
+    R: PublishTo<J, D, Idx> + IntentTicketChanges<<R as PublishOutcome<J, D>>::Outcome>,
 {
 }
 
-/// `R: StrategyPublisherForTicket<J, Idx, K>`: as
-/// [`StrategyPublisherFor<J, Idx>`], with the ticket `R` gives back for
+/// `R: StrategyPublisherForTicket<J, Idx, K, D>`: as
+/// [`StrategyPublisherFor<J, Idx, D>`], with the ticket `R` gives back for
 /// `J` named `K`. A trait method that is lent the publisher states this
 /// one with `K` a parameter of its own, which its callers infer: a bound
 /// of a trait method that names the ticket through an associated type of
 /// the trait cannot be met by an implementation.
-pub trait StrategyPublisherForTicket<J: SendIntent, Idx, K>:
-    PublishTo<J, AnyActiveLinkPath, Idx>
-    + PublishOutcome<J, AnyActiveLinkPath, Outcome = K>
-    + IntentTicketChanges<K>
+pub trait StrategyPublisherForTicket<J: SendIntent, Idx, K, D = AnyActiveLinkPath>:
+    PublishTo<J, D, Idx> + PublishOutcome<J, D, Outcome = K> + IntentTicketChanges<K>
 {
 }
 
-impl<R, J, Idx, K> StrategyPublisherForTicket<J, Idx, K> for R
+impl<R, J, Idx, K, D> StrategyPublisherForTicket<J, Idx, K, D> for R
 where
     J: SendIntent,
-    R: PublishTo<J, AnyActiveLinkPath, Idx>
-        + PublishOutcome<J, AnyActiveLinkPath, Outcome = K>
-        + IntentTicketChanges<K>,
+    R: PublishTo<J, D, Idx> + PublishOutcome<J, D, Outcome = K> + IntentTicketChanges<K>,
 {
 }
 
@@ -272,8 +270,9 @@ where
 pub type IntakeOf<I> = <<I as HostSendStrategyTypes>::Strategy as SharedSendStrategy<I>>::Intake;
 
 /// What the intake the core of the strategy types `I` gives back for an
-/// intent `J` for any active link path.
-pub type IntakeTicketOf<I, J> = <IntakeOf<I> as PublishOutcome<J, AnyActiveLinkPath>>::Outcome;
+/// intent `J` for destination `D`.
+pub type IntakeTicketOf<I, J, D = AnyActiveLinkPath> =
+    <IntakeOf<I> as PublishOutcome<J, D>>::Outcome;
 
 /// The publisher of the send strategy (`SendStrategyPublisher`), in the
 /// connection node beside the core: what the components publish their

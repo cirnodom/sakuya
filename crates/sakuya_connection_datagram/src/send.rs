@@ -689,6 +689,11 @@ impl<K, D, P> DatagramCell<K, D, P> {
         })
     }
 
+    /// The key assigned as the queues took the datagram.
+    pub(crate) fn key(&self) -> DatagramKey {
+        self.key
+    }
+
     /// The intent of the datagram.
     pub(crate) fn intent(&self) -> DatagramIntent<P>
     where

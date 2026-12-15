@@ -18,8 +18,8 @@ use sakuya_connection::{
         confirmation::HandshakeConfirmation,
         send::{ExtensionWriterLoan, SendTypes},
         send_planning::{
-            ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendStrategyPublisher,
-            StrategyPublisherFor,
+            ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendDestinationOf,
+            SendStrategyPublisher, StrategyPublisherFor,
         },
     },
     write::{ClassOfSource, OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
@@ -50,7 +50,7 @@ where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
     P: ConnectionErrorsOf + FeedbackSummariesOf,
     SendTypes<T, P>: HostSendStrategyTypes,
-    PublisherOf<T, P>: StrategyPublisherFor<DatagramIntent<Urgency>, I>,
+    PublisherOf<T, P>: StrategyPublisherFor<DatagramIntent<Urgency>, I, SendDestinationOf<T, P>>,
     FeedbackSummaryOf<T, P>: InjectSummary<DatagramSummary, S>,
 {
     WriteDatagram(PhantomData)
@@ -92,7 +92,7 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
     Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>>,
-    PublisherOf<T, P>: StrategyPublisherFor<DatagramIntent<Urgency>, I>,
+    PublisherOf<T, P>: StrategyPublisherFor<DatagramIntent<Urgency>, I, SendDestinationOf<T, P>>,
 {
     type Summary = DatagramSummary;
     type Class = InFlightClass;
@@ -164,7 +164,8 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
     Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
-    PublisherOf<T, P>: StrategyPublisherFor<DatagramIntent<Urgency>, I> + 'static,
+    PublisherOf<T, P>:
+        StrategyPublisherFor<DatagramIntent<Urgency>, I, SendDestinationOf<T, P>> + 'static,
     W: PacketWriting,
     SummaryOf<W>: InjectSummary<DatagramSummary, S>,
     Position: PacketPosition,
