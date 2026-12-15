@@ -16,6 +16,7 @@ use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use sakuya_connection::{
     connection_driver::ConnectionDriver,
     kind::Connection,
+    prelude::*,
     shared::{DrivenFromOutside, SharedConnection},
     v1::{
         application_handles::connection::ConnectionHandle,

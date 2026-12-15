@@ -7,6 +7,9 @@
 //! be renamed.
 
 pub use crate::v1::application_handles::{
+    capabilities::{
+        AwaitHandshake, AwaitLayerEnd, CloseConnection, ConnectionCloseCause, TakeEstablishedLayers,
+    },
     established_layer::{
         AcceptDetachedStreams, AcceptDetachedStreamsOwned, AcceptStreams, AcceptStreamsOwned,
         OpenDetachedStreams, OpenDetachedStreamsOwned, OpenStreams, OpenStreamsOwned,

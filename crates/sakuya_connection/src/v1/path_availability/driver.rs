@@ -35,7 +35,7 @@ use crate::{
         Choices, CloseCauseOf, DriverConnectionArgs, HostOf, Part,
         close::{
             CloseReasonRecord, LocalCloseCause,
-            roles_driver::{CloseConnection, CloseDisposition},
+            roles_driver::{CloseDisposition, CloseFromAnyNode},
         },
         common_choices::CommonSide,
         confirmation::HandshakeConfirmation,
@@ -120,7 +120,7 @@ where
                 WakerOf<PathAvailabilityOf<T, P>>,
                 Clock<<T as ConnectionChoices>::Clock>,
             ],
-            Cap<CloseConnection<T, P>>,
+            Cap<CloseFromAnyNode<T, P>>,
         ],
     >;
 
@@ -525,7 +525,7 @@ where
                 WakerOf<PathAvailabilityOf<T, P>>,
                 Clock<<T as ConnectionChoices>::Clock>,
             ],
-            Cap<CloseConnection<T, P>>,
+            Cap<CloseFromAnyNode<T, P>>,
         ],
     >;
     type Object<'a, I: Pos> = AskNoViablePathAfterAbandonLoan<'a, T, P, I>;

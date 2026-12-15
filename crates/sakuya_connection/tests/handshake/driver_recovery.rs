@@ -285,7 +285,7 @@ crate::native_composition::native_composition! {
                 ZeroRttReceiving<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>,
             >>
         ];
-        begin_closing [BeginClosing] on [kind::Connection<Choices, Protocol>] needs [Cap<CloseConnection<Choices, Protocol>>];
+        begin_closing [BeginClosing] on [kind::Connection<Choices, Protocol>] needs [Cap<CloseFromAnyNode<Choices, Protocol>>];
     }
 }
 use views::RootView;

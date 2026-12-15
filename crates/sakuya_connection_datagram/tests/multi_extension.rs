@@ -24,6 +24,7 @@ use sakuya_connection::{
     connection_driver::{ConnectionDriver, NativeComposition},
     kind,
     part::PartPosition,
+    prelude::*,
     send_strategy::SendStrategy,
     share::SoleLogicalPath,
     shared::SharedConnectionDriver,

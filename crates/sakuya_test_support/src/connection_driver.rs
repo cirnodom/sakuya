@@ -98,7 +98,7 @@ mod client {
                 ]>
             ];
             [ApplyApplicationClose] on [kind::Connection<Choices, Protocol>] needs [
-                Cap<CloseConnection<Choices, Protocol>>
+                Cap<CloseFromAnyNode<Choices, Protocol>>
             ];
             [ClosingPathPlan] on [kind::LogicalPath<Choices, Protocol>] needs [EachChild<
                 PacketNumbers,

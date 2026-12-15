@@ -20,11 +20,7 @@
 //! hold a clone of it instead.
 
 use alloc::sync::Arc;
-use core::{
-    fmt,
-    future::{Future, poll_fn},
-    marker::PhantomData,
-};
+use core::{fmt, future::Future, marker::PhantomData};
 
 use bytes::Bytes;
 use kasen_handshake::{extension::alpn::ProtocolName, role, server::targets::SelectedTarget};
@@ -35,18 +31,9 @@ use sakuya_stream_v1::{
 use snafu::Snafu;
 
 use super::{
-    connection::{ConnectionAccess, LayerId, poll_kept},
+    connection::LayerId,
     stream::{StreamReader, StreamWriter},
 };
-use crate::{
-    connection_driver::ConnectionDriver,
-    error::ConnectionErrorsOf,
-    share::LogicalPathKeys,
-    shared::SharedConnection,
-    start::PartStarts,
-    v1::{Choices, CloseCauseOf},
-};
-
 /// The handle of an established layer in the application's hands
 /// (`EstablishedLayerHandle`).
 ///
@@ -100,24 +87,6 @@ impl<S> fmt::Debug for SharedEstablishedLayer<S> {
         f.debug_struct("SharedEstablishedLayer")
             .field("id", &self.id)
             .finish_non_exhaustive()
-    }
-}
-
-impl<T, L, S, A, Q> EstablishedLayerHandle<T, L, S, A>
-where
-    T: Choices,
-    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: ConnectionAccess<T, L>,
-{
-    /// How the layer ended, once it did; called again, the same end at
-    /// once.
-    pub fn ended(&self) -> impl Future<Output = LayerEnd<CloseCauseOf<T, L>>> + '_ {
-        poll_fn(|cx| {
-            poll_kept::<T, L, Q, S, _>(&self.layer.connection, cx, |kept, _| {
-                kept.layer_end(self.layer.id)
-            })
-        })
     }
 }
 

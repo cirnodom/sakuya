@@ -4,6 +4,7 @@
 
 mod common;
 
+use sakuya_connection::prelude::*;
 use std::{cell::RefCell, rc::Rc, task::Poll};
 
 use bytes::Bytes;

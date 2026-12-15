@@ -42,6 +42,7 @@ use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::{ConnectionDriver, NativeComposition},
     kind::{Connection, ConnectionPriority, LinkPath, LogicalPath, Recovery},
+    prelude::*,
     share::SoleLogicalPath,
     start::PartStarts,
     v1::{
@@ -50,11 +51,7 @@ use sakuya_connection::{
         amplification::AddressValidation,
         application_handles::{
             connection::{ConnectionHandle, LayerSelectionOf},
-            established_layer::{
-                AcceptStreams as _, EstablishedLayerHandle, OpenDetachedStreams as _,
-                OpenStreams as _,
-            },
-            stream::StreamWrite as _,
+            established_layer::EstablishedLayerHandle,
         },
         close::{CloseReasonRecord, LocalCloseCause},
         first_flight::FirstFlight,

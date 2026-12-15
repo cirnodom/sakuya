@@ -10,6 +10,7 @@ use nitori_driver::{driver::ViewField, need::Mut};
 use sakuya_connection::protocol::StreamResetsOfParts;
 use sakuya_connection::{
     kind::{LinkEntry, LinkPath, LogicalPath},
+    prelude::*,
     role::LinkPathRole,
     shared::{DrivenFromOutside, SharedConnection, SharedConnectionDriver},
     v1::{

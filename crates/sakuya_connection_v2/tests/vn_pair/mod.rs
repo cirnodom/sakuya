@@ -98,10 +98,7 @@ macro_rules! exchange_bidi_streams {
 
         use bytes::Bytes;
         use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
-        use sakuya_connection::v1::application_handles::{
-            established_layer::{AcceptStreams as _, OpenStreams as _},
-            stream::StreamWrite as _,
-        };
+        use sakuya_connection::prelude::*;
 
         use $crate::common::{DEADLINE_MILLIS, handle_for, poll_now, step_rc_pair};
 

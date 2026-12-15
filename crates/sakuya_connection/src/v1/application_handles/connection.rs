@@ -56,7 +56,6 @@ use crate::v1::common_choices::CommonSide;
 use alloc::{sync::Arc, vec::Vec};
 use core::{
     fmt,
-    future::{Future, poll_fn},
     marker::PhantomData,
     task::{Context, Poll, Waker},
 };
@@ -74,7 +73,6 @@ use nitori_driver::{
     driver::Lend,
     need::{Mut, Wakes},
     nitori_hetero::list_pat,
-    structure::KeyAddress,
 };
 
 use super::entry::{ConnectionEnded, ConnectionLoan, lend_connection_of};
@@ -82,15 +80,12 @@ use super::established_layer::EstablishedLayerHandle;
 use crate::connection_driver::{ConnectionComposition, ConnectionDriver};
 use crate::kind;
 use crate::start::PartStarts;
-use crate::v1::{
-    close::CloseReasonRecord,
-    close_request::{ApplicationCloseRequest, application_reason},
-};
+use crate::v1::{close::CloseReasonRecord, close_request::ApplicationCloseRequest};
 use crate::{
     error::ConnectionErrorsOf,
     share::LogicalPathKeys,
     shared::SharedConnection,
-    v1::{ApplicationErrorOf, Choices, CloseCauseOf, V1Choices},
+    v1::{Choices, CloseCauseOf, V1Choices},
 };
 
 #[cfg(test)]
@@ -225,11 +220,11 @@ impl<C, F, A> ConnectionHandleRemains<C, F, A> {
             .map(|reason| Err(ConnectionClosedError::new(reason.clone())))
     }
 
-    fn closed(&self) -> Option<CloseReason<C>> {
+    pub(super) fn closed(&self) -> Option<CloseReason<C>> {
         self.closed.clone()
     }
 
-    fn handshake_completed(&self) -> Waited<F, C>
+    pub(super) fn handshake_completed(&self) -> Waited<F, C>
     where
         F: Clone,
     {
@@ -239,7 +234,7 @@ impl<C, F, A> ConnectionHandleRemains<C, F, A> {
         }
     }
 
-    fn early(&self) -> Waited<Option<(LayerId, Arc<A>)>, C> {
+    pub(super) fn early(&self) -> Waited<Option<(LayerId, Arc<A>)>, C> {
         match self.early {
             EarlyLayer::Present(id) => self.given(id).map(|given| Ok(Some(given))),
             EarlyLayer::Absent => Some(Ok(None)),
@@ -247,7 +242,7 @@ impl<C, F, A> ConnectionHandleRemains<C, F, A> {
         }
     }
 
-    fn established(&self) -> Waited<(LayerId, Arc<A>), C> {
+    pub(super) fn established(&self) -> Waited<(LayerId, Arc<A>), C> {
         match (&self.facts, self.layer) {
             (Some(_), Some(id)) => self.given(id).map(Ok),
             // a handshake that completed without its layer, or did not
@@ -257,7 +252,7 @@ impl<C, F, A> ConnectionHandleRemains<C, F, A> {
     }
 
     /// The exporter `exporter` once the handshake completed.
-    fn exporter<X>(&self, exporter: &Option<Arc<X>>) -> Waited<Option<Arc<X>>, C> {
+    pub(super) fn exporter<X>(&self, exporter: &Option<Arc<X>>) -> Waited<Option<Arc<X>>, C> {
         match &self.facts {
             Some(_) => Some(Ok(exporter.clone())),
             None => self.closed_error(),
@@ -315,7 +310,7 @@ pub struct ConnectionHandleState<C, F, X, A> {
     /// Whether the application took the handle of the layer before the
     /// handshake completed: a client's application asks for 0-RTT so
     /// (RFC 9001 §5.6).
-    early_taken: bool,
+    pub(super) early_taken: bool,
     wakers: Vec<Waker>,
 }
 
@@ -665,145 +660,8 @@ where
     S: SharedConnection<Driver = ConnectionDriver<Q>>,
     Q: ConnectionAccess<T, L>,
 {
-    /// Ask to close the connection with `error`. When the connection's
-    /// record of why it closed has no reason yet, the request becomes the
-    /// reason at once, and [`closed`] finds it; it does not wait for data to
-    /// be sent, and tells nothing of which reason is first: that is
-    /// [`closed`]'s. The rest of the close, ending the established layer and
-    /// sealing the close packet, goes on in the connection driver's next
-    /// poll. A client whose link accepted no datagram of the connection yet
-    /// ends it then, with nothing sent. Once the connection ended, nothing
-    /// happens.
-    ///
-    /// [`closed`]: Self::closed
-    pub fn close(&self, error: ApplicationErrorOf<T>) {
-        self.lend_connection::<CloseRequestNeeds<T, L>, (), _>(|loan| match loan {
-            ConnectionLoan::Live(list_pat![record, state, request, wakes]) => {
-                if record.record(application_reason::<T, L>(error)).is_some() {
-                    if let Some(reason) = record.reason() {
-                        driver::note_close_reason::<T, L>(state, reason);
-                    }
-                    if let Some(waker) = request.ask_begin() {
-                        wakes.wake(&waker, kind::ConnectionPriority::Receive);
-                    }
-                }
-            }
-            // an ended connection has nothing to close
-            ConnectionLoan::Ended(_) => {}
-        });
-    }
-
-    /// The reason the connection closed for, once it did: the first in its
-    /// record, the same for every caller.
-    pub fn closed(&self) -> impl Future<Output = CloseReason<CloseCauseOf<T, L>>> + '_ {
-        poll_fn(|cx| poll_kept::<T, L, Q, S, _>(&self.connection, cx, |kept, _| kept.closed()))
-    }
-
-    /// The facts of the handshake, once it completed; also after the
-    /// connection closed.
-    ///
-    /// # Errors
-    ///
-    /// [`ConnectionClosedError`] when the connection closed before the
-    /// handshake completed.
-    pub fn handshake_completed(
-        &self,
-    ) -> impl Future<Output = Result<HandshakeFactsOf<T>, ConnectionClosedError<CloseCauseOf<T, L>>>> + '_
-    where
-        HandshakeFactsOf<T>: Clone,
-    {
-        poll_fn(|cx| {
-            poll_kept::<T, L, Q, S, _>(&self.connection, cx, |kept, _| kept.handshake_completed())
-        })
-    }
-
-    /// The handle of the established layer before the handshake completed,
-    /// once it is settled whether there is one: `None` when the connection
-    /// never had one, `Some` when it had, also once the handshake completed.
-    /// A server has one from its ServerHello written; a client has one from
-    /// its ClientHello written when it sends 0-RTT. A client that takes it
-    /// asks for 0-RTT (RFC 9001 §5.6): its close before the handshake
-    /// completes then goes in a 0-RTT packet too.
-    ///
-    /// # Errors
-    ///
-    /// [`ConnectionClosedError`] when the connection closed before it was
-    /// settled.
-    #[allow(clippy::type_complexity)]
-    pub fn early(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            Option<EstablishedLayerHandle<T, L, S, LayerSelectionOf<T>>>,
-            ConnectionClosedError<CloseCauseOf<T, L>>,
-        >,
-    > + '_ {
-        poll_fn(|cx| {
-            let taken = poll_kept::<T, L, Q, S, _>(&self.connection, cx, |kept, _| {
-                kept.early()
-                    .map(|early| early.map(|given| given.map(|given| self.layer(given))))
-            });
-            if let Poll::Ready(Ok(Some(_))) = &taken {
-                // an ended connection has nothing left to mark
-                self.connection.with(|driver| {
-                    let _ = driver.lend::<_, HandleStateNeeds<T, L>, _>(
-                        &KeyAddress::here(),
-                        |list_pat![state]| state.early_taken = true,
-                    );
-                });
-            }
-            taken
-        })
-    }
-
-    /// The handle of the established layer once the handshake completed;
-    /// also after the connection closed, when the layer's operations report
-    /// its end.
-    ///
-    /// # Errors
-    ///
-    /// [`ConnectionClosedError`] when the connection closed before the
-    /// handshake completed.
-    #[allow(clippy::type_complexity)]
-    pub fn established(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            EstablishedLayerHandle<T, L, S, LayerSelectionOf<T>>,
-            ConnectionClosedError<CloseCauseOf<T, L>>,
-        >,
-    > + '_ {
-        poll_fn(|cx| {
-            poll_kept::<T, L, Q, S, _>(&self.connection, cx, |kept, _| {
-                kept.established()
-                    .map(|established| established.map(|given| self.layer(given)))
-            })
-        })
-    }
-
-    /// The exporter of the handshake, once it completed: the connection's
-    /// own, shared, until the connection closes, and `None` afterwards. A
-    /// clone kept may be used after the connection closed.
-    ///
-    /// # Errors
-    ///
-    /// [`ConnectionClosedError`] when the connection closed before the
-    /// handshake completed.
-    #[allow(clippy::type_complexity)]
-    pub fn exporter(
-        &self,
-    ) -> impl Future<
-        Output = Result<Option<Arc<ExporterOf<T>>>, ConnectionClosedError<CloseCauseOf<T, L>>>,
-    > + '_ {
-        poll_fn(|cx| {
-            poll_kept::<T, L, Q, S, _>(&self.connection, cx, |kept, exporter| {
-                kept.exporter(exporter)
-            })
-        })
-    }
-
     /// The handle of the layer `id`, which runs with `selection`.
-    fn layer(
+    pub(super) fn layer(
         &self,
         (id, selection): (LayerId, Arc<LayerSelectionOf<T>>),
     ) -> EstablishedLayerHandle<T, L, S, LayerSelectionOf<T>> {

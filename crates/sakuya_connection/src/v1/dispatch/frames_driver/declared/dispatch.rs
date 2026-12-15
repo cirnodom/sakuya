@@ -40,7 +40,7 @@ use crate::{
     v1::{
         Choices, CloseCauseOf, EventsOf, SendParametersOf, Side, StreamSetFamilyOf,
         ack::AckError,
-        close::roles_driver::CloseConnection,
+        close::roles_driver::CloseFromAnyNode,
         component_events::{
             DestinationConnectionIdsChanged, HandshakeConfirmed, LocalConnectionIdsChanged,
             SendIntentsChanged,
@@ -185,7 +185,7 @@ receive_frame_branches! {
     confirmation => [Mut<HandshakeConfirmation>];
     confirmation_changed => [At<HandshakeConfirmation, Fire<HandshakeConfirmed>>];
     connection_events => [Mut<ConnectionEventSink<EventsOf<T, P>>>];
-    closing => [Cap<CloseConnection<T, P>>];
+    closing => [Cap<CloseFromAnyNode<T, P>>];
     side_state => [Mut<Own>];
     initial_keys => [Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>];
     retirement_timing => [List![

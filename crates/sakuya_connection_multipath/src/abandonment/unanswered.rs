@@ -24,7 +24,7 @@ use sakuya_connection::{
     v1::{
         Choices, HostOf,
         close::{LocalCloseCause, roles_driver::CloseDisposition},
-        driver_declarations::{CloseConnection, PacketNumbers},
+        driver_declarations::{CloseFromAnyNode, PacketNumbers},
     },
 };
 use sakuya_stream_v1::connection::CloseReason;
@@ -239,7 +239,7 @@ where
                 WakerOf<PathAbandonAnswerState<InstantOf<T>>>,
                 Ref<PathEntryKey<P>>,
             ],
-            Cap<CloseConnection<T, P>>,
+            Cap<CloseFromAnyNode<T, P>>,
         ],
     >;
 

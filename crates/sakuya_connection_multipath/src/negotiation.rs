@@ -17,7 +17,7 @@ use sakuya_connection::{
         Choices,
         close::{
             LocalCloseCause,
-            roles_driver::{CloseConnection, CloseDisposition},
+            roles_driver::{CloseDisposition, CloseFromAnyNode},
         },
         common_choices::CommonSide,
         component_events::{LocalTransportParametersSent, PeerTransportParametersKnown},
@@ -109,7 +109,7 @@ where
                 Ref<InitialDestinationConnectionIds>,
                 Ref<PeerHandshakeConnectionId>,
             ],
-            Cap<CloseConnection<T, P>>,
+            Cap<CloseFromAnyNode<T, P>>,
         ],
     >;
 

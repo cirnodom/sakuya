@@ -1,6 +1,7 @@
 //! Regression tests for cancellable `OpenStreams` futures over a live
 //! handshake connection.
 
+use sakuya_connection::prelude::*;
 use std::{
     future::Future,
     pin::Pin,

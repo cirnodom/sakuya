@@ -38,7 +38,7 @@ use crate::{
         amplification::AntiAmplification,
         application_handles::connection::ConnectionHandleStateOf,
         close::CloseReasonRecord,
-        close::roles_driver::CloseConnection,
+        close::roles_driver::CloseFromAnyNode,
         close_packet::{ClosePacket, ConnectionImmediateClosePolicy},
         close_request::DatagramAcceptance,
         component_events::{
@@ -295,7 +295,7 @@ crate::v1::input::driver::__v1_branch_tree! {
             // Whether the path still has its send side.
             Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
         ]];
-        close => [Cap<CloseConnection<T, P>>];
+        close => [Cap<CloseFromAnyNode<T, P>>];
         seal_facts => [List![
             Under<KeyPhaseNumbers, List![Ref<ClosePacket>, Ref<LinkPathRole<InstantOf<T>>>]>,
             Under<HandshakeConfirmation, List![

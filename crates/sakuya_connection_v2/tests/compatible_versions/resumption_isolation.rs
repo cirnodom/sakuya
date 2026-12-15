@@ -5,15 +5,9 @@ use kasen_handshake::client::ServerTarget;
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use sakuya_connection::{
     connection_driver::NativeComposition,
+    prelude::*,
     share::SoleLogicalPath,
-    v1::{
-        advancing::version_resumption_scope,
-        application_handles::{
-            established_layer::{AcceptStreams as _, OpenStreams as _},
-            stream::StreamWrite as _,
-        },
-        confirmation::HandshakeConfirmation,
-    },
+    v1::{advancing::version_resumption_scope, confirmation::HandshakeConfirmation},
 };
 use sakuya_connection_v2::{CompatibleV1V2ClientArgs, CompatibleV1V2ServerArgs};
 use sakuya_connection_version_negotiation::VnConnectionArgs;

@@ -606,7 +606,7 @@ pub use crate::v1::{
         driver::V1AckCapability,
         recovery_driver::{SettleAckRecovery, SettleAckSizes},
     },
-    close::roles_driver::CloseConnection,
+    close::roles_driver::CloseFromAnyNode,
     dispatch::frames_driver::{ReceiveCryptoFrame, ReceiveValidationFrame},
     input::driver::{
         ReceiveEarlyRetirement, ReceiveRetryRecovery, V1ReceiveCapability, V1ReceiveMigration,

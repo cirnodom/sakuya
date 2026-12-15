@@ -4,6 +4,7 @@ use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_hetero::{List, list_pat};
 use sakuya_connection::{
     kind::{Established, LogicalPath},
+    prelude::*,
     share::SoleLogicalPath,
     v1::{
         application_handles::established_layer::{AcceptStreams, OpenStreams, TryOpenStreamError},

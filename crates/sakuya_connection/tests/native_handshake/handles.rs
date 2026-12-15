@@ -18,6 +18,7 @@ use nitori_driver::request::NodeRequest;
 use nitori_io::ReadChunkHostExt as _;
 use sakuya_connection::{
     kind::{ConnectionRequest, StartInitialPath},
+    prelude::*,
     shared::{DrivenFromOutside, SharedConnection, SharedConnectionDriver},
     v1::{
         application_handles::{

@@ -59,7 +59,7 @@ use crate::{
         aead_usage::AeadUsage,
         amplification::AntiAmplification,
         close::CloseReasonRecord,
-        close::roles_driver::{CloseConnection, CloseDisposition as _},
+        close::roles_driver::{CloseDisposition as _, CloseFromAnyNode},
         close_packet::ClosePacket,
         component_events::{
             AckPendingChanged, AmplificationCreditChanged, ClosePacketChanged, CryptoOutputChanged,
@@ -224,7 +224,7 @@ crate::v1::input::driver::__v1_branch_tree! {
             Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
             Under<PacketNumbers, List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>]>,
         ]];
-        closing => [Cap<CloseConnection<T, P>>];
+        closing => [Cap<CloseFromAnyNode<T, P>>];
         read_reason => [Ref<CloseReasonRecord<CloseCauseOf<T, P>>>];
         events => [Mut<ConnectionEventSink<EventsOf<T, P>>>];
         now => [Clock<<T as ConnectionChoices>::Clock>];

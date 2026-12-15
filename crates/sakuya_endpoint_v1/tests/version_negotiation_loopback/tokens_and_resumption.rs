@@ -10,10 +10,6 @@
 //!   (treated as absent: unvalidated / triggers Retry).
 
 use super::*;
-use sakuya_connection::v1::application_handles::{
-    established_layer::{AcceptStreams as _, OpenStreams as _},
-    stream::StreamWrite as _,
-};
 use sakuya_endpoint_v1::address_token::NewTokenIssuer as _;
 use time::UtcDateTime;
 

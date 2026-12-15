@@ -42,13 +42,13 @@ use crate::{
 
 /// The fields and short loans used to close a connection from any of its nodes.
 #[doc(hidden)]
-pub struct CloseConnection<T, P>(PhantomData<fn() -> (T, P)>);
+pub struct CloseFromAnyNode<T, P>(PhantomData<fn() -> (T, P)>);
 
 // Declare the effects and their branch names in the same order.
 macro_rules! close_branches {
     ($($branch:ident => [$($needs:tt)+];)+) => {
         #[nitori_driver::export_needs(export)]
-        impl<T, P> Capability for CloseConnection<T, P>
+        impl<T, P> Capability for CloseFromAnyNode<T, P>
         where
             T: Choices<Clock: 'static>,
             P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
@@ -106,7 +106,7 @@ struct CloseLoan<'a, T: Choices<Clock: 'static>, P, I: Pos>
 where
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
 {
-    steps: View<'a, <CloseConnection<T, P> as Capability>::Needs, I>,
+    steps: View<'a, <CloseFromAnyNode<T, P> as Capability>::Needs, I>,
 }
 
 impl<T, P, I: Pos> CloseDisposition<T, P> for CloseLoan<'_, T, P, I>

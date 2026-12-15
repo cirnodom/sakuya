@@ -14,7 +14,7 @@ use crate::{
     part::DriverPart,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
-    v1::{Choices, DriverConnectionArgs, Part, close::roles_driver::CloseConnection},
+    v1::{Choices, DriverConnectionArgs, Part, close::roles_driver::CloseFromAnyNode},
 };
 
 use super::{ApplicationCloseRequest, DatagramAcceptance, begin_closing_in_driver};
@@ -98,7 +98,7 @@ where
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs = SequentialNeeds<List![Mut<Self>, Cap<CloseConnection<T, P>>]>;
+    type Needs = SequentialNeeds<List![Mut<Self>, Cap<CloseFromAnyNode<T, P>>]>;
 
     fn wake<I: Pos>(steps: View<'_, Self::Needs, I>) {
         let (begin, steps) = steps.next(|request| request.take_begin());

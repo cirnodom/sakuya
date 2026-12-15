@@ -103,7 +103,7 @@ crate::native_composition::native_composition! {
             Fire<CloseReasonWritten>,
         ]>];
         apply_application_close [ApplyApplicationClose] on [kind::Connection<Choices, Protocol>] needs [
-            Cap<CloseConnection<Choices, Protocol>>
+            Cap<CloseFromAnyNode<Choices, Protocol>>
         ];
         discard_initial_keys [DiscardInitialKeys] on [kind::Connection<Choices, Protocol>] needs [
             SequentialNeeds<List![
@@ -112,7 +112,7 @@ crate::native_composition::native_composition! {
             ]>
         ];
         seal_close [SealTestClose] on [kind::LinkPath<Choices, Protocol>] needs [Cap<SendPathCapability>];
-        begin_closing [BeginClosing] on [kind::Connection<Choices, Protocol>] needs [Cap<CloseConnection<Choices, Protocol>>];
+        begin_closing [BeginClosing] on [kind::Connection<Choices, Protocol>] needs [Cap<CloseFromAnyNode<Choices, Protocol>>];
     }
 }
 

@@ -30,7 +30,7 @@ use crate::{
         application_handles::connection::{ConnectionHandleStateOf, ExporterOf},
         close::{
             CloseReasonRecord,
-            roles_driver::{CloseConnection, CloseDisposition},
+            roles_driver::{CloseDisposition, CloseFromAnyNode},
         },
         common_choices::V1Choices,
         component_events::{
@@ -246,7 +246,7 @@ handshake_branches! {
     confirmed => [Fire<HandshakeConfirmed>];
     handshake_done => [Fire<HandshakeDonePendingChanged>];
     new_token => [Fire<NewTokenPendingChanged>];
-    closing => [Cap<CloseConnection<T, P>>];
+    closing => [Cap<CloseFromAnyNode<T, P>>];
 }
 
 /// The view of a handshake batch, retaining the generated borrow position.

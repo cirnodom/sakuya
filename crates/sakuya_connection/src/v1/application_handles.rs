@@ -21,7 +21,9 @@
 //! stream set hears that the last holder let go once the credential comes
 //! back.
 //!
-//! What each handle can do is a trait ([`established_layer::OpenStreams`],
+//! What each handle can do is a trait ([`capabilities::CloseConnection`],
+//! [`capabilities::AwaitHandshake`], [`capabilities::TakeEstablishedLayers`],
+//! [`capabilities::AwaitLayerEnd`], [`established_layer::OpenStreams`],
 //! [`established_layer::AcceptStreams`], [`stream::StreamWrite`],
 //! [`stream::StreamRead`]), implemented on the handle, with where the
 //! components it uses are and the place of the intent it publishes
@@ -29,6 +31,7 @@
 //! in. The bytes of a stream are read and written through nitori_io's
 //! `Read`, `ReadChunk` and `Write`.
 
+pub mod capabilities;
 pub mod connection;
 pub mod credential;
 pub mod entry;

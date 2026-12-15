@@ -21,6 +21,7 @@ use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::ConnectionDriver,
     kind::{Connection, LinkPath, LogicalPath},
+    prelude::*,
     role::LinkPathRole,
     share::SoleLogicalPath,
     shared::SharedConnection,

@@ -166,4 +166,4 @@ pub fn apply_link_role<I: Copy>(
 mod declared;
 #[doc(hidden)]
 #[nitori_driver::reexport_declarations(Capability)]
-pub use declared::CloseConnection;
+pub use declared::CloseFromAnyNode;
