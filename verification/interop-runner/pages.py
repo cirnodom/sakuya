@@ -95,13 +95,13 @@ PATCHES = [
     ),
     (
         "index.html",
-        '  <a class="github-fork-ribbon" href="https://github.com/quic-interop/quic-interop-runner" data-ribbon="Fork me on GitHub" title="Fork me on GitHub">Fork me on GitHub</a>\n',
+        '  <a class="github-fork-ribbon" href="https://github.com/opengensokyonet/quic-interop-runner" data-ribbon="Fork me on GitHub" title="Fork me on GitHub">Fork me on GitHub</a>\n',
         "",
     ),
     (
         "index.html",
         '    <p>\n'
-        '      It is straightforward to add <strong>your implementation</strong> to this automated testing effort; please <a href="https://github.com/quic-interop/quic-interop-runner/blob/master/README.md#building-a-quic-endpoint">see these simple instructions</a>.\n'
+        '      It is straightforward to add <strong>your implementation</strong> to this automated testing effort; please <a href="https://github.com/opengensokyonet/quic-interop-runner/blob/master/README.md#building-a-quic-endpoint">see these simple instructions</a>.\n'
         '    </p>\n'
         '\n'
         '    <div class="sponsor alert alert-dark">\n'
@@ -187,7 +187,7 @@ def about(repository, runner_commit):
     return (
         f'These are the runs of the <a href="{html.escape(workflow)}">Interop runner</a>'
         f' workflow of <a href="{html.escape(repository)}">sakuya</a>: the'
-        ' <a href="https://github.com/quic-interop/quic-interop-runner">QUIC Interop Runner</a>'
+        ' <a href="https://github.com/opengensokyonet/quic-interop-runner">QUIC Interop Runner</a>'
         f"{commit} between sakuya and the other implementations in the matrix, daily and on demand,"
         " with sakuya's endpoint image built in the workflow. They are not the runner's"
         ' public results at <a href="https://interop.seemann.io/">interop.seemann.io</a>.'
