@@ -550,6 +550,14 @@ where
         let over = failure.over;
         let path = self.path_key_read(|key| key);
         let additional = path != <P as InitialLogicalPathKey>::initial_key();
+        // A path other than the initial one whose address failed is
+        // abandoned by this endpoint at once; otherwise the active link
+        // path cannot carry 1200 bytes.
+        let loss = if additional && failure.address {
+            PathLossReason::LocalAbandonment
+        } else {
+            PathLossReason::BelowMinimum
+        };
         let failed_link = over.clone();
         let mut rtt = None;
         let mut remaining = RemainingPaths::<T, P>::new();
@@ -580,7 +588,7 @@ where
                         state,
                         NoViablePathContext {
                             role: <T::Side as CommonSide>::ROLE,
-                            reason: PathLossReason::BelowMinimum,
+                            reason: loss,
                             now,
                             path: &path,
                             link: Some(&over),

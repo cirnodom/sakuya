@@ -30,6 +30,8 @@ use sakuya_wire_v1::{
 mod abandonment;
 #[path = "probe/migration.rs"]
 mod migration;
+#[path = "two_ends.rs"]
+mod two_ends;
 
 type ServerDriver =
     ConnectionDriver<<Host as NativeComposition<ServerChoices, Parts>>::Composition>;

@@ -9,12 +9,16 @@
 //! does in the connection, by its deadline.
 
 use super::*;
+use crate::client::{PathLossAnswer, answer_path_loss, take_path_loss_asked};
 use core::{pin::pin, task::Poll};
 use nitori_driver::need::Fire;
 use sakuya_connection::{
     kind::{ConnectionRequest, LinkPath, LinkPathStart},
     role::LinkPathRole,
-    v1::path_validation::{PathValidationOf, PathValidationOutcome, ValidationOutcomeReached},
+    v1::{
+        path_availability::PathLossReason,
+        path_validation::{PathValidationOf, PathValidationOutcome, ValidationOutcomeReached},
+    },
 };
 use sakuya_connection_multipath::application::{
     AbandonPaths, AwaitPathValidation, OpenPaths, PathHandle, PathValidationError,
@@ -286,9 +290,12 @@ fn an_opened_path_that_fails_validation_is_abandoned_and_the_connection_stays() 
 
 // With no other path to carry anything, the connection's policy for losing
 // its last usable path decides, as for any path lost: the default closes.
+// The policy learns that this endpoint abandons the path, as it does for a
+// failed address, not that the path cannot carry 1200 bytes.
 #[test]
 fn an_opened_path_that_fails_validation_with_no_other_path_asks_the_policy() {
     let links = TwoLinks::prepared();
+    answer_path_loss(PathLossAnswer::Close);
     let _path = opened(&links);
     let deadline =
         gives_up_at(&links, ADDITIONAL_PATH, &links.extra).expect("the path's challenge was sent");
@@ -303,7 +310,18 @@ fn an_opened_path_that_fails_validation_with_no_other_path_asks_the_policy() {
     links.poll();
     assert!(!closed(&links));
 
+    assert!(take_path_loss_asked().is_empty());
+
     advance_to(deadline);
     links.poll();
     assert!(closed(&links), "no path is left to go on over");
+    let asked = take_path_loss_asked();
+    assert_eq!(
+        asked
+            .iter()
+            .map(|asked| (asked.reason, asked.has_link))
+            .collect::<Vec<_>>(),
+        [(PathLossReason::LocalAbandonment, true)],
+        "{asked:?}"
+    );
 }

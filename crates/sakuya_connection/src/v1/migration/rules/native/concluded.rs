@@ -87,6 +87,10 @@ where
 pub(crate) struct ValidationFailure<Id> {
     pub(crate) reason: PathValidationClose,
     pub(crate) over: Id,
+    /// Whether the active link path's address failed validation, rather
+    /// than its ability to carry 1200 bytes. On a logical path other than
+    /// the initial one, the endpoint abandons the path for it.
+    pub(crate) address: bool,
 }
 
 pub(crate) fn apply_validation_at<T, P>(
@@ -240,13 +244,17 @@ where
                     end_path::<T, P>(phases, link);
                     match nothing_left {
                         None => Ok(true),
+                        // Only an address that failed marks the active
+                        // link path as failed.
                         Some(over) if additional => Err(ValidationFailure {
                             reason: PathValidationClose::NoViablePath,
                             over,
+                            address: true,
                         }),
                         Some(over) => Err(ValidationFailure {
                             reason: PathValidationClose::Silently,
                             over,
+                            address: true,
                         }),
                     }
                 }
@@ -268,6 +276,7 @@ where
                         PathValidationClose::NoViablePath
                     },
                     over: over.clone(),
+                    address,
                 }),
             }
         }
