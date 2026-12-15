@@ -166,3 +166,30 @@ fn a_server_abandons_a_path_through_its_handle() {
     assert!(task.poll(stopped.as_mut()).is_ready());
     assert!(common::events::sent_details(Role::Server).len() > from);
 }
+
+#[test]
+fn cancelling_path_waits_does_not_cancel_validation_or_other_waits() {
+    let links = TwoLinks::prepared();
+    let path = opened(&links);
+    let cancelled = Task::new();
+    let retained = Task::new();
+    let mut stopped = pin!(path.sending_stopped());
+    let mut validated = pin!(path.validated());
+    assert!(retained.poll(stopped.as_mut()).is_pending());
+    assert!(retained.poll(validated.as_mut()).is_pending());
+    {
+        let other_stopped = pin!(path.sending_stopped());
+        let other_validated = pin!(path.validated());
+        assert!(cancelled.poll(other_stopped).is_pending());
+        assert!(cancelled.poll(other_validated).is_pending());
+    }
+    path.abandon(APPLICATION_ABANDON_PATH);
+    links.poll();
+    assert_eq!(cancelled.woken(), 0);
+    assert!(retained.woken() > 0);
+    assert!(retained.poll(stopped).is_ready());
+    assert!(matches!(
+        retained.poll(validated),
+        Poll::Ready(Err(PathValidationError::PathAbandoned))
+    ));
+}

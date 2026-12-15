@@ -96,6 +96,48 @@ fn a_path_whose_minimum_is_unsupported_is_not_validated() {
     ));
 }
 
+#[test]
+fn a_failed_active_link_does_not_override_a_candidates_success() {
+    let links = TwoLinks::prepared();
+    let path = opened(&links);
+    let candidate = link();
+    request!(
+        links.client.borrow_mut(),
+        ConnectionRequest::AddLinkPath {
+            path: ADDITIONAL_PATH,
+            link: candidate.clone(),
+            start: LinkPathStart {
+                link: TestLink(candidate.clone()),
+                role: LinkPathRole::Candidate,
+                peer_switched_local_id: false,
+                amplification_prepayment: 0,
+                validation: None,
+                peer_address_may_change: false,
+            },
+        }
+    );
+    let task = Task::new();
+    let mut validated = pin!(path.validated());
+    assert!(task.poll(validated.as_mut()).is_pending());
+    conclude(&links, PathValidationOutcome::AddressFailed);
+    assert_eq!(task.woken(), 0);
+    assert!(task.poll(validated.as_mut()).is_pending());
+    let at = Path::below(
+        ADDITIONAL_PATH,
+        KeyAddress::child::<LinkPath<ClientChoices, Parts>, _>(candidate),
+    );
+    links
+        .client
+        .borrow_mut()
+        .lend::<_, Fire<ValidationOutcomeReached>, _>(&at, |mut firing| {
+            firing.fire(PathValidationOutcome::Validated);
+        })
+        .unwrap()
+        .unwrap();
+    assert!(task.woken() > 0);
+    assert!(matches!(task.poll(validated), Poll::Ready(Ok(()))));
+}
+
 // Path one only has a candidate link path, whose validation gives up by
 // its deadline: the path's address is not validated, and the connection
 // stays open.
@@ -294,8 +336,21 @@ fn an_opened_path_that_fails_validation_is_abandoned_and_the_connection_stays() 
 // failed address, not that the path cannot carry 1200 bytes.
 #[test]
 fn an_opened_path_that_fails_validation_with_no_other_path_asks_the_policy() {
+    last_path_fails(PathLossAnswer::Close);
+}
+
+#[test]
+fn an_address_failure_can_end_the_last_path_silently() {
+    last_path_fails(PathLossAnswer::CloseSilently);
+}
+
+fn last_path_fails(answer: PathLossAnswer) {
+    use sakuya_connection::v1::{
+        application_handles::capabilities::CloseConnection, events::EventInitiator,
+    };
+
     let links = TwoLinks::prepared();
-    answer_path_loss(PathLossAnswer::Close);
+    answer_path_loss(answer);
     let _path = opened(&links);
     let deadline =
         gives_up_at(&links, ADDITIONAL_PATH, &links.extra).expect("the path's challenge was sent");
@@ -313,8 +368,36 @@ fn an_opened_path_that_fails_validation_with_no_other_path_asks_the_policy() {
     assert!(take_path_loss_asked().is_empty());
 
     advance_to(deadline);
-    links.poll();
-    assert!(closed(&links), "no path is left to go on over");
+    let from = sent_count();
+    let poll = links.outer.poll(&mut *links.client.borrow_mut());
+    assert_eq!(poll.is_ready(), answer == PathLossAnswer::CloseSilently);
+    assert_eq!(sent_count(), from, "a failed address carries no close");
+    let handle: Handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let reason = ready(handle.closed());
+    assert!(
+        matches!(reason, CloseReason::Local(ref cause) if matches!(**cause,
+            LocalCloseCause::LastPathAbandoned {
+                initiator: EventInitiator::Local,
+                error_code: PATH_UNSTABLE_OR_POOR,
+            }
+        )),
+        "{reason:?}"
+    );
+    if answer == PathLossAnswer::Close {
+        assert!(
+            links
+                .client
+                .borrow_mut()
+                .operate(&link_path(&links), |view| {
+                    matches!(
+                        ViewField::<LinkPathRole<Duration>>::field(&view),
+                        LinkPathRole::Draining(_)
+                    )
+                })
+                .unwrap()
+                .unwrap()
+        );
+    }
     let asked = take_path_loss_asked();
     assert_eq!(
         asked

@@ -10,7 +10,8 @@ use crate::{
     share::{InitialLogicalPathKey, LogicalPathKeys},
     start::PartStarts,
     v1::{
-        new_token::NewTokenIssuance, path_validation::PathValidationConclusion,
+        new_token::NewTokenIssuance,
+        path_validation::{PathValidationConclusion, PathValidationOutcome},
         state_choices::StateSide,
     },
 };
@@ -38,7 +39,7 @@ pub trait ApplyValidation<T: Choices, P: LogicalPathKeys + PartStarts<T, P> + 's
     /// one ([`AdditionalPathValidationFailed`]).
     ///
     /// [`AdditionalPathValidationFailed`]: crate::v1::path_validation::AdditionalPathValidationFailed
-    fn additional_path_failed(&mut self, link: &LinkIdOf<T>);
+    fn additional_path_failed(&mut self, link: &LinkIdOf<T>, outcome: PathValidationOutcome);
 
     /// Visit the next member in storage order from `*cursor` onward that has
     /// a pending validation conclusion, updating `*cursor` to its storage index.

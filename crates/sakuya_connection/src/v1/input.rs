@@ -82,9 +82,9 @@
 //!    a validation that gave up at its deadline, which wakes the call. A
 //!    failed validation of the active link path of the initial logical
 //!    path with no validated path to return to closes the connection
-//!    silently instead (one of another logical path ends the link path
-//!    and is told at [`AdditionalPathValidationFailed`](super::path_validation::AdditionalPathValidationFailed),
-//!    unless the connection's path policy then closes it), for
+//!    silently instead (on another logical path,
+//!    [`AdditionalPathValidationFailed`](super::path_validation::AdditionalPathValidationFailed)
+//!    lets the part abandoning it consult the connection's policy first), for
 //!    [`AbortCause::PathValidationFailed`](sakuya_stream_v1::connection::AbortCause::PathValidationFailed): unless a reason is already
 //!    written, every link path drains at once and nothing is sent (RFC 9000
 //!    §9.3.2); the rest of the datagram is dropped.

@@ -55,11 +55,11 @@ pub struct ValidationOutcomeReached;
 
 /// A link path of a logical path other than the initial one failed its
 /// validation, with nothing to fall back to (`AdditionalPathValidationFailed`).
-/// It is fired at the link path as the connection ends it, once, unless the
-/// connection is closing: the connection stays open, unlike when the
-/// initial path's active link path fails. A part that can take the logical
-/// path away, such as by abandoning it, follows this point; without one the
-/// logical path is left without the link path.
+/// It is fired before the failed link path is removed, once, unless the
+/// connection is closing. Its outcome is [`PathValidationOutcome::AddressFailed`]
+/// or [`PathValidationOutcome::MinimumUnsupported`]. The part that abandons
+/// the logical path can still observe its recovery state for the decision
+/// on what to do if the address failure leaves no usable path.
 pub struct AdditionalPathValidationFailed;
 
 mod number {
@@ -118,7 +118,7 @@ impl Numbered for AdditionalPathValidationFailed {
     type Number = <number::AdditionalPathValidationFailed as Numbered>::Number;
 }
 impl ReactionPoint for AdditionalPathValidationFailed {
-    type Payload<'a> = ();
+    type Payload<'a> = PathValidationOutcome;
 }
 
 type Role<T> = LinkPathRole<InstantOf<T>>;

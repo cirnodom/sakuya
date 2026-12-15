@@ -30,8 +30,8 @@ use sakuya_connection::{
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
-        Choices,
-        close::roles_driver::close_rtt_estimate,
+        Choices, CloseCauseOf,
+        close::{CloseReasonRecord, roles_driver::close_rtt_estimate},
         confirmation::HandshakeConfirmation,
         connection_ids::{PathDestinationConnectionIdsOf, receive_driver::retirement_pto},
         driver_declarations::{
@@ -47,7 +47,7 @@ use sakuya_connection::{
             },
         },
         path_availability::driver::AbandonedPaths,
-        path_validation::AdditionalPathValidationFailed,
+        path_validation::{AdditionalPathValidationFailed, PathValidationOutcome},
         sending::send_path::ExtraMembers,
         state_choices::MigrationPolicyOf,
     },
@@ -59,7 +59,8 @@ use sakuya_wire_multipath::{
 use sakuya_wire_v1::transport_error::TransportErrorCode;
 
 use crate::{
-    MultipathChoices, paths::PathAdmissions, preparation::PathTableOf, sending::PathControlPending,
+    MultipathChoices, application::states::PathHandleStates, paths::PathAdmissions,
+    preparation::PathTableOf, sending::PathControlPending,
 };
 
 pub(crate) mod unanswered;
@@ -293,31 +294,55 @@ where
 /// a path that cannot be validated; this is the one nearest to a path whose
 /// performance is considered poor.
 ///
-/// The connection stays open. Once the PATH_ABANDON is written,
-/// [`SettleWrittenAbandon`] asks the connection's policy whether to go on,
-/// when no usable path remains.
+/// If the last address failed, ask the policy before removing the
+/// failed link. Failure of the minimum size already queried the policy
+/// with its own cause.
 #[doc(hidden)]
 pub struct AbandonPathFailingValidation<T, P>(PhantomData<fn() -> (T, P)>);
 
 #[nitori_driver::export_needs(export)]
 impl<T, P> Reaction<AdditionalPathValidationFailed> for AbandonPathFailingValidation<T, P>
 where
-    T: Choices<Host: MultipathChoices>,
-    P: LogicalPathKeys<Key = PathId> + PartStarts<T, P> + 'static,
+    T: Choices<Host: MultipathChoices, Clock: 'static>,
+    P: LogicalPathKeys<Key = PathId> + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
 {
-    type Needs = List![
-        Ref<PathEntryKey<P>>,
-        Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
-    ];
+    type Needs = SequentialNeeds<
+        List![
+            List![Ref<PathEntryKey<P>>, Mut<PathHandleStates>],
+            Cap<AskNoViablePathAfterAbandon<T, P>>,
+            List![
+                Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+                Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
+            ],
+        ],
+    >;
 
-    fn run<I: Pos>(list_pat![key, requests]: View<'_, Self::Needs, I>, (): ()) {
-        requests.push(NodeRequest::new(
-            KeyAddress::here(),
-            ConnectionRequest::AbandonPath {
-                path: key.0,
-                error: PATH_UNSTABLE_OR_POOR,
-            },
-        ));
+    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, outcome: PathValidationOutcome) {
+        let (path, next) = steps.next(|list_pat![key, states]| {
+            states.validation_concluded(key.0, outcome);
+            key.0
+        });
+        let error = PATH_UNSTABLE_OR_POOR;
+        let next = if outcome == PathValidationOutcome::AddressFailed {
+            next.next(|loss| {
+                loss.abandoned(AbandonedPaths {
+                    paths: &[(path, error)],
+                    initiator: EventInitiator::Local,
+                })
+            })
+            .1
+        } else {
+            next.skip()
+        };
+        next.next(|list_pat![record, requests]| {
+            if !record.is_written() {
+                requests.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    ConnectionRequest::AbandonPath { path, error },
+                ));
+            }
+        });
     }
 }
 

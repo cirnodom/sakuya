@@ -29,8 +29,8 @@ pub trait MultipathLocalConnectionIdStrategy<R> {
     /// Whether the path has no connection ID of this endpoint left that
     /// the peer can use, and the strategy can issue none any more: its
     /// generator failed. An open that needs a new ID then fails rather
-    /// than waits. The connection asks as the path's
-    /// logical path starts, once the strategy was told what it starts with.
+    /// than waits. The connection asks as the logical path starts and
+    /// whenever the path's local IDs change.
     /// The default answers `false`, as of a strategy that can always issue.
     fn issuance_exhausted(&self) -> bool {
         false

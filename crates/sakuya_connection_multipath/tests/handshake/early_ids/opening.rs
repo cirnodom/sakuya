@@ -11,7 +11,9 @@ use sakuya_connection::{
     role::LinkPathRole,
 };
 use sakuya_connection_multipath::{
-    application::{OpenPathWaitError, OpenPaths, TryOpenPathError},
+    application::{
+        AbandonPaths, AwaitPathValidation, OpenPathWaitError, OpenPaths, TryOpenPathError,
+    },
     paths::claim::OpenPathBlocked,
 };
 use std::sync::Arc;
@@ -190,6 +192,11 @@ fn an_unconfirmed_handshake_blocks_an_open() {
         &routing,
     );
     let handle = ConnectionHandle::<ClientChoices, Parts, _>::new(Rc::new(RefCell::new(client)));
+    assert!(
+        Task::new()
+            .poll(pin!(handle.path_validated(PathId::ZERO)))
+            .is_pending()
+    );
     assert!(matches!(
         handle.try_open_path(TestLink(link())),
         Err(TryOpenPathError::Blocked {
@@ -212,6 +219,27 @@ fn without_multipath_no_path_opens_and_none_is_waited_for() {
         opening.poll_open(open),
         Poll::Ready(Err(OpenPathWaitError::NotNegotiated))
     ));
+    handle.abandon_path(
+        PathId::ZERO,
+        sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH,
+    );
+    assert!(
+        opening
+            .client
+            .borrow_mut()
+            .operate(&Answer::at(PathId::ZERO), |_| ())
+            .unwrap()
+            .is_none()
+    );
+    let task = Task::new();
+    assert!(
+        task.poll(pin!(handle.path_sending_stopped(PathId::ZERO)))
+            .is_pending()
+    );
+    assert!(
+        task.poll(pin!(handle.path_sending_stopped(ADDITIONAL_PATH)))
+            .is_ready()
+    );
 }
 
 #[test]
@@ -265,6 +293,7 @@ fn an_open_dropped_while_it_waits_claims_nothing() {
     let mut payload = Vec::new();
     grant_path_one(&mut payload);
     opening.deliver(1001, &payload);
+    assert_eq!(opening.woken.take(), 0, "the dropped open was unregistered");
     assert_eq!(opening.state(ADDITIONAL_PATH), Some(State::Prepared));
     assert_eq!(
         handle.try_open_path(TestLink(link())).unwrap().id(),
@@ -297,4 +326,28 @@ fn a_waiting_open_ends_as_the_connection_closes() {
         handle.try_open_path(TestLink(link())),
         Err(TryOpenPathError::ConnectionClosed { .. })
     ));
+}
+
+#[test]
+fn cancelling_one_open_leaves_other_opens_registered() {
+    let mut opening = Opening::new(with_reservation());
+    let handle = opening.handle();
+    let original = Task::new();
+    let current = Task::new();
+    let mut retained = pin!(handle.open_path(TestLink(link())));
+    assert!(original.poll(retained.as_mut()).is_pending());
+    assert!(current.poll(retained.as_mut()).is_pending());
+    {
+        let cancelled = pin!(handle.open_path(TestLink(link())));
+        assert!(current.poll(cancelled).is_pending());
+    }
+    let mut payload = Vec::new();
+    grant_path_one(&mut payload);
+    opening.deliver(1001, &payload);
+    assert_eq!(original.woken(), 0);
+    assert_eq!(current.woken(), 1);
+    let Poll::Ready(Ok(path)) = current.poll(retained.as_mut()) else {
+        panic!("the surviving wait opens path one")
+    };
+    assert_eq!(path.id(), ADDITIONAL_PATH);
 }

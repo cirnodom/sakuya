@@ -69,8 +69,8 @@ pub mod driver_declarations {
     pub use crate::application::states::PathHandleStates;
     #[nitori_driver::reexport_declarations(Reaction)]
     pub use crate::application::states::{
-        DropPathRecord, KeepPathHandleWaker, NotePreparedPath, NoteSendingStopped,
-        NoteValidationOutcome, WakePathOpeners, WakePathTasks,
+        ConfirmInitialPath, DropPathRecord, KeepPathHandleWaker, NotePreparedPath,
+        NoteSendingStopped, NoteValidationOutcome, RefreshPathIds, WakePathOpeners, WakePathTasks,
     };
     #[nitori_driver::reexport_declarations(Contribute)]
     pub use crate::dispatch::ReceiveMultipath;
@@ -96,7 +96,9 @@ pub mod driver_declarations {
     #[nitori_driver::reexport_declarations(Reaction)]
     pub use crate::{
         negotiation::{ConfigurePathOffer, NegotiatePaths},
-        preparation::{ActivatePreparedPath, PrepareConfirmedPaths, PrepareNextPath},
+        preparation::{
+            ActivatePreparedPath, NoteFirstLinkPath, PrepareConfirmedPaths, PrepareNextPath,
+        },
     };
     pub use sakuya_connection::v1::parameters::UseConfiguredParameters;
 }

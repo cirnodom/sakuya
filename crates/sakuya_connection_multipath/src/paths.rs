@@ -77,20 +77,21 @@ impl PathAdmission<PathId> for PathAdmissions {
     }
 }
 
-/// The phase of a logical path neither side has abandoned. A path goes
-/// from `Prepared` through `Claimed` to `Open`.
+/// The phase of a logical path neither side has abandoned. A prepared
+/// path becomes claimed before opening unless its first link starts active.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
-    /// The node can receive traffic but has no validated link yet, and
-    /// no component or host has claimed it.
+    /// The node can receive traffic. Its first link path has neither
+    /// been claimed nor started.
     Prepared,
-    /// A component or the host claimed the path ([`claim`]) to request
-    /// its first link path, and no link path has become active yet.
-    /// Nothing else can claim it.
+    /// A component or the host claimed the path ([`claim`]), or a peer's
+    /// packet started its first candidate before that claim. No link path
+    /// has become active yet. Nothing else can claim it.
     ///
     /// [`claim`]: crate::preparation::PathTable::claim
     Claimed,
-    /// The path has been validated.
+    /// A link path became active. The application waits separately for
+    /// address and minimum-size validation.
     Open,
 }
 
@@ -172,7 +173,7 @@ pub struct Paths<P = OnePathAtATime> {
     // A peer can abandon an unused ID out of order (§3.4). Keep only holes
     // ahead of prepared_through, never a tombstone per historical path.
     skipped: BTreeSet<PathId>,
-    // The prepared paths whose logical path started with no connection ID
+    // The prepared paths with no remaining usable connection ID
     // of this endpoint to disclose and none it can issue: none of them can
     // open. Only a prepared path is here.
     no_local_ids: BTreeSet<PathId>,
@@ -240,7 +241,7 @@ impl<P: PathLimitPolicy> Paths<P> {
         }
     }
 
-    /// Whether any validated path remains open.
+    /// Whether any path that became active remains open.
     pub fn has_open_path(&self) -> bool {
         self.nodes
             .values()
@@ -446,8 +447,16 @@ impl<P: PathLimitPolicy> Paths<P> {
         Ok(None)
     }
 
-    /// Complete validation once, of a prepared path or one that was
-    /// claimed. A migration or late validation never opens a second packet
+    /// A packet from the peer can start a link path before a local claim.
+    /// Its ID stays taken even if that candidate fails validation.
+    pub(crate) fn link_path_started(&mut self, path: PathId) {
+        if let Some(state @ State::Prepared) = self.nodes.get_mut(&path) {
+            *state = State::Claimed;
+            self.no_local_ids.remove(&path);
+        }
+    }
+
+    /// Record the first activation of a prepared or claimed path. A migration or late validation never opens a second packet
     /// number space or reopens an abandoned path.
     pub fn validated(&mut self, path: PathId) -> bool {
         if let Some(state @ (State::Prepared | State::Claimed)) = self.nodes.get_mut(&path) {

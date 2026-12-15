@@ -2,23 +2,28 @@
 //! ([`PathHandleStates`]), and the reactions that wake the tasks waiting
 //! on it.
 
-use alloc::{collections::BTreeMap, vec::Vec};
-use core::{marker::PhantomData, task::Waker};
+use super::wait::{WaitSlot, Waiter, Waiters};
+use alloc::collections::BTreeMap;
+use core::marker::PhantomData;
 
 use nitori_driver::{
     component::{ArgsOf, Build, Component, Part as DriverPart, PartList},
-    need::{ComponentWaker, Defer, Mut, Pos, Ref, View, WakerOf},
+    need::{ComponentWaker, Defer, Members, Mut, Pos, Ref, SequentialNeeds, Under, View, WakerOf},
     nitori_hetero::{List, list::List0, list_pat},
     react::{NodeEnding, NodeStarted, Point, Reaction},
 };
 use sakuya_connection::{
+    clock::InstantOf,
     kind::{self, PathEntryKey},
+    role::LinkPathRole,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
     v1::{
         Choices, LocalConnectionIdStrategyOf,
+        component_events::{HandshakeConfirmed, LocalConnectionIdsChanged},
         connection_ids::{LocalConnectionIdRegistrationOf, PathLocalConnectionIdsOf},
-        path_validation::{PathValidationOutcome, ValidationOutcomeReached},
+        driver_declarations::PacketNumbers,
+        path_validation::{PathValidationOf, PathValidationOutcome, ValidationOutcomeReached},
     },
 };
 use sakuya_wire_multipath::path_id::PathId;
@@ -39,7 +44,7 @@ use crate::{
 /// the peer's first connection ID; the handshake was confirmed, which
 /// also ends the negotiation; a path was abandoned, by either side; the
 /// connection began to close; and as this ends with the connection's tree,
-/// so that the task learns that it ended. Each task is kept once.
+/// so that the task learns that it ended. Each wait has its own registration.
 ///
 /// A path's record is made as its logical path starts, and dropped as its
 /// entry ends. It holds what the path's validation established, whether this endpoint stopped sending on the path,
@@ -47,8 +52,8 @@ use crate::{
 /// the record is dropped, as the connection begins to close, and as this
 /// ends with the connection's tree.
 pub struct PathHandleStates {
-    // The tasks waiting to open a path, each once.
-    openers: Vec<Waker>,
+    // The pending opens, one registration per future.
+    openers: Waiters,
     // The record of each path, by its ID.
     paths: BTreeMap<PathId, PathRecord>,
     // The waker of this component, kept as the connection node starts: a
@@ -87,22 +92,20 @@ pub(crate) enum PathValidity {
 struct PathRecord {
     validity: PathValidity,
     sending_stopped: bool,
-    waiters: Vec<Waker>,
+    waiters: Waiters,
 }
 
 impl PathRecord {
-    fn new(validity: PathValidity) -> Self {
+    fn new() -> Self {
         Self {
-            validity,
+            validity: PathValidity::Pending,
             sending_stopped: false,
-            waiters: Vec::new(),
+            waiters: Waiters::default(),
         }
     }
 
     fn wake(&mut self) {
-        for waker in core::mem::take(&mut self.waiters) {
-            waker.wake();
-        }
+        self.waiters.wake();
     }
 }
 
@@ -126,7 +129,7 @@ impl nitori_driver::id::Numbered for PathHandleStates {
 impl PathHandleStates {
     fn new() -> Self {
         Self {
-            openers: Vec::new(),
+            openers: Waiters::default(),
             paths: BTreeMap::new(),
             waker: None,
             hint_pending: false,
@@ -141,29 +144,33 @@ impl PathHandleStates {
         })
     }
 
-    /// Keep `waker` until the record of `path` changes or is dropped,
-    /// unless a task kept there is the same; nothing without a record.
-    pub(crate) fn keep_path_waiter(&mut self, path: PathId, waker: &Waker) {
-        if let Some(record) = self.paths.get_mut(&path)
-            && !record.waiters.iter().any(|kept| kept.will_wake(waker))
-        {
-            record.waiters.push(waker.clone());
+    pub(super) fn keep_path_waiter(&mut self, path: PathId, waiter: Waiter<'_>) {
+        if let Some(record) = self.paths.get_mut(&path) {
+            record.waiters.keep(waiter);
+        }
+    }
+
+    pub(super) fn cancel_wait(&mut self, path: Option<PathId>, slot: WaitSlot) {
+        if let Some(path) = path {
+            if let Some(record) = self.paths.get_mut(&path) {
+                record.waiters.cancel(slot);
+            }
+        } else {
+            self.openers.cancel(slot);
         }
     }
 
     /// The logical path of `path` started: its record, unless it has one,
     /// with what its validation established so far.
-    fn path_started(&mut self, path: PathId, validity: PathValidity) {
-        self.paths
-            .entry(path)
-            .or_insert_with(|| PathRecord::new(validity));
+    fn path_started(&mut self, path: PathId) {
+        self.paths.entry(path).or_insert_with(PathRecord::new);
     }
 
     /// A validation of a link path of `path` concluded with `outcome`: the
     /// path is validated once both its address and its ability to carry
     /// 1200 bytes are, and not validated once either gave up first. A
     /// path validated, failed or abandoned keeps that.
-    fn validation_concluded(&mut self, path: PathId, outcome: PathValidationOutcome) {
+    pub(crate) fn validation_concluded(&mut self, path: PathId, outcome: PathValidationOutcome) {
         let Some(record) = self.paths.get_mut(&path) else {
             return;
         };
@@ -208,19 +215,24 @@ impl PathHandleStates {
         }
     }
 
-    /// Keep `waker` until an open may go on, unless a task kept there is
-    /// the same.
-    pub(crate) fn keep_opener(&mut self, waker: &Waker) {
-        if !self.openers.iter().any(|kept| kept.will_wake(waker)) {
-            self.openers.push(waker.clone());
+    pub(super) fn keep_opener(&mut self, waiter: Waiter<'_>) {
+        self.openers.keep(waiter);
+    }
+
+    fn refresh_local_ids(
+        &mut self,
+        table: &mut crate::preparation::PathTable<impl crate::paths::budget::PathLimitPolicy>,
+        path: PathId,
+        exhausted: bool,
+    ) {
+        if table.update_local_ids(path, exhausted) {
+            self.wake_openers();
         }
     }
 
     /// Wake every task waiting to open a path.
     pub(crate) fn wake_openers(&mut self) {
-        for waker in core::mem::take(&mut self.openers) {
-            waker.wake();
-        }
+        self.openers.wake();
     }
 
     /// An open left a hint pending for the sender: the waker to wake this
@@ -243,7 +255,7 @@ impl Drop for PathHandleStates {
 impl core::fmt::Debug for PathHandleStates {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("PathHandleStates")
-            .field("openers", &self.openers.len())
+            .field("openers", &self.openers)
             .field("paths", &self.paths)
             .field("hint_pending", &self.hint_pending)
             .finish_non_exhaustive()
@@ -302,14 +314,8 @@ where
     }
 }
 
-/// As a path's logical path starts: make the path's record, validated for
-/// the initial path, not yet for an additional one. For an additional
-/// path, besides: note it in the path table when it cannot have a
-/// connection ID of this endpoint
-/// ([`MultipathLocalConnectionIdStrategy::issuance_exhausted`]), and wake
-/// the tasks waiting to open a path. It runs after version 1 told the
-/// path's local strategy what it starts with: version 1 is the
-/// composition's first part.
+/// Create the record before the host can wait on the logical path.
+/// Neither the handshake nor an additional path's probes have finished.
 #[doc(hidden)]
 pub struct NotePreparedPath<T, P>(PhantomData<fn() -> (T, P)>);
 
@@ -330,18 +336,62 @@ where
 
     fn run<I: Pos>(list_pat![key, ids, table, states]: View<'_, Self::Needs, I>, (): ()) {
         let path = key.0;
-        if path == PathId::ZERO {
-            // The handshake validated the initial path (RFC 9000 §8.1),
-            // with its datagrams expanded to 1200 bytes (§14.1).
-            states.path_started(path, PathValidity::Validated);
-            return;
+        states.path_started(path);
+        if path != PathId::ZERO {
+            table.update_local_ids(path, exhausted::<T>(ids));
+            states.wake_openers();
         }
-        states.path_started(path, PathValidity::Pending);
-        if MultipathLocalConnectionIdStrategy::<LocalConnectionIdRegistrationOf<T>>::issuance_exhausted(
-            ids.local_strategy(),
-        ) {
-            table.note_local_ids_exhausted(path);
+    }
+}
+
+fn exhausted<T: Choices>(ids: &PathLocalConnectionIdsOf<T>) -> bool
+where
+    LocalConnectionIdStrategyOf<T>:
+        MultipathLocalConnectionIdStrategy<LocalConnectionIdRegistrationOf<T>>,
+{
+    MultipathLocalConnectionIdStrategy::<LocalConnectionIdRegistrationOf<T>>::issuance_exhausted(
+        ids.local_strategy(),
+    )
+}
+
+/// A retirement may use up a prepared path's last local ID if issuance
+/// stopped. An open waiting for the peer then needs to look again.
+#[doc(hidden)]
+pub struct RefreshPathIds<T, P>(PhantomData<fn() -> (T, P)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P> Reaction<LocalConnectionIdsChanged> for RefreshPathIds<T, P>
+where
+    T: Choices<Host: MultipathChoices>,
+    P: LogicalPathKeys<Key = PathId> + 'static,
+    LocalConnectionIdStrategyOf<T>:
+        MultipathLocalConnectionIdStrategy<LocalConnectionIdRegistrationOf<T>>,
+{
+    type Needs = List![
+        Ref<PathEntryKey<P>>,
+        Ref<PathLocalConnectionIdsOf<T>>,
+        Mut<PathTableOf<T>>,
+        Mut<PathHandleStates>,
+    ];
+
+    fn run<I: Pos>(list_pat![key, ids, table, states]: View<'_, Self::Needs, I>, (): ()) {
+        if key.0 != PathId::ZERO {
+            states.refresh_local_ids(table, key.0, exhausted::<T>(ids));
         }
+    }
+}
+
+/// The confirmed handshake establishes the initial path's address and
+/// minimum datagram size (RFC 9000 §8.1, §14.1).
+#[doc(hidden)]
+pub struct ConfirmInitialPath;
+
+#[nitori_driver::export_needs(export)]
+impl Reaction<HandshakeConfirmed> for ConfirmInitialPath {
+    type Needs = Mut<PathHandleStates>;
+
+    fn run<I: Pos>(states: View<'_, Self::Needs, I>, (): ()) {
+        states.validation_concluded(PathId::ZERO, PathValidationOutcome::Validated);
         states.wake_openers();
     }
 }
@@ -380,22 +430,49 @@ where
     }
 }
 
-/// Keep what a validation of a link path concluded in its path's record.
+/// With several links the migration rules can revert, await a candidate,
+/// or abandon the path. A single failure then says nothing about the path
+/// until those rules decide, unless its last candidate just gave up.
 #[doc(hidden)]
-pub struct NoteValidationOutcome<P>(PhantomData<fn() -> P>);
+pub struct NoteValidationOutcome<T, P>(PhantomData<fn() -> (T, P)>);
 
 #[nitori_driver::export_needs(export)]
-impl<P> Reaction<ValidationOutcomeReached> for NoteValidationOutcome<P>
+impl<T, P> Reaction<ValidationOutcomeReached> for NoteValidationOutcome<T, P>
 where
+    T: Choices,
     P: LogicalPathKeys<Key = PathId> + 'static,
 {
-    type Needs = List![Ref<PathEntryKey<P>>, Mut<PathHandleStates>];
+    type Needs = SequentialNeeds<
+        List![
+            Under<PacketNumbers, List![Ref<LinkPathRole<InstantOf<T>>>, Ref<PathValidationOf<T>>]>,
+            List![Ref<PathEntryKey<P>>, Mut<PathHandleStates>],
+        ],
+    >;
 
-    fn run<I: Pos>(
-        list_pat![key, states]: View<'_, Self::Needs, I>,
-        outcome: PathValidationOutcome,
-    ) {
-        states.validation_concluded(key.0, outcome);
+    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, outcome: PathValidationOutcome) {
+        let next = match outcome {
+            PathValidationOutcome::AddressValidated => return,
+            PathValidationOutcome::Validated => steps.skip(),
+            PathValidationOutcome::AddressFailed | PathValidationOutcome::MinimumUnsupported => {
+                let (wait, next) = steps.next(|links| {
+                    links.iter().nth(1).is_some()
+                        && links.iter().any(|(_, list_pat![role, validation])| {
+                            matches!(role, LinkPathRole::Active)
+                                || (matches!(role, LinkPathRole::Candidate)
+                                    && validation.is_validating())
+                        })
+                });
+                if wait {
+                    return;
+                }
+                next
+            }
+        };
+        next.next(|list_pat![key, states]| {
+            if key.0 != PathId::ZERO {
+                states.validation_concluded(key.0, outcome);
+            }
+        });
     }
 }
 
@@ -431,5 +508,127 @@ where
 
     fn run<I: Pos>(list_pat![key, states]: View<'_, Self::Needs, I>, (): ()) {
         states.path_ended(key.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        paths::{
+            PathAdmissions, Paths,
+            budget::{OnePathAtATime, PathBudget},
+            claim::OpenPathError,
+        },
+        preparation::PathTable,
+    };
+    use core::{num::NonZeroU64, task::Waker, time::Duration};
+    use sakuya_connection::{
+        connection_id::{
+            factory::LocalConnectionIdStart,
+            local::{
+                ConnectionIdGenerationError, ConnectionIdIssuer, IssuedConnectionId,
+                LocalConnectionIdStrategy, SequenceMapLocalConnectionIdStrategy,
+            },
+        },
+        share::PathAdmission,
+        v1::confirmation::HandshakeConfirmation::Confirmed,
+    };
+    use sakuya_wire_multipath::transport_parameter::InitialMaxPathId;
+    use sakuya_wire_v1::connection_id::{ConnectionId, NonEmptyCid, StatelessResetToken};
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        task::Wake,
+    };
+
+    struct OneId(Option<IssuedConnectionId<()>>);
+    impl ConnectionIdIssuer for OneId {
+        type Registration = ();
+        fn issue(&mut self) -> Result<IssuedConnectionId<()>, ConnectionIdGenerationError> {
+            self.0.take().ok_or(ConnectionIdGenerationError::Exhausted)
+        }
+    }
+
+    #[derive(Default)]
+    struct Waiting(AtomicBool);
+
+    impl Wake for Waiting {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn retiring_the_last_local_id_wakes_an_open_waiting_for_the_peer() {
+        let peer_limit = PathId::new(1);
+        let budget = PathBudget::new(NonZeroU64::new(2).unwrap(), None).unwrap();
+        let cid = ConnectionId::new(b"initial").unwrap();
+        let paths = Paths::negotiate(
+            Some(budget),
+            OnePathAtATime,
+            Some(InitialMaxPathId::new(peer_limit)),
+            cid,
+            cid,
+            12,
+        )
+        .unwrap()
+        .unwrap();
+        let mut table = PathTable::Negotiated {
+            paths,
+            prepare_through: peer_limit,
+        };
+        let mut admissions = PathAdmissions::default();
+        let path = table.prepare(Confirmed, &mut admissions).unwrap();
+        assert!(admissions.admit(&path));
+        let mut states = PathHandleStates::new();
+        let mut issuer = OneId(Some(IssuedConnectionId {
+            id: NonEmptyCid::new(ConnectionId::new(b"spare").unwrap()).unwrap(),
+            token: StatelessResetToken::new([0x42; 16]),
+            registration: (),
+        }));
+        let mut local = SequenceMapLocalConnectionIdStrategy::<(), Duration>::new(
+            LocalConnectionIdStart::Additional,
+        );
+        assert!(
+            LocalConnectionIdStrategy::<(), Duration, ()>::on_handshake_confirmed(
+                &mut local,
+                &mut issuer
+            )
+        );
+        assert_eq!(
+            local.issuance_error(),
+            Some(ConnectionIdGenerationError::Exhausted)
+        );
+        assert!(!local.issuance_exhausted(), "one usable ID remains");
+        states.refresh_local_ids(&mut table, path, local.issuance_exhausted());
+        assert!(matches!(
+            table.claim_next(Confirmed, &admissions, || ()),
+            Err(OpenPathError::Blocked { .. })
+        ));
+        let task = Arc::new(Waiting::default());
+        let waker = Waker::from(Arc::clone(&task));
+        let mut slot = None;
+        states.keep_opener(Waiter::new(&mut slot, &waker));
+        assert!(
+            LocalConnectionIdStrategy::<(), Duration, ()>::on_retired_by_peer(
+                &mut local,
+                &mut issuer,
+                0,
+                &cid,
+                Duration::ZERO,
+                Duration::from_millis(10),
+            )
+            .unwrap()
+        );
+        assert!(local.issuance_exhausted());
+        states.refresh_local_ids(&mut table, path, local.issuance_exhausted());
+        assert!(task.0.load(Ordering::Relaxed));
+        assert_eq!(
+            table.claim_next(Confirmed, &admissions, || ()),
+            Err(OpenPathError::ConnectionIdsExhausted)
+        );
     }
 }

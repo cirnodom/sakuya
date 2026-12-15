@@ -90,6 +90,9 @@ pub enum ClaimPathError {
     /// The path ID is claimed, open, abandoned or ended.
     #[snafu(display("the path is claimed, open, abandoned or ended"))]
     Taken,
+    /// The path has no usable local connection ID and cannot issue one.
+    #[snafu(display("the connection ID generator cannot issue an ID for the path"))]
+    ConnectionIdsExhausted,
     /// The connection did not negotiate multipath, so it has no additional
     /// path (RFC 10069 §2).
     #[snafu(display("multipath was not negotiated"))]
@@ -112,12 +115,9 @@ impl<F: PathLimitPolicy> PathTable<F> {
     /// writes it. Preparing a path, and the other obstacles, call it not.
     ///
     /// `admissions` is the connection's permissions of the paths in
-    /// preparation. A path whose logical path started with no connection
-    /// ID of this endpoint to disclose and none it could issue
-    /// ([`note_local_ids_exhausted`](Self::note_local_ids_exhausted)) is not
-    /// claimed, and the open fails with
-    /// [`OpenPathError::ConnectionIdsExhausted`]. Any ID the generator
-    /// issued already is enough.
+    /// preparation. A path whose last local ID was retired and whose
+    /// generator cannot replace it is skipped. If that leaves no prepared
+    /// path the open fails with [`OpenPathError::ConnectionIdsExhausted`].
     ///
     /// Both ends use it equally; the protocol allows only a client to
     /// open a path (RFC 10069 §3.1), and the caller applies that.
@@ -145,16 +145,19 @@ impl<F: PathLimitPolicy> PathTable<F> {
         }
     }
 
-    /// The logical path of the prepared `path` started with no connection
-    /// ID of this endpoint to disclose, and its strategy can issue none:
-    /// the path cannot open, and [`claim_next`](Self::claim_next) fails with
-    /// [`OpenPathError::ConnectionIdsExhausted`] when it is the smallest
-    /// prepared one. Nothing happens for a path that is not prepared.
-    pub(crate) fn note_local_ids_exhausted(&mut self, path: PathId) {
-        if let Self::Negotiated { paths, .. } = self
-            && paths.state(path) == Some(State::Prepared)
-        {
-            paths.no_local_ids.insert(path);
+    /// Refresh the ability to provide a local ID when the path starts
+    /// and when its IDs change. Return whether an open should look again.
+    pub(crate) fn update_local_ids(&mut self, path: PathId, exhausted: bool) -> bool {
+        let Self::Negotiated { paths, .. } = self else {
+            return false;
+        };
+        if paths.state(path) != Some(State::Prepared) {
+            return false;
+        }
+        if exhausted {
+            paths.no_local_ids.insert(path)
+        } else {
+            paths.no_local_ids.remove(&path)
         }
     }
 
@@ -201,11 +204,13 @@ impl<F: PathLimitPolicy> Paths<F> {
                 reason: HandshakeUnconfirmed,
             });
         }
-        let smallest = self
-            .nodes
-            .iter()
-            .find_map(|(&path, &state)| (state == State::Prepared).then_some(path));
+        let smallest = self.nodes.iter().find_map(|(&path, &state)| {
+            (state == State::Prepared && !self.no_local_ids.contains(&path)).then_some(path)
+        });
         let Some(path) = smallest else {
+            if !self.no_local_ids.is_empty() {
+                return Err(OpenPathError::ConnectionIdsExhausted);
+            }
             let (blocked, hint) = self.blocked_without_path(prepare_through);
             if hint {
                 wake();
@@ -215,9 +220,6 @@ impl<F: PathLimitPolicy> Paths<F> {
         // Its logical path is not built yet, and a link path needs it.
         if admissions.pending.contains(&path) {
             return Err(OpenPathError::Blocked { reason: Preparing });
-        }
-        if self.no_local_ids.contains(&path) {
-            return Err(OpenPathError::ConnectionIdsExhausted);
         }
         if self.lacks_first_peer_id(path) {
             if self.need_first_peer_id(path) {
@@ -253,6 +255,9 @@ impl<F: PathLimitPolicy> Paths<F> {
         match self.target(path) {
             PathIdStatus::Live(State::Prepared) if admissions.pending.contains(&path) => {
                 Err(ClaimPathError::NotPrepared)
+            }
+            PathIdStatus::Live(State::Prepared) if self.no_local_ids.contains(&path) => {
+                Err(ClaimPathError::ConnectionIdsExhausted)
             }
             PathIdStatus::Live(State::Prepared) => {
                 self.nodes.insert(path, State::Claimed);

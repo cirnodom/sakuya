@@ -11,15 +11,17 @@ use crate::{
         },
     },
     application::states::{
-        DropPathRecord, KeepPathHandleWaker, NotePreparedPath, NoteSendingStopped,
-        NoteValidationOutcome, PathHandleStates, WakePathOpeners, WakePathTasks,
+        ConfirmInitialPath, DropPathRecord, KeepPathHandleWaker, NotePreparedPath,
+        NoteSendingStopped, NoteValidationOutcome, PathHandleStates, RefreshPathIds,
+        WakePathOpeners, WakePathTasks,
     },
     dispatch::ReceiveMultipath,
     feedback::{ReturnPathControl, SettleTargetFeedback, TargetFeedbackOf, TargetFeedbackPending},
     negotiation::{ConfigurePathOffer, NegotiatePaths},
     paths::{PathAdmissions, budget::PathBudget},
     preparation::{
-        ActivatePreparedPath, PathSlot, PathTableOf, PrepareConfirmedPaths, PrepareNextPath,
+        ActivatePreparedPath, NoteFirstLinkPath, PathSlot, PathTableOf, PrepareConfirmedPaths,
+        PrepareNextPath,
     },
     sending::{
         GatherPathControl, PathControlPending, PathLimitSent, WakeCarriers, WritePathControl,
@@ -138,7 +140,7 @@ nitori_driver::part! {
                 LocalTransportParametersSent => NegotiatePaths<T, P, LocalTransportParametersSent>,
                 PeerTransportParametersKnown => NegotiatePaths<T, P, PeerTransportParametersKnown>,
                 HandshakeConfirmed => PrepareConfirmedPaths<T, P, HandshakeConfirmed>,
-                HandshakeConfirmed => WakePathOpeners<HandshakeConfirmed>,
+                HandshakeConfirmed => ConfirmInitialPath,
                 CloseReasonWritten => WakePathTasks<CloseReasonWritten>,
                 PathLimitSent => PrepareConfirmedPaths<T, P, PathLimitSent>,
                 PathControlPending => WakeLinkPlanners<T, P, PathControlPending, HandshakeConfirmation>,
@@ -163,12 +165,14 @@ nitori_driver::part! {
             kind::LogicalPath<T, P>: [
                 NodeStarted<kind::LogicalPath<T, P>> => PrepareNextPath<T, P>,
                 NodeStarted<kind::LogicalPath<T, P>> => NotePreparedPath<T, P>,
+                LocalConnectionIdsChanged => RefreshPathIds<T, P>,
                 LocalConnectionIdsChanged => WakeCarriers<T, P, PacketNumbers>,
                 AckPendingChanged => WakeCarriers<T, P, PacketNumbers>,
             ],
             kind::LinkPath<T, P>: [
+                NodeStarted<kind::LinkPath<T, P>> => NoteFirstLinkPath<T, P>,
                 LinkPathRoleChanged => ActivatePreparedPath<T, P>,
-                ValidationOutcomeReached => NoteValidationOutcome<P>,
+                ValidationOutcomeReached => NoteValidationOutcome<T, P>,
                 AdditionalPathValidationFailed => AbandonPathFailingValidation<T, P>,
             ],
         ];

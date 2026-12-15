@@ -326,7 +326,8 @@ impl Probe {
     }
 
     fn check_isolation(&self, server: &RefCell<ServerDriver>) {
-        check_table(server, State::Prepared);
+        // The first probe took the ID, but the address is still a candidate.
+        check_table(server, State::Claimed);
         assert_eq!(links(server, PathId::ZERO), self.initial);
         assert_eq!(links(server, EXTRA), [self.expected()]);
     }
@@ -356,6 +357,7 @@ pub(super) async fn arrive(
     assert_eq!(original.validation, AddressValidation::Validated);
     assert_eq!(original.response, None);
     assert_ne!(original.peer, probe.binding.local_address());
+    check_table(server, State::Prepared);
     assert!(links(server, EXTRA).is_empty());
     // The server has the client's return ID for path one, so it answers
     // each probe on the new link path. A newer non-probing packet can

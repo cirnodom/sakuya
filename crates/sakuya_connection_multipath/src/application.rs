@@ -15,10 +15,7 @@
 //! none. The other capabilities work on any path, by its ID, on the
 //! connection handle of either side, and a path's handle forwards them.
 
-use core::{
-    future::{Future, poll_fn},
-    task::{Poll, Waker},
-};
+use core::{future::Future, task::Poll};
 
 use nitori_driver::{
     driver::Lend,
@@ -67,6 +64,9 @@ use crate::{
 };
 
 pub(crate) mod states;
+mod wait;
+
+use wait::{Waiter, wait_for};
 
 use states::{PathHandleStates, PathValidity, PathView};
 
@@ -227,10 +227,10 @@ impl<H: AbandonPaths> PathHandle<H> {
 ///
 /// A path is validated once both its address and its ability to carry
 /// 1200-byte datagrams are (RFC 9000 §8.2.4, §14; RFC 10069 §3.1.2): the
-/// wait reports success only then, and which of the two gave up first
-/// otherwise. A later validation of a validated path, such as one of a
-/// migration, changes nothing. The connection's initial path is validated
-/// by the handshake, and reported validated.
+/// wait reports success only then. A failed link does not fail the wait
+/// while another link of the path can still validate it. A later validation
+/// of a validated path, such as one of a migration, changes nothing. The
+/// initial path is reported validated when the handshake is confirmed.
 pub trait AwaitPathValidation: ConnectionCloseCause {
     /// The future of [`path_validated`](Self::path_validated).
     type PathValidated<'a>: Future<Output = Result<(), PathValidationError<Self::CloseCause>>> + 'a
@@ -298,7 +298,8 @@ pub trait AbandonPaths: ConnectionCloseCause {
     /// PATH_ABANDON frame; [`path_sending_stopped`](Self::path_sending_stopped)
     /// waits for that. A path already abandoned, by either side, one the
     /// connection does not have, and a connection closed or closing, take
-    /// nothing.
+    /// nothing. Without negotiated multipath the request is ignored:
+    /// the initial path still sends until the connection closes.
     fn abandon_path(&self, path: PathId, error: TransportErrorCode);
 
     /// Wait until this endpoint stopped sending on the path `path`: it
@@ -334,9 +335,10 @@ pub type PathWaitNeeds<T, L> = List![
 ];
 
 /// What the path capabilities borrow of the connection node to abandon a
-/// path: the close reason, and the request to abandon it.
+/// path: the negotiation, close reason and request to abandon it.
 #[doc(hidden)]
 pub type AbandonPathNeeds<T, L> = List![
+    Ref<PathTableOf<T>>,
     Ref<CloseReasonRecord<CloseCauseOf<T, L>>>,
     Requests<NodeRequest<kind::Connection<T, L>, kind::Connection<T, L>>>,
 ];
@@ -398,21 +400,19 @@ where
 
     fn open_path(&self, link: LinkOf<T>) -> Self::OpenPath<'_> {
         let mut link = Some(link);
-        poll_fn(move |cx| {
+        wait_for::<T, L, S, Q, _>(self, None, move |waiter| {
             assert!(link.is_some(), "an open path is polled after it opened");
-            Poll::Ready(
-                match open::<T, L, S, Q>(self, &mut link, Some(cx.waker())) {
-                    Ok(path) => Ok(path_handle(self, path)),
-                    Err(TryOpenPathError::Blocked { .. }) => return Poll::Pending,
-                    Err(TryOpenPathError::NotNegotiated) => Err(OpenPathWaitError::NotNegotiated),
-                    Err(TryOpenPathError::ConnectionIdsExhausted) => {
-                        Err(OpenPathWaitError::ConnectionIdsExhausted)
-                    }
-                    Err(TryOpenPathError::ConnectionClosed { source }) => {
-                        Err(OpenPathWaitError::ConnectionClosed { source })
-                    }
-                },
-            )
+            Poll::Ready(match open::<T, L, S, Q>(self, &mut link, Some(waiter)) {
+                Ok(path) => Ok(path_handle(self, path)),
+                Err(TryOpenPathError::Blocked { .. }) => return Poll::Pending,
+                Err(TryOpenPathError::NotNegotiated) => Err(OpenPathWaitError::NotNegotiated),
+                Err(TryOpenPathError::ConnectionIdsExhausted) => {
+                    Err(OpenPathWaitError::ConnectionIdsExhausted)
+                }
+                Err(TryOpenPathError::ConnectionClosed { source }) => {
+                    Err(OpenPathWaitError::ConnectionClosed { source })
+                }
+            })
         })
     }
 
@@ -442,11 +442,11 @@ where
         Self: 'a;
 
     fn path_validated(&self, path: PathId) -> Self::PathValidated<'_> {
-        poll_fn(move |cx| {
+        wait_for::<T, L, S, Q, _>(self, Some(path), move |waiter| {
             poll_path::<T, L, S, Q, _>(
                 self,
                 path,
-                cx.waker(),
+                waiter,
                 |record| match record.map(|record| record.validity) {
                     Some(PathValidity::Pending) => None,
                     Some(PathValidity::Validated) => Some(Ok(())),
@@ -485,7 +485,8 @@ where
 
     fn abandon_path(&self, path: PathId, error: TransportErrorCode) {
         self.lend_connection::<AbandonPathNeeds<T, L>, (), _>(|loan| {
-            if let ConnectionLoan::Live(list_pat![record, requests]) = loan
+            if let ConnectionLoan::Live(list_pat![table, record, requests]) = loan
+                && matches!(table, crate::preparation::PathTable::Negotiated { .. })
                 && record.reason().is_none()
             {
                 requests.push(NodeRequest::new(
@@ -497,11 +498,11 @@ where
     }
 
     fn path_sending_stopped(&self, path: PathId) -> Self::PathSendingStopped<'_> {
-        poll_fn(move |cx| {
+        wait_for::<T, L, S, Q, _>(self, Some(path), move |waiter| {
             poll_path::<T, L, S, Q, _>(
                 self,
                 path,
-                cx.waker(),
+                waiter,
                 |record| match record {
                     Some(record) if !record.sending_stopped => None,
                     _ => Some(()),
@@ -515,12 +516,12 @@ where
 /// Poll a wait on the path `path` of `handle`'s connection, in one borrow
 /// of it: what `settled` makes of the path's record (`None` without one),
 /// or of `closed` once the connection is closed or closing. While
-/// `settled` makes nothing of it, `waker` is kept to be woken as the
+/// `settled` makes nothing of it, `waiter` is kept to be woken as the
 /// record changes or is dropped.
 fn poll_path<T, L, S, Q, R>(
     handle: &ConnectionHandle<T, L, S>,
     path: PathId,
-    waker: &Waker,
+    waiter: Waiter<'_>,
     settled: impl FnOnce(Option<PathView>) -> Option<R>,
     closed: impl FnOnce(ConnectionClosedError<CloseCauseOf<T, L>>) -> R,
 ) -> Poll<R>
@@ -535,16 +536,16 @@ where
 {
     handle.lend_connection::<PathWaitNeeds<T, L>, (), _>(|loan| match loan {
         ConnectionLoan::Live(list_pat![states, record]) => {
-            if let Some(reason) = record.reason() {
-                return Poll::Ready(closed(ConnectionClosedError::new(reason.clone())));
-            }
-            match settled(states.path(path)) {
-                Some(done) => Poll::Ready(done),
-                None => {
-                    states.keep_path_waiter(path, waker);
-                    Poll::Pending
-                }
-            }
+            let done = if let Some(reason) = record.reason() {
+                closed(ConnectionClosedError::new(reason.clone()))
+            } else if let Some(done) = settled(states.path(path)) {
+                done
+            } else {
+                states.keep_path_waiter(path, waiter);
+                return Poll::Pending;
+            };
+            waiter.finish(states, Some(path));
+            Poll::Ready(done)
         }
         ConnectionLoan::Ended(ConnectionEnded { reason, .. }) => {
             Poll::Ready(closed(ConnectionClosedError::new(reason)))
@@ -566,7 +567,7 @@ fn path_handle<H: Clone>(connection: &H, path: PathId) -> PathHandle<H> {
 fn open<T, L, S, Q>(
     handle: &ConnectionHandle<T, L, S>,
     link: &mut Option<LinkOf<T>>,
-    waiter: Option<&Waker>,
+    waiter: Option<Waiter<'_>>,
 ) -> Result<PathId, TryOpenPathError<CloseCauseOf<T, L>>>
 where
     T: Choices<Side: ClientSideTypes, Host: MultipathChoices>,
@@ -591,6 +592,9 @@ where
             ],
         ) => {
             if let Some(reason) = record.reason() {
+                if let Some(waiter) = waiter {
+                    waiter.finish(states, None);
+                }
                 return Err(ConnectionClosedError::new(reason.clone()).into());
             }
             let mut hinted = false;
@@ -598,6 +602,13 @@ where
             // The senders write the hint the open left pending.
             if hinted && let Some(waker) = states.hint_pending() {
                 wakes.wake(&waker, ConnectionPriority::Normal);
+            }
+            if let Some(waiter) = waiter {
+                if matches!(claimed, Err(OpenPathError::Blocked { .. })) {
+                    states.keep_opener(waiter);
+                } else {
+                    waiter.finish(states, None);
+                }
             }
             match claimed {
                 Ok(path) => {
@@ -629,12 +640,7 @@ where
                     ));
                     Ok(path)
                 }
-                Err(OpenPathError::Blocked { reason }) => {
-                    if let Some(waiter) = waiter {
-                        states.keep_opener(waiter);
-                    }
-                    Err(TryOpenPathError::Blocked { reason })
-                }
+                Err(OpenPathError::Blocked { reason }) => Err(TryOpenPathError::Blocked { reason }),
                 Err(OpenPathError::NotNegotiated) => Err(TryOpenPathError::NotNegotiated),
                 Err(OpenPathError::ConnectionIdsExhausted) => {
                     Err(TryOpenPathError::ConnectionIdsExhausted)

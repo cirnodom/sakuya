@@ -110,7 +110,7 @@ use crate::{
         },
         new_token::NewTokenIssuance,
         parameters::{LocalTransportParameters, PartSlots},
-        path_validation::PathValidationOf,
+        path_validation::{PathValidationOf, PathValidationOutcome},
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf, timeout_driver::RecoveryPeerLimits,
         },
@@ -550,14 +550,28 @@ where
         let over = failure.over;
         let path = self.path_key_read(|key| key);
         let additional = path != <P as InitialLogicalPathKey>::initial_key();
-        // A path other than the initial one whose address failed is
-        // abandoned by this endpoint at once; otherwise the active link
-        // path cannot carry 1200 bytes.
-        let loss = if additional && failure.address {
-            PathLossReason::LocalAbandonment
-        } else {
-            PathLossReason::BelowMinimum
-        };
+        let closing = self.read_reason(|reason| reason.is_written());
+        if additional && failure.address {
+            // The part abandoning this path knows its error code. Let it
+            // ask the policy while the failed link and its RTT are still
+            // there, before any request to remove the link.
+            if !closing {
+                self.migration(|mut fields| {
+                    fields.additional_path_failed(&over, PathValidationOutcome::AddressFailed);
+                });
+            }
+            if self.read_reason(|reason| reason.is_written()) {
+                self.queue(stop_receive_input::<T, _>);
+            } else {
+                self.minimum_failure(|list_pat![_, _, _, _, _, _, _, _, requests]| {
+                    requests.push(NodeRequest::new(
+                        kind::LogicalPath::<T, P>::at(path),
+                        kind::LogicalPathRequest::EndLinkPath(over),
+                    ));
+                });
+            }
+            return Ok(true);
+        }
         let failed_link = over.clone();
         let mut rtt = None;
         let mut remaining = RemainingPaths::<T, P>::new();
@@ -570,7 +584,6 @@ where
                 failed
             });
         });
-        let closing = self.read_reason(|reason| reason.is_written());
         // Keep the failed link available to send a close if the policy
         // declines to wait. Otherwise remove it before polling more input.
         let decision = self.minimum_failure(
@@ -588,7 +601,7 @@ where
                         state,
                         NoViablePathContext {
                             role: <T::Side as CommonSide>::ROLE,
-                            reason: loss,
+                            reason: PathLossReason::BelowMinimum,
                             now,
                             path: &path,
                             link: Some(&over),
@@ -623,7 +636,12 @@ where
                 // connection: with its link path ended, it is left to
                 // whatever follows the failure to take the path away.
                 if additional && !closing {
-                    self.migration(|mut fields| fields.additional_path_failed(&failed_link));
+                    self.migration(|mut fields| {
+                        fields.additional_path_failed(
+                            &failed_link,
+                            PathValidationOutcome::MinimumUnsupported,
+                        );
+                    });
                 }
                 Ok(settle)
             }

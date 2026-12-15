@@ -247,6 +247,59 @@ fn candidate_abandon_at(links: &TwoLinks) -> Duration {
         .expect("the candidate's first challenge was sent")
 }
 
+// Ask for the path by ID, as when the request to probe arrives after
+// the peer's first packet has already started the link path.
+fn assert_taken(links: &TwoLinks, expected: State) {
+    use nitori_driver::{
+        need::{Mut, Ref},
+        nitori_hetero::list_pat,
+    };
+    use sakuya_connection::kind::LogicalPathAdmissions;
+    use sakuya_connection_multipath::paths::claim::ClaimPathError;
+
+    type Needs = List![
+        Mut<PathTableOf<ClientChoices>>,
+        Ref<LogicalPathAdmissions<Parts>>
+    ];
+    links
+        .client
+        .borrow_mut()
+        .lend::<_, Needs, _>(
+            &KeyAddress::<Root, Root>::here(),
+            |list_pat![table, admissions]| {
+                let PathTable::Negotiated { paths, .. } = table else {
+                    panic!("multipath is negotiated")
+                };
+                assert_eq!(paths.state(ADDITIONAL_PATH), Some(expected));
+                assert_eq!(
+                    table.claim(ADDITIONAL_PATH, &admissions.paths),
+                    Err(ClaimPathError::Taken)
+                );
+            },
+        )
+        .unwrap()
+        .expect("the connection is live");
+}
+
+#[test]
+fn a_candidate_started_before_the_claim_takes_the_id_without_opening_the_path() {
+    let links = TwoLinks::prepared();
+    request_candidate(&links);
+    links.poll();
+    assert_taken(&links, State::Claimed);
+
+    // Giving up on this candidate ends the link path but does not make
+    // the logical path available to a later claim.
+    advance_to(candidate_abandon_at(&links));
+    links.poll();
+    assert_taken(&links, State::Claimed);
+}
+
+#[test]
+fn a_link_path_that_starts_active_opens_the_path_without_a_prior_claim() {
+    assert_taken(&TwoLinks::new(), State::Open);
+}
+
 // The candidate of path one, as the policy is told of it.
 fn candidate(links: &TwoLinks, gives_up_after: Option<Duration>) -> client::RemainingAsked {
     use sakuya_connection::send_strategy::LinkPathRoleKind;

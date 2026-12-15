@@ -44,7 +44,9 @@ use crate::{
                 MigrationRequests, RecoveryPath, RecoveryPaths,
             },
         },
-        path_validation::{AdditionalPathValidationFailed, PathValidationOf},
+        path_validation::{
+            AdditionalPathValidationFailed, PathValidationOf, PathValidationOutcome,
+        },
         pto::driver::RecoveryThresholds,
         recovery::{RttOf, driver::RecoveryRtt, timeout_driver::RecoveryPeerLimits},
         spaces::driver::PacketNumbers,
@@ -305,12 +307,12 @@ where
         self.token_notice(|mut firing| firing.fire(()));
     }
 
-    fn additional_path_failed(&mut self, over: &LinkIdOf<T>) {
+    fn additional_path_failed(&mut self, over: &LinkIdOf<T>, outcome: PathValidationOutcome) {
         self.failure_notices(|mut links| {
             links.for_each_mut(|_, steps| {
                 let (key, steps) = steps.next(|key| key);
                 if &key == over {
-                    steps.next(|mut firing| firing.fire(()));
+                    steps.next(|mut firing| firing.fire(outcome));
                 }
             });
         });
