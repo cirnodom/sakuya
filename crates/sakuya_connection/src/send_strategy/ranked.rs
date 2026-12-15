@@ -1404,6 +1404,10 @@ where
     I::SendIntents: RankedIntent,
     I::LinkPathIdentifier: Clone + PartialEq,
 {
+    fn datagram_room_inputs_changed(&mut self) {
+        self.room_watch.changed();
+    }
+
     fn datagram_room_generation(&self) -> u64 {
         self.room_watch.generation()
     }

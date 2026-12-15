@@ -196,8 +196,8 @@ pub use crate::v1::{
     retention::{EndRetainedWithLastLinkPath, StartRetention},
     send_planning::{
         core_driver::{
-            RefreshSendStrategyWithNeeds, StartSendStrategyWithNeeds, WakeLinkPlanner,
-            WakeLinkPlanners, WakeOtherLinkPlanners,
+            NotifyDatagramRoom, RefreshSendStrategyWithNeeds, StartSendStrategyWithNeeds,
+            WakeLinkPlanner, WakeLinkPlanners, WakeOtherLinkPlanners,
         },
         link_path_driver::{
             NotifySendIntents, ObserveDescendantContentsWithNeeds, UpdatePlannerRole,
@@ -490,6 +490,7 @@ nitori_driver::part! { pub
             PeerTransportParametersKnown => LearnPreferredAddressIdWithNeeds<T, P>,
             PeerTransportParametersKnown => RefreshLocalConnectionIds<T, P, PeerTransportParametersKnown>,
             PeerTransportParametersKnown => RefreshTimersFromPeer<T, P>,
+            PeerTransportParametersKnown => NotifyDatagramRoom<T, P>,
             PeerTransportParametersKnown => WakeLinkPlanners<T, P, PeerTransportParametersKnown, HandshakeConfirmation>,
             PeerTransportParametersKnown => RefreshStreamSetFromPeer<T, P, Q>,
             SendIntentsChanged => NotifySendIntents<T, P>,
@@ -498,10 +499,12 @@ nitori_driver::part! { pub
         kind::LinkEntry<T, P>: [
             AmplificationCreditChanged => RefreshCreditPtoWithNeeds<T, P>,
             AmplificationCreditChanged => WakeLinkEntryPlanners<T, P>,
+            LinkCeilingChanged => NotifyDatagramRoom<T, P>,
             LinkCeilingChanged => WakeLinkEntryPlanners<T, P>,
         ],
         kind::PathEntry<T, P>: [
             ConnectionIdDeadlinesChanged => RefreshConnectionIdTimer<T, P, ConnectionIdDeadlinesChanged, Q>,
+            DestinationConnectionIdsChanged => NotifyDatagramRoom<T, P>,
             DestinationConnectionIdsChanged => WakeLinkPlanners<T, P, DestinationConnectionIdsChanged, PathEntryKey<P>>,
         ],
         kind::SendSide<T, P>: [
@@ -549,6 +552,7 @@ nitori_driver::part! { pub
             CongestionDeadlineChanged => RefreshCongestionTimer<T, P, CongestionDeadlineChanged, Q>,
             CongestionChanged => WakeLinkPlanner<T, P>,
             PmtuDeadlineChanged => StartPmtuTimer<T, P, PmtuDeadlineChanged>,
+            PmtuConcluded => NotifyDatagramRoom<T, P>,
             PmtuConcluded => WakeLinkPlanner<T, P>,
             LossTimeChanged => RefreshLossTimer<T, P, Q>,
             LossTimeExpired<InstantOf<T>> => HandleLossExpiry<T, P, SentStateOf<T, P>, LossStateOf<T, P>>,

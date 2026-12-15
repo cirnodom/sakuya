@@ -125,6 +125,44 @@ impl<E: DatagramSend + ?Sized> DatagramSend for &E {
     }
 }
 
+/// A send capability that can ask the strategy how much a datagram can
+/// hold now (`DatagramPayloadSize`). A detached queue has no access to
+/// the connection's link paths or its send strategy.
+pub trait DatagramPayloadSize: DatagramSend {
+    /// The largest payload in bytes for this destination, or `None` if
+    /// no eligible link path can carry a frame or the layer ended.
+    fn max_payload_for(&self, destination: &Self::Destination) -> Option<usize>;
+}
+
+impl<E: DatagramPayloadSize + ?Sized> DatagramPayloadSize for &E {
+    fn max_payload_for(&self, destination: &Self::Destination) -> Option<usize> {
+        (**self).max_payload_for(destination)
+    }
+}
+
+/// A send capability that can wait for a possible change to the largest
+/// payload (`WatchDatagramPayloadSize`).
+pub trait WatchDatagramPayloadSize: DatagramPayloadSize {
+    /// The wait returned by [`payload_size_changed`](Self::payload_size_changed).
+    type PayloadSizeChanged<'a>: Future<Output = ()> + 'a
+    where
+        Self: 'a;
+
+    /// Wait from the time of this call, even if first polled later.
+    fn payload_size_changed(&self) -> Self::PayloadSizeChanged<'_>;
+}
+
+impl<E: WatchDatagramPayloadSize + ?Sized> WatchDatagramPayloadSize for &E {
+    type PayloadSizeChanged<'a>
+        = E::PayloadSizeChanged<'a>
+    where
+        Self: 'a;
+
+    fn payload_size_changed(&self) -> Self::PayloadSizeChanged<'_> {
+        (**self).payload_size_changed()
+    }
+}
+
 /// A datagram writer (`DatagramWriter`): what the application sends
 /// datagrams with.
 ///
@@ -225,6 +263,43 @@ where
             &E::Parameters::default(),
             &AnyActiveLinkPath.into(),
         )
+    }
+}
+
+impl<E: WatchDatagramPayloadSize, O> DatagramWriter<E, O> {
+    /// Wait until the largest payload may have changed, or the layer
+    /// ends. Make the wait **before** reading the size, then await it
+    /// and read again. Even a change before the first poll ends the
+    /// wait. The wake carries no size and the answer may be unchanged.
+    pub fn max_datagram_payload_changed(&self) -> E::PayloadSizeChanged<'_> {
+        self.share.payload_size_changed()
+    }
+}
+
+impl<E, P, D> DatagramWriter<E, SendOptions<P, D>>
+where
+    E: DatagramPayloadSize<Parameters = P, Destination = D>,
+{
+    /// The largest payload in bytes for the writer's current destination
+    /// in a 1-RTT packet now, capped by [`DatagramFrameLimits::peer`].
+    /// The size can change before sending. It is zero if the peer takes
+    /// no DATAGRAM frames, and `None` if no eligible link path can carry
+    /// a frame or the layer ended.
+    pub fn max_datagram_payload(&self) -> Option<usize> {
+        self.share.max_payload_for(self.options.destination())
+    }
+}
+
+impl<E> DatagramWriter<E, NoSendOptions>
+where
+    E: DatagramPayloadSize<Destination: From<AnyActiveLinkPath>>,
+{
+    /// The largest payload in bytes for any active link path in a 1-RTT
+    /// packet now, capped by [`DatagramFrameLimits::peer`]. It is zero
+    /// if the peer takes no DATAGRAM frames, and `None` if no active
+    /// link path can carry a frame or the layer ended.
+    pub fn max_datagram_payload(&self) -> Option<usize> {
+        self.share.max_payload_for(&AnyActiveLinkPath.into())
     }
 }
 

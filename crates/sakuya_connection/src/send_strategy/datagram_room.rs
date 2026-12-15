@@ -62,10 +62,20 @@ pub trait AnswerDatagramRoom<I: SendStrategyTypes>: SendStrategy<I> {
 /// // use the room; later, to wait for a change:
 /// if strategy.datagram_room_generation() == seen {
 ///     strategy.wake_on_datagram_room_change(cx.waker());
-///     // pending
+///     // An independent intake may have changed the answer during
+///     // registration. Wait only if the generation is still the same.
+///     if strategy.datagram_room_generation() == seen {
+///         return Poll::Pending;
+///     }
 /// }
 /// ```
 pub trait WatchDatagramRoom<I: SendStrategyTypes>: AnswerDatagramRoom<I> {
+    /// An input to the link path readings may have changed. Advance the
+    /// generation and wake waiters even if the next plan sees the same
+    /// inputs as the previous plan: a reader may have seen an intermediate
+    /// value, or the sender may still be waiting on the link.
+    fn datagram_room_inputs_changed(&mut self);
+
     /// A count that changes whenever an answer of
     /// [`frame_room`](AnswerDatagramRoom::frame_room) may have changed: it
     /// may change when no answer did, and never stays when one did.

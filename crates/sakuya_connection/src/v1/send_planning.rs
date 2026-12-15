@@ -360,6 +360,9 @@ struct ToldEvents {
 pub struct SendStrategyCore<S> {
     strategy: CoreState<S>,
     told: ToldEvents,
+    // Installed by the first watch. Compositions whose strategy has no
+    // such capability still deliver the same connection events.
+    room_inputs_changed: Option<fn(&mut S)>,
 }
 
 /// Whether the core is still there.
@@ -385,7 +388,20 @@ impl<S> SendStrategyCore<S> {
         Self {
             strategy: CoreState::Live(strategy),
             told: ToldEvents::default(),
+            room_inputs_changed: None,
         }
+    }
+
+    /// Subscribe the strategy to changes to the link path readings and
+    /// return its generation in the same loan, before the first read.
+    #[doc(hidden)]
+    pub fn watch_datagram_room<I>(&mut self) -> Option<u64>
+    where
+        I: SendStrategyTypes,
+        S: crate::send_strategy::datagram_room::WatchDatagramRoom<I>,
+    {
+        self.room_inputs_changed = Some(S::datagram_room_inputs_changed);
+        Some(self.strategy()?.datagram_room_generation())
     }
 
     /// The core, unless every link path drained.

@@ -3,13 +3,14 @@
 use std::{
     cell::Cell,
     panic::panic_any,
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
 };
 
 use sakuya_connection::send_strategy::{
     AnyActiveLinkPath, DatagramLimits, DriverContent, LinkPathRoleKind, LinkPathSendPlanner,
     Observe, PacketOverheads, PlanChange, PlannedDatagram, SendStrategy, SendStrategyTypes,
     SharedSendStrategy,
+    datagram_room::{AnswerDatagramRoom, LinkPathDatagramRoom, WatchDatagramRoom},
     ranked::{
         RankedIntent, RankedLinkPathSendPlanner, RankedSendIntake, RankedSendPublisher,
         RankedSendStrategy,
@@ -75,6 +76,40 @@ where
 
     fn intake(&mut self) -> Self::Intake {
         self.0.intake()
+    }
+}
+
+impl<I> AnswerDatagramRoom<I> for PanicStrategy<I>
+where
+    I: SendStrategyTypes,
+    I::SendIntents: RankedIntent,
+    I::LinkPathIdentifier: Clone + PartialEq,
+{
+    fn frame_room(
+        &self,
+        destination: &AnyActiveLinkPath,
+        link_paths: impl Iterator<Item = LinkPathDatagramRoom<I::LinkPathIdentifier>>,
+    ) -> Option<usize> {
+        self.0.frame_room(destination, link_paths)
+    }
+}
+
+impl<I> WatchDatagramRoom<I> for PanicStrategy<I>
+where
+    I: SendStrategyTypes,
+    I::SendIntents: RankedIntent,
+    I::LinkPathIdentifier: Clone + PartialEq,
+{
+    fn datagram_room_inputs_changed(&mut self) {
+        self.0.datagram_room_inputs_changed();
+    }
+
+    fn datagram_room_generation(&self) -> u64 {
+        self.0.datagram_room_generation()
+    }
+
+    fn wake_on_datagram_room_change(&mut self, waker: &Waker) {
+        self.0.wake_on_datagram_room_change(waker);
     }
 }
 

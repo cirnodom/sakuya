@@ -7,7 +7,7 @@ use std::{num::NonZeroUsize, rc::Rc, task::Poll};
 
 use bytes::Bytes;
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
-use sakuya_connection::prelude::*;
+use sakuya_connection::{prelude::*, send_strategy::AnyActiveLinkPath};
 use sakuya_connection_datagram::application::{Datagrams, DatagramsOwned, DroppedDatagrams};
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::role::Role;
@@ -465,6 +465,7 @@ fn nothing_is_sent_to_a_server_that_did_not_announce_support() {
             return false;
         };
         let writer = Datagrams::datagram_writer(&client);
+        assert_eq!(writer.max_datagram_payload(), Some(0));
         refused = Some(
             writer
                 .send(Bytes::from_static(b"ping"))
@@ -489,6 +490,7 @@ fn a_datagram_over_the_servers_limit_is_too_large() {
         };
         let writer = Datagrams::datagram_writer(&client);
         let limits = writer.datagram_limits();
+        assert_eq!(writer.max_datagram_payload(), Some(97));
         let at_limit = writer
             .send(Bytes::from(vec![0; 97]))
             .map(|ticket| ticket.release());
@@ -505,4 +507,88 @@ fn a_datagram_over_the_servers_limit_is_too_large() {
         matches!(over, Err(SendDatagramError::TooLarge { limit: 97 })),
         "{over:?}"
     );
+}
+
+/// The link reports a higher ceiling while no application datagram is
+/// queued. The path MTU still caps the payload, but the report reaches
+/// both a waiting task and a future that has yet to be polled.
+#[test]
+fn a_link_ceiling_change_wakes_an_idle_datagram_writer() {
+    run_announcing(65535, 65535, |run| {
+        let Poll::Ready(Ok(client)) = poll_now(run.client_handle.established()) else {
+            return false;
+        };
+        let writer = client.datagram_writer();
+        let borrowed = writer.borrow_with_send_options(Default::default(), AnyActiveLinkPath);
+        let mut waiting = Waiting::new(writer.max_datagram_payload_changed());
+        let before_first_poll = borrowed.max_datagram_payload_changed();
+        // The short header, eight-byte CID, packet number and tag take
+        // 29 bytes. A final DATAGRAM needs only its type beside the data.
+        assert_eq!(writer.max_datagram_payload(), Some(1170));
+        assert_eq!(borrowed.max_datagram_payload(), Some(1170));
+        assert!(waiting.poll().is_pending());
+        assert_eq!(waiting.wakes(), 0);
+
+        common::set_link_ceiling(&run.client_link, 1400);
+        common::report_link_ceiling_changed(&run.client_link);
+        assert!(
+            common::Outer::new()
+                .poll(&mut *run.client.borrow_mut())
+                .is_pending()
+        );
+        assert!(waiting.wakes() > 0, "the ceiling report wakes the writer");
+        assert_eq!(waiting.poll(), Poll::Ready(()));
+        assert_eq!(poll_now(before_first_poll), Poll::Ready(()));
+        assert_eq!(writer.max_datagram_payload(), Some(1170));
+
+        // Read directly from the link before the driver can close the
+        // connection for losing its only viable path.
+        common::set_link_ceiling(&run.client_link, 1199);
+        assert!(poll_now(client.ended()).is_pending());
+        common::report_link_ceiling_changed(&run.client_link);
+        let mut recovery = Waiting::new(borrowed.max_datagram_payload_changed());
+        assert_eq!(borrowed.max_datagram_payload(), None);
+        assert!(recovery.poll().is_pending());
+        // Both reports reach the driver together. Its planner still sees
+        // the old ceiling, although the application saw the lower one.
+        common::set_link_ceiling(&run.client_link, 1400);
+        common::report_link_ceiling_changed(&run.client_link);
+        assert!(
+            common::Outer::new()
+                .poll(&mut *run.client.borrow_mut())
+                .is_pending()
+        );
+        assert_eq!(borrowed.max_datagram_payload(), Some(1170));
+        assert!(recovery.wakes() > 0, "the link recovered before planning");
+        assert_eq!(recovery.poll(), Poll::Ready(()));
+        true
+    });
+}
+
+#[test]
+fn ending_the_layer_wakes_a_datagram_writer_with_send_options() {
+    run_announcing(100, 65535, |run| {
+        let Poll::Ready(Ok(client)) = poll_now(run.client_handle.established()) else {
+            return false;
+        };
+        let writer = client
+            .datagram_writer()
+            .with_send_options(Default::default(), AnyActiveLinkPath);
+        let mut waiting = Waiting::new(writer.max_datagram_payload_changed());
+        assert_eq!(writer.max_datagram_payload(), Some(97));
+        assert!(waiting.poll().is_pending());
+        assert_eq!(waiting.wakes(), 0);
+
+        run.client_handle.close(common::AppClose(7));
+        assert!(
+            common::Outer::new()
+                .poll(&mut *run.client.borrow_mut())
+                .is_pending()
+        );
+        assert!(poll_now(client.ended()).is_ready());
+        assert!(waiting.wakes() > 0, "the layer's end wakes the writer");
+        assert_eq!(waiting.poll(), Poll::Ready(()));
+        assert_eq!(writer.max_datagram_payload(), None);
+        true
+    });
 }

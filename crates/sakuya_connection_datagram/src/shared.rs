@@ -31,6 +31,8 @@
 //! the composition's sum of intents, which follows from where the part is
 //! in the composition's parts.
 
+mod room;
+
 use core::{
     fmt,
     future::{Future, poll_fn},

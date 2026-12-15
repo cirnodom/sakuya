@@ -1,6 +1,7 @@
 //! The datagram queues of an established layer in the connection driver.
 
 mod feedback;
+mod payload_wait;
 mod receiving;
 mod retained_feedback;
 mod sending;
@@ -20,6 +21,7 @@ pub use sending::WriteDatagram;
 pub use sending::{DatagramWriter, infer_datagram_writer};
 
 use core::marker::PhantomData;
+use payload_wait::PayloadWaiters;
 
 use nitori_driver::nitori_hetero::{
     List, list,
@@ -93,7 +95,11 @@ impl<B: 'static> Contribute<DatagramQueueBinding> for DatagramQueueContribution<
 /// leave goes into the part's cell outside the tree: `R` is the
 /// connection handle's records outside the tree, and `Y` what one layer's
 /// queues leave.
-pub struct DriverDatagramQueues<X, R, Y>(pub X, Option<QueuesAfterPanic<X, R, Y>>);
+pub struct DriverDatagramQueues<X, R, Y>(
+    pub X,
+    Option<QueuesAfterPanic<X, R, Y>>,
+    pub(crate) PayloadWaiters,
+);
 
 /// The queues of the established layer of the choices `T` and the
 /// protocol parts `P` in the driver.
@@ -400,6 +406,7 @@ where
         list![DriverDatagramQueues(
             Bound::<Q<L>>::build(peer, config, events, core),
             Some(after),
+            PayloadWaiters::default(),
         )]
     }
 }
@@ -501,6 +508,7 @@ where
             let peer = Bound::<Q<L>>::peer(slots);
             if let Some((_, queues)) = queues.iter_mut().next() {
                 queues.0.peer_transport_parameters_known(peer);
+                queues.2.peer_updated();
             }
         }
     }

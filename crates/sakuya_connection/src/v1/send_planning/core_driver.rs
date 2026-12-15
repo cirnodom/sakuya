@@ -99,6 +99,31 @@ type State<T, P> = ::nitori_driver::nitori_hetero::List![
     Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
 ];
 
+/// Report a possible change before the next send plan. A sender may
+/// still be waiting on the link, and several changes can coalesce.
+#[doc(hidden)]
+pub struct NotifyDatagramRoom<T, P>(PhantomData<fn() -> (T, P)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, E> Reaction<E> for NotifyDatagramRoom<T, P>
+where
+    T: Choices,
+    P: 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    SendStrategyOf<T, P>: 'static,
+    E: for<'a> ReactionPoint<Payload<'a> = ()>,
+{
+    type Needs = Mut<SendStrategyCore<SendStrategyOf<T, P>>>;
+
+    fn run<I: Pos>(core: View<'_, Self::Needs, I>, _: ()) {
+        if let Some(changed) = core.room_inputs_changed
+            && let Some(strategy) = core.strategy_mut()
+        {
+            changed(strategy);
+        }
+    }
+}
+
 /// Let the sender recheck this link path's changed inputs.
 pub struct WakeLinkPlanner<T, P>(PhantomData<fn() -> (T, P)>);
 
