@@ -14,3 +14,42 @@ pair!([v1::Part, datagram::Part]; |v1, datagram| list![v1, datagram]; ordinary);
 mod cases;
 #[path = "handshake/panic_planner.rs"]
 mod panic_planner;
+
+#[test]
+fn dispatch_requires_the_datagram_error_slot() {
+    use datagram::driver::ReceiveDatagram;
+    use nitori_driver::capability::DispatchRun;
+    use sakuya_connection::{
+        clock::InstantOf,
+        dispatch::{DispatchFacts, FrameReceivers},
+        error::{ConnectionErrorOf, ConnectionErrorPosition},
+        share::LinkPathIdentifierOf,
+    };
+    struct CanDispatch;
+    use sakuya_wire_datagram::DatagramFrame;
+
+    type Packet =
+        DispatchFacts<InstantOf<ClientChoices>, LinkPathIdentifierOf<ClientChoices, Parts>>;
+    type Receiver<I> = ReceiveDatagram<ClientChoices, Parts, I>;
+    type DatagramSlot = <Parts as ConnectionErrorPosition<datagram::Part>>::Index;
+    type BaseSlot = <Parts as ConnectionErrorPosition<v1::Part>>::Index;
+
+    trait Probe<Marker> {
+        fn check() {}
+    }
+    impl<R> Probe<()> for R {}
+    impl<R> Probe<CanDispatch> for R where
+        R: DispatchRun<
+                FrameReceivers,
+                DatagramFrame<&'static [u8]>,
+                (&'static Packet, bool),
+                Result<(), ConnectionErrorOf<Parts>>,
+            >
+    {
+    }
+
+    <Receiver<DatagramSlot> as Probe<CanDispatch>>::check();
+    // If the same receiver could dispatch into the base part's error slot,
+    // both implementations would match and the marker would be ambiguous.
+    <Receiver<BaseSlot> as Probe<_>>::check();
+}

@@ -34,7 +34,7 @@ use sakuya_wire_v1::{role::Role, transport_parameters::TransportParameters};
 use std::task::Poll;
 
 choices!(pub OwnedServerChoices, v1::Server<ServerEngine, common::TestNewTokenIssuer>, DatagramEventSink);
-impl DatagramChoices for OwnedServerChoices {}
+sakuya_connection_defaults_v1::extension_choices!(impl for OwnedServerChoices {});
 
 macro_rules! empty_server_args {
     ($parts:ty) => {{

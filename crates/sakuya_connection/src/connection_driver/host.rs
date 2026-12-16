@@ -55,6 +55,83 @@ macro_rules! __v1_part_entry {
 #[macro_export]
 #[allow_internal_unstable(impl_trait_in_assoc_type, type_alias_impl_trait)]
 macro_rules! __native_composition {
+    // A part specifies the bounds for its loan once. Dispatch additionally
+    // requires that the connection can process the frame with that loan.
+    // Pass the needs as tokens. Capturing a type would wrap the list
+    // macro in a group the driver's declaration reader cannot inspect.
+    (
+        @frame_receiver
+        impl<$t:ident, $p:ident $(, $index:ident)?> for $receiver:ty
+        where [$($loan:tt)*]
+        needs { $($needs:tt)* }
+        receive $(<$life:lifetime>)? ($frame:ty)
+        where [$($run:tt)*]
+        |$view:pat_param, $item:ident, $facts:pat_param, $closing:ident| $body:block
+    ) => {
+        #[nitori_driver::export_needs(export)]
+        impl<$t, $p $(, $index)?> Contribute<FrameReceivers> for $receiver
+        where $($loan)*
+        {
+            type Needs = $($needs)*;
+        }
+
+        const _: () = {
+            use $crate::{
+                clock::InstantOf, dispatch::DispatchFacts, error::ConnectionErrorOf,
+                share::LinkPathIdentifierOf,
+            };
+            use nitori_driver::{capability::DispatchRun, need::{Pos, View}};
+
+            trait ReceiveFrame<R: Contribute<FrameReceivers>, F, Packet, Error> {
+                fn receive<Position: Pos>(
+                    needs: View<'_, R::Needs, Position>,
+                    frame: F,
+                    packet: &Packet,
+                    closing: bool,
+                ) -> Result<(), Error>;
+            }
+
+            impl<$($life,)? $t, $p $(, $index)?> ReceiveFrame<
+                $receiver, $frame, DispatchFacts<InstantOf<$t>, LinkPathIdentifierOf<$t, $p>>,
+                ConnectionErrorOf<$p>,
+            > for $crate::kind::Connection<$t, $p>
+            where $($loan)* $($run)*
+            {
+                fn receive<Position: Pos>(
+                    $view: View<'_, $($needs)*, Position>,
+                    $item: $frame,
+                    $facts: &DispatchFacts<InstantOf<$t>, LinkPathIdentifierOf<$t, $p>>,
+                    $closing: bool,
+                ) -> Result<(), ConnectionErrorOf<$p>> $body
+            }
+
+            impl<$($life,)? $t, $p $(, $index)?> DispatchRun<
+                FrameReceivers, $frame,
+                (&DispatchFacts<InstantOf<$t>, LinkPathIdentifierOf<$t, $p>>, bool),
+                Result<(), ConnectionErrorOf<$p>>,
+            > for $receiver
+            where
+                $t: $crate::clock::ConnectionChoices,
+                $p: $crate::share::LogicalPathKeys + $crate::error::ConnectionErrorsOf,
+                Self: Contribute<FrameReceivers>,
+                $crate::kind::Connection<$t, $p>: ReceiveFrame<
+                    Self, $frame, DispatchFacts<InstantOf<$t>, LinkPathIdentifierOf<$t, $p>>,
+                    ConnectionErrorOf<$p>,
+                >,
+            {
+                fn dispatch_run<Position: Pos>(
+                    needs: View<'_, Self::Needs, Position>,
+                    frame: $frame,
+                    (packet, closing): (&DispatchFacts<InstantOf<$t>, LinkPathIdentifierOf<$t, $p>>, bool),
+                ) -> Result<(), ConnectionErrorOf<$p>> {
+                    <$crate::kind::Connection<$t, $p> as ReceiveFrame<Self, _, _, _>>::receive::<Position>(
+                        needs, frame, packet, closing,
+                    )
+                }
+            }
+        };
+    };
+
     // Ask the next part for its entry.
     (@next $h:tt $acc:tt [:: $($seg:ident)::+ < $($gen:ty),+ $(,)? > $(, $($rest:tt)*)?]) => {
         :: $($seg)::+! {

@@ -3,17 +3,16 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    capability::{Contribute, DispatchRun},
-    need::{At, Fire, Members, Mut, Pos, Ref, SequentialNeeds, Under, View},
+    capability::Contribute,
+    need::{At, Fire, Members, Mut, Ref, SequentialNeeds, Under},
     nitori_hetero::{List, list_pat},
 };
 use sakuya_connection::{
-    clock::InstantOf,
-    dispatch::{DispatchFacts, FrameReceivers},
-    error::{ConnectionErrorOf, ConnectionErrorPosition, ConnectionErrorsOf},
+    dispatch::FrameReceivers,
+    error::{ConnectionErrorPosition, ConnectionErrorsOf},
     part::FirstParameterPosition,
-    protocol::{StreamResetsOf, StreamResetsOfParts},
-    share::{LinkPathIdentifierOf, LogicalPathKeys},
+    protocol::StreamResetsOfParts,
+    share::LogicalPathKeys,
     v1::{
         Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
         component_events::SendIntentsChanged,
@@ -45,71 +44,69 @@ use crate::{
 };
 
 /// The reliable reset extension's receiver.
+///
+/// A base part alone does not select the reliable reset rules.
+///
+/// ```compile_fail,E0271
+/// use sakuya_connection::{protocol::StreamResetsOf, v1};
+/// use sakuya_connection_reset_stream_at::ReliableStreamResets;
+/// use sakuya_wire::parts::List;
+/// fn reliable<P: StreamResetsOf<StreamResets = ReliableStreamResets>>() {}
+/// reliable::<List![v1::Part]>();
+/// ```
+///
+/// The base must precede the extension.
+///
+/// ```compile_fail,E0277
+/// use sakuya_connection::{protocol::ProtocolList, v1};
+/// use sakuya_connection_reset_stream_at::Part;
+/// use sakuya_wire::parts::List;
+/// fn protocol<P: ProtocolList>() {}
+/// protocol::<List![Part, v1::Part]>();
+/// ```
 pub struct ReceiveResetStreamAt<T, P>(PhantomData<fn() -> (T, P)>);
 
-#[nitori_driver::export_needs(export)]
-impl<T, P> Contribute<FrameReceivers> for ReceiveResetStreamAt<T, P>
-where
-    T: Choices,
-    P: LogicalPathKeys + ConnectionErrorsOf + StreamSetPositions + 'static,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-{
-    type Needs = SequentialNeeds<
-        List![
-            Ref<LocalTransportParameters<sakuya_connection_reset_stream_at::Part>>,
+sakuya_connection::__native_composition! {
+    @frame_receiver
+    impl<T, P> for ReceiveResetStreamAt<T, P>
+    where [
+        T: Choices,
+        P: LogicalPathKeys + ConnectionErrorsOf + StreamSetPositions + 'static,
+        SendTypes<T, P>: HostSendStrategyTypes,
+        StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    ]
+    needs {
+        SequentialNeeds<
             List![
-                Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
-                Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+                Ref<LocalTransportParameters<sakuya_connection_reset_stream_at::Part>>,
+                List![
+                    Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
+                    Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+                ],
+                At<HandshakeConfirmation, Fire<SendIntentsChanged>>,
             ],
-            At<HandshakeConfirmation, Fire<SendIntentsChanged>>,
-        ],
-    >;
-}
+        >
+    }
 
-impl<T, P>
-    DispatchRun<
-        FrameReceivers,
-        ResetStreamAtFrame,
-        (
-            &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
-            bool,
-        ),
-        Result<(), ConnectionErrorOf<P>>,
-    > for ReceiveResetStreamAt<T, P>
-where
-    T: Choices,
-    P: LogicalPathKeys
-        + ParametersOf<TransportParameterSpace>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions
-        + FirstParameterPosition<Part>
-        + ConnectionErrorPosition<Part>
-        + 'static,
-    TransportParameterSlots<P>:
-        Lookup<Option<ResetStreamAt>, <P as FirstParameterPosition<Part>>::Index>,
-    P::ConnectionErrors:
-        Alternative<ResetStreamAtConnectionErrorOf<P>, <P as ConnectionErrorPosition<Part>>::Index>,
-    StreamResetsOfParts<P>: StreamResets<ResetFrame = ResetStreamAtFrame>,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    StreamsOf<T, P>: StreamSet<
-            CloseCauseOf<T, P>,
-            SendTypes<T, P>,
-            StreamResetsOfParts<P>,
-            SendParameters = SendParametersOf<T>,
-        > + 'static,
-{
-    fn dispatch_run<I: Pos>(
-        needs: View<'_, Self::Needs, I>,
-        frame: ResetStreamAtFrame,
-        (_, closing): (
-            &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
-            bool,
-        ),
-    ) -> Result<(), ConnectionErrorOf<P>> {
+    receive (ResetStreamAtFrame)
+    where [
+        P: ParametersOf<TransportParameterSpace>
+            + FirstParameterPosition<Part>
+            + ConnectionErrorPosition<Part>,
+        TransportParameterSlots<P>:
+            Lookup<Option<ResetStreamAt>, <P as FirstParameterPosition<Part>>::Index>,
+        P::ConnectionErrors:
+            Alternative<ResetStreamAtConnectionErrorOf<P>, <P as ConnectionErrorPosition<Part>>::Index>,
+        StreamResetsOfParts<P>: StreamResets<ResetFrame = ResetStreamAtFrame>,
+        PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+        StreamsOf<T, P>: StreamSet<
+                CloseCauseOf<T, P>,
+                SendTypes<T, P>,
+                StreamResetsOfParts<P>,
+                SendParameters = SendParametersOf<T>,
+            > + 'static,
+    ]
+    |needs, frame, _, closing| {
         let (announced, sequence) = needs.next(check_announced);
         announced
             .map_err(P::ConnectionErrors::inject)

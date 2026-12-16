@@ -32,6 +32,7 @@ nitori_driver_timer.workspace = true
 nitori_sync = { workspace = true, features = ["std"] }
 nitori_clock.workspace = true
 sakuya_connection = { workspace = true, features = ["test-util"] }
+sakuya_connection_defaults_v1 = { workspace = true, features = ["datagram"] }
 sakuya_datagram_routing_v1.workspace = true
 sakuya_link.workspace = true
 sakuya_recovery_v1.workspace = true

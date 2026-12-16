@@ -59,7 +59,7 @@ use rustls_pki_types::{PrivateKeyDer, pem::PemObject as _};
 use sakuya_connection::v1;
 use sakuya_connection::v1::aead_usage::KeyUpdateThreshold;
 use sakuya_connection::v1::retry::ContinueOnRetry;
-use sakuya_connection_datagram::{self as datagram, DatagramChoices, DatagramConnectionArgs};
+use sakuya_connection_datagram::{self as datagram, DatagramConnectionArgs};
 use sakuya_connection_reset_stream_at as reset_stream_at;
 use sakuya_datagram_routing_v1::route::recognizer::{ConnectionIdGenerator, ConnectionIdLengths};
 use sakuya_endpoint_v1::part::PassThroughPart;
@@ -195,11 +195,7 @@ impl<T: v1::state_choices::StateMakerChoices> v1::state_choices::StateHostChoice
 {
 }
 
-/// The default queues of the DATAGRAM extension.
-impl DatagramChoices for InteropChoices {}
-
-/// The default of the reliable stream reset extension.
-impl reset_stream_at::ResetStreamAtChoices for InteropChoices {}
+sakuya_connection_defaults_v1::extension_choices!(impl for InteropChoices {});
 
 /// The choices of the server's connections.
 pub(crate) type ServerChoices =

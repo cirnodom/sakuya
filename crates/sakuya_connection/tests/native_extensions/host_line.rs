@@ -52,10 +52,8 @@ choices!(
     Events
 );
 
-impl datagram::DatagramChoices for ClientChoices {}
-impl datagram::DatagramChoices for ServerChoices {}
-impl reset::ResetStreamAtChoices for ClientChoices {}
-impl reset::ResetStreamAtChoices for ServerChoices {}
+sakuya_connection_defaults_v1::extension_choices!(impl for ClientChoices {});
+sakuya_connection_defaults_v1::extension_choices!(impl for ServerChoices {});
 
 type ClientParts = List![v1::Part, datagram::Part, reset::Part];
 type ServerParts = List![v1::Part, reset::Part, datagram::Part];
@@ -171,6 +169,64 @@ fn server_args(
         routing,
         first_local(&SERVER_CID, 0x5e),
     )
+}
+
+#[test]
+fn extension_order_changes_positions_but_keeps_reliable_resets() {
+    use sakuya_connection::{
+        connection_driver::ConnectionComposition, part::PartPosition, protocol::StreamResetsOf,
+    };
+    use sakuya_wire::parts::In;
+
+    fn assert_protocol<Q: ConnectionComposition, DatagramIndex, ResetIndex>()
+    where
+        Q::Protocol: PartPosition<datagram::Part, Index = DatagramIndex>
+            + PartPosition<reset::Part, Index = ResetIndex>
+            + StreamResetsOf<StreamResets = reset::ReliableStreamResets>,
+    {
+    }
+
+    assert_protocol::<client::Q, In<1>, In<2>>();
+    assert_protocol::<server::Q, In<2>, In<1>>();
+}
+
+#[test]
+fn each_extension_uses_its_own_resumption_policy() {
+    use kasen_handshake::extension::alpn::ProtocolName;
+    use v1::parameters::{ResumedParametersDecision, ResumedParametersPolicy};
+
+    #[derive(Clone)]
+    struct Reject;
+    impl<P> ResumedParametersPolicy<P> for Reject {
+        fn decide(
+            &mut self,
+            _: &P,
+            _: &P,
+            _: Option<&ProtocolName<Bytes>>,
+        ) -> ResumedParametersDecision {
+            ResumedParametersDecision::Reject
+        }
+    }
+
+    struct RejectDatagrams;
+    sakuya_connection_defaults_v1::extension_choices!(impl for RejectDatagrams {
+        datagram { type ResumedParametersPolicy = Reject; }
+    });
+    struct RejectResets;
+    sakuya_connection_defaults_v1::extension_choices!(impl for RejectResets {
+        reset_stream_at { type ResumedParametersPolicy = Reject; }
+        datagram { type DatagramQueues = datagram::locked::LockedDatagramQueuesFamily; }
+    });
+
+    fn policies<H, D, R>()
+    where
+        H: datagram::DatagramChoices<ResumedParametersPolicy = D>
+            + reset::ResetStreamAtChoices<ResumedParametersPolicy = R>,
+    {
+    }
+    policies::<ClientChoices, UseConfiguredParameters, UseConfiguredParameters>();
+    policies::<RejectDatagrams, Reject, UseConfiguredParameters>();
+    policies::<RejectResets, UseConfiguredParameters, Reject>();
 }
 
 #[test]

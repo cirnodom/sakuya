@@ -12,7 +12,7 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{self, retry::ContinueOnRetry},
 };
-use sakuya_connection_datagram::{self as datagram, DatagramChoices, DatagramConnectionArgs};
+use sakuya_connection_datagram::{self as datagram, DatagramConnectionArgs};
 use sakuya_wire::parts::{Sum, list};
 
 include!("../../../sakuya_connection/tests/common/choices.rs");
@@ -23,12 +23,16 @@ choices!(pub ClientChoices, v1::Client<ClientEngine, common::TestTokenSink, Cont
 choices!(pub ServerChoices, v1::Server<ServerEngine, common::TestNewTokenIssuer>,
     DatagramEventSink);
 
-impl DatagramChoices for ClientChoices {
-    type DatagramQueues = QueueFamily;
-}
-impl DatagramChoices for ServerChoices {
-    type DatagramQueues = QueueFamily;
-}
+sakuya_connection_defaults_v1::extension_choices!(impl for ClientChoices {
+    datagram {
+        type DatagramQueues = QueueFamily;
+    }
+});
+sakuya_connection_defaults_v1::extension_choices!(impl for ServerChoices {
+    datagram {
+        type DatagramQueues = QueueFamily;
+    }
+});
 
 macro_rules! pair {
     ([$($module:ident::$part:ident),+]; |$v1:ident, $datagram:ident| $args:expr; $client:ident) => {
