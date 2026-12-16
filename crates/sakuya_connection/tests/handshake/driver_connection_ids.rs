@@ -155,7 +155,7 @@ fn a_client_omits_a_configured_preferred_address() {
     let mut driver = Driver::<ClientDriver>::new(
         TestClock,
         nitori_hetero::list![start],
-        nitori_hetero::list![args, ()],
+        nitori_hetero::list![args, (), ()],
         ConnectionPriority::Normal,
     );
 

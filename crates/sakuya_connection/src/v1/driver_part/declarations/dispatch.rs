@@ -208,7 +208,7 @@ macro_rules! __v1_part_loans {
     };
     (@marker [[$($g_decl_trail:tt)+]] $capability:ident; [$q:ty]) => {
         #[doc(hidden)]
-        pub struct $capability<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> Choices>);
+        pub struct $capability<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> $q>);
     };
     (@dispatch [[$($g_decl_lead:tt)*] [$($g_args_lead:tt)*]] $loan:ident, $q:ty; [$family:ident]; $([$($owner:tt)+]),+) => {
         impl<'loan, I: $crate::composition::__private::nitori_driver::need::Pos $($g_decl_lead)*>

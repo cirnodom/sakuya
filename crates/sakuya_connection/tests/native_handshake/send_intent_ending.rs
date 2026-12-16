@@ -127,7 +127,7 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
     let mut client = ConnectionDriver::<client::Q>::new(
         TestClock,
         list![start],
-        list![client_args, ()],
+        list![client_args, (), ()],
         SoleLogicalPath,
         TestLink(client_link.clone()),
     );

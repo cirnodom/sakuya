@@ -188,7 +188,7 @@ fn client_discards_zero_rtt_keys_on_encrypted_extensions_rejection_before_server
     let mut driver = Driver::<RejectEarlyChoices>::new(
         TestClock,
         nitori_hetero::list![start],
-        nitori_hetero::list![args, ()],
+        nitori_hetero::list![args, (), ()],
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();

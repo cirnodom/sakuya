@@ -35,19 +35,7 @@ choices!(
 
 type ProtocolParts = sakuya_wire::parts::List![v1::Part];
 type ClientRoot = Connection<CapturedClient, ProtocolParts>;
-
-pub struct ClientBridge;
-crate::native_composition::native_composition! {
-    mod views for ClientBridge, CapturedClient, ProtocolParts;
-    side client;
-
-    operations {
-        install_handshake_keys [InstallTestHandshakeKeys] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
-            Mut<HandshakeKeys<<Choices as StateMakerChoices>::Crypto>>,
-            Fire<KeysInstalled<Handshake>>,
-        ]>];
-    }
-}
+type ClientBridge = sakuya_v1_test_client::Composition<CapturedClient>;
 
 struct CapturedFrame {
     level: CryptoLevel,
@@ -187,7 +175,7 @@ fn captured_client() -> (Driver<ClientBridge>, CryptoCapture) {
         Driver::<ClientBridge>::new(
             TestClock,
             nitori_hetero::list![start],
-            nitori_hetero::list![client_args, ()],
+            nitori_hetero::list![client_args, (), ()],
             ConnectionPriority::Normal,
         )
     })
@@ -206,7 +194,7 @@ fn crypto_capture_preserves_levels_and_offsets_across_driver_deliveries() {
 
     let write = |client: &mut Driver<ClientBridge>, level, bytes| {
         client
-            .operate(&KeyAddress::here(), |view: views::RootView<'_>| {
+            .operate(&KeyAddress::here(), |view| {
                 let sender = ViewField::<
                     decl::CryptoSender<decl::CryptoSendBufferOf<CapturedClient>>,
                 >::into_field(view);
@@ -237,7 +225,7 @@ fn crypto_capture_preserves_levels_and_offsets_across_driver_deliveries() {
     assert_eq!(deliver(&mut server), 0);
 
     let first_unsent = client
-        .operate(&KeyAddress::here(), |view: views::RootView<'_>| {
+        .operate(&KeyAddress::here(), |view| {
             let sender = ViewField::<
                     decl::CryptoSender<decl::CryptoSendBufferOf<CapturedClient>>,
                 >::into_field(view);
@@ -352,8 +340,8 @@ mod authenticated_initial {
         let root = KeyAddress::<ClientRoot, ClientRoot>::here();
         let path = Path::at(SoleLogicalPath);
         driver
-            .operate(&root, |views::RootView { requests, .. }| {
-                requests.push(NodeRequest::new(
+            .operate(&root, |view| {
+                view.requests.push(NodeRequest::new(
                     root.clone(),
                     ConnectionRequest::AddLogicalPath(SoleLogicalPath),
                 ));
@@ -394,7 +382,7 @@ mod authenticated_initial {
             panic!("the fixture made a protected Handshake packet");
         };
         driver
-            .operate(&path, |view: views::LogicalPathView<'_>| {
+            .operate(&path, |view| {
                 let input =
                     ViewField::<decl::LogicalPathInput<TestLink, TestReceiver>>::into_field(view);
 
@@ -408,7 +396,7 @@ mod authenticated_initial {
         let poll = |driver: &mut Driver<ClientBridge>| {
             outer.poll(&mut std::future::poll_fn(|cx| {
                 driver
-                    .operate(&path, |view: views::LogicalPathView<'_>| {
+                    .operate(&path, |view| {
                         let nitori_hetero::list_pat![input, initial, handshake, one_rtt, early, events] =
                             view.into_fields::<nitori_hetero::List![
                                 decl::LogicalPathInput<TestLink, TestReceiver>,
@@ -447,7 +435,7 @@ mod authenticated_initial {
             panic!("the waiting path did not return its held Handshake packet");
         };
         let opened = driver
-            .operate(&path, |view: views::LogicalPathView<'_>| {
+            .operate(&path, |view| {
                 let nitori_hetero::list_pat![
                     initial, handshake, one_rtt, early, received, phases, peer, usage,
                 ] = view.into_fields::<nitori_hetero::List![
@@ -494,12 +482,12 @@ mod authenticated_initial {
         let path = Path::at(SoleLogicalPath);
         let link = TestLink(link());
         driver
-            .operate(&root, |views::RootView { requests, .. }| {
-                requests.push(NodeRequest::new(
+            .operate(&root, |view| {
+                view.requests.push(NodeRequest::new(
                     root.clone(),
                     ConnectionRequest::AddLogicalPath(SoleLogicalPath),
                 ));
-                requests.push(NodeRequest::new(
+                view.requests.push(NodeRequest::new(
                     root.clone(),
                     ConnectionRequest::AddLinkPath {
                         path: SoleLogicalPath,
@@ -520,7 +508,7 @@ mod authenticated_initial {
 
         let receive = |driver: &mut Driver<ClientBridge>, packet, permits| {
             driver
-                .run_scoped::<Path, views::ReceiveBatch, _>(&path, |mut needs| {
+                .run_scoped::<Path, sakuya_v1_test_client::ReceiveBatch, _>(&path, |mut needs| {
                     receive_packet::<CapturedClient, ProtocolParts, _, _, _>(
                         &mut needs,
                         packet,
@@ -537,7 +525,7 @@ mod authenticated_initial {
         };
         let peer_id = |driver: &mut Driver<ClientBridge>| {
             driver
-                .operate(&root, |view: views::RootView<'_>| {
+                .operate(&root, |view| {
                     let peer = ViewField::<decl::PeerHandshakeConnectionId>::into_field(view);
                     peer.get()
                 })
@@ -546,7 +534,7 @@ mod authenticated_initial {
         };
         let read_crypto = |driver: &mut Driver<ClientBridge>| {
             driver
-                .operate(&root, |view: views::RootView<'_>| {
+                .operate(&root, |view| {
                     let nitori_hetero::list_pat![receiver, close] = view
                         .into_fields::<nitori_hetero::List![
                             decl::CryptoReceiver<decl::CryptoReceiveBufferOf<CapturedClient>>,
@@ -585,7 +573,7 @@ mod authenticated_initial {
 
         let idle_deadline = |driver: &mut Driver<ClientBridge>| {
             driver
-                .operate(&root, |view: views::RootView<'_>| {
+                .operate(&root, |view| {
                     let idle_timeout_waker = ViewField::<decl::IdleTimeout<Duration>>::waker(&view);
                     let timers =
                         ViewField::<decl::TimerTable<TestClock, ConnectionPriority>>::into_field(

@@ -1,21 +1,10 @@
 use std::cell::Cell;
 
-use nitori_driver::{
-    component::Part,
-    id::Numbered,
-    need::{Pos, Ref, View},
-    nitori_hetero::{List, list_pat},
-    react::Reaction,
-};
-use sakuya_connection::{
-    kind,
-    v1::{
-        Choices as V1Choices, CloseCauseOf,
-        close::CloseReasonRecord,
-        component_events::{CloseReasonWritten, HandshakeConfirmed},
-        confirmation::HandshakeConfirmation,
-        events::{EventInitiator, StreamStateChange},
-    },
+use sakuya_connection::v1::{
+    CloseCauseOf,
+    close::CloseReasonRecord,
+    confirmation::HandshakeConfirmation,
+    events::{EventInitiator, StreamStateChange},
 };
 use sakuya_stream_v1::{connection::CloseReason, receive::ReceiveStreamState};
 use sakuya_wire_v1::{role::Role, stream_id::StreamId};
@@ -23,21 +12,6 @@ use sakuya_wire_v1::{role::Role, stream_id::StreamId};
 type Choices = super::ClientChoices;
 type Protocol = super::Parts;
 use crate::common::events;
-
-/// Runs the receive observations that a test has enabled.
-#[derive(Numbered)]
-pub struct ObserveReceive;
-
-nitori_driver::part! {
-    pub impl<L> Part<L> for ObserveReceive {
-        type Args = ();
-        components [];
-        reactions [kind::Connection<Choices, Protocol>: [
-            HandshakeConfirmed => ObserveConfirmation,
-            CloseReasonWritten => ObserveCloseBeforeStream<Choices, Protocol>,
-        ]];
-    }
-}
 
 #[derive(Clone, Copy)]
 enum ConfirmationObservation {
@@ -52,14 +26,15 @@ thread_local! {
     static STREAM_AFTER_CLOSE: Cell<Option<StreamId>> = const { Cell::new(None) };
 }
 
-/// Counts confirmation reactions while the observation is enabled.
-pub struct ObserveConfirmation;
+/// Connects this fixture's thread-local observations to the shared client.
+#[doc(hidden)]
+pub struct ObservedClient;
 
-#[nitori_driver::export_needs]
-impl Reaction<HandshakeConfirmed> for ObserveConfirmation {
-    type Needs = List![Ref<HandshakeConfirmation>];
+impl sakuya_v1_test_client::ClientFixture for ObservedClient {
+    type Client = Choices;
+    type Observe = nitori_driver::id::True;
 
-    fn run<I: Pos>(list_pat![state]: View<'_, Self::Needs, I>, _: ()) {
+    fn confirmed(state: &HandshakeConfirmation) {
         let observation = CONFIRMATIONS.get();
         if matches!(observation, ConfirmationObservation::Disabled) {
             return;
@@ -69,18 +44,8 @@ impl Reaction<HandshakeConfirmed> for ObserveConfirmation {
             CONFIRMATIONS.set(ConfirmationObservation::Count(count + 1));
         }
     }
-}
 
-/// Observes idle closes and checks that a watched stream follows the peer close.
-pub struct ObserveCloseBeforeStream<T, P>(std::marker::PhantomData<fn() -> (T, P)>);
-
-#[nitori_driver::export_needs]
-impl<T: V1Choices, P: sakuya_connection::error::ConnectionErrorsOf + 'static>
-    Reaction<CloseReasonWritten> for ObserveCloseBeforeStream<T, P>
-{
-    type Needs = List![Ref<CloseReasonRecord<CloseCauseOf<T, P>>>];
-
-    fn run<I: Pos>(list_pat![reason]: View<'_, Self::Needs, I>, _: ()) {
+    fn closed(reason: &CloseReasonRecord<CloseCauseOf<Choices, Protocol>>) {
         if let Some(count) = IDLE_CLOSES.get() {
             assert!(matches!(reason.reason(), Some(CloseReason::IdleTimeout)));
             IDLE_CLOSES.set(Some(count + 1));

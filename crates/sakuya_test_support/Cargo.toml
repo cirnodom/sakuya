@@ -15,6 +15,7 @@ native-driver = [
     "dep:sakuya_datagram_routing_v1",
     "dep:sakuya_var_int",
     "dep:sakuya_wire",
+    "dep:sakuya_v1_test_client",
 ]
 handshake-state = [
     "nitori_sync/std",
@@ -33,6 +34,7 @@ sakuya_recovery_v1 = { workspace = true, optional = true }
 sakuya_stream_v1 = { workspace = true, optional = true }
 sakuya_var_int = { workspace = true, optional = true }
 sakuya_wire = { workspace = true, optional = true }
+sakuya_v1_test_client = { workspace = true, optional = true, features = ["active"] }
 sakuya_wire_v1 = { workspace = true, optional = true }
 bytes.workspace = true
 nitori_crypto.workspace = true

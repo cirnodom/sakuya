@@ -471,7 +471,7 @@ macro_rules! __v1_native_calls {
     };
     (@compat_marker [[$($g_decl_trail:tt)+]] $name:ident [$q:ty];) => {
         #[doc(hidden)]
-        pub struct $name<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> Choices>);
+        pub struct $name<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> $q>);
     };
     (@handshake $gen:tt [] []; $($rest:tt)*) => {};
     (@handshake $gen:tt [$name:ident] [$($op:ty)?]; $($rest:tt)*) => {

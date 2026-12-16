@@ -100,7 +100,23 @@ type Parts = sakuya_wire::parts::List![v1::Part];
 type Root = Connection<MigrationClient, Parts>;
 type Path = LogicalPath<MigrationClient, Parts>;
 type LinkNode = LinkPath<MigrationClient, Parts>;
-pub type MigrationChoices = sakuya_v1_test_client::Composition<MigrationClient>;
+
+// The migration tests fire both points. Keep the ordinary client's selection
+// and make any accidental registration observable.
+pub struct UnobservedMigration;
+impl sakuya_v1_test_client::ClientFixture for UnobservedMigration {
+    type Client = MigrationClient;
+    type Observe = <MigrationClient as sakuya_v1_test_client::ClientFixture>::Observe;
+
+    fn confirmed(_: &v1::confirmation::HandshakeConfirmation) {
+        panic!("the migration client must not observe confirmation");
+    }
+
+    fn closed(_: &v1::close::CloseReasonRecord<v1::CloseCauseOf<MigrationClient, Parts>>) {
+        panic!("the migration client must not observe closure");
+    }
+}
+pub type MigrationChoices = sakuya_v1_test_client::Composition<UnobservedMigration>;
 
 // An accepting socket need not support outbound connections.
 #[derive(Default)]
@@ -217,7 +233,7 @@ fn client(
     let mut driver = Driver::<MigrationChoices>::new(
         TestClock,
         list![start],
-        list![args, ()],
+        list![args, (), ()],
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();

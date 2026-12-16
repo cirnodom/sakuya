@@ -63,7 +63,7 @@ fn new_client(
     ConnectionDriver::new(
         TestClock,
         list![start],
-        list![args, ()],
+        list![args, (), ()],
         SoleLogicalPath,
         link,
     )

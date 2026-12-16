@@ -18,11 +18,13 @@ mod active {
 
     use nitori_driver::{
         capability::Capability,
+        id::{False, Numbered},
         need::{EmptyPos, Members as _},
         nitori_hetero::{
             list::{Append as _, HeadTail, List0, NonEmpty as _},
             list_pat,
         },
+        react::{Reaction, ReactionChoice},
         structure::KeyAddress,
     };
     use sakuya_connection::{
@@ -37,13 +39,84 @@ mod active {
     };
     pub use sakuya_v1_test_compositions::{ClientFamily, Protocol};
 
-    /// The shared generic composition marker for ordinary `[v1::Part]` clients.
-    pub struct Composition<Choices: ClientFamily>(PhantomData<fn() -> Choices>);
+    /// The full choice of client and observations for one test setup.
+    #[doc(hidden)]
+    pub trait ClientFixture: Sized + 'static {
+        /// The connection choices, including the TLS engine and the host.
+        type Client: ClientFamily;
+        /// Register both receive observations for this client.
+        type Observe: ReactionChoice;
+        /// Called after the connection records handshake confirmation.
+        fn confirmed(state: &HandshakeConfirmation);
+        /// Called before subsequent stream processing can change the observed state.
+        fn closed(reason: &CloseReasonRecord<CloseCauseOf<Self::Client, Protocol>>);
+    }
+
+    impl<C: ClientFamily> ClientFixture for C {
+        type Client = Self;
+        type Observe = False;
+
+        fn confirmed(_: &HandshakeConfirmation) {}
+        fn closed(_: &CloseReasonRecord<CloseCauseOf<Self, Protocol>>) {}
+    }
+
+    /// The shared generic composition marker for version 1 test clients.
+    pub type Composition<Choices> = ClientComposition<<Choices as ClientFixture>::Client, Choices>;
+
+    // Name the connection type once instead of projecting it through every
+    // generated loan. The fixture determines it uniquely.
+    pub struct ClientComposition<Choices: ClientFamily, Fixture: ClientFixture<Client = Choices>>(
+        PhantomData<fn() -> (Choices, Fixture)>,
+    );
+
+    #[derive(Numbered)]
+    pub struct ReceiveTag;
+    pub struct ObserveReceive<C, T>(PhantomData<fn() -> (C, T)>);
+    impl<C, T> Numbered for ObserveReceive<C, T> {
+        type Number = <ReceiveTag as Numbered>::Number;
+    }
+
+    nitori_driver::part! {
+        impl<C: ClientFamily, T: ClientFixture<Client = C>, L>
+            nitori_driver::component::Part<L> for ObserveReceive<C, T>
+        {
+            type Args = ();
+            components [];
+            reactions [kind::Connection<C, Protocol>: [
+                HandshakeConfirmed => ObserveConfirmation<T> if T::Observe,
+                CloseReasonWritten => ObserveClose<C, T> if T::Observe,
+            ]];
+        }
+    }
+
+    pub struct ObserveConfirmation<T>(PhantomData<fn() -> T>);
+    #[nitori_driver::export_needs]
+    impl<T: ClientFixture> Reaction<HandshakeConfirmed> for ObserveConfirmation<T> {
+        type Needs = Ref<HandshakeConfirmation>;
+        fn run<I: Pos>(state: View<'_, Self::Needs, I>, _: ()) {
+            T::confirmed(state);
+        }
+    }
+
+    pub struct ObserveClose<C, T>(PhantomData<fn() -> (C, T)>);
+    #[nitori_driver::export_needs]
+    impl<C: ClientFamily, T: ClientFixture<Client = C>> Reaction<CloseReasonWritten>
+        for ObserveClose<C, T>
+    {
+        type Needs = Ref<CloseReasonRecord<CloseCauseOf<C, Protocol>>>;
+        fn run<I: Pos>(reason: View<'_, Self::Needs, I>, _: ()) {
+            T::closed(reason);
+        }
+    }
 
     sakuya_connection::__v1_native_calls! {
-        @gen [[Choices: ClientFamily,] [, Choices: ClientFamily] [<Choices>] [, Choices]];
+        @gen [
+            [Choices: ClientFamily, Fixture: ClientFixture<Client = Choices>,]
+            [, Choices: ClientFamily, Fixture: ClientFixture<Client = Choices>]
+            [<Choices, Fixture>] [, Choices, Fixture]
+        ];
         for [
-            Composition<Choices>,
+            ClientComposition<Choices, Fixture>,
             Choices,
             Protocol,
             <Choices as ConnectionChoices>::Clock,
@@ -57,8 +130,42 @@ mod active {
         after [];
         retained [NoAdditionalFeedback];
         contributions [];
-        extra_parts [];
+        extra_parts [ObserveReceive<Choices, Fixture>];
         scoped {
+            install_handshake_keys [InstallTestHandshakeKeys] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
+                Mut<HandshakeKeys<<Choices as StateMakerChoices>::Crypto, VersionOf<Protocol>>>,
+                Fire<KeysInstalled<Handshake>>,
+            ]>];
+            [EnqueueInitialPath] on [kind::Connection<Choices, Protocol>] needs [List![
+                Requests<NodeRequest<
+                    kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>,
+                >>,
+                Requests<NodeRequest<
+                    kind::Connection<Choices, Protocol>, kind::LinkPath<Choices, Protocol>,
+                >>,
+            ]];
+            [ReceiveBatch] on [kind::LogicalPath<Choices, Protocol>]
+                needs [Cap<ReceiveCapability<Choices, Fixture>>];
+            [UpdateHandshakeOutput] on [kind::Connection<Choices, Protocol>] needs [
+                SequentialNeeds<List![
+                    Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
+                    Fire<CryptoOutputChanged>,
+                    Mut<HandshakeKeys<<Choices as StateMakerChoices>::Crypto, VersionOf<Protocol>>>,
+                    Fire<SendKeysChanged>,
+                ]>
+            ];
+            [ApplyApplicationClose] on [kind::Connection<Choices, Protocol>] needs [
+                Cap<CloseFromAnyNode<Choices, Protocol>>
+            ];
+            [ClosingPathPlan] on [kind::LogicalPath<Choices, Protocol>] needs [EachChild<
+                PacketNumbers,
+                ClosePacket,
+                SequentialNeeds<List![
+                    List![Ref<LinkPathRole<InstantOf<Choices>>>, Mut<ClosePacket>],
+                    Fire<ClosePacketChanged>,
+                ]>,
+            >];
+
             change_role [ChangeRole] on [kind::LinkPath<Choices, Protocol>] needs [
                 SequentialNeeds<List![
                     Mut<LinkPathRole<InstantOf<Choices>>>,
@@ -107,14 +214,15 @@ mod active {
         link: <Choices as ConnectionChoices>::Link,
     ) -> ConnectionDriver<Composition<Choices>> {
         let (starts, args) = <Protocol as PartStarts<Choices, Protocol>>::split_inputs(connection);
-        let args = args.append(());
+        let args = args.append(()).append(());
         ConnectionDriver::<Composition<Choices>>::new(clock, starts, args, path, link)
     }
 }
 
 #[cfg(all(feature = "active", not(test)))]
 pub use active::{
-    ChangeRole, ClientFamily, Composition, ConfirmHandshake, InspectConnectionIds,
-    InspectInitialLocalParameters, InspectLinkPath, LearnPeerParameters, Protocol, QueuePaths,
-    RecordClose, connection,
+    ApplyApplicationClose, ChangeRole, ClientFamily, ClientFixture, ClosingPathPlan, Composition,
+    ConfirmHandshake, EnqueueInitialPath, InspectConnectionIds, InspectInitialLocalParameters,
+    InspectLinkPath, LearnPeerParameters, Protocol, QueuePaths, ReceiveBatch, RecordClose,
+    UpdateHandshakeOutput, connection,
 };

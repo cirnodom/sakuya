@@ -28,6 +28,7 @@ use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::ConnectionDriver,
     kind::{Connection, LinkPath, LogicalPath, Recovery},
+    prelude::CloseConnection as _,
     share::SoleLogicalPath,
     v1::{
         self, Side,
@@ -112,7 +113,7 @@ fn constructs_both_v1_drivers_before_polling() {
     let mut client = ConnectionDriver::<client::Q>::new(
         TestClock,
         list![start],
-        list![client_args, ()],
+        list![client_args, (), ()],
         SoleLogicalPath,
         TestLink(client_link.clone()),
     );
@@ -147,20 +148,20 @@ fn constructs_both_v1_drivers_before_polling() {
     );
 
     let root = KeyAddress::here();
-    sakuya_test_support::connection_driver::application_close::close(
-        &mut client,
-        common::AppClose(42),
-    );
+    let client = Rc::new(RefCell::new(client));
+    let handle = ConnectionHandle::<ClientChoices, Protocol, _>::new(Rc::clone(&client));
+    handle.close(common::AppClose(42));
     // The close begins in the next poll, before any call: the client had no
     // datagram accepted by its link, so it ends with nothing sent.
-    assert_eq!(common::Outer::new().poll(&mut client), Poll::Ready(()));
-    assert_eq!(client.operate(&root, |_| ()), Err(OperateError::Ended));
-    let client = Rc::new(RefCell::new(client));
-    let closed = ConnectionHandle::<ClientChoices, Protocol, _>::new(client)
-        .lend_connection::<List![], (), _>(|loan| match loan {
-            ConnectionLoan::Live(_) => None,
-            ConnectionLoan::Ended(ended) => Some(ended.reason),
-        });
+    {
+        let mut driver = client.borrow_mut();
+        assert_eq!(common::Outer::new().poll(&mut *driver), Poll::Ready(()));
+        assert_eq!(driver.operate(&root, |_| ()), Err(OperateError::Ended));
+    }
+    let closed = handle.lend_connection::<List![], (), _>(|loan| match loan {
+        ConnectionLoan::Live(_) => None,
+        ConnectionLoan::Ended(ended) => Some(ended.reason),
+    });
     assert!(matches!(
         closed,
         Some(CloseReason::Local(cause))

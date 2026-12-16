@@ -382,7 +382,7 @@ macro_rules! __v1_link_sender {
     };
     (@marker [[$($g_decl_trail:tt)+]] [$q:ty]) => {
         #[doc(hidden)]
-        pub struct SendPathCapability<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> Choices>);
+        pub struct SendPathCapability<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> $q>);
     };
     (@gather_marker [[]] [$q:ty]) => {
         #[doc(hidden)]
@@ -390,7 +390,7 @@ macro_rules! __v1_link_sender {
     };
     (@gather_marker [[$($g_decl_trail:tt)+]] [$q:ty]) => {
         #[doc(hidden)]
-        pub struct Gather<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> Choices>);
+        pub struct Gather<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> $q>);
     };
     (@check_extra_writers [[$($g_decl_trail:tt)*]] [$q:ty] [$([[$($owner:tt)+] [$($need:tt)+]])+]) => {
         const _: () = {

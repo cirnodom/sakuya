@@ -1,5 +1,5 @@
 #![recursion_limit = "1024"]
-#![feature(impl_trait_in_assoc_type)]
+#![cfg_attr(feature = "test-util", feature(impl_trait_in_assoc_type))]
 #![allow(
     dead_code,
     unused_imports,
@@ -15,14 +15,17 @@ mod fixtures;
 
 include!("handshake/fixture_imports.rs");
 
+#[cfg(feature = "test-util")]
 #[path = "handshake/native_composition.rs"]
 mod native_composition;
 
 handshake_args!();
 
+#[cfg(feature = "test-util")]
 #[derive(nitori_driver::id::Numbered)]
 pub struct HandshakeWatchNumber;
 
+#[cfg(feature = "test-util")]
 impl nitori_driver::id::Numbered for watch::Part {
     type Number = <HandshakeWatchNumber as nitori_driver::id::Numbered>::Number;
 }

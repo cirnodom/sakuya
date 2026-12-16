@@ -456,7 +456,7 @@ macro_rules! __v1_client_handshake {
         side [$($own:tt)+]; writers [$writers:ty]; resumers [$resumers:ty];
         check [$check:ty]; $(op [$op:ty];)?
     ) => {
-        $crate::__v1_client_handshake! { @marker [[$($g_decl_trail)*]] $name }
+        $crate::__v1_client_handshake! { @marker [[$($g_decl_trail)*]] $name [$q] }
         #[doc(hidden)]
         pub type ClientZeroRttCheck = $check;
 
@@ -485,13 +485,13 @@ macro_rules! __v1_client_handshake {
             }
         }
     };
-    (@marker [[]] $name:ident) => {
+    (@marker [[]] $name:ident [$q:ty]) => {
         #[doc(hidden)]
         pub struct $name;
     };
-    (@marker [[$($g_decl_trail:tt)+]] $name:ident) => {
+    (@marker [[$($g_decl_trail:tt)+]] $name:ident [$q:ty]) => {
         #[doc(hidden)]
-        pub struct $name<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> Choices>);
+        pub struct $name<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> $q>);
     };
     (@operation [$choices:ident, $parts:ident, $check:ty] [$op:ty]) => { $op };
     (@operation [$choices:ident, $parts:ident, $check:ty]) => {

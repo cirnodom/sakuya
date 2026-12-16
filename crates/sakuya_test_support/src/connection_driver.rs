@@ -41,76 +41,9 @@ choices!(
 type Parts = List![v1::Part];
 
 /// Native client with a ranked send strategy and recorded events.
-pub struct ClientDriver;
+pub type ClientDriver = sakuya_v1_test_client::Composition<receive::ObservedClient>;
 /// Native server with a ranked send strategy and recorded events.
 pub struct ServerDriver;
-
-#[allow(
-    clippy::type_complexity,
-    clippy::too_many_arguments,
-    reason = "composition! generates the constructors and concrete loan types"
-)]
-mod client {
-    use sakuya_connection::{
-        kind,
-        v1::{
-            component_events::CryptoOutputChanged, driver_declarations::*,
-            send_planning::SendKeysChanged,
-        },
-    };
-
-    use super::*;
-    use crate::common::TestLinkId;
-    #[nitori_driver::reexport_declarations(part)]
-    use receive::ObserveReceive;
-    #[nitori_driver::reexport_declarations(Reaction)]
-    use receive::{ObserveCloseBeforeStream, ObserveConfirmation};
-
-    type Q = ClientDriver;
-    type Choices = ClientChoices;
-    type Protocol = Parts;
-
-    sakuya_connection::__v1_native_calls! {
-        for [Q, Choices, Protocol, TestClock, TestLinkId];
-        side client [ClientOnlyState<common::TestTokenSink, ContinueOnRetry>];
-        extra_parts [ObserveReceive];
-
-        scoped {
-            [EnqueueInitialPath] on [kind::Connection<Choices, Protocol>] needs [List![
-                Requests<NodeRequest<
-                    kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>,
-                >>,
-                Requests<NodeRequest<
-                    kind::Connection<Choices, Protocol>, kind::LinkPath<Choices, Protocol>,
-                >>,
-            ]];
-            [ReceiveBatch] on [kind::LogicalPath<Choices, Protocol>]
-                needs [Cap<ReceiveCapability>];
-            [ConfirmHandshake] on [kind::Connection<Choices, Protocol>] needs [
-                SequentialNeeds<List![Mut<HandshakeConfirmation>, Fire<HandshakeConfirmed>]>
-            ];
-            [UpdateHandshakeOutput] on [kind::Connection<Choices, Protocol>] needs [
-                SequentialNeeds<List![
-                    Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
-                    Fire<CryptoOutputChanged>,
-                    Mut<HandshakeKeys<<Choices as StateMakerChoices>::Crypto>>,
-                    Fire<SendKeysChanged>,
-                ]>
-            ];
-            [ApplyApplicationClose] on [kind::Connection<Choices, Protocol>] needs [
-                Cap<CloseFromAnyNode<Choices, Protocol>>
-            ];
-            [ClosingPathPlan] on [kind::LogicalPath<Choices, Protocol>] needs [EachChild<
-                PacketNumbers,
-                ClosePacket,
-                SequentialNeeds<List![
-                    List![Ref<LinkPathRole<InstantOf<Choices>>>, Mut<ClosePacket>],
-                    Fire<ClosePacketChanged>,
-                ]>,
-            >];
-        }
-    }
-}
 
 #[allow(
     clippy::type_complexity,
@@ -175,7 +108,7 @@ mod server {
     }
 }
 
-pub use client::{
+pub use sakuya_v1_test_client::{
     ApplyApplicationClose, ClosingPathPlan, ConfirmHandshake, EnqueueInitialPath, ReceiveBatch,
     UpdateHandshakeOutput,
 };

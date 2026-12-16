@@ -40,7 +40,7 @@ macro_rules! __v1_native_layout {
         use $crate::composition::__private::nitori_driver_timer;
         use $crate::share::PathKey;
 
-        fn below_link_path<$($g_decl_trail)* K>(
+        fn below_link_path<K, $($g_decl_trail)*>(
             from: &$crate::composition::__private::nitori_driver::structure::KeyRoute<kind::Connection<$choices, $protocol>>,
             below: KeyAddress<kind::LinkPath<$choices, $protocol>, K>,
         ) -> KeyAddress<kind::Connection<$choices, $protocol>, K> {
@@ -113,9 +113,9 @@ macro_rules! __v1_native_layout {
                     kind::LogicalPath::<$choices, $protocol>::at(entry.key.clone())
                 };
                 [LinkPathRole<InstantOf<$choices>>] on [kind::LinkPath<$choices, $protocol>] =>
-                    |_, from| below_link_path(from, KeyAddress::here());
+                    |_, from| below_link_path::<_ $($g_args_lead)*>(from, KeyAddress::here());
                 [RecoveryRtt<RttOf<$choices, $protocol>>] on [kind::Recovery<$choices, $protocol>] =>
-                    |_, from| below_link_path(from, KeyAddress::child::<kind::Recovery<$choices, $protocol>, _>(()));
+                    |_, from| below_link_path::<_ $($g_args_lead)*>(from, KeyAddress::child::<kind::Recovery<$choices, $protocol>, _>(()));
             }
             scoped { $($scoped)* }
         }

@@ -478,6 +478,6 @@ macro_rules! __v1_gather_driver_contents {
     };
     (@marker [[$($g_decl_trail:tt)+]] [$q:ty]) => {
         #[doc(hidden)]
-        pub struct GatherAllDriverContents<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> Choices>);
+        pub struct GatherAllDriverContents<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> $q>);
     };
 }
