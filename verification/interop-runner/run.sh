@@ -13,8 +13,7 @@
 #
 # Environment:
 #   RUNNER_DIR    the runner's checkout (default ./quic-interop-runner)
-#   RUNNER_REPO   where to clone it from (default the Open Gensokyo Network
-#                 mirror of the runner on GitHub)
+#   RUNNER_REPO   where to clone it from (default the runner on GitHub)
 #   SAKUYA_IMAGE  the tag of sakuya's endpoint image, built from Dockerfile
 #                 in this directory (default sakuya-interop:runner)
 #   TESTS         comma-separated test cases (default the ones below)
@@ -34,9 +33,7 @@
 # or not the test cases passed, and 1 otherwise; 2 is a usage error.
 set -euo pipefail
 
-# quic-interop-runner, 2026-11-10. The runner's repository,
-# github.com/quic-interop/quic-interop-runner, is not found since 2026-12-12;
-# runs clone the mirror that Open Gensokyo Network keeps of it until it is back.
+# quic-interop-runner, 2026-11-10.
 RUNNER_COMMIT=f4d1e9350e24e394cf0d795908a1ef4a041e4a77
 # The runner's test cases that sakuya_interop supports. The runner hands a
 # program the names it reads (handshake, transfer, multiconnect, chacha20,
@@ -50,7 +47,7 @@ if [ $# -ne 1 ]; then
 fi
 
 runner_dir=${RUNNER_DIR:-./quic-interop-runner}
-runner_repo=${RUNNER_REPO:-https://github.com/opengensokyonet/quic-interop-runner.git}
+runner_repo=${RUNNER_REPO:-https://github.com/quic-interop/quic-interop-runner.git}
 sakuya_image=${SAKUYA_IMAGE:-sakuya-interop:runner}
 tests=${TESTS:-$DEFAULT_TESTS}
 python=${PYTHON:-python3}

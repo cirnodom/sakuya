@@ -1,6 +1,6 @@
 # interop-runner
 
-Runs of the [QUIC Interop Runner](https://github.com/opengensokyonet/quic-interop-runner)
+Runs of the [QUIC Interop Runner](https://github.com/quic-interop/quic-interop-runner)
 between sakuya and other QUIC implementations, through the runner's network
 simulator, with sakuya's endpoint image built from this repository. The
 `Interop runner` workflow runs them daily and on demand; they do not gate
@@ -8,11 +8,6 @@ pushes, and a failed test case does not fail the workflow. GitHub turns off
 a public repository's scheduled workflows after 60 days without activity in
 it; the daily runs then stop until the workflow is turned on again. Nothing
 in this directory is a member of the sakuya workspace.
-
-The runner's own repository, github.com/quic-interop/quic-interop-runner, is
-not found since 2026-12-12, so `run.sh` clones the runner from a mirror that
-Open Gensokyo Network keeps of it, at the same pinned commit; `RUNNER_REPO`
-names another source.
 
 sakuya is not in the runner's public matrix: its image is built inside the
 workflow, kept as an artifact of the run for a day and pushed to no registry,
