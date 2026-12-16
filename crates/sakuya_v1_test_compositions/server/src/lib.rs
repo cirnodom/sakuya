@@ -107,6 +107,43 @@ mod active {
                     Fire<CryptoOutputChanged>,
                 ]>
             ];
+
+            [ReceiveBatch] on [kind::LogicalPath<Choices, Protocol>]
+                needs [Cap<ReceiveCapability<Choices>>];
+            [RunLinkPathSend] on [kind::LinkPath<Choices, Protocol>]
+                needs [Cap<SendPathCapability<Choices>>];
+            path_requests [PathRequests] on [kind::Connection<Choices, Protocol>] needs [List![
+                Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>>>,
+                Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::LinkPath<Choices, Protocol>>>,
+                Mut<HandshakeConfirmation>,
+            ]];
+            set_link_role [SetLinkRole] on [kind::LinkPath<Choices, Protocol>] needs [SequentialNeeds<List![
+                Mut<LinkPathRole<InstantOf<Choices>>>,
+                Fire<LinkPathRoleChanged>,
+            ]>];
+            discard_initial_keys [DiscardInitialKeys] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
+                Mut<InitialKeySlot<InitialKeysOf<<Choices as StateMakerChoices>::Crypto, Protocol>>>,
+                Fire<KeysDiscarded<Initial>>,
+            ]>];
+            peer_parameters_known [PeerParametersKnown] on [kind::Connection<Choices, Protocol>] needs [Fire<PeerTransportParametersKnown>];
+            receive_ack [ReceiveAck] on [kind::LogicalPath<Choices, Protocol>] needs [Cap<AckCapability<Choices>>];
+            receive_path_validation [ReceivePathValidation] on [kind::LogicalPath<Choices, Protocol>] needs [
+                Cap<ReceiveValidationFrame<Choices, Protocol>>
+            ];
+            seed_early_data [SeedEarlyData] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
+                List![
+                    Mut<ZeroRttReceiving<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>, VersionOf<Protocol>>>,
+                    Mut<IdleTimeout<InstantOf<Choices>>>,
+                ],
+                Fire<KeysInstalled<ZeroRtt>>,
+            ]>];
+            [RetireTestEarlyKeys] on [kind::Connection<Choices, Protocol>] needs [
+                Cap<ReceiveEarlyRetirement<
+                    Choices, Protocol,
+                    ZeroRttReceiving<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>, VersionOf<Protocol>>,
+                >>
+            ];
+            begin_closing [BeginClosing] on [kind::Connection<Choices, Protocol>] needs [Cap<CloseFromAnyNode<Choices, Protocol>>];
         }
         @host [host]
     }
@@ -126,6 +163,8 @@ mod active {
 
 #[cfg(all(feature = "active", not(test)))]
 pub use active::{
-    Composition, DiscardInitial, InstallApplicationKeys, InstallHandshakeKeys, Protocol,
-    RefreshProbe, ReportConfirmation, ServerFamily, WriteCrypto, connection,
+    Composition, DiscardInitial, InstallApplicationKeys, InstallHandshakeKeys, LinkEntryView,
+    LinkPathView, LogicalPathView, Protocol, ReceiveBatch, RecoveryView, RefreshProbe,
+    ReportConfirmation, RetireTestEarlyKeys, RootView, RunLinkPathSend, ServerFamily, WriteCrypto,
+    connection,
 };

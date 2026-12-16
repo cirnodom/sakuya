@@ -355,3 +355,90 @@ fn disclosures_carried_on_another_path_target_the_persistent_entry() {
         .unwrap()
         .unwrap();
 }
+
+#[test]
+fn immediate_and_deferred_id_changes_wake_only_the_target_paths_planners() {
+    use sakuya_connection::v1::{
+        connection_ids::receive_driver::update_local_at_entry,
+        sending::planned_batch::filling_ended,
+    };
+    use std::{future::poll_fn, task::Poll};
+
+    let SendRecoveryFixture {
+        mut driver,
+        current_path,
+        peers: [sibling, _, other],
+        ..
+    } = fixture();
+    let target = list![1];
+    let carrier = list![2];
+    let address =
+        |path, link| Path::below(path, KeyAddress::<Path, Path>::child::<LinkNode, _>(link));
+    let wait = |driver: &mut Driver<SendChoices>, at: &KeyAddress<Root, LinkNode>| {
+        let outer = Outer::new();
+        let mut filling = poll_fn(|cx| {
+            Poll::Ready(
+                driver
+                    .operate(at, |view| {
+                        let planner = ViewField::<
+                            decl::DriverLinkPathPlannerOf<RecordingChoices, ProtocolParts>,
+                        >::into_field(view);
+                        filling_ended::<RecordingChoices, ProtocolParts>(planner, false, true, cx)
+                    })
+                    .unwrap()
+                    .unwrap(),
+            )
+        });
+        assert_eq!(outer.poll(&mut filling), Poll::Ready(false));
+        assert_eq!(outer.wakes(), 0);
+        outer
+    };
+
+    let sibling = address(target, sibling);
+    let other = address(carrier, other);
+    let on_carrier = wait(&mut driver, &other);
+    let first = wait(&mut driver, &current_path);
+    let second = wait(&mut driver, &sibling);
+    driver
+        .operate_named()
+        .retire_on_target(&Path::at(carrier), |entries| {
+            let changed = update_local_at_entry::<RecordingChoices, ProtocolParts, _, ()>(
+                entries,
+                &target,
+                |fields| {
+                    assert!(fields.is_some());
+                    Ok(true)
+                },
+            );
+            assert_eq!(changed, Ok(Some(true)));
+            assert_eq!(
+                (first.wakes(), second.wakes(), on_carrier.wakes()),
+                (1, 1, 0)
+            );
+        })
+        .unwrap()
+        .unwrap();
+
+    let first = wait(&mut driver, &current_path);
+    let second = wait(&mut driver, &sibling);
+    driver
+        .operate_named()
+        .deliver_to_entry(&Path::at(carrier), |mut entries| {
+            entries
+                .with_key(&target, |list_pat![_, _, destination]| {
+                    destination.defer();
+                    destination.defer();
+                })
+                .unwrap();
+            assert_eq!(
+                (first.wakes(), second.wakes(), on_carrier.wakes()),
+                (0, 0, 0)
+            );
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (first.wakes(), second.wakes(), on_carrier.wakes()),
+        (1, 1, 0)
+    );
+}

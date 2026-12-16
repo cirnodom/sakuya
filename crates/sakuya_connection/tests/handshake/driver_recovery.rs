@@ -38,6 +38,7 @@ use sakuya_recovery_v1::{
     pacing::{Pacer, PacingInput},
     pmtu::{PmtuPolicy, PmtuProbeFailure},
 };
+use sakuya_v1_test_server::Protocol as ProtocolParts;
 
 use super::{
     CLIENT_DCID, Outer, Routing, SERVER_CID, ServerChoices, TestClock, TestLink, TestReceiver,
@@ -244,51 +245,28 @@ impl StateHostChoices<RecordingChoices> for RecordingChoices {
     type MigrationPolicy = common::TestMigrationPolicy;
 }
 
-type ProtocolParts = sakuya_wire::parts::List![v1::Part];
+type DriverChoices = sakuya_v1_test_server::Composition<RecordingChoices>;
 type Root = Connection<RecordingChoices, ProtocolParts>;
 type Path = LogicalPath<RecordingChoices, ProtocolParts>;
 type LinkNode = LinkPath<RecordingChoices, ProtocolParts>;
 type RecoveryNode = Recovery<RecordingChoices, ProtocolParts>;
-pub struct DriverChoices;
 
-crate::native_composition::native_composition! {
-    mod views for DriverChoices, RecordingChoices, ProtocolParts;
+mod views {
+    use super::RecordingChoices;
+    use sakuya_v1_test_server as server;
 
-    operations {
-        path_requests [PathRequests] on [kind::Connection<Choices, Protocol>] needs [List![
-            Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>>>,
-            Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::LinkPath<Choices, Protocol>>>,
-            Mut<HandshakeConfirmation>,
-        ]];
-        set_link_role [SetLinkRole] on [kind::LinkPath<Choices, Protocol>] needs [SequentialNeeds<List![
-            Mut<LinkPathRole<InstantOf<Choices>>>,
-            Fire<LinkPathRoleChanged>,
-        ]>];
-        discard_initial_keys [DiscardInitialKeys] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
-            Mut<InitialKeySlot<InitialKeysOf<<Choices as StateMakerChoices>::Crypto, Protocol>>>,
-            Fire<KeysDiscarded<Initial>>,
-        ]>];
-        peer_parameters_known [PeerParametersKnown] on [kind::Connection<Choices, Protocol>] needs [Fire<PeerTransportParametersKnown>];
-        receive_ack [ReceiveAck] on [kind::LogicalPath<Choices, Protocol>] needs [Cap<AckCapability>];
-        receive_path_validation [ReceivePathValidation] on [kind::LogicalPath<Choices, Protocol>] needs [
-            Cap<ReceiveValidationFrame<Choices, Protocol>>
-        ];
-        seed_early_data [SeedEarlyData] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
-            List![
-                Mut<ZeroRttReceiving<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>,
-                Mut<IdleTimeout<InstantOf<Choices>>>,
-            ],
-            Fire<KeysInstalled<ZeroRtt>>,
-        ]>];
-        [RetireTestEarlyKeys] on [kind::Connection<Choices, Protocol>] needs [
-            Cap<ReceiveEarlyRetirement<
-                Choices, Protocol,
-                ZeroRttReceiving<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>,
-            >>
-        ];
-        begin_closing [BeginClosing] on [kind::Connection<Choices, Protocol>] needs [Cap<CloseFromAnyNode<Choices, Protocol>>];
-    }
+    #[cfg(feature = "test-util")]
+    pub(super) use server::{ReceiveBatch, RetireTestEarlyKeys, RunLinkPathSend};
+
+    pub(super) type RootView<'a> = server::RootView<'a, RecordingChoices>;
+    #[cfg(feature = "test-util")]
+    pub(super) type LinkEntryView<'a> = server::LinkEntryView<'a, RecordingChoices>;
+    #[cfg(feature = "test-util")]
+    pub(super) type LogicalPathView<'a> = server::LogicalPathView<'a, RecordingChoices>;
+    pub(super) type LinkPathView<'a> = server::LinkPathView<'a, RecordingChoices>;
+    pub(super) type RecoveryView<'a> = server::RecoveryView<'a, RecordingChoices>;
 }
+
 use views::RootView;
 #[cfg(feature = "test-util")]
 use views::{LinkEntryView, LinkPathView, LogicalPathView, RecoveryView};
