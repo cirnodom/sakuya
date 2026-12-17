@@ -55,10 +55,14 @@ mod server {
     use ceilings::ObserveCeilings;
     #[nitori_driver::reexport_declarations(Build, Component)]
     use ceilings::SeenCeilings;
+    use nitori_driver::nitori_hetero::list::Append as _;
     #[nitori_driver::reexport_declarations(Reaction)]
     use receive::ObserveServerCrypto;
     use sakuya_connection::{
+        clock::ConnectionChoices,
+        connection_driver::{ConnectionComposition, ConnectionDriver},
         kind,
+        start::{ConnectionArgsOf, PartStarts},
         v1::{
             driver_declarations::*, handshake_done::HandshakeDoneSource, keys::ZeroRttReceiving,
             new_token::NewTokenSource,
@@ -72,6 +76,30 @@ mod server {
     type Q = ServerDriver;
     type Choices = ServerChoices;
     type Protocol = Parts;
+
+    impl ConnectionComposition for ServerDriver {
+        type Choices = Choices;
+        type Protocol = Protocol;
+        type Driver = Self;
+
+        fn connection(
+            clock: <Choices as ConnectionChoices>::Clock,
+            connection: ConnectionArgsOf<Choices, Protocol>,
+            path: PathKey<Protocol>,
+            link: <Choices as ConnectionChoices>::Link,
+        ) -> ConnectionDriver<Self> {
+            let (starts, args) =
+                <Protocol as PartStarts<Choices, Protocol>>::split_inputs(connection);
+            let args = args.append(false).append(());
+            ConnectionDriver::<Self>::new(clock, starts, args, path, link)
+        }
+
+        fn drop_driver(
+            driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Self::Driver>>,
+        ) {
+            drop(core::mem::ManuallyDrop::into_inner(driver));
+        }
+    }
 
     sakuya_connection::__v1_native_calls! {
         for [Q, Choices, Protocol, TestClock, TestLinkId];

@@ -8,7 +8,7 @@ use sakuya_connection::prelude::*;
 use std::{cell::RefCell, rc::Rc, task::Poll};
 
 use bytes::Bytes;
-use sakuya_connection::{connection_driver::NativeComposition, share::SoleLogicalPath};
+use sakuya_connection::{connection_driver::ConnectionComposition, share::SoleLogicalPath};
 use sakuya_connection_datagram::{DatagramConnectionArgs, application::Datagrams as _};
 use sakuya_connection_v2::{
     CompatibleV1V2ClientArgs, CompatibleV1V2Part, CompatibleV1V2ServerArgs,
@@ -23,15 +23,16 @@ use common::{
     server_base_args, server_engine, step_rc_pair, tls_clock,
 };
 
-struct CompatibleDatagramHost;
+struct CompatibleDatagramClient;
+struct CompatibleDatagramServer;
 type CompatibleDatagramProtocol = List![CompatibleV1V2Part, sakuya_connection_datagram::Part];
 
 sakuya_connection::composition!(
-    impl for CompatibleDatagramHost: client DatagramClientChoices,
+    impl for CompatibleDatagramClient: client DatagramClientChoices,
     [CompatibleV1V2Part, sakuya_connection_datagram::Part]
 );
 sakuya_connection::composition!(
-    impl for CompatibleDatagramHost: server DatagramServerChoices,
+    impl for CompatibleDatagramServer: server DatagramServerChoices,
     [CompatibleV1V2Part, sakuya_connection_datagram::Part]
 );
 
@@ -51,10 +52,7 @@ fn compatible_v1_to_v2_works_with_datagram_extension() {
     );
     let client_args =
         CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V1, V1OrV2::V2]).unwrap();
-    let client_driver = <CompatibleDatagramHost as NativeComposition<
-        DatagramClientChoices,
-        CompatibleDatagramProtocol,
-    >>::connection(
+    let client_driver = <CompatibleDatagramClient as ConnectionComposition>::connection(
         common::test_common::TestClock,
         nitori_hetero::list![
             VnConnectionArgs::client(c_base, client_args),
@@ -77,10 +75,7 @@ fn compatible_v1_to_v2_works_with_datagram_extension() {
         None,
     );
     let server_args = CompatibleV1V2ServerArgs::new(vec![V1OrV2::V2, V1OrV2::V1]).unwrap();
-    let server_driver = <CompatibleDatagramHost as NativeComposition<
-        DatagramServerChoices,
-        CompatibleDatagramProtocol,
-    >>::connection(
+    let server_driver = <CompatibleDatagramServer as ConnectionComposition>::connection(
         common::test_common::TestClock,
         nitori_hetero::list![
             VnConnectionArgs::server(s_base, V1OrV2::V1, server_args),
@@ -106,8 +101,8 @@ fn compatible_v1_to_v2_works_with_datagram_extension() {
 
     let client = Rc::new(RefCell::new(client));
     let server = Rc::new(RefCell::new(server));
-    let c_handle = handle_for::<DatagramClientChoices, CompatibleDatagramProtocol, _>(&client);
-    let s_handle = handle_for::<DatagramServerChoices, CompatibleDatagramProtocol, _>(&server);
+    let c_handle = handle_for(&client);
+    let s_handle = handle_for(&server);
 
     let Poll::Ready(Ok(c_layer)) = poll_now(c_handle.established()) else {
         panic!("client established");

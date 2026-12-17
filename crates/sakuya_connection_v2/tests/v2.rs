@@ -16,12 +16,13 @@ use sakuya_wire::parts::List;
 use common::{ClientChoices, ServerChoices};
 use protocol_boundaries::{BadClientViV2, BadServerViV2};
 
-struct OnlyV2Host;
+struct OnlyV2ClientHost;
+struct OnlyV2ServerHost;
 type OnlyV2Protocol = List![OnlyV2Part];
 
-sakuya_connection::composition!(impl for OnlyV2Host: client ClientChoices, [OnlyV2Part]);
+sakuya_connection::composition!(impl for OnlyV2ClientHost: client ClientChoices, [OnlyV2Part]);
 sakuya_connection::composition!(
-    impl for OnlyV2Host: server ServerChoices,
+    impl for OnlyV2ServerHost: server ServerChoices,
     [sakuya_connection_version_negotiation::Part<OnlyV2>]
 );
 

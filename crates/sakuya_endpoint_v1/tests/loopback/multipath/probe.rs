@@ -6,7 +6,7 @@ use nitori_hetero::list_pat;
 use sakuya_connection::{
     clock::InstantOf,
     composition::__private::nitori_driver::need::{Ref, Under},
-    connection_driver::{ConnectionDriver, NativeComposition},
+    connection_driver::ConnectionDriver,
     kind::{LinkEntry, PathEntry, SendSide},
     protocol::{OneRttKeyOf, VersionOf},
     role::LinkPathRole,
@@ -33,10 +33,8 @@ mod migration;
 #[path = "two_ends.rs"]
 mod two_ends;
 
-type ServerDriver =
-    ConnectionDriver<<Host as NativeComposition<ServerChoices, Parts>>::Composition>;
-type ClientDriver =
-    ConnectionDriver<<Host as NativeComposition<ClientChoices, Parts>>::Composition>;
+type ServerDriver = ConnectionDriver<ServerComposition>;
+type ClientDriver = ConnectionDriver<ClientComposition>;
 type ServerPath = LogicalPath<ServerChoices, Parts>;
 type Role = LinkPathRole<InstantOf<ServerChoices>>;
 type Keys = OneRttKeys<

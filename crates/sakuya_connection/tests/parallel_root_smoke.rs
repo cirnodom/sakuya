@@ -24,7 +24,7 @@ use nitori_driver::{
 use nitori_hetero::sum::Sum;
 use sakuya_connection::{
     clock::{ConnectionChoices, InstantOf},
-    connection_driver::{NativeComposition, PartKeeps, RetainPart, Retained},
+    connection_driver::{ConnectionComposition, PartKeeps, RetainPart, Retained},
     dispatch::FrameFieldsErrorPart,
     error::{
         ConnectionErrorOf, ConnectionErrorPart, ConnectionErrorsOf, ErrorPrependMode,
@@ -717,7 +717,7 @@ sakuya_connection::composition!(impl Send for DummyGenericClient: client SendCli
 #[test]
 fn parallel_root_compositions_wire_base_indices_and_two_slot_errors() {
     fn assert_composition<
-        C: NativeComposition<T, P>,
+        C: ConnectionComposition<Choices = T, Protocol = P>,
         T: Choices,
         P: LogicalPathKeys + PartStarts<T, P>,
     >() {

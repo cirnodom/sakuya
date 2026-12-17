@@ -97,7 +97,7 @@ fn send<E: SharedEvents>(
     publisher: &mut Publisher,
     payload: &'static [u8],
 ) -> Result<DatagramKey, SendDatagramError<()>> {
-    lent(queues).send_held::<_, _>(
+    lent(queues).send_held::<_, _, _>(
         publisher,
         Bytes::from_static(payload),
         &Urgency::default(),
@@ -174,7 +174,7 @@ fn state(
     publisher: &Publisher,
     held: &DatagramTicketCredential,
 ) -> DatagramState {
-    lent(queues).ticket_state::<_>(publisher, held)
+    lent(queues).ticket_state::<_, _>(publisher, held)
 }
 
 fn settled(queues: &mut Queues, held: &DatagramTicketCredential) -> Poll<DatagramSettlement> {
@@ -319,7 +319,7 @@ fn a_send_is_refused_as_the_peer_and_the_queue_say() {
         }
     );
     assert_eq!(
-        lent(&mut queues).send_held::<_, _>(
+        lent(&mut queues).send_held::<_, _, _>(
             &mut publisher,
             Bytes::from(vec![0; 98]),
             &Urgency::default(),
@@ -376,7 +376,7 @@ fn a_full_send_queue_that_drops_the_oldest_withdraws_it() {
     );
     let first = &held(first);
     assert_eq!(
-        lent(&mut queues).ticket_state::<_>(&publisher, first),
+        lent(&mut queues).ticket_state::<_, _>(&publisher, first),
         DatagramState::Withdrawn(DatagramWithdrawCause::DroppedOldest)
     );
     assert_eq!(
@@ -386,7 +386,7 @@ fn a_full_send_queue_that_drops_the_oldest_withdraws_it() {
         ))
     );
     assert_eq!(
-        lent(&mut queues).withdraw_held::<_, _>(&mut publisher, first),
+        lent(&mut queues).withdraw_held::<_, _, _>(&mut publisher, first),
         WithdrawReport::Withdrawn
     );
     assert_eq!(seen(&mut publisher), [], "withdrawn once");
@@ -445,7 +445,7 @@ fn a_datagram_withdrawn_or_not_there_is_not_written() {
     let gone = send(&mut queues, &mut publisher, b"gone").expect("taken");
     let _ = seen(&mut publisher);
     assert_eq!(
-        lent(&mut queues).withdraw_held::<_, _>(&mut publisher, &held(gone)),
+        lent(&mut queues).withdraw_held::<_, _, _>(&mut publisher, &held(gone)),
         WithdrawReport::Withdrawn
     );
     assert_eq!(seen(&mut publisher), [Seen::Withdrawn(0)]);
@@ -532,7 +532,7 @@ fn withdrawing_reports_whether_the_datagram_was_written() {
     supply::<NotLast>(&mut queues, &mut publisher, key, 100);
     let _ = seen(&mut publisher);
     assert_eq!(
-        lent(&mut queues).withdraw_held::<_, _>(&mut publisher, &held(key)),
+        lent(&mut queues).withdraw_held::<_, _, _>(&mut publisher, &held(key)),
         WithdrawReport::Consumed
     );
     assert_eq!(seen(&mut publisher), [], "nothing to withdraw");
@@ -618,7 +618,7 @@ fn a_datagram_too_large_for_every_active_link_path_waits_as_too_large() {
     let mut publisher = Publisher::default();
     let mut queues = sending(65535, DatagramQueueBounds::default());
     let key = lent(&mut queues)
-        .send_held::<_, _>(
+        .send_held::<_, _, _>(
             &mut publisher,
             Bytes::from(vec![0; 1200]),
             &Urgency::default(),
@@ -645,7 +645,7 @@ fn a_datagram_too_large_for_every_active_link_path_waits_as_too_large() {
     plan_once(&mut second, &mut core, &mut publisher);
     assert_eq!(state(&mut queues, &publisher, held), DatagramState::Waiting);
     assert_eq!(
-        lent(&mut queues).withdraw_held::<_, _>(&mut publisher, held),
+        lent(&mut queues).withdraw_held::<_, _, _>(&mut publisher, held),
         WithdrawReport::Withdrawn
     );
 }
@@ -752,7 +752,7 @@ fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
         DatagramState::Lost
     );
     assert_eq!(
-        lent(&mut queues).withdraw_held::<_, _>(&mut publisher, &held(waiting)),
+        lent(&mut queues).withdraw_held::<_, _, _>(&mut publisher, &held(waiting)),
         WithdrawReport::Withdrawn
     );
     assert_eq!(

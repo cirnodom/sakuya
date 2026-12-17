@@ -30,23 +30,29 @@ fn confirmation_keeps_the_established_layer_and_closing_keeps_the_paths() {
     assert!(!has_established(&mut d));
     ask(
         &mut d,
-        [add_path(1), to_conn(ConnectionRequest::AddEstablished)],
+        [
+            add_path(1),
+            to_conn(ConnectionRequest::test_add_established()),
+        ],
     );
     assert_phases(&mut d, true, true, true);
     assert!(has_established(&mut d));
     log();
-    ask(&mut d, [to_conn(ConnectionRequest::EndHandshake)]);
+    ask(&mut d, [to_conn(ConnectionRequest::test_end_handshake())]);
     assert_phases(&mut d, true, true, false);
     assert!(has_established(&mut d));
     assert!(log().is_empty());
 
-    ask(&mut d, [to_conn(ConnectionRequest::EndOpen)]);
+    ask(&mut d, [to_conn(ConnectionRequest::test_end_open())]);
     assert_phases(&mut d, true, false, false);
     assert!(!has_established(&mut d));
     assert_eq!(log(), ["end Established above"]);
     assert_eq!(paths(&mut d), [1]);
 
-    ask(&mut d, [to_conn(ConnectionRequest::EndBeforeDraining)]);
+    ask(
+        &mut d,
+        [to_conn(ConnectionRequest::test_end_before_draining())],
+    );
     assert_phases(&mut d, false, false, false);
     assert_eq!(paths(&mut d), [1]);
 }
@@ -54,16 +60,16 @@ fn confirmation_keeps_the_established_layer_and_closing_keeps_the_paths() {
 #[test]
 fn draining_during_the_handshake_supersedes_the_rest_of_the_batch() {
     let mut d = driver();
-    ask(&mut d, [to_conn(ConnectionRequest::AddEstablished)]);
+    ask(&mut d, [to_conn(ConnectionRequest::test_add_established())]);
     log();
     ask(
         &mut d,
         [
-            to_conn(ConnectionRequest::EndBeforeDraining),
-            to_conn(ConnectionRequest::EndHandshake),
-            to_conn(ConnectionRequest::EndOpen),
-            to_conn(ConnectionRequest::EndBeforeDraining),
-            to_conn(ConnectionRequest::AddEstablished),
+            to_conn(ConnectionRequest::test_end_before_draining()),
+            to_conn(ConnectionRequest::test_end_handshake()),
+            to_conn(ConnectionRequest::test_end_open()),
+            to_conn(ConnectionRequest::test_end_before_draining()),
+            to_conn(ConnectionRequest::test_add_established()),
         ],
     );
     assert_phases(&mut d, false, false, false);
@@ -74,8 +80,8 @@ fn draining_during_the_handshake_supersedes_the_rest_of_the_batch() {
 #[test]
 fn a_queued_link_path_cannot_start_after_closing_or_draining() {
     for end in [
-        ConnectionRequest::EndOpen,
-        ConnectionRequest::EndBeforeDraining,
+        ConnectionRequest::test_end_open(),
+        ConnectionRequest::test_end_before_draining(),
     ] {
         let mut d = driver();
         ask(&mut d, [add_path(1)]);
@@ -108,7 +114,7 @@ fn closing_between_the_initial_path_and_its_link_drops_the_link_start() {
         &mut driver,
         [
             to_conn(initial.path.request(key(1))),
-            to_conn(ConnectionRequest::EndOpen),
+            to_conn(ConnectionRequest::test_end_open()),
             to_conn(initial.link.request(key(1), link, first)),
         ],
     );
@@ -121,8 +127,8 @@ fn closing_between_the_initial_path_and_its_link_drops_the_link_start() {
 #[test]
 fn closing_or_draining_cancels_a_queued_recovery_start_on_a_live_link_path() {
     for end in [
-        ConnectionRequest::EndOpen,
-        ConnectionRequest::EndBeforeDraining,
+        ConnectionRequest::test_end_open(),
+        ConnectionRequest::test_end_before_draining(),
     ] {
         let mut d = driver();
         let link = link_id();

@@ -500,7 +500,7 @@ fn after_confirmation_only_long_headers_with_live_keys_need_the_peer_source_id()
             assert!(early.open(keys.client_initial).is_some());
             view.requests.push(NodeRequest::new(
                 KeyAddress::here(),
-                ConnectionRequest::EndHandshake,
+                ConnectionRequest::test_end_handshake(),
             ));
         })
         .unwrap()

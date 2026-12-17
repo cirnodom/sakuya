@@ -215,11 +215,13 @@ type ClientChoices =
     ClientConnectionChoices<Udp, Mine, ClientStarts, ClientTokens, ContinueOnRetry>;
 
 type Parts = List![v1::Part];
-sakuya_connection::composition!(impl Send for Mine: ServerChoices => sakuya_v1_test_server);
-sakuya_connection::composition!(impl Send for Mine: ClientChoices => sakuya_v1_test_client);
+struct ServerComposition;
+struct ClientComposition;
+sakuya_connection::composition!(impl Send for ServerComposition: ServerChoices => sakuya_v1_test_server);
+sakuya_connection::composition!(impl Send for ClientComposition: ClientChoices => sakuya_v1_test_client);
 
 type Server = AcceptingServer<
-    Mine,
+    ServerComposition,
     Parts,
     ServerStarts,
     AeadAddressTokens<AwsLcBackend>,
@@ -227,7 +229,8 @@ type Server = AcceptingServer<
 >;
 /// Where the client keeps the address validation tokens servers give it.
 type ClientTokens = BoundedAddressTokenStore<ServerTarget, UdpSynchronization>;
-type Client = ConnectingClient<Mine, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
+type Client =
+    ConnectingClient<ClientComposition, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
 
 /// What the client's connections choose where they send NEW_CONNECTION_ID
 /// in 0-RTT: as [`Mine`], with a local connection ID strategy that issues
@@ -1685,7 +1688,7 @@ impl<Peer: PeerAddressCodec + Eq> AddressTokens<Peer> for UnbindingTokens {
 }
 
 type ServerWithTokens<Tk> =
-    AcceptingServer<Mine, Parts, ServerStarts, Tk, LoadStatelessRetryPolicy>;
+    AcceptingServer<ServerComposition, Parts, ServerStarts, Tk, LoadStatelessRetryPolicy>;
 
 /// A server endpoint on `tokens`, and the incoming connection that a client's
 /// Initial makes on it; the endpoint and the client's link are kept alive

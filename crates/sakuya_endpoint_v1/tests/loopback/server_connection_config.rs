@@ -56,8 +56,13 @@ impl StatelessRetryPolicy<PeerOf<Udp>> for TrackedRetryPolicy {
     }
 }
 
-type TrackedServer =
-    AcceptingServer<Mine, Parts, ServerStarts, AeadAddressTokens<AwsLcBackend>, TrackedRetryPolicy>;
+type TrackedServer = AcceptingServer<
+    ServerComposition,
+    Parts,
+    ServerStarts,
+    AeadAddressTokens<AwsLcBackend>,
+    TrackedRetryPolicy,
+>;
 
 #[test]
 fn server_connection_config_constructs_validates_and_updates_fields() {

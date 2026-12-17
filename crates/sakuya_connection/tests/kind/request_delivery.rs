@@ -17,7 +17,10 @@ fn ending_the_connection_cancels_queued_path_creation() {
     let mut d = driver();
     ask(
         &mut d,
-        [to_conn(ConnectionRequest::EndConnection), add_path(1)],
+        [
+            to_conn(ConnectionRequest::test_end_connection()),
+            add_path(1),
+        ],
     );
     assert_eq!(log(), ["end Connection ()"]);
 }
@@ -79,7 +82,7 @@ fn ending_the_connection_obsoletes_queued_rebuilds_additions_and_releases() {
     ask(
         &mut d,
         [
-            to_conn(ConnectionRequest::AddEstablished),
+            to_conn(ConnectionRequest::test_add_established()),
             add_path(1),
             add_link_path(1, &a, on_a),
         ],
@@ -87,7 +90,7 @@ fn ending_the_connection_obsoletes_queued_rebuilds_additions_and_releases() {
     log();
 
     // Ending the link path itself queues the release after this request.
-    ask(&mut d, [to_conn(ConnectionRequest::EndConnection)]);
+    ask(&mut d, [to_conn(ConnectionRequest::test_end_connection())]);
 
     assert_eq!(
         log(),
@@ -117,7 +120,7 @@ fn adding_a_link_path_after_ending_the_connection_panics() {
     ask(
         &mut d,
         [
-            to_conn(ConnectionRequest::EndConnection),
+            to_conn(ConnectionRequest::test_end_connection()),
             add_link_path(1, &a, initial),
         ],
     );
@@ -127,12 +130,12 @@ fn adding_a_link_path_after_ending_the_connection_panics() {
 #[should_panic(expected = "cannot rebuild the established layer after the connection ended")]
 fn rebuilding_the_established_layer_after_ending_the_connection_panics() {
     let mut d = driver();
-    ask(&mut d, [to_conn(ConnectionRequest::AddEstablished)]);
+    ask(&mut d, [to_conn(ConnectionRequest::test_add_established())]);
     ask(
         &mut d,
         [
-            to_conn(ConnectionRequest::EndConnection),
-            to_conn(ConnectionRequest::RebuildEstablished),
+            to_conn(ConnectionRequest::test_end_connection()),
+            to_conn(ConnectionRequest::test_rebuild_established()),
         ],
     );
 }
@@ -141,12 +144,12 @@ fn rebuilding_the_established_layer_after_ending_the_connection_panics() {
 #[should_panic(expected = "a rebuild request needs the established layer it replaces")]
 fn rebuilding_the_established_layer_after_ending_it_panics() {
     let mut d = driver();
-    ask(&mut d, [to_conn(ConnectionRequest::AddEstablished)]);
+    ask(&mut d, [to_conn(ConnectionRequest::test_add_established())]);
     ask(
         &mut d,
         [
-            to_conn(ConnectionRequest::EndEstablished),
-            to_conn(ConnectionRequest::RebuildEstablished),
+            to_conn(ConnectionRequest::test_end_established()),
+            to_conn(ConnectionRequest::test_rebuild_established()),
         ],
     );
 }

@@ -118,6 +118,21 @@ pub mod qlog;
 #[doc(hidden)]
 pub mod receiving;
 
+/// Authority proof token for mutating multipath extension state from outside
+/// the connection tree via [`Lend`](nitori_driver::driver::Lend).
+///
+/// External crates cannot construct a `MultipathAuth` value:
+///
+/// ```compile_fail,E0423
+/// use sakuya_connection_multipath::MultipathAuth;
+///
+/// let _forged = MultipathAuth(());
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct MultipathAuth(());
+
+pub(crate) const MULTIPATH_AUTH: MultipathAuth = MultipathAuth(());
+
 /// The connection part for RFC 10069.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, nitori_driver::id::Numbered)]
 pub struct Part;

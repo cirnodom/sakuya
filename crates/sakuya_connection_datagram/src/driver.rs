@@ -96,10 +96,51 @@ impl<B: 'static> Contribute<DatagramQueueBinding> for DatagramQueueContribution<
 /// connection handle's records outside the tree, and `Y` what one layer's
 /// queues leave.
 pub struct DriverDatagramQueues<X, R, Y>(
-    pub X,
+    pub(crate) X,
     Option<QueuesAfterPanic<X, R, Y>>,
     pub(crate) PayloadWaiters,
 );
+
+impl<X, R, Y> nitori_driver::driver::ExternalAuthority for DriverDatagramQueues<X, R, Y> {
+    type Authority = crate::DatagramAuth;
+}
+
+impl<X, R, Y> DriverDatagramQueues<X, R, Y> {
+    /// Read-only access to the queues inside this crate.
+    pub(crate) fn queues(&self) -> &X {
+        &self.0
+    }
+
+    /// Mutable access to the queues inside this crate.
+    pub(crate) fn queues_mut(&mut self) -> &mut X {
+        &mut self.0
+    }
+
+    /// Mutable access to the queues for integration tests with `test-util`.
+    #[cfg(feature = "test-util")]
+    #[doc(hidden)]
+    pub fn test_queues_mut(&mut self) -> &mut X {
+        &mut self.0
+    }
+
+    /// What a datagram may hold: what fits any link path in use, and the
+    /// peer's limit.
+    pub fn limits<Lc, I: HostSendStrategyTypes>(&self) -> super::application::DatagramFrameLimits
+    where
+        X: DatagramQueues<Lc, I>,
+    {
+        self.0.limits()
+    }
+
+    /// How many datagrams received were dropped because the receive queue
+    /// was full.
+    pub fn dropped_datagrams<Lc, I: HostSendStrategyTypes>(&self) -> u64
+    where
+        X: DatagramQueues<Lc, I>,
+    {
+        self.0.dropped_datagrams()
+    }
+}
 
 /// The queues of the established layer of the choices `T` and the
 /// protocol parts `P` in the driver.
@@ -211,7 +252,7 @@ where
     fn build(
         peer: MaxDatagramFrameSize,
         config: &ConfiguredQueues<T>,
-        events: &ConnectionEventSink<EventsOf<T, P>>,
+        events: &mut ConnectionEventSink<EventsOf<T, P>>,
         core: &mut StrategyCore<T, P>,
     ) -> Queues<T, P>;
 
@@ -278,10 +319,10 @@ where
     fn build(
         peer: MaxDatagramFrameSize,
         config: &ConfiguredQueues<T>,
-        events: &ConnectionEventSink<EventsOf<T, P>>,
+        events: &mut ConnectionEventSink<EventsOf<T, P>>,
         core: &mut StrategyCore<T, P>,
     ) -> Queues<T, P> {
-        let events = DatagramEventSink::new::<Ie>(events.events().shared());
+        let events = DatagramEventSink::new::<Ie>(events.events_mut().shared());
         let strategy = core.strategy_mut();
         let intake = <DatagramQueuesFamilyOf<T> as ComponentIntake<
             SendTypes<T, P>,
@@ -368,7 +409,7 @@ where
     type BuildNeeds = List![
         Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
         Ref<DatagramQueuesConfig<DatagramQueuesConfigOf<T>>>,
-        Ref<ConnectionEventSink<EventsOf<T, P>>>,
+        Mut<ConnectionEventSink<EventsOf<T, P>>>,
         Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
         Mut<ConnectionHandleStateOf<T, P>>,
         Mut<DatagramQueuesRemainsOf<T>>,

@@ -27,7 +27,7 @@ mod active {
     };
     use sakuya_connection::{
         clock::{ConnectionChoices, LinkIdOf},
-        connection_driver::ConnectionDriver,
+        connection_driver::{ConnectionComposition, ConnectionDriver},
         kind,
         start::{ConnectionArgsOf, PartStarts},
         v1::{
@@ -159,16 +159,70 @@ mod active {
         @host [host]
     }
 
+    impl<Choices: ServerFamily> ConnectionComposition for Composition<Choices> {
+        type Choices = Choices;
+        type Protocol = Protocol;
+        type Driver = Self;
+
+        fn connection(
+            clock: <Choices as ConnectionChoices>::Clock,
+            connection: ConnectionArgsOf<Choices, Protocol>,
+            path: sakuya_connection::share::PathKey<Protocol>,
+            link: <Choices as ConnectionChoices>::Link,
+        ) -> ConnectionDriver<Self> {
+            connection_for::<Self>(clock, connection, path, link)
+        }
+
+        fn drop_driver(
+            driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Self::Driver>>,
+        ) {
+            drop_driver::<Choices>(driver);
+        }
+    }
+
+    /// Constructs a new server connection driver for composition `C` backed by `Composition<Choices>`.
+    #[doc(hidden)]
+    pub fn connection_for<C>(
+        clock: <C::Choices as ConnectionChoices>::Clock,
+        connection: ConnectionArgsOf<C::Choices, Protocol>,
+        path: sakuya_connection::share::PathKey<Protocol>,
+        link: <C::Choices as ConnectionChoices>::Link,
+    ) -> ConnectionDriver<C>
+    where
+        C: ConnectionComposition<Protocol = Protocol>,
+        C::Choices: ServerFamily,
+        C::Driver:
+            nitori_driver::call::Composition<Clock = <C::Choices as ConnectionChoices>::Clock>,
+        kind::Connection<C::Choices, Protocol>:
+            nitori_driver::structure::KindFor<nitori_driver::call::PartsOf<C::Driver>>,
+        Protocol:
+            sakuya_connection::connection_driver::PartsRetain<C::Choices, Protocol, C::Driver>,
+        nitori_driver::component::ArgsOf<nitori_driver::call::PartsOf<C::Driver>>: From<
+            nitori_driver::component::ArgsOf<nitori_driver::call::PartsOf<Composition<C::Choices>>>,
+        >,
+    {
+        let (starts, args) =
+            <Protocol as PartStarts<C::Choices, Protocol>>::split_inputs(connection);
+        let args = args.append(());
+        ConnectionDriver::<C>::new(clock, starts, args.into(), path, link)
+    }
+
+    /// Drops a driver of `Composition<Choices>`.
+    #[doc(hidden)]
+    pub fn drop_driver<Choices: ServerFamily>(
+        driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Composition<Choices>>>,
+    ) {
+        drop(core::mem::ManuallyDrop::into_inner(driver));
+    }
+
     /// Constructs a new server connection driver from concrete `Choices`.
     pub fn connection<Choices: ServerFamily>(
         clock: <Choices as ConnectionChoices>::Clock,
         connection: ConnectionArgsOf<Choices, Protocol>,
-        path: PathKey<Protocol>,
+        path: sakuya_connection::share::PathKey<Protocol>,
         link: <Choices as ConnectionChoices>::Link,
     ) -> ConnectionDriver<Composition<Choices>> {
-        let (starts, args) = <Protocol as PartStarts<Choices, Protocol>>::split_inputs(connection);
-        let args = args.append(());
-        ConnectionDriver::<Composition<Choices>>::new(clock, starts, args, path, link)
+        connection_for::<Composition<Choices>>(clock, connection, path, link)
     }
 }
 
@@ -177,5 +231,5 @@ pub use active::{
     Composition, DiscardInitial, InstallApplicationKeys, InstallHandshakeKeys, LinkEntryView,
     LinkPathView, LogicalPathView, OpenView, Protocol, ReceiveBatch, RecoveryView, RefreshProbe,
     ReportConfirmation, RetireTestEarlyKeys, RootView, RunLinkPathSend, SealTestInitial,
-    SendSideView, ServerFamily, WriteCrypto, connection,
+    SendSideView, ServerFamily, WriteCrypto, connection, connection_for, drop_driver,
 };

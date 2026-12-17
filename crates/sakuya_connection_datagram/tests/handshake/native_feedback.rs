@@ -79,7 +79,7 @@ fn a_logical_path_borrows_native_datagram_feedback_with_and_without_a_layer() {
             ));
             view.requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::AddEstablished,
+                ConnectionRequest::test_add_established(),
             ));
         })
         .unwrap()
@@ -89,8 +89,8 @@ fn a_logical_path_borrows_native_datagram_feedback_with_and_without_a_layer() {
         .operate(&layer, |view| {
             let list_pat![queues, publisher] =
                 view.into_fields::<List![NativeQueues, PublisherComponent]>();
-            DatagramQueues::<Cause, QueueTypes>::send_held::<_, _>(
-                &mut queues.0,
+            DatagramQueues::<Cause, QueueTypes>::send_held::<_, _, _>(
+                queues.test_queues_mut(),
                 publisher.publisher_mut(),
                 Bytes::from_static(b"datagram"),
                 &Default::default(),
@@ -123,7 +123,7 @@ fn a_logical_path_borrows_native_datagram_feedback_with_and_without_a_layer() {
             assert!(record.record(CloseReason::IdleTimeout).is_some());
             view.requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::EndEstablished,
+                ConnectionRequest::test_end_established(),
             ));
         })
         .unwrap()

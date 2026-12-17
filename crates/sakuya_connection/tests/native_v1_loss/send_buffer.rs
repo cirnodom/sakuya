@@ -17,7 +17,7 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_hetero::list;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionDriver, NativeComposition},
+    connection_driver::{ConnectionComposition, ConnectionDriver},
     prelude::*,
     share::SoleLogicalPath,
     shared::SharedConnectionDriver,
@@ -279,7 +279,7 @@ impl StateHostChoices<Self> for ServerChoices {
 type Parts = sakuya_wire::parts::List![v1::Part];
 struct Host;
 sakuya_connection::composition!(impl for Host: ServerChoices => sakuya_v1_test_server);
-type ServerDriver = <Host as NativeComposition<ServerChoices, Parts>>::Composition;
+type ServerDriver = Host;
 type ServerShared = Rc<RefCell<ConnectionDriver<ServerDriver>>>;
 
 /// A client and a server over routed in-memory links, each datagram handed
@@ -289,7 +289,7 @@ struct Pair {
     client_routing: Routing,
     client_link: TestLinkId,
     server: SharedConnectionDriver<ServerShared>,
-    server_handle: ConnectionHandle<ServerChoices, Parts, ServerShared>,
+    server_handle: ConnectionHandle<ServerShared>,
     server_routing: Routing,
     server_link: TestLinkId,
     outer: Outer,
@@ -341,10 +341,7 @@ impl Pair {
             &server_routing,
             first_local(&SERVER_CID, 0x5e),
         );
-        let server = Rc::new(RefCell::new(<Host as NativeComposition<
-            ServerChoices,
-            Parts,
-        >>::connection(
+        let server = Rc::new(RefCell::new(<Host as ConnectionComposition>::connection(
             TestClock,
             list![server_args],
             SoleLogicalPath,

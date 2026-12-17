@@ -31,6 +31,7 @@
 //! in. The bytes of a stream are read and written through nitori_io's
 //! `Read`, `ReadChunk` and `Write`.
 
+pub mod atomic_caps;
 pub mod capabilities;
 pub mod connection;
 pub mod credential;

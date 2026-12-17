@@ -51,6 +51,10 @@ pub struct ApplicationCloseRequest {
     waker: Option<ComponentWaker>,
 }
 
+impl nitori_driver::driver::ExternalAuthority for ApplicationCloseRequest {
+    type Authority = crate::SakuyaAuth;
+}
+
 impl ApplicationCloseRequest {
     /// A request with nothing to apply and no waker yet.
     pub(crate) fn new() -> Self {

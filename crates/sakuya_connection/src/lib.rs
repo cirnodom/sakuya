@@ -56,6 +56,23 @@
 
 extern crate alloc;
 
+/// Authority proof token for mutating core connection state, queuing core
+/// requests, waking priorities, and firing core immediate reactions from
+/// outside the connection tree via [`Lend`](nitori_driver::driver::Lend).
+///
+/// Only `sakuya_connection` can construct a `SakuyaAuth` value; external
+/// crates cannot forge it (nor does it implement `Default`):
+///
+/// ```compile_fail,E0423
+/// use sakuya_connection::SakuyaAuth;
+///
+/// let _forged = SakuyaAuth(());
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct SakuyaAuth(());
+
+pub(crate) const SAKUYA_AUTH: SakuyaAuth = SakuyaAuth(());
+
 /// Declares an item that the tests of other packages use: public with the
 /// feature `test-util`, and this crate's own otherwise. The item is written
 /// with `pub`.

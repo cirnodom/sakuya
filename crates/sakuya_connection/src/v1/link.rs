@@ -14,7 +14,28 @@ use super::amplification::AddressValidation;
 /// The connection's one clone of a logical link, in the entry of that
 /// logical link: every link path over it sends through this clone.
 #[derive(Debug)]
-pub struct LinkClone<Lk>(pub Lk);
+pub struct LinkClone<Lk>(pub(crate) Lk);
+
+impl<Lk> LinkClone<Lk> {
+    /// The underlying logical link.
+    #[allow(dead_code)]
+    pub(crate) fn link(&self) -> &Lk {
+        &self.0
+    }
+}
+
+impl<Lk: sakuya_link::Link> LinkClone<Lk> {
+    /// The identity of this link, the same for all its clones.
+    pub fn id(&self) -> &sakuya_link::LinkId<Lk::Local, Lk::Peer> {
+        self.0.id()
+    }
+
+    /// The largest UDP payload this link can send without fragmenting at
+    /// its own layer, as far as it knows locally.
+    pub fn max_datagram_size(&self) -> Result<usize, Lk::MaxDatagramSizeError> {
+        self.0.max_datagram_size()
+    }
+}
 
 mod number {
     use super::Numbered;

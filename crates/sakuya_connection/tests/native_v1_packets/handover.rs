@@ -664,7 +664,7 @@ fn end_link_with_held_batch(end_open: bool) -> (Server, [u8; 8]) {
             .operate(&root, |view| {
                 view.requests.push(NodeRequest::new(
                     root.clone(),
-                    sakuya_connection::kind::ConnectionRequest::EndOpen,
+                    sakuya_connection::kind::ConnectionRequest::test_end_open(),
                 ));
             })
             .unwrap()

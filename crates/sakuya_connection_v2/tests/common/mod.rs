@@ -35,10 +35,8 @@ use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::{ConnectionComposition, ConnectionDriver},
     connection_id::sequence_map::SequenceMapDestinationConnectionIdStrategyConfig,
-    protocol::ProtocolList,
     send_strategy::{SendStrategyTypes, ranked::RankedSendStrategy},
     share::LogicalPathKeys,
-    shared::SharedConnection,
     v1::{
         self, Choices,
         advancing::HandshakeStart,
@@ -630,10 +628,10 @@ impl<Q: ConnectionComposition> Clone for SharedEndpoint<Q> {
     }
 }
 
-impl<Q: ConnectionComposition> SharedConnection for SharedEndpoint<Q> {
-    type Driver = ConnectionDriver<Q>;
+impl<Q: ConnectionComposition> nitori_sync::SharedState for SharedEndpoint<Q> {
+    type State = ConnectionDriver<Q>;
 
-    fn with<R>(&self, op: impl FnOnce(&mut Self::Driver) -> R) -> R {
+    fn with<R>(&self, op: impl FnOnce(&mut Self::State) -> R) -> R {
         op(&mut self.0.borrow_mut().driver)
     }
 }
@@ -678,12 +676,8 @@ pub fn assert_transport_close<E, H, A, R>(
     assert_eq!(close.code, expected, "unexpected close cause: {cause:?}");
 }
 
-pub fn handle_for<C, P, Q>(
-    endpoint: &Rc<RefCell<Endpoint<Q>>>,
-) -> ConnectionHandle<C, P, SharedEndpoint<Q>>
+pub fn handle_for<Q>(endpoint: &Rc<RefCell<Endpoint<Q>>>) -> ConnectionHandle<SharedEndpoint<Q>>
 where
-    C: Choices,
-    P: ProtocolList + LogicalPathKeys + 'static,
     Q: ConnectionComposition,
 {
     ConnectionHandle::new(SharedEndpoint(Rc::clone(endpoint)))

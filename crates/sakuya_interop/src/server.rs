@@ -15,6 +15,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     rc::Rc,
+    sync::{Arc, Mutex},
 };
 
 use bytes::Buf as _;
@@ -30,7 +31,6 @@ use sakuya_connection_reset_stream_at::StreamResetAt as _;
 use sakuya_endpoint_v1::{
     config::BindingDeclarations, endpoint::Endpoint, incoming::Incoming, role::NoClient,
 };
-use sakuya_sync_std::MutexSharedConnection;
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
@@ -214,7 +214,7 @@ async fn serve(
             }
         };
         eprintln!("sakuya server: connection {number}: {facts:?}");
-        let connection = MutexSharedConnection::new(connection);
+        let connection = Arc::new(Mutex::new(connection));
         let handle = ConnectionHandle::new(connection.clone());
         let connection = SharedConnectionDriver::new(connection);
         crate::assert_send(&connection);
@@ -222,7 +222,7 @@ async fn serve(
         let watched = handle.clone();
         tokio::task::spawn_local(async move {
             match ended.await {
-                Ok(()) => eprintln!("sakuya server: connection {number} ended"),
+                Ok(reason) => eprintln!("sakuya server: connection {number} ended: {reason:?}"),
                 Err(error) => eprintln!("sakuya server: connection {number} panicked: {error}"),
             }
             match tokio::time::timeout(REASON_WAIT, watched.closed()).await {

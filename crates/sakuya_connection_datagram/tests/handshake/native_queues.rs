@@ -66,7 +66,7 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
         driver
             .operate(&layer, |view| {
                 let queues = ViewField::<NativeQueues>::into_field(view);
-                DatagramQueues::<Cause, QueueTypes>::limits(&queues.0).peer
+                queues.limits::<Cause, QueueTypes>().peer
             })
             .unwrap()
     };
@@ -83,7 +83,7 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
         .expect("peer reactions run");
 
     assert_eq!(peer_limit(&mut driver), None);
-    request_layer(&mut driver, ConnectionRequest::AddEstablished);
+    request_layer(&mut driver, ConnectionRequest::test_add_established());
     assert_eq!(peer_limit(&mut driver), Some(97));
 
     driver
@@ -115,14 +115,14 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
         driver
             .operate(&layer, |view| {
                 let queues = ViewField::<NativeQueues>::into_field(view);
-                DatagramQueues::<Cause, QueueTypes>::poll_receive(&mut queues.0, cx)
+                DatagramQueues::<Cause, QueueTypes>::poll_receive(queues.test_queues_mut(), cx)
             })
             .unwrap()
             .expect("the original queues exist")
     });
     assert!(receiver.poll(&mut wait).is_pending());
 
-    request_layer(&mut driver, ConnectionRequest::RebuildEstablished);
+    request_layer(&mut driver, ConnectionRequest::test_rebuild_established());
     assert!(
         receiver.wakes() > 0,
         "the old queue woke its waiting receiver"
@@ -132,7 +132,7 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
         .operate(&layer, |view| {
             let queues = ViewField::<NativeQueues>::into_field(view);
             DatagramQueues::<Cause, QueueTypes>::poll_receive(
-                &mut queues.0,
+                queues.test_queues_mut(),
                 &mut Context::from_waker(Waker::noop()),
             )
         })

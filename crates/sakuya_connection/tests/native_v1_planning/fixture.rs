@@ -165,7 +165,11 @@ impl Server {
         }
     }
 
-    pub(super) fn poll(&mut self, at: Duration) -> Poll<()> {
+    pub(super) fn poll(
+        &mut self,
+        at: Duration,
+    ) -> Poll<sakuya_stream_v1::connection::CloseReason<v1::CloseCauseOf<ServerChoices, Parts>>>
+    {
         advance_to(at);
         self.outer.poll(&mut self.driver)
     }
@@ -273,7 +277,7 @@ impl Server {
                     steps.next(|requests| {
                         requests.push(nitori_driver::request::NodeRequest::new(
                             KeyAddress::here(),
-                            sakuya_connection::kind::ConnectionRequest::EndHandshake,
+                            sakuya_connection::kind::ConnectionRequest::test_end_handshake(),
                         ))
                     });
                 })

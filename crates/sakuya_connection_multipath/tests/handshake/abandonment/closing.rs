@@ -59,8 +59,7 @@ fn closing_while_an_abandoned_path_settles_keeps_only_the_receive_keys() {
     ));
     assert_eq!(one_rtt_discarded(), []);
 
-    ConnectionHandle::<ClientChoices, Parts, _>::new(links.client.clone())
-        .close(common::AppClose(7));
+    ConnectionHandle::new(links.client.clone()).close(common::AppClose(7));
     links.poll();
     assert_eq!(one_rtt_discarded(), [Role::Client]);
     assert!(matches!(

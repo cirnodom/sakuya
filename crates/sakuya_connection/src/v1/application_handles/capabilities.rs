@@ -22,26 +22,23 @@ use core::{
     task::Poll,
 };
 
-use nitori_driver::nitori_hetero::list_pat;
+use nitori_driver::{need::Cap, nitori_hetero::list, nitori_hetero::list_pat};
 use sakuya_stream_v1::connection::{CloseReason, ConnectionClosedError, LayerEnd};
 
 use super::{
+    atomic_caps::RecordCloseCap,
     connection::{
-        CloseRequestNeeds, ConnectionAccess, ConnectionHandle, ConnectionHandleRemainsOf,
-        ExporterOf, HandleStateNeeds, HandshakeFactsOf, LayerSelectionOf,
-        driver::note_close_reason, poll_kept,
+        ConnectionAccess, ConnectionHandle, ConnectionHandleRemainsOf, ExporterOf,
+        HandleStateNeeds, HandshakeFactsOf, poll_kept,
     },
     entry::ConnectionLoan,
     established_layer::EstablishedLayerHandle,
 };
 use crate::{
-    connection_driver::ConnectionDriver,
-    error::ConnectionErrorsOf,
-    kind,
-    share::LogicalPathKeys,
+    SAKUYA_AUTH,
+    connection_driver::ConnectionComposition,
     shared::SharedConnection,
-    start::PartStarts,
-    v1::{ApplicationErrorOf, Choices, CloseCauseOf, close_request::application_reason},
+    v1::{ApplicationErrorOf, CloseCauseOf},
 };
 
 /// The type of the reason a connection closed for (`ConnectionCloseCause`),
@@ -178,67 +175,63 @@ pub trait AwaitLayerEnd {
     fn ended(&self) -> Self::Ended<'_>;
 }
 
-impl<T, L, S> ConnectionCloseCause for ConnectionHandle<T, L, S>
+type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
+type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
+
+impl<S> ConnectionCloseCause for ConnectionHandle<S>
 where
-    T: Choices,
-    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
+    S: SharedConnection,
 {
-    type CloseCause = CloseCauseOf<T, L>;
+    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
 }
 
-impl<T, L, S, Q> CloseConnection for ConnectionHandle<T, L, S>
+impl<S> CloseConnection for ConnectionHandle<S>
 where
-    T: Choices,
-    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: ConnectionAccess<T, L>,
+    S: SharedConnection<Composition: ConnectionAccess>,
 {
-    type ApplicationError = ApplicationErrorOf<T>;
+    type ApplicationError = ApplicationErrorOf<ChoicesOf<S>>;
     type Closed<'a>
-        = impl Future<Output = CloseReason<CloseCauseOf<T, L>>> + 'a
+        = impl Future<Output = CloseReason<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>> + 'a
     where
         Self: 'a;
 
-    fn close(&self, error: ApplicationErrorOf<T>) {
-        self.lend_connection::<CloseRequestNeeds<T, L>, (), _>(|loan| match loan {
-            ConnectionLoan::Live(list_pat![record, state, request, wakes]) => {
-                if record.record(application_reason::<T, L>(error)).is_some() {
-                    if let Some(reason) = record.reason() {
-                        note_close_reason::<T, L>(state, reason);
-                    }
-                    if let Some(waker) = request.ask_begin() {
-                        wakes.wake(&waker, kind::ConnectionPriority::StartOrClose);
-                    }
-                }
+    fn close(&self, error: ApplicationErrorOf<ChoicesOf<S>>) {
+        self.lend_connection::<Cap<RecordCloseCap<ChoicesOf<S>, ProtocolOf<S>>>, (), _>(|loan| {
+            match loan {
+                ConnectionLoan::Live(mut closer) => closer.close(error),
+                // an ended connection has nothing to close
+                ConnectionLoan::Ended(_) => {}
             }
-            // an ended connection has nothing to close
-            ConnectionLoan::Ended(_) => {}
         });
     }
 
     fn closed(&self) -> Self::Closed<'_> {
-        poll_fn(|cx| poll_kept::<T, L, Q, S, _>(&self.connection, cx, |kept, _| kept.closed()))
+        poll_fn(|cx| poll_kept(&self.connection, cx, |kept, _| kept.closed()))
     }
 }
 
-impl<T, L, S, Q> AwaitHandshake for ConnectionHandle<T, L, S>
+impl<S> AwaitHandshake for ConnectionHandle<S>
 where
-    T: Choices,
-    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: ConnectionAccess<T, L>,
+    S: SharedConnection<Composition: ConnectionAccess>,
 {
-    type HandshakeFacts = HandshakeFactsOf<T>;
-    type HandshakeExporter = ExporterOf<T>;
+    type HandshakeFacts = HandshakeFactsOf<ChoicesOf<S>>;
+    type HandshakeExporter = ExporterOf<ChoicesOf<S>>;
     type HandshakeCompleted<'a>
-        = impl Future<Output = Result<HandshakeFactsOf<T>, ConnectionClosedError<CloseCauseOf<T, L>>>>
-        + 'a
+        = impl Future<
+            Output = Result<
+                HandshakeFactsOf<ChoicesOf<S>>,
+                ConnectionClosedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
+            >,
+        > + 'a
     where
         Self: 'a,
         Self::HandshakeFacts: Clone;
     type Exporter<'a>
         = impl Future<
-            Output = Result<Option<Arc<ExporterOf<T>>>, ConnectionClosedError<CloseCauseOf<T, L>>>,
+            Output = Result<
+                Option<Arc<ExporterOf<ChoicesOf<S>>>>,
+                ConnectionClosedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
+            >,
         > + 'a
     where
         Self: 'a;
@@ -247,33 +240,28 @@ where
     where
         Self::HandshakeFacts: Clone,
     {
-        poll_fn(|cx| {
-            poll_kept::<T, L, Q, S, _>(&self.connection, cx, |kept, _| kept.handshake_completed())
-        })
+        poll_fn(|cx| poll_kept(&self.connection, cx, |kept, _| kept.handshake_completed()))
     }
 
     fn exporter(&self) -> Self::Exporter<'_> {
         poll_fn(|cx| {
-            poll_kept::<T, L, Q, S, _>(&self.connection, cx, |kept, exporter| {
+            poll_kept(&self.connection, cx, |kept, exporter| {
                 kept.exporter(exporter)
             })
         })
     }
 }
 
-impl<T, L, S, Q> TakeEstablishedLayers for ConnectionHandle<T, L, S>
+impl<S> TakeEstablishedLayers for ConnectionHandle<S>
 where
-    T: Choices,
-    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: ConnectionAccess<T, L>,
+    S: SharedConnection<Composition: ConnectionAccess>,
 {
-    type Layer = EstablishedLayerHandle<T, L, S, LayerSelectionOf<T>>;
+    type Layer = EstablishedLayerHandle<S>;
     type Early<'a>
         = impl Future<
             Output = Result<
-                Option<EstablishedLayerHandle<T, L, S, LayerSelectionOf<T>>>,
-                ConnectionClosedError<CloseCauseOf<T, L>>,
+                Option<EstablishedLayerHandle<S>>,
+                ConnectionClosedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
             >,
         > + 'a
     where
@@ -281,8 +269,8 @@ where
     type Established<'a>
         = impl Future<
             Output = Result<
-                EstablishedLayerHandle<T, L, S, LayerSelectionOf<T>>,
-                ConnectionClosedError<CloseCauseOf<T, L>>,
+                EstablishedLayerHandle<S>,
+                ConnectionClosedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
             >,
         > + 'a
     where
@@ -290,30 +278,32 @@ where
 
     fn early(&self) -> Self::Early<'_> {
         poll_fn(|cx| {
-            self.lend_connection::<HandleStateNeeds<T, L>, ConnectionHandleRemainsOf<T, L>, _>(
-                |loan| {
-                    let early = match loan {
-                        ConnectionLoan::Live(list_pat![state]) => {
-                            let Some(early) = state.take_early() else {
-                                state.keep_waker(cx.waker());
-                                return Poll::Pending;
-                            };
-                            early
-                        }
-                        ConnectionLoan::Ended(ended) => ended
-                            .kept
-                            .early()
-                            .unwrap_or_else(|| Err(ConnectionClosedError::new(ended.reason))),
-                    };
-                    Poll::Ready(early.map(|layer| layer.map(|given| self.layer(given))))
-                },
-            )
+            self.lend_connection_with::<
+                HandleStateNeeds<ChoicesOf<S>, ProtocolOf<S>>,
+                ConnectionHandleRemainsOf<ChoicesOf<S>, ProtocolOf<S>>,
+                _,
+            >(list![SAKUYA_AUTH], SAKUYA_AUTH, |loan| {
+                let early = match loan {
+                    ConnectionLoan::Live(list_pat![state]) => {
+                        let Some(early) = state.take_early() else {
+                            state.keep_waker(cx.waker());
+                            return Poll::Pending;
+                        };
+                        early
+                    }
+                    ConnectionLoan::Ended(ended) => ended
+                        .kept
+                        .early()
+                        .unwrap_or_else(|| Err(ConnectionClosedError::new(ended.reason))),
+                };
+                Poll::Ready(early.map(|layer| layer.map(|given| self.layer(given))))
+            })
         })
     }
 
     fn established(&self) -> Self::Established<'_> {
         poll_fn(|cx| {
-            poll_kept::<T, L, Q, S, _>(&self.connection, cx, |kept, _| {
+            poll_kept(&self.connection, cx, |kept, _| {
                 kept.established()
                     .map(|established| established.map(|given| self.layer(given)))
             })
@@ -321,23 +311,18 @@ where
     }
 }
 
-impl<T, L, S, A, Q> AwaitLayerEnd for EstablishedLayerHandle<T, L, S, A>
+impl<S> AwaitLayerEnd for EstablishedLayerHandle<S>
 where
-    T: Choices,
-    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: ConnectionAccess<T, L>,
+    S: SharedConnection<Composition: ConnectionAccess>,
 {
-    type CloseCause = CloseCauseOf<T, L>;
+    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
     type Ended<'a>
-        = impl Future<Output = LayerEnd<CloseCauseOf<T, L>>> + 'a
+        = impl Future<Output = LayerEnd<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>> + 'a
     where
         Self: 'a;
 
     fn ended(&self) -> Self::Ended<'_> {
         let layer = self.reach();
-        poll_fn(|cx| {
-            poll_kept::<T, L, Q, S, _>(&layer.connection, cx, |kept, _| kept.layer_end(layer.id))
-        })
+        poll_fn(|cx| poll_kept(&layer.connection, cx, |kept, _| kept.layer_end(layer.id)))
     }
 }

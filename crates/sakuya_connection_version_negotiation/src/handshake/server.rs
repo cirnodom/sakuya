@@ -311,7 +311,7 @@ pub async fn vn_server_handshake<W, T, P, VS, Ti, Iu, Ia, Ja, Iv>(
             phases.with_requests(|requests| {
                 requests.push(NodeRequest::new(
                     KeyAddress::here(),
-                    kind::ConnectionRequest::AddEstablished,
+                    sakuya_connection::v1::advancing::add_established_request::<T, P>(),
                 ));
             });
             driver.settle(kind::ConnectionPriority::Normal)

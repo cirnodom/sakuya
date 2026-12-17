@@ -240,25 +240,34 @@ type ClientChoicesCompat = ClientConnectionChoices<
     ContinueOnRetry,
 >;
 
-sakuya_connection::composition!(impl Send for ObservedHost: ServerChoicesV1 => sakuya_v1_test_server);
+struct ServerPureV1Comp;
+struct ServerOnlyV1Comp;
+struct ServerOnlyV2Comp;
+struct ServerCompatComp;
+struct ClientPureV1Comp;
+struct ClientOnlyV1Comp;
+struct ClientOnlyV2Comp;
+struct ClientCompatComp;
+
+sakuya_connection::composition!(impl Send for ServerPureV1Comp: ServerChoicesV1 => sakuya_v1_test_server);
 sakuya_connection::composition!(
-    impl Send for ObservedHost: server ServerChoicesV1,
+    impl Send for ServerOnlyV1Comp: server ServerChoicesV1,
     [vn::Part<OnlyV1>]
 );
-sakuya_connection::composition!(impl Send for ObservedHost: server ServerChoicesV2, [OnlyV2Part]);
+sakuya_connection::composition!(impl Send for ServerOnlyV2Comp: server ServerChoicesV2, [OnlyV2Part]);
 sakuya_connection::composition!(
-    impl Send for ObservedHost: server ServerChoicesCompat,
+    impl Send for ServerCompatComp: server ServerChoicesCompat,
     [CompatibleV1V2Part]
 );
 
-sakuya_connection::composition!(impl Send for ObservedHost: ClientChoicesV1 => sakuya_v1_test_client);
+sakuya_connection::composition!(impl Send for ClientPureV1Comp: ClientChoicesV1 => sakuya_v1_test_client);
 sakuya_connection::composition!(
-    impl Send for ObservedHost: client ClientChoicesV1,
+    impl Send for ClientOnlyV1Comp: client ClientChoicesV1,
     [vn::Part<OnlyV1>]
 );
-sakuya_connection::composition!(impl Send for ObservedHost: client ClientChoicesV2, [OnlyV2Part]);
+sakuya_connection::composition!(impl Send for ClientOnlyV2Comp: client ClientChoicesV2, [OnlyV2Part]);
 sakuya_connection::composition!(
-    impl Send for ObservedHost: client ClientChoicesCompat,
+    impl Send for ClientCompatComp: client ClientChoicesCompat,
     [CompatibleV1V2Part]
 );
 
@@ -268,28 +277,28 @@ type PartsOnlyV2 = List![VersionNegotiationPart<OnlyV2>];
 type PartsCompat = List![VersionNegotiationPart<CompatibleV1V2>];
 
 type ServerPureV1 = AcceptingServer<
-    ObservedHost,
+    ServerPureV1Comp,
     PartsPureV1,
     ServerStarts,
     AeadAddressTokens<AwsLcBackend>,
     TestRetryPolicy,
 >;
 type ServerOnlyV1 = AcceptingServer<
-    ObservedHost,
+    ServerOnlyV1Comp,
     PartsOnlyV1,
     ServerStarts,
     AeadAddressTokens<AwsLcBackend>,
     TestRetryPolicy,
 >;
 type ServerOnlyV2 = AcceptingServer<
-    ObservedHost,
+    ServerOnlyV2Comp,
     PartsOnlyV2,
     ServerStarts,
     AeadAddressTokens<AwsLcBackend>,
     TestRetryPolicy,
 >;
 type ServerCompat = AcceptingServer<
-    ObservedHost,
+    ServerCompatComp,
     PartsCompat,
     ServerStarts,
     AeadAddressTokens<AwsLcBackend>,
@@ -297,28 +306,28 @@ type ServerCompat = AcceptingServer<
 >;
 
 type ClientPureV1 = ConnectingClient<
-    ObservedHost,
+    ClientPureV1Comp,
     PartsPureV1,
     ClientStarts,
     WatchedAddressTokens,
     ContinueOnRetry,
 >;
 type ClientOnlyV1 = ConnectingClient<
-    ObservedHost,
+    ClientOnlyV1Comp,
     PartsOnlyV1,
     ClientStarts,
     WatchedAddressTokens,
     ContinueOnRetry,
 >;
 type ClientOnlyV2 = ConnectingClient<
-    ObservedHost,
+    ClientOnlyV2Comp,
     PartsOnlyV2,
     ClientStarts,
     WatchedAddressTokens,
     ContinueOnRetry,
 >;
 type ClientCompat = ConnectingClient<
-    ObservedHost,
+    ClientCompatComp,
     PartsCompat,
     ClientStarts,
     WatchedAddressTokens,

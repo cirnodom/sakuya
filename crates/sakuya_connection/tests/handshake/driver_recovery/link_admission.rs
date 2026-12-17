@@ -85,7 +85,7 @@ fn the_native_migration_policy_adds_a_candidate_without_switching_the_active_pat
                         decl::LinkClone<TestLink>,
                         decl::LinkFacts,
                     ]>();
-                (link.0.id().clone(), facts.validation)
+                (link.id().clone(), facts.validation)
             })
             .unwrap()
     };

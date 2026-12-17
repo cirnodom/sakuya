@@ -201,8 +201,11 @@ type ClientChoices =
 
 type Parts = List![v1::Part];
 
+struct ServerComposition;
+struct ClientComposition;
+
 type Server = AcceptingServer<
-    Mine,
+    ServerComposition,
     Parts,
     ServerStarts,
     AeadAddressTokens<AwsLcBackend>,
@@ -210,9 +213,10 @@ type Server = AcceptingServer<
 >;
 /// Where the client keeps the address validation tokens servers give it.
 type ClientTokens = BoundedAddressTokenStore<ServerTarget, UdpSynchronization>;
-type Client = ConnectingClient<Mine, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
-sakuya_connection::composition!(impl for Mine: ServerChoices => sakuya_v1_test_server);
-sakuya_connection::composition!(impl for Mine: ClientChoices => sakuya_v1_test_client);
+type Client =
+    ConnectingClient<ClientComposition, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
+sakuya_connection::composition!(impl for ServerComposition: ServerChoices => sakuya_v1_test_server);
+sakuya_connection::composition!(impl for ClientComposition: ClientChoices => sakuya_v1_test_client);
 
 // ---- the handshakes ----
 

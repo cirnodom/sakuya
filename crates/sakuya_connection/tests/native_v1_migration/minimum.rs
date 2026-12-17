@@ -1,5 +1,3 @@
-use std::task::Poll;
-
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use sakuya_connection::{
     role::LinkPathRole,
@@ -136,7 +134,7 @@ fn a_new_link_path_that_cannot_carry_1200_bytes_with_no_fallback_closes_with_no_
     };
     assert!(close_at > minimum_abandon);
     advance_to(close_at);
-    assert_eq!(peer.poll(), Poll::Ready(()));
+    assert!(peer.poll().is_ready());
     let Some(CloseReason::Local(cause)) = retained.closed() else {
         panic!("the connection did not report a local transport close");
     };

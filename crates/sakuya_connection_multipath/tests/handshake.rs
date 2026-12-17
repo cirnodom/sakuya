@@ -19,7 +19,7 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionDriver, NativeComposition},
+    connection_driver::{ConnectionComposition, ConnectionDriver},
     kind::{Connection, LocalAbandon, LogicalPath, PathEntry, Retention, SendSide},
     prelude::*,
     v1::{
@@ -177,7 +177,7 @@ macro_rules! assert_paths {
             );
         }
 
-        let handle = ConnectionHandle::<$choices, Parts, _>::new(Rc::new(RefCell::new($driver)));
+        let handle = ConnectionHandle::new(Rc::new(RefCell::new($driver)));
         let layer = ready(handle.established()).expect("the handshake completed");
         let _ = layer.try_open_bi().expect("the peer grants streams");
     }};
@@ -188,7 +188,7 @@ mod datagram_room;
 #[path = "handshake/early_ids.rs"]
 mod early_ids;
 
-type ServerDriver = <Mine as NativeComposition<ServerChoices, Parts>>::Composition;
+type ServerDriver = Mine;
 
 struct Connected {
     client: ConnectionDriver<client::ClientDriver>,
@@ -293,7 +293,7 @@ fn start_with_offer(
     *sakuya_wire::parts::Lookup::<Option<PreferredAddress>, _>::get_mut(
         &mut transport.common.transport_parameters,
     ) = offer;
-    let server = <Mine as NativeComposition<ServerChoices, Parts>>::connection(
+    let server = <Mine as ConnectionComposition>::connection(
         TestClock,
         list![transport, server_args],
         PathId::ZERO,
@@ -394,7 +394,7 @@ fn zero_length_local_id_suppresses_the_offer_before_the_first_flight() {
     common::reset_links();
     advance_to(ms(0));
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
-    let mut server = <Mine as NativeComposition<ServerChoices, Parts>>::connection(
+    let mut server = <Mine as ConnectionComposition>::connection(
         TestClock,
         list![
             args(

@@ -4,31 +4,27 @@
 #[path = "../common/native_link.rs"]
 mod native_link;
 
-use std::task::{Context, Poll, Waker};
+use std::{cell::RefCell, rc::Rc, task::Poll};
 
 use nitori_driver::{
     driver::ViewField,
     nitori_hetero::{List, list_pat},
 };
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
-    kind::{Connection, Established, LinkPath, LogicalPath},
+    connection_driver::{ConnectionComposition, ConnectionDriver},
+    kind::Connection,
+    prelude::*,
+    shared::SharedConnection,
     v1::{
         advancing::ConnectionExporter,
-        application_handles::connection::ExporterOf,
+        application_handles::connection::{ConnectionAccess, ConnectionHandle, ExporterOf},
         close::CloseReasonRecord,
-        close_request::DatagramAcceptance,
         confirmation::HandshakeConfirmation,
-        driver_declarations::{DriverLinkPathPlannerOf, SendIntentsChanged},
         keys::OneRttKeys,
-        operations::WakeLinkPlanners,
         parameters::PeerTransportParameters,
-        send::SendTypes,
-        send_planning::{PublisherOf, SendStrategyPublisher},
     },
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
-use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
 use sakuya_wire::parts::Lookup;
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_reset_stream_at::ResetStreamAt;
@@ -36,6 +32,43 @@ use sakuya_wire_v1::{role::Role, transport_parameters::TransportParameterSlots};
 
 use super::*;
 use native_link::poll_and_deliver;
+
+struct SharedDriverRef<'a, C: ConnectionComposition>(Rc<RefCell<&'a mut ConnectionDriver<C>>>);
+
+impl<C: ConnectionComposition> Clone for SharedDriverRef<'_, C> {
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+}
+
+impl<C: ConnectionComposition> SharedConnection for SharedDriverRef<'_, C> {
+    type Composition = C;
+
+    fn with<R>(&self, op: impl FnOnce(&mut ConnectionDriver<C>) -> R) -> R {
+        op(&mut self.0.borrow_mut())
+    }
+}
+
+fn layer_for<C>(
+    driver: &mut ConnectionDriver<C>,
+) -> sakuya_connection::v1::application_handles::established_layer::EstablishedLayerHandle<
+    SharedDriverRef<'_, C>,
+>
+where
+    C: ConnectionAccess,
+{
+    let handle = ConnectionHandle::new(SharedDriverRef(Rc::new(RefCell::new(driver))));
+    match fixtures::poll_now(handle.established()) {
+        Poll::Ready(Ok(layer)) => layer,
+        Poll::Pending => match fixtures::poll_now(handle.early()) {
+            Poll::Ready(Ok(Some(layer))) => layer,
+            Poll::Ready(Ok(None)) => panic!("expected an early layer"),
+            Poll::Ready(Err(_)) => panic!("expected an early layer, got closed"),
+            Poll::Pending => panic!("expected an early layer, got pending"),
+        },
+        Poll::Ready(Err(_)) => panic!("expected an established layer, got closed"),
+    }
+}
 
 type ClientRoot = Connection<ClientChoices, ClientParts>;
 type ServerRoot = Connection<ServerChoices, ServerParts>;
@@ -62,82 +95,45 @@ macro_rules! endpoint {
         fn $check(&mut self) {
             type Slots = TransportParameterSlots<$parts>;
             self.$driver
-                .operate(&sakuya_connection::kind::Open::<$choices, $parts>::at(), |view| {
-                    let parameters = ViewField::<PeerTransportParameters<Slots>>::into_field(view);
-                    let slots = parameters.known().expect("the peer's parameters are known");
-                    let maximum = MaxDatagramFrameSize::new(VarInt::from(
-                        datagram::RECOMMENDED_MAX_DATAGRAM_FRAME_SIZE,
-                    ));
-                    assert_eq!(
-                        *Lookup::<Option<MaxDatagramFrameSize>, _>::get(slots),
-                        Some(maximum)
-                    );
-                    assert_eq!(
-                        *Lookup::<Option<ResetStreamAt>, _>::get(slots),
-                        Some(ResetStreamAt)
-                    );
-                })
+                .operate(
+                    &sakuya_connection::kind::Open::<$choices, $parts>::at(),
+                    |view| {
+                        let parameters =
+                            ViewField::<PeerTransportParameters<Slots>>::into_field(view);
+                        let slots = parameters.known().expect("the peer's parameters are known");
+                        let maximum = MaxDatagramFrameSize::new(VarInt::from(
+                            datagram::RECOMMENDED_MAX_DATAGRAM_FRAME_SIZE,
+                        ));
+                        assert_eq!(
+                            *Lookup::<Option<MaxDatagramFrameSize>, _>::get(slots),
+                            Some(maximum)
+                        );
+                        assert_eq!(
+                            *Lookup::<Option<ResetStreamAt>, _>::get(slots),
+                            Some(ResetStreamAt)
+                        );
+                    },
+                )
                 .unwrap()
                 .expect("the connection is open");
         }
 
         pub(super) fn $send(&mut self, payload: &'static [u8]) {
-            type Publisher = SendStrategyPublisher<PublisherOf<$choices, $parts>>;
-            type Queues = datagram::driver::DriverDatagramQueuesOf<$choices, $parts>;
+            use datagram::application::Datagrams as _;
 
-            let layer = Established::<$choices, $parts>::at();
-            self.$driver
-                .operate(&layer, |view| {
-                    let list_pat![queues, publisher] =
-                        view.into_fields::<List![Queues, Publisher]>();
-                    datagram::DatagramQueues::<
-                        v1::CloseCauseOf<$choices, $parts>,
-                        SendTypes<$choices, $parts>,
-                    >::send_held::<_, _>(
-                        &mut queues.0,
-                        publisher.publisher_mut(),
-                        Bytes::from_static(payload),
-                        &Default::default(),
-                        &AnyActiveLinkPath,
-                    )
-                    .expect("the peer accepts DATAGRAM");
-                    assert!(publisher.take_changed().is_some(), "DATAGRAM changed the send plan");
-                })
-                .unwrap()
-                .expect("the established layer exists");
-
-            let link = LogicalPath::<$choices, $parts>::below(
-                SoleLogicalPath,
-                KeyAddress::child::<LinkPath<$choices, $parts>, _>(self.$link.clone()),
-            );
-            self.$driver
-                .operate(&link, |view| {
-                    let planner =
-                        ViewField::<DriverLinkPathPlannerOf<$choices, $parts>>::into_field(view);
-                    WakeLinkPlanners::<$choices, $parts, SendIntentsChanged, DatagramAcceptance>::wake(
-                        std::iter::once(planner),
-                    );
-                })
-                .unwrap()
-                .expect("the sending link path exists");
+            let layer = layer_for(&mut self.$driver);
+            layer
+                .datagram_writer()
+                .send(Bytes::from_static(payload))
+                .expect("the peer accepts DATAGRAM")
+                .release();
         }
 
         pub(super) fn $receive(&mut self) -> Option<$received> {
-            type Queues = datagram::driver::DriverDatagramQueuesOf<$choices, $parts>;
-            let layer = Established::<$choices, $parts>::at();
-            let received = self
-                .$driver
-                .operate(&layer, |view| {
-                    let queues = ViewField::<Queues>::into_field(view);
-                    let mut cx = Context::from_waker(Waker::noop());
-                    datagram::DatagramQueues::<
-                        v1::CloseCauseOf<$choices, $parts>,
-                        SendTypes<$choices, $parts>,
-                    >::poll_receive(&mut queues.0, &mut cx)
-                })
-                .unwrap()
-                .expect("the established layer exists");
-            match received {
+            use datagram::application::Datagrams as _;
+
+            let layer = layer_for(&mut self.$driver);
+            match fixtures::poll_now(layer.recv_datagram()) {
                 Poll::Ready(datagram) => Some(datagram.expect("DATAGRAM queues are open")),
                 Poll::Pending => None,
             }

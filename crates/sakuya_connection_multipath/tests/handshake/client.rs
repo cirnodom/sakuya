@@ -16,7 +16,7 @@ use sakuya_connection::v1::path_availability::{
 };
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionDriver, NativeComposition},
+    connection_driver::{ConnectionComposition, ConnectionDriver},
     v1::{
         self, advancing::HandshakeStart, amplification::AddressValidation,
         first_flight::FirstFlight, handshake_done::ClientOnlyStart, retry::ContinueOnRetry,
@@ -33,7 +33,6 @@ use sakuya_wire_multipath::path_id::PathId;
 use sakuya_wire_v1::transport_error::TransportErrorCode;
 
 use crate::{
-    Parts,
     common::{self, TestClock, TestLink, TestLinkId, TestReceiver},
     fixtures::{
         CLIENT_CID, ClientEngine, Routing, TlsSynchronization, args, client_capacities,
@@ -61,7 +60,7 @@ impl MultipathChoices for ClientChoices {
 pub(super) struct Mine;
 sakuya_connection::composition!(impl for Mine: client ClientChoices, [v1::Part, multipath::Part]);
 
-pub(super) type ClientDriver = <Mine as NativeComposition<ClientChoices, Parts>>::Composition;
+pub(super) type ClientDriver = Mine;
 
 /// What the client's policy answers when it loses its last usable path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,7 +244,7 @@ pub(super) fn start(
     receiver: TestReceiver,
     routing: &Routing,
 ) -> ConnectionDriver<ClientDriver> {
-    <Mine as NativeComposition<ClientChoices, Parts>>::connection(
+    <Mine as ConnectionComposition>::connection(
         TestClock,
         list![
             args(

@@ -83,7 +83,7 @@ macro_rules! assert_negotiated_idle_timeout {
         if !$floor_applies {
             common::take_sent();
             advance_to(earliest_deadline);
-            assert_eq!($outer.poll($driver), Poll::Ready(()));
+            assert!($outer.poll($driver).is_ready());
             assert!(matches!(retained.closed(), Some(CloseReason::IdleTimeout)));
             assert!(events::recorded($role).contains(&events::Recorded::Closed {
                 initiator: EventInitiator::Local,
@@ -295,7 +295,7 @@ fn a_later_deadline_leaves_the_timer_early_and_the_connection_ends_at_the_new_de
             assert!(retained.closed().is_none());
             common::take_sent();
             advance_to(new_deadline);
-            assert_eq!(so.poll(server), Poll::Ready(()));
+            assert!(so.poll(server).is_ready());
             assert!(matches!(retained.closed(), Some(CloseReason::IdleTimeout)));
             assert!(
                 events::recorded(Role::Server).contains(&events::Recorded::Closed {
@@ -385,7 +385,7 @@ fn an_ack_eliciting_send_before_the_restart_rearms_the_timer_at_once() {
             assert!(outer.poll(server).is_pending());
             assert!(retained.closed().is_none());
             advance_to(earlier_deadline);
-            assert_eq!(outer.poll(server), Poll::Ready(()));
+            assert!(outer.poll(server).is_ready());
             assert!(matches!(retained.closed(), Some(CloseReason::IdleTimeout)));
         },
     );

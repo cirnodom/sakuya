@@ -191,7 +191,7 @@ macro_rules! native_stream_set {
                     let root = KeyAddress::<Root, Root>::here();
                     self.driver
                         .operate(&root, |RootView { requests, .. }| {
-                            requests.push(NodeRequest::new(root.clone(), ConnectionRequest::AddEstablished));
+                            requests.push(NodeRequest::new(root.clone(), ConnectionRequest::test_add_established()));
                         })
                         .unwrap()
                         .unwrap();

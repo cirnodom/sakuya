@@ -476,11 +476,40 @@ server_choices!(EndChoices, RecordingEndStrategy<I>);
 mod custom_driver {
     use super::unfulfilled_probe::{Part as ProbePart, driver_declarations::*};
     use super::{EndChoices, TestClock, TestLinkId};
-    use sakuya_connection::v1::{self, driver_declarations::*};
+    use nitori_driver::nitori_hetero::list::Append as _;
+    use sakuya_connection::{
+        clock::ConnectionChoices,
+        connection_driver::{ConnectionComposition, ConnectionDriver},
+        start::{ConnectionArgsOf, PartStarts},
+        v1::{self, driver_declarations::*},
+    };
 
     pub type Protocol = sakuya_wire::parts::List![v1::Part, ProbePart];
     pub type Choices = EndChoices;
     pub struct Q;
+
+    impl ConnectionComposition for Q {
+        type Choices = Choices;
+        type Protocol = Protocol;
+        type Driver = Self;
+
+        fn connection(
+            clock: <Choices as ConnectionChoices>::Clock,
+            connection: ConnectionArgsOf<Choices, Protocol>,
+            path: sakuya_connection::share::PathKey<Protocol>,
+            link: <Choices as ConnectionChoices>::Link,
+        ) -> ConnectionDriver<Self> {
+            let (starts, args) =
+                <Protocol as PartStarts<Choices, Protocol>>::split_inputs(connection);
+            ConnectionDriver::<Self>::new(clock, starts, args.append(()), path, link)
+        }
+
+        fn drop_driver(
+            driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Self::Driver>>,
+        ) {
+            drop(core::mem::ManuallyDrop::into_inner(driver));
+        }
+    }
 
     sakuya_connection::__v1_native_calls! {
         for [Q, Choices, Protocol, TestClock, TestLinkId];
@@ -552,7 +581,11 @@ impl EndServer {
         }
     }
 
-    fn poll(&mut self, at: Duration) -> Poll<()> {
+    fn poll(
+        &mut self,
+        at: Duration,
+    ) -> Poll<sakuya_stream_v1::connection::CloseReason<v1::CloseCauseOf<EndChoices, EndParts>>>
+    {
         advance_to(at);
         self.outer.poll(&mut self.driver)
     }
@@ -705,11 +738,40 @@ server_choices!(RankedChoices, RankedSendStrategy<I>);
 )]
 mod ranked_driver {
     use super::{RankedChoices, TestClock, TestLinkId};
-    use sakuya_connection::v1::{self, driver_declarations::*};
+    use nitori_driver::nitori_hetero::list::Append as _;
+    use sakuya_connection::{
+        clock::ConnectionChoices,
+        connection_driver::{ConnectionComposition, ConnectionDriver},
+        start::{ConnectionArgsOf, PartStarts},
+        v1::{self, driver_declarations::*},
+    };
 
     pub type Protocol = sakuya_wire::parts::List![v1::Part];
     pub type Choices = RankedChoices;
     pub struct Q;
+
+    impl ConnectionComposition for Q {
+        type Choices = Choices;
+        type Protocol = Protocol;
+        type Driver = Self;
+
+        fn connection(
+            clock: <Choices as ConnectionChoices>::Clock,
+            connection: ConnectionArgsOf<Choices, Protocol>,
+            path: sakuya_connection::share::PathKey<Protocol>,
+            link: <Choices as ConnectionChoices>::Link,
+        ) -> ConnectionDriver<Self> {
+            let (starts, args) =
+                <Protocol as PartStarts<Choices, Protocol>>::split_inputs(connection);
+            ConnectionDriver::<Self>::new(clock, starts, args.append(()), path, link)
+        }
+
+        fn drop_driver(
+            driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Self::Driver>>,
+        ) {
+            drop(core::mem::ManuallyDrop::into_inner(driver));
+        }
+    }
 
     sakuya_connection::__v1_native_calls! {
         for [Q, Choices, Protocol, TestClock, TestLinkId];

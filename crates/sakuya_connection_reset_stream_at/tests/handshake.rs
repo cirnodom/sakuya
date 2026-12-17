@@ -37,7 +37,7 @@ use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionDriver, NativeComposition},
+    connection_driver::{ConnectionComposition, ConnectionDriver},
     kind::{Connection, ConnectionPriority, LinkPath, LogicalPath, Recovery},
     prelude::*,
     share::SoleLogicalPath,
@@ -47,8 +47,7 @@ use sakuya_connection::{
         advancing::HandshakeStart,
         amplification::AddressValidation,
         application_handles::{
-            connection::{ConnectionHandle, LayerSelectionOf},
-            established_layer::EstablishedLayerHandle,
+            connection::ConnectionHandle, established_layer::EstablishedLayerHandle,
         },
         close::{CloseReasonRecord, LocalCloseCause},
         first_flight::FirstFlight,
@@ -86,15 +85,14 @@ impl ResetStreamAtChoices for ServerChoices {}
 
 struct Mine;
 sakuya_connection::composition!(impl for Mine: server ServerChoices, [v1::Part, reset_stream_at::Part]);
-type ServerDriver = <Mine as NativeComposition<ServerChoices, Parts>>::Composition;
+type ServerDriver = Mine;
 type ServerRoot = Connection<ServerChoices, Parts>;
 type ClientRoot = Connection<ClientChoices, Parts>;
 type ClientShared = Rc<RefCell<ConnectionDriver<ClientDriver>>>;
 type ServerShared = Rc<RefCell<ConnectionDriver<ServerDriver>>>;
-type ClientHandle = ConnectionHandle<ClientChoices, Parts, ClientShared>;
-type ServerHandle = ConnectionHandle<ServerChoices, Parts, ServerShared>;
-type ServerLayer =
-    EstablishedLayerHandle<ServerChoices, Parts, ServerShared, LayerSelectionOf<ServerChoices>>;
+type ClientHandle = ConnectionHandle<ClientShared>;
+type ServerHandle = ConnectionHandle<ServerShared>;
+type ServerLayer = EstablishedLayerHandle<ServerShared>;
 
 fn server_args(
     clock: &Arc<ManualClock<TlsSynchronization>>,
@@ -206,7 +204,7 @@ fn constructs_server_before_receiving_a_first_flight() {
         receiver,
         &routing,
     );
-    let mut server = <Mine as NativeComposition<ServerChoices, Parts>>::connection(
+    let mut server = <Mine as ConnectionComposition>::connection(
         TestClock,
         list![args, extension_args(true)],
         SoleLogicalPath,
@@ -252,10 +250,7 @@ fn run_announcing(
     assert!(!first_flight.is_empty(), "the client sent its first flight");
 
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    let server = Rc::new(RefCell::new(<Mine as NativeComposition<
-        ServerChoices,
-        Parts,
-    >>::connection(
+    let server = Rc::new(RefCell::new(<Mine as ConnectionComposition>::connection(
         TestClock,
         list![
             server_args(
@@ -437,8 +432,7 @@ mod locked_client {
 
     pub(super) struct LockedMine;
     sakuya_connection::composition!(impl for LockedMine: client LockedClientChoices, [v1::Part, reset_stream_at::Part]);
-    pub(super) type LockedClientDriver =
-        <LockedMine as NativeComposition<LockedClientChoices, Parts>>::Composition;
+    pub(super) type LockedClientDriver = LockedMine;
 
     pub(super) fn start(
         announces: bool,
@@ -447,7 +441,7 @@ mod locked_client {
         receiver: TestReceiver,
         routing: &Routing,
     ) -> ConnectionDriver<LockedClientDriver> {
-        <LockedMine as NativeComposition<LockedClientChoices, Parts>>::connection(
+        <LockedMine as ConnectionComposition>::connection(
             TestClock,
             list![
                 args(
@@ -496,10 +490,7 @@ fn detached_and_shared_writers_agree_on_layer_ended_after_normal_close() {
         .collect();
 
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    let server = Rc::new(RefCell::new(<Mine as NativeComposition<
-        ServerChoices,
-        Parts,
-    >>::connection(
+    let server = Rc::new(RefCell::new(<Mine as ConnectionComposition>::connection(
         TestClock,
         list![
             server_args(
@@ -513,11 +504,7 @@ fn detached_and_shared_writers_agree_on_layer_ended_after_normal_close() {
         SoleLogicalPath,
         TestLink(server_link.clone()),
     )));
-    let client_handle = ConnectionHandle::<
-        locked_client::LockedClientChoices,
-        Parts,
-        Rc<RefCell<ConnectionDriver<locked_client::LockedClientDriver>>>,
-    >::new(Rc::clone(&client));
+    let client_handle = ConnectionHandle::new(Rc::clone(&client));
     let server_outer = Outer::new();
 
     let mut writers = None;

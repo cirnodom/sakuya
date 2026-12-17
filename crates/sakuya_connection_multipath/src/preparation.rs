@@ -63,6 +63,10 @@ pub enum PathTable<F> {
     },
 }
 
+impl<F> nitori_driver::driver::ExternalAuthority for PathTable<F> {
+    type Authority = crate::MultipathAuth;
+}
+
 mod number {
     #[derive(nitori_driver::id::Numbered)]
     pub struct PathTable;

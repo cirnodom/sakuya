@@ -21,7 +21,7 @@ use nitori_driver::{
 };
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionDriver, NativeComposition},
+    connection_driver::{ConnectionComposition, ConnectionDriver},
     kind,
     part::PartPosition,
     prelude::*,
@@ -75,20 +75,21 @@ choices!(
 impl DatagramChoices for ClientChoices {}
 impl DatagramChoices for ServerChoices {}
 
-struct Host;
+struct ClientHost;
+struct ServerHost;
 
 type ClientParts = List![v1::Part, datagram::Part, empty::Part, custom_ext::Part];
 type ServerParts = List![v1::Part, custom_ext::Part, datagram::Part];
 
 sakuya_connection::composition!(
-    impl for Host: client ClientChoices, [v1::Part, datagram::Part, empty::Part, custom_ext::Part]
+    impl for ClientHost: client ClientChoices, [v1::Part, datagram::Part, empty::Part, custom_ext::Part]
 );
 sakuya_connection::composition!(
-    impl for Host: server ServerChoices, [v1::Part, custom_ext::Part, datagram::Part]
+    impl for ServerHost: server ServerChoices, [v1::Part, custom_ext::Part, datagram::Part]
 );
 
-type ClientComp = <Host as NativeComposition<ClientChoices, ClientParts>>::Composition;
-type ServerComp = <Host as NativeComposition<ServerChoices, ServerParts>>::Composition;
+type ClientComp = ClientHost;
+type ServerComp = ServerHost;
 type ClientRoot = kind::Connection<ClientChoices, ClientParts>;
 type ServerRoot = kind::Connection<ServerChoices, ServerParts>;
 type ClientSlot = (
@@ -105,7 +106,7 @@ fn new_client(
     datagram: DatagramConnectionArgs<OwnedDatagramQueuesConfig>,
     link: TestLink,
 ) -> ConnectionDriver<ClientComp> {
-    <Host as NativeComposition<ClientChoices, ClientParts>>::connection(
+    <ClientHost as ConnectionComposition>::connection(
         TestClock,
         list![v1, datagram, (), ()],
         SoleLogicalPath,
@@ -149,7 +150,7 @@ fn new_server(
     datagram: DatagramConnectionArgs<OwnedDatagramQueuesConfig>,
     link: TestLink,
 ) -> ConnectionDriver<ServerComp> {
-    <Host as NativeComposition<ServerChoices, ServerParts>>::connection(
+    <ServerHost as ConnectionComposition>::connection(
         TestClock,
         list![v1, (), datagram],
         SoleLogicalPath,

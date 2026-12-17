@@ -115,10 +115,10 @@ impl<T: ConnectionChoices, P: LogicalPathKeys + PartStarts<T, P> + 'static>
 {
     /// Build this path exactly once.
     pub fn request(self, key: PathKey<P>) -> <Connection<T, P> as NodeKind>::Request {
-        ConnectionRequest::Start(StartRequest(Box::new(StartAction::Path {
-            key,
-            initial: self,
-        })))
+        ConnectionRequest::Start(
+            StartRequest(Box::new(StartAction::Path { key, initial: self })),
+            super::CORE_REQUEST_SEAL,
+        )
     }
 }
 
@@ -130,12 +130,15 @@ impl<T: ConnectionChoices, P: LogicalPathKeys + PartStarts<T, P> + 'static> Init
         link: LinkIdOf<T>,
         start: LinkPathStart<T::Link, InstantOf<T>>,
     ) -> <Connection<T, P> as NodeKind>::Request {
-        ConnectionRequest::Start(StartRequest(Box::new(StartAction::Link {
-            path,
-            link,
-            start,
-            initial: self,
-        })))
+        ConnectionRequest::Start(
+            StartRequest(Box::new(StartAction::Link {
+                path,
+                link,
+                start,
+                initial: self,
+            })),
+            super::CORE_REQUEST_SEAL,
+        )
     }
 }
 
@@ -214,7 +217,10 @@ where
 {
     NodeRequest::new(
         KeyAddress::here(),
-        ConnectionRequest::Start(StartRequest(Box::new(StartAction::Open(open)))),
+        ConnectionRequest::Start(
+            StartRequest(Box::new(StartAction::Open(open))),
+            super::CORE_REQUEST_SEAL,
+        ),
     )
 }
 

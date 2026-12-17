@@ -15,7 +15,7 @@ use nitori_crypto::{Random as _, RandomError};
 use sakuya_connection::connection_id::local::ConnectionIdGenerationError;
 use sakuya_connection::v1::application_handles::connection::ConnectionHandleRemainsOf;
 use sakuya_connection::{
-    connection_driver::{BasePartRetained, ConnectionDriver, NativeComposition},
+    connection_driver::{BasePartRetained, ConnectionDriver},
     error::ConnectionErrorsOf,
     start::PartStarts,
     v1::{
@@ -155,27 +155,16 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
     /// be generated. A closed endpoint, a timer granularity finer than its
     /// clock, or failure to draw the initial destination ID returns the
     /// outgoing connection with nothing registered.
-    #[expect(
-        clippy::type_complexity,
-        reason = "the endpoint returns the concrete driver of the role's composition"
-    )]
-    pub fn start(
-        mut self,
-    ) -> Result<
-        ConnectionDriver<
-            <C::Composition as NativeComposition<C::Choices, ConnectionPartsOf<C::Parts>>>::Composition,
-        >,
-        StartOutgoingError<Self>,
-    >
+    pub fn start(mut self) -> Result<ConnectionDriver<C::Composition>, StartOutgoingError<Self>>
     where
         ConnectionPartsOf<C::Parts>: ConnectionErrorsOf
-        + PartStarts<C::Choices, ConnectionPartsOf<C::Parts>>
-        + BasePartRetained<
-            C::Choices,
-            ConnectionPartsOf<C::Parts>,
-            Remains = ConnectionHandleRemainsOf<C::Choices, ConnectionPartsOf<C::Parts>>,
-        >,
-{
+            + PartStarts<C::Choices, ConnectionPartsOf<C::Parts>>
+            + BasePartRetained<
+                C::Choices,
+                ConnectionPartsOf<C::Parts>,
+                Remains = ConnectionHandleRemainsOf<C::Choices, ConnectionPartsOf<C::Parts>>,
+            >,
+    {
         if self.domain.is_closed() {
             return Err(StartOutgoingError::EndpointClosed {
                 half: self,

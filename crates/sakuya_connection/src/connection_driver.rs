@@ -16,7 +16,6 @@
 mod host;
 mod kept;
 
-pub use host::NativeComposition;
 #[doc(hidden)]
 pub use kept::{
     BasePartRetained, FindPartRetained, PartKeeps, PartsKeep, PartsRetain, PartsRetainedOf,
@@ -32,27 +31,32 @@ use core::{
 use nitori_driver::{
     call::{ClockOf, Composition, PartsOf, RootOf},
     component::ArgsOf,
-    driver::{Driver, Lend, Lent, OperateError, OperationSet, OperationView},
+    driver::{
+        AuthorizedNeed, Driver, Lend, Lent, OperateError, OperationSet, OperationView, PublicNeed,
+    },
     need::Need,
     structure::{KeyAddress, KindFor, NodeKind},
 };
+use sakuya_stream_v1::connection::CloseReason;
 
 use crate::{
+    clock::ConnectionChoices,
     error::ConnectionErrorsOf,
     kind::{self, ConnectionPriority, StartInitialPath, start_connection},
     share::{LogicalPathKeys, PathKey},
-    shared::DrivenFromOutside,
-    start::PartStarts,
-    v1::{self, application_handles::connection::ConnectionHandleRemainsOf},
+    start::{ConnectionArgsOf, PartStarts},
+    v1::{
+        self, CloseCauseOf,
+        application_handles::connection::{ConnectionHandleRemains, ConnectionHandleRemainsOf},
+    },
 };
 
 /// A composition whose root is a connection of version 1
-/// (`ConnectionComposition`): the choices and the list of protocol parts
-/// of its root, and the connection's priorities. The first of the parts,
-/// the connection's base part, keeps the connection handle's records
-/// outside the tree.
-#[doc(hidden)]
-pub trait ConnectionComposition: Composition {
+/// (`ConnectionComposition`): the choices, the list of protocol parts,
+/// the driver composition of its root, and the connection constructor.
+/// The first of the parts, the connection's base part, keeps the
+/// connection handle's records outside the tree.
+pub trait ConnectionComposition: Sized + 'static {
     /// The choices of the connection.
     type Choices: v1::Choices;
     /// The connection's list of protocol parts.
@@ -64,28 +68,38 @@ pub trait ConnectionComposition: Composition {
             Remains = ConnectionHandleRemainsOf<Self::Choices, Self::Protocol>,
         > + ConnectionErrorsOf
         + 'static;
+    /// The driver composition that runs this connection's tree.
+    type Driver: Composition<
+            Root = kind::Connection<Self::Choices, Self::Protocol>,
+            Priority = ConnectionPriority,
+        > + Lend<
+            kind::Connection<Self::Choices, Self::Protocol>,
+            StartInitialPath<Self::Choices, Self::Protocol>,
+        >;
+
+    /// The driver of a new connection: its parts made from `connection`,
+    /// read on `clock`, with the logical path `path` and its active link
+    /// path over `link` asked for before the first poll.
+    fn connection(
+        clock: <Self::Choices as ConnectionChoices>::Clock,
+        connection: ConnectionArgsOf<Self::Choices, Self::Protocol>,
+        path: PathKey<Self::Protocol>,
+        link: <Self::Choices as ConnectionChoices>::Link,
+    ) -> ConnectionDriver<Self>;
+
+    /// Drops the live driver tree without forcing generic callers to re-prove
+    /// `KindFor` on the normalized root kind.
+    #[doc(hidden)]
+    fn drop_driver(driver: core::mem::ManuallyDrop<Driver<Self::Driver>>);
 }
 
-impl<Q, T, P> ConnectionComposition for Q
-where
-    Q: Composition<Root = kind::Connection<T, P>, Priority = ConnectionPriority>,
-    T: v1::Choices,
-    P: LogicalPathKeys
-        + PartStarts<T, P>
-        + BasePartRetained<T, P, Remains = ConnectionHandleRemainsOf<T, P>>
-        + ConnectionErrorsOf
-        + 'static,
-{
-    type Choices = T;
-    type Protocol = P;
-}
-
-/// Where the composition `Q` lends the requests that start the first path.
+/// Where the driver composition `Q` lends the requests that start the first path.
 type StartPosition<Q, T, P> = <Q as Lend<kind::Connection<T, P>, StartInitialPath<T, P>>>::Position;
 
 /// The connection's driver (`ConnectionDriver`): a future that runs the
-/// composition `Q`'s tree until its root ends, and lends the tree's nodes
-/// to operations from outside it, such as the application's handles.
+/// composition `C`'s tree until its root ends, returning the
+/// [`CloseReason`], and lends the tree's nodes to operations from outside
+/// it, such as the application's handles.
 ///
 /// The application's close request
 /// ([`ApplicationCloseRequest`](crate::v1::close_request::ApplicationCloseRequest))
@@ -100,34 +114,38 @@ type StartPosition<Q, T, P> = <Q as Lend<kind::Connection<T, P>, StartInitialPat
 /// had one. The handles read it through the connection's entry
 /// ([`ConnectionHandle::lend_connection`](crate::v1::application_handles::connection::ConnectionHandle::lend_connection)),
 /// found by its type.
-pub struct ConnectionDriver<Q: ConnectionComposition> {
+pub struct ConnectionDriver<C: ConnectionComposition> {
     /// The driver, until the future that drives the connection is dropped,
-    /// or an entry after a panic drops it.
-    tree: Tree<Q>,
+    /// finishes, or an entry after a panic drops it.
+    tree: Tree<C>,
     /// What the protocol parts keep outside the tree, one cell per part in
     /// protocol order, taken as the driver was made.
-    outside: PartsRetainedOf<Q::Choices, Q::Protocol>,
+    outside: PartsRetainedOf<C::Choices, C::Protocol>,
     /// The waker of the last poll, woken after a panic in an operation.
     outer: Option<Waker>,
+    /// Whether `Future::poll` has already returned `Poll::Ready`.
+    completed: bool,
 }
 
-impl<Q, T, P> ConnectionDriver<Q>
+impl<C, T, P> ConnectionDriver<C>
 where
-    Q: Composition<Root = kind::Connection<T, P>, Priority = ConnectionPriority>
-        + ConnectionComposition<Choices = T, Protocol = P>
-        + Lend<kind::Connection<T, P>, StartInitialPath<T, P>>,
-    kind::Connection<T, P>: KindFor<PartsOf<Q>>,
+    C: ConnectionComposition<Choices = T, Protocol = P>,
+    kind::Connection<T, P>: KindFor<PartsOf<C::Driver>>,
     T: v1::Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + PartsRetain<T, P, Q> + ConnectionErrorsOf + 'static,
+    P: LogicalPathKeys
+        + PartStarts<T, P>
+        + PartsRetain<T, P, C::Driver>
+        + ConnectionErrorsOf
+        + 'static,
 {
     /// The driver of a new connection: its root built from `start` and
     /// the parts' arguments `args`, read on `clock`, with the logical path
     /// `path` and its active link path over `link` asked for before the
     /// first poll.
     pub fn new(
-        clock: ClockOf<Q>,
+        clock: ClockOf<C::Driver>,
         start: P::Starts,
-        args: ArgsOf<PartsOf<Q>>,
+        args: ArgsOf<PartsOf<C::Driver>>,
         path: PathKey<P>,
         link: T::Link,
     ) -> Self {
@@ -136,7 +154,7 @@ where
         let root = KeyAddress::here();
         let outside = P::retain(&mut driver);
         let started = driver.lend::<_, StartInitialPath<T, P>, _>(&root, |requests| {
-            start_connection::<T, P, StartPosition<Q, T, P>>(
+            start_connection::<T, P, StartPosition<C::Driver, T, P>>(
                 requests,
                 starts.open,
                 starts.initial,
@@ -150,18 +168,35 @@ where
             "the root is there until the first poll"
         );
         Self {
-            tree: Tree::Running(driver),
+            tree: Tree::Running(core::mem::ManuallyDrop::new(driver)),
             outside,
             outer: None,
+            completed: false,
         }
     }
 }
 
-impl<Q: ConnectionComposition> ConnectionDriver<Q> {
+impl<C: ConnectionComposition> ConnectionDriver<C> {
     /// What the protocol parts keep outside the tree, one cell per part in
     /// protocol order: read by the connection's entries only.
-    pub(crate) fn outside(&self) -> &PartsRetainedOf<Q::Choices, Q::Protocol> {
+    pub(crate) fn outside(&self) -> &PartsRetainedOf<C::Choices, C::Protocol> {
         &self.outside
+    }
+
+    /// Reads the close reason retained by the base part once the tree ended.
+    pub(crate) fn close_reason_once_ended(
+        &self,
+    ) -> CloseReason<CloseCauseOf<C::Choices, C::Protocol>> {
+        let base = <C::Protocol as BasePartRetained<C::Choices, C::Protocol>>::base(&self.outside);
+        base.lend(|kept| ConnectionHandleRemains::reason_once_ended(kept.as_deref()))
+    }
+
+    /// Drops the live tree if it has not already ended or been dropped.
+    pub(crate) fn abandon(&mut self) {
+        self.outer = None;
+        if matches!(self.tree, Tree::Running(_)) {
+            self.tree.drop_running(OperateError::Ended);
+        }
     }
 
     /// Run `op` on the driver, and wake the future that drives the
@@ -172,10 +207,10 @@ impl<Q: ConnectionComposition> ConnectionDriver<Q> {
     /// until that future is dropped.
     fn enter<R>(
         &mut self,
-        op: impl FnOnce(&mut Driver<Q>) -> Result<R, OperateError>,
+        op: impl FnOnce(&mut Driver<C::Driver>) -> Result<R, OperateError>,
     ) -> Result<R, OperateError> {
         let driver = match &mut self.tree {
-            Tree::Running(driver) => driver,
+            Tree::Running(driver) => &mut **driver,
             Tree::Dropped(after) => return Err(*after),
         };
         let notice = UnwindNotice(self.outer.as_ref());
@@ -184,7 +219,7 @@ impl<Q: ConnectionComposition> ConnectionDriver<Q> {
         if let Err(OperateError::Panicked) = out {
             // No longer unwinding: the panic was an earlier entry's. Later
             // entries still report it, until the driving future is dropped.
-            self.tree = Tree::Dropped(OperateError::Panicked);
+            self.tree.drop_running(OperateError::Panicked);
         }
         out
     }
@@ -194,11 +229,11 @@ impl<Q: ConnectionComposition> ConnectionDriver<Q> {
     /// that drives the connection is woken and ends at its next poll.
     pub fn operate<K: NodeKind, O>(
         &mut self,
-        at: &KeyAddress<RootOf<Q>, K>,
-        f: impl for<'a> FnOnce(<Q as OperationView<K>>::View<'a>) -> O,
+        at: &KeyAddress<RootOf<C::Driver>, K>,
+        f: impl for<'a> FnOnce(<C::Driver as OperationView<K>>::View<'a>) -> O,
     ) -> Result<Option<O>, OperateError>
     where
-        Q: OperationView<K>,
+        C::Driver: OperationView<K>,
     {
         self.enter(|driver| driver.operate(at, f))
     }
@@ -207,13 +242,39 @@ impl<Q: ConnectionComposition> ConnectionDriver<Q> {
     /// in `f` stops the driver as in [`operate`](Self::operate).
     pub fn lend<K: NodeKind, N: Need, R>(
         &mut self,
-        at: &KeyAddress<RootOf<Q>, K>,
-        f: impl for<'a> FnOnce(Lent<'a, Q, K, N>) -> R,
+        at: &KeyAddress<RootOf<C::Driver>, K>,
+        f: impl for<'a> FnOnce(Lent<'a, C::Driver, K, N>) -> R,
     ) -> Result<Option<R>, OperateError>
     where
-        Q: Lend<K, N>,
+        C::Driver: Lend<K, N>,
     {
         self.enter(|driver| driver.lend::<K, N, R>(at, f))
+    }
+
+    /// Borrow the public needs `N` at `at` for `f`; see [`Driver::lend_public`].
+    pub(crate) fn lend_public<K: NodeKind, N: PublicNeed, R>(
+        &mut self,
+        at: &KeyAddress<RootOf<C::Driver>, K>,
+        f: impl for<'a> FnOnce(Lent<'a, C::Driver, K, N>) -> R,
+    ) -> Result<Option<R>, OperateError>
+    where
+        C::Driver: Lend<K, N>,
+    {
+        self.enter(|driver| driver.lend_public::<K, N, R>(at, f))
+    }
+
+    /// Borrow the authorized needs `N` at `at` for `f`; see
+    /// [`Driver::lend_authorized`].
+    pub(crate) fn lend_authorized<K: NodeKind, N: AuthorizedNeed, R>(
+        &mut self,
+        at: &KeyAddress<RootOf<C::Driver>, K>,
+        proof: N::Proof,
+        f: impl for<'a> FnOnce(Lent<'a, C::Driver, K, N>) -> R,
+    ) -> Result<Option<R>, OperateError>
+    where
+        C::Driver: Lend<K, N>,
+    {
+        self.enter(|driver| driver.lend_authorized::<K, N, R>(at, proof, f))
     }
 
     /// Run `f` on the composition's named operations; see
@@ -221,66 +282,82 @@ impl<Q: ConnectionComposition> ConnectionDriver<Q> {
     /// the driver as in [`operate`](Self::operate).
     pub fn operate_named<R>(
         &mut self,
-        f: impl FnOnce(Q::Operations<'_>) -> R,
+        f: impl FnOnce(<C::Driver as OperationSet>::Operations<'_>) -> R,
     ) -> Result<R, OperateError>
     where
-        Q: OperationSet,
+        C::Driver: OperationSet,
     {
         self.enter(|driver| Ok(driver.with_named_operations(f)))
     }
 }
 
-impl<Q: ConnectionComposition> Future for ConnectionDriver<Q> {
-    type Output = ();
+impl<C: ConnectionComposition> Future for ConnectionDriver<C> {
+    type Output = CloseReason<CloseCauseOf<C::Choices, C::Protocol>>;
 
     /// Run the tree; see [`Driver`]'s poll. Ready once the root ended, after
     /// a panic through an entry, or once the future that drives it was
     /// dropped.
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+    ///
+    /// # Panics
+    ///
+    /// When polled again after it completed.
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let Tree::Running(driver) = &mut this.tree else {
-            return Poll::Ready(());
+        assert!(!this.completed, "a connection is not polled after it ended");
+        let driver = match &mut this.tree {
+            Tree::Running(driver) => &mut **driver,
+            Tree::Dropped(_) => {
+                this.completed = true;
+                this.outer = None;
+                return Poll::Ready(this.close_reason_once_ended());
+            }
         };
         match &mut this.outer {
             Some(outer) => outer.clone_from(cx.waker()),
             outer @ None => *outer = Some(cx.waker().clone()),
         }
-        let polled = Pin::new(driver).poll(cx);
-        if polled.is_ready() {
-            this.outer = None;
+        match Pin::new(driver).poll(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(()) => {
+                // `Driver::poll` has already transitioned to `Ended` or
+                // `Panicked` and dropped its tree, so outside records are
+                // settled; keep the driver so subsequent entries continue to
+                // report `OperateError::Ended` or `OperateError::Panicked`.
+                this.outer = None;
+                this.completed = true;
+                Poll::Ready(this.close_reason_once_ended())
+            }
         }
-        polled
     }
 }
 
-/// The future that drives it is dropped: the tree ends as when the driver
-/// is dropped, or, after a panic through an entry, is dropped as it is.
-/// What the parts keep outside it stays.
-impl<Q: ConnectionComposition> DrivenFromOutside for ConnectionDriver<Q> {
-    fn driving_dropped(&mut self) {
-        self.outer = None;
-        self.tree = Tree::Dropped(OperateError::Ended);
-    }
-}
-
-impl<Q: ConnectionComposition> Drop for ConnectionDriver<Q> {
+impl<C: ConnectionComposition> Drop for ConnectionDriver<C> {
     fn drop(&mut self) {
         self.outer = None;
+        self.tree.drop_running(OperateError::Ended);
     }
 }
 
 /// Nothing of it is pinned structurally: the driver keeps its calls in
 /// boxes of their own.
-impl<Q: ConnectionComposition> Unpin for ConnectionDriver<Q> {}
+impl<C: ConnectionComposition> Unpin for ConnectionDriver<C> {}
 
 /// The driver of a connection's tree, or what an entry reports once the
 /// tree was dropped (`Tree`).
-enum Tree<Q: ConnectionComposition> {
+enum Tree<C: ConnectionComposition> {
     /// The driver runs the tree.
-    Running(Driver<Q>),
+    Running(core::mem::ManuallyDrop<Driver<C::Driver>>),
     /// The tree was dropped: `Panicked` by an entry after a panic, until
     /// the driving future is dropped; `Ended` from then on.
     Dropped(OperateError),
+}
+
+impl<C: ConnectionComposition> Tree<C> {
+    fn drop_running(&mut self, next: OperateError) {
+        if let Self::Running(driver) = core::mem::replace(self, Self::Dropped(next)) {
+            C::drop_driver(driver);
+        }
+    }
 }
 
 /// Wakes the future that drives the connection when dropped armed: an

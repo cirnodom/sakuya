@@ -534,7 +534,7 @@ fn a_shared_link_has_one_entry_but_separate_carrier_branches() {
                 assert_eq!(id, link);
                 assert_eq!(*role, LinkPathRole::Active);
                 assert_eq!(entries.len(), 1);
-                assert_eq!(entries.get(&id).unwrap().0.tag, 0);
+                assert_eq!(entries.get(&id).unwrap().max_datagram_size(), Ok(1200));
                 let OwnSplit { own: path, .. } = paths.split_own();
                 assert_eq!(path.len(), 1);
                 assert!(path.get(&carrier).is_some());

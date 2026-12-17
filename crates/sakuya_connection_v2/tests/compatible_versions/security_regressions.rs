@@ -5,7 +5,7 @@ use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::structure::KeyAddress;
 use sakuya_connection::{
-    connection_driver::NativeComposition,
+    connection_driver::ConnectionComposition,
     kind,
     protocol::InitialKeysOf,
     share::SoleLogicalPath,
@@ -35,7 +35,10 @@ use crate::common::{
     build_sealed_initial_with_frames, cid, client_base_args, client_engine, link, poll_now,
     reset_test_env, server_base_args, server_engine, tls_clock,
 };
-use crate::{CompatibleHost, CompatibleProtocol, close_reason_of, complete_pair_with};
+use crate::{
+    CompatibleClientHost, CompatibleProtocol, CompatibleServerHost, close_reason_of,
+    complete_pair_with,
+};
 
 fn build_forged_v2_header_v1_keys_initial(
     dcid: ConnectionId,
@@ -193,13 +196,12 @@ fn first_flight_discards_v2_initial_sealed_with_v1_keys() {
         &client_routing,
     );
     let c_args = CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V2, V1OrV2::V1]).unwrap();
-    let client_driver =
-        <CompatibleHost as NativeComposition<ClientChoices, CompatibleProtocol>>::connection(
-            common::test_common::TestClock,
-            nitori_hetero::list![VnConnectionArgs::client(c_base, c_args)],
-            SoleLogicalPath,
-            common::test_common::TestLink(client_link.clone()),
-        );
+    let client_driver = <CompatibleClientHost as ConnectionComposition>::connection(
+        common::test_common::TestClock,
+        nitori_hetero::list![VnConnectionArgs::client(c_base, c_args)],
+        SoleLogicalPath,
+        common::test_common::TestLink(client_link.clone()),
+    );
     let mut client = Endpoint::new(client_driver, client_routing, client_link);
     let first_flight = client.poll_outbound();
     assert!(!first_flight.is_empty());
@@ -242,13 +244,12 @@ fn client_locks_negotiated_initial_keys_after_server_hello_against_forged_v2_ini
         &client_routing,
     );
     let c_args = CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V2, V1OrV2::V1]).unwrap();
-    let client_driver =
-        <CompatibleHost as NativeComposition<ClientChoices, CompatibleProtocol>>::connection(
-            common::test_common::TestClock,
-            nitori_hetero::list![VnConnectionArgs::client(c_base, c_args)],
-            SoleLogicalPath,
-            common::test_common::TestLink(client_link.clone()),
-        );
+    let client_driver = <CompatibleClientHost as ConnectionComposition>::connection(
+        common::test_common::TestClock,
+        nitori_hetero::list![VnConnectionArgs::client(c_base, c_args)],
+        SoleLogicalPath,
+        common::test_common::TestLink(client_link.clone()),
+    );
     let mut client = Endpoint::new(client_driver, client_routing, client_link);
     let first_flight = client.poll_outbound();
     assert!(!first_flight.is_empty());
@@ -263,13 +264,12 @@ fn client_locks_negotiated_initial_keys_after_server_hello_against_forged_v2_ini
         None,
     );
     let s_args = CompatibleV1V2ServerArgs::new(vec![V1OrV2::V1]).unwrap();
-    let server_driver =
-        <CompatibleHost as NativeComposition<ServerChoices, CompatibleProtocol>>::connection(
-            common::test_common::TestClock,
-            nitori_hetero::list![VnConnectionArgs::server(s_base, V1OrV2::V1, s_args)],
-            SoleLogicalPath,
-            common::test_common::TestLink(server_link.clone()),
-        );
+    let server_driver = <CompatibleServerHost as ConnectionComposition>::connection(
+        common::test_common::TestClock,
+        nitori_hetero::list![VnConnectionArgs::server(s_base, V1OrV2::V1, s_args)],
+        SoleLogicalPath,
+        common::test_common::TestLink(server_link.clone()),
+    );
     let mut server = Endpoint::new(server_driver, server_routing, server_link);
 
     // Poll server's first flight and isolate the V1 Initial packet (ServerHello)
@@ -300,9 +300,7 @@ fn client_locks_negotiated_initial_keys_after_server_hello_against_forged_v2_ini
         kind::Connection<ClientChoices, CompatibleProtocol>,
         kind::Connection<ClientChoices, CompatibleProtocol>,
     >::here();
-    let check_client_keys = |client: &mut Endpoint<
-        <CompatibleHost as NativeComposition<ClientChoices, CompatibleProtocol>>::Composition,
-    >| {
+    let check_client_keys = |client: &mut Endpoint<CompatibleClientHost>| {
         client
             .driver
             .operate(&root, |view| {

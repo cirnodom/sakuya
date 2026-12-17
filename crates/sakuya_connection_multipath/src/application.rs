@@ -18,26 +18,24 @@ use core::{future::Future, task::Poll};
 
 use nitori_driver::{
     driver::Lend,
-    need::{Cap, Members, Mut, Ref, Requests, SequentialNeeds, Under, Wakes},
-    nitori_hetero::{List, list_pat},
-    request::NodeRequest,
-    structure::KeyAddress,
+    need::{Cap, Members, Mut, Pos, Ref, SequentialNeeds, Under},
+    nitori_hetero::{List, list, list_pat},
 };
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::ConnectionDriver,
+    connection_driver::ConnectionComposition,
     error::ConnectionErrorsOf,
-    kind::{
-        self, ConnectionPriority, ConnectionRequest, LinkPathRequest, LinkPathStart,
-        LogicalPathAdmissions, RecoveryStart,
-    },
-    role::LinkPathRole,
-    share::LogicalPathKeys,
+    kind::{self, LogicalPathAdmissions, RecoveryStart},
+    share::{LogicalPathKeys, PathKey},
     shared::SharedConnection,
     start::PartStarts,
     v1::{
         Choices, CloseCauseOf,
         application_handles::{
+            atomic_caps::{
+                AbandonPath, AbandonPathCap, AbandonPathError, AbandonPathPosition, AddLinkPath,
+                AddLinkPathCap, AddLinkPathError, AddLinkPathPosition, WakeNormalCap,
+            },
             capabilities::ConnectionCloseCause,
             connection::{ConnectionAccess, ConnectionHandle},
             entry::{ConnectionEnded, ConnectionLoan},
@@ -48,14 +46,13 @@ use sakuya_connection::{
         confirmation::HandshakeConfirmation,
     },
 };
-use sakuya_link::Link as _;
-use sakuya_stream_v1::connection::ConnectionClosedError;
+use sakuya_stream_v1::connection::{AbortCause, CloseReason, ConnectionClosedError};
 use sakuya_wire_multipath::path_id::PathId;
 use sakuya_wire_v1::transport_error::TransportErrorCode;
 use snafu::Snafu;
 
 use crate::{
-    MultipathChoices,
+    MULTIPATH_AUTH, MultipathChoices,
     paths::{
         PathAdmissions,
         claim::{OpenPathBlocked, OpenPathError},
@@ -310,22 +307,18 @@ pub trait AbandonPaths: ConnectionCloseCause {
 }
 
 /// What the path capabilities borrow of the connection node to open a
-/// path: the path table, the handshake's confirmation and the permissions
-/// of the paths in preparation that it reads, what the host's path
-/// capabilities keep, the close reason, the requests for the path's first
-/// link path and its recovery layer, and the wakes.
+/// path: the close reason, the handshake's confirmation, the path table and
+/// the permissions of the paths in preparation, what the host's path
+/// capabilities keep with the normal wake capability, and the atomic
+/// add-link-path capability.
 #[doc(hidden)]
 pub type OpenPathNeeds<T, L> = SequentialNeeds<
     List![
         Ref<CloseReasonRecord<CloseCauseOf<T, L>>>,
         Cap<HandshakeConfirmation>,
         Under<DatagramAcceptance, List![Mut<PathTableOf<T>>, Ref<LogicalPathAdmissions<L>>]>,
-        List![
-            Mut<PathHandleStates>,
-            Requests<NodeRequest<kind::Connection<T, L>, kind::Connection<T, L>>>,
-            Requests<NodeRequest<kind::Connection<T, L>, kind::LinkPath<T, L>>>,
-            Wakes<ConnectionPriority>,
-        ],
+        List![Mut<PathHandleStates>, Cap<WakeNormalCap>],
+        Cap<AddLinkPathCap<T, L>>,
     ],
 >;
 
@@ -338,15 +331,90 @@ pub type PathWaitNeeds<T, L> = List![
 ];
 
 /// What the path capabilities borrow of the connection node to abandon a
-/// path: the negotiation, close reason and request to abandon it.
+/// path: the negotiation, close reason and the atomic abandon-path
+/// capability.
 #[doc(hidden)]
 pub type AbandonPathNeeds<T, L> = SequentialNeeds<
     List![
         Under<DatagramAcceptance, Ref<PathTableOf<T>>>,
-        List![Ref<CloseReasonRecord<CloseCauseOf<T, L>>>,
-        Requests<NodeRequest<kind::Connection<T, L>, kind::Connection<T, L>>>],
+        Ref<CloseReasonRecord<CloseCauseOf<T, L>>>,
+        Cap<AbandonPathCap<T, L>>,
     ],
 >;
+
+type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
+type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
+type DriverOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Driver;
+
+type Head<Q> = <Q as Pos>::Head;
+type Tail<Q> = <Q as Pos>::Tail;
+type Inner<Q> = <Q as Pos>::Inner;
+
+type OpenAddPos<Q, T, L> = Inner<
+    Head<
+        Tail<
+            Tail<
+                Tail<
+                    Tail<Inner<<Q as Lend<kind::Connection<T, L>, OpenPathNeeds<T, L>>>::Position>>,
+                >,
+            >,
+        >,
+    >,
+>;
+type AbandonCapPos<Q, T, L> = Inner<
+    Head<Tail<Tail<Inner<<Q as Lend<kind::Connection<T, L>, AbandonPathNeeds<T, L>>>::Position>>>>,
+>;
+
+/// Hides the nested [`Pos`] key-shape constraints of [`AddLinkPathCap`] and
+/// [`AbandonPathCap`] behind a blanket impl so callers only require [`PathAccess`].
+#[doc(hidden)]
+pub trait PathOperations<T, L>:
+    Lend<kind::Connection<T, L>, OpenPathNeeds<T, L>>
+    + Lend<kind::Connection<T, L>, AbandonPathNeeds<T, L>>
+where
+    T: Choices<Host: MultipathChoices>,
+    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
+{
+    fn add_link_path(
+        add: AddLinkPath<'_, T, L, OpenAddPos<Self, T, L>>,
+        path: PathKey<L>,
+        link: T::Link,
+        recovery: Option<RecoveryStart>,
+    ) -> Result<(), AddLinkPathError>;
+
+    fn abandon_path_now(
+        abandon: AbandonPath<'_, T, L, AbandonCapPos<Self, T, L>>,
+        path: PathKey<L>,
+        error: TransportErrorCode,
+    ) -> Result<(), AbandonPathError>;
+}
+
+impl<Q, T, L> PathOperations<T, L> for Q
+where
+    T: Choices<Host: MultipathChoices>,
+    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
+    Q: Lend<kind::Connection<T, L>, OpenPathNeeds<T, L>>
+        + Lend<kind::Connection<T, L>, AbandonPathNeeds<T, L>>,
+    OpenAddPos<Q, T, L>: AddLinkPathPosition<T, L>,
+    AbandonCapPos<Q, T, L>: AbandonPathPosition<L>,
+{
+    fn add_link_path(
+        add: AddLinkPath<'_, T, L, OpenAddPos<Self, T, L>>,
+        path: PathKey<L>,
+        link: T::Link,
+        recovery: Option<RecoveryStart>,
+    ) -> Result<(), AddLinkPathError> {
+        add.add(path, link, recovery)
+    }
+
+    fn abandon_path_now(
+        abandon: AbandonPath<'_, T, L, AbandonCapPos<Self, T, L>>,
+        path: PathKey<L>,
+        error: TransportErrorCode,
+    ) -> Result<(), AbandonPathError> {
+        abandon.abandon(path, error)
+    }
+}
 
 /// A composition whose connections the path capabilities work with
 /// (`PathAccess`): the connection handle works with it
@@ -355,25 +423,35 @@ pub type AbandonPathNeeds<T, L> = SequentialNeeds<
 /// ([`PathWaitNeeds`]), and what an abandonment borrows
 /// ([`AbandonPathNeeds`]). Every composition `composition!` writes with
 /// the multipath part is one.
-pub trait PathAccess<T, L>:
-    ConnectionAccess<T, L>
-    + Lend<kind::Connection<T, L>, OpenPathNeeds<T, L>>
-    + Lend<kind::Connection<T, L>, PathWaitNeeds<T, L>>
-    + Lend<kind::Connection<T, L>, AbandonPathNeeds<T, L>>
-where
-    T: Choices<Host: MultipathChoices>,
-    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
+pub trait PathAccess:
+    ConnectionAccess<
+        Choices: Choices<Host: MultipathChoices>,
+        Protocol: LogicalPathKeys
+                      + PartStarts<Self::Choices, Self::Protocol>
+                      + ConnectionErrorsOf
+                      + 'static,
+        Driver: PathOperations<Self::Choices, Self::Protocol>
+                    + Lend<
+            kind::Connection<Self::Choices, Self::Protocol>,
+            PathWaitNeeds<Self::Choices, Self::Protocol>,
+        >,
+    >
 {
 }
 
-impl<Q, T, L> PathAccess<T, L> for Q
-where
-    T: Choices<Host: MultipathChoices>,
-    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
-    Q: ConnectionAccess<T, L>
-        + Lend<kind::Connection<T, L>, OpenPathNeeds<T, L>>
-        + Lend<kind::Connection<T, L>, PathWaitNeeds<T, L>>
-        + Lend<kind::Connection<T, L>, AbandonPathNeeds<T, L>>,
+impl<C> PathAccess for C where
+    C: ConnectionAccess<
+            Choices: Choices<Host: MultipathChoices>,
+            Protocol: LogicalPathKeys
+                          + PartStarts<Self::Choices, Self::Protocol>
+                          + ConnectionErrorsOf
+                          + 'static,
+            Driver: PathOperations<Self::Choices, Self::Protocol>
+                        + Lend<
+                kind::Connection<Self::Choices, Self::Protocol>,
+                PathWaitNeeds<Self::Choices, Self::Protocol>,
+            >,
+        >
 {
 }
 
@@ -382,32 +460,31 @@ type LinkOf<T> = <T as ConnectionChoices>::Link;
 
 /// Opening paths on the connection handle of a client: each call, and
 /// each poll of a wait, borrows the connection once.
-impl<T, L, S, Q> OpenPaths for ConnectionHandle<T, L, S>
+impl<S> OpenPaths for ConnectionHandle<S>
 where
-    T: Choices<Side: ClientSideTypes, Host: MultipathChoices>,
-    L: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
-        + PartStarts<T, L>
+    S: SharedConnection<Composition: PathAccess>,
+    ChoicesOf<S>: Choices<Side: ClientSideTypes, Host: MultipathChoices>,
+    ProtocolOf<S>: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
+        + PartStarts<ChoicesOf<S>, ProtocolOf<S>>
         + ConnectionErrorsOf
         + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: PathAccess<T, L>,
 {
-    type Link = LinkOf<T>;
+    type Link = LinkOf<ChoicesOf<S>>;
     type OpenPath<'a>
         = impl Future<
             Output = Result<
-                PathHandle<ConnectionHandle<T, L, S>>,
-                OpenPathWaitError<CloseCauseOf<T, L>>,
+                PathHandle<ConnectionHandle<S>>,
+                OpenPathWaitError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
             >,
         > + 'a
     where
         Self: 'a;
 
-    fn open_path(&self, link: LinkOf<T>) -> Self::OpenPath<'_> {
+    fn open_path(&self, link: LinkOf<ChoicesOf<S>>) -> Self::OpenPath<'_> {
         let mut link = Some(link);
-        wait_for::<T, L, S, Q, _>(self, None, move |waiter| {
+        wait_for::<S, _>(self, None, move |waiter| {
             assert!(link.is_some(), "an open path is polled after it opened");
-            Poll::Ready(match open::<T, L, S, Q>(self, &mut link, Some(waiter)) {
+            Poll::Ready(match open::<S>(self, &mut link, Some(waiter)) {
                 Ok(path) => Ok(path_handle(self, path)),
                 Err(TryOpenPathError::Blocked { .. }) => return Poll::Pending,
                 Err(TryOpenPathError::NotNegotiated) => Err(OpenPathWaitError::NotNegotiated),
@@ -423,32 +500,32 @@ where
 
     fn try_open_path(
         &self,
-        link: LinkOf<T>,
-    ) -> Result<PathHandle<Self>, TryOpenPathError<CloseCauseOf<T, L>>> {
-        open::<T, L, S, Q>(self, &mut Some(link), None).map(|path| path_handle(self, path))
+        link: LinkOf<ChoicesOf<S>>,
+    ) -> Result<PathHandle<Self>, TryOpenPathError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>> {
+        open::<S>(self, &mut Some(link), None).map(|path| path_handle(self, path))
     }
 }
 
 /// Waiting for the validation of a path on the connection handle of
 /// either side: each poll borrows the connection once.
-impl<T, L, S, Q> AwaitPathValidation for ConnectionHandle<T, L, S>
+impl<S> AwaitPathValidation for ConnectionHandle<S>
 where
-    T: Choices<Host: MultipathChoices>,
-    L: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
-        + PartStarts<T, L>
+    S: SharedConnection<Composition: PathAccess>,
+    ChoicesOf<S>: Choices<Host: MultipathChoices>,
+    ProtocolOf<S>: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
+        + PartStarts<ChoicesOf<S>, ProtocolOf<S>>
         + ConnectionErrorsOf
         + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: PathAccess<T, L>,
 {
     type PathValidated<'a>
-        = impl Future<Output = Result<(), PathValidationError<CloseCauseOf<T, L>>>> + 'a
+        = impl Future<Output = Result<(), PathValidationError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>>>
+        + 'a
     where
         Self: 'a;
 
     fn path_validated(&self, path: PathId) -> Self::PathValidated<'_> {
-        wait_for::<T, L, S, Q, _>(self, Some(path), move |waiter| {
-            poll_path::<T, L, S, Q, _>(
+        wait_for::<S, _>(self, Some(path), move |waiter| {
+            poll_path::<S, _>(
                 self,
                 path,
                 waiter,
@@ -473,15 +550,14 @@ where
 
 /// Abandoning paths on the connection handle of either side: each call,
 /// and each poll of a wait, borrows the connection once.
-impl<T, L, S, Q> AbandonPaths for ConnectionHandle<T, L, S>
+impl<S> AbandonPaths for ConnectionHandle<S>
 where
-    T: Choices<Host: MultipathChoices>,
-    L: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
-        + PartStarts<T, L>
+    S: SharedConnection<Composition: PathAccess>,
+    ChoicesOf<S>: Choices<Host: MultipathChoices>,
+    ProtocolOf<S>: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
+        + PartStarts<ChoicesOf<S>, ProtocolOf<S>>
         + ConnectionErrorsOf
         + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: PathAccess<T, L>,
 {
     type PathSendingStopped<'a>
         = impl Future<Output = ()> + 'a
@@ -489,31 +565,35 @@ where
         Self: 'a;
 
     fn abandon_path(&self, path: PathId, error: TransportErrorCode) {
-        self.lend_connection::<AbandonPathNeeds<T, L>, (), _>(|loan| {
-            if let ConnectionLoan::Live(steps) = loan {
-                let (negotiated, next) = steps.next(|tables| {
-                    matches!(
-                        tables.iter().next(),
-                        Some((_, crate::preparation::PathTable::Negotiated { .. }))
-                    )
-                });
-                if negotiated {
-                    next.next(|list_pat![record, requests]| {
-                        if record.reason().is_none() {
-                            requests.push(NodeRequest::new(
-                                KeyAddress::here(),
-                                ConnectionRequest::AbandonPath { path, error },
-                            ));
-                        }
+        self.lend_connection_with::<AbandonPathNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(
+            list![(), (), ()],
+            (),
+            |loan| {
+                if let ConnectionLoan::Live(steps) = loan {
+                    let (negotiated, next) = steps.next(|tables| {
+                        matches!(
+                            tables.iter().next(),
+                            Some((_, crate::preparation::PathTable::Negotiated { .. }))
+                        )
+                    });
+                    if !negotiated {
+                        return;
+                    }
+                    let (open, next) = next.next(|record| record.reason().is_none());
+                    if !open {
+                        return;
+                    }
+                    next.next(|abandon| {
+                        let _ = DriverOf::<S>::abandon_path_now(abandon, path, error);
                     });
                 }
-            }
-        });
+            },
+        );
     }
 
     fn path_sending_stopped(&self, path: PathId) -> Self::PathSendingStopped<'_> {
-        wait_for::<T, L, S, Q, _>(self, Some(path), move |waiter| {
-            poll_path::<T, L, S, Q, _>(
+        wait_for::<S, _>(self, Some(path), move |waiter| {
+            poll_path::<S, _>(
                 self,
                 path,
                 waiter,
@@ -532,39 +612,42 @@ where
 /// or of `closed` once the connection is closed or closing. While
 /// `settled` makes nothing of it, `waiter` is kept to be woken as the
 /// record changes or is dropped.
-fn poll_path<T, L, S, Q, R>(
-    handle: &ConnectionHandle<T, L, S>,
+fn poll_path<S, R>(
+    handle: &ConnectionHandle<S>,
     path: PathId,
     waiter: Waiter<'_>,
     settled: impl FnOnce(Option<PathView>) -> Option<R>,
-    closed: impl FnOnce(ConnectionClosedError<CloseCauseOf<T, L>>) -> R,
+    closed: impl FnOnce(ConnectionClosedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>) -> R,
 ) -> Poll<R>
 where
-    T: Choices<Host: MultipathChoices>,
-    L: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
-        + PartStarts<T, L>
+    S: SharedConnection<Composition: PathAccess>,
+    ChoicesOf<S>: Choices<Host: MultipathChoices>,
+    ProtocolOf<S>: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
+        + PartStarts<ChoicesOf<S>, ProtocolOf<S>>
         + ConnectionErrorsOf
         + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: PathAccess<T, L>,
 {
-    handle.lend_connection::<PathWaitNeeds<T, L>, (), _>(|loan| match loan {
-        ConnectionLoan::Live(list_pat![states, record]) => {
-            let done = if let Some(reason) = record.reason() {
-                closed(ConnectionClosedError::new(reason.clone()))
-            } else if let Some(done) = settled(states.path(path)) {
-                done
-            } else {
-                states.keep_path_waiter(path, waiter);
-                return Poll::Pending;
-            };
-            waiter.finish(states, Some(path));
-            Poll::Ready(done)
-        }
-        ConnectionLoan::Ended(ConnectionEnded { reason, .. }) => {
-            Poll::Ready(closed(ConnectionClosedError::new(reason)))
-        }
-    })
+    handle.lend_connection_with::<PathWaitNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(
+        list![MULTIPATH_AUTH, ()],
+        (),
+        |loan| match loan {
+            ConnectionLoan::Live(list_pat![states, record]) => {
+                let done = if let Some(reason) = record.reason() {
+                    closed(ConnectionClosedError::new(reason.clone()))
+                } else if let Some(done) = settled(states.path(path)) {
+                    done
+                } else {
+                    states.keep_path_waiter(path, waiter);
+                    return Poll::Pending;
+                };
+                waiter.finish(states, Some(path));
+                Poll::Ready(done)
+            }
+            ConnectionLoan::Ended(ConnectionEnded { reason, .. }) => {
+                Poll::Ready(closed(ConnectionClosedError::new(reason)))
+            }
+        },
+    )
 }
 
 /// The handle of the path `path` of `connection`'s connection.
@@ -575,83 +658,90 @@ fn path_handle<H: Clone>(connection: &H, path: PathId) -> PathHandle<H> {
     }
 }
 
+type TryOpenResult<S> = Result<PathId, TryOpenPathError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>>;
+
 /// Open a path over the link in `link` on `handle`'s connection, in one
 /// borrow of it: the path's ID, the link taken. When no path can be opened
 /// now, `waiter` is kept to be woken once one may be, and `link` stays.
-fn open<T, L, S, Q>(
-    handle: &ConnectionHandle<T, L, S>,
-    link: &mut Option<LinkOf<T>>,
+fn open<S>(
+    handle: &ConnectionHandle<S>,
+    link: &mut Option<LinkOf<ChoicesOf<S>>>,
     waiter: Option<Waiter<'_>>,
-) -> Result<PathId, TryOpenPathError<CloseCauseOf<T, L>>>
+) -> TryOpenResult<S>
 where
-    T: Choices<Side: ClientSideTypes, Host: MultipathChoices>,
-    L: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
-        + PartStarts<T, L>
+    S: SharedConnection<Composition: PathAccess>,
+    ChoicesOf<S>: Choices<Side: ClientSideTypes, Host: MultipathChoices>,
+    ProtocolOf<S>: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
+        + PartStarts<ChoicesOf<S>, ProtocolOf<S>>
         + ConnectionErrorsOf
         + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: PathAccess<T, L>,
 {
-    handle.lend_connection::<OpenPathNeeds<T, L>, (), _>(|loan| match loan {
-        ConnectionLoan::Live(steps) => {
-            let (reason, next) = steps.next(|record| record.reason().cloned());
-            if let Some(reason) = reason {
-                if let Some(waiter) = waiter {
-                    next.skip()
-                        .skip()
-                        .next(|list_pat![states, _, _, _]| waiter.finish(states, None));
-                }
-                return Err(ConnectionClosedError::new(reason).into());
-            }
-            let (confirmation, next) = next.next(|confirmation| confirmation);
-            let mut hinted = false;
-            let (claimed, next) = next.next(|mut tables| {
-                let Some((_, list_pat![table, admissions])) = tables.iter_mut().next() else {
-                    return Err(OpenPathError::NotNegotiated);
-                };
-                table.claim_next(confirmation, &admissions.paths, || hinted = true)
-            });
-            next.next(|list_pat![states, requests, link_requests, wakes]| {
-                // The senders write the hint the open left pending.
-                if hinted && let Some(waker) = states.hint_pending() {
-                    wakes.wake(&waker, ConnectionPriority::Normal);
-                }
-                if let Some(waiter) = waiter {
-                    if matches!(claimed, Err(OpenPathError::Blocked { .. })) {
-                        states.keep_opener(waiter);
-                    } else {
-                        waiter.finish(states, None);
+    handle.lend_connection_with::<OpenPathNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(
+        list![
+            (),
+            (),
+            list![MULTIPATH_AUTH, ()],
+            list![MULTIPATH_AUTH, ()],
+            ()
+        ],
+        (),
+        |loan| match loan {
+            ConnectionLoan::Live(steps) => {
+                let (reason, next) = steps.next(|record| record.reason().cloned());
+                if let Some(reason) = reason {
+                    if let Some(waiter) = waiter {
+                        next.skip()
+                            .skip()
+                            .next(|list_pat![states, _]| waiter.finish(states, None));
                     }
+                    return Err(ConnectionClosedError::new(reason).into());
                 }
+                let (confirmation, next) = next.next(|confirmation| confirmation);
+                let mut hinted = false;
+                let (claimed, next) = next.next(|mut tables| {
+                    let Some((_, list_pat![table, admissions])) = tables.iter_mut().next() else {
+                        return Err(OpenPathError::NotNegotiated);
+                    };
+                    table.claim_next(confirmation, &admissions.paths, || hinted = true)
+                });
+                let (claimed, next) = next.next(|list_pat![states, mut wake]| {
+                    // The senders write the hint the open left pending.
+                    if hinted && let Some(waker) = states.hint_pending() {
+                        wake.wake(&waker);
+                    }
+                    if let Some(waiter) = waiter {
+                        if matches!(claimed, Err(OpenPathError::Blocked { .. })) {
+                            states.keep_opener(waiter);
+                        } else {
+                            waiter.finish(states, None);
+                        }
+                    }
+                    claimed
+                });
                 match claimed {
                     Ok(path) => {
                         // invariant: the caller gives the link until a path opens
                         let link = link.take().expect("the link of an open");
-                        let id = link.id().clone();
-                        requests.push(NodeRequest::new(
-                            KeyAddress::here(),
-                            ConnectionRequest::AddLinkPath {
+                        let (added, _) = next.next(|add| {
+                            DriverOf::<S>::add_link_path(
+                                add,
                                 path,
-                                link: id.clone(),
-                                start: LinkPathStart {
-                                    link,
-                                    role: LinkPathRole::Active,
-                                    peer_switched_local_id: false,
-                                    amplification_prepayment: 0,
-                                    validation: None,
-                                    peer_address_may_change: false,
-                                },
-                            },
-                        ));
-                        // As the connection's first path: no RTT was measured.
-                        link_requests.push(NodeRequest::new(
-                            kind::LogicalPath::<T, L>::below(
-                                path,
-                                KeyAddress::child::<kind::LinkPath<T, L>, _>(id),
-                            ),
-                            LinkPathRequest::AddRecovery(RecoveryStart::default()),
-                        ));
-                        Ok(path)
+                                link,
+                                Some(RecoveryStart::default()),
+                            )
+                        });
+                        match added {
+                            Ok(()) => Ok(path),
+                            Err(AddLinkPathError::NotOpen) => Err(ConnectionClosedError::new(
+                                CloseReason::Aborted(AbortCause::DriverDropped),
+                            )
+                            .into()),
+                            Err(
+                                AddLinkPathError::PathMissing
+                                | AddLinkPathError::SendSideEnded
+                                | AddLinkPathError::LinkPathOccupied,
+                            ) => Err(TryOpenPathError::NotNegotiated),
+                        }
                     }
                     Err(OpenPathError::Blocked { reason }) => {
                         Err(TryOpenPathError::Blocked { reason })
@@ -661,11 +751,10 @@ where
                         Err(TryOpenPathError::ConnectionIdsExhausted)
                     }
                 }
-            })
-            .0
-        }
-        ConnectionLoan::Ended(ConnectionEnded { reason, .. }) => {
-            Err(ConnectionClosedError::new(reason).into())
-        }
-    })
+            }
+            ConnectionLoan::Ended(ConnectionEnded { reason, .. }) => {
+                Err(ConnectionClosedError::new(reason).into())
+            }
+        },
+    )
 }

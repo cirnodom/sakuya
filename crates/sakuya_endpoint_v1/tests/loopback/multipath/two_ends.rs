@@ -31,8 +31,8 @@ type ServerKeys = OneRttKeys<
     OneRttKeyOf<AwsLcBackend, Parts>,
 >;
 type ClientRole = LinkPathRole<InstantOf<ClientChoices>>;
-type ClientHandle = ConnectionHandle<ClientChoices, Parts, Rc<RefCell<ClientDriver>>>;
-type ServerHandle = ConnectionHandle<ServerChoices, Parts, Rc<RefCell<ServerDriver>>>;
+type ClientHandle = ConnectionHandle<Rc<RefCell<ClientDriver>>>;
+type ServerHandle = ConnectionHandle<Rc<RefCell<ServerDriver>>>;
 /// The server's endpoint is a client as well, so that its binding takes
 /// links to addresses of the client's.
 type ServerEndpoint = Endpoint<Udp, Server, Client>;
@@ -544,17 +544,19 @@ impl Ends {
         .await
         .unwrap();
         let client_state = Rc::new(RefCell::new(outgoing.start().unwrap()));
-        tasks.push(tokio::task::spawn_local(SharedConnectionDriver::new(
-            client_state.clone(),
-        )));
+        let c_drv = client_state.clone();
+        tasks.push(tokio::task::spawn_local(async move {
+            let _ = SharedConnectionDriver::new(c_drv).await;
+        }));
         let Some(Incoming::Terminable(half)) = within("incoming connection", incoming.next()).await
         else {
             panic!("server stopped accepting");
         };
         let server_state = Rc::new(RefCell::new(half.accept().unwrap()));
-        tasks.push(tokio::task::spawn_local(SharedConnectionDriver::new(
-            server_state.clone(),
-        )));
+        let s_drv = server_state.clone();
+        tasks.push(tokio::task::spawn_local(async move {
+            let _ = SharedConnectionDriver::new(s_drv).await;
+        }));
         let ends = Self {
             _server: server,
             server_binding,

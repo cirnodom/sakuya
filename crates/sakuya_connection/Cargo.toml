@@ -25,6 +25,7 @@ kasen_handshake.workspace = true
 nitori_clock.workspace = true
 nitori_driver.workspace = true
 nitori_driver_timer.workspace = true
+nitori_sync.workspace = true
 sakuya_datagram_routing_v1.workspace = true
 sakuya_link.workspace = true
 sakuya_packet_protection_v1.workspace = true

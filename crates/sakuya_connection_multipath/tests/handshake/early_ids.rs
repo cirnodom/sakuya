@@ -587,7 +587,7 @@ impl TwoLinks {
         use core::task::{Context, Poll, Waker};
         use v1::application_handles::stream::StreamWrite as _;
 
-        let handle = ConnectionHandle::<ClientChoices, Parts, _>::new(Rc::clone(&self.client));
+        let handle = ConnectionHandle::new(Rc::clone(&self.client));
         let layer = ready(handle.established()).expect("the handshake completed");
         let (mut writer, reader) = layer.try_open_bi().expect("the peer grants streams");
         let data = vec![7; len];

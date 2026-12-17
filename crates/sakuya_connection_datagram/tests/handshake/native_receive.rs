@@ -115,7 +115,7 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
         .unwrap()
         .unwrap();
     dispatch(&mut driver, encoded, true).unwrap();
-    request(&mut driver, ConnectionRequest::AddEstablished);
+    request(&mut driver, ConnectionRequest::test_add_established());
     dispatch(&mut driver, encoded, false).unwrap();
 
     // The eight payload bytes plus the type and length exceed the limit.
@@ -132,17 +132,15 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
 
     driver
         .operate(&layer, |view| {
-            let queues = ViewField::<NativeQueues>::into_field(view);
+            let queues = ViewField::<NativeQueues>::into_field(view).test_queues_mut();
             let mut cx = Context::from_waker(Waker::noop());
-            let received =
-                DatagramQueues::<Cause, QueueTypes>::poll_receive(&mut queues.0, &mut cx);
+            let received = DatagramQueues::<Cause, QueueTypes>::poll_receive(queues, &mut cx);
             let Poll::Ready(Ok(received)) = received else {
                 panic!("the legal DATAGRAM was not delivered: {received:?}");
             };
             assert_eq!(received.into_bytes(), Bytes::from_static(b"data"));
             assert!(
-                DatagramQueues::<Cause, QueueTypes>::poll_receive(&mut queues.0, &mut cx)
-                    .is_pending()
+                DatagramQueues::<Cause, QueueTypes>::poll_receive(queues, &mut cx).is_pending()
             );
         })
         .unwrap()

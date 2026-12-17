@@ -73,6 +73,12 @@ pub struct DriverStreamSet<S, Peer, Intent, R> {
     positions: PhantomData<fn() -> (Peer, Intent)>,
 }
 
+impl<S, Peer, Intent, R> nitori_driver::driver::ExternalAuthority
+    for DriverStreamSet<S, Peer, Intent, R>
+{
+    type Authority = crate::SakuyaAuth;
+}
+
 /// What the stream set `S` is told with when it is dropped with the tree
 /// after a panic (`SetAfterPanic`).
 struct SetAfterPanic<S, R> {

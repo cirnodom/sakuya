@@ -344,6 +344,10 @@ pub struct CloseReasonRecord<C> {
     retained: Option<Arc<RetainedCloseReason<C>>>,
 }
 
+impl<C> nitori_driver::driver::ExternalAuthority for CloseReasonRecord<C> {
+    type Authority = crate::SakuyaAuth;
+}
+
 impl<C> CloseReasonRecord<C> {
     /// An empty record.
     pub const fn new() -> Self {
@@ -361,18 +365,20 @@ impl<C> CloseReasonRecord<C> {
         self.retained = Some(retained);
     }
 
-    /// Write `reason`, if no reason was written before; the first one
-    /// stays. What happened, when this was the first.
-    #[must_use = "what happened is to be published in the lend"]
-    pub fn record(&mut self, reason: CloseReason<C>) -> Option<Happened<CloseReasonWritten>> {
-        if self.reason.is_some() {
-            return None;
+    test_util_pub! {
+        /// Write `reason`, if no reason was written before; the first one
+        /// stays. What happened, when this was the first.
+        #[must_use = "what happened is to be published in the lend"]
+        pub fn record(&mut self, reason: CloseReason<C>) -> Option<Happened<CloseReasonWritten>> {
+            if self.reason.is_some() {
+                return None;
+            }
+            if let Some(retained) = &self.retained {
+                retained.keep(&reason);
+            }
+            self.reason = Some(reason);
+            Some(Happened::new())
         }
-        if let Some(retained) = &self.retained {
-            retained.keep(&reason);
-        }
-        self.reason = Some(reason);
-        Some(Happened::new())
     }
 
     /// The reason, once one is written.

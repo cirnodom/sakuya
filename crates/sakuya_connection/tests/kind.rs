@@ -124,7 +124,7 @@ impl Link for TestLink {
         false
     }
     fn max_datagram_size(&self) -> Result<usize, ()> {
-        Ok(1200)
+        Ok(1200 + self.tag as usize)
     }
     fn recv(&self) -> Self::Recv<'_> {
         core::future::pending()
@@ -1009,17 +1009,17 @@ fn ending_a_logical_path_ends_its_link_paths_and_a_last_entry_after_them() {
 #[test]
 fn the_established_layer_is_added_and_ended_as_closed() {
     let mut d = driver();
-    ask(&mut d, [to_conn(ConnectionRequest::AddEstablished)]);
+    ask(&mut d, [to_conn(ConnectionRequest::test_add_established())]);
     assert_eq!(log(), ["build Established"]);
     assert!(has_established(&mut d));
-    ask(&mut d, [to_conn(ConnectionRequest::EndEstablished)]);
+    ask(&mut d, [to_conn(ConnectionRequest::test_end_established())]);
     assert_eq!(
         log(),
         ["end Established ConnectionClosed"],
         "the layer ends with the reason that the connection closed"
     );
     assert!(!has_established(&mut d));
-    ask(&mut d, [to_conn(ConnectionRequest::EndEstablished)]);
+    ask(&mut d, [to_conn(ConnectionRequest::test_end_established())]);
     assert!(
         log().is_empty(),
         "ending a layer that is not there ends nothing"
@@ -1030,18 +1030,21 @@ fn the_established_layer_is_added_and_ended_as_closed() {
 #[should_panic(expected = "established layer already exists")]
 fn adding_an_established_layer_twice_panics() {
     let mut d = driver();
-    ask(&mut d, [to_conn(ConnectionRequest::AddEstablished)]);
+    ask(&mut d, [to_conn(ConnectionRequest::test_add_established())]);
     assert_eq!(log(), ["build Established"]);
     assert!(has_established(&mut d));
-    ask(&mut d, [to_conn(ConnectionRequest::AddEstablished)]);
+    ask(&mut d, [to_conn(ConnectionRequest::test_add_established())]);
 }
 
 #[test]
 fn the_established_layer_is_rebuilt_ending_the_old_as_rejected() {
     let mut d = driver();
-    ask(&mut d, [to_conn(ConnectionRequest::AddEstablished)]);
+    ask(&mut d, [to_conn(ConnectionRequest::test_add_established())]);
     log();
-    ask(&mut d, [to_conn(ConnectionRequest::RebuildEstablished)]);
+    ask(
+        &mut d,
+        [to_conn(ConnectionRequest::test_rebuild_established())],
+    );
     assert_eq!(
         log(),
         ["end Established ZeroRttRejected", "build Established"],
@@ -1303,14 +1306,14 @@ fn ending_the_connection_ends_every_node_from_the_bottom_up_and_the_driver() {
     ask(
         &mut d,
         [
-            to_conn(ConnectionRequest::AddEstablished),
+            to_conn(ConnectionRequest::test_add_established()),
             add_path(1),
             add_link_path(1, &a, first),
             add_recovery(1, &a),
         ],
     );
     log();
-    ask(&mut d, [to_conn(ConnectionRequest::EndConnection)]);
+    ask(&mut d, [to_conn(ConnectionRequest::test_end_connection())]);
     assert_eq!(
         Pin::new(&mut d).poll(&mut Context::from_waker(Waker::noop())),
         Poll::Ready(()),
@@ -1339,8 +1342,8 @@ fn adding_an_established_layer_after_ending_the_connection_panics() {
     ask(
         &mut d,
         [
-            to_conn(ConnectionRequest::EndConnection),
-            to_conn(ConnectionRequest::AddEstablished),
+            to_conn(ConnectionRequest::test_end_connection()),
+            to_conn(ConnectionRequest::test_add_established()),
         ],
     );
 }

@@ -968,7 +968,7 @@ fn a_datagram_held_through_the_shared_connection_is_kept_until_its_credential_co
     let mut publisher = Publisher::default();
     let urgency = Urgency::default();
     let key = lent(&mut queues)
-        .send_held::<_, _>(
+        .send_held::<_, _, _>(
             &mut publisher,
             Bytes::from_static(b"held"),
             &urgency,
@@ -977,14 +977,14 @@ fn a_datagram_held_through_the_shared_connection_is_kept_until_its_credential_co
         .expect("taken");
     let held = &DatagramTicketCredential::new(key);
     assert_eq!(
-        lent(&mut queues).ticket_state::<_>(&publisher, held),
+        lent(&mut queues).ticket_state::<_, _>(&publisher, held),
         DatagramState::Waiting
     );
     let mut planner = planner(&mut core);
     let mut written = supply_next(&mut queues, &mut planner, &mut core, || {}).expect("planned");
     assert_eq!(written.bytes, [0x31, 0x04, b'h', b'e', b'l', b'd']);
     assert_eq!(
-        lent(&mut queues).ticket_state::<_>(&publisher, held),
+        lent(&mut queues).ticket_state::<_, _>(&publisher, held),
         DatagramState::Sent
     );
     let mut cx = Context::from_waker(Waker::noop());
@@ -999,13 +999,13 @@ fn a_datagram_held_through_the_shared_connection_is_kept_until_its_credential_co
         Poll::Ready(DatagramSettlement::Acknowledged)
     );
     assert_eq!(
-        lent(&mut queues).withdraw_held::<_, _>(&mut publisher, held),
+        lent(&mut queues).withdraw_held::<_, _, _>(&mut publisher, held),
         WithdrawReport::Consumed
     );
 
     // one withdrawn before it is written is never written
     let key = lent(&mut queues)
-        .send_held::<_, _>(
+        .send_held::<_, _, _>(
             &mut publisher,
             Bytes::from_static(b"gone"),
             &urgency,
@@ -1014,13 +1014,13 @@ fn a_datagram_held_through_the_shared_connection_is_kept_until_its_credential_co
         .expect("taken");
     assert_eq!(
         lent(&mut queues)
-            .withdraw_held::<_, _>(&mut publisher, &DatagramTicketCredential::new(key)),
+            .withdraw_held::<_, _, _>(&mut publisher, &DatagramTicketCredential::new(key)),
         WithdrawReport::Withdrawn
     );
     assert!(supply_next(&mut queues, &mut planner, &mut core, || {}).is_none());
     // one released is still sent
     let key = lent(&mut queues)
-        .send_held::<_, _>(
+        .send_held::<_, _, _>(
             &mut publisher,
             Bytes::from_static(b"let go"),
             &urgency,
@@ -1041,7 +1041,7 @@ fn a_held_datagram_whose_credential_came_back_is_not_known() {
     let (mut queues, _core, _handle) = queues(1200, LockedDatagramQueuesConfig::default());
     let mut publisher = Publisher::default();
     let key = lent(&mut queues)
-        .send_held::<_, _>(
+        .send_held::<_, _, _>(
             &mut publisher,
             Bytes::from_static(b"held"),
             &Urgency::default(),
@@ -1051,7 +1051,7 @@ fn a_held_datagram_whose_credential_came_back_is_not_known() {
     let held = &DatagramTicketCredential::new(key);
     lent(&mut queues).release_held(held);
     assert_eq!(
-        lent(&mut queues).ticket_state::<_>(&publisher, held),
+        lent(&mut queues).ticket_state::<_, _>(&publisher, held),
         DatagramState::Withdrawn(DatagramWithdrawCause::LayerEnded)
     );
 }
@@ -1064,7 +1064,7 @@ fn the_layers_end_loses_what_is_in_flight_and_leaves_the_held_tickets() {
     let mut publisher = Publisher::default();
     let mut detached = writer.send(Bytes::from_static(b"apart")).expect("taken");
     let key = lent(&mut queues)
-        .send_held::<_, _>(
+        .send_held::<_, _, _>(
             &mut publisher,
             Bytes::from_static(b"held"),
             &Urgency::default(),
@@ -1075,7 +1075,7 @@ fn the_layers_end_loses_what_is_in_flight_and_leaves_the_held_tickets() {
     supply_next(&mut queues, &mut planner, &mut core, || {}).expect("planned");
     assert_eq!(detached.state(), DatagramState::Sent);
     let waiting = lent(&mut queues)
-        .send_held::<_, _>(
+        .send_held::<_, _, _>(
             &mut publisher,
             Bytes::from_static(b"waits"),
             &Urgency::default(),

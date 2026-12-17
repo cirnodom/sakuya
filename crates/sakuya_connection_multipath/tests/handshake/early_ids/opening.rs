@@ -18,8 +18,7 @@ use sakuya_connection_multipath::{
 };
 use std::sync::Arc;
 
-type Handle =
-    ConnectionHandle<ClientChoices, Parts, Rc<RefCell<ConnectionDriver<client::ClientDriver>>>>;
+type Handle = ConnectionHandle<Rc<RefCell<ConnectionDriver<client::ClientDriver>>>>;
 
 // The client of a connected pair, shared with its handle, and the server
 // that seals the packets delivered to it on path zero.
@@ -123,7 +122,7 @@ fn grant_path_one(payload: &mut Vec<u8>) {
 #[test]
 fn a_prepared_path_opens_at_once_with_an_active_link_path_and_its_recovery() {
     let links = TwoLinks::prepared();
-    let handle = ConnectionHandle::<ClientChoices, Parts, _>::new(Rc::clone(&links.client));
+    let handle = ConnectionHandle::new(Rc::clone(&links.client));
     let opened = handle
         .try_open_path(TestLink(links.extra.clone()))
         .expect("path one is prepared");
@@ -166,7 +165,7 @@ fn a_prepared_path_opens_at_once_with_an_active_link_path_and_its_recovery() {
 #[test]
 fn a_second_open_finds_the_path_taken_and_says_why() {
     let links = TwoLinks::prepared();
-    let handle = ConnectionHandle::<ClientChoices, Parts, _>::new(Rc::clone(&links.client));
+    let handle = ConnectionHandle::new(Rc::clone(&links.client));
     let first = handle.try_open_path(TestLink(links.extra.clone())).unwrap();
     assert_eq!(first.id(), ADDITIONAL_PATH);
     // The same borrow of the table sees the claim: the peer's limit of
@@ -192,7 +191,7 @@ fn an_unconfirmed_handshake_blocks_an_open() {
         receiver,
         &routing,
     );
-    let handle = ConnectionHandle::<ClientChoices, Parts, _>::new(Rc::new(RefCell::new(client)));
+    let handle = ConnectionHandle::new(Rc::new(RefCell::new(client)));
     assert!(
         Task::new()
             .poll(pin!(handle.path_validated(PathId::ZERO)))

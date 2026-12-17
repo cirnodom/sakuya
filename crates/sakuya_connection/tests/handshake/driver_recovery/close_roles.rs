@@ -115,7 +115,7 @@ fn close_fixture(with_candidate: bool) -> CloseFixture {
             |nitori_hetero::list_pat![root_requests, link_requests]| {
                 root_requests.push(NodeRequest::new(
                     root.clone(),
-                    ConnectionRequest::AddEstablished,
+                    ConnectionRequest::test_add_established(),
                 ));
                 root_requests.push(NodeRequest::new(
                     root.clone(),

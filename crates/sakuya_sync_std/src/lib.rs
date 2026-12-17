@@ -9,7 +9,8 @@
 //! here hold one:
 //!
 //! - [`MutexSharedConnection`]: a connection behind a mutex
-//!   ([`SharedConnection`]).
+//!   ([`SharedConnection`](sakuya_connection::shared::SharedConnection), via
+//!   `nitori_sync::SharedState`).
 //! - [`endpoint::LockingEndpointSynchronization`]: the family of an endpoint
 //!   whose drivers, connections and handles are on several threads, made of
 //!   the tables of [`route`] and [`endpoint`], the queue of [`queue`], and
@@ -20,9 +21,7 @@
 //! panic aborts the process. The maps of `dashmap` are not poisoned.
 #![warn(missing_docs)]
 
-use std::sync::{Arc, Mutex, PoisonError};
-
-use sakuya_connection::shared::SharedConnection;
+use std::sync::{Arc, Mutex};
 
 pub mod endpoint;
 pub mod queue;
@@ -32,29 +31,8 @@ pub mod route;
 /// host whose handles of the connection are on other threads than the one
 /// that drives it.
 ///
-/// A clone is the same connection. Each operation holds the lock while it
-/// runs, and so does each poll of the connection. A lock poisoned by a
-/// panic of a holder is taken as it is: the connection itself notes that a
-/// panic unwound through its own code, and ends as after one.
-pub struct MutexSharedConnection<D>(Arc<Mutex<D>>);
-
-impl<D> MutexSharedConnection<D> {
-    /// Share `driver`.
-    pub fn new(driver: D) -> Self {
-        Self(Arc::new(Mutex::new(driver)))
-    }
-}
-
-/// A clone is the same connection.
-impl<D> Clone for MutexSharedConnection<D> {
-    fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
-    }
-}
-
-impl<D> SharedConnection for MutexSharedConnection<D> {
-    type Driver = D;
-    fn with<R>(&self, op: impl FnOnce(&mut D) -> R) -> R {
-        op(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-}
+/// `nitori_sync` implements `SharedState` for `Arc<Mutex<D>>`, which
+/// `sakuya_connection::shared::SharedConnection` blankets over: a clone is
+/// the same connection, each operation and poll holds the lock while it
+/// runs, and a poisoned lock is taken as it is.
+pub type MutexSharedConnection<D> = Arc<Mutex<D>>;

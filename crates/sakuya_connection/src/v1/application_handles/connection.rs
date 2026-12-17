@@ -56,7 +56,6 @@ use crate::v1::common_choices::CommonSide;
 use alloc::{sync::Arc, vec::Vec};
 use core::{
     fmt,
-    marker::PhantomData,
     task::{Context, Poll, Waker},
 };
 
@@ -70,22 +69,21 @@ use kasen_handshake::{
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, ConnectionClosedError, LayerEnd};
 
 use nitori_driver::{
-    driver::Lend,
-    need::{Mut, Wakes},
-    nitori_hetero::list_pat,
+    driver::{ExternalAuthority, Lend},
+    need::{Cap, Mut, Wakes},
+    nitori_hetero::{list, list_pat},
 };
 
-use super::entry::{ConnectionEnded, ConnectionLoan, lend_connection_of};
+use super::atomic_caps::RecordCloseCap;
+use super::entry::{ConnectionEnded, ConnectionLoan, lend_connection_with_of};
 use super::established_layer::EstablishedLayerHandle;
-use crate::connection_driver::{ConnectionComposition, ConnectionDriver};
+use crate::connection_driver::ConnectionComposition;
 use crate::kind;
-use crate::start::PartStarts;
 use crate::v1::{close::CloseReasonRecord, close_request::ApplicationCloseRequest};
+use crate::{SAKUYA_AUTH, SakuyaAuth};
 use crate::{
-    error::ConnectionErrorsOf,
-    share::LogicalPathKeys,
     shared::SharedConnection,
-    v1::{Choices, CloseCauseOf, V1Choices},
+    v1::{CloseCauseOf, V1Choices},
 };
 
 #[cfg(test)]
@@ -171,6 +169,10 @@ pub struct ConnectionHandleRemains<C, F, A> {
     /// The latest layer whose handle was given.
     layer: Option<LayerId>,
     layers: Vec<LayerRecord<A, C>>,
+}
+
+impl<C, F, A> ExternalAuthority for ConnectionHandleRemains<C, F, A> {
+    type Authority = SakuyaAuth;
 }
 
 /// Nothing happened yet.
@@ -312,6 +314,10 @@ pub struct ConnectionHandleState<C, F, X, A> {
     /// (RFC 9001 §5.6).
     early_taken: bool,
     wakers: Vec<Waker>,
+}
+
+impl<C, F, X, A> ExternalAuthority for ConnectionHandleState<C, F, X, A> {
+    type Authority = SakuyaAuth;
 }
 
 impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
@@ -566,48 +572,66 @@ pub type CloseRequestNeeds<T, L> = nitori_hetero::List![
 ];
 
 /// A composition whose connections the connection handle works with
-/// (`ConnectionAccess`): its root is a connection of the choices `T` with
-/// the parts `L`, and it lends the state of the connection node
-/// ([`HandleStateNeeds`]) and what the application's close borrows
-/// ([`CloseRequestNeeds`]). Every composition `composition!` writes is one.
-pub trait ConnectionAccess<T: Choices, L>:
-    ConnectionComposition<Choices = T, Protocol = L, Root = kind::Connection<T, L>>
-    + Lend<kind::Connection<T, L>, HandleStateNeeds<T, L>>
-    + Lend<kind::Connection<T, L>, CloseRequestNeeds<T, L>>
-where
-    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
+/// (`ConnectionAccess`): its driver lends the state of the connection node
+/// ([`HandleStateNeeds`]) and the atomic close capability
+/// ([`RecordCloseCap`]). Every composition `composition!` writes is one.
+pub trait ConnectionAccess:
+    ConnectionComposition<
+    Driver: Lend<
+        kind::Connection<Self::Choices, Self::Protocol>,
+        HandleStateNeeds<Self::Choices, Self::Protocol>,
+    > + Lend<
+        kind::Connection<Self::Choices, Self::Protocol>,
+        Cap<RecordCloseCap<Self::Choices, Self::Protocol>>,
+    >,
+>
 {
 }
 
-impl<Q, T, L> ConnectionAccess<T, L> for Q
-where
-    T: Choices,
-    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
-    Q: ConnectionComposition<Choices = T, Protocol = L, Root = kind::Connection<T, L>>
-        + Lend<kind::Connection<T, L>, HandleStateNeeds<T, L>>
-        + Lend<kind::Connection<T, L>, CloseRequestNeeds<T, L>>,
+impl<C> ConnectionAccess for C where
+    C: ConnectionComposition<
+        Driver: Lend<
+            kind::Connection<Self::Choices, Self::Protocol>,
+            HandleStateNeeds<Self::Choices, Self::Protocol>,
+        > + Lend<
+            kind::Connection<Self::Choices, Self::Protocol>,
+            Cap<RecordCloseCap<Self::Choices, Self::Protocol>>,
+        >,
+    >
 {
 }
 
 /// `Ready` with what `look` finds in what the state of the connection
 /// node keeps, and in its exporter, or `Pending` with the waker of `cx`
 /// kept in the state until it changes: `connection` is borrowed once
-/// through the connection's entry ([`lend_connection_of`]). Once the tree
-/// ended, `look` reads what the state kept outside it, without an
-/// exporter.
-pub(crate) fn poll_kept<T, L, Q, S, R>(
+/// through the connection's authorized entry ([`lend_connection_with_of`]).
+/// Once the tree ended, `look` reads what the state kept outside it, without
+/// an exporter.
+pub(crate) fn poll_kept<S, R>(
     connection: &S,
     cx: &mut Context<'_>,
-    look: impl FnOnce(&ConnectionHandleRemainsOf<T, L>, &Option<Arc<ExporterOf<T>>>) -> Option<R>,
+    look: impl FnOnce(
+        &ConnectionHandleRemainsOf<
+            <S::Composition as ConnectionComposition>::Choices,
+            <S::Composition as ConnectionComposition>::Protocol,
+        >,
+        &Option<Arc<ExporterOf<<S::Composition as ConnectionComposition>::Choices>>>,
+    ) -> Option<R>,
 ) -> Poll<R>
 where
-    T: Choices,
-    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: ConnectionAccess<T, L>,
+    S: SharedConnection<Composition: ConnectionAccess>,
 {
-    lend_connection_of::<T, L, Q, S, HandleStateNeeds<T, L>, ConnectionHandleRemainsOf<T, L>, _>(
+    type TOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
+    type POf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
+    lend_connection_with_of::<
+        S,
+        HandleStateNeeds<TOf<S>, POf<S>>,
+        ConnectionHandleRemainsOf<TOf<S>, POf<S>>,
+        _,
+    >(
         connection,
+        list![SAKUYA_AUTH],
+        SAKUYA_AUTH,
         |loan| match loan {
             ConnectionLoan::Live(list_pat![state]) => match look(&state.kept, &state.exporter) {
                 Some(found) => Poll::Ready(found),
@@ -648,57 +672,49 @@ where
 /// (`ConnectionHandle`): it asks for the close, and waits for the reason,
 /// the handshake's result and the handles of the established layers.
 ///
-/// `T` is the composition's choices, `L` its list of parts, `S` the
-/// connection in the wrapper the host chose ([`SharedConnection`]). A clone
-/// is the same handle; dropping every handle does not close the connection.
-/// Every operation borrows the connection once; the futures of the waits
-/// borrow the handle and nothing else, and every task that waits gets the
-/// same result.
+/// `S` is the connection in the wrapper the host chose
+/// ([`SharedConnection`]). A clone is the same handle; dropping every handle
+/// does not close the connection. Every operation borrows the connection
+/// once; the futures of the waits borrow the handle and nothing else, and
+/// every task that waits gets the same result.
 ///
-/// The connection is a [`ConnectionDriver`] of a composition with
-/// [`ConnectionAccess`]: every composition `composition!` writes.
-pub struct ConnectionHandle<T, L, S> {
+/// The connection is a [`ConnectionDriver`](crate::connection_driver::ConnectionDriver)
+/// of a composition with [`ConnectionAccess`]: every composition
+/// `composition!` writes.
+pub struct ConnectionHandle<S> {
     pub(super) connection: S,
-    types: PhantomData<fn() -> (T, L)>,
 }
 
-impl<T, L, S> ConnectionHandle<T, L, S> {
+impl<S> ConnectionHandle<S> {
     /// The handle of `connection`.
-    pub fn new(connection: S) -> Self {
-        Self {
-            connection,
-            types: PhantomData,
-        }
+    pub const fn new(connection: S) -> Self {
+        Self { connection }
     }
 }
 
-impl<T, L, S, Q> ConnectionHandle<T, L, S>
-where
-    T: Choices,
-    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: ConnectionAccess<T, L>,
-{
+impl<S: SharedConnection<Composition: ConnectionAccess>> ConnectionHandle<S> {
     /// The handle of the layer `id`, which runs with `selection`.
     pub(super) fn layer(
         &self,
-        (id, selection): (LayerId, Arc<LayerSelectionOf<T>>),
-    ) -> EstablishedLayerHandle<T, L, S, LayerSelectionOf<T>> {
+        (id, selection): (
+            LayerId,
+            Arc<LayerSelectionOf<<S::Composition as ConnectionComposition>::Choices>>,
+        ),
+    ) -> EstablishedLayerHandle<S> {
         EstablishedLayerHandle::new(self.connection.clone(), id, selection)
     }
 }
 
 /// A clone is the same handle.
-impl<T, L, S: Clone> Clone for ConnectionHandle<T, L, S> {
+impl<S: Clone> Clone for ConnectionHandle<S> {
     fn clone(&self) -> Self {
         Self {
             connection: self.connection.clone(),
-            types: PhantomData,
         }
     }
 }
 
-impl<T, L, S> fmt::Debug for ConnectionHandle<T, L, S> {
+impl<S> fmt::Debug for ConnectionHandle<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConnectionHandle").finish_non_exhaustive()
     }

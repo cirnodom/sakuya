@@ -283,6 +283,10 @@ pub type IntakeTicketOf<I, J, D = AnyActiveLinkPath> =
 /// ([`take_changed`](Self::take_changed)).
 pub struct SendStrategyPublisher<R>(R);
 
+impl<R> nitori_driver::driver::ExternalAuthority for SendStrategyPublisher<R> {
+    type Authority = crate::SakuyaAuth;
+}
+
 impl<R> fmt::Debug for SendStrategyPublisher<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SendStrategyPublisher")
@@ -300,7 +304,8 @@ impl<R: SendIntentPublisher> SendStrategyPublisher<R> {
     }
 
     /// The publisher.
-    pub fn publisher(&self) -> &R {
+    #[allow(dead_code)]
+    pub(crate) fn publisher(&self) -> &R {
         &self.0
     }
 
@@ -364,6 +369,10 @@ pub struct SendStrategyCore<S> {
     room_inputs_changed: Option<fn(&mut S)>,
 }
 
+impl<S> nitori_driver::driver::ExternalAuthority for SendStrategyCore<S> {
+    type Authority = crate::SakuyaAuth;
+}
+
 impl<S> fmt::Debug for SendStrategyCore<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SendStrategyCore")
@@ -395,7 +404,7 @@ impl<S> SendStrategyCore<S> {
     }
 
     /// The strategy for the lifetime of this core.
-    pub fn strategy(&self) -> &S {
+    pub(crate) fn strategy(&self) -> &S {
         &self.strategy
     }
 

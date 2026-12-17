@@ -288,7 +288,7 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
                 steps.next(|requests| {
                     requests.push(nitori_driver::request::NodeRequest::new(
                         KeyAddress::here(),
-                        sakuya_connection::kind::ConnectionRequest::EndHandshake,
+                        sakuya_connection::kind::ConnectionRequest::test_end_handshake(),
                     ))
                 });
             },

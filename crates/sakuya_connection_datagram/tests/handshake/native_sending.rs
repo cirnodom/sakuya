@@ -236,7 +236,7 @@ fn server(established: bool) -> (Driver<NativeSending>, LinkAddress) {
             if established {
                 view.requests.push(NodeRequest::new(
                     root.clone(),
-                    ConnectionRequest::AddEstablished,
+                    ConnectionRequest::test_add_established(),
                 ));
             }
         })
@@ -264,8 +264,8 @@ fn enqueue_datagram<R>(
         .operate(&layer, |view| {
             let list_pat![queues, publisher] = view.into_fields::<List![NativeQueues, Publisher]>();
             let key =
-                DatagramQueues::<CloseCauseOf<ServerChoices, Parts>, Types>::send_held::<_, _>(
-                    &mut queues.0,
+                DatagramQueues::<CloseCauseOf<ServerChoices, Parts>, Types>::send_held::<_, _, _>(
+                    queues.test_queues_mut(),
                     publisher.publisher_mut(),
                     Bytes::from_static(payload),
                     &Default::default(),

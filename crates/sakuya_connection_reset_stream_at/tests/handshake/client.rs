@@ -5,7 +5,7 @@ use kasen_handshake::{clock::ManualClock, message::MessageLimits};
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionDriver, NativeComposition},
+    connection_driver::{ConnectionComposition, ConnectionDriver},
     share::SoleLogicalPath,
     v1::{
         self, advancing::HandshakeStart, amplification::AddressValidation,
@@ -36,7 +36,7 @@ pub(super) type Parts = List![v1::Part, reset_stream_at::Part];
 pub(super) struct Mine;
 sakuya_connection::composition!(impl for Mine: client ClientChoices, [v1::Part, reset_stream_at::Part]);
 
-pub(super) type ClientDriver = <Mine as NativeComposition<ClientChoices, Parts>>::Composition;
+pub(super) type ClientDriver = Mine;
 
 pub(super) fn start(
     announces: bool,
@@ -45,7 +45,7 @@ pub(super) fn start(
     receiver: TestReceiver,
     routing: &Routing,
 ) -> ConnectionDriver<ClientDriver> {
-    <Mine as NativeComposition<ClientChoices, Parts>>::connection(
+    <Mine as ConnectionComposition>::connection(
         TestClock,
         list![
             args(

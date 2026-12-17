@@ -119,11 +119,11 @@ fn the_driver_tracks_the_identity_of_an_established_layer_across_rebuild() {
     assert_eq!(latest_layer(&mut driver), None);
     assert!(!layer_exists(&mut driver));
 
-    request_layer(&mut driver, ConnectionRequest::AddEstablished);
+    request_layer(&mut driver, ConnectionRequest::test_add_established());
     let first = latest_layer(&mut driver).expect("building the layer assigned an identity");
     assert!(layer_exists(&mut driver));
 
-    request_layer(&mut driver, ConnectionRequest::RebuildEstablished);
+    request_layer(&mut driver, ConnectionRequest::test_rebuild_established());
     let rebuilt = latest_layer(&mut driver).expect("the replacement layer has an identity");
     assert_ne!(rebuilt, first);
     assert!(layer_exists(&mut driver));
@@ -176,7 +176,7 @@ fn the_root_transfers_its_first_close_reason_to_the_retained_handle_state() {
                     let requests = view.requests;
                     requests.push(NodeRequest::new(
                         root.clone(),
-                        ConnectionRequest::EndConnection,
+                        ConnectionRequest::test_end_connection(),
                     ))
                 })
                 .unwrap()
@@ -233,7 +233,7 @@ mod stream_set {
                 let requests = view.requests;
                 requests.push(NodeRequest::new(
                     root.clone(),
-                    ConnectionRequest::AddEstablished,
+                    ConnectionRequest::test_add_established(),
                 ));
             })
             .unwrap()

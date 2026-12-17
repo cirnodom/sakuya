@@ -12,10 +12,10 @@ use sakuya_connection::{
     kind::{LinkEntry, LinkPath, LogicalPath},
     prelude::*,
     role::LinkPathRole,
-    shared::{DrivenFromOutside, SharedConnection, SharedConnectionDriver},
+    shared::{SharedConnection, SharedConnectionDriver},
     v1::{
         application_handles::{
-            connection::{ConnectionHandle, LayerSelectionOf, RetainedHandleStateOf},
+            connection::{ConnectionHandle, RetainedHandleStateOf},
             established_layer::EstablishedLayerHandle,
         },
         close::LocalCloseCause,
@@ -29,9 +29,8 @@ use sakuya_wire_v1::{role::Role, stream_id::Directionality};
 use super::*;
 
 type Cause = v1::CloseCauseOf<ServerChoices, Parts>;
-type Handle = ConnectionHandle<ServerChoices, Parts, SharedServer>;
-type LayerHandle =
-    EstablishedLayerHandle<ServerChoices, Parts, SharedServer, LayerSelectionOf<ServerChoices>>;
+type Handle = ConnectionHandle<SharedServer>;
+type LayerHandle = EstablishedLayerHandle<SharedServer>;
 
 fn handles(server: &SharedServer) -> (Handle, LayerHandle) {
     let handle = Handle::new(Rc::clone(server));
@@ -87,7 +86,7 @@ fn rebuilding_ends_the_old_layer_as_rejected_and_assigns_a_fresh_identity() {
     assert!(waiter.poll(&mut ended).is_pending());
     let before = waiter.wakes();
 
-    server.with(|server| request(server, ConnectionRequest::RebuildEstablished));
+    server.with(|server| request(server, ConnectionRequest::test_rebuild_established()));
 
     assert!(waiter.wakes() > before, "the old layer's waiter was woken");
     assert!(matches!(
@@ -259,7 +258,6 @@ fn dropping_after_normal_end_leaves_the_record_and_does_not_wake_again() {
     assert!(waiter.wakes() > 0);
     let wakes = waiter.wakes();
     drop(driving);
-    server.with(DrivenFromOutside::driving_dropped);
 
     assert_eq!(waiter.wakes(), wakes);
     assert!(
@@ -362,7 +360,7 @@ fn ending_established_without_close_reason_notifies_layer_and_streams() {
             .expect("the established layer exists");
         assert!(accept.is_pending());
         assert!(ended::closed(server).is_none());
-        request(server, ConnectionRequest::EndEstablished);
+        request(server, ConnectionRequest::test_end_established());
     });
 
     assert!(layer_waiter.wakes() > 0, "the layer waiter was woken");

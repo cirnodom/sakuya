@@ -4,7 +4,7 @@ use sakuya_wire_v2::VERSION as V2_VERSION;
 
 use crate::common::{ClientChoices, ServerChoices, WirePacketKind, inspect_datagram};
 use crate::vn_pair::{VnPair, exchange_bidi_streams, spawn_vn_pair};
-use crate::{OnlyV2Host, OnlyV2Protocol, complete_pair_with};
+use crate::{OnlyV2ClientHost, OnlyV2Protocol, OnlyV2ServerHost, complete_pair_with};
 
 #[test]
 fn pure_v2_handshake_uses_v2_wire_version_and_exchanges_streams() {
@@ -12,7 +12,7 @@ fn pure_v2_handshake_uses_v2_wire_version_and_exchanges_streams() {
         mut client,
         mut server,
         first_flight,
-    } = spawn_vn_pair::<OnlyV2Host, OnlyV2Host, OnlyV2>(
+    } = spawn_vn_pair::<OnlyV2ClientHost, OnlyV2ServerHost, OnlyV2>(
         OnlyV2ClientArgs::new(),
         V2,
         OnlyV2ServerArgs,

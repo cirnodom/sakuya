@@ -140,6 +140,10 @@ pub struct DatagramIntent<P> {
     parameters: P,
 }
 
+impl<P> nitori_driver::driver::ExternalAuthority for DatagramIntent<P> {
+    type Authority = crate::DatagramAuth;
+}
+
 impl<P> DatagramIntent<P> {
     /// The intent of the datagram of `key`, of `len` bytes of payload, sent
     /// with `parameters`.

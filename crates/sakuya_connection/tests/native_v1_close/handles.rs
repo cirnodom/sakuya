@@ -57,7 +57,7 @@ fn assert_link_ended(server: &Server) {
 #[test]
 fn the_connection_handle_gives_the_idle_timeout_of_a_connection_that_ended_at_once() {
     let mut client = Client::new();
-    assert_eq!(Outer::new().poll(&mut client.driver), Poll::Pending);
+    assert!(Outer::new().poll(&mut client.driver).is_pending());
     let first_flight = common::take_sent();
     assert!(!first_flight.is_empty(), "the client sent a ClientHello");
 
@@ -66,7 +66,7 @@ fn the_connection_handle_gives_the_idle_timeout_of_a_connection_that_ended_at_on
     for (_, datagram) in first_flight {
         server.routing.deliver(datagram, &server.link);
     }
-    assert_eq!(server.poll(), Poll::Pending);
+    assert!(server.poll().is_pending());
     assert!(poll_now(server.handle.closed()).is_pending());
     assert!(poll_now(server.handle.handshake_completed()).is_pending());
 
@@ -89,10 +89,13 @@ fn the_connection_handle_gives_the_idle_timeout_of_a_connection_that_ended_at_on
     assert_eq!(deadline, ms(10_005));
     common::take_sent();
     advance_to(deadline - ms(1));
-    assert_eq!(server.poll(), Poll::Pending);
+    assert!(server.poll().is_pending());
     assert!(common::take_sent().iter().all(|(at, _)| *at < deadline));
     advance_to(deadline);
-    assert_eq!(server.poll(), Poll::Ready(()));
+    assert!(matches!(
+        server.poll(),
+        Poll::Ready(CloseReason::IdleTimeout)
+    ));
     assert!(matches!(closed(&server), CloseReason::IdleTimeout));
     assert!(matches!(
         poll_now(server.handle.handshake_completed()),
@@ -104,13 +107,13 @@ fn the_connection_handle_gives_the_idle_timeout_of_a_connection_that_ended_at_on
 #[test]
 fn the_end_of_the_last_link_ends_the_connection_at_once_with_nothing_sent() {
     let mut server = Server::new(NotValidated, &[]);
-    assert_eq!(server.poll(), Poll::Pending);
+    assert!(server.poll().is_pending());
     assert!(server.has_recovery(&server.link));
     assert!(server.has_entry(&server.link));
 
     advance_to(ms(10));
     common::end_link(&server.link);
-    assert_eq!(server.poll(), Poll::Ready(()));
+    assert!(server.poll().is_ready());
     assert_link_ended(&server);
     assert!(common::take_sent().is_empty());
     assert!(common::take_adjusted_levels().is_empty());
@@ -119,7 +122,7 @@ fn the_end_of_the_last_link_ends_the_connection_at_once_with_nothing_sent() {
 #[test]
 fn the_end_of_one_link_ends_its_link_paths_and_the_connection_goes_on() {
     let mut server = Server::new(NotValidated, &[]);
-    assert_eq!(server.poll(), Poll::Pending);
+    assert!(server.poll().is_pending());
     advance_to(ms(10));
     let candidate = link();
     server.add_link(&candidate, LinkPathRole::Candidate);
@@ -128,7 +131,7 @@ fn the_end_of_one_link_ends_its_link_paths_and_the_connection_goes_on() {
 
     advance_to(ms(20));
     common::end_link(&candidate);
-    assert_eq!(server.poll(), Poll::Pending);
+    assert!(server.poll().is_pending());
     assert_eq!(server.role(&candidate), None);
     assert!(!server.has_entry(&candidate));
     assert_eq!(server.role(&server.link), Some(LinkPathRole::Active));
@@ -137,14 +140,14 @@ fn the_end_of_one_link_ends_its_link_paths_and_the_connection_goes_on() {
 
     advance_to(ms(30));
     common::end_link(&server.link);
-    assert_eq!(server.poll(), Poll::Ready(()));
+    assert!(server.poll().is_ready());
     assert_link_ended(&server);
 }
 
 #[test]
 fn the_end_of_the_active_link_leaves_the_candidate_and_the_connection_open() {
     let mut server = Server::new(NotValidated, &[]);
-    assert_eq!(server.poll(), Poll::Pending);
+    assert!(server.poll().is_pending());
     advance_to(ms(10));
     let candidate = link();
     server.add_link(&candidate, LinkPathRole::Candidate);
@@ -152,7 +155,7 @@ fn the_end_of_the_active_link_leaves_the_candidate_and_the_connection_open() {
 
     advance_to(ms(20));
     common::end_link(&server.link);
-    assert_eq!(server.poll(), Poll::Pending);
+    assert!(server.poll().is_pending());
     assert_eq!(server.role(&server.link), None);
     assert!(!server.has_recovery(&server.link));
     assert!(!server.has_entry(&server.link));
@@ -164,10 +167,10 @@ fn the_end_of_the_active_link_leaves_the_candidate_and_the_connection_open() {
 #[test]
 fn a_link_that_ends_while_the_connection_closes_keeps_the_first_reason() {
     let mut server = Server::new(NotValidated, &[]);
-    assert_eq!(server.poll(), Poll::Pending);
+    assert!(server.poll().is_pending());
     advance_to(ms(20));
     server.handle.close(AppClose(7));
-    assert_eq!(server.poll(), Poll::Pending);
+    assert!(server.poll().is_pending());
     assert!(matches!(
         server.role(&server.link),
         Some(LinkPathRole::Closing(_))
@@ -175,7 +178,7 @@ fn a_link_that_ends_while_the_connection_closes_keeps_the_first_reason() {
 
     advance_to(ms(21));
     common::end_link(&server.link);
-    assert_eq!(server.poll(), Poll::Ready(()));
+    assert!(server.poll().is_ready());
     assert_application_close(&closed(&server), 7);
     assert!(common::take_sent().is_empty());
 }
@@ -184,7 +187,6 @@ fn a_link_that_ends_while_the_connection_closes_keeps_the_first_reason() {
 fn the_connection_handle_gives_the_close_of_a_client_that_ended_at_once() {
     let mut client = Client::new();
     client.handle.close(AppClose(9));
-    assert_eq!(Outer::new().poll(&mut client.driver), Poll::Ready(()));
     let application_close = |reason: &CloseReason<_>| {
         matches!(
             reason,
@@ -192,6 +194,10 @@ fn the_connection_handle_gives_the_close_of_a_client_that_ended_at_once() {
                 if matches!(**cause, LocalCloseCause::Application(AppClose(9)))
         )
     };
+    assert!(matches!(
+        Outer::new().poll(&mut client.driver),
+        Poll::Ready(reason) if application_close(&reason)
+    ));
     let closed = poll_now(client.handle.closed());
     assert!(
         matches!(&closed, Poll::Ready(reason) if application_close(reason)),
@@ -217,7 +223,7 @@ fn initial_closing_period() -> Duration {
 #[test]
 fn a_close_of_this_side_closes_the_link_paths_and_ends_the_connection_after_them() {
     let mut server = Server::new(NotValidated, &[]);
-    assert_eq!(server.poll(), Poll::Pending);
+    assert!(server.poll().is_pending());
     advance_to(ms(10));
     let candidate = link();
     server.add_link(&candidate, LinkPathRole::Candidate);
@@ -231,7 +237,7 @@ fn a_close_of_this_side_closes_the_link_paths_and_ends_the_connection_after_them
         .operate(&root, |view| {
             view.requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::AddEstablished,
+                ConnectionRequest::test_add_established(),
             ));
         })
         .unwrap()
@@ -243,7 +249,7 @@ fn a_close_of_this_side_closes_the_link_paths_and_ends_the_connection_after_them
 
     advance_to(ms(20));
     server.handle.close(AppClose(7));
-    assert_eq!(server.poll(), Poll::Pending);
+    assert!(server.poll().is_pending());
     let end = ms(20) + initial_closing_period();
     assert_eq!(server.role(&server.link), Some(LinkPathRole::Closing(end)));
     assert!(!server.has_recovery(&server.link));
@@ -256,9 +262,9 @@ fn a_close_of_this_side_closes_the_link_paths_and_ends_the_connection_after_them
     assert_application_close(&closed(&server), 7);
 
     advance_to(end - ms(1));
-    assert_eq!(server.poll(), Poll::Pending);
+    assert!(server.poll().is_pending());
     advance_to(end);
-    assert_eq!(server.poll(), Poll::Ready(()));
+    assert!(server.poll().is_ready());
     assert_application_close(&closed(&server), 7);
 }
 
@@ -296,33 +302,33 @@ fn closing_outlasts_the_idle_deadline_armed_by_the_client_hello() {
 #[test]
 fn a_close_the_application_asks_for_wakes_the_connection_and_closes_it() {
     let mut server = Server::new(NotValidated, &[]);
-    assert_eq!(server.poll(), Poll::Pending);
+    assert!(server.poll().is_pending());
     advance_to(ms(20));
     let wakes = server.outer.wakes();
     server.handle.close(AppClose(9));
     assert!(server.outer.wakes() > wakes, "the connection is woken");
     server.handle.close(AppClose(10));
 
-    assert_eq!(server.poll(), Poll::Pending);
+    assert!(server.poll().is_pending());
     let end = ms(20) + initial_closing_period();
     assert_eq!(server.role(&server.link), Some(LinkPathRole::Closing(end)));
     assert!(!server.has_recovery(&server.link));
     advance_to(end);
-    assert_eq!(server.poll(), Poll::Ready(()));
+    assert!(server.poll().is_ready());
     assert_application_close(&closed(&server), 9);
 }
 
 #[test]
 fn a_close_asked_for_once_another_reason_is_written_is_dropped() {
     let mut server = Server::new(NotValidated, &[]);
-    assert_eq!(server.poll(), Poll::Pending);
+    assert!(server.poll().is_pending());
     advance_to(ms(20));
     server.handle.close(AppClose(7));
-    assert_eq!(server.poll(), Poll::Pending);
+    assert!(server.poll().is_pending());
     let recorded = events::recorded(Role::Server);
 
     server.handle.close(AppClose(9));
-    assert_eq!(server.poll(), Poll::Pending);
+    assert!(server.poll().is_pending());
     assert_eq!(events::recorded(Role::Server), recorded);
     drop(server.driver);
     let Poll::Ready(reason) = poll_now(server.handle.closed()) else {
@@ -334,7 +340,7 @@ fn a_close_asked_for_once_another_reason_is_written_is_dropped() {
 #[test]
 fn a_connection_dropped_with_no_reason_recorded_ends_aborted() {
     let mut server = Server::new(NotValidated, &[]);
-    assert_eq!(server.poll(), Poll::Pending);
+    assert!(server.poll().is_pending());
     drop(server.driver);
     assert!(matches!(
         poll_now(server.handle.closed()),
@@ -351,7 +357,7 @@ fn a_connection_dropped_with_no_reason_recorded_ends_aborted() {
 #[test]
 fn a_close_asked_for_is_the_reason_though_the_driver_is_dropped_before_it_is_applied() {
     let mut server = Server::new(NotValidated, &[]);
-    assert_eq!(server.poll(), Poll::Pending);
+    assert!(server.poll().is_pending());
     server.handle.close(AppClose(9));
     drop(server.driver);
     let Poll::Ready(reason) = poll_now(server.handle.closed()) else {

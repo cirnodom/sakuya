@@ -9,14 +9,11 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use nitori_driver::driver::OperateError;
-use sakuya_connection::{
-    shared::DrivenFromOutside,
-    v1::{
-        close::LocalCloseCause,
-        close_packet::ClosePacket,
-        close_request::ApplicationCloseRequest,
-        events::{CloseTrigger, EventInitiator},
-    },
+use sakuya_connection::v1::{
+    close::LocalCloseCause,
+    close_packet::ClosePacket,
+    close_request::ApplicationCloseRequest,
+    events::{CloseTrigger, EventInitiator},
 };
 use sakuya_stream_v1::connection::{AbortCause, CloseReason};
 use sakuya_test_support::connection_driver::application_close;
@@ -43,7 +40,7 @@ fn the_root_ending_hands_the_records_out_and_wakes_waits() {
         wait_on_handle_state(server, &waiter);
         common::end_link(link);
 
-        assert_eq!(outer.poll(server), Poll::Ready(()));
+        assert!(outer.poll(server).is_ready());
         assert!(waiter.wakes() > 0);
         assert!(matches!(
             ended::closed(server),
@@ -60,14 +57,14 @@ fn dropping_the_driving_future_ends_the_tree_and_keeps_the_records() {
         let waiter = Outer::new();
         wait_on_handle_state(server, &waiter);
 
-        server.driving_dropped();
+        drop_driving(server);
 
         assert!(waiter.wakes() > 0);
         assert!(matches!(
             ended::closed(server),
             Some(CloseReason::Aborted(AbortCause::DriverDropped))
         ));
-        assert_eq!(outer.poll(server), Poll::Ready(()));
+        assert!(outer.poll(server).is_ready());
         let root = KeyAddress::<ServerRoot, ServerRoot>::here();
         assert_eq!(server.operate(&root, |_| ()), Err(OperateError::Ended));
         assert!(
@@ -93,7 +90,7 @@ fn a_panic_in_an_operation_wakes_the_driving_future_which_then_ends() {
         // The tree is dropped at the driver's next entry, not before.
         assert_eq!(waiter.wakes(), 0);
 
-        assert_eq!(outer.poll(server), Poll::Ready(()));
+        assert!(outer.poll(server).is_ready());
         assert!(waiter.wakes() > 0);
         assert!(matches!(
             ended::closed(server),
@@ -141,7 +138,7 @@ fn assert_named_operation_panic_ends(run_operation: bool) {
         );
         assert!(outer.wakes() > woken, "the driving future is woken");
 
-        assert_eq!(outer.poll(server), Poll::Ready(()));
+        assert!(outer.poll(server).is_ready());
         assert!(waiter.wakes() > 0);
         assert!(matches!(
             ended::closed(server),
@@ -165,7 +162,7 @@ fn a_panic_keeps_a_reason_already_recorded() {
             let _ = server.operate(&root, |_| panic!("an operation panics"));
         }));
         assert!(unwound.is_err());
-        assert_eq!(outer.poll(server), Poll::Ready(()));
+        assert!(outer.poll(server).is_ready());
         assert!(matches!(
             ended::closed(server),
             Some(CloseReason::Local(cause))
@@ -336,7 +333,7 @@ fn a_failed_handshake_closes_sends_the_close_and_ends_after_the_closing_period()
 
             // Past the closing period, the driver ends and keeps the same reason.
             advance_to(common::now() + ms(60_000));
-            assert_eq!(client_outer.poll(client), Poll::Ready(()));
+            assert!(client_outer.poll(client).is_ready());
             assert!(handshake_failure(ended::closed(client)));
         },
     );

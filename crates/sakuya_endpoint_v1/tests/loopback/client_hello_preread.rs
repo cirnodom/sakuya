@@ -27,7 +27,7 @@ const NUMBER_LEN: PacketNumberLength = PacketNumberLength::Four;
 const TAG_LEN: usize = 16;
 
 type CountingServer = AcceptingServer<
-    Mine,
+    ServerComposition,
     Parts,
     ServerStarts,
     AeadAddressTokens<AwsLcBackend>,

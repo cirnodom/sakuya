@@ -73,10 +73,7 @@ use sakuya_connection::prelude::*;
 use sakuya_connection::v1::application_handles::connection::ConnectionHandle;
 use sakuya_connection::v1::retry::ContinueOnRetry;
 use sakuya_connection::v1::{self, close::LocalCloseCause};
-use sakuya_connection::{
-    connection_driver::{ConnectionDriver, NativeComposition},
-    shared::SharedConnectionDriver,
-};
+use sakuya_connection::{connection_driver::ConnectionDriver, shared::SharedConnectionDriver};
 use sakuya_datagram_routing_v1::route::recognizer::{ConnectionIdGenerator, ConnectionIdLengths};
 use sakuya_endpoint_v1::role::{ClientConnectionChoices, ServerConnectionChoices};
 use sakuya_endpoint_v1::{
@@ -229,17 +226,21 @@ type ClientChoices =
 
 type Parts = List![v1::Part];
 
+struct ServerComposition;
+struct ClientComposition;
+
 type Server = AcceptingServer<
-    Mine,
+    ServerComposition,
     Parts,
     ServerStarts,
     AeadAddressTokens<AwsLcBackend>,
     LoadStatelessRetryPolicy,
 >;
 type ClientTokens = BoundedAddressTokenStore<ServerTarget, InMemorySynchronization>;
-type Client = ConnectingClient<Mine, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
-sakuya_connection::composition!(impl for Mine: ServerChoices => sakuya_v1_test_server);
-sakuya_connection::composition!(impl for Mine: ClientChoices => sakuya_v1_test_client);
+type Client =
+    ConnectingClient<ClientComposition, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
+sakuya_connection::composition!(impl for ServerComposition: ServerChoices => sakuya_v1_test_server);
+sakuya_connection::composition!(impl for ClientComposition: ClientChoices => sakuya_v1_test_client);
 
 /// The family the TLS stores keep their shared state in.
 type TlsSynchronization = MutexSynchronization;
@@ -560,11 +561,9 @@ impl Addresses {
 }
 
 /// A server's connection of the tests.
-type ServerConnection =
-    ConnectionDriver<<Mine as NativeComposition<ServerChoices, Parts>>::Composition>;
+type ServerConnection = ConnectionDriver<ServerComposition>;
 /// A client's connection of the tests.
-type ClientConnection =
-    ConnectionDriver<<Mine as NativeComposition<ClientChoices, Parts>>::Composition>;
+type ClientConnection = ConnectionDriver<ClientComposition>;
 
 /// Two endpoints on a network in memory, with a connection between them
 /// whose handshake has completed on both sides.
@@ -577,8 +576,8 @@ struct Pair {
     server: Endpoint<InMemory, Server, NoClient>,
     client: Endpoint<InMemory, NoServer, Client>,
     incoming: IncomingStream<InMemory, Server>,
-    server_conn: ConnectionHandle<ServerChoices, Parts, Rc<RefCell<ServerConnection>>>,
-    client_conn: ConnectionHandle<ClientChoices, Parts, Rc<RefCell<ClientConnection>>>,
+    server_conn: ConnectionHandle<Rc<RefCell<ServerConnection>>>,
+    client_conn: ConnectionHandle<Rc<RefCell<ClientConnection>>>,
     server_connection: JoinHandle<()>,
     client_connection: JoinHandle<()>,
     drivers: Vec<(&'static str, JoinHandle<()>)>,
@@ -648,7 +647,10 @@ impl Pair {
         .unwrap();
         let client_connection = Rc::new(RefCell::new(outgoing.start().unwrap()));
         let client_conn = ConnectionHandle::new(client_connection.clone());
-        let client_connection = spawn_local(SharedConnectionDriver::new(client_connection));
+        let c_drv = client_connection.clone();
+        let client_connection = spawn_local(async move {
+            let _ = SharedConnectionDriver::new(c_drv).await;
+        });
 
         let Some(Incoming::Terminable(half)) =
             within("an incoming connection", incoming.next()).await
@@ -657,7 +659,10 @@ impl Pair {
         };
         let server_connection = Rc::new(RefCell::new(half.accept().unwrap()));
         let server_conn = ConnectionHandle::new(server_connection.clone());
-        let server_connection = spawn_local(SharedConnectionDriver::new(server_connection));
+        let s_drv = server_connection.clone();
+        let server_connection = spawn_local(async move {
+            let _ = SharedConnectionDriver::new(s_drv).await;
+        });
 
         within("the client's handshake", client_conn.handshake_completed())
             .await

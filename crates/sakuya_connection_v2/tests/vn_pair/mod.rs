@@ -3,7 +3,7 @@
 use bytes::Bytes;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::{
-    connection_driver::NativeComposition,
+    connection_driver::ConnectionComposition,
     share::{LogicalPathKeys, SoleLogicalPath},
     v1,
 };
@@ -16,12 +16,10 @@ use crate::common::{
     test_common, tls_clock,
 };
 
-type VnClientEndpoint<CH, VS> =
-    Endpoint<<CH as NativeComposition<ClientChoices, List![vn::Part<VS>]>>::Composition>;
-type VnServerEndpoint<SH, VS> =
-    Endpoint<<SH as NativeComposition<ServerChoices, List![vn::Part<VS>]>>::Composition>;
+type VnClientEndpoint<CH> = Endpoint<CH>;
+type VnServerEndpoint<SH> = Endpoint<SH>;
 
-type Handshake<CH, SH, VS> = VnPair<VnClientEndpoint<CH, VS>, VnServerEndpoint<SH, VS>>;
+type Handshake<CH, SH> = VnPair<VnClientEndpoint<CH>, VnServerEndpoint<SH>>;
 
 pub(super) struct VnPair<C, S> {
     pub(super) client: C,
@@ -33,13 +31,13 @@ pub(super) fn spawn_vn_pair<CH, SH, VS>(
     client_args: VS::ClientArgs,
     original_server: VS::Version,
     server_args: VS::ServerArgs,
-) -> Handshake<CH, SH, VS>
+) -> Handshake<CH, SH>
 where
     VS: VersionSuite,
     VS::Version: sakuya_packet_protection_v1::version::VersionProtection<AwsLcBackend>,
     List![vn::Part<VS>]: LogicalPathKeys<Key = SoleLogicalPath>,
-    CH: NativeComposition<ClientChoices, List![vn::Part<VS>]>,
-    SH: NativeComposition<ServerChoices, List![vn::Part<VS>]>,
+    CH: ConnectionComposition<Choices = ClientChoices, Protocol = List![vn::Part<VS>]>,
+    SH: ConnectionComposition<Choices = ServerChoices, Protocol = List![vn::Part<VS>]>,
     v1::recovery::RecoveryConfigOf<ClientChoices, List![vn::Part<VS>]>: Default,
     v1::recovery::RecoveryConfigOf<ServerChoices, List![vn::Part<VS>]>: Default,
 {
@@ -105,8 +103,8 @@ macro_rules! exchange_bidi_streams {
         let client = Rc::new(RefCell::new($client));
         let server = Rc::new(RefCell::new($server));
 
-        let client_handle = handle_for::<$cc, $cp, _>(&client);
-        let server_handle = handle_for::<$sc, $sp, _>(&server);
+        let client_handle = handle_for(&client);
+        let server_handle = handle_for(&server);
 
         let Poll::Ready(Ok(client_layer)) = poll_now(client_handle.established()) else {
             panic!("client handshake must be established");

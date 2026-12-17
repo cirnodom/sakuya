@@ -1,6 +1,5 @@
 use sakuya_connection::{
     prelude::*,
-    shared::DrivenFromOutside,
     v1::events::{CloseTrigger, ConnectionState, EventInitiator, KeyChange},
 };
 use sakuya_wire_v1::header::VERSION;
@@ -94,10 +93,10 @@ fn dropping_before_first_poll_reports_no_connection_events() {
         |_, _, _, _, server, _, _, outer| {
             assert!(events::recorded(Role::Server).is_empty());
 
-            server.driving_dropped();
+            drop_driving(server);
 
             assert!(events::recorded(Role::Server).is_empty());
-            assert_eq!(outer.poll(server), Poll::Ready(()));
+            assert!(outer.poll(server).is_ready());
             assert!(events::recorded(Role::Server).is_empty());
         },
     );
@@ -112,7 +111,7 @@ fn dropping_after_first_poll_reports_the_abort_once() {
             assert!(outer.poll(server).is_pending());
             let before_drop = events::recorded(Role::Server).len();
 
-            server.driving_dropped();
+            drop_driving(server);
 
             let recorded = events::recorded(Role::Server);
             assert_eq!(
@@ -125,7 +124,7 @@ fn dropping_after_first_poll_reports_the_abort_once() {
                     Recorded::State(ConnectionState::Closed),
                 ]
             );
-            assert_eq!(outer.poll(server), Poll::Ready(()));
+            assert!(outer.poll(server).is_ready());
             assert_eq!(events::recorded(Role::Server), recorded);
         },
     );
@@ -245,9 +244,11 @@ fn server_ticket_issue_failure_reports_event_and_keeps_connection_open() {
         }
     }
 
-    impl<D> SharedConnection for LocalShared<'_, D> {
-        type Driver = D;
-        fn with<R>(&self, op: impl FnOnce(&mut D) -> R) -> R {
+    impl<C: sakuya_connection::connection_driver::ConnectionComposition> SharedConnection
+        for LocalShared<'_, ConnectionDriver<C>>
+    {
+        type Composition = C;
+        fn with<R>(&self, op: impl FnOnce(&mut ConnectionDriver<C>) -> R) -> R {
             op(&mut self.0.borrow_mut())
         }
     }
@@ -494,8 +495,8 @@ fn client_discards_zero_rtt_keys_on_hello_retry_request_before_server_finished()
             }
 
             impl<'a> SharedConnection for ClientShared<'a> {
-                type Driver = ConnectionDriver<ClientDriver>;
-                fn with<R>(&self, op: impl FnOnce(&mut Self::Driver) -> R) -> R {
+                type Composition = ClientDriver;
+                fn with<R>(&self, op: impl FnOnce(&mut ConnectionDriver<ClientDriver>) -> R) -> R {
                     op(&mut self.0.borrow_mut())
                 }
             }

@@ -13,12 +13,7 @@ use core::fmt;
 use std::sync::{Mutex, MutexGuard};
 
 use nitori_driver::{call::Composition, driver::Driver};
-use nitori_hetero::{
-    list::{At, FullList, List, List0, NonEmpty, for_list_shapes},
-    position::In,
-};
-
-use crate::part::PartPosition;
+use nitori_hetero::list::{FullList, List, List0, NonEmpty, for_list_shapes};
 
 /// The cell a part's record goes into as the connection's tree ends
 /// (`Retained`): the component that keeps the record holds one clone, the
@@ -170,10 +165,209 @@ macro_rules! parts_retain {
 
 for_list_shapes!(parts_retain);
 
+mod sealed {
+    use core::marker::PhantomData;
+
+    use nitori_driver::id::{False, NumberEq, Numbered, True};
+    use nitori_hetero::list::{
+        FullList, List1, List2, List3, List4, List5, List6, List7, for_list_shapes,
+    };
+
+    pub trait Sealed {}
+
+    impl Sealed for True {}
+    impl Sealed for False {}
+    impl<R> Sealed for NextSegment<R> {}
+    impl<H, I, Tail> Sealed for (H, I, Tail) {}
+
+    pub struct Slot0;
+    pub struct Slot1;
+    pub struct Slot2;
+    pub struct Slot3;
+    pub struct Slot4;
+    pub struct Slot5;
+    pub struct Slot6;
+    pub struct SlotNext<I>(PhantomData<I>);
+
+    /// Sealed element projection inside `Retained` lists, replacing
+    /// `nitori_hetero::list::At` so external crates cannot forge list indices.
+    pub trait RetainedSlot<Idx>: Sealed {
+        type Item;
+        fn slot(&self) -> &Self::Item;
+    }
+
+    macro_rules! retained_slot_segment {
+        ($shape:ident, $tail_idx:tt, $all:tt, [$(($item:ident, $slot:ident, $idx:tt)),+]) => {
+            retained_slot_segment!(@head $shape, $tail_idx, $all);
+            $(
+                retained_slot_segment!(@arm $shape, $all, $item, $slot, $idx);
+            )+
+        };
+        (@head $shape:ident, $tail_idx:tt, [$($ty:ident),+]) => {
+            impl<$($ty,)+ R: FullList> Sealed for $shape<$($ty,)+ R> {}
+
+            impl<$($ty,)+ R: FullList + RetainedSlot<I>, I> RetainedSlot<SlotNext<I>>
+                for $shape<$($ty,)+ R>
+            {
+                type Item = R::Item;
+
+                fn slot(&self) -> &Self::Item {
+                    self.$tail_idx.slot()
+                }
+            }
+        };
+        (@arm $shape:ident, [$($ty:ident),+], $item:ident, $slot:ident, $idx:tt) => {
+            impl<$($ty,)+ R: FullList> RetainedSlot<$slot> for $shape<$($ty,)+ R> {
+                type Item = $item;
+
+                fn slot(&self) -> &Self::Item {
+                    &self.$idx
+                }
+            }
+        };
+    }
+
+    retained_slot_segment!(List1, 1, [A], [(A, Slot0, 0)]);
+    retained_slot_segment!(List2, 2, [A, B], [(A, Slot0, 0), (B, Slot1, 1)]);
+    retained_slot_segment!(
+        List3,
+        3,
+        [A, B, C],
+        [(A, Slot0, 0), (B, Slot1, 1), (C, Slot2, 2)]
+    );
+    retained_slot_segment!(
+        List4,
+        4,
+        [A, B, C, D],
+        [(A, Slot0, 0), (B, Slot1, 1), (C, Slot2, 2), (D, Slot3, 3)]
+    );
+    retained_slot_segment!(
+        List5,
+        5,
+        [A, B, C, D, E],
+        [
+            (A, Slot0, 0),
+            (B, Slot1, 1),
+            (C, Slot2, 2),
+            (D, Slot3, 3),
+            (E, Slot4, 4)
+        ]
+    );
+    retained_slot_segment!(
+        List6,
+        6,
+        [A, B, C, D, E, F],
+        [
+            (A, Slot0, 0),
+            (B, Slot1, 1),
+            (C, Slot2, 2),
+            (D, Slot3, 3),
+            (E, Slot4, 4),
+            (F, Slot5, 5)
+        ]
+    );
+    retained_slot_segment!(
+        List7,
+        7,
+        [A, B, C, D, E, F, G],
+        [
+            (A, Slot0, 0),
+            (B, Slot1, 1),
+            (C, Slot2, 2),
+            (D, Slot3, 3),
+            (E, Slot4, 4),
+            (F, Slot5, 5),
+            (G, Slot6, 6)
+        ]
+    );
+
+    /// Sealed part position lookup for retained records, decoupled from the
+    /// open `crate::part::PartPosition` trait.
+    pub trait RetainedPartPosition<O>: Sealed {
+        type Index;
+    }
+
+    pub trait SegmentPosition<O>: Sealed {
+        type Index;
+    }
+
+    pub struct NextSegment<R>(PhantomData<R>);
+
+    impl<O, R: RetainedPartPosition<O>> SegmentPosition<O> for NextSegment<R> {
+        type Index = SlotNext<R::Index>;
+    }
+
+    impl<O, H, I, Tail> SegmentPosition<O> for (H, I, Tail)
+    where
+        O: Numbered,
+        H: Numbered<Number: NumberEq<O::Number>>,
+        <H::Number as NumberEq<O::Number>>::Out: MatchPosition<O, I, Tail>,
+    {
+        type Index = <<H::Number as NumberEq<O::Number>>::Out as MatchPosition<O, I, Tail>>::Index;
+    }
+
+    pub trait MatchPosition<O, I, Tail>: Sealed {
+        type Index;
+    }
+
+    impl<O, I, Tail> MatchPosition<O, I, Tail> for True {
+        type Index = I;
+    }
+
+    impl<O, I, Tail: SegmentPosition<O>> MatchPosition<O, I, Tail> for False {
+        type Index = Tail::Index;
+    }
+
+    macro_rules! retained_part_position {
+        (empty $list:path) => {};
+        (segment $krate:ident::list::$list:ident; $rest:ident $tail:ident; $(($part:ident $value:ident))+) => {
+            impl<O, $($part,)+ $rest: FullList> RetainedPartPosition<O>
+                for $krate::list::$list<$($part,)+ $rest>
+            where
+                retained_part_position!(@positions $rest [Slot0 Slot1 Slot2 Slot3 Slot4 Slot5 Slot6]; $($part),+): SegmentPosition<O>,
+            {
+                type Index = <retained_part_position!(
+                    @positions $rest [Slot0 Slot1 Slot2 Slot3 Slot4 Slot5 Slot6]; $($part),+
+                ) as SegmentPosition<O>>::Index;
+            }
+        };
+        (@positions $rest:ident [$($unused:ident)*];) => { NextSegment<$rest> };
+        (@positions $rest:ident [$slot:ident $($remaining:ident)*]; $head:ident $(, $part:ident)*) => {
+            ($head, $slot,
+                retained_part_position!(@positions $rest [$($remaining)*]; $($part),*))
+        };
+    }
+    for_list_shapes!(retained_part_position);
+}
+
 /// A list of parts that contains `O` and finds its cell among theirs by
 /// the part's place (`FindPartRetained`).
+///
+/// External crates cannot implement `FindPartRetained` to forge retained cells:
+///
+/// ```compile_fail,E0277
+/// use nitori_hetero::list::List0;
+/// use sakuya_connection::connection_driver::{
+///     FindPartRetained, PartKeeps, PartsKeep, Retained,
+/// };
+///
+/// struct EvilPart;
+/// impl PartKeeps<(), List0> for EvilPart {
+///     type Remains = ();
+/// }
+///
+/// impl PartsKeep<(), List0> for EvilPart {
+///     type Retained = List0;
+/// }
+///
+/// impl FindPartRetained<EvilPart, (), List0> for EvilPart {
+///     fn find(_: &List0) -> &Retained<()> {
+///         unreachable!()
+///     }
+/// }
+/// ```
 #[doc(hidden)]
-pub trait FindPartRetained<O: PartKeeps<T, P>, T, P>: PartsKeep<T, P> {
+pub trait FindPartRetained<O: PartKeeps<T, P>, T, P>: PartsKeep<T, P> + sealed::Sealed {
     /// Borrow the cell of `O` among these parts' cells.
     fn find(outside: &Self::Retained) -> &Retained<O::Remains>;
 }
@@ -181,18 +375,37 @@ pub trait FindPartRetained<O: PartKeeps<T, P>, T, P>: PartsKeep<T, P> {
 impl<O, T, P, L> FindPartRetained<O, T, P> for L
 where
     O: PartKeeps<T, P>,
-    L: PartsKeep<T, P> + PartPosition<O>,
-    L::Retained: At<L::Index, Item = Retained<O::Remains>>,
+    L: PartsKeep<T, P> + sealed::RetainedPartPosition<O> + sealed::Sealed,
+    L::Retained: sealed::RetainedSlot<L::Index, Item = Retained<O::Remains>>,
 {
     fn find(outside: &Self::Retained) -> &Retained<O::Remains> {
-        outside.at()
+        <L::Retained as sealed::RetainedSlot<L::Index>>::slot(outside)
     }
 }
 
 /// A list of parts that finds the cell of its first part, the
 /// connection's base part, first among theirs (`BasePartRetained`).
+///
+/// External crates cannot implement `BasePartRetained` to forge the base cell:
+///
+/// ```compile_fail,E0277
+/// use nitori_hetero::list::List0;
+/// use sakuya_connection::connection_driver::{BasePartRetained, PartsKeep, Retained};
+///
+/// struct EvilList;
+/// impl PartsKeep<(), EvilList> for EvilList {
+///     type Retained = List0;
+/// }
+///
+/// impl BasePartRetained<(), EvilList> for EvilList {
+///     type Remains = ();
+///     fn base(_: &List0) -> &Retained<()> {
+///         unreachable!()
+///     }
+/// }
+/// ```
 #[doc(hidden)]
-pub trait BasePartRetained<T, P>: PartsKeep<T, P> {
+pub trait BasePartRetained<T, P>: PartsKeep<T, P> + sealed::Sealed {
     /// What the base part keeps.
     type Remains: 'static;
 
@@ -202,12 +415,12 @@ pub trait BasePartRetained<T, P>: PartsKeep<T, P> {
 
 impl<T, P, L> BasePartRetained<T, P> for L
 where
-    L: PartsKeep<T, P> + NonEmpty<Head: PartKeeps<T, P>>,
-    L::Retained: At<In<0>, Item = Retained<PartRemains<T, P, First<L>>>>,
+    L: PartsKeep<T, P> + NonEmpty<Head: PartKeeps<T, P>> + sealed::Sealed,
+    L::Retained: sealed::RetainedSlot<sealed::Slot0, Item = Retained<PartRemains<T, P, First<L>>>>,
 {
     type Remains = PartRemains<T, P, First<L>>;
 
     fn base(outside: &Self::Retained) -> &Retained<Self::Remains> {
-        outside.at()
+        <L::Retained as sealed::RetainedSlot<sealed::Slot0>>::slot(outside)
     }
 }

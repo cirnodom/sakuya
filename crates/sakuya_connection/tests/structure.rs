@@ -1,10 +1,14 @@
 //! External loans, layer changes and teardown through the connection driver.
-#![recursion_limit = "512"]
+#![recursion_limit = "1024"]
 
 use sakuya_test_support::common;
 
+#[path = "structure/contracts.rs"]
+mod contracts;
 #[path = "common/handshake_native.rs"]
 mod fixtures;
+#[path = "structure/loans.rs"]
+mod loans;
 #[path = "structure/teardown.rs"]
 mod teardown;
 
@@ -206,7 +210,10 @@ fn an_external_loan_applies_its_request_and_wakes_the_driving_future() {
         server.lend::<_, EndNeeds, _>(&root(), |list_pat![record, requests]| {
             // Direct termination transfers the reason to the connection handle.
             assert!(record.record(CloseReason::IdleTimeout).is_some());
-            requests.push(NodeRequest::new(root(), ConnectionRequest::EndConnection));
+            requests.push(NodeRequest::new(
+                root(),
+                ConnectionRequest::test_end_connection(),
+            ));
             7
         }),
         Ok(Some(7)),
@@ -230,9 +237,9 @@ fn an_external_loan_applies_its_request_and_wakes_the_driving_future() {
 fn a_loan_can_see_the_layer_as_soon_as_the_add_request_returns() {
     let mut server = server();
     assert_eq!(latest_layer(&mut server), None);
-    request(&mut server, ConnectionRequest::EndEstablished);
+    request(&mut server, ConnectionRequest::test_end_established());
     assert_eq!(server.operate(&layer(), |_| ()), Ok(None));
-    request(&mut server, ConnectionRequest::AddEstablished);
+    request(&mut server, ConnectionRequest::test_add_established());
     let id = latest_layer(&mut server).expect("the layer was built");
     assert_eq!(
         server.lend::<_, Ref<State>, _>(&layer(), State::latest_layer),
@@ -246,5 +253,5 @@ fn rebuilding_requires_an_established_layer_to_replace() {
     let mut server = server();
     assert_eq!(latest_layer(&mut server), None);
     assert_eq!(server.operate(&layer(), |_| ()), Ok(None));
-    request(&mut server, ConnectionRequest::RebuildEstablished);
+    request(&mut server, ConnectionRequest::test_rebuild_established());
 }

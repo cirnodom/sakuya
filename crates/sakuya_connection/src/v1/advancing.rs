@@ -117,6 +117,17 @@ mod handshake_batch;
 pub use handshake_batch::HandshakeBatch;
 #[doc(hidden)]
 pub use handshake_batch::{HandshakeParameterResumer, HandshakeParameterWriter};
+
+/// Builds `ConnectionRequest::AddEstablished` for version-negotiation advancing.
+#[doc(hidden)]
+pub fn add_established_request<T, P>()
+-> <crate::kind::Connection<T, P> as nitori_driver::structure::NodeKind>::Request
+where
+    T: crate::clock::ConnectionChoices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    crate::kind::add_established_request()
+}
 #[doc(hidden)]
 pub mod keys_driver;
 #[doc(hidden)]

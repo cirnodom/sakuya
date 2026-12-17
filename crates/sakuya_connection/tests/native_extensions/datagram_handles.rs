@@ -17,7 +17,7 @@ use sakuya_connection::{
     connection_driver::ConnectionDriver,
     kind::Connection,
     prelude::*,
-    shared::{DrivenFromOutside, SharedConnection},
+    shared::{SharedConnection, SharedConnectionDriver},
     v1::{
         application_handles::connection::ConnectionHandle,
         close::{CloseReasonRecord, LocalCloseCause},
@@ -49,9 +49,9 @@ impl Clone for SharedServer<'_> {
 }
 
 impl SharedConnection for SharedServer<'_> {
-    type Driver = ConnectionDriver<server::Q>;
+    type Composition = server::Q;
 
-    fn with<R>(&self, op: impl FnOnce(&mut Self::Driver) -> R) -> R {
+    fn with<R>(&self, op: impl FnOnce(&mut ConnectionDriver<server::Q>) -> R) -> R {
         op(&mut self.0.borrow_mut().server)
     }
 }
@@ -100,7 +100,7 @@ fn two_unread_at_server(server: &Server<'_>) {
 #[test]
 fn a_datagram_sent_through_the_handle_goes_out_and_is_acknowledged() {
     with_server(|server| {
-        let handle = ConnectionHandle::<ServerChoices, ServerParts, _>::new(server.clone());
+        let handle = ConnectionHandle::new(server.clone());
         let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
             panic!("the handshake completed");
         };
@@ -135,7 +135,7 @@ fn a_datagram_sent_through_the_handle_goes_out_and_is_acknowledged() {
 #[test]
 fn what_the_queues_left_is_read_after_the_connection_closed() {
     with_server(|server| {
-        let handle = ConnectionHandle::<ServerChoices, ServerParts, _>::new(server.clone());
+        let handle = ConnectionHandle::new(server.clone());
         let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
             panic!("the handshake completed");
         };
@@ -181,7 +181,7 @@ fn what_the_queues_left_is_read_after_the_connection_closed() {
 #[test]
 fn what_the_queues_left_is_read_after_a_panic() {
     with_server(|server| {
-        let handle = ConnectionHandle::<ServerChoices, ServerParts, _>::new(server.clone());
+        let handle = ConnectionHandle::new(server.clone());
         let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
             panic!("the handshake completed");
         };
@@ -241,7 +241,7 @@ fn assert_pending_datagram_waits_end(
     expected: impl Fn(&CloseReason<ServerCause>) -> bool,
 ) {
     with_server(|server| {
-        let handle = ConnectionHandle::<ServerChoices, ServerParts, _>::new(server.clone());
+        let handle = ConnectionHandle::new(server.clone());
         let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
             panic!("the handshake completed");
         };
@@ -327,7 +327,7 @@ fn a_panic_wakes_pending_datagram_waits() {
 #[test]
 fn dropping_the_driver_wakes_pending_datagram_waits() {
     assert_pending_datagram_waits_end(
-        |server| server.with(DrivenFromOutside::driving_dropped),
+        |server| drop(SharedConnectionDriver::new(server.clone())),
         |reason| matches!(reason, CloseReason::Aborted(AbortCause::DriverDropped)),
     );
 }
@@ -339,7 +339,7 @@ fn link_deadline() -> u64 {
 #[test]
 fn the_closing_period_ends_the_connection() {
     with_server(|server| {
-        let handle = ConnectionHandle::<ServerChoices, ServerParts, _>::new(server.clone());
+        let handle = ConnectionHandle::new(server.clone());
         handle.close(common::AppClose(4));
         let start = common::now();
         let mut ended = false;

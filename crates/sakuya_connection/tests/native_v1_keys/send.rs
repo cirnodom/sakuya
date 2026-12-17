@@ -52,7 +52,7 @@ fn usage(server: &Server, threshold: Option<NonZeroU64>, sealed: u64, confirmed:
             if confirmed {
                 view.requests.push(nitori_driver::request::NodeRequest::new(
                     KeyAddress::here(),
-                    sakuya_connection::kind::ConnectionRequest::EndHandshake,
+                    sakuya_connection::kind::ConnectionRequest::test_end_handshake(),
                 ));
             }
         })

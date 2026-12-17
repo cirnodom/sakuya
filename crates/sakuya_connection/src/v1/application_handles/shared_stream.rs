@@ -52,11 +52,11 @@ use sakuya_wire_v1::{
 use nitori_driver::{
     driver::Lend,
     need::{At, Fire, Mut, SequentialNeeds},
-    nitori_hetero::{List, list_pat},
+    nitori_hetero::{List, list, list_pat},
 };
 
 use super::{
-    connection::ConnectionAccess,
+    connection::{ConnectionAccess, LayerSelectionOf},
     credential::CredentialPointer,
     entry::LayerLoan,
     established_layer::{
@@ -66,14 +66,12 @@ use super::{
     stream::{AllAcknowledgedError, StreamRead, StreamReader, StreamWrite, StreamWriter},
 };
 use crate::{
-    connection_driver::ConnectionDriver,
-    error::ConnectionErrorsOf,
+    SAKUYA_AUTH,
+    connection_driver::ConnectionComposition,
     kind,
-    share::LogicalPathKeys,
     shared::SharedConnection,
-    start::PartStarts,
     v1::{
-        Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
+        CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
         component_events::SendIntentsChanged,
         send::SendTypes,
         send_planning::{
@@ -93,24 +91,25 @@ use crate::{
 /// with its connection, and the credential, which names the stream.
 type Reclaim<S, Cr> = fn(&SharedEstablishedLayer<S>, Cr);
 
+type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
+type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
+
 /// The capability of a stream's sending part through the shared
 /// connection (`SharedStreamSend`), which a [`StreamWriter`] holds.
 ///
-/// `T` is the composition's choices, `L` its list of parts, `S` the
-/// connection in the wrapper the host chose, `I` the place of the stream
-/// intents in the composition's sum of intents, which follows from its
-/// parts ([`StreamSetPositions`]), and `C` the pointer to the writer's
-/// credential. It can be cloned where `C` can: opened or accepted
+/// `S` is the connection in the wrapper the host chose, `I` the place of
+/// the stream intents in the composition's sum of intents, which follows
+/// from its parts ([`StreamSetPositions`]), and `C` the pointer to the
+/// writer's credential. It can be cloned where `C` can: opened or accepted
 /// with the credential itself, it is turned into one with a shared
 /// credential by [`into_shared`](Self::into_shared). Once the last holder
 /// of the credential drops its capability, the writer gives the stream up.
-pub struct SharedStreamSend<T, L, S, I, C: CredentialPointer<StreamWriterCredential>> {
+pub struct SharedStreamSend<S, I, C: CredentialPointer<StreamWriterCredential>> {
     layer: SharedEstablishedLayer<S>,
     /// `None` only once it was handed back or moved on.
     credential: Option<C>,
     reclaim: Reclaim<S, StreamWriterCredential>,
-    #[allow(clippy::type_complexity)] // a marker of three type parameters
-    places: PhantomData<fn() -> (T, L, I)>,
+    places: PhantomData<fn() -> I>,
 }
 
 /// The capability of a stream's receiving part through the shared
@@ -123,15 +122,14 @@ pub struct SharedStreamSend<T, L, S, I, C: CredentialPointer<StreamWriterCredent
 ///
 /// [`role::Client`]: kasen_handshake::role::Client
 /// [`role::Server`]: kasen_handshake::role::Server
-pub struct SharedStreamReceive<T, L, S, I, C: CredentialPointer<StreamReaderCredential>, Ro> {
+pub struct SharedStreamReceive<S, I, C: CredentialPointer<StreamReaderCredential>, Ro> {
     layer: SharedEstablishedLayer<S>,
     credential: Option<C>,
     reclaim: Reclaim<S, StreamReaderCredential>,
-    #[allow(clippy::type_complexity)] // a marker of four type parameters
-    places: PhantomData<fn() -> (T, L, I, Ro)>,
+    places: PhantomData<fn() -> (I, Ro)>,
 }
 
-impl<T, L, S, I, C: CredentialPointer<StreamWriterCredential>> SharedStreamSend<T, L, S, I, C> {
+impl<S, I, C: CredentialPointer<StreamWriterCredential>> SharedStreamSend<S, I, C> {
     /// The capability of the sending part `credential` names, on the
     /// layer `layer`, handed back through `reclaim`.
     fn new(
@@ -153,9 +151,7 @@ impl<T, L, S, I, C: CredentialPointer<StreamWriterCredential>> SharedStreamSend<
     }
 }
 
-impl<T, L, S, I, C: CredentialPointer<StreamReaderCredential>, Ro>
-    SharedStreamReceive<T, L, S, I, C, Ro>
-{
+impl<S, I, C: CredentialPointer<StreamReaderCredential>, Ro> SharedStreamReceive<S, I, C, Ro> {
     /// The capability of the receiving part `credential` names, as
     /// [`SharedStreamSend::new`].
     fn new(
@@ -177,11 +173,11 @@ impl<T, L, S, I, C: CredentialPointer<StreamReaderCredential>, Ro>
     }
 }
 
-impl<T, L, S: Clone, I> SharedStreamSend<T, L, S, I, StreamWriterCredential> {
+impl<S: Clone, I> SharedStreamSend<S, I, StreamWriterCredential> {
     /// The same capability with the credential behind the shared pointer
     /// `Q` ([`Arc`](alloc::sync::Arc) or [`Rc`](alloc::rc::Rc)), so that it
     /// can be cloned.
-    pub fn into_shared<Q>(mut self) -> SharedStreamSend<T, L, S, I, Q>
+    pub fn into_shared<Q>(mut self) -> SharedStreamSend<S, I, Q>
     where
         Q: CredentialPointer<StreamWriterCredential> + From<StreamWriterCredential>,
     {
@@ -194,11 +190,11 @@ impl<T, L, S: Clone, I> SharedStreamSend<T, L, S, I, StreamWriterCredential> {
     }
 }
 
-impl<T, L, S: Clone, I, Ro> SharedStreamReceive<T, L, S, I, StreamReaderCredential, Ro> {
+impl<S: Clone, I, Ro> SharedStreamReceive<S, I, StreamReaderCredential, Ro> {
     /// The same capability with the credential behind the shared pointer
     /// `Q` ([`Arc`](alloc::sync::Arc) or [`Rc`](alloc::rc::Rc)), so that it
     /// can be cloned.
-    pub fn into_shared<Q>(mut self) -> SharedStreamReceive<T, L, S, I, Q, Ro>
+    pub fn into_shared<Q>(mut self) -> SharedStreamReceive<S, I, Q, Ro>
     where
         Q: CredentialPointer<StreamReaderCredential> + From<StreamReaderCredential>,
     {
@@ -211,8 +207,8 @@ impl<T, L, S: Clone, I, Ro> SharedStreamReceive<T, L, S, I, StreamReaderCredenti
     }
 }
 
-impl<T, L, S: Clone, I, C: CredentialPointer<StreamWriterCredential> + Clone> Clone
-    for SharedStreamSend<T, L, S, I, C>
+impl<S: Clone, I, C: CredentialPointer<StreamWriterCredential> + Clone> Clone
+    for SharedStreamSend<S, I, C>
 {
     fn clone(&self) -> Self {
         Self {
@@ -224,8 +220,8 @@ impl<T, L, S: Clone, I, C: CredentialPointer<StreamWriterCredential> + Clone> Cl
     }
 }
 
-impl<T, L, S: Clone, I, C: CredentialPointer<StreamReaderCredential> + Clone, Ro> Clone
-    for SharedStreamReceive<T, L, S, I, C, Ro>
+impl<S: Clone, I, C: CredentialPointer<StreamReaderCredential> + Clone, Ro> Clone
+    for SharedStreamReceive<S, I, C, Ro>
 {
     fn clone(&self) -> Self {
         Self {
@@ -238,22 +234,17 @@ impl<T, L, S: Clone, I, C: CredentialPointer<StreamReaderCredential> + Clone, Ro
 }
 
 /// Nothing of it is pinned.
-impl<T, L, S, I, C: CredentialPointer<StreamWriterCredential>> Unpin
-    for SharedStreamSend<T, L, S, I, C>
-{
-}
+impl<S, I, C: CredentialPointer<StreamWriterCredential>> Unpin for SharedStreamSend<S, I, C> {}
 
 /// Nothing of it is pinned.
-impl<T, L, S, I, C: CredentialPointer<StreamReaderCredential>, Ro> Unpin
-    for SharedStreamReceive<T, L, S, I, C, Ro>
+impl<S, I, C: CredentialPointer<StreamReaderCredential>, Ro> Unpin
+    for SharedStreamReceive<S, I, C, Ro>
 {
 }
 
 /// The last holder of the credential hands it back, and the writer gives
 /// the stream up; once the layer ended, nothing is done.
-impl<T, L, S, I, C: CredentialPointer<StreamWriterCredential>> Drop
-    for SharedStreamSend<T, L, S, I, C>
-{
+impl<S, I, C: CredentialPointer<StreamWriterCredential>> Drop for SharedStreamSend<S, I, C> {
     fn drop(&mut self) {
         if let Some(credential) = self.credential.take().and_then(C::into_credential) {
             (self.reclaim)(&self.layer, credential);
@@ -263,8 +254,8 @@ impl<T, L, S, I, C: CredentialPointer<StreamWriterCredential>> Drop
 
 /// The last holder of the credential hands it back, and the reader gives
 /// the reading up; once the layer ended, nothing is done.
-impl<T, L, S, I, C: CredentialPointer<StreamReaderCredential>, Ro> Drop
-    for SharedStreamReceive<T, L, S, I, C, Ro>
+impl<S, I, C: CredentialPointer<StreamReaderCredential>, Ro> Drop
+    for SharedStreamReceive<S, I, C, Ro>
 {
     fn drop(&mut self) {
         if let Some(credential) = self.credential.take().and_then(C::into_credential) {
@@ -273,9 +264,7 @@ impl<T, L, S, I, C: CredentialPointer<StreamReaderCredential>, Ro> Drop
     }
 }
 
-impl<T, L, S, I, C: CredentialPointer<StreamWriterCredential>> fmt::Debug
-    for SharedStreamSend<T, L, S, I, C>
-{
+impl<S, I, C: CredentialPointer<StreamWriterCredential>> fmt::Debug for SharedStreamSend<S, I, C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SharedStreamSend")
             .field("id", &self.stream_id())
@@ -283,8 +272,8 @@ impl<T, L, S, I, C: CredentialPointer<StreamWriterCredential>> fmt::Debug
     }
 }
 
-impl<T, L, S, I, C: CredentialPointer<StreamReaderCredential>, Ro> fmt::Debug
-    for SharedStreamReceive<T, L, S, I, C, Ro>
+impl<S, I, C: CredentialPointer<StreamReaderCredential>, Ro> fmt::Debug
+    for SharedStreamReceive<S, I, C, Ro>
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SharedStreamReceive")
@@ -295,10 +284,10 @@ impl<T, L, S, I, C: CredentialPointer<StreamReaderCredential>, Ro> fmt::Debug
 
 /// A writer through the shared connection turns into one with a shared
 /// credential, which can be cloned.
-impl<T, L, S: Clone, I, O> StreamWriter<SharedStreamSend<T, L, S, I, StreamWriterCredential>, O> {
+impl<S: Clone, I, O> StreamWriter<SharedStreamSend<S, I, StreamWriterCredential>, O> {
     /// The same writer with the credential behind the shared pointer `Q`
     /// ([`SharedStreamSend::into_shared`]).
-    pub fn into_shared<Q>(self) -> StreamWriter<SharedStreamSend<T, L, S, I, Q>, O>
+    pub fn into_shared<Q>(self) -> StreamWriter<SharedStreamSend<S, I, Q>, O>
     where
         Q: CredentialPointer<StreamWriterCredential> + From<StreamWriterCredential>,
     {
@@ -308,12 +297,10 @@ impl<T, L, S: Clone, I, O> StreamWriter<SharedStreamSend<T, L, S, I, StreamWrite
 
 /// A reader through the shared connection turns into one with a shared
 /// credential, which can be cloned.
-impl<T, L, S: Clone, I, Ro>
-    StreamReader<SharedStreamReceive<T, L, S, I, StreamReaderCredential, Ro>>
-{
+impl<S: Clone, I, Ro> StreamReader<SharedStreamReceive<S, I, StreamReaderCredential, Ro>> {
     /// The same reader with the credential behind the shared pointer `Q`
     /// ([`SharedStreamReceive::into_shared`]).
-    pub fn into_shared<Q>(self) -> StreamReader<SharedStreamReceive<T, L, S, I, Q, Ro>>
+    pub fn into_shared<Q>(self) -> StreamReader<SharedStreamReceive<S, I, Q, Ro>>
     where
         Q: CredentialPointer<StreamReaderCredential> + From<StreamReaderCredential>,
     {
@@ -344,244 +331,231 @@ pub type HeldSetNeeds<T, L> = SequentialNeeds<
 /// set with the send strategy's publisher, and the reactions to the
 /// changed send intents ([`HeldSetNeeds`]). Every composition
 /// `composition!` writes is one.
-pub trait StreamAccess<T: Choices, L>:
-    ConnectionAccess<T, L> + Lend<kind::Established<T, L>, HeldSetNeeds<T, L>>
+pub trait StreamAccess:
+    ConnectionAccess<
+        Protocol: StreamSetPositions,
+        Driver: Lend<
+            kind::Established<Self::Choices, Self::Protocol>,
+            HeldSetNeeds<Self::Choices, Self::Protocol>,
+        >,
+    >
 where
-    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + StreamSetPositions + 'static,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: 'static,
-    PublisherOf<T, L>: 'static,
+    SendTypes<Self::Choices, Self::Protocol>: HostSendStrategyTypes,
+    StreamSetFamilyOf<Self::Choices>: ComponentPublishing<
+            SendTypes<Self::Choices, Self::Protocol>,
+            StreamIntent<SendParametersOf<Self::Choices>>,
+        >,
+    StreamsOf<Self::Choices, Self::Protocol>: 'static,
+    PublisherOf<Self::Choices, Self::Protocol>: 'static,
 {
 }
 
-impl<Q, T, L> StreamAccess<T, L> for Q
+impl<C> StreamAccess for C
 where
-    T: Choices,
-    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + StreamSetPositions + 'static,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: 'static,
-    PublisherOf<T, L>: 'static,
-    Q: ConnectionAccess<T, L> + Lend<kind::Established<T, L>, HeldSetNeeds<T, L>>,
+    C: ConnectionAccess<
+            Protocol: StreamSetPositions,
+            Driver: Lend<
+                kind::Established<Self::Choices, Self::Protocol>,
+                HeldSetNeeds<Self::Choices, Self::Protocol>,
+            >,
+        >,
+    SendTypes<Self::Choices, Self::Protocol>: HostSendStrategyTypes,
+    StreamSetFamilyOf<Self::Choices>: ComponentPublishing<
+            SendTypes<Self::Choices, Self::Protocol>,
+            StreamIntent<SendParametersOf<Self::Choices>>,
+        >,
+    StreamsOf<Self::Choices, Self::Protocol>: 'static,
+    PublisherOf<Self::Choices, Self::Protocol>: 'static,
 {
 }
 
 /// The sending capability the handle of an established layer opens and
 /// accepts, with the stream intents at the place `I`.
-type SendOf<T, L, S, I> = SharedStreamSend<T, L, S, I, StreamWriterCredential>;
+type SendOf<S, I> = SharedStreamSend<S, I, StreamWriterCredential>;
 
-/// The receiving capability, as [`SendOf`], on the side of the layer's
-/// selection `A`.
-type ReceiveOf<T, L, S, I, A> =
-    SharedStreamReceive<T, L, S, I, StreamReaderCredential, <A as LayerSelection>::Role>;
+/// The receiving capability, as [`SendOf`], on the side of the connection's
+/// layer selection.
+type ReceiveOf<S, I> = SharedStreamReceive<
+    S,
+    I,
+    StreamReaderCredential,
+    <LayerSelectionOf<ChoicesOf<S>> as LayerSelection>::Role,
+>;
+
+/// The close cause of the connection behind `S`.
+type CloseCauseOfShared<S> = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
+
+/// The layer-ended error of the connection behind `S`.
+type LayerEndedOf<S> = LayerEndedError<CloseCauseOfShared<S>>;
+
+/// The reset-request error of the connection behind `S`.
+type ResetRequestErrorOf<S> =
+    <StreamResetsOfParts<ProtocolOf<S>> as StreamResets>::ResetRequestError<CloseCauseOfShared<S>>;
 
 /// Lend the layer `layer` once to `op`, with the stream set and the send
 /// strategy's publisher it is lent; when the publisher changed there, the
 /// reactions to the changed send intents run afterwards. Otherwise how the
 /// layer ended.
-fn with_held_set<T, L, Q, S, R, I>(
+fn with_held_set<S, R, I>(
     layer: &SharedEstablishedLayer<S>,
-    op: impl FnOnce(&mut StreamsOf<T, L>, &mut PublisherOf<T, L>) -> R,
-) -> Result<R, LayerEndedError<CloseCauseOf<T, L>>>
+    op: impl FnOnce(
+        &mut StreamsOf<ChoicesOf<S>, ProtocolOf<S>>,
+        &mut PublisherOf<ChoicesOf<S>, ProtocolOf<S>>,
+    ) -> R,
+) -> Result<R, LayerEndedOf<S>>
 where
-    T: Choices,
-    L: LogicalPathKeys
-        + PartStarts<T, L>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions<Intent = I>
-        + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: StreamAccess<T, L>,
+    S: SharedConnection<Composition: StreamAccess>,
+    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
     I: 'static,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            SendParameters = SendParametersOf<T>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
         >,
-    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            SendParameters = SendParametersOf<ChoicesOf<S>>,
+        >,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+        StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
 {
-    layer.lend_layer::<HeldSetNeeds<T, L>, (), _>(|loan| match loan {
-        LayerLoan::Live(needs) => {
-            let ((result, changed), notify) = needs.next(|list_pat![set, publisher]| {
-                let result = op(set.streams_mut(), publisher.publisher_mut());
-                (result, publisher.take_changed().is_some())
-            });
-            if changed {
-                notify.next(|mut firing| firing.fire(()));
+    layer.lend_layer_with::<HeldSetNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(
+        list![list![SAKUYA_AUTH, SAKUYA_AUTH], SAKUYA_AUTH],
+        (),
+        |loan| match loan {
+            LayerLoan::Live(needs) => {
+                let ((result, changed), notify) = needs.next(|list_pat![set, publisher]| {
+                    let result = op(set.streams_mut(), publisher.publisher_mut());
+                    (result, publisher.take_changed().is_some())
+                });
+                if changed {
+                    notify.next(|mut firing| firing.fire(()));
+                }
+                Ok(result)
             }
-            Ok(result)
-        }
-        LayerLoan::Ended(ended) => Err(LayerEndedError::new(ended.end)),
-    })
+            LayerLoan::Ended(ended) => Err(LayerEndedError::new(ended.end)),
+        },
+    )
 }
 
 /// Opening, accepting and handing back, written once for every stream set.
 ///
-/// `Q` is the composition of the connection, and `I` the place of the
-/// stream intents in its sum of intents, which follows from its parts.
-impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
+/// `I` is the place of the stream intents in the composition's sum of
+/// intents, which follows from its parts.
+impl<S: SharedConnection<Composition: StreamAccess>> EstablishedLayerHandle<S>
+where
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
+        >,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
+{
     /// Hand the writer's `credential` back to the stream set.
-    fn reclaim_writer<Q, I>(layer: &SharedEstablishedLayer<S>, credential: StreamWriterCredential)
+    fn reclaim_writer<I>(layer: &SharedEstablishedLayer<S>, credential: StreamWriterCredential)
     where
-        T: Choices,
-        L: LogicalPathKeys
-            + PartStarts<T, L>
-            + ConnectionErrorsOf
-            + StreamResetsOf
-            + StreamSetPositions<Intent = I>
-            + 'static,
-        S: SharedConnection<Driver = ConnectionDriver<Q>>,
-        Q: StreamAccess<T, L>,
+        ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
         I: 'static,
-        SendTypes<T, L>: HostSendStrategyTypes,
-        StreamSetFamilyOf<T>:
-            ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-        StreamsOf<T, L>: StreamSet<
-                CloseCauseOf<T, L>,
-                SendTypes<T, L>,
-                StreamResetsOfParts<L>,
-                SendParameters = SendParametersOf<T>,
+        StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+                SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+                StreamResetsOfParts<ProtocolOf<S>>,
+                SendParameters = SendParametersOf<ChoicesOf<S>>,
             >,
-        PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+        PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+            StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
     {
-        let _ = with_held_set::<T, L, Q, S, _, I>(layer, |set, publish| {
+        let _ = with_held_set::<S, _, I>(layer, |set, publish| {
             set.reclaim_writer::<I, _>(publish, credential);
         });
     }
 
     /// Hand the reader's `credential` back to the stream set.
-    fn reclaim_reader<Q, I>(layer: &SharedEstablishedLayer<S>, credential: StreamReaderCredential)
+    fn reclaim_reader<I>(layer: &SharedEstablishedLayer<S>, credential: StreamReaderCredential)
     where
-        T: Choices,
-        L: LogicalPathKeys
-            + PartStarts<T, L>
-            + ConnectionErrorsOf
-            + StreamResetsOf
-            + StreamSetPositions<Intent = I>
-            + 'static,
-        S: SharedConnection<Driver = ConnectionDriver<Q>>,
-        Q: StreamAccess<T, L>,
+        ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
         I: 'static,
-        SendTypes<T, L>: HostSendStrategyTypes,
-        StreamSetFamilyOf<T>:
-            ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-        StreamsOf<T, L>: StreamSet<
-                CloseCauseOf<T, L>,
-                SendTypes<T, L>,
-                StreamResetsOfParts<L>,
-                SendParameters = SendParametersOf<T>,
+        StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+                SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+                StreamResetsOfParts<ProtocolOf<S>>,
+                SendParameters = SendParametersOf<ChoicesOf<S>>,
             >,
-        PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+        PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+            StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
     {
-        let _ = with_held_set::<T, L, Q, S, _, I>(layer, |set, publish| {
+        let _ = with_held_set::<S, _, I>(layer, |set, publish| {
             set.reclaim_reader::<I, _>(publish, credential);
         });
     }
 
     /// The writer of `id`.
-    #[allow(clippy::type_complexity)] // a writer of five type parameters
-    fn held_writer<Q, I>(&self, id: StreamId) -> StreamWriter<SendOf<T, L, S, I>, NoSendOptions>
+    fn held_writer<I>(&self, id: StreamId) -> StreamWriter<SendOf<S, I>, NoSendOptions>
     where
-        T: Choices,
-        L: LogicalPathKeys
-            + PartStarts<T, L>
-            + ConnectionErrorsOf
-            + StreamResetsOf
-            + StreamSetPositions<Intent = I>
-            + 'static,
-        S: SharedConnection<Driver = ConnectionDriver<Q>>,
-        Q: StreamAccess<T, L>,
+        ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
         I: 'static,
-        SendTypes<T, L>: HostSendStrategyTypes,
-        StreamSetFamilyOf<T>:
-            ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-        StreamsOf<T, L>: StreamSet<
-                CloseCauseOf<T, L>,
-                SendTypes<T, L>,
-                StreamResetsOfParts<L>,
-                SendParameters = SendParametersOf<T>,
+        StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+                SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+                StreamResetsOfParts<ProtocolOf<S>>,
+                SendParameters = SendParametersOf<ChoicesOf<S>>,
             >,
-        PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+        PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+            StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
     {
         StreamWriter::new(SharedStreamSend::new(
             self.reach().clone(),
             StreamWriterCredential::new(id),
-            Self::reclaim_writer::<Q, I>,
+            Self::reclaim_writer::<I>,
         ))
     }
 
     /// The reader of `credential`.
-    #[allow(clippy::type_complexity)] // a reader of six type parameters
-    fn held_reader<Q, I>(
-        &self,
-        credential: StreamReaderCredential,
-    ) -> StreamReader<ReceiveOf<T, L, S, I, A>>
+    fn held_reader<I>(&self, credential: StreamReaderCredential) -> StreamReader<ReceiveOf<S, I>>
     where
-        T: Choices,
-        L: LogicalPathKeys
-            + PartStarts<T, L>
-            + ConnectionErrorsOf
-            + StreamResetsOf
-            + StreamSetPositions<Intent = I>
-            + 'static,
-        S: SharedConnection<Driver = ConnectionDriver<Q>>,
-        Q: StreamAccess<T, L>,
+        ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
         I: 'static,
-        SendTypes<T, L>: HostSendStrategyTypes,
-        StreamSetFamilyOf<T>:
-            ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-        StreamsOf<T, L>: StreamSet<
-                CloseCauseOf<T, L>,
-                SendTypes<T, L>,
-                StreamResetsOfParts<L>,
-                SendParameters = SendParametersOf<T>,
+        StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+                SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+                StreamResetsOfParts<ProtocolOf<S>>,
+                SendParameters = SendParametersOf<ChoicesOf<S>>,
             >,
-        PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-        A: LayerSelection,
+        PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+            StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
+        LayerSelectionOf<ChoicesOf<S>>: LayerSelection,
     {
         StreamReader::new(SharedStreamReceive::new(
             self.reach().clone(),
             credential,
-            Self::reclaim_reader::<Q, I>,
+            Self::reclaim_reader::<I>,
         ))
     }
 
     /// Open a stream of `directionality` now, keeping any pending waiter
     /// registration in `waiter` for updates or cancellation.
-    fn poll_open_held_now<Q, I>(
+    fn poll_open_held_now<I>(
         &self,
         directionality: Directionality,
         waiter: &mut Option<OpenWaiterToken>,
         waker: &core::task::Waker,
-    ) -> Result<StreamId, TryOpenStreamError<CloseCauseOf<T, L>>>
+    ) -> Result<StreamId, TryOpenStreamError<CloseCauseOfShared<S>>>
     where
-        T: Choices,
-        L: LogicalPathKeys
-            + PartStarts<T, L>
-            + ConnectionErrorsOf
-            + StreamResetsOf
-            + StreamSetPositions<Intent = I>
-            + 'static,
-        S: SharedConnection<Driver = ConnectionDriver<Q>>,
-        Q: StreamAccess<T, L>,
+        ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
         I: 'static,
-        SendTypes<T, L>: HostSendStrategyTypes,
-        StreamSetFamilyOf<T>:
-            ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-        StreamsOf<T, L>: StreamSet<
-                CloseCauseOf<T, L>,
-                SendTypes<T, L>,
-                StreamResetsOfParts<L>,
-                SendParameters = SendParametersOf<T>,
+        StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+                SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+                StreamResetsOfParts<ProtocolOf<S>>,
+                SendParameters = SendParametersOf<ChoicesOf<S>>,
             >,
-        PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+        PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+            StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
     {
-        with_held_set::<T, L, Q, S, _, I>(self.reach(), |set, publish| {
+        with_held_set::<S, _, I>(self.reach(), |set, publish| {
             set.poll_open_held::<I, _>(publish, directionality, waiter, waker)
         })
         .unwrap_or_else(|ended| {
@@ -592,34 +566,24 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
 
     /// Open a stream of `directionality` now; at the limit, keep `waker` if
     /// one is given.
-    fn open_held_now<Q, I>(
+    fn open_held_now<I>(
         &self,
         directionality: Directionality,
         waker: Option<&core::task::Waker>,
-    ) -> Result<StreamId, TryOpenStreamError<CloseCauseOf<T, L>>>
+    ) -> Result<StreamId, TryOpenStreamError<CloseCauseOfShared<S>>>
     where
-        T: Choices,
-        L: LogicalPathKeys
-            + PartStarts<T, L>
-            + ConnectionErrorsOf
-            + StreamResetsOf
-            + StreamSetPositions<Intent = I>
-            + 'static,
-        S: SharedConnection<Driver = ConnectionDriver<Q>>,
-        Q: StreamAccess<T, L>,
+        ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
         I: 'static,
-        SendTypes<T, L>: HostSendStrategyTypes,
-        StreamSetFamilyOf<T>:
-            ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-        StreamsOf<T, L>: StreamSet<
-                CloseCauseOf<T, L>,
-                SendTypes<T, L>,
-                StreamResetsOfParts<L>,
-                SendParameters = SendParametersOf<T>,
+        StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+                SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+                StreamResetsOfParts<ProtocolOf<S>>,
+                SendParameters = SendParametersOf<ChoicesOf<S>>,
             >,
-        PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+        PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+            StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
     {
-        with_held_set::<T, L, Q, S, _, I>(self.reach(), |set, publish| {
+        with_held_set::<S, _, I>(self.reach(), |set, publish| {
             set.open_held::<I, _>(publish, directionality, waker)
         })
         .unwrap_or_else(|ended| Err(ended.into()))
@@ -627,34 +591,24 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
 
     /// The next stream of `directionality` the peer opened, or `Pending`
     /// with the waker of `cx` kept.
-    fn poll_accept_held_now<Q, I>(
+    fn poll_accept_held_now<I>(
         &self,
         cx: &mut core::task::Context<'_>,
         directionality: Directionality,
-    ) -> Poll<Result<StreamReaderCredential, LayerEndedError<CloseCauseOf<T, L>>>>
+    ) -> Poll<Result<StreamReaderCredential, LayerEndedOf<S>>>
     where
-        T: Choices,
-        L: LogicalPathKeys
-            + PartStarts<T, L>
-            + ConnectionErrorsOf
-            + StreamResetsOf
-            + StreamSetPositions<Intent = I>
-            + 'static,
-        S: SharedConnection<Driver = ConnectionDriver<Q>>,
-        Q: StreamAccess<T, L>,
+        ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
         I: 'static,
-        SendTypes<T, L>: HostSendStrategyTypes,
-        StreamSetFamilyOf<T>:
-            ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-        StreamsOf<T, L>: StreamSet<
-                CloseCauseOf<T, L>,
-                SendTypes<T, L>,
-                StreamResetsOfParts<L>,
-                SendParameters = SendParametersOf<T>,
+        StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+                SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+                StreamResetsOfParts<ProtocolOf<S>>,
+                SendParameters = SendParametersOf<ChoicesOf<S>>,
             >,
-        PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+        PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+            StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
     {
-        with_held_set::<T, L, Q, S, _, I>(self.reach(), |set, _| {
+        with_held_set::<S, _, I>(self.reach(), |set, _| {
             set.poll_accept_held(cx, directionality).map_ok(|id| {
                 let credential = StreamReaderCredential::new(id);
                 if set.received_zero_rtt(&credential) {
@@ -683,32 +637,29 @@ fn waited<X, C>(opened: Result<X, TryOpenStreamError<C>>) -> Poll<Result<X, Laye
 /// `I` the place of the stream intents, which follows from the
 /// composition's parts. What it opens holds the connection, the layer's
 /// identity, the stream's ID and the credential itself.
-impl<T, L, S, A, Q, I> OpenStreams<I> for EstablishedLayerHandle<T, L, S, A>
+impl<S, I> OpenStreams<I> for EstablishedLayerHandle<S>
 where
-    T: Choices,
-    L: LogicalPathKeys
-        + PartStarts<T, L>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions<Intent = I>
-        + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: StreamAccess<T, L>,
+    S: SharedConnection<Composition: StreamAccess>,
+    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
     I: 'static,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            SendParameters = SendParametersOf<T>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
         >,
-    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    A: LayerSelection,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            SendParameters = SendParametersOf<ChoicesOf<S>>,
+        >,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+        StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
+    LayerSelectionOf<ChoicesOf<S>>: LayerSelection,
 {
-    type SendCapability = SendOf<T, L, S, I>;
-    type ReceiveCapability = ReceiveOf<T, L, S, I, A>;
-    type CloseCause = CloseCauseOf<T, L>;
+    type SendCapability = SendOf<S, I>;
+    type ReceiveCapability = ReceiveOf<S, I>;
+    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
     type OpenBi<'a>
         = impl Future<
             Output = Result<
@@ -716,7 +667,7 @@ where
                     StreamWriter<Self::SendCapability, NoSendOptions>,
                     StreamReader<Self::ReceiveCapability>,
                 ),
-                LayerEndedError<CloseCauseOf<T, L>>,
+                LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
             >,
         > + 'a
     where
@@ -725,7 +676,7 @@ where
         = impl Future<
             Output = Result<
                 StreamWriter<Self::SendCapability, NoSendOptions>,
-                LayerEndedError<CloseCauseOf<T, L>>,
+                LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
             >,
         > + 'a
     where
@@ -739,8 +690,8 @@ where
             completed: false,
             map: |handle, id| {
                 (
-                    handle.held_writer::<Q, I>(id),
-                    handle.held_reader::<Q, I>(StreamReaderCredential::new(id)),
+                    handle.held_writer::<I>(id),
+                    handle.held_reader::<I>(StreamReaderCredential::new(id)),
                 )
             },
             _marker: PhantomData,
@@ -753,7 +704,7 @@ where
             directionality: Directionality::Unidirectional,
             waiter: None,
             completed: false,
-            map: |handle, id| handle.held_writer::<Q, I>(id),
+            map: |handle, id| handle.held_writer::<I>(id),
             _marker: PhantomData,
         }
     }
@@ -765,9 +716,9 @@ where
             StreamWriter<Self::SendCapability, NoSendOptions>,
             StreamReader<Self::ReceiveCapability>,
         ),
-        TryOpenStreamError<CloseCauseOf<T, L>>,
+        TryOpenStreamError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
     > {
-        self.open_held_now::<Q, I>(Directionality::Bidirectional, None)
+        self.open_held_now::<I>(Directionality::Bidirectional, None)
             .map(|id| {
                 (
                     self.held_writer(id),
@@ -780,103 +731,92 @@ where
         &self,
     ) -> Result<
         StreamWriter<Self::SendCapability, NoSendOptions>,
-        TryOpenStreamError<CloseCauseOf<T, L>>,
+        TryOpenStreamError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
     > {
-        self.open_held_now::<Q, I>(Directionality::Unidirectional, None)
+        self.open_held_now::<I>(Directionality::Unidirectional, None)
             .map(|id| self.held_writer(id))
     }
 }
 
 /// Future returned by [`OpenStreams::open_bi`] and [`OpenStreams::open_uni`]
 /// that unregisters its pending waiter entry when dropped.
-struct OpenHeldFuture<'a, T, L, S, A, Q, I, R>
+struct OpenHeldFuture<'a, S: SharedConnection, I, R>
 where
-    T: Choices,
-    L: LogicalPathKeys
-        + PartStarts<T, L>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions<Intent = I>
-        + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: StreamAccess<T, L>,
+    S::Composition: StreamAccess,
+    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
     I: 'static,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            SendParameters = SendParametersOf<T>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
         >,
-    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            SendParameters = SendParametersOf<ChoicesOf<S>>,
+        >,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+        StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
 {
-    handle: &'a EstablishedLayerHandle<T, L, S, A>,
+    handle: &'a EstablishedLayerHandle<S>,
     directionality: Directionality,
     waiter: Option<OpenWaiterToken>,
     completed: bool,
-    map: fn(&EstablishedLayerHandle<T, L, S, A>, StreamId) -> R,
-    _marker: PhantomData<fn() -> (Q, I)>,
+    map: fn(&EstablishedLayerHandle<S>, StreamId) -> R,
+    _marker: PhantomData<fn() -> I>,
 }
 
-impl<T, L, S, A, Q, I, R> Unpin for OpenHeldFuture<'_, T, L, S, A, Q, I, R>
+impl<S: SharedConnection, I, R> Unpin for OpenHeldFuture<'_, S, I, R>
 where
-    T: Choices,
-    L: LogicalPathKeys
-        + PartStarts<T, L>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions<Intent = I>
-        + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: StreamAccess<T, L>,
+    S::Composition: StreamAccess,
+    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
     I: 'static,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            SendParameters = SendParametersOf<T>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
         >,
-    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            SendParameters = SendParametersOf<ChoicesOf<S>>,
+        >,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+        StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
 {
 }
 
-impl<T, L, S, A, Q, I, R> Future for OpenHeldFuture<'_, T, L, S, A, Q, I, R>
+impl<S: SharedConnection, I, R> Future for OpenHeldFuture<'_, S, I, R>
 where
-    T: Choices,
-    L: LogicalPathKeys
-        + PartStarts<T, L>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions<Intent = I>
-        + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: StreamAccess<T, L>,
+    S::Composition: StreamAccess,
+    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
     I: 'static,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            SendParameters = SendParametersOf<T>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
         >,
-    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            SendParameters = SendParametersOf<ChoicesOf<S>>,
+        >,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+        StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
 {
-    type Output = Result<R, LayerEndedError<CloseCauseOf<T, L>>>;
+    type Output = Result<R, LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if self.completed {
             return Poll::Pending;
         }
         let this = &mut *self;
-        let result = this.handle.poll_open_held_now::<Q, I>(
-            this.directionality,
-            &mut this.waiter,
-            cx.waker(),
-        );
+        let result =
+            this.handle
+                .poll_open_held_now::<I>(this.directionality, &mut this.waiter, cx.waker());
         match waited(result) {
             Poll::Ready(Ok(id)) => {
                 this.completed = true;
@@ -893,33 +833,30 @@ where
     }
 }
 
-impl<T, L, S, A, Q, I, R> Drop for OpenHeldFuture<'_, T, L, S, A, Q, I, R>
+impl<S: SharedConnection, I, R> Drop for OpenHeldFuture<'_, S, I, R>
 where
-    T: Choices,
-    L: LogicalPathKeys
-        + PartStarts<T, L>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions<Intent = I>
-        + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: StreamAccess<T, L>,
+    S::Composition: StreamAccess,
+    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
     I: 'static,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            SendParameters = SendParametersOf<T>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
         >,
-    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            SendParameters = SendParametersOf<ChoicesOf<S>>,
+        >,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+        StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
 {
     fn drop(&mut self) {
         if !self.completed
             && let Some(waiter) = self.waiter.take()
         {
-            let next = with_held_set::<T, L, Q, S, _, I>(self.handle.reach(), |set, _| {
+            let next = with_held_set::<S, _, I>(self.handle.reach(), |set, _| {
                 set.cancel_open_wait(self.directionality, waiter)
             })
             .ok()
@@ -935,32 +872,29 @@ where
 /// the shared connection, whatever its stream set, in the order their
 /// first frames arrived; each poll lends the layer once, and `I` is as for
 /// opening.
-impl<T, L, S, A, Q, I> AcceptStreams<I> for EstablishedLayerHandle<T, L, S, A>
+impl<S, I> AcceptStreams<I> for EstablishedLayerHandle<S>
 where
-    T: Choices,
-    L: LogicalPathKeys
-        + PartStarts<T, L>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions<Intent = I>
-        + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: StreamAccess<T, L>,
+    S: SharedConnection<Composition: StreamAccess>,
+    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
     I: 'static,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            SendParameters = SendParametersOf<T>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
         >,
-    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    A: LayerSelection,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            SendParameters = SendParametersOf<ChoicesOf<S>>,
+        >,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+        StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
+    LayerSelectionOf<ChoicesOf<S>>: LayerSelection,
 {
-    type SendCapability = SendOf<T, L, S, I>;
-    type ReceiveCapability = ReceiveOf<T, L, S, I, A>;
-    type CloseCause = CloseCauseOf<T, L>;
+    type SendCapability = SendOf<S, I>;
+    type ReceiveCapability = ReceiveOf<S, I>;
+    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
     type AcceptBi<'a>
         = impl Future<
             Output = Result<
@@ -968,7 +902,7 @@ where
                     StreamWriter<Self::SendCapability, NoSendOptions>,
                     StreamReader<Self::ReceiveCapability>,
                 ),
-                LayerEndedError<CloseCauseOf<T, L>>,
+                LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
             >,
         > + 'a
     where
@@ -977,7 +911,7 @@ where
         = impl Future<
             Output = Result<
                 StreamReader<Self::ReceiveCapability>,
-                LayerEndedError<CloseCauseOf<T, L>>,
+                LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
             >,
         > + 'a
     where
@@ -985,7 +919,7 @@ where
 
     fn accept_bi(&self) -> Self::AcceptBi<'_> {
         poll_fn(move |cx| {
-            self.poll_accept_held_now::<Q, I>(cx, Directionality::Bidirectional)
+            self.poll_accept_held_now::<I>(cx, Directionality::Bidirectional)
                 .map_ok(|credential| {
                     (
                         self.held_writer(credential.stream_id()),
@@ -997,7 +931,7 @@ where
 
     fn accept_uni(&self) -> Self::AcceptUni<'_> {
         poll_fn(move |cx| {
-            self.poll_accept_held_now::<Q, I>(cx, Directionality::Unidirectional)
+            self.poll_accept_held_now::<I>(cx, Directionality::Unidirectional)
                 .map_ok(|credential| self.held_reader(credential))
         })
     }
@@ -1005,21 +939,20 @@ where
 
 // ---- the operations of the capabilities ----
 
-/// The stream set of `T` and `L`, as the capabilities name it.
-type HeldSetOf<T, L> = StreamsOf<T, L>;
+/// The stream set of `S`'s composition, as the capabilities name it.
+type HeldSetOf<S> = StreamsOf<ChoicesOf<S>, ProtocolOf<S>>;
 
 /// The failure of a read through the shared connection, in the stream set
-/// of `T` and `L`.
-type SharedReadErrorOf<T, L> =
-    ReadError<
-        <HeldSetOf<T, L> as StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-        >>::ReceiveTerminationReason,
-        CloseCauseOf<T, L>,
-        <StreamResetsOfParts<L> as StreamResets>::Remote,
-    >;
+/// of `S`'s composition.
+type SharedReadErrorOf<S> = ReadError<
+    <HeldSetOf<S> as StreamSet<
+        CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+        SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+        StreamResetsOfParts<ProtocolOf<S>>,
+    >>::ReceiveTerminationReason,
+    CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+    <StreamResetsOfParts<ProtocolOf<S>> as StreamResets>::Remote,
+>;
 
 /// What the operations of a sending capability reach, whatever the stream
 /// set: the layer is lent once, with the set and the send strategy's
@@ -1031,43 +964,44 @@ type SharedReadErrorOf<T, L> =
 /// `C` lends the credential it points to
 /// ([`CredentialPointer::credential`]), as the credential itself,
 /// [`Arc`](alloc::sync::Arc) and [`Rc`](alloc::rc::Rc) do.
-impl<T, L, S, C, Q, I> SharedStreamSend<T, L, S, I, C>
+impl<S, C, I> SharedStreamSend<S, I, C>
 where
-    T: Choices,
-    L: LogicalPathKeys
-        + PartStarts<T, L>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions<Intent = I>
-        + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: StreamAccess<T, L>,
+    S: SharedConnection<Composition: StreamAccess>,
+    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
     I: 'static,
     C: CredentialPointer<StreamWriterCredential>,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            SendParameters = SendParametersOf<T>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
         >,
-    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            SendParameters = SendParametersOf<ChoicesOf<S>>,
+        >,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+        StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
 {
     /// Lend the layer once to `op`, with the stream set, the publisher it
     /// is lent and the part this capability holds; otherwise how the layer
     /// ended.
     fn with_held<R>(
         &self,
-        op: impl FnOnce(&mut HeldSetOf<T, L>, &mut PublisherOf<T, L>, &StreamWriterCredential) -> R,
-    ) -> Result<R, LayerEndedError<CloseCauseOf<T, L>>> {
+        op: impl FnOnce(
+            &mut HeldSetOf<S>,
+            &mut PublisherOf<ChoicesOf<S>, ProtocolOf<S>>,
+            &StreamWriterCredential,
+        ) -> R,
+    ) -> Result<R, LayerEndedOf<S>> {
         // invariant: the credential leaves the capability only when it is
         // dropped or turned into another
         let Some(pointer) = self.credential.as_ref() else {
             return Err(held_part_gone(None));
         };
         let held = pointer.credential();
-        with_held_set::<T, L, Q, S, _, I>(&self.layer, |set, publish| op(set, publish, held))
+        with_held_set::<S, _, I>(&self.layer, |set, publish| op(set, publish, held))
     }
 
     /// Resets the stream as `request` asks, a request of the reset kind
@@ -1080,9 +1014,8 @@ where
     /// As [`StreamSet::reset_with`], and how the layer ended.
     pub fn reset_with(
         &mut self,
-        request: <StreamResetsOfParts<L> as StreamResets>::ResetRequest,
-    ) -> Result<(), <StreamResetsOfParts<L> as StreamResets>::ResetRequestError<CloseCauseOf<T, L>>>
-    {
+        request: <StreamResetsOfParts<ProtocolOf<S>> as StreamResets>::ResetRequest,
+    ) -> Result<(), ResetRequestErrorOf<S>> {
         self.with_held(|set, publish, held| set.reset_with::<I, _>(publish, held, request))
             .unwrap_or_else(|ended| Err(ended.into()))
     }
@@ -1090,28 +1023,25 @@ where
 
 /// What the operations of a receiving capability reach, as for a sending
 /// one; each also keeps whether the stream had data in 0-RTT packets.
-impl<T, L, S, C, Q, I, Ro> SharedStreamReceive<T, L, S, I, C, Ro>
+impl<S, C, I, Ro> SharedStreamReceive<S, I, C, Ro>
 where
-    T: Choices,
-    L: LogicalPathKeys
-        + PartStarts<T, L>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions<Intent = I>
-        + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: StreamAccess<T, L>,
+    S: SharedConnection<Composition: StreamAccess>,
+    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
     I: 'static,
     C: CredentialPointer<StreamReaderCredential>,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            SendParameters = SendParametersOf<T>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
         >,
-    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            SendParameters = SendParametersOf<ChoicesOf<S>>,
+        >,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+        StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
 {
     /// Whether the shared credential has already recorded 0-RTT data.
     fn cached_zero_rtt(&self) -> bool {
@@ -1125,14 +1055,18 @@ where
     /// the shared credential.
     fn with_held<R>(
         &self,
-        op: impl FnOnce(&mut HeldSetOf<T, L>, &mut PublisherOf<T, L>, &StreamReaderCredential) -> R,
-    ) -> Result<R, LayerEndedError<CloseCauseOf<T, L>>> {
+        op: impl FnOnce(
+            &mut HeldSetOf<S>,
+            &mut PublisherOf<ChoicesOf<S>, ProtocolOf<S>>,
+            &StreamReaderCredential,
+        ) -> R,
+    ) -> Result<R, LayerEndedOf<S>> {
         // invariant: as for the sending capability
         let Some(pointer) = self.credential.as_ref() else {
             return Err(held_part_gone(None));
         };
         let held = pointer.credential();
-        with_held_set::<T, L, Q, S, _, I>(&self.layer, |set, publish| {
+        with_held_set::<S, _, I>(&self.layer, |set, publish| {
             if set.received_zero_rtt(held) {
                 held.note_zero_rtt();
             }
@@ -1143,43 +1077,42 @@ where
 
 /// A writer through the shared connection writes through the stream set,
 /// whatever it is ([`StreamSet::poll_write`] and the others).
-impl<T, L, S, C, Q, I> StreamWrite for SharedStreamSend<T, L, S, I, C>
+impl<S, C, I> StreamWrite for SharedStreamSend<S, I, C>
 where
-    T: Choices,
-    L: LogicalPathKeys
-        + PartStarts<T, L>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions<Intent = I>
-        + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: StreamAccess<T, L>,
+    S: SharedConnection<Composition: StreamAccess>,
+    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
     I: 'static,
     C: CredentialPointer<StreamWriterCredential>,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            SendParameters = SendParametersOf<T>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
         >,
-    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            SendParameters = SendParametersOf<ChoicesOf<S>>,
+        >,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+        StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
 {
-    type Parameters = SendParametersOf<T>;
+    type Parameters = SendParametersOf<ChoicesOf<S>>;
     type Destination = AnyActiveLinkPath;
-    type CloseCause = CloseCauseOf<T, L>;
-    type WriteLimitReason = <HeldSetOf<T, L> as StreamSet<
-        CloseCauseOf<T, L>,
-        SendTypes<T, L>,
-        StreamResetsOfParts<L>,
+    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
+    type WriteLimitReason = <HeldSetOf<S> as StreamSet<
+        CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+        SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+        StreamResetsOfParts<ProtocolOf<S>>,
     >>::WriteLimitReason;
     type Flush<'a>
-        = impl Future<Output = Result<(), FlushError<CloseCauseOf<T, L>>>> + 'a
+        =
+        impl Future<Output = Result<(), FlushError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>>> + 'a
     where
         Self: 'a;
     type AllAcknowledged<'a>
-        = impl Future<Output = Result<(), AllAcknowledgedError<CloseCauseOf<T, L>>>> + 'a
+        = impl Future<Output = Result<(), AllAcknowledgedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>>>
+        + 'a
     where
         Self: 'a;
 
@@ -1187,21 +1120,29 @@ where
         &mut self,
         cx: &mut Context<'_>,
         input: &mut B,
-        parameters: &SendParametersOf<T>,
+        parameters: &SendParametersOf<ChoicesOf<S>>,
         destination: &AnyActiveLinkPath,
-    ) -> Poll<Result<WriteReport, WriteError<Self::WriteLimitReason, CloseCauseOf<T, L>>>> {
+    ) -> Poll<
+        Result<
+            WriteReport,
+            WriteError<Self::WriteLimitReason, CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
+        >,
+    > {
         self.with_held(|set, publish, held| {
             set.poll_write::<I, _, B>(publish, held, cx, input, parameters, destination)
         })
         .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
     }
 
-    fn close(&mut self) -> Result<(), CloseError<CloseCauseOf<T, L>>> {
+    fn close(&mut self) -> Result<(), CloseError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>> {
         self.with_held(|set, publish, held| set.close::<I, _>(publish, held))
             .unwrap_or_else(|ended| Err(ended.into()))
     }
 
-    fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<CloseCauseOf<T, L>>> {
+    fn reset(
+        &mut self,
+        code: ApplicationErrorCode,
+    ) -> Result<(), ResetError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>> {
         self.with_held(|set, publish, held| set.reset::<I, _>(publish, held, code))
             .unwrap_or_else(|ended| Err(ended.into()))
     }
@@ -1222,62 +1163,59 @@ where
 }
 
 /// A reader through the shared connection stops through the stream set.
-impl<T, L, S, C, Q, I, Ro> StreamRead for SharedStreamReceive<T, L, S, I, C, Ro>
+impl<S, C, I, Ro> StreamRead for SharedStreamReceive<S, I, C, Ro>
 where
-    T: Choices,
-    L: LogicalPathKeys
-        + PartStarts<T, L>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions<Intent = I>
-        + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: StreamAccess<T, L>,
+    S: SharedConnection<Composition: StreamAccess>,
+    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
     I: 'static,
     C: CredentialPointer<StreamReaderCredential>,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            SendParameters = SendParametersOf<T>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
         >,
-    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            SendParameters = SendParametersOf<ChoicesOf<S>>,
+        >,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+        StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
 {
-    type CloseCause = CloseCauseOf<T, L>;
+    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
 
-    fn stop(&mut self, code: ApplicationErrorCode) -> Result<(), StopError<CloseCauseOf<T, L>>> {
+    fn stop(
+        &mut self,
+        code: ApplicationErrorCode,
+    ) -> Result<(), StopError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>> {
         self.with_held(|set, publish, held| set.stop::<I, _>(publish, held, code))
             .unwrap_or_else(|ended| Err(ended.into()))
     }
 }
 
 /// A reader through the shared connection reads through the stream set.
-impl<T, L, S, C, Q, I, Ro> Read for StreamReader<SharedStreamReceive<T, L, S, I, C, Ro>>
+impl<S, C, I, Ro> Read for StreamReader<SharedStreamReceive<S, I, C, Ro>>
 where
-    T: Choices,
-    L: LogicalPathKeys
-        + PartStarts<T, L>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions<Intent = I>
-        + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: StreamAccess<T, L>,
+    S: SharedConnection<Composition: StreamAccess>,
+    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
     I: 'static,
     C: CredentialPointer<StreamReaderCredential>,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            SendParameters = SendParametersOf<T>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
         >,
-    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            SendParameters = SendParametersOf<ChoicesOf<S>>,
+        >,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+        StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
 {
-    type Error = SharedReadErrorOf<T, L>;
+    type Error = SharedReadErrorOf<S>;
     type Metadata = ();
 
     fn poll_read<'visit, Output: BufMut + ?Sized>(
@@ -1306,33 +1244,30 @@ where
 
 /// A reader through the shared connection reads blocks through the stream
 /// set, cut at the maximum.
-impl<T, L, S, C, Q, I, Ro> ReadChunk for StreamReader<SharedStreamReceive<T, L, S, I, C, Ro>>
+impl<S, C, I, Ro> ReadChunk for StreamReader<SharedStreamReceive<S, I, C, Ro>>
 where
-    T: Choices,
-    L: LogicalPathKeys
-        + PartStarts<T, L>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions<Intent = I>
-        + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: StreamAccess<T, L>,
+    S: SharedConnection<Composition: StreamAccess>,
+    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
     I: 'static,
     C: CredentialPointer<StreamReaderCredential>,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            SendParameters = SendParametersOf<T>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
         >,
-    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            SendParameters = SendParametersOf<ChoicesOf<S>>,
+        >,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+        StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
 {
-    type Chunk = <HeldSetOf<T, L> as StreamSet<
-        CloseCauseOf<T, L>,
-        SendTypes<T, L>,
-        StreamResetsOfParts<L>,
+    type Chunk = <HeldSetOf<S> as StreamSet<
+        CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+        SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+        StreamResetsOfParts<ProtocolOf<S>>,
     >>::Chunk;
 
     fn poll_read_chunk<'visit>(
@@ -1365,7 +1300,7 @@ where
 /// #     shared_stream::SharedStreamReceive, stream::StreamReader,
 /// # };
 /// # use kasen_handshake::role::Client;
-/// fn ask<T, L, S, I, C>(reader: &StreamReader<SharedStreamReceive<T, L, S, I, C, Client>>) -> bool
+/// fn ask<S, I, C>(reader: &StreamReader<SharedStreamReceive<S, I, C, Client>>) -> bool
 /// where
 ///     C: sakuya_connection::v1::application_handles::credential::CredentialPointer<
 ///         sakuya_connection::v1::streams::StreamReaderCredential,
@@ -1374,28 +1309,25 @@ where
 ///     reader.received_zero_rtt()
 /// }
 /// ```
-impl<T, L, S, C, Q, I> StreamReader<SharedStreamReceive<T, L, S, I, C, role::Server>>
+impl<S, C, I> StreamReader<SharedStreamReceive<S, I, C, role::Server>>
 where
-    T: Choices,
-    L: LogicalPathKeys
-        + PartStarts<T, L>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions<Intent = I>
-        + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: StreamAccess<T, L>,
+    S: SharedConnection<Composition: StreamAccess>,
+    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
     I: 'static,
     C: CredentialPointer<StreamReaderCredential>,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            SendParameters = SendParametersOf<T>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
         >,
-    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            SendParameters = SendParametersOf<ChoicesOf<S>>,
+        >,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+        StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
 {
     /// Whether a STREAM frame of the stream arrived in a 0-RTT packet and
     /// was taken: data the client sent in 0-RTT, which an attacker may

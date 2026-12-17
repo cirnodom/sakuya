@@ -199,7 +199,7 @@ impl Handover {
                 |view: views::RootView<'_>| {
                     view.requests.push(NodeRequest::new(
                         KeyAddress::here(),
-                        sakuya_connection::kind::ConnectionRequest::EndHandshake,
+                        sakuya_connection::kind::ConnectionRequest::test_end_handshake(),
                     ));
                 },
             )

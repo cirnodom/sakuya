@@ -12,7 +12,6 @@ use sakuya_connection::{
         link::LinkClone,
     },
 };
-use sakuya_link::Link;
 
 use super::receive::ObserveServerCrypto;
 use crate::common::TestLink;
@@ -35,7 +34,7 @@ impl SeenCeilings {
         self.0.as_deref()
     }
 
-    fn record(&mut self, link: &TestLink) {
+    fn record(&mut self, link: &LinkClone<TestLink>) {
         if let Some(ceilings) = &mut self.0 {
             ceilings.push(link.max_datagram_size().unwrap());
         }
@@ -73,6 +72,6 @@ impl Reaction<LinkCeilingChanged> for ObserveCeilings {
     type Needs = List![Ref<LinkClone<TestLink>>, Mut<SeenCeilings>];
 
     fn run<I: Pos>(list_pat![link, seen]: View<'_, Self::Needs, I>, _: ()) {
-        seen.record(&link.0);
+        seen.record(link);
     }
 }

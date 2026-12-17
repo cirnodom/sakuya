@@ -1,4 +1,4 @@
-use sakuya_connection::{connection_driver::NativeComposition, share::SoleLogicalPath};
+use sakuya_connection::{connection_driver::ConnectionComposition, share::SoleLogicalPath};
 use sakuya_connection_v2::{OnlyV2, OnlyV2ClientArgs, OnlyV2ServerArgs};
 use sakuya_connection_version_negotiation::{
     self as vn, ServerNegotiation, VersionNegotiationError, VersionSuite, VnConnectionArgs,
@@ -20,7 +20,8 @@ use crate::common::{
     server_engine, step_pair, test_common, tls_clock,
 };
 use crate::{
-    BadClientHost, BadServerHost, OnlyV2Host, OnlyV2Protocol, close_reason_of, complete_pair_with,
+    BadClientHost, BadServerHost, OnlyV2ClientHost, OnlyV2Protocol, OnlyV2ServerHost,
+    close_reason_of, complete_pair_with,
 };
 
 #[test]
@@ -38,13 +39,12 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
         client_receiver,
         &client_routing,
     );
-    let client_driver =
-        <OnlyV2Host as NativeComposition<ClientChoices, OnlyV2Protocol>>::connection(
-            test_common::TestClock,
-            nitori_hetero::list![VnConnectionArgs::client(c_base, OnlyV2ClientArgs::new())],
-            SoleLogicalPath,
-            test_common::TestLink(client_link.clone()),
-        );
+    let client_driver = <OnlyV2ClientHost as ConnectionComposition>::connection(
+        test_common::TestClock,
+        nitori_hetero::list![VnConnectionArgs::client(c_base, OnlyV2ClientArgs::new())],
+        SoleLogicalPath,
+        test_common::TestLink(client_link.clone()),
+    );
     let mut client = Endpoint::new(client_driver, client_routing, client_link);
     let first = client.poll_outbound();
     assert_eq!(first.len(), 1);
@@ -95,13 +95,12 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
         cid(&RETRY_SCID),
         Some(cid(&CLIENT_DCID)),
     );
-    let server_driver =
-        <OnlyV2Host as NativeComposition<ServerChoices, OnlyV2Protocol>>::connection(
-            test_common::TestClock,
-            nitori_hetero::list![VnConnectionArgs::server(s_base, V2, OnlyV2ServerArgs)],
-            SoleLogicalPath,
-            test_common::TestLink(server_link.clone()),
-        );
+    let server_driver = <OnlyV2ServerHost as ConnectionComposition>::connection(
+        test_common::TestClock,
+        nitori_hetero::list![VnConnectionArgs::server(s_base, V2, OnlyV2ServerArgs)],
+        SoleLogicalPath,
+        test_common::TestLink(server_link.clone()),
+    );
     let mut server = Endpoint::new(server_driver, server_routing, server_link);
     let mut c2s = retried_flight;
     let mut s2c = Vec::new();
@@ -224,13 +223,12 @@ fn only_v2_and_server_validate_version_information_errors() {
                 client_receiver,
                 &client_routing,
             );
-            let client_driver =
-                <$ch as NativeComposition<ClientChoices, List![vn::Part<$csuite>]>>::connection(
-                    test_common::TestClock,
-                    nitori_hetero::list![VnConnectionArgs::client(c_base, $c_args)],
-                    SoleLogicalPath,
-                    test_common::TestLink(client_link.clone()),
-                );
+            let client_driver = <$ch as ConnectionComposition>::connection(
+                test_common::TestClock,
+                nitori_hetero::list![VnConnectionArgs::client(c_base, $c_args)],
+                SoleLogicalPath,
+                test_common::TestLink(client_link.clone()),
+            );
             let mut client = Endpoint::new(client_driver, client_routing, client_link);
             let first_flight = client.poll_outbound();
 
@@ -243,13 +241,12 @@ fn only_v2_and_server_validate_version_information_errors() {
                 cid(&CLIENT_DCID),
                 None,
             );
-            let server_driver =
-                <$sh as NativeComposition<ServerChoices, List![vn::Part<$ssuite>]>>::connection(
-                    test_common::TestClock,
-                    nitori_hetero::list![VnConnectionArgs::server(s_base, V2, $s_args)],
-                    SoleLogicalPath,
-                    test_common::TestLink(server_link.clone()),
-                );
+            let server_driver = <$sh as ConnectionComposition>::connection(
+                test_common::TestClock,
+                nitori_hetero::list![VnConnectionArgs::server(s_base, V2, $s_args)],
+                SoleLogicalPath,
+                test_common::TestLink(server_link.clone()),
+            );
             let mut server = Endpoint::new(server_driver, server_routing, server_link);
             let mut c2s = first_flight;
             let mut s2c = Vec::new();
@@ -278,7 +275,7 @@ fn only_v2_and_server_validate_version_information_errors() {
 
     // 1) OnlyV2Part client vs server omitting version_information -> VERSION_NEGOTIATION_ERROR (0x11)
     run_to_close!(
-        OnlyV2Host,
+        OnlyV2ClientHost,
         BadServerHost,
         OnlyV2,
         BadServerViV2,
@@ -290,7 +287,7 @@ fn only_v2_and_server_validate_version_information_errors() {
 
     // 2) OnlyV2Part client vs server sending mismatched chosen_version -> VERSION_NEGOTIATION_ERROR (0x11)
     run_to_close!(
-        OnlyV2Host,
+        OnlyV2ClientHost,
         BadServerHost,
         OnlyV2,
         BadServerViV2,
@@ -303,7 +300,7 @@ fn only_v2_and_server_validate_version_information_errors() {
     // 3) Server receiving client version_information missing chosen_version in available_versions -> TRANSPORT_PARAMETER_ERROR
     run_to_close!(
         BadClientHost,
-        OnlyV2Host,
+        OnlyV2ServerHost,
         BadClientViV2,
         OnlyV2,
         (),

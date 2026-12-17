@@ -6,7 +6,7 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_hetero::list;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionDriver, NativeComposition},
+    connection_driver::{ConnectionComposition, ConnectionDriver},
     send_strategy::ranked::RankedSendStrategy,
     share::SoleLogicalPath,
     v1::{self, retry::ContinueOnRetry, streams::locked::LockedStreamSetFamily},
@@ -53,7 +53,7 @@ sakuya_connection::composition!(impl for Mine: ServerChoices => sakuya_v1_test_s
 
 type Parts = sakuya_wire::parts::List![v1::Part];
 use locked_streams::ClientDriver;
-type ServerDriver = <Mine as NativeComposition<ServerChoices, Parts>>::Composition;
+type ServerDriver = Mine;
 
 fn new_client(
     args: v1::ConnectionArgs<ClientChoices, Parts>,
@@ -73,10 +73,5 @@ fn new_server(
     args: v1::ConnectionArgs<ServerChoices, Parts>,
     link: TestLink,
 ) -> ConnectionDriver<ServerDriver> {
-    <Mine as NativeComposition<ServerChoices, Parts>>::connection(
-        TestClock,
-        list![args],
-        SoleLogicalPath,
-        link,
-    )
+    <Mine as ConnectionComposition>::connection(TestClock, list![args], SoleLogicalPath, link)
 }

@@ -10,7 +10,7 @@ pub mod __private {
 /// parts in protocol order, each by the path of its type:
 /// `composition!(impl Send for Mine: server Choices, [v1::Part, datagram::Part])`,
 /// and `client` for a client's choices. It implements
-/// [`NativeComposition`](crate::connection_driver::NativeComposition); see
+/// [`ConnectionComposition`](crate::connection_driver::ConnectionComposition); see
 /// the [host module](crate::connection_driver) for what it writes.
 #[macro_export]
 #[allow_internal_unstable(impl_trait_in_assoc_type)]

@@ -1,6 +1,6 @@
 //! The host's line that composes its connections:
 //! `composition!(impl Send for Mine: server Choices, [v1::Part, …])`, and
-//! the trait it implements ([`NativeComposition`]).
+//! the trait it implements ([`ConnectionComposition`](super::ConnectionComposition)).
 //!
 //! The line lists the protocol parts in protocol order, each by the path
 //! of its type. Beside each part's type its module exports a hidden macro
@@ -9,35 +9,6 @@
 //! declares, its driver part and how it writes frames. The line names the
 //! role, `server` or `client`, since version 1 composes different
 //! components in each.
-
-use crate::{
-    clock::ConnectionChoices,
-    share::{LogicalPathKeys, PathKey},
-    start::{ConnectionArgsOf, PartStarts},
-    v1,
-};
-
-use super::{ConnectionComposition, ConnectionDriver};
-
-/// The host's composition of the connections of the choices `T` with the
-/// protocol parts `L` on the nitori driver (`NativeComposition`):
-/// `composition!(impl for Mine: server Choices, [parts])` implements it
-/// for `Mine`.
-pub trait NativeComposition<T: v1::Choices, L: LogicalPathKeys + PartStarts<T, L>> {
-    /// The composition the line generates.
-    #[doc(hidden)]
-    type Composition: ConnectionComposition<Choices = T, Protocol = L>;
-
-    /// The driver of a new connection: its parts made from `connection`,
-    /// read on `clock`, with the logical path `path` and its active link
-    /// path over `link` asked for before the first poll.
-    fn connection(
-        clock: <T as ConnectionChoices>::Clock,
-        connection: ConnectionArgsOf<T, L>,
-        path: PathKey<L>,
-        link: <T as ConnectionChoices>::Link,
-    ) -> ConnectionDriver<Self::Composition>;
-}
 
 /// What `composition!` writes for version 1: the hidden macro of
 /// [`v1::Part`](crate::v1::Part).
@@ -274,11 +245,8 @@ macro_rules! __native_composition {
                 /// The connection's protocol parts.
                 pub type Protocol =
                     $crate::composition::__private::nitori_driver::nitori_hetero::List![$($base_path)+ $(, $($apath)+)*];
-                /// Gives the generated impls the visibility of their inputs.
-                #[doc(hidden)]
-                pub struct CompositionMarker<T, L>(::core::marker::PhantomData<fn() -> (T, L)>);
-                #[doc(hidden)]
-                pub type Q = CompositionMarker<Choices, Protocol>;
+                /// The host's named composition type.
+                type Target = $c;
                 type CompositionClock = <Choices as $crate::clock::ConnectionChoices>::Clock;
                 type CompositionLinkKey = $crate::clock::LinkIdOf<Choices>;
 
@@ -300,24 +268,23 @@ macro_rules! __native_composition {
                 };
 
                 /// The driver of a new connection; see
-                /// `NativeComposition::connection`.
+                /// `ConnectionComposition::connection`.
                 pub(super) fn connection(
                     clock: CompositionClock,
                     connection: $crate::start::ConnectionArgsOf<Choices, Protocol>,
                     path: $crate::share::PathKey<Protocol>,
                     link: <Choices as $crate::clock::ConnectionChoices>::Link,
-                ) -> $crate::connection_driver::ConnectionDriver<Q> {
+                ) -> $crate::connection_driver::ConnectionDriver<Target> {
                     $crate::__native_composition! {
                         @build_connection $base_kind, clock, connection, path, link
                     }
                 }
             }
 
-            impl $crate::connection_driver::NativeComposition<
-                composition::Choices,
-                composition::Protocol,
-            > for $c {
-                type Composition = composition::Q;
+            impl $crate::connection_driver::ConnectionComposition for $c {
+                type Choices = composition::Choices;
+                type Protocol = composition::Protocol;
+                type Driver = Self;
 
                 fn connection(
                     clock: <composition::Choices as $crate::clock::ConnectionChoices>::Clock,
@@ -327,12 +294,22 @@ macro_rules! __native_composition {
                     >,
                     path: $crate::share::PathKey<composition::Protocol>,
                     link: <composition::Choices as $crate::clock::ConnectionChoices>::Link,
-                ) -> $crate::connection_driver::ConnectionDriver<composition::Q> {
+                ) -> $crate::connection_driver::ConnectionDriver<Self> {
                     composition::connection(clock, connection, path, link)
+                }
+
+                fn drop_driver(
+                    driver: ::core::mem::ManuallyDrop<
+                        $crate::composition::__private::nitori_driver::driver::Driver<
+                            Self::Driver,
+                        >,
+                    >,
+                ) {
+                    drop(::core::mem::ManuallyDrop::into_inner(driver));
                 }
             }
 
-            $crate::__native_composition! { @send [$($send)?] }
+            $crate::__native_composition! { @send [$($send)?] [$c] }
         };
     };
 
@@ -351,7 +328,7 @@ macro_rules! __native_composition {
                 $connection,
             );
         let args = args.append(());
-        $crate::connection_driver::ConnectionDriver::<Q>::new(
+        $crate::connection_driver::ConnectionDriver::<Target>::new(
             $clock, starts, args, $path, $link,
         )
     }};
@@ -373,7 +350,7 @@ macro_rules! __native_composition {
         } = args.pop_head();
         let (v1_args, extra_args) = ($($split_fn)+)(root_args);
         let args = ext_args.concat(extra_args).prepend(v1_args).append(());
-        $crate::connection_driver::ConnectionDriver::<Q>::new(
+        $crate::connection_driver::ConnectionDriver::<Target>::new(
             $clock, starts, args, $path, $link,
         )
     }};
@@ -382,7 +359,7 @@ macro_rules! __native_composition {
     // components are written with the side's parameters.
     (@role server; base [v1]; $($rest:tt)*) => {
         $crate::__v1_native_calls! {
-            for [Q, Choices, Protocol, CompositionClock, CompositionLinkKey];
+            for [Target, Choices, Protocol, CompositionClock, CompositionLinkKey];
             side server [NewTokenSource<
                 <<Choices as $crate::v1::common_choices::V1Choices>::Side
                     as $crate::v1::common_choices::ServerSideTypes>::Issuer
@@ -400,7 +377,7 @@ macro_rules! __native_composition {
         $($rest:tt)*
     ) => {
         $crate::__v1_native_calls! {
-            for [Q, Choices, Protocol, CompositionClock, CompositionLinkKey];
+            for [Target, Choices, Protocol, CompositionClock, CompositionLinkKey];
             side server [NewTokenSource<
                 <<Choices as $crate::v1::common_choices::V1Choices>::Side
                     as $crate::v1::common_choices::ServerSideTypes>::Issuer
@@ -415,7 +392,7 @@ macro_rules! __native_composition {
     };
     (@role client; base [v1]; $($rest:tt)*) => {
         $crate::__v1_native_calls! {
-            for [Q, Choices, Protocol, CompositionClock, CompositionLinkKey];
+            for [Target, Choices, Protocol, CompositionClock, CompositionLinkKey];
             side client [ClientOnlyState<
                 <<Choices as $crate::v1::common_choices::V1Choices>::Side
                     as $crate::v1::common_choices::ClientSideTypes>::TokenSink,
@@ -435,7 +412,7 @@ macro_rules! __native_composition {
         $($rest:tt)*
     ) => {
         $crate::__v1_native_calls! {
-            for [Q, Choices, Protocol, CompositionClock, CompositionLinkKey];
+            for [Target, Choices, Protocol, CompositionClock, CompositionLinkKey];
             side client [ClientOnlyState<
                 <<Choices as $crate::v1::common_choices::V1Choices>::Side
                     as $crate::v1::common_choices::ClientSideTypes>::TokenSink,
@@ -456,37 +433,44 @@ macro_rules! __native_composition {
 
     // Bind a concrete host and choices to an already-checked generic family.
     (@bind [[$($send:tt)?] [$c:ty] [$t:ty] [$($family:tt)+]]) => {
-        impl $crate::connection_driver::NativeComposition<
-            $t,
-            $($family)+::Protocol,
-        > for $c {
-            type Composition = $($family)+::Composition<$t>;
+        impl $crate::connection_driver::ConnectionComposition for $c {
+            type Choices = $t;
+            type Protocol = $($family)+::Protocol;
+            type Driver = $($family)+::Composition<$t>;
 
             fn connection(
                 clock: <$t as $crate::clock::ConnectionChoices>::Clock,
                 connection: $crate::start::ConnectionArgsOf<$t, $($family)+::Protocol>,
                 path: $crate::share::PathKey<$($family)+::Protocol>,
                 link: <$t as $crate::clock::ConnectionChoices>::Link,
-            ) -> $crate::connection_driver::ConnectionDriver<Self::Composition> {
-                $($family)+::connection::<$t>(clock, connection, path, link)
+            ) -> $crate::connection_driver::ConnectionDriver<Self> {
+                $($family)+::connection_for::<$c>(clock, connection, path, link)
+            }
+
+            fn drop_driver(
+                driver: ::core::mem::ManuallyDrop<
+                    $crate::composition::__private::nitori_driver::driver::Driver<Self::Driver>,
+                >,
+            ) {
+                $($family)+::drop_driver::<$t>(driver);
             }
         }
-        $crate::__native_composition! { @send_for [$($send)?] [$($family)+::Composition<$t>] }
+        $crate::__native_composition! { @send_for [$($send)?] [$c] }
     };
-    (@send_for [] [$q:ty]) => {};
-    (@send_for [Send] [$q:ty]) => {
+    (@send_for [] [$c:ty]) => {};
+    (@send_for [Send] [$c:ty]) => {
         const _: () = {
             fn send<X: ::core::marker::Send>() {}
-            let _ = send::<$crate::connection_driver::ConnectionDriver<$q>>;
+            let _ = send::<$crate::connection_driver::ConnectionDriver<$c>>;
         };
     };
 
     // `impl Send for`: the connection's driver is `Send`.
-    (@send []) => {};
-    (@send [Send]) => {
+    (@send [] [$c:ty]) => {};
+    (@send [Send] [$c:ty]) => {
         const _: () = {
             fn send<X: ::core::marker::Send>() {}
-            let _ = send::<$crate::connection_driver::ConnectionDriver<composition::Q>>;
+            let _ = send::<$crate::connection_driver::ConnectionDriver<$c>>;
         };
     };
 }

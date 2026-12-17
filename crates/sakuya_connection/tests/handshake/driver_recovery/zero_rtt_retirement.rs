@@ -63,7 +63,7 @@ fn end_open(driver: &mut Driver<DriverChoices>) {
         .operate(&KeyAddress::here(), |view: RootView<'_>| {
             view.requests.push(NodeRequest::new(
                 KeyAddress::here(),
-                ConnectionRequest::EndOpen,
+                ConnectionRequest::test_end_open(),
             ));
         })
         .unwrap()

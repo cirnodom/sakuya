@@ -85,9 +85,9 @@ use nitori_hetero::{
 };
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use nitori_sync::MutexSynchronization;
-use sakuya_connection::connection_driver::{ConnectionDriver, NativeComposition};
+use sakuya_connection::connection_driver::{ConnectionComposition, ConnectionDriver};
 use sakuya_connection::prelude::*;
-use sakuya_connection::shared::{DrivenFromOutside, SharedConnectionDriver};
+use sakuya_connection::shared::SharedConnectionDriver;
 use sakuya_connection::v1::{
     self,
     application_handles::connection::ConnectionHandle,
@@ -249,37 +249,38 @@ type ClientChoices =
     ClientConnectionChoices<Udp, Mine, ClientStarts, ClientTokens, ContinueOnRetry>;
 
 type Parts = List![v1::Part];
-sakuya_connection::composition!(impl for Mine: ServerChoices => sakuya_v1_test_server);
-sakuya_connection::composition!(impl for Mine: ClientChoices => sakuya_v1_test_client);
+struct ServerComposition;
+struct ClientComposition;
+sakuya_connection::composition!(impl for ServerComposition: ServerChoices => sakuya_v1_test_server);
+sakuya_connection::composition!(impl for ClientComposition: ClientChoices => sakuya_v1_test_client);
 
 type Server = AcceptingServer<
-    Mine,
+    ServerComposition,
     Parts,
     ServerStarts,
     AeadAddressTokens<AwsLcBackend>,
     LoadStatelessRetryPolicy,
 >;
 type ClientTokens = BoundedAddressTokenStore<ServerTarget, UdpSynchronization>;
-type Client = ConnectingClient<Mine, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
+type Client =
+    ConnectingClient<ClientComposition, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
 
 /// A server's connection of the tests.
-type ServerConnection =
-    ConnectionDriver<<Mine as NativeComposition<ServerChoices, Parts>>::Composition>;
+type ServerConnection = ConnectionDriver<ServerComposition>;
 /// A client's connection of the tests.
-type ClientConnection =
-    ConnectionDriver<<Mine as NativeComposition<ClientChoices, Parts>>::Composition>;
+type ClientConnection = ConnectionDriver<ClientComposition>;
 
 /// Spawn `connection` in a wrapper of one thread and give its handle.
-fn spawned<T, L, D: DrivenFromOutside + 'static>(
-    connection: D,
-) -> ConnectionHandle<T, L, Rc<RefCell<D>>> {
+fn spawned<C: ConnectionComposition + 'static>(
+    connection: ConnectionDriver<C>,
+) -> ConnectionHandle<Rc<RefCell<ConnectionDriver<C>>>> {
     let shared = Rc::new(RefCell::new(connection));
     tokio::task::spawn_local(SharedConnectionDriver::new(shared.clone()));
     ConnectionHandle::new(shared)
 }
 
-type ServerHandle = ConnectionHandle<ServerChoices, Parts, Rc<RefCell<ServerConnection>>>;
-type ClientHandle = ConnectionHandle<ClientChoices, Parts, Rc<RefCell<ClientConnection>>>;
+type ServerHandle = ConnectionHandle<Rc<RefCell<ServerConnection>>>;
+type ClientHandle = ConnectionHandle<Rc<RefCell<ClientConnection>>>;
 
 // ---- the handshakes ----
 

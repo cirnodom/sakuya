@@ -1,4 +1,4 @@
-use sakuya_connection::{connection_driver::NativeComposition, share::SoleLogicalPath};
+use sakuya_connection::{connection_driver::ConnectionComposition, share::SoleLogicalPath};
 use sakuya_connection_v2::{CompatibleV1V2, CompatibleV1V2ClientArgs, CompatibleV1V2ServerArgs};
 use sakuya_connection_version_negotiation::{VersionSuite, VnConnectionArgs};
 use sakuya_packet_protection_v2::{V1OrV2, V1OrV2Recognizer, V2};
@@ -16,7 +16,10 @@ use crate::common::{
     reset_test_env, server_base_args, server_engine, step_pair, test_common, tls_clock,
 };
 use crate::vn_pair::{VnPair, spawn_vn_pair};
-use crate::{CompatibleHost, CompatibleProtocol, close_reason_of, complete_pair_with};
+use crate::{
+    CompatibleClientHost, CompatibleProtocol, CompatibleServerHost, close_reason_of,
+    complete_pair_with,
+};
 
 #[test]
 fn server_retains_dual_initial_keys_until_v2_handshake_then_discards_both() {
@@ -27,7 +30,7 @@ fn server_retains_dual_initial_keys_until_v2_handshake_then_discards_both() {
         mut client,
         mut server,
         first_flight,
-    } = spawn_vn_pair::<CompatibleHost, CompatibleHost, CompatibleV1V2>(
+    } = spawn_vn_pair::<CompatibleClientHost, CompatibleServerHost, CompatibleV1V2>(
         client_args,
         V1OrV2::V1,
         server_args,
@@ -154,13 +157,12 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
         &client_routing,
     );
     let c_args = CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V1, V1OrV2::V2]).unwrap();
-    let client_driver =
-        <CompatibleHost as NativeComposition<ClientChoices, CompatibleProtocol>>::connection(
-            test_common::TestClock,
-            nitori_hetero::list![VnConnectionArgs::client(c_base, c_args)],
-            SoleLogicalPath,
-            test_common::TestLink(client_link.clone()),
-        );
+    let client_driver = <CompatibleClientHost as ConnectionComposition>::connection(
+        test_common::TestClock,
+        nitori_hetero::list![VnConnectionArgs::client(c_base, c_args)],
+        SoleLogicalPath,
+        test_common::TestLink(client_link.clone()),
+    );
     let mut client = Endpoint::new(client_driver, client_routing, client_link);
     let _ = client.poll_outbound();
 
@@ -199,13 +201,12 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
         Some(cid(&CLIENT_DCID)),
     );
     let s_args = CompatibleV1V2ServerArgs::new(vec![V1OrV2::V2, V1OrV2::V1]).unwrap();
-    let server_driver =
-        <CompatibleHost as NativeComposition<ServerChoices, CompatibleProtocol>>::connection(
-            test_common::TestClock,
-            nitori_hetero::list![VnConnectionArgs::server(s_base, V1OrV2::V1, s_args)],
-            SoleLogicalPath,
-            test_common::TestLink(server_link.clone()),
-        );
+    let server_driver = <CompatibleServerHost as ConnectionComposition>::connection(
+        test_common::TestClock,
+        nitori_hetero::list![VnConnectionArgs::server(s_base, V1OrV2::V1, s_args)],
+        SoleLogicalPath,
+        test_common::TestLink(server_link.clone()),
+    );
     let mut server = Endpoint::new(server_driver, server_routing, server_link);
     let mut c2s = retried_flight;
     let mut s2c = Vec::new();
@@ -230,7 +231,7 @@ fn wrong_version_handshake_packet_is_dropped_before_aead_and_handshake_finishes(
         mut client,
         mut server,
         first_flight: mut c2s,
-    } = spawn_vn_pair::<CompatibleHost, CompatibleHost, CompatibleV1V2>(
+    } = spawn_vn_pair::<CompatibleClientHost, CompatibleServerHost, CompatibleV1V2>(
         client_args,
         V1OrV2::V1,
         server_args,
@@ -314,7 +315,11 @@ fn rfc9368_downgrade_check_pure_v1_exemption_and_second_vn_drop() {
         mut client,
         mut server,
         first_flight: mut c2s,
-    } = spawn_vn_pair::<CompatibleHost, CompatibleHost, CompatibleV1V2>(c_args, V1OrV2::V1, s_args);
+    } = spawn_vn_pair::<CompatibleClientHost, CompatibleServerHost, CompatibleV1V2>(
+        c_args,
+        V1OrV2::V1,
+        s_args,
+    );
     let mut s2c = Vec::new();
     let mut closed = false;
     for _ in 0..DEADLINE_MILLIS {
@@ -339,7 +344,11 @@ fn rfc9368_downgrade_check_pure_v1_exemption_and_second_vn_drop() {
         mut client,
         mut server,
         first_flight: mut c2s,
-    } = spawn_vn_pair::<CompatibleHost, CompatibleHost, CompatibleV1V2>(c_args, V1OrV2::V1, s_args);
+    } = spawn_vn_pair::<CompatibleClientHost, CompatibleServerHost, CompatibleV1V2>(
+        c_args,
+        V1OrV2::V1,
+        s_args,
+    );
     let vn_pkt = build_version_negotiation(cid(&CLIENT_CID), cid(&CLIENT_DCID), &[V2_VERSION]);
     client.deliver(vn_pkt);
     test_common::advance_to(test_common::now() + test_common::ms(1));

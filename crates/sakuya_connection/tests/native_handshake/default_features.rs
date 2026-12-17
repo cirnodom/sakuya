@@ -12,7 +12,7 @@ mod common;
 #[path = "../common/handshake.rs"]
 mod fixtures;
 
-use std::{cell::RefCell, num::NonZeroUsize, rc::Rc, task::Poll};
+use std::{cell::RefCell, num::NonZeroUsize, rc::Rc};
 
 use bytes::Bytes;
 use common::{TestClock, TestLink, TestLinkId, TestReceiver, ms};
@@ -149,13 +149,13 @@ fn constructs_both_v1_drivers_before_polling() {
 
     let root = KeyAddress::here();
     let client = Rc::new(RefCell::new(client));
-    let handle = ConnectionHandle::<ClientChoices, Protocol, _>::new(Rc::clone(&client));
+    let handle = ConnectionHandle::new(Rc::clone(&client));
     handle.close(common::AppClose(42));
     // The close begins in the next poll, before any call: the client had no
     // datagram accepted by its link, so it ends with nothing sent.
     {
         let mut driver = client.borrow_mut();
-        assert_eq!(common::Outer::new().poll(&mut *driver), Poll::Ready(()));
+        assert!(common::Outer::new().poll(&mut *driver).is_ready());
         assert_eq!(driver.operate(&root, |_| ()), Err(OperateError::Ended));
     }
     let closed = handle.lend_connection::<List![], (), _>(|loan| match loan {

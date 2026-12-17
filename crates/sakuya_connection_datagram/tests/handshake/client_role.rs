@@ -9,7 +9,14 @@
 use std::time::Duration;
 
 use nitori_driver::structure::KeyAddress;
-use sakuya_connection::{kind, share::SoleLogicalPath, v1::driver_declarations::*};
+use sakuya_connection::{
+    clock::ConnectionChoices,
+    connection_driver::{ConnectionComposition, ConnectionDriver},
+    kind,
+    share::SoleLogicalPath,
+    start::{ConnectionArgsOf, PartStarts},
+    v1::driver_declarations::*,
+};
 
 use crate::{
     ClientChoices as Choices, Parts as Protocol, TestClock,
@@ -18,6 +25,28 @@ use crate::{
 };
 
 pub struct Q;
+type Target = Q;
+
+impl ConnectionComposition for Q {
+    type Choices = Choices;
+    type Protocol = Protocol;
+    type Driver = Self;
+
+    fn connection(
+        clock: <Choices as ConnectionChoices>::Clock,
+        connection: ConnectionArgsOf<Choices, Protocol>,
+        path: sakuya_connection::share::PathKey<Protocol>,
+        link: <Choices as ConnectionChoices>::Link,
+    ) -> ConnectionDriver<Self> {
+        use nitori_driver::nitori_hetero::list::Append as _;
+        let (starts, args) = <Protocol as PartStarts<Choices, Protocol>>::split_inputs(connection);
+        ConnectionDriver::<Self>::new(clock, starts, args.append(()), path, link)
+    }
+
+    fn drop_driver(driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Self::Driver>>) {
+        drop(core::mem::ManuallyDrop::into_inner(driver));
+    }
+}
 
 macro_rules! with_datagram {
     ([ext { $($fields:tt)* } [$($part:tt)+] [$($writer:tt)+] [[$($retained:tt)+]]]) => {

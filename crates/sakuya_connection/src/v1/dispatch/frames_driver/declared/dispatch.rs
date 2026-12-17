@@ -325,7 +325,7 @@ where
         self.end_handshake(|requests| {
             requests.push(NodeRequest::new(
                 KeyAddress::here(),
-                ConnectionRequest::EndHandshake,
+                ConnectionRequest::EndHandshake(crate::kind::CORE_REQUEST_SEAL),
             ));
         });
     }

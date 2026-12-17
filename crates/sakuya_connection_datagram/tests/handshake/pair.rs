@@ -8,7 +8,7 @@ use fixtures::{ClientEngine, ServerEngine};
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionDriver, NativeComposition},
+    connection_driver::{ConnectionComposition, ConnectionDriver},
     share::SoleLogicalPath,
     v1::{self, retry::ContinueOnRetry},
 };
@@ -37,10 +37,10 @@ sakuya_connection_defaults::extension_choices!(impl for ServerChoices {
 macro_rules! pair {
     ([$($module:ident::$part:ident),+]; |$v1:ident, $datagram:ident| $args:expr; $client:ident) => {
         type Parts = sakuya_wire::parts::List![$($module::$part),+];
-        struct Mine;
+        struct ServerHost;
         pair!(@client $client [$($module::$part),+]);
-        sakuya_connection::composition!(impl for Mine: server ServerChoices, [$($module::$part),+]);
-        type ServerDriver = <Mine as NativeComposition<ServerChoices, Parts>>::Composition;
+        sakuya_connection::composition!(impl for ServerHost: server ServerChoices, [$($module::$part),+]);
+        type ServerDriver = ServerHost;
 
         fn new_client(
             $v1: v1::ConnectionArgs<ClientChoices, Parts>,
@@ -55,20 +55,21 @@ macro_rules! pair {
             $datagram: DatagramConnectionArgs<QueueConfig>,
             link: TestLink,
         ) -> ConnectionDriver<ServerDriver> {
-            <Mine as NativeComposition<ServerChoices, Parts>>::connection(
+            <ServerHost as ConnectionComposition>::connection(
                 TestClock, $args, SoleLogicalPath, link,
             )
         }
     };
     (@client ordinary [$($module:ident::$part:ident),+]) => {
-        sakuya_connection::composition!(impl for Mine: client ClientChoices, [$($module::$part),+]);
-        type ClientDriver = <Mine as NativeComposition<ClientChoices, Parts>>::Composition;
+        struct ClientHost;
+        sakuya_connection::composition!(impl for ClientHost: client ClientChoices, [$($module::$part),+]);
+        type ClientDriver = ClientHost;
     };
     (@client role_change [$($module:ident::$part:ident),+]) => {
         type ClientDriver = client_role::Q;
     };
     (@new ordinary $v1:ident, $datagram:ident, $link:ident; $args:expr) => {
-        <Mine as NativeComposition<ClientChoices, Parts>>::connection(
+        <ClientHost as ConnectionComposition>::connection(
             TestClock, $args, SoleLogicalPath, $link,
         )
     };

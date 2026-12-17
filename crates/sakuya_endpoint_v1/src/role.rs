@@ -14,7 +14,7 @@ use core::{fmt, marker::PhantomData, num::NonZeroUsize};
 
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::NativeComposition,
+    connection_driver::ConnectionComposition,
     protocol::{Empty, PacketVersionSpec, Protocol, ProtocolFold, ProtocolList},
     share::InitialLogicalPathKey,
     start::PartStarts,
@@ -204,7 +204,7 @@ pub trait AcceptingServerRole<E: EndpointChoices>:
     /// When to answer a new Initial with a stateless Retry.
     type RetryPolicy: StatelessRetryPolicy<PeerOf<E>> + Clone;
     /// The composition that makes and drives the role's connections.
-    type Composition: NativeComposition<Self::Choices, ConnectionPartsOf<Self::Parts>>;
+    type Composition: ConnectionComposition<Choices = Self::Choices, Protocol = ConnectionPartsOf<Self::Parts>>;
 }
 
 /// The side of the connections of a server role of an endpoint of the
@@ -262,7 +262,7 @@ pub trait ConnectingClientRole<E: EndpointChoices>:
     /// What decides whether a connection goes on after a valid Retry.
     type RetryPolicy: v1::retry::ClientRetryPolicy + Clone + 'static;
     /// The composition that makes and drives the role's connections.
-    type Composition: NativeComposition<Self::Choices, ConnectionPartsOf<Self::Parts>>;
+    type Composition: ConnectionComposition<Choices = Self::Choices, Protocol = ConnectionPartsOf<Self::Parts>>;
 }
 
 // ---- the choices of the roles' connections ----
@@ -520,11 +520,11 @@ impl<E: EndpointChoices> ClientRole<E> for NoClient {
     }
 }
 
-/// The server role for connections whose host's choices are `U`, of the
+/// The server role for connections of the composition `C`, of the
 /// endpoint's list of parts `L`, whose handshakes `H` starts, with the address validation
 /// tokens `Tk` and the stateless Retry policy `Rp`. Its connections' choices
-/// are [`ServerConnectionChoices`] of `U`.
-pub struct AcceptingServer<U, L, H, Tk, Rp>(Marker<(U, L, H, Tk, Rp)>);
+/// are `C::Choices`.
+pub struct AcceptingServer<C, L, H, Tk, Rp>(Marker<(C, L, H, Tk, Rp)>);
 
 /// The issuer of the NEW_TOKEN tokens that the address validation tokens
 /// `Tk` of an endpoint of the choices `E` give its server connections.
@@ -533,26 +533,26 @@ type IssuerOf<E, Tk> = <Tk as AddressTokens<PeerOf<E>>>::NewTokenIssuer;
 /// What a role type holds of its parameters: nothing.
 type Marker<T> = PhantomData<fn() -> T>;
 
-impl<U, L, H, Tk, Rp> fmt::Debug for AcceptingServer<U, L, H, Tk, Rp> {
+impl<C, L, H, Tk, Rp> fmt::Debug for AcceptingServer<C, L, H, Tk, Rp> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("AcceptingServer")
     }
 }
 
-impl<U, L, H, Tk, Rp> sealed::Sealed for AcceptingServer<U, L, H, Tk, Rp> {}
+impl<C, L, H, Tk, Rp> sealed::Sealed for AcceptingServer<C, L, H, Tk, Rp> {}
 
-impl<E, U, L, H, Tk, Rp> ServerRole<E> for AcceptingServer<U, L, H, Tk, Rp>
+impl<E, C, L, H, Tk, Rp> ServerRole<E> for AcceptingServer<C, L, H, Tk, Rp>
 where
     E: EndpointChoices,
-    U: v1::HostChoices<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>>
-        + NativeComposition<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>, ConnectionPartsOf<L>>,
-    L: EndpointPartList<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>>
+    C: ConnectionComposition<Protocol = ConnectionPartsOf<L>>,
+    C::Choices: EndpointConnectionChoices<E, Side = AcceptingServerSide<E, H, IssuerOf<E, Tk>>>,
+    L: EndpointPartList<C::Choices>
         + EndpointMarkers<Connection: ConnectionPartsVersionIs<E::VersionRecognizer>>,
     H: ServerHandshakeConfig + 'static,
     Tk: AddressTokens<PeerOf<E>> + Clone + 'static,
     Rp: StatelessRetryPolicy<PeerOf<E>> + Clone + 'static,
 {
-    type Config = ServerConfig<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>, L, H, Tk, Rp>;
+    type Config = ServerConfig<C::Choices, L, H, Tk, Rp>;
     type Kept = Arc<IncomingShared<E, Self>>;
     type Reflow = ServerReflow<E, Self>;
 
@@ -597,52 +597,52 @@ where
     }
 }
 
-impl<E, U, L, H, Tk, Rp> AcceptingServerRole<E> for AcceptingServer<U, L, H, Tk, Rp>
+impl<E, C, L, H, Tk, Rp> AcceptingServerRole<E> for AcceptingServer<C, L, H, Tk, Rp>
 where
     E: EndpointChoices,
-    U: v1::HostChoices<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>>
-        + NativeComposition<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>, ConnectionPartsOf<L>>,
-    L: EndpointPartList<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>>
+    C: ConnectionComposition<Protocol = ConnectionPartsOf<L>>,
+    C::Choices: EndpointConnectionChoices<E, Side = AcceptingServerSide<E, H, IssuerOf<E, Tk>>>,
+    L: EndpointPartList<C::Choices>
         + EndpointMarkers<Connection: ConnectionPartsVersionIs<E::VersionRecognizer>>,
     H: ServerHandshakeConfig + 'static,
     Tk: AddressTokens<PeerOf<E>> + Clone + 'static,
     Rp: StatelessRetryPolicy<PeerOf<E>> + Clone + 'static,
 {
-    type Choices = ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>;
+    type Choices = C::Choices;
     type Parts = L;
     type Handshake = H;
     type Tokens = Tk;
     type RetryPolicy = Rp;
-    type Composition = U;
+    type Composition = C;
 }
 
-/// The client role for connections whose host's choices are `U`, of the
+/// The client role for connections of the composition `C`, of the
 /// endpoint's list of parts `L`, whose handshakes `H` starts, with the store `St` of address
 /// validation tokens and the Retry policy `Rp`. Its connections' choices
-/// are [`ClientConnectionChoices`] of `U`.
-pub struct ConnectingClient<U, L, H, St, Rp>(Marker<(U, L, H, St, Rp)>);
+/// are `C::Choices`.
+pub struct ConnectingClient<C, L, H, St, Rp>(Marker<(C, L, H, St, Rp)>);
 
-impl<U, L, H, St, Rp> fmt::Debug for ConnectingClient<U, L, H, St, Rp> {
+impl<C, L, H, St, Rp> fmt::Debug for ConnectingClient<C, L, H, St, Rp> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("ConnectingClient")
     }
 }
 
-impl<U, L, H, St, Rp> sealed::Sealed for ConnectingClient<U, L, H, St, Rp> {}
+impl<C, L, H, St, Rp> sealed::Sealed for ConnectingClient<C, L, H, St, Rp> {}
 
-impl<E, U, L, H, St, Rp> ClientRole<E> for ConnectingClient<U, L, H, St, Rp>
+impl<E, C, L, H, St, Rp> ClientRole<E> for ConnectingClient<C, L, H, St, Rp>
 where
     E: EndpointChoices,
-    U: v1::HostChoices<ClientConnectionChoices<E, U, H, St, Rp>>
-        + NativeComposition<ClientConnectionChoices<E, U, H, St, Rp>, ConnectionPartsOf<L>>,
-    L: EndpointPartList<ClientConnectionChoices<E, U, H, St, Rp>>
+    C: ConnectionComposition<Protocol = ConnectionPartsOf<L>>,
+    C::Choices: EndpointConnectionChoices<E, Side = ConnectingClientSide<H, St, Rp>>,
+    L: EndpointPartList<C::Choices>
         + EndpointMarkers<Connection: ConnectionPartsVersionIs<E::VersionRecognizer>>,
     H: ClientHandshakeConfig + 'static,
     St: AddressTokenStore<H::ServerName> + Clone + 'static,
     Rp: v1::retry::ClientRetryPolicy + Clone + 'static,
 {
-    type Config = ClientConfig<ClientConnectionChoices<E, U, H, St, Rp>, L, H, St, Rp>;
-    type Kept = Arc<ClientConfig<ClientConnectionChoices<E, U, H, St, Rp>, L, H, St, Rp>>;
+    type Config = ClientConfig<C::Choices, L, H, St, Rp>;
+    type Kept = Arc<ClientConfig<C::Choices, L, H, St, Rp>>;
 
     fn start(
         mut config: Self::Config,
@@ -658,23 +658,23 @@ where
     }
 }
 
-impl<E, U, L, H, St, Rp> ConnectingClientRole<E> for ConnectingClient<U, L, H, St, Rp>
+impl<E, C, L, H, St, Rp> ConnectingClientRole<E> for ConnectingClient<C, L, H, St, Rp>
 where
     E: EndpointChoices,
-    U: v1::HostChoices<ClientConnectionChoices<E, U, H, St, Rp>>
-        + NativeComposition<ClientConnectionChoices<E, U, H, St, Rp>, ConnectionPartsOf<L>>,
-    L: EndpointPartList<ClientConnectionChoices<E, U, H, St, Rp>>
+    C: ConnectionComposition<Protocol = ConnectionPartsOf<L>>,
+    C::Choices: EndpointConnectionChoices<E, Side = ConnectingClientSide<H, St, Rp>>,
+    L: EndpointPartList<C::Choices>
         + EndpointMarkers<Connection: ConnectionPartsVersionIs<E::VersionRecognizer>>,
     H: ClientHandshakeConfig + 'static,
     St: AddressTokenStore<H::ServerName> + Clone + 'static,
     Rp: v1::retry::ClientRetryPolicy + Clone + 'static,
 {
-    type Choices = ClientConnectionChoices<E, U, H, St, Rp>;
+    type Choices = C::Choices;
     type Parts = L;
     type Handshake = H;
     type AddressTokens = St;
     type RetryPolicy = Rp;
-    type Composition = U;
+    type Composition = C;
 }
 
 /// `thresholds` checked against the endpoint's clock.

@@ -4,7 +4,7 @@
 
 use sakuya_connection::v1::application_handles::connection::ConnectionHandleRemainsOf;
 use sakuya_connection::{
-    connection_driver::{BasePartRetained, ConnectionDriver, NativeComposition},
+    connection_driver::{BasePartRetained, ConnectionComposition, ConnectionDriver},
     connection_id::local::ConnectionIdGenerationError,
     error::ConnectionErrorsOf,
     protocol::{ProtocolList, VersionOf},
@@ -168,7 +168,7 @@ pub(crate) fn make_connection<T, EL, C>(
     configs: <EL as PartConfigs<T, ConnectionPartsOf<EL>>>::Configs,
     core: CoreFacts<T, VersionOf<ConnectionPartsOf<EL>>>,
     link: T::Link,
-) -> ConnectionDriver<<C as NativeComposition<T, ConnectionPartsOf<EL>>>::Composition>
+) -> ConnectionDriver<C>
 where
     T: v1::Choices,
     EL: EndpointPartList<T>,
@@ -181,7 +181,7 @@ where
             Remains = ConnectionHandleRemainsOf<T, ConnectionPartsOf<EL>>,
         >,
     VersionOf<ConnectionPartsOf<EL>>: VersionProtection<T::Crypto>,
-    C: NativeComposition<T, ConnectionPartsOf<EL>>,
+    C: ConnectionComposition<Choices = T, Protocol = ConnectionPartsOf<EL>>,
 {
     let mut facts = ConnectionFacts::new(core);
     let args = EL::connection_args(configs, &mut facts);

@@ -407,8 +407,10 @@ fn a_pending_send_settles_after_the_open_node_ends_without_rearming_idle() {
                 *ViewField::<decl::DatagramAcceptance>::field(&view),
                 DatagramAcceptance::NoneAccepted
             );
-            view.requests
-                .push(NodeRequest::new(root.clone(), ConnectionRequest::EndOpen));
+            view.requests.push(NodeRequest::new(
+                root.clone(),
+                ConnectionRequest::test_end_open(),
+            ));
         })
         .unwrap()
         .unwrap();
@@ -472,7 +474,7 @@ fn a_batch_given_up_after_open_ends_still_records_the_unsent_packet() {
         .operate(&KeyAddress::here(), |view: RootView<'_>| {
             view.requests.push(NodeRequest::new(
                 KeyAddress::here(),
-                ConnectionRequest::EndOpen,
+                ConnectionRequest::test_end_open(),
             ));
         })
         .unwrap()

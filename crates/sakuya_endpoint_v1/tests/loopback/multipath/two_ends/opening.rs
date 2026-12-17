@@ -109,13 +109,10 @@ fn an_open_waits_until_the_server_allows_another_path() {
 fn two_active_link_paths_answer_with_the_larger_room() {
     use sakuya_connection::{
         kind::Established,
-        send_strategy::{
-            AnyActiveLinkPath, LinkPathRoleKind,
-            datagram_room::{AnswerDatagramRoom as _, LinkPathDatagramRoom},
-        },
+        send_strategy::{AnyActiveLinkPath, LinkPathRoleKind, datagram_room::LinkPathDatagramRoom},
         v1::datagram_room::{DatagramRoomNeeds, LendDatagramRoom},
     };
-    type Composition = <Host as NativeComposition<ClientChoices, Parts>>::Composition;
+    type Composition = ClientComposition;
     type Needs = DatagramRoomNeeds<ClientChoices, Parts, List![]>;
     run(async {
         let ends = Ends::start(paths()).await;
@@ -134,15 +131,25 @@ fn two_active_link_paths_answer_with_the_larger_room() {
                 <Composition as LendDatagramRoom<ClientChoices, Parts, List![]>>::lend_datagram_rooms(
                     view,
                     |_| (),
-                    |core, rooms| {
-                        let answer = core.strategy().frame_room(&AnyActiveLinkPath, rooms.iter().cloned());
-                        (rooms.to_vec(), answer)
-                    },
+                    |_, rooms| rooms.to_vec(),
                 )
             },
         );
-        let Ok(Some(((), (rooms, answer)))) = lent else {
+        let Ok(Some(((), rooms))) = lent else {
             panic!("the established layer is lent: {lent:?}");
+        };
+        let lent_answer = ends.client_state.borrow_mut().lend::<_, Needs, _>(
+            &Established::<ClientChoices, Parts>::at(),
+            |view| {
+                <Composition as LendDatagramRoom<ClientChoices, Parts, List![]>>::answer_datagram_room(
+                    view,
+                    |_| (),
+                    &AnyActiveLinkPath,
+                )
+            },
+        );
+        let Ok(Some(((), answer))) = lent_answer else {
+            panic!("the established layer is lent: {lent_answer:?}");
         };
         let mut active = rooms
             .iter()

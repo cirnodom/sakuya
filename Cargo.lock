@@ -893,6 +893,7 @@ dependencies = [
  "nitori_io",
  "nitori_sync",
  "sakuya_connection",
+ "sakuya_connection_datagram",
  "sakuya_connection_defaults",
  "sakuya_datagram_routing_v1",
  "sakuya_link",

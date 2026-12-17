@@ -1,4 +1,4 @@
-use std::{task::Poll, time::Duration};
+use std::time::Duration;
 
 use bytes::Bytes;
 use nitori_crypto_aws_lc::AwsLcBackend;
@@ -117,7 +117,7 @@ fn a_stateless_reset_wakes_the_receiving_call_which_drains_the_link_paths() {
     ));
     assert!(common::take_sent().is_empty());
     advance_to(end);
-    assert_eq!(server.poll(), Poll::Ready(()));
+    assert!(server.poll().is_ready());
 }
 
 #[test]
@@ -199,7 +199,7 @@ fn a_server_closing_once_confirmed_sends_its_close_in_a_one_rtt_packet_alone() {
         .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |mut view| {
             view.requests.push(nitori_driver::request::NodeRequest::new(
                 KeyAddress::here(),
-                sakuya_connection::kind::ConnectionRequest::EndHandshake,
+                sakuya_connection::kind::ConnectionRequest::test_end_handshake(),
             ));
             let _ = ViewField::<HandshakeKeys<AwsLcBackend>>::field_mut(&mut view).discard();
         })

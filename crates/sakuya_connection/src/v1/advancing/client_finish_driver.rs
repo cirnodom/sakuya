@@ -214,11 +214,11 @@ where
         );
     });
     let request = match early {
-        None => kind::ConnectionRequest::AddEstablished,
+        None => kind::ConnectionRequest::AddEstablished(crate::kind::CORE_REQUEST_SEAL),
         Some(EarlyLayerFate::Rejected)
             if phases.with_close_record(|record| !record.is_written()) =>
         {
-            kind::ConnectionRequest::RebuildEstablished
+            kind::ConnectionRequest::RebuildEstablished(crate::kind::CORE_REQUEST_SEAL)
         }
         Some(EarlyLayerFate::Kept | EarlyLayerFate::Rejected) => return false,
     };

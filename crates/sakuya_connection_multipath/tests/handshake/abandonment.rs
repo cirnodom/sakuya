@@ -113,7 +113,11 @@ fn draining(pair: &mut Connected) -> bool {
 }
 
 // Deliver one server packet on path zero and poll the client once.
-fn deliver_once(pair: &mut Connected, number: u32, payload: &[u8]) -> Poll<()> {
+fn deliver_once(
+    pair: &mut Connected,
+    number: u32,
+    payload: &[u8],
+) -> Poll<CloseReason<v1::CloseCauseOf<ClientChoices, Parts>>> {
     let packet = server_packet(&mut pair.server, number, payload);
     pair.client_routing.deliver(packet, &pair.client_link);
     pair.client_outer.poll(&mut pair.client)
@@ -175,7 +179,7 @@ fn a_silent_close_ends_the_connection_as_the_peer_abandons_the_only_path() {
     let from = sent_count();
     let mut payload = Vec::new();
     abandon_path(&mut payload, PathId::ZERO, APPLICATION_ABANDON_PATH);
-    assert_eq!(deliver_once(&mut pair, 1000, &payload), Poll::Ready(()));
+    assert!(deliver_once(&mut pair, 1000, &payload).is_ready());
     assert_last_path_abandoned(retained.closed(), EventInitiator::Remote);
     assert_eq!(
         take_path_loss_asked(),

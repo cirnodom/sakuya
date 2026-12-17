@@ -461,7 +461,7 @@ where
         self.with_requests(|requests| {
             requests.push(NodeRequest::new(
                 nitori_driver::structure::KeyAddress::here(),
-                kind::ConnectionRequest::EndHandshake,
+                kind::ConnectionRequest::EndHandshake(crate::kind::CORE_REQUEST_SEAL),
             ));
         });
     }

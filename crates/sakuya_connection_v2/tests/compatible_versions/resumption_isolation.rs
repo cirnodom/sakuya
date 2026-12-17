@@ -4,7 +4,7 @@ use bytes::Bytes;
 use kasen_handshake::client::ServerTarget;
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use sakuya_connection::{
-    connection_driver::NativeComposition,
+    connection_driver::ConnectionComposition,
     prelude::*,
     share::SoleLogicalPath,
     v1::{advancing::version_resumption_scope, confirmation::HandshakeConfirmation},
@@ -25,12 +25,13 @@ use crate::common::{
     link, poll_now, reset_test_env, server_base_args, server_engine_with_tickets, server_tickets,
     step_pair, step_rc_pair, test_common, tls_clock,
 };
-use crate::{CompatibleHost, CompatibleProtocol, complete_pair_with, handshake_complete};
+use crate::{
+    CompatibleClientHost, CompatibleProtocol, CompatibleServerHost, complete_pair_with,
+    handshake_complete,
+};
 
-type ClientDriverQ =
-    <CompatibleHost as NativeComposition<ClientChoices, CompatibleProtocol>>::Composition;
-type ServerDriverQ =
-    <CompatibleHost as NativeComposition<ServerChoices, CompatibleProtocol>>::Composition;
+type ClientDriverQ = CompatibleClientHost;
+type ServerDriverQ = CompatibleServerHost;
 
 fn start_compatible_client(
     clock: &TlsClock,
@@ -44,13 +45,12 @@ fn start_compatible_client(
         client_receiver,
         &client_routing,
     );
-    let driver =
-        <CompatibleHost as NativeComposition<ClientChoices, CompatibleProtocol>>::connection(
-            test_common::TestClock,
-            nitori_hetero::list![VnConnectionArgs::client(c_base, client_args)],
-            SoleLogicalPath,
-            test_common::TestLink(client_link.clone()),
-        );
+    let driver = <CompatibleClientHost as ConnectionComposition>::connection(
+        test_common::TestClock,
+        nitori_hetero::list![VnConnectionArgs::client(c_base, client_args)],
+        SoleLogicalPath,
+        test_common::TestLink(client_link.clone()),
+    );
     Endpoint::new(driver, client_routing, client_link)
 }
 
@@ -72,13 +72,12 @@ fn start_compatible_server(
         cid(&CLIENT_DCID),
         None,
     );
-    let driver =
-        <CompatibleHost as NativeComposition<ServerChoices, CompatibleProtocol>>::connection(
-            test_common::TestClock,
-            nitori_hetero::list![VnConnectionArgs::server(s_base, original, server_args)],
-            SoleLogicalPath,
-            test_common::TestLink(server_link.clone()),
-        );
+    let driver = <CompatibleServerHost as ConnectionComposition>::connection(
+        test_common::TestClock,
+        nitori_hetero::list![VnConnectionArgs::server(s_base, original, server_args)],
+        SoleLogicalPath,
+        test_common::TestLink(server_link.clone()),
+    );
     Endpoint::new(driver, server_routing, server_link)
 }
 
@@ -213,7 +212,7 @@ fn v1_ticket_is_isolated_from_v2_and_server_rejects_mismatched_scope_gracefully(
         c_tickets.clone(),
         CompatibleV1V2ClientArgs::new(V1OrV2::V2, vec![V1OrV2::V2]).unwrap(),
     )));
-    let c_handle = handle_for::<ClientChoices, CompatibleProtocol, _>(&client);
+    let c_handle = handle_for(&client);
     let mut first = client.borrow_mut().poll_outbound();
     let Poll::Ready(Ok(Some(early))) = poll_now(c_handle.early()) else {
         panic!("client offered early layer from mismatched ticket");
@@ -252,7 +251,7 @@ fn v1_ticket_is_isolated_from_v2_and_server_rejects_mismatched_scope_gracefully(
         V1OrV2::V2,
         CompatibleV1V2ServerArgs::new(vec![V1OrV2::V2]).unwrap(),
     )));
-    let s_handle = handle_for::<ServerChoices, CompatibleProtocol, _>(&server);
+    let s_handle = handle_for(&server);
 
     let mut c2s = first;
     let mut s2c = Vec::new();
@@ -355,7 +354,7 @@ fn v1_to_v2_issues_v2_scoped_ticket_usable_only_by_v2_zero_rtt() {
         c_tickets.clone(),
         CompatibleV1V2ClientArgs::new(V1OrV2::V2, vec![V1OrV2::V2, V1OrV2::V1]).unwrap(),
     )));
-    let c_handle = handle_for::<ClientChoices, CompatibleProtocol, _>(&client);
+    let c_handle = handle_for(&client);
     let mut first = client.borrow_mut().poll_outbound();
     let Poll::Ready(Ok(Some(early))) = poll_now(c_handle.early()) else {
         panic!("expected 0-RTT layer on V2 resumption");
@@ -403,7 +402,7 @@ fn v1_to_v2_issues_v2_scoped_ticket_usable_only_by_v2_zero_rtt() {
         V1OrV2::V2,
         CompatibleV1V2ServerArgs::new(vec![V1OrV2::V2, V1OrV2::V1]).unwrap(),
     )));
-    let s_handle = handle_for::<ServerChoices, CompatibleProtocol, _>(&server);
+    let s_handle = handle_for(&server);
 
     // Poll server alone once before delivering client Finished -> 0-RTT data arrives before handshake confirms!
     let server_first_reply = server.borrow_mut().poll_outbound();
@@ -473,7 +472,7 @@ fn v1_to_v2_compatible_negotiation_carries_v1_zero_rtt_and_rekeys_tickets_to_v2(
         c_tickets.clone(),
         CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V1, V1OrV2::V2]).unwrap(),
     )));
-    let c_handle = handle_for::<ClientChoices, CompatibleProtocol, _>(&client);
+    let c_handle = handle_for(&client);
     let mut first = client.borrow_mut().poll_outbound();
     let Poll::Ready(Ok(Some(early))) = poll_now(c_handle.early()) else {
         panic!("expected 0-RTT layer using V1 ticket");
@@ -525,7 +524,7 @@ fn v1_to_v2_compatible_negotiation_carries_v1_zero_rtt_and_rekeys_tickets_to_v2(
         V1OrV2::V1,
         CompatibleV1V2ServerArgs::new(vec![V1OrV2::V2, V1OrV2::V1]).unwrap(),
     )));
-    let s_handle = handle_for::<ServerChoices, CompatibleProtocol, _>(&server);
+    let s_handle = handle_for(&server);
 
     let mut c2s = Vec::new();
     let mut s2c = Vec::new();

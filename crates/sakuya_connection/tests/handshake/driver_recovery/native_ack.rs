@@ -419,8 +419,10 @@ fn settle_and_end_link(end_open: bool) {
     if end_open {
         driver
             .operate(&root, |view: RootView<'_>| {
-                view.requests
-                    .push(NodeRequest::new(root.clone(), ConnectionRequest::EndOpen));
+                view.requests.push(NodeRequest::new(
+                    root.clone(),
+                    ConnectionRequest::test_end_open(),
+                ));
             })
             .unwrap()
             .unwrap();

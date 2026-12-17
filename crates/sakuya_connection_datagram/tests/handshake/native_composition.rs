@@ -25,6 +25,7 @@ macro_rules! native_datagram_bound {
         use sakuya_connection::v1::driver_declarations::*;
 
         type Q = $driver;
+        type Target = $driver;
         type Choices = ServerChoices;
         type Protocol = $protocol;
         $($fields)*

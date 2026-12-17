@@ -65,6 +65,10 @@ pub struct PathHandleStates {
     hint_pending: bool,
 }
 
+impl nitori_driver::driver::ExternalAuthority for PathHandleStates {
+    type Authority = crate::MultipathAuth;
+}
+
 /// What a path's validation established, as its record keeps it
 /// (`PathValidity`): both its address and its ability to carry 1200 bytes
 /// have to be validated for it to be validated (RFC 9000 §8.2.4, §14).

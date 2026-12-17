@@ -21,7 +21,6 @@ use nitori_driver::{
     need::{Keyed, Need, Pos, Ref, SequentialNeeds, Under, View},
     nitori_hetero::{List, list_pat},
 };
-use sakuya_link::Link;
 use sakuya_packet_protection_v1::backend::AEAD_TAG_LEN;
 use sakuya_recovery_v1::pmtu::PmtuPolicy;
 use sakuya_wire_v1::header::SAMPLE_DISTANCE;
@@ -208,7 +207,7 @@ where
                 let list_pat![_, link] = &reading.key;
                 reading.ceiling = entries
                     .get(link)
-                    .map(|entry| entry.0.max_datagram_size().ok());
+                    .map(|entry| entry.max_datagram_size().ok());
             }
         });
         let ((), view) = view.next(|sides| {

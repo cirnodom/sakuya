@@ -58,10 +58,11 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_hetero::{List, list, list_pat};
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
+    connection_driver::{ConnectionComposition, ConnectionDriver},
     kind::{Connection, ConnectionPriority, Established, LinkPath, LogicalPath},
     role::LinkPathRole,
     share::SoleLogicalPath,
+    shared::{SharedConnection, SharedConnectionDriver},
     v1::{
         self, Side,
         advancing::{ConnectionExporter, HandshakeStart},
@@ -158,7 +159,7 @@ macro_rules! assert_idle_timeout_closes {
             assert_eq!(exporter.strong_count(), 0);
         });
         advance_to(deadline + ms(1));
-        assert_eq!($outer.poll($driver), Poll::Ready(()));
+        assert!($outer.poll($driver).is_ready());
         assert!(matches!(retained.closed(), Some(CloseReason::IdleTimeout)));
         assert!(events::recorded($role).contains(&events::Recorded::Closed {
             initiator: EventInitiator::Local,
@@ -205,7 +206,7 @@ fn ending_the_last_link_records_its_reason_and_ends_the_connection() {
             .expect("the connected server has a live root");
         common::end_link(link);
 
-        assert_eq!(outer.poll(server), Poll::Ready(()));
+        assert!(outer.poll(server).is_ready());
         assert!(matches!(
             retained.closed(),
             Some(CloseReason::Local(cause)) if matches!(*cause, LocalCloseCause::LinkEnded(()))
@@ -523,4 +524,28 @@ fn run_native_handshake(
         events::recorded(Role::Client),
         events::recorded(Role::Server)
     );
+}
+
+fn drop_driving<C: ConnectionComposition>(driver: &mut ConnectionDriver<C>) {
+    use std::{cell::RefCell, rc::Rc};
+
+    struct Borrowed<'a, C: ConnectionComposition>(Rc<RefCell<&'a mut ConnectionDriver<C>>>);
+
+    impl<C: ConnectionComposition> Clone for Borrowed<'_, C> {
+        fn clone(&self) -> Self {
+            Self(Rc::clone(&self.0))
+        }
+    }
+
+    impl<C: ConnectionComposition> SharedConnection for Borrowed<'_, C> {
+        type Composition = C;
+
+        fn with<R>(&self, op: impl FnOnce(&mut ConnectionDriver<C>) -> R) -> R {
+            op(&mut self.0.borrow_mut())
+        }
+    }
+
+    drop(SharedConnectionDriver::new(Borrowed(Rc::new(
+        RefCell::new(driver),
+    ))));
 }

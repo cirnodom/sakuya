@@ -887,16 +887,17 @@ where
         self.on_intent_unfulfilled_through(&mut placed::<_, Ij>(publish), key, cause);
     }
 
-    fn send_held<Ij, Kp>(
+    fn send_held<Ij, Kp, Pub>(
         &mut self,
-        publish: &mut StrategyPublisherOf<I>,
+        publish: &mut Pub,
         payload: Bytes,
         parameters: &Urgency,
         destination: &StrategyDestinationOf<I>,
     ) -> Result<DatagramKey, SendDatagramError<Lc>>
     where
         StrategyPublisherOf<I>:
-            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
+            PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
+        Pub: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
     {
         self.send_held_through(
             &mut placed::<_, Ij>(publish),
@@ -923,13 +924,11 @@ where
 
     /// The publisher tells whether the datagram's key ticket waits as too
     /// large.
-    fn ticket_state<Kp>(
-        &self,
-        publish: &StrategyPublisherOf<I>,
-        held: &DatagramTicketCredential,
-    ) -> DatagramState
+    fn ticket_state<Kp, Pub>(&self, publish: &Pub, held: &DatagramTicketCredential) -> DatagramState
     where
-        StrategyPublisherOf<I>: PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>
+        StrategyPublisherOf<I>:
+            PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
+        Pub: PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>
             + IntentTicketChanges<Kp>,
     {
         self.held_state(held, |ticket| publish.waits_too_large(ticket))
@@ -943,14 +942,15 @@ where
         self.poll_held_settled(held, cx)
     }
 
-    fn withdraw_held<Ij, Kp>(
+    fn withdraw_held<Ij, Kp, Pub>(
         &mut self,
-        publish: &mut StrategyPublisherOf<I>,
+        publish: &mut Pub,
         held: &DatagramTicketCredential,
     ) -> WithdrawReport
     where
         StrategyPublisherOf<I>:
-            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
+            PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
+        Pub: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
     {
         self.withdraw_held_through(&mut placed::<_, Ij>(publish), held)
     }

@@ -37,8 +37,8 @@ use crate::{
 
 type Client = Rc<RefCell<ConnectionDriver<ClientDriver>>>;
 type Server = Rc<RefCell<ConnectionDriver<ServerDriver>>>;
-type ClientHandle = ConnectionHandle<ClientChoices, Parts, Client>;
-type ServerHandle = ConnectionHandle<ServerChoices, Parts, Server>;
+type ClientHandle = ConnectionHandle<Client>;
+type ServerHandle = ConnectionHandle<Server>;
 
 pub(super) struct InjectedPanic;
 
@@ -204,7 +204,7 @@ pub(super) fn handshake(
             }
             if !client_ended && let Some(driver) = &mut client_driver {
                 match catch_unwind(AssertUnwindSafe(|| outer.poll(driver))) {
-                    Ok(Poll::Ready(())) => client_ended = true,
+                    Ok(Poll::Ready(_)) => client_ended = true,
                     Ok(Poll::Pending) => {}
                     Err(payload) if payload.is::<InjectedPanic>() => {
                         run.client_panicked = true;

@@ -49,6 +49,12 @@ impl Capability for HandshakeConfirmation {
     }
 }
 
+impl nitori_driver::driver::AuthorizedCapability for HandshakeConfirmation {
+    fn proof() -> <Self::Needs as nitori_driver::driver::AuthorizedNeed>::Proof {
+        nitori_driver::nitori_hetero::list![(), ()]
+    }
+}
+
 impl HandshakeConfirmation {
     fn from_phases(open: bool, handshaking: bool) -> Self {
         if open && !handshaking {

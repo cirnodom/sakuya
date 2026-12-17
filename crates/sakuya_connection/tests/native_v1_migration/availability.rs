@@ -1,7 +1,7 @@
 //! Losing the last usable path while a candidate is being validated: the
 //! default policy waits until the candidate's validation gives up.
 
-use std::{task::Poll, time::Duration};
+use std::time::Duration;
 
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use sakuya_connection::{
@@ -77,7 +77,7 @@ fn an_ended_link_waits_for_a_candidate_that_closes_the_connection_when_it_gives_
     assert_eq!(peer.role(&candidate), Some(LinkPathRole::Candidate));
     assert!(retained.closed().is_none());
     advance_to(abandon_at);
-    assert_eq!(peer.poll(), Poll::Ready(()));
+    assert!(peer.poll().is_ready());
     let Some(CloseReason::Local(cause)) = retained.closed() else {
         panic!(
             "the connection did not close locally: {:?}",

@@ -1,4 +1,4 @@
-use std::{fmt::Debug, task::Poll, time::Duration};
+use std::{fmt::Debug, time::Duration};
 
 use bytes::Bytes;
 use kasen_handshake::{engine::CryptoLevel, message::MessageLimits};
@@ -7,7 +7,7 @@ use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_hetero::{List, list, list_pat};
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionDriver, NativeComposition},
+    connection_driver::{ConnectionComposition, ConnectionDriver},
     feedback::InjectSummary,
     kind::{Connection, LinkPath, LogicalPath, Recovery},
     share::SoleLogicalPath,
@@ -88,7 +88,7 @@ type RecoveryNode = Recovery<RecordingChoices, Parts>;
 struct Host;
 
 sakuya_connection::composition!(impl for Host: RecordingChoices => sakuya_v1_test_server);
-type Composition = <Host as NativeComposition<RecordingChoices, Parts>>::Composition;
+type Composition = Host;
 
 struct Server {
     driver: ConnectionDriver<Composition>,
@@ -134,7 +134,7 @@ impl Server {
             first_local(&SERVER_CID, 0x5e),
         );
         inputs.common.anti_amplification = AntiAmplificationFactor::new(2).unwrap();
-        let mut driver = <Host as NativeComposition<RecordingChoices, Parts>>::connection(
+        let mut driver = <Host as ConnectionComposition>::connection(
             TestClock,
             list![inputs],
             SoleLogicalPath,
@@ -381,7 +381,7 @@ fn ending_the_last_link_closes_without_returning_crypto_to_a_released_sender() {
     assert_eq!(server.in_flight(), 2400);
     advance_to(ms(20));
     common::end_link(&server.link);
-    assert_eq!(server.outer.poll(&mut server.driver), Poll::Ready(()));
+    assert!(server.outer.poll(&mut server.driver).is_ready());
     assert!(events::recorded(Role::Server).iter().any(|event| matches!(
         event,
         events::Recorded::Closed {

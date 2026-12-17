@@ -18,11 +18,12 @@ use sakuya_wire::parts::List;
 
 use common::{ClientChoices, ServerChoices};
 
-struct CompatibleHost;
+struct CompatibleClientHost;
+struct CompatibleServerHost;
 type CompatibleProtocol = List![CompatibleV1V2Part];
 
-sakuya_connection::composition!(impl for CompatibleHost: client ClientChoices, [CompatibleV1V2Part]);
+sakuya_connection::composition!(impl for CompatibleClientHost: client ClientChoices, [CompatibleV1V2Part]);
 sakuya_connection::composition!(
-    impl for CompatibleHost: server ServerChoices,
+    impl for CompatibleServerHost: server ServerChoices,
     [sakuya_connection_version_negotiation::Part<CompatibleV1V2>]
 );

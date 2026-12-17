@@ -3,7 +3,12 @@
 //! runs, and in the part's cell outside it once it ended, where it is kept
 //! as the same type, the DATAGRAM part's record ([`RemainsOfPart`]).
 
-use nitori_driver::{call::RootOf, driver::Lend, need::Mut, nitori_hetero::List};
+use nitori_driver::{
+    call::RootOf,
+    driver::Lend,
+    need::{Mut, Ref},
+    nitori_hetero::List,
+};
 use sakuya_connection::{
     connection_driver::ConnectionComposition,
     v1::application_handles::{
@@ -20,13 +25,19 @@ impl<X> RemainsOfPart for DatagramQueuesRemains<X> {
 }
 
 /// Kept by layer: a component of the connection node while the tree runs.
-impl<Q, X> LayerRemains<Q> for DatagramQueuesRemains<X>
+impl<C, X> LayerRemains<C> for DatagramQueuesRemains<X>
 where
-    Q: ConnectionComposition + Lend<RootOf<Q>, List![Mut<Self>]>,
-    Self: KeptOutside<Q::Choices, Q::Protocol>,
+    C: ConnectionComposition,
+    C::Driver:
+        Lend<RootOf<C::Driver>, List![Ref<Self>]> + Lend<RootOf<C::Driver>, List![Mut<Self>]>,
+    Self: KeptOutside<C::Choices, C::Protocol>,
     X: 'static,
 {
     type Layer = X;
+
+    fn layer(&self, id: LayerId) -> Option<&X> {
+        self.layer_ref(id)
+    }
 
     fn layer_mut(&mut self, id: LayerId) -> Option<&mut X> {
         self.layer(id)

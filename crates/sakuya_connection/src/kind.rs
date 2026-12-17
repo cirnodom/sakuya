@@ -88,12 +88,20 @@ pub enum ConnectionPriority {
     StartOrClose,
 }
 
+impl nitori_driver::driver::ExternalAuthority for ConnectionPriority {
+    type Authority = crate::SakuyaAuth;
+}
+
 impl TimerCallPriority for ConnectionPriority {
     const TIMER_CALL: Self = Self::Timer;
 }
 
 /// The connection: the root.
 pub struct Connection<T, L>(PhantomData<fn() -> (T, L)>);
+
+impl<T, L> nitori_driver::driver::ExternalAuthority for Connection<T, L> {
+    type Authority = crate::SakuyaAuth;
+}
 /// The part of a connection that can still send, including while closing.
 /// Entering draining ends this node and any open state still below it.
 pub struct BeforeDraining<T, L>(PhantomData<fn() -> (T, L)>);
@@ -109,6 +117,10 @@ pub struct LinkEntry<T, L>(PhantomData<fn() -> (T, L)>);
 pub struct LogicalPath<T, L>(PhantomData<fn() -> (T, L)>);
 /// A link path: a logical path over one logical link.
 pub struct LinkPath<T, L>(PhantomData<fn() -> (T, L)>);
+
+impl<T, L> nitori_driver::driver::ExternalAuthority for LinkPath<T, L> {
+    type Authority = crate::SakuyaAuth;
+}
 /// The established layer: a child of the open node, at most one, with
 /// what the connection has once the peer's transport parameters are
 /// known, until it starts closing.
@@ -268,6 +280,18 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for Recovery<T
     type Start = RecoveryBuildStart<T::Link>;
 }
 
+/// Seal token preventing external construction of core-only [`ConnectionRequest`]
+/// lifecycle variants.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct CoreRequestSeal(pub(crate) ());
+
+pub(crate) const CORE_REQUEST_SEAL: CoreRequestSeal = CoreRequestSeal(());
+
+pub(crate) fn add_established_request<K, Id, Lk, I, S>() -> ConnectionRequest<K, Id, Lk, I, S> {
+    ConnectionRequest::AddEstablished(CORE_REQUEST_SEAL)
+}
+
 /// Structural changes handled by the connection. `K` is the key of a
 /// logical path, `Id` identifies a logical link, `Lk` is the type of the
 /// link and `I` is an instant of the connection's clock. The connection
@@ -371,28 +395,79 @@ pub enum ConnectionRequest<K, Id, Lk, I, S = ()> {
     ReleaseEntryIfUnused(Id),
     /// Deliver one part of the connection startup in construction order.
     #[doc(hidden)]
-    Start(S),
+    Start(S, CoreRequestSeal),
     /// Handshake confirmation has been reported. End the handshake node.
     #[doc(hidden)]
-    EndHandshake,
+    EndHandshake(CoreRequestSeal),
     /// Start closing, ending the open node and any of its children.
     #[doc(hidden)]
-    EndOpen,
+    EndOpen(CoreRequestSeal),
     /// Enter draining, ending the part of the connection that can send.
     #[doc(hidden)]
-    EndBeforeDraining,
+    EndBeforeDraining(CoreRequestSeal),
     /// Build the established layer.
-    AddEstablished,
+    AddEstablished(CoreRequestSeal),
     /// Explicitly end the established layer without ending its parent.
-    EndEstablished,
+    EndEstablished(CoreRequestSeal),
     /// The server rejected the client's 0-RTT: end the established layer,
     /// whose end actions are told [`crate::layer::EstablishedEnd::ZeroRttRejected`], and
     /// build a new one in its place at once, so that nothing in between
     /// sees the handshake completed with the rejected layer still there.
     /// Requires an established layer to replace.
-    RebuildEstablished,
+    RebuildEstablished(CoreRequestSeal),
     /// End the connection: every node, from the bottom up, at once.
-    EndConnection,
+    EndConnection(CoreRequestSeal),
+}
+
+#[cfg(feature = "test-util")]
+impl<K, Id, Lk, I, S> ConnectionRequest<K, Id, Lk, I, S> {
+    /// Test-only constructor for `ConnectionRequest::Start`.
+    #[doc(hidden)]
+    pub fn test_start(start: S) -> Self {
+        Self::Start(start, CORE_REQUEST_SEAL)
+    }
+
+    /// Test-only constructor for `ConnectionRequest::EndHandshake`.
+    #[doc(hidden)]
+    pub fn test_end_handshake() -> Self {
+        Self::EndHandshake(CORE_REQUEST_SEAL)
+    }
+
+    /// Test-only constructor for `ConnectionRequest::EndOpen`.
+    #[doc(hidden)]
+    pub fn test_end_open() -> Self {
+        Self::EndOpen(CORE_REQUEST_SEAL)
+    }
+
+    /// Test-only constructor for `ConnectionRequest::EndBeforeDraining`.
+    #[doc(hidden)]
+    pub fn test_end_before_draining() -> Self {
+        Self::EndBeforeDraining(CORE_REQUEST_SEAL)
+    }
+
+    /// Test-only constructor for `ConnectionRequest::AddEstablished`.
+    #[doc(hidden)]
+    pub fn test_add_established() -> Self {
+        Self::AddEstablished(CORE_REQUEST_SEAL)
+    }
+
+    /// Test-only constructor for `ConnectionRequest::EndEstablished`.
+    #[doc(hidden)]
+    pub fn test_end_established() -> Self {
+        Self::EndEstablished(CORE_REQUEST_SEAL)
+    }
+
+    /// Test-only constructor for `ConnectionRequest::RebuildEstablished`.
+    #[doc(hidden)]
+    pub fn test_rebuild_established() -> Self {
+        Self::RebuildEstablished(CORE_REQUEST_SEAL)
+    }
+
+    /// Test-only constructor for `ConnectionRequest::EndConnection`.
+    #[doc(hidden)]
+    pub fn test_end_connection() -> Self {
+        Self::EndConnection(CORE_REQUEST_SEAL)
+    }
 }
 // Build a path entry's local abandonment. An earlier abandonment of the
 // same path already supplies the frame.
@@ -607,26 +682,26 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                     edit.end::<LinkEntry<T, L>, _>(&link, ());
                 }
             }
-            ConnectionRequest::Start(start) => initial_path::apply(&mut edit, start),
-            ConnectionRequest::EndHandshake => {
+            ConnectionRequest::Start(start, _) => initial_path::apply(&mut edit, start),
+            ConnectionRequest::EndHandshake(_) => {
                 phases::apply(&mut edit, phases::OpenRequest::EndHandshake)
             }
-            ConnectionRequest::EndOpen => {
+            ConnectionRequest::EndOpen(_) => {
                 if let Some(mut sending) = edit.child::<BeforeDraining<T, L>, _>(&()) {
                     sending.end::<Open<T, L>, _>(&(), ());
                 }
             }
-            ConnectionRequest::EndBeforeDraining => edit.end::<BeforeDraining<T, L>, _>(&(), ()),
-            ConnectionRequest::AddEstablished => {
+            ConnectionRequest::EndBeforeDraining(_) => edit.end::<BeforeDraining<T, L>, _>(&(), ()),
+            ConnectionRequest::AddEstablished(_) => {
                 phases::apply(&mut edit, phases::OpenRequest::AddEstablished)
             }
-            ConnectionRequest::EndEstablished => {
+            ConnectionRequest::EndEstablished(_) => {
                 phases::apply(&mut edit, phases::OpenRequest::EndEstablished)
             }
-            ConnectionRequest::RebuildEstablished => {
+            ConnectionRequest::RebuildEstablished(_) => {
                 phases::apply(&mut edit, phases::OpenRequest::RebuildEstablished)
             }
-            ConnectionRequest::EndConnection => edit.end_self(()),
+            ConnectionRequest::EndConnection(_) => edit.end_self(()),
         }
     }
 
@@ -644,11 +719,11 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 | ConnectionRequest::EndSendSide(_)
                 | ConnectionRequest::EndRetainedPath(_)
                 | ConnectionRequest::EndLocalAbandon(_)
-                | ConnectionRequest::EndHandshake
-                | ConnectionRequest::EndOpen
-                | ConnectionRequest::EndBeforeDraining
-                | ConnectionRequest::EndEstablished
-                | ConnectionRequest::EndConnection => {
+                | ConnectionRequest::EndHandshake(_)
+                | ConnectionRequest::EndOpen(_)
+                | ConnectionRequest::EndBeforeDraining(_)
+                | ConnectionRequest::EndEstablished(_)
+                | ConnectionRequest::EndConnection(_) => {
                     // Another shutdown request already ended the whole tree.
                 }
                 ConnectionRequest::InstallPathEntry(_) | ConnectionRequest::AddLogicalPath(_) => {
@@ -663,16 +738,16 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 | ConnectionRequest::AnswerAbandon(_) => {
                     // Shutdown ended every path: nothing more is sent.
                 }
-                ConnectionRequest::Start(_) => {
+                ConnectionRequest::Start(_, _) => {
                     // Shutdown releases any remaining inputs without building a subtree.
                 }
-                ConnectionRequest::AddEstablished => {
+                ConnectionRequest::AddEstablished(_) => {
                     panic!("cannot add an established layer after the connection ended")
                 }
                 ConnectionRequest::AddLinkPath { .. } => {
                     panic!("cannot add a link path after the connection ended")
                 }
-                ConnectionRequest::RebuildEstablished => {
+                ConnectionRequest::RebuildEstablished(_) => {
                     panic!("cannot rebuild the established layer after the connection ended")
                 }
             },

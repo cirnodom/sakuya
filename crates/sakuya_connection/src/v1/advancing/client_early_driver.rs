@@ -92,7 +92,7 @@ where
     phases.with_requests(|requests| {
         requests.push(NodeRequest::new(
             KeyAddress::here(),
-            kind::ConnectionRequest::AddEstablished,
+            kind::ConnectionRequest::AddEstablished(crate::kind::CORE_REQUEST_SEAL),
         ))
     });
     true

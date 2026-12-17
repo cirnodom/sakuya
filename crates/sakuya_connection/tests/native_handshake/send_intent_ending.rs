@@ -180,7 +180,7 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
         LinkPathRole::Settling(common::now() + ms(1_000)),
     );
     let shared = Rc::new(RefCell::new(client));
-    let handle = ConnectionHandle::<ClientChoices, Parts, _>::new(Rc::clone(&shared));
+    let handle = ConnectionHandle::new(Rc::clone(&shared));
     let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
         panic!("the client has an established layer");
     };

@@ -117,7 +117,7 @@ where
         }
         requests.push(NodeRequest::new(
             KeyAddress::here(),
-            ConnectionRequest::EndConnection,
+            ConnectionRequest::EndConnection(crate::kind::CORE_REQUEST_SEAL),
         ));
     }
 }

@@ -44,7 +44,7 @@ fn established_connection() -> (
             let _ = keys.install(AwsLcBackend, INITIAL_AEAD, send, receive);
             view.requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::AddEstablished,
+                ConnectionRequest::test_add_established(),
             ));
         })
         .unwrap()

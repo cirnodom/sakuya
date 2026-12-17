@@ -18,6 +18,7 @@ use std::{
     net::ToSocketAddrs as _,
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::{Arc, Mutex},
 };
 
 use bytes::Bytes;
@@ -32,7 +33,6 @@ use sakuya_connection_datagram::application::Datagrams as _;
 use sakuya_endpoint_v1::{config::BindingDeclarations, endpoint::Endpoint, role::NoServer};
 use sakuya_stream_v1::connection::LayerEnd;
 use sakuya_stream_v1::receive::read::ReadError;
-use sakuya_sync_std::MutexSharedConnection;
 
 use crate::{
     composition::{
@@ -285,7 +285,7 @@ async fn fetch_all(
                 break;
             }
         };
-        let connection = MutexSharedConnection::new(connection);
+        let connection = Arc::new(Mutex::new(connection));
         let handle = ConnectionHandle::new(connection.clone());
         let connection = SharedConnectionDriver::new(connection);
         crate::assert_send(&connection);

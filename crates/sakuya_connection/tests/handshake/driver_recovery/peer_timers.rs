@@ -51,7 +51,7 @@ fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
                 // Application Data PTO is eligible only after confirmation.
                 root_requests.push(NodeRequest::new(
                     root.clone(),
-                    ConnectionRequest::EndHandshake,
+                    ConnectionRequest::test_end_handshake(),
                 ));
                 root_requests.push(NodeRequest::new(
                     root.clone(),

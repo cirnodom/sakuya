@@ -17,16 +17,13 @@ use std::{
 use nitori_driver::request::NodeRequest;
 use nitori_io::ReadChunkHostExt as _;
 use sakuya_connection::{
-    error::ConnectionErrorsOf,
+    connection_driver::ConnectionComposition,
     kind::{ConnectionRequest, StartInitialPath},
     prelude::*,
-    share::LogicalPathKeys,
-    shared::{DrivenFromOutside, SharedConnection, SharedConnectionDriver},
-    start::PartStarts,
+    shared::{SharedConnection, SharedConnectionDriver},
     v1::{
-        Choices,
         application_handles::{
-            connection::{ConnectionAccess, ConnectionHandle, LayerSelectionOf},
+            connection::{ConnectionAccess, ConnectionHandle},
             entry::LayerLoan,
             established_layer::{AcceptStreams, EstablishedLayerHandle, OpenStreams},
             stream::{AllAcknowledgedError, StreamWrite},
@@ -69,22 +66,17 @@ impl<D> Clone for Shared<'_, D> {
     }
 }
 
-impl<D> SharedConnection for Shared<'_, D> {
-    type Driver = D;
+impl<C: ConnectionComposition> SharedConnection for Shared<'_, ConnectionDriver<C>> {
+    type Composition = C;
 
-    fn with<R>(&self, op: impl FnOnce(&mut D) -> R) -> R {
+    fn with<R>(&self, op: impl FnOnce(&mut ConnectionDriver<C>) -> R) -> R {
         self.borrows.set(self.borrows.get() + 1);
         op(&mut self.driver.borrow_mut())
     }
 }
 
-type Handle<'a> = ConnectionHandle<ServerChoices, Parts, Shared<'a, ServerConnection>>;
-type Layer<'a> = EstablishedLayerHandle<
-    ServerChoices,
-    Parts,
-    Shared<'a, ServerConnection>,
-    LayerSelectionOf<ServerChoices>,
->;
+type Handle<'a> = ConnectionHandle<Shared<'a, ServerConnection>>;
+type Layer<'a> = EstablishedLayerHandle<Shared<'a, ServerConnection>>;
 
 /// The server's handle and its established layer, after the handshake.
 fn handle_and_layer<'a>(shared: &Shared<'a, ServerConnection>) -> (Handle<'a>, Layer<'a>) {
@@ -142,12 +134,9 @@ fn assert_injected_panic(operation: impl FnOnce()) {
 }
 
 /// Reading the exporter needs no ability to clone the handshake facts.
-fn exporter_available<T, L, S, Q>(handle: &ConnectionHandle<T, L, S>) -> bool
+fn exporter_available<S>(handle: &ConnectionHandle<S>) -> bool
 where
-    T: Choices,
-    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: ConnectionAccess<T, L>,
+    S: SharedConnection<Composition: ConnectionAccess>,
 {
     matches!(poll_now(handle.exporter()), Poll::Ready(Ok(Some(_))))
 }
@@ -247,7 +236,7 @@ fn the_root_ending_ends_the_waits_with_its_reason() {
         assert!(ended.poll(&mut pin!(layer.ended())).is_pending());
 
         common::end_link(link);
-        assert_eq!(shared.with(|driver| outer.poll(driver)), Poll::Ready(()));
+        assert!(shared.with(|driver| outer.poll(driver)).is_ready());
 
         assert!(closed.wakes() > 0 && ended.wakes() > 0);
         assert!(is_link_ended(&closed_now(&handle)));
@@ -267,7 +256,7 @@ fn dropping_the_driving_future_ends_the_waits_as_aborted() {
         let closed = Outer::new();
         assert!(closed.poll(&mut pin!(handle.closed())).is_pending());
 
-        shared.with(|driver| driver.driving_dropped());
+        drop(SharedConnectionDriver::new(shared.clone()));
 
         assert!(closed.wakes() > 0);
         assert!(is_aborted(&closed_now(&handle), AbortCause::DriverDropped));
@@ -305,7 +294,7 @@ fn a_panic_ends_the_waits_on_the_handles_and_on_a_stream() {
             });
         }));
         assert!(unwound.is_err());
-        assert_eq!(shared.with(|driver| outer.poll(driver)), Poll::Ready(()));
+        assert!(shared.with(|driver| outer.poll(driver)).is_ready());
 
         assert!(closed.wakes() > 0, "the connection handle's wait is woken");
         assert!(acknowledged.wakes() > 0, "the stream's wait is woken");
@@ -335,7 +324,7 @@ fn a_panic_after_a_close_keeps_the_close_as_the_reason_everywhere() {
             });
         }));
         assert!(unwound.is_err());
-        assert_eq!(shared.with(|driver| outer.poll(driver)), Poll::Ready(()));
+        assert!(shared.with(|driver| outer.poll(driver)).is_ready());
 
         assert!(is_application(&closed_now(&handle), 5));
         assert!(matches!(
@@ -382,7 +371,7 @@ fn a_panic_after_recording_the_reason_before_reacting_keeps_the_first_reason() {
                 });
             });
         });
-        assert_eq!(shared.with(|driver| outer.poll(driver)), Poll::Ready(()));
+        assert!(shared.with(|driver| outer.poll(driver)).is_ready());
 
         assert!(close_waiter.wakes() > close_wakes, "closed is woken");
         assert!(end_waiter.wakes() > end_wakes, "ended is woken");
@@ -434,7 +423,7 @@ fn a_panic_wakes_pending_stream_accept_open_and_read() {
                 let _ = driver.operate(&root, |_| panic_any(InjectedPanic));
             });
         });
-        assert_eq!(shared.with(|driver| outer.poll(driver)), Poll::Ready(()));
+        assert!(shared.with(|driver| outer.poll(driver)).is_ready());
 
         assert!(accept_waiter.wakes() > accept_wakes, "accept is woken");
         assert!(open_waiter.wakes() > open_wakes, "open is woken");
@@ -539,7 +528,7 @@ fn a_panic_during_layer_end_keeps_the_layer_end_for_streams() {
                     |list_pat![requests, _]| {
                         requests.push(NodeRequest::new(
                             root.clone(),
-                            ConnectionRequest::RebuildEstablished,
+                            ConnectionRequest::test_rebuild_established(),
                         ));
                     },
                 );
@@ -556,7 +545,7 @@ fn a_panic_during_layer_end_keeps_the_layer_end_for_streams() {
                 .layer_end(layer.reach().id()))),
             Some(Some(LayerEnd::ZeroRttRejected))
         ));
-        assert_eq!(shared.with(|driver| outer.poll(driver)), Poll::Ready(()));
+        assert!(shared.with(|driver| outer.poll(driver)).is_ready());
 
         assert!(is_aborted(&closed_now(&handle), AbortCause::Panicked));
         assert!(matches!(

@@ -11,7 +11,7 @@ use crate::common::{
     build_sealed_initial_with_frames, cid, inspect_datagram,
 };
 use crate::vn_pair::{VnPair, exchange_bidi_streams, spawn_vn_pair};
-use crate::{CompatibleHost, CompatibleProtocol, complete_pair_with};
+use crate::{CompatibleClientHost, CompatibleProtocol, CompatibleServerHost, complete_pair_with};
 
 #[test]
 fn compatible_v1_to_v2_upgrades_without_extra_rtt_and_exchanges_streams() {
@@ -22,7 +22,7 @@ fn compatible_v1_to_v2_upgrades_without_extra_rtt_and_exchanges_streams() {
         mut client,
         mut server,
         first_flight,
-    } = spawn_vn_pair::<CompatibleHost, CompatibleHost, CompatibleV1V2>(
+    } = spawn_vn_pair::<CompatibleClientHost, CompatibleServerHost, CompatibleV1V2>(
         client_args,
         V1OrV2::V1,
         server_args,
@@ -105,7 +105,7 @@ fn compatible_v1_to_v2_client_handles_server_v1_initial_ack_before_v2_initial() 
         mut client,
         mut server,
         first_flight: mut c2s,
-    } = spawn_vn_pair::<CompatibleHost, CompatibleHost, CompatibleV1V2>(
+    } = spawn_vn_pair::<CompatibleClientHost, CompatibleServerHost, CompatibleV1V2>(
         client_args,
         V1OrV2::V1,
         server_args,
@@ -172,7 +172,7 @@ fn compatible_v2_to_v1_downgrades_gracefully_and_exchanges_streams() {
         mut client,
         mut server,
         first_flight,
-    } = spawn_vn_pair::<CompatibleHost, CompatibleHost, CompatibleV1V2>(
+    } = spawn_vn_pair::<CompatibleClientHost, CompatibleServerHost, CompatibleV1V2>(
         client_args,
         V1OrV2::V2,
         server_args,

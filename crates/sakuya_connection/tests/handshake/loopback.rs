@@ -21,8 +21,7 @@ use sakuya_connection::{
         advancing::HandshakeStart,
         amplification::AddressValidation,
         application_handles::{
-            connection::{ConnectionHandle, LayerSelectionOf},
-            established_layer::EstablishedLayerHandle,
+            connection::ConnectionHandle, established_layer::EstablishedLayerHandle,
         },
         confirmation::HandshakeConfirmation,
         first_flight::{FirstFlight, FirstFlightReadState, read_first_flight},
@@ -48,10 +47,9 @@ pub(super) type ClientRoot = Connection<ClientChoices, Parts>;
 pub(super) type ServerRoot = Connection<ServerChoices, Parts>;
 pub(super) type ClientShared = Rc<RefCell<ConnectionDriver<ClientDriver>>>;
 pub(super) type ServerShared = Rc<RefCell<ConnectionDriver<ServerDriver>>>;
-type ClientHandle = ConnectionHandle<ClientChoices, Parts, ClientShared>;
-type ServerHandle = ConnectionHandle<ServerChoices, Parts, ServerShared>;
-pub(super) type ServerLayer =
-    EstablishedLayerHandle<ServerChoices, Parts, ServerShared, LayerSelectionOf<ServerChoices>>;
+type ClientHandle = ConnectionHandle<ClientShared>;
+type ServerHandle = ConnectionHandle<ServerShared>;
+pub(super) type ServerLayer = EstablishedLayerHandle<ServerShared>;
 
 pub(super) struct Options {
     pub(super) root_seed: u8,
@@ -308,7 +306,7 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
                 && let Some(client) = &mut client_driver
             {
                 match catch_unwind(AssertUnwindSafe(|| outer.poll(client))) {
-                    Ok(Poll::Ready(())) => run.client_status = ClientStatus::Ended,
+                    Ok(Poll::Ready(_)) => run.client_status = ClientStatus::Ended,
                     Ok(Poll::Pending) => {}
                     Err(payload) if payload.is::<InjectedPanic>() => {
                         run.client_status = ClientStatus::Panicked;

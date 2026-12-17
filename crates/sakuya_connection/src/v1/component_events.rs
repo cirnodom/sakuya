@@ -190,3 +190,11 @@ component_events! {
     /// changed.
     PmtuConcluded: Recovery;
 }
+
+impl nitori_driver::driver::ExternalAuthority for CloseReasonWritten {
+    type Authority = crate::SakuyaAuth;
+}
+
+impl nitori_driver::driver::ExternalAuthority for SendIntentsChanged {
+    type Authority = crate::SakuyaAuth;
+}

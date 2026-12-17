@@ -95,20 +95,22 @@ use crate::v1::streams::set_state::{
     ChunkOf, ConnectionReceive, ReadErrorOf, ReceivingEnd, SendingEnd, WriteLimitReasonOf,
     new_receiving_end, new_sending_end, read_block, read_count,
 };
-use nitori_driver::{driver::Lend, need::Mut, nitori_hetero::list_pat};
+use nitori_driver::{
+    driver::Lend,
+    need::Mut,
+    nitori_hetero::{list, list_pat},
+};
 
 use crate::{
-    connection_driver::ConnectionDriver,
-    error::ConnectionErrorsOf,
+    SAKUYA_AUTH,
+    connection_driver::ConnectionComposition,
     kind,
     send_strategy::IntentPublisher,
-    share::LogicalPathKeys,
     shared::SharedConnection,
-    start::PartStarts,
     v1::{
-        Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
+        CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
         application_handles::{
-            connection::keep_waker,
+            connection::{LayerSelectionOf, keep_waker},
             credential::CredentialPointer,
             entry::LayerLoan,
             established_layer::{
@@ -1342,49 +1344,64 @@ fn tried<X, Lc>(opened: Result<X, OpenRefused<Lc>>) -> Result<X, TryOpenStreamEr
 #[doc(hidden)]
 pub type DetachedSetNeeds<T, L> = nitori_driver::nitori_hetero::List![Mut<DriverStreamSetOf<T, L>>];
 
-/// The handle of the established layer `T`, `L`, `S`, `A` whose stream set
-/// is the locked one: `K`, `Rs`, `P` and `E` are its parameters, as its
-/// handle names them. `Q` is the composition of the connection.
-impl<T, L, S, A, Q> EstablishedLayerHandle<T, L, S, A>
+type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
+type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
+
+/// The handle of the established layer `S` whose stream set is the locked one:
+/// `K`, `Rs`, `P` and `E` are its parameters, as its handle names them.
+impl<S> EstablishedLayerHandle<S>
 where
-    T: Choices,
-    L: LogicalPathKeys
-        + PartStarts<T, L>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions
-        + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: StreamAccess<T, L> + Lend<kind::Established<T, L>, DetachedSetNeeds<T, L>>,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: 'static,
-    PublisherOf<T, L>: 'static,
+    S: SharedConnection<Composition: StreamAccess>,
+    <S::Composition as ConnectionComposition>::Driver: Lend<
+            kind::Established<ChoicesOf<S>, ProtocolOf<S>>,
+            DetachedSetNeeds<ChoicesOf<S>, ProtocolOf<S>>,
+        >,
+    ProtocolOf<S>: StreamResetsOf,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
+        >,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
 {
     /// Lend the layer once to `op`, with the stream set's shared state;
     /// otherwise how the layer ended.
     #[allow(clippy::type_complexity)] // the set of four type parameters
     fn with_set<R, K, H, Rs, P, E>(
         &self,
-        op: impl FnOnce(&Arc<StreamSetShare<CloseCauseOf<T, L>, K, H, Rs, P, E>>) -> R,
-    ) -> Result<R, LayerEnd<CloseCauseOf<T, L>>>
+        op: impl FnOnce(
+            &Arc<StreamSetShare<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>, K, H, Rs, P, E>>,
+        ) -> R,
+    ) -> Result<R, LayerEnd<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>>
     where
         Rs: StreamResets,
-        StreamsOf<T, L>: StreamSet<
-                CloseCauseOf<T, L>,
-                SendTypes<T, L>,
-                StreamResetsOfParts<L>,
-                Handle = LockedStreamSetHandle<CloseCauseOf<T, L>, K, H, Rs, P, E>,
+        StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+                SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+                StreamResetsOfParts<ProtocolOf<S>>,
+                Handle = LockedStreamSetHandle<
+                    CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+                    K,
+                    H,
+                    Rs,
+                    P,
+                    E,
+                >,
             >,
     {
         self.reach()
-            .lend_layer::<DetachedSetNeeds<T, L>, (), _>(|loan| match loan {
-                LayerLoan::Live(list_pat![set]) => {
-                    let shared = set.streams_mut().handle().shared;
-                    Ok(op(&shared))
-                }
-                LayerLoan::Ended(ended) => Err(ended.end),
-            })
+            .lend_layer_with::<DetachedSetNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(
+                list![SAKUYA_AUTH],
+                (),
+                |loan| match loan {
+                    LayerLoan::Live(list_pat![set]) => {
+                        let shared = set.streams_mut().handle().shared;
+                        Ok(op(&shared))
+                    }
+                    LayerLoan::Ended(ended) => Err(ended.end),
+                },
+            )
     }
 }
 
@@ -1394,36 +1411,52 @@ where
 /// and publishes the streams' intents through the set's intake. What it
 /// opens holds the set's shared state, apart from the connection, and the
 /// credential itself.
-impl<T, L, S, A, Q, K, H, Rs, P, E, I> OpenDetachedStreams<I> for EstablishedLayerHandle<T, L, S, A>
+impl<S, K, H, Rs, P, E, I> OpenDetachedStreams<I> for EstablishedLayerHandle<S>
 where
-    T: Choices,
-    L: LogicalPathKeys
-        + PartStarts<T, L>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions<Intent = I>
-        + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: StreamAccess<T, L> + Lend<kind::Established<T, L>, DetachedSetNeeds<T, L>>,
+    S: SharedConnection<Composition: StreamAccess>,
+    <S::Composition as ConnectionComposition>::Driver: Lend<
+            kind::Established<ChoicesOf<S>, ProtocolOf<S>>,
+            DetachedSetNeeds<ChoicesOf<S>, ProtocolOf<S>>,
+        >,
+    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
     I: 'static,
-    A: LayerSelection,
+    LayerSelectionOf<ChoicesOf<S>>: LayerSelection,
     Rs: StreamResets,
     E: SharedEvents,
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            Handle = LockedStreamSetHandle<CloseCauseOf<T, L>, K, H, Rs, P, E>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
+        >,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            Handle = LockedStreamSetHandle<
+                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+                K,
+                H,
+                Rs,
+                P,
+                E,
+            >,
         > + 'static,
-    PublisherOf<T, L>: 'static,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
 {
-    type SendShare = LockedStreamSendShare<CloseCauseOf<T, L>, K, Rs, P, H, E>;
-    type ReceiveShare = ReceiveShareOf<CloseCauseOf<T, L>, K, Rs, P, H, E, A>;
-    type CloseCause = CloseCauseOf<T, L>;
+    type SendShare =
+        LockedStreamSendShare<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>, K, Rs, P, H, E>;
+    type ReceiveShare = ReceiveShareOf<
+        CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+        K,
+        Rs,
+        P,
+        H,
+        E,
+        LayerSelectionOf<ChoicesOf<S>>,
+    >;
+    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
     type OpenBiDetached<'a>
         = impl Future<
         Output = Result<
@@ -1431,7 +1464,7 @@ where
                 StreamWriter<Self::SendShare, NoSendOptions>,
                 StreamReader<Self::ReceiveShare>,
             ),
-            LayerEndedError<CloseCauseOf<T, L>>,
+            LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
         >,
     >
     where
@@ -1440,7 +1473,7 @@ where
         = impl Future<
         Output = Result<
             StreamWriter<Self::SendShare, NoSendOptions>,
-            LayerEndedError<CloseCauseOf<T, L>>,
+            LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
         >,
     >
     where
@@ -1453,8 +1486,15 @@ where
             directionality: Directionality::Bidirectional,
             waiter: None,
             completed: false,
-            open: open_bi_now::<CloseCauseOf<T, L>, K, Rs, P, H, A::Role, E>,
-            _marker: PhantomData,
+            open: open_bi_now::<
+                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+                K,
+                Rs,
+                P,
+                H,
+                <LayerSelectionOf<ChoicesOf<S>> as LayerSelection>::Role,
+                E,
+            >,
         }
     }
 
@@ -1465,8 +1505,15 @@ where
             directionality: Directionality::Unidirectional,
             waiter: None,
             completed: false,
-            open: open_uni_now::<CloseCauseOf<T, L>, K, Rs, P, H, A::Role, E>,
-            _marker: PhantomData,
+            open: open_uni_now::<
+                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+                K,
+                Rs,
+                P,
+                H,
+                <LayerSelectionOf<ChoicesOf<S>> as LayerSelection>::Role,
+                E,
+            >,
         }
     }
 
@@ -1477,7 +1524,7 @@ where
             StreamWriter<Self::SendShare, NoSendOptions>,
             StreamReader<Self::ReceiveShare>,
         ),
-        TryOpenStreamError<CloseCauseOf<T, L>>,
+        TryOpenStreamError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
     > {
         self.with_set::<_, K, H, Rs, P, E>(|shared| tried(open_bi_now(shared, OpenWaiter::None)))
             .unwrap_or_else(|end| Err(LayerEndedError::new(end).into()))
@@ -1485,13 +1532,20 @@ where
 
     fn try_open_uni_detached(
         &self,
-    ) -> Result<StreamWriter<Self::SendShare, NoSendOptions>, TryOpenStreamError<CloseCauseOf<T, L>>>
-    {
+    ) -> Result<
+        StreamWriter<Self::SendShare, NoSendOptions>,
+        TryOpenStreamError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
+    > {
         self.with_set::<_, K, H, Rs, P, E>(|shared| {
-            tried(open_uni_now::<_, _, _, _, _, A::Role, _>(
-                shared,
-                OpenWaiter::None,
-            ))
+            tried(open_uni_now::<
+                _,
+                _,
+                _,
+                _,
+                _,
+                <LayerSelectionOf<ChoicesOf<S>> as LayerSelection>::Role,
+                _,
+            >(shared, OpenWaiter::None))
         })
         .unwrap_or_else(|end| Err(LayerEndedError::new(end).into()))
     }
@@ -1573,45 +1627,51 @@ impl<Lc, K, H, Rs: StreamResets, P, E, R> Drop for ShareOpenFuture<Lc, K, H, Rs,
 /// Future returned by [`OpenDetachedStreams::open_bi_detached`] and
 /// [`OpenDetachedStreams::open_uni_detached`] that unregisters its pending
 /// waiter entry when dropped.
-struct OpenDetachedFuture<'a, T, L, S, A, Q, Lc, K, H, Rs: StreamResets, P, E, R> {
-    handle: &'a EstablishedLayerHandle<T, L, S, A>,
+struct OpenDetachedFuture<'a, S: SharedConnection, Lc, K, H, Rs: StreamResets, P, E, R> {
+    handle: &'a EstablishedLayerHandle<S>,
     shared: Option<SharedSet<Lc, K, H, Rs, P, E>>,
     directionality: Directionality,
     waiter: Option<OpenWaiterToken>,
     completed: bool,
     open: OpenShareFn<Lc, K, H, Rs, P, E, R>,
-    _marker: PhantomData<fn() -> Q>,
 }
 
-impl<T, L, S, A, Q, Lc, K, H, Rs: StreamResets, P, E, R> Unpin
-    for OpenDetachedFuture<'_, T, L, S, A, Q, Lc, K, H, Rs, P, E, R>
+impl<S: SharedConnection, Lc, K, H, Rs: StreamResets, P, E, R> Unpin
+    for OpenDetachedFuture<'_, S, Lc, K, H, Rs, P, E, R>
 {
 }
 
-impl<T, L, S, A, Q, K, H, Rs, P, E, R> Future
-    for OpenDetachedFuture<'_, T, L, S, A, Q, CloseCauseOf<T, L>, K, H, Rs, P, E, R>
+impl<S, K, H, Rs, P, E, R> Future
+    for OpenDetachedFuture<'_, S, CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>, K, H, Rs, P, E, R>
 where
-    T: Choices,
-    L: LogicalPathKeys
-        + PartStarts<T, L>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions
-        + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: StreamAccess<T, L> + Lend<kind::Established<T, L>, DetachedSetNeeds<T, L>>,
+    S: SharedConnection<Composition: StreamAccess>,
+    <S::Composition as ConnectionComposition>::Driver: Lend<
+            kind::Established<ChoicesOf<S>, ProtocolOf<S>>,
+            DetachedSetNeeds<ChoicesOf<S>, ProtocolOf<S>>,
+        >,
+    ProtocolOf<S>: StreamResetsOf,
     Rs: StreamResets,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            Handle = LockedStreamSetHandle<CloseCauseOf<T, L>, K, H, Rs, P, E>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
+        >,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            Handle = LockedStreamSetHandle<
+                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+                K,
+                H,
+                Rs,
+                P,
+                E,
+            >,
         > + 'static,
-    PublisherOf<T, L>: 'static,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
 {
-    type Output = Result<R, LayerEndedError<CloseCauseOf<T, L>>>;
+    type Output = Result<R, LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if self.completed {
@@ -1643,8 +1703,8 @@ where
     }
 }
 
-impl<T, L, S, A, Q, Lc, K, H, Rs: StreamResets, P, E, R> Drop
-    for OpenDetachedFuture<'_, T, L, S, A, Q, Lc, K, H, Rs, P, E, R>
+impl<S: SharedConnection, Lc, K, H, Rs: StreamResets, P, E, R> Drop
+    for OpenDetachedFuture<'_, S, Lc, K, H, Rs, P, E, R>
 {
     fn drop(&mut self) {
         if !self.completed
@@ -1659,37 +1719,52 @@ impl<T, L, S, A, Q, Lc, K, H, Rs: StreamResets, P, E, R> Drop
 /// accepts the peer's streams with independent shares from the set's
 /// queues, in the order their first frames arrived; each poll lends the
 /// layer once, and `I` is as for opening.
-impl<T, L, S, A, Q, K, H, Rs, P, E, I> AcceptDetachedStreams<I>
-    for EstablishedLayerHandle<T, L, S, A>
+impl<S, K, H, Rs, P, E, I> AcceptDetachedStreams<I> for EstablishedLayerHandle<S>
 where
-    T: Choices,
-    L: LogicalPathKeys
-        + PartStarts<T, L>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions<Intent = I>
-        + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: StreamAccess<T, L> + Lend<kind::Established<T, L>, DetachedSetNeeds<T, L>>,
+    S: SharedConnection<Composition: StreamAccess>,
+    <S::Composition as ConnectionComposition>::Driver: Lend<
+            kind::Established<ChoicesOf<S>, ProtocolOf<S>>,
+            DetachedSetNeeds<ChoicesOf<S>, ProtocolOf<S>>,
+        >,
+    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
     I: 'static,
-    A: LayerSelection,
+    LayerSelectionOf<ChoicesOf<S>>: LayerSelection,
     Rs: StreamResets,
     E: SharedEvents,
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            Handle = LockedStreamSetHandle<CloseCauseOf<T, L>, K, H, Rs, P, E>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
+        >,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            Handle = LockedStreamSetHandle<
+                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+                K,
+                H,
+                Rs,
+                P,
+                E,
+            >,
         > + 'static,
-    PublisherOf<T, L>: 'static,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
 {
-    type SendShare = LockedStreamSendShare<CloseCauseOf<T, L>, K, Rs, P, H, E>;
-    type ReceiveShare = ReceiveShareOf<CloseCauseOf<T, L>, K, Rs, P, H, E, A>;
-    type CloseCause = CloseCauseOf<T, L>;
+    type SendShare =
+        LockedStreamSendShare<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>, K, Rs, P, H, E>;
+    type ReceiveShare = ReceiveShareOf<
+        CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+        K,
+        Rs,
+        P,
+        H,
+        E,
+        LayerSelectionOf<ChoicesOf<S>>,
+    >;
+    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
     type AcceptBiDetached<'a>
         = impl Future<
         Output = Result<
@@ -1697,14 +1772,17 @@ where
                 StreamWriter<Self::SendShare, NoSendOptions>,
                 StreamReader<Self::ReceiveShare>,
             ),
-            LayerEndedError<CloseCauseOf<T, L>>,
+            LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
         >,
     >
     where
         Self: 'a;
     type AcceptUniDetached<'a>
         = impl Future<
-        Output = Result<StreamReader<Self::ReceiveShare>, LayerEndedError<CloseCauseOf<T, L>>>,
+        Output = Result<
+            StreamReader<Self::ReceiveShare>,
+            LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
+        >,
     >
     where
         Self: 'a;

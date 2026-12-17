@@ -286,7 +286,7 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
             phases.with_requests(|requests| {
                 requests.push(NodeRequest::new(
                     KeyAddress::here(),
-                    kind::ConnectionRequest::AddEstablished,
+                    kind::ConnectionRequest::AddEstablished(crate::kind::CORE_REQUEST_SEAL),
                 ));
             });
             driver.settle(kind::ConnectionPriority::Normal)

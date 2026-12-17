@@ -152,7 +152,7 @@ where
         self.root_requests(|requests| {
             requests.push(NodeRequest::new(
                 KeyAddress::here(),
-                ConnectionRequest::EndConnection,
+                ConnectionRequest::EndConnection(crate::kind::CORE_REQUEST_SEAL),
             ));
         });
     }
@@ -264,9 +264,13 @@ where
             requests.push(NodeRequest::new(
                 KeyAddress::here(),
                 match (keep, mode) {
-                    (false, _) => ConnectionRequest::EndConnection,
-                    (true, CloseMode::Close) => ConnectionRequest::EndOpen,
-                    (true, CloseMode::Drain) => ConnectionRequest::EndBeforeDraining,
+                    (false, _) => ConnectionRequest::EndConnection(crate::kind::CORE_REQUEST_SEAL),
+                    (true, CloseMode::Close) => {
+                        ConnectionRequest::EndOpen(crate::kind::CORE_REQUEST_SEAL)
+                    }
+                    (true, CloseMode::Drain) => {
+                        ConnectionRequest::EndBeforeDraining(crate::kind::CORE_REQUEST_SEAL)
+                    }
                 },
             ));
         });

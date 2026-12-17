@@ -25,8 +25,7 @@ use sakuya_connection_multipath::application::{
 };
 use sakuya_wire_multipath::error::{APPLICATION_ABANDON_PATH, PATH_UNSTABLE_OR_POOR};
 
-type Handle =
-    ConnectionHandle<ClientChoices, Parts, Rc<RefCell<ConnectionDriver<client::ClientDriver>>>>;
+type Handle = ConnectionHandle<Rc<RefCell<ConnectionDriver<client::ClientDriver>>>>;
 
 // Path one, opened over the extra link, and its link path built.
 fn opened(links: &TwoLinks) -> PathHandle<Handle> {

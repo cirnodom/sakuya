@@ -37,7 +37,7 @@ use nitori_sync::{SharedState as _, Synchronization as _};
 use sakuya_connection::v1::application_handles::connection::ConnectionHandleRemainsOf;
 use sakuya_connection::v1::input::LogicalPathDatagramReceiver as _;
 use sakuya_connection::{
-    connection_driver::{BasePartRetained, ConnectionDriver, NativeComposition},
+    connection_driver::{BasePartRetained, ConnectionDriver},
     dispatch::FrameFieldsErrors,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     start::PartStarts,
@@ -345,27 +345,16 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         clippy::result_large_err,
         reason = "the error gives the incoming connection back by value"
     )]
-    #[expect(
-        clippy::type_complexity,
-        reason = "the endpoint returns the concrete driver of the role's composition"
-    )]
-    pub fn accept(
-        mut self,
-    ) -> Result<
-        ConnectionDriver<
-            <S::Composition as NativeComposition<S::Choices, ConnectionPartsOf<S::Parts>>>::Composition,
-        >,
-        AcceptIncomingError<Self>,
-    >
+    pub fn accept(mut self) -> Result<ConnectionDriver<S::Composition>, AcceptIncomingError<Self>>
     where
         ConnectionPartsOf<S::Parts>: ConnectionErrorsOf
-        + PartStarts<S::Choices, ConnectionPartsOf<S::Parts>>
-        + BasePartRetained<
-            S::Choices,
-            ConnectionPartsOf<S::Parts>,
-            Remains = ConnectionHandleRemainsOf<S::Choices, ConnectionPartsOf<S::Parts>>,
-        >,
-{
+            + PartStarts<S::Choices, ConnectionPartsOf<S::Parts>>
+            + BasePartRetained<
+                S::Choices,
+                ConnectionPartsOf<S::Parts>,
+                Remains = ConnectionHandleRemainsOf<S::Choices, ConnectionPartsOf<S::Parts>>,
+            >,
+    {
         if self.domain.is_closed() {
             return Err(AcceptIncomingError::EndpointClosed {
                 half: self,

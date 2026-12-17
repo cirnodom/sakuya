@@ -233,7 +233,10 @@ impl Peer {
         size
     }
 
-    pub fn poll(&mut self) -> Poll<()> {
+    pub fn poll(
+        &mut self,
+    ) -> Poll<sakuya_stream_v1::connection::CloseReason<v1::CloseCauseOf<ServerChoices, Parts>>>
+    {
         self.outer.poll(&mut self.server)
     }
 

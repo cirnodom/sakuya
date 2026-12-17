@@ -711,8 +711,13 @@ impl<X> ConnectionEventSink<X> {
     }
 
     /// The receiver, whether it records or not.
-    pub fn events(&self) -> &X {
+    pub(crate) fn events(&self) -> &X {
         &self.events
+    }
+
+    /// The receiver, to share or inspect when mutably borrowed.
+    pub fn events_mut(&mut self) -> &mut X {
+        &mut self.events
     }
 
     /// A poll began at `now`: the first one starts the connection.

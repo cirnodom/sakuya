@@ -155,6 +155,22 @@ use sakuya_connection::{
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 
+/// Authority proof token for mutating DATAGRAM extension state and publishing
+/// `DatagramIntent` items from outside the connection tree via
+/// [`Lend`](nitori_driver::driver::Lend).
+///
+/// External crates cannot construct a `DatagramAuth` value:
+///
+/// ```compile_fail,E0423
+/// use sakuya_connection_datagram::DatagramAuth;
+///
+/// let _forged = DatagramAuth(());
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct DatagramAuth(());
+
+pub(crate) const DATAGRAM_AUTH: DatagramAuth = DatagramAuth(());
+
 /// What locking `mutex` gives, whether or not a holder panicked: a holder
 /// panics only on a broken invariant of its own, and the state is taken as
 /// it was left.
@@ -515,16 +531,17 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     /// [`SendDatagramError`]: the peer takes no DATAGRAM frames, or none
     /// this large, the send queue is full, or the layer ended; nothing is
     /// taken then.
-    fn send_held<Ij, Kp>(
+    fn send_held<Ij, Kp, Pub>(
         &mut self,
-        publish: &mut StrategyPublisherOf<I>,
+        publish: &mut Pub,
         payload: Bytes,
         parameters: &Urgency,
         destination: &StrategyDestinationOf<I>,
     ) -> Result<DatagramKey, SendDatagramError<Lc>>
     where
         StrategyPublisherOf<I>:
-            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>;
+            PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
+        Pub: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>;
 
     /// The next datagram received, in the order they arrived; `Pending`
     /// with the waker of `cx` kept while none is there.
@@ -551,13 +568,15 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     /// `publish` for queues that keep the publisher's tickets; other queues
     /// ask their own tickets. Once its credential came back, withdrawn as
     /// the layer ended.
-    fn ticket_state<Kp>(
+    fn ticket_state<Kp, Pub>(
         &self,
-        publish: &StrategyPublisherOf<I>,
+        publish: &Pub,
         held: &DatagramTicketCredential,
     ) -> DatagramState
     where
-        StrategyPublisherOf<I>: PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>
+        StrategyPublisherOf<I>:
+            PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
+        Pub: PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>
             + IntentTicketChanges<Kp>;
 
     /// The settlement of the datagram of `held`, once there is one;
@@ -574,14 +593,15 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     /// datagram: [`WithdrawReport::Withdrawn`] if it was not written into a
     /// packet, and then it will not be, [`WithdrawReport::Consumed`] if it
     /// was. The queues forget the datagram for its holder.
-    fn withdraw_held<Ij, Kp>(
+    fn withdraw_held<Ij, Kp, Pub>(
         &mut self,
-        publish: &mut StrategyPublisherOf<I>,
+        publish: &mut Pub,
         held: &DatagramTicketCredential,
     ) -> WithdrawReport
     where
         StrategyPublisherOf<I>:
-            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>;
+            PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
+        Pub: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>;
 
     /// The holder of `held` gives its credential back without withdrawing
     /// the datagram: it is still sent, and nothing hears whether it is
@@ -1049,10 +1069,21 @@ impl<X> fmt::Debug for DatagramQueuesRemains<X> {
     }
 }
 
+impl<X> nitori_driver::driver::ExternalAuthority for DatagramQueuesRemains<X> {
+    type Authority = DatagramAuth;
+}
+
 impl<X> DatagramQueuesRemains<X> {
     /// Keep what the queues of the layer `id` left.
     fn keep(&mut self, id: LayerId, remains: X) {
         self.layers.push((id, remains));
+    }
+
+    /// What the queues of the layer `id` left, read-only, if it ended.
+    pub(crate) fn layer_ref(&self, id: LayerId) -> Option<&X> {
+        self.layers
+            .iter()
+            .find_map(|(kept, remains)| (*kept == id).then_some(remains))
     }
 
     /// What the queues of the layer `id` left, if it ended.

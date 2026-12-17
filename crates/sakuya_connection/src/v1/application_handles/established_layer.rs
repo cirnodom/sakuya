@@ -20,7 +20,7 @@
 //! hold a clone of it instead.
 
 use alloc::sync::Arc;
-use core::{fmt, future::Future, marker::PhantomData};
+use core::{fmt, future::Future};
 
 use bytes::Bytes;
 use kasen_handshake::{extension::alpn::ProtocolName, role, server::targets::SelectedTarget};
@@ -31,30 +31,37 @@ use sakuya_stream_v1::{
 use snafu::Snafu;
 
 use super::{
-    connection::LayerId,
+    connection::{LayerId, LayerSelectionOf},
     stream::{StreamReader, StreamWriter},
 };
+use crate::{
+    connection_driver::ConnectionComposition,
+    shared::SharedConnection,
+    v1::{V1Choices, common_choices::CommonSide},
+};
+
 /// The handle of an established layer in the application's hands
 /// (`EstablishedLayerHandle`).
 ///
-/// `T` is the composition's choices, `L` its list of parts, `S` the
-/// connection in the wrapper the host chose, `A` what the layer runs with
-/// of the handshake's selection: the application protocol, on a server
-/// together with the selected target. A clone is the same handle.
-pub struct EstablishedLayerHandle<T, L, S, A> {
+/// `S` is the connection in the wrapper the host chose ([`SharedConnection`]);
+/// the composition's choices give what the layer runs with of the handshake's
+/// selection. A clone is the same handle.
+pub struct EstablishedLayerHandle<S: SharedConnection> {
     layer: SharedEstablishedLayer<S>,
-    selection: Arc<A>,
-    types: PhantomData<fn() -> (T, L)>,
+    selection: Arc<LayerSelectionOf<<S::Composition as ConnectionComposition>::Choices>>,
 }
 
-impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
+impl<S: SharedConnection> EstablishedLayerHandle<S> {
     /// The handle of the layer `id` of `connection`, which runs with
     /// `selection`.
-    pub(crate) fn new(connection: S, id: LayerId, selection: Arc<A>) -> Self {
+    pub(crate) fn new(
+        connection: S,
+        id: LayerId,
+        selection: Arc<LayerSelectionOf<<S::Composition as ConnectionComposition>::Choices>>,
+    ) -> Self {
         Self {
             layer: SharedEstablishedLayer { connection, id },
             selection,
-            types: PhantomData,
         }
     }
 }
@@ -90,7 +97,7 @@ impl<S> fmt::Debug for SharedEstablishedLayer<S> {
     }
 }
 
-impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
+impl<S: SharedConnection> EstablishedLayerHandle<S> {
     /// The layer reached through the shared connection: the connection in
     /// its wrapper and the layer's identity.
     pub fn reach(&self) -> &SharedEstablishedLayer<S> {
@@ -108,23 +115,24 @@ pub(crate) fn unknown_end<C>() -> LayerEnd<C> {
     LayerEnd::ConnectionClosed(CloseReason::Aborted(AbortCause::DriverDropped))
 }
 
-/// A client's layer runs with the application protocol its handshake
-/// selected.
-impl<T, L, S> EstablishedLayerHandle<T, L, S, Option<ProtocolName<Bytes>>> {
+impl<S: SharedConnection> EstablishedLayerHandle<S>
+where
+    LayerSelectionOf<<S::Composition as ConnectionComposition>::Choices>: LayerSelection,
+{
     /// The application protocol the layer uses, also after it ended.
     pub fn application_protocol(&self) -> Option<&ProtocolName<Bytes>> {
-        self.selection.as_ref().as_ref()
+        self.selection.application_protocol()
     }
 }
 
 /// A server's layer runs with the target and application protocol its
 /// handshake selected, from its ServerHello on.
-impl<T, L, S, X> EstablishedLayerHandle<T, L, S, SelectedTarget<X>> {
-    /// The application protocol the layer uses, also after it ended.
-    pub fn application_protocol(&self) -> Option<&ProtocolName<Bytes>> {
-        self.selection.application_protocol.as_ref()
-    }
-
+impl<S, X> EstablishedLayerHandle<S>
+where
+    S: SharedConnection,
+    <S::Composition as ConnectionComposition>::Choices:
+        V1Choices<Side: CommonSide<LayerSelection = SelectedTarget<X>>>,
+{
     /// The target the layer serves and its application protocol, also
     /// after it ended.
     pub fn selected(&self) -> &SelectedTarget<X> {
@@ -133,17 +141,16 @@ impl<T, L, S, X> EstablishedLayerHandle<T, L, S, SelectedTarget<X>> {
 }
 
 /// A clone is the same handle.
-impl<T, L, S: Clone, A> Clone for EstablishedLayerHandle<T, L, S, A> {
+impl<S: SharedConnection> Clone for EstablishedLayerHandle<S> {
     fn clone(&self) -> Self {
         Self {
             layer: self.layer.clone(),
             selection: Arc::clone(&self.selection),
-            types: PhantomData,
         }
     }
 }
 
-impl<T, L, S, A> fmt::Debug for EstablishedLayerHandle<T, L, S, A> {
+impl<S: SharedConnection> fmt::Debug for EstablishedLayerHandle<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EstablishedLayerHandle")
             .field("id", &self.layer.id)
@@ -159,16 +166,27 @@ impl<T, L, S, A> fmt::Debug for EstablishedLayerHandle<T, L, S, A> {
 pub trait LayerSelection {
     /// The side's role.
     type Role: role::HandshakeRole;
+
+    /// The application protocol the layer uses.
+    fn application_protocol(&self) -> Option<&ProtocolName<Bytes>>;
 }
 
 /// A client's layer runs with the application protocol alone.
 impl LayerSelection for Option<ProtocolName<Bytes>> {
     type Role = role::Client;
+
+    fn application_protocol(&self) -> Option<&ProtocolName<Bytes>> {
+        self.as_ref()
+    }
 }
 
 /// A server's layer runs with the selected target.
 impl<T> LayerSelection for SelectedTarget<T> {
     type Role = role::Server;
+
+    fn application_protocol(&self) -> Option<&ProtocolName<Bytes>> {
+        self.application_protocol.as_ref()
+    }
 }
 
 // ---- the capabilities of streams ----

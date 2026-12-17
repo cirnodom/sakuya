@@ -284,7 +284,7 @@ impl Client {
                 steps.next(|requests| {
                     requests.push(nitori_driver::request::NodeRequest::new(
                         KeyAddress::here(),
-                        sakuya_connection::kind::ConnectionRequest::EndHandshake,
+                        sakuya_connection::kind::ConnectionRequest::test_end_handshake(),
                     ))
                 });
             })

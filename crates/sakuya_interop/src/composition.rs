@@ -214,11 +214,14 @@ pub(crate) type QlogWriterParts = List![
     sakuya_qlog_datagram::Part,
     sakuya_qlog_reset_stream_at::Part
 ];
-sakuya_connection::composition!(impl Send for InteropChoices: server ServerChoices, [v1::Part, datagram::Part, reset_stream_at::Part]);
-sakuya_connection::composition!(impl Send for InteropChoices: client ClientChoices, [v1::Part, datagram::Part, reset_stream_at::Part]);
+pub(crate) struct ServerComposition;
+pub(crate) struct ClientComposition;
+
+sakuya_connection::composition!(impl Send for ServerComposition: server ServerChoices, [v1::Part, datagram::Part, reset_stream_at::Part]);
+sakuya_connection::composition!(impl Send for ClientComposition: client ClientChoices, [v1::Part, datagram::Part, reset_stream_at::Part]);
 
 pub(crate) type Server = AcceptingServer<
-    InteropChoices,
+    ServerComposition,
     EndpointParts,
     ServerStarts,
     AeadAddressTokens<AwsLcBackend>,
@@ -227,7 +230,7 @@ pub(crate) type Server = AcceptingServer<
 /// Where the client keeps the address validation tokens servers give it.
 pub(crate) type ClientTokens = BoundedAddressTokenStore<ServerTarget, UdpSynchronization>;
 pub(crate) type Client =
-    ConnectingClient<InteropChoices, EndpointParts, ClientStarts, ClientTokens, ContinueOnRetry>;
+    ConnectingClient<ClientComposition, EndpointParts, ClientStarts, ClientTokens, ContinueOnRetry>;
 
 /// The stateless Retry policy of the server: always for the `retry` test
 /// case, otherwise under load.

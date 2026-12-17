@@ -176,7 +176,7 @@ fn server() -> (Driver<NativeChoices>, TestLink) {
         .operate(&root, |view| {
             view.requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::AddEstablished,
+                ConnectionRequest::test_add_established(),
             ));
         })
         .unwrap()
@@ -195,8 +195,9 @@ fn write_datagram(driver: &mut Driver<NativeChoices>) -> (DatagramKey, Summary) 
             let list_pat![queues, publisher] =
                 view.into_fields::<List![NativeQueues, PublisherComponent]>();
             let publisher = publisher.publisher_mut();
-            let key = DatagramQueues::<Cause, QueueTypes>::send_held::<_, _>(
-                &mut queues.0,
+            let queues = queues.test_queues_mut();
+            let key = DatagramQueues::<Cause, QueueTypes>::send_held::<_, _, _>(
+                queues,
                 publisher,
                 Bytes::from_static(b"data"),
                 &Default::default(),
@@ -211,10 +212,7 @@ fn write_datagram(driver: &mut Driver<NativeChoices>) -> (DatagramKey, Summary) 
                 &(),
             );
             let supplied = DatagramQueues::<Cause, QueueTypes>::supply_datagram::<_, _, _, _, _>(
-                &mut queues.0,
-                publisher,
-                key,
-                packet,
+                queues, publisher, key, packet,
             );
             assert_eq!(supplied.buffer_len(), b"\x31\x04data".len());
             key
@@ -301,12 +299,13 @@ fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
         .operate(&layer, |view| {
             let list_pat![queues, publisher] =
                 view.into_fields::<List![NativeQueues, PublisherComponent]>();
+            let queues = queues.test_queues_mut();
             DatagramQueues::<Cause, QueueTypes>::layer_ended::<_, _>(
-                &mut queues.0,
+                queues,
                 publisher.publisher_mut(),
                 LayerEnd::ConnectionClosed(CloseReason::IdleTimeout),
             );
-            let remains = DatagramQueues::<Cause, QueueTypes>::remains(&mut queues.0);
+            let remains = DatagramQueues::<Cause, QueueTypes>::remains(queues);
             assert_eq!(
                 remains.ticket_settlement(key),
                 Some(DatagramSettlement::Acknowledged)
@@ -401,11 +400,11 @@ fn an_ack_declares_the_earlier_datagram_lost_and_settles_its_ticket() {
         .unwrap();
     driver
         .operate(&layer, |view| {
-            let queues = ViewField::<NativeQueues>::into_field(view);
+            let queues = ViewField::<NativeQueues>::into_field(view).test_queues_mut();
             // This is the fixture's last look at the tickets. Taking their
             // progress table does not settle them, so an in-flight ticket
             // still reads Sent if the loss feedback was omitted.
-            let tickets = DatagramQueues::<Cause, QueueTypes>::remains(&mut queues.0);
+            let tickets = DatagramQueues::<Cause, QueueTypes>::remains(queues);
             assert_eq!(tickets.ticket_state(lost_key), Some(DatagramState::Lost));
             assert_eq!(
                 tickets.ticket_state(acknowledged_key),

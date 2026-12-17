@@ -46,7 +46,7 @@ type SharedClient = Rc<RefCell<ConnectionDriver<ClientDriver>>>;
 
 pub(super) struct Server {
     pub(super) connection: SharedServer,
-    pub(super) handle: ConnectionHandle<ServerChoices, Parts, SharedServer>,
+    pub(super) handle: ConnectionHandle<SharedServer>,
     pub(super) driver: SharedConnectionDriver<SharedServer>,
     pub(super) outer: Outer,
     pub(super) link: TestLinkId,
@@ -112,7 +112,7 @@ impl Server {
         }
     }
 
-    pub(super) fn poll(&mut self) -> Poll<()> {
+    pub(super) fn poll(&mut self) -> Poll<sakuya_stream_v1::connection::CloseReason<ServerCause>> {
         self.outer.poll(&mut self.driver)
     }
 
@@ -183,7 +183,7 @@ pub(super) fn link_path(link: &TestLinkId) -> KeyAddress<ServerRoot, ServerLink>
 }
 
 pub(super) struct Client {
-    pub(super) handle: ConnectionHandle<ClientChoices, Parts, SharedClient>,
+    pub(super) handle: ConnectionHandle<SharedClient>,
     pub(super) driver: SharedConnectionDriver<SharedClient>,
     pub(super) link: TestLinkId,
     pub(super) routing: Routing,

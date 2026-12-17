@@ -82,9 +82,9 @@ use sakuya_wire_datagram::{DatagramFrame, MaxDatagramFrameSize};
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
 use super::{
-    DatagramChoices, DatagramDropped, DatagramEvent, DatagramEventSink, DatagramLayerRemains,
-    DatagramOverflow, DatagramQueueBounds, DatagramQueues, DatagramQueuesFacts,
-    DatagramQueuesFamilyOf, DatagramQueuesOf, DatagramSide, Part, ReceiveStep,
+    DATAGRAM_AUTH, DatagramChoices, DatagramDropped, DatagramEvent, DatagramEventSink,
+    DatagramLayerRemains, DatagramOverflow, DatagramQueueBounds, DatagramQueues,
+    DatagramQueuesFacts, DatagramQueuesFamilyOf, DatagramQueuesOf, DatagramSide, Part, ReceiveStep,
     application::{
         DatagramFrameLimits, DatagramSend, DatagramWriter, DetachedDatagrams, SendDatagramError,
     },
@@ -101,11 +101,11 @@ use super::{
 };
 use nitori_driver::{
     driver::Lend,
-    need::Ref,
-    nitori_hetero::{List, list_pat},
+    need::Mut,
+    nitori_hetero::{List, list, list_pat},
 };
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
+    connection_driver::ConnectionComposition,
     error::ConnectionErrorsOf,
     feedback::InjectSummary,
     kind,
@@ -770,16 +770,17 @@ where
     }
 
     /// Published through the intake.
-    fn send_held<Ij, Kp>(
+    fn send_held<Ij, Kp, Pub>(
         &mut self,
-        _: &mut StrategyPublisherOf<I>,
+        _: &mut Pub,
         payload: Bytes,
         parameters: &Urgency,
         destination: &StrategyDestinationOf<I>,
     ) -> Result<DatagramKey, SendDatagramError<Lc>>
     where
         StrategyPublisherOf<I>:
-            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
+            PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
+        Pub: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
     {
         self.shared
             .send_held(payload, *parameters, destination.clone())
@@ -802,13 +803,11 @@ where
 
     /// The intake's ticket tells whether it waits as too large; the
     /// publisher is not asked.
-    fn ticket_state<Kp>(
-        &self,
-        _: &StrategyPublisherOf<I>,
-        held: &DatagramTicketCredential,
-    ) -> DatagramState
+    fn ticket_state<Kp, Pub>(&self, _: &Pub, held: &DatagramTicketCredential) -> DatagramState
     where
-        StrategyPublisherOf<I>: PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>
+        StrategyPublisherOf<I>:
+            PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
+        Pub: PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>
             + IntentTicketChanges<Kp>,
     {
         let gone = || DatagramState::Withdrawn(held_datagram_gone(held.key()));
@@ -836,14 +835,15 @@ where
         }
     }
 
-    fn withdraw_held<Ij, Kp>(
+    fn withdraw_held<Ij, Kp, Pub>(
         &mut self,
-        _: &mut StrategyPublisherOf<I>,
+        _: &mut Pub,
         held: &DatagramTicketCredential,
     ) -> WithdrawReport
     where
         StrategyPublisherOf<I>:
-            StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
+            PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
+        Pub: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
     {
         match self.shared.held_ticket(held.key(), true) {
             Some(cell) => cell.withdraw_for_holder(),
@@ -931,62 +931,86 @@ impl<Lc, K, S: DatagramSide, H, E, D> LockedDatagramQueuesHandle<Lc, K, S, H, E,
 /// the established layer when it is taken: the queues, whose handle has
 /// their shared state.
 #[doc(hidden)]
-pub type DetachedQueuesNeeds<T, L> = List![Ref<DriverDatagramQueuesOf<T, L>>];
+pub type DetachedQueuesNeeds<T, L> = List![Mut<DriverDatagramQueuesOf<T, L>>];
+
+type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
+type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
 
 /// The capability of the locked queues with an independent share of the
 /// send queue: the writer lends the layer once, when it is taken, and holds
 /// the queues' shared state, where the handle of the intake they publish
 /// through is, from then on, apart from the connection; one taken once the
-/// layer ended reports the end. `Q` is the composition of the connection,
-/// and `I` as for [`Datagrams`](super::application::Datagrams).
-impl<T, L, S, A, Q, Ix, K, D, H, E> DetachedDatagrams<(Ix, In<0>)>
-    for EstablishedLayerHandle<T, L, S, A>
+/// layer ended reports the end.
+/// `I` is as for [`Datagrams`](super::application::Datagrams).
+impl<S, Ix, K, D, H, E> DetachedDatagrams<(Ix, In<0>)> for EstablishedLayerHandle<S>
 where
-    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    L: LogicalPathKeys
-        + PartStarts<T, L>
+    S: SharedConnection<Composition: DatagramAccess>,
+    <S::Composition as ConnectionComposition>::Driver: Lend<
+            kind::Established<ChoicesOf<S>, ProtocolOf<S>>,
+            DetachedQueuesNeeds<ChoicesOf<S>, ProtocolOf<S>>,
+        >,
+    ChoicesOf<S>: Choices<Side: DatagramSide, Host: DatagramChoices>,
+    ProtocolOf<S>: LogicalPathKeys
+        + PartStarts<ChoicesOf<S>, ProtocolOf<S>>
         + ConnectionErrorsOf
         + StreamSetPositions
         + PartPosition<Part, Index = Ix>
         + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: DatagramAccess<T, L> + Lend<kind::Established<T, L>, DetachedQueuesNeeds<T, L>>,
     Ix: 'static,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, L>: 'static,
-    PublisherOf<T, L>: 'static,
-    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
+        >,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
+    DatagramQueuesFamilyOf<ChoicesOf<S>>:
+        ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
     K: IntentTicketWithdraw + IntentTicketState,
     D: DatagramSide,
     E: SharedEvents,
-    DatagramQueuesOf<T, L>: DatagramQueues<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
+    DatagramQueuesOf<ChoicesOf<S>, ProtocolOf<S>>: DatagramQueues<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
             Handle = LockedDatagramQueuesHandle<
-                CloseCauseOf<T, L>,
+                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
                 K,
                 D,
                 H,
                 E,
-                SendDestinationOf<T, L>,
+                SendDestinationOf<ChoicesOf<S>, ProtocolOf<S>>,
             >,
         > + 'static,
-    SendDestinationOf<T, L>: SendDestination<Current = SendDestinationOf<T, L>> + Clone,
-    H: SendIntentHandle<DatagramIntent<Urgency>, SendDestinationOf<T, L>, Outcome = K>,
+    SendDestinationOf<ChoicesOf<S>, ProtocolOf<S>>:
+        SendDestination<Current = SendDestinationOf<ChoicesOf<S>, ProtocolOf<S>>> + Clone,
+    H: SendIntentHandle<
+            DatagramIntent<Urgency>,
+            SendDestinationOf<ChoicesOf<S>, ProtocolOf<S>>,
+            Outcome = K,
+        >,
 {
-    type SendShare =
-        LockedDatagramSendShare<CloseCauseOf<T, L>, K, D, H, E, SendDestinationOf<T, L>>;
+    type SendShare = LockedDatagramSendShare<
+        CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+        K,
+        D,
+        H,
+        E,
+        SendDestinationOf<ChoicesOf<S>, ProtocolOf<S>>,
+    >;
 
     fn datagram_writer_detached(&self) -> DatagramWriter<Self::SendShare, NoSendOptions> {
-        let queue =
-            self.reach()
-                .lend_layer::<DetachedQueuesNeeds<T, L>, (), _>(|loan| match loan {
+        let queue = self
+            .reach()
+            .lend_layer_with::<DetachedQueuesNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(
+                list![DATAGRAM_AUTH],
+                (),
+                |loan| match loan {
                     LayerLoan::Live(list_pat![queues]) => {
-                        SendQueueReach::Queues(queues.0.handle().shared)
+                        SendQueueReach::Queues(queues.queues().handle().shared)
                     }
                     LayerLoan::Ended(ended) => SendQueueReach::Ended(ended.end),
-                });
+                },
+            );
         DatagramWriter::new(LockedDatagramSendShare { queue })
     }
 }

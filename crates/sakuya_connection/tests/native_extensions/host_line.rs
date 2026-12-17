@@ -25,7 +25,7 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::structure::KeyAddress;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionDriver, NativeComposition},
+    connection_driver::{ConnectionComposition, ConnectionDriver},
     kind,
     share::SoleLogicalPath,
     v1::{
@@ -58,8 +58,6 @@ sakuya_connection_defaults::extension_choices!(impl for ServerChoices {});
 type ClientParts = List![v1::Part, datagram::Part, reset::Part];
 type ServerParts = List![v1::Part, reset::Part, datagram::Part];
 
-struct Mine;
-
 fn reset_args() -> reset::ResetStreamAtConnectionArgs {
     reset::ResetStreamAtConnectionArgs {
         transport_parameters: list![Some(ResetStreamAt)],
@@ -71,16 +69,17 @@ mod client {
     use super::*;
 
     type Choices = ClientChoices;
+    pub(super) struct Client;
     sakuya_connection::composition!(
-        impl for Mine: client Choices, [v1::Part, datagram::Part, reset::Part]
+        impl for Client: client Choices, [v1::Part, datagram::Part, reset::Part]
     );
-    pub(super) type Q = <Mine as NativeComposition<Choices, ClientParts>>::Composition;
+    pub(super) type Q = Client;
 
     pub(super) fn new_driver(
         args: v1::ConnectionArgs<Choices, ClientParts>,
         link: &TestLinkId,
     ) -> ConnectionDriver<Q> {
-        let mut driver = <Mine as NativeComposition<Choices, ClientParts>>::connection(
+        let mut driver = <Client as ConnectionComposition>::connection(
             TestClock,
             list![
                 args,
@@ -105,16 +104,17 @@ mod client {
 mod server {
     use super::*;
 
+    pub(super) struct Server;
     sakuya_connection::composition!(
-        impl for Mine: server super::ServerChoices, [v1::Part, reset::Part, datagram::Part]
+        impl for Server: server super::ServerChoices, [v1::Part, reset::Part, datagram::Part]
     );
-    pub(super) type Q = <Mine as NativeComposition<ServerChoices, ServerParts>>::Composition;
+    pub(super) type Q = Server;
 
     pub(super) fn new_driver(
         args: v1::ConnectionArgs<ServerChoices, ServerParts>,
         link: &TestLinkId,
     ) -> ConnectionDriver<Q> {
-        let mut driver = <Mine as NativeComposition<ServerChoices, ServerParts>>::connection(
+        let mut driver = <Server as ConnectionComposition>::connection(
             TestClock,
             list![
                 args,

@@ -151,6 +151,10 @@ pub enum StreamIntent<P> {
     },
 }
 
+impl<P: 'static> nitori_driver::driver::ExternalAuthority for StreamIntent<P> {
+    type Authority = crate::SakuyaAuth;
+}
+
 /// What a frame source of the streams finds an intent by
 /// (`StreamIntentKey`): the frame, and the stream or the directionality it
 /// is about.

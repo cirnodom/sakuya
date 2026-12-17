@@ -38,17 +38,20 @@ type ClientChoices =
     ClientConnectionChoices<Udp, Host, ClientStarts, ClientTokens, ContinueOnRetry>;
 type Parts = List![v1::Part, mp::Part];
 type EndpointParts = List![v1::Part, PassThroughPart<mp::Part>];
+struct ServerComposition;
+struct ClientComposition;
 type Server = AcceptingServer<
-    Host,
+    ServerComposition,
     EndpointParts,
     ServerStarts,
     AeadAddressTokens<AwsLcBackend>,
     LoadStatelessRetryPolicy,
 >;
-type Client = ConnectingClient<Host, EndpointParts, ClientStarts, ClientTokens, ContinueOnRetry>;
+type Client =
+    ConnectingClient<ClientComposition, EndpointParts, ClientStarts, ClientTokens, ContinueOnRetry>;
 
-sakuya_connection::composition!(impl Send for Host: server ServerChoices, [v1::Part, mp::Part]);
-sakuya_connection::composition!(impl Send for Host: client ClientChoices, [v1::Part, mp::Part]);
+sakuya_connection::composition!(impl Send for ServerComposition: server ServerChoices, [v1::Part, mp::Part]);
+sakuya_connection::composition!(impl Send for ClientComposition: client ClientChoices, [v1::Part, mp::Part]);
 
 fn paths() -> MultipathConnectionArgs {
     MultipathConnectionArgs {
@@ -252,18 +255,34 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
             ),
         )
         .unwrap();
-        let (server, server_reflow) =
-            Endpoint::<Udp, Server, NoClient>::new(endpoint_config(server_config, ())).unwrap();
+        let labels = Arc::new(RecordedLabels::default());
+        let server_client_config = ClientConfig::new(
+            ClientStarts::new(&labels),
+            ClientCryptoReceiveCapacities {
+                initial: 16 * 1024 + 4,
+                handshake: 64 * 1024 + 4,
+                one_rtt: 16 * 1024 + 4,
+            },
+            thresholds(),
+            list![v1_config_flowing!(ClientChoices, 16 << 20), paths()],
+            ClientTokens::new(),
+            ContinueOnRetry,
+        )
+        .unwrap();
+        let (server, server_reflow) = Endpoint::<Udp, Server, Client>::new(endpoint_config(
+            server_config,
+            server_client_config,
+        ))
+        .unwrap();
         let server_reflow = tokio::task::spawn_local(server_reflow);
         let socket = bind();
         let address = socket.local_address();
-        let (_binding, server_driver) = server
+        let (server_binding, server_driver) = server
             .add_accepting_binding(socket, BindingDeclarations::default())
             .unwrap();
         let server_driver = tokio::task::spawn_local(server_driver);
         let mut incoming = server.incoming();
 
-        let labels = Arc::new(RecordedLabels::default());
         let client_config = ClientConfig::new(
             ClientStarts::new(&labels),
             ClientCryptoReceiveCapacities {
@@ -351,13 +370,21 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
             type Connector = ConnectionSocketLinkConnector<EndpointSocketLinkConnector<Udp>>;
             type LinksOnServer = Under<DatagramAcceptance, Ref<LinkClone<LinkOf<Udp>>>>;
             let root = KeyAddress::<Root, Root>::here();
-            let original = server_state
+            let original_id = server_state
                 .borrow_mut()
                 .lend::<Root, LinksOnServer, _>(&root, |links| {
-                    links.iter().next().unwrap().1.0.clone()
+                    links.iter().next().unwrap().1.id().clone()
                 })
                 .unwrap()
                 .unwrap();
+            let original = server_binding
+                .connect_on(
+                    &original_id,
+                    ServerTarget::from_host_name("example.com").unwrap(),
+                )
+                .unwrap()
+                .link()
+                .clone();
             let peer = bind();
             let connect = |beside: &LinkOf<Udp>| {
                 server_state

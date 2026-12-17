@@ -175,9 +175,9 @@ fn the_client_closes_when_the_peer_accepts_early_data_with_a_lower_datagram_limi
 struct SharedPairClient(Rc<RefCell<Pair>>);
 
 impl SharedConnection for SharedPairClient {
-    type Driver = ConnectionDriver<client::Q>;
+    type Composition = client::Q;
 
-    fn with<R>(&self, op: impl FnOnce(&mut Self::Driver) -> R) -> R {
+    fn with<R>(&self, op: impl FnOnce(&mut ConnectionDriver<client::Q>) -> R) -> R {
         op(&mut self.0.borrow_mut().client)
     }
 }
@@ -186,9 +186,9 @@ impl SharedConnection for SharedPairClient {
 struct SharedPairServer(Rc<RefCell<Pair>>);
 
 impl SharedConnection for SharedPairServer {
-    type Driver = ConnectionDriver<server::Q>;
+    type Composition = server::Q;
 
-    fn with<R>(&self, op: impl FnOnce(&mut Self::Driver) -> R) -> R {
+    fn with<R>(&self, op: impl FnOnce(&mut ConnectionDriver<server::Q>) -> R) -> R {
         op(&mut self.0.borrow_mut().server)
     }
 }
@@ -196,10 +196,8 @@ impl SharedConnection for SharedPairServer {
 #[test]
 fn shared_zero_rtt_reader_clones_agree_after_the_layer_ends() {
     let pair = Rc::new(RefCell::new(resume(|_| ())));
-    let client_handle =
-        ConnectionHandle::<ClientChoices, Protocol, _>::new(SharedPairClient(Rc::clone(&pair)));
-    let server_handle =
-        ConnectionHandle::<ServerChoices, Protocol, _>::new(SharedPairServer(Rc::clone(&pair)));
+    let client_handle = ConnectionHandle::new(SharedPairClient(Rc::clone(&pair)));
+    let server_handle = ConnectionHandle::new(SharedPairServer(Rc::clone(&pair)));
 
     let Poll::Ready(Ok(Some(client_early))) = fixtures::poll_now(client_handle.early()) else {
         panic!("the client resumed with an early layer");

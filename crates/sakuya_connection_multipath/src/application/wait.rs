@@ -8,11 +8,14 @@ use core::{
     task::{Poll, Waker},
 };
 
+use nitori_driver::nitori_hetero::list;
+
 use super::{
-    Choices, ConnectionDriver, ConnectionErrorsOf, ConnectionHandle, ConnectionLoan,
-    LogicalPathKeys, MultipathChoices, PartStarts, PathAccess, PathAdmissions, PathId,
-    PathWaitNeeds, SharedConnection, list_pat,
+    Choices, ConnectionErrorsOf, ConnectionHandle, ConnectionLoan, LogicalPathKeys, MULTIPATH_AUTH,
+    MultipathChoices, PartStarts, PathAccess, PathAdmissions, PathId, PathWaitNeeds,
+    SharedConnection, list_pat,
 };
+use sakuya_connection::connection_driver::ConnectionComposition;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct WaitSlot(usize);
@@ -91,24 +94,28 @@ impl<F: Fn(WaitSlot)> Drop for Registration<F> {
 
 /// Borrow the connection on cancellation only if the future registered.
 /// A path ID never names another path once its record goes away.
-pub(super) async fn wait_for<T, L, S, Q, R>(
-    handle: &ConnectionHandle<T, L, S>,
+pub(super) async fn wait_for<S, R>(
+    handle: &ConnectionHandle<S>,
     path: Option<PathId>,
     mut poll: impl FnMut(Waiter<'_>) -> Poll<R>,
 ) -> R
 where
-    T: Choices<Host: MultipathChoices>,
-    L: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
-        + PartStarts<T, L>
-        + ConnectionErrorsOf
+    S: SharedConnection<Composition: PathAccess>,
+    <S::Composition as ConnectionComposition>::Choices: Choices<Host: MultipathChoices>,
+    <S::Composition as ConnectionComposition>::Protocol: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
+        + PartStarts<
+            <S::Composition as ConnectionComposition>::Choices,
+            <S::Composition as ConnectionComposition>::Protocol,
+        > + ConnectionErrorsOf
         + 'static,
-    S: SharedConnection<Driver = ConnectionDriver<Q>>,
-    Q: PathAccess<T, L>,
 {
     let mut registration = Registration {
         slot: None,
         cancel: |slot| {
-            handle.lend_connection::<PathWaitNeeds<T, L>, (), _>(|loan| {
+            handle.lend_connection_with::<PathWaitNeeds<
+                <S::Composition as ConnectionComposition>::Choices,
+                <S::Composition as ConnectionComposition>::Protocol,
+            >, (), _>(list![MULTIPATH_AUTH, ()], (), |loan| {
                 if let ConnectionLoan::Live(list_pat![states, _]) = loan {
                     states.cancel_wait(path, slot);
                 }

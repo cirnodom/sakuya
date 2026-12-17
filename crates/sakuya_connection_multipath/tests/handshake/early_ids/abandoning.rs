@@ -9,8 +9,7 @@ use sakuya_connection_multipath::application::{
 };
 use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
 
-type Handle =
-    ConnectionHandle<ClientChoices, Parts, Rc<RefCell<ConnectionDriver<client::ClientDriver>>>>;
+type Handle = ConnectionHandle<Rc<RefCell<ConnectionDriver<client::ClientDriver>>>>;
 
 // Path one, opened over the extra link, and its link path built.
 fn opened(links: &TwoLinks) -> PathHandle<Handle> {
@@ -151,7 +150,7 @@ fn a_server_abandons_a_path_through_its_handle() {
         multipath_args(Some(ADDITIONAL_PATH)),
     );
     let server = Rc::new(RefCell::new(server));
-    let handle = ConnectionHandle::<ServerChoices, Parts, _>::new(Rc::clone(&server));
+    let handle = ConnectionHandle::new(Rc::clone(&server));
     let task = Task::new();
     let mut stopped = pin!(handle.path_sending_stopped(ADDITIONAL_PATH));
     assert!(

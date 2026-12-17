@@ -14,7 +14,7 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::Driver, id::Numbered};
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{NativeComposition, PartKeeps, RetainPart, Retained},
+    connection_driver::{ConnectionComposition, PartKeeps, RetainPart, Retained},
     connection_id::sequence_map::SequenceMapDestinationConnectionIdStrategyConfig,
     dispatch::FrameFieldsErrorPart,
     error::{ConnectionErrorPart, ConnectionErrorsOf, SecondConnectionErrorIndex},
@@ -492,14 +492,15 @@ define_empty_extension!(ext3, Ext3DriverPart, __ext3_part_entry);
 define_empty_extension!(ext4, Ext4DriverPart, __ext4_part_entry);
 define_empty_extension!(ext5, Ext5DriverPart, __ext5_part_entry);
 
-pub struct SixExtHost;
+pub struct SixExtServer;
+pub struct SixExtClient;
 
 sakuya_connection::composition!(
-    impl Send for SixExtHost: server SendServerChoices,
+    impl Send for SixExtServer: server SendServerChoices,
     [vn::Part<OnlyV1>, ext0::Part, ext1::Part, ext2::Part, ext3::Part, ext4::Part, ext5::Part]
 );
 sakuya_connection::composition!(
-    impl Send for SixExtHost: client SendClientChoices,
+    impl Send for SixExtClient: client SendClientChoices,
     [vn::Part<OnlyV1>, ext0::Part, ext1::Part, ext2::Part, ext3::Part, ext4::Part, ext5::Part]
 );
 
@@ -548,7 +549,7 @@ fn part_only_v1_with_six_tail_extensions_compiles_and_resolves_second_error_slot
             .unwrap(),
         first_local(&[0x5e, 0x5e, 0x5e, 0x5e, 0x01, 0x02, 0x03, 0x04], 0x5e),
     );
-    let _server = <SixExtHost as NativeComposition<SendServerChoices, Parts>>::connection(
+    let _server = <SixExtServer as ConnectionComposition>::connection(
         TestClock,
         nitori_hetero::list![
             VnConnectionArgs::server(server_base, V1, OnlyV1ServerArgs),
@@ -575,7 +576,7 @@ fn part_only_v1_with_six_tail_extensions_compiles_and_resolves_second_error_slot
         .unwrap(),
         first_local(&[0xc1, 0xc1, 0xc1, 0xc1, 0x01, 0x02, 0x03, 0x04], 0xc1),
     );
-    let _client = <SixExtHost as NativeComposition<SendClientChoices, Parts>>::connection(
+    let _client = <SixExtClient as ConnectionComposition>::connection(
         TestClock,
         nitori_hetero::list![
             VnConnectionArgs::client(client_base, OnlyV1ClientArgs::default()),
