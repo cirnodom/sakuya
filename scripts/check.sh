@@ -3,7 +3,8 @@
 #
 # Every item prints "== <name>", runs, and prints "ok" or "FAILED (exit N)".
 # A failed item does not stop the others; the failed items are listed at the
-# end and make the script exit 1. Output of the commands is not captured.
+# end and make the script exit 1. Only the parallel workspace
+# Clippy output is buffered, so the two reports stay separate.
 #
 # Items:
 #   1. rustfmt                  cargo fmt --all --check
@@ -50,15 +51,146 @@ readme_layout() {
   cargo metadata --locked --no-deps --format-version 1 | python3 -I scripts/check_readme_layout.py
 }
 
+# Test this before even rustfmt or metadata can populate the target directory.
+cold_target=
+# Bash 5 provides wait -f, which waits for termination even with job control.
+if [[ ${BASH_VERSINFO[0]} -ge 5 && ${CARGO_INCREMENTAL-} == 0 && -n ${CARGO_TARGET_DIR-} &&
+      ${CARGO_BUILD_JOBS-} =~ ^[1-9][0-9]*$ ]]; then
+  cold_target=$(python3 -I -c '
+import os
+from pathlib import Path
+path = Path(os.environ["CARGO_TARGET_DIR"])
+try:
+    target = path.resolve()
+    if (5 <= int(os.environ["CARGO_BUILD_JOBS"]) <= 2**31 - 1
+            and "\n" not in str(target) and not path.is_symlink()
+            and (not target.exists() or not any(target.iterdir()))):
+        print(target)
+except (OSError, RuntimeError, ValueError):
+    pass
+')
+fi
+
+# A separate build-dir can make two target directories share artifacts.
+isolated_target() (
+  set -o pipefail
+  cargo metadata --locked --no-deps --format-version 1 | python3 -I -c '
+import json, os, sys
+from pathlib import Path
+metadata = json.load(sys.stdin)
+target = Path(os.environ["CARGO_TARGET_DIR"]).resolve()
+sys.exit(not all(metadata.get(key) and Path(metadata[key]).resolve() == target
+                 for key in ("target_directory", "build_directory")))
+'
+)
+
+clippy_packages() {
+  local package status=0
+  for package in "$@"; do
+    echo "-- clippy $package"
+    cargo clippy --locked -p "$package" --all-targets -- -D warnings || status=1
+  done
+  return "$status"
+}
+
+clippy_workspace() {
+  cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+}
+
+# Keep the copy and its log in a private sibling of the caller's target.
+scratch=
+workspace_pid=
+packages_pid=
+
+cleanup_clippy() {
+  # An early exit (including a closed output pipe) must not leave a worker
+  # using the copy. Each worker owns a process group, which may be stopped.
+  trap '' HUP INT TERM PIPE
+  local pid
+  for pid in "$packages_pid" "$workspace_pid"; do
+    if [[ -n $pid ]]; then
+      kill -TERM -- "-$pid" 2>/dev/null || true
+      kill -CONT -- "-$pid" 2>/dev/null || true
+    fi
+  done
+  for pid in "$packages_pid" "$workspace_pid"; do
+    if [[ -n $pid ]]; then
+      wait -f "$pid" 2>/dev/null || true
+    fi
+  done
+  if [[ -n $scratch ]]; then
+    rm -rf -- "$scratch" || failed+=("Clippy temporary directory cleanup")
+    scratch=
+  fi
+  trap - EXIT HUP INT TERM PIPE
+}
+
 clippy_per_package() {
-  local packages package status=0
+  local packages package status=0 seed=false
+  local all=() remaining=()
   packages=$(cargo metadata --locked --no-deps --format-version 1 \
     | python3 -I -c 'import json, sys; print("\n".join(sorted(p["name"] for p in json.load(sys.stdin)["packages"])))') || return 1
   while IFS= read -r package; do
-    echo "-- clippy $package"
-    cargo clippy --locked -p "$package" --all-targets -- -D warnings || status=1
+    all+=("$package")
+    if [[ $package == sakuya_interop ]]; then
+      seed=true
+    else
+      remaining+=("$package")
+    fi
   done <<<"$packages"
-  return $status
+  if [[ -z $cold_target ]] || ! $seed || ! isolated_target; then
+    clippy_packages "${all[@]}"
+    return
+  fi
+
+  # Metadata can leave even the target's parent missing.
+  trap cleanup_clippy EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 141' PIPE
+  trap 'exit 143' TERM
+  if ! mkdir -p -- "$cold_target" ||
+     ! scratch=$(mktemp -d "${cold_target%/*}/.clippy.XXXXXXXX") ||
+     ! CARGO_TARGET_DIR="$scratch/target" isolated_target; then
+    cleanup_clippy
+    clippy_packages "${all[@]}"
+    return
+  fi
+
+  # Only copy a successful, idle build. Never retry the seed on fallback.
+  clippy_packages sakuya_interop || status=1
+  if (( status )) || ! cp -a --reflink=always -- "$cold_target/." "$scratch/target"; then
+    cleanup_clippy
+    clippy_packages "${remaining[@]}" || status=1
+    return "$status"
+  fi
+
+  local full=$((CARGO_BUILD_JOBS / 2)) defaults=$(((CARGO_BUILD_JOBS + 1) / 2))
+  echo "-- parallel Clippy: $defaults jobs per package, $full jobs for the workspace"
+  set -m
+  CARGO_TARGET_DIR="$scratch/target" CARGO_BUILD_JOBS=$full RUST_TEST_THREADS=$full \
+    clippy_workspace >"$scratch/workspace.log" 2>&1 &
+  workspace_pid=$!
+  CARGO_BUILD_JOBS=$defaults RUST_TEST_THREADS=$defaults clippy_packages "${remaining[@]}" &
+  packages_pid=$!
+  wait -f "$packages_pid"
+  status=$?
+  packages_pid=
+  return "$status"
+}
+
+workspace_result() {
+  if [[ -z $workspace_pid ]]; then
+    clippy_workspace
+    return
+  fi
+  wait -f "$workspace_pid"
+  local status=$?
+  workspace_pid=
+  set +m
+  cat "$scratch/workspace.log" || status=1
+  cleanup_clippy
+  return "$status"
 }
 
 documentation() {
@@ -69,7 +201,7 @@ run "rustfmt" cargo fmt --all --check
 run "Git dependency sources" git_sources
 run "README Layout" readme_layout
 run "clippy per package" clippy_per_package
-run "clippy workspace, all features" cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+run "clippy workspace, all features" workspace_result
 run "no_std build: sakuya_var_int" cargo build --locked -p sakuya_var_int --target x86_64-unknown-none
 run "no_std clippy: sakuya_var_int" cargo clippy --locked -p sakuya_var_int --target x86_64-unknown-none --no-default-features -- -D warnings
 run "tests" cargo test --locked --workspace --all-targets
