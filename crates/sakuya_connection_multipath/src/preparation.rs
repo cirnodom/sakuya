@@ -1,23 +1,26 @@
-//! Connection-owned preparation of the logical paths of a negotiated connection.
+//! Open-phase preparation of the logical paths of a negotiated connection.
 
 use core::marker::PhantomData;
 use nitori_driver::{
     component::{ArgsOf, Build, Component, EndCause, Part as DriverPart, PartList},
     id::Numbered,
-    need::{At, Defer, Mut, Pos, Ref, Requests, View},
+    need::{At, Cap, Defer, Members, Mut, Pos, Ref, Requests, SequentialNeeds, Under, View},
     nitori_hetero::{List, list::List0, list_pat},
-    react::{NodeStarted, Reaction, ReactionPoint},
+    react::{Deferred, NodeStarted, Reaction, ReactionPoint},
     request::NodeRequest,
     structure::KeyAddress,
 };
 use sakuya_connection::{
     clock::InstantOf,
+    error::ConnectionErrorsOf,
     kind::{self, ConnectionRequest, LogicalPathAdmissions, PathEntryKey},
     role::{LinkPathRole, LinkPathRoleChanged},
     share::LogicalPathKeys,
-    start::{ConnectionStartOf, FindPartStart, PartStarts, part_start},
+    start::{FindPartStart, OpenStartOf, PartStarts},
     v1::{
-        Choices,
+        Choices, CloseCauseOf,
+        close::CloseReasonRecord,
+        close_request::DatagramAcceptance,
         component_events::HandshakeConfirmed,
         confirmation::HandshakeConfirmation,
         connection_ids::{ConnectionIdFactoryOf, ConnectionIdFactoryStateOf},
@@ -107,7 +110,7 @@ impl<F: PathLimitPolicy> PathTable<F> {
         Ok(())
     }
 
-    fn not_negotiated(value: sakuya_var_int::VarInt) -> ConnectionError {
+    pub(crate) fn not_negotiated(value: sakuya_var_int::VarInt) -> ConnectionError {
         ConnectionError::NotNegotiated {
             frame_type: FrameTypeValue::of(value)
                 .expect("the supplied type belongs to a decoded multipath frame"),
@@ -211,7 +214,7 @@ impl<F: PathLimitPolicy> PathTable<F> {
         else {
             return None;
         };
-        if admissions.preparing() {
+        if admissions.pending_path().is_some() {
             return None;
         }
         let Ok(key) = paths.prepare_next(confirmation, *prepare_through, admissions, |_| {
@@ -221,11 +224,11 @@ impl<F: PathLimitPolicy> PathTable<F> {
     }
 }
 
-/// The multipath part's connection component.
+/// The open node's multipath table.
 pub type PathTableOf<T> = PathTable<PathLimitPolicyOf<T>>;
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, O, L> Build<O, L, kind::Connection<T, P>> for PathTableOf<T>
+impl<T, P, O, L> Build<O, L, kind::Open<T, P>> for PathTableOf<T>
 where
     T: Choices<Host: MultipathChoices>,
     P: LogicalPathKeys + FindPartStart<Part, T, P> + 'static,
@@ -233,14 +236,14 @@ where
     L: PartList<L>,
 {
     fn build<I: Pos>(
-        start: &mut ConnectionStartOf<T, P>,
+        start: &mut OpenStartOf<T, P>,
         own: &Option<PathBudget>,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
     ) -> Self {
-        let policy = part_start::<Part, T, P>(start)
+        let policy = <P as FindPartStart<Part, T, P>>::open_start(start)
             .take()
-            .expect("the connection builds its multipath table once");
+            .expect("the open node builds its multipath table once");
         Self::Negotiating {
             budget: *own,
             policy,
@@ -249,7 +252,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, O, L> Component<O, L, kind::Connection<T, P>> for PathTableOf<T>
+impl<T, P, O, L> Component<O, L, kind::Open<T, P>> for PathTableOf<T>
 where
     T: Choices<Host: MultipathChoices>,
     P: LogicalPathKeys + FindPartStart<Part, T, P> + 'static,
@@ -258,9 +261,15 @@ where
 {
 }
 
-trait PreparationPoint: for<'a> ReactionPoint<Payload<'a> = ()> {}
-impl PreparationPoint for HandshakeConfirmed {}
-impl PreparationPoint for crate::sending::PathLimitSent {}
+trait PreparationPoint: for<'a> ReactionPoint<Payload<'a> = ()> {
+    const CONFIRMS_HANDSHAKE: bool;
+}
+impl PreparationPoint for HandshakeConfirmed {
+    const CONFIRMS_HANDSHAKE: bool = true;
+}
+impl PreparationPoint for crate::sending::PathLimitSent {
+    const CONFIRMS_HANDSHAKE: bool = false;
+}
 
 type PreparationTypes<T, P, E> = fn() -> (T, P, E);
 
@@ -278,23 +287,98 @@ where
     P: LogicalPathKeys<Key = PathId, Admission = PathAdmissions> + PartStarts<T, P> + 'static,
     ConnectionIdFactoryOf<T>: MultipathConnectionIdFactory,
 {
+    type Needs = SequentialNeeds<
+        List![
+            Cap<HandshakeConfirmation>,
+            List![
+                Under<DatagramAcceptance, List![
+                    Mut<PathTableOf<T>>, Mut<LogicalPathAdmissions<P>>, Mut<ConnectionIdFactoryStateOf<T, P>>,
+                ]>,
+                Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
+                Defer<ConfirmedPathPending>,
+            ],
+        ],
+    >;
+    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
+        if E::CONFIRMS_HANDSHAKE {
+            // Defer preparation to ConfirmedPathPending so same-packet limit
+            // updates, abandons, or closes take effect first, and the new
+            // path request is queued after EndHandshake.
+            steps.skip().next(|list_pat![_, _, pending]| {
+                pending.defer();
+            });
+            return;
+        }
+        let (confirmed, next) = steps.next(|confirmation| confirmation);
+        next.next(|list_pat![mut tables, requests, _]| {
+            let Some((_, list_pat![table, permissions, factory])) = tables.iter_mut().next() else {
+                return;
+            };
+            table.refresh(confirmed, factory.factory_mut());
+            if let Some(key) = table.prepare(confirmed, &mut permissions.paths) {
+                requests.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    ConnectionRequest::AddLogicalPath(key),
+                ));
+            }
+        });
+    }
+}
+
+/// Handshake confirmation deferred path preparation for the current item.
+#[derive(nitori_driver::id::Numbered)]
+pub struct ConfirmedPathPending;
+
+impl ReactionPoint for ConfirmedPathPending {
+    type Payload<'a> = ();
+    type Timing = Deferred;
+}
+
+/// Ask the factory as confirmed and prepare the first path in a deferred
+/// reaction, so same-packet limit updates and abandons take effect once
+/// before preparation and construction is queued after `EndHandshake`.
+pub struct QueueConfirmedPath<T, P>(PhantomData<fn() -> (T, P)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P> Reaction<ConfirmedPathPending> for QueueConfirmedPath<T, P>
+where
+    T: Choices<Host: MultipathChoices>,
+    P: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
+        + PartStarts<T, P>
+        + ConnectionErrorsOf
+        + 'static,
+    ConnectionIdFactoryOf<T>: MultipathConnectionIdFactory,
+{
     type Needs = List![
-        Mut<PathTableOf<T>>,
-        Ref<HandshakeConfirmation>,
-        Mut<ConnectionIdFactoryStateOf<T, P>>,
-        Mut<LogicalPathAdmissions<P>>,
+        Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+        Under<
+            DatagramAcceptance,
+            List![
+                Mut<PathTableOf<T>>,
+                Mut<LogicalPathAdmissions<P>>,
+                Mut<ConnectionIdFactoryStateOf<T, P>>,
+            ],
+        >,
         Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
     ];
+
     fn run<I: Pos>(
-        list_pat![table, confirmed, factory, permissions, requests]: View<'_, Self::Needs, I>,
-        _: (),
+        list_pat![close_reason, mut tables, requests]: View<'_, Self::Needs, I>,
+        (): (),
     ) {
-        table.refresh(*confirmed, factory.factory_mut());
-        if let Some(key) = table.prepare(*confirmed, &mut permissions.paths) {
-            requests.push(NodeRequest::new(
-                KeyAddress::here(),
-                ConnectionRequest::AddLogicalPath(key),
-            ));
+        if close_reason.is_written() {
+            return;
+        }
+        if let Some((_, list_pat![table, permissions, factory])) = tables.iter_mut().next() {
+            table.refresh(HandshakeConfirmation::Confirmed, factory.factory_mut());
+            if let Some(key) =
+                table.prepare(HandshakeConfirmation::Confirmed, &mut permissions.paths)
+            {
+                requests.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    ConnectionRequest::AddLogicalPath(key),
+                ));
+            }
         }
     }
 }
@@ -313,13 +397,16 @@ where
     type Needs = List![
         Ref<LinkPathRole<InstantOf<T>>>,
         Ref<PathEntryKey<P>>,
-        Mut<PathTableOf<T>>,
+        Under<DatagramAcceptance, Mut<PathTableOf<T>>>,
     ];
 
-    fn run<I: Pos>(list_pat![role, key, table]: View<'_, Self::Needs, I>, (): ()) {
+    fn run<I: Pos>(list_pat![role, key, mut tables]: View<'_, Self::Needs, I>, (): ()) {
         if key.0 == PathId::ZERO {
             return;
         }
+        let Some((_, table)) = tables.iter_mut().next() else {
+            return;
+        };
         if matches!(role, LinkPathRole::Active) {
             table.note_role(key.0, role);
         } else if let PathTable::Negotiated { paths, .. } = table {
@@ -342,11 +429,13 @@ where
     type Needs = List![
         Ref<LinkPathRole<InstantOf<T>>>,
         Ref<PathEntryKey<P>>,
-        Mut<PathTableOf<T>>,
+        Under<DatagramAcceptance, Mut<PathTableOf<T>>>,
     ];
 
-    fn run<I: Pos>(list_pat![role, key, table]: View<'_, Self::Needs, I>, (): ()) {
-        table.note_role(key.0, role);
+    fn run<I: Pos>(list_pat![role, key, mut tables]: View<'_, Self::Needs, I>, (): ()) {
+        if let Some((_, table)) = tables.iter_mut().next() {
+            table.note_role(key.0, role);
+        }
     }
 }
 
@@ -378,7 +467,7 @@ impl Numbered for PathSlot {
 impl<T, P, O, L> Build<O, L, kind::PathEntry<T, P>> for PathSlot
 where
     T: Choices<Host: MultipathChoices>,
-    P: LogicalPathKeys<Key = PathId> + 'static,
+    P: sakuya_connection::start::PartStarts<T, P> + LogicalPathKeys<Key = PathId> + 'static,
     O: DriverPart<L>,
     L: PartList<L>,
 {
@@ -391,22 +480,22 @@ where
 impl<T, P, O, L> Component<O, L, kind::PathEntry<T, P>> for PathSlot
 where
     T: Choices<Host: MultipathChoices>,
-    P: LogicalPathKeys<Key = PathId> + 'static,
+    P: sakuya_connection::start::PartStarts<T, P> + LogicalPathKeys<Key = PathId> + 'static,
     O: DriverPart<L>,
     L: PartList<L>,
 {
     type Needs = List![
         Ref<PathEntryKey<P>>,
-        Mut<PathTableOf<T>>,
-        At<HandshakeConfirmation, Defer<PathControlPending>>,
+        Under<DatagramAcceptance, Mut<PathTableOf<T>>>,
+        At<DatagramAcceptance, Defer<PathControlPending>>,
     ];
 
     fn end<I: Pos>(
-        list_pat![key, table, pending]: View<'_, Self::Needs, I>,
+        list_pat![key, mut tables, pending]: View<'_, Self::Needs, I>,
         cause: EndCause<'_, ()>,
     ) {
         if let EndCause::Reason(()) = cause
-            && let PathTable::Negotiated { paths, .. } = table
+            && let Some((_, PathTable::Negotiated { paths, .. })) = tables.iter_mut().next()
             && paths.release_slot(key.0)
         {
             pending.defer();
@@ -423,22 +512,27 @@ where
     T: Choices<Host: MultipathChoices>,
     P: LogicalPathKeys<Key = PathId, Admission = PathAdmissions> + PartStarts<T, P> + 'static,
 {
-    type Needs = List![
-        Mut<PathTableOf<T>>,
-        Ref<HandshakeConfirmation>,
-        Mut<LogicalPathAdmissions<P>>,
-        Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
-    ];
-    fn run<I: Pos>(
-        list_pat![table, confirmed, permissions, requests]: View<'_, Self::Needs, I>,
-        _: (),
-    ) {
-        if let Some(key) = table.prepare(*confirmed, &mut permissions.paths) {
-            requests.push(NodeRequest::new(
-                KeyAddress::here(),
-                ConnectionRequest::AddLogicalPath(key),
-            ));
-        }
+    type Needs = SequentialNeeds<
+        List![
+            Cap<HandshakeConfirmation>,
+            List![
+                Under<DatagramAcceptance, List![Mut<PathTableOf<T>>, Mut<LogicalPathAdmissions<P>>]>,
+                Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
+            ],
+        ],
+    >;
+    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
+        let (confirmed, next) = steps.next(|confirmation| confirmation);
+        next.next(|list_pat![mut tables, requests]| {
+            if let Some((_, list_pat![table, permissions])) = tables.iter_mut().next()
+                && let Some(key) = table.prepare(confirmed, &mut permissions.paths)
+            {
+                requests.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    ConnectionRequest::AddLogicalPath(key),
+                ));
+            }
+        });
     }
 }
 

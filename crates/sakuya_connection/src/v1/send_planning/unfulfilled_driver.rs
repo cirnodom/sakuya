@@ -22,8 +22,8 @@ use crate::{
     send_strategy::{SendIntentsOf, SendStrategyTypes},
     v1::{
         Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
+        close_request::DatagramAcceptance,
         component_events::SendIntentsChanged,
-        confirmation::HandshakeConfirmation,
         send::{SendIntents, SendTypes},
         streams::{
             StreamSet, StreamsOf,
@@ -89,10 +89,10 @@ where
     type Needs = SequentialNeeds<
         List![
             List![
-                Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
-                Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+                Under<DatagramAcceptance, Mut<DriverStreamSetOf<T, P>>>,
+                Under<DatagramAcceptance, Mut<SendStrategyPublisher<PublisherOf<T, P>>>>,
             ],
-            At<HandshakeConfirmation, Fire<SendIntentsChanged>>,
+            At<DatagramAcceptance, Fire<SendIntentsChanged>>,
         ],
     >;
 }
@@ -121,7 +121,10 @@ where
         else {
             return;
         };
-        let (changed, notify) = needs.next(|list_pat![mut sets, publisher]| {
+        let (changed, notify) = needs.next(|list_pat![mut sets, mut publishers]| {
+            let Some((_, publisher)) = publishers.iter_mut().next() else {
+                return false;
+            };
             let Some((_, set)) = sets.iter_mut().next() else {
                 return false;
             };

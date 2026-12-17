@@ -103,7 +103,7 @@ native_datagram_composition! {
         ];
         [WriteCrypto] on [kind::Connection<Choices, Protocol>] needs [
             SequentialNeeds<List![
-                Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
+                Under<DatagramAcceptance, Mut<CryptoSender<CryptoSendBufferOf<Choices>>>>,
                 Fire<CryptoOutputChanged>,
             ]>
         ];
@@ -188,7 +188,10 @@ impl FrameSourceCursor<Sources> for Plan<'_> {
 
 fn server(established: bool) -> (Driver<NativeSending>, LinkAddress) {
     let (start, v1) = empty_server_args!(Parts).into_driver_inputs();
-    let mut driver = Driver::<NativeSending>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<NativeSending, _, _>(
         TestClock,
         list![start, ()],
         list![v1, datagram::DatagramConnectionArgs::default(), ()],
@@ -204,6 +207,7 @@ fn server(established: bool) -> (Driver<NativeSending>, LinkAddress) {
         .run_scoped::<Root, EnqueueInitialPath, _>(&root, |needs| {
             start_initial_path::<ServerChoices, Parts, EmptyPos>(
                 needs,
+                initial,
                 SoleLogicalPath,
                 TestLink(link),
             );
@@ -211,8 +215,9 @@ fn server(established: bool) -> (Driver<NativeSending>, LinkAddress) {
         .unwrap()
         .unwrap();
 
+    let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
     driver
-        .operate(&root, |mut view| {
+        .operate(&open, |mut view| {
             let parameters =
                 ViewField::<PeerTransportParameters<TransportParameterSlots<Parts>>>::field_mut(
                     &mut view,
@@ -223,6 +228,11 @@ fn server(established: bool) -> (Driver<NativeSending>, LinkAddress) {
             peer.set(InitialMaxData::new(VarInt::from_u32(1024)));
             peer.set(InitialMaxStreamDataBidiRemote::new(VarInt::from_u32(1024)));
             *parameters = PeerTransportParameters::Known(peer.known);
+        })
+        .unwrap()
+        .unwrap();
+    driver
+        .operate(&root, |view| {
             if established {
                 view.requests.push(NodeRequest::new(
                     root.clone(),
@@ -249,7 +259,7 @@ fn enqueue_datagram<R>(
     payload: &'static [u8],
     inspect_publisher: impl FnOnce(&mut Publisher) -> R,
 ) -> (DatagramKey, R) {
-    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+    let layer = Layer::at();
     driver
         .operate(&layer, |view| {
             let list_pat![queues, publisher] = view.into_fields::<List![NativeQueues, Publisher]>();
@@ -365,7 +375,7 @@ fn datagram_and_stream_writers_take_turns_borrowing_the_publisher() {
     type StreamPosition = <Parts as StreamSetPositions>::Intent;
 
     let (mut driver, active) = server(true);
-    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+    let layer = Layer::at();
     let (first_key, first) = enqueue_datagram(&mut driver, b"data", take_published_intent);
     let (stream_id, stream) = driver
         .operate(&layer, |view| {
@@ -495,8 +505,12 @@ fn crypto_output_change_keeps_a_pending_datagram() {
             .is_pending()
     );
     assert!(batch.is_empty());
+    let sending = KeyAddress::<Root, Root>::child::<
+        sakuya_connection::kind::BeforeDraining<ServerChoices, Parts>,
+        _,
+    >(());
     driver
-        .operate(&root, |view| {
+        .operate(&sending, |view| {
             let publisher = ViewField::<Publisher>::into_field(view);
             assert!(publisher.publisher_mut().take_changes().is_empty());
         })
@@ -506,7 +520,8 @@ fn crypto_output_change_keeps_a_pending_datagram() {
     let wakes_before_crypto = waiting.wakes();
     driver
         .run_scoped::<Root, WriteCrypto, _>(&root, |steps| {
-            let (_, notify) = steps.next(|sender| {
+            let (_, notify) = steps.next(|senders| {
+                let sender = senders.expect("the connection is open");
                 let _ = sender.write(Bytes::from_static(CRYPTO)).unwrap();
             });
             notify.next(|mut firing| firing.fire(()));

@@ -28,11 +28,12 @@ use crate::{
 // The instant the server waits for a usable path until, if it waits.
 fn deadline(peer: &mut Peer) -> Option<Duration> {
     peer.server
-        .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
-            ViewField::<PathAvailabilityOf<ServerChoices, Parts>>::field(&view).deadline()
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<ServerChoices, Parts>::at(),
+            |view| ViewField::<PathAvailabilityOf<ServerChoices, Parts>>::field(&view).deadline(),
+        )
         .unwrap()
-        .expect("the connection root exists")
+        .expect("the connection is open")
 }
 
 // A candidate over a new link, its first challenge sent: the link and the

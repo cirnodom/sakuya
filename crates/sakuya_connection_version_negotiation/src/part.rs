@@ -10,7 +10,7 @@ use nitori_driver::{
     component::{ArgsOf, Build, Component, Part as DriverPart, PartList},
     driver::{Driver, Lend},
     id::Numbered,
-    need::{Pos, Ref, View},
+    need::{Members, Pos, Ref, Under, View},
     nitori_hetero::{
         List, list,
         list::Concat,
@@ -36,15 +36,13 @@ use sakuya_connection::{
     },
     send_strategy::SendIntentPart,
     share::{LogicalPathKeys, SingleLogicalPath},
-    start::{
-        ConnectionStartOf, FindPartStart, IntoDriverInputs, PartStart, PartStarts, part_start,
-    },
+    start::{FindPartStart, IntoDriverInputs, NodeStarts, OpenStartOf, PartStart, PartStarts},
     v1::{
-        self, BaseConnectionStart, Choices, ConnectionArgs, ConnectionStart, DriverConnectionArgs,
-        HasBaseStart,
+        self, BaseConnectionStart, Choices, ConnectionArgs, DriverConnectionArgs, HasBaseStart,
         application_handles::connection::{
             ConnectionHandleRemainsOf, RetainHandleNeeds, retain_handle_records,
         },
+        close_request::DatagramAcceptance,
         common_choices::{ClientSideTypes, CommonSide, ServerSideTypes},
         component_events::CloseReasonWritten,
         error::{ConnectionError as V1ConnectionError, V1ConnectionErrorOf},
@@ -67,8 +65,12 @@ use sakuya_wire_v1::{
     transport_parameters::{TransportParameterSpace, TransportParameterValueErrors},
 };
 use sakuya_wire_version_negotiation::{ReadVersionInformationError, VersionInformation};
+use smallvec::SmallVec;
 
 use crate::{initial_keys::NegotiatedInitialKeys, suite::VersionSuite};
+
+#[cfg(test)]
+mod tests;
 
 mod part_number {
     #[derive(nitori_driver::id::Numbered)]
@@ -445,16 +447,60 @@ where
     }
 }
 
-/// One-time start state for [`Part<VS>`].
-pub struct VnConnectionStart<T: Choices, VS: VersionSuite>
+enum InitialVersions<V> {
+    Client {
+        original: V,
+        targets: SmallVec<[V; 4]>,
+        reacted: bool,
+    },
+    Server {
+        original: V,
+    },
+}
+
+impl<VS: VersionSuite> VnNegotiationArgs<VS> {
+    fn initial_versions(&self) -> InitialVersions<VS::Version> {
+        match self {
+            Self::Client(args) => {
+                let original = VS::original_version(args);
+                InitialVersions::Client {
+                    original,
+                    targets: VS::compatible_targets(original, args),
+                    reacted: VS::reacted_to_vn(args),
+                }
+            }
+            Self::Server { original, .. } => InitialVersions::Server {
+                original: *original,
+            },
+        }
+    }
+}
+
+/// The root's version 1 inputs and the versions needed for Initial keys.
+pub struct VnRootStart<T: Choices, VS: VersionSuite>
 where
     VS::Version: VersionProtection<T::Crypto>,
 {
-    base: ConnectionStart<T, VS::Version>,
+    base: v1::RootStart<T, VS::Version>,
+    initial: InitialVersions<VS::Version>,
+}
+
+/// The open node's version 1 inputs, negotiation policy and handshake cancellation pair.
+pub struct VnOpenStart<T: Choices, VS: VersionSuite> {
+    base: v1::OpenStart<T>,
     pub(crate) negotiation: Option<VnNegotiationArgs<VS>>,
     cancel_handle: Option<AbortHandle>,
     pub(crate) cancel_registration: Option<AbortRegistration>,
 }
+
+/// One-time start state for [`Part<VS>`].
+pub type VnConnectionStart<T, VS> = NodeStarts<
+    VnRootStart<T, VS>,
+    VnOpenStart<T, VS>,
+    v1::InitialPathStart<T, <VS as VersionSuite>::Version>,
+    Option<sakuya_wire_v1::connection_id::ConnectionId>,
+    v1::link::FirstLinkStart,
+>;
 
 impl<T: Choices, P: LogicalPathKeys, VS: VersionSuite>
     IntoDriverInputs<VnConnectionStart<T, VS>, DriverConnectionArgs<T, P>>
@@ -466,11 +512,20 @@ where
         let (base_start, driver_args) = self.base.into_driver_inputs();
         let (cancel_handle, cancel_registration) = AbortHandle::new_pair();
         (
-            VnConnectionStart {
-                base: base_start,
-                negotiation: Some(self.negotiation),
-                cancel_handle: Some(cancel_handle),
-                cancel_registration: Some(cancel_registration),
+            NodeStarts {
+                root: VnRootStart {
+                    base: base_start.root,
+                    initial: self.negotiation.initial_versions(),
+                },
+                open: VnOpenStart {
+                    base: base_start.open,
+                    negotiation: Some(self.negotiation),
+                    cancel_handle: Some(cancel_handle),
+                    cancel_registration: Some(cancel_registration),
+                },
+                initial_path: base_start.initial_path,
+                initial_send_side: base_start.initial_send_side,
+                initial_link: base_start.initial_link,
             },
             driver_args,
         )
@@ -483,6 +538,11 @@ where
 {
     type Input = VnConnectionArgs<T, P, VS>;
     type Start = VnConnectionStart<T, VS>;
+    type RootStart = VnRootStart<T, VS>;
+    type OpenStart = VnOpenStart<T, VS>;
+    type InitialPathStart = v1::InitialPathStart<T, VS::Version>;
+    type InitialSendSideStart = Option<sakuya_wire_v1::connection_id::ConnectionId>;
+    type InitialLinkStart = v1::link::FirstLinkStart;
     type DriverArgs = DriverConnectionArgs<T, P>;
 }
 
@@ -517,33 +577,54 @@ where
     InitialKeysOf<T::Crypto, P>: From<NegotiatedInitialKeys<T::Crypto, VS>>,
     ProtocolOf<P>: Protocol<Version = VnVersionSpec<VS>>,
 {
-    fn base_start_mut(
-        start: &mut VnConnectionStart<T, VS>,
-    ) -> &mut ConnectionStart<T, VS::Version> {
+    fn root_start_mut(start: &mut Self::RootStart) -> &mut v1::RootStart<T, VS::Version> {
         &mut start.base
     }
 
+    fn open_start_mut(start: &mut Self::OpenStart) -> &mut v1::OpenStart<T> {
+        &mut start.base
+    }
+
+    fn initial_path_start_mut(
+        start: &mut Self::InitialPathStart,
+    ) -> &mut v1::InitialPathStart<T, VS::Version> {
+        start
+    }
+
+    fn initial_send_side_start_mut(
+        start: &mut Option<sakuya_wire_v1::connection_id::ConnectionId>,
+    ) -> &mut Option<sakuya_wire_v1::connection_id::ConnectionId> {
+        start
+    }
+
+    fn initial_link_start_mut(
+        start: &mut v1::link::FirstLinkStart,
+    ) -> &mut v1::link::FirstLinkStart {
+        start
+    }
+
     fn build_initial_keys(
-        start: &mut VnConnectionStart<T, VS>,
+        start: &mut VnRootStart<T, VS>,
         own: &DriverConnectionArgs<T, P>,
     ) -> InitialKeysOf<T::Crypto, P> {
         let prederived: Option<InitialKeys<T::Crypto, VS::Version>> =
-            start.base.state.initial_keys.take();
-        match &start.negotiation {
-            Some(VnNegotiationArgs::Client(client_args)) => {
+            start.base.initial_keys.take();
+        match &start.initial {
+            InitialVersions::Client {
+                original,
+                targets,
+                reacted,
+            } => {
                 debug_assert_eq!(<T::Side as CommonSide>::ROLE, Role::Client);
-                let original = VS::original_version(client_args);
-                let targets = VS::compatible_targets(original, client_args);
-                let reacted = VS::reacted_to_vn(client_args);
                 NegotiatedInitialKeys::new_client(
                     &own.state.crypto,
                     &own.common.client_dcid,
-                    original,
-                    &targets,
-                    reacted,
+                    *original,
+                    targets,
+                    *reacted,
                 )
             }
-            Some(VnNegotiationArgs::Server { original, .. }) => {
+            InitialVersions::Server { original } => {
                 debug_assert_eq!(<T::Side as CommonSide>::ROLE, Role::Server);
                 match prederived {
                     Some(keys) => NegotiatedInitialKeys::from_server_initial_keys(*original, keys),
@@ -554,12 +635,11 @@ where
                     ),
                 }
             }
-            None => unreachable!("negotiation arguments are only taken when the handshake starts"),
         }
     }
 }
 
-/// Cancellation handle for the parallel root handshake call, triggered on
+/// Cancellation handle for the version negotiation handshake on the open node, triggered on
 /// [`CloseReasonWritten`].
 #[doc(hidden)]
 pub struct VnHandshakeCancellation(AbortHandle);
@@ -579,7 +659,7 @@ impl<T, P, VS> Numbered for VnCancelDriverPart<T, P, VS> {
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, VS, L> Build<VnCancelDriverPart<T, P, VS>, L, kind::Connection<T, P>>
+impl<T, P, VS, L> Build<VnCancelDriverPart<T, P, VS>, L, kind::Open<T, P>>
     for VnHandshakeCancellation
 where
     T: Choices,
@@ -590,23 +670,23 @@ where
     VnCancelDriverPart<T, P, VS>: DriverPart<L, Args = ()>,
 {
     fn build<I: Pos>(
-        start: &mut ConnectionStartOf<T, P>,
+        start: &mut OpenStartOf<T, P>,
         _: &(),
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        let vn_start = part_start::<Part<VS>, T, P>(start);
+        let vn_start = <P as FindPartStart<Part<VS>, T, P>>::open_start(start);
         Self(
             vn_start
                 .cancel_handle
                 .take()
-                .expect("the root cancellation handle is built once"),
+                .expect("the open node’s cancellation handle is built once"),
         )
     }
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, VS, L> Component<VnCancelDriverPart<T, P, VS>, L, kind::Connection<T, P>>
+impl<T, P, VS, L> Component<VnCancelDriverPart<T, P, VS>, L, kind::Open<T, P>>
     for VnHandshakeCancellation
 where
     T: Choices,
@@ -624,10 +704,12 @@ pub struct CancelVnHandshake;
 
 #[nitori_driver::export_needs(export)]
 impl Reaction<CloseReasonWritten> for CancelVnHandshake {
-    type Needs = List![Ref<VnHandshakeCancellation>];
+    type Needs = List![Under<DatagramAcceptance, Ref<VnHandshakeCancellation>>];
 
-    fn run<I: Pos>(list_pat![cancellation]: View<'_, Self::Needs, I>, _: ()) {
-        cancellation.0.abort();
+    fn run<I: Pos>(list_pat![cancellations]: View<'_, Self::Needs, I>, _: ()) {
+        if let Some((_, cancellation)) = cancellations.iter().next() {
+            cancellation.0.abort();
+        }
     }
 }
 
@@ -642,7 +724,7 @@ nitori_driver::part! {
     {
         type Args = ();
         constructors [
-            kind::Connection<T, P>: [One<VnHandshakeCancellation>],
+            kind::Open<T, P>: [One<VnHandshakeCancellation>],
         ];
         reactions [
             kind::Connection<T, P>: [CloseReasonWritten => CancelVnHandshake],

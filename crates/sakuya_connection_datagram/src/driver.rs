@@ -49,8 +49,8 @@ use sakuya_connection::{
             ConnectionHandleStateOf, LayerId, RetainedHandleStateOf,
         },
         close::CloseReasonRecord,
+        close_request::DatagramAcceptance,
         component_events::{PeerTransportParametersKnown, SendIntentsChanged},
-        confirmation::HandshakeConfirmation,
         events::{ConnectionEventSink, ConnectionEvents, PartEventSum, SharedEvents},
         parameters::PeerTransportParameters,
         send::SendTypes,
@@ -282,14 +282,7 @@ where
         core: &mut StrategyCore<T, P>,
     ) -> Queues<T, P> {
         let events = DatagramEventSink::new::<Ie>(events.events().shared());
-        let mut inactive_strategy;
-        let strategy = match core.strategy_mut() {
-            Some(strategy) => strategy,
-            None => {
-                inactive_strategy = SendStrategyOf::<T, P>::default();
-                &mut inactive_strategy
-            }
-        };
+        let strategy = core.strategy_mut();
         let intake = <DatagramQueuesFamilyOf<T> as ComponentIntake<
             SendTypes<T, P>,
             DatagramIntent<Urgency>,
@@ -445,7 +438,7 @@ where
                 Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
                 Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
             ],
-            At<HandshakeConfirmation, Fire<SendIntentsChanged>>,
+            At<DatagramAcceptance, Fire<SendIntentsChanged>>,
             List![
                 Mut<DriverDatagramQueuesOf<T, P>>,
                 Ref<ConnectionHandleStateOf<T, P>>,
@@ -498,13 +491,17 @@ where
         >,
 {
     type Needs = List![
-        Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
-        Under<HandshakeConfirmation, Mut<DriverDatagramQueuesOf<T, P>>>,
+        Under<DatagramAcceptance, Ref<PeerTransportParameters<TransportParameterSlots<P>>>>,
+        Under<DatagramAcceptance, Mut<DriverDatagramQueuesOf<T, P>>>,
     ];
 
     fn run<I: Pos>(list_pat![parameters, mut queues]: View<'_, Self::Needs, I>, _: ()) {
         type Q<L> = <L as DriverComposition>::Composition;
-        if let Some(slots) = parameters.known() {
+        if let Some(slots) = parameters
+            .iter()
+            .next()
+            .and_then(|(_, parameters)| parameters.known())
+        {
             let peer = Bound::<Q<L>>::peer(slots);
             if let Some((_, queues)) = queues.iter_mut().next() {
                 queues.0.peer_transport_parameters_known(peer);

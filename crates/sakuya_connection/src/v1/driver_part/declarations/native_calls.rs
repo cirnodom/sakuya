@@ -4,7 +4,7 @@
 /// v1. Each entry supplies a driver part, its protocol part, and either
 /// `[empty]` for a part without a writer or `[write Need]` for the part whose
 /// `FrameWriters` contribution borrows that `Need` (for example
-/// `Under<HandshakeConfirmation, Mut<Queues>>` or `Mut<Queues>`). At most 14
+/// `Under<DatagramAcceptance, Mut<Queues>>` or `Mut<Queues>`). At most 14
 /// extensions may declare `[write Need]` (two 7-item segments, bounded by the
 /// underlying `nitori_driver` list tail recursion boundary). Each extension's
 /// 0-RTT check uses its first transport parameter slot.
@@ -19,7 +19,7 @@
 /// `LocalParameterResumers`, and `DriverContents` in the caller's module.
 ///
 /// The watch fixtures supply a `WatchDriver` and a `RunLinkPathSend` scope.
-/// The `manual_paths` server fixtures run the declared root handshake and
+/// The `manual_paths` server fixtures run the handshake on the open node and
 /// use `RunLinkPathSend` and a receive scope to drive their paths explicitly.
 #[doc(hidden)]
 #[macro_export]

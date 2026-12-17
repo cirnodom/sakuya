@@ -25,8 +25,8 @@ use crate::{
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
-        Choices, DriverConnectionArgs, Part, component_events::CongestionChanged,
-        confirmation::HandshakeConfirmation, link::LinkClone,
+        Choices, DriverConnectionArgs, Part, close_request::DatagramAcceptance,
+        component_events::CongestionChanged, link::LinkClone,
     },
 };
 
@@ -94,7 +94,7 @@ type PartState<T, P> = RecoveryCongestion<CongestionPartOf<T, P>>;
 pub type Update<T, P> = ::nitori_driver::nitori_hetero::List![
     Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
     WakerOf<CongestionTimer<InstantOf<T>>>,
-    Ref<Factory<T, P>>,
+    Under<DatagramAcceptance, Ref<Factory<T, P>>>,
     Ref<PartState<T, P>>,
     Clock<<T as ConnectionChoices>::Clock>,
 ];
@@ -138,9 +138,9 @@ where
                 WakerOf<Self>
             ],
             nitori_hetero::List![
-                Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
+                Under<DatagramAcceptance, Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>>,
                 OwnAddress<KeyAddress<kind::Connection<T, P>, kind::Recovery<T, P>>>,
-                Under<HandshakeConfirmation, nitori_hetero::List![
+                Under<DatagramAcceptance, nitori_hetero::List![
                     OwnAddress<KeyAddress<kind::Connection<T, P>, kind::Recovery<T, P>>>,
                     Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
                     Ref<RecoveryRtt<RttOf<T, P>>>,
@@ -160,7 +160,7 @@ where
         use nitori_hetero::list_pat;
         steps.skip().next(
             |list_pat![
-                factory,
+                mut factories,
                 at,
                 mut members,
                 link,
@@ -168,6 +168,9 @@ where
                 clock,
                 congestion_changed
             ]| {
+                let Some((_, factory)) = factories.iter_mut().next() else {
+                    return;
+                };
                 let mut own = None;
                 let mut peers = Vec::new();
                 for (_, list_pat![address, part, rtt, pmtu, timer, waker]) in members.iter_mut() {
@@ -239,12 +242,12 @@ where
     }
 }
 
-fn update<T, P>(
+fn update<T, P, I: Pos>(
     timer: &mut CongestionTimer<InstantOf<T>>,
-    ::nitori_driver::nitori_hetero::list_pat![table, waker, factory, part, _]: View<
+    ::nitori_driver::nitori_hetero::list_pat![table, waker, factories, part, _]: View<
         '_,
         Update<T, P>,
-        nitori_driver::need::EmptyPos,
+        I,
     >,
     peer_max_udp_payload: Option<usize>,
 ) where
@@ -256,7 +259,10 @@ fn update<T, P>(
     timer.set_deadline::<T>(
         table,
         waker,
-        factory.0.next_deadline(&part.0),
+        factories
+            .iter()
+            .next()
+            .and_then(|(_, factory)| factory.0.next_deadline(&part.0)),
         peer_max_udp_payload,
     );
 }
@@ -330,7 +336,7 @@ where
         ::nitori_driver::nitori_hetero::List![
             Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
             WakerOf<CongestionTimer<InstantOf<T>>>,
-            Ref<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
+            Under<DatagramAcceptance, Ref<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>>,
             Ref<RecoveryCongestion<CongestionPartOf<T, P>>>,
             Clock<nitori_driver::call::ClockOf<Q>>,
         ],
@@ -341,6 +347,6 @@ where
         ::nitori_driver::nitori_hetero::list_pat![timer, needs, limits]: View<'_, Self::Needs, I>,
         (): (),
     ) {
-        update::<T, P>(timer, needs, E::peer_limit(limits));
+        update::<T, P, <I::Tail as Pos>::Head>(timer, needs, E::peer_limit(limits));
     }
 }

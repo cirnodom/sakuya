@@ -96,16 +96,19 @@ pub(super) fn assert_drop(level: EncryptionLevel, reason: &str) {
 fn the_connection_receives_crypto_data_as_its_side_does() {
     let (mut server, routing, link) = server();
     server
-        .operate(&KeyAddress::here(), |mut view| {
-            let receiver =
-                ViewField::<CryptoReceiver<CryptoReceiveBufferOf<ServerChoices>>>::field_mut(
-                    &mut view,
-                );
-            assert!(matches!(
-                receiver.receive_frame(CryptoLevel::OneRtt, VarInt::ZERO, b"refused"),
-                Err(CryptoFrameError::Refused)
-            ));
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<ServerChoices, Parts>::at(),
+            |mut view| {
+                let receiver =
+                    ViewField::<CryptoReceiver<CryptoReceiveBufferOf<ServerChoices>>>::field_mut(
+                        &mut view,
+                    );
+                assert!(matches!(
+                    receiver.receive_frame(CryptoLevel::OneRtt, VarInt::ZERO, b"refused"),
+                    Err(CryptoFrameError::Refused)
+                ));
+            },
+        )
         .unwrap()
         .unwrap();
     let keys = PacketKeys::new();
@@ -170,7 +173,11 @@ fn a_packet_needs_a_frame_and_padding_is_one() {
 
     let empty = initial(cid(&CLIENT_CID), 1, &[], 0, &keys.client_initial);
     let datagram = Bytes::from([empty.as_ref(), first.as_ref()].concat());
-    poll_after(&mut server, &outer, &routing, &link, datagram, ms(7));
+    check_idle_at_close(Some(ms(30_005)), || {
+        check_crypto_at_close(b"", || {
+            poll_after(&mut server, &outer, &routing, &link, datagram, ms(7));
+        });
+    });
     local_error(&mut server, |error| {
         matches!(
             error,
@@ -179,8 +186,7 @@ fn a_packet_needs_a_frame_and_padding_is_one() {
             }
         )
     });
-    assert_eq!(idle_deadline(&mut server), Some(ms(30_005)));
-    assert!(crypto_bytes(&mut server).is_empty());
+    assert_open_ended(&mut server);
 }
 
 #[test]
@@ -189,14 +195,18 @@ fn frames_before_one_not_permitted_are_handled_but_the_packet_is_not_recorded() 
     let keys = PacketKeys::new();
     let mut payload = crypto(0, b"hello");
     write_handshake_done_frame(&mut payload, HandshakeDoneFrame);
-    poll_after(
-        &mut server,
-        &Outer::new(),
-        &routing,
-        &link,
-        padded_initial(0, &payload, &keys.client_initial),
-        ms(5),
-    );
+    check_idle_at_close(None, || {
+        check_crypto_at_close(b"hello", || {
+            poll_after(
+                &mut server,
+                &Outer::new(),
+                &routing,
+                &link,
+                padded_initial(0, &payload, &keys.client_initial),
+                ms(5),
+            );
+        });
+    });
     local_error(&mut server, |error| {
         matches!(
             error,
@@ -207,8 +217,7 @@ fn frames_before_one_not_permitted_are_handled_but_the_packet_is_not_recorded() 
             }
         )
     });
-    assert_eq!(crypto_bytes(&mut server), b"hello");
-    assert_eq!(idle_deadline(&mut server), None);
+    assert_open_ended(&mut server);
     let sent = opened_initials(common::take_sent(), &keys.server_initial);
     assert!(
         sent.iter()
@@ -335,7 +344,7 @@ fn a_server_sends_with_the_source_connection_id_of_the_first_initial_packet_that
     let keys = PacketKeys::new();
     let peer = |server: &mut Server| {
         server
-            .operate(&KeyAddress::here(), |view| {
+            .operate(&KeyAddress::<Root, Root>::here(), |view| {
                 ViewField::<PeerHandshakeConnectionId>::field(&view).get()
             })
             .unwrap()
@@ -415,11 +424,16 @@ fn crypto_data_written_is_gathered_and_sent_in_an_initial_packet() {
     let outer = Outer::new();
     let keys = PacketKeys::new();
     server
-        .operate(&KeyAddress::here(), |mut view| {
-            let sender =
-                ViewField::<CryptoSender<CryptoSendBufferOf<ServerChoices>>>::field_mut(&mut view);
-            let _ = sender.write(Bytes::from_static(b"server hello")).unwrap();
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<ServerChoices, Parts>::at(),
+            |mut view| {
+                let sender =
+                    ViewField::<CryptoSender<CryptoSendBufferOf<ServerChoices>>>::field_mut(
+                        &mut view,
+                    );
+                let _ = sender.write(Bytes::from_static(b"server hello")).unwrap();
+            },
+        )
         .unwrap()
         .unwrap();
     advance_to(ms(4));
@@ -448,4 +462,58 @@ fn crypto_data_written_is_gathered_and_sent_in_an_initial_packet() {
         crypto,
         [(VarInt::ZERO, Bytes::from_static(b"server hello"))]
     );
+}
+
+#[test]
+fn after_confirmation_only_long_headers_with_live_keys_need_the_peer_source_id() {
+    use nitori_driver::request::NodeRequest;
+    use sakuya_connection::{
+        kind::ConnectionRequest,
+        v1::keys::{InitialKeySlot, ZeroRttReceiving},
+    };
+
+    let (mut server, routing, link) = server();
+    let outer = Outer::new();
+    let keys = PacketKeys::new();
+    let source = cid(&[0xaa; 8]);
+    assert_ne!(source, cid(&CLIENT_CID));
+    poll_after(
+        &mut server,
+        &outer,
+        &routing,
+        &link,
+        initial(source, 0, PING, MIN_DATAGRAM_SIZE, &keys.client_initial),
+        ms(5),
+    );
+    assert_eq!(received(), [(EncryptionLevel::Initial, 0)]);
+
+    // Model the interval after confirmation but before 0-RTT retirement.
+    let early = zero_rtt(PING, &keys.client_initial);
+    server
+        .operate(&KeyAddress::here(), |mut view| {
+            let initial =
+                ViewField::<InitialKeySlot<InitialKeys<AwsLcBackend>>>::field_mut(&mut view);
+            assert!(initial.0.discard().is_some());
+            let handshake = ViewField::<HandshakeKeys<AwsLcBackend>>::field_mut(&mut view);
+            assert!(handshake.discard().is_some());
+            let early = ViewField::<ZeroRttReceiving<AwsLcBackend, Duration>>::field_mut(&mut view);
+            assert!(early.open(keys.client_initial).is_some());
+            view.requests.push(NodeRequest::new(
+                KeyAddress::here(),
+                ConnectionRequest::EndHandshake,
+            ));
+        })
+        .unwrap()
+        .unwrap();
+    poll_after(&mut server, &outer, &routing, &link, early, ms(6));
+    assert_drop(EncryptionLevel::ZeroRtt, "OtherSourceConnectionId");
+    poll_after(
+        &mut server,
+        &outer,
+        &routing,
+        &link,
+        handshake(1, PING, &keys.client_handshake),
+        ms(7),
+    );
+    assert_drop(EncryptionLevel::Handshake, "NoReceiveKeys");
 }

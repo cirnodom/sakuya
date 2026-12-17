@@ -1,10 +1,22 @@
-use std::cell::Cell;
+use std::{cell::Cell, time::Duration};
 
-use sakuya_connection::v1::{
-    CloseCauseOf,
-    close::CloseReasonRecord,
-    confirmation::HandshakeConfirmation,
-    events::{EventInitiator, StreamStateChange},
+use nitori_driver::{
+    need::{Members, Mut, Pos, Ref, Under, View},
+    nitori_hetero::{List, list_pat},
+    react::Reaction,
+};
+use sakuya_connection::{
+    clock::InstantOf,
+    v1::{
+        Choices as V1Choices, CloseCauseOf, CryptoReceiveBufferOf,
+        close::CloseReasonRecord,
+        close_request::DatagramAcceptance,
+        component_events::CloseReasonWritten,
+        confirmation::HandshakeConfirmation,
+        crypto::CryptoReceiver,
+        events::{EventInitiator, StreamStateChange},
+        idle::IdleTimeout,
+    },
 };
 use sakuya_stream_v1::{connection::CloseReason, receive::ReceiveStreamState};
 use sakuya_wire_v1::{role::Role, stream_id::StreamId};
@@ -22,6 +34,8 @@ enum ConfirmationObservation {
 
 thread_local! {
     static CONFIRMATIONS: Cell<ConfirmationObservation> = const { Cell::new(ConfirmationObservation::Disabled) };
+    static EXPECTED_IDLE: Cell<Option<IdleAtClose>> = const { Cell::new(None) };
+    static EXPECTED_CRYPTO: Cell<Option<&'static [u8]>> = const { Cell::new(None) };
     static IDLE_CLOSES: Cell<Option<usize>> = const { Cell::new(None) };
     static STREAM_AFTER_CLOSE: Cell<Option<StreamId>> = const { Cell::new(None) };
 }
@@ -39,7 +53,7 @@ impl sakuya_v1_test_client::ClientFixture for ObservedClient {
         if matches!(observation, ConfirmationObservation::Disabled) {
             return;
         }
-        assert_eq!(*state, HandshakeConfirmation::Confirmed);
+        assert_eq!(*state, HandshakeConfirmation::NotConfirmed);
         if let ConfirmationObservation::Count(count) = observation {
             CONFIRMATIONS.set(ConfirmationObservation::Count(count + 1));
         }
@@ -104,4 +118,58 @@ pub fn saw_complete_stream(id: StreamId) -> bool {
             trigger: EventInitiator::Remote,
         } if *stream_id == id)
     })
+}
+
+/// Check the CRYPTO bytes delivered before the server reports its close.
+/// After the triggering operation the open node and its input are gone.
+pub fn check_crypto_at_close<R>(expected: &'static [u8], operation: impl FnOnce() -> R) -> R {
+    assert!(EXPECTED_CRYPTO.replace(Some(expected)).is_none());
+    let result = operation();
+    assert!(
+        EXPECTED_CRYPTO.take().is_none(),
+        "expected a close notification"
+    );
+    result
+}
+
+struct IdleAtClose(Option<Duration>);
+
+/// Check the server's idle deadline before closing removes the open node.
+pub fn check_idle_at_close<R>(expected: Option<Duration>, operation: impl FnOnce() -> R) -> R {
+    assert!(EXPECTED_IDLE.replace(Some(IdleAtClose(expected))).is_none());
+    let result = operation();
+    assert!(
+        EXPECTED_IDLE.take().is_none(),
+        "expected a close notification"
+    );
+    result
+}
+
+/// Reads the server's CRYPTO receiver and idle timer before the open node ends.
+pub struct ObserveServerCrypto<T>(std::marker::PhantomData<fn() -> T>);
+
+#[nitori_driver::export_needs]
+impl<T: V1Choices<Clock = crate::common::TestClock>> Reaction<CloseReasonWritten>
+    for ObserveServerCrypto<T>
+{
+    type Needs = List![
+        Under<DatagramAcceptance, Mut<CryptoReceiver<CryptoReceiveBufferOf<T>>>>,
+        Under<DatagramAcceptance, Ref<IdleTimeout<InstantOf<T>>>>,
+    ];
+
+    fn run<I: Pos>(list_pat![mut inputs, timeouts]: View<'_, Self::Needs, I>, _: ()) {
+        if let Some(IdleAtClose(expected)) = EXPECTED_IDLE.take() {
+            let (_, idle) = timeouts.iter().next().expect("the open node still exists");
+            assert_eq!(idle.deadline(Duration::checked_add), expected);
+        }
+        if let Some(expected) = EXPECTED_CRYPTO.take() {
+            let (_, receiver) = inputs
+                .iter_mut()
+                .next()
+                .expect("the open node still exists");
+            let mut bytes = Vec::new();
+            receiver.read_into(&mut bytes);
+            assert_eq!(bytes, expected);
+        }
+    }
 }

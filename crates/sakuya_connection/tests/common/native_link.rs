@@ -19,14 +19,36 @@ pub(crate) fn poll_and_deliver<F: Future + Unpin>(
 macro_rules! handshake_complete {
     ($driver:expr, $root:ty, $choices:ty, $parts:ty, $role:expr) => {{
         let root = KeyAddress::<$root, $root>::here();
-        $driver
+        let driver = &mut $driver;
+        let confirmation = driver
+            .lend::<
+                $root,
+                sakuya_connection::v1::driver_declarations::Cap<
+                    sakuya_connection::v1::confirmation::HandshakeConfirmation,
+                >,
+                _,
+            >(&root, |state| state)
+            .unwrap()
+            .expect("the connection root exists");
+        let has_exporter = driver
+            .operate(
+                &sakuya_connection::kind::Open::<$choices, $parts>::at(),
+                |view| {
+                    nitori_driver::driver::ViewField::<
+                        ConnectionExporter<ExporterOf<$choices>>,
+                    >::into_field(view)
+                        .exporter()
+                        .is_some()
+                },
+            )
+            .unwrap()
+            .unwrap_or(false);
+        driver
             .operate(
                 &root,
                 |view| {
-                    let list_pat![keys, exporter, confirmation, close] = view.into_fields::<List![
+                    let list_pat![keys, close] = view.into_fields::<List![
                         OneRttKeys<AwsLcBackend, std::time::Duration>,
-                        ConnectionExporter<ExporterOf<$choices>>,
-                        HandshakeConfirmation,
                         CloseReasonRecord<v1::CloseCauseOf<$choices, $parts>>,
                     ]>();
                     assert!(
@@ -36,8 +58,8 @@ macro_rules! handshake_complete {
                         close.reason()
                     );
                     matches!(keys, OneRttKeys::Live(_))
-                        && exporter.exporter().is_some()
-                        && *confirmation == HandshakeConfirmation::Confirmed
+                        && has_exporter
+                        && confirmation == HandshakeConfirmation::Confirmed
                 },
             )
             .unwrap()

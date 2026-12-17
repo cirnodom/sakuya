@@ -242,7 +242,9 @@ where
             ConnectionIdIssuer = common::TestConnectionIdIssuer,
             Host: v1::HostChoices<
                 T,
-                ConnectionIdFactory = common::TestConnectionIdFactory,
+                ConnectionIdFactory: sakuya_connection::connection_id::factory::ConnectionIdFactory<
+                    Config = sakuya_connection::connection_id::sequence_map::SequenceMapDestinationConnectionIdStrategyConfig,
+                >,
                 ImmediateClosePolicy = common::TestImmediateClosePolicy,
                 ResumedParametersPolicy = v1::parameters::UseConfiguredParameters,
                 ApplicationError = common::AppClose,

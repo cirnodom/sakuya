@@ -1107,7 +1107,7 @@ pub type StreamsOf<T, L> = <StreamSetFamilyOf<T> as StreamSetFamily>::Set<
     SharedEventsOf<T, L>,
 >;
 
-/// The configuration of the stream set, `C`, kept in the connection node
-/// until the established layer is built.
+/// The configuration kept in the open node to build the stream set,
+/// including its replacement after 0-RTT rejection.
 #[derive(Debug)]
 pub struct StreamSetConfig<C>(pub C);

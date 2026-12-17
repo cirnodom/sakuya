@@ -26,7 +26,7 @@ use crate::{
     start::PartStarts,
     v1::{
         Choices, DriverConnectionArgs, Part,
-        confirmation::HandshakeConfirmation,
+        close_request::DatagramAcceptance,
         idle::IdleTimeout,
         pto::driver::RecoveryThresholds,
         recovery::{RttOf, driver::RecoveryRtt},
@@ -149,8 +149,8 @@ where
     type Needs = ::nitori_driver::nitori_hetero::List![
         Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
         Ref<RecoveryThresholds>,
-        Ref<IdleTimeout<InstantOf<T>>>,
-        Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
+        Under<DatagramAcceptance, Ref<IdleTimeout<InstantOf<T>>>>,
+        Under<DatagramAcceptance, Ref<RecoveryRtt<RttOf<T, P>>>>,
         Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
         WakerOf<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
         Clock<nitori_driver::call::ClockOf<Q>>,
@@ -162,7 +162,9 @@ where
         ]: View<'_, Self::Needs, I>,
         peer_max_ack_delay: Option<Duration>,
     ) {
-        if keys.previous_awaits_deadline() {
+        if keys.previous_awaits_deadline()
+            && let Some((_, idle)) = idle.iter().next()
+        {
             let delay = retirement_delay(
                 rtts.iter().map(|(_, rtt)| rtt.0.estimate()),
                 thresholds.0.granularity(),

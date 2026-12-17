@@ -27,9 +27,9 @@ use crate::{
     protocol::{InitialKeysOf, ProtocolList, VersionOf, VersionRecognizerOf},
     v1::{
         Choices, EventsOf, MakerChoices, OwnZeroRttKeysOf, Part,
+        close_request::DatagramAcceptance,
         common_choices::CommonSide,
         component_events::PathValidationConcluded,
-        confirmation::HandshakeConfirmation,
         connection_ids::PeerHandshakeConnectionId,
         events::{ConnectionEventSink, PacketEvents},
         keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore, OneRttKeysOf},
@@ -217,7 +217,7 @@ where
 /// record taken out is left.
 ///
 /// `peer`, `keys` and `closing` are the state the datagram is judged by:
-/// the connection ID the peer chose for the handshake, the 1-RTT keys, and
+/// the peer's handshake ID state, the 1-RTT keys, and
 /// whether the connection wrote a reason to close or the link path of the
 /// arrival link given is closing or draining, in which case the datagram is
 /// not held.
@@ -318,7 +318,7 @@ where
 {
     #[rustfmt::skip]
     type Needs = Under<
-        HandshakeConfirmation,
+        DatagramAcceptance,
         Mut<LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver, VersionOf<P>>>,
     >;
 

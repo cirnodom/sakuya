@@ -6,8 +6,8 @@ use sakuya_connection::{
     composition::__private::nitori_driver::driver::ViewField,
     kind::{Connection, LogicalPath},
     v1::{
-        confirmation::HandshakeConfirmation, connection_ids::PathLocalConnectionIdsOf,
-        driver_declarations::KeyAddress,
+        close_request::DatagramAcceptance, confirmation::HandshakeConfirmation,
+        connection_ids::PathLocalConnectionIdsOf, driver_declarations::KeyAddress,
     },
 };
 use sakuya_connection_multipath::{
@@ -63,21 +63,30 @@ macro_rules! assert_registered {
         type Path = LogicalPath<$choices, Parts>;
         let mut driver = $driver.borrow_mut();
         let extra = PathId::new(1);
+        assert_eq!(
+            driver.lend::<Root, sakuya_connection::v1::driver_declarations::Cap<
+                sakuya_connection::v1::confirmation::HandshakeConfirmation,
+            >, _>(&KeyAddress::here(), |state| state),
+            Ok(Some(HandshakeConfirmation::Confirmed))
+        );
         driver
-            .operate(&KeyAddress::<Root, _>::here(), |view| {
-                assert_eq!(
-                    *ViewField::<HandshakeConfirmation>::field(&view),
-                    HandshakeConfirmation::Confirmed
-                );
-                let PathTable::Negotiated { paths, .. } =
-                    ViewField::<PathTableOf<$choices>>::field(&view)
-                else {
-                    panic!("both endpoints offered multipath");
-                };
-                assert_eq!(paths.state(PathId::ZERO), Some(State::Open));
-                assert_eq!(paths.state(extra), Some(State::Prepared));
-                assert_eq!(paths.state(probe::CARRIER), Some(State::Prepared));
-            })
+            .operate(
+                &sakuya_connection::kind::Open::<$choices, Parts>::at(),
+                |view| {
+                    let PathTable::Negotiated { paths, .. } =
+                        ViewField::<PathTableOf<$choices>>::field(&view)
+                    else {
+                        panic!("both endpoints offered multipath");
+                    };
+                    assert_eq!(paths.state(PathId::ZERO), Some(State::Open));
+                    assert_eq!(
+                        [paths.state(extra), paths.state(probe::CARRIER)],
+                        [Some(State::Prepared); 2],
+                        "prepared paths one and two on {}",
+                        stringify!($driver),
+                    );
+                },
+            )
             .unwrap()
             .unwrap();
 
@@ -340,7 +349,7 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
 
             type Root = Connection<ServerChoices, Parts>;
             type Connector = ConnectionSocketLinkConnector<EndpointSocketLinkConnector<Udp>>;
-            type LinksOnServer = Under<HandshakeConfirmation, Ref<LinkClone<LinkOf<Udp>>>>;
+            type LinksOnServer = Under<DatagramAcceptance, Ref<LinkClone<LinkOf<Udp>>>>;
             let root = KeyAddress::<Root, Root>::here();
             let original = server_state
                 .borrow_mut()

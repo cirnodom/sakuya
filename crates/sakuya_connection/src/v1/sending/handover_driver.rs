@@ -9,7 +9,6 @@ use core::{
 use nitori_call::{LentAccess, call};
 use nitori_driver::call::{CallFamily, CallView, Composition, LoanHost, LoanNeeds};
 use sakuya_link::Link;
-use sakuya_wire_v1::connection_id::ConnectionId;
 
 use super::{DatagramBatchOf, send_path::SendPathPhases};
 use crate::{
@@ -33,7 +32,7 @@ pub trait WakePendingHandover {
 pub async fn handover_batch<W, T, P, S>(
     host: &mut impl LentAccess<Family = W>,
     batch: &mut DatagramBatchOf<T, P, S>,
-    sealed_after_retry: Option<ConnectionId>,
+    sealed_after_retry: bool,
 ) where
     W: CallFamily<K = LinkPath<T, P>>,
     <W as CallFamily>::Q: Composition<Priority = ConnectionPriority>,
@@ -100,7 +99,7 @@ macro_rules! __v1_prepare_handover {
         let batch = &mut *$batch;
         // A running send call retains its link path and root until this batch returns.
         let (link, discarded, now) = phases.handover_fields(|steps| {
-            let (retry, steps) = steps.next(|ids| ids.retry_source());
+            let (retry, steps) = steps.next(|journals| journals.was_retried());
             if retry != $retry {
                 drop(batch.take_accepted(usize::MAX));
                 return None;
@@ -155,7 +154,7 @@ macro_rules! __v1_settle_handover {
         let batch = &mut *$batch;
         // The originating call borrows again after the link returns.
         let now = phases.handover_fields(|steps| {
-            let (retry, steps) = steps.next(|ids| ids.retry_source());
+            let (retry, steps) = steps.next(|journals| journals.was_retried());
             let steps = steps.skip().skip();
             if retry != $retry {
                 if $accepted.is_some() {

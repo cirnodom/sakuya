@@ -39,7 +39,7 @@ use sakuya_connection::{
     },
     send_strategy::{SendIntentPart, SendStrategyTypes, ranked::RankedSendStrategy},
     share::{LogicalPathKeys, PathKey},
-    start::{ConnectionStartOf, PartStart, PartStarts},
+    start::{OpenStartOf, PartStart, PartStarts},
     v1::{
         self, BaseConnectionStart, Choices, ConnectionArgs, ConnectionStart, DriverConnectionArgs,
         EventsOf, HasBaseStart, MakerChoices,
@@ -397,6 +397,11 @@ impl<M, K: PacketKind> FrameSourcePart<K> for DummyRoot<M> {
 impl<M, T: Choices, P: LogicalPathKeys> PartStart<T, P> for DummyRoot<M> {
     type Input = ConnectionArgs<T, P>;
     type Start = ConnectionStart<T>;
+    type RootStart = v1::RootStart<T>;
+    type OpenStart = v1::OpenStart<T>;
+    type InitialPathStart = v1::InitialPathStart<T>;
+    type InitialSendSideStart = Option<sakuya_wire_v1::connection_id::ConnectionId>;
+    type InitialLinkStart = v1::link::FirstLinkStart;
     type DriverArgs = DriverConnectionArgs<T, P>;
 }
 
@@ -429,15 +434,35 @@ where
     sakuya_connection::protocol::ProtocolOf<P>:
         sakuya_connection::protocol::Protocol<Version = v1::V1VersionSpec>,
 {
-    fn base_start_mut(start: &mut ConnectionStart<T>) -> &mut ConnectionStart<T> {
+    fn root_start_mut(start: &mut v1::RootStart<T>) -> &mut v1::RootStart<T> {
+        start
+    }
+
+    fn open_start_mut(start: &mut v1::OpenStart<T>) -> &mut v1::OpenStart<T> {
+        start
+    }
+
+    fn initial_path_start_mut(start: &mut v1::InitialPathStart<T>) -> &mut v1::InitialPathStart<T> {
+        start
+    }
+
+    fn initial_send_side_start_mut(
+        start: &mut Option<sakuya_wire_v1::connection_id::ConnectionId>,
+    ) -> &mut Option<sakuya_wire_v1::connection_id::ConnectionId> {
+        start
+    }
+
+    fn initial_link_start_mut(
+        start: &mut v1::link::FirstLinkStart,
+    ) -> &mut v1::link::FirstLinkStart {
         start
     }
 
     fn build_initial_keys(
-        start: &mut ConnectionStart<T>,
+        start: &mut v1::RootStart<T>,
         own: &DriverConnectionArgs<T, P>,
     ) -> InitialKeysOf<T::Crypto, P> {
-        start.state.initial_keys.take().unwrap_or_else(|| {
+        start.initial_keys.take().unwrap_or_else(|| {
             v1::keys::InitialKeys::new_for(
                 V1,
                 &own.state.crypto,
@@ -451,7 +476,7 @@ where
 #[call]
 pub async fn dummy_server_handshake<W, T, P>(host: &mut impl LentAccess<Family = W>)
 where
-    W: CallFamily<K = kind::Connection<T, P>>,
+    W: CallFamily<K = kind::Open<T, P>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P> + ParameterInputs<P> + ResumptionInputs,
     T: Choices,
     <T as V1Choices>::Side: ServerSideTypes
@@ -497,7 +522,7 @@ where
 {
     host.with(|mut driver| {
         let phases = driver.needs();
-        let _dcid: ConnectionId = phases.with_initial_keys_mut(
+        let _dcid: Option<ConnectionId> = phases.with_initial_keys_mut(
             |InitialKeyFields {
                  backend: _,
                  keys,
@@ -569,7 +594,7 @@ where
         + 'static,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
 {
-    pub fn from_start(_start: &mut ConnectionStartOf<T, P>) -> Self {
+    pub fn from_start(_start: &mut OpenStartOf<T, P>) -> Self {
         Self::new()
     }
 }
@@ -577,7 +602,7 @@ where
 #[call]
 pub async fn dummy_client_handshake<W, T, P, Check>(host: &mut impl LentAccess<Family = W>)
 where
-    W: CallFamily<K = kind::Connection<T, P>>,
+    W: CallFamily<K = kind::Open<T, P>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P> + ParameterInputs<P>,
     T: Choices,
     <T as V1Choices>::Side: CommonSide<
@@ -678,7 +703,7 @@ where
         + 'static,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
 {
-    pub fn from_start(_start: &mut ConnectionStartOf<T, P>) -> Self {
+    pub fn from_start(_start: &mut OpenStartOf<T, P>) -> Self {
         Self::new()
     }
 }

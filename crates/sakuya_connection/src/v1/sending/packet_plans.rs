@@ -181,7 +181,7 @@ where
         handshake,
         early,
         one_rtt,
-        journals: &mut journals.0,
+        journals: &mut journals.spaces,
         usage,
     }
 }

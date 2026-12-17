@@ -32,12 +32,12 @@ use crate::{
     kind::{self, ConnectionPriority, ConnectionRequest},
     part::{BaseTransportParameterPosition, DriverPart},
     share::LogicalPathKeys,
-    start::{ConnectionStartOf, PartStarts},
+    start::{OpenStartOf, PartStarts},
     v1::{
         Choices, CloseCauseOf, DriverConnectionArgs, Part,
         close::CloseReasonRecord,
+        close_request::DatagramAcceptance,
         component_events::CloseReasonWritten,
-        confirmation::HandshakeConfirmation,
         keys::timer::longest_pto,
         max_idle_timeout,
         parameters::{LocalTransportParameters, PeerTransportParameters},
@@ -100,19 +100,24 @@ where
     E: Point,
 {
     type Needs = List![
-        Mut<IdleTimeout<InstantOf<T>>>,
-        Ref<LocalTransportParameters<Part>>,
-        Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+        Under<DatagramAcceptance, List![
+            Mut<IdleTimeout<InstantOf<T>>>,
+            Ref<LocalTransportParameters<Part>>,
+            Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+        ]>,
         Ref<RecoveryThresholds>,
         Ref<RecoveryPeerLimits>,
-        Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
-        At<HandshakeConfirmation, Defer<IdleDeadlineChanged>>,
+        Under<DatagramAcceptance, Ref<RecoveryRtt<RttOf<T, P>>>>,
+        At<DatagramAcceptance, Defer<IdleDeadlineChanged>>,
     ];
 
     fn run<I: Pos>(
-        list_pat![idle, local, peer, thresholds, limits, rtts, deadline]: View<'_, Self::Needs, I>,
+        list_pat![mut open, thresholds, limits, rtts, deadline]: View<'_, Self::Needs, I>,
         _: E::Payload<'_>,
     ) {
+        let Some((_, list_pat![idle, local, peer])) = open.iter_mut().next() else {
+            return;
+        };
         let changed = refresh_inputs(
             idle,
             local,
@@ -143,25 +148,28 @@ where
     TransportParameterSlots<P>: Lookup<Option<MaxIdleTimeout>, MaxIdleTimeoutSlot<P>> + 'static,
 {
     type Needs = List![
-        Mut<IdleTimeout<InstantOf<T>>>,
-        Ref<LocalTransportParameters<Part>>,
-        Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+        Under<DatagramAcceptance, List![
+            Mut<IdleTimeout<InstantOf<T>>>,
+            Ref<LocalTransportParameters<Part>>,
+            Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+        ]>,
         Ref<RecoveryThresholds>,
         Ref<RecoveryPeerLimits>,
         OwnAddress<KeyAddress<kind::Connection<T, P>, kind::Recovery<T, P>>>,
-        Under<HandshakeConfirmation, List![
+        Under<DatagramAcceptance, List![
             OwnAddress<KeyAddress<kind::Connection<T, P>, kind::Recovery<T, P>>>,
             Ref<RecoveryRtt<RttOf<T, P>>>,
         ]>,
-        At<HandshakeConfirmation, Defer<IdleDeadlineChanged>>,
+        At<DatagramAcceptance, Defer<IdleDeadlineChanged>>,
     ];
 
     fn run<I: Pos>(
-        list_pat![
-            idle, local, peer, thresholds, limits, ending, rtts, deadline
-        ]: View<'_, Self::Needs, I>,
+        list_pat![mut open, thresholds, limits, ending, rtts, deadline]: View<'_, Self::Needs, I>,
         (): (),
     ) {
+        let Some((_, list_pat![idle, local, peer])) = open.iter_mut().next() else {
+            return;
+        };
         // NodeEnding runs before the ending recovery is removed.
         let remaining = rtts
             .iter()
@@ -206,7 +214,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for IdleTimeout<InstantOf<T>>
 where
     T: Choices,
@@ -216,7 +224,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
+        _: &mut OpenStartOf<T, P>,
         args: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
@@ -226,7 +234,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for IdleTimeout<InstantOf<T>>
 where
     T: Choices<Clock: 'static>,
@@ -244,7 +252,7 @@ where
                 Clock<<T as ConnectionChoices>::Clock>,
             ],
             Mut<CloseReasonRecord<CloseCauseOf<T, P>>>,
-            Fire<CloseReasonWritten>,
+            At<DatagramAcceptance, Fire<CloseReasonWritten>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
         ],
     >;
@@ -259,11 +267,12 @@ where
         }
         let (written, steps) =
             steps.next(|record| record.record(CloseReason::IdleTimeout).is_some());
-        let steps = if written {
-            steps.next(|mut firing| firing.fire(())).1
-        } else {
-            steps.skip()
-        };
+        // A queued timeout can lose to a close. The closing or draining
+        // link paths then own the remaining lifetime of the connection.
+        if !written {
+            return;
+        }
+        let (_, steps) = steps.next(|mut firing| firing.fire(()));
         steps.next(|requests| {
             requests.push(NodeRequest::new(
                 KeyAddress::here(),
@@ -285,23 +294,28 @@ pub struct RefreshIdleTimeout<T>(PhantomData<fn() -> T>);
 #[nitori_driver::export_needs(export)]
 impl<T: Choices<Clock: 'static>> Reaction<IdleDeadlineChanged> for RefreshIdleTimeout<T> {
     type Needs = ::nitori_driver::nitori_hetero::List![
-        Mut<IdleTimeout<InstantOf<T>>>,
+        Under<DatagramAcceptance, List![
+            Mut<IdleTimeout<InstantOf<T>>>,
+            WakerOf<IdleTimeout<InstantOf<T>>>,
+        ]>,
         Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-        WakerOf<IdleTimeout<InstantOf<T>>>,
         Clock<<T as ConnectionChoices>::Clock>,
     ];
 
     fn run<I: Pos>(
-        ::nitori_driver::nitori_hetero::list_pat![idle, timers, waker, clock]: View<
+        ::nitori_driver::nitori_hetero::list_pat![mut timeouts, timers, clock]: View<
             '_,
             Self::Needs,
             I,
         >,
         (): (),
     ) {
+        let Some((_, list_pat![idle, waker])) = timeouts.iter_mut().next() else {
+            return;
+        };
         update_timer::<T>(
             idle,
-            ::nitori_driver::nitori_hetero::list![timers, waker, clock],
+            ::nitori_driver::nitori_hetero::list![timers, *waker, clock],
         );
     }
 }

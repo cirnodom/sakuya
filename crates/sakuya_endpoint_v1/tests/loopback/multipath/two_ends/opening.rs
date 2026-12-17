@@ -116,7 +116,6 @@ fn two_active_link_paths_answer_with_the_larger_room() {
         v1::datagram_room::{DatagramRoomNeeds, LendDatagramRoom},
     };
     type Composition = <Host as NativeComposition<ClientChoices, Parts>>::Composition;
-    type Root = Connection<ClientChoices, Parts>;
     type Needs = DatagramRoomNeeds<ClientChoices, Parts, List![]>;
     run(async {
         let ends = Ends::start(paths()).await;
@@ -130,15 +129,13 @@ fn two_active_link_paths_answer_with_the_larger_room() {
             .expect("path one is validated");
 
         let lent = ends.client_state.borrow_mut().lend::<_, Needs, _>(
-            &KeyAddress::<Root, Root>::child::<Established<ClientChoices, Parts>, _>(()),
+            &Established::<ClientChoices, Parts>::at(),
             |view| {
                 <Composition as LendDatagramRoom<ClientChoices, Parts, List![]>>::lend_datagram_rooms(
                     view,
                     |_| (),
                     |core, rooms| {
-                        let answer = core.strategy().and_then(|strategy| {
-                            strategy.frame_room(&AnyActiveLinkPath, rooms.iter().cloned())
-                        });
+                        let answer = core.strategy().frame_room(&AnyActiveLinkPath, rooms.iter().cloned());
                         (rooms.to_vec(), answer)
                     },
                 )

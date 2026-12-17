@@ -8,7 +8,6 @@ use sakuya_connection::{
     role::LinkPathRole,
     v1::{
         close::LocalCloseCause,
-        confirmation::HandshakeConfirmation,
         events::CloseTrigger,
         keys::{HandshakeKeys, InitialKeySlot, InitialKeys, OneRttKeys},
     },
@@ -198,7 +197,10 @@ fn a_server_closing_once_confirmed_sends_its_close_in_a_one_rtt_packet_alone() {
         .connection
         .borrow_mut()
         .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |mut view| {
-            let _ = ViewField::<HandshakeConfirmation>::field_mut(&mut view).confirm();
+            view.requests.push(nitori_driver::request::NodeRequest::new(
+                KeyAddress::here(),
+                sakuya_connection::kind::ConnectionRequest::EndHandshake,
+            ));
             let _ = ViewField::<HandshakeKeys<AwsLcBackend>>::field_mut(&mut view).discard();
         })
         .unwrap()

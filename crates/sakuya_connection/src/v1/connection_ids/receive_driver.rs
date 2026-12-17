@@ -19,6 +19,7 @@ use crate::{
     start::PartStarts,
     v1::{
         Choices,
+        close_request::DatagramAcceptance,
         component_events::{DestinationConnectionIdsChanged, LocalConnectionIdsChanged},
         idle::IdleTimeout,
         keys::timer::longest_pto,
@@ -105,7 +106,7 @@ type LocalUpdate<T, P> = EachChild<
         List![
             List![
                 Mut<PathLocalConnectionIdsOf<T>>,
-                Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
+                Under<DatagramAcceptance, Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>>,
                 Defer<ConnectionIdDeadlinesChanged>,
             ],
             Fire<LocalConnectionIdsChanged>,
@@ -138,7 +139,8 @@ where
 }
 
 /// Deliver a local-ID event beneath the named entry. A reservation
-/// without its logical path has no issuance capability. The return value
+/// without its logical path or a connection past its open phase has no
+/// issuance capability. The return value
 /// is absent only if the entry itself is missing.
 ///
 /// # Errors
@@ -159,8 +161,12 @@ where
             let mut result = None;
             // AtMostOne: a prepared entry lends exactly one set of fields.
             paths.for_each_mut(|_, steps| {
-                let (change, notice) = steps.next(|list_pat![ids, issuer, deadlines]| {
-                    let changed = apply(Some(LocalIdFields::<T> { ids, issuer }))?;
+                let (change, notice) = steps.next(|list_pat![ids, mut issuers, deadlines]| {
+                    let fields = issuers
+                        .iter_mut()
+                        .next()
+                        .map(|(_, issuer)| LocalIdFields::<T> { ids, issuer });
+                    let changed = apply(fields)?;
                     if changed {
                         deadlines.defer();
                     }

@@ -5,10 +5,7 @@ use sakuya_connection::v1::driver_declarations as decl;
 
 use sakuya_connection::{
     kind::LinkEntry,
-    v1::{
-        confirmation::HandshakeConfirmation, recovery::RecoveryPeerLimits,
-        spaces::DEFAULT_MAX_ACK_DELAY,
-    },
+    v1::{recovery::RecoveryPeerLimits, spaces::DEFAULT_MAX_ACK_DELAY},
 };
 use sakuya_recovery_v1::{
     loss_detection::InFlightCharge, packet_number_space::PacketNumberSpaceKind::ApplicationData,
@@ -34,7 +31,10 @@ fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
     );
     let events = Rc::clone(&args.state.recovery.events);
     let (start, args) = args.into_driver_inputs();
-    let mut driver = Driver::<DriverChoices>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<DriverChoices, _, _>(
         TestClock,
         list![start],
         list![args, ()],
@@ -47,35 +47,41 @@ fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
         .operate_named()
         .path_requests(
             &root,
-            |nitori_hetero::list_pat![root_requests, link_requests, confirmation]| {
+            |nitori_hetero::list_pat![root_requests, link_requests]| {
                 // Application Data PTO is eligible only after confirmation.
-                *confirmation = HandshakeConfirmation::Confirmed;
                 root_requests.push(NodeRequest::new(
                     root.clone(),
-                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                    ConnectionRequest::EndHandshake,
+                ));
+                root_requests.push(NodeRequest::new(
+                    root.clone(),
+                    initial.path.request(SoleLogicalPath),
                 ));
                 // The first timeout belongs to the middle recovery. Its
                 // peers are in the opposite order from key allocation.
+                let mut first_link = Some(initial.link);
                 for (link, rtt) in [
                     (&links[2], ms(30)),
                     (&links[0], ms(10)),
                     (&links[1], ms(20)),
                 ] {
-                    root_requests.push(NodeRequest::new(
-                        root.clone(),
-                        ConnectionRequest::AddLinkPath {
+                    let start = LinkPathStart {
+                        link: TestLink(link.clone()),
+                        role: LinkPathRole::Active,
+                        peer_switched_local_id: false,
+                        amplification_prepayment: 0,
+                        validation: None,
+                        peer_address_may_change: false,
+                    };
+                    let request = match first_link.take() {
+                        Some(first) => first.request(SoleLogicalPath, link.clone(), start),
+                        None => ConnectionRequest::AddLinkPath {
                             path: SoleLogicalPath,
                             link: link.clone(),
-                            start: LinkPathStart {
-                                link: TestLink(link.clone()),
-                                role: LinkPathRole::Active,
-                                peer_switched_local_id: false,
-                                amplification_prepayment: 0,
-                                validation: None,
-                                peer_address_may_change: false,
-                            },
+                            start,
                         },
-                    ));
+                    };
+                    root_requests.push(NodeRequest::new(root.clone(), request));
                     let path = Path::below(
                         SoleLogicalPath,
                         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),

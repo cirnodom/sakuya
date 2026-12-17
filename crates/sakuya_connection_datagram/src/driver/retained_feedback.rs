@@ -11,7 +11,7 @@ use sakuya_connection::{
     part::PartPosition,
     v1::{
         Choices, CloseCauseOf,
-        confirmation::HandshakeConfirmation,
+        close_request::DatagramAcceptance,
         driver_declarations::AdditionalRetainedFeedback,
         send::SendTypes,
         send_planning::{ComponentPublishing, HostSendStrategyTypes},
@@ -39,7 +39,7 @@ where
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
     DatagramQueuesOf<T, P>: 'static,
 {
-    type Needs = Under<HandshakeConfirmation, Mut<DriverDatagramQueuesOf<T, P>>>;
+    type Needs = Under<DatagramAcceptance, Mut<DriverDatagramQueuesOf<T, P>>>;
     type Object<'a, I: Pos> = View<'a, Self::Needs, I>;
 
     fn assemble<'a, I: Pos>(queues: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {

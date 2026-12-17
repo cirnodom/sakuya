@@ -238,10 +238,17 @@ impl CommonHostChoices<RecordingChoices> for RecordingChoices {
 #[path = "driver_recovery/availability.rs"]
 mod availability;
 
+#[cfg(feature = "test-util")]
+#[path = "driver_recovery/timed_ids.rs"]
+mod timed_ids;
+
 impl StateHostChoices<RecordingChoices> for RecordingChoices {
     type NoViablePathPolicy<K: LogicalPathKey> = availability::WaitForReplacement;
     type Recovery<V: Clone + Eq + Debug + 'static> = RecordingFactory<V>;
+    #[cfg(not(feature = "test-util"))]
     type ConnectionIdFactory = common::TestConnectionIdFactory;
+    #[cfg(feature = "test-util")]
+    type ConnectionIdFactory = timed_ids::TimedFactory;
     type MigrationPolicy = common::TestMigrationPolicy;
 }
 
@@ -256,8 +263,11 @@ mod views {
     use sakuya_v1_test_server as server;
 
     #[cfg(feature = "test-util")]
-    pub(super) use server::{ReceiveBatch, RetireTestEarlyKeys, RunLinkPathSend};
+    pub(super) use server::{ReceiveBatch, RetireTestEarlyKeys, RunLinkPathSend, SealTestInitial};
 
+    pub(super) type OpenView<'a> = server::OpenView<'a, RecordingChoices>;
+    #[cfg(feature = "test-util")]
+    pub(super) type SendSideView<'a> = server::SendSideView<'a, RecordingChoices>;
     pub(super) type RootView<'a> = server::RootView<'a, RecordingChoices>;
     #[cfg(feature = "test-util")]
     pub(super) type LinkEntryView<'a> = server::LinkEntryView<'a, RecordingChoices>;
@@ -295,7 +305,10 @@ fn recovery_factory_fixture() -> RecoveryFactoryFixture {
     );
     let events = Rc::clone(&args.state.recovery.events);
     let (start, args) = args.into_driver_inputs();
-    let mut driver = Driver::<DriverChoices>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<DriverChoices, _, _>(
         TestClock,
         list![start],
         list![args, ()],
@@ -309,27 +322,30 @@ fn recovery_factory_fixture() -> RecoveryFactoryFixture {
         .operate(&KeyAddress::here(), |RootView { requests, .. }| {
             requests.push(NodeRequest::new(
                 KeyAddress::here(),
-                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                initial.path.request(SoleLogicalPath),
             ));
+            let mut first_link = Some(initial.link);
             for (link, role) in [
                 (&first, LinkPathRole::Settling(ms(100))),
                 (&second, LinkPathRole::Active),
             ] {
-                requests.push(NodeRequest::new(
-                    KeyAddress::here(),
-                    ConnectionRequest::AddLinkPath {
+                let start = LinkPathStart {
+                    link: TestLink(link.clone()),
+                    role,
+                    peer_switched_local_id: false,
+                    amplification_prepayment: 0,
+                    validation: None,
+                    peer_address_may_change: false,
+                };
+                let request = match first_link.take() {
+                    Some(first) => first.request(SoleLogicalPath, link.clone(), start),
+                    None => ConnectionRequest::AddLinkPath {
                         path: SoleLogicalPath,
                         link: link.clone(),
-                        start: LinkPathStart {
-                            link: TestLink(link.clone()),
-                            role,
-                            peer_switched_local_id: false,
-                            amplification_prepayment: 0,
-                            validation: None,
-                            peer_address_may_change: false,
-                        },
+                        start,
                     },
-                ));
+                };
+                requests.push(NodeRequest::new(KeyAddress::here(), request));
             }
         })
         .unwrap()
@@ -353,7 +369,7 @@ fn add_recovery_layers<'a>(
         .operate_named()
         .path_requests(
             &KeyAddress::here(),
-            |nitori_hetero::list_pat![_, requests, _]| {
+            |nitori_hetero::list_pat![_, requests]| {
                 for (link, initial_rtt) in layers {
                     let path = Path::below(
                         SoleLogicalPath,
@@ -440,7 +456,7 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
         .operate_named()
         .path_requests(
             &KeyAddress::here(),
-            |nitori_hetero::list_pat![_, requests, _]| {
+            |nitori_hetero::list_pat![_, requests]| {
                 requests.push(NodeRequest::new(
                     first_path.clone(),
                     LinkPathRequest::EndRecovery,
@@ -504,7 +520,10 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
     );
     let events = Rc::clone(&args.state.recovery.events);
     let (start, args) = args.into_driver_inputs();
-    let mut driver = Driver::<DriverChoices>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<DriverChoices, _, _>(
         TestClock,
         list![start],
         list![args, ()],
@@ -524,28 +543,31 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
         .operate_named()
         .path_requests(
             &KeyAddress::here(),
-            |nitori_hetero::list_pat![root, link_requests, _]| {
+            |nitori_hetero::list_pat![root, link_requests]| {
                 root.push(NodeRequest::new(
                     KeyAddress::here(),
-                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                    initial.path.request(SoleLogicalPath),
                 ));
                 // Only the middle recovery will have packets to remove.
+                let mut first_link = Some(initial.link);
                 for link in [&links[2], &links[0], &links[1]] {
-                    root.push(NodeRequest::new(
-                        KeyAddress::here(),
-                        ConnectionRequest::AddLinkPath {
+                    let start = LinkPathStart {
+                        link: TestLink(link.clone()),
+                        role: LinkPathRole::Active,
+                        peer_switched_local_id: false,
+                        amplification_prepayment: 0,
+                        validation: None,
+                        peer_address_may_change: false,
+                    };
+                    let request = match first_link.take() {
+                        Some(first) => first.request(SoleLogicalPath, link.clone(), start),
+                        None => ConnectionRequest::AddLinkPath {
                             path: SoleLogicalPath,
                             link: link.clone(),
-                            start: LinkPathStart {
-                                link: TestLink(link.clone()),
-                                role: LinkPathRole::Active,
-                                peer_switched_local_id: false,
-                                amplification_prepayment: 0,
-                                validation: None,
-                                peer_address_may_change: false,
-                            },
+                            start,
                         },
-                    ));
+                    };
+                    root.push(NodeRequest::new(KeyAddress::here(), request));
                     let link_path = Path::below(
                         SoleLogicalPath,
                         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),

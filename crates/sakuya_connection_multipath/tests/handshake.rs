@@ -28,6 +28,7 @@ use sakuya_connection::{
         amplification::AddressValidation,
         application_handles::{connection::ConnectionHandle, established_layer::OpenStreams},
         close::CloseReasonRecord,
+        close_request::DatagramAcceptance,
         confirmation::HandshakeConfirmation,
         first_flight::FirstFlight,
         new_token::ServerOnlyStart,
@@ -67,13 +68,19 @@ sakuya_connection::composition!(impl for Mine: server ServerChoices, [v1::Part, 
 
 type Parts = List![v1::Part, multipath::Part];
 
+thread_local! {
+    static LAST_PREPARATION: std::cell::Cell<Option<PathId>> = const { std::cell::Cell::new(None) };
+}
+
 impl MultipathConnectionIdFactory for common::TestConnectionIdFactory {
     fn prepare_up_to(&mut self, peer_max: PathId, local_max: PathId, confirmed: bool) -> PathId {
-        if confirmed {
+        let limit = if confirmed {
             peer_max.min(local_max)
         } else {
             PathId::ZERO
-        }
+        };
+        LAST_PREPARATION.set(Some(limit));
+        limit
     }
 }
 
@@ -111,12 +118,14 @@ macro_rules! confirmed {
                         $role,
                         close.reason()
                     );
-                    *ViewField::<HandshakeConfirmation>::into_field(view)
-                        == HandshakeConfirmation::Confirmed
                 },
             )
             .unwrap()
-            .expect("the connection root exists")
+            .expect("the connection root exists");
+        $driver.lend::<Connection<$choices, Parts>, sakuya_connection::v1::driver_declarations::Cap<
+            sakuya_connection::v1::confirmation::HandshakeConfirmation,
+        >, _>(&KeyAddress::here(), |state| state)
+            == Ok(Some(HandshakeConfirmation::Confirmed))
     }};
 }
 
@@ -128,8 +137,9 @@ macro_rules! assert_paths {
 
         let has_additional_path = $expected == Some(ADDITIONAL_PATH);
         let actual = $driver
-            .operate(&KeyAddress::<Root, _>::here(), |view| {
-                match ViewField::<PathTableOf<$choices>>::into_field(view) {
+            .operate(
+                &sakuya_connection::kind::Open::<$choices, Parts>::at(),
+                |view| match ViewField::<PathTableOf<$choices>>::into_field(view) {
                     PathTable::Negotiated {
                         paths,
                         prepare_through,
@@ -145,10 +155,10 @@ macro_rules! assert_paths {
                     PathTable::Negotiating { .. } => {
                         panic!("{:?} did not finish negotiation", $role)
                     }
-                }
-            })
+                },
+            )
             .unwrap()
-            .expect("the connection root exists");
+            .expect("the open node exists");
         assert_eq!(actual, $expected, "{:?} multipath negotiation", $role);
 
         for (id, present) in [(PathId::ZERO, true), (ADDITIONAL_PATH, has_additional_path)] {
@@ -213,6 +223,39 @@ fn connect_with_offer(
     server_args: MultipathConnectionArgs,
     offer: Option<PreferredAddress>,
 ) -> Connected {
+    let mut pair = start_with_offer(client_args, server_args, offer);
+    let Connected {
+        client,
+        server,
+        client_routing,
+        server_routing,
+        client_link,
+        server_link,
+        client_outer,
+        server_outer,
+    } = &mut pair;
+    for tick in 0..3000 {
+        advance_to(ms(tick));
+        native_link::poll_and_deliver(server_outer, server, client_routing, client_link);
+        native_link::poll_and_deliver(client_outer, client, server_routing, server_link);
+        if confirmed!(client, ClientChoices, Role::Client)
+            && confirmed!(server, ServerChoices, Role::Server)
+        {
+            return pair;
+        }
+    }
+    panic!(
+        "handshake did not confirm by 3s: client {:?}; server {:?}",
+        common::events::recorded(Role::Client),
+        common::events::recorded(Role::Server)
+    );
+}
+
+fn start_with_offer(
+    client_args: MultipathConnectionArgs,
+    server_args: MultipathConnectionArgs,
+    offer: Option<PreferredAddress>,
+) -> Connected {
     common::events::reset();
     common::reset_links();
     client::answer_path_loss(client::PathLossAnswer::Close);
@@ -250,7 +293,7 @@ fn connect_with_offer(
     *sakuya_wire::parts::Lookup::<Option<PreferredAddress>, _>::get_mut(
         &mut transport.common.transport_parameters,
     ) = offer;
-    let mut server = <Mine as NativeComposition<ServerChoices, Parts>>::connection(
+    let server = <Mine as NativeComposition<ServerChoices, Parts>>::connection(
         TestClock,
         list![transport, server_args],
         PathId::ZERO,
@@ -258,30 +301,16 @@ fn connect_with_offer(
     );
 
     let server_outer = Outer::new();
-    for tick in 0..3000 {
-        advance_to(ms(tick));
-        native_link::poll_and_deliver(&server_outer, &mut server, &client_routing, &client_link);
-        native_link::poll_and_deliver(&client_outer, &mut client, &server_routing, &server_link);
-        if confirmed!(client, ClientChoices, Role::Client)
-            && confirmed!(server, ServerChoices, Role::Server)
-        {
-            return Connected {
-                client,
-                server,
-                client_routing,
-                server_routing,
-                client_link,
-                server_link,
-                client_outer,
-                server_outer,
-            };
-        }
+    Connected {
+        client,
+        server,
+        client_routing,
+        server_routing,
+        client_link,
+        server_link,
+        client_outer,
+        server_outer,
     }
-    panic!(
-        "handshake did not confirm by 3s: client {:?}; server {:?}",
-        common::events::recorded(Role::Client),
-        common::events::recorded(Role::Server)
-    );
 }
 
 #[test]
@@ -361,7 +390,6 @@ fn an_omitted_client_parameter_disables_multipath_at_both_ends() {
 #[test]
 fn zero_length_local_id_suppresses_the_offer_before_the_first_flight() {
     use v1::{connection_ids::FirstLocalConnectionId, parameters::LocalTransportParameters};
-    type Root = Connection<ServerChoices, Parts>;
 
     common::reset_links();
     advance_to(ms(0));
@@ -384,8 +412,9 @@ fn zero_length_local_id_suppresses_the_offer_before_the_first_flight() {
         PathId::ZERO,
         TestLink(link()),
     );
+    let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
     server
-        .operate(&KeyAddress::<Root, Root>::here(), |view| {
+        .operate(&open, |view| {
             let local = ViewField::<LocalTransportParameters<multipath::Part>>::into_field(view);
             assert_eq!(local.configured(), Some(&list![None]));
         })
@@ -447,22 +476,30 @@ fn request_next_path(pair: Connected, proposed_local: Option<PathId>) {
 
     // Stand in for the client requesting another path ID. Neither side
     // has advertised a new limit at the time the request returns.
+    let confirmed = client
+        .lend::<Root, sakuya_connection::v1::driver_declarations::Cap<
+            sakuya_connection::v1::confirmation::HandshakeConfirmation,
+        >, _>(&KeyAddress::here(), |state| state)
+        .unwrap()
+        .unwrap();
     client
-        .operate(&KeyAddress::<Root, _>::here(), |view| {
-            let confirmed = *ViewField::<HandshakeConfirmation>::field(&view);
-            let table = ViewField::<PathTableOf<ClientChoices>>::into_field(view);
-            assert!(table.request_path_id(confirmed));
-            assert!(!table.request_path_id(confirmed));
-            let PathTable::Negotiated { paths, .. } = table else {
-                panic!()
-            };
-            assert_eq!(
-                paths
-                    .pending_max_path_id()
-                    .map(|frame| frame.maximum_path_id().get()),
-                proposed_local
-            );
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<ClientChoices, Parts>::at(),
+            |view| {
+                let table = ViewField::<PathTableOf<ClientChoices>>::into_field(view);
+                assert!(table.request_path_id(confirmed));
+                assert!(!table.request_path_id(confirmed));
+                let PathTable::Negotiated { paths, .. } = table else {
+                    panic!()
+                };
+                assert_eq!(
+                    paths
+                        .pending_max_path_id()
+                        .map(|frame| frame.maximum_path_id().get()),
+                    proposed_local
+                );
+            },
+        )
         .unwrap()
         .unwrap();
     let client_key = Path::at(ADDITIONAL_PATH);
@@ -473,12 +510,16 @@ fn request_next_path(pair: Connected, proposed_local: Option<PathId>) {
         PathId::ZERO,
         KeyAddress::child::<Link, _>(client_link.clone()),
     );
-    client.operate(&link, |view| {
-        let planner = ViewField::<DriverLinkPathPlannerOf<ClientChoices, Parts>>::into_field(view);
-        WakeLinkPlanners::<ClientChoices, Parts, PathControlPending, HandshakeConfirmation>::wake(
-            core::iter::once(planner),
-        );
-    }).unwrap().unwrap();
+    client
+        .operate(&link, |view| {
+            let planner =
+                ViewField::<DriverLinkPathPlannerOf<ClientChoices, Parts>>::into_field(view);
+            WakeLinkPlanners::<ClientChoices, Parts, PathControlPending, DatagramAcceptance>::wake(
+                core::iter::once(planner),
+            );
+        })
+        .unwrap()
+        .unwrap();
 
     let start = common::now();
     for tick in 0..1000 {
@@ -491,14 +532,17 @@ fn request_next_path(pair: Connected, proposed_local: Option<PathId>) {
             && client.operate(&client_key, |_| ()).unwrap().is_some()
         {
             client
-                .operate(&KeyAddress::<Root, _>::here(), |view| {
-                    let PathTable::Negotiated { paths, .. } =
-                        ViewField::<PathTableOf<ClientChoices>>::into_field(view)
-                    else {
-                        panic!()
-                    };
-                    assert!(paths.pending_max_path_id().is_none());
-                })
+                .operate(
+                    &sakuya_connection::kind::Open::<ClientChoices, Parts>::at(),
+                    |view| {
+                        let PathTable::Negotiated { paths, .. } =
+                            ViewField::<PathTableOf<ClientChoices>>::into_field(view)
+                        else {
+                            panic!()
+                        };
+                        assert!(paths.pending_max_path_id().is_none());
+                    },
+                )
                 .unwrap()
                 .unwrap();
             assert_paths!(client, ClientChoices, Some(ADDITIONAL_PATH), Role::Client);

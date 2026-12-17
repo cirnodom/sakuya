@@ -117,17 +117,25 @@ impl Client {
         )
         .unwrap();
         let (start, args) = inputs.into_driver_inputs();
-        let mut driver = Driver::<ClientDriver>::new(
+        let sakuya_connection::kind::BeforeInitialPath {
+            mut driver,
+            initial,
+        } = sakuya_connection::kind::driver_before_initial_path::<ClientDriver, _, _>(
             TestClock,
             list![start],
             list![args, (), ()],
             ConnectionPriority::Normal,
         );
         let root = KeyAddress::<Root, Root>::here();
+        let open = sakuya_connection::kind::Open::<ClientChoices, Parts>::at();
+        driver
+            .operate(&open, |mut view| {
+                ViewField::<HandshakeCancellation>::field_mut(&mut view).cancel();
+            })
+            .unwrap()
+            .unwrap();
         driver
             .operate(&root, |mut view| {
-                ViewField::<HandshakeCancellation>::field_mut(&mut view).cancel();
-
                 // The scripted records are already on the logical path. Leave no
                 // sending keys for their levels so the sender cannot consume the
                 // permits while the test reads recovery.
@@ -147,6 +155,7 @@ impl Client {
             .run_scoped::<Root, EnqueueInitialPath, _>(&root, |needs| {
                 start_initial_path::<ClientChoices, Parts, EmptyPos>(
                     needs,
+                    initial,
                     SoleLogicalPath,
                     TestLink(link.clone()),
                 )
@@ -267,10 +276,17 @@ impl Client {
         advance_to(at);
         self.driver
             .run_scoped::<Root, ConfirmHandshake, _>(&KeyAddress::here(), |steps| {
-                let (_, steps) = steps.next(|confirmation| {
-                    let _ = confirmation.confirm();
+                let (state, steps) = steps.next(|state| state);
+                if state == sakuya_connection::v1::confirmation::HandshakeConfirmation::Confirmed {
+                    return;
+                }
+                let (_, steps) = steps.next(|mut fire| fire.fire(()));
+                steps.next(|requests| {
+                    requests.push(nitori_driver::request::NodeRequest::new(
+                        KeyAddress::here(),
+                        sakuya_connection::kind::ConnectionRequest::EndHandshake,
+                    ))
                 });
-                steps.next(|mut fire| fire.fire(()));
             })
             .unwrap()
             .unwrap();

@@ -119,18 +119,20 @@ fn links_if_any(server: &RefCell<ServerDriver>, path: PathId) -> Option<Vec<Seen
 }
 
 fn check_table(server: &RefCell<ServerDriver>, extra: State) {
-    type Root = Connection<ServerChoices, Parts>;
     server
         .borrow_mut()
-        .operate(&KeyAddress::<Root, _>::here(), |view| {
-            let PathTable::Negotiated { paths, .. } =
-                ViewField::<PathTableOf<ServerChoices>>::field(&view)
-            else {
-                panic!("the connection negotiated multipath")
-            };
-            assert_eq!(paths.state(PathId::ZERO), Some(State::Open));
-            assert_eq!(paths.state(EXTRA), Some(extra));
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<ServerChoices, Parts>::at(),
+            |view| {
+                let PathTable::Negotiated { paths, .. } =
+                    ViewField::<PathTableOf<ServerChoices>>::field(&view)
+                else {
+                    panic!("the connection negotiated multipath")
+                };
+                assert_eq!(paths.state(PathId::ZERO), Some(State::Open));
+                assert_eq!(paths.state(EXTRA), Some(extra));
+            },
+        )
         .unwrap()
         .unwrap();
 }

@@ -121,7 +121,7 @@ fn both_native_connections_complete_a_handshake_without_server_preread() {
 }
 
 macro_rules! assert_idle_timeout_closes {
-    ($driver:expr, $outer:expr, $root:ty, $choices:ty, $role:expr) => {{
+    ($driver:expr, $outer:expr, $choices:ty, $role:expr) => {{
         use std::sync::Arc;
 
         use sakuya_connection::v1::events::{CloseTrigger, EventInitiator};
@@ -129,10 +129,9 @@ macro_rules! assert_idle_timeout_closes {
 
         // Consume any final handshake datagrams before waiting for the idle timeout.
         assert!($outer.poll($driver).is_pending());
-        let root = KeyAddress::<$root, $root>::here();
         let (deadline, exporter, retained) = $driver
             .operate(
-                &root,
+                &sakuya_connection::kind::Open::<$choices, Parts>::at(),
                 |view| {
                     let idle = ViewField::<IdleTimeout<std::time::Duration>>::waker(&view);
                     let list_pat![timers, connection_exporter, handle_state] = view.into_fields::<List![
@@ -151,7 +150,7 @@ macro_rules! assert_idle_timeout_closes {
                 },
             )
             .unwrap()
-            .expect("live connection");
+            .expect("the connection is open");
 
         events::on_close($role, move || {
             // Both close reactions must release their references before the event, while
@@ -171,7 +170,7 @@ macro_rules! assert_idle_timeout_closes {
 #[test]
 fn idle_timeout_notifies_handles_and_releases_the_exporter_before_ending() {
     with_native_handshake(|server, _, _, outer| {
-        assert_idle_timeout_closes!(server, outer, ServerRoot, ServerChoices, Role::Server);
+        assert_idle_timeout_closes!(server, outer, ServerChoices, Role::Server);
     });
 }
 
@@ -183,7 +182,7 @@ fn client_idle_timeout_notifies_the_shared_close_observer() {
 
     with_native_handshake_drivers(|client, outer, _, _, _, _, _, _| {
         count_idle_closes();
-        assert_idle_timeout_closes!(client, outer, ClientRoot, ClientChoices, Role::Client);
+        assert_idle_timeout_closes!(client, outer, ClientChoices, Role::Client);
         assert_eq!(take_idle_close_count(), Some(1));
     });
 }
@@ -439,7 +438,7 @@ fn with_native_drivers_with_engines(
     }
     let (server_start, server_args) = server_args.into_driver_inputs();
     assert_eq!(
-        server_start.first_client_hello.is_some(),
+        server_start.open.first_client_hello.is_some(),
         matches!(server_first_flight, ServerFirstFlight::Read),
     );
     let mut server = ConnectionDriver::<ServerDriver>::new(
@@ -488,14 +487,8 @@ fn run_native_handshake(
         let server_done =
             handshake_complete!(*server, ServerRoot, ServerChoices, Parts, Role::Server);
         if client_done && server_done {
-            let client_layer = KeyAddress::<ClientRoot, ClientRoot>::child::<
-                Established<ClientChoices, Parts>,
-                _,
-            >(());
-            let server_layer = KeyAddress::<ServerRoot, ServerRoot>::child::<
-                Established<ServerChoices, Parts>,
-                _,
-            >(());
+            let client_layer = Established::<ClientChoices, Parts>::at();
+            let server_layer = Established::<ServerChoices, Parts>::at();
             assert_eq!(client.operate(&client_layer, |_| ()), Ok(Some(())));
             assert_eq!(server.operate(&server_layer, |_| ()), Ok(Some(())));
             for role in [Role::Client, Role::Server] {

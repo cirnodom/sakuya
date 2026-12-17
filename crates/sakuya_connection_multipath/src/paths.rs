@@ -63,8 +63,9 @@ pub struct PathAdmissions {
 }
 
 impl PathAdmissions {
-    pub(crate) fn preparing(&self) -> bool {
-        !self.pending.is_empty()
+    // The driver's path table admits just one preparation at a time.
+    pub(crate) fn pending_path(&self) -> Option<PathId> {
+        self.pending.first().copied()
     }
 }
 

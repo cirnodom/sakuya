@@ -21,7 +21,6 @@ use nitori_driver::{
 use sakuya_link::SendAcceptance;
 use sakuya_recovery_v1::factory::LendCongestion;
 use sakuya_stream_v1::connection::CloseReason;
-use sakuya_wire_v1::connection_id::ConnectionId;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf},
@@ -48,14 +47,14 @@ use crate::{
         close::roles_driver::CloseDisposition,
         close_packet::seal_driver::seal_close,
         common_choices::CommonSide,
-        connection_ids::receive_driver::retirement_pto,
         error::V1ConnectionErrorOf,
         events::{ConnectionEvents, PacketEvents},
         feedback::FeedbackSummary,
         keys::OneRttProtection,
         migration::MigrationPolicy,
         path_availability::{
-            NoViablePathContext, NoViablePathDecision, PathLossReason, driver::wait_for_path,
+            NoViablePathContext, NoViablePathDecision, PathLossReason,
+            driver::{path_pto, wait_for_path},
         },
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf,
@@ -170,17 +169,19 @@ with_send_path_pos! {
     ]
     {
     fn read_send_state(&mut self) -> SendPathState<Instant<T>> {
-        let (state, waiting) = self.read_state(|list_pat![ids, role, clock, availability, sides]| (SendPathState {
-            retry: ids.retry_source(),
+        let (state, waiting) = self.read_state(|list_pat![journals, role, clock, availability, sides]| (SendPathState {
+            retried: journals.was_retried(),
             role: *role,
             now: clock.now(),
             has_send_side: sides.iter().next().is_some(),
-        }, availability.deadline().is_some()));
+        }, availability.iter().any(|(_, state)| state.deadline().is_some())));
         if waiting && state.role == LinkPathRole::Active {
-            self.read_viability(|list_pat![links, _, entries, _, _, _, _, _, availability, timers, waker, _, _]| {
-                if has_usable_active_path::<T, P>(&links, &entries) {
+            self.read_viability(|list_pat![links, _, entries, _, _, _, _, mut availability, timers, _, _]| {
+                if let Some((_, list_pat![availability, waker])) = availability.iter_mut().next()
+                    && has_usable_active_path::<T, P>(&links, &entries)
+                {
                     availability.restored();
-                    timers.clear(&waker);
+                    timers.clear(waker);
                 }
             });
         }
@@ -192,7 +193,10 @@ with_send_path_pos! {
         &mut self,
         run: impl for<'a> FnOnce(Option<SendRecoveryFields<'a, T, P>>) -> R,
     ) -> R {
-        self.recovery_fields(|list_pat![factory, members]| {
+        self.recovery_fields(|list_pat![mut factories, members]| {
+            let Some((_, factory)) = factories.iter_mut().next() else {
+                return run(None);
+            };
             with_send_recovery::<T, P, _>(factory, members, run)
         })
     }
@@ -210,13 +214,13 @@ with_send_path_pos! {
                 credit,
                 *peer,
                 role.kind(),
-                *confirmed,
+                confirmed,
             ))
         })
     }
 
     /// Lend the packet writers and the selected recovery for one datagram.
-    /// `None` once the path's send side has ended: it sends nothing more.
+    /// Returns `None` once the open node or the path's send side has ended.
     ///
     /// Only for tests: it does not hand back whether a written frame ended
     /// the path's sending, such as its own PATH_ABANDON, after which the
@@ -232,13 +236,11 @@ with_send_path_pos! {
         self.fill_fields(|list_pat![
             at,
             over,
-            core,
+            mut sending,
             list_pat![
                 streams,
-                publisher,
                 list_pat![timers, clock],
-                crypto,
-                protection,
+                mut open,
                 own,
                 tokens,
             ],
@@ -250,7 +252,7 @@ with_send_path_pos! {
             one_rtt,
             sent,
             usage,
-            factory,
+            mut factories,
             events,
             mut entries,
             peer,
@@ -262,6 +264,9 @@ with_send_path_pos! {
             mut logical,
             _,
         ]| {
+            let (_, list_pat![core, publisher]) = sending.iter_mut().next()?;
+            let (_, list_pat![crypto, protection]) = open.iter_mut().next()?;
+            let (_, factory) = factories.iter_mut().next()?;
             let path = child_key_step::<kind::Connection<T, P>, kind::PathEntry<T, P>, _>(at.route())
                 .expect("the send path has a logical parent")
                 .key;
@@ -330,7 +335,7 @@ with_send_path_pos! {
 
     fn accept_fields<R>(&mut self, run: impl FnOnce(AcceptDatagrams<'_, T, P>) -> R) -> R {
         self.accept_columns(|list_pat![
-            rejection, peer, journals, recovery, first, numbers, validation, idle, clock, events
+            rejection, peer, journals, recovery, first, numbers, validation, mut idle, clock, events
         ]| {
             run(AcceptDatagrams {
                 rejection,
@@ -340,7 +345,7 @@ with_send_path_pos! {
                 first,
                 numbers,
                 validation,
-                idle,
+                idle: idle.iter_mut().next().map(|(_, timer)| &mut **timer),
                 clock,
                 events,
             })
@@ -529,7 +534,11 @@ with_send_path_pos! {
     ]
     {
     fn sending_limits(&mut self) -> Option<NonZeroUsize> {
-        Some(self.read_limits(|limits| limits.max_datagrams_per_send))
+        // A close may precede this call's first poll. Its copies still
+        // use the configured batch size until draining starts.
+        self.read_limits(|limits| {
+            limits.iter().next().map(|(_, limit)| limit.max_datagrams_per_send)
+        })
     }
 
     fn send_state(&mut self) -> Option<SendPathState<Instant<T>>> {
@@ -566,8 +575,9 @@ with_send_path_pos! {
     }
 
     fn fill_close_copies(&mut self, batch: &mut DatagramBatchOf<T, P, S>, cx: &mut Context<'_>) -> Poll<()> {
-        let filled = self.close_copies_fields(|list_pat![core, publisher, planner, packet, over, mut entries]| {
-            poll_close_copies(
+        let filled = self.close_copies_fields(|list_pat![mut sending, planner, packet, over, mut entries]| {
+            let (_, list_pat![core, publisher]) = sending.iter_mut().next()?;
+            Some(poll_close_copies(
                 FillCloseCopies::<T, P>::on_link(
                     core,
                     publisher,
@@ -578,8 +588,9 @@ with_send_path_pos! {
                 ),
                 batch,
                 cx,
-            )
+            ))
         });
+        let Some(filled) = filled else { return Poll::Pending; };
         filled.notify_credit_changed(|| self.amplification_notice(|mut firing| firing.fire(())))
     }
 
@@ -606,14 +617,17 @@ with_send_path_pos! {
         use sakuya_recovery_v1::rtt::RttEstimator as _;
         let rtt = self.send_recovery(|own| own.map(|r| r.state.rtt.0.estimate()));
         self.read_viability(|list_pat![
-            links, sides, _, key, over, thresholds, peer, idle, state, timers, waker, clock,
+            links, sides, _, key, over, thresholds, peer, mut availability, timers, clock,
             close_reason,
         ]| {
             // The connection already closes for another reason.
             if close_reason.is_written() {
                 return NoViablePathDecision::Close;
             }
-            let pto = rtt.map(|rtt| retirement_pto(thresholds, peer, idle, core::iter::once(rtt)));
+            let Some((_, list_pat![state, waker])) = availability.iter_mut().next() else {
+                return NoViablePathDecision::Close;
+            };
+            let pto = rtt.map(|rtt| path_pto(thresholds, peer, rtt));
             let now = clock.now();
             let remaining_link_paths = remaining_link_paths::<T, P>(
                 &links,
@@ -630,7 +644,7 @@ with_send_path_pos! {
                 reason: PathLossReason::BelowMinimum,
                 now, path: &key.0, link: Some(&over), rtt, pto, remaining_link_paths,
             }, cause, |deadline| {
-                timers.set(deadline, &waker, ConnectionPriority::Timer);
+                timers.set(deadline, waker, ConnectionPriority::Timer);
             })
         })
     }
@@ -657,14 +671,14 @@ with_send_path_pos! {
         self.close(|mut closing| closing.end_connection());
     }
 
-    fn prepare_handover(&mut self, batch: &mut DatagramBatchOf<T, P, S>, retry: Option<ConnectionId>) -> Option<Transport<T>> {
+    fn prepare_handover(&mut self, batch: &mut DatagramBatchOf<T, P, S>, retry: bool) -> Option<Transport<T>> {
         crate::__v1_prepare_handover!(self, batch, retry, T, P, S)
     }
 
     fn settle_handover(
         &mut self,
         batch: &mut DatagramBatchOf<T, P, S>,
-        retry: Option<ConnectionId>,
+        retry: bool,
         link: &Transport<T>,
         receipt: Option<SendAcceptance<Instant<T>>>,
     ) {
@@ -761,9 +775,10 @@ with_send_path_pos! {
     }
 
     fn viable_path(&mut self) -> bool {
-        self.read_viability(|list_pat![links, _, entries, _, _, _, _, _, availability, _, _, _, _]| {
+        self.read_viability(|list_pat![links, _, entries, _, _, _, _, availability, _, _, _]| {
             // A connection waiting for a path keeps filling.
-            availability.deadline().is_some() || has_usable_active_path::<T, P>(&links, &entries)
+            availability.iter().any(|(_, list_pat![state, _])| state.deadline().is_some())
+                || has_usable_active_path::<T, P>(&links, &entries)
         })
     }
 
@@ -806,13 +821,11 @@ with_send_path_pos! {
         self.fill_fields(|list_pat![
             at,
             over,
-            core,
+            mut sending,
             list_pat![
                 mut streams,
-                publisher,
                 list_pat![timers, clock],
-                crypto,
-                protection,
+                mut open,
                 own,
                 tokens,
             ],
@@ -824,7 +837,7 @@ with_send_path_pos! {
             one_rtt,
             sent,
             usage,
-            factory,
+            mut factories,
             events,
             mut entries,
             peer,
@@ -836,6 +849,16 @@ with_send_path_pos! {
             mut logical,
             local,
         ]| {
+            // Only ordinary packets require the open node. Closing copies
+            // and receipts for previously sealed datagrams use other loans.
+            let Some((_, list_pat![core, publisher])) = sending.iter_mut().next() else {
+                return Poll::Ready(PlannedDatagram::Fill(None));
+            };
+            let Some(((_, list_pat![crypto, protection]), (_, factory))) =
+                open.iter_mut().next().zip(factories.iter_mut().next())
+            else {
+                return Poll::Ready(PlannedDatagram::Fill(None));
+            };
             let path = child_key_step::<kind::Connection<T, P>, kind::PathEntry<T, P>, _>(at.route())
                 .expect("the send path has a logical parent")
                 .key;
@@ -847,7 +870,6 @@ with_send_path_pos! {
             let mut extension = Extra::extract_extra(extension);
             let granularity = threshold_granularity(thresholds);
             let peer = *peer;
-            let confirmed = *confirmed;
             let now = room.at;
             let mut conditions = DatagramConditions {
                 link: room.link.clone(),
@@ -888,7 +910,7 @@ with_send_path_pos! {
                 };
                 let mut writer = V1FrameWriterLoan::<T, P, _> {
                     streams: streams.as_deref_mut(),
-                    publisher: &mut *publisher,
+                    publisher,
                     ack: list![
                         &mut *journals,
                         &mut *obligations,
@@ -896,7 +918,7 @@ with_send_path_pos! {
                         list![&mut *timers, ack_waker],
                         clock,
                     ],
-                    crypto: &mut *crypto,
+                    crypto: &mut **crypto,
                     role,
                     response: &mut *response,
                     probe_pings: &mut *probe_pings,
@@ -916,7 +938,7 @@ with_send_path_pos! {
                     let contents: GatherV1Content<'_, T, P> = list![
                         &**acks,
                         &**journals,
-                        &*writer.crypto,
+                        Some(&*writer.crypto),
                         &*writer.own,
                         &*writer.tokens,
                         Some(&*writer.ids),
@@ -943,7 +965,7 @@ with_send_path_pos! {
                     };
                     poll_with_contents::<T, P>(
                         &mut *planner,
-                        &mut *core,
+                        core,
                         &mut *writer.publisher,
                         |out| Q::gather_with_writers(&writer.extension, &paths, out, |out| {
                             <Q as crate::v1::send::pending_driver::DriverContentPlans<_>>::Branches::each(
@@ -1116,7 +1138,9 @@ with_send_path_pos! {
     }
 
     fn take_published_change(&mut self) -> bool {
-        self.publisher(|publisher| publisher.take_changed().is_some())
+        self.publisher(|mut publishers| {
+            publishers.iter_mut().next().is_some_and(|(_, publisher)| publisher.take_changed().is_some())
+        })
     }
 
     fn send_intents_changed(&mut self) {

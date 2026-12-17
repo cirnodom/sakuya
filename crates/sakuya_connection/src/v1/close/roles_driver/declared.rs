@@ -7,12 +7,13 @@ use nitori_driver::{
     capability::Capability,
     need::{
         At, Clock, EachChild, Fire, Members, Mut, OwnKey, Pos, Ref, Requests, SequentialNeeds,
-        Under, View,
+        Under, View, WakerOf,
     },
     nitori_hetero::{List, list_pat},
     request::NodeRequest,
     structure::KeyAddress,
 };
+use nitori_driver_timer::TimerTable;
 use sakuya_stream_v1::connection::CloseReason;
 
 use super::{
@@ -22,7 +23,10 @@ use super::{
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     error::ConnectionErrorsOf,
-    kind::{self, ConnectionRequest, LinkPath, LinkPathRequest, LogicalPath, LogicalPathRequest},
+    kind::{
+        self, ConnectionPriority, ConnectionRequest, LinkPath, LinkPathRequest, LogicalPath,
+        LogicalPathRequest,
+    },
     role::{LinkPathRole, LinkPathRoleChanged},
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
@@ -31,8 +35,10 @@ use crate::{
         close::CloseReasonRecord,
         close_request::DatagramAcceptance,
         component_events::CloseReasonWritten,
-        confirmation::HandshakeConfirmation,
-        connection_ids::PathDestinationConnectionIdsOf,
+        connection_ids::{
+            PathDestinationConnectionIdsOf,
+            timer::{ConnectionIdTimer, stop_local_deadline},
+        },
         idle::IdleTimeout,
         pto::driver::RecoveryThresholds,
         recovery::{RttOf, driver::RecoveryRtt, timeout_driver::RecoveryPeerLimits},
@@ -53,7 +59,7 @@ macro_rules! close_branches {
             T: Choices<Clock: 'static>,
             P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
         {
-            type Needs = At<HandshakeConfirmation, SequentialNeeds<List![$($($needs)+),+]>>;
+            type Needs = At<DatagramAcceptance, SequentialNeeds<List![$($($needs)+),+]>>;
             type Object<'a, I: Pos> = impl CloseDisposition<T, P>;
 
             fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
@@ -78,15 +84,22 @@ close_branches! {
     close_reason_written => [Fire<CloseReasonWritten>];
     close_disposition => [List![Ref<CloseReasonRecord<CloseCauseOf<T, P>>>, Ref<DatagramAcceptance>]];
     deadline => [List![
-        Ref<IdleTimeout<InstantOf<T>>>,
+        Under<DatagramAcceptance, Ref<IdleTimeout<InstantOf<T>>>>,
         Ref<RecoveryPeerLimits>,
         Ref<RecoveryThresholds>,
-        Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
+        Under<DatagramAcceptance, Ref<RecoveryRtt<RttOf<T, P>>>>,
         Clock<<T as ConnectionChoices>::Clock>,
     ]];
     // Each entry's send side, if it still has one, then its logical path.
-    paths => [EachChild<HandshakeConfirmation, PathEntryKey<P>, SequentialNeeds<List![
-        Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
+    paths => [EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
+        List![
+            Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+            Under<PathEntryKey<P>, List![
+                Ref<PathDestinationConnectionIdsOf<T>>,
+                Mut<ConnectionIdTimer<InstantOf<T>>>,
+                WakerOf<ConnectionIdTimer<InstantOf<T>>>,
+            ]>,
+        ],
         EachChild<PathEntryKey<P>, PacketNumbers, SequentialNeeds<List![
             nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
             EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
@@ -156,13 +169,14 @@ where
             return;
         };
         let end = self.deadline(|list_pat![idle, peer, thresholds, rtts, clock]| {
-            close_deadline::<T>(
+            let (_, idle) = idle.iter().next()?;
+            Some(close_deadline::<T>(
                 idle,
                 peer,
                 thresholds,
                 rtts.iter().map(|(_, rtt)| close_rtt_estimate(rtt)),
                 clock,
-            )
+            ))
         });
         let keep = self.paths(|mut paths| {
             let mut keep = false;
@@ -170,7 +184,13 @@ where
                 // An abandoned path sends nothing more, not even a close
                 // packet: its link paths drain, so that closing keeps only
                 // the receive keys once the others' close packets are sealed.
-                let (sends, steps) = steps.next(|sides| !sides.is_empty());
+                let (sends, steps) = steps.next(|list_pat![table, mut sides]| {
+                    let Some((_, list_pat![ids, timer, waker])) = sides.iter_mut().next() else {
+                        return false;
+                    };
+                    stop_local_deadline::<T>(timer, table, *waker, ids);
+                    true
+                });
                 let mode = if sends { mode } else { CloseMode::Drain };
                 steps.next(|mut children| {
                     children.for_each_mut(|_, steps| {
@@ -179,6 +199,18 @@ where
                             links.for_each_mut(|_, steps| {
                                 let ((link, action), steps) =
                                     steps.next(|list_pat![link, role]| {
+                                        // A later drain outlives the open node. Each
+                                        // closing path already owns its deadline.
+                                        let end = match *role {
+                                            LinkPathRole::Closing(at)
+                                            | LinkPathRole::Draining(at) => at,
+                                            _ => {
+                                                let Some(at) = end else {
+                                                    return (link, ClosingLinkAction::End);
+                                                };
+                                                at
+                                            }
+                                        };
                                         (link, apply_link_role(role, mode, end))
                                     });
                                 match action {
@@ -231,10 +263,10 @@ where
         self.root_requests(|requests| {
             requests.push(NodeRequest::new(
                 KeyAddress::here(),
-                if keep {
-                    ConnectionRequest::EndEstablished
-                } else {
-                    ConnectionRequest::EndConnection
+                match (keep, mode) {
+                    (false, _) => ConnectionRequest::EndConnection,
+                    (true, CloseMode::Close) => ConnectionRequest::EndOpen,
+                    (true, CloseMode::Drain) => ConnectionRequest::EndBeforeDraining,
                 },
             ));
         });

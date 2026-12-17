@@ -50,7 +50,10 @@ fn server_with_links(
         first_local(&SERVER_CID, 0x5e),
     )
     .into_driver_inputs();
-    let mut driver = Driver::<DriverChoices>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<DriverChoices, _, _>(
         TestClock,
         nitori_hetero::list![start],
         nitori_hetero::list![args, observe_ceilings, ()],
@@ -61,24 +64,27 @@ fn server_with_links(
             let requests = view.requests;
             requests.push(NodeRequest::new(
                 KeyAddress::here(),
-                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                initial.path.request(SoleLogicalPath),
             ));
+            let mut first_link = Some(initial.link);
             for link in [first, second] {
-                requests.push(NodeRequest::new(
-                    KeyAddress::here(),
-                    ConnectionRequest::AddLinkPath {
+                let start = LinkPathStart {
+                    link: TestLink(link.clone()),
+                    role: LinkPathRole::Candidate,
+                    peer_switched_local_id: false,
+                    amplification_prepayment: 0,
+                    validation: None,
+                    peer_address_may_change: false,
+                };
+                let request = match first_link.take() {
+                    Some(first) => first.request(SoleLogicalPath, link.clone(), start),
+                    None => ConnectionRequest::AddLinkPath {
                         path: SoleLogicalPath,
                         link: link.clone(),
-                        start: LinkPathStart {
-                            link: TestLink(link.clone()),
-                            role: LinkPathRole::Candidate,
-                            peer_switched_local_id: false,
-                            amplification_prepayment: 0,
-                            validation: None,
-                            peer_address_may_change: false,
-                        },
+                        start,
                     },
-                ));
+                };
+                requests.push(NodeRequest::new(KeyAddress::here(), request));
             }
         })
         .unwrap()
@@ -130,17 +136,20 @@ fn a_link_ceiling_notification_wakes_only_its_own_call() {
     assert!(outer.poll(&mut driver).is_pending());
     assert!(closures().is_empty());
     let deadline = driver
-        .operate(&KeyAddress::<Root, Root>::here(), |view| {
-            ViewField::<
-                sakuya_connection::v1::path_availability::driver::PathAvailabilityOf<
-                    ServerChoices,
-                    ProtocolParts,
-                >,
-            >::field(&view)
-            .deadline()
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<ServerChoices, ProtocolParts>::at(),
+            |view| {
+                ViewField::<
+                    sakuya_connection::v1::path_availability::driver::PathAvailabilityOf<
+                        ServerChoices,
+                        ProtocolParts,
+                    >,
+                >::field(&view)
+                .deadline()
+            },
+        )
         .unwrap()
-        .expect("the connection root exists")
+        .expect("the connection is open")
         .expect("the connection waits for a usable path");
     advance_to(deadline);
     assert!(outer.poll(&mut driver).is_ready());

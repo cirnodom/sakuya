@@ -129,7 +129,7 @@ where
         + ParametersOf<TransportParameterSpace>
         + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
-    W: CallFamily<K = kind::Connection<T, P>>,
+    W: CallFamily<K = kind::Open<T, P>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P>,
     Args: 'static,
 {
@@ -168,7 +168,7 @@ where
         + ParametersOf<TransportParameterSpace>
         + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
-    W: CallFamily<K = kind::Connection<T, P>>,
+    W: CallFamily<K = kind::Open<T, P>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P>,
     Args: 'static,
 {
@@ -200,7 +200,7 @@ where
         + ParametersOf<TransportParameterSpace>
         + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
-    W: CallFamily<K = kind::Connection<T, P>>,
+    W: CallFamily<K = kind::Open<T, P>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P>,
     Args: 'static,
 {
@@ -237,7 +237,7 @@ where
         + ParametersOf<TransportParameterSpace>
         + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
-    W: CallFamily<K = kind::Connection<T, P>>,
+    W: CallFamily<K = kind::Open<T, P>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P>,
     Args: 'static,
 {

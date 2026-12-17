@@ -122,7 +122,12 @@ crate::native_composition::native_composition! {
     watch [watch::Part];
     watch_handshake [ClientCall];
 
-    operations {}
+    operations {
+        learn_peer_id [LearnPeerId] on [kind::SendSide<Choices, Protocol>] needs [List![
+            Mut<PeerHandshakeConnectionId>,
+            Mut<PathDestinationConnectionIdsOf<Choices>>,
+        ]];
+    }
 }
 
 crate::native_composition::native_composition! {
@@ -131,6 +136,10 @@ crate::native_composition::native_composition! {
     watch_handshake [ServerCall];
 
     operations {
+        learn_peer_id [LearnPeerId] on [kind::SendSide<Choices, Protocol>] needs [List![
+            Mut<PeerHandshakeConnectionId>,
+            Mut<PathDestinationConnectionIdsOf<Choices>>,
+        ]];
         receive_test_crypto [ReceiveTestCrypto] on [kind::LogicalPath<Choices, Protocol>] needs [
             Cap<ReceiveCryptoFrame<Choices, Protocol>>
         ];
@@ -138,22 +147,28 @@ crate::native_composition::native_composition! {
 }
 
 macro_rules! learn_initial {
-    ($driver:expr, $root:ty, $path:ty, $choices:ty, $views:ident, $link:expr, $sender:expr) => {{
+    ($driver:expr, $initial:ident, $root:ty, $path:ty, $choices:ty, $views:ident, $link:expr, $sender:expr) => {{
         let root = KeyAddress::<$root, $root>::here();
         let path = <$path>::at(SoleLogicalPath);
         $driver
             .operate(&root, |$views::RootView { requests, .. }| {
                 requests.push(NodeRequest::new(
                     root.clone(),
-                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                    $initial.path.request(SoleLogicalPath),
                 ))
+            })
+            .unwrap()
+            .unwrap();
+        let peer = $driver
+            .operate(&root, |view: $views::RootView<'_>| {
+                *ViewField::<decl::PeerHandshakeConnectionId>::field(&view)
             })
             .unwrap()
             .unwrap();
         let result = $driver
             .operate(&path, |view: $views::LogicalPathView<'_>| {
                 let nitori_hetero::list_pat![
-                    initial, handshake, one_rtt, early, received, phases, peer, usage,
+                    initial, handshake, one_rtt, early, received, phases, usage,
                 ] = view.into_fields::<nitori_hetero::List![
                     decl::InitialKeySlot<sakuya_connection::v1::keys::InitialKeys<AwsLcBackend>>,
                     decl::HandshakeKeys<AwsLcBackend>,
@@ -163,12 +178,11 @@ macro_rules! learn_initial {
                     >,
                     decl::PathReceiveJournals<Duration>,
                     decl::KeyPhaseNumbers,
-                    decl::PeerHandshakeConnectionId,
                     decl::AeadUsage,
                 ]>();
                 open_packet::<$choices, _, EmptyPos>(
                     nitori_hetero::list![
-                        &*initial, &*handshake, &*one_rtt, &*early, &*received, &*phases, &*peer, usage,
+                        &*initial, &*handshake, &*one_rtt, &*early, &*received, &*phases, &peer, usage,
                     ],
                     initial_packet($link, $sender, false),
                     Some(LinkPathRole::Active),
@@ -182,11 +196,10 @@ macro_rules! learn_initial {
         };
         let side = sakuya_connection::kind::SendSide::<$choices, _>::at(SoleLogicalPath);
         $driver
-            .operate(&side, |view: $views::SendSideView<'_>| {
+            .operate_named()
+            .learn_peer_id(&side, |nitori_hetero::list_pat![peer, ids]| {
                 note_peer_connection_id::<$choices, EmptyPos, sakuya_wire_v1::header::V1>(
-                    view.into_fields::<nitori_hetero::List![
-                        decl::PeerHandshakeConnectionId, decl::PathDestinationConnectionIdsOf<$choices>,
-                    ]>(),
+                    nitori_hetero::list![peer, ids],
                     &opened,
                 )
             })
@@ -198,26 +211,42 @@ macro_rules! learn_initial {
 macro_rules! transfer {
     ($capture:expr, $driver:expr, $views:ident, $choices:ty) => {{
         $driver
-            .operate(&KeyAddress::here(), |view: $views::RootView<'_>| {
-                let receiver = ViewField::<
-                    decl::CryptoReceiver<decl::CryptoReceiveBufferOf<$choices>>,
-                >::into_field(view);
-                $capture.deliver(receiver)
-            })
+            .operate(
+                &sakuya_connection::kind::Open::<$choices, P>::at(),
+                |view: $views::OpenView<'_>| {
+                    let receiver = ViewField::<
+                        decl::CryptoReceiver<decl::CryptoReceiveBufferOf<$choices>>,
+                    >::into_field(view);
+                    $capture.deliver(receiver)
+                },
+            )
             .unwrap()
-            .expect("the peer root exists")
+            .expect("the peer open node exists")
     }};
 }
 
 macro_rules! completed {
-    ($driver:expr, $views:ident, $choices:ty) => {
-        $driver
+    ($driver:expr, $views:ident, $choices:ty) => {{
+        let driver = &mut $driver;
+        let has_exporter = driver
+            .operate(
+                &sakuya_connection::kind::Open::<$choices, P>::at(),
+                |view: $views::OpenView<'_>| {
+                    nitori_driver::driver::ViewField::<
+                        decl::ConnectionExporter<decl::ExporterOf<$choices>>,
+                    >::into_field(view)
+                        .exporter()
+                        .is_some()
+                },
+            )
+            .unwrap()
+            .unwrap_or(false);
+        driver
             .operate(
                 &KeyAddress::here(),
                 |view: $views::RootView<'_>| {
-                    let nitori_hetero::list_pat![keys, exporter, handle, closed] = view.into_fields::<nitori_hetero::List![
+                    let nitori_hetero::list_pat![keys, handle, closed] = view.into_fields::<nitori_hetero::List![
                         decl::OneRttKeys<AwsLcBackend, Duration>,
-                        decl::ConnectionExporter<decl::ExporterOf<$choices>>,
                         decl::ConnectionHandleStateOf<$choices, P>,
                         decl::CloseReasonRecord<decl::CloseCauseOf<$choices, P>>,
                     ]>();
@@ -228,13 +257,13 @@ macro_rules! completed {
                         closed.reason()
                     );
                     matches!(keys, OneRttKeys::Live(_))
-                        && exporter.exporter().is_some()
+                        && has_exporter
                         && handle.latest_layer().is_some()
                 },
             )
             .unwrap()
             .unwrap()
-    };
+    }};
 }
 
 #[test]
@@ -254,8 +283,14 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    let (mut client, client_capture) = CryptoCapture::during_build(|| {
-        Driver::<ClientRun>::new(
+    let (
+        sakuya_connection::kind::BeforeInitialPath {
+            driver: mut client,
+            initial: client_initial,
+        },
+        client_capture,
+    ) = CryptoCapture::during_build(|| {
+        sakuya_connection::kind::driver_before_initial_path::<ClientRun, _, _>(
             TestClock,
             nitori_hetero::list![client_start, ()],
             nitori_hetero::list![client_args, (), ()],
@@ -274,8 +309,14 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
         first_local(&SERVER_CID, 0x5e),
     )
     .into_driver_inputs();
-    let (mut server, server_capture) = CryptoCapture::during_build(|| {
-        Driver::<ServerRun>::new(
+    let (
+        sakuya_connection::kind::BeforeInitialPath {
+            driver: mut server,
+            initial: server_initial,
+        },
+        server_capture,
+    ) = CryptoCapture::during_build(|| {
+        sakuya_connection::kind::driver_before_initial_path::<ServerRun, _, _>(
             TestClock,
             nitori_hetero::list![server_start, ()],
             nitori_hetero::list![server_args, (), ()],
@@ -286,6 +327,7 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
     let link = TestLink(link());
     learn_initial!(
         server,
+        server_initial,
         Server,
         ServerPath,
         CapturedServer,
@@ -302,10 +344,10 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
         .operate(&root, |server_views::RootView { requests, .. }| {
             requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::AddLinkPath {
-                    path: SoleLogicalPath,
-                    link: link.id().clone(),
-                    start: LinkPathStart {
+                server_initial.link.request(
+                    SoleLogicalPath,
+                    link.id().clone(),
+                    LinkPathStart {
                         link: link.clone(),
                         role: LinkPathRole::Active,
                         peer_switched_local_id: false,
@@ -313,7 +355,7 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
                         validation: None,
                         peer_address_may_change: false,
                     },
-                },
+                ),
             ));
         })
         .unwrap()
@@ -357,6 +399,7 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
     assert!(server_outer.poll(&mut server).is_pending());
     learn_initial!(
         client,
+        client_initial,
         Client,
         ClientPath,
         CapturedClient,
@@ -374,26 +417,33 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
 
     assert!(completed!(client, client_views, CapturedClient));
     assert!(completed!(server, server_views, CapturedServer));
-    let client_layer = KeyAddress::<Client, Client>::child::<ClientLayer, _>(());
-    let server_layer = KeyAddress::<Server, Server>::child::<ServerLayer, _>(());
+    let client_layer = ClientLayer::at();
+    let server_layer = ServerLayer::at();
+    assert_eq!(
+        server.lend::<Server, sakuya_connection::v1::driver_declarations::Cap<
+            sakuya_connection::v1::confirmation::HandshakeConfirmation,
+        >, _>(&KeyAddress::here(), |state| state),
+        Ok(Some(HandshakeConfirmation::Confirmed))
+    );
     assert_eq!(client.operate(&client_layer, |_| ()), Ok(Some(())));
     assert_eq!(server.operate(&server_layer, |_| ()), Ok(Some(())));
 
     server
-        .operate(&KeyAddress::here(), |view: server_views::RootView<'_>| {
-            let nitori_hetero::list_pat![confirmed, done, keys, sender] = view
-                .into_fields::<nitori_hetero::List![
-                    decl::HandshakeConfirmation,
-                    v1::handshake_done::HandshakeDoneSource,
-                    decl::HandshakeKeys<AwsLcBackend>,
-                    decl::CryptoSender<decl::CryptoSendBufferOf<CapturedServer>>,
-                ]>();
+        .operate(
+            &sakuya_connection::kind::Open::<CapturedServer, P>::at(),
+            |view: server_views::OpenView<'_>| {
+                let nitori_hetero::list_pat![done, keys, sender] = view
+                    .into_fields::<nitori_hetero::List![
+                        v1::handshake_done::HandshakeDoneSource,
+                        decl::HandshakeKeys<AwsLcBackend>,
+                        decl::CryptoSender<decl::CryptoSendBufferOf<CapturedServer>>,
+                    ]>();
 
-            assert_eq!(*confirmed, HandshakeConfirmation::Confirmed);
-            assert!(done.is_waiting());
-            assert!(matches!(keys, HandshakeKeys::Discarded));
-            assert!(sender.is_discarded(CryptoLevel::Handshake));
-        })
+                assert!(done.is_waiting());
+                assert!(matches!(keys, HandshakeKeys::Discarded));
+                assert!(sender.is_discarded(CryptoLevel::Handshake));
+            },
+        )
         .unwrap()
         .unwrap();
 }

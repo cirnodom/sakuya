@@ -17,7 +17,6 @@ use nitori_driver::{
 use sakuya_link::SendAcceptance;
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire::parts::Alternative;
-use sakuya_wire_v1::connection_id::ConnectionId;
 
 use crate::{
     clock::InstantOf,
@@ -53,7 +52,8 @@ pub use declared::{
 /// The current values that select the sender's next action.
 #[doc(hidden)]
 pub struct SendPathState<I> {
-    pub retry: Option<ConnectionId>,
+    /// Whether Retry has cleared the send records of this logical path.
+    pub retried: bool,
     pub role: LinkPathRole<I>,
     pub now: I,
     /// Whether the path still has its send side: once it is abandoned, the
@@ -112,12 +112,12 @@ where
     fn prepare_handover(
         &mut self,
         batch: &mut DatagramBatchOf<T, P, S>,
-        sealed_after_retry: Option<ConnectionId>,
+        sealed_after_retry: bool,
     ) -> Option<T::Link>;
     fn settle_handover(
         &mut self,
         batch: &mut DatagramBatchOf<T, P, S>,
-        sealed_after_retry: Option<ConnectionId>,
+        sealed_after_retry: bool,
         link: &T::Link,
         acceptance: Option<SendAcceptance<InstantOf<T>>>,
     );
@@ -126,7 +126,7 @@ where
 fn poll_datagrams<T, P, S, Ie>(
     needs: &mut impl SendPathPhases<T, P, S>,
     batch: &mut DatagramBatchOf<T, P, S>,
-    last_retry: &mut Option<ConnectionId>,
+    sealed_after_retry: &mut bool,
     closing: &mut bool,
     ended: &mut bool,
     cx: &mut Context<'_>,
@@ -138,7 +138,7 @@ where
     P::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
     let Some(SendPathState {
-        retry,
+        retried,
         role,
         now,
         has_send_side,
@@ -170,10 +170,10 @@ where
         }
         return Poll::Ready(false);
     }
-    if retry != *last_retry {
+    if retried != *sealed_after_retry {
         // Retry has already removed the previous batch's records.
         drop(batch.take_accepted(usize::MAX));
-        *last_retry = retry;
+        *sealed_after_retry = retried;
     }
     match role {
         LinkPathRole::Draining(_) => Poll::Ready(false),
@@ -284,7 +284,7 @@ where
         return;
     };
     let mut batch = DatagramBatchOf::<T, P, S>::new(maximum);
-    let mut last_retry = None;
+    let mut sealed_after_retry = false;
     let mut closing = false;
     // Whether a written frame ended the path's sending.
     let mut ended = false;
@@ -294,7 +294,7 @@ where
                 poll_datagrams::<T, P, S, Ie>(
                     driver.needs(),
                     &mut batch,
-                    &mut last_retry,
+                    &mut sealed_after_retry,
                     &mut closing,
                     &mut ended,
                     cx,
@@ -306,7 +306,8 @@ where
             return;
         }
 
-        host.handover_batch::<S>(&mut batch, last_retry).await;
+        host.handover_batch::<S>(&mut batch, sealed_after_retry)
+            .await;
     }
 }
 

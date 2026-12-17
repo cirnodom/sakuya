@@ -25,7 +25,10 @@ fn the_native_migration_policy_adds_a_candidate_without_switching_the_active_pat
         first_local(&SERVER_CID, 0x5e),
     )
     .into_driver_inputs();
-    let mut driver = Driver::<DriverChoices>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<DriverChoices, _, _>(
         TestClock,
         list![start],
         list![args, ()],
@@ -39,14 +42,14 @@ fn the_native_migration_policy_adds_a_candidate_without_switching_the_active_pat
         .operate(&root, |RootView { requests, .. }| {
             requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                initial.path.request(SoleLogicalPath),
             ));
             requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::AddLinkPath {
-                    path: SoleLogicalPath,
-                    link: active.clone(),
-                    start: LinkPathStart {
+                initial.link.request(
+                    SoleLogicalPath,
+                    active.clone(),
+                    LinkPathStart {
                         link: TestLink(active.clone()),
                         role: LinkPathRole::Active,
                         peer_switched_local_id: false,
@@ -54,7 +57,7 @@ fn the_native_migration_policy_adds_a_candidate_without_switching_the_active_pat
                         validation: None,
                         peer_address_may_change: false,
                     },
-                },
+                ),
             ));
         })
         .unwrap()

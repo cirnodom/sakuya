@@ -32,7 +32,7 @@ use crate::{
     share::PathKey,
     v1::{
         Choices, CloseCauseOf, Part, SendParametersOf, Side, StreamSetFamilyOf,
-        confirmation::HandshakeConfirmation,
+        close_request::DatagramAcceptance,
         connection_ids::PathDestinationConnectionIdsOf,
         crypto::send::CryptoSender,
         feedback::{AckSummary, CryptoSummary, HandshakeDoneSummary, ProbePingSummary},
@@ -217,7 +217,12 @@ where
     pub sending: SendingPath<'a, PathKey<P>>,
 }
 
-type V1WriterPosition = List![TreePosition<Optional, EmptyPos>];
+type V1WriterPosition = List![
+    TreePosition<Optional, EmptyPos>,
+    TreePosition<Optional, EmptyPos>,
+    EmptyPos,
+    TreePosition<Optional, EmptyPos>,
+];
 
 impl<T, P, E> V1FrameWriterLoan<'_, T, P, E>
 where
@@ -284,7 +289,7 @@ where
         ] = &mut self.ack;
         list![
             self.streams.as_deref_mut(),
-            self.publisher,
+            Some(&mut *self.publisher),
             list![
                 &mut **journals,
                 &mut **obligations,
@@ -292,12 +297,11 @@ where
                 list![&mut **timers, *waker],
                 *clock,
             ],
-            self.crypto,
+            Some(list![&mut *self.crypto, self.protection]),
             self.role,
             self.response,
             self.probe_pings,
             self.pmtu_probe,
-            self.protection,
             self.validation,
             self.ids,
             self.local_ids,
@@ -344,8 +348,8 @@ where
     StreamsOf<T, P>: 'static,
 {
     type Needs = List![
-        Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
-        Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+        Under<DatagramAcceptance, Mut<DriverStreamSetOf<T, P>>>,
+        Under<DatagramAcceptance, Mut<SendStrategyPublisher<PublisherOf<T, P>>>>,
         List![
             Mut<PathReceiveJournals<InstantOf<T>>>,
             Mut<PathAckObligationsOf<T>>,
@@ -356,12 +360,11 @@ where
             ],
             Clock<<T as ConnectionChoices>::Clock>,
         ],
-        Mut<CryptoSender<CryptoSendBufferOf<T>>>,
+        Under<DatagramAcceptance, List![Mut<CryptoSender<CryptoSendBufferOf<T>>>, Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>]>,
         Ref<LinkPathRole<InstantOf<T>>>,
         Mut<PendingPathResponse>,
         Mut<PendingProbePings>,
         Mut<PendingPmtuProbe>,
-        Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
         Mut<PathValidationOf<T>>,
         Mut<PathDestinationConnectionIdsOf<T>>, Mut<PathLocalConnectionIdsOf<T>>,
         Mut<O>,
@@ -472,14 +475,13 @@ where
     fn dispatch_run<I: Pos>(
         list_pat![
             mut streams,
-            publisher,
+            mut publishers,
             ack,
-            crypto,
+            mut open,
             role,
             response,
             probe_pings,
             pmtu_probe,
-            protection,
             validation,
             ids,
             local_ids,
@@ -491,13 +493,15 @@ where
     ) -> Supplied<W, ClassOfSource, Position> {
         macro_rules! stream {
             ($kind:ty, $frame:ty, $item:expr) => {{
-                match streams.iter_mut().next() {
-                    Some((_, set)) => supply_stream_frame::<T, P, $kind, _, _, Slot<$frame>>(
-                        set.streams_mut(),
-                        publisher.publisher_mut(),
-                        $item,
-                        packet,
-                    ),
+                match streams.iter_mut().next().zip(publishers.iter_mut().next()) {
+                    Some(((_, set), (_, publisher))) => {
+                        supply_stream_frame::<T, P, $kind, _, _, Slot<$frame>>(
+                            set.streams_mut(),
+                            publisher.publisher_mut(),
+                            $item,
+                            packet,
+                        )
+                    }
                     None => packet.unchanged(),
                 }
             }};
@@ -522,7 +526,12 @@ where
                 (),
                 FrameWriteEvent::HandshakeDone,
             ),
-            Sum6::V5(level) => packet.supply::<_, Slot<CryptoFrame>>(crypto, level),
+            Sum6::V5(level) => match open.iter_mut().next() {
+                Some((_, list_pat![sender, _])) => {
+                    packet.supply::<_, Slot<CryptoFrame>>(*sender, level)
+                }
+                None => packet.unchanged(),
+            },
             Sum6::Next(Sum7::V0(item)) => stream!(StreamFrames, Stream, item),
             Sum6::Next(Sum7::V1(item)) => stream!(ResetStreamFrames, ResetStream, item),
             Sum6::Next(Sum7::V2(item)) => stream!(StopSendingFrames, StopSending, item),
@@ -557,7 +566,12 @@ where
                 packet.supply::<_, Slot<PmtuProbe>>(pmtu_probe, size)
             }
             Sum6::Next(Sum7::Next(Sum7::V5(()))) => {
-                let data = protection.0.random::<PATH_DATA_LEN>().ok();
+                let data = open
+                    .iter()
+                    .next()
+                    .and_then(|(_, list_pat![_, protection])| {
+                        protection.0.random::<PATH_DATA_LEN>().ok()
+                    });
                 packet.supply_reporting::<_, Slot<Challenge>>(
                     &mut PathChallengeSource::new(validation, data),
                     (),

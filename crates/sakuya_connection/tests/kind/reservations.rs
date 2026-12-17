@@ -13,13 +13,12 @@ use nitori_driver::{
     part,
     react::{NodeStarted, Reaction},
     request::{HandleRequest, NodeRequest, UndeliveredReason},
-    structure::{KeyAddress, NodeKind, SlotVec},
+    structure::{AtMostOne, KeyAddress, NodeKind, SlotVec},
 };
 use nitori_hetero::{List, list, list_pat};
 #[nitori_driver::reexport_declarations(HandleRequest)]
 use sakuya_connection::kind::LogicalPath;
-#[nitori_driver::reexport_declarations(Build, Component)]
-use sakuya_connection::v1::link::LinkClone;
+use sakuya_connection::v1::driver_declarations::DatagramAcceptance;
 use sakuya_connection::{
     clock::ConnectionChoices,
     connection_id::{
@@ -38,6 +37,8 @@ use sakuya_connection::{
     },
     kind::{self, ConnectionPriority, PathEntry},
 };
+#[nitori_driver::reexport_declarations(Build, Component)]
+use sakuya_connection::{kind::LogicalPathAdmissions, v1::link::LinkClone};
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire_v1::{
     connection_id::{ConnectionId, NonEmptyCid, StatelessResetToken},
@@ -49,7 +50,11 @@ type Entry = PathEntry<Choices, Parts>;
 struct Root;
 
 impl NodeKind for Root {
-    type Children = List![SlotVec<Key, Entry>, SlotVec<Id, kind::LinkEntry<Choices, Parts>>];
+    type Children = List![
+        AtMostOne<kind::Open<Choices, Parts>>,
+        SlotVec<Key, Entry>,
+        SlotVec<Id, kind::LinkEntry<Choices, Parts>>,
+    ];
     type Request = Change;
     type Handler = Root;
 }
@@ -79,7 +84,7 @@ impl HandleRequest<Root, ConnectionPriority> for Root {
             Change::Prepare(key) => edit
                 .child::<Entry, _>(&key)
                 .unwrap()
-                .add::<Path, _>((), ())
+                .add::<Path, _>((), None)
                 .unwrap(),
             Change::Release(key) => {
                 edit.end::<Entry, _>(&key, ());
@@ -98,7 +103,8 @@ part! {
     impl<L> Part<L> for Fields {
         type Args = ();
         components [
-            Root: [Anchor],
+            Root: [Anchor, DatagramAcceptance],
+            kind::Open<Choices, Parts>: [LogicalPathAdmissions<Parts>],
             PathEntry<Choices, Parts>: [Destination],
             LogicalPath<Choices, Parts>: [Prepared],
             kind::LinkEntry<Choices, Parts>: [LinkClone<<Choices as ConnectionChoices>::Link>],
@@ -110,6 +116,17 @@ part! {
         ];
     }
 }
+
+// The link path handler locates the open node from this root component.
+#[export_needs]
+impl<L: PartList<L>> Build<Fields, L, Root> for DatagramAcceptance {
+    fn build<I: Pos>(_: &mut (), _: &(), _: &ArgsOf<L>, _: View<'_, Self::BuildNeeds, I>) -> Self {
+        Self::NoneAccepted
+    }
+}
+
+#[export_needs]
+impl<L: PartList<L>> Component<Fields, L, Root> for DatagramAcceptance {}
 
 #[derive(Default)]
 struct Issuer(u8);
@@ -205,7 +222,7 @@ struct Prepared {
 impl<L: PartList<L>> Build<Fields, L, Path> for Prepared {
     type BuildNeeds = List![Ref<Destination>, Mut<Anchor>];
     fn build<I: Pos>(
-        _: &mut (),
+        _: &mut <Path as NodeKind>::Start,
         _: &(),
         _: &ArgsOf<L>,
         list_pat![parent, root]: View<'_, Self::BuildNeeds, I>,
@@ -255,6 +272,9 @@ composition! {
     parts [Fields];
     views {
         RootView for Root;
+        OpenView for kind::Open<Choices, Parts> under Root;
+        HandshakeView for kind::Handshake<Choices, Parts> under kind::Open<Choices, Parts>;
+        EstablishedView for kind::Established<Choices, Parts> under kind::Open<Choices, Parts>;
         EntryView for PathEntry<Choices, Parts> under Root key Key;
         PreparedView for LogicalPath<Choices, Parts> under PathEntry<Choices, Parts>;
         LinkPathView for kind::LinkPath<Choices, Parts> under LogicalPath<Choices, Parts> key Id;

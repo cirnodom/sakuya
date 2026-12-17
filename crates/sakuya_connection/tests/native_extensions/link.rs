@@ -17,6 +17,7 @@ use sakuya_connection::{
         advancing::ConnectionExporter,
         application_handles::connection::ExporterOf,
         close::CloseReasonRecord,
+        close_request::DatagramAcceptance,
         confirmation::HandshakeConfirmation,
         driver_declarations::{DriverLinkPathPlannerOf, SendIntentsChanged},
         keys::OneRttKeys,
@@ -54,14 +55,14 @@ pub(super) struct Pair {
 
 macro_rules! endpoint {
     (
-        $driver:ident, $link:ident, $choices:ty, $parts:ty, $root:ty;
+        $driver:ident, $link:ident, $choices:ty, $parts:ty;
         check $check:ident;
         send $send:ident; receive $receive:ident -> $received:ty;
     ) => {
         fn $check(&mut self) {
             type Slots = TransportParameterSlots<$parts>;
             self.$driver
-                .operate(&KeyAddress::<$root, $root>::here(), |view| {
+                .operate(&sakuya_connection::kind::Open::<$choices, $parts>::at(), |view| {
                     let parameters = ViewField::<PeerTransportParameters<Slots>>::into_field(view);
                     let slots = parameters.known().expect("the peer's parameters are known");
                     let maximum = MaxDatagramFrameSize::new(VarInt::from(
@@ -77,14 +78,14 @@ macro_rules! endpoint {
                     );
                 })
                 .unwrap()
-                .expect("the connection root exists");
+                .expect("the connection is open");
         }
 
         pub(super) fn $send(&mut self, payload: &'static [u8]) {
             type Publisher = SendStrategyPublisher<PublisherOf<$choices, $parts>>;
             type Queues = datagram::driver::DriverDatagramQueuesOf<$choices, $parts>;
 
-            let layer = KeyAddress::<$root, $root>::child::<Established<$choices, $parts>, _>(());
+            let layer = Established::<$choices, $parts>::at();
             self.$driver
                 .operate(&layer, |view| {
                     let list_pat![queues, publisher] =
@@ -113,7 +114,7 @@ macro_rules! endpoint {
                 .operate(&link, |view| {
                     let planner =
                         ViewField::<DriverLinkPathPlannerOf<$choices, $parts>>::into_field(view);
-                    WakeLinkPlanners::<$choices, $parts, SendIntentsChanged, HandshakeConfirmation>::wake(
+                    WakeLinkPlanners::<$choices, $parts, SendIntentsChanged, DatagramAcceptance>::wake(
                         std::iter::once(planner),
                     );
                 })
@@ -123,7 +124,7 @@ macro_rules! endpoint {
 
         pub(super) fn $receive(&mut self) -> Option<$received> {
             type Queues = datagram::driver::DriverDatagramQueuesOf<$choices, $parts>;
-            let layer = KeyAddress::<$root, $root>::child::<Established<$choices, $parts>, _>(());
+            let layer = Established::<$choices, $parts>::at();
             let received = self
                 .$driver
                 .operate(&layer, |view| {
@@ -237,12 +238,12 @@ impl Pair {
     }
 
     endpoint!(
-        client, client_link, ClientChoices, ClientParts, ClientRoot;
+        client, client_link, ClientChoices, ClientParts;
         check check_parameters_at_client;
         send send_from_client; receive receive_at_client -> Bytes;
     );
     endpoint!(
-        server, server_link, ServerChoices, ServerParts, ServerRoot;
+        server, server_link, ServerChoices, ServerParts;
         check check_parameters_at_server;
         send send_from_server; receive receive_at_server -> datagram::ServerReceivedDatagram;
     );

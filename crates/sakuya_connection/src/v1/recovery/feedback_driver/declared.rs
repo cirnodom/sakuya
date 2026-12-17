@@ -36,8 +36,8 @@ use crate::{
     share::{LogicalPathKeys, PathKey},
     v1::{
         Choices, CloseCauseOf, SendParametersOf, Side, StreamSetFamilyOf,
+        close_request::DatagramAcceptance,
         component_events::{AckPendingChanged, PacketsLost, PmtuConcluded},
-        confirmation::HandshakeConfirmation,
         connection_ids::PathDestinationConnectionIdsOf,
         crypto::send::CryptoSender,
         ecn::LinkPathEcnState,
@@ -232,7 +232,7 @@ macro_rules! loss_feedback_inputs {
                 let list_pat![
                     list_pat![
                         path, journals, sides, local_ids, side, crypto, tokens,
-                        obligations, timers, waker, ack_pending, publisher, set, planners,
+                        obligations, timers, waker, ack_pending, publishers, set, planners,
                     ],
                     extra,
                 ] = &mut self.fields;
@@ -243,9 +243,11 @@ macro_rules! loss_feedback_inputs {
                     };
                     let feedback = SummaryFeedback::Lost(native);
                     let action = if is_stream_feedback(&feedback) {
-                        if set.iter_mut().next().is_some_and(|(_, set)| {
-                            return_stream_feedback_fields::<T, P>(set, publisher, feedback)
-                        }) {
+                        if set.iter_mut().next().zip(publishers.iter_mut().next())
+                            .is_some_and(|((_, set), (_, publisher))| {
+                                return_stream_feedback_fields::<T, P>(set, publisher, feedback)
+                            })
+                        {
                             FeedbackAction::SendIntentsChanged
                         } else {
                             FeedbackAction::None
@@ -259,7 +261,7 @@ macro_rules! loss_feedback_inputs {
                             }),
                             local_ids,
                             side,
-                            crypto,
+                            crypto: crypto.iter_mut().next().map(|(_, sender)| &mut **sender),
                             tokens,
                         }.return_feedback(feedback, contents.space)
                     };
@@ -276,8 +278,10 @@ macro_rules! loss_feedback_inputs {
                             }
                         }
                         FeedbackAction::SendIntentsChanged => {
-                            for (_, planner) in planners.iter_mut() {
-                                notify_intents_changed::<T, P>(planner, publisher);
+                            if let Some((_, publisher)) = publishers.iter_mut().next() {
+                                for (_, planner) in planners.iter_mut() {
+                                    notify_intents_changed::<T, P>(planner, publisher);
+                                }
                             }
                         }
                     }
@@ -339,7 +343,7 @@ macro_rules! recovery_feedback {
                 let mut lost_sizes = Vec::new();
                 for (space, batch) in batches {
                     if !steps.reborrow().next(|list_pat![journals, _]| {
-                        let Some(journals) = journals.0.get_mut(*space) else {
+                        let Some(journals) = journals.spaces.get_mut(*space) else {
                             return false;
                         };
                         journals.discard_expired(at);
@@ -350,7 +354,7 @@ macro_rules! recovery_feedback {
                     let mut marked = 0;
                     for &number in &batch.numbers {
                         steps.reborrow().next(|list_pat![journals, mut report]| {
-                            let Some(record) = journals.0.get_mut(*space)
+                            let Some(record) = journals.spaces.get_mut(*space)
                                 .and_then(|space| space.declare_lost(number, batch.retain_until))
                             else {
                                 return;
@@ -406,7 +410,7 @@ macro_rules! recovery_feedback {
                 for space in spaces.iter() {
                     for _ in 0..datagrams.get() {
                         if !steps.reborrow().next(|list_pat![journals, mut report]| {
-                            let Some(record) = journals.0.get_mut(space)
+                            let Some(record) = journals.spaces.get_mut(space)
                                 .and_then(SendJournals::hand_back_oldest_ack_eliciting_content)
                             else {
                                 return false;
@@ -450,7 +454,7 @@ macro_rules! recovery_feedback {
                 let mut marked = Vec::new();
                 for space in PacketNumberSpaceKind::ALL {
                     let (packets, mut report) = records.reborrow().next(|path| {
-                        path.0.get_mut(space).map(|journal| {
+                        path.spaces.get_mut(space).map(|journal| {
                             journal.take_link_path(&identifier).collect::<Vec<_>>()
                         })
                     });
@@ -522,20 +526,20 @@ recovery_feedback! {
         // The send sides by path key: a path entry anchor is ruled out
         // beside the root anchor that reaches the planners through the
         // entries, and so is a second `At` beside theirs.
-        Under<HandshakeConfirmation, Mut<PathDestinationConnectionIdsOf<T>>>,
+        Under<DatagramAcceptance, Mut<PathDestinationConnectionIdsOf<T>>>,
         Mut<PathLocalConnectionIdsOf<T>>,
         Mut<Own>,
-        Mut<CryptoSender<CryptoSendBufferOf<T>>>,
+        Under<DatagramAcceptance, Mut<CryptoSender<CryptoSendBufferOf<T>>>>,
         Mut<Tokens>,
         Mut<PathAckObligationsOf<T>>,
         Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
         WakerOf<PathAckObligationsOf<T>>,
         Defer<AckPendingChanged>,
-        Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
-        Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
+        Under<DatagramAcceptance, Mut<SendStrategyPublisher<PublisherOf<T, P>>>>,
+        Under<DatagramAcceptance, Mut<DriverStreamSetOf<T, P>>>,
         // Keyed by path and link: an `At` here is ruled out beside the
         // other root anchor, whose route parts from this one at the entry.
-        Under<HandshakeConfirmation, Mut<DriverLinkPathPlannerOf<T, P>>>,
+        Under<DatagramAcceptance, Mut<DriverLinkPathPlannerOf<T, P>>>,
     ], Cap<Extra>]];
     pmtu_deadline_changed => [Fire<PmtuDeadlineChanged>];
     pmtu_concluded => [Fire<PmtuConcluded>];

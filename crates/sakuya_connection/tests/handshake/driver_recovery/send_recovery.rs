@@ -141,29 +141,29 @@ crate::native_composition::native_composition! {
 
     operations {
         ack_on_target [AckOnTarget] on [kind::LogicalPath<Choices, Protocol>] needs [EachChild<
-            HandshakeConfirmation, PathEntryKey<Protocol>,
+            DatagramAcceptance, PathEntryKey<Protocol>,
             EachChild<PathEntryKey<Protocol>, PacketNumbers, Cap<AckCapability>>
         >];
         deliver_to_entry [DeliverToEntry] on [kind::LogicalPath<Choices, Protocol>] needs [EachChild<
-            HandshakeConfirmation, PathEntryKey<Protocol>, List![
+            DatagramAcceptance, PathEntryKey<Protocol>, List![
                 Under<PathEntryKey<Protocol>, Mut<PathDestinationConnectionIdsOf<Choices>>>,
                 Defer<ConnectionIdDeadlinesChanged>,
                 Defer<DestinationConnectionIdsChanged>,
             ]
         >];
         retire_on_target [RetireOnTarget] on [kind::LogicalPath<Choices, Protocol>] needs [EachChild<
-            HandshakeConfirmation, PathEntryKey<Protocol>, EachChild<
+            DatagramAcceptance, PathEntryKey<Protocol>, EachChild<
                 PathEntryKey<Protocol>, PathLocalConnectionIdsOf<Choices>, SequentialNeeds<List![
                     List![
                         Mut<PathLocalConnectionIdsOf<Choices>>,
-                        Mut<LocalConnectionIdIssuer<<Choices as StateMakerChoices>::ConnectionIdIssuer>>,
+                        Under<DatagramAcceptance, Mut<LocalConnectionIdIssuer<<Choices as StateMakerChoices>::ConnectionIdIssuer>>>,
                         Defer<ConnectionIdDeadlinesChanged>,
                     ],
                     Fire<LocalConnectionIdsChanged>,
                 ]>
             >
         >];
-        stage_then_close [StageThenClose] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
+        stage_then_close [StageThenClose] on [kind::Open<Choices, Protocol>] needs [SequentialNeeds<List![
             List![
                 Mut<ConnectionIdFactoryStateOf<Choices, Protocol>>,
                 Mut<LogicalPathAdmissions<Protocol>>,
@@ -173,7 +173,7 @@ crate::native_composition::native_composition! {
             ],
             Fire<CloseReasonWritten>,
         ]>];
-        stage_ids [StageIds] on [kind::Connection<Choices, Protocol>] needs [List![
+        stage_ids [StageIds] on [kind::Open<Choices, Protocol>] needs [List![
             Mut<ConnectionIdFactoryStateOf<Choices, Protocol>>,
             Mut<LogicalPathAdmissions<Protocol>>,
             Ref<LocalTransportParameters<Part>>,
@@ -188,7 +188,6 @@ crate::native_composition::native_composition! {
         path_requests [PathRequests] on [kind::Connection<Choices, Protocol>] needs [List![
             Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>>>,
             Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::LinkPath<Choices, Protocol>>>,
-            Mut<HandshakeConfirmation>,
         ]];
     }
 }
@@ -224,6 +223,7 @@ fn hold_ecn(driver: &mut Driver<SendChoices>, at: &KeyAddress<Root, LinkNode>) -
 
 struct SendRecoveryFixture {
     driver: Driver<SendChoices>,
+    initial_path: sakuya_connection::kind::InitialLogicalPath<RecordingChoices, ProtocolParts>,
     events: Rc<RefCell<Vec<FactoryEvent>>>,
     peers: [TestLinkId; 3],
     current_path: KeyAddress<Root, LinkNode>,
@@ -246,7 +246,10 @@ fn fixture() -> SendRecoveryFixture {
     );
     let events = Rc::clone(&args.state.recovery.events);
     let (start, args) = args.into_driver_inputs();
-    let mut driver = Driver::<SendChoices>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<SendChoices, _, _>(
         TestClock,
         list![start, ()],
         list![args, (), ()],
@@ -278,29 +281,32 @@ fn fixture() -> SendRecoveryFixture {
         .operate_named()
         .path_requests(
             &root,
-            |nitori_hetero::list_pat![root_requests, link_requests, _]| {
+            |nitori_hetero::list_pat![root_requests, link_requests]| {
                 for path in [primary, other] {
                     root_requests.push(NodeRequest::new(
                         root.clone(),
                         ConnectionRequest::AddLogicalPath(path),
                     ));
                 }
+                let mut first_link = Some(initial.link);
                 for (path, link) in registered {
-                    root_requests.push(NodeRequest::new(
-                        root.clone(),
-                        ConnectionRequest::AddLinkPath {
+                    let start = LinkPathStart {
+                        link: TestLink(link.clone()),
+                        role: LinkPathRole::Active,
+                        peer_switched_local_id: false,
+                        amplification_prepayment: 0,
+                        validation: None,
+                        peer_address_may_change: false,
+                    };
+                    let request = match first_link.take() {
+                        Some(first) => first.request(*path, link.clone(), start),
+                        None => ConnectionRequest::AddLinkPath {
                             path: *path,
                             link: link.clone(),
-                            start: LinkPathStart {
-                                link: TestLink(link.clone()),
-                                role: LinkPathRole::Active,
-                                peer_switched_local_id: false,
-                                amplification_prepayment: 0,
-                                validation: None,
-                                peer_address_may_change: false,
-                            },
+                            start,
                         },
-                    ));
+                    };
+                    root_requests.push(NodeRequest::new(root.clone(), request));
                     link_requests.push(NodeRequest::new(
                         address(*path, link),
                         LinkPathRequest::AddRecovery(RecoveryStart {
@@ -331,6 +337,7 @@ fn fixture() -> SendRecoveryFixture {
     });
     SendRecoveryFixture {
         driver,
+        initial_path: initial.path,
         events,
         peers: [last_allocated_peer, first_allocated_peer, off_path_peer],
         current_path,
@@ -346,6 +353,7 @@ fn the_sender_measures_its_own_recovery_and_passes_peers_in_tree_order() {
         peers,
         current_path,
         recoveries,
+        ..
     } = fixture();
     for (index, recovery) in recoveries.iter().enumerate() {
         driver
@@ -509,6 +517,36 @@ fn reset_on_a_draining_logical_path_checks_the_other_logical_paths() {
 }
 
 #[test]
+fn only_the_first_link_inherits_validation_before_the_initial_path_exists() {
+    type Entry = sakuya_connection::kind::LinkEntry<RecordingChoices, ProtocolParts>;
+
+    let SendRecoveryFixture {
+        mut driver,
+        peers: [first_registered, later, other_path],
+        ..
+    } = fixture();
+    assert_eq!(
+        driver.operate(&Path::at(U32LogicalPath::initial_key()), |_| ()),
+        Ok(None)
+    );
+    for (link, expected) in [
+        (first_registered, AddressValidation::Validated),
+        (later, AddressValidation::NotValidated),
+        (other_path, AddressValidation::NotValidated),
+    ] {
+        let entry = KeyAddress::<Root, Root>::child::<Entry, _>(link);
+        assert_eq!(
+            driver
+                .operate(&entry, |view: send_views::LinkEntryView<'_>| {
+                    ViewField::<decl::LinkFacts>::into_field(view).validation
+                })
+                .unwrap(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
 fn additional_paths_never_start_the_handshake_packet_number_spaces() {
     use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind::{
         ApplicationData, Handshake,
@@ -516,6 +554,7 @@ fn additional_paths_never_start_the_handshake_packet_number_spaces() {
 
     let SendRecoveryFixture {
         mut driver,
+        initial_path,
         recoveries,
         ..
     } = fixture();
@@ -560,10 +599,10 @@ fn additional_paths_never_start_the_handshake_packet_number_spaces() {
         .operate_named()
         .path_requests(
             &KeyAddress::here(),
-            |nitori_hetero::list_pat![requests, _, _]| {
+            |nitori_hetero::list_pat![requests, _]| {
                 requests.push(NodeRequest::new(
                     KeyAddress::here(),
-                    ConnectionRequest::AddLogicalPath(list![0]),
+                    initial_path.request(list![0]),
                 ));
             },
         )
@@ -682,8 +721,8 @@ fn the_last_usable_link_ends_while_another_path_is_below_the_minimum() {
     let deadline = |driver: &mut Driver<SendChoices>| {
         driver
             .operate(
-                &KeyAddress::<Root, Root>::here(),
-                |view: send_views::RootView<'_>| {
+                &sakuya_connection::kind::Open::<RecordingChoices, ProtocolParts>::at(),
+                |view: send_views::OpenView<'_>| {
                     ViewField::<decl::PathAvailabilityOf<RecordingChoices, ProtocolParts>>::field(
                         &view,
                     )
@@ -731,26 +770,23 @@ fn a_shared_link_loses_its_candidate_before_the_last_active_recovery() {
     // requires the latter's measurements before that recovery goes away.
     driver
         .operate_named()
-        .path_requests(
-            &KeyAddress::here(),
-            |nitori_hetero::list_pat![root, _, _]| {
-                root.push(NodeRequest::new(
-                    KeyAddress::here(),
-                    ConnectionRequest::AddLinkPath {
-                        path: primary,
-                        link: shared.clone(),
-                        start: LinkPathStart {
-                            link: TestLink(shared.clone()),
-                            role: LinkPathRole::Candidate,
-                            peer_switched_local_id: false,
-                            amplification_prepayment: 0,
-                            validation: None,
-                            peer_address_may_change: false,
-                        },
+        .path_requests(&KeyAddress::here(), |nitori_hetero::list_pat![root, _]| {
+            root.push(NodeRequest::new(
+                KeyAddress::here(),
+                ConnectionRequest::AddLinkPath {
+                    path: primary,
+                    link: shared.clone(),
+                    start: LinkPathStart {
+                        link: TestLink(shared.clone()),
+                        role: LinkPathRole::Candidate,
+                        peer_switched_local_id: false,
+                        amplification_prepayment: 0,
+                        validation: None,
+                        peer_address_may_change: false,
                     },
-                ));
-            },
-        )
+                },
+            ));
+        })
         .unwrap()
         .unwrap();
     let outer = Outer::new();

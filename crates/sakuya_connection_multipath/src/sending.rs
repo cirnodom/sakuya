@@ -38,6 +38,7 @@ use sakuya_connection::{
     share::LogicalPathKeys,
     v1::{
         Choices, DestinationConnectionIdStrategyOf, LocalConnectionIdStrategyOf,
+        close_request::DatagramAcceptance,
         confirmation::HandshakeConfirmation,
         feedback::AckSummary,
         send::{
@@ -97,9 +98,9 @@ impl<K: PacketKind> FrameSourcePart<K> for Part {
 }
 
 type Slot<'a, T, P> = List![
+    Option<&'a mut PathTableOf<T>>,
+    Option<&'a mut LogicalPathAdmissions<P>>,
     List![
-        &'a mut PathTableOf<T>,
-        &'a mut LogicalPathAdmissions<P>,
         Deferring<'a, PathLimitSent>,
         Deferring<'a, PathAbandonWritten>,
     ],
@@ -115,8 +116,8 @@ where
     T: Choices<Host: MultipathChoices>,
 {
     type Needs = List![
-        Ref<PathTableOf<T>>,
-        Under<HandshakeConfirmation, Ref<LocalAbandonRecord>>,
+        Under<DatagramAcceptance, Ref<PathTableOf<T>>>,
+        Under<DatagramAcceptance, Ref<LocalAbandonRecord>>,
     ];
 }
 
@@ -127,9 +128,12 @@ where
     J: Alternative<Intents, <P as PartPosition<Part>>::Index>,
 {
     fn each_run<I: Pos>(
-        list_pat![table, abandons]: View<'_, Self::Needs, I>,
+        list_pat![tables, abandons]: View<'_, Self::Needs, I>,
         out: &mut DriverContent<J>,
     ) {
+        let Some((_, table)) = tables.iter().next() else {
+            return;
+        };
         gather::<_, _, <P as PartPosition<Part>>::Index>(
             table,
             |f| {
@@ -195,10 +199,13 @@ where
         paths: &GatherPaths<'_, T, P>,
         out: &mut DriverContent<J>,
     ) {
-        let list_pat![list_pat![table, _, _, _], abandons] = slot;
+        let list_pat![table, _, _, abandons] = slot;
+        let Some(table) = table.as_deref() else {
+            return;
+        };
         gather::<_, _, <P as PartPosition<Part>>::Index>(table, |f| abandons.for_each(f), out);
         // Before the negotiation, no path but the initial one exists.
-        if let PathTable::Negotiated { paths: table, .. } = &**table {
+        if let PathTable::Negotiated { paths: table, .. } = table {
             // The handshake has concluded once it is confirmed: the peer
             // then knows the negotiation too (RFC 10069 §2.3).
             if paths.confirmation == HandshakeConfirmation::Confirmed {
@@ -229,16 +236,16 @@ where
     // An `At` holding the `Under` would not lend beside the sender's
     // exclusive borrows.
     type Needs = List![
+        Under<DatagramAcceptance, Mut<PathTableOf<T>>>,
+        Under<DatagramAcceptance, Mut<LogicalPathAdmissions<P>>>,
         At<
-            HandshakeConfirmation,
+            DatagramAcceptance,
             List![
-                Mut<PathTableOf<T>>,
-                Mut<LogicalPathAdmissions<P>>,
                 Defer<PathLimitSent>,
                 Defer<PathAbandonWritten>,
             ],
         >,
-        Under<HandshakeConfirmation, List![Mut<LocalAbandonRecord>]>,
+        Under<DatagramAcceptance, List![Mut<LocalAbandonRecord>]>,
     ];
 }
 
@@ -275,9 +282,9 @@ where
         packet: PacketForFrameSource<'_, W, Position>,
     ) -> Supplied<W, ClassOfSource, Position> {
         // Only a negotiated table gathers the intents of paths.
-        let list_pat![list_pat![table, _, _, _], _] = &*loan.slot;
-        let negotiated = match &**table {
-            PathTable::Negotiated { paths, .. } => Some(paths),
+        let list_pat![table, _, _, _] = &*loan.slot;
+        let negotiated = match table.as_deref() {
+            Some(PathTable::Negotiated { paths, .. }) => Some(paths),
             _ => None,
         };
         let intent = match item {
@@ -316,8 +323,10 @@ where
             }
             Sum4::Next(never) => match never {},
         };
-        let list_pat![list_pat![table, permissions, sent, written], abandons] = &mut *loan.slot;
-        let PathTable::Negotiated { paths, .. } = &mut **table else {
+        let list_pat![table, permissions, list_pat![sent, written], abandons] = &mut *loan.slot;
+        let (Some(PathTable::Negotiated { paths, .. }), Some(permissions)) =
+            (table.as_deref_mut(), permissions.as_deref_mut())
+        else {
             return packet.unchanged();
         };
         let sending = loan.sending;

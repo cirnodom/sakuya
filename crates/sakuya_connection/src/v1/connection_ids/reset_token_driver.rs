@@ -17,11 +17,11 @@ use crate::{
     kind::{self, PathEntryKey},
     part::DriverPart,
     share::LogicalPathKeys,
-    start::{ConnectionStartOf, PartStarts},
+    start::{OpenStartOf, PartStarts},
     v1::{
-        Choices, DriverConnectionArgs, Part, component_events::DestinationConnectionIdsChanged,
-        spaces::driver::PacketNumbers, state_choices::StateMakerChoices,
-        stateless_reset::StatelessResetSignal,
+        Choices, DriverConnectionArgs, Part, close_request::DatagramAcceptance,
+        component_events::DestinationConnectionIdsChanged, spaces::driver::PacketNumbers,
+        state_choices::StateMakerChoices, stateless_reset::StatelessResetSignal,
     },
 };
 
@@ -42,7 +42,7 @@ impl<R> Numbered for ConnectionResetTokenRegistry<R> {
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for ConnectionResetTokenRegistry<T::ResetTokenRegistry>
 where
     T: Choices,
@@ -52,7 +52,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
+        _: &mut OpenStartOf<T, P>,
         args: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
@@ -62,7 +62,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for ConnectionResetTokenRegistry<T::ResetTokenRegistry>
 where
     T: Choices,
@@ -82,13 +82,13 @@ impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath
     for PathResetSignal
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + crate::start::PartStarts<T, P> + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut (),
+        _: &mut crate::start::InitialPathStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
@@ -102,7 +102,7 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Logical
     for PathResetSignal
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + crate::start::PartStarts<T, P> + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -124,7 +124,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
-        Ref<ConnectionResetTokenRegistry<<T as StateMakerChoices>::ResetTokenRegistry>>,
+        Under<DatagramAcceptance, Ref<ConnectionResetTokenRegistry<<T as StateMakerChoices>::ResetTokenRegistry>>>,
         Ref<PathResetSignal>,
         OwnKey<LinkIdOf<T>>,
     ];
@@ -139,6 +139,11 @@ where
             I,
         >,
     ) -> Self {
+        // A queued link path is rejected before construction if the open node ended.
+        let (_, registry) = registry
+            .iter()
+            .next()
+            .expect("link creation requires an open connection");
         Self {
             registrar: registry.0.registrar(&link.peer, &signal.0),
             peer_switched_local_id: start.initial.peer_switched_local_id,

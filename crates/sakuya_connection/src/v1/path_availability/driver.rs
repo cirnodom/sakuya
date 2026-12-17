@@ -1,4 +1,4 @@
-//! A connection owns the policy, the reason being held and its timer.
+//! The open connection owns the policy, the reason being held and its timer.
 
 use core::{marker::PhantomData, time::Duration};
 use std::sync::Arc;
@@ -30,18 +30,16 @@ use crate::{
     role::{LinkPathRole, LinkPathRoleChanged},
     send_strategy::LinkPathRoleKind,
     share::{LogicalPathKeys, PathKey},
-    start::{ConnectionStartOf, PartStarts},
+    start::{OpenStartOf, PartStarts},
     v1::{
         Choices, CloseCauseOf, DriverConnectionArgs, HostOf, Part,
         close::{
             CloseReasonRecord, LocalCloseCause,
             roles_driver::{CloseDisposition, CloseFromAnyNode},
         },
+        close_request::DatagramAcceptance,
         common_choices::CommonSide,
-        confirmation::HandshakeConfirmation,
-        connection_ids::receive_driver::retirement_pto,
         events::EventInitiator,
-        idle::IdleTimeout,
         link::LinkClone,
         migration::{MigrationPolicy, rules::ConnectionMigrationOf},
         path_validation::{
@@ -63,6 +61,19 @@ use super::{
     NoViablePathContext, NoViablePathDecision, PathAvailability, PathLossReason, RemainingLinkPath,
 };
 
+pub(in crate::v1) fn path_pto(
+    thresholds: &RecoveryThresholds,
+    peer: &RecoveryPeerLimits,
+    rtt: RttEstimate,
+) -> Duration {
+    crate::v1::keys::timer::longest_pto(
+        core::iter::once(rtt),
+        thresholds.0.granularity(),
+        peer.max_ack_delay,
+        Duration::ZERO,
+    )
+}
+
 /// The cause is saved only when the policy chooses to wait.
 pub type PathAvailabilityOf<T, P> = PathAvailability<
     <HostOf<T> as StateHostChoices<T>>::NoViablePathPolicy<PathKey<P>>,
@@ -80,7 +91,7 @@ impl<F, I, C> Numbered for PathAvailability<F, I, C> {
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for PathAvailabilityOf<T, P>
 where
     T: Choices,
@@ -90,7 +101,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
+        _: &mut OpenStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
@@ -103,7 +114,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for PathAvailabilityOf<T, P>
 where
     T: Choices<Clock: 'static>,
@@ -166,18 +177,24 @@ where
     type Needs = List![
         Ref<LinkPathRole<InstantOf<T>>>,
         OwnKey<LinkIdOf<T>>,
-        Under<HandshakeConfirmation, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
+        Under<DatagramAcceptance, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
         Under<LinkPathRole<InstantOf<T>>, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>>,
-        Mut<PathAvailabilityOf<T, P>>,
+        Under<DatagramAcceptance, List![
+            Mut<PathAvailabilityOf<T, P>>, WakerOf<PathAvailabilityOf<T, P>>,
+        ]>,
         Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-        WakerOf<PathAvailabilityOf<T, P>>,
     ];
 
     fn run<I: Pos>(
-        list_pat![role, over, entries, recovery, state, timers, waker]: View<'_, Self::Needs, I>,
+        list_pat![role, over, entries, recovery, mut availability, timers]: View<
+            '_,
+            Self::Needs,
+            I,
+        >,
         _: (),
     ) {
-        if state.deadline().is_some()
+        if let Some((_, list_pat![state, waker])) = availability.iter_mut().next()
+            && state.deadline().is_some()
             && matches!(role, LinkPathRole::Active)
             && entries.iter().any(|(_, list_pat![id, link])| {
                 id == &over
@@ -188,7 +205,7 @@ where
             })
         {
             state.restored();
-            timers.clear(&waker);
+            timers.clear(waker);
         }
     }
 }
@@ -342,7 +359,7 @@ impl<T: Choices, P: LogicalPathKeys> RemainingPaths<T, P> {
 /// The link paths of a connection by their path entries, each entry's
 /// link paths first and then its send side, if it still has one.
 pub(in crate::v1) type LinkPathsByEntry<T, P> = EachChild<
-    HandshakeConfirmation,
+    DatagramAcceptance,
     PathEntryKey<P>,
     SequentialNeeds<
         List![
@@ -495,7 +512,7 @@ where
 {
     type Needs = SequentialNeeds<
         List![
-            EachChild<HandshakeConfirmation, PathEntryKey<P>, SequentialNeeds<List![
+            EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
                 EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
                     List![
                         Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
@@ -513,16 +530,16 @@ where
             ]>>,
             List![
                 Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
-                Under<HandshakeConfirmation, List![
+                Under<DatagramAcceptance, List![
                     OwnKey<LinkIdOf<T>>,
                     Ref<LinkClone<<T as ConnectionChoices>::Link>>,
                 ]>,
                 Ref<RecoveryThresholds>,
                 Ref<RecoveryPeerLimits>,
-                Ref<IdleTimeout<InstantOf<T>>>,
-                Mut<PathAvailabilityOf<T, P>>,
+                Under<DatagramAcceptance, List![
+                    Mut<PathAvailabilityOf<T, P>>, WakerOf<PathAvailabilityOf<T, P>>,
+                ]>,
                 Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-                WakerOf<PathAvailabilityOf<T, P>>,
                 Clock<<T as ConnectionChoices>::Clock>,
             ],
             Cap<CloseFromAnyNode<T, P>>,
@@ -613,10 +630,8 @@ where
                 entries,
                 thresholds,
                 peer,
-                idle,
-                state,
+                mut availability,
                 timers,
-                waker,
                 clock
             ]| {
                 if close_reason.is_written()
@@ -626,8 +641,8 @@ where
                 {
                     return None;
                 }
-                let pto =
-                    rtt.map(|rtt| retirement_pto(thresholds, peer, idle, core::iter::once(rtt)));
+                let (_, list_pat![state, waker]) = availability.iter_mut().next()?;
+                let pto = rtt.map(|rtt| path_pto(thresholds, peer, rtt));
                 let now = clock.now();
                 let remaining_link_paths =
                     remaining.link_paths(now, |at, by| clock.checked_add(at, by));
@@ -648,7 +663,7 @@ where
                     },
                     cause,
                     |deadline| {
-                        timers.set(deadline, &waker, ConnectionPriority::Timer);
+                        timers.set(deadline, waker, ConnectionPriority::Timer);
                     },
                 ))
             },

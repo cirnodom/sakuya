@@ -16,7 +16,6 @@ use sakuya_connection::{
         close_packet::{ClosePacket, SealedClosePacket},
         dispatch::FrameNotPermittedError,
         error::ConnectionError,
-        idle::IdleTimeout,
         input::driver::PathInput,
         keys::{DirectionKeys, HandshakeKeys, InitialKeySlot, InitialKeys, LevelKeys, OneRttKeys},
     },
@@ -24,7 +23,7 @@ use sakuya_connection::{
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_stream_v1::connection::CloseReason;
-use sakuya_test_support::connection_driver::ServerChoices;
+use sakuya_test_support::connection_driver::{ServerChoices, receive::check_idle_at_close};
 use sakuya_wire_v1::{
     connection_id::ConnectionId,
     encryption_level::EncryptionLevel,
@@ -36,9 +35,11 @@ use sakuya_wire_v1::{
 
 use crate::{
     common::{self, AppClose, Outer, advance_to, events, ms},
-    fixtures::{Client, Server, ServerEntry, ServerPath, ServerRoot, link_path},
+    fixtures::{Client, Parts, Server, ServerEntry, ServerPath, ServerRoot, link_path},
     handshake::{CLIENT_CID, CLIENT_DCID, SERVER_CID, cid, link, poll_now},
 };
+
+mod key_retirement;
 
 const PING: &[u8] = &[0x01];
 const TRANSPORT_NO_ERROR: &[u8] = &[0x1c, 0x00, 0x00, 0x00];
@@ -310,6 +311,23 @@ fn a_server_closing_before_it_knows_the_client_s_connection_id_seals_once_it_doe
         0
     );
     assert_eq!(initial_directions(&server), (false, true));
+
+    // The first Initial supplied the peer ID after closing started.
+    // A different source cannot turn that close into draining.
+    advance_to(ms(21));
+    server.routing.deliver(
+        initial_packet(Role::Client, &[0xbb; 8], &[], 0, 1, TRANSPORT_NO_ERROR),
+        &server.link,
+    );
+    assert!(server.poll().is_pending());
+    assert!(matches!(
+        server.role(&server.link),
+        Some(LinkPathRole::Closing(_))
+    ));
+    assert!(events::recorded(Role::Server).iter().any(|event| matches!(
+        event, events::Recorded::Dropped { level: Some(EncryptionLevel::Initial), reason }
+            if reason == "OtherSourceConnectionId"
+    )));
 }
 
 #[test]
@@ -602,7 +620,8 @@ fn a_frame_the_packet_type_cannot_carry_ends_the_connection() {
     server
         .routing
         .deliver(client_initial(0, &[0x1e]), &server.link);
-    assert!(server.poll().is_pending());
+    // An illegal frame prevents the packet from restarting the idle timer.
+    check_idle_at_close(None, || assert!(server.poll().is_pending()));
 
     assert_local_error(&server, |error| {
         matches!(
@@ -614,18 +633,12 @@ fn a_frame_the_packet_type_cannot_carry_ends_the_connection() {
             }
         )
     });
-    // Opening the wire packet is logged before dispatch. The illegal
-    // frame must prevent it from being processed, so the idle deadline
-    // stays unset and the server sends a close without an ACK.
+    let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
     assert_eq!(
-        server.connection.borrow_mut().operate(
-            &KeyAddress::<ServerRoot, ServerRoot>::here(),
-            |view| {
-                ViewField::<IdleTimeout<Duration>>::into_field(view).deadline(Duration::checked_add)
-            },
-        ),
-        Ok(Some(None))
+        server.connection.borrow_mut().operate(&open, |_| ()),
+        Ok(None)
     );
+    // The server sends a close without an ACK.
     let sent = common::take_sent();
     let [(_, close)] = sent.as_slice() else {
         panic!("expected one close datagram, got {sent:?}");

@@ -74,11 +74,12 @@ fn closed_by_abandonment() -> bool {
 // The instant the client waits for a usable path until, if it waits.
 fn deadline(client: &mut ConnectionDriver<client::ClientDriver>) -> Option<Duration> {
     client
-        .operate(&KeyAddress::<Root, _>::here(), |view| {
-            ViewField::<PathAvailabilityOf<ClientChoices, Parts>>::field(&view).deadline()
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<ClientChoices, Parts>::at(),
+            |view| ViewField::<PathAvailabilityOf<ClientChoices, Parts>>::field(&view).deadline(),
+        )
         .unwrap()
-        .expect("the connection root exists")
+        .expect("the connection is open")
 }
 
 fn asked(reason: PathLossReason, path: PathId) -> client::PathLossAsked {
@@ -150,7 +151,8 @@ fn the_peer_abandoning_the_only_path_drains_the_connection_by_default() {
         take_path_loss_asked(),
         [asked(PathLossReason::PeerAbandonment, PathId::ZERO)]
     );
-    assert_eq!(deadline(&mut pair.client), None);
+    let open = sakuya_connection::kind::Open::<ClientChoices, Parts>::at();
+    assert_eq!(pair.client.operate(&open, |_| ()), Ok(None));
     assert!(draining(&mut pair));
     assert!(ends_silently(&mut pair, Duration::from_secs(3)) > ms(1));
 }
@@ -251,32 +253,35 @@ fn candidate_abandon_at(links: &TwoLinks) -> Duration {
 // the peer's first packet has already started the link path.
 fn assert_taken(links: &TwoLinks, expected: State) {
     use nitori_driver::{
-        need::{Mut, Ref},
+        need::{Members, Mut, Ref, Under},
         nitori_hetero::list_pat,
     };
     use sakuya_connection::kind::LogicalPathAdmissions;
     use sakuya_connection_multipath::paths::claim::ClaimPathError;
 
-    type Needs = List![
-        Mut<PathTableOf<ClientChoices>>,
-        Ref<LogicalPathAdmissions<Parts>>
-    ];
+    type Needs = Under<
+        DatagramAcceptance,
+        List![
+            Mut<PathTableOf<ClientChoices>>,
+            Ref<LogicalPathAdmissions<Parts>>
+        ],
+    >;
     links
         .client
         .borrow_mut()
-        .lend::<_, Needs, _>(
-            &KeyAddress::<Root, Root>::here(),
-            |list_pat![table, admissions]| {
-                let PathTable::Negotiated { paths, .. } = table else {
-                    panic!("multipath is negotiated")
-                };
-                assert_eq!(paths.state(ADDITIONAL_PATH), Some(expected));
-                assert_eq!(
-                    table.claim(ADDITIONAL_PATH, &admissions.paths),
-                    Err(ClaimPathError::Taken)
-                );
-            },
-        )
+        .lend::<_, Needs, _>(&KeyAddress::<Root, Root>::here(), |mut tables| {
+            let (_, list_pat![table, admissions]) = Members::iter_mut(&mut tables)
+                .next()
+                .expect("the open node exists");
+            let PathTable::Negotiated { paths, .. } = table else {
+                panic!("multipath is negotiated")
+            };
+            assert_eq!(paths.state(ADDITIONAL_PATH), Some(expected));
+            assert_eq!(
+                table.claim(ADDITIONAL_PATH, &admissions.paths),
+                Err(ClaimPathError::Taken)
+            );
+        })
         .unwrap()
         .expect("the connection is live");
 }

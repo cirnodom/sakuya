@@ -6,42 +6,73 @@ use kasen_handshake::server::engine::FirstClientHello;
 use nitori_hetero::list::{At, FullList, NonEmpty};
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_wire::parts::for_list_shapes;
-use sakuya_wire_v1::header::V1;
+use sakuya_wire_v1::{connection_id::ConnectionId, header::V1};
 
 use crate::{
     protocol::{InitialKeysOf, Protocol, ProtocolList, ProtocolOf, VersionOf},
     share::LogicalPathKeys,
-    start::{IntoDriverInputs, PartStart, PartStarts},
+    start::{IntoDriverInputs, NodeStarts, PartStart, PartStarts},
 };
 
 use super::{
     Choices, ConnectionArgs, ImmediateClosePolicyOf, Part, Side,
     advancing::{HandshakeStart, cancel_driver::HandshakeCancellationStart},
     common_args::CommonConnectionArgs,
+    connection_ids::LocalConnectionIdIssuer,
+    crypto::CryptoReceiver,
     first_flight::FirstFlightStart,
     input::InitialPathReceiver,
-    state_args::{StateConnectionArgs, StateConnectionConfig, StateConnectionStart},
+    keys::InitialKeys,
+    link::FirstLinkStart,
+    state_args::{StateConnectionArgs, StateConnectionConfig},
+    state_choices::CryptoReceiveBufferOf,
 };
 
-/// Version 1's portion of the driver's connection start.
-pub struct ConnectionStart<T: Choices, V: VersionProtection<T::Crypto> = V1> {
-    /// What the state components take.
-    pub state: StateConnectionStart<T, V>,
-    /// What the advancing call starts its handshake with.
-    pub handshake: HandshakeStart<<T::Side as Side>::Tls>,
-    pub(super) handshake_cancellation: HandshakeCancellationStart,
+/// Version 1's one-time inputs, grouped by the node that takes them.
+pub type ConnectionStart<T, V = V1> = NodeStarts<
+    RootStart<T, V>,
+    OpenStart<T>,
+    InitialPathStart<T, V>,
+    Option<ConnectionId>,
+    FirstLinkStart,
+>;
+
+/// Inputs for the connection root, including the keys of a pre-read Initial.
+pub struct RootStart<T: Choices, V: VersionProtection<T::Crypto> = V1> {
+    /// Initial keys derived before accepting the connection, if any.
+    pub initial_keys: Option<InitialKeys<T::Crypto, V>>,
     /// What the components specific to this side start with.
     pub side: <T::Side as Side>::Start,
     pub(super) socket_link_connector: Option<T::SocketLinkConnector>,
+}
+
+/// Inputs for the open node and its handshake call.
+pub struct OpenStart<T: Choices> {
+    /// The issuer with the first local connection ID's routing registration.
+    pub local_connection_id_issuer: LocalConnectionIdIssuer<T::ConnectionIdIssuer>,
+    /// The CRYPTO receiver with what was read before accepting.
+    pub crypto_receiver: Option<CryptoReceiver<CryptoReceiveBufferOf<T>>>,
+    /// What the advancing call starts its handshake with.
+    pub handshake: HandshakeStart<<T::Side as Side>::Tls>,
+    pub(super) handshake_cancellation: HandshakeCancellationStart,
     /// The first ClientHello if it was read before the connection was made.
     pub first_client_hello: Option<FirstClientHello>,
-    pub(super) first_flight: Option<FirstFlightStart<T, V>>,
+}
+
+/// Inputs supplied only when building the initial path.
+pub struct InitialPathStart<T: Choices, V: VersionProtection<T::Crypto> = V1> {
+    pub(super) first_flight: FirstFlightStart<T, V>,
     pub(super) initial_receiver: InitialPathReceiver<T::Receiver>,
 }
 
 impl<T: Choices, P: LogicalPathKeys> PartStart<T, P> for Part {
     type Input = ConnectionArgs<T, P>;
     type Start = ConnectionStart<T>;
+    type RootStart = RootStart<T>;
+    type OpenStart = OpenStart<T>;
+    type InitialPathStart = InitialPathStart<T>;
+    type InitialSendSideStart = Option<ConnectionId>;
+    type InitialLinkStart = FirstLinkStart;
     type DriverArgs = DriverConnectionArgs<T, P>;
 }
 
@@ -64,7 +95,7 @@ pub struct DriverConnectionArgs<T: Choices, P: LogicalPathKeys> {
 }
 
 impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> ConnectionArgs<T, P, V> {
-    /// Divide the connection inputs between the root's start and the
+    /// Divide the connection inputs between the nodes' starts and the
     /// arguments kept by the driver.
     pub fn into_driver_inputs(self) -> (ConnectionStart<T, V>, DriverConnectionArgs<T, P>) {
         let Self {
@@ -94,19 +125,29 @@ impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> Connection
             local_connection_id_issuer,
         } = state;
         let dcid_len = common.client_dcid.length();
-        let start = ConnectionStart {
-            state: StateConnectionStart {
+        let mut path = first_flight.take_start(dcid_len);
+        let start = NodeStarts {
+            initial_send_side: path.take_handshake_connection_id(),
+            initial_link: FirstLinkStart::from_first_flight(
+                common.first_link,
+                path.take_received_bytes(),
+            ),
+            root: RootStart {
                 initial_keys: first_flight.take_initial_keys(),
-                crypto_receiver: first_flight.take_crypto_receiver(),
-                local_connection_id_issuer,
+                side,
+                socket_link_connector: Some(socket_link_connector),
             },
-            handshake,
-            handshake_cancellation: HandshakeCancellationStart::new(),
-            side,
-            socket_link_connector: Some(socket_link_connector),
-            first_client_hello: first_flight.take_first_client_hello(),
-            first_flight: Some(first_flight.take_start(dcid_len)),
-            initial_receiver,
+            open: OpenStart {
+                local_connection_id_issuer,
+                crypto_receiver: first_flight.take_crypto_receiver(),
+                handshake,
+                handshake_cancellation: HandshakeCancellationStart::new(),
+                first_client_hello: first_flight.take_first_client_hello(),
+            },
+            initial_path: InitialPathStart {
+                first_flight: path,
+                initial_receiver,
+            },
         };
         let args = DriverConnectionArgs {
             common,
@@ -140,34 +181,65 @@ impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>>
     }
 }
 
-/// A base protocol part whose [`PartStart::Start`] embeds [`ConnectionStart<T, VersionOf<P>>`]
-/// and constructs [`InitialKeysOf<T::Crypto, P>`].
+/// The base protocol part lends each node its version 1 inputs and
+/// constructs the Initial key store for the selected protocol.
 pub trait HasBaseStart<T: Choices, P: ProtocolList>: PartStart<T, P>
 where
     VersionOf<P>: VersionProtection<T::Crypto>,
 {
-    /// Borrow the embedded [`ConnectionStart<T, VersionOf<P>>`] from this base part's start.
-    fn base_start_mut(start: &mut Self::Start) -> &mut ConnectionStart<T, VersionOf<P>>;
+    /// Version 1's root inputs.
+    fn root_start_mut(start: &mut Self::RootStart) -> &mut RootStart<T, VersionOf<P>>;
 
-    /// Construct the connection's Initial key store from `start` and `own`.
+    /// Version 1's open node inputs.
+    fn open_start_mut(start: &mut Self::OpenStart) -> &mut OpenStart<T>;
+
+    /// Version 1's initial path inputs.
+    fn initial_path_start_mut(
+        start: &mut Self::InitialPathStart,
+    ) -> &mut InitialPathStart<T, VersionOf<P>>;
+
+    /// The peer's handshake ID learned before the first send side was built.
+    fn initial_send_side_start_mut(
+        start: &mut Self::InitialSendSideStart,
+    ) -> &mut Option<ConnectionId>;
+
+    /// The first link's validation and received bytes.
+    fn initial_link_start_mut(start: &mut Self::InitialLinkStart) -> &mut FirstLinkStart;
+
+    /// Construct the connection's Initial key store.
     fn build_initial_keys(
-        start: &mut Self::Start,
+        start: &mut Self::RootStart,
         own: &DriverConnectionArgs<T, P>,
     ) -> InitialKeysOf<T::Crypto, P>;
 }
 
-/// A protocol list whose first part implements [`HasBaseStart<T, P>`],
-/// lending [`ConnectionStart<T, VersionOf<P>>`] and constructing [`InitialKeysOf<T::Crypto, P>`].
+/// A protocol list whose first part supplies version 1's inputs.
 pub trait BaseConnectionStart<T: Choices, P: ProtocolList>: PartStarts<T, P>
 where
     VersionOf<P>: VersionProtection<T::Crypto>,
 {
-    /// Borrow the base [`ConnectionStart<T, VersionOf<P>>`] from `start`.
-    fn base_start_mut(start: &mut Self::Starts) -> &mut ConnectionStart<T, VersionOf<P>>;
+    /// Version 1's root inputs.
+    fn root_start_mut(start: &mut Self::RootStarts) -> &mut RootStart<T, VersionOf<P>>;
 
-    /// Construct the connection's Initial key store from `start` and `own`.
+    /// Version 1's open node inputs.
+    fn open_start_mut(start: &mut Self::OpenStarts) -> &mut OpenStart<T>;
+
+    /// Version 1's initial path inputs.
+    fn initial_path_start_mut(
+        start: &mut Self::InitialPathStarts,
+    ) -> &mut InitialPathStart<T, VersionOf<P>>;
+
+    /// The peer's handshake ID learned before the first send side was built.
+    fn initial_send_side_start_mut(
+        start: &mut Self::InitialSendSideStarts,
+    ) -> &mut Option<ConnectionId>;
+
+    /// The first link's validation and received bytes.
+    fn initial_link_start_mut(start: &mut Self::InitialLinkStarts) -> &mut FirstLinkStart;
+
+    /// Construct the connection's Initial key store.
     fn build_initial_keys(
-        start: &mut Self::Starts,
+        start: &mut Self::RootStarts,
         own: &DriverConnectionArgs<T, P>,
     ) -> InitialKeysOf<T::Crypto, P>;
 }
@@ -178,15 +250,31 @@ where
     P: ProtocolList,
     ProtocolOf<P>: Protocol<Version = super::V1VersionSpec>,
 {
-    fn base_start_mut(start: &mut ConnectionStart<T>) -> &mut ConnectionStart<T> {
+    fn root_start_mut(start: &mut RootStart<T>) -> &mut RootStart<T> {
+        start
+    }
+
+    fn open_start_mut(start: &mut OpenStart<T>) -> &mut OpenStart<T> {
+        start
+    }
+
+    fn initial_path_start_mut(start: &mut InitialPathStart<T>) -> &mut InitialPathStart<T> {
+        start
+    }
+
+    fn initial_send_side_start_mut(start: &mut Option<ConnectionId>) -> &mut Option<ConnectionId> {
+        start
+    }
+
+    fn initial_link_start_mut(start: &mut FirstLinkStart) -> &mut FirstLinkStart {
         start
     }
 
     fn build_initial_keys(
-        start: &mut ConnectionStart<T>,
+        start: &mut RootStart<T>,
         own: &DriverConnectionArgs<T, P>,
     ) -> InitialKeysOf<T::Crypto, P> {
-        start.state.initial_keys.take().unwrap_or_else(|| {
+        start.initial_keys.take().unwrap_or_else(|| {
             super::keys::initial_keys::<T>(&own.state.crypto, &own.common.client_dcid)
         })
     }
@@ -202,17 +290,43 @@ macro_rules! base_connection_start {
             P: ProtocolList,
             VersionOf<P>: VersionProtection<T::Crypto>,
             Self: PartStarts<T, P> + NonEmpty<Head: HasBaseStart<T, P>>,
-            Self::Starts: At<
+            Self::RootStarts: At<
                     nitori_hetero::position::In<0>,
-                    Item = <<Self as NonEmpty>::Head as PartStart<T, P>>::Start,
+                    Item = <<Self as NonEmpty>::Head as PartStart<T, P>>::RootStart,
                 >,
+            Self::OpenStarts: At<
+                    nitori_hetero::position::In<0>,
+                    Item = <<Self as NonEmpty>::Head as PartStart<T, P>>::OpenStart,
+                >,
+            Self::InitialPathStarts: At<
+                    nitori_hetero::position::In<0>,
+                    Item = <<Self as NonEmpty>::Head as PartStart<T, P>>::InitialPathStart,
+                >,
+            Self::InitialSendSideStarts: At<nitori_hetero::position::In<0>, Item = <<Self as NonEmpty>::Head as PartStart<T, P>>::InitialSendSideStart>,
+            Self::InitialLinkStarts: At<nitori_hetero::position::In<0>, Item = <<Self as NonEmpty>::Head as PartStart<T, P>>::InitialLinkStart>,
         {
-            fn base_start_mut(start: &mut Self::Starts) -> &mut ConnectionStart<T, VersionOf<P>> {
-                <<Self as NonEmpty>::Head as HasBaseStart<T, P>>::base_start_mut(start.at_mut())
+            fn root_start_mut(start: &mut Self::RootStarts) -> &mut RootStart<T, VersionOf<P>> {
+                <<Self as NonEmpty>::Head as HasBaseStart<T, P>>::root_start_mut(start.at_mut())
+            }
+
+            fn open_start_mut(start: &mut Self::OpenStarts) -> &mut OpenStart<T> {
+                <<Self as NonEmpty>::Head as HasBaseStart<T, P>>::open_start_mut(start.at_mut())
+            }
+
+            fn initial_path_start_mut(start: &mut Self::InitialPathStarts) -> &mut InitialPathStart<T, VersionOf<P>> {
+                <<Self as NonEmpty>::Head as HasBaseStart<T, P>>::initial_path_start_mut(start.at_mut())
+            }
+
+            fn initial_send_side_start_mut(start: &mut Self::InitialSendSideStarts) -> &mut Option<ConnectionId> {
+                <<Self as NonEmpty>::Head as HasBaseStart<T, P>>::initial_send_side_start_mut(start.at_mut())
+            }
+
+            fn initial_link_start_mut(start: &mut Self::InitialLinkStarts) -> &mut FirstLinkStart {
+                <<Self as NonEmpty>::Head as HasBaseStart<T, P>>::initial_link_start_mut(start.at_mut())
             }
 
             fn build_initial_keys(
-                start: &mut Self::Starts,
+                start: &mut Self::RootStarts,
                 own: &DriverConnectionArgs<T, P>,
             ) -> InitialKeysOf<T::Crypto, P> {
                 <<Self as NonEmpty>::Head as HasBaseStart<T, P>>::build_initial_keys(

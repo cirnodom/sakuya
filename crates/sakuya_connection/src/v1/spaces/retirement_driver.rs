@@ -26,11 +26,11 @@ use crate::{
     start::PartStarts,
     v1::{
         Choices, DriverConnectionArgs, Part,
+        close_request::DatagramAcceptance,
         component_events::{
             AckPendingChanged, KeysDiscarded, ZeroRttRejected,
             level::{Handshake, Initial},
         },
-        confirmation::HandshakeConfirmation,
         keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore},
         pto::driver::ProbeTimeoutInputsChanged,
         recovery::{
@@ -104,7 +104,7 @@ macro_rules! retire_discarded_space {
                         Ref<$key_ty>,
                         Ref<RecoveryPeerLimits>,
                     ],
-                    EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<PathEntryKey<P>, PacketNumbers, Fire<RetirePathSpace>>>,
+                    EachChild<DatagramAcceptance, PathEntryKey<P>, EachChild<PathEntryKey<P>, PacketNumbers, Fire<RetirePathSpace>>>,
                 ],
             >;
 
@@ -171,7 +171,7 @@ where
     fn clear(self, space: RetiringSpace) {
         space.take(&mut self.numbers.0);
         space.take(&mut self.received.0);
-        space.take(&mut self.sent.0);
+        space.take(&mut self.sent.spaces);
         space.take(&mut self.acks.spaces);
         self.acks
             .update_timer::<T::Clock>(::nitori_driver::nitori_hetero::list![
@@ -279,13 +279,13 @@ impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath
     for PacketNumberSpaceRetirement
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + crate::start::PartStarts<T, P> + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut (),
+        _: &mut crate::start::InitialPathStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
@@ -299,7 +299,7 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Logical
     for PacketNumberSpaceRetirement
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + crate::start::PartStarts<T, P> + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -311,13 +311,13 @@ impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath
     for ZeroRttRejection
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + crate::start::PartStarts<T, P> + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut (),
+        _: &mut crate::start::InitialPathStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
@@ -331,7 +331,7 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Logical
     for ZeroRttRejection
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: crate::start::PartStarts<T, P> + LogicalPathKeys + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,

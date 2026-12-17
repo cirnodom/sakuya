@@ -59,7 +59,7 @@ use sakuya_connection::{
     share::LogicalPathKeys,
     v1::{
         Choices, DestinationConnectionIdStrategyOf, LocalConnectionIdStrategyOf,
-        confirmation::HandshakeConfirmation,
+        close_request::DatagramAcceptance,
         connection_ids::PathDestinationConnectionIdsOf,
         feedback::AckSummary,
         send::{
@@ -459,7 +459,7 @@ where
     type Needs = List![
         Under<A, Ref<LinkPathRole<InstantOf<T>>>>,
         Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
-        At<HandshakeConfirmation, Defer<PathControlPending>>,
+        At<DatagramAcceptance, Defer<PathControlPending>>,
     ];
 
     fn run<I: Pos>(list_pat![roles, sides, pending]: View<'_, Self::Needs, I>, (): ()) {

@@ -8,6 +8,7 @@ use std::{
 use sakuya_connection::protocol::StreamResetsOfParts;
 use sakuya_connection::v1::{
     CloseCauseOf,
+    close_request::DatagramAcceptance,
     component_events::SendIntentsChanged,
     pto::ProbeTimeout,
     send::SendTypes,
@@ -53,8 +54,8 @@ fn a_lost_one_rtt_stream_is_retransmitted_after_pto_and_acknowledged() {
             poll_and_deliver(so, server, cr, cl);
         }
 
-        let client_layer = KeyAddress::<ClientRoot, ClientRoot>::child::<ClientLayer, _>(());
-        let server_layer = KeyAddress::<ServerRoot, ServerRoot>::child::<ServerLayer, _>(());
+        let client_layer = ClientLayer::at();
+        let server_layer = ServerLayer::at();
         let client_link = ClientPath::below(
             SoleLogicalPath,
             KeyAddress::child::<ClientLink, _>(cl.clone()),
@@ -105,7 +106,7 @@ fn a_lost_one_rtt_stream_is_retransmitted_after_pto_and_acknowledged() {
                     ClientChoices,
                     Parts,
                     SendIntentsChanged,
-                    HandshakeConfirmation,
+                    DatagramAcceptance,
                 >::wake(std::iter::once(planner));
             })
             .unwrap()

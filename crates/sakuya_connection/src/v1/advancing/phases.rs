@@ -21,7 +21,6 @@ use crate::{
         Choices, CloseCauseOf, EventsOf, Part, Side,
         application_handles::connection::{ConnectionHandleStateOf, ExporterOf},
         close::CloseReasonRecord,
-        confirmation::HandshakeConfirmation,
         connection_ids::{
             FirstLocalConnectionId, InitialDestinationConnectionIds, PeerHandshakeConnectionId,
             PeerOf,
@@ -143,7 +142,11 @@ where
         &mut self,
         f: impl FnOnce(&InitialKeySlot<InitialKeysOf<T::Crypto, P>>) -> R,
     ) -> R;
-    fn with_initial_keys_mut<R>(&mut self, f: impl FnOnce(InitialKeyFields<'_, T, P>) -> R) -> R;
+    /// Returns `None` after the handshake node has ended.
+    fn with_initial_keys_mut<R>(
+        &mut self,
+        f: impl FnOnce(InitialKeyFields<'_, T, P>) -> R,
+    ) -> Option<R>;
     fn with_crypto_input<R>(
         &mut self,
         f: impl FnOnce(&mut CryptoReceiver<CryptoReceiveBufferOf<T>>) -> R,
@@ -153,8 +156,13 @@ where
         f: impl FnOnce(&mut CryptoSender<CryptoSendBufferOf<T>>) -> R,
     ) -> R;
     fn notify_crypto_output(&mut self);
-    fn with_local_parameters<R>(&mut self, f: impl FnOnce(LocalParametersFields<'_>) -> R) -> R;
-    fn with_peer_ids<R>(&mut self, f: impl FnOnce(PeerIdFields<'_>) -> R) -> R;
+    /// Returns `None` after the handshake node has ended.
+    fn with_local_parameters<R>(
+        &mut self,
+        f: impl FnOnce(LocalParametersFields<'_>) -> R,
+    ) -> Option<R>;
+    /// Returns `None` after the handshake node has ended.
+    fn with_peer_ids<R>(&mut self, f: impl FnOnce(PeerIdFields<'_>) -> R) -> Option<R>;
     fn with_peer_parameters<R>(&mut self, f: impl FnOnce(PeerParametersFields<'_, P>) -> R) -> R;
     fn with_events<R>(&mut self, f: impl FnOnce(HandshakeEventFields<'_, T, P>) -> R) -> R;
     fn with_handshake_keys<R>(&mut self, f: impl FnOnce(HandshakeKeyFields<'_, T, P>) -> R) -> R;
@@ -167,7 +175,6 @@ where
     fn with_handle<R>(&mut self, f: impl FnOnce(&mut ConnectionHandleStateOf<T, P>) -> R) -> R;
     fn with_completion<R>(&mut self, f: impl FnOnce(HandshakeCompletionFields<'_, T, P>) -> R)
     -> R;
-    fn with_confirmation<R>(&mut self, f: impl FnOnce(&mut HandshakeConfirmation) -> R) -> R;
     fn with_side_state<R>(&mut self, f: impl FnOnce(&mut <T::Side as Side>::Own) -> R) -> R;
     fn with_new_tokens<R>(
         &mut self,
@@ -186,7 +193,9 @@ where
     fn notify_early_keys_discarded(&mut self);
     fn notify_send_keys(&mut self);
     fn notify_early_rejected(&mut self);
-    fn notify_confirmed(&mut self);
+    /// Record and publish confirmation once, then request the end of the
+    /// handshake node. A repeated call has no effect.
+    fn confirm_handshake(&mut self);
     fn notify_handshake_done(&mut self);
     fn notify_new_token(&mut self);
     /// Write `reason` as the first reason the connection closes for and,

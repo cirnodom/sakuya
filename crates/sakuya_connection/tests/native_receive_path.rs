@@ -99,7 +99,10 @@ fn receiving_connection() -> (Driver<ReceiveChoices>, Routing, TestLink) {
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    let mut driver = Driver::<ReceiveChoices>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<ReceiveChoices, _, _>(
         TestClock,
         list![start],
         list![args, (), ()],
@@ -110,8 +113,9 @@ fn receiving_connection() -> (Driver<ReceiveChoices>, Routing, TestLink) {
     // The tests supply their own packets and install the 1-RTT keys directly.
     // The link path gets its recovery layer as a connection's first one does
     // (`start_initial_path`), so that a close has its period to wait.
+    let open = sakuya_connection::kind::Open::<ReceiveClient, Parts>::at();
     driver
-        .operate(&root, |mut view| {
+        .operate(&open, |mut view| {
             let handshake_cancellation = ViewField::<
                 v1::advancing::cancel_driver::HandshakeCancellation,
             >::field_mut(&mut view);
@@ -124,14 +128,14 @@ fn receiving_connection() -> (Driver<ReceiveChoices>, Routing, TestLink) {
             let requests = view.requests;
             requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                initial.path.request(SoleLogicalPath),
             ));
             requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::AddLinkPath {
-                    path: SoleLogicalPath,
-                    link: link.id().clone(),
-                    start: LinkPathStart {
+                initial.link.request(
+                    SoleLogicalPath,
+                    link.id().clone(),
+                    LinkPathStart {
                         link: link.clone(),
                         role: LinkPathRole::Active,
                         peer_switched_local_id: false,
@@ -139,7 +143,7 @@ fn receiving_connection() -> (Driver<ReceiveChoices>, Routing, TestLink) {
                         validation: None,
                         peer_address_may_change: false,
                     },
-                },
+                ),
             ));
         })
         .unwrap()
@@ -164,7 +168,6 @@ fn receiving_connection() -> (Driver<ReceiveChoices>, Routing, TestLink) {
 #[test]
 fn the_receive_call_records_the_routed_initial_once() {
     let (mut driver, routing, link) = receiving_connection();
-    let root = KeyAddress::<Root, Root>::here();
     let outer = Outer::new();
     assert!(outer.poll(&mut driver).is_pending());
     let (packet, _) = initial_packet(&link, Role::Server, false).into_parts();
@@ -192,16 +195,20 @@ fn the_receive_call_records_the_routed_initial_once() {
 
     let idle = |driver: &mut Driver<ReceiveChoices>| {
         driver
-            .operate(&root, |view| {
-                let idle = ViewField::<v1::idle::IdleTimeout<std::time::Duration>>::waker(&view);
-                let nitori_hetero::list_pat![timers, close] = view
-                    .into_fields::<nitori_hetero::List![
-                        nitori_driver_timer::TimerTable<TestClock, ConnectionPriority>,
-                        v1::close::CloseReasonRecord<v1::CloseCauseOf<ReceiveClient, Parts>>,
-                    ]>();
-                assert!(!close.is_written());
-                timers.get(&idle)
-            })
+            .operate(
+                &sakuya_connection::kind::Open::<ReceiveClient, Parts>::at(),
+                |view| {
+                    let idle =
+                        ViewField::<v1::idle::IdleTimeout<std::time::Duration>>::waker(&view);
+                    let nitori_hetero::list_pat![timers, close] = view
+                        .into_fields::<nitori_hetero::List![
+                            nitori_driver_timer::TimerTable<TestClock, ConnectionPriority>,
+                            v1::close::CloseReasonRecord<v1::CloseCauseOf<ReceiveClient, Parts>>,
+                        ]>();
+                    assert!(!close.is_written());
+                    timers.get(&idle)
+                },
+            )
             .unwrap()
             .unwrap()
     };

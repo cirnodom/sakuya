@@ -30,9 +30,9 @@ use crate::{
     share::LogicalPathKeys,
     v1::{
         Choices, CloseCauseOf, SendParametersOf, Side, StreamSetFamilyOf,
+        close_request::DatagramAcceptance,
         common_choices::V1Choices,
         component_events::{AckPendingChanged, SendIntentsChanged},
-        confirmation::HandshakeConfirmation,
         connection_ids::PathDestinationConnectionIdsOf,
         crypto::send::CryptoSender,
         send::SendTypes,
@@ -104,10 +104,10 @@ where
         List![
             Cap<ReturnSurvivingFeedback<T, P, Q, Own, Tokens>>,
             List![
-                Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
-                Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+                Under<DatagramAcceptance, Mut<DriverStreamSetOf<T, P>>>,
+                Under<DatagramAcceptance, Mut<SendStrategyPublisher<PublisherOf<T, P>>>>,
             ],
-            At<HandshakeConfirmation, Fire<SendIntentsChanged>>,
+            At<DatagramAcceptance, Fire<SendIntentsChanged>>,
         ],
     >;
 }
@@ -145,7 +145,10 @@ where
             needs.next(|mut surviving| surviving.surviving_feedback(feedback, space));
             return;
         }
-        let (changed, steps) = needs.skip().next(|list_pat![mut sets, publisher]| {
+        let (changed, steps) = needs.skip().next(|list_pat![mut sets, mut publishers]| {
+            let Some((_, publisher)) = publishers.iter_mut().next() else {
+                return false;
+            };
             sets.iter_mut().next().is_some_and(|(_, set)| {
                 return_stream_feedback_fields::<T, P>(set, publisher, feedback)
             })
@@ -257,7 +260,7 @@ surviving_feedback_branches! {
         Mut<PathReceiveJournals<InstantOf<T>>>,
         Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>, Mut<PathLocalConnectionIdsOf<T>>,
         Mut<Own>,
-        Mut<CryptoSender<CryptoSendBufferOf<T>>>,
+        Under<DatagramAcceptance, Mut<CryptoSender<CryptoSendBufferOf<T>>>>,
         Mut<Tokens>,
     ]];
     restore_ack => [List![
@@ -266,7 +269,7 @@ surviving_feedback_branches! {
         WakerOf<PathAckObligationsOf<T>>,
     ]];
     ack_pending_changed => [Defer<AckPendingChanged>];
-    send_intents_changed => [At<HandshakeConfirmation, Fire<SendIntentsChanged>>];
+    send_intents_changed => [At<DatagramAcceptance, Fire<SendIntentsChanged>>];
 }
 
 #[allow(
@@ -301,13 +304,13 @@ where
         space: PacketNumberSpaceKind,
     ) {
         let action = self.sources(
-            |list_pat![journals, mut sides, local_ids, side, crypto, tokens]| {
+            |list_pat![journals, mut sides, local_ids, side, mut crypto, tokens]| {
                 V1FeedbackFields::<T> {
                     journals,
                     connection_ids: sides.iter_mut().next().map(|(_, ids)| &mut **ids),
                     local_ids,
                     side,
-                    crypto,
+                    crypto: crypto.iter_mut().next().map(|(_, sender)| &mut **sender),
                     tokens,
                 }
                 .return_feedback(feedback, space)
@@ -341,7 +344,7 @@ pub enum FeedbackAction<I> {
     SendIntentsChanged,
 }
 
-/// The surviving native v1 frame sources, lent together from root and logical path.
+/// The native v1 frame sources that remain when a packet is settled.
 #[doc(hidden)]
 pub struct V1FeedbackFields<'a, T: Choices> {
     pub journals: &'a mut PathReceiveJournals<InstantOf<T>>,
@@ -349,7 +352,8 @@ pub struct V1FeedbackFields<'a, T: Choices> {
     pub connection_ids: Option<&'a mut PathDestinationConnectionIdsOf<T>>,
     pub local_ids: &'a mut PathLocalConnectionIdsOf<T>,
     pub side: &'a mut <<T as V1Choices>::Side as Side>::Own,
-    pub crypto: &'a mut CryptoSender<CryptoSendBufferOf<T>>,
+    /// Absent after the open phase ends, even if packet records remain.
+    pub crypto: Option<&'a mut CryptoSender<CryptoSendBufferOf<T>>>,
     pub tokens: &'a mut <<T as V1Choices>::Side as StateSide>::NewTokens,
 }
 
@@ -382,7 +386,12 @@ impl<T: Choices<Clock: 'static>> V1FeedbackFields<'_, T> {
                 }
             }
             SourceSummary::HandshakeDone(summary) => settle(self.side, space, summary, lost),
-            SourceSummary::Crypto(summary) => settle(self.crypto, space, summary, lost),
+            SourceSummary::Crypto(summary) => {
+                let Some(crypto) = self.crypto.as_deref_mut() else {
+                    return FeedbackAction::None;
+                };
+                settle(crypto, space, summary, lost);
+            }
             SourceSummary::NewId(summary) => {
                 settle(self.local_ids.local_strategy_mut(), space, summary, lost);
             }

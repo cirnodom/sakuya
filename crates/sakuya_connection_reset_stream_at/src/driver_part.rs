@@ -105,8 +105,10 @@ nitori_driver::part! {
             >,
         ];
         constructors [
-            kind::Connection<T, P>: [
+            kind::Open<T, P>: [
                 One<LocalTransportParameters<sakuya_connection_reset_stream_at::Part>>,
+            ],
+            kind::Handshake<T, P>: [
                 One<PartResumedParametersPolicy<
                     sakuya_connection_reset_stream_at::Part,
                     ResetStreamAtResumedParametersPolicyOf<T>

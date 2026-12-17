@@ -16,9 +16,10 @@
 //! for the first logical path. The first ClientHello read with it waits for
 //! the advancing call.
 //!
-//! The pieces the connection node does not take itself wait in
-//! [`FirstFlightStart`] until the first logical path and the first entry
-//! are built.
+//! Before the root is built, each node gets its own start. The initial
+//! send side gets the peer's handshake connection ID, the first link
+//! entry gets the received byte count, and the initial logical path
+//! gets the remaining [`FirstFlightStart`].
 //!
 //! [`read_first_flight`] is the reading outside the connection. It takes
 //! the datagrams of the half connection's receiver one by one and receives
@@ -190,8 +191,7 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> fmt::Debug for FirstFlight<T, 
 /// the handshake decides on them, and the first ClientHello once it was
 /// read.
 pub struct FirstFlightReadState<T: Choices, V: VersionProtection<T::Crypto> = V1> {
-    // each is taken once while the connection node is built; until then
-    // all are there
+    // Split between the root, the open node and the initial path before construction.
     crypto: Option<CryptoReceiver<CryptoReceiveBufferOf<T>>>,
     keys: Option<InitialKeys<T::Crypto, V>>,
     start: FirstFlightStart<T, V>,
@@ -435,17 +435,13 @@ impl InitialPacketLayout {
     }
 }
 
-/// What a connection of the choices `T` was given from its first flight
-/// for the parts of the tree built after the connection node, kept in the
-/// connection node until they take it.
+/// First-flight input accumulated while reading the first datagrams.
 ///
-/// The first logical path takes the datagrams not read yet, the inputs
-/// held, the receive journals and the ACK obligation of its Initial space,
-/// and the handshake connection ID; the first entry takes the bytes
-/// received. Each is there once, and only when the first flight was read
-/// where the piece says so. The first ClientHello is not here: the
-/// advancing call takes it from what the connection was made with when it
-/// starts.
+/// The advancing call takes the first ClientHello, the initial send side
+/// takes the peer's handshake connection ID, and the first link entry
+/// takes the received byte count. The initial logical path receives this
+/// value with the unread datagrams, held inputs, Initial receive journals,
+/// ACK obligation and packets to report. Later paths start without it.
 pub struct FirstFlightStart<T: Choices, V: VersionProtection<T::Crypto> = V1> {
     datagrams: Vec<DatagramOf<T::Link>>,
     dcid_len: ConnectionIdLength,

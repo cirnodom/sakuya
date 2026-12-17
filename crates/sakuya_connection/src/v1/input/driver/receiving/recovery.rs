@@ -26,8 +26,8 @@ use crate::{
     share::LogicalPathKeys,
     v1::{
         Choices,
+        close_request::DatagramAcceptance,
         component_events::{CongestionChanged, PmtuConcluded},
-        confirmation::HandshakeConfirmation,
         ecn::LinkPathEcnState,
         idle::IdleTimeout,
         keys::{RetireEarlyKeys, ZeroRttReceiving, ZeroRttSending, begin_key_retirement},
@@ -69,8 +69,9 @@ where
         List![
             Ref<Keys>,
             List![
-                Mut<Keys>, Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>, Ref<IdleTimeout<InstantOf<T>>>,
-                Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
+                Mut<Keys>, Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>,
+                Under<DatagramAcceptance, Ref<IdleTimeout<InstantOf<T>>>>,
+                Under<DatagramAcceptance, Ref<RecoveryRtt<RttOf<T, P>>>>,
                 Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>, WakerOf<Keys>,
                 Clock<<T as ConnectionChoices>::Clock>,
             ],
@@ -119,12 +120,12 @@ where
 {
     type Needs = SequentialNeeds<
         List![
-            Under<HandshakeConfirmation, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
+            Under<DatagramAcceptance, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
             EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
                 OwnKey<LinkIdOf<T>>,
                 EachChild<LinkPathRole<InstantOf<T>>, RecoveryRtt<RttOf<T, P>>, SequentialNeeds<List![
                     List![
-                        Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
+                        Under<DatagramAcceptance, Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>>,
                         Mut<RecoveryRtt<RttOf<T, P>>>, Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
                         Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>, Mut<LinkPathCongestionState<InstantOf<T>>>,
                         Mut<RecoveryLossDetection<T, P>>, Mut<ProbeTimeout<InstantOf<T>>>, Mut<LinkPathEcnState<InstantOf<T>>>,
@@ -155,9 +156,9 @@ where
                     }
                     steps.next(|mut recoveries| {
                         recoveries.for_each_mut(|_, steps| {
-                            let (_, steps) = steps.next(
+                            let (reset, steps) = steps.next(
                                 |list_pat![
-                                    factory,
+                                    mut factories,
                                     rtt,
                                     congestion,
                                     pmtu,
@@ -170,9 +171,10 @@ where
                                     congestion_deadline,
                                     congestion_changed
                                 ]| {
+                                    let (_, factory) = factories.iter_mut().next()?;
                                     crate::v1::recovery::retry_driver::reset_recovery_state::<T, P>(
                                         list![
-                                            factory, rtt, congestion, pmtu, flight, detections,
+                                            *factory, rtt, congestion, pmtu, flight, detections,
                                             pto, ecn
                                         ],
                                         &link,
@@ -182,8 +184,12 @@ where
                                     probe_timeout_inputs.defer();
                                     congestion_deadline.defer();
                                     congestion_changed.defer();
+                                    Some(())
                                 },
                             );
+                            if reset.is_none() {
+                                return;
+                            }
                             let (_, steps) = steps.next(|mut fire| fire.fire(()));
                             steps.next(|mut fire| fire.fire(()));
                         })

@@ -150,8 +150,9 @@ impl Server {
             SoleLogicalPath,
             TestLink(link.clone()),
         );
+        let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
         driver
-            .operate(&KeyAddress::<Root, Root>::here(), |mut view| {
+            .operate(&open, |mut view| {
                 ViewField::<HandshakeCancellation>::field_mut(&mut view).cancel()
             })
             .unwrap()
@@ -263,10 +264,18 @@ impl Server {
         self.driver
             .operate_named(|mut ops| {
                 ops.report_confirmation(&KeyAddress::here(), |steps| {
-                    let (changed, steps) =
-                        steps.next(|confirmation| confirmation.confirm().is_some());
-                    assert!(changed);
-                    steps.next(|mut notify| notify.fire(()));
+                    let (state, steps) = steps.next(|state| state);
+                    assert_eq!(
+                        state,
+                        sakuya_connection::v1::confirmation::HandshakeConfirmation::NotConfirmed
+                    );
+                    let (_, steps) = steps.next(|mut fire| fire.fire(()));
+                    steps.next(|requests| {
+                        requests.push(nitori_driver::request::NodeRequest::new(
+                            KeyAddress::here(),
+                            sakuya_connection::kind::ConnectionRequest::EndHandshake,
+                        ))
+                    });
                 })
             })
             .unwrap()
@@ -278,7 +287,8 @@ impl Server {
         self.driver
             .operate_named(|mut ops| {
                 ops.write_crypto(&KeyAddress::here(), |steps| {
-                    let (_, steps) = steps.next(|sender| {
+                    let (_, steps) = steps.next(|senders| {
+                        let sender = senders.expect("the connection is open");
                         let _ = sender.write(data).unwrap();
                     });
                     steps.next(|mut notify| notify.fire(()));

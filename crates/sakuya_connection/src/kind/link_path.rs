@@ -5,15 +5,15 @@ use core::{marker::PhantomData, time::Duration};
 
 use nitori_driver::{
     driver::{AddChildError, Edit, HandlerFor},
-    need::{At, OwnKey, Pos, Ref, Requests, View},
+    need::{At, Members, OwnKey, Pos, Ref, Requests, Under, View},
     react::{NodeEnding, Reaction},
     request::{HandleRequest, NodeRequest, UndeliveredReason},
     structure::{KeyAddress, NodeKind},
 };
 
 use super::{
-    Connection, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPath, LogicalPath, PathEntry,
-    Recovery,
+    Connection, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPath, LogicalPath,
+    LogicalPathAdmissions, PathEntry, Recovery,
 };
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
@@ -21,7 +21,7 @@ use crate::{
     role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
-    v1::{amplification::AddressValidation, link::LinkClone},
+    v1::{amplification::AddressValidation, close_request::DatagramAcceptance, link::LinkClone},
 };
 
 /// What a link path starts from, which whoever asks for it gives; its
@@ -79,7 +79,9 @@ pub struct LinkPathStart<Lk, I> {
 ///
 /// `Lk` is the link type.
 #[derive(Clone, Debug)]
-pub struct LinkEntryStart<Lk> {
+pub struct LinkEntryStart<Lk, Initial = ()> {
+    /// Inputs of the first logical link, absent for subsequent entries.
+    pub initial: Option<Initial>,
     /// The connection's clone of the logical link, from the first link
     /// path over it, taken once by the entry's link component.
     pub link: Option<Lk>,
@@ -162,11 +164,17 @@ pub(super) fn add_link_path<T, L, P>(
     path: PathKey<L>,
     link: LinkIdOf<T>,
     start: LinkPathStart<T::Link, InstantOf<T>>,
+    initial: Option<L::InitialLinkStarts>,
 ) where
     T: ConnectionChoices,
     L: LogicalPathKeys + PartStarts<T, L> + 'static,
     P: HandlerFor<Connection<T, L>, Connection<T, L>, ConnectionPriority>,
 {
+    // The logical path outlives the open phase. A close can overtake
+    // either the initial link or a later request in the same batch.
+    if edit.lend(|steps| steps.next(|open| open.is_empty()).0) {
+        return;
+    }
     let mut entry = edit
         .child::<PathEntry<T, L>, _>(&path)
         .expect("cannot add a link path without its logical path (missing entry)");
@@ -181,6 +189,7 @@ pub(super) fn add_link_path<T, L, P>(
     let entry_exists = edit.child::<LinkEntry<T, L>, _>(&link).is_some();
     if !entry_exists {
         let entry_start = LinkEntryStart {
+            initial,
             link: Some(start.link.clone()),
             amplification_prepayment: start.amplification_prepayment,
             validation: start.validation,
@@ -266,7 +275,10 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
     for LinkPath<T, L>
 {
     #[rustfmt::skip]
-    type Needs = At<LinkClone<<T as ConnectionChoices>::Link>, Ref<LinkClone<<T as ConnectionChoices>::Link>>>;
+    type Needs = nitori_hetero::List![
+        Under<DatagramAcceptance, Ref<LogicalPathAdmissions<L>>>,
+        At<LinkClone<<T as ConnectionChoices>::Link>, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
+    ];
 
     fn handle<P: HandlerFor<Self, Self, ConnectionPriority>>(
         mut edit: Edit<'_, Self, P>,
@@ -275,7 +287,13 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
         match request {
             LinkPathRequest::AddRecovery(start) => {
                 // Link paths keep their same-key entry live until they end.
-                let link = edit.lend(|entry| entry.0.clone());
+                // Closing can overtake a migration while leaving the link
+                // path alive. Its recovery layer must not start then.
+                let Some(link) = edit.lend(|nitori_hetero::list_pat![open, entry]| {
+                    (!open.is_empty()).then(|| entry.0.clone())
+                }) else {
+                    return;
+                };
                 let start = RecoveryBuildStart {
                     link,
                     initial_rtt: start.initial_rtt,

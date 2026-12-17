@@ -46,7 +46,7 @@ mod active {
         type Client: ClientFamily;
         /// Register both receive observations for this client.
         type Observe: ReactionChoice;
-        /// Called after the connection records handshake confirmation.
+        /// Called during confirmation, before the handshake node ends.
         fn confirmed(state: &HandshakeConfirmation);
         /// Called before subsequent stream processing can change the observed state.
         fn closed(reason: &CloseReasonRecord<CloseCauseOf<Self::Client, Protocol>>);
@@ -92,9 +92,13 @@ mod active {
     pub struct ObserveConfirmation<T>(PhantomData<fn() -> T>);
     #[nitori_driver::export_needs]
     impl<T: ClientFixture> Reaction<HandshakeConfirmed> for ObserveConfirmation<T> {
-        type Needs = Ref<HandshakeConfirmation>;
-        fn run<I: Pos>(state: View<'_, Self::Needs, I>, _: ()) {
-            T::confirmed(state);
+        type Needs = List![
+            Cap<HandshakePhase>,
+            Under<DatagramAcceptance, Ref<HandshakeNotice>>,
+        ];
+        fn run<I: Pos>(list_pat![state, handshakes]: View<'_, Self::Needs, I>, _: ()) {
+            assert!(handshakes.iter().next().is_some());
+            T::confirmed(&state);
         }
     }
 
@@ -148,7 +152,7 @@ mod active {
                 needs [Cap<ReceiveCapability<Choices, Fixture>>];
             [UpdateHandshakeOutput] on [kind::Connection<Choices, Protocol>] needs [
                 SequentialNeeds<List![
-                    Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
+                    Under<DatagramAcceptance, Mut<CryptoSender<CryptoSendBufferOf<Choices>>>>,
                     Fire<CryptoOutputChanged>,
                     Mut<HandshakeKeys<<Choices as StateMakerChoices>::Crypto, VersionOf<Protocol>>>,
                     Fire<SendKeysChanged>,
@@ -177,13 +181,14 @@ mod active {
                     kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>,
                 >>
             ];
-            [LearnPeerParameters] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
+            [LearnPeerParameters] on [kind::Open<Choices, Protocol>] needs [SequentialNeeds<List![
                 Mut<PeerTransportParameters<TransportParameterSlots<Protocol>>>,
                 Fire<PeerTransportParametersKnown>,
             ]>];
             [ConfirmHandshake] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
-                Mut<HandshakeConfirmation>,
+                Cap<HandshakeConfirmation>,
                 Fire<HandshakeConfirmed>,
+                Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>>>,
             ]>];
             [RecordClose] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
                 Mut<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
@@ -197,7 +202,7 @@ mod active {
             [InspectConnectionIds] on [kind::SendSide<Choices, Protocol>] needs [
                 Ref<PathDestinationConnectionIdsOf<Choices>>
             ];
-            [InspectInitialLocalParameters] on [kind::Connection<Choices, Protocol>] needs [List![
+            [InspectInitialLocalParameters] on [kind::Handshake<Choices, Protocol>] needs [List![
                 Ref<FirstLocalConnectionId>,
                 Mut<LocalConnectionIdIssuer<<Choices as StateMakerChoices>::ConnectionIdIssuer>>,
                 Ref<LocalTransportParameters<Part>>,

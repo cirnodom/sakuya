@@ -20,8 +20,8 @@ use crate::{
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     v1::{
         Choices, EventsOf,
+        close_request::DatagramAcceptance,
         component_events::{CongestionChanged, PmtuConcluded},
-        confirmation::HandshakeConfirmation,
         ecn::LinkPathEcnState,
         events::ConnectionEventSink,
         link::LinkClone,
@@ -92,7 +92,7 @@ ack_recovery_branches! {
     sample_fields => [List![
         At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
         At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
-        Under<HandshakeConfirmation, List![
+        Under<DatagramAcceptance, List![
             OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>,
         ]>,
         Ref<RecoveryThresholds>,
@@ -101,10 +101,10 @@ ack_recovery_branches! {
         Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
     ]];
     settle_fields => [List![
-        Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
+        Under<DatagramAcceptance, Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>>,
         At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
         At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
-        Under<HandshakeConfirmation, List![
+        Under<DatagramAcceptance, List![
             At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
             At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
             Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
@@ -174,7 +174,9 @@ where
         &mut self,
         settle: impl for<'a> FnOnce(AckRecoverySettle<'a, T, P>) -> R,
     ) -> R {
-        self.settle_fields(|list_pat![factory, own_path, own_link, mut recoveries]| {
+        self.settle_fields(|list_pat![mut open, own_path, own_link, mut recoveries]| {
+            // ACK processing checked the open node before taking the acknowledged packets.
+            let (_, factory) = open.iter_mut().next().expect("ACK settlement is open");
             let (congestion, (state, pmtu, ecn, detection)) = select_congestion::<T, P, _, _, _>(
                 factory,
                 &own_path,

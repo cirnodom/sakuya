@@ -25,8 +25,8 @@ use crate::{
     start::PartStarts,
     v1::{
         Choices,
+        close_request::DatagramAcceptance,
         component_events::ZeroRttRejected,
-        confirmation::HandshakeConfirmation,
         key_phase::KeyPhaseNumbers,
         recovery::{
             RttOf, driver::RecoveryRtt, feedback_driver::LostPacketContents,
@@ -95,7 +95,7 @@ where
     if rejection.is_rejected() {
         return None;
     }
-    let space = &mut journals.0.application_data;
+    let space = &mut journals.spaces.application_data;
     *rejection = ZeroRttRejection::Rejected {
         first_after: space.next_packet_number(),
     };
@@ -114,7 +114,7 @@ pub struct RejectEarlyDataOnPaths<P>(PhantomData<fn() -> P>);
 #[nitori_driver::export_needs(export)]
 impl<P: LogicalPathKeys + 'static> Reaction<ZeroRttRejected> for RejectEarlyDataOnPaths<P> {
     type Needs = EachChild<
-        HandshakeConfirmation,
+        DatagramAcceptance,
         PathEntryKey<P>,
         EachChild<PathEntryKey<P>, KeyPhaseNumbers, Fire<RejectPathEarlyData>>,
     >;

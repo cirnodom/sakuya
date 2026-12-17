@@ -3,7 +3,7 @@
 use futures_util::future::{AbortHandle, AbortRegistration};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
-    need::{Pos, Ref, View},
+    need::{Members, Pos, Ref, Under, View},
     react::Reaction,
 };
 use nitori_hetero::list::{List, list_pat};
@@ -15,10 +15,10 @@ use crate::{
     part::DriverPart,
     protocol::{ProtocolList, VersionOf},
     share::LogicalPathKeys,
-    start::ConnectionStartOf,
+    start::OpenStartOf,
     v1::{
         BaseConnectionStart, Choices, DriverConnectionArgs, Part,
-        component_events::CloseReasonWritten,
+        close_request::DatagramAcceptance, component_events::CloseReasonWritten,
     },
 };
 
@@ -57,7 +57,7 @@ impl HandshakeCancellation {
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for HandshakeCancellation
 where
     T: Choices,
@@ -68,24 +68,24 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        start: &mut ConnectionStartOf<T, P>,
+        start: &mut OpenStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        let start = P::base_start_mut(start);
+        let start = P::open_start_mut(start);
         Self(
             start
                 .handshake_cancellation
                 .handle
                 .take()
-                .expect("the root is built once"),
+                .expect("the open node is built once"),
         )
     }
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for HandshakeCancellation
 where
     T: Choices,
@@ -102,9 +102,11 @@ pub struct CancelHandshake;
 
 #[nitori_driver::export_needs(export)]
 impl Reaction<CloseReasonWritten> for CancelHandshake {
-    type Needs = List![Ref<HandshakeCancellation>];
+    type Needs = List![Under<DatagramAcceptance, Ref<HandshakeCancellation>>];
 
-    fn run<I: Pos>(list_pat![cancellation]: View<'_, Self::Needs, I>, _: ()) {
-        cancellation.cancel();
+    fn run<I: Pos>(list_pat![cancellations]: View<'_, Self::Needs, I>, _: ()) {
+        if let Some((_, cancellation)) = cancellations.iter().next() {
+            cancellation.cancel();
+        }
     }
 }

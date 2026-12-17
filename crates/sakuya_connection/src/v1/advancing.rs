@@ -1,5 +1,4 @@
-//! The advancing call: the handshake of version 1, run as the one call of
-//! the connection node.
+//! The advancing call runs the version 1 handshake on the open node.
 //!
 //! Each side's call takes its handshake engine from [`HandshakeStart`],
 //! runs the engine's steps in order and installs the results.
@@ -16,12 +15,12 @@
 //! - A client installs the Handshake keys once the ServerHello is read;
 //!   once the server's Finished is verified and its own written, the 1-RTT
 //!   keys, and yields the established layer. It then reads
-//!   session tickets until the connection ends.
+//!   session tickets until the connection closes.
 //!
-//! The engine reads and writes CRYPTO data through the connection node's
+//! The engine reads and writes CRYPTO data through the open node's
 //! [`CryptoReceiver`](super::crypto::CryptoReceiver) and
 //! [`CryptoSender`](super::crypto::send::CryptoSender), and exchanges
-//! transport parameters through the connection node. Version 1 checks the
+//! transport parameters with the peer. Version 1 checks the
 //! peer's stated connection IDs (RFC 9000 §7.3) before keeping its
 //! parameters as [`PeerTransportParameters::Known`].
 //! It sends its own parameters as configured
@@ -192,9 +191,8 @@ pub(super) mod exporter_driver;
 
 // ---- the exporter ----
 
-/// The exporter of the connection's handshake, `X`, as the connection node
-/// keeps it: shared, so that whoever lets the application export keeps a
-/// clone; the connection's own goes once the connection closes.
+/// The open node shares the handshake exporter with the application handle.
+/// Both release their references when the connection records its close.
 pub enum ConnectionExporter<X> {
     /// The handshake has not completed.
     NotYet,

@@ -13,8 +13,7 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         CloseCauseOf,
-        advancing::ConnectionExporter,
-        application_handles::{connection::ExporterOf, established_layer::TryOpenStreamError},
+        application_handles::established_layer::TryOpenStreamError,
         close::LocalCloseCause,
         close_packet::ClosePacket,
         events::{CloseTrigger, EventInitiator},
@@ -90,17 +89,17 @@ fn closing_with_handshake_receive_keys(run: &Run) -> Duration {
 
     client
         .operate(&KeyAddress::<ClientRoot, ClientRoot>::here(), |view| {
-            let list_pat![initial, handshake, exporter] = view.into_fields::<List![
+            let list_pat![initial, handshake] = view.into_fields::<List![
                 InitialKeySlot<InitialKeys<AwsLcBackend>>,
                 HandshakeKeys<AwsLcBackend>,
-                ConnectionExporter<ExporterOf<ClientChoices>>,
             ]>();
             assert!(matches!(initial.0, InitialKeys::Discarded));
             assert!(matches!(handshake, HandshakeKeys::ReceiveOnly(_)));
-            assert!(exporter.exporter().is_none());
         })
         .unwrap()
         .expect("the client's root is still closing");
+    let open = sakuya_connection::kind::Open::<ClientChoices, Parts>::at();
+    assert_eq!(client.operate(&open, |_| ()), Ok(None));
     deadline
 }
 

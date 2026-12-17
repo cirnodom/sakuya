@@ -18,7 +18,7 @@ fn current_pto(role: Role) -> Duration {
 }
 
 macro_rules! assert_negotiated_idle_timeout {
-    ($driver:expr, $outer:expr, $root:ty, $choices:ty, $role:expr,
+    ($driver:expr, $outer:expr, $choices:ty, $role:expr,
      $local:expr, $peer:expr, $floor_applies:expr) => {{
         let pto = current_pto($role);
         let floor = 3 * pto;
@@ -29,7 +29,7 @@ macro_rules! assert_negotiated_idle_timeout {
             assert!(floor <= advertised);
         }
         let (earliest_deadline, retained) = $driver
-            .operate(&KeyAddress::<$root, $root>::here(), |view| {
+            .operate(&sakuya_connection::kind::Open::<$choices, Parts>::at(), |view| {
                 let idle_waker = ViewField::<IdleTimeout<Duration>>::waker(&view);
                 let list_pat![idle, timers, handles] = view.into_fields::<List![
                     IdleTimeout<Duration>,
@@ -63,7 +63,7 @@ macro_rules! assert_negotiated_idle_timeout {
         // A timer left at an earlier deadline has fired by now without
         // expiring the connection, and was rearmed at the deadline.
         let (armed, deadline) = $driver
-            .operate(&KeyAddress::<$root, $root>::here(), |view| {
+            .operate(&sakuya_connection::kind::Open::<$choices, Parts>::at(), |view| {
                 let idle_waker = ViewField::<IdleTimeout<Duration>>::waker(&view);
                 let list_pat![idle, timers] = view.into_fields::<List![
                     IdleTimeout<Duration>,
@@ -119,7 +119,6 @@ fn client_expires_at_the_shorter_peer_idle_timeout() {
         assert_negotiated_idle_timeout!(
             client,
             co,
-            ClientRoot,
             ClientChoices,
             Role::Client,
             ms(30_000),
@@ -135,7 +134,6 @@ fn server_expires_at_the_shorter_peer_idle_timeout() {
         assert_negotiated_idle_timeout!(
             server,
             so,
-            ServerRoot,
             ServerChoices,
             Role::Server,
             ms(30_000),
@@ -151,7 +149,6 @@ fn client_does_not_expire_before_three_ptos_when_both_idle_limits_are_smaller() 
         assert_negotiated_idle_timeout!(
             client,
             co,
-            ClientRoot,
             ClientChoices,
             Role::Client,
             ms(1),
@@ -167,7 +164,6 @@ fn server_does_not_expire_before_three_ptos_when_both_idle_limits_are_smaller() 
         assert_negotiated_idle_timeout!(
             server,
             so,
-            ServerRoot,
             ServerChoices,
             Role::Server,
             ms(2),
@@ -190,20 +186,23 @@ struct IdleTimer {
 
 fn idle_timer(server: &mut ConnectionDriver<ServerDriver>) -> IdleTimer {
     server
-        .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
-            let idle_waker = ViewField::<IdleTimeout<Duration>>::waker(&view);
-            let list_pat![idle, timers] = view.into_fields::<List![
-                IdleTimeout<Duration>,
-                nitori_driver_timer::TimerTable<TestClock, ConnectionPriority>,
-            ]>();
-            IdleTimer {
-                armed: timers.get(&idle_waker),
-                deadline: idle.deadline(Duration::checked_add),
-                period: idle
-                    .timeout()
-                    .expect("both ends advertised an idle timeout"),
-            }
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<ServerChoices, Parts>::at(),
+            |view| {
+                let idle_waker = ViewField::<IdleTimeout<Duration>>::waker(&view);
+                let list_pat![idle, timers] = view.into_fields::<List![
+                    IdleTimeout<Duration>,
+                    nitori_driver_timer::TimerTable<TestClock, ConnectionPriority>,
+                ]>();
+                IdleTimer {
+                    armed: timers.get(&idle_waker),
+                    deadline: idle.deadline(Duration::checked_add),
+                    period: idle
+                        .timeout()
+                        .expect("both ends advertised an idle timeout"),
+                }
+            },
+        )
         .unwrap()
         .expect("the connection is live")
 }

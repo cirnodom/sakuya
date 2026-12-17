@@ -7,7 +7,7 @@ pub use crate::{
     v1::{
         advancing::cancel_driver::HandshakeCancellation,
         application_handles::connection::established_driver::EstablishedLifecycle,
-        confirmation::HandshakeConfirmation,
+        confirmation::HandshakeNotice,
         connection_ids::{reset_token_driver::PathResetSignal, timer::ConnectionIdTimer},
         ecn::LinkPathEcnState,
         link::LinkClone,
@@ -72,10 +72,9 @@ pub use crate::v1::events::ConnectionEventSink;
 pub use crate::v1::{
     amplification::AntiAmplification,
     crypto::CryptoReceiver,
-    first_flight::FirstFlightStart,
-    input::{InitialPathReceiver, LogicalPathInput, LogicalPathReceivingLimits},
+    input::{LogicalPathInput, LogicalPathReceivingLimits},
     keys::InitialKeySlot,
-    link::{FirstLinkStart, LinkFacts},
+    link::LinkFacts,
 };
 
 #[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::handshake_done::driver)]

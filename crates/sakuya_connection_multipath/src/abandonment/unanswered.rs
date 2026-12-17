@@ -191,7 +191,7 @@ where
 impl<T, P, O, L> Build<O, L, kind::PathEntry<T, P>> for PathAbandonAnswerState<InstantOf<T>>
 where
     T: Choices<Host: MultipathChoices>,
-    P: LogicalPathKeys<Key = PathId> + 'static,
+    P: sakuya_connection::start::PartStarts<T, P> + LogicalPathKeys<Key = PathId> + 'static,
     O: DriverPart<L>,
     L: PartList<L>,
 {

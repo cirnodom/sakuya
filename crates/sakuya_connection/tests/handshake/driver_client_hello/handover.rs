@@ -26,7 +26,8 @@ use sakuya_connection::{
 };
 use sakuya_link::{EcnMarking, OutgoingDatagram};
 use sakuya_recovery_v1::{
-    packet_number_space::PacketNumberSpaceKind::Initial, send_journals::SendJournals,
+    packet_number_space::PacketNumberSpaceKind::Initial,
+    send_journals::{SendJournals, SentPacketState},
 };
 use sakuya_var_int::{VarIntField, VarIntWidth};
 use sakuya_wire_v1::{
@@ -45,8 +46,13 @@ type LinkNode = LinkPath<ClientChoices, ProtocolParts>;
 type Sent = SentStateOf<ClientChoices, ProtocolParts>;
 type Batch = DatagramBatchOf<ClientChoices, ProtocolParts, Sent>;
 
+struct Sealed {
+    batch: Batch,
+    retried: bool,
+}
+
 thread_local! {
-    static SEALED: RefCell<Option<Batch>> = const { RefCell::new(None) };
+    static SEALED: RefCell<Option<Sealed>> = const { RefCell::new(None) };
     static REMAINING: RefCell<Option<Batch>> = const { RefCell::new(None) };
 }
 
@@ -58,8 +64,8 @@ where
         v1::sending::send_path::SendPathPhases<ClientChoices, ProtocolParts, Sent>
             + WakePendingHandover,
 {
-    if let Some(mut batch) = SEALED.with_borrow_mut(Option::take) {
-        host.handover_batch::<Sent>(&mut batch, None).await;
+    if let Some(Sealed { mut batch, retried }) = SEALED.with_borrow_mut(Option::take) {
+        host.handover_batch::<Sent>(&mut batch, retried).await;
         REMAINING.with_borrow_mut(|slot| assert!(slot.replace(batch).is_none()));
     }
 }
@@ -86,12 +92,16 @@ struct Handover {
 
 impl Handover {
     fn new() -> Self {
-        let mut driver = client_driver();
+        let sakuya_connection::kind::BeforeInitialPath {
+            mut driver,
+            initial,
+        } = client_driver();
         let over = link();
         driver
             .run_scoped::<Root, views::EnqueueInitialPath, _>(&KeyAddress::here(), |needs| {
                 start_initial_path::<ClientChoices, ProtocolParts, EmptyPos>(
                     needs,
+                    initial,
                     SoleLogicalPath,
                     TestLink(over.clone()),
                 );
@@ -106,56 +116,63 @@ impl Handover {
         let count = NonZeroUsize::new(2).unwrap();
         let mut batch = Batch::new(count);
         let path = Path::at(SoleLogicalPath);
-        self.driver
-            .operate(&path, |view: views::LogicalPathView<'_>| {
-                let nitori_hetero::list_pat![journals, keys, sender, ids] = view
-                    .into_fields::<nitori_hetero::List![
-                        decl::PathSendJournalsOf<ClientChoices, ProtocolParts>,
-                        decl::InitialKeySlot<sakuya_connection::v1::keys::InitialKeys<AwsLcBackend>>,
-                        decl::CryptoSender<decl::CryptoSendBufferOf<ClientChoices>>,
-                        decl::InitialDestinationConnectionIds,
-                    ]>();
+        let retried = self
+            .driver
+            .run_scoped::<Path, views::SealTestInitial, _>(
+                &path,
+                |nitori_hetero::list_pat![journals, keys, senders, ids]| {
+                    let sender =
+                        senders.expect("the connection is open while sealing Initial packets");
 
-                assert_eq!(ids.retry_source(), None);
-                let mut controller = UnchargedCongestion::new();
-                let mut congestion = LinkPathCongestionState::new();
-                let mut amplification = AntiAmplification::new(AntiAmplificationFactor::MAX);
-                amplification.received(MTU);
-                let initial = journals.journals_mut().get_mut(Initial).unwrap();
-                let scid = cid(&CLIENT_CID);
-                for _ in 0..count.get() {
-                    let mut datagram = batch.start_uncharged_datagram(
-                        ms(0),
-                        ids.made_with(),
-                        Role::Client,
-                        scid.length(),
-                        MTU,
-                        &mut congestion,
-                        &mut controller,
-                        &mut amplification,
-                        (),
-                    );
-                    {
-                        let packet = datagram
-                            .start_initial_packet(
-                                initial.start_attempt(self.over.clone()),
-                                keys.0.send().unwrap(),
-                                None,
-                                scid,
-                                Bytes::new(),
-                            )
-                            .unwrap()
-                            .open::<InFlightClass>();
-                        let _ = sender.write(Bytes::from_static(b"x")).unwrap();
-                        drop(sender.supply::<_, _, _>(CryptoLevel::Initial, packet));
+                    let ids = ids.expect("the handshake is live while sealing Initial packets");
+                    let retried = journals.was_retried();
+                    assert_eq!(ids.retry_source(), retried.then(|| cid(&SERVER_CID)));
+                    let token = if retried {
+                        Bytes::from_static(b"retry-token")
+                    } else {
+                        Bytes::new()
+                    };
+                    let mut controller = UnchargedCongestion::new();
+                    let mut congestion = LinkPathCongestionState::new();
+                    let mut amplification = AntiAmplification::new(AntiAmplificationFactor::MAX);
+                    amplification.received(MTU);
+                    let initial = journals.journals_mut().get_mut(Initial).unwrap();
+                    let scid = cid(&CLIENT_CID);
+                    for _ in 0..count.get() {
+                        let mut datagram = batch.start_uncharged_datagram(
+                            common::now(),
+                            ids.made_with(),
+                            Role::Client,
+                            scid.length(),
+                            MTU,
+                            &mut congestion,
+                            &mut controller,
+                            &mut amplification,
+                            (),
+                        );
+                        {
+                            let packet = datagram
+                                .start_initial_packet(
+                                    initial.start_attempt(self.over.clone()),
+                                    keys.0.send().unwrap(),
+                                    None,
+                                    scid,
+                                    token.clone(),
+                                )
+                                .unwrap()
+                                .open::<InFlightClass>();
+                            let _ = sender.write(Bytes::from_static(b"x")).unwrap();
+                            drop(sender.supply::<_, _, _>(CryptoLevel::Initial, packet));
+                        }
+                        assert!(datagram.finish().is_some());
                     }
-                    assert!(datagram.finish().is_some());
-                }
-            })
+                    retried
+                },
+            )
             .unwrap()
             .unwrap();
         let outgoing = owned(&batch.outgoing());
-        SEALED.with_borrow_mut(|slot| assert!(slot.replace(batch).is_none()));
+        SEALED.with_borrow_mut(|slot| assert!(slot.replace(Sealed { batch, retried }).is_none()));
         outgoing
     }
 
@@ -165,12 +182,30 @@ impl Handover {
         receive_retry(&mut self.driver, &self.over, source, true);
         assert_eq!(
             self.driver
-                .operate(&KeyAddress::here(), |view: views::RootView<'_>| {
+                .operate(&handshake_address(), |view: views::HandshakeView<'_>| {
                     let ids = ViewField::<decl::InitialDestinationConnectionIds>::into_field(view);
                     ids.retry_source()
                 }),
             Ok(Some(Some(source)))
         );
+    }
+
+    fn end_handshake(&mut self) {
+        // Simulate the end of the handshake node alone. A full confirmation
+        // would discard Initial keys and retire the very journal being checked.
+        self.driver
+            .operate(
+                &KeyAddress::<Root, Root>::here(),
+                |view: views::RootView<'_>| {
+                    view.requests.push(NodeRequest::new(
+                        KeyAddress::here(),
+                        sakuya_connection::kind::ConnectionRequest::EndHandshake,
+                    ));
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(self.driver.operate(&handshake_address(), |_| ()), Ok(None));
     }
 
     fn acceptance(&mut self) -> DatagramAcceptance {
@@ -278,6 +313,15 @@ fn handover_leaves_the_sealed_batch_intact_on_a_draining_path() {
 
 #[test]
 fn handover_after_retry_marks_acceptance_without_recording_stale_packets() {
+    stale_receipt(false);
+}
+
+#[test]
+fn a_pre_retry_receipt_stays_stale_after_the_handshake_ends() {
+    stale_receipt(true);
+}
+
+fn stale_receipt(end_handshake: bool) {
     let mut handover = Handover::new();
     let outgoing = handover.queue_initial();
     common::plan_sends([common::SendOutcome::Hold(1)]);
@@ -288,6 +332,9 @@ fn handover_after_retry_marks_acceptance_without_recording_stale_packets() {
     REMAINING.with_borrow(|slot| assert!(slot.is_none()));
 
     handover.receive_retry();
+    if end_handshake {
+        handover.end_handshake();
+    }
     assert_eq!(handover.acceptance(), DatagramAcceptance::NoneAccepted);
     let at = ms(11);
     advance_to(at);
@@ -318,6 +365,55 @@ fn handover_after_retry_marks_acceptance_without_recording_stale_packets() {
             .unwrap()
             .unwrap()
     );
+}
+
+#[test]
+fn a_post_retry_receipt_records_the_accepted_prefix_after_the_handshake_ends() {
+    let mut handover = Handover::new();
+    // Feed a valid Retry directly, without simulating the first flight on
+    // the wire. The first packet number in this fixture is therefore zero.
+    handover.receive_retry();
+    let outgoing = handover.queue_initial();
+    assert_eq!(outgoing.len(), 2);
+    common::plan_sends([common::SendOutcome::Hold(1)]);
+    let outer = Outer::new();
+    assert!(outer.poll(&mut handover.driver).is_pending());
+    assert_eq!(common::take_batch_sizes(), [outgoing.len()]);
+    assert!(common::take_sent().is_empty());
+    REMAINING.with_borrow(|slot| assert!(slot.is_none()));
+
+    handover.end_handshake();
+    assert_eq!(handover.acceptance(), DatagramAcceptance::NoneAccepted);
+    let at = ms(11);
+    advance_to(at);
+    common::release_held_send();
+    assert!(outer.poll(&mut handover.driver).is_pending());
+
+    assert_eq!(common::take_sent(), [(at, outgoing[0].0.clone())]);
+    assert_eq!(owned(&take_remaining().outgoing()), outgoing[1..]);
+    assert_eq!(handover.acceptance(), DatagramAcceptance::Accepted);
+    let records = handover
+        .driver
+        .operate(
+            &Path::at(SoleLogicalPath),
+            |view: views::LogicalPathView<'_>| {
+                let journals =
+                    ViewField::<decl::PathSendJournalsOf<ClientChoices, ProtocolParts>>::into_field(
+                        view,
+                    );
+                assert!(journals.was_retried());
+                journals
+                    .journals_mut()
+                    .get_mut(Initial)
+                    .unwrap()
+                    .take_acknowledged(&(PacketNumber::ZERO..=PacketNumber::new(1).unwrap()))
+                    .map(|record| (record.number, record.state))
+                    .collect::<Vec<_>>()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(records, [(PacketNumber::ZERO, SentPacketState::Sent(at))]);
 }
 
 /// The bytes and markings of datagrams lent to a link, copied.

@@ -39,7 +39,7 @@ use nitori_driver::{
 
 use crate::{
     error::ConnectionErrorsOf,
-    kind::{self, ConnectionPriority, StartInitialPath, start_initial_path},
+    kind::{self, ConnectionPriority, StartInitialPath, start_connection},
     share::{LogicalPathKeys, PathKey},
     shared::DrivenFromOutside,
     start::PartStarts,
@@ -126,16 +126,23 @@ where
     /// first poll.
     pub fn new(
         clock: ClockOf<Q>,
-        start: <kind::Connection<T, P> as NodeKind>::Start,
+        start: P::Starts,
         args: ArgsOf<PartsOf<Q>>,
         path: PathKey<P>,
         link: T::Link,
     ) -> Self {
-        let mut driver = Driver::new(clock, start, args, ConnectionPriority::Normal);
+        let starts = kind::split_for_root::<T, P>(start);
+        let mut driver = Driver::new(clock, starts.root, args, ConnectionPriority::Normal);
         let root = KeyAddress::here();
         let outside = P::retain(&mut driver);
         let started = driver.lend::<_, StartInitialPath<T, P>, _>(&root, |requests| {
-            start_initial_path::<T, P, StartPosition<Q, T, P>>(requests, path, link);
+            start_connection::<T, P, StartPosition<Q, T, P>>(
+                requests,
+                starts.open,
+                starts.initial,
+                path,
+                link,
+            );
         });
         debug_assert_eq!(
             started,

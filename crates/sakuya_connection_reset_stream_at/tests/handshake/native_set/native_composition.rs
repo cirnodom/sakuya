@@ -37,11 +37,11 @@ macro_rules! native_reset_composition {
             contributions [];
             extra_parts [];
             scoped {
-                [HandshakeParameters] on [kind::Connection<Choices, Protocol>]
+                [HandshakeParameters] on [kind::Open<Choices, Protocol>]
                     needs [Cap<DeclaredHandshakeBatch>];
                 [DispatchResetFrames] on [kind::LogicalPath<Choices, Protocol>]
                     needs [Cap<FrameDispatchCapability>];
-                [ChangePeerParameters] on [kind::Connection<Choices, Protocol>] needs [
+                [ChangePeerParameters] on [kind::Open<Choices, Protocol>] needs [
                     SequentialNeeds<List![
                         Mut<PeerTransportParameters<TransportParameterSlots<Protocol>>>,
                         Fire<PeerTransportParametersKnown>,

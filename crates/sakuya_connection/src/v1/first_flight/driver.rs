@@ -1,10 +1,10 @@
-//! Passing the first flight from the start to the root and initial path.
+//! Building each node from its share of the first flight.
 
 use crate::kind::PathEntryKey;
 use nitori_driver::{
     component::{ArgsOf, Component, PartList},
     id::Numbered,
-    need::{Mut, Pos, Ref, View},
+    need::{Members, Pos, Ref, Under, View},
 };
 use sakuya_link::Link;
 use sakuya_packet_protection_v1::version::VersionProtection;
@@ -16,20 +16,20 @@ use crate::{
     share::{InitialLogicalPathKey, LogicalPathKeys},
     start::{ConnectionStartOf, PartStarts},
     v1::{
-        BaseConnectionStart, Choices, DriverConnectionArgs, MakerChoices, Part,
+        BaseConnectionStart, Choices, DriverConnectionArgs, Part,
         amplification::{AntiAmplification, AntiAmplificationFactor},
+        close_request::DatagramAcceptance,
+        connection_ids::LocalConnectionIdIssuer,
         crypto::CryptoReceiver,
         input::{
-            InitialPathReceiver, LogicalPathDatagramReceiver, LogicalPathInput,
-            LogicalPathReceivingLimits, initial_path_input,
+            LogicalPathDatagramReceiver, LogicalPathInput, LogicalPathReceivingLimits,
+            initial_path_input,
         },
         keys::InitialKeySlot,
-        link::{FirstLinkStart, LinkFacts},
-        state_choices::{CryptoReceiveBufferOf, StateSide},
+        link::LinkFacts,
+        state_choices::{CryptoReceiveBufferOf, StateMakerChoices, StateSide},
     },
 };
-
-use super::FirstFlightStart;
 
 mod number {
     use super::Numbered;
@@ -38,10 +38,6 @@ mod number {
     pub struct InitialKeys;
     #[derive(Numbered)]
     pub struct CryptoReceiver;
-    #[derive(Numbered)]
-    pub struct InitialPathReceiver;
-    #[derive(Numbered)]
-    pub struct FirstFlightStart;
     #[derive(Numbered)]
     pub struct LogicalPathInput;
 }
@@ -52,12 +48,6 @@ impl<K> Numbered for InitialKeySlot<K> {
 }
 impl<B> Numbered for CryptoReceiver<B> {
     type Number = <number::CryptoReceiver as Numbered>::Number;
-}
-impl<R> Numbered for InitialPathReceiver<R> {
-    type Number = <number::InitialPathReceiver as Numbered>::Number;
-}
-impl<T: Choices, V: VersionProtection<T::Crypto>> Numbered for FirstFlightStart<T, V> {
-    type Number = <number::FirstFlightStart as Numbered>::Number;
 }
 impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>, V> Numbered for LogicalPathInput<Lk, R, V> {
     type Number = <number::LogicalPathInput as Numbered>::Number;
@@ -100,7 +90,7 @@ where
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout>
-    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for CryptoReceiver<CryptoReceiveBufferOf<T>>
 where
     T: Choices,
@@ -111,13 +101,12 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        start: &mut ConnectionStartOf<T, P>,
+        start: &mut P::OpenStarts,
         own: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        P::base_start_mut(start)
-            .state
+        P::open_start_mut(start)
             .crypto_receiver
             .take()
             .unwrap_or_else(|| Self::new(&own.state.crypto_receive))
@@ -125,7 +114,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for CryptoReceiver<CryptoReceiveBufferOf<T>>
 where
     T: Choices,
@@ -139,80 +128,7 @@ where
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout>
-    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for InitialPathReceiver<T::Receiver>
-where
-    T: Choices,
-    P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + 'static,
-    VersionOf<P>: VersionProtection<T::Crypto>,
-    L: PartList<L>,
-    DriverPart<Part, T, P, Layout>:
-        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
-{
-    fn build<I: Pos>(
-        start: &mut ConnectionStartOf<T, P>,
-        _: &DriverConnectionArgs<T, P>,
-        _: &ArgsOf<L>,
-        _: View<'_, Self::BuildNeeds, I>,
-    ) -> Self {
-        P::base_start_mut(start).initial_receiver.moved()
-    }
-}
-
-#[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for InitialPathReceiver<T::Receiver>
-where
-    T: Choices,
-    P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + 'static,
-    VersionOf<P>: VersionProtection<T::Crypto>,
-    L: PartList<L>,
-    DriverPart<Part, T, P, Layout>:
-        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
-{
-}
-
-#[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout>
-    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for FirstFlightStart<T, VersionOf<P>>
-where
-    T: Choices,
-    P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + 'static,
-    VersionOf<P>: VersionProtection<T::Crypto>,
-    L: PartList<L>,
-    DriverPart<Part, T, P, Layout>:
-        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
-{
-    fn build<I: Pos>(
-        start: &mut ConnectionStartOf<T, P>,
-        _: &DriverConnectionArgs<T, P>,
-        _: &ArgsOf<L>,
-        _: View<'_, Self::BuildNeeds, I>,
-    ) -> Self {
-        P::base_start_mut(start)
-            .first_flight
-            .take()
-            .expect("the connection root takes the first flight once")
-    }
-}
-
-#[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for FirstFlightStart<T, VersionOf<P>>
-where
-    T: Choices,
-    P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + 'static,
-    VersionOf<P>: VersionProtection<T::Crypto>,
-    L: PartList<L>,
-    DriverPart<Part, T, P, Layout>:
-        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
-{
-}
-
-#[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout>
-    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for LogicalPathReceivingLimits
 where
     T: Choices,
@@ -222,7 +138,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
+        _: &mut P::OpenStarts,
         own: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
@@ -236,7 +152,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for LogicalPathReceivingLimits
 where
     T: Choices,
@@ -253,7 +169,7 @@ impl<T, P, L, Layout>
     for LogicalPathInput<T::Link, T::Receiver, VersionOf<P>>
 where
     T: Choices,
-    P: LogicalPathKeys + ProtocolList + 'static,
+    P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
@@ -261,27 +177,32 @@ where
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
         Ref<PathEntryKey<P>>,
-        Ref<
-            crate::v1::connection_ids::LocalConnectionIdIssuer<
-                <T as crate::v1::state_choices::StateMakerChoices>::ConnectionIdIssuer,
-            >,
-        >,
-        Mut<InitialPathReceiver<<T as MakerChoices>::Receiver>>,
-        Ref<LogicalPathReceivingLimits>,
-        Mut<FirstFlightStart<T, VersionOf<P>>>
+        Under<DatagramAcceptance, ::nitori_driver::nitori_hetero::List![
+            Ref<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
+            Ref<LogicalPathReceivingLimits>,
+        ]>,
     ];
     fn build<I: Pos>(
-        _: &mut (),
+        start: &mut crate::start::InitialPathStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        ::nitori_driver::nitori_hetero::list_pat![key, issuer, receiver, limits, first_flight]: View<
-            '_,
-            Self::BuildNeeds,
-            I,
-        >,
+        ::nitori_driver::nitori_hetero::list_pat![key, open]: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        if key.0 == P::initial_key() {
-            initial_path_input::<T, _>(receiver.take(), *limits, first_flight)
+        // Admission is checked in this edit, before building the path.
+        let (_, &::nitori_driver::nitori_hetero::list_pat![issuer, limits]) = open
+            .iter()
+            .next()
+            .expect("an admitted path has an open connection");
+        if let Some(inputs) = start {
+            let first = P::initial_path_start_mut(inputs);
+            initial_path_input::<T, _>(
+                first.initial_receiver.take(),
+                *limits,
+                &mut first.first_flight,
+            )
+        } else if key.0 == P::initial_key() {
+            // Rebuilding the initial key cannot reclaim the receiver.
+            LogicalPathInput::new(None, *limits)
         } else {
             use crate::v1::connection_ids::delivery::PathDelivery;
             let receiver = T::PathDelivery::new_receiver(issuer.issuer());
@@ -295,41 +216,8 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Logical
     for LogicalPathInput<T::Link, T::Receiver, VersionOf<P>>
 where
     T: Choices,
-    P: LogicalPathKeys + ProtocolList + 'static,
+    P: LogicalPathKeys + crate::start::PartStarts<T, P> + ProtocolList + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
-    L: PartList<L>,
-    DriverPart<Part, T, P, Layout>:
-        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
-{
-}
-
-#[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout>
-    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for FirstLinkStart
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-    L: PartList<L>,
-    DriverPart<Part, T, P, Layout>:
-        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
-{
-    fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
-        own: &DriverConnectionArgs<T, P>,
-        _: &ArgsOf<L>,
-        _: View<'_, Self::BuildNeeds, I>,
-    ) -> Self {
-        Self::new(own.common.first_link)
-    }
-}
-
-#[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for FirstLinkStart
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -342,25 +230,29 @@ impl<T, P, L, Layout>
     for LinkFacts
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type BuildNeeds = ::nitori_driver::nitori_hetero::List![Mut<FirstLinkStart>];
     fn build<I: Pos>(
-        start: &mut kind::LinkEntryStart<T::Link>,
+        start: &mut kind::LinkEntryStart<T::Link, P::InitialLinkStarts>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        ::nitori_driver::nitori_hetero::list_pat![first_link]: View<'_, Self::BuildNeeds, I>,
+        _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
         // The first link keeps what the connection was made with; a later
         // one takes what its link path was asked for, or the side's default.
-        first_link.take_facts().unwrap_or_else(|| Self {
-            validation: start
-                .validation
-                .unwrap_or_else(T::Side::later_link_validation),
-        })
+        start
+            .initial
+            .as_mut()
+            .and_then(|first| P::initial_link_start_mut(first).take_facts())
+            .unwrap_or_else(|| Self {
+                validation: start
+                    .validation
+                    .unwrap_or_else(T::Side::later_link_validation),
+            })
     }
 }
 
@@ -369,7 +261,7 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LinkEnt
     for LinkFacts
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + crate::start::PartStarts<T, P> + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -382,27 +274,29 @@ impl<T, P, L, Layout>
     for AntiAmplification
 where
     T: Choices,
-    P: LogicalPathKeys + ProtocolList + 'static,
+    P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type BuildNeeds = ::nitori_driver::nitori_hetero::List![
-        Ref<AntiAmplificationFactor>,
-        Mut<FirstFlightStart<T, VersionOf<P>>>
-    ];
+    type BuildNeeds = Under<DatagramAcceptance, Ref<AntiAmplificationFactor>>;
     fn build<I: Pos>(
-        start: &mut kind::LinkEntryStart<T::Link>,
+        start: &mut kind::LinkEntryStart<T::Link, P::InitialLinkStarts>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        ::nitori_driver::nitori_hetero::list_pat![factor, first_flight]: View<
-            '_,
-            Self::BuildNeeds,
-            I,
-        >,
+        factors: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        let mut limit = Self::with_received(*factor, first_flight.take_received_bytes());
+        // The link entry and its first link path are built in the same open edit.
+        let (_, factor) = factors
+            .iter()
+            .next()
+            .expect("link creation requires an open connection");
+        let received = start
+            .initial
+            .as_mut()
+            .map_or(0, |first| P::initial_link_start_mut(first).received_bytes);
+        let mut limit = Self::with_received(**factor, received);
         limit.add_prepayment(start.amplification_prepayment);
         limit
     }
@@ -413,7 +307,7 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LinkEnt
     for AntiAmplification
 where
     T: Choices,
-    P: LogicalPathKeys + ProtocolList + 'static,
+    P: crate::start::PartStarts<T, P> + LogicalPathKeys + ProtocolList + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:

@@ -46,14 +46,14 @@ fn slots_with_datagram_limit(size: u32) -> Slots {
 #[test]
 fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
     let (start, v1) = empty_server_args!(ProtocolParts).into_driver_inputs();
-    let mut driver = Driver::<NativeChoices>::new(
+    let mut driver = sakuya_connection::kind::driver_with_phases::<NativeChoices, _, _>(
         TestClock,
         list![start, ()],
         list![v1, datagram_args(), ()],
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();
-    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+    let layer = Layer::at();
     let request_layer = |driver: &mut Driver<NativeChoices>, request| {
         driver
             .operate(&root, |view| {
@@ -71,8 +71,9 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
             .unwrap()
     };
 
+    let open = sakuya_connection::kind::Open::<ServerChoices, ProtocolParts>::at();
     driver
-        .run_scoped::<Root, UpdatePeerParameters, _>(&root, |steps| {
+        .run_scoped::<_, UpdatePeerParameters, _>(&open, |steps| {
             let (_, notify) = steps.next(|parameters| {
                 let _ = parameters.remember(slots_with_datagram_limit(100));
             });
@@ -86,7 +87,7 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
     assert_eq!(peer_limit(&mut driver), Some(97));
 
     driver
-        .operate(&root, |view| {
+        .operate(&open, |view| {
             let parameters = ViewField::<PeerTransportParameters<Slots>>::into_field(view);
             assert!(
                 parameters
@@ -99,7 +100,7 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
     assert_eq!(peer_limit(&mut driver), Some(97));
 
     driver
-        .run_scoped::<Root, UpdatePeerParameters, _>(&root, |steps| {
+        .run_scoped::<_, UpdatePeerParameters, _>(&open, |steps| {
             let (_, notify) = steps.next(|parameters| {
                 assert!(parameters.settle_received().is_some());
             });
@@ -148,7 +149,7 @@ fn the_native_driver_writes_each_parts_local_parameters_once() {
     let mut datagram = datagram_args();
     let maximum = MaxDatagramFrameSize::new(VarInt::from_u32(4096));
     datagram.transport_parameters = list![Some(maximum)];
-    let mut driver = Driver::<NativeChoices>::new(
+    let mut driver = sakuya_connection::kind::driver_with_phases::<NativeChoices, _, _>(
         TestClock,
         list![start, ()],
         list![v1, datagram, ()],
@@ -157,10 +158,13 @@ fn the_native_driver_writes_each_parts_local_parameters_once() {
 
     let write = |driver: &mut Driver<NativeChoices>| {
         driver
-            .run_scoped::<Root, HandshakeParameters, _>(&KeyAddress::here(), |mut batch| {
-                let first = batch.write_parameters();
-                (first.slots, first.published)
-            })
+            .run_scoped::<_, HandshakeParameters, _>(
+                &sakuya_connection::kind::Open::<ServerChoices, ProtocolParts>::at(),
+                |mut batch| {
+                    let first = batch.write_parameters();
+                    (first.slots, first.published)
+                },
+            )
             .unwrap()
             .expect("the root exists")
     };
@@ -186,13 +190,16 @@ fn the_formal_datagram_handshake_writes_its_local_limit() {
     let maximum = MaxDatagramFrameSize::new(VarInt::from_u32(4096));
     let mut datagram = datagram_args();
     datagram.transport_parameters = list![Some(maximum)];
-    let mut driver = Driver::<NativeChoices>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<NativeChoices, _, _>(
         TestClock,
         list![start, ()],
         list![v1, datagram, ()],
         ConnectionPriority::Normal,
     );
-    super::assert_datagram_handshake_limit!(driver, Root, ProtocolParts, maximum);
+    super::assert_datagram_handshake_limit!(driver, initial, Root, ProtocolParts, maximum);
 }
 
 #[test]
@@ -213,7 +220,7 @@ fn the_native_server_rejects_early_data_if_its_datagram_limit_fell() {
         let (start, v1) = empty_server_args!(ProtocolParts).into_driver_inputs();
         let mut datagram = datagram_args();
         datagram.transport_parameters = list![Some(configured)];
-        let mut driver = Driver::<NativeChoices>::new(
+        let mut driver = sakuya_connection::kind::driver_with_phases::<NativeChoices, _, _>(
             TestClock,
             list![start, ()],
             list![v1, datagram, ()],
@@ -221,11 +228,14 @@ fn the_native_server_rejects_early_data_if_its_datagram_limit_fell() {
         );
 
         let accepted = driver
-            .run_scoped::<Root, HandshakeParameters, _>(&KeyAddress::here(), |mut batch| {
-                let mut resuming = ResumingParameters::new(&remembered, None);
-                batch.resume_parameters(&mut resuming);
-                resuming.accepted()
-            })
+            .run_scoped::<_, HandshakeParameters, _>(
+                &sakuya_connection::kind::Open::<ServerChoices, ProtocolParts>::at(),
+                |mut batch| {
+                    let mut resuming = ResumingParameters::new(&remembered, None);
+                    batch.resume_parameters(&mut resuming);
+                    resuming.accepted()
+                },
+            )
             .unwrap()
             .expect("the root exists");
         assert_eq!(accepted, expected, "remembered limit {remembered_limit}");

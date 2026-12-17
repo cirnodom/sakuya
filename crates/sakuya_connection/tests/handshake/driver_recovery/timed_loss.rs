@@ -49,55 +49,53 @@ fn the_loss_timer_returns_sent_crypto_after_the_time_threshold() {
     let sent_at = ms(1);
     advance_to(sent_at);
     let ping = driver
-        .operate(&path, |view: LogicalPathView<'_>| {
-            let nitori_hetero::list_pat![journals, keys, sender] = view
-                .into_fields::<nitori_hetero::List![
-                    decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
-                    decl::InitialKeySlot<sakuya_connection::v1::keys::InitialKeys<AwsLcBackend>>,
-                    decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
-                ]>();
-            let journal = journals.journals_mut().get_mut(Initial).unwrap();
-            let mut batch = DatagramBatchOf::<RecordingChoices, ProtocolParts, ()>::new(
-                core::num::NonZeroUsize::MIN,
-            );
-            let mut controller = UnchargedCongestion::new();
-            let mut congestion = LinkPathCongestionState::new();
-            let mut amplification = AntiAmplification::new(AntiAmplificationFactor::MAX);
-            amplification.received(BYTES);
-            let scid = cid(&SERVER_CID);
-            let mut datagram = batch.start_uncharged_datagram(
-                sent_at,
-                cid(&CLIENT_DCID),
-                Role::Server,
-                scid.length(),
-                BYTES,
-                &mut congestion,
-                &mut controller,
-                &mut amplification,
-                (),
-            );
-            {
-                let packet = datagram
-                    .start_initial_packet(
-                        journal.start_attempt(second.clone()),
-                        keys.0.send().unwrap(),
-                        None,
-                        scid,
-                        Bytes::new(),
-                    )
-                    .unwrap()
-                    .open::<InFlightClass>();
-                let _ = sender.write(Bytes::from_static(b"lost crypto")).unwrap();
-                drop(sender.supply::<_, _, _>(CryptoLevel::Initial, packet));
-            }
-            assert!(datagram.finish().is_some());
-            let sealed = batch.take_first().unwrap().initial.unwrap().sealed;
-            assert_eq!(journal.sent(sealed, sent_at).number, PacketNumber::ZERO);
-            let mut ping = journal.start_attempt(second.clone());
-            ping.record_frame(InjectSummary::inject_summary(ProbePingSummary), true, true);
-            let sealed = ping.seal(BYTES, false, EcnMarking::NotEct).unwrap();
-            journal.sent(sealed, sent_at).number
-        })
+        .run_scoped::<Path, views::SealTestInitial, _>(
+            &path,
+            |nitori_hetero::list_pat![journals, keys, senders]| {
+                let sender = senders.expect("the connection is open while sealing Initial packets");
+                let journal = journals.journals_mut().get_mut(Initial).unwrap();
+                let mut batch = DatagramBatchOf::<RecordingChoices, ProtocolParts, ()>::new(
+                    core::num::NonZeroUsize::MIN,
+                );
+                let mut controller = UnchargedCongestion::new();
+                let mut congestion = LinkPathCongestionState::new();
+                let mut amplification = AntiAmplification::new(AntiAmplificationFactor::MAX);
+                amplification.received(BYTES);
+                let scid = cid(&SERVER_CID);
+                let mut datagram = batch.start_uncharged_datagram(
+                    sent_at,
+                    cid(&CLIENT_DCID),
+                    Role::Server,
+                    scid.length(),
+                    BYTES,
+                    &mut congestion,
+                    &mut controller,
+                    &mut amplification,
+                    (),
+                );
+                {
+                    let packet = datagram
+                        .start_initial_packet(
+                            journal.start_attempt(second.clone()),
+                            keys.0.send().unwrap(),
+                            None,
+                            scid,
+                            Bytes::new(),
+                        )
+                        .unwrap()
+                        .open::<InFlightClass>();
+                    let _ = sender.write(Bytes::from_static(b"lost crypto")).unwrap();
+                    drop(sender.supply::<_, _, _>(CryptoLevel::Initial, packet));
+                }
+                assert!(datagram.finish().is_some());
+                let sealed = batch.take_first().unwrap().initial.unwrap().sealed;
+                assert_eq!(journal.sent(sealed, sent_at).number, PacketNumber::ZERO);
+                let mut ping = journal.start_attempt(second.clone());
+                ping.record_frame(InjectSummary::inject_summary(ProbePingSummary), true, true);
+                let sealed = ping.seal(BYTES, false, EcnMarking::NotEct).unwrap();
+                journal.sent(sealed, sent_at).number
+            },
+        )
         .unwrap()
         .unwrap();
     driver
@@ -166,12 +164,15 @@ fn the_loss_timer_returns_sent_crypto_after_the_time_threshold() {
             .unwrap()
             .unwrap();
         let unsent = driver
-            .operate(&KeyAddress::here(), |view: RootView<'_>| {
-                let sender = ViewField::<
-                    decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
-                >::into_field(view);
-                sender.first_unsent(CryptoLevel::Initial)
-            })
+            .operate(
+                &sakuya_connection::kind::Open::<RecordingChoices, ProtocolParts>::at(),
+                |view: views::OpenView<'_>| {
+                    let sender = ViewField::<
+                        decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
+                    >::into_field(view);
+                    sender.first_unsent(CryptoLevel::Initial)
+                },
+            )
             .unwrap()
             .unwrap();
         (recovery, unsent)

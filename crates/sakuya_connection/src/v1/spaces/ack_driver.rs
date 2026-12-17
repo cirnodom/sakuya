@@ -5,7 +5,7 @@ use core::marker::PhantomData;
 use nitori_driver::{
     component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
-    need::{Clock, Defer, EmptyPos, Mut, Pos, Ref, View, WakerOf},
+    need::{Clock, Defer, EmptyPos, Members, Mut, Pos, Ref, Under, View, WakerOf},
     react::{NodeStarted, Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
@@ -28,9 +28,9 @@ use crate::{
     share::{InitialLogicalPathKey, LogicalPathKeys},
     v1::{
         AckObligationOf, Choices, DriverConnectionArgs, Part,
+        close_request::DatagramAcceptance,
         component_events::AckPendingChanged,
         feedback::AckSummary,
-        first_flight::FirstFlightStart,
         key_phase::KeyPhaseNumbers,
         keys::{HandshakeKeys, InitialKeySlot},
         parameters::LocalTransportParameters,
@@ -199,7 +199,7 @@ impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath
     for PathAckObligationsOf<T>
 where
     T: Choices,
-    P: LogicalPathKeys + ProtocolList + 'static,
+    P: LogicalPathKeys + ProtocolList + crate::v1::BaseConnectionStart<T, P> + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
@@ -209,30 +209,31 @@ where
         Ref<PathEntryKey<P>>,
         Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
         Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
-        Mut<FirstFlightStart<T, VersionOf<P>>>,
-        Ref<LocalTransportParameters<Part>>,
+        Under<DatagramAcceptance, Ref<LocalTransportParameters<Part>>>,
         Ref<RecoveryThresholds>,
     ];
 
     fn build<I: Pos>(
-        _: &mut (),
+        start: &mut crate::start::InitialPathStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        ::nitori_driver::nitori_hetero::list_pat![
-            key,
-            initial,
-            handshake,
-            first_flight,
-            local,
-            thresholds
-        ]: View<'_, Self::BuildNeeds, I>,
+        ::nitori_driver::nitori_hetero::list_pat![key, initial, handshake, local, thresholds]: View<
+            '_,
+            Self::BuildNeeds,
+            I,
+        >,
     ) -> Self {
         let is_initial_path = key.0 == P::initial_key();
-        let mut received = if is_initial_path {
-            first_flight.take_initial_ack_obligation()
-        } else {
-            None
-        };
+        let mut received = start.as_mut().and_then(|first| {
+            P::initial_path_start_mut(first)
+                .first_flight
+                .take_initial_ack_obligation()
+        });
+        // Path construction is admitted only while the connection is open.
+        let (_, local) = local
+            .iter()
+            .next()
+            .expect("an admitted path has local parameters");
         let delay = local
             .sent()
             .or(local.configured())
@@ -257,7 +258,7 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Logical
     for PathAckObligationsOf<T>
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + ProtocolList + 'static,
+    P: LogicalPathKeys + crate::start::PartStarts<T, P> + ProtocolList + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
@@ -314,7 +315,7 @@ pub struct StartAckTimer<T>(PhantomData<fn() -> T>);
 impl<T, P> Reaction<NodeStarted<kind::LogicalPath<T, P>>> for StartAckTimer<T>
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + crate::start::PartStarts<T, P> + 'static,
 {
     type Needs = ::nitori_driver::nitori_hetero::List![
         Mut<PathAckObligationsOf<T>>,

@@ -1,4 +1,4 @@
-//! The multipath part's connection-level path table and handshake reactions.
+//! The multipath part's open node's path table and handshake reactions.
 
 use crate::{
     MultipathChoices, Part,
@@ -20,8 +20,8 @@ use crate::{
     negotiation::{ConfigurePathOffer, NegotiatePaths},
     paths::{PathAdmissions, budget::PathBudget},
     preparation::{
-        ActivatePreparedPath, NoteFirstLinkPath, PathSlot, PathTableOf, PrepareConfirmedPaths,
-        PrepareNextPath,
+        ActivatePreparedPath, ConfirmedPathPending, NoteFirstLinkPath, PathSlot, PathTableOf,
+        PrepareConfirmedPaths, PrepareNextPath, QueueConfirmedPath,
     },
     sending::{
         GatherPathControl, PathControlPending, PathLimitSent, WakeCarriers, WritePathControl,
@@ -48,12 +48,12 @@ use sakuya_connection::{
     share::LogicalPathKeys,
     v1::{
         Choices,
+        close_request::DatagramAcceptance,
         component_events::{
             AckPendingChanged, CloseReasonWritten, DestinationConnectionIdsChanged,
             HandshakeConfirmed, LocalConnectionIdsChanged, LocalTransportParametersSent,
             PeerTransportParametersKnown,
         },
-        confirmation::HandshakeConfirmation,
         driver_declarations::{PacketNumbers, PathEntryKey, WakeLinkPlanners},
         parameters::{
             LocalParameterResumers, LocalParameterWriters, LocalTransportParameters,
@@ -125,25 +125,32 @@ nitori_driver::part! {
         ];
         constructors [
             kind::Connection<T, P>: [
-                One<LocalTransportParameters<sakuya_connection_multipath::Part>>,
-                One<PartResumedParametersPolicy<sakuya_connection_multipath::Part, UseConfiguredParameters>>,
-                One<PathTableOf<T>>,
                 One<TargetFeedbackOf<T>>,
                 One<ConnectionUnansweredPathAbandonPolicy<UnansweredPathAbandonPolicyOf<T>>>,
                 One<PathHandleStates>,
             ],
+            kind::Open<T, P>: [
+                One<LocalTransportParameters<sakuya_connection_multipath::Part>>,
+                One<PathTableOf<T>>,
+            ],
+            kind::Handshake<T, P>: [
+                One<PartResumedParametersPolicy<sakuya_connection_multipath::Part, UseConfiguredParameters>>,
+            ],
         ];
         reactions [
+            kind::Handshake<T, P>: [
+                NodeStarted<kind::Handshake<T, P>> => ConfigurePathOffer<T, P>,
+            ],
             kind::Connection<T, P>: [
-                NodeStarted<kind::Connection<T, P>> => ConfigurePathOffer<T, P>,
                 NodeStarted<kind::Connection<T, P>> => KeepPathHandleWaker<T, P>,
                 LocalTransportParametersSent => NegotiatePaths<T, P, LocalTransportParametersSent>,
                 PeerTransportParametersKnown => NegotiatePaths<T, P, PeerTransportParametersKnown>,
                 HandshakeConfirmed => PrepareConfirmedPaths<T, P, HandshakeConfirmed>,
                 HandshakeConfirmed => ConfirmInitialPath,
+                ConfirmedPathPending => QueueConfirmedPath<T, P>,
                 CloseReasonWritten => WakePathTasks<CloseReasonWritten>,
                 PathLimitSent => PrepareConfirmedPaths<T, P, PathLimitSent>,
-                PathControlPending => WakeLinkPlanners<T, P, PathControlPending, HandshakeConfirmation>,
+                PathControlPending => WakeLinkPlanners<T, P, PathControlPending, DatagramAcceptance>,
                 PathAbandonWritten => SettleWrittenAbandon<T, P>,
                 TargetFeedbackPending => SettleTargetFeedback<T, P>,
             ],
@@ -188,13 +195,13 @@ macro_rules! __multipath_part_entry {
             use $crate::driver_declarations::*;
         } [MultipathDriverPart<Choices, Protocol, AckCapability>]
           [write List![
-              At<HandshakeConfirmation, List![
-                  Mut<PathTableOf<Choices>>,
-                  Mut<LogicalPathAdmissions<Protocol>>,
+              Under<DatagramAcceptance, Mut<PathTableOf<Choices>>>,
+              Under<DatagramAcceptance, Mut<LogicalPathAdmissions<Protocol>>>,
+              At<DatagramAcceptance, List![
                   Defer<PathLimitSent>,
                   Defer<PathAbandonWritten>,
               ]>,
-              Under<HandshakeConfirmation, List![Mut<LocalAbandonRecord>]>,
+              Under<DatagramAcceptance, List![Mut<LocalAbandonRecord>]>,
           ]]
           [[RetainedPathControl<Choices, Protocol>]]] }
     };

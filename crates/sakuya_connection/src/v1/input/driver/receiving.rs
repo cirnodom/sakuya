@@ -294,8 +294,24 @@ where
     }
     if let Some(opened) = datagram.opened.take() {
         let arrival = arrival_of_opened::<T, VersionOf<P>>(&opened);
-        let path = phases.path_key();
-        let outcome = process_opened::<T, P, Ie, Ik, _>(phases, &opened, &path, false, |_| true);
+        // Settling the link request let other paths run. The connection
+        // may have closed, even though this packet opened while it was live.
+        let outcome = match phases.link_role(&over) {
+            Some(LinkPathRole::Draining(_)) => Ok(PacketOutcome::Dropped(DropReason::Draining)),
+            // Closing removes candidates. An abandoned path on an open
+            // connection can still receive without a link path.
+            None if phases.close_written() => Ok(PacketOutcome::Dropped(DropReason::NoLinkPath)),
+            role => {
+                let path = phases.path_key();
+                process_opened::<T, P, Ie, Ik, _>(
+                    phases,
+                    &opened,
+                    &path,
+                    matches!(role, Some(LinkPathRole::Closing(_))),
+                    |_| true,
+                )
+            }
+        };
         return apply_packet::<T, P, Ie>(phases, outcome, &arrival, Some(datagram));
     }
     let at = datagram.arrival.at();
@@ -515,7 +531,7 @@ where
     type Plan = Declared<Self>;
     type Op = ReceivePath<T, P, Ie, Ik>;
 
-    fn start(_: &mut ()) -> Self::Op {
+    fn start(_: &mut crate::start::InitialPathStartOf<T, P>) -> Self::Op {
         ReceivePath::new()
     }
 }

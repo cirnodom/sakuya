@@ -58,7 +58,7 @@ use crate::{
     error::{ConnectionErrorOf, ConnectionErrorPart, ConnectionErrorsIn, ConnectionErrorsOf},
 };
 
-/// The peer's transport parameters: one component of the connection node,
+/// The peer's transport parameters: one component of the open node,
 /// read by whoever uses them.
 ///
 /// `S` is the slots of the transport parameter types of the parts of the
@@ -176,12 +176,12 @@ impl<S> PeerTransportParameters<S> {
 }
 
 /// The transport parameters a part sends: one configuration component of
-/// that part in the connection node.
+/// that part in the open node.
 ///
 /// `P` is the part, which tells the parts' components apart; each variant
 /// holds the slots of the part's transport parameters ([`PartSlots`]).
 /// They are given when the connection is made and stay as they were sent
-/// for the rest of the connection.
+/// until the connection closes.
 #[derive(nitori_driver::id::Numbered)]
 pub enum LocalTransportParameters<P: ParametersPart<TransportParameterSpace>> {
     /// As configured; the handshake has not sent them yet, and a server
@@ -377,7 +377,7 @@ impl<P> ResumedParametersPolicy<P> for UseConfiguredParameters {
     }
 }
 
-/// A part's [`ResumedParametersPolicy`] `Pol` in the connection node: one
+/// A part's [`ResumedParametersPolicy`] `Pol` in the handshake node: one
 /// configuration component of each part that defines transport parameters,
 /// made from the part's `Args`. `P` is the part, which tells the parts'
 /// components apart.
@@ -936,7 +936,10 @@ pub mod resume_tests {
         let mut policy = PartResumedParametersPolicy::new(Picks(decision, None));
         let mut resuming = ResumingParameters::new(remembered, None);
         ResumePartParameters::<P, Picks<PartSlots<P>>>::each_run::<EmptyPos>(
-            nitori_hetero::list::list![&mut local, &mut policy],
+            nitori_hetero::list::list![
+                &mut local,
+                nitori_driver::need::SingleView::new(&mut policy)
+            ],
             &mut resuming,
         );
         let accepted = resuming.accepted();

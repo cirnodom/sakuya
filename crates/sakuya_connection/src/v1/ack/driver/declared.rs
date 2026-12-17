@@ -37,7 +37,8 @@ use crate::{
             AckError,
             recovery_driver::{ApplyAckSizes, SettleAckRecovery, SettleAckSizes},
         },
-        confirmation::HandshakeConfirmation,
+        close_request::DatagramAcceptance,
+        confirmation::HandshakePhase,
         dispatch::frames_driver::ReceiveAck,
         driver_declarations::DispatchFeedbackCapability,
         feedback::FeedbackSummary,
@@ -185,8 +186,8 @@ crate::v1::input::driver::__v1_branch_tree! {
         ]];
         records => [List![Mut<PathSendJournalsOf<T, P>>, Mut<PacketNumbers>]];
         peer => [List![
-            Ref<HandshakeConfirmation>, Ref<RecoveryPeerLimits>, Ref<PacketNumbers>,
-            Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+            Cap<HandshakePhase>, Ref<RecoveryPeerLimits>,
+            Under<DatagramAcceptance, Ref<PeerTransportParameters<TransportParameterSlots<P>>>>,
         ]];
         recovery => [EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
             EachChild<LinkPathRole<InstantOf<T>>, RecoveryRtt<RttOf<T, P>>,
@@ -199,7 +200,7 @@ crate::v1::input::driver::__v1_branch_tree! {
             Cap<ReturnLostFramesInPlace<T, P, Q, Own, Tokens, Retained>>,
         ]];
         sizes => [Cap<SettleAckSizes<T, P>>];
-        streams => [Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>];
+        streams => [Under<DatagramAcceptance, Mut<DriverStreamSetOf<T, P>>>];
         roles => [List![
             nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
             Under<PacketNumbers, List![
@@ -384,8 +385,15 @@ where
     fn with_peer<R>(
         &mut self,
         consume: impl for<'a> FnOnce(View<'a, AckPeer<P>, EmptyPos>) -> R,
-    ) -> R {
-        self.peer(consume)
+    ) -> Option<R> {
+        self.peer(|list_pat![confirmation, peer, parameters]| {
+            let (_, parameters) = parameters.iter().next()?;
+            Some(consume(nitori_hetero::list![
+                &confirmation,
+                peer,
+                *parameters
+            ]))
+        })
     }
 
     fn recoveries(&mut self, mut visit: impl for<'a> FnMut(Self::Recovery<'a>)) {

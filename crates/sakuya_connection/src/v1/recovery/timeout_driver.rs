@@ -41,8 +41,8 @@ use crate::{
     start::{ConnectionStartOf, PartStarts},
     v1::{
         Choices, DriverConnectionArgs, EventsOf, Part,
+        close_request::DatagramAcceptance,
         component_events::{CongestionChanged, PeerTransportParametersKnown, PmtuConcluded},
-        confirmation::HandshakeConfirmation,
         events::{ConnectionEventSink, ConnectionEvents, LossTrigger, LostPacket, RecoveryMetrics},
         link::LinkClone,
         loss_detection::{
@@ -135,7 +135,7 @@ where
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
     type Needs = EachChild<
-        HandshakeConfirmation,
+        DatagramAcceptance,
         PathEntryKey<P>,
         EachChild<
             PathEntryKey<P>,
@@ -458,10 +458,10 @@ timeout_branches! {
             LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
     ];
     recovery_fields => [List![
-        Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
+        Under<DatagramAcceptance, Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>>,
         At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
         At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
-        Under<HandshakeConfirmation, List![
+        Under<DatagramAcceptance, List![
             At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
             At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
             Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
@@ -505,14 +505,14 @@ fn apply_declared_timeout<T, P, S, Ls, I>(
         >,
 {
     let mut loan = TimeoutSteps::<T, P, I> { steps };
-    let TimeoutOutcome {
+    let Some(TimeoutOutcome {
         batches,
         metrics,
         probe,
         pmtu_changed,
-    } = loan.recovery_fields(
+    }) = loan.recovery_fields(
         |list_pat![
-            factory,
+            mut factories,
             own_path,
             own_link,
             mut members,
@@ -520,6 +520,7 @@ fn apply_declared_timeout<T, P, S, Ls, I>(
             thresholds,
             numbers
         ]| {
+            let (_, factory) = factories.iter_mut().next()?;
             let (congestion, (rtt, state, pmtu, detection)) = select_congestion::<T, P, _, _, _>(
                 factory,
                 &own_path,
@@ -535,7 +536,7 @@ fn apply_declared_timeout<T, P, S, Ls, I>(
                 |list_pat![_, _, part, rtt, _, _, _]| (&**part, &**rtt),
             )
             .expect("the live recovery is a member");
-            apply_timeout_fields::<T, P, S, Ls>(
+            Some(apply_timeout_fields::<T, P, S, Ls>(
                 Apply {
                     congestion,
                     detection,
@@ -549,9 +550,12 @@ fn apply_declared_timeout<T, P, S, Ls, I>(
                 at,
                 peer,
                 probe_expiry,
-            )
+            ))
         },
-    );
+    )
+    else {
+        return;
+    };
     if let Some(metrics) = metrics {
         loan.events(|sink| {
             if let Some(events) = sink.active() {

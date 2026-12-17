@@ -99,7 +99,10 @@ fn client_sender() -> (Driver<SendChoices>, common::TestLinkId) {
     )
     .into_driver_inputs();
     args.max_datagrams_per_send = NonZeroUsize::MIN;
-    let mut driver = Driver::<SendChoices>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<SendChoices, _, _>(
         TestClock,
         list![start],
         list![args, (), ()],
@@ -107,15 +110,20 @@ fn client_sender() -> (Driver<SendChoices>, common::TestLinkId) {
     );
     let root = KeyAddress::<Root, Root>::here();
     // The tests supply their own CRYPTO output and keys.
+    let open = sakuya_connection::kind::Open::<SendClient, Parts>::at();
     driver
-        .operate(&root, |mut view| {
+        .operate(&open, |mut view| {
             let handshake_cancellation = ViewField::<HandshakeCancellation>::field_mut(&mut view);
             handshake_cancellation.cancel()
         })
         .unwrap()
         .unwrap();
+    let sending = KeyAddress::<Root, Root>::child::<
+        sakuya_connection::kind::BeforeDraining<SendClient, Parts>,
+        _,
+    >(());
     assert_eq!(
-        driver.operate(&root, |view| {
+        driver.operate(&sending, |view| {
             let link_path_sending_limits = ViewField::<LinkPathSendingLimits>::field(&view);
             link_path_sending_limits.max_datagrams_per_send
         }),
@@ -128,6 +136,7 @@ fn client_sender() -> (Driver<SendChoices>, common::TestLinkId) {
             |needs| {
                 start_initial_path::<SendClient, Parts, EmptyPos>(
                     needs,
+                    initial,
                     SoleLogicalPath,
                     TestLink(link.clone()),
                 )
@@ -180,11 +189,16 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
     );
     assert_eq!(driver.operate(&recovery, |_| ()), Ok(Some(())));
     driver
-        .operate(&root, |mut view| {
-            let sender =
-                ViewField::<CryptoSender<v1::CryptoSendBufferOf<SendClient>>>::field_mut(&mut view);
-            let _ = sender.write(Bytes::from_static(CRYPTO)).unwrap();
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<SendClient, Parts>::at(),
+            |mut view| {
+                let sender =
+                    ViewField::<CryptoSender<v1::CryptoSendBufferOf<SendClient>>>::field_mut(
+                        &mut view,
+                    );
+                let _ = sender.write(Bytes::from_static(CRYPTO)).unwrap();
+            },
+        )
         .unwrap()
         .unwrap();
 
@@ -229,7 +243,8 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
     // This second write comes after the send call exhausted its plan and parked.
     driver
         .run_scoped::<Root, UpdateHandshakeOutput, _>(&root, |mut phases| {
-            let (_, next) = phases.reborrow().next(|sender| {
+            let (_, next) = phases.reborrow().next(|senders| {
+                let sender = senders.expect("the connection is open");
                 let _ = sender.write(Bytes::from_static(CRYPTO)).unwrap();
             });
             next.next(|mut firing| firing.fire(()));
@@ -264,12 +279,18 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
         .run_scoped::<Root, sakuya_test_support::connection_driver::ConfirmHandshake, _>(
             &root,
             |loan| {
-                assert!(v1::confirmation::confirm_handshake(
-                    || loan.next(|state| state.confirm().is_some()),
-                    |notify| {
-                        notify.next(|mut firing| firing.fire(()));
-                    },
-                ));
+                let (state, steps) = loan.next(|state| state);
+                assert_eq!(
+                    state,
+                    sakuya_connection::v1::confirmation::HandshakeConfirmation::NotConfirmed
+                );
+                let (_, steps) = steps.next(|mut fire| fire.fire(()));
+                steps.next(|requests| {
+                    requests.push(nitori_driver::request::NodeRequest::new(
+                        KeyAddress::here(),
+                        sakuya_connection::kind::ConnectionRequest::EndHandshake,
+                    ))
+                });
             },
         )
         .unwrap()
@@ -367,7 +388,6 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
 fn the_native_send_call_writes_the_planned_ack_and_crypto_in_one_initial() {
     const CRYPTO: &[u8] = b"next initial crypto";
     let (mut driver, link) = client_sender();
-    let root = KeyAddress::<Root, Root>::here();
     let path = Path::at(SoleLogicalPath);
     let packet = protected_initial::initial_packet(&TestLink(link), Role::Server, false);
     let received = driver
@@ -385,11 +405,16 @@ fn the_native_send_call_writes_the_planned_ack_and_crypto_in_one_initial() {
         }
     ));
     driver
-        .operate(&root, |mut view| {
-            let sender =
-                ViewField::<CryptoSender<v1::CryptoSendBufferOf<SendClient>>>::field_mut(&mut view);
-            let _ = sender.write(Bytes::from_static(CRYPTO)).unwrap();
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<SendClient, Parts>::at(),
+            |mut view| {
+                let sender =
+                    ViewField::<CryptoSender<v1::CryptoSendBufferOf<SendClient>>>::field_mut(
+                        &mut view,
+                    );
+                let _ = sender.write(Bytes::from_static(CRYPTO)).unwrap();
+            },
+        )
         .unwrap()
         .unwrap();
 
@@ -450,7 +475,8 @@ fn sending_the_first_handshake_packet_retires_initial_state() {
     };
     driver
         .run_scoped::<Root, UpdateHandshakeOutput, _>(&root, |mut phases| {
-            let (_, next) = phases.reborrow().next(|sender| {
+            let (_, next) = phases.reborrow().next(|senders| {
+                let sender = senders.expect("the connection is open");
                 let _ = sender.write(Bytes::from_static(b"initial")).unwrap();
                 sender.move_output_to(CryptoLevel::Handshake);
                 let _ = sender.write(Bytes::from_static(b"handshake")).unwrap();
@@ -467,20 +493,23 @@ fn sending_the_first_handshake_packet_retires_initial_state() {
 
     let inspect = |driver: &mut Driver<SendChoices>| {
         driver
-            .operate(&root, |view| {
-                let nitori_hetero::list_pat![initial, handshake, sender] = view
-                    .into_fields::<nitori_hetero::List![
-                        v1::keys::InitialKeySlot<InitialKeys<AwsLcBackend>>,
-                        HandshakeKeys<AwsLcBackend>,
-                        CryptoSender<v1::CryptoSendBufferOf<SendClient>>
-                    ]>();
-                (
-                    matches!(initial.0, InitialKeys::Discarded),
-                    handshake.send().is_some(),
-                    sender.is_discarded(CryptoLevel::Initial),
-                    sender.is_discarded(CryptoLevel::Handshake),
-                )
-            })
+            .operate(
+                &sakuya_connection::kind::Open::<SendClient, Parts>::at(),
+                |view| {
+                    let nitori_hetero::list_pat![initial, handshake, sender] = view
+                        .into_fields::<nitori_hetero::List![
+                            v1::keys::InitialKeySlot<InitialKeys<AwsLcBackend>>,
+                            HandshakeKeys<AwsLcBackend>,
+                            CryptoSender<v1::CryptoSendBufferOf<SendClient>>
+                        ]>();
+                    (
+                        matches!(initial.0, InitialKeys::Discarded),
+                        handshake.send().is_some(),
+                        sender.is_discarded(CryptoLevel::Initial),
+                        sender.is_discarded(CryptoLevel::Handshake),
+                    )
+                },
+            )
             .unwrap()
             .unwrap()
     };
@@ -555,11 +584,14 @@ fn the_sender_records_aead_limit_reached_when_it_cannot_update_its_key() {
     let (mut driver, link) = client_sender();
     let root = KeyAddress::<Root, Root>::here();
     driver
-        .operate(&root, |view| {
-            let sender =
-                ViewField::<CryptoSender<v1::CryptoSendBufferOf<SendClient>>>::into_field(view);
-            let _ = sender.write(Bytes::from_static(b"initial crypto")).unwrap();
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<SendClient, Parts>::at(),
+            |view| {
+                let sender =
+                    ViewField::<CryptoSender<v1::CryptoSendBufferOf<SendClient>>>::into_field(view);
+                let _ = sender.write(Bytes::from_static(b"initial crypto")).unwrap();
+            },
+        )
         .unwrap()
         .unwrap();
     let outer = Outer::new();
@@ -568,13 +600,12 @@ fn the_sender_records_aead_limit_reached_when_it_cannot_update_its_key() {
 
     driver
         .operate(&root, |view| {
-            let list_pat![keys, usage, confirmed] = view.into_fields::<List![
-                OneRttKeys<AwsLcBackend, Duration>, AeadUsage, v1::confirmation::HandshakeConfirmation,
+            let list_pat![keys, usage] = view.into_fields::<List![
+                OneRttKeys<AwsLcBackend, Duration>, AeadUsage,
             ]>();
             let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
             let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
             let _ = keys.install(AwsLcBackend, INITIAL_AEAD, send, receive);
-            assert_ne!(*confirmed, v1::confirmation::HandshakeConfirmation::Confirmed);
             // The AES-GCM limit leaves a single packet for closing.
             for _ in 0..((1 << 23) - 1) {
                 usage.sealed();
@@ -582,6 +613,14 @@ fn the_sender_records_aead_limit_reached_when_it_cannot_update_its_key() {
         })
         .unwrap()
         .unwrap();
+    assert_eq!(
+        driver.lend::<Root, sakuya_connection::v1::driver_declarations::Cap<
+            sakuya_connection::v1::confirmation::HandshakeConfirmation,
+        >, _>(&KeyAddress::here(), |state| state),
+        Ok(Some(
+            sakuya_connection::v1::confirmation::HandshakeConfirmation::NotConfirmed
+        ))
+    );
     common::report_link_ceiling_changed(&link);
     assert!(outer.poll(&mut driver).is_pending());
 

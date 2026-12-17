@@ -22,8 +22,8 @@ use crate::{
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
     v1::{
-        Choices, CloseCauseOf, DriverConnectionArgs, Part, component_events::CloseReasonWritten,
-        confirmation::HandshakeConfirmation,
+        Choices, CloseCauseOf, DriverConnectionArgs, Part, close_request::DatagramAcceptance,
+        component_events::CloseReasonWritten,
     },
 };
 
@@ -100,7 +100,7 @@ where
 {
     type Needs = ::nitori_driver::nitori_hetero::List![
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
-        Under<HandshakeConfirmation, Ref<LinkPathRole<InstantOf<T>>>>,
+        Under<DatagramAcceptance, Ref<LinkPathRole<InstantOf<T>>>>,
         Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
     ];
 

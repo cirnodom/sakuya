@@ -6,7 +6,7 @@ use core::marker::PhantomData;
 use nitori_driver::{
     component::{ArgsOf, Component, PartList},
     id::Numbered,
-    need::{Mut, Pos, Ref, View},
+    need::{Members, Mut, Pos, Ref, Under, View},
     react::{NodeStarted, Reaction},
 };
 use sakuya_packet_protection_v1::version::VersionProtection;
@@ -23,13 +23,13 @@ use crate::{
     part::DriverPart,
     protocol::{ProtocolList, VersionOf},
     share::{InitialLogicalPathKey, LogicalPathKeys},
-    start::{ConnectionStartOf, PartStarts},
+    start::{ConnectionStartOf, OpenStartOf, PartStarts},
     v1::{
         BaseConnectionStart, Choices, DriverConnectionArgs, Part,
+        close_request::DatagramAcceptance,
         common_choices::{CommonSide, EventsOf},
         component_events::CloseReasonWritten,
         events::{ConnectionEventSink, ConnectionEvents},
-        first_flight::FirstFlightStart,
         state_choices::StateMakerChoices,
     },
 };
@@ -60,15 +60,20 @@ where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
 {
-    type Needs = ::nitori_driver::nitori_hetero::List![
-        Mut<ConnectionIdFactoryStateOf<T, P>>,
-        Mut<LogicalPathAdmissions<P>>,
-    ];
+    type Needs = Under<
+        DatagramAcceptance,
+        ::nitori_driver::nitori_hetero::List![
+            Mut<ConnectionIdFactoryStateOf<T, P>>,
+            Mut<LogicalPathAdmissions<P>>,
+        ],
+    >;
 
-    fn run<I: Pos>(
-        ::nitori_driver::nitori_hetero::list_pat![factory, admissions]: View<'_, Self::Needs, I>,
-        _: (),
-    ) {
+    fn run<I: Pos>(mut open: View<'_, Self::Needs, I>, _: ()) {
+        let Some((_, ::nitori_driver::nitori_hetero::list_pat![factory, admissions])) =
+            open.iter_mut().next()
+        else {
+            return;
+        };
         super::receive_driver::PendingPeerIds::<T, P> {
             factory,
             admissions,
@@ -105,7 +110,7 @@ impl<D> Numbered for PathDestinationConnectionIds<D> {
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout>
-    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Handshake<T, P>>
     for FirstLocalConnectionId
 where
     T: Choices,
@@ -115,7 +120,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
+        _: &mut (),
         own: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
@@ -125,7 +130,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Handshake<T, P>>
     for FirstLocalConnectionId
 where
     T: Choices,
@@ -138,7 +143,7 @@ where
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout>
-    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for LocalConnectionIdIssuer<T::ConnectionIdIssuer>
 where
     T: Choices,
@@ -149,20 +154,17 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        start: &mut ConnectionStartOf<T, P>,
+        start: &mut OpenStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        P::base_start_mut(start)
-            .state
-            .local_connection_id_issuer
-            .moved()
+        P::open_start_mut(start).local_connection_id_issuer.moved()
     }
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for LocalConnectionIdIssuer<T::ConnectionIdIssuer>
 where
     T: Choices,
@@ -174,11 +176,12 @@ where
 {
 }
 
-/// Settle the preferred address once the root's parameters and issuer exist.
+/// Configure the preferred address when the handshake starts, before the
+/// first path takes its registrations.
 pub struct ConfigurePreferredAddress<T, P>(PhantomData<fn() -> (T, P)>);
 
 #[nitori_driver::export_needs(export)]
-impl<T, P> Reaction<NodeStarted<kind::Connection<T, P>>> for ConfigurePreferredAddress<T, P>
+impl<T, P> Reaction<NodeStarted<kind::Handshake<T, P>>> for ConfigurePreferredAddress<T, P>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
@@ -212,7 +215,7 @@ where
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout>
-    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for ConnectionIdFactoryStateOf<T, P>
 where
     T: Choices,
@@ -222,7 +225,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
+        _: &mut P::OpenStarts,
         own: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
@@ -235,7 +238,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for ConnectionIdFactoryStateOf<T, P>
 where
     T: Choices,
@@ -248,7 +251,7 @@ where
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout>
-    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Handshake<T, P>>
     for InitialDestinationConnectionIds
 where
     T: Choices,
@@ -258,7 +261,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
+        _: &mut (),
         own: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
@@ -271,7 +274,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Handshake<T, P>>
     for InitialDestinationConnectionIds
 where
     T: Choices,
@@ -354,7 +357,7 @@ impl<T, P, L, Layout>
     for PathDestinationConnectionIdsOf<T>
 where
     T: Choices,
-    P: LogicalPathKeys + ProtocolList + 'static,
+    P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
@@ -362,35 +365,54 @@ where
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
         Ref<PathEntryKey<P>>,
-        Mut<ConnectionIdFactoryStateOf<T, P>>,
-        Ref<LocalTransportParameters<Part>>,
-        Ref<InitialDestinationConnectionIds>,
-        Mut<FirstFlightStart<T, VersionOf<P>>>,
+        Under<DatagramAcceptance, ::nitori_driver::nitori_hetero::List![
+            Mut<ConnectionIdFactoryStateOf<T, P>>,
+            Ref<LocalTransportParameters<Part>>,
+        ]>,
+        Under<DatagramAcceptance, Ref<InitialDestinationConnectionIds>>,
         Mut<PeerHandshakeConnectionId>,
     ];
     fn build<I: Pos>(
-        _: &mut (),
+        start: &mut crate::start::InitialSendSideStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        ::nitori_driver::nitori_hetero::list_pat![
-            key, factory, parameters, initial, first, peer
-        ]: View<'_, Self::BuildNeeds, I>,
+        ::nitori_driver::nitori_hetero::list_pat![key, mut open, initial, peer]: View<
+            '_,
+            Self::BuildNeeds,
+            I,
+        >,
     ) -> Self {
+        // The entry was admitted in this edit while the connection was open.
+        let (_, ::nitori_driver::nitori_hetero::list_pat![factory, parameters]) = open
+            .iter_mut()
+            .next()
+            .expect("an admitted path has an ID factory");
         let key = &key.0;
         let destination = factory.pending.take(key).unwrap_or_else(|| {
             DestinationConnectionIdFactory::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>::create_destination(
                 &mut factory.factory, active_limit(parameters),
             )
         });
-        if *key != P::initial_key() {
+        // The original destination belongs to the first send side only.
+        // Reconstructing an entry under the same key cannot replay it.
+        let Some(first) = start.as_mut().filter(|_| *key == P::initial_key()) else {
             return PathDestinationConnectionIds {
                 destination,
                 handshake_known: false,
                 ending: false,
             };
-        }
+        };
+        // A delayed initial start can outlive the handshake. In that case
+        // it cannot reinstall the original destination.
+        let Some((_, initial)) = initial.iter().next() else {
+            return PathDestinationConnectionIds {
+                destination,
+                handshake_known: false,
+                ending: false,
+            };
+        };
         let mut ids = initial_peer_ids::<T>(destination, initial.made_with());
-        if let Some(id) = first.take_handshake_connection_id() {
+        if let Some(id) = P::initial_send_side_start_mut(first).take() {
             path_handshake_connection_id::<T>(&mut ids, peer, id);
         }
         ids
@@ -402,7 +424,7 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::SendSid
     for PathDestinationConnectionIdsOf<T>
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + crate::start::PartStarts<T, P> + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -415,7 +437,7 @@ impl<T, P, L, Layout>
     for PathLocalConnectionIdsOf<T>
 where
     T: Choices,
-    P: LogicalPathKeys + ProtocolList + 'static,
+    P: LogicalPathKeys + crate::start::PartStarts<T, P> + ProtocolList + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
@@ -423,22 +445,33 @@ where
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
         Ref<PathEntryKey<P>>,
-        Mut<ConnectionIdFactoryStateOf<T, P>>,
-        Ref<FirstLocalConnectionId>,
-        Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
+        Under<DatagramAcceptance, ::nitori_driver::nitori_hetero::List![
+            Mut<ConnectionIdFactoryStateOf<T, P>>,
+            Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
+        ]>,
+        Under<DatagramAcceptance, Ref<FirstLocalConnectionId>>,
     ];
     fn build<I: Pos>(
-        _: &mut (),
+        _: &mut crate::start::InitialPathStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        ::nitori_driver::nitori_hetero::list_pat![key, factory, local, issuer]: View<
+        ::nitori_driver::nitori_hetero::list_pat![key, mut open, local]: View<
             '_,
             Self::BuildNeeds,
             I,
         >,
     ) -> Self {
+        // The entry was admitted in this edit while the connection was open.
+        let (_, ::nitori_driver::nitori_hetero::list_pat![factory, issuer]) = open
+            .iter_mut()
+            .next()
+            .expect("an admitted path has an open connection");
         if key.0 == P::initial_key() {
-            return initial_local_ids::<T>(&mut factory.factory, *local, issuer);
+            return initial_local_ids::<T>(
+                &mut factory.factory,
+                local.iter().next().map(|(_, first)| **first),
+                issuer,
+            );
         }
         use crate::connection_id::factory::{LocalConnectionIdFactory, LocalConnectionIdStart};
         let local_strategy =
@@ -461,7 +494,7 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Logical
     for PathLocalConnectionIdsOf<T>
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: crate::start::PartStarts<T, P> + LogicalPathKeys + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,

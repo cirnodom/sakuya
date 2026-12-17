@@ -27,7 +27,10 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
         first_local(&SERVER_CID, 0x5e),
     )
     .into_driver_inputs();
-    let mut driver = Driver::<DriverChoices>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<DriverChoices, _, _>(
         TestClock,
         list![start],
         list![args, ()],
@@ -49,30 +52,33 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
         .operate_named()
         .path_requests(
             &root,
-            |nitori_hetero::list_pat![root_requests, link_requests, _]| {
+            |nitori_hetero::list_pat![root_requests, link_requests]| {
                 root_requests.push(NodeRequest::new(
                     root.clone(),
-                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                    initial.path.request(SoleLogicalPath),
                 ));
+                let mut first_link = Some(initial.link);
                 for (link, role) in [
                     (&active, LinkPathRole::Active),
                     (&candidate, LinkPathRole::Candidate),
                 ] {
-                    root_requests.push(NodeRequest::new(
-                        root.clone(),
-                        ConnectionRequest::AddLinkPath {
+                    let start = LinkPathStart {
+                        link: TestLink(link.clone()),
+                        role,
+                        peer_switched_local_id: false,
+                        amplification_prepayment: 0,
+                        validation: None,
+                        peer_address_may_change: false,
+                    };
+                    let request = match first_link.take() {
+                        Some(first) => first.request(SoleLogicalPath, link.clone(), start),
+                        None => ConnectionRequest::AddLinkPath {
                             path: SoleLogicalPath,
                             link: link.clone(),
-                            start: LinkPathStart {
-                                link: TestLink(link.clone()),
-                                role,
-                                peer_switched_local_id: false,
-                                amplification_prepayment: 0,
-                                validation: None,
-                                peer_address_may_change: false,
-                            },
+                            start,
                         },
-                    ));
+                    };
+                    root_requests.push(NodeRequest::new(root.clone(), request));
                 }
                 link_requests.push(NodeRequest::new(
                     address(&active),

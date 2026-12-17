@@ -32,6 +32,7 @@ use crate::{
             CloseReasonRecord,
             roles_driver::{CloseDisposition, CloseFromAnyNode},
         },
+        close_request::DatagramAcceptance,
         common_choices::V1Choices,
         component_events::{
             CryptoOutputChanged, HandshakeConfirmed, HandshakeDonePendingChanged, KeysDiscarded,
@@ -39,13 +40,13 @@ use crate::{
             PeerTransportParametersKnown, ZeroRttRejected,
             level::{Handshake, OneRtt, ZeroRtt},
         },
-        confirmation::HandshakeConfirmation,
+        confirmation::HandshakeNotice,
         connection_ids::{
             FirstLocalConnectionId, InitialDestinationConnectionIds, PeerHandshakeConnectionId,
             PeerOf,
         },
         crypto::{CryptoReceiver, send::CryptoSender},
-        events::ConnectionEventSink,
+        events::{ConnectionEventSink, ConnectionEvents, ConnectionState},
         keys::{HandshakeKeys, InitialKeySlot, OneRttKeys, PacketProtectionBackend},
         parameters::{
             LocalParameterWriters, LocalTransportParameters, ParameterParts,
@@ -168,19 +169,18 @@ handshake_branches! {
     initial_keys => [List![
         Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
         Mut<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
-        Ref<InitialDestinationConnectionIds>,
+        Under<DatagramAcceptance, Ref<InitialDestinationConnectionIds>>,
     ]];
     crypto_input => [Mut<CryptoReceiver<CryptoReceiveBufferOf<T>>>];
     crypto_output => [Mut<CryptoSender<CryptoSendBufferOf<T>>>];
     crypto_output_changed => [Fire<CryptoOutputChanged>];
     local_parameters => [List![
-        Ref<FirstLocalConnectionId>,
-        Ref<InitialDestinationConnectionIds>,
+        Under<DatagramAcceptance, List![Ref<FirstLocalConnectionId>, Ref<InitialDestinationConnectionIds>]>,
         Mut<LocalTransportParameters<Part>>
     ]];
     peer_ids => [List![
         Ref<PeerHandshakeConnectionId>,
-        Ref<InitialDestinationConnectionIds>
+        Under<DatagramAcceptance, Ref<InitialDestinationConnectionIds>>
     ]];
     peer_parameters => [List![
         Mut<PeerTransportParameters<TransportParameterSlots<P>>>,
@@ -237,10 +237,10 @@ handshake_branches! {
     early_rejected => [Fire<ZeroRttRejected>];
     handle => [Mut<ConnectionHandleStateOf<T, P>>];
     completion => [List![Mut<ConnectionExporter<ExporterOf<T>>>, Mut<ConnectionHandleStateOf<T, P>>]];
-    confirmation => [Mut<HandshakeConfirmation>];
+    confirmation => [Under<DatagramAcceptance, Mut<HandshakeNotice>>];
     side_state => [Mut<Own>];
     new_tokens => [Mut<Tokens>];
-    active_links => [Under<HandshakeConfirmation, List![Ref<LinkPathRole<InstantOf<T>>>, OwnKey<LinkIdOf<T>>]>];
+    active_links => [Under<DatagramAcceptance, List![Ref<LinkPathRole<InstantOf<T>>>, OwnKey<LinkIdOf<T>>]>];
     requests => [Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>];
     close_record => [Mut<CloseReasonRecord<CloseCauseOf<T, P>>>];
     confirmed => [Fire<HandshakeConfirmed>];
@@ -312,13 +312,14 @@ where
     fn with_initial_keys_mut<R>(
         &mut self,
         visit: impl FnOnce(InitialKeyFields<'_, T, P>) -> R,
-    ) -> R {
+    ) -> Option<R> {
         self.initial_keys(|list_pat![backend, keys, destination_ids]| {
-            visit(InitialKeyFields {
+            let (_, ids) = destination_ids.iter().next()?;
+            Some(visit(InitialKeyFields {
                 backend,
                 keys,
-                initial_dcid: destination_ids.made_with_ref(),
-            })
+                initial_dcid: ids.made_with_ref(),
+            }))
         })
     }
     field_method!(
@@ -333,22 +334,27 @@ where
     );
     fire_method!(notify_crypto_output, crypto_output_changed);
 
-    field_method!(
-        with_local_parameters,
-        LocalParametersFields<'_>,
-        local_parameters,
-        LocalParametersFields {
-            first,
-            destination,
-            parameters
-        }
-    );
-    field_method!(
-        with_peer_ids,
-        PeerIdFields<'_>,
-        peer_ids,
-        PeerIdFields { chosen, initial }
-    );
+    fn with_local_parameters<R>(
+        &mut self,
+        visit: impl FnOnce(LocalParametersFields<'_>) -> R,
+    ) -> Option<R> {
+        self.local_parameters(|list_pat![handshake, parameters]| {
+            let (_, list_pat![first, destination]) = handshake.iter().next()?;
+            Some(visit(LocalParametersFields {
+                first,
+                destination,
+                parameters,
+            }))
+        })
+    }
+
+    fn with_peer_ids<R>(&mut self, visit: impl FnOnce(PeerIdFields<'_>) -> R) -> Option<R> {
+        self.peer_ids(|list_pat![chosen, ids]| {
+            let (_, initial) = ids.iter().next()?;
+            Some(visit(PeerIdFields { chosen, initial }))
+        })
+    }
+
     field_method!(
         with_peer_parameters,
         PeerParametersFields<'_, P>,
@@ -420,7 +426,6 @@ where
         completion,
         HandshakeCompletionFields { exporter, handle }
     );
-    field_method!(with_confirmation, &mut HandshakeConfirmation, confirmation);
     field_method!(with_side_state, &mut Own, side_state);
     field_method!(with_new_tokens, &mut Tokens, new_tokens);
 
@@ -438,7 +443,28 @@ where
         &mut CloseReasonRecord<CloseCauseOf<T, P>>,
         close_record
     );
-    fire_method!(notify_confirmed, confirmed);
+    fn confirm_handshake(&mut self) {
+        if !self.confirmation(|mut notices| {
+            notices
+                .iter_mut()
+                .next()
+                .is_some_and(|(_, notice)| notice.take())
+        }) {
+            return;
+        }
+        self.with_events(|fields| {
+            if let Some(events) = fields.events.active() {
+                events.connection_state(fields.clock.now(), ConnectionState::HandshakeConfirmed);
+            }
+        });
+        self.confirmed(|mut firing| firing.fire(()));
+        self.with_requests(|requests| {
+            requests.push(NodeRequest::new(
+                nitori_driver::structure::KeyAddress::here(),
+                kind::ConnectionRequest::EndHandshake,
+            ));
+        });
+    }
     fire_method!(notify_handshake_done, handshake_done);
     fire_method!(notify_new_token, new_token);
 

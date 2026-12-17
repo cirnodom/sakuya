@@ -14,8 +14,8 @@ use sakuya_connection::{
     send_strategy::SendIntentsOf,
     v1::{
         Choices, CloseCauseOf,
+        close_request::DatagramAcceptance,
         component_events::SendIntentsChanged,
-        confirmation::HandshakeConfirmation,
         driver_declarations::EndedIntentFeedback,
         send::SendTypes,
         send_planning::{
@@ -46,7 +46,7 @@ where
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
     Queues<T, P>: 'static,
 {
-    type Needs = Under<HandshakeConfirmation, Mut<DriverDatagramQueuesOf<T, P>>>;
+    type Needs = Under<DatagramAcceptance, Mut<DriverDatagramQueuesOf<T, P>>>;
 }
 
 impl<T, P, A> DispatchRun<FrameFeedback, SummaryFeedback<'_, Sum1<DatagramSummary>>, A, ()>
@@ -113,10 +113,10 @@ where
     type Needs = SequentialNeeds<
         List![
             List![
-                Under<HandshakeConfirmation, Mut<DriverDatagramQueuesOf<T, P>>>,
-                Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+                Under<DatagramAcceptance, Mut<DriverDatagramQueuesOf<T, P>>>,
+                Under<DatagramAcceptance, Mut<SendStrategyPublisher<PublisherOf<T, P>>>>,
             ],
-            At<HandshakeConfirmation, Fire<SendIntentsChanged>>,
+            At<DatagramAcceptance, Fire<SendIntentsChanged>>,
         ],
     >;
 }
@@ -149,7 +149,10 @@ where
         else {
             return;
         };
-        let (changed, notify) = needs.next(|list_pat![mut queues, publisher]| {
+        let (changed, notify) = needs.next(|list_pat![mut queues, mut publishers]| {
+            let Some((_, publisher)) = publishers.iter_mut().next() else {
+                return false;
+            };
             let Some((_, queue)) = queues.iter_mut().next() else {
                 return false;
             };

@@ -142,11 +142,14 @@ impl Server {
         );
         if !flight.is_empty() {
             driver
-                .operate(&KeyAddress::<Root, Root>::here(), |view| {
-                    let _ = ViewField::<CryptoSender<RecordingCrypto>>::into_field(view)
-                        .write(flight)
-                        .unwrap();
-                })
+                .operate(
+                    &sakuya_connection::kind::Open::<RecordingChoices, Parts>::at(),
+                    |view| {
+                        let _ = ViewField::<CryptoSender<RecordingCrypto>>::into_field(view)
+                            .write(flight)
+                            .unwrap();
+                    },
+                )
                 .unwrap()
                 .unwrap();
         }
@@ -356,9 +359,37 @@ fn a_link_path_that_ends_hands_back_what_it_did_not_settle_as_lost() {
     let mut server = with_seeded_flight(2);
     assert_eq!(server.in_flight(), 2400);
     advance_to(ms(20));
+    // End just this link path while the open node can still receive
+    // feedback. Ending the entire connection also releases the sender.
+    let path = Server::at_path();
+    server
+        .driver
+        .operate(&path, |view| {
+            view.requests.push(nitori_driver::request::NodeRequest::new(
+                path.clone(),
+                sakuya_connection::kind::LogicalPathRequest::EndLinkPath(server.link.clone()),
+            ));
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(spy::take(), [Feedback::Lost(0), Feedback::Lost(1)]);
+}
+
+#[test]
+fn ending_the_last_link_closes_without_returning_crypto_to_a_released_sender() {
+    let mut server = with_seeded_flight(2);
+    assert_eq!(server.in_flight(), 2400);
+    advance_to(ms(20));
     common::end_link(&server.link);
     assert_eq!(server.outer.poll(&mut server.driver), Poll::Ready(()));
-    assert_eq!(spy::take(), [Feedback::Lost(0), Feedback::Lost(1)]);
+    assert!(events::recorded(Role::Server).iter().any(|event| matches!(
+        event,
+        events::Recorded::Closed {
+            trigger: v1::events::CloseTrigger::LinkEnded,
+            ..
+        }
+    )));
+    assert!(spy::take().is_empty());
 }
 
 #[test]

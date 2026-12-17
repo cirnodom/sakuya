@@ -369,10 +369,7 @@ where
             let mut op = Some(op);
             let end = match current {
                 Ok(Some(None)) => {
-                    let layer = KeyAddress::<kind::Connection<T, L>, kind::Connection<T, L>>::child::<
-                        kind::Established<T, L>,
-                        _,
-                    >(());
+                    let layer = kind::Established::<T, L>::at();
                     let lent = driver.lend::<_, N, _>(&layer, |needs| {
                         op.take().map(|op| op(LayerLoan::Live(needs)))
                     });

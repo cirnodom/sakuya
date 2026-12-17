@@ -8,15 +8,15 @@ use nitori_driver::{
     component::ArgsOf,
     driver::{AddChildError, Edit, HandlerFor},
     id::Numbered,
-    need::{OwnKey, Pos, View},
+    need::{Members, OwnKey, Pos, View},
     structure::{AtMostOne, KeyAddress, NodeKind},
 };
 use sakuya_wire_v1::transport_error::TransportErrorCode;
 
-use super::{Connection, ConnectionPriority, LogicalPath, numbers};
+use super::{Connection, ConnectionPriority, InitialLogicalPath, LogicalPath, numbers};
 use crate::{
     clock::{ConnectionChoices, InstantOf},
-    share::{LogicalPathKeys, PathKey},
+    share::{LogicalPathKeys, PathAdmission, PathKey},
     start::PartStarts,
 };
 
@@ -88,7 +88,7 @@ where
     O: nitori_driver::component::Part<L>,
     L: nitori_driver::component::PartList<L>,
     T: ConnectionChoices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + crate::start::PartStarts<T, P> + 'static,
 {
     type BuildNeeds = OwnKey<PathKey<P>>;
     fn build<I: Pos>(
@@ -107,7 +107,7 @@ where
     O: nitori_driver::component::Part<L>,
     L: nitori_driver::component::PartList<L>,
     T: ConnectionChoices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + crate::start::PartStarts<T, P> + 'static,
 {
 }
 
@@ -144,14 +144,19 @@ where
     }
 }
 
-impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for PathEntry<T, L> {
+impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static> NodeKind
+    for PathEntry<T, L>
+{
     type Children = ::nitori_driver::nitori_hetero::List![
         AtMostOne<LogicalPath<T, L>>,
         AtMostOne<SendSide<T, L>>,
         AtMostOne<LocalAbandon<T, L>>,
     ];
 }
-impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for SendSide<T, L> {
+impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static> NodeKind
+    for SendSide<T, L>
+{
+    type Start = crate::start::InitialSendSideStartOf<T, L>;
     type Children = ::nitori_driver::nitori_hetero::list::List0;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LocalAbandon<T, L> {
@@ -199,8 +204,11 @@ pub(super) fn end_entry_if_empty<T, L, P>(
 
 // A new entry starts with its send side. An existing entry keeps the send
 // side it has: one that ended is not built again.
-pub(super) fn ensure_path_entry<T, L, P>(edit: &mut Edit<'_, Connection<T, L>, P>, key: &PathKey<L>)
-where
+pub(super) fn ensure_path_entry<T, L, P>(
+    edit: &mut Edit<'_, Connection<T, L>, P>,
+    key: &PathKey<L>,
+    initial: Option<L::InitialSendSideStarts>,
+) where
     T: ConnectionChoices,
     L: LogicalPathKeys + PartStarts<T, L> + 'static,
     P: HandlerFor<Connection<T, L>, Connection<T, L>, ConnectionPriority>,
@@ -213,10 +221,59 @@ where
     let mut entry = edit
         .child::<PathEntry<T, L>, _>(key)
         .expect("the path entry was just built in this edit");
-    match entry.add_at::<SendSide<T, L>, _>((), (), ConnectionPriority::Normal) {
+    match entry.add_at::<SendSide<T, L>, _>((), initial, ConnectionPriority::Normal) {
         Ok(()) => {}
         Err(AddChildError::Occupied { .. }) => {
             unreachable!("a new path entry has no send side")
+        }
+        Err(AddChildError::SerialsExhausted { .. }) => {
+            panic!("process-wide node serials exhausted")
+        }
+    }
+}
+
+pub(super) fn add_logical_path<T, L, P>(
+    edit: &mut Edit<'_, Connection<T, L>, P>,
+    key: PathKey<L>,
+    initial: Option<InitialLogicalPath<T, L>>,
+) where
+    T: ConnectionChoices,
+    L: LogicalPathKeys + PartStarts<T, L> + 'static,
+    P: HandlerFor<Connection<T, L>, Connection<T, L>, ConnectionPriority>,
+{
+    if !edit.lend(|steps| {
+        steps
+            .next(|mut open| {
+                let Some((_, admissions)) = open.iter_mut().next() else {
+                    return false;
+                };
+                let Some(keys) = &mut admissions.installations else {
+                    return false;
+                };
+                if !admissions.paths.admit(&key) {
+                    return false;
+                }
+                // Preparation may precede the queued installation. The
+                // entry's build takes the same staged strategy either way.
+                keys.remove(&key);
+                true
+            })
+            .0
+    }) {
+        return;
+    }
+    let (send_side, path) = match initial {
+        Some(inputs) => (Some(inputs.send_side), Some(inputs.path)),
+        None => (None, None),
+    };
+    ensure_path_entry(edit, &key, send_side);
+    let mut entry = edit
+        .child::<PathEntry<T, L>, _>(&key)
+        .expect("the path entry was just ensured in this edit");
+    match entry.add_at::<LogicalPath<T, L>, _>((), path, ConnectionPriority::Receive) {
+        Ok(()) => {}
+        Err(AddChildError::Occupied { .. }) => {
+            panic!("logical path key is already occupied")
         }
         Err(AddChildError::SerialsExhausted { .. }) => {
             panic!("process-wide node serials exhausted")

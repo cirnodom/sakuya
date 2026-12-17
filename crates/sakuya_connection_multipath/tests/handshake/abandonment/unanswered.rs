@@ -13,11 +13,12 @@ fn probe_timeout(pair: &mut Connected) -> Duration {
     use sakuya_connection::v1::driver_declarations::IdleTimeout;
 
     pair.client
-        .operate(&KeyAddress::<Root, _>::here(), |view| {
-            ViewField::<IdleTimeout<Duration>>::field(&view).probe_timeout()
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<ClientChoices, Parts>::at(),
+            |view| ViewField::<IdleTimeout<Duration>>::field(&view).probe_timeout(),
+        )
         .unwrap()
-        .expect("the connection root exists")
+        .expect("the connection is open")
 }
 
 // The client abandons prepared path one itself, with the policy answering

@@ -109,7 +109,7 @@ where
         + ParametersOf<TransportParameterSpace>
         + 'static,
     VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
-    W: CallFamily<K = kind::Connection<T, P>>,
+    W: CallFamily<K = kind::Open<T, P>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P>,
 {
     type Error = ConnectionErrorOf<P>;
@@ -147,7 +147,7 @@ where
         + ParametersOf<TransportParameterSpace>
         + 'static,
     VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
-    W: CallFamily<K = kind::Connection<T, P>>,
+    W: CallFamily<K = kind::Open<T, P>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P>,
 {
     type LevelError = ConnectionErrorOf<P>;
@@ -178,7 +178,7 @@ where
         + ParametersOf<TransportParameterSpace>
         + 'static,
     VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
-    W: CallFamily<K = kind::Connection<T, P>>,
+    W: CallFamily<K = kind::Open<T, P>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P>,
 {
     type Error = ConnectionErrorOf<P>;
@@ -214,7 +214,7 @@ where
         + ParametersOf<TransportParameterSpace>
         + 'static,
     VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
-    W: CallFamily<K = kind::Connection<T, P>>,
+    W: CallFamily<K = kind::Open<T, P>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P>,
 {
     fn move_output_to<'v>(view: Pin<&mut Self::ReceiverView<'v>>, level: CryptoLevel)

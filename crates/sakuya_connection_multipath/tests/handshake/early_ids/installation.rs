@@ -242,6 +242,18 @@ fn a_grant_and_disclosures_in_either_order_share_a_single_destination() {
     }
 }
 
+// A frame error ends the open node with its table. Observe the factory
+// while dispatching this packet to distinguish a processed grant from
+// one after the error. In both cases no pending construction may survive.
+fn deliver_failing_packet(pair: &mut Connected, payload: &[u8], grant: Option<PathId>) {
+    check_limit(pair, PathId::ZERO);
+    LAST_PREPARATION.set(None);
+    deliver(pair, 1000, payload);
+    assert_eq!(LAST_PREPARATION.take(), grant);
+    let open = sakuya_connection::kind::Open::<ClientChoices, Parts>::at();
+    assert_eq!(pair.client.operate(&open, |_| ()), Ok(None));
+}
+
 #[test]
 fn a_conflicting_second_disclosure_fails_before_the_following_grant() {
     let mut pair = pair();
@@ -249,8 +261,7 @@ fn a_conflicting_second_disclosure_fails_before_the_following_grant() {
     disclose(&mut payload, 0, 0x51);
     disclose(&mut payload, 0, 0x52);
     write_max_path_id_frame(&mut payload, MaxPathIdFrame::new(target()));
-    deliver(&mut pair, 1000, &payload);
-    check_limit(&mut pair, PathId::ZERO);
+    deliver_failing_packet(&mut pair, &payload, None);
     assert!(!prepared(&mut pair));
     assert_eq!(offers(&mut pair, ADDITIONAL_PATH), None);
     assert_frame_error(
@@ -326,8 +337,7 @@ fn a_later_frame_error_revokes_both_installation_and_preparation() {
     write_path_retire_connection_id_frame(&mut retires, retirement);
     for (payload, frame_type) in [(acknowledges, ack_type), (retires, retirement.type_value())] {
         let mut pair = pair();
-        deliver(&mut pair, 1000, &payload);
-        check_limit(&mut pair, ADDITIONAL_PATH);
+        deliver_failing_packet(&mut pair, &payload, Some(ADDITIONAL_PATH));
         assert_frame_error(
             &mut pair,
             TransportErrorCode::PROTOCOL_VIOLATION,

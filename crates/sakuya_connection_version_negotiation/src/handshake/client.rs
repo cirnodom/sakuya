@@ -27,7 +27,7 @@ use sakuya_connection::{
     part::BasePartIndex,
     protocol::{Empty, OneRttKeyOf, Protocol, ProtocolFold, ProtocolList, VersionOf},
     share::{LogicalPathKeys, PathKey},
-    start::{ConnectionStartOf, FindPartStart, part_start},
+    start::{FindPartStart, OpenStartOf},
     v1::{
         BaseConnectionStart, Choices, EventsOf,
         advancing::{
@@ -79,7 +79,7 @@ use crate::{
 impl<W, T, P, VS, Ja, Jo, Jr, Iu, Ia, Iv> ClientTransport
     for VnHandshakeCrypto<W, T, P, VS, (Ja, Jo, Jr, Iu, Ia, Iv), VS::ClientArgs>
 where
-    W: CallFamily<K = kind::Connection<T, P>>,
+    W: CallFamily<K = kind::Open<T, P>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P> + ParameterInputs<P>,
     T: Choices,
     VS: VersionSuite,
@@ -115,12 +115,14 @@ where
         let local_vi = VS::local_client(this.args);
         this.driver.with(|mut driver| {
             let phases = driver.needs();
-            let sent_v1 = phases.with_local_parameters(|fields| {
-                send_local_parameters(fields.parameters, |settled| {
-                    client_parameters(settled, *fields.first)
+            let sent_v1 = phases
+                .with_local_parameters(|fields| {
+                    send_local_parameters(fields.parameters, |settled| {
+                        client_parameters(settled, *fields.first)
+                    })
+                    .is_some()
                 })
-                .is_some()
-            });
+                .expect("transport parameters are exchanged before handshake confirmation");
             let mut written = phases.write_parameters();
             *Lookup::<Option<VersionInformation>, Iv>::get_mut(&mut written.slots) = local_vi;
             if sent_v1 || written.published {
@@ -166,21 +168,25 @@ where
         let client_args = this.args;
         this.driver.with(|mut driver| {
             let phases = driver.needs();
-            phases.with_peer_ids(|fields| {
-                check_server_connection_ids::<P, Ja, Jo, Jr, BasePartIndex>(
-                    &slots,
-                    fields.initial.original(),
-                    fields.initial.retry_source(),
-                    fields.chosen.get(),
-                )
-            })?;
+            phases
+                .with_peer_ids(|fields| {
+                    check_server_connection_ids::<P, Ja, Jo, Jr, BasePartIndex>(
+                        &slots,
+                        fields.initial.original(),
+                        fields.initial.retry_source(),
+                        fields.chosen.get(),
+                    )
+                })
+                .expect("transport parameters are exchanged before handshake confirmation")?;
             let (original, negotiated) = phases
                 .with_initial_keys(|keys| (keys.original_version(), keys.0.negotiated_version()));
             VS::validate_client(client_args, original, negotiated, server_vi.as_ref())
                 .map_err(vn_error::<P, VS>)?;
-            phases.with_initial_keys_mut(|fields| {
-                fields.keys.0.lock_negotiated(negotiated);
-            });
+            phases
+                .with_initial_keys_mut(|fields| {
+                    fields.keys.0.lock_negotiated(negotiated);
+                })
+                .expect("transport parameters are exchanged before handshake confirmation");
             accept_peer_parameters::<T, P, Iu, Ia>(phases, slots);
             let version = phases.with_initial_keys(|keys| keys.active_version().version());
             Ok(version_resumption_scope(version))
@@ -197,7 +203,7 @@ pub async fn vn_client_handshake<W, T, P, VS, Check, Iu, Ia, Ja, Jo, Jr, Iv>(
     cancellation: AbortRegistration,
     args: Arc<VS::ClientArgs>,
 ) where
-    W: CallFamily<K = kind::Connection<T, P>, Q: Composition<Priority = kind::ConnectionPriority>>,
+    W: CallFamily<K = kind::Open<T, P>, Q: Composition<Priority = kind::ConnectionPriority>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P> + ParameterInputs<P>,
     T: Choices,
     VS: VersionSuite,
@@ -285,10 +291,12 @@ pub async fn vn_client_handshake<W, T, P, VS, Check, Iu, Ia, Ja, Jo, Jr, Iv>(
         let aead = read.aead;
         host.with(|mut driver| {
             let phases = driver.needs();
-            phases.with_initial_keys_mut(|fields| {
-                let negotiated = fields.keys.active_version();
-                fields.keys.0.lock_negotiated(negotiated);
-            });
+            phases
+                .with_initial_keys_mut(|fields| {
+                    let negotiated = fields.keys.active_version();
+                    fields.keys.0.lock_negotiated(negotiated);
+                })
+                .expect("transport parameters are exchanged before handshake confirmation");
             install_handshake::<T, P>(phases, aead, &read.secrets);
         });
 
@@ -392,8 +400,8 @@ where
 {
     /// Starts the client handshake call from `start`.
     #[doc(hidden)]
-    pub fn from_start(start: &mut ConnectionStartOf<T, P>) -> Self {
-        let vn_start = part_start::<Part<VS>, T, P>(start);
+    pub fn from_start(start: &mut OpenStartOf<T, P>) -> Self {
+        let vn_start = <P as FindPartStart<Part<VS>, T, P>>::open_start(start);
         let args = match vn_start.negotiation.take() {
             Some(VnNegotiationArgs::Client(args)) => Arc::new(args),
             Some(VnNegotiationArgs::Server { .. }) => {
@@ -405,7 +413,7 @@ where
             .cancel_registration
             .take()
             .expect("the handshake call starts once");
-        let base = P::base_start_mut(start);
+        let base = P::open_start_mut(start);
         let (tls, _) = base.handshake.take().expect("the call starts once");
         Self::new(tls, cancellation, args)
     }

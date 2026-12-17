@@ -19,7 +19,6 @@ use crate::{
         address_token::ConnectionNewTokenIssuer,
         application_handles::connection::ServerHandshakeFacts,
         common_choices::CommonSide,
-        confirmation::confirm_handshake,
         connection_ids::PeerOf,
         events::{ConnectionEvents, ConnectionState},
         handshake_done::HandshakeDoneSource,
@@ -98,16 +97,9 @@ pub fn finish_server_handshake<T, P, Ti, E>(
             let chosen = selected.application_protocol.as_ref();
             events.alpn_information(now, chosen.map(|name| name.name().as_ref()));
             events.connection_state(now, ConnectionState::HandshakeComplete);
-            events.connection_state(now, ConnectionState::HandshakeConfirmed);
         }
     });
-    confirm_handshake(
-        || {
-            let changed = phases.with_confirmation(|confirmation| confirmation.confirm().is_some());
-            (changed, &mut *phases)
-        },
-        |phases| phases.notify_confirmed(),
-    );
+    phases.confirm_handshake();
     if phases.with_side_state(|state| state.due().is_some()) {
         phases.notify_handshake_done();
     }

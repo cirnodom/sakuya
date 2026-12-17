@@ -3,7 +3,7 @@
 use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
 use sakuya_connection::{
-    kind::{Connection, ConnectionPriority, ConnectionRequest},
+    kind::{Connection, ConnectionPriority},
     share::SoleLogicalPath,
     v1::{
         driver_declarations as decl,
@@ -68,8 +68,11 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
         first_local(&SERVER_CID, 0x5e),
     )
     .into_driver_inputs();
-    assert!(start.first_client_hello.is_some());
-    let mut driver = Driver::<ServerHelloChoices>::new(
+    assert!(start.open.first_client_hello.is_some());
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<ServerHelloChoices, _, _>(
         TestClock,
         nitori_hetero::list![start],
         nitori_hetero::list![args, ()],
@@ -83,15 +86,16 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
         .operate(&root, |view| {
             view.requests.push(NodeRequest::new(
                 KeyAddress::here(),
-                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                initial.path.request(SoleLogicalPath),
             ));
         })
         .unwrap()
         .unwrap();
 
-    let observe = |driver: &mut Driver<ServerHelloChoices>| {
-        driver
-            .operate(&root, |view| {
+    let observe =
+        |driver: &mut Driver<ServerHelloChoices>| {
+            driver
+            .operate(&sakuya_connection::kind::Open::<ServerChoices, ProtocolParts>::at(), |view| {
                 let nitori_hetero::list_pat![sender, local, peer, closed, keys, early] = view
                     .into_fields::<nitori_hetero::List![
                         decl::CryptoSender<decl::CryptoSendBufferOf<ServerChoices>>,
@@ -129,8 +133,8 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
                 )
             })
             .unwrap()
-            .expect("the root exists")
-    };
+            .expect("the connection is open")
+        };
     assert_eq!(
         observe(&mut driver),
         (false, None, None, false, false, false)
@@ -142,20 +146,24 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
         (true, Some(server_id), Some(client_id), true, true, true)
     );
     type Layer = sakuya_connection::kind::Established<ServerChoices, ProtocolParts>;
-    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+    let layer = Layer::at();
     assert_eq!(driver.operate(&layer, |_| ()), Ok(Some(())));
     assert!(task.poll(&mut driver).is_pending());
     driver
-        .operate(&root, |view| {
-            let nitori_hetero::list_pat![sender, keys] = view.into_fields::<nitori_hetero::List![
-                decl::CryptoSender<decl::CryptoSendBufferOf<ServerChoices>>,
-                decl::OneRttKeys<AwsLcBackend, Duration>,
-            ]>();
+        .operate(
+            &sakuya_connection::kind::Open::<ServerChoices, ProtocolParts>::at(),
+            |view| {
+                let nitori_hetero::list_pat![sender, keys] = view
+                    .into_fields::<nitori_hetero::List![
+                        decl::CryptoSender<decl::CryptoSendBufferOf<ServerChoices>>,
+                        decl::OneRttKeys<AwsLcBackend, Duration>,
+                    ]>();
 
-            assert!(sender.has_unsent(CryptoLevel::Handshake));
-            assert!(keys.send().is_some());
-            assert!(keys.receive().is_none());
-        })
+                assert!(sender.has_unsent(CryptoLevel::Handshake));
+                assert!(keys.send().is_some());
+                assert!(keys.receive().is_none());
+            },
+        )
         .unwrap()
         .unwrap();
 }

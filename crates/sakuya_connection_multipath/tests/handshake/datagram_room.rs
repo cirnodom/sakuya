@@ -26,10 +26,8 @@ fn only_path_zero_has_a_link_path_to_read() {
         multipath_args(Some(ADDITIONAL_PATH)),
         multipath_args(Some(ADDITIONAL_PATH)),
     );
-    type ClientRoot = Connection<ClientChoices, Parts>;
-    type ServerRoot = Connection<ServerChoices, Parts>;
     let client_rooms = client.lend::<_, Needs<ClientChoices>, _>(
-        &KeyAddress::<ClientRoot, ClientRoot>::child::<Established<ClientChoices, Parts>, _>(()),
+        &Established::<ClientChoices, Parts>::at(),
         |view| {
             <client::ClientDriver as LendDatagramRoom<ClientChoices, Parts, List![]>>::lend_datagram_rooms(
                 view,
@@ -39,7 +37,7 @@ fn only_path_zero_has_a_link_path_to_read() {
         },
     );
     let server_rooms = server.lend::<_, Needs<ServerChoices>, _>(
-        &KeyAddress::<ServerRoot, ServerRoot>::child::<Established<ServerChoices, Parts>, _>(()),
+        &Established::<ServerChoices, Parts>::at(),
         |view| {
             <ServerDriver as LendDatagramRoom<ServerChoices, Parts, List![]>>::lend_datagram_rooms(
                 view,

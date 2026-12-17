@@ -136,20 +136,27 @@ fn datagram_args() -> DatagramConnectionArgs<LockedDatagramQueuesConfig> {
 }
 
 macro_rules! assert_datagram_handshake_limit {
-    ($driver:expr, $root:ty, $parts:ty, $maximum:expr) => {{
+    ($driver:expr, $initial:ident, $root:ty, $parts:ty, $maximum:expr) => {{
         use nitori_driver::{driver::ViewField, request::NodeRequest, structure::KeyAddress};
-        use sakuya_connection::kind::ConnectionRequest;
         use sakuya_connection::v1::{
             close::CloseReasonRecord, parameters::LocalTransportParameters,
         };
 
         let root = KeyAddress::<$root, $root>::here();
+        let open = sakuya_connection::kind::Open::<ServerChoices, $parts>::at();
         $driver
             .operate(&root, |view| {
                 view.requests.push(NodeRequest::new(
                     root.clone(),
-                    ConnectionRequest::AddLogicalPath(sakuya_connection::share::SoleLogicalPath),
+                    $initial
+                        .path
+                        .request(sakuya_connection::share::SoleLogicalPath),
                 ));
+            })
+            .unwrap()
+            .unwrap();
+        $driver
+            .operate(&open, |view| {
                 assert!(
                     ViewField::<LocalTransportParameters<datagram::Part>>::into_field(view)
                         .sent()
@@ -160,7 +167,7 @@ macro_rules! assert_datagram_handshake_limit {
             .unwrap();
         assert!(Outer::new().poll(&mut $driver).is_pending());
         $driver
-            .operate(&root, |view| {
+            .operate(&open, |view| {
                 let nitori_driver::nitori_hetero::list_pat![local, closed] = view
                     .into_fields::<List![
                         LocalTransportParameters<datagram::Part>,

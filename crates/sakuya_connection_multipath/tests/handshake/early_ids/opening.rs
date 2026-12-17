@@ -77,12 +77,13 @@ impl Opening {
     fn state(&self, path: PathId) -> Option<State> {
         self.client
             .borrow_mut()
-            .operate(&KeyAddress::<Root, _>::here(), |view| {
-                match ViewField::<PathTableOf<ClientChoices>>::into_field(view) {
+            .operate(
+                &sakuya_connection::kind::Open::<ClientChoices, Parts>::at(),
+                |view| match ViewField::<PathTableOf<ClientChoices>>::into_field(view) {
                     PathTable::Negotiated { paths, .. } => paths.state(path),
                     _ => panic!("multipath is negotiated"),
-                }
-            })
+                },
+            )
             .unwrap()
             .unwrap()
     }
@@ -311,6 +312,13 @@ fn a_waiting_open_ends_as_the_connection_closes() {
     assert!(opening.poll_open(open.as_mut()).is_pending());
     handle.close(common::AppClose(7));
     opening.poll();
+    assert_eq!(
+        opening.client.borrow_mut().operate(
+            &sakuya_connection::kind::Open::<ClientChoices, Parts>::at(),
+            |_| (),
+        ),
+        Ok(None)
+    );
     assert!(opening.woken.take() > 0);
     let Poll::Ready(Err(OpenPathWaitError::ConnectionClosed { source })) =
         opening.poll_open(open.as_mut())

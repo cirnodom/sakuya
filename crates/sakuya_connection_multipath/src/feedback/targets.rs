@@ -26,7 +26,7 @@ use sakuya_connection::{
     start::{ConnectionStartOf, PartStarts},
     v1::{
         Choices,
-        confirmation::HandshakeConfirmation,
+        close_request::DatagramAcceptance,
         connection_ids::{PathDestinationConnectionIdsOf, PathLocalConnectionIdsOf},
         driver_declarations::{PathAckObligationsOf, PathReceiveJournals, TimerTable},
         feedback::AckSummary,
@@ -167,14 +167,14 @@ where
     type Needs = List![
         Mut<TargetFeedbackOf<T>>,
         Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-        Under<HandshakeConfirmation, List![
+        Under<DatagramAcceptance, List![
             Mut<PathLocalConnectionIdsOf<T>>,
             Mut<PathReceiveJournals<InstantOf<T>>>,
             Mut<PathAckObligationsOf<T>>,
             Mut<KeyPhaseNumbers>,
             WakerOf<PathAckObligationsOf<T>>,
         ]>,
-        Under<HandshakeConfirmation, Mut<PathDestinationConnectionIdsOf<T>>>,
+        Under<DatagramAcceptance, Mut<PathDestinationConnectionIdsOf<T>>>,
         Defer<PathControlPending>,
     ];
 

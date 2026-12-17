@@ -98,7 +98,7 @@ impl CallKind<ReceiveChoices, Path> for ReceiveHeldPackets {
     type Plan = Declared<views::ReceiveBatch>;
     type Op = Self;
 
-    fn start(_: &mut ()) -> Self {
+    fn start(_: &mut <Path as nitori_driver::structure::NodeKind>::Start) -> Self {
         Self::new()
     }
 }
@@ -120,7 +120,10 @@ fn the_native_receiver_takes_its_held_initial_once() {
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    let mut driver = Driver::<ReceiveChoices>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<ReceiveChoices, _, _>(
         TestClock,
         nitori_hetero::list![start, ()],
         nitori_hetero::list![args, (), (), ()],
@@ -132,7 +135,7 @@ fn the_native_receiver_takes_its_held_initial_once() {
         .operate(&root, |views::RootView { requests, .. }| {
             requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                initial.path.request(SoleLogicalPath),
             ));
         })
         .unwrap()

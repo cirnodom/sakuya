@@ -52,7 +52,7 @@ fn root() -> KeyAddress<Root, Root> {
 }
 
 fn layer() -> KeyAddress<Root, Layer> {
-    KeyAddress::child::<Layer, _>(())
+    Layer::at()
 }
 
 fn request(server: &mut Server, request: <Root as NodeKind>::Request) {

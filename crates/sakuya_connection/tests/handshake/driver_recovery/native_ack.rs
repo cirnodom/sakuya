@@ -42,6 +42,15 @@ use super::*;
 
 #[test]
 fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
+    settle_and_end_link(false);
+}
+
+#[test]
+fn ending_a_link_after_open_ends_still_releases_its_ecn_credit() {
+    settle_and_end_link(true);
+}
+
+fn settle_and_end_link(end_open: bool) {
     common::reset_links();
     advance_to(ms(0));
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
@@ -57,7 +66,10 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
     );
     let events = Rc::clone(&args.state.recovery.events);
     let (start, args) = args.into_driver_inputs();
-    let mut driver = Driver::<DriverChoices>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<DriverChoices, _, _>(
         TestClock,
         list![start],
         list![args, ()],
@@ -66,23 +78,29 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
 
     let root = KeyAddress::<Root, Root>::here();
     driver
-        .operate(&root, |view: RootView<'_>| {
-            let sender = ViewField::<
-                decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
-            >::into_field(view);
+        .operate(
+            &sakuya_connection::kind::Open::<RecordingChoices, ProtocolParts>::at(),
+            |view: views::OpenView<'_>| {
+                let sender = ViewField::<
+                    decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
+                >::into_field(view);
 
-            let _ = sender.write(Bytes::from_static(b"ab")).unwrap();
-        })
+                let _ = sender.write(Bytes::from_static(b"ab")).unwrap();
+            },
+        )
         .unwrap()
         .unwrap();
     let unsent_crypto = |driver: &mut Driver<DriverChoices>| {
         driver
-            .operate(&root, |view: RootView<'_>| {
-                let sender = ViewField::<
-                    decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
-                >::into_field(view);
-                sender.first_unsent(CryptoLevel::Initial)
-            })
+            .operate(
+                &sakuya_connection::kind::Open::<RecordingChoices, ProtocolParts>::at(),
+                |view: views::OpenView<'_>| {
+                    let sender = ViewField::<
+                        decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
+                    >::into_field(view);
+                    sender.first_unsent(CryptoLevel::Initial)
+                },
+            )
             .unwrap()
             .unwrap()
     };
@@ -93,29 +111,32 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
         .operate_named()
         .path_requests(
             &root,
-            |nitori_hetero::list_pat![root_requests, link_requests, _]| {
+            |nitori_hetero::list_pat![root_requests, link_requests]| {
                 root_requests.push(NodeRequest::new(
                     root.clone(),
-                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                    initial.path.request(SoleLogicalPath),
                 ));
                 // Put the acknowledged recovery in the middle and give its
                 // peers a different tree order from their allocation order.
+                let mut first_link = Some(initial.link);
                 for link in [&links[2], &links[0], &links[1]] {
-                    root_requests.push(NodeRequest::new(
-                        root.clone(),
-                        ConnectionRequest::AddLinkPath {
+                    let start = LinkPathStart {
+                        link: TestLink(link.clone()),
+                        role: LinkPathRole::Active,
+                        peer_switched_local_id: false,
+                        amplification_prepayment: 0,
+                        validation: None,
+                        peer_address_may_change: false,
+                    };
+                    let request = match first_link.take() {
+                        Some(first) => first.request(SoleLogicalPath, link.clone(), start),
+                        None => ConnectionRequest::AddLinkPath {
                             path: SoleLogicalPath,
                             link: link.clone(),
-                            start: LinkPathStart {
-                                link: TestLink(link.clone()),
-                                role: LinkPathRole::Active,
-                                peer_switched_local_id: false,
-                                amplification_prepayment: 0,
-                                validation: None,
-                                peer_address_may_change: false,
-                            },
+                            start,
                         },
-                    ));
+                    };
+                    root_requests.push(NodeRequest::new(root.clone(), request));
                     let at = Path::below(
                         SoleLogicalPath,
                         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
@@ -308,48 +329,47 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
     // Send the remaining CRYPTO byte on the first path. Its real frame
     // summary should return this byte to the sender when the path ends.
     driver
-        .operate(&path, |view: LogicalPathView<'_>| {
-            let nitori_hetero::list_pat![send_journals, initial_keys, crypto_sender] = view
-                .into_fields::<nitori_hetero::List![
-                    decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
-                    decl::InitialKeySlot<sakuya_connection::v1::keys::InitialKeys<AwsLcBackend>>,
-                    decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
-                ]>();
+        .run_scoped::<Path, views::SealTestInitial, _>(
+            &path,
+            |nitori_hetero::list_pat![send_journals, initial_keys, senders]| {
+                let crypto_sender =
+                    senders.expect("the connection is open while sealing Initial packets");
 
-            let mut batch =
-                DatagramBatchOf::<RecordingChoices, ProtocolParts, ()>::new(NonZeroUsize::MIN);
-            let mut congestion = LinkPathCongestionState::new();
-            let mut controller = UnchargedCongestion::new();
-            let mut amplification = AntiAmplification::new(AntiAmplificationFactor::MAX);
-            amplification.received(BYTES);
-            let scid = cid(&SERVER_CID);
-            let mut datagram = batch.start_uncharged_datagram(
-                received_at,
-                cid(&CLIENT_DCID),
-                Role::Server,
-                scid.length(),
-                BYTES,
-                &mut congestion,
-                &mut controller,
-                &mut amplification,
-                (),
-            );
-            let journal = send_journals.journals_mut().get_mut(Initial).unwrap();
-            let packet = datagram
-                .start_initial_packet(
-                    journal.start_attempt(links[0].clone()),
-                    initial_keys.0.send().unwrap(),
-                    None,
-                    scid,
-                    Bytes::new(),
-                )
-                .unwrap()
-                .open::<InFlightClass>();
-            drop(crypto_sender.supply::<_, _, _>(CryptoLevel::Initial, packet));
-            assert!(datagram.finish().is_some());
-            let sealed = batch.take_first().unwrap().initial.unwrap().sealed;
-            journal.sent(sealed, received_at);
-        })
+                let mut batch =
+                    DatagramBatchOf::<RecordingChoices, ProtocolParts, ()>::new(NonZeroUsize::MIN);
+                let mut congestion = LinkPathCongestionState::new();
+                let mut controller = UnchargedCongestion::new();
+                let mut amplification = AntiAmplification::new(AntiAmplificationFactor::MAX);
+                amplification.received(BYTES);
+                let scid = cid(&SERVER_CID);
+                let mut datagram = batch.start_uncharged_datagram(
+                    received_at,
+                    cid(&CLIENT_DCID),
+                    Role::Server,
+                    scid.length(),
+                    BYTES,
+                    &mut congestion,
+                    &mut controller,
+                    &mut amplification,
+                    (),
+                );
+                let journal = send_journals.journals_mut().get_mut(Initial).unwrap();
+                let packet = datagram
+                    .start_initial_packet(
+                        journal.start_attempt(links[0].clone()),
+                        initial_keys.0.send().unwrap(),
+                        None,
+                        scid,
+                        Bytes::new(),
+                    )
+                    .unwrap()
+                    .open::<InFlightClass>();
+                drop(crypto_sender.supply::<_, _, _>(CryptoLevel::Initial, packet));
+                assert!(datagram.finish().is_some());
+                let sealed = batch.take_first().unwrap().initial.unwrap().sealed;
+                journal.sent(sealed, received_at);
+            },
+        )
         .unwrap()
         .unwrap();
     assert_eq!(unsent_crypto(&mut driver), None);
@@ -396,6 +416,17 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
     // original sent record while ending only the first link path.
     let _ = record_packet(&mut driver, &links[0], None);
     advance_to(ms(16));
+    if end_open {
+        driver
+            .operate(&root, |view: RootView<'_>| {
+                view.requests
+                    .push(NodeRequest::new(root.clone(), ConnectionRequest::EndOpen));
+            })
+            .unwrap()
+            .unwrap();
+        let open = sakuya_connection::kind::Open::<RecordingChoices, ProtocolParts>::at();
+        assert_eq!(driver.operate(&open, |_| ()), Ok(None));
+    }
     driver
         .operate(&path, |LogicalPathView { requests, .. }| {
             requests.push(NodeRequest::new(
@@ -433,6 +464,9 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
         }),
         Ok(Some(0)),
     );
+    if end_open {
+        return;
+    }
     assert_eq!(unsent_crypto(&mut driver), Some(VarInt::from_u32(1)));
     ack(&mut driver, recoveries[1].1..=recoveries[1].1, ms(16)).unwrap();
     assert_eq!(unsent_crypto(&mut driver), None);

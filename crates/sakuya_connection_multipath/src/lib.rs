@@ -22,7 +22,7 @@ use nitori_bytes::SplitTo;
 use sakuya_connection::{
     protocol::{PacketVersionSpec, Protocol, ProtocolStep},
     share::LogicalPathSpec,
-    start::{IntoDriverInputs, PartStart},
+    start::{IntoDriverInputs, NodeStarts, PartStart},
     v1::{Choices, HostOf, events::SharedEventsPart, parameters::AcceptedZeroRttParametersPart},
 };
 use sakuya_packet_protection_v1::version::VersionCryptoLabels;
@@ -81,6 +81,7 @@ pub mod driver_declarations {
     #[nitori_driver::reexport_declarations(Build, Component)]
     pub use crate::feedback::targets::TargetFeedbackOf;
     pub use crate::feedback::targets::TargetFeedbackPending;
+    pub use crate::preparation::ConfirmedPathPending;
     #[nitori_driver::reexport_declarations(Build, Component)]
     pub use crate::preparation::{PathSlot, PathTableOf};
     #[nitori_driver::reexport_declarations(Capability)]
@@ -98,6 +99,7 @@ pub mod driver_declarations {
         negotiation::{ConfigurePathOffer, NegotiatePaths},
         preparation::{
             ActivatePreparedPath, NoteFirstLinkPath, PrepareConfirmedPaths, PrepareNextPath,
+            QueueConfirmedPath,
         },
     };
     pub use sakuya_connection::v1::parameters::UseConfiguredParameters;
@@ -150,17 +152,33 @@ pub struct MultipathConnectionArgs<F = paths::budget::OnePathAtATime> {
     pub policy: F,
 }
 
-impl<F> IntoDriverInputs<Option<F>, Option<paths::budget::PathBudget>>
+impl<F> IntoDriverInputs<NodeStarts<(), Option<F>, ()>, Option<paths::budget::PathBudget>>
     for MultipathConnectionArgs<F>
 {
-    fn into_driver_inputs(self) -> (Option<F>, Option<paths::budget::PathBudget>) {
-        (Some(self.policy), self.budget)
+    fn into_driver_inputs(
+        self,
+    ) -> (
+        NodeStarts<(), Option<F>, ()>,
+        Option<paths::budget::PathBudget>,
+    ) {
+        (
+            NodeStarts {
+                root: (),
+                open: Some(self.policy),
+                initial_path: (),
+                initial_send_side: (),
+                initial_link: (),
+            },
+            self.budget,
+        )
     }
 }
 
 impl<T: Choices<Host: MultipathChoices>, P> PartStart<T, P> for Part {
     type Input = MultipathConnectionArgs<PathLimitPolicyOf<T>>;
-    type Start = Option<PathLimitPolicyOf<T>>;
+    type Start = NodeStarts<(), Option<PathLimitPolicyOf<T>>, ()>;
+    type RootStart = ();
+    type OpenStart = Option<PathLimitPolicyOf<T>>;
     type DriverArgs = Option<paths::budget::PathBudget>;
 }
 

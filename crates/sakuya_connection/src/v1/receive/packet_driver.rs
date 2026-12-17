@@ -90,16 +90,6 @@ where
     Pay: AsMut<[u8]> + AsRef<[u8]>,
     I: Pos,
 {
-    let closing = match check_packet_route(
-        received.packet(),
-        path_role,
-        <T::Side as CommonSide>::ROLE,
-        follows_peer,
-        peer,
-    ) {
-        Ok(closing) => closing,
-        Err(reason) => return Ok(Opening::Done(PacketOutcome::Dropped(reason))),
-    };
     let level = received.packet().level();
     let long_header_version = match received.packet() {
         ProtectedPacket::Initial(long, _)
@@ -107,14 +97,34 @@ where
         | ProtectedPacket::Handshake(long, _) => Some(long.version_tag()),
         ProtectedPacket::OneRtt(..) => None,
     };
-    let keys = match select_receive_keys::<T, P>(
+    let keys = select_receive_keys::<T, P>(
         level,
         long_header_version,
         || &initial.0,
         || handshake,
         || one_rtt,
         || zero_rtt,
+    );
+    // A server can still read delayed 0-RTT packets after confirmation.
+    // Only skip the source ID check for levels whose keys are gone.
+    let source = if matches!(handshake, HandshakeKeys::Discarded)
+        && matches!(keys, LevelReceiveKeys::Gone)
+    {
+        None
+    } else {
+        peer.get()
+    };
+    let closing = match check_packet_route(
+        received.packet(),
+        path_role,
+        <T::Side as CommonSide>::ROLE,
+        follows_peer,
+        source,
     ) {
+        Ok(closing) => closing,
+        Err(reason) => return Ok(Opening::Done(PacketOutcome::Dropped(reason))),
+    };
+    let keys = match keys {
         LevelReceiveKeys::Ready(keys) => keys,
         LevelReceiveKeys::NotYet if !closing => {
             // the keys may be long in coming: the packet waits in an

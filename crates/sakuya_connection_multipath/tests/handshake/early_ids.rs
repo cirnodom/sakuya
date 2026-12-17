@@ -98,55 +98,74 @@ fn server_packet(
     number: u32,
     payload: &[u8],
 ) -> Bytes {
-    use sakuya_wire_v1::{
-        header::{ShortPacketHeader, codec::write_short_packet_header},
-        packet_number::PacketNumberLength,
-    };
     type Server = Connection<ServerChoices, Parts>;
     server
         .operate(&KeyAddress::<Server, _>::here(), |view| {
-            let keys = ViewField::<Keys>::field(&view).send().unwrap();
-            let mut packet = Vec::new();
-            write_short_packet_header(
-                &mut packet,
-                ShortPacketHeader::new(
-                    false,
-                    keys.key_phase(),
-                    PacketNumberLength::Four,
-                    cid(&CLIENT_CID),
-                ),
-            );
-            let offset = packet.len();
-            packet.extend_from_slice(&number.to_be_bytes());
-            let header_len = packet.len();
-            packet.extend_from_slice(payload);
-            packet.resize(packet.len() + 16, 0);
-            keys.packet()
-                .seal(
-                    &PathId::ZERO,
-                    PacketNumber::new(u64::from(number)).unwrap(),
-                    &mut packet,
-                    header_len,
-                )
-                .unwrap();
-            keys.header().apply(&mut packet, offset).unwrap();
-            Bytes::from(packet)
+            seal_packet(
+                ViewField::<Keys>::field(&view),
+                PathId::ZERO,
+                cid(&CLIENT_CID),
+                number,
+                payload,
+            )
         })
         .unwrap()
         .unwrap()
 }
 
+fn seal_packet(
+    keys: &Keys,
+    path: PathId,
+    destination: ConnectionId,
+    number: u32,
+    payload: &[u8],
+) -> Bytes {
+    use sakuya_wire_v1::{
+        header::{ShortPacketHeader, codec::write_short_packet_header},
+        packet_number::PacketNumberLength,
+    };
+    let keys = keys.send().unwrap();
+    let mut packet = Vec::new();
+    write_short_packet_header(
+        &mut packet,
+        ShortPacketHeader::new(
+            false,
+            keys.key_phase(),
+            PacketNumberLength::Four,
+            destination,
+        ),
+    );
+    let offset = packet.len();
+    packet.extend_from_slice(&number.to_be_bytes());
+    let header_len = packet.len();
+    packet.extend_from_slice(payload);
+    packet.resize(packet.len() + 16, 0);
+    keys.packet()
+        .seal(
+            &path,
+            PacketNumber::new(u64::from(number)).unwrap(),
+            &mut packet,
+            header_len,
+        )
+        .unwrap();
+    keys.header().apply(&mut packet, offset).unwrap();
+    Bytes::from(packet)
+}
+
 fn check_limit(pair: &mut Connected, expected: PathId) {
     pair.client
-        .operate(&KeyAddress::<Root, _>::here(), |view| {
-            let PathTable::Negotiated {
-                prepare_through, ..
-            } = ViewField::<PathTableOf<ClientChoices>>::field(&view)
-            else {
-                panic!("multipath was negotiated")
-            };
-            assert_eq!(*prepare_through, expected);
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<ClientChoices, Parts>::at(),
+            |view| {
+                let PathTable::Negotiated {
+                    prepare_through, ..
+                } = ViewField::<PathTableOf<ClientChoices>>::field(&view)
+                else {
+                    panic!("multipath was negotiated")
+                };
+                assert_eq!(*prepare_through, expected);
+            },
+        )
         .unwrap()
         .unwrap();
 }
@@ -207,6 +226,117 @@ fn abandon(payload: &mut Vec<u8>) {
             VarIntField::shortest(TransportErrorCode::NO_ERROR),
         ),
     );
+}
+
+// Deliver the real handshake up to the server's confirmation. Replace only
+// that poll's outgoing flight so the client receives both frames in one packet.
+fn before_handshake_done(client_max: PathId, server_max: PathId) -> Connected {
+    let mut pair = start_with_offer(
+        multipath_args(Some(client_max)),
+        multipath_args(Some(server_max)),
+        None,
+    );
+    for tick in 0..3000 {
+        advance_to(ms(tick));
+        assert!(pair.server_outer.poll(&mut pair.server).is_pending());
+        let flight = common::take_sent();
+        let server = &mut pair.server;
+        if confirmed!(server, ServerChoices, Role::Server) {
+            let client = &mut pair.client;
+            assert!(!confirmed!(client, ClientChoices, Role::Client));
+            check_limit(&mut pair, PathId::ZERO);
+            assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (false, false, false));
+            return pair;
+        }
+        for (_, datagram) in flight {
+            pair.client_routing.deliver(datagram, &pair.client_link);
+        }
+        native_link::poll_and_deliver(
+            &pair.client_outer,
+            &mut pair.client,
+            &pair.server_routing,
+            &pair.server_link,
+        );
+    }
+    panic!("server did not confirm the handshake by 3s");
+}
+
+fn deliver_with_handshake_done(pair: &mut Connected, append: impl FnOnce(&mut Vec<u8>)) {
+    use sakuya_wire_v1::frame::handshake_done::{
+        HandshakeDoneFrame, codec::write_handshake_done_frame,
+    };
+
+    let mut payload = Vec::new();
+    write_handshake_done_frame(&mut payload, HandshakeDoneFrame);
+    append(&mut payload);
+    deliver(pair, 1000, &payload);
+}
+
+fn deliver_handshake_done(pair: &mut Connected, append: impl FnOnce(&mut Vec<u8>)) {
+    deliver_with_handshake_done(pair, append);
+    let client = &mut pair.client;
+    assert!(confirmed!(client, ClientChoices, Role::Client));
+}
+
+#[test]
+fn max_path_id_after_handshake_done_in_one_packet_prepares_the_new_path() {
+    let mut pair = before_handshake_done(ADDITIONAL_PATH, PathId::ZERO);
+    deliver_handshake_done(&mut pair, |payload| {
+        write_max_path_id_frame(payload, MaxPathIdFrame::new(target()));
+    });
+    check_limit(&mut pair, ADDITIONAL_PATH);
+    assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (true, true, true));
+}
+
+#[test]
+fn path_abandon_after_handshake_done_in_one_packet_skips_to_the_next_path() {
+    let next = PathId::new(2);
+    let mut pair = before_handshake_done(next, next);
+    assert_eq!(nodes(&mut pair, next), (false, false, false));
+    deliver_handshake_done(&mut pair, abandon);
+    check_limit(&mut pair, next);
+    // Only the entry for the client's PATH_ABANDON response remains.
+    assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (true, false, false));
+    assert!(answer(&mut pair, ADDITIONAL_PATH).is_some());
+    assert_eq!(nodes(&mut pair, next), (true, true, true));
+}
+
+#[test]
+fn connection_close_after_handshake_done_in_one_packet_prepares_no_path() {
+    use sakuya_var_int::VarIntWidth;
+    use sakuya_wire_v1::frame::connection_close::{
+        CloseErrorCode, ConnectionCloseFrame, codec::write_connection_close_frame,
+    };
+
+    let mut pair = before_handshake_done(ADDITIONAL_PATH, ADDITIONAL_PATH);
+    LAST_PREPARATION.set(None);
+    deliver_with_handshake_done(&mut pair, |payload| {
+        write_connection_close_frame(
+            payload,
+            ConnectionCloseFrame::new(
+                CloseErrorCode::Application {
+                    code: VarIntField::shortest(VarInt::from_u32(7).into()),
+                },
+                VarIntWidth::One,
+                &b"bye"[..],
+            )
+            .unwrap(),
+        );
+    });
+    assert_eq!(LAST_PREPARATION.take(), None);
+    let open = sakuya_connection::kind::Open::<ClientChoices, Parts>::at();
+    assert_eq!(pair.client.operate(&open, |_| ()), Ok(None));
+    assert_eq!(nodes(&mut pair, ADDITIONAL_PATH), (false, false, false));
+    pair.client
+        .operate(&KeyAddress::<Root, _>::here(), |view| {
+            let close =
+                ViewField::<CloseReasonRecord<v1::CloseCauseOf<ClientChoices, Parts>>>::field(
+                    &view,
+                );
+            assert!(matches!(close.reason(), Some(CloseReason::Peer(_))));
+        })
+        .unwrap()
+        .unwrap();
 }
 
 fn with_reservation() -> Connected {
@@ -648,6 +778,9 @@ mod opening;
 
 #[path = "early_ids/peer_abandonment.rs"]
 mod peer_abandonment;
+
+#[path = "early_ids/resuming.rs"]
+mod resuming;
 
 #[path = "early_ids/validating.rs"]
 mod validating;

@@ -48,7 +48,7 @@ where
     ) -> Self {
         // The root declares exactly one connector component.
         Self(
-            P::base_start_mut(start)
+            P::root_start_mut(start)
                 .socket_link_connector
                 .take()
                 .expect("the connection node is built once"),

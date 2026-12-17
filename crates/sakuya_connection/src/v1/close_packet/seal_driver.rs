@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
-use nitori_driver::need::{EmptyPos, Mut, Ref, View};
+use nitori_driver::need::{Cap, EmptyPos, Mut, Ref, View};
 use sakuya_link::Link;
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::{
@@ -31,7 +31,7 @@ use crate::{
         application_handles::connection::ConnectionHandleStateOf,
         close::{CloseReasonRecord, ImmediateClosePolicy, LocalCloseCause, TransportClose},
         common_choices::{CommonSide, V1Choices},
-        confirmation::HandshakeConfirmation,
+        confirmation::{HandshakeConfirmation, HandshakePhase},
         connection_ids::{
             LinkPathResetTokenRegistrar, LocalHandshakeConnectionId,
             PathDestinationConnectionIdsOf, ResetTokenRegistrarOf,
@@ -83,7 +83,7 @@ pub type CloseSealState<T, P> = ::nitori_driver::nitori_hetero::List![
     >,
     Ref<PathSendJournalsOf<T, P>>,
     Ref<PacketNumbers>,
-    Ref<HandshakeConfirmation>,
+    Cap<HandshakePhase>,
     Ref<<<T as V1Choices>::Side as Side>::Own>,
     Ref<LocalHandshakeConnectionId>,
     Ref<ConnectionHandleStateOf<T, P>>,
@@ -209,17 +209,22 @@ where
             ] = state;
             shape.scid = local.get();
             shape.initial_token = <T::Side as Side>::initial_token(own);
-            let confirmed = *confirmed == HandshakeConfirmation::Confirmed;
+            // After the open node ends, its phase no longer tells us which
+            // levels can carry a close. Confirmation discarded Handshake
+            // keys. When closing itself discards them, it also disables
+            // Initial sending, so neither case permits a long-header close.
+            let long_header = confirmed != HandshakeConfirmation::Confirmed
+                && !matches!(handshake, HandshakeKeys::Discarded);
             let keys = CloseKeys {
-                initial: initial.send_keys().filter(|_| !confirmed),
+                initial: initial.send_keys().filter(|_| long_header),
                 early: <T::Side as StateSide>::zero_rtt_send_keys(early)
                     .filter(|_| handle.early_taken()),
-                handshake: handshake.send().filter(|_| !confirmed),
+                handshake: handshake.send().filter(|_| long_header),
                 one_rtt: one_rtt.send(),
             };
             let levels = keys.levels(
                 |space| {
-                    let next = journals.0.get(space)?.next_packet_number();
+                    let next = journals.spaces.get(space)?.next_packet_number();
                     let past_taken =
                         taken[space_index(space)].and_then(|number| number.checked_add(1));
                     let largest = numbers

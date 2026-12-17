@@ -103,14 +103,17 @@ fn acknowledge(driver: &mut Tree, over: &TestLinkId, number: PacketNumber, at: D
 
 #[test]
 fn the_idle_timeout_is_at_least_three_probe_timeouts_of_the_current_rtt() {
-    let (mut server, routing) = new_server(AddressValidation::Validated);
+    let (mut server, routing, initial) = new_server(AddressValidation::Validated);
     let over = link();
-    add_link(&mut server, &over, LinkPathRole::Active);
+    add_link(&mut server, &over, LinkPathRole::Active, Some(initial));
     add_recovery(&mut server, &over);
     server
-        .operate(&KeyAddress::here(), |mut view| {
-            ViewField::<IdleTimeout<Duration>>::field_mut(&mut view).set_peer(Some(ms(10_000)));
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<ServerChoices, Parts>::at(),
+            |mut view| {
+                ViewField::<IdleTimeout<Duration>>::field_mut(&mut view).set_peer(Some(ms(10_000)));
+            },
+        )
         .unwrap()
         .unwrap();
     let outer = Outer::new();
@@ -120,9 +123,12 @@ fn the_idle_timeout_is_at_least_three_probe_timeouts_of_the_current_rtt() {
     assert!(outer.poll(&mut server).is_pending());
     let deadline = |server: &mut Tree| {
         server
-            .operate(&KeyAddress::here(), |view| {
-                ViewField::<IdleTimeout<Duration>>::field(&view).deadline(Duration::checked_add)
-            })
+            .operate(
+                &sakuya_connection::kind::Open::<ServerChoices, Parts>::at(),
+                |view| {
+                    ViewField::<IdleTimeout<Duration>>::field(&view).deadline(Duration::checked_add)
+                },
+            )
             .unwrap()
             .unwrap()
     };
@@ -183,9 +189,9 @@ fn status(driver: &mut Tree, over: &TestLinkId) -> RecoveryStatus {
 
 #[test]
 fn the_time_threshold_declares_lost_what_it_waits_on() {
-    let (mut server, _routing) = new_server(AddressValidation::Validated);
+    let (mut server, _routing, initial) = new_server(AddressValidation::Validated);
     let over = link();
-    add_link(&mut server, &over, LinkPathRole::Active);
+    add_link(&mut server, &over, LinkPathRole::Active, Some(initial));
     add_recovery(&mut server, &over);
     let sent_at = ms(10);
     let first = record_initial(&mut server, &over, sent_at, true);

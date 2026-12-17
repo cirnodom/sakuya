@@ -6,9 +6,8 @@
 //!
 //! The capability is a trait of the multipath part, implemented on the
 //! connection handle; it borrows the connection node through the handle's
-//! entry ([`ConnectionHandle::lend_connection`]), and finds what it needs
-//! there: the path table, and what the host's path capabilities keep at
-//! the node. The trait is imported from this crate.
+//! entry ([`ConnectionHandle::lend_connection`]) to reach the open node's
+//! path table and the host's path records on the connection node.
 //!
 //! Only a client opens a path (RFC 10069 §3.1): the capability is
 //! implemented for the connection handle of a client, and a server's has
@@ -19,7 +18,7 @@ use core::{future::Future, task::Poll};
 
 use nitori_driver::{
     driver::Lend,
-    need::{Mut, Ref, Requests, Wakes},
+    need::{Cap, Members, Mut, Ref, Requests, SequentialNeeds, Under, Wakes},
     nitori_hetero::{List, list_pat},
     request::NodeRequest,
     structure::KeyAddress,
@@ -44,6 +43,7 @@ use sakuya_connection::{
             entry::{ConnectionEnded, ConnectionLoan},
         },
         close::CloseReasonRecord,
+        close_request::DatagramAcceptance,
         common_choices::ClientSideTypes,
         confirmation::HandshakeConfirmation,
     },
@@ -315,16 +315,19 @@ pub trait AbandonPaths: ConnectionCloseCause {
 /// capabilities keep, the close reason, the requests for the path's first
 /// link path and its recovery layer, and the wakes.
 #[doc(hidden)]
-pub type OpenPathNeeds<T, L> = List![
-    Mut<PathTableOf<T>>,
-    Ref<HandshakeConfirmation>,
-    Ref<LogicalPathAdmissions<L>>,
-    Mut<PathHandleStates>,
-    Ref<CloseReasonRecord<CloseCauseOf<T, L>>>,
-    Requests<NodeRequest<kind::Connection<T, L>, kind::Connection<T, L>>>,
-    Requests<NodeRequest<kind::Connection<T, L>, kind::LinkPath<T, L>>>,
-    Wakes<ConnectionPriority>,
-];
+pub type OpenPathNeeds<T, L> = SequentialNeeds<
+    List![
+        Ref<CloseReasonRecord<CloseCauseOf<T, L>>>,
+        Cap<HandshakeConfirmation>,
+        Under<DatagramAcceptance, List![Mut<PathTableOf<T>>, Ref<LogicalPathAdmissions<L>>]>,
+        List![
+            Mut<PathHandleStates>,
+            Requests<NodeRequest<kind::Connection<T, L>, kind::Connection<T, L>>>,
+            Requests<NodeRequest<kind::Connection<T, L>, kind::LinkPath<T, L>>>,
+            Wakes<ConnectionPriority>,
+        ],
+    ],
+>;
 
 /// What the path capabilities borrow of the connection node to wait on a
 /// path: what the host's path capabilities keep, and the close reason.
@@ -337,11 +340,13 @@ pub type PathWaitNeeds<T, L> = List![
 /// What the path capabilities borrow of the connection node to abandon a
 /// path: the negotiation, close reason and request to abandon it.
 #[doc(hidden)]
-pub type AbandonPathNeeds<T, L> = List![
-    Ref<PathTableOf<T>>,
-    Ref<CloseReasonRecord<CloseCauseOf<T, L>>>,
-    Requests<NodeRequest<kind::Connection<T, L>, kind::Connection<T, L>>>,
-];
+pub type AbandonPathNeeds<T, L> = SequentialNeeds<
+    List![
+        Under<DatagramAcceptance, Ref<PathTableOf<T>>>,
+        List![Ref<CloseReasonRecord<CloseCauseOf<T, L>>>,
+        Requests<NodeRequest<kind::Connection<T, L>, kind::Connection<T, L>>>],
+    ],
+>;
 
 /// A composition whose connections the path capabilities work with
 /// (`PathAccess`): the connection handle works with it
@@ -485,14 +490,23 @@ where
 
     fn abandon_path(&self, path: PathId, error: TransportErrorCode) {
         self.lend_connection::<AbandonPathNeeds<T, L>, (), _>(|loan| {
-            if let ConnectionLoan::Live(list_pat![table, record, requests]) = loan
-                && matches!(table, crate::preparation::PathTable::Negotiated { .. })
-                && record.reason().is_none()
-            {
-                requests.push(NodeRequest::new(
-                    KeyAddress::here(),
-                    ConnectionRequest::AbandonPath { path, error },
-                ));
+            if let ConnectionLoan::Live(steps) = loan {
+                let (negotiated, next) = steps.next(|tables| {
+                    matches!(
+                        tables.iter().next(),
+                        Some((_, crate::preparation::PathTable::Negotiated { .. }))
+                    )
+                });
+                if negotiated {
+                    next.next(|list_pat![record, requests]| {
+                        if record.reason().is_none() {
+                            requests.push(NodeRequest::new(
+                                KeyAddress::here(),
+                                ConnectionRequest::AbandonPath { path, error },
+                            ));
+                        }
+                    });
+                }
             }
         });
     }
@@ -579,73 +593,76 @@ where
     Q: PathAccess<T, L>,
 {
     handle.lend_connection::<OpenPathNeeds<T, L>, (), _>(|loan| match loan {
-        ConnectionLoan::Live(
-            list_pat![
-                table,
-                confirmation,
-                admissions,
-                states,
-                record,
-                requests,
-                link_requests,
-                wakes,
-            ],
-        ) => {
-            if let Some(reason) = record.reason() {
+        ConnectionLoan::Live(steps) => {
+            let (reason, next) = steps.next(|record| record.reason().cloned());
+            if let Some(reason) = reason {
                 if let Some(waiter) = waiter {
-                    waiter.finish(states, None);
+                    next.skip()
+                        .skip()
+                        .next(|list_pat![states, _, _, _]| waiter.finish(states, None));
                 }
-                return Err(ConnectionClosedError::new(reason.clone()).into());
+                return Err(ConnectionClosedError::new(reason).into());
             }
+            let (confirmation, next) = next.next(|confirmation| confirmation);
             let mut hinted = false;
-            let claimed = table.claim_next(*confirmation, &admissions.paths, || hinted = true);
-            // The senders write the hint the open left pending.
-            if hinted && let Some(waker) = states.hint_pending() {
-                wakes.wake(&waker, ConnectionPriority::Normal);
-            }
-            if let Some(waiter) = waiter {
-                if matches!(claimed, Err(OpenPathError::Blocked { .. })) {
-                    states.keep_opener(waiter);
-                } else {
-                    waiter.finish(states, None);
+            let (claimed, next) = next.next(|mut tables| {
+                let Some((_, list_pat![table, admissions])) = tables.iter_mut().next() else {
+                    return Err(OpenPathError::NotNegotiated);
+                };
+                table.claim_next(confirmation, &admissions.paths, || hinted = true)
+            });
+            next.next(|list_pat![states, requests, link_requests, wakes]| {
+                // The senders write the hint the open left pending.
+                if hinted && let Some(waker) = states.hint_pending() {
+                    wakes.wake(&waker, ConnectionPriority::Normal);
                 }
-            }
-            match claimed {
-                Ok(path) => {
-                    // invariant: the caller gives the link until a path opens
-                    let link = link.take().expect("the link of an open");
-                    let id = link.id().clone();
-                    requests.push(NodeRequest::new(
-                        KeyAddress::here(),
-                        ConnectionRequest::AddLinkPath {
-                            path,
-                            link: id.clone(),
-                            start: LinkPathStart {
-                                link,
-                                role: LinkPathRole::Active,
-                                peer_switched_local_id: false,
-                                amplification_prepayment: 0,
-                                validation: None,
-                                peer_address_may_change: false,
+                if let Some(waiter) = waiter {
+                    if matches!(claimed, Err(OpenPathError::Blocked { .. })) {
+                        states.keep_opener(waiter);
+                    } else {
+                        waiter.finish(states, None);
+                    }
+                }
+                match claimed {
+                    Ok(path) => {
+                        // invariant: the caller gives the link until a path opens
+                        let link = link.take().expect("the link of an open");
+                        let id = link.id().clone();
+                        requests.push(NodeRequest::new(
+                            KeyAddress::here(),
+                            ConnectionRequest::AddLinkPath {
+                                path,
+                                link: id.clone(),
+                                start: LinkPathStart {
+                                    link,
+                                    role: LinkPathRole::Active,
+                                    peer_switched_local_id: false,
+                                    amplification_prepayment: 0,
+                                    validation: None,
+                                    peer_address_may_change: false,
+                                },
                             },
-                        },
-                    ));
-                    // As the connection's first path: no RTT was measured.
-                    link_requests.push(NodeRequest::new(
-                        kind::LogicalPath::<T, L>::below(
-                            path,
-                            KeyAddress::child::<kind::LinkPath<T, L>, _>(id),
-                        ),
-                        LinkPathRequest::AddRecovery(RecoveryStart::default()),
-                    ));
-                    Ok(path)
+                        ));
+                        // As the connection's first path: no RTT was measured.
+                        link_requests.push(NodeRequest::new(
+                            kind::LogicalPath::<T, L>::below(
+                                path,
+                                KeyAddress::child::<kind::LinkPath<T, L>, _>(id),
+                            ),
+                            LinkPathRequest::AddRecovery(RecoveryStart::default()),
+                        ));
+                        Ok(path)
+                    }
+                    Err(OpenPathError::Blocked { reason }) => {
+                        Err(TryOpenPathError::Blocked { reason })
+                    }
+                    Err(OpenPathError::NotNegotiated) => Err(TryOpenPathError::NotNegotiated),
+                    Err(OpenPathError::ConnectionIdsExhausted) => {
+                        Err(TryOpenPathError::ConnectionIdsExhausted)
+                    }
                 }
-                Err(OpenPathError::Blocked { reason }) => Err(TryOpenPathError::Blocked { reason }),
-                Err(OpenPathError::NotNegotiated) => Err(TryOpenPathError::NotNegotiated),
-                Err(OpenPathError::ConnectionIdsExhausted) => {
-                    Err(TryOpenPathError::ConnectionIdsExhausted)
-                }
-            }
+            })
+            .0
         }
         ConnectionLoan::Ended(ConnectionEnded { reason, .. }) => {
             Err(ConnectionClosedError::new(reason).into())

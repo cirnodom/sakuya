@@ -309,3 +309,108 @@ fn zero_rtt_half_rejects_foreign_scid_and_link_then_completes_with_real_initial(
         }
     });
 }
+
+#[test]
+fn draining_server_claims_same_scid_initial_and_reflows_foreign_scid() {
+    run(async {
+        let server = server();
+        let mut incoming = server.endpoint.incoming();
+        let (relay, first_initial_rx) = spawn_initial_hold_relay(server.address).await;
+
+        let labels = Arc::new(RecordedLabels::default());
+        let mut parameters = TransportParameters::<Vec<u8>>::new();
+        parameters.set(MaxIdleTimeout::new(VarInt::from_u32(30_000)));
+        parameters.set(
+            sakuya_wire_v1::transport_parameters::integer::MaxAckDelay::new(VarInt::from_u32(
+                2_000,
+            ))
+            .unwrap(),
+        );
+        let client_cfg = client_config_on(
+            ClientStarts::new(&labels),
+            thresholds(),
+            list![
+                sakuya_endpoint_v1::v1::ConnectionConfig::<ClientChoices, Parts> {
+                    transport_parameters: parameters.known,
+                    ..Default::default()
+                }
+            ],
+        );
+        let (client, client_reflow) =
+            Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_cfg)).unwrap();
+        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let (client_handle, client_driver) = client
+            .add_connect_only_binding(bind(), BindingDeclarations::default())
+            .unwrap();
+        let client_driver = tokio::task::spawn_local(client_driver);
+
+        let (client_conn, client_task) = connect!(client_handle, relay.relay_addr);
+        let (dcid, scid) = within("captured client Initial CIDs", first_initial_rx)
+            .await
+            .unwrap();
+        relay.release_initial.notify_one();
+
+        let half = next_incoming!(incoming);
+        let (server_conn, server_task) = accept!(half);
+        within(
+            "client handshake completes",
+            client_conn.handshake_completed(),
+        )
+        .await
+        .expect("client handshake completes");
+        within(
+            "server handshake completes",
+            server_conn.handshake_completed(),
+        )
+        .await
+        .expect("server handshake completes");
+
+        // Peer close puts the server into draining while its connection remains alive.
+        client_conn.close(AppClose(7));
+        within("client close", client_conn.closed()).await;
+        within("server close", server_conn.closed()).await;
+
+        // Same InitialDcid + same SCID: claimed by the draining server connection (no reflow).
+        relay
+            .inject_tx
+            .send(long_packet(true, &dcid, &scid, 1200))
+            .unwrap();
+        quiet(
+            "late same-SCID Initial reflowed during draining",
+            incoming.next(),
+        )
+        .await;
+
+        // Same InitialDcid + foreign SCID: unclaimed by the draining server and reflows.
+        let mut foreign_scid = scid.clone();
+        foreign_scid[0] ^= 0xff;
+        relay
+            .inject_tx
+            .send(long_packet(true, &dcid, &foreign_scid, 1200))
+            .unwrap();
+        let Some(Incoming::Terminable(other)) = within(
+            "foreign-SCID Initial reflows during draining",
+            incoming.next(),
+        )
+        .await
+        else {
+            panic!("server ended before foreign-SCID Initial reflowed");
+        };
+        assert!(!other.facts().born_from_zero_rtt);
+        drop(other);
+
+        drop(incoming);
+        relay.abort();
+        client_task.abort();
+        server_task.abort();
+        let _ = client_task.await;
+        let _ = server_task.await;
+        server.endpoint.close();
+        client.close();
+        let (server_reflow, server_driver) = server.drivers;
+        within("server reflow ends", server_reflow).await.unwrap();
+        within("server driver ends", server_driver).await.unwrap();
+        within("client driver ends", client_driver).await.unwrap();
+        within("client reflow ends", client_reflow).await.unwrap();
+    });
+}

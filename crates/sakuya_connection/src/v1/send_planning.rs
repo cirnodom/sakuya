@@ -1,5 +1,5 @@
-//! The send strategy in the connection's tree: its core in the connection
-//! node, a send planner in the node of each link path, and what each is
+//! The send strategy in the connection tree: its core and publisher until
+//! draining, a send planner in each link path, and what each is
 //! told when the components it follows change.
 //!
 //! Whoever changes a key, the handshake's confirmation, the record of why
@@ -274,8 +274,8 @@ pub type IntakeOf<I> = <<I as HostSendStrategyTypes>::Strategy as SharedSendStra
 pub type IntakeTicketOf<I, J, D = AnyActiveLinkPath> =
     <IntakeOf<I> as PublishOutcome<J, D>>::Outcome;
 
-/// The publisher of the send strategy (`SendStrategyPublisher`), in the
-/// connection node beside the core: what the components publish their
+/// The publisher of the send strategy, kept beside its core until
+/// draining: what the components publish their
 /// intents through `&mut`, also while the core is lent elsewhere, such as
 /// the frame sources of the streams while a sending call has the core to
 /// fill its packets. Whatever publishes through it hands on afterwards
@@ -354,24 +354,14 @@ struct ToldEvents {
     closed: bool,
 }
 
-/// The core of a send strategy, in the connection node, with the
-/// connection's events it has been told. Once every link path drains, no
-/// datagram is sent again, and the core is dropped with all it holds.
+/// The send strategy and the events it has observed. The core remains
+/// available to resend close packets and ends when draining begins.
 pub struct SendStrategyCore<S> {
-    strategy: CoreState<S>,
+    strategy: S,
     told: ToldEvents,
     // Installed by the first watch. Compositions whose strategy has no
     // such capability still deliver the same connection events.
     room_inputs_changed: Option<fn(&mut S)>,
-}
-
-/// Whether the core is still there.
-#[derive(Debug)]
-enum CoreState<S> {
-    /// It is.
-    Live(S),
-    /// Every link path drained, and it was dropped.
-    Dropped,
 }
 
 impl<S> fmt::Debug for SendStrategyCore<S> {
@@ -386,7 +376,7 @@ impl<S> SendStrategyCore<S> {
     /// The core `strategy`, told nothing yet.
     pub fn new(strategy: S) -> Self {
         Self {
-            strategy: CoreState::Live(strategy),
+            strategy,
             told: ToldEvents::default(),
             room_inputs_changed: None,
         }
@@ -395,48 +385,23 @@ impl<S> SendStrategyCore<S> {
     /// Subscribe the strategy to changes to the link path readings and
     /// return its generation in the same loan, before the first read.
     #[doc(hidden)]
-    pub fn watch_datagram_room<I>(&mut self) -> Option<u64>
+    pub fn watch_datagram_room<I>(&mut self) -> u64
     where
         I: SendStrategyTypes,
         S: crate::send_strategy::datagram_room::WatchDatagramRoom<I>,
     {
         self.room_inputs_changed = Some(S::datagram_room_inputs_changed);
-        Some(self.strategy()?.datagram_room_generation())
+        self.strategy.datagram_room_generation()
     }
 
-    /// The core, unless every link path drained.
-    pub fn strategy(&self) -> Option<&S> {
-        match &self.strategy {
-            CoreState::Live(strategy) => Some(strategy),
-            CoreState::Dropped => None,
-        }
+    /// The strategy for the lifetime of this core.
+    pub fn strategy(&self) -> &S {
+        &self.strategy
     }
 
-    /// Every link path drained, so no datagram is sent again: the core is
-    /// told first that no link path will be active again, for `reason`, if
-    /// it was not told yet, so that the intents it holds end; then it is
-    /// dropped with all it holds.
-    pub(super) fn drop_strategy<I>(&mut self, reason: Option<CloseReason<I::CloseCause>>)
-    where
-        I: SendStrategyTypes,
-        S: SendStrategy<I>,
-    {
-        if let CoreState::Live(strategy) = &mut self.strategy
-            && !self.told.closed
-            && let Some(reason) = reason
-        {
-            self.told.closed = true;
-            strategy.no_more_active_link_paths(reason);
-        }
-        self.strategy = CoreState::Dropped;
-    }
-
-    /// The core, to plan with, unless every link path drained.
-    pub fn strategy_mut(&mut self) -> Option<&mut S> {
-        match &mut self.strategy {
-            CoreState::Live(strategy) => Some(strategy),
-            CoreState::Dropped => None,
-        }
+    /// The strategy to plan with.
+    pub fn strategy_mut(&mut self) -> &mut S {
+        &mut self.strategy
     }
 
     fn update<I>(
@@ -448,9 +413,7 @@ impl<S> SendStrategyCore<S> {
         I: SendStrategyTypes,
         S: SendStrategy<I>,
     {
-        let CoreState::Live(strategy) = &mut self.strategy else {
-            return PlanChange::None;
-        };
+        let strategy = &mut self.strategy;
         let mut change = PlanChange::None;
         for (told, available, level) in [
             (

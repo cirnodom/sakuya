@@ -16,7 +16,7 @@
 //! | PATH_RESPONSE | the link path that sent the PATH_CHALLENGE it echoes, whichever link path it arrives on ([`path_validation`](super::path_validation)): the address of its logical link is validated; a response that matches none is ignored |
 //! | CRYPTO | [`CryptoReceiver`], at the level of the packet; a server that had all of an Initial frame's data asks the policy of the link path it arrived on whether to send its unacknowledged Initial CRYPTO data again at once (RFC 9002 §6.2.3) |
 //! | NEW_TOKEN | the data only this side has ([`Side::on_new_token`](super::Side::on_new_token)): a client hands the token over |
-//! | HANDSHAKE_DONE | [`HandshakeConfirmation`](super::confirmation::HandshakeConfirmation): the handshake is confirmed |
+//! | HANDSHAKE_DONE | publish [`HandshakeConfirmed`](super::component_events::HandshakeConfirmed) once, then request the end of the handshake node |
 //! | CONNECTION_CLOSE | the [`CloseReasonRecord`](super::close::CloseReasonRecord), with the peer's close; every link path drains |
 //! | NEW_CONNECTION_ID | the destination connection ID strategy of the logical path ([`PathDestinationConnectionIds`](super::connection_ids::PathDestinationConnectionIds)) |
 //! | RETIRE_CONNECTION_ID | the local connection ID strategy of the logical path, with the Destination Connection ID of the packet, its arrival and the current probe timeout |

@@ -3,7 +3,7 @@
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
-    need::{Mut, Pos, Ref, View},
+    need::{Pos, Ref, View},
 };
 use nitori_hetero::list::List0;
 use sakuya_packet_protection_v1::version::VersionProtection;
@@ -18,10 +18,9 @@ use crate::{
     part::DriverPart,
     protocol::{InitialKeysOf, ProtocolList, VersionOf},
     share::{InitialLogicalPathKey, LogicalPathKeys},
-    start::{ConnectionStartOf, PartStarts},
+    start::{OpenStartOf, PartStarts},
     v1::{
         Choices, DriverConnectionArgs, Part,
-        first_flight::FirstFlightStart,
         keys::{HandshakeKeys, InitialKeySlot},
         state_choices::StateMakerChoices,
     },
@@ -57,8 +56,7 @@ impl<I> Numbered for PathReceiveJournals<I> {
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for AckRangeLimit
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>> for AckRangeLimit
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
@@ -67,7 +65,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
+        _: &mut OpenStartOf<T, P>,
         args: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
@@ -77,7 +75,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for AckRangeLimit
 where
     T: Choices,
@@ -93,7 +91,7 @@ impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath
     for PathReceiveJournals<InstantOf<T>>
 where
     T: Choices,
-    P: LogicalPathKeys + ProtocolList + 'static,
+    P: LogicalPathKeys + ProtocolList + crate::v1::BaseConnectionStart<T, P> + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
@@ -103,25 +101,24 @@ where
         Ref<PathEntryKey<P>>,
         Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
         Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
-        Mut<FirstFlightStart<T, VersionOf<P>>>
     ];
 
     fn build<I: Pos>(
-        _: &mut (),
+        start: &mut crate::start::InitialPathStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        ::nitori_driver::nitori_hetero::list_pat![key, initial, handshake, first_flight]: View<
+        ::nitori_driver::nitori_hetero::list_pat![key, initial, handshake]: View<
             '_,
             Self::BuildNeeds,
             I,
         >,
     ) -> Self {
         let is_initial_path = key.0 == P::initial_key();
-        let mut read = if is_initial_path {
-            first_flight.take_initial_journals()
-        } else {
-            None
-        };
+        let mut read = start.as_mut().and_then(|first| {
+            P::initial_path_start_mut(first)
+                .first_flight
+                .take_initial_journals()
+        });
         Self(live_spaces(
             is_initial_path,
             initial,
@@ -141,7 +138,7 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Logical
     for PathReceiveJournals<InstantOf<T>>
 where
     T: Choices,
-    P: LogicalPathKeys + ProtocolList + 'static,
+    P: crate::start::PartStarts<T, P> + LogicalPathKeys + ProtocolList + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:

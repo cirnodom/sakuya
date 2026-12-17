@@ -6,11 +6,12 @@ use crate::{
     v1::{
         close::LocalCloseCause,
         common_choices::CommonSide,
-        connection_ids::receive_driver::retirement_pto,
         error::{ConnectionError, V1ConnectionErrorOf},
         path_availability::{
             NoViablePathContext, NoViablePathDecision, PathLossReason,
-            driver::{PathAvailabilityOf, RemainingPaths, observe_remaining, wait_for_path},
+            driver::{
+                PathAvailabilityOf, RemainingPaths, observe_remaining, path_pto, wait_for_path,
+            },
         },
         pto::driver::RecoveryThresholds,
         receive::v1_error,
@@ -61,12 +62,12 @@ use crate::{
         close::CloseReasonRecord,
         close::roles_driver::{CloseDisposition as _, CloseFromAnyNode},
         close_packet::ClosePacket,
+        close_request::DatagramAcceptance,
         component_events::{
             AckPendingChanged, AmplificationCreditChanged, ClosePacketChanged, CryptoOutputChanged,
             DestinationConnectionIdsChanged, KeysDiscarded, KeysInstalled, RetryReceived,
             level::Initial,
         },
-        confirmation::HandshakeConfirmation,
         connection_ids::{
             InitialDestinationConnectionIds, LocalConnectionIdUsedByPeer,
             LocalHandshakeConnectionId, PathDestinationConnectionIdsOf, PeerHandshakeConnectionId,
@@ -208,7 +209,7 @@ crate::v1::input::driver::__v1_branch_tree! {
     ];
     branches {
         reset => [Ref<PathResetSignal>];
-        reset_roles => [Under<HandshakeConfirmation, Ref<LinkPathRole<InstantOf<T>>>>];
+        reset_roles => [Under<DatagramAcceptance, Ref<LinkPathRole<InstantOf<T>>>>];
         roles => [EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, Ref<LinkPathRole<InstantOf<T>>>>];
         queue => [Mut<LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver, VersionOf<P>>>];
         poll_fields => [List![
@@ -228,7 +229,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         read_reason => [Ref<CloseReasonRecord<CloseCauseOf<T, P>>>];
         events => [Mut<ConnectionEventSink<EventsOf<T, P>>>];
         now => [Clock<<T as ConnectionChoices>::Clock>];
-        idle => [Mut<IdleTimeout<InstantOf<T>>>];
+        idle => [Under<DatagramAcceptance, Mut<IdleTimeout<InstantOf<T>>>>];
         path_key_read => [nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>];
         open_packet => [List![
             Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
@@ -241,7 +242,9 @@ crate::v1::input::driver::__v1_branch_tree! {
             Ref<PathReceiveJournals<InstantOf<T>>>,
             Mut<KeyPhaseNumbers>,
             List![
-                Mut<PathReceiveJournals<InstantOf<T>>>, Ref<AckRangeLimit>, Mut<PathAckObligationsOf<T>>,
+                Mut<PathReceiveJournals<InstantOf<T>>>,
+                Under<DatagramAcceptance, Ref<AckRangeLimit>>,
+                Mut<PathAckObligationsOf<T>>,
                 Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
                 WakerOf<PathAckObligationsOf<T>>,
             ],
@@ -263,20 +266,20 @@ crate::v1::input::driver::__v1_branch_tree! {
             Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
             Ref<RecoveryPeerLimits>,
         ]];
-        generation_changed => [At<HandshakeConfirmation, Fire<OneRttGenerationChanged>>];
+        generation_changed => [At<DatagramAcceptance, Fire<OneRttGenerationChanged>>];
         generation_events => [List![Mut<AeadUsage>, Mut<ConnectionEventSink<EventsOf<T, P>>>]];
         frames => [Cap<Frames>];
         ack_changed => [Defer<AckPendingChanged>];
-        idle_changed => [At<HandshakeConfirmation, Defer<IdleDeadlineChanged>>];
+        idle_changed => [At<DatagramAcceptance, Defer<IdleDeadlineChanged>>];
         discard_initial => [List![
             Mut<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
-            Mut<CryptoSender<CryptoSendBufferOf<T>>>,
+            Under<DatagramAcceptance, Mut<CryptoSender<CryptoSendBufferOf<T>>>>,
             Mut<ConnectionEventSink<EventsOf<T, P>>>,
         ]];
-        initial_discarded => [At<HandshakeConfirmation, Fire<KeysDiscarded<Initial>>>];
-        crypto_output_changed => [At<HandshakeConfirmation, Fire<CryptoOutputChanged>>];
+        initial_discarded => [At<DatagramAcceptance, Fire<KeysDiscarded<Initial>>>];
+        crypto_output_changed => [At<DatagramAcceptance, Fire<CryptoOutputChanged>>];
         link_account => [EachChild<
-            HandshakeConfirmation, LinkClone<<T as ConnectionChoices>::Link>,
+            DatagramAcceptance, LinkClone<<T as ConnectionChoices>::Link>,
             SequentialNeeds<List![
                 List![Mut<AntiAmplification>, Ref<LinkFacts>],
                 List![Mut<AntiAmplification>, Mut<LinkFacts>],
@@ -294,34 +297,34 @@ crate::v1::input::driver::__v1_branch_tree! {
         admission => [List![
             nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
             Under<PathEntryKey<P>, List![Ref<PathDestinationConnectionIdsOf<T>>, Mut<ConnectionMigrationOf<T>>]>,
-            Ref<LocalTransportParameters<Part>>,
+            Under<DatagramAcceptance, Ref<LocalTransportParameters<Part>>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
             Under<PacketNumbers, List![
                 OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
                 Ref<LinkPathMigrationOf<T>>, Ref<LocalConnectionIdUsedByPeer>,
             ]>,
-            Under<HandshakeConfirmation, List![OwnKey<LinkIdOf<T>>, Ref<LinkFacts>]>,
+            Under<DatagramAcceptance, List![OwnKey<LinkIdOf<T>>, Ref<LinkFacts>]>,
             Ref<LocalHandshakeConnectionId>,
         ]];
         validate_unprotected_fields => [List![
-            Ref<InitialDestinationConnectionIds>, Ref<PeerHandshakeConnectionId>,
-            Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
+            Under<DatagramAcceptance, Ref<InitialDestinationConnectionIds>>, Ref<PeerHandshakeConnectionId>,
+            Under<DatagramAcceptance, Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>>,
             Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
         ]];
         retry_journals => [List![nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>, Mut<PathSendJournalsOf<T, P>>]];
         retry_feedback => [Cap<Feedback>];
         retry_decision => [Mut<Own>];
         retry_install => [List![
-            Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
+            Under<DatagramAcceptance, Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>>,
             Mut<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
-            Mut<InitialDestinationConnectionIds>, Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>,
+            Under<DatagramAcceptance, Mut<InitialDestinationConnectionIds>>, Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>,
         ]];
         retry_recovery => [Cap<ReceiveRetryRecovery<T, P>>];
-        initial_installed => [At<HandshakeConfirmation, Fire<KeysInstalled<Initial>>>];
-        announce_retry => [At<HandshakeConfirmation, Fire<RetryReceived>>];
-        send_keys_changed => [At<HandshakeConfirmation, Fire<SendKeysChanged>>];
-        validation_paths => [EachChild<HandshakeConfirmation, PathEntryKey<P>, SequentialNeeds<List![
+        initial_installed => [At<DatagramAcceptance, Fire<KeysInstalled<Initial>>>];
+        announce_retry => [At<DatagramAcceptance, Fire<RetryReceived>>];
+        send_keys_changed => [At<DatagramAcceptance, Fire<SendKeysChanged>>];
+        validation_paths => [EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
             EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
                 List![
                     Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
@@ -338,11 +341,12 @@ crate::v1::input::driver::__v1_branch_tree! {
             ],
         ]>>];
         minimum_failure => [List![
-            Under<HandshakeConfirmation, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
-            Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>, Ref<IdleTimeout<InstantOf<T>>>,
-            Mut<PathAvailabilityOf<T, P>>,
+            Under<DatagramAcceptance, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
+            Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>,
+            Under<DatagramAcceptance, List![
+                Mut<PathAvailabilityOf<T, P>>, WakerOf<PathAvailabilityOf<T, P>>,
+            ]>,
             Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-            WakerOf<PathAvailabilityOf<T, P>>,
             Clock<<T as ConnectionChoices>::Clock>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
         ]];
@@ -389,8 +393,12 @@ where
     fn validate_unprotected<R>(
         &mut self,
         read: impl FnOnce(View<'_, ValidateUnprotected<T, P>, EmptyPos>) -> R,
-    ) -> R {
-        self.validate_unprotected_fields(read)
+    ) -> Option<R> {
+        self.validate_unprotected_fields(|list_pat![ids, peer, backends, initial]| {
+            let (_, ids) = ids.iter().next()?;
+            let (_, backend) = backends.iter().next()?;
+            Some(read(list![*ids, peer, *backend, initial]))
+        })
     }
 
     fn return_retry_frames(
@@ -429,9 +437,18 @@ where
     }
 
     fn install_retry(&mut self, source: ConnectionId) {
-        self.retry_install(|list_pat![backend, keys, ids, mut sides]| {
+        self.retry_install(|list_pat![backends, keys, mut ids, mut sides]| {
+            // Validation and installation share the same receive batch.
+            let (_, ids) = ids
+                .iter_mut()
+                .next()
+                .expect("Retry was accepted during the handshake");
+            let (_, backend) = backends
+                .iter()
+                .next()
+                .expect("the handshake has an open parent");
             install_retry::<T, P, EmptyPos>(
-                list![backend, keys, ids],
+                list![*backend, keys, &mut **ids],
                 sides.iter_mut().next().map(|(_, ids)| &mut **ids),
                 source,
             );
@@ -563,7 +580,7 @@ where
             if self.read_reason(|reason| reason.is_written()) {
                 self.queue(stop_receive_input::<T, _>);
             } else {
-                self.minimum_failure(|list_pat![_, _, _, _, _, _, _, _, requests]| {
+                self.minimum_failure(|list_pat![_, _, _, _, _, _, requests]| {
                     requests.push(NodeRequest::new(
                         kind::LogicalPath::<T, P>::at(path),
                         kind::LogicalPathRequest::EndLinkPath(over),
@@ -588,14 +605,22 @@ where
         // declines to wait. Otherwise remove it before polling more input.
         let decision = self.minimum_failure(
             |list_pat![
-                entries, thresholds, peer, idle, state, timers, waker, clock, requests
+                entries,
+                thresholds,
+                peer,
+                mut availability,
+                timers,
+                clock,
+                requests
             ]| {
                 let other_active = entries
                     .iter()
                     .any(|(_, list_pat![link, transport])| remaining.usable_on(link, &transport.0));
-                if !other_active && !closing {
-                    let pto = rtt
-                        .map(|rtt| retirement_pto(thresholds, peer, idle, core::iter::once(rtt)));
+                if !other_active
+                    && !closing
+                    && let Some((_, list_pat![state, waker])) = availability.iter_mut().next()
+                {
+                    let pto = rtt.map(|rtt| path_pto(thresholds, peer, rtt));
                     let now = clock.now();
                     match wait_for_path::<T, P>(
                         state,
@@ -616,7 +641,7 @@ where
                             ))
                         },
                         |deadline| {
-                            timers.set(deadline, &waker, ConnectionPriority::Timer);
+                            timers.set(deadline, waker, ConnectionPriority::Timer);
                         },
                     ) {
                         NoViablePathDecision::WaitUntil(_) => {}
@@ -684,6 +709,9 @@ where
                 // An abandoned path takes no new link paths (RFC 10069 §3.4).
                 let Some((_, list_pat![_, migration])) = sides.iter_mut().next() else {
                     return CandidateRequestOutcome::Abandoned;
+                };
+                let Some((_, parameters)) = parameters.iter().next() else {
+                    return CandidateRequestOutcome::Refused;
                 };
                 let paths = links
                     .iter()

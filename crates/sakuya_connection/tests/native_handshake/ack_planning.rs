@@ -59,9 +59,9 @@ impl Server {
             TestLink(link.clone()),
         );
         // Keep the fixture focused on ACKs for the injected Initials.
-        type Root = Connection<RecordingServer, Parts>;
+        let open = sakuya_connection::kind::Open::<RecordingServer, Parts>::at();
         driver
-            .operate(&KeyAddress::<Root, Root>::here(), |mut view| {
+            .operate(&open, |mut view| {
                 ViewField::<HandshakeCancellation>::field_mut(&mut view).cancel()
             })
             .unwrap()

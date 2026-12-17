@@ -17,7 +17,7 @@ use crate::{
     kind,
     part::DriverPart,
     share::LogicalPathKeys,
-    start::{ConnectionStartOf, PartStarts},
+    start::{OpenStartOf, PartStarts},
     v1::{
         Choices, DriverConnectionArgs, Part,
         component_events::{LocalTransportParametersSent, PeerTransportParametersKnown},
@@ -82,7 +82,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<O, T, P, L, Owner> nitori_driver::component::Build<Owner, L, kind::Connection<T, P>>
+impl<O, T, P, L, Owner> nitori_driver::component::Build<Owner, L, kind::Open<T, P>>
     for LocalTransportParameters<O>
 where
     T: ConnectionChoices,
@@ -93,7 +93,7 @@ where
     Owner::Args: LocalTransportParametersArgs<O>,
 {
     fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
+        _: &mut OpenStartOf<T, P>,
         own: &Owner::Args,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
@@ -103,7 +103,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<O, T, P, L, Owner> Component<Owner, L, kind::Connection<T, P>> for LocalTransportParameters<O>
+impl<O, T, P, L, Owner> Component<Owner, L, kind::Open<T, P>> for LocalTransportParameters<O>
 where
     T: ConnectionChoices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
@@ -115,7 +115,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<O, T, P, L, Owner> nitori_driver::component::Build<Owner, L, kind::Connection<T, P>>
+impl<O, T, P, L, Owner> nitori_driver::component::Build<Owner, L, kind::Handshake<T, P>>
     for PartResumedParametersPolicy<
         O,
         <Owner::Args as LocalTransportParametersArgs<O>>::ResumedParametersPolicy,
@@ -129,7 +129,7 @@ where
     Owner::Args: LocalTransportParametersArgs<O>,
 {
     fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
+        _: &mut (),
         own: &Owner::Args,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
@@ -139,7 +139,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<O, T, P, L, Owner> Component<Owner, L, kind::Connection<T, P>>
+impl<O, T, P, L, Owner> Component<Owner, L, kind::Handshake<T, P>>
     for PartResumedParametersPolicy<
         O,
         <Owner::Args as LocalTransportParametersArgs<O>>::ResumedParametersPolicy,
@@ -160,7 +160,7 @@ impl<S> Numbered for PeerTransportParameters<S> {
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout>
-    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for PeerTransportParameters<TransportParameterSlots<P>>
 where
     T: Choices,
@@ -171,7 +171,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
+        _: &mut OpenStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
@@ -181,7 +181,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for PeerTransportParameters<TransportParameterSlots<P>>
 where
     T: Choices,

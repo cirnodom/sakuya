@@ -158,9 +158,35 @@ where
                         .iter()
                         .any(|(_, list_pat![link, _, _, _])| link.local == over.local)
             });
-        self.open_packet(|inputs| {
-            open_packet_for::<T, P, _, EmptyPos>(inputs, &path, packet, role, follows_peer)
-        })
+        self.open_packet(
+            |list_pat![
+                initial,
+                handshake,
+                application,
+                early,
+                journals,
+                phases,
+                peer,
+                usage
+            ]| {
+                open_packet_for::<T, P, _, EmptyPos>(
+                    list![
+                        initial,
+                        handshake,
+                        application,
+                        early,
+                        journals,
+                        phases,
+                        peer,
+                        usage
+                    ],
+                    &path,
+                    packet,
+                    role,
+                    follows_peer,
+                )
+            },
+        )
     }
 
     fn admit<B>(
@@ -182,7 +208,6 @@ where
 
     fn learn_peer_id<B>(&mut self, packet: &OpenedPacket<B, T::Link, VersionOf<P>>) -> bool {
         self.learn_peer(|list_pat![peer, mut sides]| {
-            // The handshake precedes any abandonment: the path has its send side.
             sides.iter_mut().next().is_some_and(|(_, ids)| {
                 note_peer_connection_id::<T, EmptyPos, _>(list![peer, &mut **ids], packet)
             })
@@ -255,8 +280,16 @@ where
                 .skip()
                 .skip()
                 .next(|list_pat![journals, max_ranges, acks, timers, waker]| {
+                    // A packet resumed after a structural change can outlive
+                    // the open phase. It no longer creates an ACK obligation.
+                    let Some((_, max_ranges)) = max_ranges.iter().next() else {
+                        return RecordedPacket {
+                            highest_numbered: false,
+                            ack_pending_changed: false,
+                        };
+                    };
                     record_packet::<T, EmptyPos, VersionOf<P>>(
-                        list![journals, max_ranges, acks, list![timers, waker]],
+                        list![journals, *max_ranges, acks, list![timers, waker]],
                         packet,
                         admission,
                         facts,
@@ -272,7 +305,12 @@ where
     }
 
     fn packet_processed(&mut self, at: InstantOf<T>) -> bool {
-        self.idle(|idle| idle.packet_processed(at))
+        self.idle(|mut timeouts| {
+            timeouts
+                .iter_mut()
+                .next()
+                .is_some_and(|(_, idle)| idle.packet_processed(at))
+        })
     }
 
     fn idle_deadline_changed(&mut self, _over: &LinkIdOf<T>) {
@@ -282,8 +320,13 @@ where
     }
 
     fn discard_initial_after_handshake(&mut self, at: InstantOf<T>) {
-        let discarded = self.discard_initial(|list_pat![keys, crypto, events]| {
-            discard_initial_fields::<T, P>(keys, crypto, events, at)
+        let discarded = self.discard_initial(|list_pat![keys, mut senders, events]| {
+            discard_initial_fields::<T, P>(
+                keys,
+                senders.iter_mut().next().map(|(_, sender)| &mut **sender),
+                events,
+                at,
+            )
         });
         if let Some(output_changed) = discarded {
             // The receiving path and its ancestors remain live for this batch.

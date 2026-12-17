@@ -13,7 +13,7 @@ use nitori_driver::{
     call::{CallFamily, CallKind, ClockOf, Composition, Declared, LoanHost, LoanNeeds},
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
-    need::{Clock, Members, Mut, OwnKey, Pos, Ref, Requests, Under, View},
+    need::{Cap, Clock, Members, Mut, OwnKey, Pos, Ref, Requests, Under, View},
     react::{NodeStarted, Point, Reaction},
     request::NodeRequest,
     structure::KeyAddress,
@@ -34,7 +34,8 @@ use crate::{
         Choices, CloseCauseOf, DriverConnectionArgs, EventsOf, MakerChoices, MigrationPolicyOf,
         Part,
         close::CloseReasonRecord,
-        confirmation::HandshakeConfirmation,
+        close_request::DatagramAcceptance,
+        confirmation::{HandshakeConfirmation, HandshakePhase},
         connection_ids::{LocalHandshakeConnectionId, PathDestinationConnectionIdsOf},
         events::{ConnectionEventSink, ConnectionEvents},
         key_phase::KeyPhaseNumbers,
@@ -85,13 +86,13 @@ impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath
     for PreferredAddressMigration<LinkIdOf<T>>
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + crate::start::PartStarts<T, P> + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut (),
+        _: &mut crate::start::InitialPathStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
@@ -105,7 +106,7 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Logical
     for PreferredAddressMigration<LinkIdOf<T>>
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + crate::start::PartStarts<T, P> + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -121,7 +122,7 @@ where
     T: Choices,
     E: for<'a> Point<Payload<'a> = ()>,
 {
-    type Needs = Under<HandshakeConfirmation, Mut<PreferredAddressMigration<LinkIdOf<T>>>>;
+    type Needs = Under<DatagramAcceptance, Mut<PreferredAddressMigration<LinkIdOf<T>>>>;
 
     fn run<I: Pos>(mut paths: View<'_, Self::Needs, I>, _: ()) {
         for (_, state) in paths.iter_mut() {
@@ -196,7 +197,7 @@ macro_rules! preferred_address_needs {
             type Plan = Declared<Self>;
             type Op = FollowPreferredAddress<T, P>;
 
-            fn start(_: &mut ()) -> Self::Op {
+            fn start(_: &mut crate::start::InitialPathStartOf<T, P>) -> Self::Op {
                 FollowPreferredAddress::new()
             }
         }
@@ -208,15 +209,15 @@ preferred_address_needs! { [
         // The send side, a sibling of the logical path, holds both.
         Under<PathEntryKey<P>, List![Mut<ConnectionMigrationOf<T>>, Ref<PathDestinationConnectionIdsOf<T>>]>,
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
-        Ref<HandshakeConfirmation>,
-        Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+        Cap<HandshakePhase>,
+        Under<DatagramAcceptance, Ref<PeerTransportParameters<TransportParameterSlots<P>>>>,
         Ref<ConnectionSocketLinkConnector<<T as MakerChoices>::SocketLinkConnector>>,
         Mut<ConnectionEventSink<EventsOf<T, P>>>,
         Clock<ClockOf<Q>>,
         Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
         nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
         Under<KeyPhaseNumbers, List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>]>,
-        Under<HandshakeConfirmation, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
+        Under<DatagramAcceptance, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
         Ref<LocalHandshakeConnectionId>,
 ] }
 
@@ -278,13 +279,15 @@ where
                     state.0 = MigrationState::Idle;
                     return Poll::Ready(None);
                 }
-                if **confirmed != HandshakeConfirmation::Confirmed {
+                if *confirmed != HandshakeConfirmation::Confirmed {
                     state.0 = MigrationState::Waiting(cx.waker().clone());
                     return Poll::Pending;
                 }
                 state.0 = MigrationState::Idle;
                 let offered = peer
-                    .known()
+                    .iter()
+                    .next()
+                    .and_then(|(_, parameters)| parameters.known())
                     .and_then(|slots| *Lookup::<_, PreferredAddressSlot<P>>::get(slots))
                     .map(|preferred| preferred.addresses);
                 // An abandoned path has no send side, and does not migrate.

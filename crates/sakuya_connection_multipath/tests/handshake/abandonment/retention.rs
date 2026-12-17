@@ -18,9 +18,10 @@ fn the_retention_lasts_three_probe_timeouts() {
     assert!(prepared(&mut pair));
     let pto = pair
         .client
-        .operate(&KeyAddress::<Root, _>::here(), |view| {
-            ViewField::<IdleTimeout<Duration>>::field(&view).probe_timeout()
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<ClientChoices, Parts>::at(),
+            |view| ViewField::<IdleTimeout<Duration>>::field(&view).probe_timeout(),
+        )
         .unwrap()
         .unwrap();
     payload.clear();

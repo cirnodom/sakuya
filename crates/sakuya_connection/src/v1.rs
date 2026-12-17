@@ -1,27 +1,21 @@
 //! QUIC version 1 in a connection: the part, what it chooses, and its
 //! components.
 //!
-//! [`Part`] is version 1 as one part of a composition. Its shares put the
-//! keys of each encryption level, the counts of the AEAD's usage
-//! ([`aead_usage`]), the CRYPTO data received and sent at each level
-//! ([`crypto`]) with the intents of what is to be sent, what only the
-//! connection's side has ([`handshake_done`]) and the NEW_TOKEN frames a
-//! server sends ([`new_token`]), the transport parameters,
-//! the idle timeout and what the connection was made with for its first
-//! logical link and from its first flight
-//! ([`first_flight`]) in the connection node, with the
-//! recovery factory, the record of why the connection closed
-//! ([`close`]) and the application's request to close
-//! ([`close_request`]), which the connection handle writes into the record
-//! and which begins the closing in the next poll, and the state the application's connection handle
-//! reads, which follows the record, the handshake and the established
-//! layer ([`application_handles`]); the connection's one call, the advancing call, runs the
-//! handshake and keeps its exporter ([`advancing`]); the clone of the
-//! link, the facts about it and the anti-amplification limit in the entry of
+//! [`Part`] is version 1 as one part of a composition. The connection
+//! keeps its keys, AEAD usage ([`aead_usage`]), side-specific state
+//! ([`handshake_done`], [`new_token`]) and close reason ([`close`]).
+//! The connection handle records an application close immediately.
+//! Its request ([`close_request`]) starts closing on the next poll.
+//! Handle state follows the close reason, handshake and established
+//! layer ([`application_handles`]).
+//!
+//! The first flight ([`first_flight`]) is split before construction.
+//! The advancing call runs the handshake on the open node ([`advancing`]),
+//! which also receives the CRYPTO input ([`crypto`]). The clone of the
+//! link, its facts and anti-amplification limit live in the entry of
 //! each logical link, whose call follows the link's datagram size limit
-//! ([`link_ceiling`]); the role in each link path; and in each link path's
-//! recovery layer, what the factory makes for it with the state beside them
-//! and its ECN state ([`ecn`]),
+//! ([`link_ceiling`]). Each link path has a role and a recovery layer
+//! with its recovery algorithms, ECN state ([`ecn`]),
 //! its loss detection state for each packet number space and its probe
 //! timeout; the established layer holds the streams ([`streams`]). Each
 //! logical path keeps, for each packet number space, its
@@ -129,7 +123,8 @@ use self::state_args::StateConnectionArgs;
 use self::state_choices::{StateChoices, StateHostChoices, StateMakerChoices, StateSide};
 
 pub use connection_start::{
-    BaseConnectionStart, ConnectionStart, DriverConnectionArgs, HasBaseStart,
+    BaseConnectionStart, ConnectionStart, DriverConnectionArgs, HasBaseStart, InitialPathStart,
+    OpenStart, RootStart,
 };
 use core::{num::NonZeroUsize, time::Duration};
 use sakuya_packet_protection_v1::backend::CryptoBackend;
@@ -334,8 +329,7 @@ pub trait Side: CommonSide + StateSide {
     /// The start state of this side's handshake engine.
     type Tls;
 
-    /// The kind of this side's advancing call, the one call of the
-    /// connection node, which runs the handshake
+    /// The kind of advancing call that runs the handshake on the open node
     /// ([`advancing`]).
     type Advancing;
 

@@ -148,7 +148,7 @@ fn wake_senders(client: &mut Client, link: &TestLinkId) {
         .operate(&link, |view| {
             let planner =
                 ViewField::<DriverLinkPathPlannerOf<ClientChoices, Parts>>::into_field(view);
-            WakeLinkPlanners::<ClientChoices, Parts, PathControlPending, HandshakeConfirmation>::wake(
+            WakeLinkPlanners::<ClientChoices, Parts, PathControlPending, DatagramAcceptance>::wake(
                 core::iter::once(planner),
             );
         })

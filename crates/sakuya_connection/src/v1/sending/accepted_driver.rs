@@ -43,7 +43,8 @@ where
     pub first: &'a mut DatagramAcceptance,
     pub numbers: &'a mut PacketNumbers,
     pub validation: &'a mut PathValidationOf<T>,
-    pub idle: &'a mut IdleTimeout<InstantOf<T>>,
+    /// Present while the connection is open. A receipt can outlive the idle timer.
+    pub idle: Option<&'a mut IdleTimeout<InstantOf<T>>>,
     pub clock: &'a LentClock<T::Clock>,
     pub events: &'a mut ConnectionEventSink<EventsOf<T, P>>,
 }
@@ -84,7 +85,7 @@ where
     let (accepted_datagrams, sent_packets) =
         batch.take_accepted_with_events(acceptance.count.get());
     let accepted = accept_records(
-        &mut fields.journals.0,
+        &mut fields.journals.spaces,
         detections,
         ecn,
         accepted_datagrams,
@@ -96,7 +97,10 @@ where
     fields
         .validation
         .accepted(acceptance.at, |at, by| fields.clock.checked_add(at, by));
-    let idle_rearm = accepted.ack_eliciting && fields.idle.ack_eliciting_sent(acceptance.at);
+    let idle_rearm = accepted.ack_eliciting
+        && fields
+            .idle
+            .is_some_and(|idle| idle.ack_eliciting_sent(acceptance.at));
     if <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED {
         for packet in &sent_packets {
             if let Some(events) = fields.events.active() {

@@ -3,7 +3,7 @@
 use core::time::Duration;
 
 use nitori_driver::need::{
-    BranchSource, Clock, Fire, LentClock, Members, Mut, Pos, Ref, Sequential, Under,
+    BranchSource, Cap, Clock, Fire, LentClock, Members, Mut, Pos, Ref, Sequential, Under,
 };
 use nitori_hetero::{List, list_pat};
 use sakuya_recovery_v1::{
@@ -22,8 +22,9 @@ use crate::{
         Choices, EventsOf,
         aead_usage::{AeadLimitReachedError, AeadUsage},
         close::roles_driver::close_rtt_estimate,
+        close_request::DatagramAcceptance,
         common_choices::CommonSide,
-        confirmation::HandshakeConfirmation,
+        confirmation::{HandshakeConfirmation, HandshakePhase},
         events::{ConnectionEventSink, ConnectionEvents, EventInitiator, KeyChange},
         key_phase::KeyPhaseNumbers,
         key_update::prepare_send_generation_for,
@@ -85,7 +86,7 @@ where
             thresholds,
             peer,
         } = self;
-        let next = journals.0.application_data.next_packet_number();
+        let next = journals.spaces.application_data.next_packet_number();
         let changed = prepare_send_generation_for::<_, _, _, PathKey<P>, _, _>(
             keys,
             usage,
@@ -119,10 +120,10 @@ type PrepareSendingKey<T, P> = List![
         Mut<AeadUsage>,
         Mut<KeyPhaseNumbers>,
         Ref<PathSendJournalsOf<T, P>>,
-        Ref<HandshakeConfirmation>,
+        Cap<HandshakePhase>,
         Ref<RecoveryThresholds>,
         Ref<RecoveryPeerLimits>,
-        Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
+        Under<DatagramAcceptance, Ref<RecoveryRtt<RttOf<T, P>>>>,
         Clock<<T as ConnectionChoices>::Clock>,
     ],
     Fire<OneRttGenerationChanged>,
@@ -149,7 +150,7 @@ where
                 usage,
                 phases,
                 journals,
-                confirmed,
+                confirmed: &confirmed,
                 thresholds,
                 peer,
             }

@@ -19,8 +19,8 @@ use crate::{
     share::LogicalPathKeys,
     v1::{
         Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
+        close_request::DatagramAcceptance,
         component_events::{PeerTransportParametersKnown, SendIntentsChanged},
-        confirmation::HandshakeConfirmation,
         parameters::PeerTransportParameters,
         send::SendTypes,
         send_planning::{
@@ -69,22 +69,30 @@ where
 {
     type Needs = SequentialNeeds<
         List![
+            Under<DatagramAcceptance, Ref<PeerTransportParameters<TransportParameterSlots<P>>>>,
             List![
-                Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
-                Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
-                Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+                Under<DatagramAcceptance, Mut<DriverStreamSetOf<T, P>>>,
+                Under<DatagramAcceptance, Mut<SendStrategyPublisher<PublisherOf<T, P>>>>,
             ],
             Fire<SendIntentsChanged>,
         ],
     >;
 
     fn run<I: Pos>(needs: View<'_, Self::Needs, I>, _: ()) {
-        let (changed, notify) = needs.next(|list_pat![parameters, mut layers, publisher]| {
-            let Some(slots) = parameters.known() else {
-                return false;
-            };
+        let (limits, next) = needs.next(|parameters| {
+            let (_, parameters) = parameters.iter().next()?;
+            let slots = parameters.known()?;
             let granted = slots.flow_control_parameters();
             let support = read_peer_reset_support::<Q, _, _>(slots);
+            Some((granted, support))
+        });
+        let Some((granted, support)) = limits else {
+            return;
+        };
+        let (changed, notify) = next.next(|list_pat![mut layers, mut publishers]| {
+            let Some((_, publisher)) = publishers.iter_mut().next() else {
+                return false;
+            };
             if let Some((_, set)) = layers.iter_mut().next() {
                 set.streams_mut()
                     .peer_transport_parameters_known::<P::Intent, _>(

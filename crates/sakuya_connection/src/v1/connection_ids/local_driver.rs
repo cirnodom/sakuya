@@ -4,7 +4,7 @@ use crate::kind::PathEntryKey;
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    need::{Defer, EachChild, Fire, Mut, Pos, Ref, SequentialNeeds, View},
+    need::{Cap, Defer, EachChild, Fire, Members, Mut, Pos, Ref, SequentialNeeds, Under, View},
     nitori_hetero::{List, list_pat},
     react::{NodeStarted, Reaction, ReactionPoint},
 };
@@ -26,11 +26,12 @@ use crate::{
     start::PartStarts,
     v1::{
         Choices, MakerChoices,
+        close_request::DatagramAcceptance,
         component_events::{
             HandshakeConfirmed, LocalConnectionIdsChanged, PeerTransportParametersKnown,
             ZeroRttRejected,
         },
-        confirmation::HandshakeConfirmation,
+        confirmation::{HandshakeConfirmation, HandshakePhase},
         input::LogicalPathInput,
         parameters::PeerTransportParameters,
         state_choices::StateMakerChoices,
@@ -51,9 +52,11 @@ type Update<T, P> = SequentialNeeds<
     List![
         List![
             Mut<PathLocalConnectionIdsOf<T>>,
-            Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
-            Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
-            Ref<HandshakeConfirmation>,
+            Under<DatagramAcceptance, List![
+                Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
+                Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+            ]>,
+            Cap<HandshakePhase>,
             Defer<ConnectionIdDeadlinesChanged>,
         ],
         Fire<LocalConnectionIdsChanged>,
@@ -62,10 +65,18 @@ type Update<T, P> = SequentialNeeds<
 
 trait LocalIdInputPoint: for<'a> ReactionPoint<Payload<'a> = ()> {
     const REJECTED: bool = false;
+
+    fn confirmation(current: HandshakeConfirmation) -> HandshakeConfirmation {
+        current
+    }
 }
 
 impl LocalIdInputPoint for PeerTransportParametersKnown {}
-impl LocalIdInputPoint for HandshakeConfirmed {}
+impl LocalIdInputPoint for HandshakeConfirmed {
+    fn confirmation(_: HandshakeConfirmation) -> HandshakeConfirmation {
+        HandshakeConfirmation::Confirmed
+    }
+}
 impl LocalIdInputPoint for ZeroRttRejected {
     const REJECTED: bool = true;
 }
@@ -89,7 +100,7 @@ where
     E: LocalIdInputPoint,
 {
     type Needs = EachChild<
-        HandshakeConfirmation,
+        DatagramAcceptance,
         PathEntryKey<P>,
         EachChild<
             PathEntryKey<P>,
@@ -98,9 +109,11 @@ where
                 List![
                     List![
                         Mut<PathLocalConnectionIdsOf<T>>,
-                        Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
-                        Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
-                        Ref<HandshakeConfirmation>,
+                        Under<DatagramAcceptance, List![
+                            Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
+                            Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+                        ]>,
+                        Cap<HandshakePhase>,
                         Defer<ConnectionIdDeadlinesChanged>,
                     ],
                     Fire<LocalConnectionIdsChanged>,
@@ -111,9 +124,7 @@ where
 
     fn run<I: Pos>(mut paths: View<'_, Self::Needs, I>, _: ()) {
         paths.for_each_mut(|_, mut children| {
-            children.for_each_mut(|_, update| {
-                refresh::<T, P, <I::Inner as Pos>::Inner>(update, E::REJECTED)
-            })
+            children.for_each_mut(|_, update| refresh::<T, P, E, <I::Inner as Pos>::Inner>(update))
         });
     }
 }
@@ -146,9 +157,11 @@ where
                     >,
                 >,
                 Mut<PathLocalConnectionIdsOf<T>>,
-                Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
-                Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
-                Ref<HandshakeConfirmation>,
+                Under<DatagramAcceptance, List![
+                    Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
+                    Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+                ]>,
+                Cap<HandshakePhase>,
                 Defer<ConnectionIdDeadlinesChanged>,
             ],
             Fire<LocalConnectionIdsChanged>,
@@ -156,26 +169,28 @@ where
     >;
 
     fn run<I: Pos>(update: View<'_, Self::Needs, I>, _: ()) {
-        let (changed, local) = update.next(
-            |list_pat![input, ids, issuer, peer, confirmed, deadlines]| {
+        let (changed, local) =
+            update.next(|list_pat![input, ids, mut open, confirmed, deadlines]| {
                 if matches!(ids.delivery, Destination::AwaitingReceiver) {
                     let Some(receiver) = input.receiver() else {
                         return false;
                     };
                     ids.delivery = Destination::Additional(T::PathDelivery::for_receiver(receiver));
                 }
-                let changed = apply_inputs::<T, P>(ids, issuer, peer, *confirmed, false);
+                let Some((_, list_pat![issuer, peer])) = open.iter_mut().next() else {
+                    return false;
+                };
+                let changed = apply_inputs::<T, P>(ids, issuer, peer, confirmed, false);
                 deadlines.defer();
                 changed
-            },
-        );
+            });
         if changed {
             local.next(|mut firing| firing.fire(()));
         }
     }
 }
 
-fn refresh<T, P, I>(update: View<'_, Update<T, P>, I>, rejected: bool)
+fn refresh<T, P, E: LocalIdInputPoint, I>(update: View<'_, Update<T, P>, I>)
 where
     T: Choices,
     P: ParametersOf<TransportParameterSpace>
@@ -185,8 +200,12 @@ where
         Lookup<Option<ActiveConnectionIdLimit>, ActiveConnectionIdLimitSlot<P>> + 'static,
     I: Pos,
 {
-    let (changed, local) = update.next(|list_pat![ids, issuer, peer, confirmed, deadlines]| {
-        let changed = apply_inputs::<T, P>(ids, issuer, peer, *confirmed, rejected);
+    let (changed, local) = update.next(|list_pat![ids, mut open, confirmed, deadlines]| {
+        let Some((_, list_pat![issuer, peer])) = open.iter_mut().next() else {
+            return false;
+        };
+        let changed =
+            apply_inputs::<T, P>(ids, issuer, peer, E::confirmation(confirmed), E::REJECTED);
         deadlines.defer();
         changed
     });

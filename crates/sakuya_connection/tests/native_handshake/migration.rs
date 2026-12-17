@@ -341,9 +341,9 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
 
         // Only an Active planner can send CRYPTO. Leave fresh 1-RTT data for
         // the fallback's planner to send when it sees its role change.
-        let root = KeyAddress::<ServerRoot, ServerRoot>::here();
+        let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
         server
-            .operate(&root, |mut view| {
+            .operate(&open, |mut view| {
                 let sender = ViewField::<
                     v1::crypto::send::CryptoSender<v1::CryptoSendBufferOf<ServerChoices>>,
                 >::field_mut(&mut view);
@@ -363,7 +363,7 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
                 .any(|(link, _)| link == original)
         );
         server
-            .operate(&root, |view| {
+            .operate(&open, |view| {
                 let sender = ViewField::<
                     v1::crypto::send::CryptoSender<v1::CryptoSendBufferOf<ServerChoices>>,
                 >::field(&view);

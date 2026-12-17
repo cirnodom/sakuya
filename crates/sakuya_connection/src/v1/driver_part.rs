@@ -9,7 +9,7 @@ use crate::{
     kind,
     part::DriverPart,
     share::LogicalPathKeys,
-    start::{ConnectionStartOf, PartStarts},
+    start::{OpenStartOf, PartStarts},
 };
 
 use super::{
@@ -29,7 +29,7 @@ pub(super) mod view;
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout>
-    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for AntiAmplificationFactor
 where
     T: Choices,
@@ -39,7 +39,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
+        _: &mut OpenStartOf<T, P>,
         own: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
@@ -49,7 +49,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for AntiAmplificationFactor
 where
     T: Choices,
@@ -62,7 +62,7 @@ where
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout>
-    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::BeforeDraining<T, P>>
     for LinkPathSendingLimits
 where
     T: Choices,
@@ -72,7 +72,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
+        _: &mut (),
         own: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
@@ -84,7 +84,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::BeforeDraining<T, P>>
     for LinkPathSendingLimits
 where
     T: Choices,

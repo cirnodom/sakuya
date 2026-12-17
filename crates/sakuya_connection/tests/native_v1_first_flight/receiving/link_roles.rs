@@ -20,7 +20,9 @@ type Entry = LinkEntry<ServerChoices, Parts>;
 const PING: &[u8] = &[0x01];
 const PEER_CLOSE: &[u8] = &[0x01, 0x1c, 0, 0, 0];
 
-fn new_server(validation: AddressValidation) -> (Tree, Routing) {
+type FirstLink = sakuya_connection::kind::InitialLink<ServerChoices, Parts>;
+
+fn new_server(validation: AddressValidation) -> (Tree, Routing, FirstLink) {
     common::reset_links();
     events::reset();
     advance_to(ms(0));
@@ -28,24 +30,33 @@ fn new_server(validation: AddressValidation) -> (Tree, Routing) {
     let mut args = server_args(FirstFlight::Datagrams(Vec::new()), receiver, &routing);
     args.common.first_link.validation = validation;
     let (start, args) = args.into_driver_inputs();
-    let mut driver: Tree = Driver::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<ServerDriver, _, _>(
         TestClock,
         list![start],
         list![args, false, ()],
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::here();
+    let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
+    driver
+        .operate(&open, |view| {
+            ViewField::<HandshakeCancellation>::field(&view).cancel();
+        })
+        .unwrap()
+        .unwrap();
     driver
         .operate(&root, |view| {
-            ViewField::<HandshakeCancellation>::field(&view).cancel();
             view.requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                initial.path.request(SoleLogicalPath),
             ));
         })
         .unwrap()
         .unwrap();
-    (driver, routing)
+    (driver, routing, initial.link)
 }
 
 fn start(link: &TestLinkId, role: LinkPathRole<Duration>) -> LinkPathStart<TestLink, Duration> {
@@ -59,16 +70,24 @@ fn start(link: &TestLinkId, role: LinkPathRole<Duration>) -> LinkPathStart<TestL
     }
 }
 
-fn add_link(driver: &mut Tree, link: &TestLinkId, role: LinkPathRole<Duration>) {
+fn add_link(
+    driver: &mut Tree,
+    link: &TestLinkId,
+    role: LinkPathRole<Duration>,
+    initial: Option<FirstLink>,
+) {
     let root = KeyAddress::here();
     driver
         .operate(&root, |view| {
             view.requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::AddLinkPath {
-                    path: SoleLogicalPath,
-                    link: link.clone(),
-                    start: start(link, role),
+                match initial {
+                    Some(first) => first.request(SoleLogicalPath, link.clone(), start(link, role)),
+                    None => ConnectionRequest::AddLinkPath {
+                        path: SoleLogicalPath,
+                        link: link.clone(),
+                        start: start(link, role),
+                    },
                 },
             ));
         })
@@ -130,10 +149,10 @@ fn add_recovery(driver: &mut Tree, over: &TestLinkId) {
 
 #[test]
 fn a_later_link_path_is_a_candidate_over_an_entry_the_side_starts() {
-    let (mut server, _routing) = new_server(AddressValidation::Validated);
+    let (mut server, _routing, initial) = new_server(AddressValidation::Validated);
     let first = link();
     let later = link();
-    add_link(&mut server, &first, LinkPathRole::Active);
+    add_link(&mut server, &first, LinkPathRole::Active, Some(initial));
     add_recovery(&mut server, &first);
     assert_eq!(role(&mut server, &first), Some(LinkPathRole::Active));
     assert_eq!(
@@ -142,7 +161,7 @@ fn a_later_link_path_is_a_candidate_over_an_entry_the_side_starts() {
     );
     assert!(recovery(&mut server, &first));
     advance_to(ms(10));
-    add_link(&mut server, &later, LinkPathRole::Candidate);
+    add_link(&mut server, &later, LinkPathRole::Candidate, None);
     assert_eq!(role(&mut server, &later), Some(LinkPathRole::Candidate));
     assert_eq!(
         entry(&mut server, &later),
@@ -212,12 +231,12 @@ fn a_later_link_path_is_a_candidate_over_an_entry_the_side_starts() {
 
 #[test]
 fn a_link_path_ends_at_the_end_time_of_its_role() {
-    let (mut server, _routing) = new_server(AddressValidation::NotValidated);
+    let (mut server, _routing, initial) = new_server(AddressValidation::NotValidated);
     let links = [link(), link()];
     let end = ms(50);
     advance_to(ms(20));
-    for link in &links {
-        add_link(&mut server, link, LinkPathRole::Closing(end));
+    for (link, first) in links.iter().zip([Some(initial), None]) {
+        add_link(&mut server, link, LinkPathRole::Closing(end), first);
         assert_eq!(role(&mut server, link), Some(LinkPathRole::Closing(end)));
         assert_eq!(
             entry(&mut server, link),
@@ -248,12 +267,12 @@ fn a_link_path_ends_at_the_end_time_of_its_role() {
 
 #[test]
 fn the_keys_go_once_every_link_path_drains() {
-    let (mut server, routing) = new_server(AddressValidation::NotValidated);
+    let (mut server, routing, initial) = new_server(AddressValidation::NotValidated);
     let first = link();
     let later = link();
-    add_link(&mut server, &first, LinkPathRole::Active);
+    add_link(&mut server, &first, LinkPathRole::Active, Some(initial));
     add_recovery(&mut server, &first);
-    add_link(&mut server, &later, LinkPathRole::Candidate);
+    add_link(&mut server, &later, LinkPathRole::Candidate, None);
     let initial_live = |server: &mut Tree| {
         server
             .operate(&KeyAddress::here(), |view| {
@@ -282,11 +301,16 @@ fn the_keys_go_once_every_link_path_drains() {
 
 #[test]
 fn a_closing_link_path_reads_only_for_a_close() {
-    let (mut server, routing) = new_server(AddressValidation::NotValidated);
+    let (mut server, routing, initial) = new_server(AddressValidation::NotValidated);
     let over = link();
     let deadline = ms(34);
     advance_to(ms(4));
-    add_link(&mut server, &over, LinkPathRole::Closing(deadline));
+    add_link(
+        &mut server,
+        &over,
+        LinkPathRole::Closing(deadline),
+        Some(initial),
+    );
     let outer = Outer::new();
     let keys = PacketKeys::new();
     let mut deliver = |at, wire| {
@@ -303,26 +327,31 @@ fn a_closing_link_path_reads_only_for_a_close() {
     assert_drop(EncryptionLevel::Handshake, "NoReceiveKeys");
     assert_drop(EncryptionLevel::OneRtt, "NoReceiveKeys");
     let observed = |server: &mut Tree| {
-        server
-            .operate(&KeyAddress::here(), |mut view| {
-                let idle = ViewField::<IdleTimeout<Duration>>::field(&view)
-                    .deadline(Duration::checked_add);
-                let reason =
-                    ViewField::<CloseReasonRecord<CloseCauseOf<ServerChoices, Parts>>>::field(
-                        &view,
-                    )
-                    .is_written();
-                let mut bytes = Vec::new();
-                ViewField::<CryptoReceiver<CryptoReceiveBufferOf<ServerChoices>>>::field_mut(
-                    &mut view,
-                )
-                .read_into(&mut bytes);
-                (idle, reason, bytes)
+        let reason = server
+            .operate(&KeyAddress::here(), |view| {
+                ViewField::<CloseReasonRecord<CloseCauseOf<ServerChoices, Parts>>>::field(&view)
+                    .is_written()
             })
             .unwrap()
-            .unwrap()
+            .unwrap();
+        let open = server
+            .operate(
+                &sakuya_connection::kind::Open::<ServerChoices, Parts>::at(),
+                |mut view| {
+                    let mut bytes = Vec::new();
+                    ViewField::<CryptoReceiver<CryptoReceiveBufferOf<ServerChoices>>>::field_mut(
+                        &mut view,
+                    )
+                    .read_into(&mut bytes);
+                    let deadline = ViewField::<IdleTimeout<Duration>>::field(&view)
+                        .deadline(Duration::checked_add);
+                    (deadline, bytes)
+                },
+            )
+            .unwrap();
+        (reason, open)
     };
-    assert_eq!(observed(&mut server), (None, false, Vec::new()));
+    assert_eq!(observed(&mut server), (false, Some((None, Vec::new()))));
     let path = Path::at(SoleLogicalPath);
     assert_eq!(
         server.operate(&path, |view| ViewField::<PathInput<ServerChoices>>::field(
@@ -346,11 +375,15 @@ fn a_closing_link_path_reads_only_for_a_close() {
         assert!(outer.poll(&mut server).is_pending());
     };
     deliver(10, client_one_rtt(1, PING));
-    deliver(11, padded_initial(1, PEER_CLOSE, &keys.client_initial));
+    check_idle_at_close(None, || {
+        check_crypto_at_close(b"", || {
+            deliver(11, padded_initial(1, PEER_CLOSE, &keys.client_initial))
+        });
+    });
     assert_eq!(
         role(&mut server, &over),
         Some(LinkPathRole::Draining(deadline))
     );
-    assert_eq!(observed(&mut server), (None, true, Vec::new()));
+    assert_eq!(observed(&mut server), (true, None));
     assert!(common::take_sent().is_empty());
 }

@@ -36,7 +36,7 @@ pub type DisableActiveMigrationIndex =
     ParameterLocalIndexOf<Part, TransportParameterSpace, DisableActiveMigration>;
 /// Selects the default client handshake for a v1-only protocol list.
 pub trait HandshakeCall<T> {
-    /// The root's handshake call.
+    /// The open node's handshake call.
     type Call;
 }
 

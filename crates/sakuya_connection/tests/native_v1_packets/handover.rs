@@ -35,9 +35,13 @@ fn one_rtt_keys(sender: Role) -> (TrafficSecret, DirectionKeys<AwsLcBackend>) {
 }
 
 fn install_one_rtt(server: &mut Server) {
+    let sending = KeyAddress::<Root, Root>::child::<
+        sakuya_connection::kind::BeforeDraining<ServerChoices, Parts>,
+        _,
+    >(());
     server
         .driver
-        .operate(&KeyAddress::<Root, Root>::here(), |mut view| {
+        .operate(&sending, |mut view| {
             let keys = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field_mut(&mut view);
             let _ = keys.install(
                 AwsLcBackend,
@@ -51,7 +55,6 @@ fn install_one_rtt(server: &mut Server) {
                 );
             let _ = strategy
                 .strategy_mut()
-                .unwrap()
                 .send_keys_available(EncryptionLevel::OneRtt);
         })
         .unwrap()
@@ -116,9 +119,13 @@ fn probe_server(batch_limit: usize, validated: bool) -> Server {
 
 fn probe_server_with_first_payload(batch_limit: usize, validated: bool, payload: &[u8]) -> Server {
     let mut server = Server::new(CRYPTO, initial(0, payload), ms(6));
+    let sending = KeyAddress::<Root, Root>::child::<
+        sakuya_connection::kind::BeforeDraining<ServerChoices, Parts>,
+        _,
+    >(());
     server
         .driver
-        .operate(&KeyAddress::<Root, Root>::here(), |mut view| {
+        .operate(&sending, |mut view| {
             let limits = ViewField::<LinkPathSendingLimits>::field_mut(&mut view);
             limits.max_datagrams_per_send = batch_limit.try_into().unwrap();
         })
@@ -146,13 +153,16 @@ fn probe_server_with_first_payload(batch_limit: usize, validated: bool, payload:
     // This gives PTO the same probe-only condition as an outstanding PING.
     server
         .driver
-        .operate(&KeyAddress::<Root, Root>::here(), |mut view| {
-            let sender =
-                ViewField::<CryptoSender<v1::CryptoSendBufferOf<ServerChoices>>>::field_mut(
-                    &mut view,
-                );
-            sender.acknowledged(CryptoLevel::Initial, VarInt::ZERO, CRYPTO.len());
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<ServerChoices, Parts>::at(),
+            |mut view| {
+                let sender =
+                    ViewField::<CryptoSender<v1::CryptoSendBufferOf<ServerChoices>>>::field_mut(
+                        &mut view,
+                    );
+                sender.acknowledged(CryptoLevel::Initial, VarInt::ZERO, CRYPTO.len());
+            },
+        )
         .unwrap()
         .unwrap();
     assert_eq!(server.recovery(), (MIN_DATAGRAM_SIZE, Some(ms(1005)), 0));
@@ -506,13 +516,16 @@ fn a_probe_goes_past_a_full_congestion_window_on_a_permit() {
     assert_eq!(server.recovery().0, 10 * MIN_DATAGRAM_SIZE);
     server
         .driver
-        .operate(&KeyAddress::<Root, Root>::here(), |mut view| {
-            let sender =
-                ViewField::<CryptoSender<v1::CryptoSendBufferOf<ServerChoices>>>::field_mut(
-                    &mut view,
-                );
-            sender.acknowledged(CryptoLevel::Initial, VarInt::ZERO, TEN_PACKETS.len());
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<ServerChoices, Parts>::at(),
+            |mut view| {
+                let sender =
+                    ViewField::<CryptoSender<v1::CryptoSendBufferOf<ServerChoices>>>::field_mut(
+                        &mut view,
+                    );
+                sender.acknowledged(CryptoLevel::Initial, VarInt::ZERO, TEN_PACKETS.len());
+            },
+        )
         .unwrap()
         .unwrap();
 
@@ -579,6 +592,31 @@ fn a_probe_timeout_sends_a_ping_padded_to_1200_bytes_as_the_credit_allows() {
 
 #[test]
 fn a_link_path_that_ends_while_the_link_holds_its_batch_hands_back_its_packets() {
+    let (mut server, spare) = end_link_with_held_batch(false);
+    // An active replacement can collect both returned ACKs with no new
+    // inbound packet. Its destination ID was offered before the old path ended.
+    assert_returned_acks(&mut server, &spare);
+}
+
+#[test]
+fn a_link_ending_without_a_crypto_sender_returns_acks_and_id_retirements() {
+    use sakuya_connection::v1::driver_declarations::PathAckObligationsOf;
+    use sakuya_recovery_v1::ack_obligation::{AckDue, AckObligation};
+
+    let (mut server, _) = end_link_with_held_batch(true);
+    server
+        .driver
+        .operate(&Path::at(SoleLogicalPath), |view| {
+            let acks = ViewField::<PathAckObligationsOf<ServerChoices>>::into_field(view);
+            for space in [Initial, ApplicationData] {
+                assert_eq!(acks.spaces_mut().get(space).unwrap().due(), AckDue::Now);
+            }
+        })
+        .unwrap()
+        .unwrap();
+}
+
+fn end_link_with_held_batch(end_open: bool) -> (Server, [u8; 8]) {
     use nitori_driver::request::NodeRequest;
     use sakuya_connection::{
         connection_id::DestinationConnectionIdStrategy, kind::LogicalPathRequest,
@@ -619,6 +657,21 @@ fn a_link_path_that_ends_while_the_link_holds_its_batch_hands_back_its_packets()
             .unwrap()
     };
     assert!(retirements(&mut server).is_empty());
+    if end_open {
+        let root = KeyAddress::<Root, Root>::here();
+        server
+            .driver
+            .operate(&root, |view| {
+                view.requests.push(NodeRequest::new(
+                    root.clone(),
+                    sakuya_connection::kind::ConnectionRequest::EndOpen,
+                ));
+            })
+            .unwrap()
+            .unwrap();
+        let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
+        assert_eq!(server.driver.operate(&open, |_| ()), Ok(None));
+    }
     server
         .driver
         .operate(&path, |view| {
@@ -660,9 +713,7 @@ fn a_link_path_that_ends_while_the_link_holds_its_batch_hands_back_its_packets()
         .unwrap()
         .unwrap();
 
-    // An active replacement can collect both returned ACKs with no new
-    // inbound packet. Its destination ID was offered before the old path ended.
-    assert_returned_acks(&mut server, &spare);
+    (server, spare)
 }
 
 fn assert_returned_acks(server: &mut Server, destination: &[u8; 8]) {

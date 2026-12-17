@@ -69,7 +69,7 @@ where
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
     ) -> Self {
-        Self::take_start(&mut P::base_start_mut(start).side)
+        Self::take_start(&mut P::root_start_mut(start).side)
     }
 }
 

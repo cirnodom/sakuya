@@ -25,8 +25,8 @@ use sakuya_connection::{
     start::PartStarts,
     v1::{
         Choices, Part,
+        close_request::DatagramAcceptance,
         component_events::{DestinationConnectionIdsChanged, LocalConnectionIdsChanged},
-        confirmation::HandshakeConfirmation,
         connection_ids::{
             ConnectionIdFactoryStateOf, LocalConnectionIdIssuer, PathDestinationConnectionIdsOf,
             PathLocalConnectionIdsOf,
@@ -69,19 +69,20 @@ where
 {
     type Needs = SequentialNeeds<
         List![
-            Ref<PathTableOf<T>>,
-            EachChild<HandshakeConfirmation, PathEntryKey<P>, List![
+            Under<DatagramAcceptance, Ref<PathTableOf<T>>>,
+            EachChild<DatagramAcceptance, PathEntryKey<P>, List![
                 Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>,
                 Defer<ConnectionIdDeadlinesChanged>,
                 Defer<DestinationConnectionIdsChanged>,
             ]>,
             List![
-                Mut<ConnectionIdFactoryStateOf<T, P>>,
-                Mut<LogicalPathAdmissions<P>>,
-                Ref<LocalTransportParameters<Part>>,
+                Under<DatagramAcceptance, List![
+                    Mut<ConnectionIdFactoryStateOf<T, P>>, Mut<LogicalPathAdmissions<P>>,
+                    Ref<LocalTransportParameters<Part>>,
+                ]>,
                 Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
             ],
-            List![Mut<PathTableOf<T>>, Mut<PathHandleStates>],
+            List![Under<DatagramAcceptance, Mut<PathTableOf<T>>>, Mut<PathHandleStates>],
         ],
     >;
     type Object<'a, I: Pos> = PathNewConnectionIdLoan<'a, T, P, I>;
@@ -107,9 +108,13 @@ where
     /// has to wait for the current loan to end.
     pub fn receive(self, frame: &PathNewConnectionIdFrame) -> Result<bool, ConnectionError> {
         let path = frame.path_id().get();
-        let (issued, next) = self
-            .steps
-            .next(|table| checked_disclosure(table.negotiated(frame.type_value())?, frame));
+        let (issued, next) = self.steps.next(|tables| {
+            let (_, table) = tables
+                .iter()
+                .next()
+                .ok_or_else(|| PathTableOf::<T>::not_negotiated(frame.type_value()))?;
+            checked_disclosure(table.negotiated(frame.type_value())?, frame)
+        });
         let Some(issued) = issued? else {
             return Ok(false);
         };
@@ -118,18 +123,26 @@ where
         let (changed, next) = match installed.context(PathNewConnectionIdSnafu { path })? {
             Some(changed) => (changed, next.skip()),
             None => {
-                let (result, next) =
-                    next.next(|list_pat![factory, admissions, parameters, requests]| {
-                        PendingPeerIds::<T, P> {
-                            factory,
-                            admissions,
-                        }
-                        .receive(path, issued, parameters, &requests)
-                    });
+                let (result, next) = next.next(|list_pat![mut open, requests]| {
+                    // The first branch just borrowed the open node's path table.
+                    let (_, list_pat![factory, admissions, parameters]) = open
+                        .iter_mut()
+                        .next()
+                        .expect("path disclosure on an open connection");
+                    PendingPeerIds::<T, P> {
+                        factory,
+                        admissions,
+                    }
+                    .receive(path, issued, parameters, &requests)
+                });
                 (result.context(PathNewConnectionIdSnafu { path })?, next)
             }
         };
-        next.next(|list_pat![table, states]| {
+        next.next(|list_pat![mut tables, states]| {
+            let (_, table) = tables
+                .iter_mut()
+                .next()
+                .ok_or_else(|| PathTableOf::<T>::not_negotiated(frame.type_value()))?;
             // An open the missing ID held back can go on.
             if table
                 .negotiated_mut(frame.type_value())?
@@ -154,22 +167,22 @@ where
 {
     type Needs = SequentialNeeds<
         List![
-            Ref<PathTableOf<T>>,
-            EachChild<HandshakeConfirmation, PathEntryKey<P>, List![
+            Under<DatagramAcceptance, Ref<PathTableOf<T>>>,
+            EachChild<DatagramAcceptance, PathEntryKey<P>, List![
                 Ref<PathEntryKey<P>>,
                 Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
             ]>,
             List![
                 Ref<RecoveryThresholds>,
                 Ref<RecoveryPeerLimits>,
-                Ref<IdleTimeout<InstantOf<T>>>,
-                Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
+                Under<DatagramAcceptance, Ref<IdleTimeout<InstantOf<T>>>>,
+                Under<DatagramAcceptance, Ref<RecoveryRtt<RttOf<T, P>>>>,
             ],
-            EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<
+            EachChild<DatagramAcceptance, PathEntryKey<P>, EachChild<
                 PathEntryKey<P>, PathLocalConnectionIdsOf<T>, SequentialNeeds<List![
                     List![
                         Mut<PathLocalConnectionIdsOf<T>>,
-                        Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
+                        Under<DatagramAcceptance, Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>>,
                         Defer<ConnectionIdDeadlinesChanged>,
                     ],
                     Fire<LocalConnectionIdsChanged>,
@@ -224,9 +237,13 @@ where
         packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
     ) -> Result<bool, ConnectionError> {
         let path = frame.path_id().get();
-        let (sequence, next) = self
-            .steps
-            .next(|table| checked_retirement(table.negotiated(frame.type_value())?, frame));
+        let (sequence, next) = self.steps.next(|tables| {
+            let (_, table) = tables
+                .iter()
+                .next()
+                .ok_or_else(|| PathTableOf::<T>::not_negotiated(frame.type_value()))?;
+            checked_retirement(table.negotiated(frame.type_value())?, frame)
+        });
         let Some(sequence) = sequence? else {
             return Ok(false);
         };
@@ -235,16 +252,20 @@ where
             return Ok(false);
         }
         let sequence = sequence.get();
-        let (pto, next) = next.next(|list_pat![thresholds, peer, idle, rtts]| {
-            retirement_pto(
+        let (pto, next) = next.next(|list_pat![thresholds, peer, timeouts, rtts]| {
+            let (_, idle) = timeouts.iter().next()?;
+            Some(retirement_pto(
                 thresholds,
                 peer,
                 idle,
                 rtts.iter().map(|(_, rtt)| {
                     sakuya_connection::v1::close::roles_driver::close_rtt_estimate(rtt)
                 }),
-            )
+            ))
         });
+        let Some(pto) = pto else {
+            return Ok(false);
+        };
         next.next(|entries| {
             retire_at_entry::<T, P, _>(entries, &path, sequence, packet, pto)?
                 .ok_or(RetiredByPeerViolationError::NotIssued { sequence })
@@ -260,7 +281,11 @@ where
         LocalConnectionIdStrategyOf<T>:
             MultipathLocalConnectionIdStrategy<LocalConnectionIdRegistrationOf<T>>,
     {
-        let (eligible, next) = self.steps.next(|table| {
+        let (eligible, next) = self.steps.next(|tables| {
+            let (_, table) = tables
+                .iter()
+                .next()
+                .ok_or_else(|| PathTableOf::<T>::not_negotiated(frame.type_value()))?;
             table
                 .negotiated(frame.type_value())?
                 .check_blocked_target(frame)
@@ -306,8 +331,8 @@ where
 {
     type Needs = SequentialNeeds<
         List![
-            Ref<PathTableOf<T>>,
-            EachChild<HandshakeConfirmation, PathEntryKey<P>,
+            Under<DatagramAcceptance, Ref<PathTableOf<T>>>,
+            EachChild<DatagramAcceptance, PathEntryKey<P>,
                 EachChild<PathEntryKey<P>, PacketNumbers, Cap<A>>
             >,
         ],
@@ -340,9 +365,13 @@ where
         frame: &PathAckFrame,
         packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
     ) -> Result<(), ConnectionError> {
-        let (abandoned, next) = self
-            .steps
-            .next(|table| checked_ack(table.negotiated(frame.type_value())?, frame));
+        let (abandoned, next) = self.steps.next(|tables| {
+            let (_, table) = tables
+                .iter()
+                .next()
+                .ok_or_else(|| PathTableOf::<T>::not_negotiated(frame.type_value()))?;
+            checked_ack(table.negotiated(frame.type_value())?, frame)
+        });
         let Some(abandoned) = abandoned? else {
             return Ok(());
         };

@@ -33,10 +33,7 @@ use std::{cell::RefCell, num::NonZeroUsize, rc::Rc, sync::Arc, task::Poll};
 use bytes::Bytes;
 use kasen_handshake::{clock::ManualClock, message::MessageLimits};
 use nitori_crypto_aws_lc::AwsLcBackend;
-use nitori_driver::{
-    driver::{Driver, ViewField},
-    structure::KeyAddress,
-};
+use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use sakuya_connection::{
     clock::ConnectionChoices,
@@ -128,14 +125,15 @@ fn the_driver_builds_reliable_reset_from_its_part_arguments() {
             &routing,
         )
         .into_driver_inputs();
-        let mut driver = Driver::<ServerDriver>::new(
+        let mut driver = sakuya_connection::kind::driver_with_phases::<ServerDriver, _, _>(
             TestClock,
             list![start, ()],
             list![v1, extension_args(parameter.is_some()), ()],
             ConnectionPriority::Normal,
         );
+        let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
         driver
-            .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
+            .operate(&open, |view| {
                 let local =
                     ViewField::<LocalTransportParameters<reset_stream_at::Part>>::into_field(view);
                 assert_eq!(local.configured(), Some(&list![parameter]));

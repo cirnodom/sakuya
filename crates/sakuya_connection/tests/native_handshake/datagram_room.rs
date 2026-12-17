@@ -17,7 +17,7 @@ type Needs<T> = DatagramRoomNeeds<T, Parts, List![]>;
 fn the_active_link_path_gives_a_datagrams_frames_its_room() {
     with_native_handshake_drivers(|client, _, _, _, server, _, _, _| {
         let client_room = client.lend::<_, Needs<ClientChoices>, _>(
-            &KeyAddress::<ClientRoot, ClientRoot>::child::<Established<ClientChoices, Parts>, _>(()),
+            &Established::<ClientChoices, Parts>::at(),
             |view| {
                 <ClientDriver as LendDatagramRoom<ClientChoices, Parts, List![]>>::answer_datagram_room(
                     view,
@@ -27,7 +27,7 @@ fn the_active_link_path_gives_a_datagrams_frames_its_room() {
             },
         );
         let server_room = server.lend::<_, Needs<ServerChoices>, _>(
-            &KeyAddress::<ServerRoot, ServerRoot>::child::<Established<ServerChoices, Parts>, _>(()),
+            &Established::<ServerChoices, Parts>::at(),
             |view| {
                 <ServerDriver as LendDatagramRoom<ServerChoices, Parts, List![]>>::answer_datagram_room(
                     view,

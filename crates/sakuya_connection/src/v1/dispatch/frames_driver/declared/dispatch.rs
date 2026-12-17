@@ -8,10 +8,12 @@ use core::marker::PhantomData;
 use nitori_driver::{
     capability::{Capability, Contribute, DispatchRun},
     need::{
-        At, Cap, Defer, EachChild, Fire, Members, Mut, Pos, Ref, Scope, SequentialNeeds, Under,
-        View,
+        At, Cap, Defer, EachChild, Fire, Members, Mut, Pos, Ref, Requests, Scope, SequentialNeeds,
+        Under, View,
     },
     nitori_hetero::{List, list_pat},
+    request::NodeRequest,
+    structure::KeyAddress,
 };
 use nitori_hetero::sum::Alternative;
 use sakuya_packet_protection_v1::version::VersionProtection;
@@ -33,7 +35,7 @@ use crate::{
     },
     dispatch::FrameReceivers,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
-    kind::{PathEntryKey, entry_key},
+    kind::{self, ConnectionRequest, PathEntryKey, entry_key},
     part::BasePartIndex,
     share::{InitialLogicalPathKey, LogicalPathKeys, PathKey},
     start::PartStarts,
@@ -41,11 +43,12 @@ use crate::{
         Choices, CloseCauseOf, EventsOf, SendParametersOf, Side, StreamSetFamilyOf,
         ack::AckError,
         close::roles_driver::CloseFromAnyNode,
+        close_request::DatagramAcceptance,
         component_events::{
             DestinationConnectionIdsChanged, HandshakeConfirmed, LocalConnectionIdsChanged,
             SendIntentsChanged,
         },
-        confirmation::{HandshakeConfirmation, confirm_handshake},
+        confirmation::HandshakeNotice,
         connection_ids::{
             LocalConnectionIdIssuer, PathDestinationConnectionIdsOf,
             receive_driver::{receive_at_entry, retire_at_entry, retirement_pto},
@@ -178,12 +181,13 @@ receive_frame_branches! {
         RecoveryFactoryOf<T, P>:
             for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
     ];
-    acknowledgement => [EachChild<HandshakeConfirmation, PathEntryKey<P>,
+    acknowledgement => [EachChild<DatagramAcceptance, PathEntryKey<P>,
         EachChild<PathEntryKey<P>, PacketNumbers, Cap<Ack>>
     >];
     crypto_receiver => [Cap<ReceiveCryptoFrame<T, P>>];
-    confirmation => [Mut<HandshakeConfirmation>];
-    confirmation_changed => [At<HandshakeConfirmation, Fire<HandshakeConfirmed>>];
+    confirmation => [Under<DatagramAcceptance, Mut<HandshakeNotice>>];
+    confirmation_changed => [At<DatagramAcceptance, Fire<HandshakeConfirmed>>];
+    end_handshake => [Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>];
     connection_events => [Mut<ConnectionEventSink<EventsOf<T, P>>>];
     closing => [Cap<CloseFromAnyNode<T, P>>];
     side_state => [Mut<Own>];
@@ -191,21 +195,21 @@ receive_frame_branches! {
     retirement_timing => [List![
         Ref<RecoveryThresholds>,
         Ref<RecoveryPeerLimits>,
-        Ref<IdleTimeout<InstantOf<T>>>,
-        Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
+        Under<DatagramAcceptance, Ref<IdleTimeout<InstantOf<T>>>>,
+        Under<DatagramAcceptance, Ref<RecoveryRtt<RttOf<T, P>>>>,
     ]];
-    destinations => [EachChild<HandshakeConfirmation, PathEntryKey<P>, List![
+    destinations => [EachChild<DatagramAcceptance, PathEntryKey<P>, List![
         Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>,
         Defer<ConnectionIdDeadlinesChanged>,
         Defer<DestinationConnectionIdsChanged>,
     ]>];
-    issuers => [EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<
+    issuers => [EachChild<DatagramAcceptance, PathEntryKey<P>, EachChild<
         PathEntryKey<P>,
         PathLocalConnectionIdsOf<T>,
         SequentialNeeds<List![
             List![
                 Mut<PathLocalConnectionIdsOf<T>>,
-                Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
+                Under<DatagramAcceptance, Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>>,
                 Defer<ConnectionIdDeadlinesChanged>,
             ],
             Fire<LocalConnectionIdsChanged>,
@@ -213,10 +217,10 @@ receive_frame_branches! {
     >>];
     validation => [Cap<ReceiveValidationFrame<T, P>>];
     stream_publisher => [List![
-        Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
-        Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+        Under<DatagramAcceptance, Mut<DriverStreamSetOf<T, P>>>,
+        Under<DatagramAcceptance, Mut<SendStrategyPublisher<PublisherOf<T, P>>>>,
     ]];
-    send_intents_notice => [At<HandshakeConfirmation, Fire<SendIntentsChanged>>];
+    send_intents_notice => [At<DatagramAcceptance, Fire<SendIntentsChanged>>];
 }
 
 impl<'f, T, P, Ack>
@@ -304,20 +308,26 @@ where
     }
 
     fn handshake_done(&mut self, at: InstantOf<T>) {
-        confirm_handshake(
-            || {
-                let changed = self.confirmation(|state| state.confirm().is_some());
-                (changed, self)
-            },
-            |steps| {
-                steps.confirmation_changed(|mut firing| firing.fire(()));
-                steps.connection_events(|sink| {
-                    if let Some(events) = sink.active::<InstantOf<T>>() {
-                        events.connection_state(at, ConnectionState::HandshakeConfirmed);
-                    }
-                });
-            },
-        );
+        if !self.confirmation(|mut notices| {
+            notices
+                .iter_mut()
+                .next()
+                .is_some_and(|(_, notice)| notice.take())
+        }) {
+            return;
+        }
+        self.confirmation_changed(|mut firing| firing.fire(()));
+        self.connection_events(|sink| {
+            if let Some(events) = sink.active::<InstantOf<T>>() {
+                events.connection_state(at, ConnectionState::HandshakeConfirmed);
+            }
+        });
+        self.end_handshake(|requests| {
+            requests.push(NodeRequest::new(
+                KeyAddress::here(),
+                ConnectionRequest::EndHandshake,
+            ));
+        });
     }
 
     fn peer_close(&mut self, frame: ConnectionCloseFrame<&[u8]>) {
@@ -363,15 +373,19 @@ where
         if send_side_ended {
             return Ok(());
         }
-        let pto = self.retirement_timing(|list_pat![thresholds, peer, idle, rtts]| {
+        let Some(pto) = self.retirement_timing(|list_pat![thresholds, peer, idle, rtts]| {
             use sakuya_recovery_v1::rtt::RttEstimator as _;
-            retirement_pto(
+            let (_, idle) = idle.iter().next()?;
+            Some(retirement_pto(
                 thresholds,
                 peer,
                 idle,
                 rtts.iter().map(|(_, rtt)| rtt.0.estimate()),
-            )
-        });
+            ))
+        }) else {
+            // Closing links dispatch only CONNECTION_CLOSE.
+            return Ok(());
+        };
         // RETIRE_CONNECTION_ID likewise applies only to path zero (§4.5).
         self.issuers(|entries| {
             retire_at_entry::<T, P, _>(entries, &P::initial_key(), sequence, packet, pto)
@@ -391,11 +405,10 @@ where
         &mut self,
         f: impl FnOnce(&mut DriverStreamSetOf<T, P>, &mut SendStrategyPublisher<PublisherOf<T, P>>) -> R,
     ) -> Option<R> {
-        self.stream_publisher(|list_pat![mut streams, publish]| {
-            streams
-                .iter_mut()
-                .next()
-                .map(|(_, stream)| f(stream, publish))
+        self.stream_publisher(|list_pat![mut streams, mut publishers]| {
+            let (_, stream) = streams.iter_mut().next()?;
+            let (_, publisher) = publishers.iter_mut().next()?;
+            Some(f(stream, publisher))
         })
     }
 

@@ -12,7 +12,7 @@ use crate::{
     kind,
     part::DriverPart,
     share::LogicalPathKeys,
-    start::{ConnectionStartOf, PartStarts},
+    start::{OpenStartOf, PartStarts},
     v1::{
         Choices, DriverConnectionArgs, Part, component_events::CryptoOutputChanged,
         state_choices::CryptoSendBufferOf,
@@ -41,7 +41,7 @@ impl<B> Numbered for CryptoSender<B> {
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for CryptoSender<CryptoSendBufferOf<T>>
 where
     T: Choices,
@@ -51,7 +51,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
+        _: &mut OpenStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
@@ -61,7 +61,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for CryptoSender<CryptoSendBufferOf<T>>
 where
     T: Choices,

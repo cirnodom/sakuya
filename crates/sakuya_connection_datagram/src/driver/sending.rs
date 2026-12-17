@@ -15,7 +15,7 @@ use sakuya_connection::{
     },
     v1::{
         Choices, CloseCauseOf,
-        confirmation::HandshakeConfirmation,
+        close_request::DatagramAcceptance,
         send::{ExtensionWriterLoan, SendTypes},
         send_planning::{
             ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendDestinationOf,
@@ -82,7 +82,7 @@ where
     // Both writers use the publisher from the v1 contribution. Nitori accepts
     // one contribution per loan, so the native sender borrows this queue directly
     // through its `[write ...]` need instead of borrowing a second contribution.
-    type Needs = Under<HandshakeConfirmation, Mut<DriverDatagramQueuesOf<T, P>>>;
+    type Needs = Under<DatagramAcceptance, Mut<DriverDatagramQueuesOf<T, P>>>;
 }
 
 impl<T, P, I, S> FrameSource for DatagramWriter<'_, T, P, I, S>

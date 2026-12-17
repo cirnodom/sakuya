@@ -35,7 +35,7 @@ use sakuya_connection::{
     part::BasePartIndex,
     protocol::{Empty, OneRttKeyOf, Protocol, ProtocolFold, ProtocolList, VersionOf},
     share::{LogicalPathKeys, PathKey},
-    start::{ConnectionStartOf, FindPartStart, part_start},
+    start::{FindPartStart, OpenStartOf},
     v1::{
         BaseConnectionStart, Choices, EventsOf, Side,
         address_token::ConnectionNewTokenIssuer,
@@ -87,7 +87,7 @@ use crate::{
 impl<W, T, P, VS, Ja, Iu, Ia, Iv, Target> ServerTransport<Target>
     for VnHandshakeCrypto<W, T, P, VS, (Ja, Iu, Ia, Iv), VS::ServerArgs>
 where
-    W: CallFamily<K = kind::Connection<T, P>>,
+    W: CallFamily<K = kind::Open<T, P>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P> + ParameterInputs<P> + ResumptionInputs,
     T: Choices,
     VS: VersionSuite,
@@ -152,22 +152,26 @@ where
                 local_info,
             } = VS::negotiate_server(server_args, original, peer_vi.as_ref())
                 .map_err(vn_error::<P, VS>)?;
-            let send_keys_changed = phases.with_initial_keys_mut(
-                |InitialKeyFields {
-                     backend,
-                     keys,
-                     initial_dcid,
-                 }| {
-                    keys.0
-                        .on_server_negotiated(&backend.0, initial_dcid, negotiated)
-                },
-            );
+            let send_keys_changed = phases
+                .with_initial_keys_mut(
+                    |InitialKeyFields {
+                         backend,
+                         keys,
+                         initial_dcid,
+                     }| {
+                        keys.0
+                            .on_server_negotiated(&backend.0, initial_dcid, negotiated)
+                    },
+                )
+                .expect("transport parameters are exchanged before handshake confirmation");
             if send_keys_changed {
                 phases.notify_send_keys();
             }
-            phases.with_peer_ids(|fields| {
-                check_client_initial_source::<P, Ja, BasePartIndex>(&slots, fields.chosen.get())
-            })?;
+            phases
+                .with_peer_ids(|fields| {
+                    check_client_initial_source::<P, Ja, BasePartIndex>(&slots, fields.chosen.get())
+                })
+                .expect("transport parameters are exchanged before handshake confirmation")?;
             accept_peer_parameters::<T, P, Iu, Ia>(phases, slots);
             let early_data = resumed.is_some_and(|resumed| {
                 check_resumed_early_data(
@@ -176,12 +180,14 @@ where
                     selected.application_protocol.as_ref(),
                 )
             });
-            let sent_v1 = phases.with_local_parameters(|fields| {
-                send_local_parameters(fields.parameters, |settled| {
-                    server_parameters(settled, *fields.first, *fields.destination)
+            let sent_v1 = phases
+                .with_local_parameters(|fields| {
+                    send_local_parameters(fields.parameters, |settled| {
+                        server_parameters(settled, *fields.first, *fields.destination)
+                    })
+                    .is_some()
                 })
-                .is_some()
-            });
+                .expect("transport parameters are exchanged before handshake confirmation");
             let mut written = phases.write_parameters();
             *Lookup::<Option<VersionInformation>, Iv>::get_mut(&mut written.slots) = local_info;
             if sent_v1 || written.published {
@@ -218,7 +224,7 @@ pub async fn vn_server_handshake<W, T, P, VS, Ti, Iu, Ia, Ja, Iv>(
     cancellation: AbortRegistration,
     args: Arc<VS::ServerArgs>,
 ) where
-    W: CallFamily<K = kind::Connection<T, P>, Q: Composition<Priority = kind::ConnectionPriority>>,
+    W: CallFamily<K = kind::Open<T, P>, Q: Composition<Priority = kind::ConnectionPriority>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P> + ParameterInputs<P> + ResumptionInputs,
     T: Choices,
     VS: VersionSuite,
@@ -420,8 +426,8 @@ where
 {
     /// Starts the server handshake call from `start`.
     #[doc(hidden)]
-    pub fn from_start(start: &mut ConnectionStartOf<T, P>) -> Self {
-        let vn_start = part_start::<Part<VS>, T, P>(start);
+    pub fn from_start(start: &mut OpenStartOf<T, P>) -> Self {
+        let vn_start = <P as FindPartStart<Part<VS>, T, P>>::open_start(start);
         let args = match vn_start.negotiation.take() {
             Some(VnNegotiationArgs::Server { args, .. }) => Arc::new(args),
             Some(VnNegotiationArgs::Client(_)) => {
@@ -433,7 +439,7 @@ where
             .cancel_registration
             .take()
             .expect("the handshake call starts once");
-        let base = P::base_start_mut(start);
+        let base = P::open_start_mut(start);
         let (tls, limits) = base.handshake.take().expect("the call starts once");
         Self::new(
             tls,

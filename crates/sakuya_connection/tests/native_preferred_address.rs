@@ -230,7 +230,10 @@ fn client(
     );
     args.socket_link_connector = connector.clone();
     let (start, args) = args.into_driver_inputs();
-    let mut driver = Driver::<MigrationChoices>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<MigrationChoices, _, _>(
         TestClock,
         list![start],
         list![args, (), ()],
@@ -241,14 +244,14 @@ fn client(
         .run_scoped::<Root, composition::QueuePaths, _>(&root, |requests| {
             requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                initial.path.request(SoleLogicalPath),
             ));
             requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::AddLinkPath {
-                    path: SoleLogicalPath,
-                    link: original.clone(),
-                    start: LinkPathStart {
+                initial.link.request(
+                    SoleLogicalPath,
+                    original.clone(),
+                    LinkPathStart {
                         link: TestLink(original.clone()),
                         role: LinkPathRole::Active,
                         peer_switched_local_id: false,
@@ -256,13 +259,14 @@ fn client(
                         validation: None,
                         peer_address_may_change: false,
                     },
-                },
+                ),
             ));
         })
         .unwrap()
         .unwrap();
+    let open = sakuya_connection::kind::Open::<MigrationClient, Parts>::at();
     driver
-        .run_scoped::<Root, composition::LearnPeerParameters, _>(&root, |phases| {
+        .run_scoped::<_, composition::LearnPeerParameters, _>(&open, |phases| {
             let mut params = TransportParameters::<Vec<u8>>::new();
             params.set(PreferredAddress {
                 addresses,
@@ -285,12 +289,18 @@ fn client(
 fn confirm(driver: &mut Driver<MigrationChoices>) {
     driver
         .run_scoped::<Root, composition::ConfirmHandshake, _>(&KeyAddress::here(), |phases| {
-            assert!(v1::confirmation::confirm_handshake(
-                || phases.next(|state| state.confirm().is_some()),
-                |notify| {
-                    notify.next(|mut firing| firing.fire(()));
-                },
-            ));
+            let (state, steps) = phases.next(|state| state);
+            assert_eq!(
+                state,
+                sakuya_connection::v1::confirmation::HandshakeConfirmation::NotConfirmed
+            );
+            let (_, steps) = steps.next(|mut fire| fire.fire(()));
+            steps.next(|requests| {
+                requests.push(nitori_driver::request::NodeRequest::new(
+                    KeyAddress::here(),
+                    sakuya_connection::kind::ConnectionRequest::EndHandshake,
+                ))
+            });
         })
         .unwrap()
         .unwrap();

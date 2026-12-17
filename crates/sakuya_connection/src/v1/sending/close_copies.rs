@@ -46,10 +46,7 @@ where
     let (send_planner, content) = planner.planner_and_driver_content();
     content.close = Some(facts);
     while !batch.is_full() {
-        let Some(strategy) = core.strategy_mut() else {
-            waits = true;
-            break;
-        };
+        let strategy = core.strategy_mut();
         match send_planner.poll_plan(strategy, publisher.publisher_mut(), content, cx) {
             Poll::Pending => {
                 waits = true;

@@ -135,7 +135,7 @@ fn dropping_after_first_poll_reports_the_abort_once() {
 fn a_sealed_close_keeps_receiving_keys_and_draining_releases_both_halves() {
     use std::time::Duration;
 
-    use v1::send_planning::{SendStrategyCore, SendStrategyOf};
+    use sakuya_connection::kind::BeforeDraining;
 
     with_native_handshake_drivers(|client, co, _, _, server, sr, sl, so| {
         sakuya_test_support::connection_driver::application_close::close(
@@ -154,21 +154,19 @@ fn a_sealed_close_keeps_receiving_keys_and_draining_releases_both_halves() {
         assert_eq!((sends, receives), (false, true));
 
         assert!(so.poll(server).is_pending());
-        let (sends, receives, has_strategy) = server
+        let (sends, receives) = server
             .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
-                let list_pat![keys, core] = view.into_fields::<List![
-                    OneRttKeys<AwsLcBackend, Duration>,
-                    SendStrategyCore<SendStrategyOf<ServerChoices, Parts>>,
-                ]>();
-                (
-                    keys.send().is_some(),
-                    keys.receive().is_some(),
-                    core.strategy().is_some(),
-                )
+                let keys = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::into_field(view);
+                (keys.send().is_some(), keys.receive().is_some())
             })
             .unwrap()
             .expect("the server remains in the draining period");
-        assert_eq!((sends, receives, has_strategy), (false, false, false));
+        assert_eq!((sends, receives), (false, false));
+        let sending = KeyAddress::<ServerRoot, ServerRoot>::child::<
+            BeforeDraining<ServerChoices, Parts>,
+            _,
+        >(());
+        assert!(server.operate(&sending, |_| ()).unwrap().is_none());
         let recorded = events::recorded(Role::Server);
         for sender in [Role::Client, Role::Server] {
             assert!(recorded.iter().any(|event| matches!(event,

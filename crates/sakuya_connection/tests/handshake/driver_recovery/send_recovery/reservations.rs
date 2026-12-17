@@ -36,7 +36,7 @@ fn early_peer_ids_are_installed_once_then_inherited_by_the_prepared_path() {
     driver
         .operate_named()
         .stage_ids(
-            &root,
+            &sakuya_connection::kind::Open::<RecordingChoices, ProtocolParts>::at(),
             |list_pat![factory, admissions, parameters, requests]| {
                 let mut pending = PendingPeerIds::<RecordingChoices, ProtocolParts> {
                     factory,
@@ -81,7 +81,7 @@ fn early_peer_ids_are_installed_once_then_inherited_by_the_prepared_path() {
 
     driver
         .operate_named()
-        .path_requests(&root, |list_pat![requests, _, _]| {
+        .path_requests(&root, |list_pat![requests, _]| {
             requests.push(NodeRequest::new(
                 root.clone(),
                 ConnectionRequest::AddLogicalPath(target),
@@ -109,7 +109,7 @@ fn abandoning_one_pending_target_preserves_the_other() {
     driver
         .operate_named()
         .stage_ids(
-            &KeyAddress::here(),
+            &sakuya_connection::kind::Open::<RecordingChoices, ProtocolParts>::at(),
             |list_pat![factory, admissions, parameters, requests]| {
                 let mut pending = PendingPeerIds::<RecordingChoices, ProtocolParts> {
                     factory,
@@ -158,7 +158,7 @@ fn a_conflict_on_the_second_target_revokes_both_installations() {
     driver
         .operate_named()
         .stage_ids(
-            &KeyAddress::here(),
+            &sakuya_connection::kind::Open::<RecordingChoices, ProtocolParts>::at(),
             |list_pat![factory, admissions, parameters, requests]| {
                 let mut pending = PendingPeerIds::<RecordingChoices, ProtocolParts> {
                     factory,
@@ -199,27 +199,30 @@ fn a_later_close_revokes_installation_and_preparation_before_the_driver_edits_th
     let mut driver = fixture().driver;
     driver
         .operate_named()
-        .stage_then_close(&KeyAddress::here(), |steps| {
-            let (_, notify) = steps.next(
-                |list_pat![factory, admissions, parameters, requests, record]| {
-                    let mut pending = PendingPeerIds::<RecordingChoices, ProtocolParts> {
-                        factory,
-                        admissions,
-                    };
-                    assert!(
-                        pending
-                            .receive(list![42], issued(0, 0, 3), parameters, &requests)
-                            .unwrap()
-                    );
-                    requests.push(NodeRequest::new(
-                        KeyAddress::here(),
-                        ConnectionRequest::AddLogicalPath(list![43]),
-                    ));
-                    assert!(record.record(CloseReason::IdleTimeout).is_some());
-                },
-            );
-            notify.next(|mut firing| firing.fire(()));
-        })
+        .stage_then_close(
+            &sakuya_connection::kind::Open::<RecordingChoices, ProtocolParts>::at(),
+            |steps| {
+                let (_, notify) = steps.next(
+                    |list_pat![factory, admissions, parameters, requests, record]| {
+                        let mut pending = PendingPeerIds::<RecordingChoices, ProtocolParts> {
+                            factory,
+                            admissions,
+                        };
+                        assert!(
+                            pending
+                                .receive(list![42], issued(0, 0, 3), parameters, &requests)
+                                .unwrap()
+                        );
+                        requests.push(NodeRequest::new(
+                            KeyAddress::here(),
+                            ConnectionRequest::AddLogicalPath(list![43]),
+                        ));
+                        assert!(record.record(CloseReason::IdleTimeout).is_some());
+                    },
+                );
+                notify.next(|mut firing| firing.fire(()));
+            },
+        )
         .unwrap()
         .unwrap();
     for target in [42, 43] {
@@ -239,7 +242,7 @@ fn an_earlier_preparation_request_installs_the_strategy_only_once() {
     driver
         .operate_named()
         .stage_ids(
-            &KeyAddress::here(),
+            &sakuya_connection::kind::Open::<RecordingChoices, ProtocolParts>::at(),
             |list_pat![factory, admissions, parameters, requests]| {
                 requests.push(NodeRequest::new(
                     KeyAddress::here(),
@@ -300,7 +303,7 @@ fn disclosures_carried_on_another_path_target_the_persistent_entry() {
     driver
         .operate_named()
         .stage_ids(
-            &KeyAddress::here(),
+            &sakuya_connection::kind::Open::<RecordingChoices, ProtocolParts>::at(),
             |list_pat![factory, admissions, parameters, requests]| {
                 PendingPeerIds::<RecordingChoices, ProtocolParts> {
                     factory,

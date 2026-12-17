@@ -98,7 +98,6 @@ use sakuya_wire_v1::{
 
 use super::{
     Choices, OwnZeroRttKeysOf,
-    connection_ids::PeerHandshakeConnectionId,
     dispatch::permitted,
     error::{ConnectionError, V1ConnectionErrorOf},
     events::{ConnectionEventSink, ConnectionEvents, PacketEvents, PlainPacket},
@@ -564,7 +563,7 @@ fn check_packet_route<P, I, V>(
     path: Option<LinkPathRole<I>>,
     side: Role,
     follows_peer: bool,
-    peer: &PeerHandshakeConnectionId,
+    peer: Option<ConnectionId>,
 ) -> Result<bool, DropReason> {
     if matches!(path, Some(LinkPathRole::Draining(_))) {
         return Err(DropReason::Draining);
@@ -579,7 +578,7 @@ fn check_packet_route<P, I, V>(
         return Err(DropReason::TokenFromServer);
     }
     if let Some(scid) = long_scid(packet)
-        && let Some(chosen) = peer.get()
+        && let Some(chosen) = peer
         && scid != chosen
     {
         return Err(DropReason::OtherSourceConnectionId { scid });
@@ -1211,9 +1210,8 @@ mod tests {
         else {
             panic!("a 1-RTT packet")
         };
-        let peer = PeerHandshakeConnectionId::default();
         let route = |side, follows_peer| {
-            check_packet_route::<_, Duration, _>(&packet, None, side, follows_peer, &peer)
+            check_packet_route::<_, Duration, _>(&packet, None, side, follows_peer, None)
         };
         assert!(matches!(route(Role::Server, false), Ok(false)));
         assert!(matches!(

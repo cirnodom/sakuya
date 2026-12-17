@@ -34,6 +34,7 @@ use crate::{
     v1::{
         AckObligationsOf, Choices, CryptoSendBufferOf, LocalConnectionIdRegistrationOf, Side,
         close_packet::ClosePacket,
+        close_request::DatagramAcceptance,
         common_choices::V1Choices,
         connection_ids::PathDestinationConnectionIdsOf,
         crypto::send::CryptoSender,
@@ -67,7 +68,7 @@ pub struct GatherDriverContent<T, P, I>(PhantomData<fn() -> (T, P, I)>);
 pub(super) struct PendingFrames<'t, T: Choices> {
     pub(super) obligations: &'t AckObligationsOf<T>,
     pub(super) journals: &'t PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>,
-    pub(super) crypto: &'t CryptoSender<CryptoSendBufferOf<T>>,
+    pub(super) crypto: Option<&'t CryptoSender<CryptoSendBufferOf<T>>>,
     pub(super) side: &'t <T::Side as Side>::Own,
     pub(super) new_tokens: &'t <T::Side as StateSide>::NewTokens,
     /// Absent once the path is abandoned: nothing is left to retire.
@@ -115,10 +116,12 @@ impl<T: Choices> PendingFrames<'_, T> {
         if let Some(tokens) = <T::Side as StateSide>::new_token_waiting(self.new_tokens) {
             out.intents.push(inject(sum::inject(tokens)));
         }
-        for level in CRYPTO_LEVELS {
-            if let Some(first_unsent) = self.crypto.first_unsent(level) {
-                out.intents
-                    .push(inject(sum::inject(CryptoIntent::new(level, first_unsent))));
+        if let Some(crypto) = self.crypto {
+            for level in CRYPTO_LEVELS {
+                if let Some(first_unsent) = crypto.first_unsent(level) {
+                    out.intents
+                        .push(inject(sum::inject(CryptoIntent::new(level, first_unsent))));
+                }
             }
         }
         for disclosure in LocalConnectionIdStrategy::<
@@ -151,7 +154,7 @@ impl<T: Choices> PendingFrames<'_, T> {
 type Needs<T, P> = List![
     Ref<PathAckObligationsOf<T>>,
     Ref<PathReceiveJournals<InstantOf<T>>>,
-    Ref<CryptoSender<CryptoSendBufferOf<T>>>,
+    Under<DatagramAcceptance, Ref<CryptoSender<CryptoSendBufferOf<T>>>>,
     Ref<<<T as V1Choices>::Side as Side>::Own>,
     Ref<<<T as V1Choices>::Side as StateSide>::NewTokens>,
     // The send side is a sibling of the logical path.
@@ -195,7 +198,7 @@ where
         PendingFrames::<T> {
             obligations: &obligations.spaces,
             journals: &journals.0,
-            crypto,
+            crypto: crypto.iter().next().map(|(_, sender)| *sender),
             side,
             new_tokens,
             ids: sides.iter().next().map(|(_, ids)| *ids),
@@ -227,7 +230,7 @@ impl<T: Choices, P: LogicalPathKeys + 'static, I, Own: 'static, Tokens: 'static>
     type Needs = List![
         Ref<PathAckObligationsOf<T>>,
         Ref<PathReceiveJournals<InstantOf<T>>>,
-        Ref<CryptoSender<CryptoSendBufferOf<T>>>,
+        Under<DatagramAcceptance, Ref<CryptoSender<CryptoSendBufferOf<T>>>>,
         Ref<Own>,
         Ref<Tokens>,
         Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
@@ -258,13 +261,13 @@ where
 }
 
 /// Where a sender lends the fields of version 1's pending-content
-/// contribution from its own loan: the send side's connection IDs are
-/// optional, the rest are single fields.
+/// contribution from its own loan. The CRYPTO sender and the send side's
+/// connection IDs each belong to a node that can end before the path.
 #[doc(hidden)]
 pub type GatherV1Position = List![
     EmptyPos,
     EmptyPos,
-    EmptyPos,
+    TreePosition<Optional, EmptyPos>,
     EmptyPos,
     EmptyPos,
     TreePosition<Optional, EmptyPos>,

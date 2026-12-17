@@ -13,8 +13,8 @@ use crate::{
     v1::{
         Choices, DriverConnectionArgs, Part,
         amplification::{AntiAmplification, PendingPrepayment},
+        close_request::DatagramAcceptance,
         component_events::AmplificationCreditChanged,
-        confirmation::HandshakeConfirmation,
         link::LinkClone,
         pto::driver::ProbeTimeoutInputsChanged,
         recovery::{RttOf, driver::RecoveryRtt},
@@ -55,7 +55,7 @@ where
     type Needs = SequentialNeeds<
         List![
             OwnKey<LinkIdOf<T>>,
-            EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<PathEntryKey<P>, PacketNumbers, EachChild<
+            EachChild<DatagramAcceptance, PathEntryKey<P>, EachChild<PathEntryKey<P>, PacketNumbers, EachChild<
                 PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
                     OwnKey<LinkIdOf<T>>,
                     EachChild<LinkPathRole<InstantOf<T>>, RecoveryRtt<RttOf<T, P>>, Defer<ProbeTimeoutInputsChanged>>,

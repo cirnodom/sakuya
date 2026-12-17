@@ -968,8 +968,8 @@ impl<C: Default, R: Default> Default for DatagramConnectionArgs<C, R> {
     }
 }
 
-/// The configuration of the queues, `C`, kept in the connection node until
-/// the established layer is built.
+/// The configuration kept in the open node to build the datagram queues,
+/// including their replacement after 0-RTT rejection.
 #[derive(Debug)]
 pub struct DatagramQueuesConfig<C>(pub C);
 

@@ -36,7 +36,7 @@ native_datagram_composition! {
     NativeFeedback, ProtocolParts;
     order [last];
     scoped {
-        [UpdatePeerParameters] on [kind::Connection<Choices, Protocol>] needs [
+        [UpdatePeerParameters] on [kind::Open<Choices, Protocol>] needs [
             SequentialNeeds<List![
                 Mut<PeerTransportParameters<TransportParameterSlots<Protocol>>>,
                 Fire<PeerTransportParametersKnown>,
@@ -48,7 +48,10 @@ native_datagram_composition! {
 #[test]
 fn a_logical_path_borrows_native_datagram_feedback_with_and_without_a_layer() {
     let (start, v1) = empty_server_args!(ProtocolParts).into_driver_inputs();
-    let mut driver = Driver::<NativeFeedback>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<NativeFeedback, _, _>(
         TestClock,
         list![start, ()],
         list![v1, datagram_args(), ()],
@@ -56,17 +59,23 @@ fn a_logical_path_borrows_native_datagram_feedback_with_and_without_a_layer() {
     );
     let root = KeyAddress::<Root, Root>::here();
     let path = Path::at(SoleLogicalPath);
-    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+    let layer = Layer::at();
+    let open = sakuya_connection::kind::Open::<ServerChoices, ProtocolParts>::at();
     driver
-        .operate(&root, |mut view| {
+        .operate(&open, |mut view| {
             let parameters = ViewField::<PeerTransportParameters<Slots>>::field_mut(&mut view);
             let mut slots = Slots::default();
             *Lookup::<Option<MaxDatagramFrameSize>, _>::get_mut(&mut slots) =
                 Some(MaxDatagramFrameSize::new(VarInt::from_u32(1200)));
             *parameters = PeerTransportParameters::Known(slots);
+        })
+        .unwrap()
+        .unwrap();
+    driver
+        .operate(&root, |view| {
             view.requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                initial.path.request(SoleLogicalPath),
             ));
             view.requests.push(NodeRequest::new(
                 root.clone(),

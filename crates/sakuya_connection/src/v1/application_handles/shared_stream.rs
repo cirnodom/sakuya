@@ -21,7 +21,7 @@
 //! others), lent the send strategy's publisher.
 
 use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
-use crate::v1::confirmation::HandshakeConfirmation;
+use crate::v1::close_request::DatagramAcceptance;
 use core::{
     fmt,
     future::{Future, poll_fn},
@@ -334,7 +334,7 @@ pub type HeldSetNeeds<T, L> = SequentialNeeds<
             Mut<DriverStreamSetOf<T, L>>,
             Mut<SendStrategyPublisher<PublisherOf<T, L>>>,
         ],
-        At<HandshakeConfirmation, Fire<SendIntentsChanged>>,
+        At<DatagramAcceptance, Fire<SendIntentsChanged>>,
     ],
 >;
 

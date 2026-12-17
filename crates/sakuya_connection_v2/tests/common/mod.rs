@@ -492,10 +492,35 @@ macro_rules! handshake_complete {
             sakuya_connection::kind::Connection<$choices, $protocol>,
             sakuya_connection::kind::Connection<$choices, $protocol>,
         >::here();
-        $endpoint
-            .driver
+        let driver = &mut $endpoint.driver;
+        let confirmation = driver
+            .lend::<
+                _,
+                sakuya_connection::v1::driver_declarations::Cap<
+                    sakuya_connection::v1::confirmation::HandshakeConfirmation,
+                >,
+                _,
+            >(&root, |state| state)
+            .unwrap()
+            .expect("connection root exists");
+        let has_exporter = driver
+            .operate(
+                &sakuya_connection::kind::Open::<$choices, $protocol>::at(),
+                |view| {
+                    nitori_driver::driver::ViewField::<
+                        sakuya_connection::v1::advancing::ConnectionExporter<
+                            sakuya_connection::v1::application_handles::connection::ExporterOf<$choices>,
+                        >,
+                    >::into_field(view)
+                        .exporter()
+                        .is_some()
+                },
+            )
+            .unwrap()
+            .unwrap_or(false);
+        driver
             .operate(&root, |view| {
-                let nitori_driver::nitori_hetero::list_pat![keys, exporter, confirmation, close] =
+                let nitori_driver::nitori_hetero::list_pat![keys, close] =
                     view.into_fields::<nitori_driver::nitori_hetero::List![
                         sakuya_connection::v1::keys::OneRttKeys<
                             nitori_crypto_aws_lc::AwsLcBackend,
@@ -506,10 +531,6 @@ macro_rules! handshake_complete {
                                 $protocol,
                             >,
                         >,
-                        sakuya_connection::v1::advancing::ConnectionExporter<
-                            sakuya_connection::v1::application_handles::connection::ExporterOf<$choices>,
-                        >,
-                        sakuya_connection::v1::confirmation::HandshakeConfirmation,
                         sakuya_connection::v1::close::CloseReasonRecord<
                             sakuya_connection::v1::CloseCauseOf<$choices, $protocol>,
                         >,
@@ -520,8 +541,8 @@ macro_rules! handshake_complete {
                     close.reason()
                 );
                 matches!(keys, sakuya_connection::v1::keys::OneRttKeys::Live(_))
-                    && exporter.exporter().is_some()
-                    && *confirmation
+                    && has_exporter
+                    && confirmation
                         == sakuya_connection::v1::confirmation::HandshakeConfirmation::Confirmed
             })
             .unwrap()

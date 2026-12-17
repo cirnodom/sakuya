@@ -39,8 +39,8 @@ use core::{
     marker::PhantomData,
     task::Poll,
 };
+use sakuya_connection::v1::close_request::DatagramAcceptance;
 use sakuya_connection::v1::common_choices::V1Choices;
-use sakuya_connection::v1::confirmation::HandshakeConfirmation;
 
 use bytes::Bytes;
 use nitori_driver::{
@@ -107,7 +107,7 @@ pub type QueuesNeeds<T, L> = SequentialNeeds<
             Mut<DriverDatagramQueuesOf<T, L>>,
             Mut<SendStrategyPublisher<PublisherOf<T, L>>>,
         ],
-        At<HandshakeConfirmation, Fire<SendIntentsChanged>>,
+        At<DatagramAcceptance, Fire<SendIntentsChanged>>,
     ],
 >;
 

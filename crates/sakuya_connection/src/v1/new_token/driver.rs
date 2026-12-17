@@ -68,7 +68,7 @@ where
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
     ) -> Self {
-        let issuer = P::base_start_mut(start).side.take_issuer();
+        let issuer = P::root_start_mut(start).side.take_issuer();
         Self::new(issuer)
     }
 }

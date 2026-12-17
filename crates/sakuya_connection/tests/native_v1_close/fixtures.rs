@@ -53,7 +53,7 @@ pub(super) struct Server {
     pub(super) routing: Routing,
 }
 
-fn reset() {
+pub(super) fn reset() {
     common::reset_links();
     common::reset_close_policy();
     common::reset_migration();
@@ -66,6 +66,16 @@ impl Server {
         reset();
         let link = link();
         let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+        Self::with_routing(validation, first_flight, link, routing, receiver)
+    }
+
+    pub(super) fn with_routing(
+        validation: AddressValidation,
+        first_flight: &[Bytes],
+        link: TestLinkId,
+        routing: Routing,
+        receiver: crate::common::TestReceiver,
+    ) -> Self {
         let first_flight = FirstFlight::Datagrams(
             first_flight
                 .iter()

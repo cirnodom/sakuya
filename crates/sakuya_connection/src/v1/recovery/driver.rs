@@ -2,12 +2,12 @@
 
 use core::marker::PhantomData;
 
-use nitori_hetero::{List, list, list_pat};
+use nitori_hetero::{List, list};
 
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
-    need::{AtTarget, ExactlyOne, Mut, Pos, View},
+    need::{AtTarget, ExactlyOne, Members, Mut, Pos, Under, View},
 };
 use sakuya_recovery_v1::factory::RecoveryFactory;
 
@@ -16,8 +16,8 @@ use crate::{
     kind,
     part::DriverPart,
     share::LogicalPathKeys,
-    start::{ConnectionStartOf, PartStarts},
-    v1::{Choices, DriverConnectionArgs, Part},
+    start::{OpenStartOf, PartStarts},
+    v1::{Choices, DriverConnectionArgs, Part, close_request::DatagramAcceptance},
 };
 
 use super::{CongestionPartOf, PmtuOf, RecoveryFactoryOf, RttOf, pmtu_driver::RecoveryPmtu};
@@ -59,7 +59,7 @@ impl<C> AtTarget for RecoveryCongestion<C> {
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>
 where
     T: Choices,
@@ -69,7 +69,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
+        _: &mut OpenStartOf<T, P>,
         own: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
@@ -79,7 +79,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>
 where
     T: Choices,
@@ -106,7 +106,8 @@ where
     CongestionPartOf<T, P>: 'static,
     PmtuOf<T, P>: 'static,
 {
-    type BuildNeeds = List![Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,];
+    type BuildNeeds =
+        Under<DatagramAcceptance, Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>>;
     type Output = List![
         RecoveryRtt<RttOf<T, P>>,
         RecoveryCongestion<CongestionPartOf<T, P>>,
@@ -117,8 +118,13 @@ where
         start: &mut kind::RecoveryBuildStart<T::Link>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        list_pat![factory]: View<'_, Self::BuildNeeds, I>,
+        mut factories: View<'_, Self::BuildNeeds, I>,
     ) -> Self::Output {
+        // AddRecovery checks the open node before adding this child in the same edit.
+        let (_, factory) = factories
+            .iter_mut()
+            .next()
+            .expect("recovery starts while open");
         let (rtt, congestion, pmtu) = factory.0.create(start.link(), start.initial_rtt);
         list![
             RecoveryRtt(rtt),

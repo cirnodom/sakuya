@@ -75,7 +75,7 @@ fn the_connection_handle_gives_the_idle_timeout_of_a_connection_that_ended_at_on
     let deadline = server
         .connection
         .borrow_mut()
-        .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
+        .operate(&sakuya_connection::kind::Open::<ServerChoices, Parts>::at(), |view| {
             let waker = ViewField::<IdleTimeout<Duration>>::waker(&view);
             let list_pat![idle, timers] =
                 view.into_fields::<List![IdleTimeout<Duration>, TimerTable<TestClock, ConnectionPriority>]>();
@@ -224,8 +224,7 @@ fn a_close_of_this_side_closes_the_link_paths_and_ends_the_connection_after_them
 
     // Supply an established layer and a second path to observe both lifetimes.
     let root = KeyAddress::<ServerRoot, ServerRoot>::here();
-    let layer =
-        KeyAddress::<ServerRoot, ServerRoot>::child::<Established<ServerChoices, Parts>, _>(());
+    let layer = Established::<ServerChoices, Parts>::at();
     server
         .connection
         .borrow_mut()
@@ -260,6 +259,37 @@ fn a_close_of_this_side_closes_the_link_paths_and_ends_the_connection_after_them
     assert_eq!(server.poll(), Poll::Pending);
     advance_to(end);
     assert_eq!(server.poll(), Poll::Ready(()));
+    assert_application_close(&closed(&server), 7);
+}
+
+#[test]
+fn closing_outlasts_the_idle_deadline_armed_by_the_client_hello() {
+    let mut client = Client::new();
+    assert!(Outer::new().poll(&mut client.driver).is_pending());
+    let first_flight = common::take_sent();
+    assert!(!first_flight.is_empty());
+
+    let mut server = Server::new(NotValidated, &[]);
+    advance_to(ms(5));
+    for (_, datagram) in first_flight {
+        server.routing.deliver(datagram, &server.link);
+    }
+    assert!(server.poll().is_pending());
+    // The ClientHello advertises a ten-second idle timeout. Close just
+    // before it expires, while the client's Finished is still missing.
+    let idle_deadline = ms(10_005);
+    advance_to(idle_deadline - ms(1));
+    server.handle.close(AppClose(7));
+    assert!(server.poll().is_pending());
+    let Some(LinkPathRole::Closing(end)) = server.role(&server.link) else {
+        panic!("the application close started closing");
+    };
+    assert!(end > idle_deadline);
+    advance_to(idle_deadline);
+    assert!(server.poll().is_pending());
+    assert_eq!(server.role(&server.link), Some(LinkPathRole::Closing(end)));
+    advance_to(end);
+    assert!(server.poll().is_ready());
     assert_application_close(&closed(&server), 7);
 }
 

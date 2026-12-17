@@ -22,6 +22,7 @@ use sakuya_connection::{
     v1::{
         Choices, LocalConnectionIdStrategyOf,
         close::roles_driver::close_rtt_estimate,
+        close_request::DatagramAcceptance,
         confirmation::HandshakeConfirmation,
         connection_ids::{
             ConnectionIdFactoryOf, ConnectionIdFactoryStateOf, LocalConnectionIdRegistrationOf,
@@ -85,7 +86,7 @@ where
             Cap<ReceivePathAck<T, P, A>>,
             Cap<ReceivePathNewConnectionId<T, P>>,
             Cap<ReceivePathLocalIds<T, P>>,
-            EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<
+            EachChild<DatagramAcceptance, PathEntryKey<P>, EachChild<
                 PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
                     List![
                         Ref<PathEntryKey<P>>,
@@ -98,23 +99,23 @@ where
             List![
                 Ref<RecoveryThresholds>,
                 Ref<RecoveryPeerLimits>,
-                Ref<IdleTimeout<InstantOf<T>>>,
+                Under<DatagramAcceptance, Ref<IdleTimeout<InstantOf<T>>>>,
             ],
             // The tree projection reads need types as spelled: no aliases.
-            EachChild<HandshakeConfirmation, PathEntryKey<P>,
+            EachChild<DatagramAcceptance, PathEntryKey<P>,
                 Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>,
             >,
+            Cap<HandshakeConfirmation>,
             List![
-                Mut<PathTableOf<T>>,
-                Ref<HandshakeConfirmation>,
-                Mut<ConnectionIdFactoryStateOf<T, P>>,
-                Mut<LogicalPathAdmissions<P>>,
+                Under<DatagramAcceptance, List![
+                    Mut<PathTableOf<T>>, Mut<LogicalPathAdmissions<P>>, Mut<ConnectionIdFactoryStateOf<T, P>>,
+                ]>,
                 Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
                 Clock<<T as ConnectionChoices>::Clock>,
-                At<HandshakeConfirmation, Defer<PathControlPending>>,
+                At<DatagramAcceptance, Defer<PathControlPending>>,
             ],
             Cap<AskNoViablePathAfterAbandon<T, P>>,
-            EachChild<HandshakeConfirmation, PathEntryKey<P>, SequentialNeeds<List![
+            EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
                 Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
                 EachChild<PathEntryKey<P>, PacketNumbers, SequentialNeeds<List![
                     EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
@@ -124,7 +125,7 @@ where
                 ]>>,
             ]>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
-            Under<HandshakeConfirmation, Mut<PathDestinationConnectionIdsOf<T>>>,
+            Under<DatagramAcceptance, Mut<PathDestinationConnectionIdsOf<T>>>,
         ],
     >;
 }
@@ -199,70 +200,71 @@ where
                     });
                     target.or(carrier)
                 });
-                let (pto, next) = next.next(|list_pat![thresholds, peer, idle]| {
-                    retirement_pto(thresholds, peer, idle, estimate.into_iter())
+                let (pto, next) = next.next(|list_pat![thresholds, peer, timeouts]| {
+                    timeouts.iter().next().map(|(_, idle)| {
+                        retirement_pto(thresholds, peer, idle, estimate.into_iter())
+                    })
                 });
+                let Some(pto) = pto else {
+                    // The open phase and its path table have ended.
+                    return Ok(());
+                };
                 let (settling, next) =
                     next.next(|mut entries| abandoned_settling::<T, P, _>(&mut entries, &key, pto));
-                let (settle, next) = next.next(
-                    |list_pat![
-                        table,
-                        confirmation,
-                        factory,
-                        permissions,
-                        requests,
-                        clock,
-                        _
-                    ]| {
-                        let paths = table.negotiated_mut(frame.type_value())?;
-                        let action = paths.receive_abandon(&mut permissions.paths, &frame)?;
-                        if action == PeerAbandonAction::Ignore {
-                            return Ok((false, None));
+                let (confirmation, next) = next.next(|confirmation| confirmation);
+                let (settle, next) = next.next(|list_pat![mut tables, requests, clock, _]| {
+                    let (_, list_pat![table, permissions, factory]) = tables
+                        .iter_mut()
+                        .next()
+                        .ok_or_else(|| PathTableOf::<T>::not_negotiated(frame.type_value()))?;
+                    let paths = table.negotiated_mut(frame.type_value())?;
+                    let action = paths.receive_abandon(&mut permissions.paths, &frame)?;
+                    if action == PeerAbandonAction::Ignore {
+                        return Ok((false, None));
+                    }
+                    let push = |request| {
+                        requests.push(NodeRequest::new(KeyAddress::here(), request));
+                    };
+                    if action == PeerAbandonAction::Respond {
+                        PendingPeerIds::<T, P> {
+                            factory,
+                            admissions: permissions,
                         }
-                        let push = |request| {
-                            requests.push(NodeRequest::new(KeyAddress::here(), request));
-                        };
-                        if action == PeerAbandonAction::Respond {
-                            PendingPeerIds::<T, P> {
-                                factory,
-                                admissions: permissions,
-                            }
-                            .cancel(&key);
-                            // Answer first, so that the entry stays with the
-                            // answer when its send side ends (§3.4).
-                            push(ConnectionRequest::AnswerAbandon(key));
-                            // The path sends nothing more: its send side ends
-                            // with the peer's connection IDs for it (§3.4).
-                            push(ConnectionRequest::EndSendSide(key));
-                        }
-                        // A logical path, if there is one, keeps receiving for
-                        // three PTOs, or ends at once if the clock cannot
-                        // represent that time (§3.4). One already retained
-                        // keeps its retention.
-                        push(ConnectionRequest::AddRetention {
-                            path: key,
-                            until: pto
-                                .checked_mul(3)
-                                .and_then(|by| clock.checked_add(packet.at(), by)),
-                            error: frame.error_code().get(),
-                        });
-                        if action == PeerAbandonAction::Respond
-                            && let Some(next) = table.prepare(*confirmation, &mut permissions.paths)
-                        {
-                            push(ConnectionRequest::AddLogicalPath(next));
-                        }
-                        // Only a path that still had its send side changes its
-                        // link paths. An end past what the instant type
-                        // represents is none: the link path settles until now.
-                        let respond = action == PeerAbandonAction::Respond;
-                        Ok((
-                            respond,
-                            settling.filter(|_| respond).map(|by| {
-                                clock.checked_add(packet.at(), by).unwrap_or(packet.at())
-                            }),
-                        ))
-                    },
-                );
+                        .cancel(&key);
+                        // Answer first, so that the entry stays with the
+                        // answer when its send side ends (§3.4).
+                        push(ConnectionRequest::AnswerAbandon(key));
+                        // The path sends nothing more: its send side ends
+                        // with the peer's connection IDs for it (§3.4).
+                        push(ConnectionRequest::EndSendSide(key));
+                    }
+                    // A logical path, if there is one, keeps receiving for
+                    // three PTOs, or ends at once if the clock cannot
+                    // represent that time (§3.4). One already retained
+                    // keeps its retention.
+                    push(ConnectionRequest::AddRetention {
+                        path: key,
+                        until: pto
+                            .checked_mul(3)
+                            .and_then(|by| clock.checked_add(packet.at(), by)),
+                        error: frame.error_code().get(),
+                    });
+                    if action == PeerAbandonAction::Respond
+                        && let Some(next) = table.prepare(confirmation, &mut permissions.paths)
+                    {
+                        push(ConnectionRequest::AddLogicalPath(next));
+                    }
+                    // Only a path that still had its send side changes its
+                    // link paths. An end past what the instant type
+                    // represents is none: the link path settles until now.
+                    let respond = action == PeerAbandonAction::Respond;
+                    Ok((
+                        respond,
+                        settling
+                            .filter(|_| respond)
+                            .map(|by| clock.checked_add(packet.at(), by).unwrap_or(packet.at())),
+                    ))
+                });
                 settle.map(|(respond, until)| {
                     let next = match until {
                         // With its send side, the path loses its active link
@@ -304,65 +306,60 @@ where
                 })
             }
             other => {
-                steps
+                let (confirmation, next) = steps
                     .skip()
                     .skip()
                     .skip()
                     .skip()
                     .skip()
                     .skip()
-                    .next(
-                        |list_pat![
-                            table,
-                            confirmation,
-                            factory,
-                            permissions,
-                            requests,
-                            _,
-                            pending
-                        ]| {
-                            match other {
-                                Frame::MaxPathId(frame) => {
-                                    let before = table.negotiated(frame.type_value())?.peer_limit();
-                                    if let Some(key) = table.receive_limit(
-                                        &frame,
-                                        *confirmation,
-                                        &mut permissions.paths,
-                                        factory.factory_mut(),
-                                    )? {
-                                        requests.push(NodeRequest::new(
-                                            KeyAddress::here(),
-                                            ConnectionRequest::AddLogicalPath(key),
-                                        ));
-                                    }
-                                    // Frames naming the newly allowed path IDs,
-                                    // such as an answer to the peer's
-                                    // abandonment, waited for it (§4).
-                                    if table.negotiated(frame.type_value())?.peer_limit() > before {
-                                        pending.defer();
-                                    }
-                                    Ok(())
-                                }
-                                Frame::PathsBlocked(frame) => {
-                                    let paths = table.negotiated_mut(frame.type_value())?;
-                                    let before = paths.pending_max_path_id();
-                                    paths.receive_paths_blocked(&frame)?;
-                                    if paths.pending_max_path_id() != before {
-                                        pending.defer();
-                                    }
-                                    Ok(())
-                                }
-                                Frame::PathStatusAvailable(frame) => table
-                                    .negotiated(frame.type_value())?
-                                    .check_limit(frame.path_id().get(), frame.type_value()),
-                                Frame::PathStatusBackup(frame) => table
-                                    .negotiated(frame.type_value())?
-                                    .check_limit(frame.path_id().get(), frame.type_value()),
-                                _ => unreachable!("the other frames used their own target loans"),
+                    .next(|confirmation| confirmation);
+                next.next(|list_pat![mut tables, requests, _, pending]| {
+                    let (_, list_pat![table, permissions, factory]) = tables
+                        .iter_mut()
+                        .next()
+                        .ok_or_else(|| PathTableOf::<T>::not_negotiated(other.type_value()))?;
+                    match other {
+                        Frame::MaxPathId(frame) => {
+                            let before = table.negotiated(frame.type_value())?.peer_limit();
+                            if let Some(key) = table.receive_limit(
+                                &frame,
+                                confirmation,
+                                &mut permissions.paths,
+                                factory.factory_mut(),
+                            )? {
+                                requests.push(NodeRequest::new(
+                                    KeyAddress::here(),
+                                    ConnectionRequest::AddLogicalPath(key),
+                                ));
                             }
-                        },
-                    )
-                    .0
+                            // Frames naming the newly allowed path IDs,
+                            // such as an answer to the peer's
+                            // abandonment, waited for it (§4).
+                            if table.negotiated(frame.type_value())?.peer_limit() > before {
+                                pending.defer();
+                            }
+                            Ok(())
+                        }
+                        Frame::PathsBlocked(frame) => {
+                            let paths = table.negotiated_mut(frame.type_value())?;
+                            let before = paths.pending_max_path_id();
+                            paths.receive_paths_blocked(&frame)?;
+                            if paths.pending_max_path_id() != before {
+                                pending.defer();
+                            }
+                            Ok(())
+                        }
+                        Frame::PathStatusAvailable(frame) => table
+                            .negotiated(frame.type_value())?
+                            .check_limit(frame.path_id().get(), frame.type_value()),
+                        Frame::PathStatusBackup(frame) => table
+                            .negotiated(frame.type_value())?
+                            .check_limit(frame.path_id().get(), frame.type_value()),
+                        _ => unreachable!("the other frames used their own target loans"),
+                    }
+                })
+                .0
             }
         };
         result

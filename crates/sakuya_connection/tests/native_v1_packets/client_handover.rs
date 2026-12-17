@@ -89,10 +89,19 @@ fn a_client_sends_the_initial_packets_it_sealed_before_its_first_handshake_packe
         SoleLogicalPath,
         TestLink(link.clone()),
     );
-    let root = KeyAddress::<ClientRoot, ClientRoot>::here();
+    let sending = KeyAddress::<ClientRoot, ClientRoot>::child::<
+        sakuya_connection::kind::BeforeDraining<ClientChoices, Parts>,
+        _,
+    >(());
+    let open = sakuya_connection::kind::Open::<ClientChoices, Parts>::at();
     client
-        .operate(&root, |mut view| {
+        .operate(&open, |mut view| {
             ViewField::<HandshakeCancellation>::field_mut(&mut view).cancel();
+        })
+        .unwrap()
+        .unwrap();
+    client
+        .operate(&open, |mut view| {
             let crypto =
                 ViewField::<CryptoSender<v1::CryptoSendBufferOf<ClientChoices>>>::field_mut(
                     &mut view,
@@ -123,7 +132,7 @@ fn a_client_sends_the_initial_packets_it_sealed_before_its_first_handshake_packe
     assert_eq!(common::take_sent().len(), 1, "the accepted Initial flight");
     assert_eq!(common::take_batch_sizes(), [1]);
     client
-        .operate(&root, |mut view| {
+        .operate(&open, |mut view| {
             ViewField::<CryptoSender<v1::CryptoSendBufferOf<ClientChoices>>>::field_mut(&mut view)
                 .acknowledged(CryptoLevel::Initial, VarInt::ZERO, CLIENT_CRYPTO.len());
             let _ = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field_mut(&mut view).install(
@@ -138,7 +147,6 @@ fn a_client_sends_the_initial_packets_it_sealed_before_its_first_handshake_packe
                 );
             let _ = core
                 .strategy_mut()
-                .unwrap()
                 .send_keys_available(EncryptionLevel::OneRtt);
         })
         .unwrap()
@@ -158,7 +166,7 @@ fn a_client_sends_the_initial_packets_it_sealed_before_its_first_handshake_packe
 
     advance_to(ms(1049));
     client
-        .operate(&root, |mut view| {
+        .operate(&sending, |mut view| {
             let _ =
                 ViewField::<HandshakeKeys<AwsLcBackend>>::field_mut(&mut view).install(LevelKeys {
                     receive: level_keys(0x5e),
@@ -170,7 +178,6 @@ fn a_client_sends_the_initial_packets_it_sealed_before_its_first_handshake_packe
                 );
             let _ = core
                 .strategy_mut()
-                .unwrap()
                 .send_keys_available(EncryptionLevel::Handshake);
         })
         .unwrap()

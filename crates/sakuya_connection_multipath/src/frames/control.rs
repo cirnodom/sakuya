@@ -150,11 +150,11 @@ impl<F: PathLimitPolicy, A: LocalAbandonRecords, S: FnMut(PathId)> FrameSource
     }
 
     fn delivered(&mut self, _: PacketNumberSpaceKind, summary: Self::Summary) {
-        summary.delivered(self.paths, &mut self.abandons);
+        summary.delivered(Some(self.paths), &mut self.abandons);
     }
 
     fn lost(&mut self, _: PacketNumberSpaceKind, summary: &Self::Summary) {
-        summary.lost(self.paths, &mut self.abandons);
+        summary.lost(Some(self.paths), &mut self.abandons);
     }
 
     fn unfulfilled(&mut self, _: Self::Item<'_>, _: Unfulfilled) {
@@ -166,14 +166,15 @@ impl PathControlSummary {
     /// Return whether the local abandonment of a path must end now.
     pub(crate) fn delivered<F: PathLimitPolicy>(
         self,
-        paths: &mut Paths<F>,
+        paths: Option<&mut Paths<F>>,
         abandons: &mut impl LocalAbandonRecords,
     ) -> bool {
-        match self {
-            Self::MaxPathId(limit) => paths.delivered_max_path_id(limit),
-            Self::PathsBlocked(limit) => paths.delivered_paths_blocked(limit),
-            Self::PathCidsBlocked(path) => paths.delivered_first_id_hint(path),
-            Self::PathAbandon(path) => return abandons.delivered(path),
+        match (self, paths) {
+            (Self::PathAbandon(path), _) => return abandons.delivered(path),
+            (Self::MaxPathId(limit), Some(paths)) => paths.delivered_max_path_id(limit),
+            (Self::PathsBlocked(limit), Some(paths)) => paths.delivered_paths_blocked(limit),
+            (Self::PathCidsBlocked(path), Some(paths)) => paths.delivered_first_id_hint(path),
+            (_, None) => {}
         }
         false
     }
@@ -181,24 +182,25 @@ impl PathControlSummary {
     /// Return whether a frame is pending again.
     pub(crate) fn lost<F: PathLimitPolicy>(
         self,
-        paths: &mut Paths<F>,
+        paths: Option<&mut Paths<F>>,
         abandons: &mut impl LocalAbandonRecords,
     ) -> bool {
-        match self {
-            Self::MaxPathId(limit) => {
+        match (self, paths) {
+            (Self::MaxPathId(limit), Some(paths)) => {
                 let before = paths.pending_max_path_id();
                 paths.lost_max_path_id(limit);
                 before != paths.pending_max_path_id()
             }
-            Self::PathsBlocked(limit) => {
+            (Self::PathsBlocked(limit), Some(paths)) => {
                 paths.lost_paths_blocked(limit);
                 false
             }
-            Self::PathCidsBlocked(path) => {
+            (Self::PathCidsBlocked(path), Some(paths)) => {
                 paths.lost_first_id_hint(path);
                 false
             }
-            Self::PathAbandon(path) => abandons.lost(path),
+            (Self::PathAbandon(path), _) => abandons.lost(path),
+            (_, None) => false,
         }
     }
 }

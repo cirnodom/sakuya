@@ -603,6 +603,28 @@ fn every_write_of_an_abandonment_stops_its_path_and_only_a_loss_repeats_it() {
 }
 
 #[test]
+fn abandonment_feedback_still_settles_the_record_after_the_open_node_ends() {
+    use super::control::PathControlSummary;
+    use crate::{
+        abandonment::{LocalAbandonRecord, LocalAbandonRecords},
+        paths::budget::OnePathAtATime,
+    };
+    use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
+
+    let target = PathId::new(1);
+    let mut records = [LocalAbandonRecord::new(target, APPLICATION_ABANDON_PATH)];
+    let frame = records[0].pending().unwrap();
+    let mut abandons = &mut records[..];
+    abandons.wrote(&frame);
+    let summary = PathControlSummary::PathAbandon(target);
+    assert!(summary.lost::<OnePathAtATime>(None, &mut abandons));
+    assert!(abandons.due(&frame));
+    assert!(summary.delivered::<OnePathAtATime>(None, &mut abandons));
+    assert!(!abandons.due(&frame));
+    assert!(!summary.lost::<OnePathAtATime>(None, &mut abandons));
+}
+
+#[test]
 fn path_limit_feedback_cannot_revive_an_obsolete_plan() {
     use super::control::{PathControlIntent, PathControlSource, PathControlSummary};
     use crate::paths::{

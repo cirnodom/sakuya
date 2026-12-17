@@ -153,14 +153,17 @@ fn abandonment_after_preparation_keeps_the_receiver_for_late_packets() {
     deliver(&mut pair, 1002, &payload);
     assert!(prepared(&mut pair));
     pair.client
-        .operate(&KeyAddress::<Root, _>::here(), |view| {
-            let PathTable::Negotiated { paths, .. } =
-                ViewField::<PathTableOf<ClientChoices>>::field(&view)
-            else {
-                panic!("multipath was negotiated")
-            };
-            assert_eq!(paths.state(ADDITIONAL_PATH), None);
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<ClientChoices, Parts>::at(),
+            |view| {
+                let PathTable::Negotiated { paths, .. } =
+                    ViewField::<PathTableOf<ClientChoices>>::field(&view)
+                else {
+                    panic!("multipath was negotiated")
+                };
+                assert_eq!(paths.state(ADDITIONAL_PATH), None);
+            },
+        )
         .unwrap()
         .unwrap();
     assert!(retained(&mut pair, ADDITIONAL_PATH));

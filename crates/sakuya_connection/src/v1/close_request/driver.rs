@@ -34,19 +34,21 @@ impl Numbered for DatagramAcceptance {
     type Number = <number::DatagramAcceptance as Numbered>::Number;
 }
 
+impl nitori_driver::need::AtTarget for DatagramAcceptance {
+    type Count = nitori_driver::need::ExactlyOne;
+}
+
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for DatagramAcceptance
+impl<T, P, L, O> Build<O, L, kind::Connection<T, P>> for DatagramAcceptance
 where
-    T: Choices,
+    T: crate::clock::ConnectionChoices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P, Layout>:
-        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    O: nitori_driver::component::Part<L>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
-        _: &DriverConnectionArgs<T, P>,
+        _: &O::Args,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
     ) -> Self {
@@ -55,14 +57,12 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for DatagramAcceptance
+impl<T, P, L, O> Component<O, L, kind::Connection<T, P>> for DatagramAcceptance
 where
-    T: Choices,
+    T: crate::clock::ConnectionChoices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P, Layout>:
-        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    O: nitori_driver::component::Part<L>,
 {
 }
 

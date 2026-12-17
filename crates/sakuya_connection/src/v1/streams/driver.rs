@@ -10,7 +10,7 @@ use crate::{
     kind,
     part::DriverPart,
     share::LogicalPathKeys,
-    start::{ConnectionStartOf, PartStarts},
+    start::PartStarts,
     v1::{Choices, DriverConnectionArgs, Part, StreamSetConfigOf},
 };
 
@@ -26,7 +26,7 @@ impl<C> Numbered for StreamSetConfig<C> {
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for StreamSetConfig<StreamSetConfigOf<T>>
 where
     T: Choices,
@@ -36,7 +36,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
+        _: &mut P::OpenStarts,
         args: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
@@ -46,7 +46,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for StreamSetConfig<StreamSetConfigOf<T>>
 where
     T: Choices,

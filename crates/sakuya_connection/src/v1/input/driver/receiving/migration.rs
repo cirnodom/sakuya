@@ -26,10 +26,10 @@ use crate::{
     start::PartStarts,
     v1::{
         Choices,
+        close_request::DatagramAcceptance,
         component_events::{
             LocalConnectionIdsChanged, NewTokenPendingChanged, PathChallengePendingChanged,
         },
-        confirmation::HandshakeConfirmation,
         connection_ids::{
             LocalConnectionIdIssuer, LocalConnectionIdUsedByPeer, LocalHandshakeConnectionId,
             PathDestinationConnectionIdsOf, receive_driver::LocalIdFields,
@@ -101,7 +101,7 @@ crate::v1::input::driver::__v1_branch_tree! {
                 OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
                 Ref<LinkPathMigrationOf<T>>, Ref<LocalConnectionIdUsedByPeer>,
             ]>,
-            Under<HandshakeConfirmation, List![OwnKey<LinkIdOf<T>>, Ref<LinkFacts>]>,
+            Under<DatagramAcceptance, List![OwnKey<LinkIdOf<T>>, Ref<LinkFacts>]>,
             Under<PacketNumbers, List![
                 Ref<RecoveryRtt<RttOf<T, P>>>, At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
             ]>,
@@ -129,7 +129,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         >];
         used_id => [List![
             Mut<PathLocalConnectionIdsOf<T>>,
-            Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
+            Under<DatagramAcceptance, Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>>,
         ]];
         id_deadlines => [Defer<ConnectionIdDeadlinesChanged>];
         local_ids => [Fire<LocalConnectionIdsChanged>];
@@ -140,7 +140,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         ]];
         initial_keys => [Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>];
         tokens => [Mut<Tokens>];
-        token_notice => [At<HandshakeConfirmation, Fire<NewTokenPendingChanged>>];
+        token_notice => [At<DatagramAcceptance, Fire<NewTokenPendingChanged>>];
     }
 }
 
@@ -267,8 +267,10 @@ where
     }
 
     fn record_used_id(&mut self, id: &ConnectionId, over: &LinkIdOf<T>) {
-        let changed = self.used_id(|list_pat![ids, issuer]| {
-            LocalIdFields::<T> { ids, issuer }.record_used_id(id, over)
+        let changed = self.used_id(|list_pat![ids, mut issuers]| {
+            issuers.iter_mut().next().is_some_and(|(_, issuer)| {
+                LocalIdFields::<T> { ids, issuer }.record_used_id(id, over)
+            })
         });
         self.id_deadlines(|firing| firing.defer());
         if changed {

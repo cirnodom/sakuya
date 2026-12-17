@@ -113,13 +113,16 @@ impl Server {
         if !initial_crypto.is_empty() {
             // Supply outgoing CRYPTO without having to complete the TLS handshake.
             driver
-                .operate(&KeyAddress::<Root, Root>::here(), |mut view| {
-                    let sender =
+                .operate(
+                    &sakuya_connection::kind::Open::<ServerChoices, Parts>::at(),
+                    |mut view| {
+                        let sender =
                         ViewField::<CryptoSender<v1::CryptoSendBufferOf<ServerChoices>>>::field_mut(
                             &mut view,
                         );
-                    let _ = sender.write(Bytes::from_static(initial_crypto)).unwrap();
-                })
+                        let _ = sender.write(Bytes::from_static(initial_crypto)).unwrap();
+                    },
+                )
                 .unwrap()
                 .unwrap();
         }
@@ -158,8 +161,12 @@ impl Server {
             send: DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &send),
             receive: handshake_receive_keys(),
         };
+        let sending = KeyAddress::<Root, Root>::child::<
+            sakuya_connection::kind::BeforeDraining<ServerChoices, Parts>,
+            _,
+        >(());
         self.driver
-            .operate(&KeyAddress::<Root, Root>::here(), |mut view| {
+            .operate(&sending, |mut view| {
                 let handshake = ViewField::<HandshakeKeys<AwsLcBackend>>::field_mut(&mut view);
                 let _ = handshake.install(keys);
                 // This fixture gives the driver TLS output directly. Publish the
@@ -170,7 +177,6 @@ impl Server {
                     );
                 assert!(
                     core.strategy_mut()
-                        .expect("the sender is live")
                         .send_keys_available(EncryptionLevel::Handshake)
                         .is_possible()
                 );

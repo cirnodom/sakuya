@@ -48,10 +48,13 @@ impl<K> NoViablePathPolicy<K, TestLinkId, Duration> for WaitForReplacement {
 
 fn deadline(driver: &mut Driver<DriverChoices>) -> Option<Duration> {
     driver
-        .operate(&KeyAddress::<Root, Root>::here(), |view: RootView<'_>| {
-            ViewField::<decl::PathAvailabilityOf<RecordingChoices, ProtocolParts>>::field(&view)
-                .deadline()
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<RecordingChoices, ProtocolParts>::at(),
+            |view: views::OpenView<'_>| {
+                ViewField::<decl::PathAvailabilityOf<RecordingChoices, ProtocolParts>>::field(&view)
+                    .deadline()
+            },
+        )
         .unwrap()
         .unwrap()
 }

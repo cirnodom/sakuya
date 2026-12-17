@@ -94,10 +94,11 @@ where
     T: Choices,
     P: ProtocolList + ConnectionErrorsOf,
 {
+    /// Validate only while the state for processing unprotected packets is live.
     fn validate_unprotected<R>(
         &mut self,
         read: impl FnOnce(View<'_, ValidateUnprotected<T, P>, nitori_driver::need::EmptyPos>) -> R,
-    ) -> R;
+    ) -> Option<R>;
     fn return_retry_frames(&mut self, over: &LinkIdOf<T>, at: InstantOf<T>) -> Option<Duration>;
     fn retry_state<R>(&mut self, decide: impl FnOnce(&mut RetrySideState<T>) -> R) -> R;
     fn install_retry(&mut self, source: sakuya_wire_v1::connection_id::ConnectionId);
@@ -125,7 +126,7 @@ where
     if <T::Side as CommonSide>::ROLE != Role::Client {
         return ControlFlow::Continue(());
     }
-    let Some(reason) = phases.validate_unprotected(
+    let Some(Some(reason)) = phases.validate_unprotected(
         |::nitori_driver::nitori_hetero::list_pat![ids, peer, backend, initial]| {
             let answered = peer.get().is_some() || ids.retry_source().is_some();
             match packet {
@@ -204,8 +205,11 @@ where
     P: LogicalPathKeys + FeedbackSummariesOf + 'static,
     FeedbackSummaryOf<T, P>: 'static,
 {
+    // All spaces are cleared in one receive batch, before any pending
+    // link receipt can be settled against the new records.
+    journals.mark_retried();
     let identifier = P::link_path_identifier(&path, over);
-    let Some(journal) = journals.0.get_mut(space) else {
+    let Some(journal) = journals.spaces.get_mut(space) else {
         return Vec::new();
     };
     journal.take_link_path(&identifier).collect()

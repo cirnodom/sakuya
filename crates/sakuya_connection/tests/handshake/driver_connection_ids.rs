@@ -3,14 +3,11 @@ use sakuya_test_support::connection_driver::{ServerChoices, ServerDriver};
 use super::*;
 
 use nitori_driver::{
-    driver::{Driver, ViewField},
-    nitori_hetero::list_pat,
-    request::NodeRequest,
-    structure::KeyAddress,
+    driver::ViewField, nitori_hetero::list_pat, request::NodeRequest, structure::KeyAddress,
 };
 use sakuya_connection::{
     connection_id::local::ConnectionIdIssuer,
-    kind::{Connection, ConnectionPriority, ConnectionRequest, LogicalPath},
+    kind::{BeforeDraining, Connection, ConnectionPriority, Handshake, LogicalPath, Open},
     share::SoleLogicalPath,
     v1::connection_ids::LocalConnectionIdIssuer,
 };
@@ -29,6 +26,17 @@ pub type ClientDriver = sakuya_v1_test_client::Composition<ClientChoices>;
 )]
 #[path = "cid_composition.rs"]
 mod client;
+
+fn handshake<T: v1::Choices>()
+-> KeyAddress<Connection<T, ProtocolParts>, Handshake<T, ProtocolParts>> {
+    KeyAddress::below::<BeforeDraining<T, ProtocolParts>, _, _>(
+        (),
+        KeyAddress::below::<Open<T, ProtocolParts>, _, _>(
+            (),
+            KeyAddress::child::<Handshake<T, ProtocolParts>, _>(()),
+        ),
+    )
+}
 
 fn configure_preferred_address<T: v1::Choices>(
     args: &mut v1::ConnectionArgs<T, ProtocolParts>,
@@ -59,7 +67,10 @@ fn a_server_prepares_its_preferred_address_with_a_new_registered_id() {
         args.state.local_connection_id_issuer =
             LocalConnectionIdIssuer::new(common::TestConnectionIdIssuer::default(), registration);
         let (start, args) = args.into_driver_inputs();
-        let mut driver = Driver::<ServerDriver>::new(
+        let sakuya_connection::kind::BeforeInitialPath {
+            mut driver,
+            initial,
+        } = sakuya_connection::kind::driver_before_initial_path::<ServerDriver, _, _>(
             TestClock,
             nitori_hetero::list![start],
             nitori_hetero::list![args, false, ()],
@@ -67,16 +78,13 @@ fn a_server_prepares_its_preferred_address_with_a_new_registered_id() {
         );
 
         driver
-            .operate(&KeyAddress::here(), |view| {
-                let nitori_hetero::list_pat![first_local, issuer, local, handshake_id] = view
+            .operate(&handshake::<ServerChoices>(), |view| {
+                let nitori_hetero::list_pat![first_local, local, handshake_id] = view
                     .into_fields::<nitori_hetero::List![
-                    v1::connection_ids::FirstLocalConnectionId,
-                    v1::connection_ids::LocalConnectionIdIssuer<
-                        <ServerChoices as v1::state_choices::StateMakerChoices>::ConnectionIdIssuer,
-                    >,
-                    v1::parameters::LocalTransportParameters<v1::Part>,
-                    v1::connection_ids::LocalHandshakeConnectionId,
-                ]>();
+                        v1::connection_ids::FirstLocalConnectionId,
+                        v1::parameters::LocalTransportParameters<v1::Part>,
+                        v1::connection_ids::LocalHandshakeConnectionId,
+                    ]>();
                 assert_eq!(*first_local, first);
                 assert_eq!(handshake_id.get(), first.id());
                 let advertised = sakuya_wire::parts::Lookup::<Option<PreferredAddress>, _>::get(
@@ -88,8 +96,18 @@ fn a_server_prepares_its_preferred_address_with_a_new_registered_id() {
                     ..configured
                 });
                 assert_eq!(*advertised, expected, "{first:?}, {registration:?}");
+            })
+            .unwrap()
+            .unwrap();
 
-                // The issuer kept at the root was advanced exactly when it issued the ID.
+        driver
+            .operate(&Open::<ServerChoices, ProtocolParts>::at(), |view| {
+                let issuer = ViewField::<
+                    LocalConnectionIdIssuer<
+                        <ServerChoices as v1::state_choices::StateMakerChoices>::ConnectionIdIssuer,
+                    >,
+                >::into_field(view);
+                // Only issuing a preferred address advances the issuer.
                 let next = issuer.issuer_mut().issue().unwrap();
                 let index = 1 + u8::from(expects_preferred);
                 assert_eq!(next.id.as_bytes(), &[0xc0 + index; 8]);
@@ -103,7 +121,7 @@ fn a_server_prepares_its_preferred_address_with_a_new_registered_id() {
                 let requests = view.requests;
                 requests.push(NodeRequest::new(
                     KeyAddress::here(),
-                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                    initial.path.request(SoleLogicalPath),
                 ));
             })
             .unwrap()
@@ -152,7 +170,7 @@ fn a_client_omits_a_configured_preferred_address() {
     );
     configure_preferred_address(&mut args);
     let (start, args) = args.into_driver_inputs();
-    let mut driver = Driver::<ClientDriver>::new(
+    let mut driver = sakuya_connection::kind::driver_with_phases::<ClientDriver, _, _>(
         TestClock,
         nitori_hetero::list![start],
         nitori_hetero::list![args, (), ()],
@@ -160,8 +178,8 @@ fn a_client_omits_a_configured_preferred_address() {
     );
 
     driver
-        .run_scoped::<Connection<ClientChoices, ProtocolParts>, client::InspectInitialLocalParameters, _>(
-            &KeyAddress::here(),
+        .run_scoped::<Handshake<ClientChoices, ProtocolParts>, client::InspectInitialLocalParameters, _>(
+            &handshake::<ClientChoices>(),
             |list_pat![first_local, issuer, local]| {
                 assert_eq!(*first_local, first);
                 assert!(

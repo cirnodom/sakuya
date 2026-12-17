@@ -3,7 +3,7 @@
 use alloc::sync::Arc;
 use core::marker::PhantomData;
 use nitori_driver::{
-    need::{Cap, Mut, Pos, Ref, SequentialNeeds, View},
+    need::{Cap, Members, Mut, Pos, Ref, SequentialNeeds, Under, View},
     nitori_hetero::{List, list_pat},
     react::{NodeStarted, Reaction, ReactionPoint},
 };
@@ -19,6 +19,7 @@ use sakuya_connection::{
             LocalCloseCause,
             roles_driver::{CloseDisposition, CloseFromAnyNode},
         },
+        close_request::DatagramAcceptance,
         common_choices::CommonSide,
         component_events::{LocalTransportParametersSent, PeerTransportParametersKnown},
         connection_ids::{
@@ -53,7 +54,7 @@ fn restrict_offer(local: &mut LocalTransportParameters<Part>, id: ConnectionId) 
 pub struct ConfigurePathOffer<T, P>(PhantomData<fn() -> (T, P)>);
 
 #[nitori_driver::export_needs(export)]
-impl<T, P> Reaction<NodeStarted<kind::Connection<T, P>>> for ConfigurePathOffer<T, P>
+impl<T, P> Reaction<NodeStarted<kind::Handshake<T, P>>> for ConfigurePathOffer<T, P>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
@@ -102,43 +103,56 @@ where
     type Needs = SequentialNeeds<
         List![
             List![
+                Under<DatagramAcceptance, List![Ref<FirstLocalConnectionId>, Ref<InitialDestinationConnectionIds>]>,
+                Ref<PeerHandshakeConnectionId>,
+            ],
+            Under<DatagramAcceptance, List![
                 Mut<PathTableOf<T>>,
                 Mut<LocalTransportParameters<sakuya_connection_multipath::Part>>,
                 Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
-                Ref<FirstLocalConnectionId>,
-                Ref<InitialDestinationConnectionIds>,
-                Ref<PeerHandshakeConnectionId>,
-            ],
+            ]>,
             Cap<CloseFromAnyNode<T, P>>,
         ],
     >;
 
     fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
-        let (result, after) =
-            steps.next(|list_pat![table, local, peer, first, initial, chosen]| {
-                let (Some(peer), Some(source)) = (peer.known(), chosen.get()) else {
-                    return Ok(());
-                };
-                // The client's Initial used its chosen destination (or the
-                // Retry source), not the server's subsequent choice of ID.
-                let destination = match <T::Side as CommonSide>::ROLE {
-                    Role::Client => first.id(),
-                    Role::Server => {
-                        // The client's source is the server's destination.
-                        // It is known before the server writes its response.
-                        restrict_offer(local, source);
-                        initial.made_with()
-                    }
-                };
-                let received = *Lookup::<
-                    Option<InitialMaxPathId>,
-                    <P as FirstParameterPosition<Part>>::Index,
-                >::get(peer);
-                let Some(sent) = local.sent() else {
-                    return crate::paths::check_peer_offer(received, source, destination);
-                };
-                table.negotiate(sent.0, received, source, destination)
-            });
+        // Read the handshake facts before borrowing the open node mutably.
+        // Both steps are in this notification, before any structural edits.
+        let (ids, steps) = steps.next(|list_pat![handshake, chosen]| {
+            let (_, list_pat![first, initial]) = handshake.iter().next()?;
+            let source = chosen.get()?;
+            // The client used its chosen destination or the Retry source,
+            // not the server's subsequent choice of ID.
+            let destination = match <T::Side as CommonSide>::ROLE {
+                Role::Client => first.id(),
+                Role::Server => initial.made_with(),
+            };
+            Some((source, destination))
+        });
+        let Some((source, destination)) = ids else {
+            return;
+        };
+        let (result, after) = steps.next(|mut open| {
+            let Some((_, list_pat![table, local, peer])) = open.iter_mut().next() else {
+                return Ok(());
+            };
+            let Some(peer) = peer.known() else {
+                return Ok(());
+            };
+            if <T::Side as CommonSide>::ROLE == Role::Server {
+                // The client's source is the server's destination. It is
+                // known before the server writes its response.
+                restrict_offer(local, source);
+            }
+            let received = *Lookup::<
+                Option<InitialMaxPathId>,
+                <P as FirstParameterPosition<Part>>::Index,
+            >::get(peer);
+            let Some(sent) = local.sent() else {
+                return crate::paths::check_peer_offer(received, source, destination);
+            };
+            table.negotiate(sent.0, received, source, destination)
+        });
         if let Err(error) = result {
             after.next(|mut closing| {
                 let error = PartsError(P::ConnectionErrors::inject(error));

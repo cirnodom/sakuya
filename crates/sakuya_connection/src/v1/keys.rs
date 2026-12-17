@@ -83,9 +83,8 @@ pub(super) fn initial_keys<T: StateChoices>(
     initial_keys_for::<T, V1>(V1, crypto, dcid)
 }
 
-/// The backend the packet protection keys of the levels after Initial are
-/// derived with, kept in the connection node: a clone of the one the
-/// connection was made with.
+/// The open connection’s backend for Retry, traffic key installation and path challenges.
+/// The 1-RTT keys retain their own backend for later generations.
 #[derive(Debug, Clone)]
 pub struct PacketProtectionBackend<B>(pub B);
 

@@ -97,6 +97,8 @@ pub use super::component_declarations::*;
 pub use crate::kind::{self, ConnectionPriority};
 #[nitori_driver::reexport_declarations(HandleRequest)]
 pub use crate::kind::{Connection, LinkPath, LogicalPath};
+#[nitori_driver::reexport_declarations(Capability)]
+pub use crate::v1::confirmation::{HandshakeConfirmation, HandshakePhase};
 #[nitori_driver::reexport_declarations(Reaction)]
 pub use crate::v1::connection_ids::driver::ConfigurePreferredAddress;
 #[nitori_driver::reexport_declarations(Reaction)]
@@ -184,7 +186,8 @@ pub use crate::v1::{
         AwaitPreferredAddressValidation, LearnPeerIdsOnPathStart, LearnPreferredAddressIdWithNeeds,
     },
     pto::driver::{
-        RefreshProbeTimeout, RefreshProbeTimeoutAfterRoleChange, StartProbeTimeoutWithNeeds,
+        ConfirmProbeTimeout, RefreshProbeTimeout, RefreshProbeTimeoutAfterRoleChange,
+        StartProbeTimeoutWithNeeds,
     },
     recovery::{
         feedback_driver::{FillProbeDatagrams, ReturnEndingLinkPackets, ReturnTimedPacketLosses},
@@ -265,7 +268,7 @@ macro_rules! with_declared_v1_calls {
         $declare! {
             mode [$mode];
             calls [
-                $(kind::Connection<T, P>: [$handshake],)?
+                $(kind::Open<T, P>: [$handshake],)?
                 $(
                     kind::LogicalPath<T, P>: [
                         ReceiveLogicalPathWithNeeds<T, P, BasePartIndex, BasePartIndex, $receiver>,
@@ -380,52 +383,55 @@ nitori_driver::part! { pub
     ];
     constructors [
         kind::Connection<T, P>: [
-            One<HandshakeConfirmation>,
-            One<LogicalPathAdmissions<P>>,
-            One<HandshakeCancellation>,
-            One<AntiAmplificationFactor>,
-            One<LocalTransportParameters<Part>>,
-            One<PeerTransportParameters<TransportParameterSlots<P>>>,
-            One<PartResumedParametersPolicy<Part, ResumedParametersPolicyOf<T>>>,
             One<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
             One<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
             One<EarlyKeys>,
             One<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
-            One<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
             One<AeadUsage>,
-            One<CryptoReceiver<CryptoReceiveBufferOf<T>>>,
-            One<CryptoSender<CryptoSendBufferOf<T>>>,
-            One<InitialPathReceiver<<T as MakerChoices>::Receiver>>,
             One<ConnectionSocketLinkConnector<<T as MakerChoices>::SocketLinkConnector>>,
-            One<FirstFlightStart<T, VersionOf<P>>>,
-            One<LogicalPathReceivingLimits>,
-            One<FirstLinkStart>,
-            One<FirstLocalConnectionId>,
-            One<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
-            One<ConnectionIdFactoryStateOf<T, P>>,
-            One<ConnectionResetTokenRegistry<<T as StateMakerChoices>::ResetTokenRegistry>>,
-            One<InitialDestinationConnectionIds>,
             One<LocalHandshakeConnectionId>,
             One<PeerHandshakeConnectionId>,
-            One<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
             One<RecoveryThresholds>,
             One<RecoveryPeerLimits>,
-            One<AckRangeLimit>,
             One<CloseReasonRecord<CloseCauseOf<T, P>>>,
             One<ConnectionHandleStateOf<T, P>>,
             One<ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>>,
             One<ApplicationCloseRequest>,
             One<DatagramAcceptance>,
-            One<LinkPathSendingLimits>,
-            One<IdleTimeout<InstantOf<T>>>,
-            One<PathAvailabilityOf<T, P>>,
             One<Own>,
             One<Tokens>,
-            One<ConnectionExporter<ExporterOf<T>>>,
-            Group<BuildSendStrategy<T, P>> => [SendStrategyCore<SendStrategyOf<T, P>>, SendStrategyPublisher<PublisherOf<T, P>>],
-            One<StreamSetConfig<StreamSetConfigOf<T>>>,
             One<ConnectionEventSink<EventsOf<T, P>>>,
 
+        ],
+        kind::BeforeDraining<T, P>: [
+            Group<BuildSendStrategy<T, P>> => [SendStrategyCore<SendStrategyOf<T, P>>, SendStrategyPublisher<PublisherOf<T, P>>],
+            One<LinkPathSendingLimits>,
+        ],
+        kind::Open<T, P>: [
+            One<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
+            One<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
+            One<LocalTransportParameters<Part>>,
+            One<PeerTransportParameters<TransportParameterSlots<P>>>,
+            One<AntiAmplificationFactor>,
+            One<LogicalPathReceivingLimits>,
+            One<ConnectionResetTokenRegistry<<T as StateMakerChoices>::ResetTokenRegistry>>,
+            One<ConnectionIdFactoryStateOf<T, P>>,
+            One<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
+            One<LogicalPathAdmissions<P>>,
+            One<HandshakeCancellation>,
+            One<AckRangeLimit>,
+            One<IdleTimeout<InstantOf<T>>>,
+            One<PathAvailabilityOf<T, P>>,
+            One<ConnectionExporter<ExporterOf<T>>>,
+            One<CryptoSender<CryptoSendBufferOf<T>>>,
+            One<CryptoReceiver<CryptoReceiveBufferOf<T>>>,
+            One<StreamSetConfig<StreamSetConfigOf<T>>>,
+        ],
+        kind::Handshake<T, P>: [
+            One<FirstLocalConnectionId>,
+            One<InitialDestinationConnectionIds>,
+            One<HandshakeNotice>,
+            One<PartResumedParametersPolicy<Part, ResumedParametersPolicyOf<T>>>,
         ],
         kind::Recovery<T, P>: [
             Group<BuildRecovery<T, P>> => [RecoveryRtt<RttOf<T, P>>, RecoveryCongestion<CongestionPartOf<T, P>>, RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>],
@@ -443,7 +449,6 @@ nitori_driver::part! { pub
         kind::Connection<T, P>: [
             NodeStarted<kind::Connection<T, P>> => ScheduleConnectionStart<T, P>,
             NodeStarted<kind::Connection<T, P>> => KeepApplicationCloseWaker<T, P>,
-            NodeStarted<kind::Connection<T, P>> => ConfigurePreferredAddress<T, P>,
             NodeEnding<kind::LinkPath<T, P>> => ReturnEndingLinkPackets<T, P, Q, Own, Tokens, Extra>,
             NodeEnding<kind::LinkPath<T, P>> => kind::ReleaseLinkEntry<T, P>,
             NodeEnding<kind::LinkPath<T, P>> => EndWithLastLinkPath<T, P>,
@@ -468,14 +473,14 @@ nitori_driver::part! { pub
             ZeroRttRejected => RejectEarlyDataOnPaths<P>,
             ZeroRttRejected => RefreshLocalConnectionIds<T, P, ZeroRttRejected>,
             CryptoOutputChanged => ObserveDescendantContentsWithNeeds<T, P, Q, Gather>,
-            HandshakeDonePendingChanged => WakeLinkPlanners<T, P, HandshakeDonePendingChanged, HandshakeConfirmation>,
-            NewTokenPendingChanged => WakeLinkPlanners<T, P, NewTokenPendingChanged, HandshakeConfirmation>,
-            NodeStarted<kind::Connection<T, P>> => StartSendStrategyWithNeeds<T, P, EarlyKeys>,
+            HandshakeDonePendingChanged => WakeLinkPlanners<T, P, HandshakeDonePendingChanged, DatagramAcceptance>,
+            NewTokenPendingChanged => WakeLinkPlanners<T, P, NewTokenPendingChanged, DatagramAcceptance>,
             SendKeysChanged => RefreshSendStrategyWithNeeds<T, P, SendKeysChanged, EarlyKeys>,
             HandshakeConfirmed => DiscardHandshakeWithNeeds<T, P>,
+            HandshakeConfirmed => ConfirmProbeTimeout<T, P>,
             HandshakeConfirmed => RefreshLocalConnectionIds<T, P, HandshakeConfirmed>,
             HandshakeConfirmed => RefreshSendStrategyWithNeeds<T, P, HandshakeConfirmed, EarlyKeys>,
-            HandshakeConfirmed => WakeLinkPlanners<T, P, HandshakeConfirmed, HandshakeConfirmation>,
+            HandshakeConfirmed => WakeLinkPlanners<T, P, HandshakeConfirmed, DatagramAcceptance>,
             HandshakeConfirmed => WakePreferredAddressMigration<T, HandshakeConfirmed>,
             CloseReasonWritten => WakePreferredAddressMigration<T, CloseReasonWritten>,
             KeysDiscarded<Initial> => RetireDiscardedInitialSpace<T, P>,
@@ -492,10 +497,17 @@ nitori_driver::part! { pub
             PeerTransportParametersKnown => RefreshLocalConnectionIds<T, P, PeerTransportParametersKnown>,
             PeerTransportParametersKnown => RefreshTimersFromPeer<T, P>,
             PeerTransportParametersKnown => NotifyDatagramRoom<T, P>,
-            PeerTransportParametersKnown => WakeLinkPlanners<T, P, PeerTransportParametersKnown, HandshakeConfirmation>,
+            PeerTransportParametersKnown => WakeLinkPlanners<T, P, PeerTransportParametersKnown, DatagramAcceptance>,
             PeerTransportParametersKnown => RefreshStreamSetFromPeer<T, P, Q>,
             SendIntentsChanged => NotifySendIntents<T, P>,
             CloseReasonWritten => RefreshSendStrategyWithNeeds<T, P, CloseReasonWritten, EarlyKeys>,
+        ],
+        kind::BeforeDraining<T, P>: [
+            NodeStarted<kind::BeforeDraining<T, P>> => StartSendStrategyWithNeeds<T, P, EarlyKeys>,
+            SendIntentsUnfulfilled<T, P> => ReturnUnfulfilledIntents<T, P, IntentFeedback>,
+        ],
+        kind::Handshake<T, P>: [
+            NodeStarted<kind::Handshake<T, P>> => ConfigurePreferredAddress<T, P>,
         ],
         kind::LinkEntry<T, P>: [
             AmplificationCreditChanged => RefreshCreditPtoWithNeeds<T, P>,
@@ -584,7 +596,7 @@ pub mod server_calls {
     with_declared_v1_calls!(declare_v1_part [ServerCalls] handshake H paths [R, S]);
 }
 
-/// The v1 part with a root handshake and a fixture-controlled path schedule.
+/// The v1 part with a handshake on the open node and fixture-controlled paths.
 #[doc(hidden)]
 #[cfg(feature = "test-util")]
 pub mod manual_path_calls {

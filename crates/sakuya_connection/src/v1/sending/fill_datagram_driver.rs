@@ -717,10 +717,15 @@ macro_rules! __v1_report_datagram_remainder {
         if discard_initial
             && let Some(changed) = phases.initial_discard(
                 |$crate::composition::__private::nitori_driver::nitori_hetero::list_pat![
-                    keys, crypto, events
+                    keys,
+                    mut senders,
+                    events
                 ]| {
                     $crate::v1::keys::discard_initial_fields::<$choices, $parts>(
-                        keys, crypto, events, at,
+                        keys,
+                        senders.iter_mut().next().map(|(_, sender)| &mut **sender),
+                        events,
+                        at,
                     )
                 },
             )

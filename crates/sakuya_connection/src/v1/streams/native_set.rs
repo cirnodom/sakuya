@@ -1,6 +1,6 @@
 //! The established layer's stream set in the driver.
 
-use crate::v1::confirmation::HandshakeConfirmation;
+use crate::v1::close_request::DatagramAcceptance;
 use core::marker::PhantomData;
 
 use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
@@ -151,7 +151,7 @@ where
                 Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
                 Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
             ],
-            At<HandshakeConfirmation, Fire<SendIntentsChanged>>,
+            At<DatagramAcceptance, Fire<SendIntentsChanged>>,
         ],
     >;
 
@@ -317,11 +317,7 @@ where
         .map(FlowControlParameterSlots::flow_control_parameters)
         .unwrap_or_default();
     let peer_reset_support = peer.map(read_peer).unwrap_or_default();
-    let intake = if let Some(strategy) = core.strategy_mut() {
-        StreamSetFamilyOf::<T>::intake(strategy)
-    } else {
-        StreamSetFamilyOf::<T>::intake(&mut SendStrategyOf::<T, P>::default())
-    };
+    let intake = StreamSetFamilyOf::<T>::intake(core.strategy_mut());
     let facts = StreamSetFacts {
         role: <T::Side as CommonSide>::ROLE,
         granted_to_peer,

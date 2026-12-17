@@ -6,7 +6,6 @@ use sakuya_connection::v1::{
     ack::AckError,
     aead_usage::{AeadLimitReachedError, AeadUsage, KeyUpdateThreshold},
     close::LocalCloseCause,
-    confirmation::HandshakeConfirmation,
     error::ConnectionError,
     events::EventInitiator,
     key_phase::KeyPhaseNumbers,
@@ -50,9 +49,11 @@ fn usage(server: &Server, threshold: Option<NonZeroU64>, sealed: u64, confirmed:
             for _ in 0..sealed {
                 usage.sealed();
             }
-            let confirmation = ViewField::<HandshakeConfirmation>::field_mut(&mut view);
             if confirmed {
-                let _ = confirmation.confirm();
+                view.requests.push(nitori_driver::request::NodeRequest::new(
+                    KeyAddress::here(),
+                    sakuya_connection::kind::ConnectionRequest::EndHandshake,
+                ));
             }
         })
         .unwrap()

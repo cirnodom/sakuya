@@ -53,16 +53,22 @@ fn established_connection() -> (
 }
 
 fn protect(payload: &[u8], keys: &DirectionKeys<AwsLcBackend>) -> Bytes {
+    protect_numbered(payload, keys, PacketNumber::ZERO)
+}
+
+fn protect_numbered(
+    payload: &[u8],
+    keys: &DirectionKeys<AwsLcBackend>,
+    number: PacketNumber,
+) -> Bytes {
     let mut wire = vec![0b0100_0011]; // short header and four packet-number bytes
     wire.extend_from_slice(&CLIENT_CID);
     let number_at = wire.len();
-    wire.extend_from_slice(&0_u32.to_be_bytes());
+    wire.extend_from_slice(&u32::try_from(number.get()).unwrap().to_be_bytes());
     let payload_at = wire.len();
     wire.extend_from_slice(payload);
     wire.resize(wire.len() + 16, 0);
-    keys.packet
-        .seal(PacketNumber::ZERO, &mut wire, payload_at)
-        .unwrap();
+    keys.packet.seal(number, &mut wire, payload_at).unwrap();
     keys.header.apply(&mut wire, number_at).unwrap();
     Bytes::from(wire)
 }
@@ -76,15 +82,56 @@ fn stream(payload: &mut Vec<u8>) -> StreamId {
     id
 }
 
+fn assert_confirmation(driver: &mut Driver<ReceiveChoices>) {
+    assert_eq!(take_confirmation_count(), Some(1));
+    assert_eq!(
+        driver.lend::<Root, sakuya_connection::v1::driver_declarations::Cap<
+            sakuya_connection::v1::confirmation::HandshakeConfirmation,
+        >, _>(&KeyAddress::here(), |state| state),
+        Ok(Some(
+            sakuya_connection::v1::confirmation::HandshakeConfirmation::Confirmed
+        ))
+    );
+}
+
 #[test]
-fn handshake_done_reacts_to_the_confirmed_state() {
+fn handshake_done_notifies_before_ending_the_handshake() {
     let (mut driver, routing, link, keys) = established_connection();
     count_confirmations();
     let mut payload = Vec::new();
     write_handshake_done_frame(&mut payload, HandshakeDoneFrame);
     routing.deliver(protect(&payload, &keys), link.id());
     assert!(Outer::new().poll(&mut driver).is_pending());
-    assert_eq!(take_confirmation_count(), Some(1));
+    assert_confirmation(&mut driver);
+}
+
+#[test]
+fn two_handshake_done_frames_in_one_packet_confirm_only_once() {
+    let (mut driver, routing, link, keys) = established_connection();
+    count_confirmations();
+    let mut payload = Vec::new();
+    write_handshake_done_frame(&mut payload, HandshakeDoneFrame);
+    write_handshake_done_frame(&mut payload, HandshakeDoneFrame);
+    routing.deliver(protect(&payload, &keys), link.id());
+    assert!(Outer::new().poll(&mut driver).is_pending());
+    assert_confirmation(&mut driver);
+    count_confirmations();
+    let id = stream(&mut payload);
+    routing.deliver(
+        protect_numbered(&payload, &keys, PacketNumber::new(1).unwrap()),
+        link.id(),
+    );
+    assert!(Outer::new().poll(&mut driver).is_pending());
+    assert!(saw_complete_stream(id));
+    assert_eq!(take_confirmation_count(), Some(0));
+    let confirmed = events::Recorded::State(v1::events::ConnectionState::HandshakeConfirmed);
+    assert_eq!(
+        events::recorded(Role::Client)
+            .iter()
+            .filter(|event| **event == confirmed)
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -116,7 +163,7 @@ fn a_stream_frame_without_an_established_layer_is_only_ignored_when_closing() {
 
     let (mut driver, _routing, link) = receiving_connection();
     let path = Path::at(SoleLogicalPath);
-    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+    let layer = Layer::at();
     assert_eq!(driver.operate(&layer, |_| ()).unwrap(), None);
 
     let mut payload = Vec::new();
@@ -149,10 +196,7 @@ fn a_stream_frame_without_an_established_layer_is_only_ignored_when_closing() {
     dispatch(true).unwrap();
 }
 
-#[test]
-fn a_stream_frame_after_the_peer_close_reaches_the_still_present_stream_set() {
-    let (mut driver, routing, link, keys) = established_connection();
-    let mut payload = Vec::new();
+fn peer_close(payload: &mut Vec<u8>) {
     let close = ConnectionCloseFrame::new(
         CloseErrorCode::Application {
             code: VarIntField::shortest(VarInt::from_u32(7).into()),
@@ -161,7 +205,51 @@ fn a_stream_frame_after_the_peer_close_reaches_the_still_present_stream_set() {
         &b"peer closed"[..],
     )
     .unwrap();
-    write_connection_close_frame(&mut payload, close);
+    write_connection_close_frame(payload, close);
+}
+
+#[test]
+fn a_peer_close_and_confirmation_in_one_packet_preserve_both_notifications() {
+    use nitori_driver::need::Cap;
+    use sakuya_connection::v1::confirmation::HandshakeConfirmation;
+    for close_first in [true, false] {
+        let (mut driver, routing, link, keys) = established_connection();
+        count_confirmations();
+        let mut payload = Vec::new();
+        if close_first {
+            peer_close(&mut payload);
+        }
+        write_handshake_done_frame(&mut payload, HandshakeDoneFrame);
+        if !close_first {
+            peer_close(&mut payload);
+        }
+        write_handshake_done_frame(&mut payload, HandshakeDoneFrame);
+        routing.deliver(protect(&payload, &keys), link.id());
+        assert!(Outer::new().poll(&mut driver).is_pending());
+        assert_eq!(take_confirmation_count(), Some(1));
+        assert_eq!(
+            driver.lend::<Root, Cap<HandshakeConfirmation>, _>(&KeyAddress::here(), |value| value),
+            Ok(Some(HandshakeConfirmation::NotConfirmed))
+        );
+        let open = sakuya_connection::kind::Open::<ReceiveClient, Parts>::at();
+        assert_eq!(driver.operate(&open, |_| ()), Ok(None));
+        assert_eq!(
+            driver.operate(&KeyAddress::here(), |view| {
+                let record = ViewField::<
+                    v1::close::CloseReasonRecord<v1::CloseCauseOf<ReceiveClient, Parts>>,
+                >::field(&view);
+                matches!(record.reason(), Some(CloseReason::Peer(_)))
+            }),
+            Ok(Some(true))
+        );
+    }
+}
+
+#[test]
+fn a_stream_frame_after_the_peer_close_reaches_the_still_present_stream_set() {
+    let (mut driver, routing, link, keys) = established_connection();
+    let mut payload = Vec::new();
+    peer_close(&mut payload);
     let id = stream(&mut payload);
     watch_close_before_stream(id);
     routing.deliver(protect(&payload, &keys), link.id());

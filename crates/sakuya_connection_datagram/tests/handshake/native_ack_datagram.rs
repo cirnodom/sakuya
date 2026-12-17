@@ -139,7 +139,10 @@ fn server() -> (Driver<NativeChoices>, TestLink) {
     common::reset_links();
     advance_to(ms(0));
     let (start, args) = empty_server_args!(ProtocolParts).into_driver_inputs();
-    let mut driver = Driver::<NativeChoices>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<NativeChoices, _, _>(
         TestClock,
         list![start, ()],
         list![args, datagram_args(), ()],
@@ -151,19 +154,26 @@ fn server() -> (Driver<NativeChoices>, TestLink) {
         .run_scoped::<Root, super::super::native_feedback::EnqueueInitialPath, _>(&root, |needs| {
             start_initial_path::<ServerChoices, ProtocolParts, EmptyPos>(
                 needs,
+                initial,
                 SoleLogicalPath,
                 link.clone(),
             );
         })
         .unwrap()
         .unwrap();
+    let open = sakuya_connection::kind::Open::<ServerChoices, ProtocolParts>::at();
     driver
-        .operate(&root, |mut view| {
+        .operate(&open, |mut view| {
             let peer = ViewField::<PeerTransportParameters<Slots>>::field_mut(&mut view);
             let mut slots = Slots::default();
             *Lookup::<Option<MaxDatagramFrameSize>, _>::get_mut(&mut slots) =
                 Some(MaxDatagramFrameSize::new(VarInt::from_u32(1200)));
             *peer = PeerTransportParameters::Known(slots);
+        })
+        .unwrap()
+        .unwrap();
+    driver
+        .operate(&root, |view| {
             view.requests.push(NodeRequest::new(
                 root.clone(),
                 ConnectionRequest::AddEstablished,
@@ -176,7 +186,7 @@ fn server() -> (Driver<NativeChoices>, TestLink) {
 }
 
 fn write_datagram(driver: &mut Driver<NativeChoices>) -> (DatagramKey, Summary) {
-    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+    let layer = Layer::at();
 
     let mut bytes = BytesMut::new();
     let mut summaries = Vec::new();
@@ -225,7 +235,7 @@ fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
     let (mut driver, link) = server();
     let root = KeyAddress::<Root, Root>::here();
     let path = Path::at(SoleLogicalPath);
-    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+    let layer = Layer::at();
     let (key, summary) = write_datagram(&mut driver);
     // The fixture puts the genuine summary in the Initial journal to exercise
     // Initial ACK dispatch. A DATAGRAM frame is never sent on that wire level.
@@ -272,14 +282,19 @@ fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
         }
     ));
     driver
-        .operate(&root, |view| {
-            let receiver =
-                ViewField::<CryptoReceiver<CryptoReceiveBufferOf<ServerChoices>>>::into_field(view);
-            assert_eq!(receiver.reading(), CryptoLevel::Initial);
-            let mut received = Vec::new();
-            assert_eq!(receiver.read_into(&mut received), crypto.len());
-            assert_eq!(received.as_slice(), crypto);
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<ServerChoices, ProtocolParts>::at(),
+            |view| {
+                let receiver =
+                    ViewField::<CryptoReceiver<CryptoReceiveBufferOf<ServerChoices>>>::into_field(
+                        view,
+                    );
+                assert_eq!(receiver.reading(), CryptoLevel::Initial);
+                let mut received = Vec::new();
+                assert_eq!(receiver.read_into(&mut received), crypto.len());
+                assert_eq!(received.as_slice(), crypto);
+            },
+        )
         .unwrap()
         .unwrap();
     driver
@@ -308,7 +323,7 @@ fn an_ack_declares_the_earlier_datagram_lost_and_settles_its_ticket() {
 
     let (mut driver, link) = server();
     let path = Path::at(SoleLogicalPath);
-    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+    let layer = Layer::at();
     let recovery = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::below::<LinkNode, _, _>(

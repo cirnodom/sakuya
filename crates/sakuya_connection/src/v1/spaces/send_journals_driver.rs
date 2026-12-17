@@ -22,13 +22,28 @@ use crate::{
 use super::{SendJournalsOf, driver::live_spaces};
 
 /// The driver's logical-path send journals.
-pub struct PathSendJournals<J>(pub(in crate::v1) J);
+pub struct PathSendJournals<J> {
+    pub(in crate::v1) spaces: J,
+    retried: bool,
+}
+
+impl<J> PathSendJournals<J> {
+    /// Whether Retry removed this path's original send records. A client
+    /// processes at most one Retry per attempt (RFC 9000 §17.2.5.2).
+    pub fn was_retried(&self) -> bool {
+        self.retried
+    }
+
+    pub(in crate::v1) fn mark_retried(&mut self) {
+        self.retried = true;
+    }
+}
 
 #[cfg(feature = "test-util")]
 impl<J> PathSendJournals<J> {
     /// Borrow the journals for constructing a test flight.
     pub fn journals_mut(&mut self) -> &mut J {
-        &mut self.0
+        &mut self.spaces
     }
 }
 
@@ -50,7 +65,11 @@ impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath
     for PathSendJournalsOf<T, P>
 where
     T: Choices,
-    P: LogicalPathKeys + ProtocolList + FeedbackSummariesOf + 'static,
+    P: LogicalPathKeys
+        + crate::start::PartStarts<T, P>
+        + ProtocolList
+        + FeedbackSummariesOf
+        + 'static,
     VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     FeedbackSummaryOf<T, P>: 'static,
     L: PartList<L>,
@@ -64,7 +83,7 @@ where
     ];
 
     fn build<I: Pos>(
-        _: &mut (),
+        _: &mut crate::start::InitialPathStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         ::nitori_driver::nitori_hetero::list_pat![key, initial, handshake]: View<
@@ -73,12 +92,12 @@ where
             I,
         >,
     ) -> Self {
-        Self(live_spaces(
-            key.0 == P::initial_key(),
-            initial,
-            handshake,
-            |_| Default::default(),
-        ))
+        Self {
+            spaces: live_spaces(key.0 == P::initial_key(), initial, handshake, |_| {
+                Default::default()
+            }),
+            retried: false,
+        }
     }
 }
 
@@ -87,7 +106,11 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Logical
     for PathSendJournalsOf<T, P>
 where
     T: Choices,
-    P: LogicalPathKeys + ProtocolList + FeedbackSummariesOf + 'static,
+    P: crate::start::PartStarts<T, P>
+        + LogicalPathKeys
+        + ProtocolList
+        + FeedbackSummariesOf
+        + 'static,
     VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     FeedbackSummaryOf<T, P>: 'static,
     L: PartList<L>,

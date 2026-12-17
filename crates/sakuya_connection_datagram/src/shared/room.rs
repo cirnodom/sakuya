@@ -111,7 +111,7 @@ where
                 return None;
             };
             Some(Generations {
-                strategy: core.watch_datagram_room::<SendTypes<T, L>>()?,
+                strategy: core.watch_datagram_room::<SendTypes<T, L>>(),
                 peer: queues.2.peer_generation(),
             })
         });
@@ -124,9 +124,7 @@ where
                 let LayerLoan::Live(list_pat![queues, core]) = loan else {
                     return Poll::Ready(());
                 };
-                let Some(strategy) = core.strategy_mut() else {
-                    return Poll::Ready(());
-                };
+                let strategy = core.strategy_mut();
                 if strategy.datagram_room_generation() != seen.strategy
                     || queues.2.peer_generation() != seen.peer
                 {

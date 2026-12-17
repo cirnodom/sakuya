@@ -30,12 +30,12 @@ use crate::{
         Choices, CloseCauseOf, ClosingKeys, CryptoSendBufferOf, EventsOf,
         close::CloseReasonRecord,
         close_packet::ClosePacket,
+        close_request::DatagramAcceptance,
         common_choices::CommonSide,
         component_events::{
             CryptoOutputChanged, KeysDiscarded,
             level::{Handshake, Initial, OneRtt, ZeroRtt},
         },
-        confirmation::HandshakeConfirmation,
         crypto::send::CryptoSender,
         events::{ConnectionEventSink, ConnectionEvents, KeyChange},
         send_planning::core_driver::SendKeysChanged,
@@ -75,7 +75,7 @@ macro_rules! closing_key_needs {
             type Needs = SequentialNeeds<List![
                 List![
                     Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
-                    Under<HandshakeConfirmation, List![Ref<LinkPathRole<InstantOf<T>>>, Ref<ClosePacket>]>,
+                    Under<DatagramAcceptance, List![Ref<LinkPathRole<InstantOf<T>>>, Ref<ClosePacket>]>,
                 ],
                 $($update)+,
             ]>;
@@ -104,7 +104,7 @@ macro_rules! closing_key_needs {
                     Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
                     At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
                     OwnKey<LinkIdOf<T>>,
-                    Under<HandshakeConfirmation, List![
+                    Under<DatagramAcceptance, List![
                         At<PathEntryKey<P>, OwnKey<PathKey<P>>>, OwnKey<LinkIdOf<T>>,
                         Ref<LinkPathRole<InstantOf<T>>>, Ref<ClosePacket>,
                     ]>,
@@ -140,7 +140,7 @@ closing_key_needs! {
                 >,
             >,
             Mut<Early>,
-            Mut<CryptoSender<CryptoSendBufferOf<T>>>,
+            Under<DatagramAcceptance, Mut<CryptoSender<CryptoSendBufferOf<T>>>>,
             Mut<ConnectionEventSink<EventsOf<T, P>>>,
             Clock<<T as ConnectionChoices>::Clock>,
             Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
@@ -255,7 +255,7 @@ fn reconcile<T, P, Early, I>(
             handshake,
             application,
             early,
-            crypto,
+            mut senders,
             sink,
             clock,
             timers,
@@ -265,6 +265,7 @@ fn reconcile<T, P, Early, I>(
             let now = clock.now();
             let local = <T::Side as CommonSide>::ROLE;
             let mut output = false;
+            let mut crypto = senders.iter_mut().next().map(|(_, sender)| &mut **sender);
             macro_rules! discard {
                 ($before:expr, $apply:expr, $after:expr, $kind:ident, $crypto:ident) => {{
                     let before = $before;
@@ -283,7 +284,10 @@ fn reconcile<T, P, Early, I>(
                                 }
                             }
                         }
-                        if !after[0] && !after[1] {
+                        if !after[0]
+                            && !after[1]
+                            && let Some(crypto) = crypto.as_deref_mut()
+                        {
                             output |= crypto.discard(CryptoLevel::$crypto).is_some();
                         }
                     }

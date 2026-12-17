@@ -125,10 +125,11 @@ fn assert_named_operation_panic_ends(run_operation: bool) {
         let unwound = catch_unwind(AssertUnwindSafe(|| {
             let _ = server.operate_named::<()>(|mut operations| {
                 if run_operation {
+                    let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
                     operations
-                        .publish_peer_parameters(&root, |_| ())
+                        .publish_peer_parameters(&open, |_| ())
                         .expect("the named operation succeeds")
-                        .expect("the connected server has a live root");
+                        .expect("the connected server is open");
                 }
                 panic!("the outer named-operation closure panics");
             });

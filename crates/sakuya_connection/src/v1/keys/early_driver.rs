@@ -29,7 +29,7 @@ use crate::{
 
 use super::timer::retirement_delay;
 use crate::v1::{
-    confirmation::HandshakeConfirmation,
+    close_request::DatagramAcceptance,
     idle::IdleTimeout,
     pto::driver::RecoveryThresholds,
     recovery::{RttOf, driver::RecoveryRtt, timeout_driver::RecoveryPeerLimits},
@@ -171,8 +171,8 @@ type EarlyRetirementFields<T, P, Keys> = ::nitori_driver::nitori_hetero::List![
     Mut<Keys>,
     Ref<RecoveryThresholds>,
     Ref<RecoveryPeerLimits>,
-    Ref<IdleTimeout<InstantOf<T>>>,
-    Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
+    Under<DatagramAcceptance, Ref<IdleTimeout<InstantOf<T>>>>,
+    Under<DatagramAcceptance, Ref<RecoveryRtt<RttOf<T, P>>>>,
     Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
     WakerOf<Keys>,
     Clock<<T as ConnectionChoices>::Clock>,
@@ -188,6 +188,11 @@ pub(in crate::v1) fn begin_key_retirement<T, P, Keys, I>(
     Keys: RetireEarlyKeys<InstantOf<T>> + 'static,
     I: Pos,
 {
+    // A first 1-RTT packet can arrive while closing. The remaining
+    // receive keys then end with the closing paths or on entry to draining.
+    let Some((_, idle)) = idle.iter().next() else {
+        return;
+    };
     let deadline = keys.begin_retirement(|| {
         let now = clock.now();
         let delay = retirement_delay(

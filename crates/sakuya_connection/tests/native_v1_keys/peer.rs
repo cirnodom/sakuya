@@ -50,10 +50,14 @@ pub(super) fn server() -> Server {
 }
 
 pub(super) fn install_one_rtt(server: &Server) {
+    let sending = KeyAddress::<ServerRoot, ServerRoot>::child::<
+        sakuya_connection::kind::BeforeDraining<ServerChoices, Parts>,
+        _,
+    >(());
     server
         .connection
         .borrow_mut()
-        .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |mut view| {
+        .operate(&sending, |mut view| {
             let keys = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field_mut(&mut view);
             let _ = keys.install(AwsLcBackend, INITIAL_AEAD, secret(0x5e), secret(0xc1));
             // Synthetic traffic keys bypass TLS output, which normally
@@ -64,7 +68,6 @@ pub(super) fn install_one_rtt(server: &Server) {
                 );
             let _ = strategy
                 .strategy_mut()
-                .expect("the send strategy is live")
                 .send_keys_available(EncryptionLevel::OneRtt);
         })
         .unwrap()

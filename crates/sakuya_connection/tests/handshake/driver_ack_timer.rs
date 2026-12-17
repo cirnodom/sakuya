@@ -159,7 +159,10 @@ fn a_delayed_ack_expires_at_its_deadline_but_not_after_its_path_ends() {
         first_local(&SERVER_CID, 0x5e),
     )
     .into_driver_inputs();
-    let mut driver = Driver::<DriverChoices>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<DriverChoices, _, _>(
         TestClock,
         list![start],
         list![args, ()],
@@ -169,10 +172,7 @@ fn a_delayed_ack_expires_at_its_deadline_but_not_after_its_path_ends() {
 
     let first_deadline = ms(40);
     NEXT_APPLICATION_DEADLINE.set(Some(first_deadline));
-    request_path(
-        &mut driver,
-        ConnectionRequest::AddLogicalPath(SoleLogicalPath),
-    );
+    request_path(&mut driver, initial.path.request(SoleLogicalPath));
     assert_eq!(NEXT_APPLICATION_DEADLINE.get(), None);
     assert!(outer.poll(&mut driver).is_pending());
 

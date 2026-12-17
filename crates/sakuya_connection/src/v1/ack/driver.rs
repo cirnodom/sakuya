@@ -94,7 +94,11 @@ where
     I: Pos,
 {
     let space = space_of(packet.level());
-    let Some(next) = journals.0.get(space).map(SendJournals::next_packet_number) else {
+    let Some(next) = journals
+        .spaces
+        .get(space)
+        .map(SendJournals::next_packet_number)
+    else {
         return Ok(None);
     };
     let ranges: Vec<_> = frame.packet_ranges().collect();
@@ -126,7 +130,6 @@ pub type AckRecords<T, P> = ::nitori_hetero::List![Journals<T, P>, Mut<PacketNum
 pub type AckPeer<P> = ::nitori_hetero::List![
     Ref<HandshakeConfirmation>,
     Ref<RecoveryPeerLimits>,
-    Ref<PacketNumbers>,
     Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
 ];
 
@@ -166,10 +169,11 @@ where
         &mut self,
         use_fields: impl for<'a> FnOnce(View<'a, AckRecords<T, P>, EmptyPos>) -> R,
     ) -> R;
+    /// The peer inputs for ACK processing, available only on an open connection.
     fn with_peer<R>(
         &mut self,
         use_fields: impl for<'a> FnOnce(View<'a, AckPeer<P>, EmptyPos>) -> R,
-    ) -> R;
+    ) -> Option<R>;
     fn recoveries(&mut self, visit: impl for<'a> FnMut(Self::Recovery<'a>));
     /// Record new acknowledgments on active sending link paths and return
     /// the first active link for the stream set's congestion window.
@@ -240,24 +244,11 @@ where
             LossState = Ls,
         >,
 {
-    let Some(ranges) =
-        needs.with_validation(|fields| validate_ack::<T, P, EmptyPos>(fields, frame, packet))?
-    else {
-        return Ok(());
-    };
-    let at = packet.at();
+    // Closing paths search only for CONNECTION_CLOSE. Check the open node
+    // before validation can update the keys or consume any send records.
     let space = space_of(packet.level());
-    let packets = needs.with_records(
-        |::nitori_driver::nitori_hetero::list_pat![journals, numbers]| {
-            let journal = journals
-                .0
-                .get_mut(space)
-                .expect("the validated ACK's space is live");
-            AcknowledgedPackets::take(journal, numbers.0.get_mut(space), frame, &ranges, at)
-        },
-    );
-    let (peer, ack_delay, backoff_resets) = needs.with_peer(
-        |::nitori_driver::nitori_hetero::list_pat![confirmation, peer, numbers, parameters]| {
+    let Some((peer, ack_delay, confirmed)) = needs.with_peer(
+        |::nitori_driver::nitori_hetero::list_pat![confirmation, peer, parameters]| {
             let confirmed = *confirmation == HandshakeConfirmation::Confirmed;
             let reported = ack_delay(frame, peer_ack_delay_exponent::<P, Ide>(parameters));
             let delay = effective_ack_delay(
@@ -266,6 +257,25 @@ where
                 confirmed,
                 peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY),
             );
+            (*peer, delay, confirmed)
+        },
+    ) else {
+        return Ok(());
+    };
+    let Some(ranges) =
+        needs.with_validation(|fields| validate_ack::<T, P, EmptyPos>(fields, frame, packet))?
+    else {
+        return Ok(());
+    };
+    let at = packet.at();
+    let (packets, backoff_resets) = needs.with_records(
+        |::nitori_driver::nitori_hetero::list_pat![journals, numbers]| {
+            let journal = journals
+                .spaces
+                .get_mut(space)
+                .expect("the validated ACK's space is live");
+            let packets =
+                AcknowledgedPackets::take(journal, numbers.0.get_mut(space), frame, &ranges, at);
             let backoff_resets = <T::Side as CommonSide>::ROLE == Role::Server
                 || confirmed
                 || numbers
@@ -274,7 +284,7 @@ where
                     .as_ref()
                     .and_then(PacketNumberSpaceState::largest_acked)
                     .is_some();
-            (*peer, delay, backoff_resets)
+            (packets, backoff_resets)
         },
     );
     let facts = RecoveryFacts {
@@ -318,7 +328,7 @@ where
     for loss in deferred {
         let (lost_sizes, marked) = needs.with_loss_records(|journals, mut report| {
             let journal = journals
-                .0
+                .spaces
                 .get_mut(space)
                 .expect("an ACK keeps its space through frame feedback");
             let mut lost_sizes = Vec::new();

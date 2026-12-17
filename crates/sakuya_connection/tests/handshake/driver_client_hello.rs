@@ -7,8 +7,8 @@ use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{driver::Driver, need::EmptyPos, request::NodeRequest, structure::KeyAddress};
 use sakuya_connection::{
     kind::{
-        Connection, ConnectionPriority, ConnectionRequest, Established, LinkPath, LinkPathStart,
-        LogicalPath, start_initial_path,
+        Connection, ConnectionPriority, Established, LinkPath, LinkPathStart, LogicalPath,
+        start_initial_path,
     },
     part::TransportParameterPosition,
     send_strategy::{DatagramFillPlan, PlannedDatagram, PlannedPacketKind, SendStrategyTypes},
@@ -98,6 +98,12 @@ crate::native_composition::native_composition! {
     watch_calls [handover::SendTestBatch];
 
     operations {
+        [SealTestInitial] on [kind::LogicalPath<Choices, Protocol>] needs [List![
+            Mut<PathSendJournalsOf<Choices, Protocol>>,
+            Ref<InitialKeySlot<InitialKeysOf<<Choices as StateMakerChoices>::Crypto, Protocol>>>,
+            Under<DatagramAcceptance, Mut<CryptoSender<CryptoSendBufferOf<Choices>>>>,
+            Under<DatagramAcceptance, Ref<InitialDestinationConnectionIds>>,
+        ]];
         write_close [WriteTestClose] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
             Mut<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
             Fire<CloseReasonWritten>,
@@ -116,7 +122,8 @@ crate::native_composition::native_composition! {
     }
 }
 
-fn client_driver() -> Driver<ClientHelloChoices> {
+fn client_driver()
+-> sakuya_connection::kind::BeforeInitialPath<ClientHelloChoices, ClientChoices, ProtocolParts> {
     common::reset_links();
     advance_to(ms(0));
     let first_id = cid(&CLIENT_CID);
@@ -132,11 +139,22 @@ fn client_driver() -> Driver<ClientHelloChoices> {
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    Driver::<ClientHelloChoices>::new(
+    sakuya_connection::kind::driver_before_initial_path::<ClientHelloChoices, _, _>(
         TestClock,
         nitori_hetero::list![start, ()],
         nitori_hetero::list![args, (), ()],
         ConnectionPriority::Normal,
+    )
+}
+
+type HandshakeNode = sakuya_connection::kind::Handshake<ClientChoices, ProtocolParts>;
+
+fn handshake_address() -> KeyAddress<Root, HandshakeNode> {
+    use sakuya_connection::kind::{BeforeDraining, Open};
+    type OpenNode = Open<ClientChoices, ProtocolParts>;
+    KeyAddress::<Root, Root>::below::<BeforeDraining<ClientChoices, ProtocolParts>, _, _>(
+        (),
+        KeyAddress::below::<OpenNode, _, _>((), KeyAddress::child::<HandshakeNode, _>(())),
     )
 }
 
@@ -184,8 +202,62 @@ fn receive_retry(
 }
 
 #[test]
+fn rebuilding_the_initial_path_does_not_offer_the_original_destination_again() {
+    use sakuya_connection::{
+        connection_id::DestinationConnectionIdStrategy,
+        kind::{BeforeInitialPath, ConnectionRequest, SendSide},
+        v1::connection_ids::PathDestinationConnectionIdsOf,
+    };
+
+    let BeforeInitialPath {
+        mut driver,
+        initial,
+    } = client_driver();
+    let over = link();
+    let side = SendSide::<ClientChoices, ProtocolParts>::at(SoleLogicalPath);
+    let offered = |driver: &mut Driver<ClientHelloChoices>| {
+        driver
+            .operate(&side, |view: views::SendSideView<'_>| {
+                let ids = ViewField::<PathDestinationConnectionIdsOf<ClientChoices>>::field(&view);
+                DestinationConnectionIdStrategy::<
+                    common::TestLinkId,
+                    std::time::Duration,
+                    common::TestResetTokenRegistrar,
+                >::offer(ids.destination(), &over)
+                .map(|offer| offer.id)
+                .collect::<Vec<_>>()
+            })
+            .unwrap()
+            .unwrap()
+    };
+    let root = KeyAddress::<Root, Root>::here();
+    let edit = |driver: &mut Driver<ClientHelloChoices>, request| {
+        driver
+            .operate(&root, |view: views::RootView<'_>| {
+                view.requests.push(NodeRequest::new(root.clone(), request));
+            })
+            .unwrap()
+            .unwrap();
+    };
+    edit(&mut driver, initial.path.request(SoleLogicalPath));
+    assert_eq!(offered(&mut driver), [cid(&CLIENT_DCID)]);
+    edit(
+        &mut driver,
+        ConnectionRequest::EndLogicalPath(SoleLogicalPath),
+    );
+    edit(
+        &mut driver,
+        ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+    );
+    assert!(offered(&mut driver).is_empty());
+}
+
+#[test]
 fn the_native_client_takes_only_its_first_valid_retry() {
-    let mut driver = client_driver();
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = client_driver();
     let over = link();
     let root = KeyAddress::<Root, Root>::here();
     type Path = LogicalPath<ClientChoices, ProtocolParts>;
@@ -194,6 +266,7 @@ fn the_native_client_takes_only_its_first_valid_retry() {
         .run_scoped::<Root, views::EnqueueInitialPath, _>(&root, |needs| {
             start_initial_path::<ClientChoices, ProtocolParts, EmptyPos>(
                 needs,
+                initial,
                 SoleLogicalPath,
                 TestLink(over.clone()),
             );
@@ -222,7 +295,7 @@ fn the_native_client_takes_only_its_first_valid_retry() {
     let source = cid(&SERVER_CID);
     let retry_source = |driver: &mut Driver<ClientHelloChoices>| {
         driver
-            .operate(&root, |view: views::RootView<'_>| {
+            .operate(&handshake_address(), |view: views::HandshakeView<'_>| {
                 let initial_destination_connection_ids =
                     ViewField::<decl::InitialDestinationConnectionIds>::into_field(view);
                 initial_destination_connection_ids.retry_source()
@@ -240,7 +313,10 @@ fn the_native_client_takes_only_its_first_valid_retry() {
 
 #[test]
 fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
-    let mut driver = client_driver();
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = client_driver();
     let first_id = cid(&CLIENT_CID);
     type Path = LogicalPath<ClientChoices, ProtocolParts>;
     type LinkNode = LinkPath<ClientChoices, ProtocolParts>;
@@ -255,6 +331,7 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
         .run_scoped::<Root, views::EnqueueInitialPath, _>(&root, |needs| {
             start_initial_path::<ClientChoices, ProtocolParts, EmptyPos>(
                 needs,
+                initial,
                 SoleLogicalPath,
                 TestLink(link.clone()),
             )
@@ -272,17 +349,21 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
 
     let observe = |driver: &mut Driver<ClientHelloChoices>| {
         driver
-            .operate(&KeyAddress::here(), |view: views::RootView<'_>| {
-                let nitori_hetero::list_pat![sender, parameters, handshake, closed] = view
-                    .into_fields::<nitori_hetero::List![
-                        decl::CryptoSender<decl::CryptoSendBufferOf<ClientChoices>>,
-                        decl::LocalTransportParameters<v1::Part>,
-                        decl::HandshakeKeys<AwsLcBackend>,
-                        decl::CloseReasonRecord<decl::CloseCauseOf<ClientChoices, ProtocolParts>>,
-                    ]>();
+            .operate(
+                &sakuya_connection::kind::Open::<ClientChoices, ProtocolParts>::at(),
+                |view: views::OpenView<'_>| {
+                    let nitori_hetero::list_pat![sender, parameters, handshake, closed] = view
+                        .into_fields::<nitori_hetero::List![
+                            decl::CryptoSender<decl::CryptoSendBufferOf<ClientChoices>>,
+                            decl::LocalTransportParameters<v1::Part>,
+                            decl::HandshakeKeys<AwsLcBackend>,
+                            decl::CloseReasonRecord<
+                                decl::CloseCauseOf<ClientChoices, ProtocolParts>,
+                            >,
+                        ]>();
 
-                assert!(matches!(handshake, HandshakeKeys::NotYet));
-                let source_id = parameters
+                    assert!(matches!(handshake, HandshakeKeys::NotYet));
+                    let source_id = parameters
                     .sent()
                     .and_then(|slots| {
                         *sakuya_wire::parts::Lookup::<Option<InitialSourceConnectionId>, _>::get(
@@ -290,20 +371,21 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
                         )
                     })
                     .map(InitialSourceConnectionId::get);
-                (
-                    sender.has_unsent(CryptoLevel::Initial),
-                    source_id,
-                    closed.is_written(),
-                )
-            })
+                    (
+                        sender.has_unsent(CryptoLevel::Initial),
+                        source_id,
+                        closed.is_written(),
+                    )
+                },
+            )
             .unwrap()
-            .expect("the root exists")
+            .expect("the connection is open")
     };
 
     assert_eq!(observe(&mut driver), (false, None, false));
     assert!(Outer::new().poll(&mut driver).is_pending());
     assert_eq!(observe(&mut driver), (true, Some(first_id), false));
-    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+    let layer = Layer::at();
     assert_eq!(driver.operate(&layer, |_| ()), Ok(None));
 
     use v1::sending::planned_batch::FillBatchNeeds as _;
@@ -329,7 +411,7 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
                 let contents = nitori_hetero::list![
                     &**acks,
                     &**journals,
-                    &*writer.crypto,
+                    Some(&*writer.crypto),
                     &*writer.own,
                     &*writer.tokens,
                     Some(&*writer.ids),
@@ -372,7 +454,7 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
 
 #[test]
 fn closing_wakes_the_waiting_handshake_and_stops_it_reading_crypto() {
-    let mut driver = client_driver();
+    let mut driver = client_driver().driver;
     let outer = Outer::new();
     assert!(outer.poll(&mut driver).is_pending());
 
@@ -391,31 +473,37 @@ fn closing_wakes_the_waiting_handshake_and_stops_it_reading_crypto() {
     assert!(outer.poll(&mut driver).is_pending());
 
     driver
-        .operate(&KeyAddress::here(), |view: views::RootView<'_>| {
-            let receiver = ViewField::<
-                decl::CryptoReceiver<decl::CryptoReceiveBufferOf<ClientChoices>>,
-            >::into_field(view);
+        .operate(
+            &sakuya_connection::kind::Open::<ClientChoices, ProtocolParts>::at(),
+            |view: views::OpenView<'_>| {
+                let receiver = ViewField::<
+                    decl::CryptoReceiver<decl::CryptoReceiveBufferOf<ClientChoices>>,
+                >::into_field(view);
 
-            receiver
-                .receive_frame(CryptoLevel::Initial, VarInt::ZERO, &[2, 0, 0, 1])
-                .unwrap();
-        })
+                receiver
+                    .receive_frame(CryptoLevel::Initial, VarInt::ZERO, &[2, 0, 0, 1])
+                    .unwrap();
+            },
+        )
         .unwrap()
-        .expect("the root exists");
+        .expect("the open node exists");
     assert!(outer.poll(&mut driver).is_pending());
     driver
-        .operate(&KeyAddress::here(), |view: views::RootView<'_>| {
-            let receiver = ViewField::<
-                decl::CryptoReceiver<decl::CryptoReceiveBufferOf<ClientChoices>>,
-            >::into_field(view);
+        .operate(
+            &sakuya_connection::kind::Open::<ClientChoices, ProtocolParts>::at(),
+            |view: views::OpenView<'_>| {
+                let receiver = ViewField::<
+                    decl::CryptoReceiver<decl::CryptoReceiveBufferOf<ClientChoices>>,
+                >::into_field(view);
 
-            assert!(matches!(
-                receiver.move_input_to(CryptoLevel::Handshake),
-                Err(CryptoLevelMoveError::UnreadBytes { .. })
-            ));
-        })
+                assert!(matches!(
+                    receiver.move_input_to(CryptoLevel::Handshake),
+                    Err(CryptoLevelMoveError::UnreadBytes { .. })
+                ));
+            },
+        )
         .unwrap()
-        .expect("the root exists");
+        .expect("the open node exists");
 }
 
 #[test]
@@ -423,18 +511,21 @@ fn an_application_close_ends_the_client_before_its_first_flight() {
     use nitori_driver::driver::OperateError;
     use sakuya_connection::v1::close::roles_driver::CloseDisposition;
 
-    let mut driver = client_driver();
+    let mut driver = client_driver().driver;
     let root = KeyAddress::<Root, Root>::here();
     driver
-        .operate(&root, |view: views::RootView<'_>| {
-            let sender = ViewField::<
+        .operate(
+            &sakuya_connection::kind::Open::<ClientChoices, ProtocolParts>::at(),
+            |view: views::OpenView<'_>| {
+                let sender = ViewField::<
                 decl::CryptoSender<decl::CryptoSendBufferOf<ClientChoices>>,
             >::into_field(view);
 
-            assert!(!sender.has_unsent(CryptoLevel::Initial));
-        })
+                assert!(!sender.has_unsent(CryptoLevel::Initial));
+            },
+        )
         .unwrap()
-        .expect("the client root exists before polling");
+        .expect("the client is open before polling");
 
     driver
         .operate_named()
@@ -473,7 +564,10 @@ fn a_closing_client_link_seals_one_initial_datagram() {
         protected_packet::{Packet, ProtectedPacket, into_packets},
     };
 
-    let mut driver = client_driver();
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = client_driver();
     let root = KeyAddress::<Root, Root>::here();
     type Path = LogicalPath<ClientChoices, ProtocolParts>;
     type LinkNode = LinkPath<ClientChoices, ProtocolParts>;
@@ -494,14 +588,14 @@ fn a_closing_client_link_seals_one_initial_datagram() {
             assert!(close.record(CloseReason::Local(Arc::new(cause))).is_some());
             requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                initial.path.request(SoleLogicalPath),
             ));
             requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::AddLinkPath {
-                    path: SoleLogicalPath,
-                    link: link.clone(),
-                    start: LinkPathStart {
+                initial.link.request(
+                    SoleLogicalPath,
+                    link.clone(),
+                    LinkPathStart {
                         link: TestLink(link.clone()),
                         role: LinkPathRole::Closing(ms(100)),
                         peer_switched_local_id: false,
@@ -509,7 +603,7 @@ fn a_closing_client_link_seals_one_initial_datagram() {
                         validation: None,
                         peer_address_may_change: false,
                     },
-                },
+                ),
             ));
         })
         .unwrap()

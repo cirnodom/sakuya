@@ -29,16 +29,16 @@ use crate::{
     v1::{
         Choices, CloseCauseOf,
         close::{CloseReasonRecord, LocalCloseCause},
+        close_request::DatagramAcceptance,
         common_choices::CommonSide,
         component_events::CloseReasonWritten,
-        confirmation::HandshakeConfirmation,
-        connection_ids::receive_driver::retirement_pto,
-        idle::IdleTimeout,
         link::LinkClone,
         migration::{MigrationPolicy, rules::ConnectionMigrationOf},
         path_availability::{
             NoViablePathContext, NoViablePathDecision, PathLossReason,
-            driver::{PathAvailabilityOf, RemainingPaths, observe_remaining, wait_for_path},
+            driver::{
+                PathAvailabilityOf, RemainingPaths, observe_remaining, path_pto, wait_for_path,
+            },
         },
         path_validation::PathValidationOf,
         pto::driver::RecoveryThresholds,
@@ -93,7 +93,7 @@ where
         List![
             Ref<LinkClone<<T as ConnectionChoices>::Link>>,
             OwnKey<LinkIdOf<T>>,
-            EachChild<HandshakeConfirmation, PathEntryKey<P>, SequentialNeeds<List![
+            EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
                 EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
                     List![
                         Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
@@ -112,26 +112,26 @@ where
             List![
                 Mut<CloseReasonRecord<CloseCauseOf<T, P>>>,
                 Requests<NodeRequest<RootOf<Q>, kind::LogicalPath<T, P>>>,
-                Under<HandshakeConfirmation, List![
+                Under<DatagramAcceptance, List![
                     OwnKey<LinkIdOf<T>>,
                     Ref<LinkClone<<T as ConnectionChoices>::Link>>,
                 ]>,
                 Ref<RecoveryThresholds>,
                 Ref<RecoveryPeerLimits>,
-                Ref<IdleTimeout<InstantOf<T>>>,
-                Mut<PathAvailabilityOf<T, P>>,
+                Under<DatagramAcceptance, List![
+                    Mut<PathAvailabilityOf<T, P>>, WakerOf<PathAvailabilityOf<T, P>>,
+                ]>,
                 Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-                WakerOf<PathAvailabilityOf<T, P>>,
                 Clock<<T as ConnectionChoices>::Clock>,
             ],
-            At<HandshakeConfirmation, Fire<CloseReasonWritten>>,
+            At<DatagramAcceptance, Fire<CloseReasonWritten>>,
             Requests<NodeRequest<RootOf<Q>, RootOf<Q>>>,
         ],
     >;
     type Plan = Declared<Self>;
     type Op = FollowLinkEnd<T, P>;
 
-    fn start(_: &mut kind::LinkEntryStart<T::Link>) -> Self::Op {
+    fn start(_: &mut kind::LinkEntryStart<T::Link, P::InitialLinkStarts>) -> Self::Op {
         FollowLinkEnd::new()
     }
 }
@@ -188,10 +188,8 @@ where
                 entries,
                 thresholds,
                 peer,
-                idle,
-                state,
+                mut availability,
                 timers,
-                waker,
                 clock
             ]| {
                 let Some(EndTarget { key, rtt, .. }) = target else {
@@ -201,12 +199,12 @@ where
                 // connection alive; candidates are the policy's to weigh.
                 if !shared
                     && !close_reason.is_written()
+                    && let Some((_, list_pat![state, waker])) = availability.iter_mut().next()
                     && !entries
                         .iter()
                         .any(|(_, list_pat![id, transport])| remaining.usable_on(id, &transport.0))
                 {
-                    let pto = rtt
-                        .map(|rtt| retirement_pto(thresholds, peer, idle, core::iter::once(rtt)));
+                    let pto = rtt.map(|rtt| path_pto(thresholds, peer, rtt));
                     let cause = || LocalCloseCause::LinkEnded(reason.clone());
                     let now = clock.now();
                     let wait = wait_for_path::<T, P>(
@@ -224,7 +222,7 @@ where
                         },
                         cause,
                         |deadline| {
-                            timers.set(deadline, &waker, ConnectionPriority::Timer);
+                            timers.set(deadline, waker, ConnectionPriority::Timer);
                         },
                     );
                     // The end of a link sends nothing either way: a silent

@@ -15,8 +15,8 @@ use sakuya_connection::{
     share::LogicalPathKeys,
     v1::{
         Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
+        close_request::DatagramAcceptance,
         component_events::SendIntentsChanged,
-        confirmation::HandshakeConfirmation,
         parameters::LocalTransportParameters,
         send::SendTypes,
         send_planning::{
@@ -78,12 +78,12 @@ sakuya_connection::__native_composition! {
     needs {
         SequentialNeeds<
             List![
-                Ref<LocalTransportParameters<sakuya_connection_reset_stream_at::Part>>,
+                Under<DatagramAcceptance, Ref<LocalTransportParameters<sakuya_connection_reset_stream_at::Part>>>,
                 List![
-                    Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
-                    Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+                    Under<DatagramAcceptance, Mut<DriverStreamSetOf<T, P>>>,
+                    Under<DatagramAcceptance, Mut<SendStrategyPublisher<PublisherOf<T, P>>>>,
                 ],
-                At<HandshakeConfirmation, Fire<SendIntentsChanged>>,
+                At<DatagramAcceptance, Fire<SendIntentsChanged>>,
             ],
         >
     }
@@ -107,14 +107,24 @@ sakuya_connection::__native_composition! {
             > + 'static,
     ]
     |needs, frame, _, closing| {
-        let (announced, sequence) = needs.next(check_announced);
+        let (announced, sequence) = needs.next(|open| {
+            open.iter().next().map(|(_, local)| check_announced(local))
+        });
+        let Some(announced) = announced else {
+            // The stream set ends with the open node.
+            return if closing {
+                Ok(())
+            } else {
+                NoEstablishedLayerSnafu.fail().map_err(P::ConnectionErrors::inject).map_err(PartsError)
+            };
+        };
         announced
             .map_err(P::ConnectionErrors::inject)
             .map_err(PartsError)?;
-        let (received, notify) = sequence.next(|list_pat![mut streams, publisher]| {
-            streams.iter_mut().next().map(|(_, stream_set)| {
-                receive_stream_reset_fields::<T, P>(stream_set, publisher, frame)
-            })
+        let (received, notify) = sequence.next(|list_pat![mut streams, mut publishers]| {
+            let (_, stream_set) = streams.iter_mut().next()?;
+            let (_, publisher) = publishers.iter_mut().next()?;
+            Some(receive_stream_reset_fields::<T, P>(stream_set, publisher, frame))
         });
         let Some((received, changed)) = received else {
             return if closing {

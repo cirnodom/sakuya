@@ -291,18 +291,13 @@ where
 }
 
 /// The datagram receiver of a connection's initial path, given when the
-/// connection is made and taken by the first logical path built.
+/// connection is made and taken only when building its initial logical path.
 pub struct InitialPathReceiver<R>(Option<R>);
 
 impl<R> InitialPathReceiver<R> {
     /// The receiver `receiver`, for the connection's initial path.
     pub fn new(receiver: R) -> Self {
         Self(Some(receiver))
-    }
-
-    /// Move the receiver out into a new value, leaving this one empty.
-    pub(crate) fn moved(&mut self) -> Self {
-        Self(self.0.take())
     }
 
     /// The receiver, the first time it is asked for; `None` afterwards.

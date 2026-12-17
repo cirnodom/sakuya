@@ -386,12 +386,12 @@ fn client_links(client: &RefCell<ClientDriver>, path: PathId) -> Vec<ClientLinkP
 /// When the server's wait for a usable path ends, if it waits.
 fn server_waits_until(server: &RefCell<ServerDriver>) -> Option<InstantOf<ServerChoices>> {
     use sakuya_connection::v1::path_availability::driver::PathAvailabilityOf;
-    type Root = Connection<ServerChoices, Parts>;
     server
         .borrow_mut()
-        .operate(&KeyAddress::<Root, _>::here(), |view| {
-            ViewField::<PathAvailabilityOf<ServerChoices, Parts>>::field(&view).deadline()
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<ServerChoices, Parts>::at(),
+            |view| ViewField::<PathAvailabilityOf<ServerChoices, Parts>>::field(&view).deadline(),
+        )
         .unwrap()
         .unwrap()
 }
@@ -422,25 +422,25 @@ macro_rules! claim_with_link_path {
         use sakuya_connection::kind::{
             ConnectionRequest, LinkPathRequest, LinkPathStart, RecoveryStart,
         };
-        use sakuya_connection_multipath::application::OpenPathNeeds;
+        use sakuya_connection::{
+            kind::{LinkPath, LogicalPathAdmissions, Open},
+            v1::driver_declarations::{Mut, Ref, Requests},
+        };
         type Root = Connection<$choices, Parts>;
+        type Claim = List![
+            Mut<PathTableOf<$choices>>,
+            Ref<LogicalPathAdmissions<Parts>>,
+            Requests<NodeRequest<Root, Root>>,
+            Requests<NodeRequest<Root, LinkPath<$choices, Parts>>>,
+        ];
         let link: LinkOf<Udp> = $link;
         let path: PathId = $path;
         let id = link.id().clone();
         $state
             .borrow_mut()
-            .lend::<Root, OpenPathNeeds<$choices, Parts>, _>(
-                &KeyAddress::<Root, _>::here(),
-                |list_pat![
-                    table,
-                    _confirmation,
-                    admissions,
-                    _states,
-                    _record,
-                    requests,
-                    link_requests,
-                    _wakes
-                ]| {
+            .lend::<_, Claim, _>(
+                &Open::<$choices, Parts>::at(),
+                |list_pat![table, admissions, requests, link_requests]| {
                     table
                         .claim(path, &admissions.paths)
                         .expect("the path is prepared");
@@ -474,7 +474,7 @@ macro_rules! claim_with_link_path {
                 },
             )
             .unwrap()
-            .expect("the connection runs");
+            .expect("the connection is open");
     }};
 }
 

@@ -20,6 +20,7 @@ use sakuya_connection::{
     start::{ConnectionStartOf, PartStarts},
     v1::{
         Choices, LocalConnectionIdStrategyOf,
+        close_request::DatagramAcceptance,
         component_events::{HandshakeConfirmed, LocalConnectionIdsChanged},
         connection_ids::{LocalConnectionIdRegistrationOf, PathLocalConnectionIdsOf},
         driver_declarations::PacketNumbers,
@@ -323,22 +324,24 @@ pub struct NotePreparedPath<T, P>(PhantomData<fn() -> (T, P)>);
 impl<T, P> Reaction<NodeStarted<kind::LogicalPath<T, P>>> for NotePreparedPath<T, P>
 where
     T: Choices<Host: MultipathChoices>,
-    P: LogicalPathKeys<Key = PathId> + 'static,
+    P: sakuya_connection::start::PartStarts<T, P> + LogicalPathKeys<Key = PathId> + 'static,
     LocalConnectionIdStrategyOf<T>:
         MultipathLocalConnectionIdStrategy<LocalConnectionIdRegistrationOf<T>>,
 {
     type Needs = List![
         Ref<PathEntryKey<P>>,
         Ref<PathLocalConnectionIdsOf<T>>,
-        Mut<PathTableOf<T>>,
+        Under<DatagramAcceptance, Mut<PathTableOf<T>>>,
         Mut<PathHandleStates>,
     ];
 
-    fn run<I: Pos>(list_pat![key, ids, table, states]: View<'_, Self::Needs, I>, (): ()) {
+    fn run<I: Pos>(list_pat![key, ids, mut tables, states]: View<'_, Self::Needs, I>, (): ()) {
         let path = key.0;
         states.path_started(path);
         if path != PathId::ZERO {
-            table.update_local_ids(path, exhausted::<T>(ids));
+            if let Some((_, table)) = tables.iter_mut().next() {
+                table.update_local_ids(path, exhausted::<T>(ids));
+            }
             states.wake_openers();
         }
     }
@@ -370,12 +373,14 @@ where
     type Needs = List![
         Ref<PathEntryKey<P>>,
         Ref<PathLocalConnectionIdsOf<T>>,
-        Mut<PathTableOf<T>>,
+        Under<DatagramAcceptance, Mut<PathTableOf<T>>>,
         Mut<PathHandleStates>,
     ];
 
-    fn run<I: Pos>(list_pat![key, ids, table, states]: View<'_, Self::Needs, I>, (): ()) {
-        if key.0 != PathId::ZERO {
+    fn run<I: Pos>(list_pat![key, ids, mut tables, states]: View<'_, Self::Needs, I>, (): ()) {
+        if key.0 != PathId::ZERO
+            && let Some((_, table)) = tables.iter_mut().next()
+        {
             states.refresh_local_ids(table, key.0, exhausted::<T>(ids));
         }
     }

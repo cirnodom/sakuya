@@ -543,7 +543,7 @@ impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::SendSide<T,
     for ConnectionMigrationOf<T>
 where
     T: Choices,
-    P: InitialLogicalPathKey + 'static,
+    P: crate::start::PartStarts<T, P> + InitialLogicalPathKey + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
@@ -551,7 +551,7 @@ where
     type BuildNeeds = Ref<PathEntryKey<P>>;
 
     fn build<I: Pos>(
-        _: &mut (),
+        _: &mut crate::start::InitialSendSideStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         key: View<'_, Self::BuildNeeds, I>,
@@ -569,7 +569,7 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::SendSid
     for ConnectionMigrationOf<T>
 where
     T: Choices,
-    P: InitialLogicalPathKey + 'static,
+    P: crate::start::PartStarts<T, P> + InitialLogicalPathKey + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,

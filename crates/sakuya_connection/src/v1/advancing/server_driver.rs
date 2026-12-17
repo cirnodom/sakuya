@@ -47,7 +47,7 @@ use crate::{
     part::BasePartIndex,
     protocol::{OneRttKeyOf, ProtocolList, VersionOf},
     share::{LogicalPathKeys, PathKey},
-    start::ConnectionStartOf,
+    start::OpenStartOf,
     v1::{
         BaseConnectionStart, Choices, EventsOf, Side,
         address_token::ConnectionNewTokenIssuer,
@@ -113,7 +113,7 @@ type Tls<T> = <<T as V1Choices>::Side as Side>::Tls;
 impl<W, T, P, I, Ja, Iu, Ia, Target> ServerTransport<Target>
     for HandshakeCrypto<W, T, P, I, (Ja, Iu, Ia)>
 where
-    W: CallFamily<K = kind::Connection<T, P>>,
+    W: CallFamily<K = kind::Open<T, P>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P> + ParameterInputs<P> + ResumptionInputs,
     T: Choices,
     Iu: 'static,
@@ -155,9 +155,11 @@ where
         let slots = read_peer_transport_parameters::<P, I>(peer, Role::Client)?;
         view.get_mut().with(|mut driver| {
             let phases = driver.needs();
-            phases.with_peer_ids(|fields| {
-                check_client_initial_source::<P, Ja, I>(&slots, fields.chosen.get())
-            })?;
+            phases
+                .with_peer_ids(|fields| {
+                    check_client_initial_source::<P, Ja, I>(&slots, fields.chosen.get())
+                })
+                .expect("transport parameters are exchanged before handshake confirmation")?;
             accept_peer_parameters::<T, P, Iu, Ia>(phases, slots);
             let early_data = resumed.is_some_and(|resumed| {
                 check_resumed_early_data(
@@ -166,12 +168,14 @@ where
                     selected.application_protocol.as_ref(),
                 )
             });
-            let sent_v1 = phases.with_local_parameters(|fields| {
-                send_local_parameters(fields.parameters, |settled| {
-                    server_parameters(settled, *fields.first, *fields.destination)
+            let sent_v1 = phases
+                .with_local_parameters(|fields| {
+                    send_local_parameters(fields.parameters, |settled| {
+                        server_parameters(settled, *fields.first, *fields.destination)
+                    })
+                    .is_some()
                 })
-                .is_some()
-            });
+                .expect("transport parameters are exchanged before handshake confirmation");
             let written = phases.write_parameters();
             if sent_v1 || written.published {
                 phases.notify_local_parameters();
@@ -206,7 +210,7 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
     limits: MessageLimits,
     cancellation: AbortRegistration,
 ) where
-    W: CallFamily<K = kind::Connection<T, P>, Q: Composition<Priority = kind::ConnectionPriority>>,
+    W: CallFamily<K = kind::Open<T, P>, Q: Composition<Priority = kind::ConnectionPriority>>,
     for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P> + ParameterInputs<P> + ResumptionInputs,
     T: Choices,
     Tls<T>: ServerHandshakeSteps<
@@ -386,8 +390,8 @@ where
 {
     /// Take the handshake engine and its cancellation registration from the start.
     #[doc(hidden)]
-    pub fn from_start(start: &mut ConnectionStartOf<T, P>) -> Self {
-        let start = P::base_start_mut(start);
+    pub fn from_start(start: &mut OpenStartOf<T, P>) -> Self {
+        let start = P::open_start_mut(start);
         let (tls, limits) = start.handshake.take().expect("the call starts once");
         Self::new(
             tls,
@@ -463,14 +467,14 @@ macro_rules! __v1_server_handshake {
         $crate::__v1_server_handshake! { @marker [[$($g_decl_trail)*]] $name }
 
         #[$crate::composition::__private::nitori_driver::export_needs]
-        impl<$($g_decl_trail)*> $crate::composition::__private::nitori_driver::call::CallKind<$q, kind::Connection<$choices, $parts>> for $name $($g_args)* {
+        impl<$($g_decl_trail)*> $crate::composition::__private::nitori_driver::call::CallKind<$q, kind::Open<$choices, $parts>> for $name $($g_args)* {
             type Needs = Cap<DeclaredHandshakeBatch $($g_args)*>;
             type Plan = $crate::composition::__private::nitori_driver::call::Declared<Self>;
             type Op = $crate::__v1_server_handshake!(
                 @operation [$choices, $parts, $($issuer)+] $([$op])?
             );
 
-            fn start(start: &mut $crate::start::ConnectionStartOf<$choices, $parts>) -> Self::Op {
+            fn start(start: &mut $crate::start::OpenStartOf<$choices, $parts>) -> Self::Op {
                 Self::Op::from_start(start)
             }
         }

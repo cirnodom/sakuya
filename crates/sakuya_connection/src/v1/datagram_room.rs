@@ -38,7 +38,7 @@ use crate::{
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     v1::{
         Choices,
-        confirmation::HandshakeConfirmation,
+        close_request::DatagramAcceptance,
         connection_ids::{PathDestinationConnectionIdsOf, ResetTokenRegistrarOf},
         link::LinkClone,
         recovery::{
@@ -90,10 +90,10 @@ fn link_path_frame_room(
 pub type DatagramRoomNeeds<T, P, F> = SequentialNeeds<
     List![
         F,
-        Under<HandshakeConfirmation, Ref<LinkPathRole<InstantOf<T>>>>,
-        Under<HandshakeConfirmation, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>>,
-        Under<HandshakeConfirmation, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
-        Under<HandshakeConfirmation, Ref<PathDestinationConnectionIdsOf<T>>>,
+        Under<DatagramAcceptance, Ref<LinkPathRole<InstantOf<T>>>>,
+        Under<DatagramAcceptance, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>>,
+        Under<DatagramAcceptance, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
+        Under<DatagramAcceptance, Ref<PathDestinationConnectionIdsOf<T>>>,
         Ref<RecoveryPeerLimits>,
         Ref<SendStrategyCore<SendStrategyOf<T, P>>>,
     ],
@@ -149,8 +149,7 @@ where
     /// Has `first` borrow the caller's branch of `view`, then asks the send
     /// strategy what the frames of one 1-RTT packet may take now for
     /// `destination`, from the room of each link path: what `first` gave,
-    /// and the strategy's answer, `None` also once the strategy was
-    /// dropped.
+    /// and the strategy's answer for the current paths.
     fn answer_datagram_room<R>(
         view: Lent<'_, Self, kind::Established<T, P>, DatagramRoomNeeds<T, P, F>>,
         first: impl for<'a> FnOnce(View<'a, F, Head<Inner<Self::Position>>>) -> R,
@@ -161,7 +160,7 @@ where
         SendStrategyOf<T, P>: AnswerDatagramRoom<SendTypes<T, P>>,
     {
         Self::lend_datagram_rooms(view, first, |core, rooms| {
-            core.strategy()?
+            core.strategy()
                 .frame_room(destination, rooms.iter().cloned())
         })
     }

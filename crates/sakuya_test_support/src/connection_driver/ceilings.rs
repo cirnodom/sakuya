@@ -7,10 +7,14 @@ use nitori_driver::{
 };
 use sakuya_connection::{
     kind,
-    v1::{component_events::LinkCeilingChanged, link::LinkClone},
+    v1::{
+        component_events::{CloseReasonWritten, LinkCeilingChanged},
+        link::LinkClone,
+    },
 };
 use sakuya_link::Link;
 
+use super::receive::ObserveServerCrypto;
 use crate::common::TestLink;
 
 type Choices = super::ServerChoices;
@@ -42,14 +46,17 @@ nitori_driver::part! {
     pub impl<L> Part<L> for ObserveCeilings {
         type Args = bool;
         components [kind::LinkEntry<Choices, Protocol>: [SeenCeilings]];
-        reactions [kind::LinkEntry<Choices, Protocol>: [LinkCeilingChanged => ObserveCeilings]];
+        reactions [
+            kind::LinkEntry<Choices, Protocol>: [LinkCeilingChanged => ObserveCeilings],
+            kind::Connection<Choices, Protocol>: [CloseReasonWritten => ObserveServerCrypto<Choices>],
+        ];
     }
 }
 
 #[nitori_driver::export_needs]
 impl<L: PartList<L>> Build<ObserveCeilings, L, Entry> for SeenCeilings {
     fn build<I: Pos>(
-        _: &mut kind::LinkEntryStart<TestLink>,
+        _: &mut <Entry as nitori_driver::structure::NodeKind>::Start,
         enabled: &bool,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,

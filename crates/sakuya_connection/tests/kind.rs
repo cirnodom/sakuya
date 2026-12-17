@@ -56,12 +56,17 @@ use sakuya_connection::{
     kind::{LogicalPathAdmissions, PathEntryKey},
     role::LinkPathRole,
     v1::{
-        confirmation::HandshakeConfirmation, driver_declarations::PendingProbePings,
-        ecn::LinkPathEcnState, link::LinkClone, recovery::LinkPathCongestionState,
+        driver_declarations::{DatagramAcceptance, PendingProbePings},
+        ecn::LinkPathEcnState,
+        link::LinkClone,
+        recovery::LinkPathCongestionState,
     },
 };
 use sakuya_link::{BindingId, Link, LinkId, OutgoingDatagram, ReceivedDatagram, SendAcceptance};
 use sakuya_stream_sets::resets::Rfc9000StreamResets;
+
+#[path = "kind/phases.rs"]
+mod phases;
 
 #[path = "kind/request_delivery.rs"]
 mod request_delivery;
@@ -220,7 +225,7 @@ fn ask(d: &mut Driver<Q>, requests: impl IntoIterator<Item = Sent>) {
     assert_eq!(out, Ok(Some(())), "the requests are submitted at the root");
 }
 
-fn to_conn(r: ConnectionRequest<Key, Id, TestLink, Duration>) -> Sent {
+fn to_conn(r: <Conn as NodeKind>::Request) -> Sent {
     Sent::Connection(NodeRequest::new(KeyAddress::here(), r))
 }
 fn to_path(k: u32, r: LogicalPathRequest<Id>) -> Sent {
@@ -324,7 +329,7 @@ pub struct EntryStartNote;
 #[export_needs]
 impl<L: PartList<L>> Build<BasePart, L, Entry> for EntryStartNote {
     fn build<P: Pos>(
-        start: &mut kind::LinkEntryStart<TestLink>,
+        start: &mut <kind::LinkEntry<Choices, Parts> as NodeKind>::Start,
         _: &(),
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, P>,
@@ -421,7 +426,8 @@ part! {
     impl<L> Part<L> for BasePart {
         type Args = ();
         components [
-            kind::Connection<Choices, Parts>: [Logged<Conn>, HandshakeConfirmation, LogicalPathAdmissions<Parts>],
+            kind::Connection<Choices, Parts>: [Logged<Conn>, DatagramAcceptance],
+            kind::Open<Choices, Parts>: [LogicalPathAdmissions<Parts>],
             LinkEntry<Choices, Parts>: [Logged<Entry>, EntryStartNote, LinkClone<<Choices as ConnectionChoices>::Link>],
             kind::PathEntry<Choices, Parts>: [PathEntryKey<Parts>],
             LogicalPath<Choices, Parts>: [Logged<Path>],
@@ -552,7 +558,10 @@ composition! {
     parts [BasePart, nitori_driver_timer::Part<Q>];
     views {
         ConnView for kind::Connection<Choices, Parts>;
-        EstablishedView for Established under kind::Connection<Choices, Parts>;
+        BeforeDrainingView for kind::BeforeDraining<Choices, Parts> under kind::Connection<Choices, Parts>;
+        OpenView for kind::Open<Choices, Parts> under kind::BeforeDraining<Choices, Parts>;
+        HandshakeView for kind::Handshake<Choices, Parts> under kind::Open<Choices, Parts>;
+        EstablishedView for Established under kind::Open<Choices, Parts>;
         EntryView for LinkEntry<Choices, Parts> under kind::Connection<Choices, Parts>
             key LinkIdOf<Choices>;
         PathEntryView for kind::PathEntry<Choices, Parts> under kind::Connection<Choices, Parts> key PathKey<Parts>;
@@ -588,13 +597,13 @@ composition! {
         [ListLinkPaths] on [LogicalPath<Choices, Parts>]
             needs [EachChild<Logged<Path>, Logged<LinkPath>, List![]>];
         [CarrierBranches] on [kind::LinkPath<Choices, Parts>] needs [SequentialNeeds<List![
-            Under<HandshakeConfirmation, Mut<PathEntryKey<Parts>>>,
+            Under<DatagramAcceptance, Mut<PathEntryKey<Parts>>>,
             List![
                 OwnKey<LinkIdOf<Choices>>,
                 Ref<LinkPathRole<InstantOf<Choices>>>,
-                Under<HandshakeConfirmation, Mut<Logged<Path>>>,
-                Under<HandshakeConfirmation, Mut<LinkPathEcnState<Duration>>>,
-                Under<HandshakeConfirmation, Ref<LinkClone<<Choices as ConnectionChoices>::Link>>>,
+                Under<DatagramAcceptance, Mut<Logged<Path>>>,
+                Under<DatagramAcceptance, Mut<LinkPathEcnState<Duration>>>,
+                Under<DatagramAcceptance, Ref<LinkClone<<Choices as ConnectionChoices>::Link>>>,
             ],
         ]>];
     }
@@ -602,7 +611,12 @@ composition! {
 
 fn driver() -> Driver<Q> {
     log();
-    let d = Driver::<Q>::new(Clock, list![()], list![(), ()], ConnectionPriority::Normal);
+    let d = kind::driver_with_phases::<Q, _, _>(
+        Clock,
+        list![()],
+        list![(), ()],
+        ConnectionPriority::Normal,
+    );
     assert_eq!(log(), ["build Connection"], "the connection is the root");
     d
 }
@@ -623,7 +637,7 @@ fn entries(d: &mut Driver<Q>) -> Vec<Id> {
 
 /// Whether the connection has its established layer.
 fn has_established(d: &mut Driver<Q>) -> bool {
-    let at = KeyAddress::<Conn, Conn>::child::<Established, _>(());
+    let at = Established::at();
     d.operate(&at, |EstablishedView { .. }| ())
         .unwrap()
         .is_some()

@@ -53,7 +53,7 @@ impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath
     for PacketNumbers
 where
     T: Choices,
-    P: LogicalPathKeys + ProtocolList + 'static,
+    P: LogicalPathKeys + crate::start::PartStarts<T, P> + ProtocolList + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
@@ -66,7 +66,7 @@ where
     ];
 
     fn build<I: Pos>(
-        _: &mut (),
+        _: &mut crate::start::InitialPathStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         ::nitori_driver::nitori_hetero::list_pat![key, initial, handshake]: View<
@@ -89,7 +89,7 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Logical
     for PacketNumbers
 where
     T: Choices,
-    P: LogicalPathKeys + ProtocolList + 'static,
+    P: crate::start::PartStarts<T, P> + LogicalPathKeys + ProtocolList + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:

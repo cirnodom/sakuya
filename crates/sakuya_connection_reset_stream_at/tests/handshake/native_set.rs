@@ -166,16 +166,16 @@ macro_rules! native_stream_set {
             }
 
             fn driver(announce_reset: bool) -> Driver<DriverChoices> {
-                driver_with_args(announce_reset, server_arguments(false))
+                driver_with_args(announce_reset, server_arguments(false)).driver
             }
 
             fn driver_with_args(
                 announce_reset: bool,
                 args: v1::ConnectionArgs<ServerChoices, Parts>,
-            ) -> Driver<DriverChoices> {
+            ) -> sakuya_connection::kind::BeforeInitialPath<DriverChoices, ServerChoices, Parts> {
                 let ($start_var, $v1) = args.into_driver_inputs();
                 let $extension = extension_args(announce_reset);
-                Driver::new(TestClock, list![$($start),*], list![$($args),*, ()], ConnectionPriority::Normal)
+                sakuya_connection::kind::driver_before_initial_path::<DriverChoices, _, _>(TestClock, list![$($start),*], list![$($args),*, ()], ConnectionPriority::Normal)
             }
 
             struct Fixture {
@@ -208,8 +208,8 @@ macro_rules! native_stream_set {
 
                 fn change_peer(&mut self, change: impl FnOnce(&mut Peer) -> bool) {
                     self.driver
-                        .run_scoped::<Root, ChangePeerParameters, _>(
-                            &KeyAddress::here(),
+                        .run_scoped::<_, ChangePeerParameters, _>(
+                            &kind::Open::<ServerChoices, Parts>::at(),
                             |sequence| {
                                 let (changed, notify) = sequence.next(change);
                                 if changed {
@@ -250,7 +250,7 @@ macro_rules! native_stream_set {
                         &mut PublisherOf<ServerChoices, Parts>,
                     ) -> R,
                 ) -> R {
-                    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+                    let layer = Layer::at();
                     self.driver
                         .operate(
                             &layer,
@@ -318,18 +318,22 @@ macro_rules! native_stream_set {
 
             #[test]
             fn the_formal_handshake_writes_the_reset_stream_at_parameter() {
-                let mut driver = driver_with_args(true, server_arguments(true));
+                let sakuya_connection::kind::BeforeInitialPath { mut driver, initial } =
+                    driver_with_args(true, server_arguments(true));
                 let root = KeyAddress::<Root, Root>::here();
                 driver.operate(&root, |view| {
                     view.requests.push(NodeRequest::new(
-                        root.clone(), ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                        root.clone(), initial.path.request(SoleLogicalPath),
                     ));
+                }).unwrap().unwrap();
+                let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
+                driver.operate(&open, |view| {
                     assert!(ViewField::<
                         LocalTransportParameters<sakuya_connection_reset_stream_at::Part>,
                     >::into_field(view).sent().is_none());
                 }).unwrap().unwrap();
                 assert!(Outer::new().poll(&mut driver).is_pending());
-                driver.operate(&root, |view| {
+                driver.operate(&open, |view| {
                     let nitori_driver::nitori_hetero::list_pat![local, closed] = view.into_fields::<List![
                         LocalTransportParameters<sakuya_connection_reset_stream_at::Part>,
                         CloseReasonRecord<CloseCauseOf<ServerChoices, Parts>>,
@@ -352,7 +356,7 @@ macro_rules! native_stream_set {
                     let encoded = Bytes::from(encoded);
                     let mut resuming = ResumingParameters::new(&encoded, None);
                     driver
-                        .run_scoped::<Root, HandshakeParameters, _>(&KeyAddress::here(), |mut batch| {
+                        .run_scoped::<_, HandshakeParameters, _>(&sakuya_connection::kind::Open::<ServerChoices, Parts>::at(), |mut batch| {
                             batch.resume_parameters(&mut resuming);
                         })
                         .unwrap()
@@ -365,11 +369,13 @@ macro_rules! native_stream_set {
             fn reset_stream_at_is_received_only_after_the_local_parameter_is_sent() {
                 let root = KeyAddress::<Root, Root>::here();
                 let path = Path::at(SoleLogicalPath);
-                let mut fixture = Fixture { driver: driver(true) };
+                let sakuya_connection::kind::BeforeInitialPath { driver, initial } =
+                    driver_with_args(true, server_arguments(false));
+                let mut fixture = Fixture { driver };
                 fixture.driver
                     .operate(
                         &root, |RootView { requests, .. }| requests.push(NodeRequest::new(
-                            root.clone(), ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                            root.clone(), initial.path.request(SoleLogicalPath),
                         )),
                     )
                     .unwrap()
@@ -413,7 +419,7 @@ macro_rules! native_stream_set {
                 ));
 
                 let written = fixture.driver
-                    .run_scoped::<Root, HandshakeParameters, _>(&root, |mut batch| {
+                    .run_scoped::<_, HandshakeParameters, _>(&sakuya_connection::kind::Open::<ServerChoices, Parts>::at(), |mut batch| {
                         batch.write_parameters()
                     })
                     .unwrap()
@@ -427,7 +433,7 @@ macro_rules! native_stream_set {
                     Some(&InitialMaxStreamsBidi::new(StreamCount::new(4).unwrap())),
                 );
                 fixture.driver
-                    .operate(&root, |view| {
+                    .operate(&sakuya_connection::kind::Open::<ServerChoices, Parts>::at(), |view| {
                         let local = ViewField::<
                             LocalTransportParameters<sakuya_connection_reset_stream_at::Part>,
                         >::into_field(view);

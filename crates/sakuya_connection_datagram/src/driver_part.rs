@@ -113,7 +113,7 @@ impl<X> Numbered for DatagramQueuesRemains<X> {
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Owner> nitori_driver::component::Build<Owner, L, kind::Connection<T, P>>
+impl<T, P, L, Owner> nitori_driver::component::Build<Owner, L, kind::Open<T, P>>
     for DatagramQueuesConfig<DatagramQueuesConfigOf<T>>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
@@ -128,7 +128,7 @@ where
     L: PartList<L>,
 {
     fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
+        _: &mut P::OpenStarts,
         own: &DatagramConnectionArgs<
             DatagramQueuesConfigOf<T>,
             DatagramResumedParametersPolicyOf<T>,
@@ -141,7 +141,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Owner> Component<Owner, L, kind::Connection<T, P>>
+impl<T, P, L, Owner> Component<Owner, L, kind::Open<T, P>>
     for DatagramQueuesConfig<DatagramQueuesConfigOf<T>>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
@@ -272,12 +272,16 @@ nitori_driver::part! {
         ];
         constructors [
             kind::Connection<T, P>: [
+                One<DatagramQueuesRemainsOf<T>>,
+            ],
+            kind::Open<T, P>: [
                 One<LocalTransportParameters<sakuya_connection_datagram::Part>>,
+                One<DatagramQueuesConfig<DatagramQueuesConfigOf<T>>>,
+            ],
+            kind::Handshake<T, P>: [
                 One<PartResumedParametersPolicy<
                     sakuya_connection_datagram::Part, DatagramResumedParametersPolicyOf<T>
                 >>,
-                One<DatagramQueuesConfig<DatagramQueuesConfigOf<T>>>,
-                One<DatagramQueuesRemainsOf<T>>,
             ],
             kind::Established<T, P>: [
                 Group<BuildDatagramQueues<T, P>> => [DriverDatagramQueuesOf<T, P>],
@@ -320,7 +324,7 @@ macro_rules! __datagram_part_entry {
             #[define_opaque(QueueBinding)]
             const _: QueueBinding = infer_queue_binding::<Choices, Protocol, _, _, _>();
         } [DatagramDriverPart<Choices, Protocol, Q, QueueBinding>]
-          [write Under<HandshakeConfirmation, Mut<DriverDatagramQueuesOf<Choices, Protocol>>>]
+          [write Under<DatagramAcceptance, Mut<DriverDatagramQueuesOf<Choices, Protocol>>>]
           [[DatagramRetainedFeedback<Choices, Protocol>]]] }
     };
 }

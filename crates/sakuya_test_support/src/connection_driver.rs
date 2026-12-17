@@ -55,6 +55,8 @@ mod server {
     use ceilings::ObserveCeilings;
     #[nitori_driver::reexport_declarations(Build, Component)]
     use ceilings::SeenCeilings;
+    #[nitori_driver::reexport_declarations(Reaction)]
+    use receive::ObserveServerCrypto;
     use sakuya_connection::{
         kind,
         v1::{
@@ -88,7 +90,7 @@ mod server {
             [ReceiveBatch] on [kind::LogicalPath<Choices, Protocol>]
                 needs [Cap<ReceiveCapability>];
             publish_peer_parameters [PublishPeerParameters]
-                on [kind::Connection<Choices, Protocol>] needs [
+                on [kind::Open<Choices, Protocol>] needs [
                     SequentialNeeds<List![
                         List![
                             Mut<PeerTransportParameters<TransportParameterSlots<Protocol>>>,
@@ -97,9 +99,8 @@ mod server {
                         Fire<PeerTransportParametersKnown>,
                     ]>
                 ];
-            [ReceiveFirstFlight] on [kind::Connection<Choices, Protocol>] needs [List![
+            [ReceiveFirstFlight] on [kind::Open<Choices, Protocol>] needs [List![
                 Mut<CryptoReceiver<CryptoReceiveBufferOf<Choices>>>,
-                Mut<FirstFlightStart<Choices>>,
                 Requests<NodeRequest<
                     kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>,
                 >>,

@@ -1,7 +1,7 @@
-/// Declares the ten-node tree and cross-node locators shared by the native fixtures.
+/// Declares the connection tree and cross-node locators shared by the native fixtures.
 ///
 /// Needs use components as node anchors. Each selected component belongs to
-/// the indicated node throughout its lifetime: `HandshakeConfirmation` at
+/// the indicated node throughout its lifetime: `DatagramAcceptance` at
 /// the root, `PacketNumbers` on a logical path, `LinkPathRole` on a link path,
 /// `RecoveryRtt` on a Recovery and `LinkClone` on its same-key LinkEntry.
 /// These names in `At`, `Under` or `EachChild` select the node even when
@@ -67,8 +67,14 @@ macro_rules! __v1_native_layout {
             parts [$($parts)*];
             views {
                 pub RootView for kind::Connection<$choices, $protocol>;
-                pub EstablishedView for kind::Established<$choices, $protocol>
+                pub BeforeDrainingView for kind::BeforeDraining<$choices, $protocol>
                     under kind::Connection<$choices, $protocol>;
+                pub OpenView for kind::Open<$choices, $protocol>
+                    under kind::BeforeDraining<$choices, $protocol>;
+                pub HandshakeView for kind::Handshake<$choices, $protocol>
+                    under kind::Open<$choices, $protocol>;
+                pub EstablishedView for kind::Established<$choices, $protocol>
+                    under kind::Open<$choices, $protocol>;
                 pub LinkEntryView for kind::LinkEntry<$choices, $protocol>
                     under kind::Connection<$choices, $protocol> key $link_key;
                 pub PathEntryView for kind::PathEntry<$choices, $protocol>
@@ -98,7 +104,7 @@ macro_rules! __v1_native_layout {
                 [LinkClone<<$choices as ConnectionChoices>::Link>]
                     on [kind::LinkEntry<$choices, $protocol>] =>
                     |_, from| kind::link_entry_at::<$choices, $protocol>(from);
-                [HandshakeConfirmation] on [kind::Connection<$choices, $protocol>] =>
+                [DatagramAcceptance] on [kind::Connection<$choices, $protocol>] =>
                     |_, _| KeyAddress::<kind::Connection<$choices, $protocol>, kind::Connection<$choices, $protocol>>::here();
                 [PathEntryKey<$protocol>] on [kind::PathEntry<$choices, $protocol>] => |_, from| {
                     let entry = $crate::composition::__private::nitori_driver::driver::child_key_step::<

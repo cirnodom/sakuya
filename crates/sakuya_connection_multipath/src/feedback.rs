@@ -19,7 +19,7 @@ use sakuya_connection::{
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
-        Choices, confirmation::HandshakeConfirmation,
+        Choices, close_request::DatagramAcceptance,
         driver_declarations::AdditionalRetainedFeedback, feedback::AckSummary,
         send::RetireConnectionIdSummary,
     },
@@ -67,14 +67,16 @@ fn settled<I: Copy>(summary: &Summaries<I>) -> Settled<I> {
 
 // Return the path whose local abandonment ends with the acknowledgment.
 fn settle<'t, T: Choices<Host: MultipathChoices>>(
-    table: &mut PathTableOf<T>,
+    tables: &mut impl Members<&'t mut PathTableOf<T>>,
     pending: &Deferring<'_, PathControlPending>,
     abandons: &mut impl Members<&'t mut LocalAbandonRecord>,
     summary: PathControlSummary,
     lost: bool,
 ) -> Option<PathId> {
-    let PathTable::Negotiated { paths, .. } = table else {
-        return None;
+    // Local abandonment records can outlive the open node's path table.
+    let paths = match tables.iter_mut().next() {
+        Some((_, PathTable::Negotiated { paths, .. })) => Some(paths),
+        _ => None,
     };
     let mut abandons = AbandonMembers(abandons);
     if lost {
@@ -107,12 +109,12 @@ where
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
 {
     type Needs = List![
-        Mut<PathTableOf<T>>,
-        At<HandshakeConfirmation, Defer<PathControlPending>>,
-        Under<HandshakeConfirmation, Mut<LocalAbandonRecord>>,
+        Under<DatagramAcceptance, Mut<PathTableOf<T>>>,
+        At<DatagramAcceptance, Defer<PathControlPending>>,
+        Under<DatagramAcceptance, Mut<LocalAbandonRecord>>,
         Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
         Mut<TargetFeedbackOf<T>>,
-        At<HandshakeConfirmation, Defer<TargetFeedbackPending>>,
+        At<DatagramAcceptance, Defer<TargetFeedbackPending>>,
     ];
 }
 
@@ -124,7 +126,7 @@ where
 {
     fn dispatch_run<J: Pos>(
         list_pat![
-            table,
+            mut tables,
             pending,
             mut abandons,
             requests,
@@ -141,7 +143,8 @@ where
         match summary {
             Settled::Control(summary) => {
                 // The acknowledged PATH_ABANDON ends its local abandonment.
-                if let Some(path) = settle::<T>(table, &pending, &mut abandons, summary, lost) {
+                if let Some(path) = settle::<T>(&mut tables, &pending, &mut abandons, summary, lost)
+                {
                     requests.push(NodeRequest::new(
                         KeyAddress::here(),
                         ConnectionRequest::EndLocalAbandon(path),
@@ -162,11 +165,11 @@ pub struct RetainedPathControl<T, P>(PhantomData<fn() -> (T, P)>);
 #[nitori_driver::export_needs(export)]
 impl<T: Choices<Host: MultipathChoices>, P: 'static> Capability for RetainedPathControl<T, P> {
     type Needs = List![
-        Mut<PathTableOf<T>>,
-        At<HandshakeConfirmation, Defer<PathControlPending>>,
-        Under<HandshakeConfirmation, Mut<LocalAbandonRecord>>,
+        Under<DatagramAcceptance, Mut<PathTableOf<T>>>,
+        At<DatagramAcceptance, Defer<PathControlPending>>,
+        Under<DatagramAcceptance, Mut<LocalAbandonRecord>>,
         Mut<TargetFeedbackOf<T>>,
-        At<HandshakeConfirmation, Defer<TargetFeedbackPending>>,
+        At<DatagramAcceptance, Defer<TargetFeedbackPending>>,
     ];
     type Object<'a, I: Pos> = View<'a, Self::Needs, I>;
 
@@ -187,7 +190,7 @@ where
         > + 'static,
 {
     fn report<I: Pos>(
-        list_pat![table, pending, abandons, targets, targets_pending]: &mut Self::Object<'_, I>,
+        list_pat![tables, pending, abandons, targets, targets_pending]: &mut Self::Object<'_, I>,
         summary: &FeedbackSummaryOf<T, P>,
     ) {
         let Some(summary) = Alternative::<_, <P as PartPosition<Part>>::Index>::get(summary) else {
@@ -195,7 +198,7 @@ where
         };
         match settled(summary) {
             Settled::Control(summary) => {
-                settle::<T>(table, pending, abandons, summary, true);
+                settle::<T>(tables, pending, abandons, summary, true);
             }
             // The loan holds the carrier's columns, so the named path's
             // state is settled after it.

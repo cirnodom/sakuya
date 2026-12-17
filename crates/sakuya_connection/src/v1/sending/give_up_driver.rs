@@ -119,7 +119,7 @@ where
         })
     };
     let unaccepted = give_up_records(
-        &mut fields.journals.0,
+        &mut fields.journals.spaces,
         datagrams,
         retain_until,
         fields.rejection.is_rejected(),

@@ -7,8 +7,8 @@ use nitori_hetero::{List, list, list_pat};
 use sakuya_connection::{
     clock::InstantOf,
     kind::{
-        Connection, ConnectionPriority, ConnectionRequest, LinkPath, LinkPathRequest,
-        LinkPathStart, LogicalPath, Recovery, RecoveryStart,
+        Connection, ConnectionPriority, LinkPath, LinkPathRequest, LinkPathStart, LogicalPath,
+        Recovery, RecoveryStart,
     },
     share::SoleLogicalPath,
     v1::driver_declarations as decl,
@@ -110,7 +110,6 @@ crate::native_composition::native_composition! {
         path_requests [PathRequests] on [kind::Connection<Choices, Protocol>] needs [List![
             Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>>>,
             Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::LinkPath<Choices, Protocol>>>,
-            Mut<HandshakeConfirmation>,
         ]];
         reject_early_data [RejectTestEarlyData] on [kind::Connection<Choices, Protocol>] needs [Fire<ZeroRttRejected>];
     }
@@ -140,7 +139,10 @@ fn client_with_recovery() -> (Driver<DriverChoices>, TestLinkId, RecoveryAddress
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    let mut driver = Driver::<DriverChoices>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<DriverChoices, _, _>(
         TestClock,
         list![start, ()],
         list![args, (), (), ()],
@@ -162,17 +164,17 @@ fn client_with_recovery() -> (Driver<DriverChoices>, TestLinkId, RecoveryAddress
         .operate_named()
         .path_requests(
             &KeyAddress::here(),
-            |nitori_hetero::list_pat![root, link_path, _]| {
+            |nitori_hetero::list_pat![root, link_path]| {
                 root.push(NodeRequest::new(
                     KeyAddress::here(),
-                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                    initial.path.request(SoleLogicalPath),
                 ));
                 root.push(NodeRequest::new(
                     KeyAddress::here(),
-                    ConnectionRequest::AddLinkPath {
-                        path: SoleLogicalPath,
-                        link: link.clone(),
-                        start: LinkPathStart {
+                    initial.link.request(
+                        SoleLogicalPath,
+                        link.clone(),
+                        LinkPathStart {
                             link: TestLink(link.clone()),
                             role: LinkPathRole::Active,
                             peer_switched_local_id: false,
@@ -180,7 +182,7 @@ fn client_with_recovery() -> (Driver<DriverChoices>, TestLinkId, RecoveryAddress
                             validation: None,
                             peer_address_may_change: false,
                         },
-                    },
+                    ),
                 ));
                 link_path.push(NodeRequest::new(
                     path,

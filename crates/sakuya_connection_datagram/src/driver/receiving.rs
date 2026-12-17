@@ -12,7 +12,7 @@ use sakuya_connection::{
     error::ConnectionErrorsOf,
     share::LogicalPathKeys,
     v1::{
-        Choices, CloseCauseOf, confirmation::HandshakeConfirmation,
+        Choices, CloseCauseOf, close_request::DatagramAcceptance,
         parameters::LocalTransportParameters, send::SendTypes,
     },
 };
@@ -61,8 +61,8 @@ sakuya_connection::__native_composition! {
     ]
     needs {
         List![
-            Ref<LocalTransportParameters<sakuya_connection_datagram::Part>>,
-            Under<HandshakeConfirmation, Mut<DriverDatagramQueuesOf<T, P>>>,
+            Under<DatagramAcceptance, Ref<LocalTransportParameters<sakuya_connection_datagram::Part>>>,
+            Under<DatagramAcceptance, Mut<DriverDatagramQueuesOf<T, P>>>,
         ]
     }
 
@@ -73,6 +73,13 @@ sakuya_connection::__native_composition! {
     ]
     |list_pat![announced, mut queues], frame, packet, closing| {
         let put_error = |error| PartsError(P::ConnectionErrors::inject(error));
+        let Some((_, announced)) = announced.iter().next() else {
+            // The queues end with the open node. Only closing tolerates
+            // a missing established layer.
+            return deliver_received_datagram::<_, SendTypes<T, P>, Queues<T, P>>(
+                None, closing, packet.level(), frame,
+            ).map_err(put_error);
+        };
         check_announced(announced, &frame).map_err(put_error)?;
         let queues = queues.iter_mut().next().map(|(_, queues)| &mut queues.0);
         deliver_received_datagram::<_, SendTypes<T, P>, _>(queues, closing, packet.level(), frame)

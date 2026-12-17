@@ -11,7 +11,7 @@ use std::{
 use bytes::Bytes;
 use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
-use nitori_driver::{driver::ViewField, structure::KeyAddress};
+use nitori_driver::structure::KeyAddress;
 use sakuya_connection::{
     connection_driver::ConnectionDriver,
     kind::Connection,
@@ -130,22 +130,20 @@ impl Run {
     pub(super) fn client_confirmed(&self) -> bool {
         self.client
             .borrow_mut()
-            .operate(&KeyAddress::<ClientRoot, _>::here(), |view| {
-                ViewField::<HandshakeConfirmation>::into_field(view)
-                    == &HandshakeConfirmation::Confirmed
-            })
-            == Ok(Some(true))
+            .lend::<ClientRoot, sakuya_connection::v1::driver_declarations::Cap<
+                sakuya_connection::v1::confirmation::HandshakeConfirmation,
+            >, _>(&KeyAddress::here(), |state| state)
+            == Ok(Some(HandshakeConfirmation::Confirmed))
     }
 
     pub(super) fn server_confirmed(&self) -> bool {
         self.server().is_some_and(|server| {
             server
                 .borrow_mut()
-                .operate(&KeyAddress::<ServerRoot, _>::here(), |view| {
-                    ViewField::<HandshakeConfirmation>::into_field(view)
-                        == &HandshakeConfirmation::Confirmed
-                })
-                == Ok(Some(true))
+                .lend::<ServerRoot, sakuya_connection::v1::driver_declarations::Cap<
+                    sakuya_connection::v1::confirmation::HandshakeConfirmation,
+                >, _>(&KeyAddress::here(), |state| state)
+                == Ok(Some(HandshakeConfirmation::Confirmed))
         })
     }
 

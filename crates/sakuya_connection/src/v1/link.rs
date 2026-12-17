@@ -37,10 +37,10 @@ where
     O: Part<L>,
     L: PartList<L>,
     T: ConnectionChoices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + crate::start::PartStarts<T, P> + 'static,
 {
     fn build<I: Pos>(
-        start: &mut kind::LinkEntryStart<T::Link>,
+        start: &mut kind::LinkEntryStart<T::Link, P::InitialLinkStarts>,
         _: &O::Args,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
@@ -60,7 +60,7 @@ where
     O: Part<L>,
     L: PartList<L>,
     T: ConnectionChoices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + crate::start::PartStarts<T, P> + 'static,
 {
 }
 
@@ -75,22 +75,27 @@ pub struct LinkFacts {
     pub validation: AddressValidation,
 }
 
-/// What the connection was made with for its first logical link, kept in
-/// the connection node until the entry of that link is built, which takes
-/// the facts.
-#[derive(Debug, nitori_driver::id::Numbered)]
+/// Validation and received bytes given only to the first link entry.
+#[derive(Debug)]
 pub struct FirstLinkStart {
     facts: Option<LinkFacts>,
+    pub(super) received_bytes: usize,
 }
 
 impl FirstLinkStart {
-    /// The connection is made with `facts` about its first logical link.
+    /// A first link with no datagrams already processed.
     pub fn new(facts: LinkFacts) -> Self {
-        Self { facts: Some(facts) }
+        Self::from_first_flight(facts, 0)
     }
 
-    /// The facts about the first logical link, the first time they are
-    /// asked for; `None` afterwards.
+    pub(super) fn from_first_flight(facts: LinkFacts, received_bytes: usize) -> Self {
+        Self {
+            facts: Some(facts),
+            received_bytes,
+        }
+    }
+
+    /// The initial facts, once for the entry that takes them.
     pub fn take_facts(&mut self) -> Option<LinkFacts> {
         self.facts.take()
     }

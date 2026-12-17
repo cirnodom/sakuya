@@ -23,6 +23,32 @@ use crate::{LinkPathId, Part, error::ConnectionError};
 type Parts = List![Part];
 
 #[test]
+fn the_open_node_alone_takes_the_path_limit_policy() {
+    use crate::{MultipathConnectionArgs, paths::budget::PathBudget};
+    use core::num::NonZeroU64;
+    use sakuya_connection::start::{IntoDriverInputs, NodeStarts};
+
+    struct Policy;
+    let budget = PathBudget::new(NonZeroU64::MIN, None).unwrap();
+    let args = MultipathConnectionArgs {
+        budget: Some(budget),
+        policy: Policy,
+    };
+    let (
+        NodeStarts {
+            root: (),
+            open,
+            initial_path: (),
+            initial_send_side: (),
+            initial_link: (),
+        },
+        config,
+    ) = args.into_driver_inputs();
+    assert!(matches!(open, Some(Policy)));
+    assert_eq!(config, Some(budget));
+}
+
+#[test]
 fn initial_max_path_id_above_wire_limit_is_a_transport_parameter_error() {
     // initial_max_path_id with an eight-byte value of 2^32.
     let mut wire = &[0x3e, 0x08, 0xc0, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00][..];

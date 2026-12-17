@@ -23,6 +23,8 @@ mod batch;
 mod ceiling;
 #[path = "native_v1_planning/congestion.rs"]
 mod congestion;
+#[path = "native_v1_planning/planner_end.rs"]
+mod planner_end;
 #[path = "native_v1_planning/probes.rs"]
 mod probes;
 #[path = "native_v1_planning/strategy_transitions.rs"]

@@ -18,11 +18,11 @@ use crate::{
     v1::{
         Choices, CryptoReceiveBufferOf, CryptoSendBufferOf,
         amplification::AntiAmplification,
+        close_request::DatagramAcceptance,
         component_events::{
             AmplificationCreditChanged, CryptoOutputChanged, PathChallengePendingChanged,
             PathResponsePendingChanged, PathValidationConcluded,
         },
-        confirmation::HandshakeConfirmation,
         crypto::{CryptoReceiver, send::CryptoSender},
         dispatch::{
             core_driver::ReceiveCryptoPhases,
@@ -56,18 +56,18 @@ where
 {
     type Needs = SequentialNeeds<
         List![
-            Mut<CryptoReceiver<CryptoReceiveBufferOf<T>>>,
+            Under<DatagramAcceptance, Mut<CryptoReceiver<CryptoReceiveBufferOf<T>>>>,
             List![
-                Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
-                Under<HandshakeConfirmation, List![
+                Under<DatagramAcceptance, Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>>,
+                Under<DatagramAcceptance, List![
                     At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
                     At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
                     Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
                     Ref<RecoveryRtt<RttOf<T, P>>>,
                 ]>,
             ],
-            Mut<CryptoSender<CryptoSendBufferOf<T>>>,
-            At<HandshakeConfirmation, Fire<CryptoOutputChanged>>,
+            Under<DatagramAcceptance, Mut<CryptoSender<CryptoSendBufferOf<T>>>>,
+            At<DatagramAcceptance, Fire<CryptoOutputChanged>>,
         ],
     >;
 
@@ -99,14 +99,28 @@ where
         &mut self,
         f: impl FnOnce(&mut CryptoReceiver<CryptoReceiveBufferOf<T>>) -> R,
     ) -> R {
-        self.steps.reborrow().next(f).0
+        self.steps
+            .reborrow()
+            .next(|mut receivers| {
+                // Only an open connection dispatches CRYPTO frames. A close
+                // requested by an earlier frame takes effect after this loan.
+                let (_, receiver) = receivers
+                    .iter_mut()
+                    .next()
+                    .expect("CRYPTO dispatch has an open node");
+                f(receiver)
+            })
+            .0
     }
 
     fn answer_duplicate_initial(&mut self, id: &LinkPathIdentifierOf<T, P>) -> bool {
         self.steps
             .reborrow()
             .skip()
-            .next(|list_pat![factory, mut recoveries]| {
+            .next(|list_pat![mut factories, mut recoveries]| {
+                let Some((_, factory)) = factories.iter_mut().next() else {
+                    return false;
+                };
                 let mut current = None;
                 let mut peers = Vec::new();
                 for (_, list_pat![path, link, part, rtt]) in recoveries.iter_mut() {
@@ -136,7 +150,18 @@ where
         &mut self,
         f: impl FnOnce(&mut CryptoSender<CryptoSendBufferOf<T>>) -> R,
     ) -> R {
-        self.steps.reborrow().skip().skip().next(f).0
+        self.steps
+            .reborrow()
+            .skip()
+            .skip()
+            .next(|mut senders| {
+                let (_, sender) = senders
+                    .iter_mut()
+                    .next()
+                    .expect("CRYPTO dispatch has an open node");
+                f(sender)
+            })
+            .0
     }
 
     fn output_changed(&mut self) {

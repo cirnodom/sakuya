@@ -48,7 +48,13 @@ crate::native_composition::native_composition! {
     watch [watch::Part];
     watch_calls [SendTestBatch];
 
-    operations {}
+    operations {
+        [SealTestInitial] on [kind::LogicalPath<Choices, Protocol>] needs [List![
+            Mut<PathSendJournalsOf<Choices, Protocol>>,
+            Ref<InitialKeySlot<InitialKeysOf<<Choices as StateMakerChoices>::Crypto, Protocol>>>,
+            Under<DatagramAcceptance, Mut<CryptoSender<CryptoSendBufferOf<Choices>>>>,
+        ]];
+    }
 }
 use send_views::{LogicalPathView, RootView, RunLinkPathSend};
 
@@ -85,7 +91,8 @@ where
     let mut batch = BATCH.with_borrow_mut(|batch| batch.take().expect("a sealed batch is ready"));
     while !batch.is_empty() {
         let before = batch.len();
-        host.handover_batch::<()>(&mut batch, None).await;
+        // A server never accepts a Retry.
+        host.handover_batch::<()>(&mut batch, false).await;
         assert!(
             batch.len() < before,
             "each test handover settles a datagram"
@@ -131,7 +138,10 @@ fn sealed_batch(
         first_local(&SERVER_CID, 0x5e),
     )
     .into_driver_inputs();
-    let mut driver = Driver::<SendChoices>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<SendChoices, _, _>(
         TestClock,
         list![start, ()],
         list![args, (), ()],
@@ -148,14 +158,14 @@ fn sealed_batch(
         .operate(&root, |RootView { requests, .. }| {
             requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                initial.path.request(SoleLogicalPath),
             ));
             requests.push(NodeRequest::new(
                 root.clone(),
-                ConnectionRequest::AddLinkPath {
-                    path: SoleLogicalPath,
-                    link: link.clone(),
-                    start: LinkPathStart {
+                initial.link.request(
+                    SoleLogicalPath,
+                    link.clone(),
+                    LinkPathStart {
                         link: TestLink(link.clone()),
                         role: LinkPathRole::Candidate,
                         peer_switched_local_id: false,
@@ -163,7 +173,7 @@ fn sealed_batch(
                         validation: None,
                         peer_address_may_change: false,
                     },
-                },
+                ),
             ));
         })
         .unwrap()
@@ -171,50 +181,48 @@ fn sealed_batch(
 
     let mut batch = Batch::new(count);
     driver
-        .operate(&path, |view: LogicalPathView<'_>| {
-            let nitori_hetero::list_pat![journals, keys, sender] = view
-                .into_fields::<nitori_hetero::List![
-                    decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
-                    decl::InitialKeySlot<sakuya_connection::v1::keys::InitialKeys<AwsLcBackend>>,
-                    decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
-                ]>();
+        .run_scoped::<Path, send_views::SealTestInitial, _>(
+            &path,
+            |nitori_hetero::list_pat![journals, keys, senders]| {
+                let sender = senders.expect("the connection is open while sealing Initial packets");
 
-            let mut controller = UnchargedCongestion::new();
-            let mut congestion = LinkPathCongestionState::new();
-            let mut amplification = AntiAmplification::new(AntiAmplificationFactor::MAX);
-            amplification.received(MTU);
-            let journals = journals.journals_mut().get_mut(Initial).unwrap();
-            let scid = cid(&SERVER_CID);
-            for _ in 0..count.get() {
-                let mut datagram = batch.start_uncharged_datagram(
-                    ms(0),
-                    cid(&CLIENT_DCID),
-                    Role::Server,
-                    scid.length(),
-                    MTU,
-                    &mut congestion,
-                    &mut controller,
-                    &mut amplification,
-                    (),
-                );
-                {
-                    let packet = datagram
-                        .start_initial_packet(
-                            journals.start_attempt(link.clone()),
-                            keys.0.send().unwrap(),
-                            None,
-                            scid,
-                            Bytes::new(),
-                        )
-                        .unwrap()
-                        .open::<InFlightClass>();
-                    let _ = sender.write(Bytes::from_static(b"x")).unwrap();
-                    drop(sender.supply::<_, _, _>(CryptoLevel::Initial, packet));
-                    // Dropping the packet writer seals the last packet.
+                let mut controller = UnchargedCongestion::new();
+                let mut congestion = LinkPathCongestionState::new();
+                let mut amplification = AntiAmplification::new(AntiAmplificationFactor::MAX);
+                amplification.received(MTU);
+                let journals = journals.journals_mut().get_mut(Initial).unwrap();
+                let scid = cid(&SERVER_CID);
+                for _ in 0..count.get() {
+                    let mut datagram = batch.start_uncharged_datagram(
+                        ms(0),
+                        cid(&CLIENT_DCID),
+                        Role::Server,
+                        scid.length(),
+                        MTU,
+                        &mut congestion,
+                        &mut controller,
+                        &mut amplification,
+                        (),
+                    );
+                    {
+                        let packet = datagram
+                            .start_initial_packet(
+                                journals.start_attempt(link.clone()),
+                                keys.0.send().unwrap(),
+                                None,
+                                scid,
+                                Bytes::new(),
+                            )
+                            .unwrap()
+                            .open::<InFlightClass>();
+                        let _ = sender.write(Bytes::from_static(b"x")).unwrap();
+                        drop(sender.supply::<_, _, _>(CryptoLevel::Initial, packet));
+                        // Dropping the packet writer seals the last packet.
+                    }
+                    assert!(datagram.finish().is_some());
                 }
-                assert!(datagram.finish().is_some());
-            }
-        })
+            },
+        )
         .unwrap()
         .unwrap();
 
@@ -330,12 +338,15 @@ fn the_native_sender_waits_for_the_link_and_settles_each_batch_prefix() {
 
     let unsent_crypto = |driver: &mut Driver<SendChoices>| {
         driver
-            .operate(&KeyAddress::here(), |view: RootView<'_>| {
-                let sender = ViewField::<
-                    decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
-                >::into_field(view);
-                sender.first_unsent(CryptoLevel::Initial)
-            })
+            .operate(
+                &sakuya_connection::kind::Open::<RecordingChoices, ProtocolParts>::at(),
+                |view: send_views::OpenView<'_>| {
+                    let sender = ViewField::<
+                        decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
+                    >::into_field(view);
+                    sender.first_unsent(CryptoLevel::Initial)
+                },
+            )
             .unwrap()
             .unwrap()
     };
@@ -367,4 +378,137 @@ fn the_native_sender_waits_for_the_link_and_settles_each_batch_prefix() {
         (1, SentPacketState::Lost { sent_at: None, .. }),
         (2, SentPacketState::Sent(last)),
     ] if *first == at && *last == at));
+}
+
+#[test]
+fn a_pending_send_settles_after_the_open_node_ends_without_rearming_idle() {
+    let (mut driver, _, link, mut batch) = sealed_batch(NonZeroUsize::MIN);
+    let payload = Bytes::copy_from_slice(batch.outgoing()[0].payload);
+    BATCH.with_borrow_mut(|slot| assert!(slot.replace(batch).is_none()));
+    REMAINING.with_borrow_mut(Vec::clear);
+    common::plan_sends([common::SendOutcome::Hold(1)]);
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driver).is_pending());
+    assert_eq!(common::take_batch_sizes(), [1]);
+    assert!(common::take_sent().is_empty());
+    REMAINING.with_borrow(|remaining| assert!(remaining.is_empty()));
+
+    let open = sakuya_connection::kind::Open::<RecordingChoices, ProtocolParts>::at();
+    let idle = driver
+        .operate(&open, |view: send_views::OpenView<'_>| {
+            ViewField::<decl::IdleTimeout<Duration>>::waker(&view)
+        })
+        .unwrap()
+        .unwrap();
+    let root = KeyAddress::<Root, Root>::here();
+    driver
+        .operate(&root, |view: RootView<'_>| {
+            assert_eq!(
+                *ViewField::<decl::DatagramAcceptance>::field(&view),
+                DatagramAcceptance::NoneAccepted
+            );
+            view.requests
+                .push(NodeRequest::new(root.clone(), ConnectionRequest::EndOpen));
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(driver.operate(&open, |_| ()), Ok(None));
+
+    let at = ms(10);
+    advance_to(at);
+    common::release_held_send();
+    assert!(outer.poll(&mut driver).is_pending());
+    assert!(common::take_batch_sizes().is_empty());
+    assert_eq!(common::take_sent(), [(at, payload)]);
+    REMAINING.with_borrow(|remaining| assert_eq!(remaining, &[0]));
+    driver
+        .operate(&root, |view: RootView<'_>| {
+            assert_eq!(
+                *ViewField::<decl::DatagramAcceptance>::field(&view),
+                DatagramAcceptance::Accepted
+            );
+            let timers = ViewField::<decl::TimerTable<TestClock, ConnectionPriority>>::field(&view);
+            assert_eq!(timers.get(&idle), None);
+        })
+        .unwrap()
+        .unwrap();
+    driver
+        .operate(&Path::at(SoleLogicalPath), |view: LogicalPathView<'_>| {
+            let journals =
+                ViewField::<decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>>::into_field(
+                    view,
+                );
+            let mut records = journals
+                .journals_mut()
+                .get_mut(Initial)
+                .unwrap()
+                .take_acknowledged(&(PacketNumber::ZERO..=PacketNumber::ZERO));
+            let record = records.next().expect("the receipt was recorded");
+            assert_eq!(record.link_path, link);
+            assert!(matches!(record.state, SentPacketState::Sent(sent) if sent == at));
+            assert!(records.next().is_none());
+        })
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
+fn a_batch_given_up_after_open_ends_still_records_the_unsent_packet() {
+    let (mut driver, _, link, mut batch) = sealed_batch(NonZeroUsize::new(2).unwrap());
+    let payloads: Vec<_> = batch
+        .outgoing()
+        .iter()
+        .map(|datagram| Bytes::copy_from_slice(datagram.payload))
+        .collect();
+    BATCH.with_borrow_mut(|slot| assert!(slot.replace(batch).is_none()));
+    REMAINING.with_borrow_mut(Vec::clear);
+    common::plan_sends([common::SendOutcome::Hold(1), common::SendOutcome::GiveUp]);
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driver).is_pending());
+    assert_eq!(common::take_batch_sizes(), [2]);
+    assert!(common::take_sent().is_empty());
+
+    driver
+        .operate(&KeyAddress::here(), |view: RootView<'_>| {
+            view.requests.push(NodeRequest::new(
+                KeyAddress::here(),
+                ConnectionRequest::EndOpen,
+            ));
+        })
+        .unwrap()
+        .unwrap();
+    let open = sakuya_connection::kind::Open::<RecordingChoices, ProtocolParts>::at();
+    assert_eq!(driver.operate(&open, |_| ()), Ok(None));
+
+    let at = ms(10);
+    advance_to(at);
+    common::release_held_send();
+    assert!(outer.poll(&mut driver).is_pending());
+    assert_eq!(common::take_sent(), [(at, payloads[0].clone())]);
+    assert_eq!(common::take_given_up(), [payloads[1].clone()]);
+    REMAINING.with_borrow(|remaining| assert_eq!(remaining, &[1, 0]));
+    driver
+        .operate(&Path::at(SoleLogicalPath), |view: LogicalPathView<'_>| {
+            let journals =
+                ViewField::<decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>>::into_field(
+                    view,
+                );
+            let mut records = journals
+                .journals_mut()
+                .get_mut(Initial)
+                .unwrap()
+                .take_acknowledged(&(PacketNumber::ZERO..=PacketNumber::new(1).unwrap()));
+            let accepted = records.next().expect("the accepted datagram");
+            assert_eq!(accepted.link_path, link);
+            assert!(matches!(accepted.state, SentPacketState::Sent(sent) if sent == at));
+            let unsent = records.next().expect("the unaccepted datagram");
+            assert_eq!(unsent.link_path, link);
+            assert!(matches!(
+                unsent.state,
+                SentPacketState::Lost { sent_at: None, .. }
+            ));
+            assert!(records.next().is_none());
+        })
+        .unwrap()
+        .unwrap();
 }

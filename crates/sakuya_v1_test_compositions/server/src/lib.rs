@@ -18,7 +18,7 @@ mod active {
 
     use nitori_driver::{
         capability::Capability,
-        need::{EmptyPos, Members as _},
+        need::{EmptyPos, Members as _, Wakes},
         nitori_hetero::{
             list::{Append as _, HeadTail, List0, NonEmpty as _},
             list_pat,
@@ -83,13 +83,14 @@ mod active {
             ];
             report_confirmation [ReportConfirmation] on [kind::Connection<Choices, Protocol>] needs [
                 SequentialNeeds<List![
-                    Mut<HandshakeConfirmation>,
+                    Cap<HandshakeConfirmation>,
                     Fire<HandshakeConfirmed>,
+                    Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>>>,
                 ]>
             ];
             write_crypto [WriteCrypto] on [kind::Connection<Choices, Protocol>] needs [
                 SequentialNeeds<List![
-                    Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
+                    Under<DatagramAcceptance, Mut<CryptoSender<CryptoSendBufferOf<Choices>>>>,
                     Fire<CryptoOutputChanged>,
                 ]>
             ];
@@ -100,7 +101,7 @@ mod active {
                 SequentialNeeds<List![
                     List![
                         Mut<InitialKeySlot<InitialKeysOf<<Choices as StateMakerChoices>::Crypto, Protocol>>>,
-                        Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
+                        Under<DatagramAcceptance, Mut<CryptoSender<CryptoSendBufferOf<Choices>>>>,
                         Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
                     ],
                     Fire<KeysDiscarded<Initial>>,
@@ -112,10 +113,14 @@ mod active {
                 needs [Cap<ReceiveCapability<Choices>>];
             [RunLinkPathSend] on [kind::LinkPath<Choices, Protocol>]
                 needs [Cap<SendPathCapability<Choices>>];
+            [SealTestInitial] on [kind::LogicalPath<Choices, Protocol>] needs [List![
+                Mut<PathSendJournalsOf<Choices, Protocol>>,
+                Ref<InitialKeySlot<InitialKeysOf<<Choices as StateMakerChoices>::Crypto, Protocol>>>,
+                Under<DatagramAcceptance, Mut<CryptoSender<CryptoSendBufferOf<Choices>>>>,
+            ]];
             path_requests [PathRequests] on [kind::Connection<Choices, Protocol>] needs [List![
                 Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>>>,
                 Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::LinkPath<Choices, Protocol>>>,
-                Mut<HandshakeConfirmation>,
             ]];
             set_link_role [SetLinkRole] on [kind::LinkPath<Choices, Protocol>] needs [SequentialNeeds<List![
                 Mut<LinkPathRole<InstantOf<Choices>>>,
@@ -131,11 +136,9 @@ mod active {
                 Cap<ReceiveValidationFrame<Choices, Protocol>>
             ];
             seed_early_data [SeedEarlyData] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
-                List![
-                    Mut<ZeroRttReceiving<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>, VersionOf<Protocol>>>,
-                    Mut<IdleTimeout<InstantOf<Choices>>>,
-                ],
+                Mut<ZeroRttReceiving<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>, VersionOf<Protocol>>>,
                 Fire<KeysInstalled<ZeroRtt>>,
+                Under<DatagramAcceptance, Mut<IdleTimeout<InstantOf<Choices>>>>,
             ]>];
             [RetireTestEarlyKeys] on [kind::Connection<Choices, Protocol>] needs [
                 Cap<ReceiveEarlyRetirement<
@@ -143,6 +146,14 @@ mod active {
                     ZeroRttReceiving<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>, VersionOf<Protocol>>,
                 >>
             ];
+            refresh_id_timer [RefreshIdTimer] on [kind::SendSide<Choices, Protocol>] needs [
+                Defer<ConnectionIdDeadlinesChanged>
+            ];
+            queue_id_timer [QueueIdTimer] on [kind::SendSide<Choices, Protocol>] needs [List![
+                Mut<TimerTable<<Choices as ConnectionChoices>::Clock, ConnectionPriority>>,
+                Wakes<ConnectionPriority>,
+                WakerOf<ConnectionIdTimer<InstantOf<Choices>>>,
+            ]];
             begin_closing [BeginClosing] on [kind::Connection<Choices, Protocol>] needs [Cap<CloseFromAnyNode<Choices, Protocol>>];
         }
         @host [host]
@@ -164,7 +175,7 @@ mod active {
 #[cfg(all(feature = "active", not(test)))]
 pub use active::{
     Composition, DiscardInitial, InstallApplicationKeys, InstallHandshakeKeys, LinkEntryView,
-    LinkPathView, LogicalPathView, Protocol, ReceiveBatch, RecoveryView, RefreshProbe,
-    ReportConfirmation, RetireTestEarlyKeys, RootView, RunLinkPathSend, ServerFamily, WriteCrypto,
-    connection,
+    LinkPathView, LogicalPathView, OpenView, Protocol, ReceiveBatch, RecoveryView, RefreshProbe,
+    ReportConfirmation, RetireTestEarlyKeys, RootView, RunLinkPathSend, SealTestInitial,
+    SendSideView, ServerFamily, WriteCrypto, connection,
 };

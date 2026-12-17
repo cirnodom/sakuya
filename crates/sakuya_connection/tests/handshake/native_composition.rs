@@ -80,15 +80,15 @@ macro_rules! native_composition {
     (@watch [] [] [];) => {};
     (@watch [$watch:ty] [] [$($calls:tt)*];) => {
         crate::native_composition::native_composition! {
-            @watch_part [$watch]; root []; link [$($calls)*];
+            @watch_part [$watch]; open []; link [$($calls)*];
         }
     };
     (@watch [$watch:ty] [$op:ty] [$($calls:tt)*];) => {
         crate::native_composition::native_composition! {
-            @watch_part [$watch]; root [WatchHandshake]; link [$($calls)*];
+            @watch_part [$watch]; open [WatchHandshake]; link [$($calls)*];
         }
     };
-    (@watch_part [$watch:ty]; root [$($root:ident)?]; link [$($calls:tt)*];) => {
+    (@watch_part [$watch:ty]; open [$($open:ident)?]; link [$($calls:tt)*];) => {
         // The extra driver part retains the watch protocol identity and its args slot.
         pub struct WatchDriver;
 
@@ -101,7 +101,7 @@ macro_rules! native_composition {
                 type Args = ();
                 components [];
                 calls [
-                    $(kind::Connection<Choices, Protocol>: [$root],)?
+                    $(kind::Open<Choices, Protocol>: [$open],)?
                     kind::LinkPath<Choices, Protocol>: [$($calls)*],
                 ];
             }

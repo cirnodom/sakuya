@@ -48,10 +48,10 @@ use crate::{
             PathResponsePendingChanged, PmtuConcluded, SendIntentsChanged, SharedSendInputsChanged,
             level::Initial,
         },
-        confirmation::HandshakeConfirmation,
+        confirmation::HandshakePhase,
         connection_ids::{
-            InitialDestinationConnectionIds, LinkPathResetTokenRegistrar,
-            LocalHandshakeConnectionId, PathDestinationConnectionIdsOf, ResetTokenRegistrarOf,
+            LinkPathResetTokenRegistrar, LocalHandshakeConnectionId,
+            PathDestinationConnectionIdsOf, ResetTokenRegistrarOf,
             timer::ConnectionIdDeadlinesChanged,
         },
         crypto::send::CryptoSender,
@@ -267,10 +267,10 @@ crate::v1::input::driver::__v1_branch_tree! {
     ];
     branches {
         handover_fields => [SequentialNeeds<List![
-            Ref<InitialDestinationConnectionIds>,
+            Ref<PathSendJournalsOf<T, P>>,
             List![
                 Ref<LinkPathRole<InstantOf<T>>>, OwnKey<LinkIdOf<T>>,
-                Under<HandshakeConfirmation, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
+                Under<DatagramAcceptance, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
             ],
             List![
                 Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
@@ -288,17 +288,17 @@ crate::v1::input::driver::__v1_branch_tree! {
             Clock<<T as ConnectionChoices>::Clock>,
             Mut<DatagramAcceptance>,
         ]>];
-        read_limits => [Ref<LinkPathSendingLimits>];
+        read_limits => [Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>];
         read_state => [List![
-            Ref<InitialDestinationConnectionIds>, Ref<LinkPathRole<InstantOf<T>>>,
-            Clock<<T as ConnectionChoices>::Clock>, Ref<PathAvailabilityOf<T, P>>,
+            Ref<PathSendJournalsOf<T, P>>, Ref<LinkPathRole<InstantOf<T>>>,
+            Clock<<T as ConnectionChoices>::Clock>, Under<DatagramAcceptance, Ref<PathAvailabilityOf<T, P>>>,
             // Whether the path still has its send side.
             Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
         ]];
         close => [Cap<CloseFromAnyNode<T, P>>];
         seal_facts => [List![
             Under<KeyPhaseNumbers, List![Ref<ClosePacket>, Ref<LinkPathRole<InstantOf<T>>>]>,
-            Under<HandshakeConfirmation, List![
+            Under<DatagramAcceptance, List![
                 Ref<LinkClone<<T as ConnectionChoices>::Link>>, Ref<LinkFacts>, Ref<AntiAmplification>,
             ]>,
             Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
@@ -318,7 +318,7 @@ crate::v1::input::driver::__v1_branch_tree! {
                     OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>,
                 >,
             >,
-            Ref<PathSendJournalsOf<T, P>>, Ref<PacketNumbers>, Ref<HandshakeConfirmation>,
+            Ref<PathSendJournalsOf<T, P>>, Ref<PacketNumbers>, Cap<HandshakePhase>,
             Ref<Own>, Ref<LocalHandshakeConnectionId>, Ref<ConnectionHandleStateOf<T, P>>,
             Mut<ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>>, Mut<AeadUsage>,
         ]];
@@ -329,11 +329,10 @@ crate::v1::input::driver::__v1_branch_tree! {
         ]];
         close_packet_changed => [Fire<ClosePacketChanged>];
         close_copies_fields => [List![
-            Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
-            Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+            Under<DatagramAcceptance, List![Mut<SendStrategyCore<SendStrategyOf<T, P>>>, Mut<SendStrategyPublisher<PublisherOf<T, P>>>]>,
             Mut<DriverLinkPathPlannerOf<T, P>>,
             Ref<ClosePacket>, OwnKey<LinkIdOf<T>>,
-            Under<HandshakeConfirmation, List![Ref<LinkFacts>, Mut<AntiAmplification>]>,
+            Under<DatagramAcceptance, List![Ref<LinkFacts>, Mut<AntiAmplification>]>,
         ]];
         prepare_key => [SequentialNeeds<List![
             List![
@@ -346,16 +345,16 @@ crate::v1::input::driver::__v1_branch_tree! {
                     >,
                 >,
                 Mut<AeadUsage>, Mut<KeyPhaseNumbers>, Ref<PathSendJournalsOf<T, P>>,
-                Ref<HandshakeConfirmation>, Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>,
-                Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
+                Cap<HandshakePhase>, Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>,
+                Under<DatagramAcceptance, Ref<RecoveryRtt<RttOf<T, P>>>>,
                 Clock<<T as ConnectionChoices>::Clock>,
             ],
             Fire<OneRttGenerationChanged>,
         ]>];
         read_datagram_facts => [List![
             OwnKey<LinkIdOf<T>>, Ref<RecoveryPeerLimits>,
-            Ref<LinkPathRole<InstantOf<T>>>, Ref<HandshakeConfirmation>,
-            Under<HandshakeConfirmation, List![
+            Ref<LinkPathRole<InstantOf<T>>>, Cap<HandshakePhase>,
+            Under<DatagramAcceptance, List![
                 Ref<LinkClone<<T as ConnectionChoices>::Link>>, Ref<LinkFacts>, Ref<AntiAmplification>,
             ]>,
         ]];
@@ -363,19 +362,21 @@ crate::v1::input::driver::__v1_branch_tree! {
             // The link paths, with their validations and recovery layers,
             // and the send sides: the routes part below the path entries
             // once, as the walk allows.
-            Under<HandshakeConfirmation, List![
+            Under<DatagramAcceptance, List![
                 Ref<LinkPathRole<InstantOf<T>>>, Ref<PathValidationOf<T>>,
                 Under<LinkPathRole<InstantOf<T>>, List![
                     Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>, Ref<RecoveryRtt<RttOf<T, P>>>,
                 ]>,
             ]>,
-            Under<HandshakeConfirmation, Ref<ConnectionMigrationOf<T>>>,
-            Under<HandshakeConfirmation, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
+            Under<DatagramAcceptance, Ref<ConnectionMigrationOf<T>>>,
+            Under<DatagramAcceptance, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
             Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>,
-            Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>, Ref<IdleTimeout<InstantOf<T>>>,
-            Mut<PathAvailabilityOf<T, P>>,
+            Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>,
+            Under<DatagramAcceptance, List![
+                Mut<PathAvailabilityOf<T, P>>, WakerOf<PathAvailabilityOf<T, P>>,
+            ]>,
             Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-            WakerOf<PathAvailabilityOf<T, P>>, Clock<<T as ConnectionChoices>::Clock>,
+            Clock<<T as ConnectionChoices>::Clock>,
             Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
         ]];
         read_overheads => [List![
@@ -395,21 +396,19 @@ crate::v1::input::driver::__v1_branch_tree! {
             Ref<Own>, Ref<LocalHandshakeConnectionId>, OwnKey<LinkIdOf<T>>,
         ]];
         planner => [Mut<DriverLinkPathPlannerOf<T, P>>];
-        publisher => [Mut<SendStrategyPublisher<PublisherOf<T, P>>>];
+        publisher => [Under<DatagramAcceptance, Mut<SendStrategyPublisher<PublisherOf<T, P>>>>];
         pending_pmtu => [Mut<PendingPmtuProbe>];
         fill_fields => [List![
             OwnAddress<KeyAddress<kind::Connection<T, P>, kind::LinkPath<T, P>>>,
             OwnKey<LinkIdOf<T>>,
-            Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
+            Under<DatagramAcceptance, List![Mut<SendStrategyCore<SendStrategyOf<T, P>>>, Mut<SendStrategyPublisher<PublisherOf<T, P>>>]>,
             List![
-                Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
-                Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+                Under<DatagramAcceptance, Mut<DriverStreamSetOf<T, P>>>,
                 List![
                     Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
                     Clock<<T as ConnectionChoices>::Clock>,
                 ],
-                Mut<CryptoSender<CryptoSendBufferOf<T>>>,
-                Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
+                Under<DatagramAcceptance, List![Mut<CryptoSender<CryptoSendBufferOf<T>>>, Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>]>,
                 Mut<Own>,
                 Mut<Tokens>,
             ],
@@ -428,26 +427,26 @@ crate::v1::input::driver::__v1_branch_tree! {
                 >,
             >,
             Mut<PathSendJournalsOf<T, P>>, Mut<AeadUsage>,
-            Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
+            Under<DatagramAcceptance, Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>>,
             Mut<ConnectionEventSink<EventsOf<T, P>>>,
-            Under<HandshakeConfirmation, List![
+            Under<DatagramAcceptance, List![
                 Ref<LinkClone<<T as ConnectionChoices>::Link>>, Ref<LinkFacts>, Mut<AntiAmplification>,
             ]>,
             Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
             // What reporting a datagram and measuring the next one under the loan need.
-            Ref<HandshakeConfirmation>,
+            Cap<HandshakePhase>,
             At<PacketNumbers, Defer<ConnectionIdDeadlinesChanged>>,
             At<LinkPathRole<InstantOf<T>>, Defer<SharedSendInputsChanged>>,
             // The send sides by path key. A path entry anchor is ruled out
             // beside the root anchors whose routes pass through the entry.
-            Under<HandshakeConfirmation, Mut<PathDestinationConnectionIdsOf<T>>>,
+            Under<DatagramAcceptance, Mut<PathDestinationConnectionIdsOf<T>>>,
             // Every logical path with its link paths and their recoveries,
             // the filled one's among them, so that a frame for another path
             // writes into that path's columns. A column taken here cannot
             // also be a row of the loan's own route, and the rows of the
             // link path below a logical-path member must be taken through
             // a nested `Under`.
-            Under<HandshakeConfirmation, List![
+            Under<DatagramAcceptance, List![
                 Mut<PathLocalConnectionIdsOf<T>>,
                 Mut<PathReceiveJournals<InstantOf<T>>>,
                 Mut<PathAckObligationsOf<T>>,
@@ -475,12 +474,12 @@ crate::v1::input::driver::__v1_branch_tree! {
         ]];
         initial_discard => [List![
             Mut<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
-            Mut<CryptoSender<CryptoSendBufferOf<T>>>,
+            Under<DatagramAcceptance, Mut<CryptoSender<CryptoSendBufferOf<T>>>>,
             Mut<ConnectionEventSink<EventsOf<T, P>>>,
         ]];
         recovery_fields => [List![
-            Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
-            Under<HandshakeConfirmation, List![
+            Under<DatagramAcceptance, Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>>,
+            Under<DatagramAcceptance, List![
                 Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
                 Ref<RecoveryRtt<RttOf<T, P>>>,
                 Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
@@ -493,7 +492,7 @@ crate::v1::input::driver::__v1_branch_tree! {
                 Mut<RecoveryLossDetection<T, P>>, Mut<LinkPathEcnState<InstantOf<T>>>,
             ]>,
             Mut<DatagramAcceptance>, Mut<PacketNumbers>, Mut<PathValidationOf<T>>,
-            Mut<IdleTimeout<InstantOf<T>>>, Clock<<T as ConnectionChoices>::Clock>,
+            Under<DatagramAcceptance, Mut<IdleTimeout<InstantOf<T>>>>, Clock<<T as ConnectionChoices>::Clock>,
             Mut<ConnectionEventSink<EventsOf<T, P>>>,
         ]];
         unsent_fields => [List![
@@ -505,12 +504,12 @@ crate::v1::input::driver::__v1_branch_tree! {
         amplification_notice => [At<LinkClone<<T as ConnectionChoices>::Link>, Fire<AmplificationCreditChanged>>];
         destination_connection_ids_changed => [At<PacketNumbers, Defer<DestinationConnectionIdsChanged>>];
         local_connection_ids_changed => [At<PacketNumbers, Fire<LocalConnectionIdsChanged>>];
-        handshake_done_pending_changed => [At<HandshakeConfirmation, Fire<HandshakeDonePendingChanged>>];
-        new_token_pending_changed => [At<HandshakeConfirmation, Fire<NewTokenPendingChanged>>];
-        notify_send_intents => [At<HandshakeConfirmation, Fire<SendIntentsChanged>>];
-        initial_keys_discarded => [At<HandshakeConfirmation, Fire<KeysDiscarded<Initial>>>];
-        crypto_notice => [At<HandshakeConfirmation, Fire<CryptoOutputChanged>>];
-        send_keys_changed => [At<HandshakeConfirmation, Fire<SendKeysChanged>>];
+        handshake_done_pending_changed => [At<DatagramAcceptance, Fire<HandshakeDonePendingChanged>>];
+        new_token_pending_changed => [At<DatagramAcceptance, Fire<NewTokenPendingChanged>>];
+        notify_send_intents => [At<DatagramAcceptance, Fire<SendIntentsChanged>>];
+        initial_keys_discarded => [At<DatagramAcceptance, Fire<KeysDiscarded<Initial>>>];
+        crypto_notice => [At<DatagramAcceptance, Fire<CryptoOutputChanged>>];
+        send_keys_changed => [At<DatagramAcceptance, Fire<SendKeysChanged>>];
         pmtu_deadline_notice => [At<RecoveryRtt<RttOf<T, P>>, Fire<PmtuDeadlineChanged>>];
         pmtu_concluded => [At<RecoveryRtt<RttOf<T, P>>, Fire<PmtuConcluded>>];
         congestion_deadline_notice => [At<RecoveryRtt<RttOf<T, P>>, Defer<CongestionDeadlineChanged>>];
@@ -540,7 +539,7 @@ pub(super) type FillExtraPos<I> = Head<Tail<Tail3<FillPos<I>>>>;
 pub(super) type HandoverEntriesPos<I> = Head<Tail2<Head<Tail<Inner<B0<B0<B0<Inner<I>>>>>>>>>;
 pub(super) type SealLinksPos<I> = Head<B0<B1<B0<Inner<I>>>>>;
 pub(super) type SealEntriesPos<I> = Head<Tail<B0<B1<B0<Inner<I>>>>>>;
-pub(super) type CloseCopiesEntriesPos<I> = Head<Tail5<B1<B2<B0<Inner<I>>>>>>;
+pub(super) type CloseCopiesEntriesPos<I> = Head<Tail<Tail3<B1<B2<B0<Inner<I>>>>>>>;
 pub(super) type DatagramFactsEntriesPos<I> = Head<Tail<Tail3<B3<B2<B0<Inner<I>>>>>>>;
 pub(super) type ViableLinksPos<I> = Head<B0<B3<B0<Inner<I>>>>>;
 pub(super) type ViableRecoveryPos<I> = Head<Tail2<Inner<ViableLinksPos<I>>>>;

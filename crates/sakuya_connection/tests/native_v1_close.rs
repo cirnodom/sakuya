@@ -8,6 +8,8 @@
 
 use sakuya_test_support::common;
 
+#[path = "native_v1_close/draining_claims.rs"]
+mod draining_claims;
 #[path = "native_v1_close/fixtures.rs"]
 mod fixtures;
 #[path = "native_v1_close/handles.rs"]

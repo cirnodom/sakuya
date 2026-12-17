@@ -42,6 +42,7 @@ use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_test_support::connection_driver::{
     ServerChoices, ServerDriver, ServerEnqueueInitialPath, ServerReceiveBatch,
+    receive::{check_crypto_at_close, check_idle_at_close},
 };
 use sakuya_wire::parts::get;
 use sakuya_wire_v1::{
@@ -158,8 +159,9 @@ fn build_server(args: v1::ConnectionArgs<ServerChoices, Parts>, link: &TestLinkI
     );
     assert_eq!(driver.operate(&recovery, |_| ()), Ok(Some(())));
     // These tests inspect CRYPTO bytes and install the next keys explicitly.
+    let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
     driver
-        .operate(&KeyAddress::here(), |view| {
+        .operate(&open, |view| {
             ViewField::<HandshakeCancellation>::field(&view).cancel();
         })
         .unwrap()
@@ -167,17 +169,25 @@ fn build_server(args: v1::ConnectionArgs<ServerChoices, Parts>, link: &TestLinkI
     driver
 }
 
+fn assert_open_ended(driver: &mut Server) {
+    let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
+    assert_eq!(driver.operate(&open, |_| ()), Ok(None));
+}
+
 fn crypto_bytes(driver: &mut Server) -> Vec<u8> {
     driver
-        .operate(&KeyAddress::here(), |mut view| {
-            let crypto =
-                ViewField::<CryptoReceiver<CryptoReceiveBufferOf<ServerChoices>>>::field_mut(
-                    &mut view,
-                );
-            let mut bytes = Vec::new();
-            crypto.read_into(&mut bytes);
-            bytes
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<ServerChoices, Parts>::at(),
+            |mut view| {
+                let crypto =
+                    ViewField::<CryptoReceiver<CryptoReceiveBufferOf<ServerChoices>>>::field_mut(
+                        &mut view,
+                    );
+                let mut bytes = Vec::new();
+                crypto.read_into(&mut bytes);
+                bytes
+            },
+        )
         .unwrap()
         .unwrap()
 }
@@ -211,9 +221,10 @@ fn received() -> Vec<(EncryptionLevel, u64)> {
 
 fn idle_deadline(driver: &mut Server) -> Option<Duration> {
     driver
-        .operate(&KeyAddress::here(), |view| {
-            ViewField::<IdleTimeout<Duration>>::field(&view).deadline(Duration::checked_add)
-        })
+        .operate(
+            &sakuya_connection::kind::Open::<ServerChoices, Parts>::at(),
+            |view| ViewField::<IdleTimeout<Duration>>::field(&view).deadline(Duration::checked_add),
+        )
         .unwrap()
         .unwrap()
 }
@@ -708,7 +719,7 @@ fn a_connection_error_drops_the_rest_of_its_datagram() {
     );
     advance_to(ms(5));
     routing.deliver(datagram, &link);
-    assert!(Outer::new().poll(&mut driver).is_pending());
+    check_crypto_at_close(b"", || assert!(Outer::new().poll(&mut driver).is_pending()));
     driver
         .operate(&KeyAddress::here(), |view| {
             let close =
@@ -730,7 +741,7 @@ fn a_connection_error_drops_the_rest_of_its_datagram() {
         })
         .unwrap()
         .unwrap();
-    assert!(crypto_bytes(&mut driver).is_empty());
+    assert_open_ended(&mut driver);
     assert!(!received().contains(&(EncryptionLevel::Initial, 1)));
 }
 

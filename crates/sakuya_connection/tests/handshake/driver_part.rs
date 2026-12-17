@@ -28,16 +28,22 @@ fn the_driver_builds_version_1_from_its_part_arguments() {
     args.state.key_update = threshold;
     let parameters = args.common.transport_parameters;
     let (start, args) = args.into_driver_inputs();
-    let mut driver = Driver::<DriverChoices>::new(
+    let mut driver = sakuya_connection::kind::driver_with_phases::<DriverChoices, _, _>(
         TestClock,
         nitori_hetero::list![start],
         nitori_hetero::list![args, false, ()],
         ConnectionPriority::Normal,
     );
+    assert_eq!(
+        driver.lend::<Root, sakuya_connection::v1::driver_declarations::Cap<
+            sakuya_connection::v1::confirmation::HandshakeConfirmation,
+        >, _>(&KeyAddress::here(), |state| state),
+        Ok(Some(HandshakeConfirmation::NotConfirmed))
+    );
+    let open = sakuya_connection::kind::Open::<ServerChoices, ProtocolParts>::at();
     driver
-        .operate(&KeyAddress::here(), |view| {
+        .operate(&open, |view| {
             let nitori_hetero::list_pat![
-                confirmation,
                 amplification,
                 local,
                 handshake,
@@ -45,7 +51,6 @@ fn the_driver_builds_version_1_from_its_part_arguments() {
                 backend,
                 usage,
             ] = view.into_fields::<nitori_hetero::List![
-                HandshakeConfirmation,
                 AntiAmplificationFactor,
                 LocalTransportParameters<v1::Part>,
                 HandshakeKeys<AwsLcBackend>,
@@ -53,7 +58,6 @@ fn the_driver_builds_version_1_from_its_part_arguments() {
                 PacketProtectionBackend<AwsLcBackend>,
                 AeadUsage,
             ]>();
-            assert_eq!(*confirmation, HandshakeConfirmation::NotConfirmed);
             assert_eq!(*amplification, factor);
             assert_eq!(local.configured(), Some(&parameters));
             assert!(matches!(handshake, HandshakeKeys::NotYet));
@@ -71,7 +75,7 @@ type Root = Connection<ServerChoices, ProtocolParts>;
 fn driver() -> Driver<DriverChoices> {
     let (start, args) = server_driver_args!(ProtocolParts).into_driver_inputs();
     let args = nitori_hetero::list![args, false, ()];
-    Driver::<DriverChoices>::new(
+    sakuya_connection::kind::driver_with_phases::<DriverChoices, _, _>(
         TestClock,
         nitori_hetero::list![start],
         args,
@@ -84,7 +88,7 @@ fn the_driver_tracks_the_identity_of_an_established_layer_across_rebuild() {
     type Layer = Established<ServerChoices, ProtocolParts>;
     let mut driver = driver();
     let root = KeyAddress::<Root, Root>::here();
-    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+    let layer = Layer::at();
 
     let latest_layer = |driver: &mut Driver<DriverChoices>| {
         driver
@@ -206,9 +210,10 @@ mod stream_set {
     fn receive_bidirectional_limit(driver: &mut Driver<DriverChoices>, limit: u64) {
         let mut parameters = TransportParameters::<Vec<u8>, ProtocolParts>::new();
         parameters.set(InitialMaxStreamsBidi::new(StreamCount::new(limit).unwrap()));
+        let open = sakuya_connection::kind::Open::<ServerChoices, ProtocolParts>::at();
         driver
             .operate_named()
-            .publish_peer_parameters(&KeyAddress::here(), |mut phases| {
+            .publish_peer_parameters(&open, |mut phases| {
                 let (_, known) =
                     phases
                         .reborrow()
@@ -238,7 +243,7 @@ mod stream_set {
     fn open_bidi(
         driver: &mut Driver<DriverChoices>,
     ) -> Result<StreamId, TryOpenStreamError<CloseCauseOf<ServerChoices, ProtocolParts>>> {
-        let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+        let layer = Layer::at();
         driver
             .operate(&layer, |view| {
                 let nitori_hetero::list_pat![streams, publisher] = view

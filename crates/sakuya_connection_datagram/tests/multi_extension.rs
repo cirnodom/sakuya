@@ -15,7 +15,7 @@ use bytes::Bytes;
 use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{
-    need::{Fire, Mut, Ref, SequentialNeeds},
+    need::{At, Fire, Mut, Ref, SequentialNeeds},
     nitori_hetero::list_pat,
     structure::KeyAddress,
 };
@@ -33,6 +33,7 @@ use sakuya_connection::{
         advancing::HandshakeStart,
         amplification::AddressValidation,
         application_handles::connection::ConnectionHandle,
+        close_request::DatagramAcceptance,
         component_events::SendIntentsChanged,
         first_flight::FirstFlight,
         handshake_done::ClientOnlyStart,
@@ -113,16 +114,20 @@ fn new_client(
 }
 
 fn enqueue_client_custom(driver: &mut ConnectionDriver<ClientComp>, tag: u8) {
+    let sending = KeyAddress::<ClientRoot, ClientRoot>::child::<
+        kind::BeforeDraining<ClientChoices, ClientParts>,
+        _,
+    >(());
     driver
-        .lend::<ClientRoot, SequentialNeeds<
+        .lend::<_, SequentialNeeds<
             List![
                 List![
                     Mut<custom_ext::CustomQueue>,
                     Mut<SendStrategyPublisher<PublisherOf<ClientChoices, ClientParts>>>,
                 ],
-                Fire<SendIntentsChanged>,
+                At<DatagramAcceptance, Fire<SendIntentsChanged>>,
             ],
-        >, _>(&KeyAddress::here(), |steps| {
+        >, _>(&sending, |steps| {
             let (_, notify) = steps.next(|list_pat![queue, publisher]| {
                 queue.enqueue::<_, ClientSlot>(publisher.publisher_mut(), tag);
             });
@@ -153,16 +158,20 @@ fn new_server(
 }
 
 fn enqueue_server_custom(driver: &mut ConnectionDriver<ServerComp>, tag: u8) {
+    let sending = KeyAddress::<ServerRoot, ServerRoot>::child::<
+        kind::BeforeDraining<ServerChoices, ServerParts>,
+        _,
+    >(());
     driver
-        .lend::<ServerRoot, SequentialNeeds<
+        .lend::<_, SequentialNeeds<
             List![
                 List![
                     Mut<custom_ext::CustomQueue>,
                     Mut<SendStrategyPublisher<PublisherOf<ServerChoices, ServerParts>>>,
                 ],
-                Fire<SendIntentsChanged>,
+                At<DatagramAcceptance, Fire<SendIntentsChanged>>,
             ],
-        >, _>(&KeyAddress::here(), |steps| {
+        >, _>(&sending, |steps| {
             let (_, notify) = steps.next(|list_pat![queue, publisher]| {
                 queue.enqueue::<_, ServerSlot>(publisher.publisher_mut(), tag);
             });
@@ -452,17 +461,20 @@ fn writes_custom_frame_when_optional_datagram_queue_is_absent_and_returns_loans(
     let _ = poll_now(&mut driver);
 
     // Install 1-RTT keys without building Established, so DATAGRAM's optional queue is None.
+    let sending = KeyAddress::<ClientRoot, ClientRoot>::child::<
+        kind::BeforeDraining<ClientChoices, ClientParts>,
+        _,
+    >(());
     driver
-        .lend::<ClientRoot, List![
+        .lend::<_, List![
             Mut<OneRttKeys<AwsLcBackend, std::time::Duration>>,
             Mut<SendStrategyCore<SendStrategyOf<ClientChoices, ClientParts>>>,
-        ], _>(&KeyAddress::here(), |list_pat![keys, core]| {
+        ], _>(&sending, |list_pat![keys, core]| {
             let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
             let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
             let _ = keys.install(AwsLcBackend, AeadAlgorithm::Aes128Gcm, send, receive);
             let _ = core
                 .strategy_mut()
-                .unwrap()
                 .send_keys_available(EncryptionLevel::OneRtt);
         })
         .unwrap()

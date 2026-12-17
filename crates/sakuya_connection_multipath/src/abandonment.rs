@@ -32,6 +32,7 @@ use sakuya_connection::{
     v1::{
         Choices, CloseCauseOf,
         close::{CloseReasonRecord, roles_driver::close_rtt_estimate},
+        close_request::DatagramAcceptance,
         confirmation::HandshakeConfirmation,
         connection_ids::{PathDestinationConnectionIdsOf, receive_driver::retirement_pto},
         driver_declarations::{
@@ -356,7 +357,7 @@ where
     T: Choices<Host: MultipathChoices>,
     P: LogicalPathKeys<Key = PathId> + 'static,
 {
-    type Needs = At<HandshakeConfirmation, Defer<PathControlPending>>;
+    type Needs = At<DatagramAcceptance, Defer<PathControlPending>>;
 
     fn run<I: Pos>(pending: View<'_, Self::Needs, I>, (): ()) {
         pending.defer();
@@ -394,13 +395,13 @@ where
     type Needs = SequentialNeeds<
         List![
             Clock<<T as ConnectionChoices>::Clock>,
-            EachChild<HandshakeConfirmation, PathEntryKey<P>, List![
+            EachChild<DatagramAcceptance, PathEntryKey<P>, List![
                 Ref<PathEntryKey<P>>,
                 Under<PathEntryKey<P>, Mut<LocalAbandonRecord>>,
                 Mut<PathAbandonAnswerState<InstantOf<T>>>,
                 Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
             ]>,
-            EachChild<HandshakeConfirmation, PathEntryKey<P>, EachChild<
+            EachChild<DatagramAcceptance, PathEntryKey<P>, EachChild<
                 PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
                     List![
                         Ref<PathEntryKey<P>>,
@@ -412,24 +413,23 @@ where
             List![
                 Ref<RecoveryThresholds>,
                 Ref<RecoveryPeerLimits>,
-                Ref<IdleTimeout<InstantOf<T>>>,
+                Under<DatagramAcceptance, Ref<IdleTimeout<InstantOf<T>>>>,
             ],
-            EachChild<HandshakeConfirmation, PathEntryKey<P>, List![
+            EachChild<DatagramAcceptance, PathEntryKey<P>, List![
                 Ref<PathEntryKey<P>>,
                 Mut<PathAbandonAnswerState<InstantOf<T>>>,
             ]>,
-            EachChild<HandshakeConfirmation, PathEntryKey<P>,
+            EachChild<DatagramAcceptance, PathEntryKey<P>,
                 Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>,
             >,
+            Cap<HandshakeConfirmation>,
             List![
                 Clock<<T as ConnectionChoices>::Clock>,
-                Mut<PathTableOf<T>>,
-                Ref<HandshakeConfirmation>,
-                Mut<LogicalPathAdmissions<P>>,
+                Under<DatagramAcceptance, List![Mut<PathTableOf<T>>, Mut<LogicalPathAdmissions<P>>]>,
                 Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
             ],
             Cap<AskNoViablePathAfterAbandon<T, P>>,
-            EachChild<HandshakeConfirmation, PathEntryKey<P>, SequentialNeeds<List![
+            EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
                 Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
                 EachChild<PathEntryKey<P>, PacketNumbers, SequentialNeeds<List![
                     EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
@@ -488,7 +488,13 @@ where
             });
             estimates
         });
-        let (ptos, next) = next.next(|list_pat![thresholds, peer, idle]| {
+        let (ptos, next) = next.next(|list_pat![thresholds, peer, timeouts]| {
+            let Some((_, idle)) = timeouts.iter().next() else {
+                // A deferred write can outlive the open phase. Do not start
+                // answer or settling timers then. The written paths still
+                // lose their send sides and the loss policy checks closure.
+                return Vec::new();
+            };
             Vec::from_iter(estimates.into_iter().map(|(key, estimate)| {
                 (
                     key,
@@ -510,29 +516,30 @@ where
                     (key, abandoned_settling::<T, P, _>(&mut entries, &key, pto))
                 }))
             });
-        let (until, next) = next.next(
-            |list_pat![clock, table, confirmation, permissions, requests]| {
-                let now = clock.now();
-                for &key in &written {
-                    requests.push(NodeRequest::new(
-                        KeyAddress::here(),
-                        ConnectionRequest::EndSendSide(key),
-                    ));
-                }
-                // The write may have revoked a queued preparation.
-                if let Some(next) = table.prepare(*confirmation, &mut permissions.paths) {
-                    requests.push(NodeRequest::new(
-                        KeyAddress::here(),
-                        ConnectionRequest::AddLogicalPath(next),
-                    ));
-                }
-                // An end past what the instant type represents is none: the
-                // link path settles until now.
-                Vec::from_iter(settling.into_iter().filter_map(|(key, settling)| {
-                    settling.map(|by| (key, clock.checked_add(now, by).unwrap_or(now)))
-                }))
-            },
-        );
+        let (confirmation, next) = next.next(|confirmation| confirmation);
+        let (until, next) = next.next(|list_pat![clock, mut tables, requests]| {
+            let now = clock.now();
+            for &key in &written {
+                requests.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    ConnectionRequest::EndSendSide(key),
+                ));
+            }
+            // The write may have revoked a queued preparation.
+            if let Some((_, list_pat![table, permissions])) = tables.iter_mut().next()
+                && let Some(next) = table.prepare(confirmation, &mut permissions.paths)
+            {
+                requests.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    ConnectionRequest::AddLogicalPath(next),
+                ));
+            }
+            // An end past what the instant type represents is none: the
+            // link path settles until now.
+            Vec::from_iter(settling.into_iter().filter_map(|(key, settling)| {
+                settling.map(|by| (key, clock.checked_add(now, by).unwrap_or(now)))
+            }))
+        });
         // Without another usable path the policy decides before the link
         // paths settle (RFC 10069 §3.4).
         let ((), next) = next.next(|loss| {

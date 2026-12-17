@@ -1,7 +1,7 @@
 //! The recovery layer's probe timeout in the connection driver.
 
 use crate::clock::ConnectionChoices;
-use nitori_driver::need::{Fire, SequentialNeeds};
+use nitori_driver::need::{Defer, EachChild, Fire, SequentialNeeds};
 
 use core::{marker::PhantomData, time::Duration};
 
@@ -9,7 +9,7 @@ use nitori_driver::{
     call::Composition,
     component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
-    need::{At, Clock, EmptyPos, Members, Mut, Pos, Ref, Under, View, WakerOf, Wakes},
+    need::{At, Cap, Clock, EmptyPos, Members, Mut, Pos, Ref, Under, View, WakerOf, Wakes},
     react::{NodeStarted, Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
@@ -23,7 +23,7 @@ use sakuya_recovery_v1::{
 
 use crate::{
     clock::InstantOf,
-    kind::{self, ConnectionPriority},
+    kind::{self, ConnectionPriority, PathEntryKey},
     part::DriverPart,
     protocol::{ProtocolList, VersionOf},
     role::{LinkPathRole, LinkPathRoleChanged},
@@ -32,7 +32,9 @@ use crate::{
     v1::{
         Choices, DriverConnectionArgs, Part,
         amplification::AntiAmplification,
-        confirmation::HandshakeConfirmation,
+        close_request::DatagramAcceptance,
+        component_events::HandshakeConfirmed,
+        confirmation::{HandshakeConfirmation, HandshakePhase},
         key_phase::KeyPhaseNumbers,
         keys::HandshakeKeys,
         link::{LinkClone, LinkFacts},
@@ -131,7 +133,7 @@ where
                     Ref<RecoveryLossDetection<T, P>>,
                     Ref<RecoveryRtt<RttOf<T, P>>>,
                     Ref<RecoveryThresholds>,
-                    Ref<HandshakeConfirmation>,
+                    Cap<HandshakePhase>,
                     Ref<PacketNumbers>,
                     Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
                     Ref<LinkPathRole<InstantOf<T>>>,
@@ -257,6 +259,49 @@ where
     }
 }
 
+/// Carry confirmation into the deferred PTO refresh that also sees
+/// the retirement of the Handshake packet number space.
+#[doc(hidden)]
+pub struct ConfirmProbeTimeout<T, P>(PhantomData<fn() -> (T, P)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T: Choices, P: LogicalPathKeys + 'static> Reaction<HandshakeConfirmed>
+    for ConfirmProbeTimeout<T, P>
+{
+    type Needs = EachChild<
+        DatagramAcceptance,
+        PathEntryKey<P>,
+        EachChild<
+            PathEntryKey<P>,
+            PacketNumbers,
+            EachChild<
+                PacketNumbers,
+                LinkPathRole<InstantOf<T>>,
+                EachChild<
+                    LinkPathRole<InstantOf<T>>,
+                    ProbeTimeout<InstantOf<T>>,
+                    nitori_hetero::List![
+                        Mut<ProbeTimeout<InstantOf<T>>>,
+                        Defer<ProbeTimeoutInputsChanged>
+                    ],
+                >,
+            >,
+        >,
+    >;
+    fn run<I: Pos>(mut entries: View<'_, Self::Needs, I>, _: ()) {
+        entries.for_each_mut(|_, mut paths| {
+            paths.for_each_mut(|_, mut links| {
+                links.for_each_mut(|_, mut recoveries| {
+                    recoveries.for_each_mut(|_, nitori_hetero::list_pat![timeout, refresh]| {
+                        timeout.confirmation_pending = true;
+                        refresh.defer();
+                    });
+                });
+            });
+        });
+    }
+}
+
 /// Rearm after the role changes and any recovery move has been applied.
 #[doc(hidden)]
 pub struct RefreshProbeTimeoutAfterRoleChange<T>(PhantomData<fn() -> T>);
@@ -351,7 +396,7 @@ type DeadlineReads<T, P> = ::nitori_driver::nitori_hetero::List![
     Ref<RecoveryLossDetection<T, P>>,
     Ref<RecoveryRtt<RttOf<T, P>>>,
     Ref<RecoveryThresholds>,
-    Ref<HandshakeConfirmation>,
+    Cap<HandshakePhase>,
     Ref<PacketNumbers>,
     Ref<HandshakeKeys<<T as crate::v1::state_choices::StateMakerChoices>::Crypto, VersionOf<P>>>,
     Ref<LinkPathRole<InstantOf<T>>>,
@@ -439,7 +484,7 @@ probe_refresh_needs! { [
             Ref<RecoveryLossDetection<T, P>>,
             Ref<RecoveryRtt<RttOf<T, P>>>,
             Ref<RecoveryThresholds>,
-            Ref<HandshakeConfirmation>,
+            Cap<HandshakePhase>,
             Ref<PacketNumbers>,
             Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
             Ref<LinkPathRole<InstantOf<T>>>,
@@ -478,6 +523,11 @@ fn refresh_with_entry<T, P, Q, K, I: Pos>(
             list_pat![credit, facts]
         ],
     ] = view;
+    let confirmation = if core::mem::take(&mut timeout.confirmation_pending) {
+        HandshakeConfirmation::Confirmed
+    } else {
+        confirmation
+    };
     refresh::<T, P>(
         list![
             timeout,
@@ -582,7 +632,7 @@ where
         .as_ref()
         .is_none_or(|handshake| handshake.largest_acked().is_none());
     let anti_deadlock = !<T::Side as StateSide>::peer_validates_address_implicitly()
-        && *confirmation != HandshakeConfirmation::Confirmed
+        && confirmation != HandshakeConfirmation::Confirmed
         && unacknowledged_handshake
         && in_flight_spaces.iter().next().is_none();
     let since = anti_deadlock.then(|| timeout.anti_deadlock_since().unwrap_or(now));
@@ -602,7 +652,7 @@ where
         &rtt,
         thresholds.0.granularity(),
         peer_max_ack_delay,
-        *confirmation,
+        confirmation,
         anti_deadlock_space,
         |at, by| clock.checked_add(at, by),
     )?;

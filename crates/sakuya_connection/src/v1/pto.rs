@@ -48,6 +48,8 @@ pub struct ProbeTimeout<I> {
     anti_deadlock_since: Option<I>,
     armed: Option<driver::ArmedProbeTimeout<I>>,
     path_changed: bool,
+    // A deferred refresh can run before the handshake node is removed.
+    confirmation_pending: bool,
 }
 
 impl<I: Ord + Copy + Add<Duration, Output = I>> ProbeTimeout<I> {
@@ -59,6 +61,7 @@ impl<I: Ord + Copy + Add<Duration, Output = I>> ProbeTimeout<I> {
             anti_deadlock_since: None,
             armed: None,
             path_changed: false,
+            confirmation_pending: false,
         }
     }
 

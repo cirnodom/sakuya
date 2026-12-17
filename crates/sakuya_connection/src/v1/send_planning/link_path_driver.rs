@@ -11,8 +11,8 @@ use nitori_driver::{
     component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
     need::{
-        AtTarget, Cap, EachChild, ExactlyOne, Fire, Members, Mut, OwnKey, Pos, Ref,
-        SequentialNeeds, Under, View,
+        AtTarget, BranchSource, Cap, EachChild, ExactlyOne, Fire, Members, Mut, OwnKey, Pos, Ref,
+        Sequential, SequentialNeeds, Under, View,
     },
     nitori_hetero::List,
     react::{Reaction, ReactionPoint},
@@ -20,7 +20,6 @@ use nitori_driver::{
 
 use crate::{
     clock::{InstantOf, LinkIdOf},
-    error::ConnectionErrorsOf,
     kind,
     part::DriverPart,
     role::{LinkPathRole, LinkPathRoleChanged},
@@ -30,10 +29,9 @@ use crate::{
     },
     share::{LinkPathIdentifierOf, LogicalPathKeys},
     v1::{
-        Choices, CloseCauseOf, DriverConnectionArgs, Part,
-        close::CloseReasonRecord,
+        Choices, DriverConnectionArgs, Part,
+        close_request::DatagramAcceptance,
         component_events::{CryptoOutputChanged, SendIntentsChanged},
-        confirmation::HandshakeConfirmation,
         key_phase::KeyPhaseNumbers,
         send::{
             PendingProbePings, SendTypes,
@@ -84,6 +82,10 @@ impl<P, J> DriverLinkPathPlanner<P, J> {
         if let Some(planner) = &mut self.0 {
             planner.wake();
         }
+    }
+
+    pub(super) fn take_for_end(&mut self) -> Option<LinkPathPlanner<P, J>> {
+        self.0.take()
     }
 
     pub(in crate::v1) fn live_mut(&mut self) -> Option<&mut LinkPathPlanner<P, J>> {
@@ -154,7 +156,7 @@ where
     Gather: GatherDriverContents<P::SendIntents, Q>,
 {
     type Needs = EachChild<
-        HandshakeConfirmation,
+        DatagramAcceptance,
         PathEntryKey<P>,
         EachChild<
             PathEntryKey<P>,
@@ -228,7 +230,7 @@ where
         local.get(),
         &link,
         &numbers.0,
-        &journals.0,
+        &journals.spaces,
         SendKeyLevels {
             initial: initial.send_keys().is_some(),
             handshake: handshake.send().is_some(),
@@ -287,15 +289,34 @@ where
     let Some(planner) = planner.0.as_mut() else {
         return Poll::Pending;
     };
-    let Some(core) = core.strategy_mut() else {
-        planner.keep_waker(cx.waker());
-        return Poll::Pending;
-    };
+    let core = core.strategy_mut();
     planner.observe_conditions(limits, overheads);
     let (planner, content) = planner.planner_and_driver_content();
     let _ = planner.intents_changed(publisher.publisher_mut());
     gather(content);
     planner.poll_plan(core, publisher.publisher_mut(), content, cx)
+}
+
+type IntentNotification<P, J, R> = List![
+    Mut<DriverLinkPathPlanner<P, J>>,
+    Under<DatagramAcceptance, Mut<SendStrategyPublisher<R>>>,
+];
+
+/// A handle can fire this point. Its external loan takes the planner
+/// and the publisher on separate branches. Restore the same planner
+/// even if its callback or waker unwinds through the notification.
+struct NotifyingPlanner<'a, P: 'static, J: 'static, R: 'static, I: Pos, S: BranchSource> {
+    planner: DriverLinkPathPlanner<P, J>,
+    steps: Sequential<'a, IntentNotification<P, J, R>, I, S>,
+}
+
+impl<P, J, R, I: Pos, S: BranchSource> Drop for NotifyingPlanner<'_, P, J, R, I, S> {
+    fn drop(&mut self) {
+        // No tree edit can run between these branches.
+        self.steps
+            .reborrow()
+            .next(|slot| slot.0 = self.planner.0.take());
+    }
 }
 
 /// Deliver publisher changes to each link path's planner.
@@ -313,7 +334,7 @@ where
     Intents<T, P>: 'static,
 {
     type Needs = EachChild<
-        HandshakeConfirmation,
+        DatagramAcceptance,
         PathEntryKey<P>,
         EachChild<
             PathEntryKey<P>,
@@ -321,10 +342,12 @@ where
             EachChild<
                 PacketNumbers,
                 LinkPathRole<InstantOf<T>>,
-                List![
-                    Mut<DriverLinkPathPlannerOf<T, P>>,
-                    Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
-                ],
+                SequentialNeeds<
+                    List![
+                        Mut<DriverLinkPathPlannerOf<T, P>>,
+                        Under<DatagramAcceptance, Mut<SendStrategyPublisher<PublisherOf<T, P>>>>,
+                    ],
+                >,
             >,
         >,
     >;
@@ -332,11 +355,17 @@ where
     fn run<I: Pos>(mut paths: View<'_, Self::Needs, I>, _: ()) {
         paths.for_each_mut(|_, mut children| {
             children.for_each_mut(|_, mut links| {
-                links.for_each_mut(
-                    |_, ::nitori_driver::nitori_hetero::list_pat![planner, publisher]| {
-                        notify_intents_changed::<T, P>(planner, publisher);
-                    },
-                );
+                links.for_each_mut(|_, mut steps| {
+                    let (planner, _) = steps
+                        .reborrow()
+                        .next(|slot| DriverLinkPathPlanner(slot.0.take()));
+                    let mut held = NotifyingPlanner { planner, steps };
+                    held.steps.reborrow().skip().next(|mut publishers| {
+                        if let Some((_, publisher)) = publishers.iter_mut().next() {
+                            notify_intents_changed::<T, P>(&mut held.planner, publisher);
+                        }
+                    });
+                });
             })
         });
     }
@@ -390,7 +419,7 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
-        Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
+        Under<DatagramAcceptance, Mut<SendStrategyCore<SendStrategyOf<T, P>>>>,
         OwnKey<LinkIdOf<T>>
     ];
 
@@ -398,14 +427,16 @@ where
         start: &mut kind::LinkPathBuildStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        ::nitori_driver::nitori_hetero::list_pat![core, link]: View<'_, Self::BuildNeeds, I>,
+        ::nitori_driver::nitori_hetero::list_pat![mut cores, link]: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
         let role = start.initial.role.kind();
         let identifier = P::link_path_identifier(start.path(), &link);
-        let planner = match core.strategy_mut() {
-            Some(strategy) => strategy.add_link_path(identifier, role),
-            None => SendStrategyOf::<T, P>::default().add_link_path(identifier, role),
-        };
+        // Link paths are admitted only while the open node is present.
+        let (_, core) = cores
+            .iter_mut()
+            .next()
+            .expect("an admitted link path has a strategy");
+        let planner = core.strategy_mut().add_link_path(identifier, role);
         Self(Some(LinkPathPlanner::new(planner, role)))
     }
 }
@@ -426,17 +457,19 @@ where
 {
     type Needs = SequentialNeeds<
         nitori_hetero::List![
-            nitori_hetero::List![Mut<Self>, Mut<SendStrategyCore<SendStrategyOf<T, P>>>],
+            nitori_hetero::List![Mut<Self>, Under<DatagramAcceptance, Mut<SendStrategyCore<SendStrategyOf<T, P>>>>],
             Fire<SendIntentsUnfulfilled<T, P>>,
         ],
     >;
 
     fn end<I: Pos>(needs: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
-        let (unfulfilled, notify) = needs.next(|::nitori_hetero::list_pat![planner, core]| {
-            let planner = planner.0.take().expect("a link path's planner ends once");
+        let (unfulfilled, notify) = needs.next(|::nitori_hetero::list_pat![planner, mut cores]| {
+            let Some(planner) = planner.take_for_end() else {
+                return Vec::new();
+            };
             let mut unfulfilled = Vec::new();
-            if let Some(strategy) = core.strategy_mut() {
-                planner.planner.ended(strategy, &mut unfulfilled);
+            if let Some((_, core)) = cores.iter_mut().next() {
+                planner.planner.ended(core.strategy_mut(), &mut unfulfilled);
             }
             unfulfilled
         });
@@ -455,9 +488,9 @@ pub struct UpdatePlannerRole<T, P, Q>(PhantomData<PlannerRoleTypes<T, P, Q>>);
 impl<T, P, Q> Reaction<LinkPathRoleChanged> for UpdatePlannerRole<T, P, Q>
 where
     T: Choices,
-    P: ConnectionErrorsOf + 'static,
+    P: 'static,
     Q: 'static,
-    SendTypes<T, P>: HostSendStrategyTypes + SendStrategyTypes<CloseCause = CloseCauseOf<T, P>>,
+    SendTypes<T, P>: HostSendStrategyTypes,
     PublisherOf<T, P>: 'static,
     SendStrategyOf<T, P>: 'static,
     LinkPathSendPlannerOf<T, P>: 'static,
@@ -469,66 +502,46 @@ where
                 Mut<DriverLinkPathPlannerOf<T, P>>,
                 Ref<LinkPathRole<InstantOf<T>>>,
                 Mut<PendingProbePings>,
-                Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
-                Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+                Under<DatagramAcceptance, List![
+                    Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
+                    Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+                ]>,
             ],
             Fire<SendIntentsUnfulfilled<T, P>>,
-            nitori_driver::nitori_hetero::List![
-                Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
-                Under<HandshakeConfirmation, Ref<DriverLinkPathPlannerOf<T, P>>>,
-                Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
-                Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
-            ],
         ],
     >;
 
     fn run<I: Pos>(needs: View<'_, Self::Needs, I>, _: ()) {
-        let ((intents, draining), notify) = needs.next(
-            |::nitori_hetero::list_pat![planner, role, pings, core, publisher]| {
-                let planner = planner
-                    .0
-                    .as_mut()
-                    .expect("a live link path has its planner");
+        let (intents, notify) = needs.next(
+            |::nitori_hetero::list_pat![planner, role, pings, mut sending]| {
                 let role = role.kind();
                 if role != LinkPathRoleKind::Active {
-                    // This same reaction wakes the planner on the role change.
                     let _ = pings.set_requested(false);
                 }
+                let Some(planner) = planner.0.as_mut() else {
+                    return Vec::new();
+                };
                 let mut intents = Vec::new();
                 if role != planner.role {
                     planner.role = role;
-                    if let Some(strategy) = core.strategy_mut() {
-                        let _ = planner.planner.role_changed(strategy, role, &mut intents);
+                    if let Some((_, ::nitori_hetero::list_pat![core, publisher])) =
+                        sending.iter_mut().next()
+                    {
+                        let _ =
+                            planner
+                                .planner
+                                .role_changed(core.strategy_mut(), role, &mut intents);
                         let _ = planner.planner.intents_changed(publisher.publisher_mut());
                     }
                     planner.told_anew();
                     // The send call itself handles closing and draining.
                     planner.wake();
                 }
-                (intents, role == LinkPathRoleKind::Draining)
+                intents
             },
         );
-        let finish = if intents.is_empty() {
-            notify.skip()
-        } else {
-            notify.next(|mut firing| firing.fire(&intents)).1
-        };
-        if draining {
-            finish.next(
-                |::nitori_hetero::list_pat![record, planners, core, publisher]| {
-                    if core.strategy().is_some()
-                        && planners.iter().all(|(_, planner)| {
-                            planner
-                                .0
-                                .as_ref()
-                                .is_none_or(|planner| planner.role == LinkPathRoleKind::Draining)
-                        })
-                    {
-                        core.drop_strategy::<SendTypes<T, P>>(record.reason().cloned());
-                        *publisher.publisher_mut() = PublisherOf::<T, P>::default();
-                    }
-                },
-            );
+        if !intents.is_empty() {
+            notify.next(|mut firing| firing.fire(&intents));
         }
     }
 }

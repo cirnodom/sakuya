@@ -1,8 +1,8 @@
 //! The kinds of node of a connection's tree as the nitori driver runs it,
 //! and the requests each kind handles.
 //!
-//! The connection is the root. Under it are the established layer (at most
-//! one), the entries of the logical links by link and the path entries by
+//! The connection is the root. Under it are the phases before draining,
+//! the entries of the logical links by link and the path entries by
 //! key. An entry keeps at most one logical path, which keeps its link
 //! paths by link and at most one retention, and at most one send side and
 //! at most one local abandonment beside it. A link path keeps at most one
@@ -30,7 +30,7 @@ use core::marker::PhantomData;
 
 use nitori_driver::{
     component::ArgsOf,
-    driver::{AddChildError, Edit, HandlerFor, ReplaceChildError},
+    driver::{AddChildError, Edit, HandlerFor},
     id::Numbered,
     need::{Defer, EachChild, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under, View},
     request::{HandleRequest, NodeRequest, UndeliveredReason},
@@ -41,22 +41,25 @@ use sakuya_wire_v1::transport_error::TransportErrorCode;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
-    layer::EstablishedEnd,
     role::LinkPathRole,
-    share::{LogicalPathKeys, PathAdmission, PathKey},
+    share::{LogicalPathKeys, PathKey},
     start::{ConnectionStartOf, PartStarts},
     v1::{
-        component_events::ProbePingsChanged, confirmation::HandshakeConfirmation,
+        close_request::DatagramAcceptance, component_events::ProbePingsChanged,
         send::PendingProbePings,
     },
 };
 
 mod initial_path;
+pub(crate) use initial_path::{split_for_root, start_connection};
 mod link_path;
 mod path_entry;
+mod phases;
 
 pub use initial_path::{
-    StartInitialPath, driver_with_initial_path, link_entry_at, start_initial_path,
+    BeforeInitialPath, InitialLink, InitialLogicalPath, InitialPathInputs, StartInitialPath,
+    StartRequest, driver_before_initial_path, driver_with_initial_path, driver_with_phases,
+    link_entry_at, start_initial_path,
 };
 use link_path::add_link_path;
 pub use link_path::{
@@ -69,7 +72,7 @@ pub use path_entry::{
     __nitori_Build_PathEntryKey, __nitori_Component_PathEntryKey, LocalAbandon, PathEntry,
     PathEntryKey, Retention, RetentionStart, SendSide,
 };
-use path_entry::{end_entry_if_empty, ensure_path_entry};
+use path_entry::{add_logical_path, end_entry_if_empty, ensure_path_entry};
 
 /// The order in which a connection's driver handles ready work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -91,6 +94,14 @@ impl TimerCallPriority for ConnectionPriority {
 
 /// The connection: the root.
 pub struct Connection<T, L>(PhantomData<fn() -> (T, L)>);
+/// The part of a connection that can still send, including while closing.
+/// Entering draining ends this node and any open state still below it.
+pub struct BeforeDraining<T, L>(PhantomData<fn() -> (T, L)>);
+/// The time before closing or draining. Both the handshake and the
+/// established layer belong here and can be live together.
+pub struct Open<T, L>(PhantomData<fn() -> (T, L)>);
+/// The part of an open connection kept until handshake confirmation.
+pub struct Handshake<T, L>(PhantomData<fn() -> (T, L)>);
 /// The entry of a logical link: one for each logical link the connection
 /// uses, built with its first link path and ended after its last.
 pub struct LinkEntry<T, L>(PhantomData<fn() -> (T, L)>);
@@ -98,7 +109,7 @@ pub struct LinkEntry<T, L>(PhantomData<fn() -> (T, L)>);
 pub struct LogicalPath<T, L>(PhantomData<fn() -> (T, L)>);
 /// A link path: a logical path over one logical link.
 pub struct LinkPath<T, L>(PhantomData<fn() -> (T, L)>);
-/// The established layer: a child of the connection, at most one, with
+/// The established layer: a child of the open node, at most one, with
 /// what the connection has once the peer's transport parameters are
 /// known, until it starts closing.
 pub struct Established<T, L>(PhantomData<fn() -> (T, L)>);
@@ -115,7 +126,7 @@ mod numbers {
     #[derive(Numbered)]
     pub struct PathEntryKey;
 
-    // A composition uses the same choices and parts for all ten kinds.
+    // A composition uses the same choices and parts for all its kinds.
     // Each of its kinds has a number independent of those parameters.
     macro_rules! number_kinds {
         ($($kind:ident),* $(,)?) => {$(
@@ -130,6 +141,9 @@ mod numbers {
 
     number_kinds!(
         Connection,
+        BeforeDraining,
+        Open,
+        Handshake,
         LinkEntry,
         PathEntry,
         LogicalPath,
@@ -176,7 +190,7 @@ impl<L: LogicalPathKeys> Numbered for LogicalPathAdmissions<L> {
 }
 
 #[nitori_driver::export_needs(export)]
-impl<O, L, T, Parts> nitori_driver::component::Build<O, L, Connection<T, Parts>>
+impl<O, L, T, Parts> nitori_driver::component::Build<O, L, Open<T, Parts>>
     for LogicalPathAdmissions<Parts>
 where
     O: nitori_driver::component::Part<L>,
@@ -185,7 +199,7 @@ where
     Parts: LogicalPathKeys + PartStarts<T, Parts> + 'static,
 {
     fn build<P: Pos>(
-        _: &mut ConnectionStartOf<T, Parts>,
+        _: &mut Parts::OpenStarts,
         _: &O::Args,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, P>,
@@ -198,7 +212,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<O, L, T, Parts> nitori_driver::component::Component<O, L, Connection<T, Parts>>
+impl<O, L, T, Parts> nitori_driver::component::Component<O, L, Open<T, Parts>>
     for LogicalPathAdmissions<Parts>
 where
     O: nitori_driver::component::Part<L>,
@@ -212,24 +226,30 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static> Node
     for Connection<T, L>
 {
     type Children = ::nitori_driver::nitori_hetero::List![
-        AtMostOne<Established<T, L>>,
+        AtMostOne<BeforeDraining<T, L>>,
         SlotVec<LinkIdOf<T>, LinkEntry<T, L>>,
         SlotVec<PathKey<L>, PathEntry<T, L>>,
     ];
     type Start = ConnectionStartOf<T, L>;
-    type Request = ConnectionRequest<PathKey<L>, LinkIdOf<T>, T::Link, InstantOf<T>>;
+    type Request =
+        ConnectionRequest<PathKey<L>, LinkIdOf<T>, T::Link, InstantOf<T>, StartRequest<T, L>>;
     type Handler = Self;
 }
-impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LinkEntry<T, L> {
+impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static> NodeKind
+    for LinkEntry<T, L>
+{
     type Children = ::nitori_driver::nitori_hetero::list::List0;
     /// What the first link path over the logical link was asked for.
-    type Start = LinkEntryStart<T::Link>;
+    type Start = LinkEntryStart<T::Link, L::InitialLinkStarts>;
 }
-impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LogicalPath<T, L> {
+impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static> NodeKind
+    for LogicalPath<T, L>
+{
     type Children = ::nitori_driver::nitori_hetero::List![
         SlotVec<LinkIdOf<T>, LinkPath<T, L>>,
         AtMostOne<Retention<T, L>>,
     ];
+    type Start = crate::start::InitialPathStartOf<T, L>;
     type Request = LogicalPathRequest<LinkIdOf<T>>;
     type Handler = Self;
 }
@@ -241,10 +261,6 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LinkPath<T
     type Request = LinkPathRequest;
     type Handler = Self;
 }
-impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for Established<T, L> {
-    type Children = ::nitori_driver::nitori_hetero::list::List0;
-    type EndReason = EstablishedEnd;
-}
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for Recovery<T, L> {
     type Children = ::nitori_driver::nitori_hetero::list::List0;
     /// The request handler pairs the supplied [`RecoveryStart`] with the
@@ -254,14 +270,16 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for Recovery<T
 
 /// Structural changes handled by the connection. `K` is the key of a
 /// logical path, `Id` identifies a logical link, `Lk` is the type of the
-/// link and `I` is an instant of the connection's clock.
+/// link and `I` is an instant of the connection's clock. The connection
+/// supplies `S` for the one-time inputs to its phases and initial path. Use the root's
+/// [`NodeKind::Request`] to name the exact request type of a composition.
 ///
 /// The hidden variants are for extension parts, such as multipath's: they
 /// change a path entry as the protocol's abandonment does, and a host that
 /// sent them would end or keep a path without its PATH_ABANDON (RFC 10069
 /// §3.4).
 #[derive(Clone, Debug)]
-pub enum ConnectionRequest<K, Id, Lk, I> {
+pub enum ConnectionRequest<K, Id, Lk, I, S = ()> {
     /// Install a peer strategy if its reservation is still live: build the
     /// entry with its send side, unless the entry already exists.
     #[doc(hidden)]
@@ -338,8 +356,8 @@ pub enum ConnectionRequest<K, Id, Lk, I> {
     #[doc(hidden)]
     EndLocalAbandon(K),
     /// Build a link path, creating its logical link entry first if needed.
-    /// A path whose send side has ended, abandoned, builds none: the
-    /// request is dropped.
+    /// The request is dropped if the open phase or the path's send side
+    /// has ended before the request is handled.
     AddLinkPath {
         /// The logical path under which to build the link path.
         path: K,
@@ -351,12 +369,24 @@ pub enum ConnectionRequest<K, Id, Lk, I> {
     },
     /// End the link's entry if no remaining link path uses it.
     ReleaseEntryIfUnused(Id),
+    /// Deliver one part of the connection startup in construction order.
+    #[doc(hidden)]
+    Start(S),
+    /// Handshake confirmation has been reported. End the handshake node.
+    #[doc(hidden)]
+    EndHandshake,
+    /// Start closing, ending the open node and any of its children.
+    #[doc(hidden)]
+    EndOpen,
+    /// Enter draining, ending the part of the connection that can send.
+    #[doc(hidden)]
+    EndBeforeDraining,
     /// Build the established layer.
     AddEstablished,
-    /// End the established layer: the connection closes, drains or ends.
+    /// Explicitly end the established layer without ending its parent.
     EndEstablished,
     /// The server rejected the client's 0-RTT: end the established layer,
-    /// whose end actions are told [`EstablishedEnd::ZeroRttRejected`], and
+    /// whose end actions are told [`crate::layer::EstablishedEnd::ZeroRttRejected`], and
     /// build a new one in its place at once, so that nothing in between
     /// sees the handshake completed with the rejected layer still there.
     /// Requires an established layer to replace.
@@ -411,12 +441,12 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
     // members, since LinkEntry also has LinkIdOf<T> as its key type.
     type Needs = SequentialNeeds<
         nitori_hetero::List![
-            Mut<LogicalPathAdmissions<L>>,
+            Under<DatagramAcceptance, Mut<LogicalPathAdmissions<L>>>,
             Under<
-                HandshakeConfirmation,
+                DatagramAcceptance,
                 nitori_hetero::List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>],
             >,
-            EachChild<HandshakeConfirmation, PathEntryKey<L>,
+            EachChild<DatagramAcceptance, PathEntryKey<L>,
                 Under<PathEntryKey<L>, nitori_hetero::List![
                     Ref<LinkPathRole<InstantOf<T>>>, Mut<PendingProbePings>, Defer<ProbePingsChanged>,
                 ]>,
@@ -432,7 +462,10 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
             ConnectionRequest::InstallPathEntry(key) => {
                 if edit.lend(|steps| {
                     steps
-                        .next(|admissions| {
+                        .next(|mut open| {
+                            let Some((_, admissions)) = open.iter_mut().next() else {
+                                return false;
+                            };
                             admissions
                                 .installations
                                 .as_mut()
@@ -440,42 +473,10 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                         })
                         .0
                 }) {
-                    ensure_path_entry(&mut edit, &key);
+                    ensure_path_entry(&mut edit, &key, None);
                 }
             }
-            ConnectionRequest::AddLogicalPath(key) => {
-                if !edit.lend(|steps| {
-                    steps
-                        .next(|admissions| {
-                            let Some(keys) = &mut admissions.installations else {
-                                return false;
-                            };
-                            if !admissions.paths.admit(&key) {
-                                return false;
-                            }
-                            // Preparation may precede the queued installation. The
-                            // entry's build takes the same staged strategy either way.
-                            keys.remove(&key);
-                            true
-                        })
-                        .0
-                }) {
-                    return;
-                }
-                ensure_path_entry(&mut edit, &key);
-                let mut entry = edit
-                    .child::<PathEntry<T, L>, _>(&key)
-                    .expect("the path entry was just ensured in this edit");
-                match entry.add_at::<LogicalPath<T, L>, _>((), (), ConnectionPriority::Receive) {
-                    Ok(()) => {}
-                    Err(AddChildError::Occupied { .. }) => {
-                        panic!("logical path key is already occupied")
-                    }
-                    Err(AddChildError::SerialsExhausted { .. }) => {
-                        panic!("process-wide node serials exhausted")
-                    }
-                }
-            }
+            ConnectionRequest::AddLogicalPath(key) => add_logical_path(&mut edit, key, None),
             ConnectionRequest::EndLogicalPath(key) => {
                 // Edit::end ensures the key is empty. An absent path already
                 // satisfies the request, including a reservation with no child.
@@ -585,7 +586,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                     .child::<PathEntry<T, L>, _>(&path)
                     .is_some_and(|mut entry| entry.child::<SendSide<T, L>, _>(&()).is_none());
                 if !abandoned {
-                    add_link_path(&mut edit, path, link, start);
+                    add_link_path(&mut edit, path, link, start, None);
                 }
             }
             ConnectionRequest::ReleaseEntryIfUnused(link) => {
@@ -606,39 +607,24 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                     edit.end::<LinkEntry<T, L>, _>(&link, ());
                 }
             }
-            ConnectionRequest::AddEstablished => {
-                match edit.add_at::<Established<T, L>, _>((), (), ConnectionPriority::Normal) {
-                    Ok(()) => {}
-                    Err(AddChildError::Occupied { .. }) => {
-                        panic!("established layer already exists")
-                    }
-                    Err(AddChildError::SerialsExhausted { .. }) => {
-                        panic!("process-wide node serials exhausted")
-                    }
+            ConnectionRequest::Start(start) => initial_path::apply(&mut edit, start),
+            ConnectionRequest::EndHandshake => {
+                phases::apply(&mut edit, phases::OpenRequest::EndHandshake)
+            }
+            ConnectionRequest::EndOpen => {
+                if let Some(mut sending) = edit.child::<BeforeDraining<T, L>, _>(&()) {
+                    sending.end::<Open<T, L>, _>(&(), ());
                 }
+            }
+            ConnectionRequest::EndBeforeDraining => edit.end::<BeforeDraining<T, L>, _>(&(), ()),
+            ConnectionRequest::AddEstablished => {
+                phases::apply(&mut edit, phases::OpenRequest::AddEstablished)
             }
             ConnectionRequest::EndEstablished => {
-                // The connection can close before it establishes a layer.
-                // With the layer absent, there is nothing to shut down.
-                edit.end::<Established<T, L>, _>(&(), EstablishedEnd::ConnectionClosed);
+                phases::apply(&mut edit, phases::OpenRequest::EndEstablished)
             }
             ConnectionRequest::RebuildEstablished => {
-                match edit.replace_at::<Established<T, L>, _>(
-                    (),
-                    (),
-                    EstablishedEnd::ZeroRttRejected,
-                    ConnectionPriority::Normal,
-                ) {
-                    Ok(()) => {}
-                    Err(ReplaceChildError::NoChild { .. }) => {
-                        // client_finish_driver only queues the rebuild while the
-                        // close record is unwritten, so closing has not ended the layer.
-                        panic!("a rebuild request needs the established layer it replaces")
-                    }
-                    Err(ReplaceChildError::SerialsExhausted { .. }) => {
-                        panic!("process-wide node serials exhausted")
-                    }
-                }
+                phases::apply(&mut edit, phases::OpenRequest::RebuildEstablished)
             }
             ConnectionRequest::EndConnection => edit.end_self(()),
         }
@@ -658,6 +644,9 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 | ConnectionRequest::EndSendSide(_)
                 | ConnectionRequest::EndRetainedPath(_)
                 | ConnectionRequest::EndLocalAbandon(_)
+                | ConnectionRequest::EndHandshake
+                | ConnectionRequest::EndOpen
+                | ConnectionRequest::EndBeforeDraining
                 | ConnectionRequest::EndEstablished
                 | ConnectionRequest::EndConnection => {
                     // Another shutdown request already ended the whole tree.
@@ -673,6 +662,9 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 | ConnectionRequest::AbandonPath { .. }
                 | ConnectionRequest::AnswerAbandon(_) => {
                     // Shutdown ended every path: nothing more is sent.
+                }
+                ConnectionRequest::Start(_) => {
+                    // Shutdown releases any remaining inputs without building a subtree.
                 }
                 ConnectionRequest::AddEstablished => {
                     panic!("cannot add an established layer after the connection ended")
@@ -709,8 +701,8 @@ pub enum LogicalPathRequest<Id> {
     },
 }
 #[nitori_driver::export_needs(export)]
-impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, ConnectionPriority>
-    for LogicalPath<T, L>
+impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
+    HandleRequest<Self, ConnectionPriority> for LogicalPath<T, L>
 {
     type Needs = nitori_hetero::List![];
 

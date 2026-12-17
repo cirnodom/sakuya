@@ -23,8 +23,8 @@ use crate::{
     start::PartStarts,
     v1::{
         Choices,
+        close_request::DatagramAcceptance,
         component_events::CongestionChanged,
-        confirmation::HandshakeConfirmation,
         ecn::LinkPathEcnState,
         link::LinkClone,
         loss_detection::{driver::RecoveryLossDetection, timer::LossTimeChanged},
@@ -203,10 +203,10 @@ macro_rules! recovery_removal {
 }
 
 recovery_removal! { [
-    Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
+    Under<DatagramAcceptance, Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>>,
     At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
     At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
-    Under<HandshakeConfirmation, nitori_driver::nitori_hetero::List![
+    Under<DatagramAcceptance, nitori_driver::nitori_hetero::List![
         At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
         At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
         Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
@@ -242,7 +242,8 @@ where
     I: Pos,
 {
     use nitori_driver::nitori_hetero::list_pat;
-    let list_pat![factory, own_path, own_link, mut members, link, clock] = fields;
+    let list_pat![mut factories, own_path, own_link, mut members, link, clock] = fields;
+    let (_, factory) = factories.iter_mut().next()?;
     let (congestion, (rtt, state, losses, pto, ecn, pmtu)) = select_congestion::<T, P, _, _, _>(
         factory,
         &own_path,

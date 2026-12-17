@@ -46,7 +46,10 @@ const _: ContributionOf<DatagramOwner, FrameReceivers, NativeChoices> =
 #[test]
 fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logical_path() {
     let (start, v1) = empty_server_args!(ProtocolParts).into_driver_inputs();
-    let mut driver = Driver::<NativeChoices>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<NativeChoices, _, _>(
         TestClock,
         list![start, ()],
         list![v1, datagram_args(), ()],
@@ -54,7 +57,7 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
     );
     let root = KeyAddress::<Root, Root>::here();
     let path = Path::at(SoleLogicalPath);
-    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+    let layer = Layer::at();
     let request = |driver: &mut Driver<NativeChoices>, request| {
         driver
             .operate(&root, |view| {
@@ -64,10 +67,7 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
             .unwrap();
     };
 
-    request(
-        &mut driver,
-        ConnectionRequest::AddLogicalPath(SoleLogicalPath),
-    );
+    request(&mut driver, initial.path.request(SoleLogicalPath));
     let packet = Packet::new(
         ReceivedProtection::OneRtt { key_generation: 0 },
         cid(&SERVER_CID),
@@ -98,8 +98,9 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
     ));
 
     let limit = MaxDatagramFrameSize::new(VarInt::from_u32(8));
+    let open = sakuya_connection::kind::Open::<ServerChoices, ProtocolParts>::at();
     driver
-        .operate(&root, |view| {
+        .operate(&open, |view| {
             let local =
                 ViewField::<LocalTransportParameters<sakuya_connection_datagram::Part>>::into_field(
                     view,

@@ -7,7 +7,7 @@ use kasen_handshake::extension::alpn::ProtocolName;
 use nitori_driver::{
     capability::{Contribute, EachRun},
     export_needs,
-    need::{Mut, Pos, View},
+    need::{Members, Mut, Pos, Under, View},
 };
 use nitori_hetero::list::list_pat;
 use sakuya_wire::parts::List;
@@ -20,6 +20,7 @@ use super::{
     LocalTransportParameters, OverlaySlots, PartResumedParametersPolicy, PartSlots,
     ResumedParametersPolicy, resumed_configuration,
 };
+use crate::v1::close_request::DatagramAcceptance;
 
 /// The driver contributions that settle local parameters on resumption.
 #[derive(nitori_driver::id::Numbered)]
@@ -76,7 +77,7 @@ where
 {
     type Needs = List![
         Mut<LocalTransportParameters<O>>,
-        Mut<PartResumedParametersPolicy<O, Policy>>
+        Under<DatagramAcceptance, Mut<PartResumedParametersPolicy<O, Policy>>>
     ];
 }
 
@@ -89,9 +90,13 @@ where
     Policy: ResumedParametersPolicy<PartSlots<O>> + 'static,
 {
     fn each_run<I: Pos>(
-        list_pat![local, policy]: View<'_, Self::Needs, I>,
+        list_pat![local, mut policies]: View<'_, Self::Needs, I>,
         resuming: &mut ResumingParameters<'_>,
     ) {
+        let Some((_, policy)) = policies.iter_mut().next() else {
+            resuming.accepted = false;
+            return;
+        };
         let Some(configured) = local.configured() else {
             resuming.accepted = false;
             return;

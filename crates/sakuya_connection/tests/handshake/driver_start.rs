@@ -2,11 +2,7 @@ use super::*;
 use sakuya_test_support::connection_driver::{ReceiveFirstFlight, ServerChoices, ServerDriver};
 
 use kasen_handshake::engine::CryptoLevel;
-use nitori_driver::{
-    driver::{Driver, ViewField},
-    request::NodeRequest,
-    structure::KeyAddress,
-};
+use nitori_driver::{driver::ViewField, request::NodeRequest, structure::KeyAddress};
 use sakuya_connection::{
     kind::{
         Connection, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPathStart, LogicalPath,
@@ -18,6 +14,39 @@ use sakuya_connection::{
     },
 };
 use sakuya_datagram_routing_v1::claim::queue::{DatagramDeliveryPoster, DatagramDeliveryQueue};
+
+#[test]
+fn abandoning_the_initial_path_start_releases_just_its_receiver() {
+    use sakuya_connection::start::PartStarts;
+
+    type Protocol = sakuya_wire::parts::List![v1::Part];
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+    let poster = receiver.poster();
+    let input = args::<ServerChoices, Protocol>(
+        HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
+        v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
+        AddressValidation::NotValidated,
+        server_capacities(),
+        FirstFlight::Datagrams(Vec::new()),
+        receiver,
+        &routing,
+        first_local(&SERVER_CID, 0x5e),
+    );
+    let (starts, _config) =
+        <Protocol as PartStarts<ServerChoices, Protocol>>::split_inputs(nitori_hetero::list![
+            input
+        ]);
+    let nodes = <Protocol as PartStarts<ServerChoices, Protocol>>::split_starts(starts);
+    assert!(!poster.is_closed());
+    drop(nodes.initial_path);
+    assert!(poster.is_closed());
+
+    let nitori_hetero::list_pat![mut open] = nodes.open;
+    assert!(open.handshake.take().is_some());
+    assert!(open.handshake.take().is_none());
+    let nitori_hetero::list_pat![root] = nodes.root;
+    assert!(root.initial_keys.is_none());
+}
 
 #[test]
 fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_path() {
@@ -73,8 +102,11 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
         first_local(&SERVER_CID, 0x5e),
     );
     let (start, args) = old_args.into_driver_inputs();
-    assert!(start.first_client_hello.is_some());
-    let mut driver = Driver::<ServerDriver>::new(
+    assert!(start.open.first_client_hello.is_some());
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<ServerDriver, _, _>(
         TestClock,
         nitori_hetero::list![start],
         nitori_hetero::list![args, false, ()],
@@ -84,9 +116,9 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
 
     let later_link = link();
     driver
-        .run_scoped::<Root, ReceiveFirstFlight, _>(
-            &KeyAddress::here(),
-            |nitori_hetero::list_pat![crypto, first, requests]| {
+        .run_scoped::<_, ReceiveFirstFlight, _>(
+            &sakuya_connection::kind::Open::<ServerChoices, ProtocolParts>::at(),
+            |nitori_hetero::list_pat![crypto, requests]| {
                 // A fresh receiver would still wait for data at offset zero.
                 let following = b"after the ClientHello";
                 crypto
@@ -100,36 +132,43 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
                 assert_eq!(crypto.read_into(&mut received), following.len());
                 assert_eq!(received.as_slice(), &following[..]);
 
-                let journals = first.take_initial_journals().unwrap();
-                assert_eq!(journals.ranges()[0].start().get(), 0);
-                assert!(first.take_initial_journals().is_none());
                 requests.push(NodeRequest::new(
                     KeyAddress::here(),
-                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                    initial.path.request(SoleLogicalPath),
                 ));
-                for link in [&server_link, &later_link] {
-                    requests.push(NodeRequest::new(
-                        KeyAddress::here(),
-                        ConnectionRequest::AddLinkPath {
-                            path: SoleLogicalPath,
-                            link: link.clone(),
-                            start: LinkPathStart {
-                                link: TestLink(link.clone()),
-                                role: LinkPathRole::Candidate,
-                                peer_switched_local_id: false,
-                                amplification_prepayment: 0,
-                                validation: None,
-                                peer_address_may_change: false,
-                            },
-                        },
-                    ));
-                }
+                let candidate = |link: &common::TestLinkId, prepayment| LinkPathStart {
+                    link: TestLink(link.clone()),
+                    role: LinkPathRole::Candidate,
+                    peer_switched_local_id: false,
+                    amplification_prepayment: prepayment,
+                    validation: None,
+                    peer_address_may_change: false,
+                };
+                requests.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    initial.link.request(
+                        SoleLogicalPath,
+                        server_link.clone(),
+                        candidate(&server_link, 17),
+                    ),
+                ));
+                requests.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    ConnectionRequest::AddLinkPath {
+                        path: SoleLogicalPath,
+                        link: later_link.clone(),
+                        start: candidate(&later_link, 23),
+                    },
+                ));
             },
         )
         .unwrap()
         .unwrap();
 
-    for (link, credit) in [(server_link, flight_bytes as u64 * 3), (later_link, 0)] {
+    for (link, credit) in [
+        (server_link, flight_bytes as u64 * 3 + 17),
+        (later_link, 23),
+    ] {
         let address = KeyAddress::<Root, Root>::child::<Entry, _>(link);
         driver
             .operate(&address, |view| {
@@ -148,15 +187,28 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
     driver
         .operate(&path, |view| {
             let key_phase = ViewField::<v1::key_phase::KeyPhaseNumbers>::field(&view);
-            assert_eq!(*key_phase, KeyPhaseNumbers::new())
+            assert_eq!(*key_phase, KeyPhaseNumbers::new());
+            let journals = ViewField::<
+                v1::driver_declarations::PathReceiveJournals<std::time::Duration>,
+            >::into_field(view);
+            let initial = journals
+                .spaces_mut()
+                .get(sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind::Initial)
+                .unwrap();
+            assert_eq!(initial.ranges()[0].start().get(), 0);
         })
         .unwrap()
         .expect("the first logical path kept its input");
     assert!(!receiver_poster.is_closed());
     driver
-        .operate(&KeyAddress::here(), |view| {
+        .operate(&KeyAddress::<Root, Root>::here(), |view| {
             let peer = ViewField::<v1::connection_ids::PeerHandshakeConnectionId>::field(&view);
             assert_eq!(peer.get(), Some(cid(&CLIENT_CID)));
+        })
+        .unwrap()
+        .unwrap();
+    driver
+        .operate(&KeyAddress::here(), |view| {
             let requests = view.requests;
             requests.push(NodeRequest::new(
                 KeyAddress::here(),

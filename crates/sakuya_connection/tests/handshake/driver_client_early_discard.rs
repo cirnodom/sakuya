@@ -12,10 +12,7 @@ use kasen_handshake::{
 };
 use nitori_call::LentAccess;
 use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
-use nitori_driver::{
-    driver::{Driver, Lend},
-    structure::KeyAddress,
-};
+use nitori_driver::{driver::Lend, structure::KeyAddress};
 use sakuya_connection::{
     kind::{Connection, ConnectionPriority, StartInitialPath, start_initial_path},
     share::SoleLogicalPath,
@@ -185,7 +182,10 @@ fn client_discards_zero_rtt_keys_on_encrypted_extensions_rejection_before_server
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    let mut driver = Driver::<RejectEarlyChoices>::new(
+    let sakuya_connection::kind::BeforeInitialPath {
+        mut driver,
+        initial,
+    } = sakuya_connection::kind::driver_before_initial_path::<RejectEarlyChoices, _, _>(
         TestClock,
         nitori_hetero::list![start],
         nitori_hetero::list![args, (), ()],
@@ -196,6 +196,7 @@ fn client_discards_zero_rtt_keys_on_encrypted_extensions_rejection_before_server
         .lend::<Root, StartPath, _>(&root, |needs| {
             start_initial_path::<RejectClientChoices, ProtocolParts, StartPosition>(
                 needs,
+                initial,
                 SoleLogicalPath,
                 TestLink(over.clone()),
             );

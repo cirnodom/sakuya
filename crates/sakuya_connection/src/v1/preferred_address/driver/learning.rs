@@ -29,9 +29,9 @@ use crate::{
     start::PartStarts,
     v1::{
         Choices,
+        close_request::DatagramAcceptance,
         common_choices::CommonSide,
         component_events::{DestinationConnectionIdsChanged, PeerTransportParametersKnown},
-        confirmation::HandshakeConfirmation,
         connection_ids::{
             PathDestinationConnectionIdsOf, ResetTokenRegistrarOf,
             timer::ConnectionIdDeadlinesChanged,
@@ -77,8 +77,8 @@ where
 {
     type Needs = SequentialNeeds<
         List![
-            Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
-            EachChild<HandshakeConfirmation, PathEntryKey<P>, List![
+            Under<DatagramAcceptance, Ref<PeerTransportParameters<TransportParameterSlots<P>>>>,
+            EachChild<DatagramAcceptance, PathEntryKey<P>, List![
                 nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
                 Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>,
                 Defer<ConnectionIdDeadlinesChanged>,
@@ -91,7 +91,11 @@ where
         if <T::Side as CommonSide>::ROLE != Role::Client {
             return;
         }
-        let (peer, paths) = steps.next(peer_ids::<P>);
+        let (peer, paths) = steps.next(|open| {
+            open.iter()
+                .next()
+                .and_then(|(_, parameters)| peer_ids::<P>(parameters))
+        });
         if let Some(peer) = peer {
             paths.next(|mut paths| {
                 paths.for_each_mut(|_, update| {
@@ -122,7 +126,7 @@ where
 {
     type Needs = SequentialNeeds<
         List![
-            Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+            Under<DatagramAcceptance, Ref<PeerTransportParameters<TransportParameterSlots<P>>>>,
             List![
                 nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
                 Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>,
@@ -134,7 +138,11 @@ where
 
     fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
         if <T::Side as CommonSide>::ROLE == Role::Client {
-            let (peer, update) = steps.next(peer_ids::<P>);
+            let (peer, update) = steps.next(|open| {
+                open.iter()
+                    .next()
+                    .and_then(|(_, parameters)| peer_ids::<P>(parameters))
+            });
             if let Some(peer) = peer {
                 update.next(|update| update_ids::<T, P, AfterParameters<I>>(update, &peer));
             }

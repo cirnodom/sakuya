@@ -15,12 +15,12 @@
 //! the connection ID the peer chose for the handshake once: the Source
 //! Connection ID of the first Initial packet that opens from the peer (RFC
 //! 9000 §7.2), whether a server's first flight was read before the
-//! connection was made or by the receiving call. The connection node keeps
-//! it too ([`PeerHandshakeConnectionId`]), with the client's first
-//! Destination Connection IDs ([`InitialDestinationConnectionIds`]): the
-//! handshake checks the peer's transport parameters against them (§7.3).
+//! connection was made or by the receiving call. The handshake checks it
+//! and the client's first destination IDs ([`InitialDestinationConnectionIds`])
+//! against the peer's transport parameters (§7.3). The receiver still needs
+//! [`PeerHandshakeConnectionId`] for long headers until the connection ends.
 //!
-//! The connection node keeps the [`ConnectionResetTokenRegistry`]. Each
+//! The open node keeps the [`ConnectionResetTokenRegistry`]. Each
 //! link path makes its [`LinkPathResetTokenRegistrar`] from it when it is
 //! built, for its link's peer and its logical path's
 //! [`StatelessResetSignal`], and tells the strategy when it is added and
@@ -116,7 +116,7 @@ pub type ConnectionIdFactoryStateOf<T, P> = ConnectionIdFactoryState<
 >;
 
 /// The first of this side's connection IDs, as the connection was made
-/// with it, kept in the connection node: the Source Connection ID of the
+/// with it, kept during the handshake: the Source Connection ID of the
 /// long headers this side sends, and the transport parameters' Initial
 /// Source Connection ID (RFC 9000 §7.3).
 ///
@@ -156,12 +156,12 @@ impl FirstLocalConnectionId {
 }
 
 /// What issues this side's connection IDs after the first, `C`, kept in the
-/// connection node and lent to the events of the local connection ID
+/// open node and lent to the events of the local connection ID
 /// strategy, with the registration of the first local connection ID with
 /// routing until the first logical path's strategy takes it.
 ///
 /// The connection is made with one ([`StateConnectionArgs::local_connection_id_issuer`](super::state_args::StateConnectionArgs::local_connection_id_issuer)),
-/// which the connection node moves out of what it was made with.
+/// which the open node takes from its start.
 ///
 /// A server may issue the preferred address ID before building the connection
 /// node, so acceptance can fail when the address is required. This ID has
@@ -172,8 +172,7 @@ impl FirstLocalConnectionId {
 /// sends no preferred address (§18.2); nor does a client, which never sends
 /// one.
 pub struct LocalConnectionIdIssuer<C: ConnectionIdIssuer> {
-    /// `None` only in what the connection was made with, once the
-    /// connection node moved it out.
+    /// `None` only in the start once the open node took the issuer.
     issuer: Option<C>,
     first_registration: Option<C::Registration>,
     /// The connection ID of the preferred address, until the first logical
@@ -215,20 +214,16 @@ impl<C: ConnectionIdIssuer> LocalConnectionIdIssuer<C> {
     }
 
     pub(super) fn issuer(&self) -> &C {
-        // The connection node took ownership during its own construction.
-        self.issuer
-            .as_ref()
-            .expect("the connection node owns the issuer")
+        // The open node took ownership during its own construction.
+        self.issuer.as_ref().expect("the open node owns the issuer")
     }
 
     /// The issuer, to lend to an event of the local connection ID strategy.
     pub fn issuer_mut(&mut self) -> &mut C {
-        // invariant: only what the connection was made with is left
-        // without its issuer, once the connection node moved it out; the
-        // connection node's keeps it
+        // Only the consumed start is left without its issuer.
         self.issuer
             .as_mut()
-            .expect("the connection node keeps its connection ID issuer")
+            .expect("the open node keeps its connection ID issuer")
     }
 
     /// The registration of the first local connection ID, the first time
@@ -312,7 +307,7 @@ impl<C: ConnectionIdIssuer> fmt::Debug for LocalConnectionIdIssuer<C> {
 }
 
 /// The Destination Connection IDs of the client's first Initial packets,
-/// kept in the connection node: what the transport parameters state of
+/// kept during the handshake: what the transport parameters state of
 /// them is checked against, or made from (RFC 9000 §7.3). A server knows
 /// them when the connection is made; a client learns the Retry's when it
 /// goes on after one.
@@ -360,7 +355,7 @@ impl InitialDestinationConnectionIds {
 }
 
 /// The Source Connection ID of the first Initial packet opened from the
-/// peer, kept in the connection node once it is: the connection ID the
+/// peer, kept until the connection ends: the connection ID the
 /// peer chose for the handshake, which its `initial_source_connection_id`
 /// must state (RFC 9000 §7.2, §7.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, nitori_driver::id::Numbered)]
@@ -525,20 +520,18 @@ pub type PathLocalConnectionIdsOf<T> = PathLocalConnectionIds<
 
 fn initial_local_ids<T: Choices>(
     factory: &mut ConnectionIdFactoryOf<T>,
-    first_local: FirstLocalConnectionId,
+    first_local: Option<FirstLocalConnectionId>,
     issuer: &mut LocalConnectionIdIssuer<T::ConnectionIdIssuer>,
 ) -> PathLocalConnectionIdsOf<T> {
-    let first_issued = match (first_local, issuer.take_first_registration()) {
-        (FirstLocalConnectionId::Issued { id, reset_token }, Some(registration)) => {
-            Some(IssuedConnectionId {
+    let first_issued = match first_local {
+        Some(FirstLocalConnectionId::Issued { id, reset_token }) => issuer
+            .take_first_registration()
+            .map(|registration| IssuedConnectionId {
                 id,
                 token: reset_token,
                 registration,
-            })
-        }
-        (FirstLocalConnectionId::Issued { .. }, None) | (FirstLocalConnectionId::ZeroLength, _) => {
-            None
-        }
+            }),
+        Some(FirstLocalConnectionId::ZeroLength) | None => None,
     };
     let start = match first_issued {
         Some(first) => LocalConnectionIdStart::Initial {
