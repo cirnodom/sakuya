@@ -55,6 +55,9 @@ where
     TransportParameterSlots<P>: 'static,
     EventsOf<T, P>: 'static,
 {
+    if !phases.with_early_keys(|fields| matches!(*fields.keys, ZeroRttSending::None)) {
+        return false;
+    }
     let usable = offered.filter(|_| phases.with_close_record(|record| !record.is_written()));
     let remembered = usable.and_then(|offered| {
         let mut source = offered.transport_parameters.clone();

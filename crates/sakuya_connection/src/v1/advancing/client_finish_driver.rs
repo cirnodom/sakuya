@@ -154,7 +154,7 @@ where
 /// `RebuildEstablished`.
 ///
 /// Returns `true` when an established-layer request was enqueued.
-pub fn apply_client_completion<T, P, E, Iu, Ia>(
+fn apply_client_completion<T, P, E, Iu, Ia>(
     phases: &mut impl HandshakeInputs<T, P>,
     closed_early: bool,
     early: Option<EarlyLayerFate>,

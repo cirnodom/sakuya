@@ -67,7 +67,7 @@ pub fn complete_server<T, P, Ti, E>(
 /// Record server handshake completion events, confirm the handshake, notify
 /// `HANDSHAKE_DONE`, issue a `NEW_TOKEN` if an active peer exists, and install
 /// the exporter and handshake facts.
-pub fn finish_server_handshake<T, P, Ti, E>(
+fn finish_server_handshake<T, P, Ti, E>(
     phases: &mut impl HandshakeInputs<T, P>,
     exporter: Exporter<E::Crypto>,
     selected: kasen_handshake::server::targets::SelectedTarget<E::Target>,

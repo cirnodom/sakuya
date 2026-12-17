@@ -569,7 +569,7 @@ impl<T, P> WakeNormal<'_, T, P> {
     /// when colliding on `Numbered::Number` and `PartKeeps::Remains`:
     ///
     /// ```compile_fail,E0277
-    /// use nitori_driver::{driver::ExternalAuthority, id::Numbered, react::ComponentWaker};
+    /// use nitori_driver::{driver::ExternalAuthority, id::Numbered, need::ComponentWaker};
     /// use sakuya_connection::{
     ///     connection_driver::PartKeeps,
     ///     v1::{self, Choices, application_handles::atomic_caps::WakeNormal},

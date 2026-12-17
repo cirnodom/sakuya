@@ -139,9 +139,9 @@ pub use crypto_driver::HandshakeCallView;
 pub use parameters::read_transport_parameters_error;
 #[doc(hidden)]
 pub use phases::{HandshakeInputs, InitialKeyFields, ParameterInputs, ResumptionInputs};
+pub use server_driver::check_client_initial_source;
 #[doc(hidden)]
-pub use server_driver::install_server_hello_and_establish;
-pub use server_driver::{check_client_initial_source, check_resumed_early_data};
+pub use server_driver::{check_resumed_early_data, install_server_hello_and_establish};
 
 /// Returns the [`ResumptionScope`] for QUIC `version`, encoded as its 4-byte
 /// big-endian wire identifier.
