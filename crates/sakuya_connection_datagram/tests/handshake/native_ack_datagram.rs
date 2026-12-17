@@ -121,10 +121,10 @@ fn initial_with_crypto_and_ack(
         .unwrap(),
     );
     bytes.resize(MIN_DATAGRAM_SIZE, 0);
-    keys.packet
+    keys.packet()
         .seal(PacketNumber::ZERO, &mut bytes, payload_at)
         .unwrap();
-    keys.header.apply(&mut bytes, number_at).unwrap();
+    keys.header().apply(&mut bytes, number_at).unwrap();
     let Some(Ok(Packet::Protected(packet))) =
         into_packets(bytes, ConnectionIdLength::new(CLIENT_DCID.len()).unwrap()).next()
     else {

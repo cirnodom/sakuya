@@ -387,14 +387,14 @@ fn sealed_initial_datagram(
     let payload_at = wire.len();
     wire.extend_from_slice(&payload);
     wire.resize(wire.len() + padding + TAG_LEN, 0);
-    keys.packet
+    keys.packet()
         .seal(
             PacketNumber::new(u64::from(number)).unwrap(),
             &mut wire,
             payload_at,
         )
         .unwrap();
-    keys.header.apply(&mut wire, number_at).unwrap();
+    keys.header().apply(&mut wire, number_at).unwrap();
     Bytes::from(wire)
 }
 

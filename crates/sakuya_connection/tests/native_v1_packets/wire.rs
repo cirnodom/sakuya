@@ -31,13 +31,13 @@ pub(super) fn protected_long(
     packet.extend_from_slice(payload);
     packet.resize(datagram_size - TAG_LEN, 0);
     packet.extend_from_slice(&[0; TAG_LEN]);
-    keys.packet
+    keys.packet()
         .seal(
             PacketNumber::from_var_int(VarInt::from_u32(number)),
             &mut packet,
             pn_offset + size_of::<u32>(),
         )
         .unwrap();
-    keys.header.apply(&mut packet, pn_offset).unwrap();
+    keys.header().apply(&mut packet, pn_offset).unwrap();
     Bytes::from(packet)
 }

@@ -340,10 +340,10 @@ mod authenticated_initial {
         let number_at = bounds.packet_number_offset();
         let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
         let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.server);
-        let truncated = keys.header.remove(&mut bytes, number_at).unwrap();
+        let truncated = keys.header().remove(&mut bytes, number_at).unwrap();
         let number = truncated.decode(None);
         let payload_at = number_at + truncated.encoded_len().get();
-        let payload = keys.packet.open(number, &mut bytes, payload_at).unwrap();
+        let payload = keys.packet().open(number, &mut bytes, payload_at).unwrap();
 
         // Keep the PING and put the CRYPTO frame in the following padding.
         let frame = CryptoFrame::new(
@@ -354,8 +354,8 @@ mod authenticated_initial {
         .unwrap();
         write_crypto_frame(&mut &mut payload[1..], frame);
 
-        keys.packet.seal(number, &mut bytes, payload_at).unwrap();
-        keys.header.apply(&mut bytes, number_at).unwrap();
+        keys.packet().seal(number, &mut bytes, payload_at).unwrap();
+        keys.header().apply(&mut bytes, number_at).unwrap();
         if corrupt_tag {
             *bytes.last_mut().unwrap() ^= 1;
         }
@@ -403,10 +403,10 @@ mod authenticated_initial {
         bytes.resize(bytes.len() + TAG_LEN, 0);
         let number = PacketNumber::new(u64::from(number)).unwrap();
         keys.receive
-            .packet
+            .packet()
             .seal(number, &mut bytes, payload_at)
             .unwrap();
-        keys.receive.header.apply(&mut bytes, number_at).unwrap();
+        keys.receive.header().apply(&mut bytes, number_at).unwrap();
         let Some(Ok(Packet::Protected(packet))) = into_packets(
             BytesMut::from(bytes.as_slice()),
             ConnectionIdLength::new(CLIENT_CID.len()).unwrap(),

@@ -152,8 +152,12 @@ type Root<T, P> = kind::Connection<T, P>;
 /// The root requests used to create or rebuild Established.
 pub type HandshakeRequests<'a, T, P> = RequestBox<'a, NodeRequest<Root<T, P>, Root<T, P>>>;
 
+pub(super) mod sealed {
+    pub trait Sealed {}
+}
+
 /// The short phases of a native handshake, in one driver batch.
-pub trait HandshakeInputs<T, P>
+pub trait HandshakeInputs<T, P>: sealed::Sealed
 where
     T: Choices,
     P: ProtocolList

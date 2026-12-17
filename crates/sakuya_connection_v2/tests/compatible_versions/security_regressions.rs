@@ -96,10 +96,10 @@ fn build_forged_v2_header_v1_keys_initial(
     wire.push(pn as u8);
     wire.extend_from_slice(&frames);
     wire.extend_from_slice(&[0x00; 16]);
-    keys.packet
+    keys.packet()
         .seal(PacketNumber::new(pn).unwrap(), &mut wire, pn_offset + 1)
         .unwrap();
-    keys.header.apply(&mut wire, pn_offset).unwrap();
+    keys.header().apply(&mut wire, pn_offset).unwrap();
     wire
 }
 

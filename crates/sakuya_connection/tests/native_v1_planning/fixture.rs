@@ -362,14 +362,14 @@ pub(super) fn one_rtt_from_client(number: u32, payload: &[u8]) -> Bytes {
     packet.extend_from_slice(&number.to_be_bytes());
     packet.extend_from_slice(payload);
     packet.extend_from_slice(&[0; 16]);
-    keys.packet
+    keys.packet()
         .seal(
             PacketNumber::new(u64::from(number)).unwrap(),
             &mut packet,
             offset + 4,
         )
         .unwrap();
-    keys.header.apply(&mut packet, offset).unwrap();
+    keys.header().apply(&mut packet, offset).unwrap();
     Bytes::from(packet)
 }
 
@@ -388,9 +388,9 @@ pub(super) fn open_initial(datagram: &Bytes, number: PacketNumber) -> Bytes {
     let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
     let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.server);
     let offset = protected.start;
-    let truncated = keys.header.remove(&mut packet, offset).unwrap();
+    let truncated = keys.header().remove(&mut packet, offset).unwrap();
     let payload = keys
-        .packet
+        .packet()
         .open(number, &mut packet, offset + truncated.encoded_len().get())
         .unwrap();
     Bytes::copy_from_slice(payload)
@@ -400,9 +400,9 @@ pub(super) fn open_one_rtt(datagram: &Bytes, number: PacketNumber) -> Bytes {
     let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secret(0x5e));
     let mut packet = datagram.to_vec();
     let offset = 1 + CLIENT_CID.len();
-    let truncated = keys.header.remove(&mut packet, offset).unwrap();
+    let truncated = keys.header().remove(&mut packet, offset).unwrap();
     let payload = keys
-        .packet
+        .packet()
         .open(number, &mut packet, offset + truncated.encoded_len().get())
         .unwrap();
     Bytes::copy_from_slice(payload)

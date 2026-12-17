@@ -864,6 +864,126 @@ macro_rules! nested_alternative {
 
 for_sum_shapes!(nested_alternative);
 
+mod sealed {
+    use super::{FullSum, In, Next, for_sum_shapes};
+
+    pub trait Sealed<J, Idx> {}
+
+    pub trait KnownSumMember<J, Idx> {}
+
+    macro_rules! known_sum_member {
+        (empty $empty:path) => {};
+        (segment $krate:ident::sum::$shape:ident; $r:ident $tail:ident;
+            $(($ty:ident $value:ident $variant:ident))+
+        ) => {
+            known_sum_member!(
+                @slots ($krate::sum::$shape; $r);
+                [0 1 2 3 4 5 6];
+                [];
+                [$($ty),+]
+            );
+
+            impl<J, Inner, $($ty,)+ $r> KnownSumMember<J, Next<Inner>>
+                for $krate::sum::$shape<$($ty,)+ $r>
+            where
+                $r: FullSum + KnownSumMember<J, Inner>,
+            {
+            }
+        };
+        (@slots $sum:tt; [$($unused:literal)*]; [$($prefix:ident)*]; []) => {};
+        (@slots ($krate:ident::sum::$shape:ident; $r:ident);
+            [$slot:literal $($rest:literal)*];
+            [$($prefix:ident)*];
+            [$head:ident $(, $suffix:ident)*]
+        ) => {
+            impl<$($prefix,)* J, $($suffix,)* $r: FullSum> KnownSumMember<J, In<$slot>>
+                for $krate::sum::$shape<$($prefix,)* J, $($suffix,)* $r>
+            {
+            }
+
+            known_sum_member!(
+                @slots ($krate::sum::$shape; $r);
+                [$($rest)*];
+                [$($prefix)* $head];
+                [$($suffix),*]
+            );
+        };
+    }
+
+    for_sum_shapes!(known_sum_member);
+
+    macro_rules! known_send_intent {
+        (empty $empty:path) => {};
+        (segment $krate:ident::sum::$shape:ident; $r:ident $tail:ident;
+            $(($ty:ident $value:ident $variant:ident))+
+        ) => {
+            known_send_intent!(
+                @slots ($krate::sum::$shape [$($ty),+] $r);
+                [0 1 2 3 4 5 6]; $(($ty $variant))+
+            );
+
+            impl<J, Outer, Inner, $($ty,)+ $r> Sealed<J, (Next<Outer>, Inner)>
+                for $krate::sum::$shape<$($ty,)+ $r>
+            where
+                $r: FullSum + Sealed<J, (Outer, Inner)>,
+            {
+            }
+        };
+        (@slots $sum:tt; [$($unused:literal)*];) => {};
+        (@slots $sum:tt; [$slot:literal $($rest:literal)*];
+            ($head:ident $variant:ident) $(($ty:ident $next:ident))*
+        ) => {
+            known_send_intent!(@slot $sum; $slot; $head);
+            known_send_intent!(@slots $sum; [$($rest)*]; $(($ty $next))*);
+        };
+        (@slot ($krate:ident::sum::$shape:ident [$($ty:ident),+] $r:ident);
+            $slot:literal; $head:ident
+        ) => {
+            impl<J, Inner, $($ty,)+ $r> Sealed<J, (In<$slot>, Inner)>
+                for $krate::sum::$shape<$($ty,)+ $r>
+            where
+                $r: FullSum,
+                $head: KnownSumMember<J, Inner>,
+            {
+            }
+        };
+    }
+
+    for_sum_shapes!(known_send_intent);
+}
+
+/// Sealed proof that intent type `J` is an exact member at two-level sum
+/// index `Idx` of a connection's `SendIntents`.
+///
+/// External crates cannot implement `KnownSendIntent` for any type:
+///
+/// ```compile_fail,E0277
+/// use sakuya_connection::send_strategy::KnownSendIntent;
+/// use sakuya_wire::parts::Sum0;
+///
+/// struct EvilIntent;
+/// struct EvilIdx;
+///
+/// impl KnownSendIntent<EvilIntent, EvilIdx> for Sum0 {}
+/// ```
+///
+/// External crates also cannot implement `KnownSendIntent` for a non-empty sum
+/// (even for a real part's `SendIntents` or `Sum1<...>`):
+///
+/// ```compile_fail,E0277
+/// use sakuya_connection::{send_strategy::KnownSendIntent, v1};
+/// use sakuya_wire::parts::{In, Sum1};
+///
+/// struct EvilIntent;
+/// struct EvilIdx;
+///
+/// impl KnownSendIntent<EvilIntent, (In<0>, EvilIdx)> for Sum1<v1::send::SendIntents> {}
+/// ```
+#[doc(hidden)]
+pub trait KnownSendIntent<J, Idx>: sealed::Sealed<J, Idx> {}
+
+impl<S, J, Idx> KnownSendIntent<J, Idx> for S where S: sealed::Sealed<J, Idx> {}
+
 // ---- the strategy's types ----
 
 /// The kinds of packet a datagram's plan can name, each with its own set

@@ -72,6 +72,7 @@ use sakuya_connection::{
     error::ConnectionErrorsOf,
     kind,
     part::PartPosition,
+    send_strategy::{KnownSendIntent, SendStrategyTypes},
     share::LogicalPathKeys,
     shared::SharedConnection,
     start::PartStarts,
@@ -215,6 +216,8 @@ where
     ProtocolOf<S>:
         LogicalPathKeys + PartStarts<ChoicesOf<S>, ProtocolOf<S>> + ConnectionErrorsOf + 'static,
     SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    <SendTypes<ChoicesOf<S>, ProtocolOf<S>> as SendStrategyTypes>::SendIntents:
+        KnownSendIntent<DatagramIntent<Urgency>, (Ix, In<0>)>,
     PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: StrategyPublisherFor<
             DatagramIntent<Urgency>,
             (Ix, In<0>),
@@ -230,11 +233,7 @@ where
         |loan| match loan {
             LayerLoan::Live(needs) => {
                 let ((result, changed), notify) = needs.next(|list_pat![queues, mut publisher]| {
-                    let mut scoped = publisher.scoped::<
-                        DatagramIntent<Urgency>,
-                        SendDestinationOf<ChoicesOf<S>, ProtocolOf<S>>,
-                        (Ix, In<0>),
-                    >(DATAGRAM_AUTH);
+                    let mut scoped = publisher.scoped::<DatagramIntent<Urgency>, (Ix, In<0>)>(DATAGRAM_AUTH);
                     let result = op(QueuesReach::Queues(queues.queues_mut(), &mut scoped));
                     (result, scoped.take_changed())
                 });
@@ -262,6 +261,8 @@ where
         + 'static,
     Ix: 'static,
     SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    <SendTypes<ChoicesOf<S>, ProtocolOf<S>> as SendStrategyTypes>::SendIntents:
+        KnownSendIntent<DatagramIntent<Urgency>, (Ix, In<0>)>,
     PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: StrategyPublisherFor<
             DatagramIntent<Urgency>,
             (Ix, In<0>),
@@ -303,6 +304,8 @@ where
         + 'static,
     Ix: 'static,
     SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    <SendTypes<ChoicesOf<S>, ProtocolOf<S>> as SendStrategyTypes>::SendIntents:
+        KnownSendIntent<DatagramIntent<Urgency>, (Ix, In<0>)>,
     PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
     DatagramQueuesFamilyOf<ChoicesOf<S>>:
         ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
@@ -389,6 +392,8 @@ where
         + 'static,
     Ix: 'static,
     SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    <SendTypes<ChoicesOf<S>, ProtocolOf<S>> as SendStrategyTypes>::SendIntents:
+        KnownSendIntent<DatagramIntent<Urgency>, (Ix, In<0>)>,
     PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
     DatagramQueuesFamilyOf<ChoicesOf<S>>:
         ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,

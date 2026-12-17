@@ -8,6 +8,7 @@ use core::{
 use sakuya_connection::{
     error::ConnectionErrorsOf,
     part::PartPosition,
+    send_strategy::{KnownSendIntent, SendStrategyTypes},
     share::LogicalPathKeys,
     shared::SharedConnection,
     start::PartStarts,
@@ -141,6 +142,8 @@ where
         + 'static,
     Ix: 'static,
     SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    <SendTypes<ChoicesOf<S>, ProtocolOf<S>> as SendStrategyTypes>::SendIntents:
+        KnownSendIntent<DatagramIntent<Urgency>, (Ix, In<0>)>,
     PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
     DatagramQueuesFamilyOf<ChoicesOf<S>>:
         ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
@@ -215,6 +218,8 @@ where
         + 'static,
     Ix: 'static,
     SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    <SendTypes<ChoicesOf<S>, ProtocolOf<S>> as SendStrategyTypes>::SendIntents:
+        KnownSendIntent<DatagramIntent<Urgency>, (Ix, In<0>)>,
     PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
     DatagramQueuesFamilyOf<ChoicesOf<S>>:
         ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
@@ -287,6 +292,8 @@ where
         + 'static,
     Ix: 'static,
     SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    <SendTypes<ChoicesOf<S>, ProtocolOf<S>> as SendStrategyTypes>::SendIntents:
+        KnownSendIntent<DatagramIntent<Urgency>, (Ix, In<0>)>,
     PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
     DatagramQueuesFamilyOf<ChoicesOf<S>>:
         ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,

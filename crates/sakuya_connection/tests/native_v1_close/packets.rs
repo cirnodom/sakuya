@@ -102,14 +102,14 @@ fn protect(
     let payload_at = packet.len();
     packet.extend_from_slice(content);
     packet.resize(size.max(packet.len() + 16), 0);
-    keys.packet
+    keys.packet()
         .seal(
             PacketNumber::new(u64::from(number)).unwrap(),
             &mut packet,
             payload_at,
         )
         .unwrap();
-    keys.header.apply(&mut packet, number_at).unwrap();
+    keys.header().apply(&mut packet, number_at).unwrap();
     Bytes::from(packet)
 }
 
@@ -127,10 +127,10 @@ fn open(
     keys: &DirectionKeys<AwsLcBackend>,
 ) -> Opened {
     let mut wire = packet.to_vec();
-    let truncated = keys.header.remove(&mut wire, number_at).unwrap();
+    let truncated = keys.header().remove(&mut wire, number_at).unwrap();
     let number = truncated.decode(None);
     let payload = keys
-        .packet
+        .packet()
         .open(number, &mut wire, number_at + truncated.encoded_len().get())
         .unwrap()
         .to_vec();

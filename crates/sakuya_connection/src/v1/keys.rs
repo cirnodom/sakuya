@@ -101,9 +101,9 @@ impl<B> PacketProtectionBackend<B> {
 /// traffic secret, and the AEAD they are for.
 pub struct DirectionKeys<B: CryptoBackend, V: VersionProtection<B> = V1> {
     /// Encrypts or decrypts the payload.
-    pub packet: V::PacketKey,
+    pub(crate) packet: V::PacketKey,
     /// Applies or removes header protection.
-    pub header: V::HeaderKey,
+    pub(crate) header: V::HeaderKey,
     aead: AeadAlgorithm,
 }
 
@@ -152,6 +152,28 @@ impl<B: CryptoBackend, V: VersionProtection<B>> DirectionKeys<B, V> {
     /// (RFC 9001 §6.6).
     pub fn aead(&self) -> AeadAlgorithm {
         self.aead
+    }
+
+    test_util_pub! {
+        /// The packet protection key.
+        #[cfg_attr(
+            all(not(test), not(feature = "test-util")),
+            expect(dead_code, reason = "only read by unit tests and test-util callers")
+        )]
+        pub fn packet(&self) -> &V::PacketKey {
+            &self.packet
+        }
+    }
+
+    test_util_pub! {
+        /// The header protection key.
+        #[cfg_attr(
+            all(not(test), not(feature = "test-util")),
+            expect(dead_code, reason = "only read by unit tests and test-util callers")
+        )]
+        pub fn header(&self) -> &V::HeaderKey {
+            &self.header
+        }
     }
 }
 
@@ -871,7 +893,7 @@ pub enum OneRttKeys<B: CryptoBackend, I, V: VersionProtection<B> = V1, K = Singl
     NotYet,
     /// A server that has written its Finished and not yet verified the
     /// client's, with the backend the receiving half will be derived with.
-    SendOnly(OneRttSendKeys<B, V, K>, B),
+    SendOnly(OneRttSendKeys<B, V, K>, PacketProtectionBackend<B>),
     /// Both directions.
     Live(OneRttKeyGenerations<B, I, V, K>),
     /// The connection is closing: only packets from the peer are read.
@@ -996,7 +1018,7 @@ impl<B: CryptoBackend, I: Copy, V: VersionProtection<B>, K> OneRttKeys<B, I, V, 
             "installing 1-RTT send keys that are {self:?}"
         );
         let send = OneRttSendKeys::derive_for(version, &backend, aead, secret);
-        *self = Self::SendOnly(send, backend);
+        *self = Self::SendOnly(send, PacketProtectionBackend(backend));
         Happened::new()
     }
 
@@ -1016,12 +1038,12 @@ impl<B: CryptoBackend, I: Copy, V: VersionProtection<B>, K> OneRttKeys<B, I, V, 
                 let version = send.generation.packet.version();
                 let receive = OneRttReceiveKeys::derive_for(
                     version,
-                    &backend,
+                    &backend.0,
                     send.generation.aead(),
                     secret,
                 );
                 *self = Self::Live(OneRttKeyGenerations {
-                    backend,
+                    backend: backend.0,
                     send,
                     receive,
                     send_confirmed_at: None,

@@ -166,7 +166,7 @@ pub fn build_sealed_initial_with_frames<V: VersionProtection<AwsLcBackend>>(
     wire.extend_from_slice(&frame_buf);
     wire.extend_from_slice(&[0x00; 16]);
     let pn = PacketNumber::new(pn).unwrap();
-    keys.packet.seal(pn, &mut wire, pn_offset + 1).unwrap();
-    keys.header.apply(&mut wire, pn_offset).unwrap();
+    keys.packet().seal(pn, &mut wire, pn_offset + 1).unwrap();
+    keys.header().apply(&mut wire, pn_offset).unwrap();
     Bytes::from(wire)
 }

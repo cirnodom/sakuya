@@ -76,7 +76,7 @@ fn new_server(
     <Mine as ConnectionComposition>::connection(TestClock, list![args], SoleLogicalPath, link)
 }
 
-mod m5_composition_hygiene {
+mod composition_hygiene {
     use super::*;
     use core::marker::PhantomData;
 

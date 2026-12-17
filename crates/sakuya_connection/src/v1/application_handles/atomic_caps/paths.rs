@@ -227,10 +227,11 @@ where
 {
     /// Queues a PING request on the active link path of `path`.
     ///
-    /// Parts absent from `P` cannot be forged to ping a path:
+    /// Parts absent from `P` cannot be forged to ping a path, even when
+    /// colliding on `Numbered::Number` and `PartKeeps::Remains`:
     ///
     /// ```compile_fail,E0277
-    /// use nitori_driver::driver::ExternalAuthority;
+    /// use nitori_driver::{driver::ExternalAuthority, id::Numbered};
     /// use sakuya_connection::{
     ///     connection_driver::PartKeeps,
     ///     share::SoleLogicalPath,
@@ -241,11 +242,17 @@ where
     /// struct EvilPart;
     /// #[derive(Clone, Copy)]
     /// struct EvilAuth;
+    /// impl Numbered for EvilPart {
+    ///     type Number = <v1::Part as Numbered>::Number;
+    /// }
     /// impl ExternalAuthority for EvilPart {
     ///     type Authority = EvilAuth;
     /// }
-    /// impl<T, P> PartKeeps<T, P> for EvilPart {
-    ///     type Remains = ();
+    /// impl<T, P> PartKeeps<T, P> for EvilPart
+    /// where
+    ///     v1::Part: PartKeeps<T, P>,
+    /// {
+    ///     type Remains = <v1::Part as PartKeeps<T, P>>::Remains;
     /// }
     ///
     /// fn forge<T: Choices>(guard: &mut PingPath<'_, T, List![v1::Part]>) {
@@ -558,27 +565,34 @@ pub struct WakeNormal<'a, T, P> {
 impl<T, P> WakeNormal<'_, T, P> {
     /// Schedules `waker` at [`kind::ConnectionPriority::Normal`].
     ///
-    /// Parts absent from `P` cannot be forged to wake at normal priority:
+    /// Parts absent from `P` cannot be forged to wake at normal priority, even
+    /// when colliding on `Numbered::Number` and `PartKeeps::Remains`:
     ///
     /// ```compile_fail,E0277
-    /// use nitori_driver::{driver::ExternalAuthority, react::ComponentWaker};
+    /// use nitori_driver::{driver::ExternalAuthority, id::Numbered, react::ComponentWaker};
     /// use sakuya_connection::{
     ///     connection_driver::PartKeeps,
-    ///     v1::{self, application_handles::atomic_caps::WakeNormal},
+    ///     v1::{self, Choices, application_handles::atomic_caps::WakeNormal},
     /// };
     /// use sakuya_wire::parts::List;
     ///
     /// struct EvilPart;
     /// #[derive(Clone, Copy)]
     /// struct EvilAuth;
+    /// impl Numbered for EvilPart {
+    ///     type Number = <v1::Part as Numbered>::Number;
+    /// }
     /// impl ExternalAuthority for EvilPart {
     ///     type Authority = EvilAuth;
     /// }
-    /// impl<T, P> PartKeeps<T, P> for EvilPart {
-    ///     type Remains = ();
+    /// impl<T, P> PartKeeps<T, P> for EvilPart
+    /// where
+    ///     v1::Part: PartKeeps<T, P>,
+    /// {
+    ///     type Remains = <v1::Part as PartKeeps<T, P>>::Remains;
     /// }
     ///
-    /// fn forge<T>(guard: &mut WakeNormal<'_, T, List![v1::Part]>, waker: &ComponentWaker) {
+    /// fn forge<T: Choices>(guard: &mut WakeNormal<'_, T, List![v1::Part]>, waker: &ComponentWaker) {
     ///     guard.wake::<EvilPart>(EvilAuth, waker);
     /// }
     /// ```

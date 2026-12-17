@@ -43,10 +43,13 @@ fn client_initial_payload(datagram: &[u8]) -> Vec<u8> {
     let mut packet = datagram[..pn_offset + length].to_vec();
     let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
     let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client);
-    let truncated = keys.header.remove(&mut packet, pn_offset).expect("sampled");
+    let truncated = keys
+        .header()
+        .remove(&mut packet, pn_offset)
+        .expect("sampled");
     let header_len = pn_offset + truncated.encoded_len().get();
     let number = truncated.decode(None);
-    keys.packet
+    keys.packet()
         .open(number, &mut packet, header_len)
         .expect("opened")
         .to_vec()

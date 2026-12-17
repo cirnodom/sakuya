@@ -276,6 +276,34 @@ macro_rules! fire_method {
     };
 }
 
+impl<T, P, Q, Own, Early, Tokens, Writers, Resumers, I> super::phases::sealed::Sealed
+    for HandshakeBatchLoan<'_, HandshakeBatch<T, P, Q, Own, Early, Tokens, Writers, Resumers>, I>
+where
+    T: Choices<Clock: 'static>,
+    <T as V1Choices>::Side: Side<Own = Own>
+        + StateSide<
+            NewTokens = Tokens,
+            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>> = Early,
+        >,
+    <T as StateMakerChoices>::Crypto: 'static,
+    P: ProtocolList
+        + LogicalPathKeys
+        + ConnectionErrorsOf
+        + PartStarts<T, P>
+        + ParametersOf<TransportParameterSpace>
+        + 'static,
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    TransportParameterSlots<P>: 'static,
+    Q: 'static,
+    Own: 'static,
+    Early: 'static,
+    Tokens: 'static,
+    Writers: Capability,
+    Resumers: Capability,
+    I: Pos,
+{
+}
+
 impl<T, P, Q, Own, Early, Tokens, Writers, Resumers, I> HandshakeInputs<T, P>
     for HandshakeBatchLoan<'_, HandshakeBatch<T, P, Q, Own, Early, Tokens, Writers, Resumers>, I>
 where

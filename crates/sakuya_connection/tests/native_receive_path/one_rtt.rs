@@ -68,8 +68,8 @@ fn protect_numbered(
     let payload_at = wire.len();
     wire.extend_from_slice(payload);
     wire.resize(wire.len() + 16, 0);
-    keys.packet.seal(number, &mut wire, payload_at).unwrap();
-    keys.header.apply(&mut wire, number_at).unwrap();
+    keys.packet().seal(number, &mut wire, payload_at).unwrap();
+    keys.header().apply(&mut wire, number_at).unwrap();
     Bytes::from(wire)
 }
 

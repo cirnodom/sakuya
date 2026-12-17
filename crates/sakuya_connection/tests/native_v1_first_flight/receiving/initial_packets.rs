@@ -290,10 +290,10 @@ fn opened_initials(
             let number_at = bounds.packet_number_offset();
             let mut packet = packet.to_vec();
             let size = packet.len();
-            let truncated = keys.header.remove(&mut packet, number_at).unwrap();
+            let truncated = keys.header().remove(&mut packet, number_at).unwrap();
             let number = truncated.decode(None);
             let payload = keys
-                .packet
+                .packet()
                 .open(
                     number,
                     &mut packet,

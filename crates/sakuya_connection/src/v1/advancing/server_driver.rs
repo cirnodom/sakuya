@@ -60,7 +60,7 @@ use crate::{
         error::{ConnectionError, V1ConnectionErrorOf},
         events::{ConnectionEvents, EventInitiator, PacketEvents},
         handshake_done::HandshakeDoneSource,
-        keys::{OneRttProtection, ZeroRttReceiving},
+        keys::{HandshakeKeys, OneRttProtection, ZeroRttReceiving},
         new_token::NewTokenSource,
         parameters::{ResumingParameters, check_initial_source},
         receive::v1_error,
@@ -139,6 +139,9 @@ where
     EventsOf<T, P>: 'static,
 {
     let aead = written.aead;
+    if !phases.with_handshake_keys(|fields| matches!(*fields.keys, HandshakeKeys::NotYet)) {
+        return aead;
+    }
     phases.with_handle(|handle| handle.keep_selection(written.selected));
     install_handshake::<T, P>(phases, aead, &written.secrets);
     install_zero_rtt_receive::<T, P>(phases, aead, written.zero_rtt);

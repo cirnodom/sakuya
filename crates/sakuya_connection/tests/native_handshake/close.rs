@@ -20,14 +20,14 @@ pub(super) fn client_initial(number: u32, frames: &[u8]) -> Bytes {
     let payload_at = packet.len();
     packet.extend_from_slice(frames);
     packet.resize(MIN_DATAGRAM_SIZE, 0);
-    keys.packet
+    keys.packet()
         .seal(
             PacketNumber::new(u64::from(number)).unwrap(),
             &mut packet,
             payload_at,
         )
         .unwrap();
-    keys.header.apply(&mut packet, number_at).unwrap();
+    keys.header().apply(&mut packet, number_at).unwrap();
     Bytes::from(packet)
 }
 

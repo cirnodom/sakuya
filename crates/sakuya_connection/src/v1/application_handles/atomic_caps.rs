@@ -30,8 +30,9 @@ use crate::{
     error::ConnectionErrorsOf,
     kind,
     send_strategy::{
-        IntentTicketChanges, MinimumLengths, PlacedPublisher, PublishOutcome, PublishTo,
-        SendIntent, SendIntentPublisher, SendStrategyTypes, datagram_room::WatchDatagramRoom,
+        IntentTicketChanges, KnownSendIntent, MinimumLengths, PlacedPublisher, PublishOutcome,
+        PublishTo, SendIntent, SendIntentPublisher, SendStrategyTypes,
+        datagram_room::WatchDatagramRoom,
     },
     share::LogicalPathKeys,
     start::PartStarts,
@@ -42,8 +43,8 @@ use crate::{
         component_events::SendIntentsChanged,
         send::SendTypes,
         send_planning::{
-            HostSendStrategyTypes, PublisherOf, SendStrategyCore, SendStrategyOf,
-            SendStrategyPublisher,
+            HostSendStrategyTypes, PublisherOf, SendDestinationOf, SendStrategyCore,
+            SendStrategyOf, SendStrategyPublisher,
         },
     },
 };
@@ -119,40 +120,55 @@ pub struct SendIntentPublisherCap<T, P>(PhantomData<fn() -> (T, P)>);
 
 /// Guard lent by [`SendIntentPublisherCap`] that issues intent-scoped
 /// publishers.
-pub struct SendIntentPublisherGuard<'a, R> {
+pub struct SendIntentPublisherGuard<'a, R, T, P> {
     publisher: &'a mut SendStrategyPublisher<R>,
+    _connection: PhantomData<fn() -> (T, P)>,
 }
 
-impl<R: SendIntentPublisher> SendIntentPublisherGuard<'_, R> {
-    /// Returns a publisher restricted to intent type `J`, destination `D`, and
-    /// slot `Idx`, requiring `J`'s [`ExternalAuthority`] proof and `R:
-    /// PublishTo<J, D, Idx>` so callers cannot forge another part's intents or
-    /// operate on intents absent from this connection.
+impl<T, P> SendIntentPublisherGuard<'_, PublisherOf<T, P>, T, P>
+where
+    T: Choices,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    PublisherOf<T, P>: SendIntentPublisher,
+{
+    /// Returns a publisher restricted to intent type `J`, destination
+    /// [`SendDestinationOf<T, P>`], and slot `Idx`, requiring `J`'s
+    /// [`ExternalAuthority`] proof, `<SendTypes<T, P> as
+    /// SendStrategyTypes>::SendIntents: KnownSendIntent<J, Idx>`, and
+    /// `PublisherOf<T, P>: PublishTo<J, SendDestinationOf<T, P>, Idx>` so callers
+    /// cannot forge another part's intents or invent a local destination type.
     ///
-    /// Forged intent types not present in the connection's `SendIntents` are
-    /// rejected:
+    /// Forged intents or local destination/index types cannot bypass the
+    /// connection's sealed [`KnownSendIntent`] check or destination lock:
     ///
     /// ```compile_fail,E0277
     /// use nitori_driver::driver::ExternalAuthority;
     /// use sakuya_connection::{
     ///     send_strategy::{
-    ///         AnyActiveLinkPath, MinimumLengths, SendIntent, SendStrategyTypes,
-    ///         ranked::RankedSendPublisher,
+    ///         MinimumLengths, PublishOutcome, PublishTo, SendIntent, SendStrategyTypes,
+    ///         ranked::{KeyIntentTicket, RankedSendPublisher},
     ///     },
-    ///     v1::application_handles::atomic_caps::SendIntentPublisherGuard,
+    ///     v1::{
+    ///         self, Choices,
+    ///         application_handles::atomic_caps::SendIntentPublisherGuard,
+    ///         send::SendTypes,
+    ///         send_planning::{HostSendStrategyTypes, PublisherOf},
+    ///     },
     /// };
-    /// use sakuya_wire::parts::{In, Sum0};
+    /// use sakuya_wire::parts::List;
     /// use sakuya_wire_v1::frame::write::InFlightClass;
     ///
-    /// struct DummyIntent;
+    /// struct EvilIntent;
     /// #[derive(Clone, Copy)]
-    /// struct DummyAuth;
+    /// struct EvilAuth;
+    /// struct EvilDest;
+    /// struct EvilIdx;
     ///
-    /// impl ExternalAuthority for DummyIntent {
-    ///     type Authority = DummyAuth;
+    /// impl ExternalAuthority for EvilIntent {
+    ///     type Authority = EvilAuth;
     /// }
     ///
-    /// impl SendIntent for DummyIntent {
+    /// impl SendIntent for EvilIntent {
     ///     type SourceKey = ();
     ///     type Class = InFlightClass;
     ///     fn source_key(&self) {}
@@ -161,19 +177,34 @@ impl<R: SendIntentPublisher> SendIntentPublisherGuard<'_, R> {
     ///     }
     /// }
     ///
-    /// fn forge<I: SendStrategyTypes<SendIntents = Sum0>>(
-    ///     guard: &mut SendIntentPublisherGuard<'_, RankedSendPublisher<I>>,
-    /// ) {
-    ///     let _ = guard.scoped::<DummyIntent, AnyActiveLinkPath, In<0>>(DummyAuth);
+    /// impl<I: SendStrategyTypes> PublishOutcome<EvilIntent, EvilDest> for RankedSendPublisher<I> {
+    ///     type Outcome = KeyIntentTicket;
+    /// }
+    ///
+    /// impl<I: SendStrategyTypes> PublishTo<EvilIntent, EvilDest, EvilIdx> for RankedSendPublisher<I> {
+    ///     fn publish_to(&mut self, _: EvilIntent, _: EvilDest) -> KeyIntentTicket {
+    ///         unreachable!()
+    ///     }
+    /// }
+    ///
+    /// fn forge<T>(
+    ///     guard: &mut SendIntentPublisherGuard<'_, PublisherOf<T, List![v1::Part]>, T, List![v1::Part]>,
+    /// ) where
+    ///     T: Choices,
+    ///     SendTypes<T, List![v1::Part]>: HostSendStrategyTypes,
+    ///     PublisherOf<T, List![v1::Part]>: PublishTo<EvilIntent, EvilDest, EvilIdx>,
+    /// {
+    ///     let _ = guard.scoped::<EvilIntent, EvilIdx>(EvilAuth);
     /// }
     /// ```
-    pub fn scoped<J, D, Idx>(
+    pub fn scoped<J, Idx>(
         &mut self,
         _proof: J::Authority,
-    ) -> ScopedSendIntentPublisher<'_, R, J, D, Idx>
+    ) -> ScopedSendIntentPublisher<'_, PublisherOf<T, P>, J, SendDestinationOf<T, P>, Idx>
     where
         J: SendIntent + ExternalAuthority,
-        R: PublishTo<J, D, Idx>,
+        <SendTypes<T, P> as SendStrategyTypes>::SendIntents: KnownSendIntent<J, Idx>,
+        PublisherOf<T, P>: PublishTo<J, SendDestinationOf<T, P>, Idx>,
     {
         ScopedSendIntentPublisher {
             publisher: self.publisher,
@@ -265,27 +296,35 @@ where
 impl<T, P> Capability for SendIntentPublisherCap<T, P>
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     PublisherOf<T, P>: 'static,
 {
-    type Needs = Mut<SendStrategyPublisher<PublisherOf<T, P>>>;
-    type Object<'a, I: Pos> = SendIntentPublisherGuard<'a, PublisherOf<T, P>>;
+    type Needs = List![
+        Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
+        Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+    ];
+    type Object<'a, I: Pos> = SendIntentPublisherGuard<'a, PublisherOf<T, P>, T, P>;
 
-    fn assemble<'a, I: Pos>(publisher: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
-        SendIntentPublisherGuard { publisher }
+    fn assemble<'a, I: Pos>(
+        list_pat![_requests, publisher]: View<'a, Self::Needs, I>,
+    ) -> Self::Object<'a, I> {
+        SendIntentPublisherGuard {
+            publisher,
+            _connection: PhantomData,
+        }
     }
 }
 
 impl<T, P> AuthorizedCapability for SendIntentPublisherCap<T, P>
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     PublisherOf<T, P>: 'static,
 {
     fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
-        SAKUYA_AUTH
+        list![SAKUYA_AUTH, SAKUYA_AUTH]
     }
 }
 
@@ -347,10 +386,11 @@ where
     /// Subscribes the strategy to link-path room input changes and returns the
     /// current datagram-room generation.
     ///
-    /// Parts absent from `P` cannot be forged to watch datagram room:
+    /// Parts absent from `P` cannot be forged to watch datagram room, even
+    /// when colliding on `Numbered::Number` and `PartKeeps::Remains`:
     ///
     /// ```compile_fail,E0277
-    /// use nitori_driver::driver::ExternalAuthority;
+    /// use nitori_driver::{driver::ExternalAuthority, id::Numbered};
     /// use sakuya_connection::{
     ///     connection_driver::PartKeeps,
     ///     send_strategy::{SendStrategyTypes, datagram_room::WatchDatagramRoom},
@@ -365,11 +405,17 @@ where
     /// struct EvilPart;
     /// #[derive(Clone, Copy)]
     /// struct EvilAuth;
+    /// impl Numbered for EvilPart {
+    ///     type Number = <v1::Part as Numbered>::Number;
+    /// }
     /// impl ExternalAuthority for EvilPart {
     ///     type Authority = EvilAuth;
     /// }
-    /// impl<T, P> PartKeeps<T, P> for EvilPart {
-    ///     type Remains = ();
+    /// impl<T, P> PartKeeps<T, P> for EvilPart
+    /// where
+    ///     v1::Part: PartKeeps<T, P>,
+    /// {
+    ///     type Remains = <v1::Part as PartKeeps<T, P>>::Remains;
     /// }
     ///
     /// fn forge<T, I>(guard: &mut WatchDatagramRoomGuard<'_, T, List![v1::Part]>)

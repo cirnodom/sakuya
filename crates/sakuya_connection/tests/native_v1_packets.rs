@@ -274,9 +274,9 @@ fn server_initial_payload(datagram: &Bytes, number: PacketNumber) -> Bytes {
     let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
     let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.server);
     let pn_at = protected.start;
-    let truncated = keys.header.remove(&mut packet, pn_at).unwrap();
+    let truncated = keys.header().remove(&mut packet, pn_at).unwrap();
     let payload = keys
-        .packet
+        .packet()
         .open(number, &mut packet, pn_at + truncated.encoded_len().get())
         .unwrap();
     Bytes::copy_from_slice(payload)

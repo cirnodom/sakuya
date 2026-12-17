@@ -46,14 +46,14 @@ pub(crate) fn initial_packet(
     packet.extend_from_slice(&[0; PACKET_NUMBER_LEN]);
     packet.push(0x01); // PING
     packet.resize(MIN_DATAGRAM_SIZE, 0);
-    keys.packet
+    keys.packet()
         .seal(
             PacketNumber::ZERO,
             &mut packet,
             packet_number_at + PACKET_NUMBER_LEN,
         )
         .unwrap();
-    keys.header.apply(&mut packet, packet_number_at).unwrap();
+    keys.header().apply(&mut packet, packet_number_at).unwrap();
     if corrupt_tag {
         *packet.last_mut().expect("a tag") ^= 1;
     }

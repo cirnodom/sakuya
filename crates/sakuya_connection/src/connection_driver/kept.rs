@@ -301,20 +301,21 @@ mod sealed {
     where
         O: Numbered,
         H: Numbered<Number: NumberEq<O::Number>>,
-        <H::Number as NumberEq<O::Number>>::Out: MatchPosition<O, I, Tail>,
+        <H::Number as NumberEq<O::Number>>::Out: MatchPosition<O, H, I, Tail>,
     {
-        type Index = <<H::Number as NumberEq<O::Number>>::Out as MatchPosition<O, I, Tail>>::Index;
+        type Index =
+            <<H::Number as NumberEq<O::Number>>::Out as MatchPosition<O, H, I, Tail>>::Index;
     }
 
-    pub trait MatchPosition<O, I, Tail>: Sealed {
+    pub trait MatchPosition<O, H, I, Tail>: Sealed {
         type Index;
     }
 
-    impl<O, I, Tail> MatchPosition<O, I, Tail> for True {
+    impl<O, I, Tail> MatchPosition<O, O, I, Tail> for True {
         type Index = I;
     }
 
-    impl<O, I, Tail: SegmentPosition<O>> MatchPosition<O, I, Tail> for False {
+    impl<O, H, I, Tail: SegmentPosition<O>> MatchPosition<O, H, I, Tail> for False {
         type Index = Tail::Index;
     }
 
@@ -364,6 +365,39 @@ mod sealed {
 ///     fn find(_: &List0) -> &Retained<()> {
 ///         unreachable!()
 ///     }
+/// }
+/// ```
+///
+/// Colliding `Numbered::Number` and `PartKeeps::Remains` with a part in `P`
+/// still cannot satisfy `FindPartRetained` without type equality:
+///
+/// ```compile_fail,E0277
+/// use nitori_driver::id::Numbered;
+/// use sakuya_connection::{
+///     connection_driver::{FindPartRetained, PartKeeps},
+///     v1::{self, Choices},
+/// };
+/// use sakuya_wire::parts::List;
+///
+/// struct EvilPart;
+/// impl Numbered for EvilPart {
+///     type Number = <v1::Part as Numbered>::Number;
+/// }
+/// impl<T, P> PartKeeps<T, P> for EvilPart
+/// where
+///     v1::Part: PartKeeps<T, P>,
+/// {
+///     type Remains = <v1::Part as PartKeeps<T, P>>::Remains;
+/// }
+///
+/// fn require<T: Choices, O: PartKeeps<T, List![v1::Part]>>()
+/// where
+///     List![v1::Part]: FindPartRetained<O, T, List![v1::Part]>,
+/// {
+/// }
+///
+/// fn forge<T: Choices>() {
+///     require::<T, EvilPart>();
 /// }
 /// ```
 #[doc(hidden)]

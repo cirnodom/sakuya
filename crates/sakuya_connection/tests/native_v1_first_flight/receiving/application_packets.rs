@@ -72,14 +72,14 @@ fn one_rtt(number: u32, payload: &[u8], traffic_secret: u8, destination: Connect
     let payload_at = packet.len();
     packet.extend_from_slice(payload);
     packet.resize(packet.len() + 16, 0);
-    keys.packet
+    keys.packet()
         .seal(
             PacketNumber::new(u64::from(number)).unwrap(),
             &mut packet,
             payload_at,
         )
         .unwrap();
-    keys.header.apply(&mut packet, number_at).unwrap();
+    keys.header().apply(&mut packet, number_at).unwrap();
     Bytes::from(packet)
 }
 

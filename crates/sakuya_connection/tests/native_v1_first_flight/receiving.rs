@@ -286,9 +286,9 @@ fn assert_initial_ack_and_credit(
             };
             let number_at = bounds.packet_number_offset();
             let mut packet = packet.to_vec();
-            let number = keys.header.remove(&mut packet, number_at).unwrap();
+            let number = keys.header().remove(&mut packet, number_at).unwrap();
             let payload: &[u8] = keys
-                .packet
+                .packet()
                 .open(
                     number.decode(None),
                     &mut packet,

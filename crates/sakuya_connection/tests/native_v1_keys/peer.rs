@@ -111,7 +111,7 @@ pub(super) fn client_one_rtt(generation: u64, number: u32, content: &[u8]) -> By
             offset + 4,
         )
         .unwrap();
-    protection.header.apply(&mut wire, offset).unwrap();
+    protection.header().apply(&mut wire, offset).unwrap();
     Bytes::from(wire)
 }
 
@@ -145,14 +145,14 @@ fn client_long(
     let len = u16::try_from(MIN_DATAGRAM_SIZE - wire.len() - 2).unwrap();
     wire.extend_from_slice(&(0x4000 | len).to_be_bytes());
     let offset = write_payload(&mut wire, number, content, MIN_DATAGRAM_SIZE);
-    keys.packet
+    keys.packet()
         .seal(
             PacketNumber::new(u64::from(number)).unwrap(),
             &mut wire,
             offset + 4,
         )
         .unwrap();
-    keys.header.apply(&mut wire, offset).unwrap();
+    keys.header().apply(&mut wire, offset).unwrap();
     Bytes::from(wire)
 }
 
@@ -222,7 +222,7 @@ pub(super) fn take_one_rtt(generation: u64) -> Vec<SentOneRtt> {
             let dcid = *header.dcid();
             let offset = 1 + dcid.len();
             let mut wire = bytes.to_vec();
-            let truncated = protection.header.remove(&mut wire, offset).unwrap();
+            let truncated = protection.header().remove(&mut wire, offset).unwrap();
             let number = truncated.decode(None);
             let mut payload = Bytes::copy_from_slice(
                 keys.packet()

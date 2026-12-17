@@ -162,9 +162,9 @@ fn open_client_initial(datagram: &Bytes, destination: &ConnectionId) -> Bytes {
     let pn_offset = protected.start;
     let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
     let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client);
-    let truncated = keys.header.remove(&mut bytes, pn_offset).unwrap();
+    let truncated = keys.header().remove(&mut bytes, pn_offset).unwrap();
     let payload = keys
-        .packet
+        .packet()
         .open(
             PacketNumber::ZERO,
             &mut bytes,

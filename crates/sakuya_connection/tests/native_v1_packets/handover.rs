@@ -70,14 +70,14 @@ fn short(number: u32, payload: &[u8]) -> Bytes {
     let payload_at = wire.len();
     wire.extend_from_slice(payload);
     wire.resize(wire.len() + 16, 0);
-    keys.packet
+    keys.packet()
         .seal(
             PacketNumber::new(u64::from(number)).unwrap(),
             &mut wire,
             payload_at,
         )
         .unwrap();
-    keys.header.apply(&mut wire, number_at).unwrap();
+    keys.header().apply(&mut wire, number_at).unwrap();
     Bytes::from(wire)
 }
 
@@ -87,11 +87,11 @@ fn open_short(datagram: &Bytes, expected: u64) -> Bytes {
     let keys = one_rtt_keys(Role::Server).1;
     let mut wire = datagram.to_vec();
     let number_at = 1 + CLIENT_CID.len();
-    let truncated = keys.header.remove(&mut wire, number_at).unwrap();
+    let truncated = keys.header().remove(&mut wire, number_at).unwrap();
     let number = truncated.decode(None);
     assert_eq!(number.get(), expected);
     let payload = keys
-        .packet
+        .packet()
         .open(number, &mut wire, number_at + truncated.encoded_len().get())
         .unwrap();
     Bytes::copy_from_slice(payload)
@@ -423,10 +423,10 @@ fn the_ack_delay_of_a_handshake_packet_counts_the_wait_for_its_keys() {
     };
     let secret = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
     let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secret);
-    let truncated = keys.header.remove(&mut wire, protected.start).unwrap();
+    let truncated = keys.header().remove(&mut wire, protected.start).unwrap();
     let number = truncated.decode(None);
     let payload = keys
-        .packet
+        .packet()
         .open(
             number,
             &mut wire,
@@ -803,9 +803,9 @@ fn assert_returned_acks(server: &mut Server, destination: &[u8; 8]) {
                 }
                 _ => panic!("the replacement carries Initial and 1-RTT packets"),
             };
-            let number = keys.header.remove(&mut packet, offset).unwrap();
+            let number = keys.header().remove(&mut packet, offset).unwrap();
             let mut payload: &[u8] = keys
-                .packet
+                .packet()
                 .open(
                     number.decode(None),
                     &mut packet,

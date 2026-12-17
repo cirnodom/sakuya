@@ -31,14 +31,14 @@ fn inbound_one_rtt(number: u32) -> Bytes {
     let payload_at = datagram.len();
     datagram.extend_from_slice(PING);
     datagram.extend_from_slice(&[0; 16]);
-    keys.packet
+    keys.packet()
         .seal(
             PacketNumber::new(u64::from(number)).unwrap(),
             &mut datagram,
             payload_at,
         )
         .unwrap();
-    keys.header.apply(&mut datagram, number_at).unwrap();
+    keys.header().apply(&mut datagram, number_at).unwrap();
     Bytes::from(datagram)
 }
 
@@ -53,9 +53,9 @@ fn open_client_initial(datagram: &Bytes, keys: &DirectionKeys<AwsLcBackend>) -> 
         panic!("the header is Initial");
     };
     let len = packet.len();
-    let truncated = keys.header.remove(&mut packet, protected.start).unwrap();
+    let truncated = keys.header().remove(&mut packet, protected.start).unwrap();
     let payload = keys
-        .packet
+        .packet()
         .open(
             truncated.decode(None),
             &mut packet,
