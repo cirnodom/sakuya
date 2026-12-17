@@ -23,12 +23,12 @@ choices!(pub ClientChoices, v1::Client<ClientEngine, common::TestTokenSink, Cont
 choices!(pub ServerChoices, v1::Server<ServerEngine, common::TestNewTokenIssuer>,
     DatagramEventSink);
 
-sakuya_connection_defaults_v1::extension_choices!(impl for ClientChoices {
+sakuya_connection_defaults::extension_choices!(impl for ClientChoices {
     datagram {
         type DatagramQueues = QueueFamily;
     }
 });
-sakuya_connection_defaults_v1::extension_choices!(impl for ServerChoices {
+sakuya_connection_defaults::extension_choices!(impl for ServerChoices {
     datagram {
         type DatagramQueues = QueueFamily;
     }

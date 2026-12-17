@@ -1,0 +1,29 @@
+[package]
+name = "sakuya_connection_defaults"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "One-stop host choices and defaults macros for sakuya connections"
+
+[features]
+datagram = ["dep:sakuya_connection_datagram"]
+reset_stream_at = ["dep:sakuya_connection_reset_stream_at"]
+multipath = ["dep:sakuya_connection_multipath"]
+
+[dependencies]
+sakuya_connection.workspace = true
+sakuya_connection_datagram = { workspace = true, optional = true }
+sakuya_connection_reset_stream_at = { workspace = true, optional = true }
+sakuya_connection_multipath = { workspace = true, optional = true }
+
+[dev-dependencies]
+bytes.workspace = true
+kasen_handshake.workspace = true
+sakuya_link.workspace = true
+sakuya_receive_buffer_paged.workspace = true
+sakuya_recovery_v1.workspace = true
+sakuya_var_int.workspace = true
+sakuya_wire.workspace = true
+sakuya_wire_multipath.workspace = true
+sakuya_wire_v1.workspace = true

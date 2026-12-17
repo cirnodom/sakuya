@@ -52,8 +52,8 @@ choices!(
     Events
 );
 
-sakuya_connection_defaults_v1::extension_choices!(impl for ClientChoices {});
-sakuya_connection_defaults_v1::extension_choices!(impl for ServerChoices {});
+sakuya_connection_defaults::extension_choices!(impl for ClientChoices {});
+sakuya_connection_defaults::extension_choices!(impl for ServerChoices {});
 
 type ClientParts = List![v1::Part, datagram::Part, reset::Part];
 type ServerParts = List![v1::Part, reset::Part, datagram::Part];
@@ -209,11 +209,11 @@ fn each_extension_uses_its_own_resumption_policy() {
     }
 
     struct RejectDatagrams;
-    sakuya_connection_defaults_v1::extension_choices!(impl for RejectDatagrams {
+    sakuya_connection_defaults::extension_choices!(impl for RejectDatagrams {
         datagram { type ResumedParametersPolicy = Reject; }
     });
     struct RejectResets;
-    sakuya_connection_defaults_v1::extension_choices!(impl for RejectResets {
+    sakuya_connection_defaults::extension_choices!(impl for RejectResets {
         reset_stream_at { type ResumedParametersPolicy = Reject; }
         datagram { type DatagramQueues = datagram::locked::LockedDatagramQueuesFamily; }
     });

@@ -893,7 +893,7 @@ dependencies = [
  "nitori_io",
  "nitori_sync",
  "sakuya_connection",
- "sakuya_connection_defaults_v1",
+ "sakuya_connection_defaults",
  "sakuya_datagram_routing_v1",
  "sakuya_link",
  "sakuya_recovery_v1",
@@ -910,11 +910,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "sakuya_connection_defaults_v1"
+name = "sakuya_connection_defaults"
 version = "0.0.0"
 dependencies = [
+ "bytes",
+ "kasen_handshake",
+ "sakuya_connection",
  "sakuya_connection_datagram",
+ "sakuya_connection_multipath",
  "sakuya_connection_reset_stream_at",
+ "sakuya_link",
+ "sakuya_receive_buffer_paged",
+ "sakuya_recovery_v1",
+ "sakuya_var_int",
+ "sakuya_wire",
+ "sakuya_wire_multipath",
+ "sakuya_wire_v1",
 ]
 
 [[package]]
@@ -1137,7 +1148,7 @@ dependencies = [
  "rustls-webpki",
  "sakuya_connection",
  "sakuya_connection_datagram",
- "sakuya_connection_defaults_v1",
+ "sakuya_connection_defaults",
  "sakuya_connection_reset_stream_at",
  "sakuya_datagram_routing_v1",
  "sakuya_endpoint_v1",
@@ -1361,7 +1372,7 @@ dependencies = [
  "rustls-pki-types",
  "sakuya_connection",
  "sakuya_connection_datagram",
- "sakuya_connection_defaults_v1",
+ "sakuya_connection_defaults",
  "sakuya_connection_reset_stream_at",
  "sakuya_datagram_routing_v1",
  "sakuya_endpoint_v1",

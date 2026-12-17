@@ -184,18 +184,12 @@ impl v1::close::ApplicationClose for HqClose {
 /// ([`ServerChoices`], [`ClientChoices`]).
 pub(crate) struct InteropChoices;
 
-impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T>
-    for InteropChoices
-{
-    type ApplicationError = HqClose;
-    type Events<L> = QlogWriter<QlogWriterParts, TokioClock>;
-}
-impl<T: v1::state_choices::StateMakerChoices> v1::state_choices::StateHostChoices<T>
-    for InteropChoices
-{
-}
-
-sakuya_connection_defaults_v1::extension_choices!(impl for InteropChoices {});
+sakuya_connection_defaults::host_choices!(impl for InteropChoices {
+    common {
+        type ApplicationError = HqClose;
+        type Events<L> = QlogWriter<QlogWriterParts, TokioClock>;
+    }
+});
 
 /// The choices of the server's connections.
 pub(crate) type ServerChoices =
