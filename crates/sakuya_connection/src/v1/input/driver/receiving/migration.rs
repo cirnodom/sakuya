@@ -35,7 +35,7 @@ use crate::{
             PathDestinationConnectionIdsOf, receive_driver::LocalIdFields,
             timer::ConnectionIdDeadlinesChanged,
         },
-        keys::{InitialKeySlot, InitialKeyStore as _},
+        keys::InitialKeySlot,
         link::LinkFacts,
         migration::rules::{
             ConnectionMigrationOf, LinkPathMigrationOf,

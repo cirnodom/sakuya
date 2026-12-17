@@ -503,7 +503,7 @@ fn sending_the_first_handshake_packet_retires_initial_state() {
                             CryptoSender<v1::CryptoSendBufferOf<SendClient>>
                         ]>();
                     (
-                        matches!(initial.0, InitialKeys::Discarded),
+                        matches!(initial.keys(), InitialKeys::Discarded),
                         handshake.send().is_some(),
                         sender.is_discarded(CryptoLevel::Initial),
                         sender.is_discarded(CryptoLevel::Handshake),

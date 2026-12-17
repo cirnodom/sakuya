@@ -15,14 +15,6 @@ pub mod __private {
 #[macro_export]
 #[allow_internal_unstable(impl_trait_in_assoc_type)]
 macro_rules! composition {
-    // Resolve an unqualified choice type in the host module, where the
-    // generated composition's own `Choices` alias cannot shadow it.
-    (impl for $c:ty: $role:ident $t:ident, [$($parts:tt)*]) => {
-        $crate::composition! { impl for $c: $role super::$t, [$($parts)*] }
-    };
-    (impl Send for $c:ty: $role:ident $t:ident, [$($parts:tt)*]) => {
-        $crate::composition! { impl Send for $c: $role super::$t, [$($parts)*] }
-    };
     (impl for $c:ty: server $t:ty, [$($parts:tt)*]) => {
         $crate::__native_composition! { @next [[] [$c] [server] [$t]] [[] []] [$($parts)*] }
     };
@@ -32,13 +24,25 @@ macro_rules! composition {
     (impl Send for $c:ty: server $t:ty, [$($parts:tt)*]) => {
         $crate::__native_composition! { @next [[Send] [$c] [server] [$t]] [[] []] [$($parts)*] }
     };
+    (impl Send for $c:ty: client $t:ty, [$($parts:tt)*]) => {
+        $crate::__native_composition! { @next [[Send] [$c] [client] [$t]] [[] []] [$($parts)*] }
+    };
+    (impl for $c:ty: $t:ty => :: $($family:ident)::+) => {
+        $crate::__native_composition! { @bind [[] [$c] [$t] [:: $($family)::+]] }
+    };
+    (impl Send for $c:ty: $t:ty => :: $($family:ident)::+) => {
+        $crate::__native_composition! { @bind [[Send] [$c] [$t] [:: $($family)::+]] }
+    };
     (impl for $c:ty: $t:ty => $($family:ident)::+) => {
         $crate::__native_composition! { @bind [[] [$c] [$t] [$($family)::+]] }
     };
     (impl Send for $c:ty: $t:ty => $($family:ident)::+) => {
         $crate::__native_composition! { @bind [[Send] [$c] [$t] [$($family)::+]] }
     };
-    (impl Send for $c:ty: client $t:ty, [$($parts:tt)*]) => {
-        $crate::__native_composition! { @next [[Send] [$c] [client] [$t]] [[] []] [$($parts)*] }
+    (impl for $c:ty: $role:ident $t:ty, [$($parts:tt)*]) => {
+        $crate::__native_composition! { @next [[] [$c] [$role] [$t]] [[] []] [$($parts)*] }
+    };
+    (impl Send for $c:ty: $role:ident $t:ty, [$($parts:tt)*]) => {
+        $crate::__native_composition! { @next [[Send] [$c] [$role] [$t]] [[] []] [$($parts)*] }
     };
 }

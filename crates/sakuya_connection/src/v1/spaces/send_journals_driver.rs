@@ -93,7 +93,7 @@ where
         >,
     ) -> Self {
         Self {
-            spaces: live_spaces(key.0 == P::initial_key(), initial, handshake, |_| {
+            spaces: live_spaces(key.0 == P::initial_key(), &initial.0, handshake, |_| {
                 Default::default()
             }),
             retried: false,

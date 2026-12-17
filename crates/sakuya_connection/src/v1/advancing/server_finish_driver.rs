@@ -22,7 +22,7 @@ use crate::{
         connection_ids::PeerOf,
         events::{ConnectionEvents, ConnectionState},
         handshake_done::HandshakeDoneSource,
-        keys::{InitialKeyStore as _, OneRttProtection},
+        keys::OneRttProtection,
         new_token::NewTokenSource,
         state_choices::StateSide,
     },

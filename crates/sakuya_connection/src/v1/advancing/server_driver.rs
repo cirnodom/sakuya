@@ -13,13 +13,15 @@ use kasen_handshake::{
     server::{
         engine::{
             FirstClientHello, Negotiated, ReadFirstClientHelloError, ServerHandshakeSteps,
-            ServerHelloWriteOutcome, ServerTransport, TicketWriteOutcome, read_first_client_hello,
+            ServerHelloWriteOutcome, ServerHelloWritten, ServerTransport, TicketWriteOutcome,
+            read_first_client_hello,
         },
         targets::SelectedTarget,
         ticket::TicketState,
     },
 };
 use nitori_call::{LentAccess, call};
+use nitori_crypto::AeadAlgorithm;
 use nitori_driver::{
     call::{CallFamily, Composition, LoanHost, LoanNeeds},
     request::NodeRequest,
@@ -47,7 +49,7 @@ use crate::{
     part::BasePartIndex,
     protocol::{OneRttKeyOf, ProtocolList, VersionOf},
     share::{LogicalPathKeys, PathKey},
-    start::OpenStartOf,
+    start::{OpenStartOf, PartStarts},
     v1::{
         BaseConnectionStart, Choices, EventsOf, Side,
         address_token::ConnectionNewTokenIssuer,
@@ -58,7 +60,7 @@ use crate::{
         error::{ConnectionError, V1ConnectionErrorOf},
         events::{ConnectionEvents, EventInitiator, PacketEvents},
         handshake_done::HandshakeDoneSource,
-        keys::{InitialKeyStore, OneRttProtection, ZeroRttReceiving},
+        keys::{OneRttProtection, ZeroRttReceiving},
         new_token::NewTokenSource,
         parameters::{ResumingParameters, check_initial_source},
         receive::v1_error,
@@ -107,6 +109,46 @@ pub fn check_resumed_early_data(
     let mut resuming = ResumingParameters::new(ticket_parameters, application_protocol);
     resumer.resume_parameters(&mut resuming);
     resuming.accepted()
+}
+
+/// Installs the Handshake and optional 0-RTT receive keys from a written
+/// ServerHello, keeps the selected target on the handle, and queues
+/// [`ConnectionRequest::AddEstablished`](kind::ConnectionRequest::AddEstablished).
+#[doc(hidden)]
+pub fn install_server_hello_and_establish<T, P, Target>(
+    phases: &mut impl HandshakeInputs<T, P>,
+    written: ServerHelloWritten<Target>,
+) -> AeadAlgorithm
+where
+    T: Choices,
+    T::Side: CommonSide<LayerSelection = SelectedTarget<Target>>
+        + StateSide<
+            OwnZeroRttKeys<T::Crypto, InstantOf<T>, VersionOf<P>> = ZeroRttReceiving<
+                T::Crypto,
+                InstantOf<T>,
+                VersionOf<P>,
+            >,
+        >,
+    P: ProtocolList
+        + LogicalPathKeys
+        + ConnectionErrorsOf
+        + PartStarts<T, P>
+        + ParametersOf<TransportParameterSpace>
+        + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    EventsOf<T, P>: 'static,
+{
+    let aead = written.aead;
+    phases.with_handle(|handle| handle.keep_selection(written.selected));
+    install_handshake::<T, P>(phases, aead, &written.secrets);
+    install_zero_rtt_receive::<T, P>(phases, aead, written.zero_rtt);
+    phases.with_requests(|requests| {
+        requests.push(NodeRequest::new(
+            KeyAddress::here(),
+            kind::ConnectionRequest::AddEstablished(crate::kind::CORE_REQUEST_SEAL),
+        ));
+    });
+    aead
 }
 
 type Tls<T> = <<T as V1Choices>::Side as Side>::Tls;
@@ -277,19 +319,9 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
                 .await?
             }
         };
-        let aead = written.aead;
-        let established = host.with(|mut driver| {
-            let phases = driver.needs();
-            phases.with_handle(|handle| handle.keep_selection(written.selected));
-            install_handshake::<T, P>(phases, aead, &written.secrets);
-            install_zero_rtt_receive::<T, P>(phases, aead, written.zero_rtt);
-            phases.with_requests(|requests| {
-                requests.push(NodeRequest::new(
-                    KeyAddress::here(),
-                    kind::ConnectionRequest::AddEstablished(crate::kind::CORE_REQUEST_SEAL),
-                ));
-            });
-            driver.settle(kind::ConnectionPriority::Normal)
+        let (aead, established) = host.with(|mut driver| {
+            let aead = install_server_hello_and_establish::<T, P, _>(driver.needs(), written);
+            (aead, driver.settle(kind::ConnectionPriority::Normal))
         });
         established.await;
 

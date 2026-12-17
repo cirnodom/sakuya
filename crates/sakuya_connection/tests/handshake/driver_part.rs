@@ -62,7 +62,7 @@ fn the_driver_builds_version_1_from_its_part_arguments() {
             assert_eq!(local.configured(), Some(&parameters));
             assert!(matches!(handshake, HandshakeKeys::NotYet));
             assert!(matches!(application, OneRttKeys::NotYet));
-            let AwsLcBackend = backend.0;
+            let &AwsLcBackend = backend.backend();
             assert_eq!(*usage, AeadUsage::with_threshold(threshold));
         })
         .unwrap()

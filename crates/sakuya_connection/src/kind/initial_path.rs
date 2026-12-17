@@ -2,24 +2,27 @@
 //! path and recovery layer, and finding a link path's entry from a loan.
 
 use alloc::boxed::Box;
+#[cfg(any(test, feature = "test-util"))]
 use nitori_driver::{
     call::{ClockOf, Composition, PartsOf},
     component::ArgsOf,
-    driver::{Driver, Edit, HandlerFor, Lend, OperateError, ScopedOperation},
-    need::{EmptyPos, Pos, Requests, View},
-    request::NodeRequest,
-    structure::{KeyAddress, KeyRoute, KindFor, NodeKind},
+    driver::{Driver, Lend, OperateError, ScopedOperation},
+    need::EmptyPos,
+    structure::KindFor,
 };
-use sakuya_link::Link;
+use nitori_driver::{
+    driver::{Edit, HandlerFor},
+    need::{Pos, Requests, View},
+    request::NodeRequest,
+    structure::{KeyAddress, KeyRoute, NodeKind},
+};
 
 use super::{
-    Connection, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPath, LinkPathRequest,
-    LinkPathStart, LogicalPath, PathEntry, RecoveryStart, SendSide, add_link_path,
-    add_logical_path, phases,
+    Connection, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPath, LinkPathStart,
+    LogicalPath, PathEntry, SendSide, add_link_path, add_logical_path, phases,
 };
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
-    role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
     start::{NodeStarts, PartStarts},
 };
@@ -113,32 +116,36 @@ pub struct InitialPathInputs<T, P: PartStarts<T, P>> {
 impl<T: ConnectionChoices, P: LogicalPathKeys + PartStarts<T, P> + 'static>
     InitialLogicalPath<T, P>
 {
-    /// Build this path exactly once.
-    pub fn request(self, key: PathKey<P>) -> <Connection<T, P> as NodeKind>::Request {
-        ConnectionRequest::Start(
-            StartRequest(Box::new(StartAction::Path { key, initial: self })),
-            super::CORE_REQUEST_SEAL,
-        )
+    test_util_pub! {
+        /// Build this path exactly once.
+        pub fn request(self, key: PathKey<P>) -> <Connection<T, P> as NodeKind>::Request {
+            ConnectionRequest::Start(
+                StartRequest(Box::new(StartAction::Path { key, initial: self })),
+                super::CORE_REQUEST_SEAL,
+            )
+        }
     }
 }
 
 impl<T: ConnectionChoices, P: LogicalPathKeys + PartStarts<T, P> + 'static> InitialLink<T, P> {
-    /// Build the first link path using this entry's initial state.
-    pub fn request(
-        self,
-        path: PathKey<P>,
-        link: LinkIdOf<T>,
-        start: LinkPathStart<T::Link, InstantOf<T>>,
-    ) -> <Connection<T, P> as NodeKind>::Request {
-        ConnectionRequest::Start(
-            StartRequest(Box::new(StartAction::Link {
-                path,
-                link,
-                start,
-                initial: self,
-            })),
-            super::CORE_REQUEST_SEAL,
-        )
+    test_util_pub! {
+        /// Build the first link path using this entry's initial state.
+        pub fn request(
+            self,
+            path: PathKey<P>,
+            link: LinkIdOf<T>,
+            start: LinkPathStart<T::Link, InstantOf<T>>,
+        ) -> <Connection<T, P> as NodeKind>::Request {
+            ConnectionRequest::Start(
+                StartRequest(Box::new(StartAction::Link {
+                    path,
+                    link,
+                    start,
+                    initial: self,
+                })),
+                super::CORE_REQUEST_SEAL,
+            )
+        }
     }
 }
 
@@ -177,6 +184,7 @@ where
 ///
 /// If a root-start reaction already ended the connection, the ended driver is
 /// returned as it is.
+#[cfg(any(test, feature = "test-util"))]
 #[doc(hidden)]
 pub fn driver_with_initial_path<Q, T, P, Scope>(
     clock: ClockOf<Q>,
@@ -225,6 +233,7 @@ where
 }
 
 /// Build a connection without a path, dropping the initial path inputs.
+#[cfg(any(test, feature = "test-util"))]
 #[doc(hidden)]
 pub fn driver_with_phases<Q, T, P>(
     clock: ClockOf<Q>,
@@ -243,6 +252,7 @@ where
 }
 
 /// A driver with its phases and the inputs for its first path.
+#[cfg(any(test, feature = "test-util"))]
 #[doc(hidden)]
 pub struct BeforeInitialPath<Q: Composition, T, P: PartStarts<T, P>> {
     /// The driver before the first path is built.
@@ -254,6 +264,7 @@ pub struct BeforeInitialPath<Q: Composition, T, P: PartStarts<T, P>> {
 /// Build a connection with its phases but leave its paths to the caller.
 /// Used by compositions that drive the handshake without a link or add
 /// the initial path in separate steps.
+#[cfg(any(test, feature = "test-util"))]
 #[doc(hidden)]
 pub fn driver_before_initial_path<Q, T, P>(
     clock: ClockOf<Q>,
@@ -301,50 +312,52 @@ pub(crate) fn start_connection<T, P, I: Pos>(
     start_initial_path::<T, P, I>(requests, initial, path, link);
 }
 
-/// Build the first path and recovery before the driver is first polled.
-#[doc(hidden)]
-pub fn start_initial_path<T, P, I: Pos>(
-    ::nitori_driver::nitori_hetero::list_pat![root_requests, link_requests]: View<
-        '_,
-        StartInitialPath<T, P>,
-        I,
-    >,
-    initial: InitialPathInputs<T, P>,
-    path: PathKey<P>,
-    link: T::Link,
-) where
-    T: ConnectionChoices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-{
-    let id = link.id().clone();
-    let root = KeyAddress::<Connection<T, P>, Connection<T, P>>::here();
-    let active = LogicalPath::<T, P>::below(
-        path.clone(),
-        KeyAddress::<LogicalPath<T, P>, LogicalPath<T, P>>::child::<LinkPath<T, P>, _>(id.clone()),
-    );
-    root_requests.push(NodeRequest::new(
-        root.clone(),
-        initial.path.request(path.clone()),
-    ));
-    root_requests.push(NodeRequest::new(
-        root,
-        initial.link.request(
-            path,
-            id,
-            LinkPathStart {
-                link,
-                role: LinkPathRole::Active,
-                peer_switched_local_id: false,
-                amplification_prepayment: 0,
-                validation: None,
-                peer_address_may_change: false,
-            },
-        ),
-    ));
-    link_requests.push(NodeRequest::new(
-        active,
-        LinkPathRequest::AddRecovery(RecoveryStart::default()),
-    ));
+test_util_pub! {
+    /// Build the first path and recovery before the driver is first polled.
+    #[doc(hidden)]
+    pub fn start_initial_path<T, P, I: Pos>(
+        ::nitori_driver::nitori_hetero::list_pat![root_requests, link_requests]: View<
+            '_,
+            StartInitialPath<T, P>,
+            I,
+        >,
+        initial: InitialPathInputs<T, P>,
+        path: PathKey<P>,
+        link: T::Link,
+    ) where
+        T: ConnectionChoices,
+        P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    {
+        let id = <T::Link as sakuya_link::Link>::id(&link).clone();
+        let root = KeyAddress::<Connection<T, P>, Connection<T, P>>::here();
+        let active = LogicalPath::<T, P>::below(
+            path.clone(),
+            KeyAddress::<LogicalPath<T, P>, LogicalPath<T, P>>::child::<LinkPath<T, P>, _>(id.clone()),
+        );
+        root_requests.push(NodeRequest::new(
+            root.clone(),
+            initial.path.request(path.clone()),
+        ));
+        root_requests.push(NodeRequest::new(
+            root,
+            initial.link.request(
+                path,
+                id,
+                LinkPathStart {
+                    link,
+                    role: crate::role::LinkPathRole::Active,
+                    peer_switched_local_id: false,
+                    amplification_prepayment: 0,
+                    validation: None,
+                    peer_address_may_change: false,
+                },
+            ),
+        ));
+        link_requests.push(NodeRequest::new(
+            active,
+            super::LinkPathRequest::AddRecovery(super::RecoveryStart::default()),
+        ));
+    }
 }
 
 /// Selects the entry kept under the link path's link key.

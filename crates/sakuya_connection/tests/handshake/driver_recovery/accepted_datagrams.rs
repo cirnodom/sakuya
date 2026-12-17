@@ -208,7 +208,7 @@ fn sealed_batch(
                         let packet = datagram
                             .start_initial_packet(
                                 journals.start_attempt(link.clone()),
-                                keys.0.send().unwrap(),
+                                keys.keys().send().unwrap(),
                                 None,
                                 scid,
                                 Bytes::new(),

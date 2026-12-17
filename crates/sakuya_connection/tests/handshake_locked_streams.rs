@@ -75,3 +75,91 @@ fn new_server(
 ) -> ConnectionDriver<ServerDriver> {
     <Mine as ConnectionComposition>::connection(TestClock, list![args], SoleLogicalPath, link)
 }
+
+mod m5_composition_hygiene {
+    use super::*;
+    use core::marker::PhantomData;
+
+    struct GenericServerChoices<Tag>(PhantomData<fn() -> Tag>);
+
+    impl<Tag: 'static> ConnectionChoices for GenericServerChoices<Tag> {
+        type Clock = <ServerChoices as ConnectionChoices>::Clock;
+        type Link = <ServerChoices as ConnectionChoices>::Link;
+    }
+
+    impl<Tag: 'static> v1::common_choices::V1Choices for GenericServerChoices<Tag> {
+        type Side = <ServerChoices as v1::common_choices::V1Choices>::Side;
+        type Host = Self;
+    }
+
+    impl<Tag: 'static> v1::state_choices::StateMakerChoices for GenericServerChoices<Tag> {
+        type Crypto = <ServerChoices as v1::state_choices::StateMakerChoices>::Crypto;
+        type ResetTokenRegistry =
+            <ServerChoices as v1::state_choices::StateMakerChoices>::ResetTokenRegistry;
+        type ConnectionIdIssuer =
+            <ServerChoices as v1::state_choices::StateMakerChoices>::ConnectionIdIssuer;
+    }
+
+    impl<Tag: 'static> v1::MakerChoices for GenericServerChoices<Tag> {
+        type SocketLinkConnector = <ServerChoices as v1::MakerChoices>::SocketLinkConnector;
+        type Receiver = <ServerChoices as v1::MakerChoices>::Receiver;
+    }
+
+    impl<Tag: 'static> v1::common_choices::CommonHostChoices<GenericServerChoices<Tag>>
+        for GenericServerChoices<Tag>
+    {
+        type ApplicationError = <ServerChoices as v1::common_choices::CommonHostChoices<
+            ServerChoices,
+        >>::ApplicationError;
+        type SendStrategy<I: sakuya_connection::send_strategy::SendStrategyTypes> =
+            <ServerChoices as v1::common_choices::CommonHostChoices<ServerChoices>>::SendStrategy<
+                I,
+            >;
+        type ImmediateClosePolicy = <ServerChoices as v1::common_choices::CommonHostChoices<
+            ServerChoices,
+        >>::ImmediateClosePolicy;
+        type Events<L> =
+            <ServerChoices as v1::common_choices::CommonHostChoices<ServerChoices>>::Events<L>;
+        type Streams =
+            <ServerChoices as v1::common_choices::CommonHostChoices<ServerChoices>>::Streams;
+    }
+
+    impl<Tag: 'static> v1::state_choices::StateHostChoices<GenericServerChoices<Tag>>
+        for GenericServerChoices<Tag>
+    {
+        type CryptoSendBuffer =
+            <ServerChoices as v1::state_choices::StateHostChoices<ServerChoices>>::CryptoSendBuffer;
+        type NoViablePathPolicy<K: sakuya_connection::layer::LogicalPathKey> =
+            <ServerChoices as v1::state_choices::StateHostChoices<ServerChoices>>::NoViablePathPolicy<
+                K,
+            >;
+        type ConnectionIdFactory = <ServerChoices as v1::state_choices::StateHostChoices<
+            ServerChoices,
+        >>::ConnectionIdFactory;
+        type MigrationPolicy =
+            <ServerChoices as v1::state_choices::StateHostChoices<ServerChoices>>::MigrationPolicy;
+    }
+
+    struct Target;
+    sakuya_connection::composition!(impl for Target: GenericServerChoices<()> => ::sakuya_v1_test_server);
+
+    mod inline_target {
+        use super::*;
+        struct Target;
+        sakuya_connection::composition!(
+            impl for Target: server GenericServerChoices<u8>, [v1::Part]
+        );
+
+        pub(super) fn assert_compiles() {
+            fn check<C: ConnectionComposition>() {}
+            check::<Target>();
+        }
+    }
+
+    #[test]
+    fn composition_handles_target_shadowing_generic_choices_and_leading_colon_path() {
+        fn check<C: ConnectionComposition<Choices = GenericServerChoices<()>>>() {}
+        check::<Target>();
+        inline_target::assert_compiles();
+    }
+}

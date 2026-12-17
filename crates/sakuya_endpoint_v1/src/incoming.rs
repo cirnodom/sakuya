@@ -34,13 +34,11 @@ use kasen_handshake::{clock::Clock as _, server::engine::FirstClientHello};
 use nitori_clock::MonotonicClock as _;
 use nitori_crypto::RandomError;
 use nitori_sync::{SharedState as _, Synchronization as _};
-use sakuya_connection::v1::application_handles::connection::ConnectionHandleRemainsOf;
 use sakuya_connection::v1::input::LogicalPathDatagramReceiver as _;
 use sakuya_connection::{
-    connection_driver::{BasePartRetained, ConnectionDriver},
+    connection_driver::ConnectionDriver,
     dispatch::FrameFieldsErrors,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
-    start::PartStarts,
     v1::{
         CryptoReceiveBufferOf,
         advancing::HandshakeStart,
@@ -345,16 +343,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         clippy::result_large_err,
         reason = "the error gives the incoming connection back by value"
     )]
-    pub fn accept(mut self) -> Result<ConnectionDriver<S::Composition>, AcceptIncomingError<Self>>
-    where
-        ConnectionPartsOf<S::Parts>: ConnectionErrorsOf
-            + PartStarts<S::Choices, ConnectionPartsOf<S::Parts>>
-            + BasePartRetained<
-                S::Choices,
-                ConnectionPartsOf<S::Parts>,
-                Remains = ConnectionHandleRemainsOf<S::Choices, ConnectionPartsOf<S::Parts>>,
-            >,
-    {
+    pub fn accept(mut self) -> Result<ConnectionDriver<S::Composition>, AcceptIncomingError<Self>> {
         if self.domain.is_closed() {
             return Err(AcceptIncomingError::EndpointClosed {
                 half: self,
@@ -488,7 +477,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             first_local_connection_id: first_local.id,
             local_connection_id_issuer: first_local.issuer,
         };
-        Ok(make_connection::<S::Choices, S::Parts, S::Composition>(
+        Ok(make_connection::<S::Parts, S::Composition>(
             domain.clock.clone(),
             config.parts,
             core,

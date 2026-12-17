@@ -310,7 +310,7 @@ fn client_locks_negotiated_initial_keys_after_server_hello_against_forged_v2_ini
                     ]>();
                 (
                     slot.active_version(),
-                    slot.0.receive_keys_for(V1OrV2::V2).is_some(),
+                    slot.keys().receive_keys_for(V1OrV2::V2).is_some(),
                 )
             })
             .unwrap()

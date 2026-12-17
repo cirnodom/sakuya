@@ -666,3 +666,59 @@ fn all_groups_out_of_order_for_both_macros() {
     }
     check_ext::<AllExt>();
 }
+
+#[test]
+fn gat_trailing_commas_and_double_open_angle_bounds_parse() {
+    trait Nested {
+        type Inner;
+    }
+    impl<X> Nested for X {
+        type Inner = X;
+    }
+
+    trait AcceptNested<X> {}
+    impl<A, B> AcceptNested<B> for A {}
+
+    struct TrailingCommaHost;
+    host_choices!(impl for TrailingCommaHost {
+        common {
+            type ApplicationError = TestAppError;
+            type Events<L,> = CustomEvents;
+        }
+        state {
+            type Recovery<V,> = NewRenoRecoveryFactory<V>;
+            type SendJournals<S, P,> = CustomSendJournals<S, P>;
+        }
+    });
+
+    struct DoubleAngleBoundHost;
+    host_choices!(impl for DoubleAngleBoundHost {
+        common {
+            type ApplicationError = TestAppError;
+        }
+        state {
+            type Recovery<
+                V: Clone + Eq + core::fmt::Debug + AcceptNested<<V as Nested>::Inner> + 'static,
+            > = NewRenoRecoveryFactory<V>;
+        }
+    });
+
+    #[expect(dead_code, reason = "compile-time trait projection assertion")]
+    trait AssertTrailingComma<T: StateMakerChoices + ?Sized>:
+        CommonHostChoices<T, Events<()> = CustomEvents>
+        + StateHostChoices<
+            T,
+            Recovery<u32> = NewRenoRecoveryFactory<u32>,
+            SendJournals<(), u32> = CustomSendJournals<(), u32>,
+        >
+    {
+    }
+    impl<T: StateMakerChoices + ?Sized> AssertTrailingComma<T> for TrailingCommaHost {}
+
+    #[expect(dead_code, reason = "compile-time trait projection assertion")]
+    trait AssertDoubleAngle<T: StateMakerChoices + ?Sized>:
+        StateHostChoices<T, Recovery<u32> = NewRenoRecoveryFactory<u32>>
+    {
+    }
+    impl<T: StateMakerChoices + ?Sized> AssertDoubleAngle<T> for DoubleAngleBoundHost {}
+}

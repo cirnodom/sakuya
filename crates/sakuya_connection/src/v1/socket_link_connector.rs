@@ -47,9 +47,16 @@ impl<L: Link> SocketLinkConnector<L> for () {
 pub struct ConnectionSocketLinkConnector<Lc>(Lc);
 
 impl<Lc> ConnectionSocketLinkConnector<Lc> {
-    /// Borrow the connector the maker supplied for this connection.
-    pub fn connector(&self) -> &Lc {
-        &self.0
+    test_util_pub! {
+        /// Borrow the connector the maker supplied for this connection.
+        pub fn connector(&self) -> &Lc {
+            &self.0
+        }
+    }
+
+    /// Mutably borrow the connector the maker supplied for this connection.
+    pub fn connector_mut(&mut self) -> &mut Lc {
+        &mut self.0
     }
 }
 

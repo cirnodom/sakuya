@@ -15,9 +15,7 @@ use nitori_driver_timer::TimerTable;
 use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtection};
 use sakuya_wire_v1::{encryption_level::EncryptionLevel, role::Role};
 
-use super::{
-    HandshakeKeys, InitialKeySlot, InitialKeyStore, OneRttKeys, ZeroRttReceiving, ZeroRttSending,
-};
+use super::{HandshakeKeys, InitialKeySlot, OneRttKeys, ZeroRttReceiving, ZeroRttSending};
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     error::ConnectionErrorsOf,

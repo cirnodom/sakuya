@@ -56,10 +56,14 @@ mod link_path;
 mod path_entry;
 mod phases;
 
+#[cfg(any(test, feature = "test-util"))]
 pub use initial_path::{
-    BeforeInitialPath, InitialLink, InitialLogicalPath, InitialPathInputs, StartInitialPath,
-    StartRequest, driver_before_initial_path, driver_with_initial_path, driver_with_phases,
-    link_entry_at, start_initial_path,
+    BeforeInitialPath, driver_before_initial_path, driver_with_initial_path, driver_with_phases,
+    start_initial_path,
+};
+pub use initial_path::{
+    InitialLink, InitialLogicalPath, InitialPathInputs, StartInitialPath, StartRequest,
+    link_entry_at,
 };
 use link_path::add_link_path;
 pub use link_path::{
@@ -288,10 +292,6 @@ pub struct CoreRequestSeal(pub(crate) ());
 
 pub(crate) const CORE_REQUEST_SEAL: CoreRequestSeal = CoreRequestSeal(());
 
-pub(crate) fn add_established_request<K, Id, Lk, I, S>() -> ConnectionRequest<K, Id, Lk, I, S> {
-    ConnectionRequest::AddEstablished(CORE_REQUEST_SEAL)
-}
-
 /// Structural changes handled by the connection. `K` is the key of a
 /// logical path, `Id` identifies a logical link, `Lk` is the type of the
 /// link and `I` is an instant of the connection's clock. The connection
@@ -302,6 +302,16 @@ pub(crate) fn add_established_request<K, Id, Lk, I, S>() -> ConnectionRequest<K,
 /// change a path entry as the protocol's abandonment does, and a host that
 /// sent them would end or keep a path without its PATH_ABANDON (RFC 10069
 /// §3.4).
+///
+/// Core-only lifecycle variants are sealed by [`CoreRequestSeal`] and cannot
+/// be constructed outside `sakuya_connection`:
+///
+/// ```compile_fail,E0423
+/// use sakuya_connection::kind::{ConnectionRequest, CoreRequestSeal};
+///
+/// let _: ConnectionRequest<(), (), (), ()> =
+///     ConnectionRequest::EndConnection(CoreRequestSeal(()));
+/// ```
 #[derive(Clone, Debug)]
 pub enum ConnectionRequest<K, Id, Lk, I, S = ()> {
     /// Install a peer strategy if its reservation is still live: build the

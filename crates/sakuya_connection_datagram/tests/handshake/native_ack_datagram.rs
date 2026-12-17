@@ -256,10 +256,10 @@ fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
     let crypto = b"initial CRYPTO";
     let packet = driver
         .operate(&root, |view| {
-            let keys = &ViewField::<
+            let keys = ViewField::<
                 InitialKeySlot<InitialKeys<<ServerChoices as StateMakerChoices>::Crypto>>,
             >::into_field(view)
-            .0;
+            .keys();
             initial_with_crypto_and_ack(keys.receive().unwrap(), &link, acknowledged, crypto)
         })
         .unwrap()

@@ -253,7 +253,7 @@ fn has_initial_keys(driver: &mut Server) -> bool {
     driver
         .operate(&KeyAddress::here(), |view| {
             ViewField::<v1::keys::InitialKeySlot<InitialKeys<AwsLcBackend>>>::field(&view)
-                .0
+                .keys()
                 .receive()
                 .is_some()
         })

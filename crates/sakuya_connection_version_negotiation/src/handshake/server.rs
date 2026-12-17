@@ -19,11 +19,7 @@ use kasen_handshake::{
     },
 };
 use nitori_call::LentAccess;
-use nitori_driver::{
-    call::{CallFamily, Composition, LoanHost, LoanNeeds},
-    request::NodeRequest,
-    structure::KeyAddress,
-};
+use nitori_driver::call::{CallFamily, Composition, LoanHost, LoanNeeds};
 use nitori_hetero::list::NonEmpty;
 use sakuya_connection::{
     clock::InstantOf,
@@ -40,10 +36,9 @@ use sakuya_connection::{
         BaseConnectionStart, Choices, EventsOf, Side,
         address_token::ConnectionNewTokenIssuer,
         advancing::{
-            HandshakeCallView, HandshakeInputs, InitialKeyFields, ParameterInputs,
-            ResumptionInputs, accept_peer_parameters, check_client_initial_source,
-            check_resumed_early_data, encode_transport_parameters,
-            keys_driver::{install_handshake, install_zero_rtt_receive},
+            HandshakeCallView, HandshakeInputs, ParameterInputs, ResumptionInputs,
+            accept_peer_parameters, check_client_initial_source, check_resumed_early_data,
+            encode_transport_parameters, install_server_hello_and_establish,
             one_rtt_driver::install_one_rtt_send,
             parameters::{
                 InitialSourceConnectionIdIndex, MaxAckDelayIndex, MaxUdpPayloadSizeIndex,
@@ -59,7 +54,7 @@ use sakuya_connection::{
         error::V1ConnectionErrorOf,
         events::{ConnectionEvents, EventInitiator, PacketEvents},
         handshake_done::HandshakeDoneSource,
-        keys::{InitialKeyStore, OneRttProtection, ZeroRttReceiving},
+        keys::{OneRttProtection, ZeroRttReceiving},
         new_token::NewTokenSource,
         state_choices::StateSide,
     },
@@ -153,16 +148,11 @@ where
             } = VS::negotiate_server(server_args, original, peer_vi.as_ref())
                 .map_err(vn_error::<P, VS>)?;
             let send_keys_changed = phases
-                .with_initial_keys_mut(
-                    |InitialKeyFields {
-                         backend,
-                         keys,
-                         initial_dcid,
-                     }| {
-                        keys.0
-                            .on_server_negotiated(&backend.0, initial_dcid, negotiated)
-                    },
-                )
+                .with_initial_keys_mut(|mut fields| {
+                    fields.with_store_and_backend(|keys, backend, initial_dcid| {
+                        keys.on_server_negotiated(backend, initial_dcid, negotiated)
+                    })
+                })
                 .expect("transport parameters are exchanged before handshake confirmation");
             if send_keys_changed {
                 phases.notify_send_keys();
@@ -302,19 +292,9 @@ pub async fn vn_server_handshake<W, T, P, VS, Ti, Iu, Ia, Ja, Iv>(
                 .await?
             }
         };
-        let aead = written.aead;
-        let established = host.with(|mut driver| {
-            let phases = driver.needs();
-            phases.with_handle(|handle| handle.keep_selection(written.selected));
-            install_handshake::<T, P>(phases, aead, &written.secrets);
-            install_zero_rtt_receive::<T, P>(phases, aead, written.zero_rtt);
-            phases.with_requests(|requests| {
-                requests.push(NodeRequest::new(
-                    KeyAddress::here(),
-                    sakuya_connection::v1::advancing::add_established_request::<T, P>(),
-                ));
-            });
-            driver.settle(kind::ConnectionPriority::Normal)
+        let (aead, established) = host.with(|mut driver| {
+            let aead = install_server_hello_and_establish::<T, P, _>(driver.needs(), written);
+            (aead, driver.settle(kind::ConnectionPriority::Normal))
         });
         established.await;
 

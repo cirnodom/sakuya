@@ -72,6 +72,32 @@ where
     pub initial_dcid: &'a ConnectionId,
 }
 
+impl<'a, T: Choices, P: ProtocolList + 'static> InitialKeyFields<'a, T, P>
+where
+    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+{
+    /// Borrows the underlying Initial key store.
+    #[doc(hidden)]
+    pub fn keys(&self) -> &InitialKeysOf<T::Crypto, P> {
+        &self.keys.0
+    }
+
+    /// Mutably borrows the underlying Initial key store.
+    #[doc(hidden)]
+    pub fn keys_mut(&mut self) -> &mut InitialKeysOf<T::Crypto, P> {
+        &mut self.keys.0
+    }
+
+    /// Runs `f` with the Initial key store, crypto backend, and initial DCID.
+    #[doc(hidden)]
+    pub fn with_store_and_backend<R>(
+        &mut self,
+        f: impl FnOnce(&mut InitialKeysOf<T::Crypto, P>, &T::Crypto, &ConnectionId) -> R,
+    ) -> R {
+        f(&mut self.keys.0, &self.backend.0, self.initial_dcid)
+    }
+}
+
 /// Handshake keys and the fields used to install and report them.
 pub struct HandshakeKeyFields<'a, T: Choices, P: ProtocolList + 'static>
 where

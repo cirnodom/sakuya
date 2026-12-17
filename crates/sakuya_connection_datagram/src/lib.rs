@@ -194,6 +194,10 @@ pub const RECOMMENDED_MAX_DATAGRAM_FRAME_SIZE: u16 = 65535;
 #[derive(Debug, nitori_driver::id::Numbered)]
 pub struct Part;
 
+impl nitori_driver::driver::ExternalAuthority for Part {
+    type Authority = DatagramAuth;
+}
+
 /// What `sakuya_connection::composition!` writes for the extension.
 #[doc(hidden)]
 pub use crate::__datagram_part_entry as Part;

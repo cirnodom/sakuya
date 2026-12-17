@@ -120,8 +120,11 @@ pub mod test_kept {
     where
         C::Driver:
             Lend<RootOf<C::Driver>, List![Ref<Self>]> + Lend<RootOf<C::Driver>, List![Mut<Self>]>,
-        Self:
-            sakuya_connection::v1::application_handles::entry::KeptOutside<C::Choices, C::Protocol>,
+        Self: sakuya_connection::v1::application_handles::entry::KeptOutside<
+                C::Choices,
+                C::Protocol,
+                Authority = TestAuth,
+            >,
     {
         type Layer = u32;
 
@@ -281,6 +284,10 @@ pub mod test_kept {
 
     #[derive(Default)]
     pub struct NumberedAdmissions;
+
+    impl ExternalAuthority for NumberedAdmissions {
+        type Authority = TestAuth;
+    }
 
     impl PathAdmission<List![u32]> for NumberedAdmissions {
         fn admit(&mut self, _: &List![u32]) -> bool {
@@ -793,31 +800,4 @@ fn lend_connection_and_layer_distinguish_live_readonly_and_mut_ended_and_authori
     assert_eq!(LOAN_AUTHORIZE_CALLS.with(Cell::get), 4);
 }
 
-#[test]
-fn atomic_path_capabilities_return_path_missing_without_panicking() {
-    let (server, _outer, _initial_link) = connected_kept_server();
-    let handle = KeptHandle::new(Rc::clone(&server));
-
-    let missing_path = list![99];
-    let add_missing = handle
-        .lend_connection::<nitori_driver::need::Cap<AddLinkPathCap<ServerChoices, KeptParts>>, (), _>(
-            |loan| match loan {
-                ConnectionLoan::Live(guard) => {
-                    guard.add(missing_path, TestLink(link()), None)
-                }
-                ConnectionLoan::Ended(_) => panic!("connection must be live"),
-            },
-        );
-    assert_eq!(add_missing, Err(AddLinkPathError::PathMissing));
-
-    let abandon_missing = handle
-        .lend_connection::<nitori_driver::need::Cap<AbandonPathCap<ServerChoices, KeptParts>>, (), _>(
-            |loan| match loan {
-                ConnectionLoan::Live(guard) => {
-                    guard.abandon(missing_path, TransportErrorCode::NO_ERROR)
-                }
-                ConnectionLoan::Ended(_) => panic!("connection must be live"),
-            },
-        );
-    assert_eq!(abandon_missing, Err(AbandonPathError::PathMissing));
-}
+mod paths;

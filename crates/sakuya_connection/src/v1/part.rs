@@ -5,6 +5,10 @@
 #[derive(Debug, nitori_driver::id::Numbered)]
 pub struct Part;
 
+impl nitori_driver::driver::ExternalAuthority for Part {
+    type Authority = crate::SakuyaAuth;
+}
+
 /// What `composition!` writes for version 1.
 #[doc(hidden)]
 pub use crate::__v1_part_entry as Part;

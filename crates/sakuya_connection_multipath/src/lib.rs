@@ -137,6 +137,10 @@ pub(crate) const MULTIPATH_AUTH: MultipathAuth = MultipathAuth(());
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, nitori_driver::id::Numbered)]
 pub struct Part;
 
+impl nitori_driver::driver::ExternalAuthority for Part {
+    type Authority = MultipathAuth;
+}
+
 #[doc(hidden)]
 pub use crate::__multipath_part_entry as Part;
 

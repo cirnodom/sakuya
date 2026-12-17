@@ -110,7 +110,8 @@ impl<Ti> NewTokenSource<Ti> {
     }
 
     /// The issuer the tokens are taken from.
-    pub fn issuer(&self) -> &Ti {
+    #[cfg(test)]
+    pub(crate) fn issuer(&self) -> &Ti {
         &self.issuer
     }
 

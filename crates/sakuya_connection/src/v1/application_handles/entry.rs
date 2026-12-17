@@ -119,7 +119,7 @@ pub struct LayerEnded<CloseCause, Left> {
 // Only an entry can supply the driver to a record lookup. Parts declare
 // which records they keep and how to find one layer in them.
 mod sealed {
-    use super::{ConnectionComposition, ConnectionDriver};
+    use super::{ConnectionComposition, ConnectionDriver, KeptOutside};
 
     /// Only an entry can make this borrow, after checking the node.
     pub struct Records<'a, C: ConnectionComposition>(pub(super) &'a mut ConnectionDriver<C>);
@@ -142,10 +142,13 @@ mod sealed {
     }
 
     /// Locate a part's layer records mutably at the root of the running tree.
-    pub trait AtConnectionMut<C: ConnectionComposition> {
+    pub trait AtConnectionMut<C: ConnectionComposition>:
+        KeptOutside<C::Choices, C::Protocol>
+    {
         /// Lend an exclusive reference to the record selected by its type.
         fn lend_at_connection_mut<R>(
             records: Records<'_, C>,
+            kept_proof: Self::Authority,
             op: impl FnOnce(&mut Self) -> R,
         ) -> Option<R>;
     }
@@ -299,6 +302,7 @@ impl<C: ConnectionComposition> sealed::AtConnectionRef<C> for () {
 impl<C: ConnectionComposition> sealed::AtConnectionMut<C> for () {
     fn lend_at_connection_mut<R>(
         _: sealed::Records<'_, C>,
+        (): (),
         op: impl FnOnce(&mut ()) -> R,
     ) -> Option<R> {
         Some(op(&mut ()))
@@ -326,14 +330,21 @@ impl<C, K> sealed::AtConnectionMut<C> for K
 where
     C: ConnectionComposition,
     C::Driver: Lend<RootOf<C::Driver>, List![Mut<K>]>,
-    K: RemainsOfPart + 'static,
+    K: RemainsOfPart
+        + KeptOutside<C::Choices, C::Protocol, Authority = <K as ExternalAuthority>::Authority>
+        + 'static,
 {
     fn lend_at_connection_mut<R>(
         sealed::Records(driver): sealed::Records<'_, C>,
+        kept_proof: <K as ExternalAuthority>::Authority,
         op: impl FnOnce(&mut Self) -> R,
     ) -> Option<R> {
         driver
-            .lend::<_, List![Mut<K>], _>(&KeyAddress::here(), |list_pat![kept]| op(kept))
+            .lend_authorized::<_, List![Mut<K>], _>(
+                &KeyAddress::here(),
+                list![kept_proof],
+                |list_pat![kept]| op(kept),
+            )
             .ok()
             .flatten()
     }
@@ -547,6 +558,39 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
     /// shared reference to what the part kept of it in `K` (`()` for
     /// nothing), read at the connection node, or outside the tree once that
     /// ended.
+    ///
+    /// Mutating components at the established layer without an authority proof
+    /// is rejected:
+    ///
+    /// ```compile_fail,E0277
+    /// use nitori_driver::{driver::Lend, need::Mut};
+    /// use sakuya_connection::{
+    ///     connection_driver::ConnectionComposition,
+    ///     kind,
+    ///     shared::SharedConnection,
+    ///     v1::{
+    ///         application_handles::{
+    ///             connection::ConnectionAccess,
+    ///             established_layer::SharedEstablishedLayer,
+    ///         },
+    ///         send_planning::SendStrategyCore,
+    ///     },
+    /// };
+    ///
+    /// fn mutate<S>(layer: &SharedEstablishedLayer<S>)
+    /// where
+    ///     S: SharedConnection<Composition: ConnectionAccess>,
+    ///     <S::Composition as ConnectionComposition>::Driver: Lend<
+    ///         kind::Established<
+    ///             <S::Composition as ConnectionComposition>::Choices,
+    ///             <S::Composition as ConnectionComposition>::Protocol,
+    ///         >,
+    ///         Mut<SendStrategyCore<()>>,
+    ///     >,
+    /// {
+    ///     layer.lend_layer::<Mut<SendStrategyCore<()>>, (), _>(|_| ());
+    /// }
+    /// ```
     pub fn lend_layer<N, K, R>(
         &self,
         op: impl for<'a> FnOnce(LayerLoan<'a, S::Composition, N, &'a K::Layer>) -> R,
@@ -644,7 +688,6 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
             >,
         K: LayerRemains<S::Composition>,
     {
-        let _ = kept_proof;
         N::authorize(proof);
         let id = self.id;
         self.connection.with(|driver| {
@@ -679,7 +722,7 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
                 Ok(None) | Err(_) => None,
             };
             if let Some(end) = end {
-                let lent = K::lend_at_connection_mut(sealed::Records(driver), |kept| {
+                let lent = K::lend_at_connection_mut(sealed::Records(driver), kept_proof, |kept| {
                     op.take().map(|op| {
                         op(LayerLoan::Ended(LayerEnded {
                             end,

@@ -2,17 +2,15 @@
 //! connection ID, making the issuer of the later ones and making the
 //! connection.
 
-use sakuya_connection::v1::application_handles::connection::ConnectionHandleRemainsOf;
 use sakuya_connection::{
-    connection_driver::{BasePartRetained, ConnectionComposition, ConnectionDriver},
+    clock::ConnectionChoices,
+    connection_driver::{ConnectionComposition, ConnectionDriver},
     connection_id::local::ConnectionIdGenerationError,
-    error::ConnectionErrorsOf,
     protocol::{ProtocolList, VersionOf},
     share::InitialLogicalPathKey,
-    start::PartStarts,
     v1::{
-        self,
         connection_ids::{FirstLocalConnectionId, LocalConnectionIdIssuer},
+        state_choices::StateMakerChoices,
     },
 };
 use sakuya_datagram_routing_v1::route::{
@@ -159,36 +157,28 @@ pub(crate) fn register_first_local<E: EndpointChoices>(
     })
 }
 
-/// The connection of the choices `T` and the list of parts the endpoint's
+/// The connection of the composition `C` and the list of parts the endpoint's
 /// list of parts `EL` stands for, made from the configurations of its parts
 /// and the facts `core`, with its first link path over `link`: what the
 /// host wraps and drives, and takes the application's handles from.
-pub(crate) fn make_connection<T, EL, C>(
-    clock: T::Clock,
-    configs: <EL as PartConfigs<T, ConnectionPartsOf<EL>>>::Configs,
-    core: CoreFacts<T, VersionOf<ConnectionPartsOf<EL>>>,
-    link: T::Link,
+pub(crate) fn make_connection<EL, C>(
+    clock: <C::Choices as ConnectionChoices>::Clock,
+    configs: <EL as PartConfigs<C::Choices, C::Protocol>>::Configs,
+    core: CoreFacts<C::Choices, VersionOf<C::Protocol>>,
+    link: <C::Choices as ConnectionChoices>::Link,
 ) -> ConnectionDriver<C>
 where
-    T: v1::Choices,
-    EL: EndpointPartList<T>,
-    ConnectionPartsOf<EL>: ProtocolList
-        + ConnectionErrorsOf
-        + PartStarts<T, ConnectionPartsOf<EL>>
-        + BasePartRetained<
-            T,
-            ConnectionPartsOf<EL>,
-            Remains = ConnectionHandleRemainsOf<T, ConnectionPartsOf<EL>>,
-        >,
-    VersionOf<ConnectionPartsOf<EL>>: VersionProtection<T::Crypto>,
-    C: ConnectionComposition<Choices = T, Protocol = ConnectionPartsOf<EL>>,
+    C: ConnectionComposition<Protocol = ConnectionPartsOf<EL>>,
+    EL: EndpointPartList<C::Choices>,
+    C::Protocol: ProtocolList,
+    VersionOf<C::Protocol>: VersionProtection<<C::Choices as StateMakerChoices>::Crypto>,
 {
     let mut facts = ConnectionFacts::new(core);
     let args = EL::connection_args(configs, &mut facts);
     C::connection(
         clock,
         args,
-        <ConnectionPartsOf<EL> as InitialLogicalPathKey>::initial_key(),
+        <C::Protocol as InitialLogicalPathKey>::initial_key(),
         link,
     )
 }

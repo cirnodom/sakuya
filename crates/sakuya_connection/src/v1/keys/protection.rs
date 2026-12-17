@@ -5,10 +5,9 @@
 //! exclusively for [`SoleLogicalPath`], preventing single-space 1-RTT keys
 //! from being paired with multipath path keys at compile time.
 
-use core::{
-    fmt,
-    ops::{Deref, DerefMut},
-};
+use core::fmt;
+#[cfg(feature = "test-util")]
+use core::ops::{Deref, DerefMut};
 
 use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::AeadAlgorithm;
@@ -87,6 +86,7 @@ pub struct SingleSpaceOneRtt<B: CryptoBackend, V: VersionProtection<B> = V1>(V::
 
 impl<B: CryptoBackend, V: VersionProtection<B>> SingleSpaceOneRtt<B, V> {
     /// The underlying single-space packet key.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn packet_key(&self) -> &V::PacketKey {
         &self.0
     }
@@ -245,8 +245,23 @@ impl<B: CryptoBackend> InitialKeyStore<B, V1> for InitialKeys<B, V1> {
 /// Connection-level driver component cell holding a protocol's
 /// [`InitialKeyStore`] implementation.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InitialKeySlot<K>(pub K);
+pub struct InitialKeySlot<K>(pub(crate) K);
 
+impl<K> InitialKeySlot<K> {
+    /// Borrows the inner Initial key store.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn keys(&self) -> &K {
+        &self.0
+    }
+
+    /// Mutably borrows the inner Initial key store.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn keys_mut(&mut self) -> &mut K {
+        &mut self.0
+    }
+}
+
+#[cfg(feature = "test-util")]
 impl<K> Deref for InitialKeySlot<K> {
     type Target = K;
 
@@ -255,56 +270,106 @@ impl<K> Deref for InitialKeySlot<K> {
     }
 }
 
+#[cfg(feature = "test-util")]
 impl<K> DerefMut for InitialKeySlot<K> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
     }
 }
 
-impl<B: CryptoBackend, V: VersionProtection<B>, K: InitialKeyStore<B, V>> InitialKeyStore<B, V>
-    for InitialKeySlot<K>
-{
-    fn original_version(&self) -> V {
+impl<K> InitialKeySlot<K> {
+    /// The QUIC version of the client's first Initial packet.
+    pub fn original_version<B, V>(&self) -> V
+    where
+        B: CryptoBackend,
+        V: VersionProtection<B>,
+        K: InitialKeyStore<B, V>,
+    {
         self.0.original_version()
     }
 
-    fn current_send_version(&self) -> Option<V> {
-        self.0.current_send_version()
-    }
-
-    fn active_version(&self) -> V {
+    /// The QUIC version active for Handshake and 1-RTT key derivation.
+    pub fn active_version<B, V>(&self) -> V
+    where
+        B: CryptoBackend,
+        V: VersionProtection<B>,
+        K: InitialKeyStore<B, V>,
+    {
         self.0.active_version()
     }
 
-    fn send_keys(&self) -> Option<&DirectionKeys<B, V>> {
-        self.0.send_keys()
+    /// The QUIC version whose Initial keys are currently used to send packets.
+    pub fn current_send_version<B, V>(&self) -> Option<V>
+    where
+        B: CryptoBackend,
+        V: VersionProtection<B>,
+        K: InitialKeyStore<B, V>,
+    {
+        self.0.current_send_version()
     }
 
-    fn receive_keys_for(&self, version: V) -> Option<&DirectionKeys<B, V>> {
-        self.0.receive_keys_for(version)
-    }
-
-    fn has_receive_keys(&self) -> bool {
+    /// Whether any Initial receive keys are currently held.
+    pub fn has_receive_keys<B, V>(&self) -> bool
+    where
+        B: CryptoBackend,
+        V: VersionProtection<B>,
+        K: InitialKeyStore<B, V>,
+    {
         self.0.has_receive_keys()
     }
 
-    fn on_retry(&mut self, backend: &B, new_dcid: &ConnectionId, role: Role) {
-        self.0.on_retry(backend, new_dcid, role);
-    }
-
-    fn on_server_initial_opened(&mut self, version: V) -> bool {
-        self.0.on_server_initial_opened(version)
-    }
-
-    fn accepts_version_negotiation(&self) -> bool {
+    /// Whether a client accepts Version Negotiation packets in its current state.
+    pub fn accepts_version_negotiation<B, V>(&self) -> bool
+    where
+        B: CryptoBackend,
+        V: VersionProtection<B>,
+        K: InitialKeyStore<B, V>,
+    {
         self.0.accepts_version_negotiation()
     }
 
-    fn keep_receive_only(&mut self) -> Option<Happened<KeysDiscarded<Initial>>> {
+    pub(crate) fn send_keys<B, V>(&self) -> Option<&DirectionKeys<B, V>>
+    where
+        B: CryptoBackend,
+        V: VersionProtection<B>,
+        K: InitialKeyStore<B, V>,
+    {
+        self.0.send_keys()
+    }
+
+    pub(crate) fn on_retry<B, V>(&mut self, backend: &B, new_dcid: &ConnectionId, role: Role)
+    where
+        B: CryptoBackend,
+        V: VersionProtection<B>,
+        K: InitialKeyStore<B, V>,
+    {
+        self.0.on_retry(backend, new_dcid, role);
+    }
+
+    pub(crate) fn on_server_initial_opened<B, V>(&mut self, version: V) -> bool
+    where
+        B: CryptoBackend,
+        V: VersionProtection<B>,
+        K: InitialKeyStore<B, V>,
+    {
+        self.0.on_server_initial_opened(version)
+    }
+
+    pub(crate) fn keep_receive_only<B, V>(&mut self) -> Option<Happened<KeysDiscarded<Initial>>>
+    where
+        B: CryptoBackend,
+        V: VersionProtection<B>,
+        K: InitialKeyStore<B, V>,
+    {
         self.0.keep_receive_only()
     }
 
-    fn discard(&mut self) -> Option<Happened<KeysDiscarded<Initial>>> {
+    pub(crate) fn discard<B, V>(&mut self) -> Option<Happened<KeysDiscarded<Initial>>>
+    where
+        B: CryptoBackend,
+        V: VersionProtection<B>,
+        K: InitialKeyStore<B, V>,
+    {
         self.0.discard()
     }
 }

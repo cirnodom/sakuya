@@ -33,7 +33,7 @@ use crate::{
         common_choices::CommonSide,
         datagram_batch::DatagramWriter,
         events::SealObserver,
-        keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore, OneRttKeysOf, OneRttProtection},
+        keys::{HandshakeKeys, InitialKeySlot, OneRttKeysOf, OneRttProtection},
         packet_writer::{FILL_TOKEN, PacketWriter},
         send::SendTypes,
         spaces::{SendJournalsOf, driver::PacketNumbers, send_journals_driver::PathSendJournalsOf},

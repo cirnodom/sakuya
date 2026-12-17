@@ -944,7 +944,7 @@ fn given_up_cancelled_and_pruned_datagrams_emit_no_packet_sent_events() {
             .driver
             .operate(&KeyAddress::<Root, Root>::here(), |mut view| {
                 let _ = ViewField::<v1::keys::InitialKeySlot<v1::keys::InitialKeys<AwsLcBackend>>>::field_mut(&mut view)
-                    .0
+                    .keys_mut()
                     .discard();
             })
             .unwrap()

@@ -4,50 +4,47 @@
 //! via [`Cap`](nitori_driver::need::Cap) in [`lend_connection`](super::entry) /
 //! [`lend_layer`](super::entry) instead of mutating core components directly.
 
+mod paths;
+
+pub use paths::{
+    AbandonPath, AbandonPathCap, AbandonPathCapNeeds, AbandonPathError, AbandonPathPosition,
+    AddLinkPath, AddLinkPathCap, AddLinkPathCapNeeds, AddLinkPathError, AddLinkPathPosition,
+    PingPath, PingPathCap, WakeNormal, WakeNormalCap,
+};
+
 use core::{marker::PhantomData, task::Waker};
 
 use nitori_driver::{
     capability::Capability,
     driver::{AuthorizedCapability, AuthorizedNeed, ExternalAuthority},
-    need::{
-        At, BranchSource, ComponentWaker, Fire, Firing, Keyed, Members, Mut, Pos, Ref, Requests,
-        SequentialNeeds, Under, View, WakeBox, Wakes,
-    },
+    need::{At, BranchSource, Fire, Firing, Mut, Pos, Requests, View, WakeBox},
     nitori_hetero::{List, list, list_pat},
     request::NodeRequest,
-    structure::KeyAddress,
 };
-use sakuya_link::Link;
-use sakuya_wire_v1::transport_error::TransportErrorCode;
-use snafu::Snafu;
 
 use super::connection::{CloseRequestNeeds, ConnectionHandleStateOf, driver::note_close_reason};
 use crate::{
     SAKUYA_AUTH,
-    clock::{InstantOf, LinkIdOf},
     component_event::Happened,
+    connection_driver::{FindPartRetained, PartKeeps},
     error::ConnectionErrorsOf,
     kind,
-    role::LinkPathRole,
     send_strategy::{
         IntentTicketChanges, MinimumLengths, PlacedPublisher, PublishOutcome, PublishTo,
-        SendIntent, SendIntentPublisher, datagram_room::WatchDatagramRoom,
+        SendIntent, SendIntentPublisher, SendStrategyTypes, datagram_room::WatchDatagramRoom,
     },
-    share::{LogicalPathKeys, PathKey},
+    share::LogicalPathKeys,
     start::PartStarts,
     v1::{
         ApplicationErrorOf, Choices, CloseCauseOf,
-        advancing::cancel_driver::HandshakeCancellation,
         close::CloseReasonRecord,
         close_request::{ApplicationCloseRequest, DatagramAcceptance, application_reason},
         component_events::SendIntentsChanged,
-        connection_ids::PathDestinationConnectionIdsOf,
         send::SendTypes,
         send_planning::{
             HostSendStrategyTypes, PublisherOf, SendStrategyCore, SendStrategyOf,
             SendStrategyPublisher,
         },
-        spaces::driver::PacketNumbers,
     },
 };
 
@@ -121,25 +118,88 @@ where
 pub struct SendIntentPublisherCap<T, P>(PhantomData<fn() -> (T, P)>);
 
 /// Guard lent by [`SendIntentPublisherCap`] that issues intent-scoped
-/// publishers and takes the [`SendIntentsChanged`] token.
+/// publishers.
 pub struct SendIntentPublisherGuard<'a, R> {
     publisher: &'a mut SendStrategyPublisher<R>,
 }
 
 impl<R: SendIntentPublisher> SendIntentPublisherGuard<'_, R> {
-    /// Returns a publisher restricted to intent type `J`, requiring `J`'s
-    /// [`ExternalAuthority`] proof so callers cannot forge another part's
-    /// intents.
-    pub fn scoped<J: ExternalAuthority>(
+    /// Returns a publisher restricted to intent type `J`, destination `D`, and
+    /// slot `Idx`, requiring `J`'s [`ExternalAuthority`] proof and `R:
+    /// PublishTo<J, D, Idx>` so callers cannot forge another part's intents or
+    /// operate on intents absent from this connection.
+    ///
+    /// Forged intent types not present in the connection's `SendIntents` are
+    /// rejected:
+    ///
+    /// ```compile_fail,E0277
+    /// use nitori_driver::driver::ExternalAuthority;
+    /// use sakuya_connection::{
+    ///     send_strategy::{
+    ///         AnyActiveLinkPath, MinimumLengths, SendIntent, SendStrategyTypes,
+    ///         ranked::RankedSendPublisher,
+    ///     },
+    ///     v1::application_handles::atomic_caps::SendIntentPublisherGuard,
+    /// };
+    /// use sakuya_wire::parts::{In, Sum0};
+    /// use sakuya_wire_v1::frame::write::InFlightClass;
+    ///
+    /// struct DummyIntent;
+    /// #[derive(Clone, Copy)]
+    /// struct DummyAuth;
+    ///
+    /// impl ExternalAuthority for DummyIntent {
+    ///     type Authority = DummyAuth;
+    /// }
+    ///
+    /// impl SendIntent for DummyIntent {
+    ///     type SourceKey = ();
+    ///     type Class = InFlightClass;
+    ///     fn source_key(&self) {}
+    ///     fn min_lengths(&self) -> MinimumLengths {
+    ///         MinimumLengths { with_length: 1, as_last: 1 }
+    ///     }
+    /// }
+    ///
+    /// fn forge<I: SendStrategyTypes<SendIntents = Sum0>>(
+    ///     guard: &mut SendIntentPublisherGuard<'_, RankedSendPublisher<I>>,
+    /// ) {
+    ///     let _ = guard.scoped::<DummyIntent, AnyActiveLinkPath, In<0>>(DummyAuth);
+    /// }
+    /// ```
+    pub fn scoped<J, D, Idx>(
         &mut self,
         _proof: J::Authority,
-    ) -> ScopedSendIntentPublisher<'_, R, J> {
+    ) -> ScopedSendIntentPublisher<'_, R, J, D, Idx>
+    where
+        J: SendIntent + ExternalAuthority,
+        R: PublishTo<J, D, Idx>,
+    {
         ScopedSendIntentPublisher {
-            publisher: self.publisher.publisher_mut(),
-            _intent: PhantomData,
+            publisher: self.publisher,
+            _scope: PhantomData,
         }
     }
+}
 
+type IntentScope<J, D, Idx> = PhantomData<fn() -> (J, D, Idx)>;
+
+/// Restricted wrapper around a strategy publisher `R` that only forwards
+/// publishing, change consumption, and ticket operations for `(J, D, Idx)`.
+pub struct ScopedSendIntentPublisher<'a, R, J, D, Idx> {
+    publisher: &'a mut SendStrategyPublisher<R>,
+    _scope: IntentScope<J, D, Idx>,
+}
+
+impl<R, J, D, Idx> ScopedSendIntentPublisher<'_, R, J, D, Idx> {
+    /// Returns a placed [`IntentPublisher`](crate::send_strategy::IntentPublisher)
+    /// for intent type `J` at sum index `Idx`.
+    pub fn placed(&mut self) -> PlacedPublisher<'_, Self, J, Idx> {
+        PlacedPublisher::new(self)
+    }
+}
+
+impl<R: SendIntentPublisher, J, D, Idx> ScopedSendIntentPublisher<'_, R, J, D, Idx> {
     /// Returns whether published, resized, or withdrawn intents may change a
     /// waiting link path's plan, yielding the token to pass to
     /// [`NotifySendIntents::notify`].
@@ -149,59 +209,56 @@ impl<R: SendIntentPublisher> SendIntentPublisherGuard<'_, R> {
     }
 }
 
-/// Restricted wrapper around a strategy publisher `R` that only forwards
-/// publishing and ticket operations for the single intent type `J`.
-pub struct ScopedSendIntentPublisher<'a, R, J> {
-    publisher: &'a mut R,
-    _intent: PhantomData<fn() -> J>,
-}
-
-impl<R, J> ScopedSendIntentPublisher<'_, R, J> {
-    /// Returns a placed [`IntentPublisher`](crate::send_strategy::IntentPublisher)
-    /// for intent type `J` at sum index `Idx`.
-    pub fn placed<Idx>(&mut self) -> PlacedPublisher<'_, Self, J, Idx> {
-        PlacedPublisher::new(self)
-    }
-}
-
-impl<R, J: SendIntent, D> PublishOutcome<J, D> for ScopedSendIntentPublisher<'_, R, J>
+impl<R, J: SendIntent, D, Idx> PublishOutcome<J, D> for ScopedSendIntentPublisher<'_, R, J, D, Idx>
 where
     R: PublishOutcome<J, D>,
 {
     type Outcome = <R as PublishOutcome<J, D>>::Outcome;
 }
 
-impl<R, J: SendIntent, D, Idx> PublishTo<J, D, Idx> for ScopedSendIntentPublisher<'_, R, J>
+impl<R, J: SendIntent, D, Idx> PublishTo<J, D, Idx> for ScopedSendIntentPublisher<'_, R, J, D, Idx>
 where
-    R: PublishTo<J, D, Idx>,
+    R: SendIntentPublisher + PublishTo<J, D, Idx>,
 {
     fn publish_to(&mut self, intent: J, destination: D) -> Self::Outcome {
-        self.publisher.publish_to(intent, destination)
+        self.publisher
+            .publisher_mut()
+            .publish_to(intent, destination)
     }
 }
 
-impl<R, J, K> IntentTicketChanges<K> for ScopedSendIntentPublisher<'_, R, J>
+impl<R, J, D, Idx> IntentTicketChanges<<R as PublishOutcome<J, D>>::Outcome>
+    for ScopedSendIntentPublisher<'_, R, J, D, Idx>
 where
-    R: IntentTicketChanges<K>,
+    J: SendIntent,
+    R: SendIntentPublisher
+        + PublishOutcome<J, D>
+        + IntentTicketChanges<<R as PublishOutcome<J, D>>::Outcome>,
 {
-    fn resize(&mut self, ticket: &mut K, min: MinimumLengths) {
-        self.publisher.resize(ticket, min);
+    fn resize(&mut self, ticket: &mut <R as PublishOutcome<J, D>>::Outcome, min: MinimumLengths) {
+        self.publisher.publisher_mut().resize(ticket, min);
     }
 
-    fn set_ready_len(&mut self, ticket: &mut K, ready_len: usize) {
-        self.publisher.set_ready_len(ticket, ready_len);
+    fn set_ready_len(
+        &mut self,
+        ticket: &mut <R as PublishOutcome<J, D>>::Outcome,
+        ready_len: usize,
+    ) {
+        self.publisher
+            .publisher_mut()
+            .set_ready_len(ticket, ready_len);
     }
 
-    fn withdraw(&mut self, ticket: K) {
-        self.publisher.withdraw(ticket);
+    fn withdraw(&mut self, ticket: <R as PublishOutcome<J, D>>::Outcome) {
+        self.publisher.publisher_mut().withdraw(ticket);
     }
 
-    fn release_written(&mut self, ticket: K) {
-        self.publisher.release_written(ticket);
+    fn release_written(&mut self, ticket: <R as PublishOutcome<J, D>>::Outcome) {
+        self.publisher.publisher_mut().release_written(ticket);
     }
 
-    fn waits_too_large(&self, ticket: &K) -> bool {
-        self.publisher.waits_too_large(ticket)
+    fn waits_too_large(&self, ticket: &<R as PublishOutcome<J, D>>::Outcome) -> bool {
+        self.publisher.publisher().waits_too_large(ticket)
     }
 }
 
@@ -233,7 +290,7 @@ where
 }
 
 /// Capability to fire [`SendIntentsChanged`] reactions after consuming the
-/// change token from [`SendIntentPublisherGuard::take_changed`].
+/// change token from [`ScopedSendIntentPublisher::take_changed`].
 pub struct NotifySendIntentsCap;
 
 /// Guard lent by [`NotifySendIntentsCap`] to fire [`SendIntentsChanged`].
@@ -261,41 +318,98 @@ impl AuthorizedCapability for NotifySendIntentsCap {
     }
 }
 
+/// Needs borrowed by [`WatchDatagramRoomCap`].
+#[doc(hidden)]
+pub type WatchDatagramRoomCapNeeds<T, P> = List![
+    Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
+    Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
+];
+
 /// Capability to subscribe to and observe datagram-room changes on the send
 /// strategy core without exposing mutable strategy access.
 pub struct WatchDatagramRoomCap<T, P>(PhantomData<fn() -> (T, P)>);
 
 /// Guard lent by [`WatchDatagramRoomCap`] exposing only datagram-room watch
-/// operations on the strategy core.
-pub struct WatchDatagramRoomGuard<'a, S> {
-    core: &'a mut SendStrategyCore<S>,
+/// operations on the strategy core when presented with a protocol part's
+/// [`ExternalAuthority`] proof.
+pub struct WatchDatagramRoomGuard<'a, T: Choices, P: 'static>
+where
+    SendTypes<T, P>: HostSendStrategyTypes,
+{
+    core: &'a mut SendStrategyCore<SendStrategyOf<T, P>>,
+    _composition: PhantomData<fn() -> (T, P)>,
 }
 
-impl<S> WatchDatagramRoomGuard<'_, S> {
+impl<T: Choices, P: 'static> WatchDatagramRoomGuard<'_, T, P>
+where
+    SendTypes<T, P>: HostSendStrategyTypes,
+{
     /// Subscribes the strategy to link-path room input changes and returns the
     /// current datagram-room generation.
-    pub fn watch_datagram_room<I>(&mut self) -> u64
+    ///
+    /// Parts absent from `P` cannot be forged to watch datagram room:
+    ///
+    /// ```compile_fail,E0277
+    /// use nitori_driver::driver::ExternalAuthority;
+    /// use sakuya_connection::{
+    ///     connection_driver::PartKeeps,
+    ///     send_strategy::{SendStrategyTypes, datagram_room::WatchDatagramRoom},
+    ///     v1::{
+    ///         self, Choices,
+    ///         application_handles::atomic_caps::WatchDatagramRoomGuard,
+    ///         send_planning::{HostSendStrategyTypes, SendStrategyOf},
+    ///     },
+    /// };
+    /// use sakuya_wire::parts::List;
+    ///
+    /// struct EvilPart;
+    /// #[derive(Clone, Copy)]
+    /// struct EvilAuth;
+    /// impl ExternalAuthority for EvilPart {
+    ///     type Authority = EvilAuth;
+    /// }
+    /// impl<T, P> PartKeeps<T, P> for EvilPart {
+    ///     type Remains = ();
+    /// }
+    ///
+    /// fn forge<T, I>(guard: &mut WatchDatagramRoomGuard<'_, T, List![v1::Part]>)
+    /// where
+    ///     T: Choices,
+    ///     I: SendStrategyTypes,
+    ///     sakuya_connection::v1::send::SendTypes<T, List![v1::Part]>: HostSendStrategyTypes,
+    ///     SendStrategyOf<T, List![v1::Part]>: WatchDatagramRoom<I>,
+    /// {
+    ///     let _ = guard.watch_datagram_room::<I, EvilPart>(EvilAuth);
+    /// }
+    /// ```
+    pub fn watch_datagram_room<I, O>(&mut self, _part_proof: O::Authority) -> u64
     where
-        I: crate::send_strategy::SendStrategyTypes,
-        S: WatchDatagramRoom<I>,
+        I: SendStrategyTypes,
+        SendStrategyOf<T, P>: WatchDatagramRoom<I>,
+        O: ExternalAuthority + PartKeeps<T, P>,
+        P: FindPartRetained<O, T, P>,
     {
         self.core.watch_datagram_room::<I>()
     }
 
     /// Returns the current datagram-room generation.
-    pub fn datagram_room_generation<I>(&self) -> u64
+    pub fn datagram_room_generation<I, O>(&self, _part_proof: O::Authority) -> u64
     where
-        I: crate::send_strategy::SendStrategyTypes,
-        S: WatchDatagramRoom<I>,
+        I: SendStrategyTypes,
+        SendStrategyOf<T, P>: WatchDatagramRoom<I>,
+        O: ExternalAuthority + PartKeeps<T, P>,
+        P: FindPartRetained<O, T, P>,
     {
         self.core.strategy().datagram_room_generation()
     }
 
     /// Registers `waker` to be woken on the next datagram-room generation change.
-    pub fn wake_on_datagram_room_change<I>(&mut self, waker: &Waker)
+    pub fn wake_on_datagram_room_change<I, O>(&mut self, _part_proof: O::Authority, waker: &Waker)
     where
-        I: crate::send_strategy::SendStrategyTypes,
-        S: WatchDatagramRoom<I>,
+        I: SendStrategyTypes,
+        SendStrategyOf<T, P>: WatchDatagramRoom<I>,
+        O: ExternalAuthority + PartKeeps<T, P>,
+        P: FindPartRetained<O, T, P>,
     {
         self.core.strategy_mut().wake_on_datagram_room_change(waker);
     }
@@ -304,377 +418,31 @@ impl<S> WatchDatagramRoomGuard<'_, S> {
 impl<T, P> Capability for WatchDatagramRoomCap<T, P>
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     SendStrategyOf<T, P>: 'static,
 {
-    type Needs = Mut<SendStrategyCore<SendStrategyOf<T, P>>>;
-    type Object<'a, I: Pos> = WatchDatagramRoomGuard<'a, SendStrategyOf<T, P>>;
+    type Needs = WatchDatagramRoomCapNeeds<T, P>;
+    type Object<'a, I: Pos> = WatchDatagramRoomGuard<'a, T, P>;
 
-    fn assemble<'a, I: Pos>(core: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
-        WatchDatagramRoomGuard { core }
+    fn assemble<'a, I: Pos>(
+        list_pat![_requests, core]: View<'a, Self::Needs, I>,
+    ) -> Self::Object<'a, I> {
+        WatchDatagramRoomGuard {
+            core,
+            _composition: PhantomData,
+        }
     }
 }
 
 impl<T, P> AuthorizedCapability for WatchDatagramRoomCap<T, P>
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     SendStrategyOf<T, P>: 'static,
 {
     fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
-        SAKUYA_AUTH
-    }
-}
-
-/// Errors returned by [`AbandonPath::abandon`] when pre-checks fail.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
-#[snafu(module(abandon_path_error))]
-pub enum AbandonPathError {
-    /// The connection is already closing or draining (`Open` has ended).
-    #[snafu(display("the connection is no longer open"))]
-    NotOpen,
-    /// The target logical path does not exist.
-    #[snafu(display("the logical path does not exist"))]
-    PathMissing,
-}
-
-/// Position bounds required by [`AbandonPath::abandon`].
-#[doc(hidden)]
-pub trait AbandonPathPosition<P: LogicalPathKeys + 'static>:
-    Pos<Inner: Pos<Tail: Pos<Head: Pos<Shape = Keyed<PathKey<P>>>>>>
-{
-}
-
-impl<I, P> AbandonPathPosition<P> for I
-where
-    P: LogicalPathKeys + 'static,
-    I: Pos<Inner: Pos<Tail: Pos<Head: Pos<Shape = Keyed<PathKey<P>>>>>>,
-{
-}
-
-/// Needs borrowed by [`AbandonPathCap`].
-#[doc(hidden)]
-pub type AbandonPathCapNeeds<T, P> = SequentialNeeds<
-    List![
-        Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
-        Under<DatagramAcceptance, Ref<PacketNumbers>>,
-        Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
-    ],
->;
-
-/// Capability to validate that `Open` and the target logical path exist before
-/// queuing [`ConnectionRequest::AbandonPath`](kind::ConnectionRequest::AbandonPath).
-pub struct AbandonPathCap<T, P>(PhantomData<fn() -> (T, P)>);
-
-/// Guard lent by [`AbandonPathCap`] to request path abandonment.
-pub struct AbandonPath<'a, T: Choices, P: LogicalPathKeys + PartStarts<T, P> + 'static, I: Pos> {
-    steps: View<'a, AbandonPathCapNeeds<T, P>, I>,
-}
-
-impl<T, P, I> AbandonPath<'_, T, P, I>
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-    I: AbandonPathPosition<P>,
-{
-    /// Checks that `Open` and `path` exist, then queues
-    /// `ConnectionRequest::AbandonPath { path, error }`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AbandonPathError`] without panicking if `Open` has ended or
-    /// `path` does not exist.
-    pub fn abandon(
-        self,
-        path: PathKey<P>,
-        error: TransportErrorCode,
-    ) -> Result<(), AbandonPathError> {
-        let (open, steps) = self.steps.next(|nodes| nodes.iter().next().is_some());
-        if !open {
-            return Err(AbandonPathError::NotOpen);
-        }
-        let (has_path, steps) = steps.next(|paths| paths.get(&path).is_some());
-        if !has_path {
-            return Err(AbandonPathError::PathMissing);
-        }
-        steps.next(|requests| {
-            requests.push(NodeRequest::new(
-                KeyAddress::here(),
-                kind::ConnectionRequest::AbandonPath { path, error },
-            ));
-        });
-        Ok(())
-    }
-}
-
-impl<T, P> Capability for AbandonPathCap<T, P>
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-{
-    type Needs = AbandonPathCapNeeds<T, P>;
-    type Object<'a, I: Pos> = AbandonPath<'a, T, P, I>;
-
-    fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
-        AbandonPath { steps }
-    }
-}
-
-impl<T, P> AuthorizedCapability for AbandonPathCap<T, P>
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-{
-    fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
-        list![(), (), SAKUYA_AUTH]
-    }
-}
-
-/// Capability to queue [`ConnectionRequest::PingPath`](kind::ConnectionRequest::PingPath).
-pub struct PingPathCap<T, P>(PhantomData<fn() -> (T, P)>);
-
-/// Guard lent by [`PingPathCap`] to request a path PING.
-pub struct PingPath<'a, T: Choices, P: LogicalPathKeys + PartStarts<T, P> + 'static> {
-    requests: nitori_driver::need::RequestBox<
-        'a,
-        NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>,
-    >,
-}
-
-impl<T, P> PingPath<'_, T, P>
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-{
-    /// Queues a PING request on the active link path of `path`.
-    pub fn ping(&mut self, path: PathKey<P>) {
-        self.requests.push(NodeRequest::new(
-            KeyAddress::here(),
-            kind::ConnectionRequest::PingPath { path },
-        ));
-    }
-}
-
-impl<T, P> Capability for PingPathCap<T, P>
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-{
-    type Needs = Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>;
-    type Object<'a, I: Pos> = PingPath<'a, T, P>;
-
-    fn assemble<'a, I: Pos>(requests: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
-        PingPath { requests }
-    }
-}
-
-impl<T, P> AuthorizedCapability for PingPathCap<T, P>
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-{
-    fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
-        SAKUYA_AUTH
-    }
-}
-
-/// Errors returned by [`AddLinkPath::add`] when pre-checks fail.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
-#[snafu(module(add_link_path_error))]
-pub enum AddLinkPathError {
-    /// The connection is already closing or draining (`Open` has ended).
-    #[snafu(display("the connection is no longer open"))]
-    NotOpen,
-    /// The target logical path (or its path entry) does not exist.
-    #[snafu(display("the logical path does not exist"))]
-    PathMissing,
-    /// The logical path's send side has already ended.
-    #[snafu(display("the logical path's send side has ended"))]
-    SendSideEnded,
-    /// A link path for `(path, link)` already exists.
-    #[snafu(display("a link path for this path and link already exists"))]
-    LinkPathOccupied,
-}
-
-/// Position bounds required by [`AddLinkPath::add`].
-#[doc(hidden)]
-pub trait AddLinkPathPosition<T, P>:
-    Pos<
-    Inner: Pos<
-        Tail: Pos<
-            Head: Pos<Shape = Keyed<PathKey<P>>>,
-            Tail: Pos<
-                Head: Pos<Shape = Keyed<PathKey<P>>>,
-                Tail: Pos<Head: Pos<Shape = Keyed<List![PathKey<P>, LinkIdOf<T>]>>>,
-            >,
-        >,
-    >,
->
-where
-    T: Choices,
-    P: LogicalPathKeys + 'static,
-{
-}
-
-impl<I, T, P> AddLinkPathPosition<T, P> for I
-where
-    T: Choices,
-    P: LogicalPathKeys + 'static,
-    I: Pos<
-        Inner: Pos<
-            Tail: Pos<
-                Head: Pos<Shape = Keyed<PathKey<P>>>,
-                Tail: Pos<
-                    Head: Pos<Shape = Keyed<PathKey<P>>>,
-                    Tail: Pos<Head: Pos<Shape = Keyed<List![PathKey<P>, LinkIdOf<T>]>>>,
-                >,
-            >,
-        >,
-    >,
-{
-}
-
-/// Needs borrowed by [`AddLinkPathCap`].
-#[doc(hidden)]
-pub type AddLinkPathCapNeeds<T, P> = SequentialNeeds<
-    List![
-        Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
-        Under<DatagramAcceptance, Ref<PacketNumbers>>,
-        Under<DatagramAcceptance, Ref<PathDestinationConnectionIdsOf<T>>>,
-        Under<DatagramAcceptance, Ref<LinkPathRole<InstantOf<T>>>>,
-        List![
-            Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
-            Requests<NodeRequest<kind::Connection<T, P>, kind::LinkPath<T, P>>>,
-        ],
-    ],
->;
-
-/// Capability to validate preconditions and atomically queue an active link
-/// path (and optional recovery layer) with safe initial parameters.
-pub struct AddLinkPathCap<T, P>(PhantomData<fn() -> (T, P)>);
-
-/// Guard lent by [`AddLinkPathCap`] to add a link path.
-pub struct AddLinkPath<'a, T: Choices, P: LogicalPathKeys + PartStarts<T, P> + 'static, I: Pos> {
-    steps: View<'a, AddLinkPathCapNeeds<T, P>, I>,
-}
-
-impl<T, P, I> AddLinkPath<'_, T, P, I>
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-    I: AddLinkPathPosition<T, P>,
-{
-    /// Validates that `Open`, `path`, and its `SendSide` exist and that
-    /// `(path, link.id())` is unoccupied, then atomically queues
-    /// `ConnectionRequest::AddLinkPath` with safe initial parameters and, when
-    /// `recovery` is `Some`, `LinkPathRequest::AddRecovery`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AddLinkPathError`] without panicking if any precondition fails.
-    pub fn add(
-        self,
-        path: PathKey<P>,
-        link: T::Link,
-        recovery: Option<kind::RecoveryStart>,
-    ) -> Result<(), AddLinkPathError> {
-        let link_id = link.id().clone();
-        let (open, steps) = self.steps.next(|nodes| nodes.iter().next().is_some());
-        if !open {
-            return Err(AddLinkPathError::NotOpen);
-        }
-        let (has_path, steps) = steps.next(|paths| paths.get(&path).is_some());
-        if !has_path {
-            return Err(AddLinkPathError::PathMissing);
-        }
-        let (has_send_side, steps) = steps.next(|sides| sides.get(&path).is_some());
-        if !has_send_side {
-            return Err(AddLinkPathError::SendSideEnded);
-        }
-        let link_path_key = list![path.clone(), link_id.clone()];
-        let (occupied, steps) = steps.next(|roles| roles.get(&link_path_key).is_some());
-        if occupied {
-            return Err(AddLinkPathError::LinkPathOccupied);
-        }
-        steps.next(|list_pat![requests, link_requests]| {
-            requests.push(NodeRequest::new(
-                KeyAddress::here(),
-                kind::ConnectionRequest::AddLinkPath {
-                    path: path.clone(),
-                    link: link_id.clone(),
-                    start: kind::LinkPathStart {
-                        link,
-                        role: LinkPathRole::Active,
-                        peer_switched_local_id: false,
-                        amplification_prepayment: 0,
-                        validation: None,
-                        peer_address_may_change: false,
-                    },
-                },
-            ));
-            if let Some(recovery) = recovery {
-                link_requests.push(NodeRequest::new(
-                    kind::LogicalPath::<T, P>::below(
-                        path,
-                        KeyAddress::child::<kind::LinkPath<T, P>, _>(link_id),
-                    ),
-                    kind::LinkPathRequest::AddRecovery(recovery),
-                ));
-            }
-        });
-        Ok(())
-    }
-}
-
-impl<T, P> Capability for AddLinkPathCap<T, P>
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-{
-    type Needs = AddLinkPathCapNeeds<T, P>;
-    type Object<'a, I: Pos> = AddLinkPath<'a, T, P, I>;
-
-    fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
-        AddLinkPath { steps }
-    }
-}
-
-impl<T, P> AuthorizedCapability for AddLinkPathCap<T, P>
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-{
-    fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
-        list![(), (), (), (), list![SAKUYA_AUTH, SAKUYA_AUTH]]
-    }
-}
-
-/// Capability to wake a [`ComponentWaker`] at [`kind::ConnectionPriority::Normal`].
-pub struct WakeNormalCap;
-
-/// Guard lent by [`WakeNormalCap`] to wake components at normal priority.
-pub struct WakeNormal<'a>(WakeBox<'a, kind::ConnectionPriority>);
-
-impl WakeNormal<'_> {
-    /// Schedules `waker` at [`kind::ConnectionPriority::Normal`].
-    pub fn wake(&mut self, waker: &ComponentWaker) {
-        self.0.wake(waker, kind::ConnectionPriority::Normal);
-    }
-}
-
-impl Capability for WakeNormalCap {
-    type Needs = Wakes<kind::ConnectionPriority>;
-    type Object<'a, I: Pos> = WakeNormal<'a>;
-
-    fn assemble<'a, I: Pos>(wakes: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
-        WakeNormal(wakes)
-    }
-}
-
-impl AuthorizedCapability for WakeNormalCap {
-    fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
-        SAKUYA_AUTH
+        list![SAKUYA_AUTH, SAKUYA_AUTH]
     }
 }

@@ -16,7 +16,7 @@ use crate::{
     v1::{
         Choices, EventsOf,
         events::{ConnectionEvents, KeyChange},
-        keys::{InitialKeyStore, OneRttProtection},
+        keys::OneRttProtection,
     },
 };
 
@@ -38,7 +38,7 @@ pub fn install_one_rtt_send<T, P>(
     OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     EventsOf<T, P>: 'static,
 {
-    let version = phases.with_initial_keys(InitialKeyStore::active_version);
+    let version = phases.with_initial_keys(|keys| keys.active_version());
     phases.with_application_keys(|fields| {
         let _ = fields.keys.install_send_for::<PathKey<P>>(
             version,

@@ -52,7 +52,7 @@ use crate::{
         common_choices::{CommonSide, V1Choices},
         error::{ConnectionError, V1ConnectionErrorOf},
         events::{ConnectionEvents, EventInitiator, KeyChange, PacketEvents},
-        keys::{InitialKeyStore, OneRttProtection, ZeroRttSending},
+        keys::{OneRttProtection, ZeroRttSending},
         parameters::{AcceptedZeroRttParameters, check_initial_source, check_server_destination},
         receive::v1_error,
         state_choices::StateSide,

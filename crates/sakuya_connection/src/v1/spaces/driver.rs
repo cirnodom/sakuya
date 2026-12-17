@@ -77,7 +77,7 @@ where
     ) -> Self {
         Self(live_spaces(
             key.0 == P::initial_key(),
-            initial,
+            &initial.0,
             handshake,
             |_| PacketNumberSpaceState::new(),
         ))

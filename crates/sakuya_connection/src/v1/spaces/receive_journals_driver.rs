@@ -121,7 +121,7 @@ where
         });
         Self(live_spaces(
             is_initial_path,
-            initial,
+            &initial.0,
             handshake,
             |space| match space {
                 PacketNumberSpaceKind::Initial => read.take().unwrap_or_default(),

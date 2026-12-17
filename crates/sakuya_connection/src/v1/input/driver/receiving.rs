@@ -46,7 +46,7 @@ use crate::{
         common_choices::CommonSide,
         error::{ConnectionError, V1ConnectionErrorOf},
         events::PacketEvents,
-        keys::{InitialKeySlot, InitialKeyStore, OneRttProtection},
+        keys::{InitialKeySlot, OneRttProtection},
         migration::rules::PathValidationClose,
         receive::{
             DropReason, OpenedPacket, PacketOutcome, ReceivedPacket,

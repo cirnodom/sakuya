@@ -192,7 +192,10 @@ impl Peer {
         peer.server
             .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
                 let initial =
-                    &mut ViewField::<v1::keys::InitialKeySlot<InitialKeys<AwsLcBackend>>>::into_field(view).0;
+                    ViewField::<v1::keys::InitialKeySlot<InitialKeys<AwsLcBackend>>>::into_field(
+                        view,
+                    )
+                    .keys_mut();
                 assert!(matches!(initial, InitialKeys::Discarded));
                 *initial = InitialKeys::Live(Box::new(keys));
             })

@@ -82,10 +82,10 @@ pub(crate) macro parse_items {
     ($group:ident, $host:ty, $slots:tt,) => {
         finish_group!($group, $host, $slots);
     },
-    ($group:ident, $host:ty, $slots:tt, type $item:ident < $p1:ident > = $ty:ty; $($tail:tt)*) => {
+    ($group:ident, $host:ty, $slots:tt, type $item:ident < $p1:ident $(,)? > = $ty:ty; $($tail:tt)*) => {
         dispatch_item!($group, gat1, $host, $slots, $item, [$p1], $ty, $($tail)*);
     },
-    ($group:ident, $host:ty, $slots:tt, type $item:ident < $p1:ident, $p2:ident > = $ty:ty; $($tail:tt)*) => {
+    ($group:ident, $host:ty, $slots:tt, type $item:ident < $p1:ident, $p2:ident $(,)? > = $ty:ty; $($tail:tt)*) => {
         dispatch_item!($group, gat2, $host, $slots, $item, [$p1, $p2], $ty, $($tail)*);
     },
     ($group:ident, $host:ty, $slots:tt, type $item:ident < $($rest:tt)*) => {
@@ -111,6 +111,9 @@ macro eat_gat {
     },
     ($group:ident, $host:ty, $slots:tt, $item:ident, [x $($d:tt)*], [$($params:tt)*], > $($tail:tt)*) => {
         eat_gat!($group, $host, $slots, $item, [$($d)*], [$($params)* >], $($tail)*);
+    },
+    ($group:ident, $host:ty, $slots:tt, $item:ident, [$($d:tt)*], [$($params:tt)*], << $($tail:tt)*) => {
+        eat_gat!($group, $host, $slots, $item, [x x $($d)*], [$($params)* <<], $($tail)*);
     },
     ($group:ident, $host:ty, $slots:tt, $item:ident, [$($d:tt)*], [$($params:tt)*], < $($tail:tt)*) => {
         eat_gat!($group, $host, $slots, $item, [x $($d)*], [$($params)* <], $($tail)*);

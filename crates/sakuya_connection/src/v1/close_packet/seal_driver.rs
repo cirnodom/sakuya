@@ -37,7 +37,7 @@ use crate::{
             PathDestinationConnectionIdsOf, ResetTokenRegistrarOf,
         },
         events::{ConnectionEventSink, ConnectionEvents, PacketEvents},
-        keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore, OneRttKeys, OneRttProtection},
+        keys::{HandshakeKeys, InitialKeySlot, OneRttKeys, OneRttProtection},
         link::{LinkClone, LinkFacts},
         recovery::{datagram_limits, timeout_driver::RecoveryPeerLimits},
         spaces::{driver::PacketNumbers, send_journals_driver::PathSendJournalsOf},

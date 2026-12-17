@@ -179,12 +179,18 @@ where
                 })
                 .expect("transport parameters are exchanged before handshake confirmation")?;
             let (original, negotiated) = phases
-                .with_initial_keys(|keys| (keys.original_version(), keys.0.negotiated_version()));
+                .with_initial_keys_mut(|fields| {
+                    (
+                        fields.keys().original_version(),
+                        fields.keys().negotiated_version(),
+                    )
+                })
+                .expect("transport parameters are exchanged before handshake confirmation");
             VS::validate_client(client_args, original, negotiated, server_vi.as_ref())
                 .map_err(vn_error::<P, VS>)?;
             phases
-                .with_initial_keys_mut(|fields| {
-                    fields.keys.0.lock_negotiated(negotiated);
+                .with_initial_keys_mut(|mut fields| {
+                    fields.keys_mut().lock_negotiated(negotiated);
                 })
                 .expect("transport parameters are exchanged before handshake confirmation");
             accept_peer_parameters::<T, P, Iu, Ia>(phases, slots);
@@ -292,9 +298,9 @@ pub async fn vn_client_handshake<W, T, P, VS, Check, Iu, Ia, Ja, Jo, Jr, Iv>(
         host.with(|mut driver| {
             let phases = driver.needs();
             phases
-                .with_initial_keys_mut(|fields| {
+                .with_initial_keys_mut(|mut fields| {
                     let negotiated = fields.keys.active_version();
-                    fields.keys.0.lock_negotiated(negotiated);
+                    fields.keys_mut().lock_negotiated(negotiated);
                 })
                 .expect("transport parameters are exchanged before handshake confirmation");
             install_handshake::<T, P>(phases, aead, &read.secrets);

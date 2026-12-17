@@ -135,6 +135,31 @@ where
 {
     /// The target the layer serves and its application protocol, also
     /// after it ended.
+    ///
+    /// A client's layer has no selected target, so calling `selected` on a
+    /// client handle fails to compile:
+    ///
+    /// ```compile_fail,E0599
+    /// use bytes::Bytes;
+    /// use kasen_handshake::extension::alpn::ProtocolName;
+    /// use sakuya_connection::{
+    ///     connection_driver::ConnectionComposition,
+    ///     shared::SharedConnection,
+    ///     v1::{
+    ///         application_handles::established_layer::EstablishedLayerHandle,
+    ///         common_choices::{CommonSide, V1Choices},
+    ///     },
+    /// };
+    ///
+    /// fn call_selected<S>(layer: &EstablishedLayerHandle<S>)
+    /// where
+    ///     S: SharedConnection,
+    ///     <S::Composition as ConnectionComposition>::Choices:
+    ///         V1Choices<Side: CommonSide<LayerSelection = Option<ProtocolName<Bytes>>>>,
+    /// {
+    ///     let _ = layer.selected();
+    /// }
+    /// ```
     pub fn selected(&self) -> &SelectedTarget<X> {
         &self.selection
     }

@@ -39,7 +39,7 @@ macro_rules! assert_live_side {
                     InitialKeySlot<InitialKeys<AwsLcBackend>>,
                     HandshakeKeys<AwsLcBackend>
                 ]>();
-                assert!(matches!(initial.0, InitialKeys::Discarded));
+                assert!(matches!(initial.keys(), InitialKeys::Discarded));
                 assert!(matches!(handshake, HandshakeKeys::Discarded));
             })
             .unwrap()

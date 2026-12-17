@@ -14,7 +14,7 @@ use core::{fmt, marker::PhantomData, num::NonZeroUsize};
 
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::ConnectionComposition,
+    connection_driver::{ConnectionComposition, PartsKeep},
     protocol::{Empty, PacketVersionSpec, Protocol, ProtocolFold, ProtocolList},
     share::InitialLogicalPathKey,
     start::PartStarts,
@@ -330,6 +330,7 @@ pub trait ConnectionPartList<T: v1::Choices, EL: PartConfigs<T, Self>>:
         Output: Protocol<Version: PacketVersionSpec<Version: VersionProtection<T::Crypto>>>,
     > + PartStarts<T, Self, Inputs = <EL as PartConfigs<T, Self>>::Args>
     + InitialLogicalPathKey
+    + PartsKeep<T, Self>
     + 'static
 {
 }
@@ -341,6 +342,7 @@ impl<T: v1::Choices, EL: PartConfigs<T, L>, L> ConnectionPartList<T, EL> for L w
             Output: Protocol<Version: PacketVersionSpec<Version: VersionProtection<T::Crypto>>>,
         > + PartStarts<T, L, Inputs = <EL as PartConfigs<T, L>>::Args>
         + InitialLogicalPathKey
+        + PartsKeep<T, L>
         + 'static
 {
 }

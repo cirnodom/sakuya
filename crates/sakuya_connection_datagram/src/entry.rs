@@ -30,7 +30,7 @@ where
     C: ConnectionComposition,
     C::Driver:
         Lend<RootOf<C::Driver>, List![Ref<Self>]> + Lend<RootOf<C::Driver>, List![Mut<Self>]>,
-    Self: KeptOutside<C::Choices, C::Protocol>,
+    Self: KeptOutside<C::Choices, C::Protocol, Authority = super::DatagramAuth>,
     X: 'static,
 {
     type Layer = X;

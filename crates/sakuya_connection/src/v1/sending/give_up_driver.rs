@@ -15,7 +15,7 @@ use crate::{
     v1::{
         Choices, OwnZeroRttKeysOf, Part,
         datagram_batch::BatchedDatagram,
-        keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore, OneRttKeys},
+        keys::{HandshakeKeys, InitialKeySlot, OneRttKeys},
         pto::driver::RecoveryThresholds,
         recovery::{
             LinkPathCongestionState, PmtuOf, RttOf,

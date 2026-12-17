@@ -31,7 +31,7 @@ use crate::{
             AckPendingChanged, KeysDiscarded, ZeroRttRejected,
             level::{Handshake, Initial},
         },
-        keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore},
+        keys::{HandshakeKeys, InitialKeySlot},
         pto::driver::ProbeTimeoutInputsChanged,
         recovery::{
             RttOf, driver::RecoveryRtt, retirement_driver::RetireRecoverySpace,

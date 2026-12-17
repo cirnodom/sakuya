@@ -220,68 +220,84 @@ macro_rules! __native_composition {
     ) => {
         const _: () = {
             #[allow(
-                clippy::type_complexity,
-                clippy::too_many_arguments,
+                non_snake_case,
                 unused_imports,
                 unreachable_pub,
                 missing_docs,
-                reason = "the composition generates its loans, calls and imports"
+                reason = "bind caller choice and target types before entering the composition module"
             )]
-            mod composition {
+            mod __sakuya_host {
                 use super::*;
-                use $crate::composition::__private::nitori_driver::{
-                    capability::Capability,
-                    need::{EmptyPos, Members as _},
-                    nitori_hetero::list_pat,
-                    structure::KeyAddress,
-                };
-                use $crate::composition::__private::nitori_driver;
-                use $crate::v1::driver_declarations::*;
-                $crate::__native_composition! { @base_decls $base_kind }
-                $($($adecl)*)*
 
-                /// The connection's choices.
-                pub type Choices = $t;
-                /// The connection's protocol parts.
-                pub type Protocol =
-                    $crate::composition::__private::nitori_driver::nitori_hetero::List![$($base_path)+ $(, $($apath)+)*];
-                /// The host's named composition type.
-                type Target = $c;
-                type CompositionClock = <Choices as $crate::clock::ConnectionChoices>::Clock;
-                type CompositionLinkKey = $crate::clock::LinkIdOf<Choices>;
+                pub type __SakuyaHostChoices = $t;
+                pub type __SakuyaHostTarget = $c;
 
-                $crate::__native_composition! {
-                    @role $role;
-                    base $base_kind;
-                    extensions before [];
-                    after [$([$($adriver)+] [$($apath)+] $awriter),*];
-                    retained [$($kept)+];
-                }
+                #[allow(
+                    clippy::type_complexity,
+                    clippy::too_many_arguments,
+                    unused_imports,
+                    unreachable_pub,
+                    missing_docs,
+                    reason = "the composition generates its loans, calls and imports"
+                )]
+                pub mod composition {
+                    use super::super::*;
+                    use $crate::composition::__private::nitori_driver::{
+                        capability::Capability,
+                        need::{EmptyPos, Members as _},
+                        nitori_hetero::list_pat,
+                        structure::KeyAddress,
+                    };
+                    use $crate::composition::__private::nitori_driver;
+                    use $crate::v1::driver_declarations::*;
+                    $crate::__native_composition! { @base_decls $base_kind }
+                    $($($adecl)*)*
 
-                const _: () = {
-                    #[allow(dead_code)]
-                    fn __check_empty_retained() {
-                        $(
-                            assert_empty_retained_feedback_part::<Choices, $($empty_path)+>();
-                        )*
-                    }
-                };
+                    /// The connection's choices.
+                    pub type Choices = super::__SakuyaHostChoices;
+                    /// The connection's protocol parts.
+                    pub type Protocol =
+                        $crate::composition::__private::nitori_driver::nitori_hetero::List![$($base_path)+ $(, $($apath)+)*];
+                    /// The host's named composition type.
+                    type Target = super::__SakuyaHostTarget;
+                    type CompositionClock = <Choices as $crate::clock::ConnectionChoices>::Clock;
+                    type CompositionLinkKey = $crate::clock::LinkIdOf<Choices>;
 
-                /// The driver of a new connection; see
-                /// `ConnectionComposition::connection`.
-                pub(super) fn connection(
-                    clock: CompositionClock,
-                    connection: $crate::start::ConnectionArgsOf<Choices, Protocol>,
-                    path: $crate::share::PathKey<Protocol>,
-                    link: <Choices as $crate::clock::ConnectionChoices>::Link,
-                ) -> $crate::connection_driver::ConnectionDriver<Target> {
                     $crate::__native_composition! {
-                        @build_connection $base_kind, clock, connection, path, link
+                        @role $role;
+                        base $base_kind;
+                        extensions before [];
+                        after [$([$($adriver)+] [$($apath)+] $awriter),*];
+                        retained [$($kept)+];
+                    }
+
+                    const _: () = {
+                        #[allow(dead_code)]
+                        fn __check_empty_retained() {
+                            $(
+                                assert_empty_retained_feedback_part::<Choices, $($empty_path)+>();
+                            )*
+                        }
+                    };
+
+                    /// The driver of a new connection; see
+                    /// `ConnectionComposition::connection`.
+                    pub fn connection(
+                        clock: CompositionClock,
+                        connection: $crate::start::ConnectionArgsOf<Choices, Protocol>,
+                        path: $crate::share::PathKey<Protocol>,
+                        link: <Choices as $crate::clock::ConnectionChoices>::Link,
+                    ) -> $crate::connection_driver::ConnectionDriver<Target> {
+                        $crate::__native_composition! {
+                            @build_connection $base_kind, clock, connection, path, link
+                        }
                     }
                 }
             }
 
-            impl $crate::connection_driver::ConnectionComposition for $c {
+            use __sakuya_host::composition;
+
+            impl $crate::connection_driver::ConnectionComposition for __sakuya_host::__SakuyaHostTarget {
                 type Choices = composition::Choices;
                 type Protocol = composition::Protocol;
                 type Driver = Self;
@@ -455,14 +471,7 @@ macro_rules! __native_composition {
                 $($family)+::drop_driver::<$t>(driver);
             }
         }
-        $crate::__native_composition! { @send_for [$($send)?] [$c] }
-    };
-    (@send_for [] [$c:ty]) => {};
-    (@send_for [Send] [$c:ty]) => {
-        const _: () = {
-            fn send<X: ::core::marker::Send>() {}
-            let _ = send::<$crate::connection_driver::ConnectionDriver<$c>>;
-        };
+        $crate::__native_composition! { @send [$($send)?] [$c] }
     };
 
     // `impl Send for`: the connection's driver is `Send`.

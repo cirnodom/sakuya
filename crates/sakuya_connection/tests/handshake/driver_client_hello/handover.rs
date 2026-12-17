@@ -154,7 +154,7 @@ impl Handover {
                             let packet = datagram
                                 .start_initial_packet(
                                     initial.start_attempt(self.over.clone()),
-                                    keys.0.send().unwrap(),
+                                    keys.keys().send().unwrap(),
                                     None,
                                     scid,
                                     token.clone(),

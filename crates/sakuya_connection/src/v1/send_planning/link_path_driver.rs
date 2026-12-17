@@ -54,7 +54,7 @@ use crate::{
         OwnZeroRttKeysOf, Side,
         common_choices::V1Choices,
         connection_ids::{LocalHandshakeConnectionId, PathDestinationConnectionIdsOf},
-        keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore, OneRttKeys},
+        keys::{HandshakeKeys, InitialKeySlot, OneRttKeys},
         spaces::send_journals_driver::PathSendJournalsOf,
         state_choices::{StateMakerChoices, StateSide},
     },

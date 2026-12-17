@@ -23,7 +23,7 @@ use crate::{
         driver_declarations::{DispatchFeedbackCapability, DispatchFrameCapability},
         events::{ConnectionEventSink, PacketEvents},
         key_phase::KeyPhaseNumbers,
-        keys::{InitialKeyStore, OneRttProtection, RetireEarlyKeys, discard_initial_fields},
+        keys::{OneRttProtection, RetireEarlyKeys, discard_initial_fields},
         migration::{
             MigrationPolicy,
             rules::native::{check_current_address, check_old_address, note_address_arrival},

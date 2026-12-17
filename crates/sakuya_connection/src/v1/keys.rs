@@ -86,7 +86,15 @@ pub(super) fn initial_keys<T: StateChoices>(
 /// The open connection’s backend for Retry, traffic key installation and path challenges.
 /// The 1-RTT keys retain their own backend for later generations.
 #[derive(Debug, Clone)]
-pub struct PacketProtectionBackend<B>(pub B);
+pub struct PacketProtectionBackend<B>(pub(crate) B);
+
+impl<B> PacketProtectionBackend<B> {
+    /// Borrows the underlying packet protection backend.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn backend(&self) -> &B {
+        &self.0
+    }
+}
 
 /// The keys that protect the packets of one direction at one encryption
 /// level: the packet key and the header protection key, derived from one
@@ -228,21 +236,35 @@ impl<B: CryptoBackend, V: VersionProtection<B>> InitialKeys<B, V> {
         }))
     }
 
-    /// The keys to send with, while there are any.
-    pub fn send(&self) -> Option<&DirectionKeys<B, V>> {
-        match self {
-            Self::Live(keys) => Some(&keys.send),
-            Self::ReceiveOnly(_) | Self::Discarded => None,
+    test_util_pub! {
+        /// The keys to send with, while there are any.
+        pub fn send(&self) -> Option<&DirectionKeys<B, V>> {
+            match self {
+                Self::Live(keys) => Some(&keys.send),
+                Self::ReceiveOnly(_) | Self::Discarded => None,
+            }
         }
     }
 
-    /// The keys to receive with, while there are any.
-    pub fn receive(&self) -> Option<&DirectionKeys<B, V>> {
-        match self {
-            Self::Live(keys) => Some(&keys.receive),
-            Self::ReceiveOnly(keys) => Some(keys),
-            Self::Discarded => None,
+    test_util_pub! {
+        /// The keys to receive with, while there are any.
+        pub fn receive(&self) -> Option<&DirectionKeys<B, V>> {
+            match self {
+                Self::Live(keys) => Some(&keys.receive),
+                Self::ReceiveOnly(keys) => Some(keys),
+                Self::Discarded => None,
+            }
         }
+    }
+
+    /// Whether both sending and receiving keys are live.
+    pub fn is_live(&self) -> bool {
+        matches!(self, Self::Live(_))
+    }
+
+    /// Whether the level's keys have been discarded.
+    pub fn is_discarded(&self) -> bool {
+        matches!(self, Self::Discarded)
     }
 
     /// Replace both directions, as a client does with keys derived from
@@ -297,21 +319,35 @@ pub enum HandshakeKeys<B: CryptoBackend, V: VersionProtection<B> = V1> {
 state_debug!(HandshakeKeys<B, V> { NotYet, Live(_), ReceiveOnly(_), Discarded });
 
 impl<B: CryptoBackend, V: VersionProtection<B>> HandshakeKeys<B, V> {
-    /// The keys to send with, while there are any.
-    pub fn send(&self) -> Option<&DirectionKeys<B, V>> {
-        match self {
-            Self::Live(keys) => Some(&keys.send),
-            Self::NotYet | Self::ReceiveOnly(_) | Self::Discarded => None,
+    test_util_pub! {
+        /// The keys to send with, while there are any.
+        pub fn send(&self) -> Option<&DirectionKeys<B, V>> {
+            match self {
+                Self::Live(keys) => Some(&keys.send),
+                Self::NotYet | Self::ReceiveOnly(_) | Self::Discarded => None,
+            }
         }
     }
 
-    /// The keys to receive with, while there are any.
-    pub fn receive(&self) -> Option<&DirectionKeys<B, V>> {
-        match self {
-            Self::Live(keys) => Some(&keys.receive),
-            Self::ReceiveOnly(keys) => Some(keys),
-            Self::NotYet | Self::Discarded => None,
+    test_util_pub! {
+        /// The keys to receive with, while there are any.
+        pub fn receive(&self) -> Option<&DirectionKeys<B, V>> {
+            match self {
+                Self::Live(keys) => Some(&keys.receive),
+                Self::ReceiveOnly(keys) => Some(keys),
+                Self::NotYet | Self::Discarded => None,
+            }
         }
+    }
+
+    /// Whether both sending and receiving keys are live.
+    pub fn is_live(&self) -> bool {
+        matches!(self, Self::Live(_))
+    }
+
+    /// Whether the level's keys have been discarded.
+    pub fn is_discarded(&self) -> bool {
+        matches!(self, Self::Discarded)
     }
 
     /// Install both directions, as the handshake produced them.
@@ -414,34 +450,36 @@ impl<B: CryptoBackend, V: VersionProtection<B>, K> KeyGeneration<B, V, K> {
         }
     }
 
-    /// The generation after this one: its secret is derived from this one's
-    /// using the version's key-update label, and its packet key from that
-    /// secret.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `backend` does not support this generation's AEAD or hash
-    /// algorithm.
-    pub fn next_for<PathKey>(&self, backend: &B) -> Self
-    where
-        K: OneRttProtection<B, V, PathKey>,
-    {
-        // invariant: `self.aead` and `self.secret.hash()` were already accepted when
-        // generation 0 was derived by `backend`.
-        let version = self.packet.version();
-        let secret = version
-            .next_traffic_secret(backend, &self.secret)
-            .expect("cipher suite hash algorithm is supported by the crypto backend");
-        Self {
-            // invariant: each generation is derived from one a packet was
-            // protected with, give or take one, and packet numbers end at
-            // 2^62
-            generation: self.generation + 1,
-            aead: self.aead,
-            packet: K::derive(version, backend, self.aead, &secret)
-                .expect("cipher suite algorithms are supported by the crypto backend"),
-            secret,
-            _version: core::marker::PhantomData,
+    test_util_pub! {
+        /// The generation after this one: its secret is derived from this one's
+        /// using the version's key-update label, and its packet key from that
+        /// secret.
+        ///
+        /// # Panics
+        ///
+        /// Panics if `backend` does not support this generation's AEAD or hash
+        /// algorithm.
+        pub fn next_for<PathKey>(&self, backend: &B) -> Self
+        where
+            K: OneRttProtection<B, V, PathKey>,
+        {
+            // invariant: `self.aead` and `self.secret.hash()` were already accepted when
+            // generation 0 was derived by `backend`.
+            let version = self.packet.version();
+            let secret = version
+                .next_traffic_secret(backend, &self.secret)
+                .expect("cipher suite hash algorithm is supported by the crypto backend");
+            Self {
+                // invariant: each generation is derived from one a packet was
+                // protected with, give or take one, and packet numbers end at
+                // 2^62
+                generation: self.generation + 1,
+                aead: self.aead,
+                packet: K::derive(version, backend, self.aead, &secret)
+                    .expect("cipher suite algorithms are supported by the crypto backend"),
+                secret,
+                _version: core::marker::PhantomData,
+            }
         }
     }
 
@@ -451,6 +489,7 @@ impl<B: CryptoBackend, V: VersionProtection<B>, K> KeyGeneration<B, V, K> {
     ///
     /// Panics if `backend` does not support this generation's AEAD or hash
     /// algorithm.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn next(&self, backend: &B) -> Self
     where
         K: OneRttProtection<B, V, SoleLogicalPath>,
@@ -478,9 +517,11 @@ impl<B: CryptoBackend, V: VersionProtection<B>, K> KeyGeneration<B, V, K> {
         self.aead
     }
 
-    /// The packet key of the generation.
-    pub fn packet(&self) -> &K {
-        &self.packet
+    test_util_pub! {
+        /// The packet key of the generation.
+        pub fn packet(&self) -> &K {
+            &self.packet
+        }
     }
 
     /// The packet key alone; the secret is dropped, and with it the means
@@ -552,14 +593,18 @@ impl<B: CryptoBackend, V: VersionProtection<B>, K> OneRttSendKeys<B, V, K> {
         &self.generation
     }
 
-    /// The packet key of the generation packets are sealed with.
-    pub fn packet(&self) -> &K {
-        self.generation.packet()
+    test_util_pub! {
+        /// The packet key of the generation packets are sealed with.
+        pub fn packet(&self) -> &K {
+            self.generation.packet()
+        }
     }
 
-    /// The header protection key.
-    pub fn header(&self) -> &V::HeaderKey {
-        &self.header
+    test_util_pub! {
+        /// The header protection key.
+        pub fn header(&self) -> &V::HeaderKey {
+            &self.header
+        }
     }
 
     /// The Key Phase the packets carry.
@@ -667,10 +712,12 @@ impl<B: CryptoBackend, I: Copy, V: VersionProtection<B>, K> OneRttReceiveKeys<B,
         &self.next
     }
 
-    /// The packet key of the generation before the current one, while it is
-    /// kept.
-    pub fn previous(&self) -> Option<&K> {
-        self.previous.as_ref().map(|(packet, _)| packet)
+    test_util_pub! {
+        /// The packet key of the generation before the current one, while it is
+        /// kept.
+        pub fn previous(&self) -> Option<&K> {
+            self.previous.as_ref().map(|(packet, _)| packet)
+        }
     }
 
     /// The instant the previous generation is dropped, once it is set.
@@ -678,9 +725,11 @@ impl<B: CryptoBackend, I: Copy, V: VersionProtection<B>, K> OneRttReceiveKeys<B,
         self.previous.as_ref().and_then(|(_, deadline)| *deadline)
     }
 
-    /// The header protection key.
-    pub fn header(&self) -> &V::HeaderKey {
-        &self.header
+    test_util_pub! {
+        /// The header protection key.
+        pub fn header(&self) -> &V::HeaderKey {
+            &self.header
+        }
     }
 
     /// The next generation becomes current, the current one previous, until
@@ -751,12 +800,15 @@ pub struct OneRttKeyGenerations<
 }
 
 impl<B: CryptoBackend, I: Copy, V: VersionProtection<B>, K> OneRttKeyGenerations<B, I, V, K> {
-    /// The keys packets are sealed with.
-    pub fn send(&self) -> &OneRttSendKeys<B, V, K> {
-        &self.send
+    test_util_pub! {
+        /// The keys packets are sealed with.
+        pub fn send(&self) -> &OneRttSendKeys<B, V, K> {
+            &self.send
+        }
     }
 
     /// The keys packets are opened with.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn receive(&self) -> &OneRttReceiveKeys<B, I, V, K> {
         &self.receive
     }
@@ -893,22 +945,36 @@ impl<B: CryptoBackend, I: Copy> OneRttKeys<B, I, V1, SingleSpaceOneRtt<B, V1>> {
 }
 
 impl<B: CryptoBackend, I: Copy, V: VersionProtection<B>, K> OneRttKeys<B, I, V, K> {
-    /// The keys to send with, while there are any.
-    pub fn send(&self) -> Option<&OneRttSendKeys<B, V, K>> {
-        match self {
-            Self::SendOnly(keys, _) => Some(keys),
-            Self::Live(keys) => Some(&keys.send),
-            Self::NotYet | Self::ReceiveOnly(_) | Self::Discarded => None,
+    test_util_pub! {
+        /// The keys to send with, while there are any.
+        pub fn send(&self) -> Option<&OneRttSendKeys<B, V, K>> {
+            match self {
+                Self::SendOnly(keys, _) => Some(keys),
+                Self::Live(keys) => Some(&keys.send),
+                Self::NotYet | Self::ReceiveOnly(_) | Self::Discarded => None,
+            }
         }
     }
 
-    /// The keys to receive with, while there are any.
-    pub fn receive(&self) -> Option<&OneRttReceiveKeys<B, I, V, K>> {
-        match self {
-            Self::Live(keys) => Some(&keys.receive),
-            Self::ReceiveOnly(keys) => Some(keys),
-            Self::NotYet | Self::SendOnly(..) | Self::Discarded => None,
+    test_util_pub! {
+        /// The keys to receive with, while there are any.
+        pub fn receive(&self) -> Option<&OneRttReceiveKeys<B, I, V, K>> {
+            match self {
+                Self::Live(keys) => Some(&keys.receive),
+                Self::ReceiveOnly(keys) => Some(keys),
+                Self::NotYet | Self::SendOnly(..) | Self::Discarded => None,
+            }
         }
+    }
+
+    /// Whether both sending and receiving keys are live.
+    pub fn is_live(&self) -> bool {
+        matches!(self, Self::Live(_))
+    }
+
+    /// Whether the level's keys have been discarded.
+    pub fn is_discarded(&self) -> bool {
+        matches!(self, Self::Discarded)
     }
 
     /// Install the sending half for `version`, derived with `backend` from
@@ -1190,13 +1256,15 @@ impl<B: CryptoBackend, I, V: VersionProtection<B>> fmt::Debug for ZeroRttReceivi
 }
 
 impl<B: CryptoBackend, I: Copy + Ord, V: VersionProtection<B>> ZeroRttReceiving<B, I, V> {
-    /// The keys to read a 0-RTT packet with: not decided yet before the
-    /// ServerHello is written, then the keys while they are kept.
-    pub fn receive_keys(&self) -> ZeroRttReceiveKeys<'_, B, V> {
-        match self {
-            Self::NotYet => ZeroRttReceiveKeys::NotYet,
-            Self::Open(keys) | Self::Retiring(keys, _) => ZeroRttReceiveKeys::Ready(keys),
-            Self::None => ZeroRttReceiveKeys::Gone,
+    test_util_pub! {
+        /// The keys to read a 0-RTT packet with: not decided yet before the
+        /// ServerHello is written, then the keys while they are kept.
+        pub fn receive_keys(&self) -> ZeroRttReceiveKeys<'_, B, V> {
+            match self {
+                Self::NotYet => ZeroRttReceiveKeys::NotYet,
+                Self::Open(keys) | Self::Retiring(keys, _) => ZeroRttReceiveKeys::Ready(keys),
+                Self::None => ZeroRttReceiveKeys::Gone,
+            }
         }
     }
 
@@ -1292,11 +1360,13 @@ pub enum ZeroRttSending<B: CryptoBackend, V: VersionProtection<B> = V1> {
 state_debug!(ZeroRttSending<B, V> { None, Open(_), Closed });
 
 impl<B: CryptoBackend, V: VersionProtection<B>> ZeroRttSending<B, V> {
-    /// The keys to send a 0-RTT packet with, while there are any.
-    pub fn send(&self) -> Option<&DirectionKeys<B, V>> {
-        match self {
-            Self::Open(keys) => Some(keys),
-            Self::None | Self::Closed => None,
+    test_util_pub! {
+        /// The keys to send a 0-RTT packet with, while there are any.
+        pub fn send(&self) -> Option<&DirectionKeys<B, V>> {
+            match self {
+                Self::Open(keys) => Some(keys),
+                Self::None | Self::Closed => None,
+            }
         }
     }
 

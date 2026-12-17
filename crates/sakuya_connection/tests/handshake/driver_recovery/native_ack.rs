@@ -357,7 +357,7 @@ fn settle_and_end_link(end_open: bool) {
                 let packet = datagram
                     .start_initial_packet(
                         journal.start_attempt(links[0].clone()),
-                        initial_keys.0.send().unwrap(),
+                        initial_keys.keys().send().unwrap(),
                         None,
                         scid,
                         Bytes::new(),

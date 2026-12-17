@@ -13,7 +13,7 @@ use nitori_driver::{
     nitori_hetero::{List, list, list_pat},
 };
 use sakuya_connection::{
-    connection_driver::ConnectionComposition,
+    connection_driver::{ConnectionComposition, FindPartRetained},
     error::ConnectionErrorsOf,
     kind,
     send_strategy::{
@@ -126,8 +126,11 @@ where
         >,
     >,
     ChoicesOf<S>: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    ProtocolOf<S>:
-        LogicalPathKeys + PartStarts<ChoicesOf<S>, ProtocolOf<S>> + ConnectionErrorsOf + 'static,
+    ProtocolOf<S>: LogicalPathKeys
+        + PartStarts<ChoicesOf<S>, ProtocolOf<S>>
+        + ConnectionErrorsOf
+        + FindPartRetained<crate::Part, ChoicesOf<S>, ProtocolOf<S>>
+        + 'static,
     SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
     SendStrategyOf<ChoicesOf<S>, ProtocolOf<S>>:
         WatchDatagramRoom<SendTypes<ChoicesOf<S>, ProtocolOf<S>>> + 'static,
@@ -153,8 +156,10 @@ where
                         return None;
                     };
                     Some(Generations {
-                        strategy: core
-                            .watch_datagram_room::<SendTypes<ChoicesOf<S>, ProtocolOf<S>>>(),
+                        strategy: core.watch_datagram_room::<
+                            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+                            crate::Part,
+                        >(DATAGRAM_AUTH),
                         peer: queues.2.peer_generation(),
                     })
                 },
@@ -173,19 +178,26 @@ where
                         let LayerLoan::Live(list_pat![queues, mut core]) = loan else {
                             return Poll::Ready(());
                         };
-                        if core.datagram_room_generation::<SendTypes<ChoicesOf<S>, ProtocolOf<S>>>()
+                        if core.datagram_room_generation::<
+                            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+                            crate::Part,
+                        >(DATAGRAM_AUTH)
                             != seen.strategy
                             || queues.2.peer_generation() != seen.peer
                         {
                             return Poll::Ready(());
                         }
                         let wake = queues.2.register(&mut registration, cx.waker());
-                        core.wake_on_datagram_room_change::<SendTypes<ChoicesOf<S>, ProtocolOf<S>>>(
-                            &wake,
-                        );
+                        core.wake_on_datagram_room_change::<
+                            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+                            crate::Part,
+                        >(DATAGRAM_AUTH, &wake);
                         // The peer limit cannot change during the loan, but an
                         // independent intake may have changed the strategy.
-                        if core.datagram_room_generation::<SendTypes<ChoicesOf<S>, ProtocolOf<S>>>()
+                        if core.datagram_room_generation::<
+                            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+                            crate::Part,
+                        >(DATAGRAM_AUTH)
                             == seen.strategy
                         {
                             Poll::Pending

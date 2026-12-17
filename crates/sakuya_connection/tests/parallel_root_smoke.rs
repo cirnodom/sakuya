@@ -65,7 +65,7 @@ use sakuya_connection::{
         crypto::send::OffsetMapCryptoSendBuffer,
         events::{PacketEvents, SharedEventsPart},
         input::LogicalPathDatagramReceiver,
-        keys::{InitialKeyStore, OneRttProtection, ZeroRttReceiving, ZeroRttSending},
+        keys::{OneRttProtection, ZeroRttReceiving, ZeroRttSending},
         new_token::NewTokenSource,
         parameters::{
             AcceptedZeroRttParameters, AcceptedZeroRttParametersPart, BaseParametersPart,

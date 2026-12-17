@@ -32,7 +32,7 @@ use crate::{
         component_events::PathValidationConcluded,
         connection_ids::PeerHandshakeConnectionId,
         events::{ConnectionEventSink, PacketEvents},
-        keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore, OneRttKeysOf},
+        keys::{HandshakeKeys, InitialKeySlot, OneRttKeysOf},
         long_header_claim::long_header_belongs_for,
         receive::{
             LevelReceiveKeys, ReceivedPacket, select_one_rtt_receive_keys, select_receive_keys,

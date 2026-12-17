@@ -3,12 +3,11 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind, panic_any},
     pin::Pin,
     task::{Context, Poll},
-    time::Duration,
 };
 
 use nitori_driver::{
     capability::Capability,
-    driver::AuthorizedCapability,
+    driver::{AuthorizedCapability, OperateError},
     need::{Cap, Pos, View},
     nitori_hetero::list::List0,
 };
@@ -16,14 +15,13 @@ use sakuya_connection::{
     prelude::*,
     shared::{SharedConnection, SharedConnectionDriver},
     v1::application_handles::{
-        atomic_caps::{AbandonPathCap, AbandonPathError, AddLinkPathCap, AddLinkPathError},
         connection::{ConnectionHandle, RetainedHandleStateOf},
         entry::{ConnectionLoan, LayerLoan},
         established_layer::EstablishedLayerHandle,
     },
 };
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
-use sakuya_wire_v1::{role::Role, transport_error::TransportErrorCode};
+use sakuya_wire_v1::role::Role;
 
 use super::*;
 
@@ -233,45 +231,49 @@ fn shared_connection_driver_lifecycle_outcomes_match_close_reason() {
 }
 
 #[test]
-fn atomic_path_capabilities_return_not_open_and_occupied_errors_without_panicking() {
-    let (server, outer, initial_link) = connected_server();
-    let handle = Handle::new(Rc::clone(&server));
-
-    // While open, adding a link path on the already-occupied initial link returns LinkPathOccupied.
-    let occupied = handle.lend_connection::<Cap<AddLinkPathCap<ServerChoices, Parts>>, (), _>(
-        |loan| match loan {
-            ConnectionLoan::Live(guard) => {
-                guard.add(SoleLogicalPath, TestLink(initial_link.clone()), None)
-            }
-            ConnectionLoan::Ended(_) => panic!("connection must still be live"),
-        },
-    );
-    assert_eq!(occupied, Err(AddLinkPathError::LinkPathOccupied));
-
-    // Close the connection and poll once so Open ends while Connection root remains live (closing).
-    handle.close(common::AppClose(7));
-    assert!(server.with(|driver| outer.poll(driver)).is_pending());
-
-    let extra_link = link();
-    let add_not_open = handle.lend_connection::<Cap<AddLinkPathCap<ServerChoices, Parts>>, (), _>(
-        |loan| match loan {
-            ConnectionLoan::Live(guard) => {
-                guard.add(SoleLogicalPath, TestLink(extra_link.clone()), None)
-            }
-            ConnectionLoan::Ended(_) => panic!("connection root is still live during closing"),
-        },
-    );
-    assert_eq!(add_not_open, Err(AddLinkPathError::NotOpen));
-
-    let abandon_not_open = handle
-        .lend_connection::<Cap<AbandonPathCap<ServerChoices, Parts>>, (), _>(|loan| match loan {
-            ConnectionLoan::Live(guard) => {
-                guard.abandon(SoleLogicalPath, TransportErrorCode::NO_ERROR)
-            }
-            ConnectionLoan::Ended(_) => panic!("connection root is still live during closing"),
+fn operate_named_checks_liveness_and_drops_dead_tree_after_panic() {
+    // 1) After normal completion, operate_named returns Err(OperateError::Ended) without calling f.
+    {
+        let (server, outer, link) = connected_server();
+        common::end_link(&link);
+        assert!(server.with(|driver| outer.poll(driver)).is_ready());
+        let mut called = false;
+        let res = server.with(|driver| {
+            driver.operate_named(|_| {
+                called = true;
+            })
         });
-    assert_eq!(abandon_not_open, Err(AbandonPathError::NotOpen));
-    let _ = Duration::ZERO;
+        assert_eq!(res, Err(OperateError::Ended));
+        assert!(!called);
+    }
+
+    // 2) After an earlier panic in an operation, operate_named returns Err(OperateError::Panicked)
+    //    without calling f, and drops the dead tree so retained state records Panicked.
+    {
+        let (server, _outer, _link) = connected_server();
+        let retained = server.with(retained);
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            server.with(|driver| {
+                let _ = driver.operate(&root(), |_| panic_any(InjectedPanic));
+            });
+        }))
+        .expect_err("operation panic unwinds through driver");
+        assert!(panic.is::<InjectedPanic>());
+        assert!(retained.closed().is_none());
+
+        let mut called = false;
+        let res = server.with(|driver| {
+            driver.operate_named(|_| {
+                called = true;
+            })
+        });
+        assert_eq!(res, Err(OperateError::Panicked));
+        assert!(!called);
+        assert!(matches!(
+            retained.closed(),
+            Some(CloseReason::Aborted(AbortCause::Panicked))
+        ));
+    }
 }
 
 thread_local! {

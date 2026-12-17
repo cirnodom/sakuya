@@ -118,7 +118,7 @@ use sakuya_connection::{
     shared::SharedConnection,
     start::PartStarts,
     v1::{
-        Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
+        Choices, CloseCauseOf,
         application_handles::{
             connection::{keep_waker, wake_all},
             entry::LayerLoan,
@@ -131,7 +131,6 @@ use sakuya_connection::{
             PlacedIntakeHandle, PublisherOf, SendDestinationOf, StrategyDestinationOf,
             StrategyPublisherForTicket, StrategyPublisherOf,
         },
-        streams::{StreamsOf, native_set::StreamSetPositions, send::StreamIntent},
     },
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
@@ -953,16 +952,10 @@ where
     ProtocolOf<S>: LogicalPathKeys
         + PartStarts<ChoicesOf<S>, ProtocolOf<S>>
         + ConnectionErrorsOf
-        + StreamSetPositions
         + PartPosition<Part, Index = Ix>
         + 'static,
     Ix: 'static,
     SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
-    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
-            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
-        >,
-    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
     PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
     DatagramQueuesFamilyOf<ChoicesOf<S>>:
         ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,

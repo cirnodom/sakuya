@@ -62,6 +62,10 @@ pub struct PathAdmissions {
     pending: BTreeSet<PathId>,
 }
 
+impl nitori_driver::driver::ExternalAuthority for PathAdmissions {
+    type Authority = crate::MultipathAuth;
+}
+
 impl PathAdmissions {
     // The driver's path table admits just one preparation at a time.
     pub(crate) fn pending_path(&self) -> Option<PathId> {

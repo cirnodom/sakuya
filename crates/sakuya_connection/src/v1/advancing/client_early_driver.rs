@@ -26,7 +26,7 @@ use crate::{
         Choices, EventsOf,
         common_choices::CommonSide,
         events::{ConnectionEvents, KeyChange},
-        keys::{DirectionKeys, InitialKeyStore, ZeroRttSending},
+        keys::{DirectionKeys, ZeroRttSending},
         state_choices::StateSide,
     },
 };

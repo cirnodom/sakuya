@@ -77,7 +77,7 @@ fn the_loss_timer_returns_sent_crypto_after_the_time_threshold() {
                     let packet = datagram
                         .start_initial_packet(
                             journal.start_attempt(second.clone()),
-                            keys.0.send().unwrap(),
+                            keys.keys().send().unwrap(),
                             None,
                             scid,
                             Bytes::new(),

@@ -287,7 +287,13 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
     where
         C::Driver: OperationSet,
     {
-        self.enter(|driver| Ok(driver.with_named_operations(f)))
+        self.enter(|driver| {
+            let _ = driver.lend::<_, StartInitialPath<C::Choices, C::Protocol>, _>(
+                &KeyAddress::here(),
+                |_| (),
+            )?;
+            Ok(driver.with_named_operations(f))
+        })
     }
 }
 

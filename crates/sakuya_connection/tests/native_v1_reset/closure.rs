@@ -240,7 +240,8 @@ fn a_server_closing_once_confirmed_sends_its_close_in_a_one_rtt_packet_alone() {
         .connection
         .borrow_mut()
         .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
-            let initial = &ViewField::<InitialKeySlot<InitialKeys<AwsLcBackend>>>::field(&view).0;
+            let initial =
+                ViewField::<InitialKeySlot<InitialKeys<AwsLcBackend>>>::field(&view).keys();
             let handshake = ViewField::<HandshakeKeys<AwsLcBackend>>::field(&view);
             let one_rtt = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field(&view);
             assert!(initial.send().is_none() && initial.receive().is_some());

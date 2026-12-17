@@ -17,7 +17,7 @@ use crate::{
     v1::{
         Choices, EventsOf,
         events::{ConnectionEvents, KeyChange},
-        keys::{DirectionKeys, InitialKeyStore, ZeroRttReceiving},
+        keys::{DirectionKeys, ZeroRttReceiving},
         state_choices::StateSide,
     },
 };
@@ -39,7 +39,7 @@ pub fn install_handshake<T, P>(
     VersionOf<P>: VersionProtection<T::Crypto>,
     EventsOf<T, P>: 'static,
 {
-    let version = phases.with_initial_keys(InitialKeyStore::active_version);
+    let version = phases.with_initial_keys(|keys| keys.active_version());
     phases.with_handshake_keys(|fields| {
         let _ = fields
             .keys

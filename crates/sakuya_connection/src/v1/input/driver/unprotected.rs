@@ -32,7 +32,7 @@ use crate::{
             InitialDestinationConnectionIds, PathDestinationConnectionIdsOf,
             PeerHandshakeConnectionId, ResetTokenRegistrarOf,
         },
-        keys::{InitialKeySlot, InitialKeyStore, PacketProtectionBackend},
+        keys::{InitialKeySlot, PacketProtectionBackend},
         retry::{RetryDecision, check_retry_for},
         spaces::send_journals_driver::PathSendJournalsOf,
         state_choices::StateMakerChoices,

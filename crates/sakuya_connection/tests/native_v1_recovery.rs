@@ -143,7 +143,7 @@ impl Client {
                     ViewField::<v1::keys::InitialKeySlot<InitialKeys<AwsLcBackend>>>::field_mut(
                         &mut view,
                     )
-                    .0
+                    .keys_mut()
                     .keep_receive_only();
                 *ViewField::<HandshakeKeys<AwsLcBackend>>::field_mut(&mut view) =
                     HandshakeKeys::ReceiveOnly(Box::new(handshake_receive_keys()));

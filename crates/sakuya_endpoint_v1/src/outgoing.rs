@@ -13,11 +13,8 @@ use core::fmt;
 use nitori_clock::MonotonicClock as _;
 use nitori_crypto::{Random as _, RandomError};
 use sakuya_connection::connection_id::local::ConnectionIdGenerationError;
-use sakuya_connection::v1::application_handles::connection::ConnectionHandleRemainsOf;
 use sakuya_connection::{
-    connection_driver::{BasePartRetained, ConnectionDriver},
-    error::ConnectionErrorsOf,
-    start::PartStarts,
+    connection_driver::ConnectionDriver,
     v1::{
         address_token::fits_initial_packet, advancing::HandshakeStart,
         amplification::AddressValidation, first_flight::FirstFlight,
@@ -40,7 +37,7 @@ use crate::{
     domain::Domain,
     endpoint::{EndpointClosedError, receive_area_capacity},
     handshake::ClientHandshakeConfig,
-    part::{ConnectionPartsOf, CoreFacts, EndpointRootConfig},
+    part::{CoreFacts, EndpointRootConfig},
     role::ConnectingClientRole,
     socket_link_connector::EndpointSocketLinkConnector,
     zero_length::{ZeroLengthLocalCidInUseError, ZeroLengthLocals as _},
@@ -155,16 +152,7 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
     /// be generated. A closed endpoint, a timer granularity finer than its
     /// clock, or failure to draw the initial destination ID returns the
     /// outgoing connection with nothing registered.
-    pub fn start(mut self) -> Result<ConnectionDriver<C::Composition>, StartOutgoingError<Self>>
-    where
-        ConnectionPartsOf<C::Parts>: ConnectionErrorsOf
-            + PartStarts<C::Choices, ConnectionPartsOf<C::Parts>>
-            + BasePartRetained<
-                C::Choices,
-                ConnectionPartsOf<C::Parts>,
-                Remains = ConnectionHandleRemainsOf<C::Choices, ConnectionPartsOf<C::Parts>>,
-            >,
-    {
+    pub fn start(mut self) -> Result<ConnectionDriver<C::Composition>, StartOutgoingError<Self>> {
         if self.domain.is_closed() {
             return Err(StartOutgoingError::EndpointClosed {
                 half: self,
@@ -250,7 +238,7 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
             first_local_connection_id: first_local.id,
             local_connection_id_issuer: first_local.issuer,
         };
-        Ok(make_connection::<C::Choices, C::Parts, C::Composition>(
+        Ok(make_connection::<C::Parts, C::Composition>(
             domain.clock.clone(),
             config.parts,
             core,

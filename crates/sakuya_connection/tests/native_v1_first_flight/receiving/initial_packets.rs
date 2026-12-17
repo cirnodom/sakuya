@@ -493,7 +493,7 @@ fn after_confirmation_only_long_headers_with_live_keys_need_the_peer_source_id()
         .operate(&KeyAddress::here(), |mut view| {
             let initial =
                 ViewField::<InitialKeySlot<InitialKeys<AwsLcBackend>>>::field_mut(&mut view);
-            assert!(initial.0.discard().is_some());
+            assert!(initial.keys_mut().discard().is_some());
             let handshake = ViewField::<HandshakeKeys<AwsLcBackend>>::field_mut(&mut view);
             assert!(handshake.discard().is_some());
             let early = ViewField::<ZeroRttReceiving<AwsLcBackend, Duration>>::field_mut(&mut view);

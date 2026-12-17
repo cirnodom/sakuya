@@ -726,7 +726,8 @@ fn initial_directions(server: &Server) -> (bool, bool) {
         .connection
         .borrow_mut()
         .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
-            let keys = &ViewField::<InitialKeySlot<InitialKeys<AwsLcBackend>>>::into_field(view).0;
+            let keys =
+                ViewField::<InitialKeySlot<InitialKeys<AwsLcBackend>>>::into_field(view).keys();
             (keys.send().is_some(), keys.receive().is_some())
         })
         .unwrap()

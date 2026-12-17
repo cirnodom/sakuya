@@ -239,13 +239,18 @@ where
             .or(local.configured())
             .map_or(DEFAULT_MAX_ACK_DELAY, max_ack_delay)
             .saturating_sub(thresholds.0.clock_granularity());
-        let spaces = live_spaces(is_initial_path, initial, handshake, |space| match space {
-            PacketNumberSpaceKind::Initial => received
-                .take()
-                .unwrap_or_else(|| AckObligationOf::<T>::new(None)),
-            PacketNumberSpaceKind::Handshake => AckObligationOf::<T>::new(None),
-            PacketNumberSpaceKind::ApplicationData => AckObligationOf::<T>::new(Some(delay)),
-        });
+        let spaces = live_spaces(
+            is_initial_path,
+            &initial.0,
+            handshake,
+            |space| match space {
+                PacketNumberSpaceKind::Initial => received
+                    .take()
+                    .unwrap_or_else(|| AckObligationOf::<T>::new(None)),
+                PacketNumberSpaceKind::Handshake => AckObligationOf::<T>::new(None),
+                PacketNumberSpaceKind::ApplicationData => AckObligationOf::<T>::new(Some(delay)),
+            },
+        );
         Self {
             spaces,
             armed: None,

@@ -93,7 +93,7 @@ fn closing_with_handshake_receive_keys(run: &Run) -> Duration {
                 InitialKeySlot<InitialKeys<AwsLcBackend>>,
                 HandshakeKeys<AwsLcBackend>,
             ]>();
-            assert!(matches!(initial.0, InitialKeys::Discarded));
+            assert!(matches!(initial.keys(), InitialKeys::Discarded));
             assert!(matches!(handshake, HandshakeKeys::ReceiveOnly(_)));
         })
         .unwrap()

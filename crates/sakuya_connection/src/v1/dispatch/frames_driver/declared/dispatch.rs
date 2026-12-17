@@ -58,7 +58,7 @@ use crate::{
         error::V1ConnectionErrorOf,
         events::{ConnectionEventSink, ConnectionEvents, ConnectionState},
         idle::IdleTimeout,
-        keys::{InitialKeySlot, InitialKeyStore as _},
+        keys::InitialKeySlot,
         pto::driver::RecoveryThresholds,
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf, RttOf, driver::RecoveryRtt,

@@ -32,7 +32,7 @@ use crate::{
         crypto::send::CryptoSender,
         events::{ConnectionEventSink, ConnectionEvents, KeyChange},
         key_phase::KeyPhaseNumbers,
-        keys::{InitialKeySlot, InitialKeyStore, OneRttProtection},
+        keys::{InitialKeySlot, OneRttProtection},
         state_choices::{CryptoSendBufferOf, StateMakerChoices},
     },
 };

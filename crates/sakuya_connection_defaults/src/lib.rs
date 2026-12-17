@@ -71,7 +71,10 @@ impl<T: ConnectionChoices + ?Sized, A: ApplicationClose + 'static> CommonHostCho
 }
 
 /// Implement core host choices and enabled official extension choices on a
-/// local host type.
+/// concrete non-generic local host type.
+///
+/// The `$host` type must be a concrete non-generic type; generic host types
+/// require manual trait implementations.
 ///
 /// Groups may appear in any order: `common`, `state`, `datagram`,
 /// `reset_stream_at`, and `multipath`.
@@ -227,8 +230,12 @@ pub macro host_choices {
     },
 }
 
-/// Implement the choices of every enabled official extension on a local host
-/// type, without generating `CommonHostChoices` or `StateHostChoices`.
+/// Implement the choices of every enabled official extension on a concrete
+/// non-generic local host type, without generating `CommonHostChoices` or
+/// `StateHostChoices`.
+///
+/// The `$host` type must be a concrete non-generic type; generic host types
+/// require manual trait implementations.
 ///
 /// Groups (`datagram`, `reset_stream_at`, `multipath`) may appear in any order;
 /// omit a group to take all of its defaults. The connection's protocol list

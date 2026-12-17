@@ -398,10 +398,11 @@ fn a_validation_given_up_with_a_late_timer_still_finds_its_fallback() {
         let root = KeyAddress::<ServerRoot, ServerRoot>::here();
         let retained = server
             .operate(&root, |mut view| {
-                let initial = &mut ViewField::<
-                        v1::keys::InitialKeySlot<InitialKeys<AwsLcBackend>>,
-                    >::field_mut(&mut view)
-                    .0;
+                let initial =
+                    ViewField::<v1::keys::InitialKeySlot<InitialKeys<AwsLcBackend>>>::field_mut(
+                        &mut view,
+                    )
+                    .keys_mut();
                 assert!(matches!(initial, InitialKeys::Discarded));
                 *initial = InitialKeys::Live(Box::new(keys));
                 ViewField::<ConnectionHandleStateOf<ServerChoices, Parts>>::field_mut(&mut view)

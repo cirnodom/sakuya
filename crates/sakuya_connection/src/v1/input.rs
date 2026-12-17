@@ -662,11 +662,6 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>, V> LogicalPathInput<Lk, R, V>
         self.held.len()
     }
 
-    /// The inputs held, in the order of arrival.
-    pub fn held(&self) -> impl Iterator<Item = &HeldInput<Lk, R::Handoff, V>> {
-        self.held.iter()
-    }
-
     /// How many bytes the inputs held count for.
     pub fn held_bytes(&self) -> usize {
         self.held_bytes

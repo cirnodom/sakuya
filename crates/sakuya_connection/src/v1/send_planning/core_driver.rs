@@ -24,7 +24,7 @@ use crate::{
         common_choices::V1Choices,
         component_events::{HandshakeConfirmed, SendIntentsChanged, SharedSendInputsChanged},
         confirmation::{HandshakeConfirmation, HandshakePhase},
-        keys::{HandshakeKeys, InitialKeySlot, InitialKeyStore, OneRttKeys},
+        keys::{HandshakeKeys, InitialKeySlot, OneRttKeys},
         spaces::driver::PacketNumbers,
         state_choices::{OwnZeroRttKeysOf, StateMakerChoices, StateSide},
     },
