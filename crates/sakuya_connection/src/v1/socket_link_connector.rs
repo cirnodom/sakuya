@@ -124,11 +124,6 @@ impl<Lc> ConnectionSocketLinkConnector<Lc> {
             &self.0
         }
     }
-
-    /// Mutably borrow the connector the maker supplied for this connection.
-    pub fn connector_mut(&mut self) -> &mut Lc {
-        &mut self.0
-    }
 }
 
 pub(super) mod driver;
