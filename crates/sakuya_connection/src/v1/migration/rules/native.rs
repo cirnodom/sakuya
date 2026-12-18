@@ -248,7 +248,15 @@ where
         root_requests,
         path_requests,
     } = fields;
-    let activate_on_validation = admission.migration.follows_peer();
+    let has_validated_active = admission.migration.is_active_path_validated()
+        && admission.paths.iter().any(|path| {
+            path.role == LinkPathRoleKind::Active
+                && path
+                    .entry
+                    .is_some_and(|facts| facts.validation == AddressValidation::Validated)
+        });
+    let activate_on_validation = admission.migration.follows_peer()
+        && (admission.migration.is_opening() || !has_validated_active);
     let Some(admitted) = admit_link_path::<T, D>(admission, link.id(), destination, now) else {
         return false;
     };

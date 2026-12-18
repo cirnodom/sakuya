@@ -20,6 +20,7 @@ use sakuya_wire_v1::{
     connection_id::ConnectionId,
     frame::{
         FrameRun,
+        path_challenge::{PathChallengeFrame, codec::write_path_challenge_frame},
         path_response::{PathResponseFrame, codec::write_path_response_frame},
         ping::{PingFrame, codec::write_ping_frame},
         set::Frames,
@@ -135,9 +136,54 @@ fn awaits_validation(pair: &fixture::ExtConnected, link_id: &TestLinkId) -> Opti
         .unwrap()
 }
 
-#[test]
-fn may_await_clears_peer_packet_wait_without_clearing_probe_and_switch_auto_activate() {
-    let mut pair = connect_with_ext(
+fn active_link_of_additional_path(pair: &fixture::ExtConnected) -> Option<TestLinkId> {
+    pair.client
+        .borrow_mut()
+        .operate(
+            &SendSide::<ClientChoices, ExtParts>::at(ADDITIONAL_PATH),
+            |view| {
+                ViewField::<ActiveLinkPath<TestLinkId>>::field(&view)
+                    .link()
+                    .cloned()
+            },
+        )
+        .unwrap()
+        .flatten()
+}
+
+fn link_validation(
+    pair: &fixture::ExtConnected,
+    link_id: &TestLinkId,
+) -> Option<AddressValidation> {
+    pair.client
+        .borrow_mut()
+        .operate(
+            &KeyAddress::<Connection<ClientChoices, ExtParts>, _>::child::<
+                LinkEntry<ClientChoices, ExtParts>,
+                _,
+            >(link_id.clone()),
+            |view| ViewField::<LinkFacts>::field(&view).validation,
+        )
+        .unwrap()
+}
+
+fn deliver_path_response(
+    pair: &mut fixture::ExtConnected,
+    cid: ConnectionId,
+    pn: u32,
+    link_id: &TestLinkId,
+    challenge: [u8; 8],
+) {
+    let mut response_payload = Vec::new();
+    write_path_response_frame(&mut response_payload, PathResponseFrame::new(challenge));
+    let pkt = seal_server_packet(pair, cid, pn, &response_payload);
+    pair.client_routing.deliver(pkt, link_id);
+    advance_to(common::now() + ms(1));
+    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+}
+
+fn open_following_additional_path() -> (fixture::ExtConnected, TestLinkId, ConnectionId) {
+    let pair = connect_with_ext(
         multipath_args(Some(ADDITIONAL_PATH)),
         multipath_args(Some(ADDITIONAL_PATH)),
     );
@@ -290,18 +336,7 @@ fn may_await_clears_peer_packet_wait_without_clearing_probe_and_switch_auto_acti
                 pair.client_routing.deliver(datagram, target_link);
             }
         }
-        let c_active = pair
-            .client
-            .borrow_mut()
-            .operate(
-                &SendSide::<ClientChoices, ExtParts>::at(ADDITIONAL_PATH),
-                |view| {
-                    ViewField::<ActiveLinkPath<TestLinkId>>::field(&view)
-                        .is_active(&initial_client_link)
-                },
-            )
-            .unwrap()
-            .unwrap_or(false);
+        let c_active = active_link_of_additional_path(&pair).as_ref() == Some(&initial_client_link);
         let s_active = pair
             .server
             .borrow_mut()
@@ -322,6 +357,34 @@ fn may_await_clears_peer_packet_wait_without_clearing_probe_and_switch_auto_acti
     assert!(both_open, "ADDITIONAL_PATH must open on initial links");
     common::take_sent();
     common::take_sent_markings();
+
+    let client_path1_cid = pair
+        .server
+        .borrow_mut()
+        .operate(
+            &SendSide::<ServerChoices, ExtParts>::at(ADDITIONAL_PATH),
+            |view| {
+                let ids = ViewField::<PathDestinationConnectionIdsOf<ServerChoices>>::field(&view);
+                <common::TestDestinationConnectionIds as sakuya_connection::connection_id::DestinationConnectionIdStrategy<
+                    TestLinkId,
+                    Duration,
+                    common::TestResetTokenRegistrar,
+                >>::offer(ids.destination(), &initial_server_link)
+                    .next()
+                    .map(|offer| offer.id)
+                    .unwrap()
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+    (pair, initial_client_link, client_path1_cid)
+}
+
+#[test]
+fn may_await_clears_peer_packet_wait_without_clearing_probe_and_switch_auto_activate() {
+    let (mut pair, initial_client_link, client_path1_cid) = open_following_additional_path();
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
 
     // Add a probe_only candidate (NotValidated so a PeerPacket triggers Await rather than
     // immediate switch) and an explicit probe_and_switch(auto_link) candidate.
@@ -362,27 +425,6 @@ fn may_await_clears_peer_packet_wait_without_clearing_probe_and_switch_auto_acti
     assert_eq!(awaits_validation(&pair, &probe_only_link), Some(false));
     assert_eq!(awaits_validation(&pair, &auto_link), Some(true));
 
-    // Fetch a client destination CID for ADDITIONAL_PATH known to the server.
-    let client_path1_cid = pair
-        .server
-        .borrow_mut()
-        .operate(
-            &SendSide::<ServerChoices, ExtParts>::at(ADDITIONAL_PATH),
-            |view| {
-                let ids = ViewField::<PathDestinationConnectionIdsOf<ServerChoices>>::field(&view);
-                <common::TestDestinationConnectionIds as sakuya_connection::connection_id::DestinationConnectionIdStrategy<
-                    TestLinkId,
-                    Duration,
-                    common::TestResetTokenRegistrar,
-                >>::offer(ids.destination(), &initial_server_link)
-                    .next()
-                    .map(|offer| offer.id)
-                    .unwrap()
-            },
-        )
-        .unwrap()
-        .unwrap();
-
     // 1) Deliver a non-probing packet on `probe_only_link` -> triggers `PeerPacket` wait + `may_await = true`.
     let mut ping_payload = Vec::new();
     write_ping_frame(&mut ping_payload, PingFrame);
@@ -415,28 +457,9 @@ fn may_await_clears_peer_packet_wait_without_clearing_probe_and_switch_auto_acti
     );
 
     // 3) Answer `auto_link`'s PATH_CHALLENGE and confirm `auto_link` activates as ActiveLinkPath.
-    let mut response_payload = Vec::new();
-    write_path_response_frame(&mut response_payload, PathResponseFrame::new(challenge));
-    let pkt3 = seal_server_packet(&mut pair, client_path1_cid, 1002, &response_payload);
-    pair.client_routing.deliver(pkt3, &auto_link);
-    advance_to(common::now() + ms(1));
-    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
-
-    let active_after = pair
-        .client
-        .borrow_mut()
-        .operate(
-            &SendSide::<ClientChoices, ExtParts>::at(ADDITIONAL_PATH),
-            |view| {
-                ViewField::<ActiveLinkPath<TestLinkId>>::field(&view)
-                    .link()
-                    .cloned()
-            },
-        )
-        .unwrap()
-        .flatten();
+    deliver_path_response(&mut pair, client_path1_cid, 1002, &auto_link, challenge);
     assert_eq!(
-        active_after,
+        active_link_of_additional_path(&pair),
         Some(auto_link),
         "auto_link must retain AutoActivate and activate upon validation"
     );
@@ -445,4 +468,109 @@ fn may_await_clears_peer_packet_wait_without_clearing_probe_and_switch_auto_acti
         Some(false),
         "probe_only candidate remains without awaiting"
     );
+}
+
+#[test]
+fn consecutive_probe_and_switch_on_open_following_path_supersedes_earlier_probe() {
+    let (mut pair, initial_client_link, client_path1_cid) = open_following_additional_path();
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
+
+    let link1 = link();
+    let link2 = link();
+    let mut c_largest = None;
+
+    assert_eq!(
+        client_handle.lend_connection::<Cap<ProbeLinkPathCap<ClientChoices, ExtParts>>, (), _>(
+            |loan| match loan {
+                ConnectionLoan::Live(guard) => {
+                    guard.probe_and_switch(ADDITIONAL_PATH, TestLink(link1.clone()))
+                }
+                ConnectionLoan::Ended(_) => panic!("client must be live"),
+            },
+        ),
+        Ok(())
+    );
+    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    let challenge1 = take_challenge_on_link(&pair, &link1, &mut c_largest)
+        .expect("client sent PATH_CHALLENGE on link1");
+
+    assert_eq!(
+        client_handle.lend_connection::<Cap<ProbeLinkPathCap<ClientChoices, ExtParts>>, (), _>(
+            |loan| match loan {
+                ConnectionLoan::Live(guard) => {
+                    guard.probe_and_switch(ADDITIONAL_PATH, TestLink(link2.clone()))
+                }
+                ConnectionLoan::Ended(_) => panic!("client must be live"),
+            },
+        ),
+        Ok(())
+    );
+    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    let challenge2 = take_challenge_on_link(&pair, &link2, &mut c_largest)
+        .expect("client sent PATH_CHALLENGE on link2");
+
+    // Answer link1 first: its epoch was superseded by link2, so it must NOT activate.
+    deliver_path_response(&mut pair, client_path1_cid, 1000, &link1, challenge1);
+    assert_eq!(
+        link_validation(&pair, &link1),
+        Some(AddressValidation::Validated)
+    );
+    assert_eq!(
+        active_link_of_additional_path(&pair),
+        Some(initial_client_link),
+        "superseded link1 must not activate on PATH_RESPONSE"
+    );
+
+    // Answer link2 next: link2 becomes the sole active link.
+    deliver_path_response(&mut pair, client_path1_cid, 1001, &link2, challenge2);
+    assert_eq!(
+        link_validation(&pair, &link2),
+        Some(AddressValidation::Validated)
+    );
+    assert_eq!(
+        active_link_of_additional_path(&pair),
+        Some(link2),
+        "newer probe_and_switch link2 must become the sole active link"
+    );
+}
+
+#[test]
+fn inbound_probe_on_open_validated_following_path_does_not_auto_activate() {
+    let (mut pair, initial_client_link, client_path1_cid) = open_following_additional_path();
+    assert_eq!(
+        link_validation(&pair, &initial_client_link),
+        Some(AddressValidation::Validated),
+        "active link on open ADDITIONAL_PATH is already validated"
+    );
+
+    // Receive a pure probing packet (PATH_CHALLENGE only) from an unknown peer link.
+    let unknown_link = link();
+    let mut probe_payload = Vec::new();
+    write_path_challenge_frame(&mut probe_payload, PathChallengeFrame::new(*b"pureprbe"));
+    let pkt = seal_server_packet(&mut pair, client_path1_cid, 1000, &probe_payload);
+    pair.client_routing.deliver(pkt, &unknown_link);
+    advance_to(common::now() + ms(1));
+    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+
+    let mut c_largest = None;
+    let challenge = take_challenge_on_link(&pair, &unknown_link, &mut c_largest)
+        .expect("client challenged inbound unknown_link");
+    assert_eq!(
+        awaits_validation(&pair, &unknown_link),
+        Some(false),
+        "pure probe on open validated path must have activate_on_validation = false"
+    );
+
+    // Completing validation on unknown_link must not hijack the validated active link.
+    deliver_path_response(&mut pair, client_path1_cid, 1001, &unknown_link, challenge);
+    assert_eq!(
+        link_validation(&pair, &unknown_link),
+        Some(AddressValidation::Validated)
+    );
+    assert_eq!(
+        active_link_of_additional_path(&pair),
+        Some(initial_client_link),
+        "pure probe candidate must not auto-activate upon validation"
+    );
+    assert_eq!(awaits_validation(&pair, &unknown_link), Some(false));
 }

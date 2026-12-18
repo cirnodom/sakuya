@@ -456,15 +456,14 @@ fn add_candidate_and_probe_reject_ended_send_side_and_duplicate_loan_is_idempote
     assert_eq!(probe_ended, Err(ProbeLinkPathError::SendSideEnded));
 }
 
-#[test]
-fn sequential_needs_duplicate_add_active_link_path_does_not_overwrite_or_panic() {
+fn assert_sequential_duplicate_add_active_link_path(recovery: Option<kind::RecoveryStart>) {
     use nitori_driver::{
         driver::ViewField,
         need::{Cap, SequentialNeeds},
     };
     use nitori_hetero::List;
     use sakuya_connection::{
-        kind::{ConnectionRequest, LinkEntry, LinkPath, LogicalPath, SendSide},
+        kind::{ConnectionRequest, LinkEntry, LinkPath, LogicalPath, Recovery, SendSide},
         role::ActiveLinkPath,
     };
 
@@ -490,6 +489,7 @@ fn sequential_needs_duplicate_add_active_link_path_does_not_overwrite_or_panic()
 
     let first_link = link();
     let second_link = link();
+    let expect_recovery = recovery.is_some();
     let results = handle.lend_connection::<SequentialNeeds<
         List![
             Cap<AddLinkPathCap<ServerChoices, KeptParts>>,
@@ -502,7 +502,7 @@ fn sequential_needs_duplicate_add_active_link_path_does_not_overwrite_or_panic()
                     test_kept::TestAuth,
                     list![1],
                     TestLink(first_link.clone()),
-                    None,
+                    recovery.clone(),
                 )
             });
             let (second, _) = next.next(|guard| {
@@ -510,7 +510,7 @@ fn sequential_needs_duplicate_add_active_link_path_does_not_overwrite_or_panic()
                     test_kept::TestAuth,
                     list![1],
                     TestLink(second_link.clone()),
-                    None,
+                    recovery,
                 )
             });
             (first, second)
@@ -538,13 +538,32 @@ fn sequential_needs_duplicate_add_active_link_path_does_not_overwrite_or_panic()
         .operate(
             &LogicalPath::<ServerChoices, KeptParts>::below(
                 list![1],
-                KeyAddress::child::<LinkPath<ServerChoices, KeptParts>, _>(first_link),
+                KeyAddress::child::<LinkPath<ServerChoices, KeptParts>, _>(first_link.clone()),
             ),
             |_| (),
         )
         .unwrap()
         .is_some();
     assert!(first_link_exists);
+
+    let first_recovery_exists = server
+        .borrow_mut()
+        .operate(
+            &LogicalPath::<ServerChoices, KeptParts>::below(
+                list![1],
+                KeyAddress::below::<LinkPath<ServerChoices, KeptParts>, _, _>(
+                    first_link,
+                    KeyAddress::<
+                        LinkPath<ServerChoices, KeptParts>,
+                        LinkPath<ServerChoices, KeptParts>,
+                    >::child::<Recovery<ServerChoices, KeptParts>, _>(()),
+                ),
+            ),
+            |_| (),
+        )
+        .unwrap()
+        .is_some();
+    assert_eq!(first_recovery_exists, expect_recovery);
 
     let second_link_exists = server
         .borrow_mut()
@@ -573,4 +592,14 @@ fn sequential_needs_duplicate_add_active_link_path_does_not_overwrite_or_panic()
     assert!(!second_entry_exists);
 
     assert!(server.with(|driver| outer.poll(driver)).is_pending());
+}
+
+#[test]
+fn sequential_needs_duplicate_add_active_link_path_does_not_overwrite_or_panic() {
+    assert_sequential_duplicate_add_active_link_path(None);
+}
+
+#[test]
+fn sequential_needs_duplicate_add_active_link_path_with_recovery_does_not_panic() {
+    assert_sequential_duplicate_add_active_link_path(Some(kind::RecoveryStart::default()));
 }

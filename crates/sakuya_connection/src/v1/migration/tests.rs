@@ -281,6 +281,7 @@ fn the_fixed_part_ends_neither_the_active_link_path_nor_the_fallback() {
         answered: None,
         abandoned: false,
         follows_peer: None,
+        active_path_validated: true,
         auto_activate_epoch: 0,
         min_auto_activate_epoch: 0,
     };
@@ -341,6 +342,7 @@ fn a_dropped_admission_builds_nothing() {
         answered: None,
         abandoned: false,
         follows_peer: None,
+        active_path_validated: true,
         auto_activate_epoch: 0,
         min_auto_activate_epoch: 0,
     };
@@ -595,6 +597,7 @@ fn a_move_that_names_other_link_paths_gets_a_new_layer() {
         answered: None,
         abandoned: false,
         follows_peer: None,
+        active_path_validated: true,
         auto_activate_epoch: 0,
         min_auto_activate_epoch: 0,
     };

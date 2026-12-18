@@ -557,6 +557,8 @@ pub struct ConnectionMigration<M, Lo, P> {
     /// what its request said. A server, which follows the peer on every
     /// path, keeps it `Some(false)`.
     follows_peer: Option<bool>,
+    /// Whether the current active link path (if any) has completed path validation.
+    active_path_validated: bool,
     /// Epoch assigned to `AutoActivate` candidates.
     auto_activate_epoch: u64,
     /// Minimum epoch permitted to auto-activate upon validation.
@@ -577,6 +579,7 @@ impl<M: Default, Lo, P> Default for ConnectionMigration<M, Lo, P> {
             answered: None,
             abandoned: false,
             follows_peer: None,
+            active_path_validated: true,
             auto_activate_epoch: 0,
             min_auto_activate_epoch: 0,
         }
@@ -590,6 +593,7 @@ impl<M, Lo, P> ConnectionMigration<M, Lo, P> {
     {
         Self {
             opening: true,
+            active_path_validated: false,
             ..Self::default()
         }
     }
@@ -692,14 +696,24 @@ impl<M, Lo, P> ConnectionMigration<M, Lo, P> {
         self.opening
     }
 
+    /// Whether the current active link path (if any) has completed path validation.
+    pub(crate) fn is_active_path_validated(&self) -> bool {
+        self.active_path_validated
+    }
+
+    /// Records whether the current active link path has completed path validation.
+    pub(crate) fn set_active_validated(&mut self, validated: bool) {
+        self.active_path_validated = validated;
+    }
+
     /// Assigns the epoch for a newly started `AutoActivate` candidate.
     ///
-    /// Candidates on an unopened or peer-following path join the current epoch
-    /// so concurrent probes race fairly; explicit migrations on an opened,
-    /// non-following path advance both `auto_activate_epoch` and
-    /// `min_auto_activate_epoch` to supersede earlier incomplete probes.
+    /// Candidates on an unopened path join the current epoch so concurrent
+    /// probes race fairly; explicit migrations on an opened path advance both
+    /// `auto_activate_epoch` and `min_auto_activate_epoch` to supersede earlier
+    /// incomplete probes.
     pub(crate) fn assign_auto_activate_epoch(&mut self) -> u64 {
-        if !self.opening && !self.follows_peer() {
+        if !self.opening {
             self.advance_auto_activate_epoch();
         }
         self.auto_activate_epoch

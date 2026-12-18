@@ -567,8 +567,11 @@ pub fn report_in_place<T: Choices>(
         // Without a challenge waiting for its timing, the validation timer
         // is already armed for the current resend and abandon times.
         effects.validation_timing = validation.is_some_and(|v| note_validation::<T>(v, len));
-    } else if writes.retire_connection_id() {
-        notices.shared_send_inputs.defer();
+    } else {
+        debug_assert!(
+            !writes.retire_connection_id(),
+            "unwritten datagram cannot write RETIRE_CONNECTION_ID"
+        );
     }
     if writes.ack() {
         notices.shared_send_inputs.defer();

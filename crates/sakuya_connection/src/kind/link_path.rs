@@ -390,7 +390,10 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
             },
             UndeliveredReason::NoNode => match request.request {
                 LinkPathRequest::AddRecovery(_) => {
-                    panic!("recovery add request targets a nonexistent link path")
+                    // `add_link_path` can legitimately skip creating the link path
+                    // (closing connection, ended send side, or an existing active
+                    // link path); any companion `AddRecovery` queued in the same
+                    // batch is ignored alongside it.
                 }
                 LinkPathRequest::EndRecovery => {
                     panic!("recovery end request targets a nonexistent link path")

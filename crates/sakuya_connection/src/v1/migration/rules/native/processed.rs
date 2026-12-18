@@ -182,6 +182,8 @@ where
         );
         if matches!(step, MigrationStep::Await(_)) {
             migration.switch_awaits();
+        } else if matches!(step, MigrationStep::Switch(_)) {
+            migration.advance_auto_activate_epoch();
         }
         let effects = SwitchEffects {
             challenge: !here.validated(),
@@ -235,7 +237,18 @@ where
             }
             return requested;
         }
-        MigrationStep::Switch(switch) => switch,
+        MigrationStep::Switch(switch) => {
+            let validated = !effects.challenge
+                && !phases
+                    .with_member(&switch.to, |path| {
+                        path.validation
+                            .as_deref()
+                            .is_some_and(PathValidation::is_validating)
+                    })
+                    .unwrap_or(false);
+            let _ = phases.with_migration(|migration, _| migration.set_active_validated(validated));
+            switch
+        }
     };
     switch_path::<T, P>(phases, switch, effects, now)
 }

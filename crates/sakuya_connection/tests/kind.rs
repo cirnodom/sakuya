@@ -1322,10 +1322,9 @@ fn adding_a_second_active_link_path_is_ignored_without_building_an_entry() {
 }
 
 #[test]
-#[should_panic(expected = "recovery add request targets a nonexistent link path")]
-fn adding_recovery_before_its_link_path_exists_panics() {
+fn adding_recovery_for_a_missing_link_path_is_ignored() {
     let mut d = driver();
-    let a = link_id();
+    let (a, b) = (link_id(), link_id());
     let (first, _) = start(&a, 2);
     ask(
         &mut d,
@@ -1335,6 +1334,16 @@ fn adding_recovery_before_its_link_path_exists_panics() {
             add_link_path(1, &a, first),
         ],
     );
+    assert_eq!(paths(&mut d), [1]);
+    assert_eq!(entries(&mut d), std::slice::from_ref(&a));
+    assert_eq!(link_paths(&mut d, 1), [(a.clone(), false)]);
+    assert_eq!(recoveries(&mut d, 1, &[&a]), [false]);
+    log();
+
+    ask(&mut d, [add_recovery(1, &b), add_recovery(9, &a)]);
+    assert!(log().is_empty());
+    assert_eq!(entries(&mut d), std::slice::from_ref(&a));
+    assert_eq!(recoveries(&mut d, 1, &[&a]), [false]);
 }
 
 #[test]

@@ -341,6 +341,7 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
             _ => SwitchRecovery::New,
         };
         let switch = self.switch(fallback, Some(failed), recovery, None, now, checked_add);
+        self.set_active_validated(true);
         FailedValidation::Revert {
             switch,
             end: failed.link.clone(),

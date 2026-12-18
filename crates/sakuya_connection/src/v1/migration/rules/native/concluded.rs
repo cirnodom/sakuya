@@ -164,8 +164,11 @@ where
             let awaiting = phases
                 .with_member(over, |path| path.migration.take_awaiting())
                 .flatten();
-            if was_active && !supports_minimum {
-                return Ok(false);
+            if was_active {
+                let _ = phases.with_migration(|migration, _| migration.set_active_validated(true));
+                if !supports_minimum {
+                    return Ok(false);
+                }
             }
             let active = active
                 .filter(|path| &path.link != over)
@@ -190,6 +193,7 @@ where
                     return None;
                 };
                 migration.advance_auto_activate_epoch();
+                migration.set_active_validated(true);
                 let failed = migration.failed_active().cloned();
                 migration.set_failed_active(None);
                 if !supports_minimum
@@ -232,6 +236,7 @@ where
                     .map(Gathered::state);
                 if address && was_active && fallback.is_none() && others_await {
                     migration.set_failed_active(Some(over.clone()));
+                    migration.set_active_validated(false);
                     return None;
                 }
                 let failed = migration.on_validation_failed(
