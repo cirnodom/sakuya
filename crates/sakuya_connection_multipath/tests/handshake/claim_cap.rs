@@ -1,0 +1,405 @@
+//! Integration tests for `ClaimPathCap` through `ConnectionHandle::lend_connection`.
+
+use core::{marker::PhantomData, pin::pin, task::Poll};
+use std::{rc::Rc, time::Duration};
+
+use nitori_driver::{driver::ViewField, need::Cap, structure::KeyAddress};
+use sakuya_connection::{
+    kind::LinkEntry,
+    prelude::*,
+    role::ActiveLinkPath,
+    shared::SharedConnection as _,
+    v1::{
+        amplification::{AddressValidation, AntiAmplification},
+        application_handles::{
+            atomic_caps::CandidateLinkOptions, connection::ConnectionHandle, entry::ConnectionLoan,
+        },
+        link::LinkFacts,
+    },
+};
+use sakuya_connection_multipath::{
+    self as multipath,
+    application::AwaitPathValidation,
+    paths::{
+        ClaimPathCap, PathIdStatus,
+        claim::{
+            ClaimAndAddError, ClaimNextAndAddError, ClaimPathError, OpenPathBlocked, OpenPathError,
+        },
+    },
+};
+use sakuya_wire_multipath::path_id::PathId;
+use sakuya_wire_v1::{encryption_level::EncryptionLevel, frame::set::Frames, role::Role};
+
+use super::{
+    ADDITIONAL_PATH, TestLink, TestLinkId, advance_to, common, link, ms, multipath_args,
+    native_link,
+};
+
+#[path = "claim_cap/fixture.rs"]
+mod fixture;
+pub use fixture::mock_ext;
+use fixture::{
+    ExtClientChoices as ClientChoices, ExtParts, ExtServerChoices as ServerChoices,
+    connect_with_ext,
+};
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __mock_ext_part_entry {
+    ([$($next:tt)+] [$($state:tt)*]) => {
+        $($next)+! { $($state)* [ext {
+            use $crate::claim_cap::mock_ext::driver_declarations::*;
+        } [MockExtDriverPart<Choices, Protocol>] [empty] []] }
+    };
+}
+
+#[test]
+fn claim_next_and_add_blocked_triggers_paths_blocked_via_path_control_pending() {
+    let pair = connect_with_ext(
+        multipath_args(Some(ADDITIONAL_PATH)),
+        multipath_args(Some(PathId::ZERO)),
+    );
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let sent_before = common::events::sent_details(Role::Client).len();
+
+    let blocked = client_handle
+        .lend_connection::<Cap<ClaimPathCap<ClientChoices, ExtParts>>, (), _>(|loan| match loan {
+            ConnectionLoan::Live(guard) => guard.claim_next_and_add::<mock_ext::Part>(
+                mock_ext::MockAuth,
+                TestLink(link()),
+                CandidateLinkOptions::auto_activate(),
+            ),
+            ConnectionLoan::Ended(_) => panic!("client must be live"),
+        });
+    assert!(matches!(
+        blocked,
+        Err(ClaimNextAndAddError::Claim {
+            source: OpenPathError::Blocked {
+                reason: OpenPathBlocked::PeerPathLimit,
+            }
+        })
+    ));
+
+    // Woken via PathControlPending -> sender writes PATHS_BLOCKED(0).
+    advance_to(common::now() + ms(1));
+    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    let saw_paths_blocked = common::events::sent_details(Role::Client)
+        .into_iter()
+        .skip(sent_before)
+        .filter(|(level, _, _, _)| *level == EncryptionLevel::OneRtt)
+        .any(|(_, _, _, payload)| {
+            Frames::new(&payload[..], PhantomData::<ExtParts>).any(|frame| {
+                matches!(
+                    frame.unwrap(),
+                    nitori_driver::nitori_hetero::sum::Sum3::V1(
+                        sakuya_wire_multipath::frame::Frame::PathsBlocked(f)
+                    ) if f.maximum_path_id().get() == PathId::ZERO
+                )
+            })
+        });
+    assert!(
+        saw_paths_blocked,
+        "client did not emit PATHS_BLOCKED after claim_next_and_add woke PathControlPending"
+    );
+}
+
+#[test]
+fn claim_next_and_add_and_claim_and_add_validate_and_activate_new_path() {
+    let pair = connect_with_ext(
+        multipath_args(Some(ADDITIONAL_PATH)),
+        multipath_args(Some(ADDITIONAL_PATH)),
+    );
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let server_handle = ConnectionHandle::new(Rc::clone(&pair.server));
+
+    // Wait until both sides have prepared path 1 and exchanged its PATH_NEW_CONNECTION_IDs.
+    let mut ready_to_claim = false;
+    for tick in 1..=200 {
+        advance_to(common::now() + ms(tick));
+        {
+            let mut s = pair.server.borrow_mut();
+            native_link::poll_and_deliver(
+                &pair.server_outer,
+                &mut *s,
+                &pair.client_routing,
+                &pair.client_link,
+            );
+        }
+        {
+            let mut c = pair.client.borrow_mut();
+            native_link::poll_and_deliver(
+                &pair.client_outer,
+                &mut *c,
+                &pair.server_routing,
+                &pair.server_link,
+            );
+        }
+        let c_has_peer_cid = pair
+            .client
+            .borrow_mut()
+            .operate(
+                &sakuya_connection::kind::SendSide::<ClientChoices, ExtParts>::at(ADDITIONAL_PATH),
+                |view| {
+                    let ids = ViewField::<
+                        sakuya_connection::v1::connection_ids::PathDestinationConnectionIdsOf<
+                            ClientChoices,
+                        >,
+                    >::field(&view);
+                    <common::TestDestinationConnectionIds as sakuya_connection::connection_id::DestinationConnectionIdStrategy<
+                        TestLinkId,
+                        Duration,
+                        common::TestResetTokenRegistrar,
+                    >>::offer(ids.destination(), &pair.client_link)
+                        .next()
+                        .is_some()
+                },
+            )
+            .unwrap()
+            .unwrap_or(false);
+        let s_has_peer_cid = pair
+            .server
+            .borrow_mut()
+            .operate(
+                &sakuya_connection::kind::SendSide::<ServerChoices, ExtParts>::at(ADDITIONAL_PATH),
+                |view| {
+                    let ids = ViewField::<
+                        sakuya_connection::v1::connection_ids::PathDestinationConnectionIdsOf<
+                            ServerChoices,
+                        >,
+                    >::field(&view);
+                    <common::TestDestinationConnectionIds as sakuya_connection::connection_id::DestinationConnectionIdStrategy<
+                        TestLinkId,
+                        Duration,
+                        common::TestResetTokenRegistrar,
+                    >>::offer(ids.destination(), &pair.server_link)
+                        .next()
+                        .is_some()
+                },
+            )
+            .unwrap()
+            .unwrap_or(false);
+        if c_has_peer_cid && s_has_peer_cid {
+            ready_to_claim = true;
+            break;
+        }
+    }
+    assert!(
+        ready_to_claim,
+        "both sides prepared path 1 and exchanged CIDs"
+    );
+    common::take_sent();
+    common::take_sent_markings();
+
+    // Server claim_and_add error checks: Taken (PathId::ZERO) and NotPrepared (PathId::new(2)).
+    let taken = server_handle.lend_connection::<Cap<ClaimPathCap<ServerChoices, ExtParts>>, (), _>(
+        |loan| match loan {
+            ConnectionLoan::Live(guard) => guard.claim_and_add::<mock_ext::Part>(
+                mock_ext::MockAuth,
+                PathId::ZERO,
+                TestLink(link()),
+                CandidateLinkOptions::probe_only(),
+            ),
+            ConnectionLoan::Ended(_) => panic!("server must be live"),
+        },
+    );
+    assert!(matches!(
+        taken,
+        Err(ClaimAndAddError::Claim {
+            source: ClaimPathError::Taken
+        })
+    ));
+
+    let not_prepared = server_handle
+        .lend_connection::<Cap<ClaimPathCap<ServerChoices, ExtParts>>, (), _>(|loan| match loan {
+            ConnectionLoan::Live(guard) => guard.claim_and_add::<mock_ext::Part>(
+                mock_ext::MockAuth,
+                PathId::new(2),
+                TestLink(link()),
+                CandidateLinkOptions::probe_only(),
+            ),
+            ConnectionLoan::Ended(_) => panic!("server must be live"),
+        });
+    assert!(matches!(
+        not_prepared,
+        Err(ClaimAndAddError::Claim {
+            source: ClaimPathError::NotPrepared
+        })
+    ));
+
+    // Client claims path 1 and adds candidate with prepayment + peer_address_may_change + activate_on_validation.
+    let new_client_link = link();
+    let new_server_link = link();
+    let claimed = client_handle
+        .lend_connection::<Cap<ClaimPathCap<ClientChoices, ExtParts>>, (), _>(|loan| match loan {
+            ConnectionLoan::Live(guard) => guard.claim_next_and_add::<mock_ext::Part>(
+                mock_ext::MockAuth,
+                TestLink(new_client_link.clone()),
+                CandidateLinkOptions {
+                    amplification_prepayment: 2400,
+                    validation: Some(AddressValidation::NotValidated),
+                    peer_address_may_change: true,
+                    peer_switched_local_id: false,
+                    activate_on_validation: true,
+                },
+            ),
+            ConnectionLoan::Ended(_) => panic!("client must be live"),
+        });
+    assert!(matches!(claimed, Ok(ADDITIONAL_PATH)));
+
+    // Read-only PathTable::paths() now reports Claimed.
+    let c_status = pair
+        .client
+        .borrow_mut()
+        .operate(
+            &sakuya_connection::kind::Open::<ClientChoices, ExtParts>::at(),
+            |view| {
+                ViewField::<multipath::paths::PathTableOf<ClientChoices>>::field(&view)
+                    .paths()
+                    .unwrap()
+                    .target(ADDITIONAL_PATH)
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        c_status,
+        PathIdStatus::Live(multipath::paths::State::Claimed)
+    );
+
+    // Server answers by claiming path 1 and adding hole-punch candidate with prepayment + NotValidated + activate_on_validation.
+    let server_claimed = server_handle
+        .lend_connection::<Cap<ClaimPathCap<ServerChoices, ExtParts>>, (), _>(|loan| match loan {
+            ConnectionLoan::Live(guard) => guard.claim_and_add::<mock_ext::Part>(
+                mock_ext::MockAuth,
+                ADDITIONAL_PATH,
+                TestLink(new_server_link.clone()),
+                CandidateLinkOptions {
+                    amplification_prepayment: 2400,
+                    validation: Some(AddressValidation::NotValidated),
+                    peer_address_may_change: false,
+                    peer_switched_local_id: false,
+                    activate_on_validation: true,
+                },
+            ),
+            ConnectionLoan::Ended(_) => panic!("server must be live"),
+        });
+    assert!(matches!(server_claimed, Ok(())));
+
+    // Drive bidirectional PATH_CHALLENGE / PATH_RESPONSE on the new link pair.
+    let mut validated_fut = pin!(client_handle.path_validated(ADDITIONAL_PATH));
+    let mut both_open = false;
+    for tick in 1..=100 {
+        advance_to(common::now() + ms(tick));
+        {
+            assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+            let sent = common::take_sent();
+            let markings = common::take_sent_markings();
+            for ((_, datagram), (tx_link, _)) in sent.into_iter().zip(markings) {
+                let target_link = if tx_link == new_client_link {
+                    &new_server_link
+                } else {
+                    &pair.server_link
+                };
+                pair.server_routing.deliver(datagram, target_link);
+            }
+        }
+        {
+            assert!(pair.server.with(|d| pair.server_outer.poll(d)).is_pending());
+            let sent = common::take_sent();
+            let markings = common::take_sent_markings();
+            for ((_, datagram), (tx_link, _)) in sent.into_iter().zip(markings) {
+                let target_link = if tx_link == new_server_link {
+                    &new_client_link
+                } else {
+                    &pair.client_link
+                };
+                pair.client_routing.deliver(datagram, target_link);
+            }
+        }
+        let c_active = pair
+            .client
+            .borrow_mut()
+            .operate(
+                &sakuya_connection::kind::SendSide::<ClientChoices, ExtParts>::at(ADDITIONAL_PATH),
+                |view| {
+                    ViewField::<ActiveLinkPath<TestLinkId>>::field(&view)
+                        .is_active(&new_client_link)
+                },
+            )
+            .unwrap()
+            .unwrap_or(false);
+        let s_active = pair
+            .server
+            .borrow_mut()
+            .operate(
+                &sakuya_connection::kind::SendSide::<ServerChoices, ExtParts>::at(ADDITIONAL_PATH),
+                |view| {
+                    ViewField::<ActiveLinkPath<TestLinkId>>::field(&view)
+                        .is_active(&new_server_link)
+                },
+            )
+            .unwrap()
+            .unwrap_or(false);
+        if c_active && s_active {
+            both_open = true;
+            break;
+        }
+    }
+    assert!(
+        both_open,
+        "both client and server candidates on path 1 activated automatically"
+    );
+
+    // Confirm path_validated future completes with Ok(()), and LinkEntry recorded NotValidated initially (now Validated).
+    let val_res = pair.client_outer.poll(&mut validated_fut);
+    assert!(matches!(val_res, Poll::Ready(Ok(()))));
+    let entry_addr =
+        KeyAddress::<sakuya_connection::kind::Connection<ClientChoices, ExtParts>, _>::child::<
+            LinkEntry<ClientChoices, ExtParts>,
+            _,
+        >(new_client_link);
+    let (validation, credit) = pair
+        .client
+        .borrow_mut()
+        .operate(&entry_addr, |view| {
+            let validation = ViewField::<LinkFacts>::field(&view).validation;
+            let credit = ViewField::<AntiAmplification>::field(&view).credit(validation);
+            (validation, credit)
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(validation, AddressValidation::Validated);
+    assert_eq!(credit, None);
+
+    // Closing check: after close(), both claim_next_and_add and claim_and_add return ConnectionClosed.
+    client_handle.close(common::AppClose(5));
+    let c_closed = client_handle
+        .lend_connection::<Cap<ClaimPathCap<ClientChoices, ExtParts>>, (), _>(|loan| match loan {
+            ConnectionLoan::Live(guard) => guard.claim_next_and_add::<mock_ext::Part>(
+                mock_ext::MockAuth,
+                TestLink(link()),
+                CandidateLinkOptions::auto_activate(),
+            ),
+            ConnectionLoan::Ended(_) => panic!("client remains live before poll"),
+        });
+    assert!(matches!(
+        c_closed,
+        Err(ClaimNextAndAddError::ConnectionClosed { .. })
+    ));
+
+    server_handle.close(common::AppClose(6));
+    let s_closed = server_handle
+        .lend_connection::<Cap<ClaimPathCap<ServerChoices, ExtParts>>, (), _>(|loan| match loan {
+            ConnectionLoan::Live(guard) => guard.claim_and_add::<mock_ext::Part>(
+                mock_ext::MockAuth,
+                ADDITIONAL_PATH,
+                TestLink(link()),
+                CandidateLinkOptions::probe_only(),
+            ),
+            ConnectionLoan::Ended(_) => panic!("server remains live before poll"),
+        });
+    assert!(matches!(
+        s_closed,
+        Err(ClaimAndAddError::ConnectionClosed { .. })
+    ));
+}

@@ -3,6 +3,13 @@
 //! The initial logical path is keyed by path ID zero, including when only
 //! one endpoint advertises the extension. Each additional logical path
 //! has its own application packet number and connection ID sequences.
+//!
+//! For extensions built atop multipath (via [`paths`]), this crate exposes
+//! read-only views of [`paths::PathTable`] / [`paths::PathTableOf`] /
+//! [`paths::PathIdStatus`], the control-frame reaction point
+//! [`paths::PathControlPending`], and the atomic [`paths::ClaimPathCap`]
+//! capability for claiming prepared path IDs alongside queuing candidate link
+//! paths.
 #![feature(associated_type_defaults, impl_trait_in_assoc_type)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

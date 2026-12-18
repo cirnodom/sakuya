@@ -12,6 +12,11 @@
 
 use core::fmt;
 
+pub use super::claim_cap::{
+    ClaimAndAddError, ClaimNextAndAddError, ClaimPath, ClaimPathCap, ClaimPathCapNeeds,
+    ClaimPathPosition,
+};
+
 use sakuya_connection::v1::confirmation::HandshakeConfirmation;
 use sakuya_wire_multipath::path_id::PathId;
 use snafu::Snafu;

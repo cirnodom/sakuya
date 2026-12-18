@@ -24,5 +24,7 @@ mod connection;
 mod ecn;
 #[path = "native_v1_migration/minimum.rs"]
 mod minimum;
+#[path = "native_v1_migration/probe.rs"]
+mod probe;
 #[path = "native_v1_migration/validation.rs"]
 mod validation;

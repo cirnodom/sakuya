@@ -5,11 +5,16 @@
 //! [`lend_layer`](super::entry) instead of mutating core components directly.
 
 mod paths;
+mod probe;
 
 pub use paths::{
     AbandonPath, AbandonPathCap, AbandonPathCapNeeds, AbandonPathError, AbandonPathPosition,
     AddLinkPath, AddLinkPathCap, AddLinkPathCapNeeds, AddLinkPathError, AddLinkPathPosition,
     PingPath, PingPathCap, WakeNormal, WakeNormalCap,
+};
+pub use probe::{
+    CandidateLinkOptions, ProbeLinkPath, ProbeLinkPathCap, ProbeLinkPathCapNeeds,
+    ProbeLinkPathError, ProbeLinkPathPosition,
 };
 
 use core::{marker::PhantomData, task::Waker};

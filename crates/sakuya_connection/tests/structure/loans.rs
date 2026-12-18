@@ -231,6 +231,10 @@ pub mod test_kept {
     #[derive(Debug, Numbered)]
     pub struct Part;
 
+    impl ExternalAuthority for Part {
+        type Authority = TestAuth;
+    }
+
     pub use crate::__test_kept_part_entry as Part;
 
     #[derive(Debug)]

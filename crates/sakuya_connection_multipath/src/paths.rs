@@ -10,8 +10,16 @@
 
 pub mod budget;
 pub mod claim;
+mod claim_cap;
 mod first_id;
 pub mod unanswered_abandon;
+
+pub use crate::preparation::{PathTable, PathTableOf};
+pub use crate::sending::PathControlPending;
+pub use claim_cap::{
+    ClaimAndAddError, ClaimNextAndAddError, ClaimPath, ClaimPathCap, ClaimPathCapNeeds,
+    ClaimPathPosition,
+};
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use budget::{Demand, OnePathAtATime, PathBudget, PathLimitPolicy};
@@ -116,7 +124,7 @@ pub enum PeerAbandonAction {
 
 /// What the table knows of a path ID named by a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PathIdStatus {
+pub enum PathIdStatus {
     /// A prepared path in this phase.
     Live(State),
     /// An abandoned path, or an unused ID that either side abandoned: its
@@ -184,6 +192,47 @@ pub struct Paths<P = OnePathAtATime> {
     no_local_ids: BTreeSet<PathId>,
 }
 
+impl<P> Paths<P> {
+    /// The phase of a logical path neither side has abandoned, if any.
+    pub fn state(&self, path: PathId) -> Option<State> {
+        self.nodes.get(&path).copied()
+    }
+
+    fn used(&self, path: PathId) -> bool {
+        path <= self.prepared_through || self.skipped.contains(&path)
+    }
+
+    /// Returns the table's lifecycle status for `path`.
+    pub fn target(&self, path: PathId) -> PathIdStatus {
+        if let Some(state) = self.state(path) {
+            PathIdStatus::Live(state)
+        } else if self.held.contains(&path) {
+            PathIdStatus::Held
+        } else if self.used(path) {
+            PathIdStatus::Ended
+        } else {
+            PathIdStatus::Unused
+        }
+    }
+
+    /// Whether any path that became active remains open.
+    pub fn has_open_path(&self) -> bool {
+        self.nodes
+            .values()
+            .any(|state| matches!(state, State::Open))
+    }
+
+    /// Returns the local maximum path ID advertised to the peer.
+    pub fn local_limit(&self) -> PathId {
+        self.local
+    }
+
+    /// Returns the peer's latest advertised maximum path ID.
+    pub fn peer_limit(&self) -> PathId {
+        self.peer
+    }
+}
+
 impl<P: PathLimitPolicy> Paths<P> {
     /// Check this handshake's advertisements and seed path zero. An absent
     /// parameter on either side leaves the single-path protocol in effect.
@@ -223,34 +272,6 @@ impl<P: PathLimitPolicy> Paths<P> {
             skipped: BTreeSet::new(),
             no_local_ids: BTreeSet::new(),
         }))
-    }
-
-    /// The phase of a logical path neither side has abandoned, if any.
-    pub fn state(&self, path: PathId) -> Option<State> {
-        self.nodes.get(&path).copied()
-    }
-
-    fn used(&self, path: PathId) -> bool {
-        path <= self.prepared_through || self.skipped.contains(&path)
-    }
-
-    pub(crate) fn target(&self, path: PathId) -> PathIdStatus {
-        if let Some(state) = self.state(path) {
-            PathIdStatus::Live(state)
-        } else if self.held.contains(&path) {
-            PathIdStatus::Held
-        } else if self.used(path) {
-            PathIdStatus::Ended
-        } else {
-            PathIdStatus::Unused
-        }
-    }
-
-    /// Whether any path that became active remains open.
-    pub fn has_open_path(&self) -> bool {
-        self.nodes
-            .values()
-            .any(|state| matches!(state, State::Open))
     }
 
     /// Apply a MAX_PATH_ID. Older increases may arrive after newer ones.
@@ -347,14 +368,6 @@ impl<P: PathLimitPolicy> Paths<P> {
     /// A missing peer connection ID alone does not call for an increase.
     pub fn local_open_blocked(&mut self) -> bool {
         self.request_increase(Demand::LocalOpen)
-    }
-
-    pub(crate) fn local_limit(&self) -> PathId {
-        self.local
-    }
-
-    pub(crate) fn peer_limit(&self) -> PathId {
-        self.peer
     }
 
     /// Whether a frame of this endpoint may name the path ID: the peer

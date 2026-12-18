@@ -758,3 +758,27 @@ fn a_peer_disclosure_or_abandonment_withdraws_only_its_own_hint() {
         .unwrap();
     assert!(paths.pending_first_ids().next().is_none());
 }
+
+#[test]
+fn target_and_limits_report_all_four_statuses_and_current_bounds() {
+    let mut paths = table(2, 3);
+    let mut admissions = PathAdmissions::default();
+    assert_eq!(paths.local_limit(), PathId::new(2));
+    assert_eq!(paths.peer_limit(), PathId::new(3));
+    assert_eq!(paths.target(PathId::ZERO), PathIdStatus::Live(State::Open));
+
+    let p1 = paths
+        .prepare_next(Confirmed, PathId::new(3), &mut admissions, |_| {
+            Ok::<_, !>(())
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(paths.target(p1), PathIdStatus::Live(State::Prepared));
+    assert_eq!(paths.target(PathId::new(2)), PathIdStatus::Unused);
+
+    assert!(paths.sent_abandon(&mut admissions, p1));
+    assert_eq!(paths.target(p1), PathIdStatus::Held);
+
+    paths.release_slot(p1);
+    assert_eq!(paths.target(p1), PathIdStatus::Ended);
+}

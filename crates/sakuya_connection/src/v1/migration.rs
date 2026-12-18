@@ -670,6 +670,11 @@ impl<M, Lo, P> ConnectionMigration<M, Lo, P> {
         self.abandoned = true;
     }
 
+    /// Whether this logical path has been marked abandoned on its send side.
+    pub(crate) fn is_abandoned(&self) -> bool {
+        self.abandoned
+    }
+
     /// An active link path started on this logical path, so it is no longer
     /// waiting for its first active link path.
     pub(crate) fn note_active(&mut self) {

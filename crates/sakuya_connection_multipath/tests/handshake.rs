@@ -248,6 +248,8 @@ macro_rules! assert_paths {
     }};
 }
 
+#[path = "handshake/claim_cap.rs"]
+mod claim_cap;
 #[path = "handshake/datagram_room.rs"]
 mod datagram_room;
 #[path = "handshake/early_ids.rs"]

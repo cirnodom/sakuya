@@ -16,6 +16,7 @@ use nitori_driver::{
 use sakuya_link::Link;
 use sakuya_wire_v1::transport_error::TransportErrorCode;
 
+use super::probe::CandidateLinkOptions;
 use crate::{
     SAKUYA_AUTH,
     clock::LinkIdOf,
@@ -476,7 +477,67 @@ where
     where
         P::Admission: ExternalAuthority,
     {
-        let link_id = link.id().clone();
+        self.finish(
+            path,
+            kind::LinkPathStart {
+                link,
+                role: LinkPathInitialRole::Active,
+                peer_switched_local_id: false,
+                amplification_prepayment: 0,
+                validation: None,
+                peer_address_may_change: false,
+            },
+            true,
+            recovery,
+        )
+    }
+
+    /// Validates that `Open`, `path`, and its `SendSide` exist, no close reason
+    /// has been recorded, and `(path, link.id())` is unoccupied, then
+    /// atomically queues `ConnectionRequest::AddLinkPath` as a candidate with
+    /// `options`.
+    ///
+    /// Unlike [`add`](Self::add), this does not reject when an active link
+    /// path already exists on `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AddLinkPathError`] without panicking if any precondition fails.
+    pub fn add_candidate(
+        self,
+        _admission_proof: <P::Admission as ExternalAuthority>::Authority,
+        path: PathKey<P>,
+        link: T::Link,
+        options: CandidateLinkOptions,
+    ) -> Result<(), AddLinkPathError>
+    where
+        P::Admission: ExternalAuthority,
+    {
+        self.finish(
+            path,
+            kind::LinkPathStart {
+                link,
+                role: LinkPathInitialRole::Candidate {
+                    activate_on_validation: options.activate_on_validation,
+                },
+                peer_switched_local_id: options.peer_switched_local_id,
+                amplification_prepayment: options.amplification_prepayment,
+                validation: options.validation,
+                peer_address_may_change: options.peer_address_may_change,
+            },
+            false,
+            None,
+        )
+    }
+
+    fn finish(
+        self,
+        path: PathKey<P>,
+        start: kind::LinkPathStart<T::Link>,
+        require_no_active: bool,
+        recovery: Option<kind::RecoveryStart>,
+    ) -> Result<(), AddLinkPathError> {
+        let link_id = start.link.id().clone();
         let (open, steps) = self.steps.next(|nodes| nodes.iter().next().is_some());
         if !open {
             return Err(AddLinkPathError::NotOpen);
@@ -498,7 +559,7 @@ where
         let (link_state, steps) = steps.next(|links| {
             if links.get(&link_path_key).is_some() {
                 Err(AddLinkPathError::LinkPathOccupied)
-            } else if has_active {
+            } else if require_no_active && has_active {
                 Err(AddLinkPathError::ActiveLinkPathExists)
             } else {
                 Ok(())
@@ -511,14 +572,7 @@ where
                 kind::ConnectionRequest::AddLinkPath {
                     path: path.clone(),
                     link: link_id.clone(),
-                    start: kind::LinkPathStart {
-                        link,
-                        role: LinkPathInitialRole::Active,
-                        peer_switched_local_id: false,
-                        amplification_prepayment: 0,
-                        validation: None,
-                        peer_address_may_change: false,
-                    },
+                    start,
                 },
             ));
             if let Some(recovery) = recovery {

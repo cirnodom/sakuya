@@ -78,6 +78,27 @@ impl<F> Numbered for PathTable<F> {
     type Number = <number::PathTable as Numbered>::Number;
 }
 
+impl<F> PathTable<F> {
+    /// Returns the negotiated [`Paths`] table, or `None` while negotiating
+    /// or after falling back to single-path mode.
+    pub fn paths(&self) -> Option<&Paths<F>> {
+        match self {
+            Self::Negotiated { paths, .. } => Some(paths),
+            Self::Negotiating { .. } | Self::SinglePath => None,
+        }
+    }
+
+    /// Returns whether multipath negotiation succeeded.
+    pub fn is_negotiated(&self) -> bool {
+        matches!(self, Self::Negotiated { .. })
+    }
+
+    /// Returns whether negotiation settled into single-path mode.
+    pub fn is_single_path(&self) -> bool {
+        matches!(self, Self::SinglePath)
+    }
+}
+
 impl<F: PathLimitPolicy> PathTable<F> {
     /// Apply the parameters once. The source and destination are the
     /// connection IDs used by the packet carrying the peer's parameter.
@@ -712,5 +733,26 @@ mod tests {
             assert!(!admissions.admit(&key));
         }
         assert_eq!(table.prepare(Confirmed, &mut admissions), None);
+    }
+
+    #[test]
+    fn readonly_accessors_report_negotiation_state_without_policy_bound() {
+        let mut table = waiting();
+        assert!(table.paths().is_none());
+        assert!(!table.is_negotiated());
+        assert!(!table.is_single_path());
+
+        let id = ConnectionId::new(b"handshake").unwrap();
+        table.negotiate(parameter(3), parameter(2), id, id).unwrap();
+        assert!(table.is_negotiated());
+        assert!(!table.is_single_path());
+        let paths = table.paths().expect("negotiated paths view");
+        assert_eq!(paths.local_limit(), PathId::new(3));
+        assert_eq!(paths.peer_limit(), PathId::new(2));
+
+        let single = PathTable::<OnePathAtATime>::SinglePath;
+        assert!(single.paths().is_none());
+        assert!(!single.is_negotiated());
+        assert!(single.is_single_path());
     }
 }
