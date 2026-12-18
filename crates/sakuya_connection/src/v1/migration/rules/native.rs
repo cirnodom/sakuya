@@ -200,7 +200,7 @@ impl<T: Choices> MigrationPath<'_, T> {
             link: self.link.clone(),
             role: self.role,
             since: self.migration.since(),
-            awaits: self.migration.awaits_validation(),
+            awaits: self.migration.awaiting_kind(),
             used: self.used.get(),
             validation: self
                 .entry

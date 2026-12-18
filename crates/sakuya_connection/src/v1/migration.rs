@@ -771,6 +771,13 @@ pub(crate) enum AwaitingValidation<Lo, P> {
     AutoActivate { epoch: Option<u64> },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AwaitingKind {
+    None,
+    PeerPacket,
+    AutoActivate(Option<u64>),
+}
+
 /// What connection migration keeps in a link path: when it entered its
 /// role, and the answer of the migration policy that waits for its
 /// validation. `Lo` and `P` are the types of the two ends of a link, `I` an
@@ -824,6 +831,16 @@ impl<Lo, P, I: Copy> LinkPathMigration<Lo, P, I> {
     /// Whether a switch to the link path waits for its validation.
     pub fn awaits_validation(&self) -> bool {
         self.awaiting.is_some()
+    }
+
+    /// Returns what kind of validation wait is currently active on this link
+    /// path, including the candidate epoch for `AutoActivate`.
+    pub(crate) fn awaiting_kind(&self) -> AwaitingKind {
+        match &self.awaiting {
+            None => AwaitingKind::None,
+            Some(AwaitingValidation::PeerPacket(_)) => AwaitingKind::PeerPacket,
+            Some(AwaitingValidation::AutoActivate { epoch }) => AwaitingKind::AutoActivate(*epoch),
+        }
     }
 
     /// The link path started at `now`, in the role it was built with.

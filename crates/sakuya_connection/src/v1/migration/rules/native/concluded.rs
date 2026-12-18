@@ -171,6 +171,9 @@ where
                     if !was_validated {
                         migration.advance_auto_activate_epoch();
                     }
+                    if migration.failed_active() == Some(over) {
+                        migration.set_failed_active(None);
+                    }
                 });
                 if !supports_minimum {
                     return Ok(false);
@@ -232,13 +235,15 @@ where
         }
         PathValidationConclusion::Failed | PathValidationConclusion::MinimumUnsupported => {
             let address = matches!(conclusion, PathValidationConclusion::Failed);
-            let others_await = paths.iter().any(|path| path.awaits && &path.link != over);
             // A logical path other than the initial one is not the
             // connection: its failed validation costs that path, not the
             // connection, which the connection's path policy and the
             // path's abandonment settle (RFC 10069 §3.1).
             let additional = on_additional_path::<T, P>(phases);
             let Some(Some((failed, nothing_left))) = phases.with_migration(|migration, clock| {
+                let others_await = paths
+                    .iter()
+                    .any(|path| path.is_awaiting(migration) && &path.link != over);
                 let fallback = migration
                     .fallback()
                     .and_then(|link| paths.iter().find(|path| &path.link == link))

@@ -35,7 +35,7 @@ use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::transport_parameters::disable_active_migration::DisableActiveMigration;
 
 use super::{
-    ConnectionMigration, LinkPathAdmission, LinkPathAdmissionContext, LinkPathFacts,
+    AwaitingKind, ConnectionMigration, LinkPathAdmission, LinkPathAdmissionContext, LinkPathFacts,
     LinkPathMigration, MigrationPolicy, OldLocalAddressContext, OldLocalAddressPacketHandling,
     PeerMovedContext, SettlingContext, SwitchRecovery, SwitchTiming,
 };
@@ -473,7 +473,7 @@ struct Gathered<T: StateChoices> {
     link: LinkIdOf<T>,
     role: LinkPathRoleKind,
     since: Option<InstantOf<T>>,
-    awaits: bool,
+    awaits: AwaitingKind,
     used: Option<ConnectionId>,
     validation: AddressValidation,
     pto: Option<Duration>,
@@ -486,6 +486,16 @@ impl<T: StateChoices> Gathered<T> {
             role: self.role,
             validation: self.validation,
             pto: self.pto,
+        }
+    }
+
+    pub(crate) fn is_awaiting<M, Lo, P>(&self, migration: &ConnectionMigration<M, Lo, P>) -> bool {
+        match self.awaits {
+            AwaitingKind::None => false,
+            AwaitingKind::PeerPacket => true,
+            AwaitingKind::AutoActivate(epoch) => {
+                epoch.is_some_and(|e| migration.allows_auto_activate(e))
+            }
         }
     }
 }

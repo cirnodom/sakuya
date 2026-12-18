@@ -173,7 +173,7 @@ where
     let Some((step, effects)) = phases.with_migration(|migration, clock| {
         let step = migration.on_processed(
             &here,
-            paths[arrival].awaits,
+            paths[arrival].is_awaiting(migration),
             there.as_ref(),
             moves,
             switched_id,

@@ -18,7 +18,6 @@ pub struct LinkClone<Lk>(pub(crate) Lk);
 
 impl<Lk> LinkClone<Lk> {
     /// The underlying logical link.
-    #[allow(dead_code)]
     pub(crate) fn link(&self) -> &Lk {
         &self.0
     }
