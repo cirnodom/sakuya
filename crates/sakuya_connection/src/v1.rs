@@ -204,7 +204,7 @@ impl ProtocolStep<Empty> for Part {
 
 /// The part has no events of its own besides those of the streams.
 impl crate::v1::events::SharedEventsPart for Part {
-    type SharedEvent = core::convert::Infallible;
+    type SharedEvent = !;
 }
 
 /// The transport parameters of version 1 are those its wire format defines

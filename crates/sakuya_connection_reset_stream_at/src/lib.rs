@@ -567,7 +567,7 @@ impl<L: StreamResetsOf> TransportParameterValueErrorPart<Sum![TrailingBytesError
 
 /// The part has no events of its own besides those of the streams.
 impl sakuya_connection::v1::events::SharedEventsPart for Part {
-    type SharedEvent = core::convert::Infallible;
+    type SharedEvent = !;
 }
 
 /// The transport parameters of the extension are those its wire format

@@ -12,8 +12,6 @@
 //! It is only for tests and test programs. A production client trusting an
 //! internal CA lets that CA through the CT policy explicitly instead.
 
-use core::convert::Infallible;
-
 use kasen_handshake::verify::{
     AnchorStore, InvalidAnchorError, NoRevocationCheck, SpkiDistrustList, Transparency,
     WebPkiVerifier,
@@ -28,9 +26,9 @@ use time::UtcDateTime;
 pub struct NoTransparencyCheck;
 
 impl<C> Transparency<C> for NoTransparencyCheck {
-    type Error = Infallible;
+    type Error = !;
 
-    fn check(&self, _: &C, _: &[u8], _: &[u8], _: UtcDateTime) -> Result<(), Infallible> {
+    fn check(&self, _: &C, _: &[u8], _: &[u8], _: UtcDateTime) -> Result<(), !> {
         Ok(())
     }
 }

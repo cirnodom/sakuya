@@ -2,7 +2,6 @@
 //! receiver, after checking them against the
 //! [policy contract](sakuya_stream_v1::receive::termination#contract).
 use super::{Applied, Boundary, Destruction, StreamReceiver};
-use core::convert::Infallible;
 use core::fmt;
 use sakuya_stream_v1::receive::flow_control::{ReceiveFlowControlPolicy, ReceiveFlowEvent};
 use sakuya_stream_v1::receive::read::SharedTerminationReason;
@@ -102,7 +101,7 @@ enum PolicyViolationError<X: fmt::Debug> {
     Stop {
         code: ApplicationErrorCode,
         trigger: TerminationEvent<X>,
-        source: StopError<Infallible>,
+        source: StopError<!>,
     },
     #[snafu(display(
         "receive termination policy violated its contract: STOP request with code {code} on {trigger:?} after the connection closed"

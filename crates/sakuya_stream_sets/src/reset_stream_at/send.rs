@@ -3,7 +3,6 @@
 //! that answers for such a sender.
 use crate::send::StreamSender;
 use crate::send::termination::ResetOnAbandonTermination;
-use core::convert::Infallible;
 use sakuya_stream_reset_stream_at::send::{
     LocalResetAt, LocalResetAtRequest, PeerResetStreamAtSupport, ResetAtError,
     ResetAtWithFinalSizeError, plain_reset_error,
@@ -184,13 +183,13 @@ where
 /// without a destination lowers it to zero the same way. The policy never
 /// starts a `RESET_STREAM_AT` itself.
 impl SendTerminationPolicy<LocalResetAt> for ResetOnAbandonTermination {
-    type WriteLimitReason = Infallible;
+    type WriteLimitReason = !;
 
     fn on_termination_event(
         &mut self,
         event: SendTerminationEvent,
         context: &SendTerminationContext<LocalResetAt>,
-    ) -> TerminationAction<Infallible, LocalResetAt> {
+    ) -> TerminationAction<!, LocalResetAt> {
         if context.connection_closed || context.terminal_state.is_some() {
             return TerminationAction::Keep;
         }

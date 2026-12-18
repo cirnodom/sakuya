@@ -49,7 +49,6 @@
 //! ```
 use super::{VarInt, VarIntField, VarIntWidth};
 use bytes::{Buf, BufMut};
-use core::convert::Infallible;
 use nitori_io::error::IncompleteError;
 use snafu::{ResultExt, Snafu};
 
@@ -124,7 +123,7 @@ where
 /// Failures that [`read_var_int_field`] can produce.
 ///
 /// `V` is the error of converting the value into the field's type. For a
-/// type that every value converts into, it is [`Infallible`], and the
+/// type that every value converts into, it is `!`, and the
 /// failure converts into an [`IncompleteError`].
 #[derive(Debug, Snafu)]
 #[snafu(module(read_var_int_field_error), visibility(pub(crate)))]
@@ -145,8 +144,8 @@ pub enum ReadVarIntFieldError<V> {
     },
 }
 
-impl From<ReadVarIntFieldError<Infallible>> for IncompleteError {
-    fn from(error: ReadVarIntFieldError<Infallible>) -> Self {
+impl From<ReadVarIntFieldError<!>> for IncompleteError {
+    fn from(error: ReadVarIntFieldError<!>) -> Self {
         match error {
             ReadVarIntFieldError::VarInt { source } => source,
             ReadVarIntFieldError::Value { source, .. } => match source {},

@@ -86,7 +86,7 @@ pub trait ConnectingLinkBinding: LinkBinding {
     type Remote;
     /// Why a link could not be set up. A binding whose
     /// [`connect`](Self::connect) cannot fail uses
-    /// [`Infallible`](core::convert::Infallible).
+    /// `!`.
     type ConnectError;
     /// The future of one [`connect`](Self::connect): it borrows the binding.
     type Connect<'a>: Future<Output = Result<Self::Link, Self::ConnectError>> + 'a

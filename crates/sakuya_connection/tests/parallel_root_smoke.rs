@@ -284,7 +284,7 @@ impl<M> ProtocolStep<Empty> for DummyRoot<M> {
 }
 
 impl<M> SharedEventsPart for DummyRoot<M> {
-    type SharedEvent = core::convert::Infallible;
+    type SharedEvent = !;
 }
 
 impl<M> ParametersPart<TransportParameterSpace> for DummyRoot<M> {

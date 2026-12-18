@@ -2,7 +2,6 @@
 //! recording deliverer, a receiver factory and a reflow queue
 
 use std::borrow::Borrow;
-use std::convert::Infallible;
 use std::future::Pending;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
@@ -93,15 +92,15 @@ impl<Id: Borrow<TestLinkId> + Clone> Link for TestLink<Id> {
     where
         Self: 'a;
     type Instant = Duration;
-    type MaxDatagramSizeError = Infallible;
-    type SendError = Infallible;
-    type RecvError = Infallible;
+    type MaxDatagramSizeError = !;
+    type SendError = !;
+    type RecvError = !;
     type Recv<'a>
-        = Pending<Result<ReceivedDatagram<Box<[u8]>, Self>, Infallible>>
+        = Pending<Result<ReceivedDatagram<Box<[u8]>, Self>, !>>
     where
         Self: 'a;
-    type Ended = Pending<Infallible>;
-    type Send<'a> = Pending<Result<SendAcceptance<Duration>, Infallible>>;
+    type Ended = Pending<!>;
+    type Send<'a> = Pending<Result<SendAcceptance<Duration>, !>>;
     type MaxDatagramSizeChanged = Pending<()>;
 
     fn id(&self) -> &TestLinkId {
@@ -112,7 +111,7 @@ impl<Id: Borrow<TestLinkId> + Clone> Link for TestLink<Id> {
         false
     }
 
-    fn max_datagram_size(&self) -> Result<usize, Infallible> {
+    fn max_datagram_size(&self) -> Result<usize, !> {
         Ok(MIN_DATAGRAM_SIZE)
     }
 

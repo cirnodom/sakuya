@@ -16,7 +16,6 @@
 use alloc::rc::{Rc, Weak};
 use alloc::sync::Arc;
 use core::cell::RefCell;
-use core::convert::Infallible;
 use core::fmt;
 use core::hash::{BuildHasher, Hash};
 
@@ -35,7 +34,7 @@ pub trait StatelessResetTarget {
     fn stateless_reset_received(&self);
 }
 
-impl StatelessResetTarget for Infallible {
+impl StatelessResetTarget for ! {
     fn stateless_reset_received(&self) {
         match *self {}
     }
@@ -69,13 +68,9 @@ pub trait StatelessResetDetector<Local, Peer> {
 
 /// No detection: no datagram is a stateless reset.
 impl<Local, Peer> StatelessResetDetector<Local, Peer> for () {
-    type Target = Infallible;
+    type Target = !;
 
-    fn detect(
-        &self,
-        _tail: &StatelessResetToken,
-        _link: &LinkId<Local, Peer>,
-    ) -> Option<Infallible> {
+    fn detect(&self, _tail: &StatelessResetToken, _link: &LinkId<Local, Peer>) -> Option<!> {
         None
     }
 }

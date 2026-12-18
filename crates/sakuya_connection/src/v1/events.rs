@@ -220,7 +220,7 @@ pub trait SharedEvents {
 
 /// The type of a part's own events, given through the handle of the
 /// connection's event receiver ([`SharedEvents::part_event`]): an enum of
-/// them, or [`Infallible`](core::convert::Infallible) for a part that has
+/// them, or `!` for a part that has
 /// none.
 ///
 /// It is implemented by the marker type of each part.

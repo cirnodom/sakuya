@@ -199,7 +199,7 @@ use self::{
 };
 use super::{encryption_level::EncryptionLevel, role::Role};
 use bytes::Buf;
-use core::{convert::Infallible, num::NonZeroUsize, ops::RangeInclusive};
+use core::{num::NonZeroUsize, ops::RangeInclusive};
 use either::Either;
 use nitori_bytes::SplitTo;
 use nitori_io::error::IncompleteError;
@@ -939,7 +939,7 @@ pub fn length_field_len(length: usize) -> usize {
 /// converts into.
 pub fn read_field<T>(src: &mut impl Buf) -> Result<VarIntField<T>, IncompleteError>
 where
-    T: Copy + Into<VarInt> + TryFrom<VarInt, Error = Infallible>,
+    T: Copy + Into<VarInt> + TryFrom<VarInt, Error = !>,
 {
     read_var_int_field(src).map_err(IncompleteError::from)
 }

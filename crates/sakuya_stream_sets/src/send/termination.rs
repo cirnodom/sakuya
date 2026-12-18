@@ -1,7 +1,6 @@
 //! A stream send termination policy that answers `STOP_SENDING`, an abandoned
 //! stream writer and data without a destination with a reset
 //! ([`ResetOnAbandonTermination`]).
-use core::convert::Infallible;
 use sakuya_stream_v1::send::SendEndState;
 use sakuya_stream_v1::send::local_reset::LocalReset;
 use sakuya_stream_v1::send::termination::{
@@ -58,7 +57,7 @@ impl ResetOnAbandonTermination {
     fn reset(
         error_code: ApplicationErrorCode,
         context: &SendTerminationContext,
-    ) -> TerminationAction<Infallible> {
+    ) -> TerminationAction<!> {
         TerminationAction::Reset(LocalReset {
             error_code,
             final_size: context.minimum_final_size(VarInt::ZERO),
@@ -67,13 +66,13 @@ impl ResetOnAbandonTermination {
 }
 
 impl SendTerminationPolicy for ResetOnAbandonTermination {
-    type WriteLimitReason = Infallible;
+    type WriteLimitReason = !;
 
     fn on_termination_event(
         &mut self,
         event: SendTerminationEvent,
         context: &SendTerminationContext,
-    ) -> TerminationAction<Infallible> {
+    ) -> TerminationAction<!> {
         if context.connection_closed || context.terminal_state.is_some() {
             return TerminationAction::Keep;
         }

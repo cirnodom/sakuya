@@ -1,7 +1,6 @@
 //! A link and packets for the tests: only the link's identity takes part
 //! in routing.
 
-use std::convert::Infallible;
 use std::future::Pending;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -28,15 +27,15 @@ impl Link for TestLink {
     type Peer = Peer;
     type LentPayload<'a> = Box<[u8]>;
     type Instant = Duration;
-    type MaxDatagramSizeError = Infallible;
-    type SendError = Infallible;
-    type RecvError = Infallible;
+    type MaxDatagramSizeError = !;
+    type SendError = !;
+    type RecvError = !;
     type Recv<'a>
-        = Pending<Result<ReceivedDatagram<Box<[u8]>, Self>, Infallible>>
+        = Pending<Result<ReceivedDatagram<Box<[u8]>, Self>, !>>
     where
         Self: 'a;
-    type Ended = Pending<Infallible>;
-    type Send<'a> = Pending<Result<SendAcceptance<Duration>, Infallible>>;
+    type Ended = Pending<!>;
+    type Send<'a> = Pending<Result<SendAcceptance<Duration>, !>>;
     type MaxDatagramSizeChanged = Pending<()>;
 
     fn id(&self) -> &LinkId<Local, Peer> {
@@ -47,7 +46,7 @@ impl Link for TestLink {
         false
     }
 
-    fn max_datagram_size(&self) -> Result<usize, Infallible> {
+    fn max_datagram_size(&self) -> Result<usize, !> {
         Ok(MIN_DATAGRAM_SIZE)
     }
 

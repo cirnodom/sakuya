@@ -12,7 +12,6 @@
 //! data, and a later reset changes nothing.
 //!
 //! [RFC 9000 §3.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-3.2
-use core::convert::Infallible;
 use core::error::Error;
 use core::fmt;
 use sakuya_var_int::VarInt;
@@ -102,8 +101,8 @@ pub struct RemoteReset {
 }
 
 impl RemoteResetFacts for RemoteReset {
-    type Change = Infallible;
-    type Conflict = Infallible;
+    type Change = !;
+    type Conflict = !;
 
     fn code(&self) -> ApplicationErrorCode {
         self.code
@@ -117,7 +116,7 @@ impl RemoteResetFacts for RemoteReset {
         VarInt::ZERO
     }
 
-    fn merge(self, _later: Self) -> Result<Option<(Self, Infallible)>, Infallible> {
+    fn merge(self, _later: Self) -> Result<Option<(Self, !)>, !> {
         Ok(None)
     }
 }

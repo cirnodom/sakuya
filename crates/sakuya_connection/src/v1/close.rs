@@ -222,7 +222,7 @@ macro_rules! transport_close_sum {
 for_sum_shapes!(transport_close_sum);
 
 /// The error of a part that has none never closes anything.
-impl TransportClose for core::convert::Infallible {
+impl TransportClose for ! {
     fn code(&self) -> TransportErrorCode {
         match *self {}
     }

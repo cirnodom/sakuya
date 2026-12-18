@@ -39,7 +39,6 @@ pub(in crate::v1) mod driver;
 use crate::protocol::StreamResetsOf;
 use bytes::Bytes;
 use core::{
-    convert::Infallible,
     fmt,
     future::poll_fn,
     mem,
@@ -1084,7 +1083,7 @@ pub enum ReadFirstFlightError<E> {
     #[snafu(display("the first ClientHello could not be read"))]
     ClientHello {
         /// The failure.
-        source: HandshakeError<ReadFirstClientHelloError, Infallible>,
+        source: HandshakeError<ReadFirstClientHelloError, !>,
     },
 }
 

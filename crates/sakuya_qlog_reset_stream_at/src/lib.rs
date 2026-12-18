@@ -2,8 +2,6 @@
 //! its frame (quic-events §8.13.5) and its transport parameter (§5.3).
 #![warn(missing_docs)]
 
-use core::convert::Infallible;
-
 use sakuya_wire_reset_stream_at::{ResetStreamAt, ResetStreamAtFrame};
 
 use sakuya_qlog_v1::{
@@ -32,11 +30,11 @@ impl QlogPart for Part {
         });
     }
 
-    fn shared_event_name(event: &Infallible) -> &'static str {
+    fn shared_event_name(event: &!) -> &'static str {
         match *event {}
     }
 
-    fn write_shared_event(event: &Infallible, _: &mut ObjectWriter<'_>) {
+    fn write_shared_event(event: &!, _: &mut ObjectWriter<'_>) {
         match *event {}
     }
 }

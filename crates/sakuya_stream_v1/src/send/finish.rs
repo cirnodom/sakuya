@@ -9,7 +9,6 @@ use crate::connection::LayerEndedError;
 use crate::send_buffer::FinalSizeBeyondWrittenEndError;
 use crate::send_buffer::visibility::FinalSizeBelowExposureError;
 use crate::stream_end::{FinalSizeChangeError, ResetCodeChangeError};
-use core::convert::Infallible;
 use core::error::Error;
 use snafu::Snafu;
 
@@ -104,7 +103,7 @@ impl<X: Error + 'static, U: Error + 'static, Lc> RequestResetError<X, U, Lc> {
     /// of a policy's decision never reports; the closure itself otherwise.
     pub fn without_closed_connection(
         self,
-    ) -> Result<RequestResetError<X, U, Infallible>, LayerEndedError<Lc>> {
+    ) -> Result<RequestResetError<X, U, !>, LayerEndedError<Lc>> {
         use RequestResetError as E;
         Ok(match self {
             E::LayerEnded { source } => return Err(source),
@@ -208,9 +207,7 @@ impl<Lc> ResetError<Lc> {
     /// # Panics
     ///
     /// If `error` is a failure only a request with a final size can meet.
-    pub fn from_request_without_final_size(
-        error: RequestResetError<Infallible, Infallible, Lc>,
-    ) -> Self {
+    pub fn from_request_without_final_size(error: RequestResetError<!, !, Lc>) -> Self {
         use RequestResetError as General;
         match error {
             General::LayerEnded { source } => Self::LayerEnded { source },
@@ -229,8 +226,8 @@ impl<Lc> ResetError<Lc> {
     }
 }
 
-impl<Lc> From<RequestResetError<Infallible, Infallible, Lc>> for ResetWithFinalSizeError<Lc> {
-    fn from(error: RequestResetError<Infallible, Infallible, Lc>) -> Self {
+impl<Lc> From<RequestResetError<!, !, Lc>> for ResetWithFinalSizeError<Lc> {
+    fn from(error: RequestResetError<!, !, Lc>) -> Self {
         use RequestResetError as General;
         match error {
             General::LayerEnded { source } => Self::LayerEnded { source },

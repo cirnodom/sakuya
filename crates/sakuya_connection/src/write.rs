@@ -21,7 +21,7 @@
 //! ([`PacketWriting`]); an open packet holds it by value, and dropping what
 //! the source hands back drops it.
 
-use core::{convert::Infallible, fmt, marker::PhantomData};
+use core::{fmt, marker::PhantomData};
 
 use bytes::BytesMut;
 use sakuya_recovery_v1::{
@@ -50,7 +50,7 @@ pub struct PaddingSummary;
 pub enum PaddingFrames {}
 
 impl FrameSourceKind for PaddingFrames {
-    type Item<'a> = Infallible;
+    type Item<'a> = !;
     type Summary<I> = PaddingSummary;
 }
 
@@ -61,11 +61,11 @@ pub struct PaddingFrameSource;
 impl FrameSource for PaddingFrameSource {
     type Summary = PaddingSummary;
     type Class = InFlightClass;
-    type Item<'a> = Infallible;
+    type Item<'a> = !;
 
     fn supply<W, P, Idx>(
         &mut self,
-        item: Infallible,
+        item: !,
         _: OpenPacket<W, InFlightClass, P>,
     ) -> Supplied<W, InFlightClass, P>
     where
@@ -81,7 +81,7 @@ impl FrameSource for PaddingFrameSource {
     fn lost(&mut self, _: PacketNumberSpaceKind, _: &PaddingSummary) {}
 
     /// PADDING is never planned: it has no intents.
-    fn unfulfilled(&mut self, item: Infallible, _: Unfulfilled) {
+    fn unfulfilled(&mut self, item: !, _: Unfulfilled) {
         match item {}
     }
 }

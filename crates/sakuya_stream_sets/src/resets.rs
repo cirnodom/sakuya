@@ -5,7 +5,7 @@
 //! [`StreamResets`] kind chosen by the composition, and the failures of a
 //! RESET_STREAM frame are of that kind too.
 
-use core::{convert::Infallible, fmt};
+use core::fmt;
 use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass};
 
 use crate::{
@@ -55,7 +55,7 @@ pub trait StreamResets: 'static {
     /// `LockedStreamSet`: it resets a
     /// stream whose writer is abandoned, whose data has no destination
     /// left, or whose peer sent STOP_SENDING.
-    type SendTermination: SendTerminationPolicy<Self::Local, WriteLimitReason = Infallible>;
+    type SendTermination: SendTerminationPolicy<Self::Local, WriteLimitReason = !>;
 
     /// What the peer's transport parameters allow the sending parts beyond
     /// RFC 9000's resets. The default is what a peer with unknown
@@ -171,8 +171,8 @@ impl StreamResets for Rfc9000StreamResets {
     type OnResetStreamError = OnResetStreamError;
     type SendTermination = ResetOnAbandonTermination;
     type PeerSupport = ();
-    type ResetFrame = Infallible;
-    type ResetRequest = Infallible;
+    type ResetFrame = !;
+    type ResetRequest = !;
     type ResetRequestError<Lc> = LayerEndedError<Lc>;
 
     fn send_termination(
@@ -207,17 +207,17 @@ impl StreamResets for Rfc9000StreamResets {
         sender.reset(error_code)
     }
 
-    fn reset_frame_stream_id(frame: &Infallible) -> StreamId {
+    fn reset_frame_stream_id(frame: &!) -> StreamId {
         match *frame {}
     }
 
-    fn reset_frame_type(frame: &Infallible) -> ReceivingPartFrameType {
+    fn reset_frame_type(frame: &!) -> ReceivingPartFrameType {
         match *frame {}
     }
 
     fn on_reset_frame<C, Lc>(
         _: &mut StreamReceiver<C, Lc, RemoteReset>,
-        frame: Infallible,
+        frame: !,
         _: &mut ConnectionReceiveFlowController,
     ) -> Result<(), OnResetStreamError>
     where
@@ -229,7 +229,7 @@ impl StreamResets for Rfc9000StreamResets {
     fn reset_with<C, K, Lc, B, M>(
         _: &mut StreamSender<C, K, Lc, LocalReset, B, M>,
         (): (),
-        request: Infallible,
+        request: !,
     ) -> Result<(), LayerEndedError<Lc>>
     where
         K: ConnectionSendFlowController,

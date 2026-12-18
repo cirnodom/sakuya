@@ -8,7 +8,7 @@ use super::{
     read_value_error::ContentSnafu,
 };
 use bytes::{Buf, BufMut};
-use core::{convert::Infallible, marker::PhantomData, num::NonZeroU64};
+use core::{marker::PhantomData, num::NonZeroU64};
 use nitori_io::error::IncompleteError;
 use sakuya_var_int::{
     VarInt,
@@ -22,14 +22,14 @@ struct Space;
 impl ParameterSpace for Space {
     type Attributes = ();
     type Context = ();
-    type AdmitError = Infallible;
+    type AdmitError = !;
     type ErrorCode = u16;
 
     const ERROR_CODE: u16 = 0x0109;
 
     const RESERVED: ReservedIds = ReservedIds::new(NonZeroU64::new(0x1f).unwrap(), 0x21);
 
-    fn admit(_id: VarInt, _attributes: &(), _context: ()) -> Result<(), Infallible> {
+    fn admit(_id: VarInt, _attributes: &(), _context: ()) -> Result<(), !> {
         Ok(())
     }
 }

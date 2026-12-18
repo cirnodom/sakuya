@@ -67,7 +67,7 @@ impl<F> FrameSetPart for Part<F> {
 }
 
 impl<L, F> FrameFieldsErrorPart<L> for Part<F> {
-    fn fields_error(error: Sum0) -> core::convert::Infallible {
+    fn fields_error(error: Sum0) -> ! {
         match error {}
     }
 }

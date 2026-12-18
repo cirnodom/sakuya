@@ -1,7 +1,6 @@
 //! Shared fixtures: a test link, a deliverer that keeps its candidates, a
 //! handoff that collects reflow copies, and routing one datagram
 
-use std::convert::Infallible;
 use std::future::Pending;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -39,15 +38,15 @@ impl Link for TestLink {
     where
         Self: 'a;
     type Instant = Duration;
-    type MaxDatagramSizeError = Infallible;
-    type SendError = Infallible;
-    type RecvError = Infallible;
+    type MaxDatagramSizeError = !;
+    type SendError = !;
+    type RecvError = !;
     type Recv<'a>
-        = Pending<Result<ReceivedDatagram<Box<[u8]>, Self>, Infallible>>
+        = Pending<Result<ReceivedDatagram<Box<[u8]>, Self>, !>>
     where
         Self: 'a;
-    type Ended = Pending<Infallible>;
-    type Send<'a> = Pending<Result<SendAcceptance<Duration>, Infallible>>;
+    type Ended = Pending<!>;
+    type Send<'a> = Pending<Result<SendAcceptance<Duration>, !>>;
     type MaxDatagramSizeChanged = Pending<()>;
 
     fn id(&self) -> &LinkId<Local, u32> {
@@ -58,7 +57,7 @@ impl Link for TestLink {
         false
     }
 
-    fn max_datagram_size(&self) -> Result<usize, Infallible> {
+    fn max_datagram_size(&self) -> Result<usize, !> {
         Ok(MIN_DATAGRAM_SIZE)
     }
 

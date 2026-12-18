@@ -16,7 +16,6 @@
 //!
 //! [RFC 9000 §3.1]: https://www.rfc-editor.org/rfc/rfc9000.html#section-3.1
 use super::SendTerminalState;
-use core::convert::Infallible;
 use core::error::Error;
 use core::fmt;
 use sakuya_var_int::{VarInt, VarIntField};
@@ -140,8 +139,8 @@ pub struct LocalReset {
 impl LocalResetTarget for LocalReset {
     type Request = ApplicationErrorCode;
     type Frame = ResetStreamFrame;
-    type Conflict = Infallible;
-    type Unfit = Infallible;
+    type Conflict = !;
+    type Unfit = !;
 
     fn error_code(&self) -> ApplicationErrorCode {
         self.error_code
@@ -179,18 +178,18 @@ impl LocalResetTarget for LocalReset {
         self.error_code == *request
     }
 
-    fn replace(self, _request: ApplicationErrorCode) -> Result<Self, Infallible> {
+    fn replace(self, _request: ApplicationErrorCode) -> Result<Self, !> {
         Ok(self)
     }
 
     fn minimum_final_size(
         _request: &ApplicationErrorCode,
         _written_end: VarInt,
-    ) -> Result<VarInt, Infallible> {
+    ) -> Result<VarInt, !> {
         Ok(VarInt::ZERO)
     }
 
-    fn establish(error_code: ApplicationErrorCode, final_size: VarInt) -> Result<Self, Infallible> {
+    fn establish(error_code: ApplicationErrorCode, final_size: VarInt) -> Result<Self, !> {
         Ok(Self {
             error_code,
             final_size,

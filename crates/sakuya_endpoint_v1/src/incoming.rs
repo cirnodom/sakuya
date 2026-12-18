@@ -12,7 +12,6 @@
 
 use crate::connection::RegisterFirstLocalError;
 use core::{
-    convert::Infallible,
     fmt,
     num::NonZeroUsize,
     pin::Pin,
@@ -98,11 +97,11 @@ pub use initial_arrival::{InitialArrivedError, ReflowDriverGoneError};
 /// new connection before it is accepted, of a version the server can
 /// terminate (`T`) or only parse (`P`).
 ///
-/// An endpoint without versions it only parses has `P` = [`Infallible`],
+/// An endpoint without versions it only parses has `P` = `!`,
 /// so the item is taken apart with an irrefutable pattern:
 /// `let Incoming::Terminable(half) = item;`.
 #[derive(Debug)]
-pub enum Incoming<T, P = Infallible> {
+pub enum Incoming<T, P = !> {
     /// A connection of a version the server terminates.
     Terminable(T),
     /// A connection of a version the server only parses.

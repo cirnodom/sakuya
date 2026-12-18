@@ -35,7 +35,6 @@ mod impairment;
 mod random;
 
 use core::{
-    convert::Infallible,
     future::{Future, Ready},
     net::SocketAddr,
     num::NonZeroUsize,
@@ -466,7 +465,7 @@ impl<C: MonotonicClock + 'static> LinkBinding for MemoryBinding<C> {
 }
 
 impl<C: MonotonicClock + 'static> AcceptingLinkBinding for MemoryBinding<C> {
-    type AcceptError = Infallible;
+    type AcceptError = !;
     type Accept<'a>
         = MemoryAccept<'a, C>
     where
@@ -483,7 +482,7 @@ pub struct MemoryAccept<'a, C: MonotonicClock + 'static> {
 }
 
 impl<C: MonotonicClock + 'static> Future for MemoryAccept<'_, C> {
-    type Output = Result<MemoryLink<C>, Infallible>;
+    type Output = Result<MemoryLink<C>, !>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut state = lock(&self.binding.shared.state);
@@ -580,13 +579,13 @@ impl<C: MonotonicClock + 'static> Link for MemoryLink<C> {
     where
         Self: 'a;
     type Instant = C::Instant;
-    type RecvError = Infallible;
+    type RecvError = !;
     type Recv<'a>
         = MemoryRecv<'a, C>
     where
         Self: 'a;
-    type Ended = core::future::Pending<Infallible>;
-    type MaxDatagramSizeError = Infallible;
+    type Ended = core::future::Pending<!>;
+    type MaxDatagramSizeError = !;
     type SendError = ();
     type Send<'a> = Ready<Result<SendAcceptance<C::Instant>, Self::SendError>>;
     type MaxDatagramSizeChanged = MemoryLimitChanged<C>;
@@ -602,7 +601,7 @@ impl<C: MonotonicClock + 'static> Link for MemoryLink<C> {
         false
     }
 
-    fn max_datagram_size(&self) -> Result<usize, Infallible> {
+    fn max_datagram_size(&self) -> Result<usize, !> {
         Ok(lock(&self.shared.state).max_datagram_size)
     }
 
@@ -675,7 +674,7 @@ type DueSleep<C> = (
 impl<C: MonotonicClock + 'static> Unpin for MemoryRecv<'_, C> {}
 
 impl<C: MonotonicClock + 'static> Future for MemoryRecv<'_, C> {
-    type Output = Result<ReceivedDatagram<BytesMut, MemoryLink<C>>, Infallible>;
+    type Output = Result<ReceivedDatagram<BytesMut, MemoryLink<C>>, !>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();

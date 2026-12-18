@@ -6,7 +6,6 @@
 //!
 //! [RFC 9000 §3.5]: https://www.rfc-editor.org/rfc/rfc9000.html#section-3.5
 use crate::connection::LayerEndedError;
-use core::convert::Infallible;
 use core::fmt;
 use sakuya_wire_v1::application_error::ApplicationErrorCode;
 use snafu::Snafu;
@@ -46,7 +45,7 @@ pub enum StopError<Lc> {
 impl<Lc> StopError<Lc> {
     /// The same failure without the connection closure, which the failure
     /// of a policy's decision never reports; the closure itself otherwise.
-    pub fn without_closed_connection(self) -> Result<StopError<Infallible>, LayerEndedError<Lc>> {
+    pub fn without_closed_connection(self) -> Result<StopError<!>, LayerEndedError<Lc>> {
         match self {
             Self::LayerEnded { source } => Err(source),
             Self::StopConflict {

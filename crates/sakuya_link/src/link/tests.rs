@@ -3,7 +3,6 @@
 
 use core::{
     cell::RefCell,
-    convert::Infallible,
     future::{Future, Pending},
     pin::{Pin, pin},
     task::{Context, Poll, Waker},
@@ -66,9 +65,9 @@ impl Link for QueueLink {
     type RecvError = &'static str;
     type Recv<'a> = QueueRecv<'a>;
     type Ended = QueueEnded;
-    type MaxDatagramSizeError = Infallible;
-    type SendError = Infallible;
-    type Send<'a> = Pending<Result<SendAcceptance<Duration>, Infallible>>;
+    type MaxDatagramSizeError = !;
+    type SendError = !;
+    type Send<'a> = Pending<Result<SendAcceptance<Duration>, !>>;
     type MaxDatagramSizeChanged = Pending<()>;
 
     fn id(&self) -> &LinkId<(), ()> {
@@ -79,7 +78,7 @@ impl Link for QueueLink {
         false
     }
 
-    fn max_datagram_size(&self) -> Result<usize, Infallible> {
+    fn max_datagram_size(&self) -> Result<usize, !> {
         Ok(MIN_DATAGRAM_SIZE)
     }
 
@@ -119,8 +118,8 @@ impl LinkBinding for OneLinkBinding {
 }
 
 impl AcceptingLinkBinding for OneLinkBinding {
-    type AcceptError = Infallible;
-    type Accept<'a> = core::future::Ready<Result<QueueLink, Infallible>>;
+    type AcceptError = !;
+    type Accept<'a> = core::future::Ready<Result<QueueLink, !>>;
 
     fn accept(&self) -> Self::Accept<'_> {
         let link = self.link.borrow_mut().take().expect("a test accepts once");

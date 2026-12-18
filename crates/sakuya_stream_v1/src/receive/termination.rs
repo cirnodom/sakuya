@@ -43,7 +43,6 @@
 //! The destruction forced when the reader is dropped or a terminal error is
 //! delivered does not ask the policy.
 use super::{BoundaryMode, remote_reset::RemoteReset, remote_reset::RemoteResetFacts};
-use core::convert::Infallible;
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::application_error::ApplicationErrorCode;
 
@@ -60,7 +59,7 @@ use sakuya_wire_v1::application_error::ApplicationErrorCode;
 /// ([`RemoteResetFacts::Change`]). It is uninhabited for the reset of
 /// RFC 9000, whose facts no later reset changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TerminationEvent<X = Infallible> {
+pub enum TerminationEvent<X = !> {
     /// The first reset of the stream was received.
     RemoteReset,
     /// A later reset changed the reset facts in this way.
@@ -301,13 +300,13 @@ impl FollowingTermination {
 }
 
 impl<F: RemoteResetFacts> ReceiveTerminationPolicy<F> for FollowingTermination {
-    type Reason = Infallible;
+    type Reason = !;
 
     fn on_termination_event(
         &mut self,
         event: TerminationEvent<F::Change>,
         view: &TerminationView<F>,
-    ) -> TerminationDecision<Infallible> {
+    ) -> TerminationDecision<!> {
         match event {
             TerminationEvent::RemoteReset => {
                 TerminationDecision::keep().with_reset_presentation(ResetPresentation::Report)

@@ -5,7 +5,7 @@ use super::{
     },
 };
 use bytes::Bytes;
-use core::{convert::Infallible, fmt::Debug};
+use core::fmt::Debug;
 use nitori_io::error::IncompleteError;
 
 /// The examples of RFC 9000 Appendix A.1.
@@ -286,8 +286,7 @@ fn field_reads_report_values_the_type_rejects() {
     let error = read_var_int_field::<Small>(&mut input).unwrap_err();
     assert!(matches!(error, ReadVarIntFieldError::VarInt { .. }));
     let mut input = &[0x80, 0x00][..];
-    let error: ReadVarIntFieldError<Infallible> =
-        read_var_int_field::<VarInt>(&mut input).unwrap_err();
+    let error: ReadVarIntFieldError<!> = read_var_int_field::<VarInt>(&mut input).unwrap_err();
     let error = IncompleteError::from(error);
     assert_eq!((error.expected(), error.completed()), (4, 2));
 }

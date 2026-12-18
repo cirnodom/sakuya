@@ -1,4 +1,3 @@
-use core::convert::Infallible;
 use core::future::Pending;
 use core::time::Duration;
 use std::sync::Arc;
@@ -34,12 +33,12 @@ impl Link for TestLink {
     type Peer = ();
     type LentPayload<'a> = Box<[u8]>;
     type Instant = Duration;
-    type MaxDatagramSizeError = Infallible;
-    type SendError = Infallible;
-    type RecvError = Infallible;
-    type Recv<'a> = Pending<Result<ReceivedDatagram<Box<[u8]>, Self>, Infallible>>;
-    type Ended = Pending<Infallible>;
-    type Send<'a> = Pending<Result<SendAcceptance<Duration>, Infallible>>;
+    type MaxDatagramSizeError = !;
+    type SendError = !;
+    type RecvError = !;
+    type Recv<'a> = Pending<Result<ReceivedDatagram<Box<[u8]>, Self>, !>>;
+    type Ended = Pending<!>;
+    type Send<'a> = Pending<Result<SendAcceptance<Duration>, !>>;
     type MaxDatagramSizeChanged = Pending<()>;
 
     fn id(&self) -> &LinkId<(), ()> {
@@ -48,7 +47,7 @@ impl Link for TestLink {
     fn may_mark_ecn(&self) -> bool {
         false
     }
-    fn max_datagram_size(&self) -> Result<usize, Infallible> {
+    fn max_datagram_size(&self) -> Result<usize, !> {
         Ok(MIN_DATAGRAM_SIZE)
     }
     fn recv(&self) -> Self::Recv<'_> {

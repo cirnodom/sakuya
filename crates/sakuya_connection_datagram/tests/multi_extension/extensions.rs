@@ -116,7 +116,7 @@ pub mod empty {
     }
 
     impl SharedEventsPart for Part {
-        type SharedEvent = core::convert::Infallible;
+        type SharedEvent = !;
     }
 
     impl ParametersPart<TransportParameterSpace> for Part {
@@ -402,7 +402,7 @@ pub mod custom_ext {
     }
 
     impl SharedEventsPart for Part {
-        type SharedEvent = core::convert::Infallible;
+        type SharedEvent = !;
     }
 
     impl ParametersPart<TransportParameterSpace> for Part {

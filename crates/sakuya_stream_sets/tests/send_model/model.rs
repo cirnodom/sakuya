@@ -685,7 +685,7 @@ impl_sender!(
         FullCeilingAdmission,
         ResetOnAbandonTermination,
     >,
-    |reason: &core::convert::Infallible| match *reason {}
+    |reason: &!| match *reason {}
 );
 impl_sender!(Patient, |reason: &u64| *reason);
 

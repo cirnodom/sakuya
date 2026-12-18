@@ -25,7 +25,6 @@
 //! [`PeerResetStreamAtSupport`], which exists only for a peer that did; the
 //! sender has no setting for it.
 use bytes::BytesMut;
-use core::convert::Infallible;
 use sakuya_stream_v1::connection::LayerEndedError;
 use sakuya_stream_v1::send::SendTerminalState;
 use sakuya_stream_v1::send::finish::{ProtocolTerminalError, RequestResetError};
@@ -682,9 +681,7 @@ impl<Lc> ResetAtError<Lc> {
 
 /// The failure of a `reset` request, whose reliable size is zero, as the
 /// failure of the same request for a [`LocalReset`].
-pub fn plain_reset_error<Lc>(
-    error: RequestError<Lc>,
-) -> RequestResetError<Infallible, Infallible, Lc> {
+pub fn plain_reset_error<Lc>(error: RequestError<Lc>) -> RequestResetError<!, !, Lc> {
     use RequestResetError as General;
     match error {
         General::LayerEnded { source } => General::LayerEnded { source },

@@ -290,7 +290,7 @@ fn a_new_token_for_a_member_of_a_sum_validates_only_its_own_network_address() {
 struct Relayed(u64);
 
 impl PeerAddress for Relayed {
-    type NetworkAddress = std::convert::Infallible;
+    type NetworkAddress = !;
 
     fn network_address(&self) -> Option<Self::NetworkAddress> {
         None

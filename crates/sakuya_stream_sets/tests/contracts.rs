@@ -304,7 +304,7 @@ impl ReceiveFlowControlPolicy for BaseReceive {
 }
 
 impl ReceiveTerminationPolicy for BaseReceive {
-    type Reason = core::convert::Infallible;
+    type Reason = !;
 
     fn on_termination_event(
         &mut self,

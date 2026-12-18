@@ -24,7 +24,6 @@
 //! The signatures of the operations that name the final size are
 //! provisional.
 use super::{CommittedEnd, EndPhase, SentEndFrames, StopSending, StreamSender, WriteLimit};
-use core::convert::Infallible;
 use sakuya_stream_v1::connection_send_credit::ConnectionSendFlowController;
 use sakuya_stream_v1::send::finish::{
     CloseError, ProtocolTerminalError, RequestResetErrorOf, ResetError, ResetWithFinalSizeError,
@@ -118,7 +117,7 @@ enum PolicyViolationError<T: LocalResetTarget> {
     #[snafu(display("termination policy decided an illegal reset {target:?}"))]
     IllegalReset {
         target: T,
-        source: RequestResetErrorOf<T, Infallible>,
+        source: RequestResetErrorOf<T, !>,
     },
     #[snafu(display("termination policy decided an illegal reset {target:?}"))]
     ResetAfterConnectionClosed {
