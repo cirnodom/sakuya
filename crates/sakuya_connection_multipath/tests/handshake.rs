@@ -256,6 +256,8 @@ mod claim_cap;
 mod datagram_room;
 #[path = "handshake/early_ids.rs"]
 mod early_ids;
+#[path = "handshake/path_status.rs"]
+mod path_status;
 
 type ServerDriver = Mine;
 

@@ -36,7 +36,7 @@ use super::{
 };
 
 #[path = "claim_cap/fixture.rs"]
-mod fixture;
+pub(super) mod fixture;
 #[path = "claim_cap/may_await.rs"]
 mod may_await;
 #[path = "claim_cap/may_await_edge.rs"]

@@ -14,8 +14,12 @@
 //! Each path ID also records the usage preference each endpoint expressed with
 //! PATH_STATUS_AVAILABLE and PATH_STATUS_BACKUP ([`paths::PathStatuses`], RFC
 //! 10069 §3.3). The connection stores a peer's preference, ignoring outdated
-//! frames, and sends the latest local one with retransmission. No entry point
-//! sets a local preference yet, and no sending strategy reads either.
+//! frames, and sends the latest local one with retransmission. A component of
+//! the connection sets the local preference with the atomic
+//! [`paths::SetPathStatusCap`] capability; the host sets it and reads both with
+//! [`application::SetPathStatuses`] and [`application::ReadPathStatuses`] on
+//! the connection handle, which a path's handle forwards. No sending strategy
+//! reads either preference yet.
 #![feature(associated_type_defaults, impl_trait_in_assoc_type)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

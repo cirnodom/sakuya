@@ -36,13 +36,6 @@ pub struct PathStatuses {
 
 /// What [`Paths::set_local_status`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "only the entry points of a later step set a status"
-    )
-)]
 pub(crate) enum LocalStatusOutcome {
     /// The path already has this local status. Nothing was done.
     Unchanged,
@@ -210,13 +203,6 @@ impl<P> Paths<P> {
     /// Set this endpoint's status for a path ID (RFC 10069 §3.3). A change
     /// takes the next sequence number, the first one zero, and queues a
     /// frame. The frame it supersedes is not sent again if it is lost.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "only the entry points of a later step set a status"
-        )
-    )]
     pub(crate) fn set_local_status(
         &mut self,
         path: PathId,

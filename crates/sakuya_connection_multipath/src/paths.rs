@@ -13,6 +13,7 @@ pub mod claim;
 mod claim_cap;
 mod first_id;
 mod status;
+mod status_cap;
 pub mod unanswered_abandon;
 
 pub use crate::preparation::{PathTable, PathTableOf};
@@ -22,6 +23,8 @@ pub use claim_cap::{
     ClaimPathPosition,
 };
 pub use status::{PathStatus, PathStatuses};
+pub(crate) use status_cap::set_path_status;
+pub use status_cap::{SetPathStatus, SetPathStatusCap, SetPathStatusCapNeeds, SetPathStatusError};
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use budget::{Demand, OnePathAtATime, PathBudget, PathLimitPolicy};

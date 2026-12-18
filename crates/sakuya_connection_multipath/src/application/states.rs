@@ -64,7 +64,8 @@ pub struct PathHandleStates {
     // loan from outside the tree has no other way to run its wake.
     waker: Option<ComponentWaker>,
     // An open left a hint pending for the sender (PATHS_BLOCKED,
-    // MAX_PATH_ID, PATH_CIDS_BLOCKED): the wake has the senders write it.
+    // MAX_PATH_ID, PATH_CIDS_BLOCKED), or a status set left its frame
+    // pending: the wake has the senders write it.
     hint_pending: bool,
 }
 
@@ -243,9 +244,9 @@ impl PathHandleStates {
         self.openers.wake();
     }
 
-    /// An open left a hint pending for the sender: the waker to wake this
-    /// component with, which has the senders write it; `None` before the
-    /// connection node started.
+    /// An open left a hint pending for the sender, or a status set left its
+    /// frame pending: the waker to wake this component with, which has the
+    /// senders write it; `None` before the connection node started.
     pub(crate) fn hint_pending(&mut self) -> Option<ComponentWaker> {
         self.hint_pending = true;
         self.waker

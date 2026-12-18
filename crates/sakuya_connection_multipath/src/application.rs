@@ -2,7 +2,9 @@
 //! connection handle: a client opens additional paths ([`OpenPaths`]) and
 //! is given the handle of each ([`PathHandle`]); either side waits for a
 //! path's validation ([`AwaitPathValidation`]), abandons a path and waits
-//! until it stopped sending on it ([`AbandonPaths`]).
+//! until it stopped sending on it ([`AbandonPaths`]); either side sets the
+//! status of a path ([`SetPathStatuses`]) and reads the statuses both
+//! endpoints expressed ([`ReadPathStatuses`]).
 //!
 //! The capability is a trait of the multipath part, implemented on the
 //! connection handle; it borrows the connection node through the handle's
@@ -49,13 +51,19 @@ use sakuya_wire_multipath::path_id::PathId;
 use sakuya_wire_v1::transport_error::TransportErrorCode;
 use snafu::Snafu;
 
-use crate::{MULTIPATH_AUTH, MultipathChoices, paths::PathAdmissions, preparation::PathTableOf};
+use crate::{
+    MULTIPATH_AUTH, MultipathChoices,
+    paths::{PathAdmissions, SetPathStatusCapNeeds},
+    preparation::PathTableOf,
+};
 
 mod open;
 pub(crate) mod states;
+mod status;
 mod wait;
 
 pub use open::{OpenPathNeeds, OpenPathWaitError, OpenPaths, TryOpenPathError};
+pub use status::{PathStatusReadNeeds, ReadPathStatuses, SetPathStatuses};
 use wait::{Waiter, wait_for};
 
 use states::{PathHandleStates, PathValidity, PathView};
@@ -228,6 +236,8 @@ type OpenAddPos<Q, T, L> = Inner<
         >,
     >,
 >;
+type StatusSetPos<Q, T, L> =
+    <Q as Lend<kind::Connection<T, L>, SetPathStatusCapNeeds<T, L>>>::Position;
 type AbandonCapPos<Q, T, L> = Inner<
     Head<Tail<Tail<Inner<<Q as Lend<kind::Connection<T, L>, AbandonPathNeeds<T, L>>>::Position>>>>,
 >;
@@ -238,6 +248,8 @@ type AbandonCapPos<Q, T, L> = Inner<
 pub trait PathOperations<T, L>:
     Lend<kind::Connection<T, L>, OpenPathNeeds<T, L>>
     + Lend<kind::Connection<T, L>, AbandonPathNeeds<T, L>>
+    + Lend<kind::Connection<T, L>, SetPathStatusCapNeeds<T, L>>
+    + Lend<kind::Connection<T, L>, PathStatusReadNeeds<T, L>>
 where
     T: Choices<Host: MultipathChoices>,
     L: LogicalPathKeys<Admission: ExternalAuthority<Authority = crate::MultipathAuth>>
@@ -267,7 +279,9 @@ where
         + ConnectionErrorsOf
         + 'static,
     Q: Lend<kind::Connection<T, L>, OpenPathNeeds<T, L>>
-        + Lend<kind::Connection<T, L>, AbandonPathNeeds<T, L>>,
+        + Lend<kind::Connection<T, L>, AbandonPathNeeds<T, L>>
+        + Lend<kind::Connection<T, L>, SetPathStatusCapNeeds<T, L>>
+        + Lend<kind::Connection<T, L>, PathStatusReadNeeds<T, L>>,
     OpenAddPos<Q, T, L>: AddLinkPathPosition<T, L>,
     AbandonCapPos<Q, T, L>: AbandonPathPosition<L>,
 {
