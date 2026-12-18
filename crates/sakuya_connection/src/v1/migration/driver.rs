@@ -153,9 +153,15 @@ where
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    // The migration state is on the send side, a sibling of the logical path.
+    // The migration state and active link live on the send side.
     type Needs = ::nitori_driver::nitori_hetero::List![
-        Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
+        Under<
+            PathEntryKey<P>,
+            ::nitori_driver::nitori_hetero::List![
+                Mut<ConnectionMigrationOf<T>>,
+                Ref<ActiveLinkPath<LinkIdOf<T>>>,
+            ],
+        >,
         OwnKey<LinkIdOf<T>>,
     ];
 
@@ -164,7 +170,12 @@ where
         _: EndCause<'_, ()>,
     ) {
         // An abandoned path's migration state ended with its send side.
-        if let Some((_, migration)) = sides.iter_mut().next() {
+        if let Some((_, ::nitori_driver::nitori_hetero::list_pat![migration, active])) =
+            sides.iter_mut().next()
+        {
+            if active.link().is_none() || active.is_active(&link) {
+                migration.set_active_validated(false);
+            }
             migration.link_path_ended(&link);
         }
     }
@@ -214,7 +225,9 @@ impl<T: Choices<Clock: 'static>, P: LogicalPathKeys + 'static>
                 path.note_active();
             }
             if migration.is_auto_activate() {
-                let epoch = path.assign_auto_activate_epoch();
+                let has_validated_active =
+                    path.is_active_path_validated() && active.link().is_some();
+                let epoch = path.assign_auto_activate_epoch(has_validated_active);
                 migration.set_auto_activate_epoch(epoch);
             }
         }

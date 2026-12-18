@@ -158,6 +158,36 @@ fn a_server_lends_the_supplied_connector_without_requiring_connect() {
     );
 }
 
+#[test]
+fn connection_socket_link_connector_connects_beside_link_clone() {
+    use nitori_driver::need::{Mut, Ref};
+    use nitori_hetero::List;
+    use sakuya_connection::{
+        kind::LinkEntry,
+        v1::{link::LinkClone, socket_link_connector::ConnectionSocketLinkConnector},
+    };
+
+    let connector = TestConnector::default();
+    let v4 = "192.0.2.1:4433".parse().unwrap();
+    let peer: SocketAddr = "192.0.2.99:4433".parse().unwrap();
+    let (mut driver, initial_link) = client(&connector, PreferredAddressFamilies::Ipv4(v4), None);
+    let entry_addr = KeyAddress::<Root, Root>::child::<LinkEntry<MigrationClient, Parts>, _>(
+        initial_link.clone(),
+    );
+    let attempt = driver
+        .lend::<_, List![
+            Mut<ConnectionSocketLinkConnector<TestConnector>>,
+            Ref<LinkClone<TestLink>>,
+        ], _>(&entry_addr, |list_pat![conn_connector, beside]| {
+            conn_connector.connect_beside(beside, peer)
+        })
+        .unwrap()
+        .unwrap();
+    drop(attempt);
+
+    assert_eq!(connector.0.borrow().attempts, vec![(initial_link, peer)]);
+}
+
 #[derive(Default)]
 struct ConnectControl {
     attempts: Vec<(TestLinkId, SocketAddr)>,

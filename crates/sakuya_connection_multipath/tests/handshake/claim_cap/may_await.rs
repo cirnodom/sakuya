@@ -34,7 +34,7 @@ use super::*;
 type ExtKeys =
     OneRttKeys<AwsLcBackend, Duration, VersionOf<ExtParts>, OneRttKeyOf<AwsLcBackend, ExtParts>>;
 
-fn seal_server_packet(
+pub(super) fn seal_server_packet(
     pair: &mut fixture::ExtConnected,
     destination: ConnectionId,
     number: u32,
@@ -77,7 +77,7 @@ fn seal_server_packet(
         .unwrap()
 }
 
-fn take_challenge_on_link(
+pub(super) fn take_challenge_on_link(
     pair: &fixture::ExtConnected,
     target_link: &TestLinkId,
     largest: &mut Option<PacketNumber>,
@@ -123,7 +123,10 @@ fn take_challenge_on_link(
     challenge_data
 }
 
-fn awaits_validation(pair: &fixture::ExtConnected, link_id: &TestLinkId) -> Option<bool> {
+pub(super) fn awaits_validation(
+    pair: &fixture::ExtConnected,
+    link_id: &TestLinkId,
+) -> Option<bool> {
     let at = LogicalPath::<ClientChoices, ExtParts>::below(
         ADDITIONAL_PATH,
         KeyAddress::child::<LinkPath<ClientChoices, ExtParts>, _>(link_id.clone()),
@@ -136,7 +139,7 @@ fn awaits_validation(pair: &fixture::ExtConnected, link_id: &TestLinkId) -> Opti
         .unwrap()
 }
 
-fn active_link_of_additional_path(pair: &fixture::ExtConnected) -> Option<TestLinkId> {
+pub(super) fn active_link_of_additional_path(pair: &fixture::ExtConnected) -> Option<TestLinkId> {
     pair.client
         .borrow_mut()
         .operate(
@@ -151,7 +154,7 @@ fn active_link_of_additional_path(pair: &fixture::ExtConnected) -> Option<TestLi
         .flatten()
 }
 
-fn link_validation(
+pub(super) fn link_validation(
     pair: &fixture::ExtConnected,
     link_id: &TestLinkId,
 ) -> Option<AddressValidation> {
@@ -167,7 +170,7 @@ fn link_validation(
         .unwrap()
 }
 
-fn deliver_path_response(
+pub(super) fn deliver_path_response(
     pair: &mut fixture::ExtConnected,
     cid: ConnectionId,
     pn: u32,
@@ -182,13 +185,11 @@ fn deliver_path_response(
     assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
 }
 
-fn open_following_additional_path() -> (fixture::ExtConnected, TestLinkId, ConnectionId) {
+pub(super) fn prepare_additional_path() -> (fixture::ExtConnected, ConnectionId) {
     let pair = connect_with_ext(
         multipath_args(Some(ADDITIONAL_PATH)),
         multipath_args(Some(ADDITIONAL_PATH)),
     );
-    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
-    let server_handle = ConnectionHandle::new(Rc::clone(&pair.server));
 
     // Wait until both sides have prepared path 1 and exchanged CIDs.
     let mut ready_to_claim = false;
@@ -259,6 +260,35 @@ fn open_following_additional_path() -> (fixture::ExtConnected, TestLinkId, Conne
     );
     common::take_sent();
     common::take_sent_markings();
+
+    let client_path1_cid = pair
+        .server
+        .borrow_mut()
+        .operate(
+            &SendSide::<ServerChoices, ExtParts>::at(ADDITIONAL_PATH),
+            |view| {
+                let ids = ViewField::<PathDestinationConnectionIdsOf<ServerChoices>>::field(&view);
+                <common::TestDestinationConnectionIds as sakuya_connection::connection_id::DestinationConnectionIdStrategy<
+                    TestLinkId,
+                    Duration,
+                    common::TestResetTokenRegistrar,
+                >>::offer(ids.destination(), &pair.server_link)
+                    .next()
+                    .map(|offer| offer.id)
+                    .unwrap()
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+    (pair, client_path1_cid)
+}
+
+pub(super) fn open_following_additional_path() -> (fixture::ExtConnected, TestLinkId, ConnectionId)
+{
+    let (pair, client_path1_cid) = prepare_additional_path();
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let server_handle = ConnectionHandle::new(Rc::clone(&pair.server));
 
     // Open ADDITIONAL_PATH with `peer_address_may_change: true` so client `follows_peer()` is true.
     let initial_client_link = link();
@@ -357,26 +387,6 @@ fn open_following_additional_path() -> (fixture::ExtConnected, TestLinkId, Conne
     assert!(both_open, "ADDITIONAL_PATH must open on initial links");
     common::take_sent();
     common::take_sent_markings();
-
-    let client_path1_cid = pair
-        .server
-        .borrow_mut()
-        .operate(
-            &SendSide::<ServerChoices, ExtParts>::at(ADDITIONAL_PATH),
-            |view| {
-                let ids = ViewField::<PathDestinationConnectionIdsOf<ServerChoices>>::field(&view);
-                <common::TestDestinationConnectionIds as sakuya_connection::connection_id::DestinationConnectionIdStrategy<
-                    TestLinkId,
-                    Duration,
-                    common::TestResetTokenRegistrar,
-                >>::offer(ids.destination(), &initial_server_link)
-                    .next()
-                    .map(|offer| offer.id)
-                    .unwrap()
-            },
-        )
-        .unwrap()
-        .unwrap();
 
     (pair, initial_client_link, client_path1_cid)
 }
@@ -515,6 +525,7 @@ fn consecutive_probe_and_switch_on_open_following_path_supersedes_earlier_probe(
         link_validation(&pair, &link1),
         Some(AddressValidation::Validated)
     );
+    assert_eq!(awaits_validation(&pair, &link1), Some(false));
     assert_eq!(
         active_link_of_additional_path(&pair),
         Some(initial_client_link),

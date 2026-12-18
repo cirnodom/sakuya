@@ -243,7 +243,7 @@ where
                     .with_member(&switch.to, |path| {
                         path.validation
                             .as_deref()
-                            .is_some_and(PathValidation::is_validating)
+                            .is_some_and(PathValidation::is_validating_address)
                     })
                     .unwrap_or(false);
             let _ = phases.with_migration(|migration, _| migration.set_active_validated(validated));

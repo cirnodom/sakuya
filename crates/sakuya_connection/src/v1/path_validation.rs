@@ -295,6 +295,12 @@ impl<I: Copy + Ord + core::ops::Sub<Output = Duration>> PathValidation<I> {
         self.due || self.attempts > 0
     }
 
+    /// Whether the validation under way is still validating the path's
+    /// address rather than 1200-byte support after the address succeeded.
+    pub(crate) fn is_validating_address(&self) -> bool {
+        self.is_validating() && matches!(self.progress, Progress::Nothing)
+    }
+
     /// The instant the validation under way gives up at, once its first
     /// challenge was written.
     pub fn abandon_at(&self) -> Option<I> {

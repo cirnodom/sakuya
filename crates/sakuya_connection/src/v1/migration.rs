@@ -708,12 +708,13 @@ impl<M, Lo, P> ConnectionMigration<M, Lo, P> {
 
     /// Assigns the epoch for a newly started `AutoActivate` candidate.
     ///
-    /// Candidates on an unopened path join the current epoch so concurrent
-    /// probes race fairly; explicit migrations on an opened path advance both
-    /// `auto_activate_epoch` and `min_auto_activate_epoch` to supersede earlier
-    /// incomplete probes.
-    pub(crate) fn assign_auto_activate_epoch(&mut self) -> u64 {
-        if !self.opening {
+    /// Candidates on an unopened path or without a validated active link join
+    /// the current epoch so concurrent probes race fairly; explicit or
+    /// inbound migrations when a validated active link is already present
+    /// advance both `auto_activate_epoch` and `min_auto_activate_epoch` to
+    /// supersede earlier incomplete probes.
+    pub(crate) fn assign_auto_activate_epoch(&mut self, has_validated_active: bool) -> u64 {
+        if !self.opening && has_validated_active {
             self.advance_auto_activate_epoch();
         }
         self.auto_activate_epoch

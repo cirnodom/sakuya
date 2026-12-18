@@ -165,7 +165,13 @@ where
                 .with_member(over, |path| path.migration.take_awaiting())
                 .flatten();
             if was_active {
-                let _ = phases.with_migration(|migration, _| migration.set_active_validated(true));
+                let _ = phases.with_migration(|migration, _| {
+                    let was_validated = migration.is_active_path_validated();
+                    migration.set_active_validated(true);
+                    if !was_validated {
+                        migration.advance_auto_activate_epoch();
+                    }
+                });
                 if !supports_minimum {
                     return Ok(false);
                 }
@@ -217,7 +223,10 @@ where
         }
         PathValidationConclusion::MinimumSupported => {
             if was_active {
-                let _ = phases.with_migration(|migration, _| migration.drop_fallback());
+                let _ = phases.with_migration(|migration, _| {
+                    migration.drop_fallback();
+                    migration.set_active_validated(true);
+                });
             }
             Ok(false)
         }
