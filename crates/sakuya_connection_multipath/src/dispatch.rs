@@ -54,7 +54,7 @@ use crate::{
     blocked::MultipathLocalConnectionIdStrategy,
     error::ConnectionError,
     feedback::member_key,
-    paths::{MultipathConnectionIdFactory, PathAdmissions, PeerAbandonAction},
+    paths::{MultipathConnectionIdFactory, PathAdmissions, PathStatus, PeerAbandonAction},
     preparation::PathTableOf,
     receiving::{ReceivePathAck, ReceivePathLocalIds, ReceivePathNewConnectionId},
     sending::PathControlPending,
@@ -369,12 +369,32 @@ where
                             }
                             Ok(())
                         }
-                        Frame::PathStatusAvailable(frame) => table
-                            .negotiated(frame.type_value())?
-                            .check_limit(frame.path_id().get(), frame.type_value()),
-                        Frame::PathStatusBackup(frame) => table
-                            .negotiated(frame.type_value())?
-                            .check_limit(frame.path_id().get(), frame.type_value()),
+                        Frame::PathStatusAvailable(frame) => {
+                            // A later step hands a changed peer status to
+                            // the send strategy.
+                            let _ = table
+                                .negotiated_mut(frame.type_value())?
+                                .receive_path_status(
+                                    frame.path_id().get(),
+                                    PathStatus::Available,
+                                    frame.path_status_sequence_number().get(),
+                                    frame.type_value(),
+                                )?;
+                            Ok(())
+                        }
+                        Frame::PathStatusBackup(frame) => {
+                            // A later step hands a changed peer status to
+                            // the send strategy.
+                            let _ = table
+                                .negotiated_mut(frame.type_value())?
+                                .receive_path_status(
+                                    frame.path_id().get(),
+                                    PathStatus::Backup,
+                                    frame.path_status_sequence_number().get(),
+                                    frame.type_value(),
+                                )?;
+                            Ok(())
+                        }
                         _ => unreachable!("the other frames used their own target loans"),
                     }
                 })

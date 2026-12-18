@@ -726,4 +726,69 @@ fn a_first_id_hint_uses_the_named_path_and_rechecks_need_before_writing() {
     assert!(stale.bytes.is_empty() && stale.summaries.is_empty());
 }
 
+#[test]
+fn a_path_status_plan_names_its_own_sequence_and_a_superseded_one_is_not_written() {
+    use super::control::{PathControlIntent, PathControlSource, PathControlSummary};
+    use crate::paths::{PathAdmissions, PathStatus};
+    use sakuya_connection::{frame_source::FrameSource, send_strategy::SendIntent};
+
+    let mut paths = negotiated();
+    let mut admissions = PathAdmissions::default();
+    let path = PathId::new(1);
+    paths.set_local_status(path, PathStatus::Backup);
+    let old = paths.pending_path_statuses().next().unwrap().intent();
+    let PathControlIntent::PathStatusBackup(old_frame) = old else {
+        panic!()
+    };
+    assert_eq!(
+        old.source_key(),
+        PathControlSummary::PathStatus {
+            path,
+            sequence: VarInt::ZERO
+        }
+    );
+    paths.set_local_status(path, PathStatus::Available);
+    let new = paths.pending_path_statuses().next().unwrap().intent();
+    let PathControlIntent::PathStatusAvailable(new_frame) = new else {
+        panic!()
+    };
+    let mut source = PathControlSource {
+        paths: &mut paths,
+        admissions: &mut admissions,
+        abandons: &mut [][..],
+        stop: |_| unreachable!(),
+    };
+    // The stale plan writes nothing.
+    let mut stale = Packet::new(old.min_lengths().as_last);
+    let _ = source.supply(&old, stale.open());
+    assert!(stale.bytes.is_empty() && stale.summaries.is_empty());
+    // A full packet writes nothing and leaves the status pending.
+    let mut full = Packet::new(new.min_lengths().as_last - 1);
+    let _ = source.supply(&new, full.open());
+    assert!(full.bytes.is_empty() && source.paths.pending_path_statuses().count() == 1);
+    let mut packet = Packet::new(new.min_lengths().as_last);
+    let _ = source.supply(&new, packet.open());
+    assert_eq!(packet.frame(), Frame::PathStatusAvailable(new_frame));
+    let summary = PathControlSummary::PathStatus {
+        path,
+        sequence: VarInt::from_u32(1),
+    };
+    assert_eq!(packet.summaries, [summary]);
+    assert_eq!(source.paths.pending_path_statuses().count(), 0);
+    // Writing the same plan again changes nothing.
+    let mut again = Packet::new(new.min_lengths().as_last);
+    let _ = source.supply(&new, again.open());
+    assert!(again.bytes.is_empty() && again.summaries.is_empty());
+    // The loss of the latest status repeats it, and its acknowledgment
+    // cancels the repeat. The old plan's frame had another sequence number.
+    assert_ne!(
+        old_frame.path_status_sequence_number(),
+        new_frame.path_status_sequence_number()
+    );
+    source.lost(ApplicationData, &summary);
+    assert_eq!(source.paths.pending_path_statuses().count(), 1);
+    source.delivered(ApplicationData, summary);
+    assert_eq!(source.paths.pending_path_statuses().count(), 0);
+}
+
 mod lengths;

@@ -10,6 +10,12 @@
 //! [`paths::PathControlPending`], and the atomic [`paths::ClaimPathCap`]
 //! capability for claiming prepared path IDs alongside queuing candidate link
 //! paths.
+//!
+//! Each path ID also records the usage preference each endpoint expressed with
+//! PATH_STATUS_AVAILABLE and PATH_STATUS_BACKUP ([`paths::PathStatuses`], RFC
+//! 10069 §3.3). The connection stores a peer's preference, ignoring outdated
+//! frames, and sends the latest local one with retransmission. No entry point
+//! sets a local preference yet, and no sending strategy reads either.
 #![feature(associated_type_defaults, impl_trait_in_assoc_type)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

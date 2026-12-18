@@ -67,3 +67,27 @@ fn path_ack_and_path_status_above_the_local_limit_are_protocol_violations() {
         assert_open(&mut pair);
     }
 }
+
+// The frame type the close names is the one RFC 10069 §4.3 gives the frame:
+// 0x3e76 for PATH_STATUS_BACKUP and 0x3e77 for PATH_STATUS_AVAILABLE, not
+// whatever the crate's own frame types say, for a path ID just above the
+// limit and for one far above it.
+#[test]
+fn a_path_status_above_the_local_limit_closes_with_the_frame_type_of_the_rfc() {
+    type Write = fn(&mut Vec<u8>, PathId) -> VarInt;
+    let writers: [(Write, u32); 2] = [(backup, 0x3e76), (available, 0x3e77)];
+    for (write, rfc_type) in writers {
+        for path in [ABOVE, PathId::new(1_000_000)] {
+            let mut pair = pair();
+            let mut payload = Vec::new();
+            let frame_type = write(&mut payload, path);
+            assert_eq!(frame_type, VarInt::from_u32(rfc_type));
+            deliver(&mut pair, 1000, &payload);
+            assert_frame_error(
+                &mut pair,
+                TransportErrorCode::PROTOCOL_VIOLATION,
+                VarInt::from_u32(rfc_type),
+            );
+        }
+    }
+}

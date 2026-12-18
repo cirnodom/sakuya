@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     abandonment::LocalAbandonRecords,
-    paths::{PathAdmissions, budget::PathLimitPolicy},
+    paths::{PathAdmissions, PathStatus, budget::PathLimitPolicy},
 };
 use sakuya_connection::{
     frame_source::{FrameSource, FrameSourceKind},
@@ -17,6 +17,7 @@ use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire_multipath::frame::{
     path_abandon::PathAbandonFrame,
     path_limits::{MaxPathIdFrame, PathCidsBlockedFrame, PathsBlockedFrame},
+    path_status::{PathStatusAvailableFrame, PathStatusBackupFrame},
 };
 
 /// A plan names the exact frame whose length was used to reserve room.
@@ -26,6 +27,8 @@ pub enum PathControlIntent {
     PathsBlocked(PathsBlockedFrame),
     PathCidsBlocked(PathCidsBlockedFrame),
     PathAbandon(PathAbandonFrame),
+    PathStatusAvailable(PathStatusAvailableFrame),
+    PathStatusBackup(PathStatusBackupFrame),
 }
 
 /// Identifies the state to settle after loss or acknowledgment. The path
@@ -37,6 +40,11 @@ pub enum PathControlSummary {
     PathsBlocked(PathId),
     PathCidsBlocked(PathId),
     PathAbandon(PathId),
+    /// The latest status of a path, by its sequence number.
+    PathStatus {
+        path: PathId,
+        sequence: VarInt,
+    },
 }
 
 impl SendIntent for PathControlIntent {
@@ -53,6 +61,14 @@ impl SendIntent for PathControlIntent {
                 PathControlSummary::PathCidsBlocked(frame.path_id().get())
             }
             Self::PathAbandon(frame) => PathControlSummary::PathAbandon(frame.path_id().get()),
+            Self::PathStatusAvailable(frame) => PathControlSummary::PathStatus {
+                path: frame.path_id().get(),
+                sequence: frame.path_status_sequence_number().get(),
+            },
+            Self::PathStatusBackup(frame) => PathControlSummary::PathStatus {
+                path: frame.path_id().get(),
+                sequence: frame.path_status_sequence_number().get(),
+            },
         }
     }
 
@@ -62,6 +78,8 @@ impl SendIntent for PathControlIntent {
             Self::PathsBlocked(frame) => frame.encoded_len(),
             Self::PathCidsBlocked(frame) => frame.encoded_len(),
             Self::PathAbandon(frame) => frame.encoded_len(),
+            Self::PathStatusAvailable(frame) => frame.encoded_len(),
+            Self::PathStatusBackup(frame) => frame.encoded_len(),
         };
         MinimumLengths {
             with_length: len,
@@ -145,6 +163,32 @@ impl<F: PathLimitPolicy, A: LocalAbandonRecords, S: FnMut(PathId)> FrameSource
                     (self.stop)(path);
                 }
             }
+            PathControlIntent::PathStatusAvailable(frame) => {
+                let (path, sequence) = (
+                    frame.path_id().get(),
+                    frame.path_status_sequence_number().get(),
+                );
+                if self
+                    .paths
+                    .awaits_path_status(path, PathStatus::Available, sequence)
+                    && packet.write_frame(frame, summary()).is_ok()
+                {
+                    self.paths.sent_path_status(path, sequence);
+                }
+            }
+            PathControlIntent::PathStatusBackup(frame) => {
+                let (path, sequence) = (
+                    frame.path_id().get(),
+                    frame.path_status_sequence_number().get(),
+                );
+                if self
+                    .paths
+                    .awaits_path_status(path, PathStatus::Backup, sequence)
+                    && packet.write_frame(frame, summary()).is_ok()
+                {
+                    self.paths.sent_path_status(path, sequence);
+                }
+            }
         }
         Supplied::Open(packet)
     }
@@ -174,6 +218,9 @@ impl PathControlSummary {
             (Self::MaxPathId(limit), Some(paths)) => paths.delivered_max_path_id(limit),
             (Self::PathsBlocked(limit), Some(paths)) => paths.delivered_paths_blocked(limit),
             (Self::PathCidsBlocked(path), Some(paths)) => paths.delivered_first_id_hint(path),
+            (Self::PathStatus { path, sequence }, Some(paths)) => {
+                paths.delivered_path_status(path, sequence)
+            }
             (_, None) => {}
         }
         false
@@ -198,6 +245,9 @@ impl PathControlSummary {
             (Self::PathCidsBlocked(path), Some(paths)) => {
                 paths.lost_first_id_hint(path);
                 false
+            }
+            (Self::PathStatus { path, sequence }, Some(paths)) => {
+                paths.lost_path_status(path, sequence)
             }
             (Self::PathAbandon(path), _) => abandons.lost(path),
             (_, None) => false,

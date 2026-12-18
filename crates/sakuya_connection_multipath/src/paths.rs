@@ -12,6 +12,7 @@ pub mod budget;
 pub mod claim;
 mod claim_cap;
 mod first_id;
+mod status;
 pub mod unanswered_abandon;
 
 pub use crate::preparation::{PathTable, PathTableOf};
@@ -20,6 +21,7 @@ pub use claim_cap::{
     ClaimAndAddError, ClaimNextAndAddError, ClaimPath, ClaimPathCap, ClaimPathCapNeeds,
     ClaimPathPosition,
 };
+pub use status::{PathStatus, PathStatuses};
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use budget::{Demand, OnePathAtATime, PathBudget, PathLimitPolicy};
@@ -139,8 +141,14 @@ pub enum PathIdStatus {
     Unused,
 }
 
-/// Feedback for the highest limit chosen so far. A new decision supersedes
-/// pending or in-flight advertisements of older limits.
+/// How far a frame this endpoint repeats until it is acknowledged has got:
+/// to be written (`Pending`), written and not yet acknowledged
+/// (`InFlight`), or acknowledged (`Delivered`). It follows the
+/// advertisement of the highest limit chosen so far, and the PATHS_BLOCKED
+/// of the limit the peer set, and the latest status this endpoint expressed
+/// for a path. A new decision supersedes the pending or in-flight frames of
+/// older ones: a limit that is higher, a status with a higher sequence
+/// number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Advertisement {
     Pending,
@@ -165,6 +173,7 @@ pub struct Paths<P = OnePathAtATime> {
     budget: PathBudget,
     policy: P,
     first_ids: first_id::FirstIds,
+    path_statuses: status::PathStatusRecords,
     // An increase only becomes visible to the peer once actually sent.
     proposed: PathId,
     advertisement: Advertisement,
@@ -261,6 +270,7 @@ impl<P: PathLimitPolicy> Paths<P> {
             proposed: local.initial().get(),
             advertisement: Advertisement::Delivered,
             first_ids: Default::default(),
+            path_statuses: Default::default(),
             budget: local,
             policy,
             initial_peer: peer.get(),
@@ -589,11 +599,13 @@ impl<P: PathLimitPolicy> Paths<P> {
                 self.nodes.remove(&path);
                 admissions.pending.remove(&path);
                 self.first_ids.forget(path);
+                self.path_statuses.forget(path);
                 self.no_local_ids.remove(&path);
                 true
             }
             PathIdStatus::Unused => {
                 self.first_ids.forget(path);
+                self.path_statuses.forget(path);
                 self.skipped.insert(path);
                 self.held.insert(path);
                 false
@@ -640,6 +652,7 @@ impl<P: PathLimitPolicy> Paths<P> {
         }
         self.nodes.remove(&path);
         self.first_ids.forget(path);
+        self.path_statuses.forget(path);
         self.no_local_ids.remove(&path);
         self.request_increase(Demand::Reclaimed)
     }

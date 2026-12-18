@@ -174,6 +174,12 @@ fn gather<F: PathLimitPolicy, J: Alternative<Intents, Idx>, Idx>(
                 frame,
             ))));
     }
+    // A status names its path but travels on any path (RFC 10069 §4.3).
+    // Only a prepared or open path has one pending, and a path is prepared
+    // under the peer's limit, which never falls: the peer allows its ID.
+    for status in paths.pending_path_statuses() {
+        out.intents.push(J::inject(Sum3::V0(status.intent())));
+    }
     if let Some(frame) = paths.pending_paths_blocked() {
         out.intents
             .push(J::inject(Sum3::V0(PathControlIntent::PathsBlocked(frame))));
@@ -409,5 +415,52 @@ mod tests {
             out.intents,
             [Sum1::V0(Sum3::V0(PathControlIntent::MaxPathId(next)))]
         );
+    }
+
+    #[test]
+    fn a_pending_status_is_gathered_as_its_frame_and_only_rides_one_rtt() {
+        use crate::paths::PathStatus;
+        use sakuya_var_int::VarInt;
+        let limit = Some(InitialMaxPathId::new(PathId::new(1)));
+        let budget = PathBudget::new(NonZeroU64::new(2).unwrap(), limit).unwrap();
+        let mut table = PathTable::<_>::new_negotiating(Some(budget), OnePathAtATime);
+        let id = ConnectionId::new(b"cid").unwrap();
+        table.negotiate(limit, limit, id, id).unwrap();
+        let mut out = DriverContent::<Sum1<Intents>>::new();
+        let read = |table: &PathTable<OnePathAtATime>, out: &mut DriverContent<Sum1<Intents>>| {
+            out.clear();
+            gather::<_, _, In<0>>(table, |_| {}, out);
+        };
+        let paths = table.paths_mut().unwrap();
+        let path = paths
+            .prepare_next(
+                HandshakeConfirmation::Confirmed,
+                PathId::MAX,
+                &mut PathAdmissions::default(),
+                |_| Ok::<_, !>(()),
+            )
+            .unwrap()
+            .unwrap();
+        read(&table, &mut out);
+        assert!(out.intents.is_empty());
+        table
+            .paths_mut()
+            .unwrap()
+            .set_local_status(path, PathStatus::Backup);
+        read(&table, &mut out);
+        let [Sum1::V0(intent)] = out.intents.as_slice() else {
+            panic!()
+        };
+        let Sum3::V0(PathControlIntent::PathStatusBackup(frame)) = *intent else {
+            panic!()
+        };
+        assert_eq!(frame.path_id().get(), path);
+        assert_eq!(frame.path_status_sequence_number().get(), VarInt::ZERO);
+        assert!(<Part as FrameSourcePart<OneRttPacket>>::item(intent).is_some());
+        assert!(<Part as FrameSourcePart<InitialPacket>>::item(intent).is_none());
+        assert!(<Part as FrameSourcePart<HandshakePacket>>::item(intent).is_none());
+        assert!(<Part as FrameSourcePart<ZeroRttPacket>>::item(intent).is_none());
+        assert!(<Part as FrameSourcePart<OneRttProbePacket>>::item(intent).is_none());
+        assert!(<Part as FrameSourcePart<SettlingProbePacket>>::item(intent).is_none());
     }
 }
