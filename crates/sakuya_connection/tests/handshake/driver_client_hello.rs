@@ -419,7 +419,7 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
                     &*writer.probe_pings,
                     &*writer.response,
                     &*writer.pmtu_probe,
-                    &*writer.validation,
+                    writer.validation.as_deref(),
                     fields.close
                 ];
                 let mut cx = std::task::Context::from_waker(std::task::Waker::noop());

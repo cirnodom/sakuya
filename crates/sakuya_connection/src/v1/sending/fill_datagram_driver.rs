@@ -466,7 +466,7 @@ pub struct ReportColumns<'a, T: Choices> {
     /// The probe PINGs the datagram answered.
     pub probe_pings: &'a mut PendingProbePings,
     /// The path validation that counts the datagram.
-    pub validation: &'a mut PathValidationOf<T>,
+    pub validation: Option<&'a mut PathValidationOf<T>>,
 }
 
 /// The notices a datagram's report gives under the fill loan.
@@ -566,7 +566,7 @@ pub fn report_in_place<T: Choices>(
         answer_probe_pings(ack_eliciting, &writes, probe_pings);
         // Without a challenge waiting for its timing, the validation timer
         // is already armed for the current resend and abandon times.
-        effects.validation_timing = note_validation::<T>(validation, len);
+        effects.validation_timing = validation.is_some_and(|v| note_validation::<T>(v, len));
     } else if writes.retire_connection_id() {
         notices.shared_send_inputs.defer();
     }

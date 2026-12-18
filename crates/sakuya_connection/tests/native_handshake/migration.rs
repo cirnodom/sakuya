@@ -2,7 +2,7 @@
 
 use sakuya_connection::{
     connection_id::DestinationConnectionIdStrategy,
-    kind::{BeforeDraining, Open, PathEntry, Recovery, SendSide},
+    kind::{BeforeDraining, Open, PathEntry, PathValidation, Recovery, SendSide},
     role::{ActiveLinkPath, derive_link_path_role, driver::LinkPathExpiry},
     send_strategy::LinkPathRoleKind,
     share::SoleLogicalPath,
@@ -351,8 +351,17 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
             path_state(server, &candidate).0,
             ObservedLinkPathRole::Active
         );
+        let validation_at = |id: &TestLinkId| {
+            Path::below(
+                SoleLogicalPath,
+                KeyAddress::below::<LinkNode, _, _>(
+                    id.clone(),
+                    KeyAddress::child::<PathValidation<ServerChoices, Parts>, _>(()),
+                ),
+            )
+        };
         let abandon = server
-            .operate(&link_at(&candidate), |view| {
+            .operate(&validation_at(&candidate), |view| {
                 ViewField::<v1::path_validation::PathValidationOf<ServerChoices>>::field(&view)
                     .abandon_at()
                     .expect("timed validation")
@@ -523,9 +532,19 @@ fn a_validation_given_up_with_a_late_timer_still_finds_its_fallback() {
         routing.deliver(seal(server, 1002, &response), original);
         assert!(outer.poll(server).is_pending());
 
-        let link_at = Path::below(SoleLogicalPath, KeyAddress::child::<LinkNode, _>(candidate));
+        let link_at = Path::below(
+            SoleLogicalPath,
+            KeyAddress::child::<LinkNode, _>(candidate.clone()),
+        );
+        let validation_at = Path::below(
+            SoleLogicalPath,
+            KeyAddress::below::<LinkNode, _, _>(
+                candidate,
+                KeyAddress::child::<PathValidation<ServerChoices, Parts>, _>(()),
+            ),
+        );
         let (retry, abandon) = server
-            .operate(&link_at, |view| {
+            .operate(&validation_at, |view| {
                 let state = ViewField::<PathValidationOf<ServerChoices>>::field(&view);
                 (state.resend_at().unwrap(), state.abandon_at().unwrap())
             })

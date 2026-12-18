@@ -342,7 +342,11 @@ fn link_path(
                     open.is_some(),
                     sending.is_some(),
                 );
-                (role, validation.is_due(), migration.awaits_validation())
+                (
+                    role,
+                    validation.is_some_and(|v| v.is_due()),
+                    migration.awaits_validation(),
+                )
             },
         )
         .unwrap()

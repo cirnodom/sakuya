@@ -213,7 +213,7 @@ mod active {
                 Under<PendingProbePings, Ref<RecoveryRtt<RttOf<Choices, Protocol>>>>,
                 Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
                 Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
-                Ref<PathValidationOf<Choices>>,
+                Under<PendingProbePings, Ref<PathValidationOf<Choices>>>,
                 Ref<LinkPathMigrationOf<Choices>>,
             ]];
             [InspectConnectionIds] on [kind::SendSide<Choices, Protocol>] needs [

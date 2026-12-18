@@ -28,3 +28,5 @@ mod minimum;
 mod probe;
 #[path = "native_v1_migration/validation.rs"]
 mod validation;
+#[path = "native_v1_migration/validation_node.rs"]
+mod validation_node;

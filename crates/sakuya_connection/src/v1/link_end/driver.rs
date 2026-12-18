@@ -100,7 +100,7 @@ where
                 EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, PendingProbePings,
                     List![
                         Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>, Ref<LinkPathExpiry<InstantOf<T>>>,
-                        Ref<PathValidationOf<T>>,
+                        Under<PendingProbePings, Ref<PathValidationOf<T>>>,
                         Under<PendingProbePings, List![
                             Ref<RecoveryRtt<RttOf<T, P>>>, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
                         ]>,

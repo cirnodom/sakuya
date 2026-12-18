@@ -3,16 +3,16 @@
 use core::time::Duration;
 use sakuya_wire::version::Version;
 
-use nitori_driver::{id::Numbered, request::NodeRequest};
+use nitori_driver::{id::Numbered, request::NodeRequest, structure::KeyAddress};
 
 use crate::{
-    kind::{LogicalPath, LogicalPathRequest},
+    kind::{LinkPath, LinkPathRequest, LogicalPath, LogicalPathRequest},
     send_strategy::LinkPathRoleKind,
     share::{InitialLogicalPathKey, LogicalPathKeys},
     start::PartStarts,
     v1::{
         new_token::NewTokenIssuance,
-        path_validation::{PathValidationConclusion, PathValidationOutcome},
+        path_validation::{PathValidation, PathValidationConclusion, PathValidationOutcome},
         state_choices::StateSide,
     },
 };
@@ -50,7 +50,11 @@ pub trait ApplyValidation<T: Choices, P: LogicalPathKeys + PartStarts<T, P> + 's
         let mut visit = Some(visit);
         for (index, over) in self.link_keys().into_iter().enumerate().skip(*cursor) {
             let result = self.with_member(&over, |path| {
-                if path.validation.has_conclusion() {
+                if path
+                    .validation
+                    .as_deref()
+                    .is_some_and(PathValidation::has_conclusion)
+                {
                     visit.take().map(|visit| visit(&over, path))
                 } else {
                     None
@@ -104,11 +108,13 @@ where
     <T::Side as StateSide>::NewTokens: Numbered + NewTokenIssuance<PeerOf<T>>,
 {
     let mut cursor = 0;
-    while let Some((over, conclusion)) = phases
+    let mut ended_validation = false;
+    while let Some((over, conclusion, end_node)) = phases
         .next_concluding_member(&mut cursor, |over, path| {
-            path.validation
-                .take_conclusion()
-                .map(|conclusion| (over.clone(), conclusion))
+            let validation = path.validation?;
+            let conclusion = validation.take_conclusion()?;
+            let end_node = !validation.is_validating() && !validation.has_conclusion();
+            Some((over.clone(), conclusion, end_node))
         })
         .flatten()
     {
@@ -119,11 +125,15 @@ where
                 phases.new_token_pending_changed();
             }
         }
+        if end_node {
+            end_path_validation::<T, P>(phases, over);
+            ended_validation = true;
+        }
         if result? {
             return Ok(true);
         }
     }
-    Ok(false)
+    Ok(ended_validation)
 }
 
 fn apply_conclusion<T, P>(
@@ -303,5 +313,19 @@ where
     phases.with_requests(|MigrationRequests { path, requests, .. }| {
         let at = LogicalPath::<T, P>::at(path);
         requests.push(NodeRequest::new(at, LogicalPathRequest::EndLinkPath(link)));
+    });
+}
+
+fn end_path_validation<T, P>(phases: &mut impl ApplyProcessedPacket<T, P>, link: LinkIdOf<T>)
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    phases.with_requests(|MigrationRequests { path, links, .. }| {
+        let at = LogicalPath::<T, P>::below(
+            path,
+            KeyAddress::<LogicalPath<T, P>, LogicalPath<T, P>>::child::<LinkPath<T, P>, _>(link),
+        );
+        links.push(NodeRequest::new(at, LinkPathRequest::EndPathValidation));
     });
 }

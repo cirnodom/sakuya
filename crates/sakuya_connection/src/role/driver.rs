@@ -24,7 +24,7 @@ use crate::{
     start::PartStarts,
     v1::{
         Choices, key_phase::KeyPhaseNumbers, migration::rules::ConnectionMigrationOf,
-        path_validation::PathValidationOf,
+        path_validation::PathValidationOf, send::PendingProbePings,
     },
 };
 
@@ -216,8 +216,13 @@ where
                     KeyPhaseNumbers,
                     ::nitori_driver::nitori_hetero::List![
                         OwnKey<LinkIdOf<T>>,
-                        Ref<PathValidationOf<T>>,
-                        WakerOf<PathValidationOf<T>>,
+                        Under<
+                            PendingProbePings,
+                            ::nitori_driver::nitori_hetero::List![
+                                Ref<PathValidationOf<T>>,
+                                WakerOf<PathValidationOf<T>>,
+                            ],
+                        >,
                     ],
                 >,
             ],
@@ -259,14 +264,24 @@ where
                                         |(
                                             _,
                                             ::nitori_driver::nitori_hetero::list_pat![
-                                                other_link, validation, path_waker
+                                                other_link,
+                                                validations
                                             ],
                                         )| {
                                             active.is_active(other_link)
-                                                && validation
-                                                    .abandon_at()
-                                                    .is_some_and(|due| due <= now)
-                                                && timers.get(path_waker).is_none()
+                                                && validations.iter().next().is_some_and(
+                                                    |(
+                                                        _,
+                                                        ::nitori_driver::nitori_hetero::list_pat![
+                                                            validation, path_waker
+                                                        ],
+                                                    )| {
+                                                        validation
+                                                            .abandon_at()
+                                                            .is_some_and(|due| due <= now)
+                                                            && timers.get(path_waker).is_none()
+                                                    },
+                                                )
                                         },
                                     )
                             },

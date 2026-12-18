@@ -181,7 +181,7 @@ pub use crate::v1::{
     loss_detection::timer::RefreshLossTimer,
     migration::driver::NoteLinkPathStarted,
     path_availability::driver::RestorePathAvailability,
-    path_validation::driver::UpdateValidationTiming,
+    path_validation::driver::{StartPathValidation, UpdateValidationTiming},
     preferred_address::driver::{LearnPeerIdsOnPathStart, LearnPreferredAddressIdWithNeeds},
     pto::driver::{
         ConfirmProbeTimeout, RefreshProbeTimeout, RefreshProbeTimeoutAfterRoleChange,
@@ -373,11 +373,13 @@ nitori_driver::part! { pub
             PendingPmtuProbe,
             LocalConnectionIdUsedByPeer,
             LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>,
-            PathValidationOf<T>,
             LinkPathMigrationOf<T>,
             PendingPrepayment,
             ClosePacket,
             DriverLinkPathPlannerOf<T, P>,
+        ],
+        kind::PathValidation<T, P>: [
+            PathValidationOf<T>,
         ],
     ];
     constructors [
@@ -555,6 +557,8 @@ nitori_driver::part! { pub
             NodeStarted<kind::LinkPath<T, P>> => NoteLinkPathStarted<T, P>,
             NodeStarted<kind::LinkPath<T, P>> => AddPendingPrepayment<T, P>,
             NodeStarted<kind::LinkPath<T, P>> => RestorePathAvailability<T, P, NodeStarted<kind::LinkPath<T, P>>>,
+            NodeStarted<kind::LinkPath<T, P>> => StartPathValidation<T, P>,
+            NodeStarted<kind::PathValidation<T, P>> => WakeLinkPlanner<T, P>,
             ActiveLinkPathChanged => RestorePathAvailability<T, P, ActiveLinkPathChanged>,
             ValidationTimingChanged => UpdateValidationTiming<T, P, Q>,
             PathValidationConcluded => WakeValidation<T, P>,

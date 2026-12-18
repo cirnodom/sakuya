@@ -191,7 +191,7 @@ where
                 OwnKey<LinkIdOf<T>>,
                 Mut<PendingPathResponse>,
                 Fire<PathResponsePendingChanged>,
-                Mut<PathValidationOf<T>>,
+                Under<PendingProbePings, Mut<PathValidationOf<T>>>,
                 Fire<ValidationTimingChanged>,
                 At<LinkClone<<T as ConnectionChoices>::Link>, SequentialNeeds<List![
                     List![Mut<AntiAmplification>, Mut<LinkFacts>],
@@ -243,7 +243,8 @@ impl<T: Choices, P: LogicalPathKeys + 'static, I: Pos> ValidationFrameLoan<'_, T
                 }
                 let (link, steps) = steps.next(|link| link);
                 let here = &P::link_path_identifier(&path, &link) == packet.link_path();
-                let (accepted_echo, steps) = steps.skip().skip().next(|validation| {
+                let (accepted_echo, steps) = steps.skip().skip().next(|mut validation| {
+                    let (_, validation) = validation.iter_mut().next()?;
                     let due = accept_path_echo::<T>(validation, data, here, packet.at())?;
                     // An accepted echo concluded just now: its conclusion is the latest.
                     Some((due, validation.latest_outcome()?))

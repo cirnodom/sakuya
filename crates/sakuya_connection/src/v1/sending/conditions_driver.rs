@@ -148,7 +148,7 @@ pub fn evaluate_datagram<L: Link>(
 /// and RTT, if it has one.
 pub(super) type ViableLinkPath<'a, T, P> = List![
     &'a LinkPathExpiry<InstantOf<T>>,
-    &'a PathValidationOf<T>,
+    Option<&'a PathValidationOf<T>>,
     Option<
         List![
             &'a RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>,
@@ -256,9 +256,9 @@ where
                 let timing = challenge_timing::<T>(migration?, 1, rtts, granularity, max_ack_delay);
                 checked_add(now, timing.abandon_after)
             };
-            let validation_gives_up_at = match validation.abandon_at() {
+            let validation_gives_up_at = match validation.and_then(PathValidation::abandon_at) {
                 Some(at) => Some(at),
-                None if validation.is_validating() => first_challenge(),
+                None if validation.is_some_and(PathValidation::is_validating) => first_challenge(),
                 None => None,
             };
             RemainingLinkPath {
@@ -290,7 +290,7 @@ use crate::{
         migration::{MigrationPolicy, rules::ConnectionMigrationOf},
         path_availability::RemainingLinkPath,
         path_validation::{
-            PathValidationOf,
+            PathValidation, PathValidationOf,
             driver::{ValidationRtts, challenge_timing},
         },
         recovery::{

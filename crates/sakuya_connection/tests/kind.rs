@@ -66,6 +66,9 @@ use sakuya_connection::{
 use sakuya_link::{BindingId, Link, LinkId, OutgoingDatagram, ReceivedDatagram, SendAcceptance};
 use sakuya_stream_sets::resets::Rfc9000StreamResets;
 
+#[path = "kind/path_validation.rs"]
+mod path_validation;
+
 #[path = "kind/phases.rs"]
 mod phases;
 
@@ -155,6 +158,7 @@ type Path = kind::LogicalPath<Choices, Parts>;
 type LinkPath = kind::LinkPath<Choices, Parts>;
 type Established = kind::Established<Choices, Parts>;
 type Recovery = kind::Recovery<Choices, Parts>;
+type PathValidationNode = kind::PathValidation<Choices, Parts>;
 
 type Key = PathKey<Parts>;
 type Id = LinkIdOf<Choices>;
@@ -294,6 +298,9 @@ impl Name for Established {
 }
 impl Name for Recovery {
     const NAME: &'static str = "Recovery";
+}
+impl Name for PathValidationNode {
+    const NAME: &'static str = "PathValidation";
 }
 
 /// Logs its node's build and end, with the reason.
@@ -442,6 +449,7 @@ part! {
                 Logged<Recovery>, RecoveryStartNote, LinkPathCongestionState<Duration>,
                 LinkPathEcnState<Duration>,
             ],
+            PathValidationNode: [Logged<PathValidationNode>],
         ];
         reactions [
             kind::Connection<Choices, Parts>: [
@@ -571,6 +579,7 @@ composition! {
         LinkPathView for kind::LinkPath<Choices, Parts> under LogicalPath<Choices, Parts>
             key LinkIdOf<Choices>;
         RecoveryView for Recovery under kind::LinkPath<Choices, Parts>;
+        PathValidationView for PathValidationNode under kind::LinkPath<Choices, Parts>;
         RetentionView for kind::Retention<Choices, Parts> under LogicalPath<Choices, Parts>;
         SendSideView for kind::SendSide<Choices, Parts> under kind::PathEntry<Choices, Parts>;
         LocalAbandonView for kind::LocalAbandon<Choices, Parts> under kind::PathEntry<Choices, Parts>;
@@ -702,6 +711,24 @@ fn recoveries(d: &mut Driver<Q>, k: u32, order: &[&Id]) -> Vec<bool> {
     order
         .iter()
         .map(|id| held.iter().find(|(l, _)| l == *id).expect("a link path").1)
+        .collect()
+}
+
+fn validations(d: &mut Driver<Q>, k: u32, order: &[&Id]) -> Vec<bool> {
+    order
+        .iter()
+        .map(|id| {
+            let at = Path::below(
+                key(k),
+                KeyAddress::<Path, Path>::below::<LinkPath, _, _>(
+                    (*id).clone(),
+                    KeyAddress::child::<PathValidationNode, _>(()),
+                ),
+            );
+            d.operate(&at, |PathValidationView { .. }| ())
+                .unwrap()
+                .is_some()
+        })
         .collect()
 }
 

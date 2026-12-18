@@ -42,7 +42,7 @@ where
     pub recovery: Option<AcceptedRecovery<'a, T, P>>,
     pub first: &'a mut DatagramAcceptance,
     pub numbers: &'a mut PacketNumbers,
-    pub validation: &'a mut PathValidationOf<T>,
+    pub validation: Option<&'a mut PathValidationOf<T>>,
     /// Present while the connection is open. A receipt can outlive the idle timer.
     pub idle: Option<&'a mut IdleTimeout<InstantOf<T>>>,
     pub clock: &'a LentClock<T::Clock>,
@@ -94,9 +94,9 @@ where
     );
     *fields.first = DatagramAcceptance::Accepted;
     accepted.mark_numbers(&mut fields.numbers.0);
-    fields
-        .validation
-        .accepted(acceptance.at, |at, by| fields.clock.checked_add(at, by));
+    if let Some(validation) = fields.validation {
+        validation.accepted(acceptance.at, |at, by| fields.clock.checked_add(at, by));
+    }
     let idle_rearm = accepted.ack_eliciting
         && fields
             .idle

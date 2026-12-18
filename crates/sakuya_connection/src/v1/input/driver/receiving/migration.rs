@@ -128,7 +128,8 @@ crate::v1::input::driver::__v1_branch_tree! {
         member => [List![
             Under<PacketNumbers, List![
                 OwnKey<LinkIdOf<T>>, Mut<LinkPathExpiry<InstantOf<T>>>,
-                Mut<LinkPathMigrationOf<T>>, Mut<LocalConnectionIdUsedByPeer>, Mut<PathValidationOf<T>>,
+                Mut<LinkPathMigrationOf<T>>, Mut<LocalConnectionIdUsedByPeer>,
+                Under<PendingProbePings, Mut<PathValidationOf<T>>>,
             ]>,
             Clock<<T as ConnectionChoices>::Clock>,
         ]];
@@ -286,7 +287,7 @@ where
                 expiry,
                 migration,
                 used,
-                validation,
+                validation: validation.iter_mut().next().map(|(_, v)| &mut **v),
                 clock,
             }))
         })
@@ -394,6 +395,9 @@ where
             for (index, (_, list_pat![key, expiry, migration, used, validation])) in
                 links.iter_mut().enumerate().skip(*cursor)
             {
+                let Some((_, validation)) = validation.iter_mut().next() else {
+                    continue;
+                };
                 if validation.has_conclusion() {
                     *cursor = index;
                     return Some(visit(
@@ -402,7 +406,7 @@ where
                             expiry,
                             migration,
                             used,
-                            validation,
+                            validation: Some(validation),
                             clock,
                         },
                     ));

@@ -2,9 +2,11 @@
 //! frames this side sends, and what their PATH_RESPONSE frames, or the lack
 //! of them, conclude.
 //!
-//! Each link path keeps its own ([`PathValidation`]). A validation starts
-//! when a challenge becomes due: a candidate's at once when it is built
-//! (RFC 9000 §9.6.3), and both link paths of a switch to an address not
+//! Each link path keeps its own ([`PathValidation`]) in a
+//! [`kind::PathValidation`](crate::kind::PathValidation) child node while
+//! path validation is under way or has an unapplied conclusion. A validation
+//! starts when a challenge becomes due: a candidate's at once when it is
+//! built (RFC 9000 §9.6.3), and both link paths of a switch to an address not
 //! validated yet, the new active one and the one it took over from (§9.3,
 //! §9.3.3). The sending call gathers a due challenge as a
 //! [`PathChallengeIntent`], which ranks as control content and holds its
@@ -44,6 +46,9 @@
 
 pub(super) mod driver;
 
+#[doc(hidden)]
+#[nitori_driver::reexport_declarations(Reaction)]
+pub use driver::StartPathValidation;
 #[doc(hidden)]
 #[nitori_driver::reexport_declarations(Reaction)]
 pub use driver::UpdateValidationTiming;
@@ -234,11 +239,11 @@ impl From<PathValidationConclusion> for PathValidationOutcome {
 }
 
 /// The path validation of a link path (`PathValidation`), in the link
-/// path's node: whether a PATH_CHALLENGE is due, the challenges awaiting
-/// their responses, when the next is due and when the validation gives up,
-/// what it established so far, and its conclusion until the rules of
-/// connection migration act on it. `I` is an instant of the connection's
-/// clock.
+/// path's [`kind::PathValidation`](crate::kind::PathValidation) child node:
+/// whether a PATH_CHALLENGE is due, the challenges awaiting their
+/// responses, when the next is due and when the validation gives up, what it
+/// established so far, and its conclusion until the rules of connection
+/// migration act on it. `I` is an instant of the connection's clock.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathValidation<I> {
     due: bool,
@@ -505,6 +510,40 @@ impl<I: Copy + Ord + core::ops::Sub<Output = Duration>> PathValidation<I> {
     /// acted on, taken.
     pub(crate) fn take_conclusion(&mut self) -> Option<PathValidationConclusion> {
         self.conclusions.pop_front()
+    }
+
+    /// A staging value with `due = true` for writing a single PATH_CHALLENGE
+    /// inside a fill loan without borrowing the `PathValidation` node.
+    pub(crate) fn for_challenge_write() -> Self {
+        let mut validation = Self::default();
+        let _ = validation.challenge_due();
+        validation
+    }
+
+    /// Take the staged challenge written during a fill loan, along with
+    /// whether its datagram was sealed as expanded (`None` when still filling).
+    pub(crate) fn take_staged_challenge(&mut self) -> Option<([u8; PATH_DATA_LEN], Option<bool>)> {
+        let challenge = self.challenges.pop_front()?;
+        let expanded = match challenge.datagram {
+            ChallengeDatagram::Sealed { expanded } => Some(expanded),
+            ChallengeDatagram::Filling | ChallengeDatagram::Sent { .. } => None,
+        };
+        Some((challenge.data, expanded))
+    }
+
+    /// Commit a challenge written against a staged `PathValidation` into the
+    /// node's live `PathValidation`.
+    pub(crate) fn commit_staged_challenge(
+        &mut self,
+        data: [u8; PATH_DATA_LEN],
+        expanded: Option<bool>,
+    ) {
+        self.written(data);
+        if let Some(expanded) = expanded
+            && let Some(challenge) = self.challenges.back_mut()
+        {
+            challenge.datagram = ChallengeDatagram::Sealed { expanded };
+        }
     }
 }
 

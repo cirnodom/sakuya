@@ -6,7 +6,7 @@
 //! key. An entry keeps at most one logical path, which keeps its link
 //! paths by link and at most one retention, and at most one send side and
 //! at most one local abandonment beside it. A link path keeps at most one
-//! recovery layer. The connection creates a logical link's
+//! recovery layer and at most one path validation. The connection creates a logical link's
 //! entry before the first path over that link and releases the entry when
 //! no path uses it.
 //!
@@ -19,7 +19,7 @@
 //! and ends the established layer and logical paths, adds link paths,
 //! releases unused link entries, and ends itself. A logical path ends
 //! its link paths and moves a recovery layer
-//! between them; a link path adds and ends its recovery layer. The
+//! between them; a link path adds and ends its recovery layer and path validation. The
 //! handlers ignore requests made obsolete by shutdown or prior edits.
 //! Violations of the connection's structural invariants stop the driver,
 //! as does exhaustion of the process-wide node serials. A new logical
@@ -132,6 +132,9 @@ pub struct Established<T, L>(PhantomData<fn() -> (T, L)>);
 /// The recovery layer: a child of a link path, at most one, with the link
 /// path's loss recovery while the link path is in use.
 pub struct Recovery<T, L>(PhantomData<fn() -> (T, L)>);
+/// The path validation state: a child of a link path, at most one, present
+/// while path validation is under way or has an unapplied conclusion.
+pub struct PathValidation<T, L>(PhantomData<fn() -> (T, L)>);
 
 mod numbers {
     use super::Numbered;
@@ -166,6 +169,7 @@ mod numbers {
         LinkPath,
         Established,
         Recovery,
+        PathValidation,
         SendSide,
         Retention,
         LocalAbandon
@@ -270,7 +274,10 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static> Node
     type Handler = Self;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LinkPath<T, L> {
-    type Children = ::nitori_driver::nitori_hetero::List![AtMostOne<Recovery<T, L>>];
+    type Children = ::nitori_driver::nitori_hetero::List![
+        AtMostOne<Recovery<T, L>>,
+        AtMostOne<PathValidation<T, L>>,
+    ];
     /// The request handler attaches the parent path key to the request's
     /// [`LinkPathStart`] before construction.
     type Start = LinkPathBuildStartOf<T, L>;
@@ -282,6 +289,10 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for Recovery<T
     /// The request handler pairs the supplied [`RecoveryStart`] with the
     /// link from the entry under the enclosing link path's key.
     type Start = RecoveryBuildStart<T::Link>;
+}
+impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for PathValidation<T, L> {
+    type Children = ::nitori_driver::nitori_hetero::list::List0;
+    type Start = ();
 }
 
 /// Seal token preventing external construction of core-only [`ConnectionRequest`]

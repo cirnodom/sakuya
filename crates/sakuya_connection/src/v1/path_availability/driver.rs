@@ -43,7 +43,7 @@ use crate::{
         link::LinkClone,
         migration::{MigrationPolicy, rules::ConnectionMigrationOf},
         path_validation::{
-            PathValidationOf,
+            PathValidation, PathValidationOf,
             driver::{ValidationRtts, challenge_timing},
         },
         pto::driver::RecoveryThresholds,
@@ -275,13 +275,15 @@ impl<T: Choices, P: LogicalPathKeys> RemainingPaths<T, P> {
         path: &PathKey<P>,
         link: LinkIdOf<T>,
         role: LinkPathRoleKind,
-        validation: &PathValidationOf<T>,
+        validation: Option<&PathValidationOf<T>>,
         rtt: Option<RttEstimate>,
         pmtu: Option<&RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
     ) {
-        let gives_up = match validation.abandon_at() {
+        let gives_up = match validation.and_then(PathValidation::abandon_at) {
             Some(at) => GivesUp::At(at),
-            None if validation.is_validating() => GivesUp::FirstChallenge,
+            None if validation.is_some_and(PathValidation::is_validating) => {
+                GivesUp::FirstChallenge
+            }
             None => GivesUp::Never,
         };
         self.paths.push(Observed {
@@ -391,7 +393,7 @@ pub(in crate::v1) type LinkPathsByEntry<T, P> = EachChild<
                         Ref<PathEntryKey<P>>,
                         OwnKey<LinkIdOf<T>>,
                         Ref<LinkPathExpiry<InstantOf<T>>>,
-                        Ref<PathValidationOf<T>>,
+                        Under<PendingProbePings, Ref<PathValidationOf<T>>>,
                         Under<
                             PendingProbePings,
                             List![
@@ -471,7 +473,7 @@ pub(in crate::v1) fn observe_remaining<T, P, I: Pos>(
                         &entry.0,
                         id,
                         role,
-                        validation,
+                        validation.iter().next().map(|(_, v)| *v),
                         rtt,
                         measured.map(|list_pat![_, pmtu]| *pmtu),
                     );
@@ -551,7 +553,7 @@ where
                 EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, PendingProbePings,
                     List![
                         Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>, Ref<LinkPathExpiry<InstantOf<T>>>,
-                        Ref<PathValidationOf<T>>,
+                        Under<PendingProbePings, Ref<PathValidationOf<T>>>,
                         Under<PendingProbePings, List![
                             Ref<RecoveryRtt<RttOf<T, P>>>, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
                         ]>,

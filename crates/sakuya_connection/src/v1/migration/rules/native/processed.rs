@@ -18,7 +18,7 @@ use crate::{
     start::PartStarts,
     v1::{
         common_choices::CommonSide,
-        path_validation::PathValidationOf,
+        path_validation::{PathValidation, PathValidationOf},
         pto::driver::RecoveryThresholds,
         recovery::{RttOf, driver::RecoveryRtt, timeout_driver::RecoveryPeerLimits},
         spaces::DEFAULT_MAX_ACK_DELAY,
@@ -38,7 +38,7 @@ pub struct MigrationMember<'a, T: Choices> {
     pub expiry: &'a mut LinkPathExpiry<InstantOf<T>>,
     pub migration: &'a mut LinkPathMigrationOf<T>,
     pub used: &'a mut LocalConnectionIdUsedByPeer,
-    pub validation: &'a mut PathValidationOf<T>,
+    pub validation: Option<&'a mut PathValidationOf<T>>,
     pub clock: &'a LentClock<T::Clock>,
 }
 
@@ -201,25 +201,39 @@ where
         MigrationStep::Stay => return false,
         MigrationStep::Await(recovery) => {
             let mut recovery = Some(recovery);
+            let mut add_validation = Vec::new();
             for over in phases.link_keys() {
-                let challenge = phases.with_member(&over, |path| {
-                    if &over == link
-                        && let Some(recovery) = recovery.take()
-                    {
-                        path.migration.await_validation(recovery);
-                    }
-                    let challenge = effects.challenge
-                        && (&over == link || effects.active.as_ref() == Some(&over));
-                    if challenge {
-                        let _ = path.validation.challenge_due();
-                    }
-                    challenge
-                });
-                if challenge == Some(true) {
+                let (challenge_changed, needs_node) = phases
+                    .with_member(&over, |path| {
+                        if &over == link
+                            && let Some(recovery) = recovery.take()
+                        {
+                            path.migration.await_validation(recovery);
+                        }
+                        let challenge = effects.challenge
+                            && (&over == link || effects.active.as_ref() == Some(&over));
+                        if challenge {
+                            if let Some(validation) = path.validation {
+                                let _ = validation.challenge_due();
+                                return (true, false);
+                            }
+                            return (false, true);
+                        }
+                        (false, false)
+                    })
+                    .unwrap_or((false, false));
+                if challenge_changed {
                     phases.challenge_changed(&over);
                 }
+                if needs_node {
+                    add_validation.push(over);
+                }
             }
-            return false;
+            let requested = !add_validation.is_empty();
+            for over in add_validation {
+                add_path_validation::<T, P>(phases, over);
+            }
+            return requested;
         }
         MigrationStep::Switch(switch) => switch,
     };
@@ -251,6 +265,20 @@ pub(super) fn gather<T: Choices, P: LogicalPathKeys>(
     (paths, granularity)
 }
 
+fn add_path_validation<T, P>(phases: &mut impl ApplyProcessedPacket<T, P>, over: LinkIdOf<T>)
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    phases.with_requests(|MigrationRequests { path, links, .. }| {
+        let at = LogicalPath::<T, P>::below(
+            path,
+            KeyAddress::<LogicalPath<T, P>, LogicalPath<T, P>>::child::<LinkPath<T, P>, _>(over),
+        );
+        links.push(NodeRequest::new(at, LinkPathRequest::AddPathValidation));
+    });
+}
+
 pub(super) fn switch_path<T, P>(
     phases: &mut impl ApplyProcessedPacket<T, P>,
     switch: Switch<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
@@ -266,22 +294,33 @@ where
     let mut until = None;
     let keys = phases.link_keys();
     let mut expiry_changed = Vec::with_capacity(keys.len());
+    let mut challenge_changed = Vec::with_capacity(2);
+    let mut add_validation = Vec::with_capacity(2);
     for over in &keys {
-        let changed = if over == &to {
+        let (changed, notify_challenge, needs_node) = if over == &to {
             phases
                 .with_member(over, |path| {
                     let changed = path.expiry.clear_settling().is_some();
                     path.migration.entered_role(now);
                     until = path
                         .validation
-                        .abandon_at()
+                        .as_deref()
+                        .and_then(PathValidation::abandon_at)
                         .and_then(|at| path.clock.checked_add(at, effects.granularity));
-                    if effects.challenge {
-                        let _ = path.validation.challenge_due();
-                    }
-                    changed
+                    let (notify, needs_node) = if effects.challenge {
+                        match path.validation {
+                            Some(validation) => {
+                                let _ = validation.challenge_due();
+                                (true, false)
+                            }
+                            None => (false, true),
+                        }
+                    } else {
+                        (false, false)
+                    };
+                    (changed, notify, needs_node)
                 })
-                .unwrap_or(false)
+                .unwrap_or((false, false, false))
         } else if let Some(former) = from.as_ref().filter(|former| &former.link == over) {
             phases
                 .with_member(over, |path| {
@@ -290,16 +329,30 @@ where
                         None => path.expiry.clear_settling().is_some(),
                     };
                     path.migration.entered_role(now);
-                    if effects.challenge {
-                        let _ = path.validation.challenge_due();
-                    }
-                    changed
+                    let (notify, needs_node) = if effects.challenge {
+                        match path.validation {
+                            Some(validation) => {
+                                let _ = validation.challenge_due();
+                                (true, false)
+                            }
+                            None => (false, true),
+                        }
+                    } else {
+                        (false, false)
+                    };
+                    (changed, notify, needs_node)
                 })
-                .unwrap_or(false)
+                .unwrap_or((false, false, false))
         } else {
-            false
+            (false, false, false)
         };
         expiry_changed.push(changed);
+        if notify_challenge {
+            challenge_changed.push(over.clone());
+        }
+        if needs_node {
+            add_validation.push(over.clone());
+        }
     }
     if let (Some(former), Some(until)) = (&from, until)
         && former.settling_until.is_some()
@@ -317,46 +370,60 @@ where
         }
         if over == &to || from.as_ref().is_some_and(|former| &former.link == over) {
             phases.role_changed(over);
-            if effects.challenge {
-                phases.challenge_changed(over);
-            }
         }
     }
+    for over in challenge_changed {
+        phases.challenge_changed(&over);
+    }
 
-    phases.with_requests(
+    let has_new_validation = !add_validation.is_empty();
+    let layer_requested = phases.with_requests(
         |MigrationRequests {
              path,
              requests,
              links,
-         }| match (layer, from) {
-            (SwitchLayer::Keep, _) => false,
-            (SwitchLayer::Move, Some(former)) => {
-                let at = LogicalPath::<T, P>::at(path);
-                requests.push(NodeRequest::new(
-                    at,
-                    LogicalPathRequest::MoveRecovery {
-                        from: former.link,
-                        to,
-                    },
-                ));
-                true
-            }
-            (SwitchLayer::Move, None) => {
-                unreachable!("a recovery layer moves from the former active link")
-            }
-            (SwitchLayer::New { initial_rtt }, _) => {
+         }| {
+            for over in add_validation {
                 let at = LogicalPath::<T, P>::below(
-                    path,
+                    path.clone(),
                     KeyAddress::<LogicalPath<T, P>, LogicalPath<T, P>>::child::<LinkPath<T, P>, _>(
-                        to,
+                        over,
                     ),
                 );
-                links.push(NodeRequest::new(
-                    at,
-                    LinkPathRequest::AddRecovery(RecoveryStart { initial_rtt }),
-                ));
-                true
+                links.push(NodeRequest::new(at, LinkPathRequest::AddPathValidation));
+            }
+            match (layer, from) {
+                (SwitchLayer::Keep, _) => false,
+                (SwitchLayer::Move, Some(former)) => {
+                    let at = LogicalPath::<T, P>::at(path);
+                    requests.push(NodeRequest::new(
+                        at,
+                        LogicalPathRequest::MoveRecovery {
+                            from: former.link,
+                            to,
+                        },
+                    ));
+                    true
+                }
+                (SwitchLayer::Move, None) => {
+                    unreachable!("a recovery layer moves from the former active link")
+                }
+                (SwitchLayer::New { initial_rtt }, _) => {
+                    let at = LogicalPath::<T, P>::below(
+                        path,
+                        KeyAddress::<LogicalPath<T, P>, LogicalPath<T, P>>::child::<
+                            LinkPath<T, P>,
+                            _,
+                        >(to),
+                    );
+                    links.push(NodeRequest::new(
+                        at,
+                        LinkPathRequest::AddRecovery(RecoveryStart { initial_rtt }),
+                    ));
+                    true
+                }
             }
         },
-    )
+    );
+    layer_requested || has_new_validation
 }

@@ -26,7 +26,7 @@ use sakuya_connection::{
         close_request::DatagramAcceptance,
         component_events::{HandshakeConfirmed, LocalConnectionIdsChanged},
         connection_ids::{LocalConnectionIdRegistrationOf, PathLocalConnectionIdsOf},
-        driver_declarations::{LinkPathExpiry, PacketNumbers},
+        driver_declarations::{LinkPathExpiry, PacketNumbers, PendingProbePings},
         path_validation::{PathValidationOf, PathValidationOutcome, ValidationOutcomeReached},
     },
 };
@@ -462,7 +462,7 @@ where
                 List![
                     OwnKey<LinkIdOf<T>>,
                     Ref<LinkPathExpiry<InstantOf<T>>>,
-                    Ref<PathValidationOf<T>>,
+                    Under<PendingProbePings, Ref<PathValidationOf<T>>>,
                 ],
             >,
             List![Ref<PathEntryKey<P>>, Mut<PathHandleStates>],
@@ -488,7 +488,10 @@ where
                                 active_link.as_ref() == Some(link)
                                     || (!expiry.is_settling()
                                         && !expiry.is_closing()
-                                        && validation.is_validating())
+                                        && validation
+                                            .iter()
+                                            .next()
+                                            .is_some_and(|(_, v)| v.is_validating()))
                             })
                 });
                 if wait {

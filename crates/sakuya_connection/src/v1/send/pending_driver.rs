@@ -39,7 +39,7 @@ use crate::{
         connection_ids::PathDestinationConnectionIdsOf,
         crypto::send::CryptoSender,
         path_response::{PathResponseIntent, PendingPathResponse},
-        path_validation::{PathChallengeIntent, PathValidationOf},
+        path_validation::{PathChallengeIntent, PathValidation, PathValidationOf},
         pmtu_probe::{PendingPmtuProbe, PmtuProbeIntent},
         spaces::{ack_driver::PathAckObligationsOf, receive_journals_driver::PathReceiveJournals},
         state_choices::StateSide,
@@ -77,7 +77,7 @@ pub(super) struct PendingFrames<'t, T: Choices> {
     pub(super) probe_pings: &'t PendingProbePings,
     pub(super) path_response: &'t PendingPathResponse,
     pub(super) pmtu_probe: &'t PendingPmtuProbe,
-    pub(super) validation: &'t PathValidationOf<T>,
+    pub(super) validation: Option<&'t PathValidationOf<T>>,
     pub(super) close: &'t ClosePacket,
 }
 
@@ -140,7 +140,7 @@ impl<T: Choices> PendingFrames<'_, T> {
             out.intents
                 .push(inject(sum::inject(PmtuProbeIntent::new(size))));
         }
-        if self.validation.is_due() {
+        if self.validation.is_some_and(PathValidation::is_due) {
             out.intents.push(inject(sum::inject(PathChallengeIntent)));
         }
         if let Some(sealed) = self.close.sealed() {
@@ -163,7 +163,7 @@ type Needs<T, P> = List![
     Ref<PendingProbePings>,
     Ref<PendingPathResponse>,
     Ref<PendingPmtuProbe>,
-    Ref<PathValidationOf<T>>,
+    Under<PendingProbePings, Ref<PathValidationOf<T>>>,
     Ref<ClosePacket>,
 ];
 
@@ -206,7 +206,7 @@ where
             probe_pings,
             path_response,
             pmtu_probe,
-            validation,
+            validation: validation.iter().next().map(|(_, v)| *v),
             close,
         }
         .gather(out, P::SendIntents::inject);
@@ -238,7 +238,7 @@ impl<T: Choices, P: LogicalPathKeys + 'static, I, Own: 'static, Tokens: 'static>
         Ref<PendingProbePings>,
         Ref<PendingPathResponse>,
         Ref<PendingPmtuProbe>,
-        Ref<PathValidationOf<T>>,
+        Under<PendingProbePings, Ref<PathValidationOf<T>>>,
         Ref<ClosePacket>,
     ];
 }
@@ -268,6 +268,11 @@ pub type GatherV1Position = List![
     EmptyPos,
     EmptyPos,
     TreePosition<Optional, EmptyPos>,
+    EmptyPos,
+    EmptyPos,
+    TreePosition<Optional, EmptyPos>,
+    EmptyPos,
+    EmptyPos,
     EmptyPos,
     EmptyPos,
     TreePosition<Optional, EmptyPos>,

@@ -279,6 +279,7 @@ composition! {
         PreparedView for LogicalPath<Choices, Parts> under PathEntry<Choices, Parts>;
         LinkPathView for kind::LinkPath<Choices, Parts> under LogicalPath<Choices, Parts> key Id;
         RecoveryView for kind::Recovery<Choices, Parts> under kind::LinkPath<Choices, Parts>;
+        PathValidationView for kind::PathValidation<Choices, Parts> under kind::LinkPath<Choices, Parts>;
         RetentionView for kind::Retention<Choices, Parts> under LogicalPath<Choices, Parts>;
         SendSideView for kind::SendSide<Choices, Parts> under PathEntry<Choices, Parts>;
         LocalAbandonView for kind::LocalAbandon<Choices, Parts> under PathEntry<Choices, Parts>;

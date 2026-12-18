@@ -56,6 +56,7 @@ use crate::{
             NoViablePathContext, NoViablePathDecision, PathLossReason, RemainingLinkPath,
             driver::{path_pto, wait_for_path},
         },
+        path_validation::{PathValidation, PathValidationOf},
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf,
             feedback_driver::AdditionalRetainedFeedback,
@@ -295,7 +296,9 @@ with_send_path_pos! {
         &mut self,
         run: impl for<'a> FnOnce(FillFields<'a, T, P, Extra>) -> R,
     ) -> Option<R> {
-        self.fill_fields(|list_pat![
+        let challenge_due = self.validation_due(|v| v.is_some_and(PathValidation::is_due));
+        let mut staged = challenge_due.then(PathValidationOf::<T>::for_challenge_write);
+        let result = self.fill_fields(|list_pat![
             at,
             over,
             mut sending,
@@ -363,7 +366,7 @@ with_send_path_pos! {
                         probe_pings: carrier.probe_pings,
                         pmtu_probe: carrier.pmtu_probe,
                         protection,
-                        validation: carrier.validation,
+                        validation: staged.as_mut(),
                         ids: carrier.ids,
                         local_ids: carrier.local_ids,
                         own,
@@ -394,7 +397,18 @@ with_send_path_pos! {
                 };
                 run(fields)
             })
-        })
+        });
+        if let Some((data, expanded)) = staged
+            .as_mut()
+            .and_then(PathValidation::take_staged_challenge)
+        {
+            self.validation_mut(|v| {
+                if let Some(v) = v {
+                    v.commit_staged_challenge(data, expanded);
+                }
+            });
+        }
+        result
     }
 
     fn accept_fields<R>(&mut self, run: impl FnOnce(AcceptDatagrams<'_, T, P>) -> R) -> R {
@@ -921,7 +935,9 @@ with_send_path_pos! {
             congestion_deadline,
             ended,
         } = fill;
-        self.fill_fields(|list_pat![
+        let challenge_due = self.validation_due(|v| v.is_some_and(PathValidation::is_due));
+        let mut staged = challenge_due.then(PathValidationOf::<T>::for_challenge_write);
+        let result = self.fill_fields(|list_pat![
             at,
             over,
             mut sending,
@@ -994,7 +1010,6 @@ with_send_path_pos! {
                 response,
                 probe_pings,
                 pmtu_probe,
-                validation,
                 close,
                 registrar,
                 local_ids,
@@ -1030,7 +1045,7 @@ with_send_path_pos! {
                     probe_pings: &mut *probe_pings,
                     pmtu_probe: &mut *pmtu_probe,
                     protection,
-                    validation: &mut *validation,
+                    validation: staged.as_mut(),
                     ids: &mut *ids,
                     local_ids: &mut *local_ids,
                     own: &mut *own,
@@ -1052,7 +1067,7 @@ with_send_path_pos! {
                         &*writer.probe_pings,
                         &*writer.response,
                         &*writer.pmtu_probe,
-                        &*writer.validation,
+                        writer.validation.as_deref(),
                         close
                     ];
                     let paths = GatherPaths {
@@ -1168,7 +1183,7 @@ with_send_path_pos! {
                         ids: &mut *ids,
                         registrar: &mut *registrar,
                         probe_pings: &mut *probe_pings,
-                        validation: &mut *validation,
+                        validation: staged.as_mut(),
                     },
                     ReportNotices {
                         connection_id_deadlines,
@@ -1231,7 +1246,18 @@ with_send_path_pos! {
             }
             })
             .unwrap_or(Poll::Ready(PlannedDatagram::Fill(None)))
-        })
+        });
+        if let Some((data, expanded)) = staged
+            .as_mut()
+            .and_then(PathValidation::take_staged_challenge)
+        {
+            self.validation_mut(|v| {
+                if let Some(v) = v {
+                    v.commit_staged_challenge(data, expanded);
+                }
+            });
+        }
+        result
     }
 
     #[inline(always)]

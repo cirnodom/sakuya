@@ -28,7 +28,6 @@ use crate::{
         },
         key_phase::KeyPhaseNumbers,
         path_response::PendingPathResponse,
-        path_validation::PathValidationOf,
         pmtu_probe::PendingPmtuProbe,
         recovery::congestion_driver::CongestionPeer,
         send::{
@@ -48,7 +47,6 @@ pub(super) type FillLinkPath<'a, T, P> = List![
     &'a mut PendingPathResponse,
     &'a mut PendingProbePings,
     &'a mut PendingPmtuProbe,
-    &'a mut PathValidationOf<T>,
     &'a ClosePacket,
     &'a mut LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>,
     Option<SendRecoveryMember<'a, T, P>>,
@@ -92,7 +90,6 @@ where
     pub(super) response: &'s mut PendingPathResponse,
     pub(super) probe_pings: &'s mut PendingProbePings,
     pub(super) pmtu_probe: &'s mut PendingPmtuProbe,
-    pub(super) validation: &'s mut PathValidationOf<T>,
     pub(super) close: &'s ClosePacket,
     pub(super) registrar: &'s mut LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>,
     pub(super) local_ids: &'s mut PathLocalConnectionIdsOf<T>,
@@ -118,7 +115,7 @@ where
         .is_some_and(|list_pat![_, _, _, _, _, links]| {
             links
                 .iter()
-                .any(|(other, list_pat![_, _, _, _, _, _, _, _, recovery])| {
+                .any(|(other, list_pat![_, _, _, _, _, _, _, recovery])| {
                     other != link
                         && recovery
                             .as_ref()
@@ -139,12 +136,12 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
 {
     let list_pat![_, _, _, _, _, links] = logical.get(path)?;
-    let list_pat![_, _, _, _, _, _, _, _, recovery] = links.get(link)?;
+    let list_pat![_, _, _, _, _, _, _, recovery] = links.get(link)?;
     recovery.as_ref()?;
     let mut current = None;
     let mut peers = Vec::new();
     for (key, list_pat![_, _, _, _, _, links]) in logical.iter_mut() {
-        for (other, list_pat![_, _, _, _, _, _, _, _, recovery]) in links.iter_mut() {
+        for (other, list_pat![_, _, _, _, _, _, _, recovery]) in links.iter_mut() {
             let Some(member) = recovery.take() else {
                 continue;
             };
@@ -217,7 +214,6 @@ where
             response,
             probe_pings,
             pmtu_probe,
-            validation,
             close,
             registrar,
             recovery
@@ -241,7 +237,6 @@ where
                 response,
                 probe_pings,
                 pmtu_probe,
-                validation,
                 close,
                 registrar,
                 local_ids,

@@ -387,7 +387,8 @@ crate::v1::input::driver::__v1_branch_tree! {
                 // and the send sides: the routes part below the path entries
                 // once, as the walk allows.
                 Under<DatagramAcceptance, List![
-                    Ref<LinkPathExpiry<InstantOf<T>>>, Ref<PathValidationOf<T>>,
+                    Ref<LinkPathExpiry<InstantOf<T>>>,
+                    Under<PendingProbePings, Ref<PathValidationOf<T>>>,
                     Under<PendingProbePings, List![
                         Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>, Ref<RecoveryRtt<RttOf<T, P>>>,
                     ]>,
@@ -492,7 +493,6 @@ crate::v1::input::driver::__v1_branch_tree! {
                     Mut<PendingPathResponse>,
                     Mut<PendingProbePings>,
                     Mut<PendingPmtuProbe>,
-                    Mut<PathValidationOf<T>>,
                     Ref<ClosePacket>,
                     Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>>,
                     Under<PendingProbePings, List![
@@ -525,7 +525,8 @@ crate::v1::input::driver::__v1_branch_tree! {
             Under<PendingProbePings, List![
                 Mut<RecoveryLossDetection<T, P>>, Mut<LinkPathEcnState<InstantOf<T>>>,
             ]>,
-            Mut<DatagramAcceptance>, Mut<PacketNumbers>, Mut<PathValidationOf<T>>,
+            Mut<DatagramAcceptance>, Mut<PacketNumbers>,
+            Under<PendingProbePings, Mut<PathValidationOf<T>>>,
             Under<DatagramAcceptance, Mut<IdleTimeout<InstantOf<T>>>>, Clock<<T as ConnectionChoices>::Clock>,
             Mut<ConnectionEventSink<EventsOf<T, P>>>,
         ]];
@@ -554,6 +555,8 @@ crate::v1::input::driver::__v1_branch_tree! {
         validation_timing_changed => [Fire<ValidationTimingChanged>];
         path_response_pending_changed => [Fire<PathResponsePendingChanged>];
         path_challenge_pending_changed => [Fire<PathChallengePendingChanged>];
+        validation_due => [Under<PendingProbePings, Ref<PathValidationOf<T>>>];
+        validation_mut => [Under<PendingProbePings, Mut<PathValidationOf<T>>>];
     }
 }
 
@@ -576,6 +579,7 @@ pub(super) type SealEntriesPos<I> = Head<Tail<B0<B1<B0<Inner<I>>>>>>;
 pub(super) type CloseCopiesEntriesPos<I> = Head<Tail<Tail3<B1<B2<B0<Inner<I>>>>>>>;
 pub(super) type DatagramFactsEntriesPos<I> = Head<Tail3<B3<B2<B0<Inner<I>>>>>>;
 pub(super) type ViableLinksPos<I> = Head<Head<Inner<B0<B3<B0<Inner<I>>>>>>>;
+pub(super) type ViableValidationPos<I> = Head<Tail<Inner<ViableLinksPos<I>>>>;
 pub(super) type ViableRecoveryPos<I> = Head<Tail2<Inner<ViableLinksPos<I>>>>;
 pub(super) type ViableSendSidesPos<I> = Head<Tail<Head<Inner<B0<B3<B0<Inner<I>>>>>>>>;
 pub(super) type ViableEntriesPos<I> = Head<Tail2<Head<Inner<B0<B3<B0<Inner<I>>>>>>>>;
@@ -585,11 +589,14 @@ pub(super) type FillEntriesPos<I> = Head<Tail<Tail3<Tail5<Tail5<FillPos<I>>>>>>;
 pub(super) type FillSendSidesPos<I> = Head<Tail5<Tail5<Tail5<Tail5<FillPos<I>>>>>>;
 pub(super) type FillPathsPos<I> = Head<Tail<Tail5<Tail5<Tail5<Tail5<FillPos<I>>>>>>>;
 pub(super) type FillLinkPathsPos<I> = Head<Tail5<Inner<FillPathsPos<I>>>>;
-pub(super) type FillRecoveryPos<I> = Head<Tail3<Tail5<Inner<FillLinkPathsPos<I>>>>>;
+pub(super) type FillRecoveryPos<I> = Head<Tail2<Tail5<Inner<FillLinkPathsPos<I>>>>>;
 pub(super) type RecoveryMembersPos<I> = Head<Tail<B3<B0<B1<Inner<I>>>>>>;
 pub(super) type AcceptRecoveryPos<I> = Head<Tail3<B0<B1<B1<Inner<I>>>>>>;
+pub(super) type AcceptValidationPos<I> = Head<Tail<Tail5<B0<B1<B1<Inner<I>>>>>>>;
 pub(super) type UnsentRttPos<I> = Head<Tail3<B1<B1<B1<Inner<I>>>>>>;
 pub(super) type HasRecoveryPos<I> = B3<B0<B2<Inner<I>>>>;
+pub(super) type ValidationDuePos<I> = B1<B2<B2<Inner<I>>>>;
+pub(super) type ValidationMutPos<I> = B2<B2<B2<Inner<I>>>>;
 
 macro_rules! with_send_path_pos {
     (
@@ -625,6 +632,8 @@ macro_rules! with_send_path_pos {
                     ::nitori_hetero::List![$crate::share::PathKey<$p>, $crate::clock::LinkIdOf<$t>],
                 >,
             >,
+            $crate::v1::sending::send_path::declared::ViableValidationPos<$i>:
+                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
             $crate::v1::sending::send_path::declared::ViableRecoveryPos<$i>:
                 ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
             $crate::v1::sending::send_path::declared::ViableSendSidesPos<$i>: ::nitori_driver::need::Pos<
@@ -660,14 +669,21 @@ macro_rules! with_send_path_pos {
                     ::nitori_hetero::List![$crate::share::PathKey<$p>, $crate::clock::LinkIdOf<$t>],
                 >,
             >,
-            // 20. accept_columns: link recovery
+            // 20. accept_columns: link recovery & path validation
             $crate::v1::sending::send_path::declared::AcceptRecoveryPos<$i>:
+                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
+            $crate::v1::sending::send_path::declared::AcceptValidationPos<$i>:
                 ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
             // 21. unsent_fields: link rtt
             $crate::v1::sending::send_path::declared::UnsentRttPos<$i>:
                 ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
             // 35. has_recovery
             $crate::v1::sending::send_path::declared::HasRecoveryPos<$i>:
+                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
+            // 41-42. validation_due & validation_mut
+            $crate::v1::sending::send_path::declared::ValidationDuePos<$i>:
+                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
+            $crate::v1::sending::send_path::declared::ValidationMutPos<$i>:
                 ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
         $body
     };

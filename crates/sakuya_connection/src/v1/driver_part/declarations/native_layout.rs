@@ -85,6 +85,8 @@ macro_rules! __v1_native_layout {
                     under kind::LogicalPath<$choices, $protocol> key $link_key;
                 pub RecoveryView for kind::Recovery<$choices, $protocol>
                     under kind::LinkPath<$choices, $protocol>;
+                pub PathValidationView for kind::PathValidation<$choices, $protocol>
+                    under kind::LinkPath<$choices, $protocol>;
                 // Views list the tree in preorder: the retention follows the
                 // link paths, and the send side and the local abandonment
                 // the logical path's subtree.

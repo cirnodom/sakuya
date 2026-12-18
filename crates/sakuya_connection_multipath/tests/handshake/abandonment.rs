@@ -227,16 +227,22 @@ fn request_candidate(links: &TwoLinks) {
 // The instant the validation of path one's link path over the extra link
 // gives up at, once its first challenge was sent.
 fn candidate_abandon_at(links: &TwoLinks) -> Duration {
-    use sakuya_connection::{kind::LinkPath, v1::path_validation::PathValidationOf};
+    use sakuya_connection::{
+        kind::{LinkPath, PathValidation},
+        v1::path_validation::PathValidationOf,
+    };
 
-    let link = Path::below(
+    let validation = Path::below(
         ADDITIONAL_PATH,
-        KeyAddress::child::<LinkPath<ClientChoices, Parts>, _>(links.extra.clone()),
+        KeyAddress::below::<LinkPath<ClientChoices, Parts>, _, _>(
+            links.extra.clone(),
+            KeyAddress::child::<PathValidation<ClientChoices, Parts>, _>(()),
+        ),
     );
     links
         .client
         .borrow_mut()
-        .operate(&link, |view| {
+        .operate(&validation, |view| {
             ViewField::<PathValidationOf<ClientChoices>>::field(&view).abandon_at()
         })
         .unwrap()

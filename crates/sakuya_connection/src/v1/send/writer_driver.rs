@@ -211,7 +211,7 @@ where
     pub probe_pings: &'a mut PendingProbePings,
     pub pmtu_probe: &'a mut PendingPmtuProbe,
     pub protection: &'a PacketProtectionBackend<T::Crypto>,
-    pub validation: &'a mut PathValidationOf<T>,
+    pub validation: Option<&'a mut PathValidationOf<T>>,
     pub ids: &'a mut PathDestinationConnectionIdsOf<T>,
     pub local_ids: &'a mut PathLocalConnectionIdsOf<T>,
     pub own: &'a mut <T::Side as Side>::Own,
@@ -226,6 +226,11 @@ where
 type V1WriterPosition = List![
     TreePosition<Optional, EmptyPos>,
     TreePosition<Optional, EmptyPos>,
+    EmptyPos,
+    TreePosition<Optional, EmptyPos>,
+    EmptyPos,
+    EmptyPos,
+    EmptyPos,
     EmptyPos,
     TreePosition<Optional, EmptyPos>,
 ];
@@ -308,7 +313,7 @@ where
             self.response,
             self.probe_pings,
             self.pmtu_probe,
-            self.validation,
+            self.validation.as_deref_mut(),
             self.ids,
             self.local_ids,
             self.own,
@@ -371,7 +376,7 @@ where
         Mut<PendingPathResponse>,
         Mut<PendingProbePings>,
         Mut<PendingPmtuProbe>,
-        Mut<PathValidationOf<T>>,
+        Under<PendingProbePings, Mut<PathValidationOf<T>>>,
         Mut<PathDestinationConnectionIdsOf<T>>, Mut<PathLocalConnectionIdsOf<T>>,
         Mut<O>,
         Mut<N>,
@@ -488,7 +493,7 @@ where
             response,
             probe_pings,
             pmtu_probe,
-            validation,
+            mut validation,
             ids,
             local_ids,
             own,
@@ -571,19 +576,22 @@ where
             Sum6::Next(Sum7::Next(Sum7::V4(size))) => {
                 packet.supply::<_, Slot<PmtuProbe>>(pmtu_probe, size)
             }
-            Sum6::Next(Sum7::Next(Sum7::V5(()))) => {
-                let data = open
-                    .iter()
-                    .next()
-                    .and_then(|(_, list_pat![_, protection])| {
-                        protection.0.random::<PATH_DATA_LEN>().ok()
-                    });
-                packet.supply_reporting::<_, Slot<Challenge>>(
-                    &mut PathChallengeSource::new(validation, data),
-                    (),
-                    FrameWriteEvent::PathChallenge,
-                )
-            }
+            Sum6::Next(Sum7::Next(Sum7::V5(()))) => match validation.iter_mut().next() {
+                Some((_, validation)) => {
+                    let data = open
+                        .iter()
+                        .next()
+                        .and_then(|(_, list_pat![_, protection])| {
+                            protection.0.random::<PATH_DATA_LEN>().ok()
+                        });
+                    packet.supply_reporting::<_, Slot<Challenge>>(
+                        &mut PathChallengeSource::new(validation, data),
+                        (),
+                        FrameWriteEvent::PathChallenge,
+                    )
+                }
+                None => packet.unchanged(),
+            },
             Sum6::Next(Sum7::Next(Sum7::V6(()))) => {
                 packet.supply_reporting::<_, Slot<NewToken>>(tokens, (), FrameWriteEvent::NewToken)
             }

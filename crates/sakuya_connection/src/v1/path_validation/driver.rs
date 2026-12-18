@@ -7,10 +7,12 @@ use nitori_driver::{
     component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
     need::{
-        At, Clock, EachChild, Fire, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under, View,
-        WakerOf,
+        At, Clock, EachChild, Fire, Members, Mut, OwnAddress, OwnKey, Pos, Ref, Requests,
+        SequentialNeeds, Under, View, WakerOf,
     },
-    react::{Reaction, ReactionPoint},
+    react::{NodeStarted, Reaction, ReactionPoint},
+    request::NodeRequest,
+    structure::KeyAddress,
 };
 use nitori_driver_timer::TimerTable;
 use nitori_hetero::{List, list, list::List0, list_pat};
@@ -20,7 +22,7 @@ use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     kind::{self, ConnectionPriority, PathEntryKey},
     part::DriverPart,
-    role::{ActiveLinkPath, LinkPathExpiryChanged, LinkPathInitialRole, driver::LinkPathExpiry},
+    role::{ActiveLinkPath, LinkPathExpiryChanged, driver::LinkPathExpiry},
     share::{InitialLogicalPathKey, LogicalPathKeys},
     start::PartStarts,
     v1::{
@@ -134,34 +136,23 @@ enum ValidationNotice<I> {
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LinkPath<T, P>>
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::PathValidation<T, P>>
     for PathValidationOf<T>
 where
     T: Choices,
-    P: InitialLogicalPathKey + 'static,
+    P: LogicalPathKeys + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        start: &mut kind::LinkPathBuildStartOf<T, P>,
+        _: &mut (),
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
     ) -> Self {
         let mut validation = Self::default();
-        // A candidate is validated before it is used. So is the first link
-        // path of a logical path other than the initial one, which the
-        // handshake did not validate, though it starts active: its address
-        // and its ability to carry the minimum size are what the
-        // connection waits for before it counts on the path.
-        let validates_at_start = match start.initial.role {
-            LinkPathInitialRole::Candidate { .. } => true,
-            LinkPathInitialRole::Active => *start.path() != P::initial_key(),
-        };
-        if validates_at_start {
-            let _ = validation.challenge_due();
-        }
+        let _ = validation.challenge_due();
         validation
     }
 }
@@ -181,7 +172,8 @@ macro_rules! validation_wake_branches {
         }
 
         #[nitori_driver::export_needs(export)]
-        impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LinkPath<T, P>>
+        impl<T, P, L, Layout>
+            Component<DriverPart<Part, T, P, Layout>, L, kind::PathValidation<T, P>>
             for PathValidationOf<T>
         where
             T: Choices<Clock: 'static>,
@@ -250,7 +242,7 @@ validation_wake_branches! {
         Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
         WakerOf<PathValidationOf<T>>,
         Clock<<T as ConnectionChoices>::Clock>,
-        OwnKey<LinkIdOf<T>>,
+        At<PendingProbePings, OwnKey<LinkIdOf<T>>>,
         Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
         Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
         Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
@@ -264,9 +256,9 @@ validation_wake_branches! {
     fallback_links => [EachChild<KeyPhaseNumbers, PendingProbePings, SequentialNeeds<List![
         Mut<LinkPathExpiry<InstantOf<T>>>, Fire<LinkPathExpiryChanged>,
     ]>>];
-    validation_concluded => [Fire<PathValidationConcluded>];
-    validation_outcome => [Fire<ValidationOutcomeReached>];
-    challenge_pending_changed => [Fire<PathChallengePendingChanged>];
+    validation_concluded => [At<PendingProbePings, Fire<PathValidationConcluded>>];
+    validation_outcome => [At<PendingProbePings, Fire<ValidationOutcomeReached>>];
+    challenge_pending_changed => [At<PendingProbePings, Fire<PathChallengePendingChanged>>];
 }
 
 /// Apply a validation deadline and rearm before publishing its result.
@@ -361,7 +353,7 @@ where
 {
     type Needs = SequentialNeeds<
         List![
-            Ref<PathValidationOf<T>>,
+            Under<PendingProbePings, Ref<PathValidationOf<T>>>,
             List![
                 OwnKey<LinkIdOf<T>>,
                 Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
@@ -371,7 +363,10 @@ where
                 ]>,
             ],
             List![
-                Mut<PathValidationOf<T>>,
+                Under<PendingProbePings, List![
+                    Mut<PathValidationOf<T>>,
+                    WakerOf<PathValidationOf<T>>,
+                ]>,
                 Under<PathEntryKey<P>, List![
                     Ref<ConnectionMigrationOf<T>>,
                     Ref<ActiveLinkPath<LinkIdOf<T>>>,
@@ -381,7 +376,7 @@ where
                 Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
                 Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
                 Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-                WakerOf<PathValidationOf<T>>, Clock<nitori_driver::call::ClockOf<Q>>,
+                Clock<nitori_driver::call::ClockOf<Q>>,
             ],
             List![
                 Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>, Ref<RecoveryThresholds>,
@@ -394,7 +389,12 @@ where
     >;
 
     fn run<I: Pos>(needs: View<'_, Self::Needs, I>, max_ack_delay: Option<Duration>) {
-        let (needs_rtt, next) = needs.next(|validation| validation.untimed_attempt().is_some());
+        let (needs_rtt, next) = needs.next(|validation| {
+            validation
+                .iter()
+                .next()
+                .is_some_and(|(_, v)| v.untimed_attempt().is_some())
+        });
         // Read each Recovery's owning link and active status in the same loan as its RTT.
         let (rtts, next) = if needs_rtt {
             next.next(|list_pat![own, sides, recoveries]| {
@@ -410,8 +410,16 @@ where
         };
         let (when, next) = next.next(
             |list_pat![
-                validation, sides, thresholds, own, open, sending, table, waker, clock
+                mut validations,
+                sides,
+                thresholds,
+                own,
+                open,
+                sending,
+                table,
+                clock
             ]| {
+                let (_, list_pat![validation, waker]) = validations.iter_mut().next()?;
                 let side = sides.iter().next();
                 let migration = side.map(|(_, list_pat![migration, _])| &**migration);
                 let is_active = !open.is_empty()
@@ -419,7 +427,7 @@ where
                     && side.is_some_and(|(_, list_pat![_, active])| active.is_active(&own));
                 retime_validation::<T>(
                     list![
-                        validation, migration, thresholds, is_active, table, waker, clock
+                        validation, migration, thresholds, is_active, table, *waker, clock
                     ],
                     rtts,
                     max_ack_delay,
@@ -567,6 +575,44 @@ fn hold_validation_fallback<T: Choices, I: Pos>(
             }
         })
         .expect("the fallback link path stays live until LinkPathMigration::end clears it");
+}
+
+/// Start a [`kind::PathValidation`] child when a candidate link path or an
+/// additional logical path's link path starts while its send side is still open.
+#[doc(hidden)]
+pub struct StartPathValidation<T, P>(PhantomData<fn() -> (T, P)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P> Reaction<NodeStarted<kind::LinkPath<T, P>>> for StartPathValidation<T, P>
+where
+    T: ConnectionChoices,
+    P: InitialLogicalPathKey + PartStarts<T, P> + 'static,
+{
+    type Needs = List![
+        Ref<PathEntryKey<P>>,
+        OwnKey<LinkIdOf<T>>,
+        OwnAddress<KeyAddress<kind::Connection<T, P>, kind::LinkPath<T, P>>>,
+        Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+        Requests<NodeRequest<kind::Connection<T, P>, kind::LinkPath<T, P>>>,
+    ];
+
+    fn run<I: Pos>(
+        list_pat![path, link, address, sides, requests]: View<'_, Self::Needs, I>,
+        _: (),
+    ) {
+        let Some((_, active)) = sides.iter().next() else {
+            return;
+        };
+        // A candidate is validated before it is used. So is the first link
+        // path of a logical path other than the initial one, which the
+        // handshake did not validate, though it starts active.
+        if !active.is_active(&link) || path.0 != P::initial_key() {
+            requests.push(NodeRequest::new(
+                address,
+                kind::LinkPathRequest::AddPathValidation,
+            ));
+        }
+    }
 }
 
 #[nitori_driver::export_needs(export)]

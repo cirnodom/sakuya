@@ -13,7 +13,7 @@ use nitori_driver::{
 
 use super::{
     Connection, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPath, LogicalPath,
-    LogicalPathAdmissions, PathEntry, PathEntryKey, Recovery, entry_key,
+    LogicalPathAdmissions, PathEntry, PathEntryKey, PathValidation, Recovery, entry_key,
 };
 use crate::{
     clock::{ConnectionChoices, LinkIdOf},
@@ -280,13 +280,17 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
     }
 }
 
-/// What a link path is asked: its recovery layer added and ended.
+/// What a link path is asked: its recovery layer and path validation added and ended.
 #[derive(Clone, Debug)]
 pub enum LinkPathRequest {
     /// Build the recovery layer with the supplied initial RTT, if any.
     AddRecovery(RecoveryStart),
     /// End the recovery layer.
     EndRecovery,
+    /// Build the path validation node, with an initial challenge due.
+    AddPathValidation,
+    /// End the path validation node.
+    EndPathValidation,
 }
 
 #[nitori_driver::export_needs(export)]
@@ -332,15 +336,35 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
                 // layer. The closing path can continue without recovery.
                 edit.end::<Recovery<T, L>, _>(&(), ());
             }
+            LinkPathRequest::AddPathValidation => {
+                // Closing can overtake a migration while leaving the link path
+                // alive. Its path validation must not start once open has ended.
+                let open = edit.lend(|nitori_hetero::list_pat![open, _]| !open.is_empty());
+                if !open {
+                    return;
+                }
+                match edit.add_at::<PathValidation<T, L>, _>((), (), ConnectionPriority::Normal) {
+                    Ok(()) | Err(AddChildError::Occupied { .. }) => {}
+                    Err(AddChildError::SerialsExhausted { .. }) => {
+                        panic!("process-wide node serials exhausted")
+                    }
+                }
+            }
+            LinkPathRequest::EndPathValidation => {
+                edit.end::<PathValidation<T, L>, _>(&(), ());
+            }
         }
     }
 
     fn undelivered<R: NodeKind>(request: NodeRequest<R, Self>, reason: UndeliveredReason) {
         match reason {
             UndeliveredReason::EndedThisBatch => match request.request {
-                LinkPathRequest::AddRecovery(_) | LinkPathRequest::EndRecovery => {
+                LinkPathRequest::AddRecovery(_)
+                | LinkPathRequest::EndRecovery
+                | LinkPathRequest::AddPathValidation
+                | LinkPathRequest::EndPathValidation => {
                     // Validation or shutdown already ended the link path and
-                    // its children. There is no recovery layer to add or end.
+                    // its children. There is no recovery layer or path validation to add or end.
                 }
             },
             UndeliveredReason::NoNode => match request.request {
@@ -349,6 +373,12 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
                 }
                 LinkPathRequest::EndRecovery => {
                     panic!("recovery end request targets a nonexistent link path")
+                }
+                LinkPathRequest::AddPathValidation => {
+                    panic!("path validation add request targets a nonexistent link path")
+                }
+                LinkPathRequest::EndPathValidation => {
+                    panic!("path validation end request targets a nonexistent link path")
                 }
             },
             UndeliveredReason::DriverDropped => {

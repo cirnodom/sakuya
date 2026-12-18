@@ -12,7 +12,7 @@ use super::*;
 use crate::client::{PathLossAnswer, answer_path_loss, take_path_loss_asked};
 use core::{pin::pin, task::Poll};
 use sakuya_connection::{
-    kind::{ConnectionRequest, LinkPath, LinkPathStart},
+    kind::{ConnectionRequest, LinkPath, LinkPathStart, PathValidation},
     role::LinkPathInitialRole,
     send_strategy::LinkPathRoleKind,
     v1::path_availability::PathLossReason,
@@ -39,6 +39,16 @@ fn link_path(links: &TwoLinks) -> KeyAddress<Root, LinkPath<ClientChoices, Parts
     Path::below(
         ADDITIONAL_PATH,
         KeyAddress::child::<LinkPath<ClientChoices, Parts>, _>(links.extra.clone()),
+    )
+}
+
+fn validation_node(links: &TwoLinks) -> KeyAddress<Root, PathValidation<ClientChoices, Parts>> {
+    Path::below(
+        ADDITIONAL_PATH,
+        KeyAddress::below::<LinkPath<ClientChoices, Parts>, _, _>(
+            links.extra.clone(),
+            KeyAddress::child::<PathValidation<ClientChoices, Parts>, _>(()),
+        ),
     )
 }
 
@@ -168,7 +178,7 @@ fn a_candidate_that_gives_up_leaves_its_path_unvalidated() {
     let abandon_at = links
         .client
         .borrow_mut()
-        .operate(&link_path(&links), |view| {
+        .operate(&validation_node(&links), |view| {
             ViewField::<PathValidationOf<ClientChoices>>::field(&view).abandon_at()
         })
         .unwrap()
@@ -228,19 +238,26 @@ pub(super) fn gives_up_at(links: &TwoLinks, path: PathId, link: &TestLinkId) -> 
         .operate(
             &Path::below(
                 path,
-                KeyAddress::child::<LinkPath<ClientChoices, Parts>, _>(link.clone()),
+                KeyAddress::below::<LinkPath<ClientChoices, Parts>, _, _>(
+                    link.clone(),
+                    KeyAddress::child::<PathValidation<ClientChoices, Parts>, _>(()),
+                ),
             ),
             |view| ViewField::<PathValidationOf<ClientChoices>>::field(&view).abandon_at(),
         )
         .unwrap()
-        .expect("the link path is there")
+        .flatten()
 }
 
 fn has_link_path(links: &TwoLinks) -> bool {
+    let link = Path::below(
+        ADDITIONAL_PATH,
+        KeyAddress::child::<LinkPath<ClientChoices, Parts>, _>(links.extra.clone()),
+    );
     links
         .client
         .borrow_mut()
-        .operate(&link_path(links), |_| ())
+        .operate(&link, |_| ())
         .unwrap()
         .is_some()
 }

@@ -9,7 +9,8 @@ use sakuya_connection::{
     connection_driver::ConnectionDriver,
     connection_id::DestinationConnectionIdStrategy,
     kind::{
-        BeforeDraining, Connection, LinkPath, LogicalPath, Open, PathEntry, Recovery, SendSide,
+        BeforeDraining, Connection, LinkPath, LogicalPath, Open, PathEntry, PathValidation,
+        Recovery, SendSide,
     },
     role::{ActiveLinkPath, derive_link_path_role, driver::LinkPathExpiry},
     send_strategy::LinkPathRoleKind,
@@ -73,7 +74,7 @@ pub(super) struct Peer {
     client_routing: Routing,
     client_outer: Outer,
     pub original: TestLinkId,
-    outer: Outer,
+    pub outer: Outer,
     received_at_client: Option<PacketNumber>,
     next: u32,
 }
@@ -399,7 +400,7 @@ impl Peer {
 
     pub fn validation_times(&mut self, link: &TestLinkId) -> (Duration, Duration) {
         self.server
-            .operate(&link_at(link), |view| {
+            .operate(&validation_at(link), |view| {
                 let state = ViewField::<PathValidationOf<ServerChoices>>::field(&view);
                 (
                     state.resend_at().expect("the challenge can be resent"),
@@ -414,13 +415,25 @@ impl Peer {
 
     pub fn abandon_at(&mut self, link: &TestLinkId) -> Duration {
         self.server
-            .operate(&link_at(link), |view| {
+            .operate(&validation_at(link), |view| {
                 ViewField::<PathValidationOf<ServerChoices>>::field(&view).abandon_at()
             })
             .unwrap()
             .flatten()
             .expect("the link is validating and its first challenge was sent")
     }
+}
+
+pub(super) fn validation_at(
+    link: &TestLinkId,
+) -> KeyAddress<ServerRoot, PathValidation<ServerChoices, Parts>> {
+    ServerPath::below(
+        SoleLogicalPath,
+        KeyAddress::below::<LinkNode, _, _>(
+            link.clone(),
+            KeyAddress::child::<PathValidation<ServerChoices, Parts>, _>(()),
+        ),
+    )
 }
 
 pub(super) fn link_at(link: &TestLinkId) -> KeyAddress<ServerRoot, LinkNode> {

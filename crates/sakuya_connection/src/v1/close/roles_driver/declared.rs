@@ -237,24 +237,27 @@ where
                                         } else {
                                             steps.skip()
                                         };
-                                        if end_recovery {
-                                            let at =
-                                                LogicalPath::<T, P>::below(
-                                                    path.clone(),
-                                                    KeyAddress::<
-                                                        LogicalPath<T, P>,
-                                                        LogicalPath<T, P>,
-                                                    >::child::<LinkPath<T, P>, _>(
-                                                        link
-                                                    ),
-                                                );
-                                            steps.next(|list_pat![_, requests]| {
+                                        let at = LogicalPath::<T, P>::below(
+                                            path.clone(),
+                                            KeyAddress::<
+                                                LogicalPath<T, P>,
+                                                LogicalPath<T, P>,
+                                            >::child::<LinkPath<T, P>, _>(
+                                                link
+                                            ),
+                                        );
+                                        steps.next(|list_pat![_, requests]| {
+                                            if end_recovery {
                                                 requests.push(NodeRequest::new(
-                                                    at,
+                                                    at.clone(),
                                                     LinkPathRequest::EndRecovery,
                                                 ));
-                                            });
-                                        }
+                                            }
+                                            requests.push(NodeRequest::new(
+                                                at,
+                                                LinkPathRequest::EndPathValidation,
+                                            ));
+                                        });
                                     }
                                 }
                             });
