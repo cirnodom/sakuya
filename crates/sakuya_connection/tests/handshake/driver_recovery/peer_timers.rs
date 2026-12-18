@@ -12,7 +12,13 @@ use sakuya_recovery_v1::{
 };
 use sakuya_wire_v1::packet_number::PacketNumber;
 
-use super::*;
+use super::{
+    send_recovery::{
+        LinkEntryView, LinkNode, Path, ProtocolParts, RecoveryNode, RecoveryView, Root, RootView,
+        SendChoices,
+    },
+    *,
+};
 
 #[test]
 fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
@@ -34,15 +40,25 @@ fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
     let sakuya_connection::kind::BeforeInitialPath {
         mut driver,
         initial,
-    } = sakuya_connection::kind::driver_before_initial_path::<DriverChoices, _, _>(
+    } = sakuya_connection::kind::driver_before_initial_path::<SendChoices, _, _>(
         TestClock,
-        list![start],
-        list![args, ()],
+        list![start, ()],
+        list![args, (), ()],
         ConnectionPriority::Normal,
     );
 
     let root = KeyAddress::<Root, Root>::here();
     let links = [link(), link(), link()];
+    let paths = [
+        sakuya_wire::parts::list![0],
+        sakuya_wire::parts::list![1],
+        sakuya_wire::parts::list![2],
+    ];
+    let items = [
+        (paths[0], &links[2], ms(30)),
+        (paths[1], &links[0], ms(10)),
+        (paths[2], &links[1], ms(20)),
+    ];
     driver
         .operate_named()
         .path_requests(
@@ -55,35 +71,37 @@ fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
                 ));
                 root_requests.push(NodeRequest::new(
                     root.clone(),
-                    initial.path.request(SoleLogicalPath),
+                    initial.path.request(paths[0]),
                 ));
+                for path in &paths[1..] {
+                    root_requests.push(NodeRequest::new(
+                        root.clone(),
+                        ConnectionRequest::AddLogicalPath(*path),
+                    ));
+                }
                 // The first timeout belongs to the middle recovery. Its
                 // peers are in the opposite order from key allocation.
                 let mut first_link = Some(initial.link);
-                for (link, rtt) in [
-                    (&links[2], ms(30)),
-                    (&links[0], ms(10)),
-                    (&links[1], ms(20)),
-                ] {
+                for (path_key, link, rtt) in items {
                     let start = LinkPathStart {
                         link: TestLink(link.clone()),
-                        role: LinkPathRole::Active,
+                        role: sakuya_connection::role::LinkPathInitialRole::Active,
                         peer_switched_local_id: false,
                         amplification_prepayment: 0,
                         validation: None,
                         peer_address_may_change: false,
                     };
                     let request = match first_link.take() {
-                        Some(first) => first.request(SoleLogicalPath, link.clone(), start),
+                        Some(first) => first.request(path_key, link.clone(), start),
                         None => ConnectionRequest::AddLinkPath {
-                            path: SoleLogicalPath,
+                            path: path_key,
                             link: link.clone(),
                             start,
                         },
                     };
                     root_requests.push(NodeRequest::new(root.clone(), request));
                     let path = Path::below(
-                        SoleLogicalPath,
+                        path_key,
                         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
                     );
                     link_requests.push(NodeRequest::new(
@@ -99,7 +117,12 @@ fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
         .unwrap();
 
     type Entry = LinkEntry<RecordingChoices, ProtocolParts>;
-    let recoveries = links.each_ref().map(|link| {
+    let recoveries = [
+        (paths[1], &links[0]),
+        (paths[2], &links[1]),
+        (paths[0], &links[2]),
+    ]
+    .map(|(path_key, link)| {
         let entry = KeyAddress::<Root, Root>::child::<Entry, _>(link.clone());
         driver
             .operate(&entry, |view: LinkEntryView<'_>| {
@@ -110,7 +133,7 @@ fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
             .unwrap()
             .unwrap();
         Path::below(
-            SoleLogicalPath,
+            path_key,
             KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
                 link.clone(),
                 KeyAddress::<LinkNode, LinkNode>::child::<RecoveryNode, _>(()),
@@ -143,14 +166,14 @@ fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
             .unwrap();
     }
 
-    let notify = |driver: &mut Driver<DriverChoices>| {
+    let notify = |driver: &mut Driver<SendChoices>| {
         driver
             .operate_named()
             .peer_parameters_known(&root, |mut firing| firing.fire(()))
             .unwrap()
             .unwrap();
     };
-    let deadlines = |driver: &mut Driver<DriverChoices>| {
+    let deadlines = |driver: &mut Driver<SendChoices>| {
         recoveries.each_ref().map(|recovery| {
             driver
                 .operate(recovery, |view: RecoveryView<'_>| {

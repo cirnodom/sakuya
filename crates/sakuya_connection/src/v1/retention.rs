@@ -26,9 +26,9 @@ use nitori_hetero::list::List0;
 use crate::{
     clock::{ConnectionChoices, InstantOf},
     kind::{self, ConnectionPriority, ConnectionRequest, PathEntryKey, RetentionStart},
-    role::LinkPathRole,
     share::LogicalPathKeys,
     start::PartStarts,
+    v1::send::PendingProbePings,
     v1::spaces::driver::PacketNumbers,
 };
 
@@ -114,7 +114,7 @@ where
         Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
         WakerOf<RetentionDeadline<InstantOf<T>>>,
         // The link paths of the retained logical path.
-        Under<PacketNumbers, Ref<LinkPathRole<InstantOf<T>>>>,
+        Under<PacketNumbers, Ref<PendingProbePings>>,
         Ref<PathEntryKey<P>>,
         Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
     ];
@@ -166,7 +166,7 @@ where
         Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
         WakerOf<RetentionDeadline<InstantOf<T>>>,
         // The link paths of the retained logical path.
-        Under<PacketNumbers, Ref<LinkPathRole<InstantOf<T>>>>,
+        Under<PacketNumbers, Ref<PendingProbePings>>,
         Ref<PathEntryKey<P>>,
         Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
     ];
@@ -204,7 +204,7 @@ where
 {
     type Needs = ::nitori_driver::nitori_hetero::List![
         // The ending link path is still among them.
-        Under<PacketNumbers, Ref<LinkPathRole<InstantOf<T>>>>,
+        Under<PacketNumbers, Ref<PendingProbePings>>,
         Under<PacketNumbers, Ref<RetentionDeadline<InstantOf<T>>>>,
         Ref<PathEntryKey<P>>,
         Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,

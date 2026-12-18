@@ -44,7 +44,7 @@ use nitori_driver::{
     react::{Reaction, ReactionPoint},
 };
 use sakuya_connection::{
-    clock::InstantOf,
+    clock::{InstantOf, LinkIdOf},
     connection_id::{
         Rfc9000ConnectionIdFrames,
         local::{NewConnectionIdIntent, NewConnectionIdSummary, PendingNewConnectionIds},
@@ -54,7 +54,7 @@ use sakuya_connection::{
     frame_source::FrameSource,
     kind::PathEntryKey,
     part::BasePartIndex,
-    role::LinkPathRole,
+    role::ActiveLinkPath,
     send_strategy::DriverContent,
     share::LogicalPathKeys,
     v1::{
@@ -457,14 +457,22 @@ where
     E: for<'a> ReactionPoint<Payload<'a> = ()>,
 {
     type Needs = List![
-        Under<A, Ref<LinkPathRole<InstantOf<T>>>>,
-        Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
+        Under<
+            PathEntryKey<P>,
+            List![
+                Ref<PathDestinationConnectionIdsOf<T>>,
+                Ref<ActiveLinkPath<LinkIdOf<T>>>,
+            ],
+        >,
         At<DatagramAcceptance, Defer<PathControlPending>>,
     ];
 
-    fn run<I: Pos>(list_pat![roles, sides, pending]: View<'_, Self::Needs, I>, (): ()) {
-        let active = roles.iter().any(|(_, role)| **role == LinkPathRole::Active);
-        if !active || sides.iter().next().is_none() {
+    fn run<I: Pos>(list_pat![sides, pending]: View<'_, Self::Needs, I>, (): ()) {
+        let active = sides
+            .iter()
+            .next()
+            .is_some_and(|(_, list_pat![_, active])| active.link().is_some());
+        if !active {
             pending.defer();
         }
     }

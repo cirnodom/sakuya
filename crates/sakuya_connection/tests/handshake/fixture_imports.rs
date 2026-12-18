@@ -6,7 +6,6 @@ use fixtures::*;
 use kasen_handshake::{clock::ManualClock, message::MessageLimits};
 use sakuya_connection::{
     clock::ConnectionChoices,
-    role::LinkPathRole,
     v1::{
         self, CloseCauseOf, Side,
         advancing::HandshakeStart,

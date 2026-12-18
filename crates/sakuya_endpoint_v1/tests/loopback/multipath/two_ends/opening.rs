@@ -44,7 +44,7 @@ fn a_path_the_client_opens_is_validated_and_carries_data_both_ways() {
                 .collect::<Vec<_>>(),
             [(
                 relay.near,
-                LinkPathRole::Active,
+                LinkPathRoleKind::Active,
                 AddressValidation::Validated
             )]
         );

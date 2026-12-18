@@ -68,7 +68,7 @@ struct CloseFixture {
     _routing: Routing,
     active: TestLinkId,
     active_at: KeyAddress<Root, LinkNode>,
-    candidate_at: Option<KeyAddress<Root, LinkNode>>,
+    candidate: Option<TestLinkId>,
     initial_rtt: Duration,
 }
 
@@ -106,7 +106,6 @@ fn close_fixture(with_candidate: bool) -> CloseFixture {
         )
     };
     let active_at = address(&active);
-    let candidate_at = candidate.as_ref().map(address);
     let initial_rtt = ms(10);
     driver
         .operate_named()
@@ -122,11 +121,16 @@ fn close_fixture(with_candidate: bool) -> CloseFixture {
                     initial.path.request(SoleLogicalPath),
                 ));
                 let mut first_link = Some(initial.link);
-                let candidates = candidate
-                    .as_ref()
-                    .map(|link| (link, LinkPathRole::Candidate));
+                let candidates = candidate.as_ref().map(|link| {
+                    (
+                        link,
+                        LinkPathInitialRole::Candidate {
+                            activate_on_validation: false,
+                        },
+                    )
+                });
                 for (link, role) in
-                    std::iter::once((&active, LinkPathRole::Active)).chain(candidates)
+                    std::iter::once((&active, LinkPathInitialRole::Active)).chain(candidates)
                 {
                     let start = LinkPathStart {
                         link: TestLink(link.clone()),
@@ -162,7 +166,7 @@ fn close_fixture(with_candidate: bool) -> CloseFixture {
         _routing: routing,
         active,
         active_at,
-        candidate_at,
+        candidate,
         initial_rtt,
     }
 }
@@ -311,35 +315,105 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
         mut driver,
         _routing,
         active,
-        active_at,
-        candidate_at,
+        active_at: _,
+        candidate,
         initial_rtt,
     } = close_fixture(true);
-    let candidate_at = candidate_at.unwrap();
+    let candidate = candidate.unwrap();
     let root = KeyAddress::<Root, Root>::here();
     type Layer = Established<RecordingChoices, ProtocolParts>;
     let layer = Layer::at();
     let recovery = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
-            active,
+            active.clone(),
             KeyAddress::<LinkNode, LinkNode>::child::<RecoveryNode, _>(()),
         ),
     );
-    type Role = LinkPathRole<Duration>;
-    let role_at = |driver: &mut Driver<DriverChoices>, path: &KeyAddress<Root, LinkNode>| {
-        driver.operate(path, |view: LinkPathView<'_>| {
-            let role = ViewField::<decl::LinkPathRole<Duration>>::into_field(view);
-            *role
-        })
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ObservedRole {
+        Active,
+        Candidate,
+        Settling(Duration),
+        Closing(Duration),
+        Draining(Duration),
+    }
+    let role_at = |driver: &mut Driver<DriverChoices>,
+                   link: &TestLinkId|
+     -> Result<Option<ObservedRole>, OperateError> {
+        let path = Path::below(
+            SoleLogicalPath,
+            KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
+        );
+        let Some((end_time, is_settling)) = driver.operate(&path, |view: LinkPathView<'_>| {
+            let expiry = ViewField::<decl::LinkPathExpiry<Duration>>::field(&view);
+            (expiry.end_time(), expiry.is_settling())
+        })?
+        else {
+            return Ok(None);
+        };
+        let recovery_at = Path::below(
+            SoleLogicalPath,
+            KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
+                link.clone(),
+                KeyAddress::<LinkNode, LinkNode>::child::<RecoveryNode, _>(()),
+            ),
+        );
+        let has_recovery = driver.operate(&recovery_at, |_| ())?.is_some();
+        let send_side = Side::at(SoleLogicalPath);
+        let active_link = driver.operate(&send_side, |view: views::SendSideView<'_>| {
+            ViewField::<ActiveLinkPath<TestLinkId>>::field(&view)
+                .link()
+                .cloned()
+        })?;
+        let has_send_side = active_link.is_some();
+        let active_link = active_link.flatten();
+        let open_alive = driver
+            .operate(
+                &sakuya_connection::kind::Open::<RecordingChoices, ProtocolParts>::at(),
+                |_| (),
+            )?
+            .is_some();
+        let before_draining = KeyAddress::<Root, Root>::child::<
+            sakuya_connection::kind::BeforeDraining<RecordingChoices, ProtocolParts>,
+            _,
+        >(());
+        let before_draining_alive = driver.operate(&before_draining, |_| ())?.is_some();
+        let kind = derive_link_path_role(
+            link,
+            active_link.as_ref(),
+            has_send_side,
+            has_recovery,
+            is_settling,
+            open_alive,
+            before_draining_alive,
+        );
+        Ok(Some(match kind {
+            sakuya_connection::send_strategy::LinkPathRoleKind::Active => ObservedRole::Active,
+            sakuya_connection::send_strategy::LinkPathRoleKind::Candidate => {
+                ObservedRole::Candidate
+            }
+            sakuya_connection::send_strategy::LinkPathRoleKind::Settling => {
+                ObservedRole::Settling(end_time.expect("settling has deadline"))
+            }
+            sakuya_connection::send_strategy::LinkPathRoleKind::Closing => {
+                ObservedRole::Closing(end_time.expect("closing has deadline"))
+            }
+            sakuya_connection::send_strategy::LinkPathRoleKind::Draining => {
+                ObservedRole::Draining(end_time.expect("draining has deadline"))
+            }
+        }))
     };
     assert_eq!(driver.operate(&layer, |_| ()), Ok(Some(())));
     assert_eq!(driver.operate(&recovery, |_| ()), Ok(Some(())));
     assert_eq!(
-        role_at(&mut driver, &candidate_at),
-        Ok(Some(Role::Candidate))
+        role_at(&mut driver, &candidate),
+        Ok(Some(ObservedRole::Candidate))
     );
-    assert_eq!(role_at(&mut driver, &active_at), Ok(Some(Role::Active)));
+    assert_eq!(
+        role_at(&mut driver, &active),
+        Ok(Some(ObservedRole::Active))
+    );
 
     // The close deadline and late receipts use the same negotiated limits.
     let limits = decl::RecoveryPeerLimits {
@@ -371,13 +445,13 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
     check_inputs(&mut driver);
     assert_eq!(driver.operate(&layer, |_| ()), Ok(None));
     assert_eq!(driver.operate(&recovery, |_| ()), Ok(None));
-    assert_eq!(role_at(&mut driver, &candidate_at), Ok(None));
+    assert_eq!(role_at(&mut driver, &candidate), Ok(None));
     // The initial RTT estimate has a variance of half the initial RTT.
     let pto = initial_rtt + initial_rtt / 2 * 4 + ms(75);
     let deadline = at + pto * 3;
     assert_eq!(
-        role_at(&mut driver, &active_at),
-        Ok(Some(Role::Closing(deadline)))
+        role_at(&mut driver, &active),
+        Ok(Some(ObservedRole::Closing(deadline)))
     );
 
     let outer = Outer::new();
@@ -385,8 +459,8 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
     advance_to(deadline - ms(1));
     assert!(outer.poll(&mut driver).is_pending());
     assert_eq!(
-        role_at(&mut driver, &active_at),
-        Ok(Some(Role::Closing(deadline)))
+        role_at(&mut driver, &active),
+        Ok(Some(ObservedRole::Closing(deadline)))
     );
     let peer_close = ConnectionCloseFrame::new(
         CloseErrorCode::Application {
@@ -405,8 +479,8 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
         .unwrap();
     check_inputs(&mut driver);
     assert_eq!(
-        role_at(&mut driver, &active_at),
-        Ok(Some(Role::Draining(deadline)))
+        role_at(&mut driver, &active),
+        Ok(Some(ObservedRole::Draining(deadline)))
     );
     assert_eq!(
         driver.operate(&root, |view: RootView<'_>| {
@@ -428,7 +502,7 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
         Ok(None) | Err(OperateError::Ended)
     ));
     assert!(matches!(
-        role_at(&mut driver, &active_at),
+        role_at(&mut driver, &active),
         Ok(None) | Err(OperateError::Ended)
     ));
 }

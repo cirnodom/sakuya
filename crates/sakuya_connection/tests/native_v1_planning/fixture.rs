@@ -29,7 +29,10 @@ pub(super) use nitori_hetero::list_pat;
 use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::ConnectionDriver,
-    kind::{Connection, ConnectionRequest, LinkPath, LinkPathStart, LogicalPath, Recovery},
+    kind::{
+        BeforeDraining, Connection, ConnectionRequest, LinkPath, LinkPathStart, LogicalPath, Open,
+        PathEntry, Recovery, SendSide,
+    },
     v1::{
         self,
         advancing::{HandshakeStart, cancel_driver::HandshakeCancellation},
@@ -42,7 +45,10 @@ use sakuya_connection::{
     },
 };
 pub(super) use sakuya_connection::{
-    role::LinkPathRole, share::SoleLogicalPath, v1::amplification::AddressValidation,
+    role::{ActiveLinkPath, LinkPathInitialRole, derive_link_path_role, driver::LinkPathExpiry},
+    send_strategy::LinkPathRoleKind,
+    share::SoleLogicalPath,
+    v1::amplification::AddressValidation,
 };
 pub(super) use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
@@ -103,6 +109,15 @@ pub(super) type RecoveryNode = Recovery<ServerChoices, Parts>;
 )]
 mod driver {
     pub(crate) type Q = sakuya_v1_test_server::Composition<super::ServerChoices>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ObservedLinkPathRole {
+    Active,
+    Candidate,
+    Settling(Duration),
+    Closing(Duration),
+    Draining(Duration),
 }
 
 pub(super) struct Server {
@@ -191,7 +206,9 @@ impl Server {
                         link: candidate.clone(),
                         start: LinkPathStart {
                             link: TestLink(candidate),
-                            role: LinkPathRole::Candidate,
+                            role: LinkPathInitialRole::Candidate {
+                                activate_on_validation: false,
+                            },
                             peer_switched_local_id: false,
                             amplification_prepayment: 0,
                             validation: None,
@@ -310,12 +327,70 @@ impl Server {
         );
     }
 
-    pub(super) fn role(&mut self, link: &TestLinkId) -> Option<LinkPathRole<Duration>> {
-        self.driver
+    pub(super) fn role(&mut self, link: &TestLinkId) -> Option<ObservedLinkPathRole> {
+        let (end_time, is_settling) = self
+            .driver
             .operate(&link_address(link), |view| {
-                *ViewField::<LinkPathRole<Duration>>::field(&view)
+                let expiry = ViewField::<LinkPathExpiry<Duration>>::field(&view);
+                (expiry.end_time(), expiry.is_settling())
             })
+            .unwrap()?;
+        let recovery_at = Path::below(
+            SoleLogicalPath,
+            KeyAddress::below::<LinkNode, _, _>(
+                link.clone(),
+                KeyAddress::child::<RecoveryNode, _>(()),
+            ),
+        );
+        let has_recovery = self.driver.operate(&recovery_at, |_| ()).unwrap().is_some();
+        let send_side = KeyAddress::<Root, Root>::below::<PathEntry<ServerChoices, Parts>, _, _>(
+            SoleLogicalPath,
+            KeyAddress::child::<SendSide<ServerChoices, Parts>, _>(()),
+        );
+        let active_link = self
+            .driver
+            .operate(&send_side, |view| {
+                ViewField::<ActiveLinkPath<TestLinkId>>::into_field(view)
+                    .link()
+                    .cloned()
+            })
+            .unwrap();
+        let has_send_side = active_link.is_some();
+        let active_link = active_link.flatten();
+        let open_alive = self
+            .driver
+            .operate(&Open::<ServerChoices, Parts>::at(), |_| ())
             .unwrap()
+            .is_some();
+        let before_draining =
+            KeyAddress::<Root, Root>::child::<BeforeDraining<ServerChoices, Parts>, _>(());
+        let before_draining_alive = self
+            .driver
+            .operate(&before_draining, |_| ())
+            .unwrap()
+            .is_some();
+        let kind = derive_link_path_role(
+            link,
+            active_link.as_ref(),
+            has_send_side,
+            has_recovery,
+            is_settling,
+            open_alive,
+            before_draining_alive,
+        );
+        Some(match kind {
+            LinkPathRoleKind::Active => ObservedLinkPathRole::Active,
+            LinkPathRoleKind::Candidate => ObservedLinkPathRole::Candidate,
+            LinkPathRoleKind::Settling => {
+                ObservedLinkPathRole::Settling(end_time.expect("settling has a deadline"))
+            }
+            LinkPathRoleKind::Closing => {
+                ObservedLinkPathRole::Closing(end_time.expect("closing has a deadline"))
+            }
+            LinkPathRoleKind::Draining => {
+                ObservedLinkPathRole::Draining(end_time.expect("draining has a deadline"))
+            }
+        })
     }
 }
 

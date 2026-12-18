@@ -185,7 +185,7 @@ macro_rules! learn_initial {
                         &*initial, &*handshake, &*one_rtt, &*early, &*received, &*phases, &peer, usage,
                     ],
                     initial_packet($link, $sender, false),
-                    Some(LinkPathRole::Active),
+                    Some(sakuya_connection::send_strategy::LinkPathRoleKind::Active),
                 )
             })
             .unwrap()
@@ -349,7 +349,7 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
                     link.id().clone(),
                     LinkPathStart {
                         link: link.clone(),
-                        role: LinkPathRole::Active,
+                        role: sakuya_connection::role::LinkPathInitialRole::Active,
                         peer_switched_local_id: false,
                         amplification_prepayment: 0,
                         validation: None,

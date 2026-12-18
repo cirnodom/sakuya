@@ -5,7 +5,7 @@ use core::{marker::PhantomData, time::Duration};
 
 use nitori_driver::{
     driver::{AddChildError, Edit, HandlerFor},
-    need::{At, Members, OwnKey, Pos, Ref, Requests, Under, View},
+    need::{At, Members, Mut, OwnKey, Pos, Ref, Requests, Under, View},
     react::{NodeEnding, Reaction},
     request::{HandleRequest, NodeRequest, UndeliveredReason},
     structure::{KeyAddress, NodeKind},
@@ -13,12 +13,12 @@ use nitori_driver::{
 
 use super::{
     Connection, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPath, LogicalPath,
-    LogicalPathAdmissions, PathEntry, Recovery,
+    LogicalPathAdmissions, PathEntry, PathEntryKey, Recovery, entry_key,
 };
 use crate::{
-    clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    clock::{ConnectionChoices, LinkIdOf},
     kind,
-    role::LinkPathRole,
+    role::{ActiveLinkPath, LinkPathInitialRole},
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{amplification::AddressValidation, close_request::DatagramAcceptance, link::LinkClone},
@@ -27,16 +27,16 @@ use crate::{
 /// What a link path starts from, which whoever asks for it gives; its
 /// logical path and its logical link are its keys.
 ///
-/// `Lk` is the link type, `I` an instant of the connection's clock.
+/// `Lk` is the link type.
 #[derive(Clone, Debug)]
-pub struct LinkPathStart<Lk, I> {
+pub struct LinkPathStart<Lk> {
     /// The connection's clone of the logical link. A new entry takes its
     /// own clone when this is the first path over the link. The start value
     /// is dropped after the path starts, including when the entry already exists.
     pub link: Lk,
-    /// The role the link path starts in: [`LinkPathRole::Active`] for the
-    /// connection's first link path, which the handshake runs over.
-    pub role: LinkPathRole<I>,
+    /// The role the link path starts in: [`LinkPathInitialRole::Active`] for
+    /// the connection's first link path, which the handshake runs over.
+    pub role: LinkPathInitialRole,
     /// Whether the peer, on this link path, uses another of this side's
     /// connection IDs than on the link path it came from; when it does
     /// not, RFC 9000 §9.5 lets this side keep its connection ID towards the
@@ -98,17 +98,17 @@ pub struct LinkEntryStart<Lk, Initial = ()> {
 /// The request handler sets the private path key from the parent it edits.
 /// Builders consume the request's initial state without choosing that key.
 #[doc(hidden)]
-pub struct LinkPathBuildStart<K, Lk, I> {
+pub struct LinkPathBuildStart<K, Lk> {
     path: K,
     /// The prepayment to add to the entry of the logical link, which was
     /// already there; `0` when the request made the entry, which started
     /// with it.
     prepayment_for_existing_entry: u64,
     /// Starting link and state from the request.
-    pub initial: LinkPathStart<Lk, I>,
+    pub initial: LinkPathStart<Lk>,
 }
 
-impl<K, Lk, I> LinkPathBuildStart<K, Lk, I> {
+impl<K, Lk> LinkPathBuildStart<K, Lk> {
     /// The key of the parent that creates this path.
     pub fn path(&self) -> &K {
         &self.path
@@ -128,7 +128,7 @@ impl<K, Lk, I> LinkPathBuildStart<K, Lk, I> {
 /// [`LinkPathStart`] in [`ConnectionRequest::AddLinkPath`].
 #[doc(hidden)]
 pub type LinkPathBuildStartOf<T, P> =
-    LinkPathBuildStart<PathKey<P>, <T as ConnectionChoices>::Link, InstantOf<T>>;
+    LinkPathBuildStart<PathKey<P>, <T as ConnectionChoices>::Link>;
 
 /// Inputs prepared by a link path before building its recovery layer.
 ///
@@ -163,7 +163,7 @@ pub(super) fn add_link_path<T, L, P>(
     edit: &mut Edit<'_, Connection<T, L>, P>,
     path: PathKey<L>,
     link: LinkIdOf<T>,
-    start: LinkPathStart<T::Link, InstantOf<T>>,
+    start: LinkPathStart<T::Link>,
     initial: Option<L::InitialLinkStarts>,
 ) where
     T: ConnectionChoices,
@@ -208,6 +208,17 @@ pub(super) fn add_link_path<T, L, P>(
             }
         }
     }
+    if start.role.is_active() {
+        edit.lend(|steps| {
+            steps.skip().skip().skip().next(|mut entries| {
+                entries.with_key(entry_key::<L, _>(&path), |mut sides| {
+                    if let Some((_, active)) = sides.iter_mut().next() {
+                        active.set(Some(link.clone()));
+                    }
+                });
+            });
+        });
+    }
     // Adding the sibling entry can enqueue requests, but the driver
     // applies them after this edit. The same parent and vacant key remain.
     let mut entry = edit
@@ -237,8 +248,8 @@ pub(super) fn add_link_path<T, L, P>(
     }
 }
 
-/// The connection's reaction to a link path ending. The release request
-/// runs after the edit, when the connection can check which paths remain.
+/// The connection's reaction to a link path ending. Clears any active link
+/// record pointing to it and schedules releasing the link entry if unused.
 pub struct ReleaseLinkEntry<T, L>(PhantomData<fn() -> (T, L)>);
 
 #[nitori_driver::export_needs(export)]
@@ -247,13 +258,21 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
 {
     type Needs = ::nitori_driver::nitori_hetero::List![
         OwnKey<LinkIdOf<T>>,
+        Under<PathEntryKey<L>, Mut<ActiveLinkPath<LinkIdOf<T>>>>,
         Requests<NodeRequest<kind::Connection<T, L>, kind::Connection<T, L>>>
     ];
 
     fn run<P: Pos>(
-        ::nitori_driver::nitori_hetero::list_pat![link, requests]: View<'_, Self::Needs, P>,
+        ::nitori_driver::nitori_hetero::list_pat![link, mut sides, requests]: View<
+            '_,
+            Self::Needs,
+            P,
+        >,
         _: (),
     ) {
+        if let Some((_, active)) = sides.iter_mut().next() {
+            active.clear_if(&link);
+        }
         requests.push(NodeRequest::new(
             KeyAddress::here(),
             ConnectionRequest::ReleaseEntryIfUnused(link),

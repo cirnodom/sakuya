@@ -21,9 +21,9 @@ use crate::{
     kind::{self, ConnectionPriority},
     part::DriverPart,
     protocol::{InitialKeysOf, ProtocolList, VersionOf},
-    role::LinkPathRole,
     share::LogicalPathKeys,
     start::PartStarts,
+    v1::send::PendingProbePings,
     v1::{
         Choices, DriverConnectionArgs, Part,
         close_request::DatagramAcceptance,
@@ -196,8 +196,8 @@ where
     type Needs = SequentialNeeds<
         nitori_driver::nitori_hetero::List![
             Ref<PacketNumbers>,
-            EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
-                EachChild<LinkPathRole<InstantOf<T>>, RecoveryRtt<RttOf<T, P>>, Fire<RetireRecoverySpace>>>,
+            EachChild<PacketNumbers, PendingProbePings,
+                EachChild<PendingProbePings, RecoveryRtt<RttOf<T, P>>, Fire<RetireRecoverySpace>>>,
             nitori_driver::nitori_hetero::List![
                 Mut<PacketNumbers>,
                 Mut<PathReceiveJournals<InstantOf<T>>>,
@@ -206,8 +206,8 @@ where
                 Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
                 WakerOf<PathAckObligationsOf<T>>,
             ],
-            EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
-                EachChild<LinkPathRole<InstantOf<T>>, RecoveryRtt<RttOf<T, P>>, Defer<ProbeTimeoutInputsChanged>>>,
+            EachChild<PacketNumbers, PendingProbePings,
+                EachChild<PendingProbePings, RecoveryRtt<RttOf<T, P>>, Defer<ProbeTimeoutInputsChanged>>>,
             Defer<AckPendingChanged>,
         ],
     >;

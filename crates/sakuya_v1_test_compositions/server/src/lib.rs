@@ -123,8 +123,8 @@ mod active {
                 Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::LinkPath<Choices, Protocol>>>,
             ]];
             set_link_role [SetLinkRole] on [kind::LinkPath<Choices, Protocol>] needs [SequentialNeeds<List![
-                Mut<LinkPathRole<InstantOf<Choices>>>,
-                Fire<LinkPathRoleChanged>,
+                Mut<LinkPathExpiry<InstantOf<Choices>>>,
+                Fire<LinkPathExpiryChanged>,
             ]>];
             discard_initial_keys [DiscardInitialKeys] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
                 Mut<InitialKeySlot<InitialKeysOf<<Choices as StateMakerChoices>::Crypto, Protocol>>>,

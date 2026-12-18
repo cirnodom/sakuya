@@ -23,7 +23,7 @@ use sakuya_connection::{
     },
 };
 use sakuya_connection_multipath::{
-    self as multipath, MultipathChoices, MultipathConnectionArgs,
+    MultipathChoices, MultipathConnectionArgs,
     paths::unanswered_abandon::{
         UnansweredPathAbandonContext, UnansweredPathAbandonDecision, UnansweredPathAbandonPolicy,
     },
@@ -58,7 +58,64 @@ impl MultipathChoices for ClientChoices {
 }
 
 pub(super) struct Mine;
-sakuya_connection::composition!(impl for Mine: client ClientChoices, [v1::Part, multipath::Part]);
+
+impl ConnectionComposition for Mine {
+    type Choices = ClientChoices;
+    type Protocol = crate::Parts;
+    type Driver = Self;
+
+    fn connection(
+        clock: <ClientChoices as ConnectionChoices>::Clock,
+        connection: sakuya_connection::start::ConnectionArgsOf<ClientChoices, crate::Parts>,
+        path: sakuya_connection::share::PathKey<crate::Parts>,
+        link: <ClientChoices as ConnectionChoices>::Link,
+    ) -> ConnectionDriver<Self> {
+        use nitori_driver::nitori_hetero::list::Append as _;
+        let (starts, args) = <crate::Parts as sakuya_connection::start::PartStarts<
+            ClientChoices,
+            crate::Parts,
+        >>::split_inputs(connection);
+        ConnectionDriver::<Self>::new(clock, starts, args.append(()), path, link)
+    }
+
+    fn drop_driver(driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Self::Driver>>) {
+        drop(core::mem::ManuallyDrop::into_inner(driver));
+    }
+}
+
+macro_rules! with_multipath {
+    ([ext { $($fields:tt)* } [$($part:tt)+] [$($writer:tt)+] [[$($retained:tt)+]]]) => {
+        $($fields)*
+
+        #[allow(
+            clippy::type_complexity,
+            clippy::too_many_arguments,
+            reason = "the composition generates the concrete loan and call types"
+        )]
+        mod host_calls {
+            use super::{ClientChoices as Choices, Mine as Q, TestClock, TestLinkId};
+            use crate::Parts as Protocol;
+            use sakuya_connection::{kind, v1::driver_declarations::*};
+
+            $($fields)*
+
+            sakuya_connection::__v1_native_calls! {
+                for [Q, Choices, Protocol, TestClock, TestLinkId];
+                side client [ClientOnlyState<crate::common::TestTokenSink, sakuya_connection::v1::retry::ContinueOnRetry>];
+                extensions before []; after [[$($part)+] [sakuya_connection_multipath::Part] [$($writer)+]];
+                retained [$($retained)+];
+                contributions [];
+                extra_parts [];
+                scoped {
+                    conclude_validation [ConcludeValidation] on [kind::LinkPath<Choices, Protocol>]
+                        needs [Fire<ValidationOutcomeReached>];
+                }
+                @host [host]
+            }
+        }
+    };
+}
+sakuya_connection_multipath::__multipath_part_entry!([with_multipath] []);
 
 pub(super) type ClientDriver = Mine;
 

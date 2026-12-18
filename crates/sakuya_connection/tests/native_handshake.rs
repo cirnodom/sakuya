@@ -60,7 +60,6 @@ use nitori_hetero::{List, list, list_pat};
 use sakuya_connection::{
     connection_driver::{ConnectionComposition, ConnectionDriver},
     kind::{Connection, ConnectionPriority, Established, LinkPath, LogicalPath},
-    role::LinkPathRole,
     share::SoleLogicalPath,
     shared::{SharedConnection, SharedConnectionDriver},
     v1::{

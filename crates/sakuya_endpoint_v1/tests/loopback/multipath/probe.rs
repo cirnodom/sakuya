@@ -9,7 +9,8 @@ use sakuya_connection::{
     connection_driver::ConnectionDriver,
     kind::{LinkEntry, PathEntry, SendSide},
     protocol::{OneRttKeyOf, VersionOf},
-    role::LinkPathRole,
+    role::driver::LinkPathExpiry,
+    send_strategy::LinkPathRoleKind,
     v1::{
         amplification::AddressValidation,
         keys::{OneRttKeys, OneRttProtection},
@@ -36,7 +37,7 @@ mod two_ends;
 type ServerDriver = ConnectionDriver<ServerComposition>;
 type ClientDriver = ConnectionDriver<ClientComposition>;
 type ServerPath = LogicalPath<ServerChoices, Parts>;
-type Role = LinkPathRole<InstantOf<ServerChoices>>;
+type Role = LinkPathRoleKind;
 type Keys = OneRttKeys<
     AwsLcBackend,
     InstantOf<ClientChoices>,
@@ -83,20 +84,29 @@ fn links(server: &RefCell<ServerDriver>, path: PathId) -> Vec<SeenLink> {
 
 // The link paths of the logical path, if it has not ended.
 fn links_if_any(server: &RefCell<ServerDriver>, path: PathId) -> Option<Vec<SeenLink>> {
-    type ReadLinks = Under<PacketNumbers, List![Ref<Role>, Ref<PendingPathResponse>]>;
+    type ReadLinks = Under<
+        PacketNumbers,
+        List![
+            Ref<LinkPathExpiry<InstantOf<ServerChoices>>>,
+            Ref<PendingPathResponse>,
+        ],
+    >;
     type Root = Connection<ServerChoices, Parts>;
     let mut driver = server.borrow_mut();
     let members = driver
         .lend::<ServerPath, ReadLinks, _>(&ServerPath::at(path), |links| {
             links
                 .iter()
-                .map(|(link, list_pat![role, response])| (link.clone(), **role, response.data()))
+                .map(|(link, list_pat![expiry, response])| {
+                    (link.clone(), expiry.is_settling(), response.data())
+                })
                 .collect::<Vec<_>>()
         })
         .unwrap()?;
     let seen = members
         .into_iter()
-        .map(|(link, role, response)| {
+        .map(|(link, is_settling, response)| {
+            let role = derive_path_link_role!(driver, ServerChoices, path, &link, is_settling);
             let peer = link.peer.extract();
             let entry = KeyAddress::<Root, _>::child::<LinkEntry<ServerChoices, Parts>, _>(link);
             let validation = driver
@@ -216,8 +226,7 @@ fn occupy_number(client: &RefCell<ClientDriver>, path: PathId, number: u8) {
     };
     use sakuya_recovery_v1::send_journals::{PacketSendAttempt as _, SendJournals as _};
     type ClientPath = LogicalPath<ClientChoices, Parts>;
-    type ClientRole = LinkPathRole<InstantOf<ClientChoices>>;
-    type ReadLinks = Under<PacketNumbers, List![Ref<ClientRole>]>;
+    type ReadLinks = Under<PacketNumbers, List![Ref<LinkPathExpiry<InstantOf<ClientChoices>>>]>;
     let number = PacketNumber::new(u64::from(number)).unwrap();
     let mut driver = client.borrow_mut();
     let link = driver
@@ -319,7 +328,7 @@ impl Probe {
     fn expected(&self) -> SeenLink {
         SeenLink {
             peer: self.binding.local_address(),
-            role: LinkPathRole::Candidate,
+            role: LinkPathRoleKind::Candidate,
             response: None,
             validation: AddressValidation::NotValidated,
         }
@@ -353,7 +362,7 @@ pub(super) async fn arrive(
     let [original] = probe.initial.as_slice() else {
         panic!("{:?}", probe.initial)
     };
-    assert_eq!(original.role, LinkPathRole::Active);
+    assert_eq!(original.role, LinkPathRoleKind::Active);
     assert_eq!(original.validation, AddressValidation::Validated);
     assert_eq!(original.response, None);
     assert_ne!(original.peer, probe.binding.local_address());

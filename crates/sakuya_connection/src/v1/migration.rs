@@ -95,7 +95,7 @@ use sakuya_link::{LinkId, PeerAddress, same_network_address};
 use sakuya_wire_v1::transport_parameters::preferred_address::PreferredAddressFamilies;
 
 use super::amplification::AddressValidation;
-use crate::role::LinkPathRole;
+use crate::send_strategy::LinkPathRoleKind;
 
 pub(super) mod driver;
 pub mod rules;
@@ -174,7 +174,7 @@ pub struct LinkPathFacts<Lo, P, I> {
     /// The link path's logical link.
     pub link: LinkId<Lo, P>,
     /// Its role.
-    pub role: LinkPathRole<I>,
+    pub role: LinkPathRoleKind,
     /// When it entered the role.
     pub since: I,
     /// Whether the address of its logical link is validated.
@@ -426,23 +426,23 @@ impl<Lo: Clone + Eq, P: PeerAddress + Clone + Eq, I: Copy + Ord> MigrationPolicy
         let candidates = cx
             .link_paths
             .iter()
-            .filter(|facts| facts.role == LinkPathRole::Candidate)
+            .filter(|facts| facts.role == LinkPathRoleKind::Candidate)
             .count();
         // the new one is a candidate too
         oldest_beyond(
             cx.link_paths,
-            |role| *role == LinkPathRole::Candidate,
+            |role| *role == LinkPathRoleKind::Candidate,
             (candidates + 1).saturating_sub(Self::CANDIDATES),
             &mut end,
         );
         let settling = cx
             .link_paths
             .iter()
-            .filter(|facts| matches!(facts.role, LinkPathRole::Settling(_)))
+            .filter(|facts| facts.role == LinkPathRoleKind::Settling)
             .count();
         oldest_beyond(
             cx.link_paths,
-            |role| matches!(role, LinkPathRole::Settling(_)),
+            |role| *role == LinkPathRoleKind::Settling,
             settling.saturating_sub(Self::SETTLING),
             &mut end,
         );
@@ -502,7 +502,7 @@ impl<Lo: Clone + Eq, P: PeerAddress + Clone + Eq, I: Copy + Ord> MigrationPolicy
 /// `link_paths` whose role `is` one of a kind, but not the fallback.
 fn oldest_beyond<Lo: Clone, P: Clone, I: Copy + Ord>(
     link_paths: &[LinkPathFacts<Lo, P, I>],
-    is: impl Fn(&LinkPathRole<I>) -> bool,
+    is: impl Fn(&LinkPathRoleKind) -> bool,
     count: usize,
     end: &mut Vec<LinkId<Lo, P>>,
 ) {
@@ -668,6 +668,12 @@ impl<M, Lo, P> ConnectionMigration<M, Lo, P> {
     /// now until the send side, with this state, ends.
     pub(crate) fn abandon(&mut self) {
         self.abandoned = true;
+    }
+
+    /// An active link path started on this logical path, so it is no longer
+    /// waiting for its first active link path.
+    pub(crate) fn note_active(&mut self) {
+        self.opening = false;
     }
 
     /// The link path over `link` ended: it is no longer the fallback, and a

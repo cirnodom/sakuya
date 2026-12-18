@@ -16,7 +16,6 @@ use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use sakuya_connection::{
     kind::{LinkPath, LogicalPath},
     prelude::*,
-    role::LinkPathRole,
     share::SoleLogicalPath,
     v1::{
         application_handles::established_layer::TryOpenStreamError, streams::StreamReaderCredential,
@@ -38,7 +37,8 @@ mod client {
 
 pub(super) use client::Q as ClientDriver;
 
-fn set_role(run: &Run, role: LinkPathRole<Duration>) {
+fn set_role(run: &Run, settling: Option<Duration>) {
+    use nitori_hetero::list_pat;
     type Path = LogicalPath<ClientChoices, Parts>;
     type Link = LinkPath<ClientChoices, Parts>;
 
@@ -50,8 +50,32 @@ fn set_role(run: &Run, role: LinkPathRole<Duration>) {
         .borrow_mut()
         .operate_named(|mut operations| {
             operations.change_role(&at, |steps| {
-                let (_, notify) = steps.next(|current| *current = role);
-                notify.next(|mut firing| firing.fire(()));
+                let ((active_changed, expiry_changed), notify) =
+                    steps.next(|list_pat![id, active, expiry]| {
+                        let mut active_changed = false;
+                        if let Some(until) = settling {
+                            if let Some(active) = active {
+                                active_changed = active.clear_if(&id);
+                            }
+                            (active_changed, expiry.set_settling(until).is_some())
+                        } else {
+                            if let Some(active) = active {
+                                active_changed = !active.is_active(&id);
+                                active.set(Some(id));
+                            }
+                            (active_changed, expiry.clear_settling().is_some())
+                        }
+                    });
+                let ((), notify) = notify.next(|mut firing| {
+                    if active_changed {
+                        firing.fire(());
+                    }
+                });
+                notify.next(|mut firing| {
+                    if expiry_changed {
+                        firing.fire(());
+                    }
+                });
             })
         })
         .unwrap()
@@ -132,7 +156,7 @@ fn a_stream_intent_the_strategy_ends_is_published_again_and_its_data_arrives() {
             return false;
         };
         match step {
-            0 => set_role(run, LinkPathRole::Settling(common::now() + ms(60_000))),
+            0 => set_role(run, Some(common::now() + ms(60_000))),
             1 => {
                 common::ending::end_at_next_role_change("Stream {");
                 let (mut writer, reader) = client.try_open_bi().expect("the server grants streams");
@@ -141,7 +165,7 @@ fn a_stream_intent_the_strategy_ends_is_published_again_and_its_data_arrives() {
                 writer.close().expect("the stream ends");
                 client_stream = Some((writer, reader));
                 published.0 = common::ending::published("Stream {");
-                set_role(run, LinkPathRole::Active);
+                set_role(run, None);
             }
             2 => published.1 = common::ending::published("Stream {"),
             _ => {}
@@ -325,9 +349,9 @@ fn switching_back_to_an_active_link_path_does_not_revive_its_ping() {
             .unwrap()
             .unwrap();
         assert!(pending());
-        set_role(run, LinkPathRole::Settling(common::now() + ms(60_000)));
+        set_role(run, Some(common::now() + ms(60_000)));
         assert!(!pending());
-        set_role(run, LinkPathRole::Active);
+        set_role(run, None);
         assert!(!pending());
         true
     });

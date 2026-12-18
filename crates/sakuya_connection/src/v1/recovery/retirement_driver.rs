@@ -18,9 +18,9 @@ use sakuya_recovery_v1::{
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
-    role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
+    v1::send::PendingProbePings,
     v1::{
         Choices,
         close_request::DatagramAcceptance,
@@ -205,10 +205,10 @@ macro_rules! recovery_removal {
 recovery_removal! { [
     Under<DatagramAcceptance, Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>>,
     At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-    At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
+    At<PendingProbePings, OwnKey<LinkIdOf<T>>>,
     Under<DatagramAcceptance, nitori_driver::nitori_hetero::List![
         At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-        At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
+        At<PendingProbePings, OwnKey<LinkIdOf<T>>>,
         Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
         Ref<RecoveryRtt<RttOf<T, P>>>,
         Mut<LinkPathCongestionState<InstantOf<T>>>,

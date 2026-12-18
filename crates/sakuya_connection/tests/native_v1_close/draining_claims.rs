@@ -3,9 +3,8 @@ use std::sync::Arc;
 use bytes::Bytes;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
-use sakuya_connection::{
-    role::LinkPathRole,
-    v1::{amplification::AddressValidation::Validated, connection_ids::PeerHandshakeConnectionId},
+use sakuya_connection::v1::{
+    amplification::AddressValidation::Validated, connection_ids::PeerHandshakeConnectionId,
 };
 use sakuya_datagram_routing_v1::{
     claim::queue::DatagramDeliveryQueue as _,
@@ -25,7 +24,7 @@ use sakuya_wire_v1::{
 
 use crate::{
     common::{self, advance_to, events, ms},
-    fixtures::{Server, ServerRoot, reset},
+    fixtures::{ObservedLinkPathRole, Server, ServerRoot, reset},
     handshake::{CLIENT_CID, CLIENT_DCID, Posting, Routing, SERVER_CID, Target, cid, link},
 };
 
@@ -130,7 +129,7 @@ fn a_draining_server_claims_same_scid_and_local_cid_but_discards_foreign_scid_in
     assert!(server.poll().is_pending());
     assert!(matches!(
         server.role(&server.link),
-        Some(LinkPathRole::Draining(_))
+        Some(ObservedLinkPathRole::Draining(_))
     ));
     assert!(common::take_sent().is_empty());
     // PeerHandshakeConnectionId remains at the root through draining.

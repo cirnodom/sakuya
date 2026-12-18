@@ -97,7 +97,7 @@ fn activate_replacement(fixture: &mut RecoveryFactoryFixture, replacement: TestL
                     link: replacement.clone(),
                     start: LinkPathStart {
                         link: TestLink(replacement.clone()),
-                        role: LinkPathRole::Active,
+                        role: sakuya_connection::role::LinkPathInitialRole::Active,
                         peer_switched_local_id: false,
                         amplification_prepayment: 0,
                         validation: None,

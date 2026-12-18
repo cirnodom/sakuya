@@ -61,7 +61,15 @@ macro_rules! with_datagram {
             extra_parts [];
             scoped {
                 change_role [ChangeRole] on [kind::LinkPath<Choices, Protocol>] needs [
-                    SequentialNeeds<List![Mut<LinkPathRole<InstantOf<Choices>>>, Fire<LinkPathRoleChanged>]>
+                    SequentialNeeds<List![
+                        List![
+                            OwnKey<LinkIdOf<Choices>>,
+                            Under<PathEntryKey<Protocol>, Mut<ActiveLinkPath<LinkIdOf<Choices>>>>,
+                            Mut<LinkPathExpiry<InstantOf<Choices>>>,
+                        ],
+                        Fire<ActiveLinkPathChanged>,
+                        Fire<LinkPathExpiryChanged>,
+                    ]>
                 ];
             }
             @host [host]
@@ -70,7 +78,8 @@ macro_rules! with_datagram {
 }
 sakuya_connection_datagram::__datagram_part_entry!([with_datagram] []);
 
-pub(super) fn set_client_role(run: &Run, role: LinkPathRole<Duration>) {
+pub(super) fn set_client_role(run: &Run, settling: Option<Duration>) {
+    use nitori_driver::nitori_hetero::list_pat;
     type Path = kind::LogicalPath<Choices, Protocol>;
     type Link = kind::LinkPath<Choices, Protocol>;
 
@@ -82,8 +91,32 @@ pub(super) fn set_client_role(run: &Run, role: LinkPathRole<Duration>) {
         .borrow_mut()
         .operate_named(|mut operations| {
             operations.change_role(&at, |steps| {
-                let (_, notify) = steps.next(|current| *current = role);
-                notify.next(|mut firing| firing.fire(()));
+                let ((active_changed, expiry_changed), notify) =
+                    steps.next(|list_pat![id, active, expiry]| {
+                        let mut active_changed = false;
+                        if let Some(until) = settling {
+                            if let Some(active) = active {
+                                active_changed = active.clear_if(&id);
+                            }
+                            (active_changed, expiry.set_settling(until).is_some())
+                        } else {
+                            if let Some(active) = active {
+                                active_changed = !active.is_active(&id);
+                                active.set(Some(id));
+                            }
+                            (active_changed, expiry.clear_settling().is_some())
+                        }
+                    });
+                let ((), notify) = notify.next(|mut firing| {
+                    if active_changed {
+                        firing.fire(());
+                    }
+                });
+                notify.next(|mut firing| {
+                    if expiry_changed {
+                        firing.fire(());
+                    }
+                });
             })
         })
         .unwrap()

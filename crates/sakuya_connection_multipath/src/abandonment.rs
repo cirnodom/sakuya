@@ -26,7 +26,7 @@ use sakuya_connection::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     error::ConnectionErrorsOf,
     kind::{self, ConnectionRequest, LogicalPathAdmissions, LogicalPathRequest, PathEntryKey},
-    role::{LinkPathRole, LinkPathRoleChanged},
+    role::{ActiveLinkPath, ActiveLinkPathChanged, LinkPathExpiryChanged},
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
@@ -36,8 +36,8 @@ use sakuya_connection::{
         confirmation::HandshakeConfirmation,
         connection_ids::{PathDestinationConnectionIdsOf, receive_driver::retirement_pto},
         driver_declarations::{
-            AskNoViablePathAfterAbandon, IdleTimeout, PacketNumbers, RecoveryPeerLimits,
-            RecoveryRtt, RecoveryThresholds, RttOf,
+            AskNoViablePathAfterAbandon, IdleTimeout, LinkPathExpiry, PacketNumbers,
+            PendingProbePings, RecoveryPeerLimits, RecoveryRtt, RecoveryThresholds, RttOf,
         },
         events::EventInitiator,
         migration::{
@@ -401,15 +401,18 @@ where
                 Mut<PathAbandonAnswerState<InstantOf<T>>>,
                 Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
             ]>,
-            EachChild<DatagramAcceptance, PathEntryKey<P>, EachChild<
-                PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
-                    List![
-                        Ref<PathEntryKey<P>>,
-                        Ref<LinkPathRole<InstantOf<T>>>,
-                        Under<LinkPathRole<InstantOf<T>>, Ref<RecoveryRtt<RttOf<T, P>>>>,
-                    ]
-                >
-            >>,
+            EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
+                Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+                EachChild<
+                    PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, PendingProbePings,
+                        List![
+                            Ref<PathEntryKey<P>>,
+                            OwnKey<LinkIdOf<T>>,
+                            Under<PendingProbePings, Ref<RecoveryRtt<RttOf<T, P>>>>,
+                        ]
+                    >
+                >,
+            ]>>,
             List![
                 Ref<RecoveryThresholds>,
                 Ref<RecoveryPeerLimits>,
@@ -430,11 +433,19 @@ where
             ],
             Cap<AskNoViablePathAfterAbandon<T, P>>,
             EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
-                Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
+                Under<
+                    PathEntryKey<P>,
+                    List![Mut<ConnectionMigrationOf<T>>, Mut<ActiveLinkPath<LinkIdOf<T>>>],
+                >,
                 EachChild<PathEntryKey<P>, PacketNumbers, SequentialNeeds<List![
-                    EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
-                        List![OwnKey<LinkIdOf<T>>, Mut<LinkPathRole<InstantOf<T>>>],
-                        Fire<LinkPathRoleChanged>,
+                    EachChild<PacketNumbers, PendingProbePings, SequentialNeeds<List![
+                        List![
+                            OwnKey<LinkIdOf<T>>,
+                            Mut<LinkPathExpiry<InstantOf<T>>>,
+                            Under<PendingProbePings, Ref<RecoveryRtt<RttOf<T, P>>>>,
+                        ],
+                        Fire<LinkPathExpiryChanged>,
+                        Fire<ActiveLinkPathChanged>,
                     ]>>,
                 ]>>,
             ]>>,
@@ -471,20 +482,31 @@ where
         // Use the active link on the path; without one, the default.
         let (estimates, next) = next.next(|mut paths| {
             let mut estimates = Vec::from_iter(written.iter().map(|&key| (key, None)));
-            paths.for_each_mut(|_, mut children| {
-                children.for_each_mut(|_, mut links| {
-                    links.for_each_mut(|_, list_pat![entry, role, rtts]| {
-                        if !matches!(role, LinkPathRole::Active) {
-                            return;
-                        }
-                        for (key, estimate) in &mut estimates {
-                            if entry.0 == *key {
-                                *estimate =
-                                    rtts.iter().next().map(|(_, rtt)| close_rtt_estimate(rtt));
+            paths.for_each_mut(|_, steps| {
+                let (active_link, next) = steps.next(|sides| {
+                    sides
+                        .iter()
+                        .next()
+                        .and_then(|(_, active)| active.link().cloned())
+                });
+                let Some(active_link) = active_link else {
+                    return;
+                };
+                next.next(|mut children| {
+                    children.for_each_mut(|_, mut links| {
+                        links.for_each_mut(|_, list_pat![entry, link, rtts]| {
+                            if link != active_link {
+                                return;
                             }
-                        }
+                            for (key, estimate) in &mut estimates {
+                                if entry.0 == *key {
+                                    *estimate =
+                                        rtts.iter().next().map(|(_, rtt)| close_rtt_estimate(rtt));
+                                }
+                            }
+                        });
                     });
-                })
+                });
             });
             estimates
         });

@@ -8,14 +8,17 @@ use core::marker::PhantomData;
 
 use nitori_driver::{
     component::{ArgsOf, Build, Component, Part as DriverPart, PartList},
-    need::{ComponentWaker, Defer, Members, Mut, Pos, Ref, SequentialNeeds, Under, View, WakerOf},
+    need::{
+        ComponentWaker, Defer, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under, View,
+        WakerOf,
+    },
     nitori_hetero::{List, list::List0, list_pat},
     react::{NodeEnding, NodeStarted, Point, Reaction},
 };
 use sakuya_connection::{
-    clock::InstantOf,
+    clock::{InstantOf, LinkIdOf},
     kind::{self, PathEntryKey},
-    role::LinkPathRole,
+    role::ActiveLinkPath,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
     v1::{
@@ -23,7 +26,7 @@ use sakuya_connection::{
         close_request::DatagramAcceptance,
         component_events::{HandshakeConfirmed, LocalConnectionIdsChanged},
         connection_ids::{LocalConnectionIdRegistrationOf, PathLocalConnectionIdsOf},
-        driver_declarations::PacketNumbers,
+        driver_declarations::{LinkPathExpiry, PacketNumbers},
         path_validation::{PathValidationOf, PathValidationOutcome, ValidationOutcomeReached},
     },
 };
@@ -453,7 +456,15 @@ where
 {
     type Needs = SequentialNeeds<
         List![
-            Under<PacketNumbers, List![Ref<LinkPathRole<InstantOf<T>>>, Ref<PathValidationOf<T>>]>,
+            Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+            Under<
+                PacketNumbers,
+                List![
+                    OwnKey<LinkIdOf<T>>,
+                    Ref<LinkPathExpiry<InstantOf<T>>>,
+                    Ref<PathValidationOf<T>>,
+                ],
+            >,
             List![Ref<PathEntryKey<P>>, Mut<PathHandleStates>],
         ],
     >;
@@ -461,15 +472,24 @@ where
     fn run<I: Pos>(steps: View<'_, Self::Needs, I>, outcome: PathValidationOutcome) {
         let next = match outcome {
             PathValidationOutcome::AddressValidated => return,
-            PathValidationOutcome::Validated => steps.skip(),
+            PathValidationOutcome::Validated => steps.skip().skip(),
             PathValidationOutcome::AddressFailed | PathValidationOutcome::MinimumUnsupported => {
+                let (active_link, steps) = steps.next(|sides| {
+                    sides
+                        .iter()
+                        .next()
+                        .and_then(|(_, active)| active.link().cloned())
+                });
                 let (wait, next) = steps.next(|links| {
                     links.iter().nth(1).is_some()
-                        && links.iter().any(|(_, list_pat![role, validation])| {
-                            matches!(role, LinkPathRole::Active)
-                                || (matches!(role, LinkPathRole::Candidate)
-                                    && validation.is_validating())
-                        })
+                        && links
+                            .iter()
+                            .any(|(_, list_pat![link, expiry, validation])| {
+                                active_link.as_ref() == Some(link)
+                                    || (!expiry.is_settling()
+                                        && !expiry.is_closing()
+                                        && validation.is_validating())
+                            })
                 });
                 if wait {
                     return;

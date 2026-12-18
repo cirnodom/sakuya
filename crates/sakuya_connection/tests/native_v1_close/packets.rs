@@ -8,7 +8,6 @@ use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_hetero::{List, list_pat};
 use sakuya_connection::{
     prelude::*,
-    role::LinkPathRole,
     share::SoleLogicalPath,
     v1::{
         amplification::AddressValidation::{NotValidated, Validated},
@@ -35,7 +34,9 @@ use sakuya_wire_v1::{
 
 use crate::{
     common::{self, AppClose, Outer, advance_to, events, ms},
-    fixtures::{Client, Parts, Server, ServerEntry, ServerPath, ServerRoot, link_path},
+    fixtures::{
+        Client, ObservedLinkPathRole, Parts, Server, ServerEntry, ServerPath, ServerRoot, link_path,
+    },
     handshake::{CLIENT_CID, CLIENT_DCID, SERVER_CID, cid, link, poll_now},
 };
 
@@ -173,7 +174,10 @@ fn assert_initial_close(datagram: &Bytes, number: u64) {
 fn a_server_connection_starts_with_live_initial_keys_and_an_active_link_path() {
     let server = Server::new(NotValidated, &[]);
     assert_eq!(initial_directions(&server), (true, true));
-    assert_eq!(server.role(&server.link), Some(LinkPathRole::Active));
+    assert_eq!(
+        server.role(&server.link),
+        Some(ObservedLinkPathRole::Active)
+    );
     assert!(server.has_recovery(&server.link));
     let entry = KeyAddress::<ServerRoot, ServerRoot>::child::<ServerEntry, _>(server.link.clone());
     let credit = server.connection.borrow_mut().operate(&entry, |view| {
@@ -322,7 +326,7 @@ fn a_server_closing_before_it_knows_the_client_s_connection_id_seals_once_it_doe
     assert!(server.poll().is_pending());
     assert!(matches!(
         server.role(&server.link),
-        Some(LinkPathRole::Closing(_))
+        Some(ObservedLinkPathRole::Closing(_))
     ));
     assert!(events::recorded(Role::Server).iter().any(|event| matches!(
         event, events::Recorded::Dropped { level: Some(EncryptionLevel::Initial), reason }
@@ -340,7 +344,7 @@ fn a_connection_close_from_the_peer_drains_the_link_paths() {
     assert!(server.poll().is_pending());
     assert!(matches!(
         server.role(&server.link),
-        Some(LinkPathRole::Draining(_))
+        Some(ObservedLinkPathRole::Draining(_))
     ));
     assert!(matches!(
         poll_now(server.handle.closed()),
@@ -407,7 +411,7 @@ fn a_draining_link_path_drops_the_send_its_link_holds() {
     assert!(server.poll().is_pending());
     assert!(matches!(
         server.role(&server.link),
-        Some(LinkPathRole::Draining(_))
+        Some(ObservedLinkPathRole::Draining(_))
     ));
     common::release_held_send();
     advance_to(ms(8));
@@ -794,10 +798,10 @@ fn every_closing_link_path_seals_its_own_close_packet_before_the_keys_lose_their
 
     let second = link();
     advance_to(ms(8));
-    server.add_link(&second, LinkPathRole::Settling(ms(1_000)));
+    server.add_settling_link(&second, ms(1_000));
     assert_eq!(
         server.role(&second),
-        Some(LinkPathRole::Settling(ms(1_000)))
+        Some(ObservedLinkPathRole::Settling(ms(1_000)))
     );
     advance_to(ms(9));
     server

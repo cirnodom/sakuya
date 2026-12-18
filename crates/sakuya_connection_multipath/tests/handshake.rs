@@ -129,6 +129,71 @@ macro_rules! confirmed {
     }};
 }
 
+macro_rules! link_role {
+    ($driver:expr, $choices:ty, $path:expr, $link:expr) => {{
+        use sakuya_connection::{
+            kind::{BeforeDraining, LinkPath, LogicalPath, Open, Recovery, SendSide},
+            role::{ActiveLinkPath, derive_link_path_role, driver::LinkPathExpiry},
+        };
+        let path_id = $path;
+        let link_id = $link;
+        let link_at = LogicalPath::<$choices, Parts>::below(
+            path_id,
+            KeyAddress::child::<LinkPath<$choices, Parts>, _>(link_id.clone()),
+        );
+        let is_settling = $driver
+            .operate(&link_at, |view| {
+                ViewField::<LinkPathExpiry<core::time::Duration>>::field(&view).is_settling()
+            })
+            .unwrap();
+        is_settling.map(|is_settling| {
+            let recovery_at = LogicalPath::<$choices, Parts>::below(
+                path_id,
+                KeyAddress::below::<LinkPath<$choices, Parts>, _, _>(
+                    link_id.clone(),
+                    KeyAddress::<LinkPath<$choices, Parts>, LinkPath<$choices, Parts>>::child::<
+                        Recovery<$choices, Parts>,
+                        _,
+                    >(()),
+                ),
+            );
+            let has_recovery = $driver.operate(&recovery_at, |_| ()).unwrap().is_some();
+            let active_link = $driver
+                .operate(&SendSide::<$choices, Parts>::at(path_id), |view| {
+                    ViewField::<ActiveLinkPath<TestLinkId>>::field(&view)
+                        .link()
+                        .cloned()
+                })
+                .unwrap();
+            let has_send_side = active_link.is_some();
+            let active_link = active_link.flatten();
+            let open_alive = $driver
+                .operate(&Open::<$choices, Parts>::at(), |_| ())
+                .unwrap()
+                .is_some();
+            let before_draining_alive = $driver
+                .operate(
+                    &KeyAddress::<Connection<$choices, Parts>, _>::child::<
+                        BeforeDraining<$choices, Parts>,
+                        _,
+                    >(()),
+                    |_| (),
+                )
+                .unwrap()
+                .is_some();
+            derive_link_path_role(
+                link_id,
+                active_link.as_ref(),
+                has_send_side,
+                has_recovery,
+                is_settling,
+                open_alive,
+                before_draining_alive,
+            )
+        })
+    }};
+}
+
 macro_rules! assert_paths {
     ($driver:ident, $choices:ty, $expected:expr, $role:expr) => {{
         type Root = Connection<$choices, Parts>;

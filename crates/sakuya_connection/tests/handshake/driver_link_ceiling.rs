@@ -7,7 +7,7 @@ use nitori_driver::{
 };
 use sakuya_connection::{
     kind::{Connection, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPathStart},
-    role::LinkPathRole,
+    role::LinkPathInitialRole,
     share::SoleLogicalPath,
     v1::events::{CloseTrigger, EventInitiator},
 };
@@ -70,7 +70,9 @@ fn server_with_links(
             for link in [first, second] {
                 let start = LinkPathStart {
                     link: TestLink(link.clone()),
-                    role: LinkPathRole::Candidate,
+                    role: LinkPathInitialRole::Candidate {
+                        activate_on_validation: false,
+                    },
                     peer_switched_local_id: false,
                     amplification_prepayment: 0,
                     validation: None,

@@ -12,7 +12,7 @@ pub use declared::{FillProbeDatagrams, ReturnEndingLinkPackets, ReturnTimedPacke
 use nitori_driver::{
     component::{ArgsOf, Build, Component, Part, PartList},
     id::Numbered,
-    need::{Pos, View},
+    need::{AtTarget, ExactlyOne, Pos, View},
     react::ReactionPoint,
 };
 use nitori_hetero::list::List0;
@@ -128,6 +128,10 @@ fn return_ending_records<I: Copy, S, Path, E>(
 
 impl Numbered for PendingProbePings {
     type Number = <number::PendingProbePings as Numbered>::Number;
+}
+
+impl AtTarget for PendingProbePings {
+    type Count = ExactlyOne;
 }
 
 impl Numbered for ProbePingsChanged {

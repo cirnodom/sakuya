@@ -37,13 +37,14 @@ use sakuya_connection::kind::LogicalPath;
 use sakuya_connection::kind::ReleaseLinkEntry;
 use sakuya_connection::v1::component_events::ProbePingsChanged;
 use sakuya_connection::{
-    clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    clock::{ConnectionChoices, LinkIdOf},
     connection_id::Rfc9000ConnectionIdFrames,
     kind::{
         self, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPathRequest, LinkPathStart,
         LogicalPathRequest, RecoveryBuildStart, RecoveryStart,
     },
     protocol::{Empty, Protocol, ProtocolStep},
+    role::LinkPathInitialRole,
     share::{LogicalPathSpec, PathKey, SoleLogicalPath},
     start::PartStart,
     v1::{
@@ -54,7 +55,7 @@ use sakuya_connection::{
 #[nitori_driver::reexport_declarations(Build, Component)]
 use sakuya_connection::{
     kind::{LogicalPathAdmissions, PathEntryKey},
-    role::LinkPathRole,
+    role::ActiveLinkPath,
     v1::{
         driver_declarations::{DatagramAcceptance, PendingProbePings},
         ecn::LinkPathEcnState,
@@ -157,7 +158,7 @@ type Recovery = kind::Recovery<Choices, Parts>;
 
 type Key = PathKey<Parts>;
 type Id = LinkIdOf<Choices>;
-type Start = LinkPathStart<TestLink, Duration>;
+type Start = LinkPathStart<TestLink>;
 
 /// The key of the logical path numbered `n`.
 fn key(n: u32) -> Key {
@@ -180,7 +181,7 @@ fn start(id: &Id, tag: u32) -> (Start, Rc<()>) {
     };
     let start = LinkPathStart {
         link,
-        role: LinkPathRole::Active,
+        role: LinkPathInitialRole::Active,
         peer_switched_local_id: false,
         amplification_prepayment: 0,
         validation: None,
@@ -430,10 +431,11 @@ part! {
             kind::Open<Choices, Parts>: [LogicalPathAdmissions<Parts>],
             LinkEntry<Choices, Parts>: [Logged<Entry>, EntryStartNote, LinkClone<<Choices as ConnectionChoices>::Link>],
             kind::PathEntry<Choices, Parts>: [PathEntryKey<Parts>],
+            kind::SendSide<Choices, Parts>: [ActiveLinkPath<LinkIdOf<Choices>>],
             LogicalPath<Choices, Parts>: [Logged<Path>],
             kind::Retention<Choices, Parts>: [RetentionStartNote],
             kind::LinkPath<Choices, Parts>: [
-                Logged<LinkPath>, PathStartNote, LinkPathRole<InstantOf<Choices>>, PendingProbePings,
+                Logged<LinkPath>, PathStartNote, PendingProbePings,
             ],
             Established: [Logged<Established>],
             Recovery: [
@@ -581,6 +583,12 @@ composition! {
     locators {
         [LinkClone<<Choices as ConnectionChoices>::Link>] on [LinkEntry<Choices, Parts>] => |_root, from|
             kind::link_entry_at::<Choices, Parts>(from);
+        [PathEntryKey<Parts>] on [kind::PathEntry<Choices, Parts>] => |_root, from| {
+            let entry = nitori_driver::driver::child_key_step::<
+                kind::Connection<Choices, Parts>, kind::PathEntry<Choices, Parts>, _
+            >(from).expect("the borrow origin must be at or below a path entry");
+            KeyAddress::child::<kind::PathEntry<Choices, Parts>, _>(*entry.key)
+        };
     }
     scoped {
         [SubmitRequests] on [kind::Connection<Choices, Parts>] needs [
@@ -600,7 +608,9 @@ composition! {
             Under<DatagramAcceptance, Mut<PathEntryKey<Parts>>>,
             List![
                 OwnKey<LinkIdOf<Choices>>,
-                Ref<LinkPathRole<InstantOf<Choices>>>,
+                Under<PathEntryKey<Parts>, Ref<ActiveLinkPath<LinkIdOf<Choices>>>>,
+            ],
+            List![
                 Under<DatagramAcceptance, Mut<Logged<Path>>>,
                 Under<DatagramAcceptance, Mut<LinkPathEcnState<Duration>>>,
                 Under<DatagramAcceptance, Ref<LinkClone<<Choices as ConnectionChoices>::Link>>>,

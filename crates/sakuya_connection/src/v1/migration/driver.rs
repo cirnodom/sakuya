@@ -5,7 +5,7 @@ use core::marker::PhantomData;
 use nitori_driver::{
     component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
-    need::{Clock, Members, Mut, OwnKey, Pos, Under, View},
+    need::{Clock, Members, Mut, OwnKey, Pos, Ref, Under, View},
     react::{NodeStarted, Reaction},
 };
 use nitori_hetero::list::List0;
@@ -14,8 +14,11 @@ use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     kind::{self, PathEntryKey},
     part::DriverPart,
+    role::ActiveLinkPath,
     share::LogicalPathKeys,
-    v1::{Choices, DriverConnectionArgs, Part, common_choices::CommonSide},
+    v1::{
+        Choices, DriverConnectionArgs, Part, common_choices::CommonSide, migration::SwitchRecovery,
+    },
 };
 use sakuya_wire_v1::role::Role;
 
@@ -28,13 +31,13 @@ mod opened {
     use super::*;
     use sakuya_link::Link;
 
-    use crate::{role::LinkPathRole, v1::MigrationPolicyOf};
+    use crate::{send_strategy::LinkPathRoleKind, v1::MigrationPolicyOf};
 
     /// The path columns used to check an authenticated packet's address.
     #[doc(hidden)]
     pub struct ArrivalPath<'a, T: Choices> {
         pub link: &'a LinkIdOf<T>,
-        pub role: &'a LinkPathRole<InstantOf<T>>,
+        pub role: LinkPathRoleKind,
         pub migration: &'a mut LinkPathMigrationOf<T>,
     }
 
@@ -95,7 +98,7 @@ mod opened {
         }
         let largest = paths
             .iter()
-            .find(|path| *path.role == LinkPathRole::Active)
+            .find(|path| path.role == LinkPathRoleKind::Active)
             .and_then(|path| path.migration.largest_received());
         check_old_address::<T>(migration, link, number, built, largest)
     }
@@ -131,6 +134,11 @@ where
         _: View<'_, List0, I>,
     ) -> Self {
         Self {
+            awaiting: start
+                .initial
+                .role
+                .activates_on_validation()
+                .then_some(SwitchRecovery::New),
             peer_address_may_change: start.initial.peer_address_may_change,
             ..Self::default()
         }
@@ -175,14 +183,21 @@ impl<T: Choices<Clock: 'static>, P: LogicalPathKeys + 'static>
     Reaction<NodeStarted<kind::LinkPath<T, P>>> for NoteLinkPathStarted<T, P>
 {
     type Needs = ::nitori_driver::nitori_hetero::List![
+        OwnKey<LinkIdOf<T>>,
         Mut<LinkPathMigrationOf<T>>,
         Clock<<T as ConnectionChoices>::Clock>,
-        // The migration state is on the send side, a sibling of the logical path.
-        Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
+        // The migration state and active link live on the send side.
+        Under<
+            PathEntryKey<P>,
+            ::nitori_driver::nitori_hetero::List![
+                Mut<ConnectionMigrationOf<T>>,
+                Ref<ActiveLinkPath<LinkIdOf<T>>>,
+            ],
+        >,
     ];
 
     fn run<I: Pos>(
-        ::nitori_driver::nitori_hetero::list_pat![migration, clock, mut sides]: View<
+        ::nitori_driver::nitori_hetero::list_pat![link, migration, clock, mut sides]: View<
             '_,
             Self::Needs,
             I,
@@ -193,8 +208,13 @@ impl<T: Choices<Clock: 'static>, P: LogicalPathKeys + 'static>
         let follows =
             <T::Side as CommonSide>::ROLE == Role::Client && migration.peer_address_may_change();
         // An abandoned path has no send side, and takes no link paths.
-        if let Some((_, path)) = sides.iter_mut().next() {
+        if let Some((_, ::nitori_driver::nitori_hetero::list_pat![path, active])) =
+            sides.iter_mut().next()
+        {
             path.link_path_started(follows);
+            if active.is_active(&link) {
+                path.note_active();
+            }
         }
     }
 }

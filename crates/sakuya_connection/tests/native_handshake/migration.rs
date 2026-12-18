@@ -2,6 +2,9 @@
 
 use sakuya_connection::{
     connection_id::DestinationConnectionIdStrategy,
+    kind::{BeforeDraining, Open, PathEntry, Recovery, SendSide},
+    role::{ActiveLinkPath, derive_link_path_role, driver::LinkPathExpiry},
+    send_strategy::LinkPathRoleKind,
     share::SoleLogicalPath,
     v1::{
         connection_ids::PathDestinationConnectionIdsOf, keys::OneRttProtection,
@@ -93,25 +96,90 @@ fn read_challenge(
         .unwrap()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ObservedLinkPathRole {
+    Active,
+    Candidate,
+    Settling(std::time::Duration),
+    Closing(std::time::Duration),
+    Draining(std::time::Duration),
+}
+
 fn path_state(
     driver: &mut ConnectionDriver<ServerDriver>,
     link: &TestLinkId,
-) -> (LinkPathRole<std::time::Duration>, bool) {
+) -> (ObservedLinkPathRole, bool) {
     let at = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
     );
-    driver
+    let (end_time, is_settling, awaits_validation) = driver
         .operate(&at, |view| {
-            let nitori_hetero::list_pat![role, migration] = view
+            let nitori_hetero::list_pat![expiry, migration] = view
                 .into_fields::<nitori_hetero::List![
-                    LinkPathRole<std::time::Duration>,
+                    LinkPathExpiry<std::time::Duration>,
                     v1::migration::rules::LinkPathMigrationOf<ServerChoices>
                 ]>();
-            (*role, migration.awaits_validation())
+            (
+                expiry.end_time(),
+                expiry.is_settling(),
+                migration.awaits_validation(),
+            )
         })
         .unwrap()
-        .expect("the link path exists")
+        .expect("the link path exists");
+    let recovery_at = Path::below(
+        SoleLogicalPath,
+        KeyAddress::below::<LinkNode, _, _>(
+            link.clone(),
+            KeyAddress::child::<Recovery<ServerChoices, Parts>, _>(()),
+        ),
+    );
+    let has_recovery = driver.operate(&recovery_at, |_| ()).unwrap().is_some();
+    let send_side =
+        KeyAddress::<ServerRoot, ServerRoot>::below::<PathEntry<ServerChoices, Parts>, _, _>(
+            SoleLogicalPath,
+            KeyAddress::child::<SendSide<ServerChoices, Parts>, _>(()),
+        );
+    let active_link = driver
+        .operate(&send_side, |view| {
+            ViewField::<ActiveLinkPath<TestLinkId>>::into_field(view)
+                .link()
+                .cloned()
+        })
+        .unwrap();
+    let has_send_side = active_link.is_some();
+    let active_link = active_link.flatten();
+    let open_alive = driver
+        .operate(&Open::<ServerChoices, Parts>::at(), |_| ())
+        .unwrap()
+        .is_some();
+    let before_draining =
+        KeyAddress::<ServerRoot, ServerRoot>::child::<BeforeDraining<ServerChoices, Parts>, _>(());
+    let before_draining_alive = driver.operate(&before_draining, |_| ()).unwrap().is_some();
+    let kind = derive_link_path_role(
+        link,
+        active_link.as_ref(),
+        has_send_side,
+        has_recovery,
+        is_settling,
+        open_alive,
+        before_draining_alive,
+    );
+    let role = match kind {
+        LinkPathRoleKind::Active => ObservedLinkPathRole::Active,
+        LinkPathRoleKind::Candidate => ObservedLinkPathRole::Candidate,
+        LinkPathRoleKind::Settling => {
+            ObservedLinkPathRole::Settling(end_time.expect("settling has a deadline"))
+        }
+        LinkPathRoleKind::Closing => {
+            ObservedLinkPathRole::Closing(end_time.expect("closing has a deadline"))
+        }
+        LinkPathRoleKind::Draining => {
+            ObservedLinkPathRole::Draining(end_time.expect("draining has a deadline"))
+        }
+    };
+    (role, awaits_validation)
 }
 
 fn with_migration_handshake<const N: usize>(
@@ -204,7 +272,7 @@ fn the_second_validation_sees_the_first_migrations_recovery_layer() {
             assert!(outer.poll(server).is_pending());
             assert_eq!(
                 path_state(server, candidate),
-                (LinkPathRole::Candidate, true)
+                (ObservedLinkPathRole::Candidate, true)
             );
         }
 
@@ -230,11 +298,11 @@ fn the_second_validation_sees_the_first_migrations_recovery_layer() {
             matches!(
                 (first, second),
                 (
-                    (LinkPathRole::Settling(_), false),
-                    (LinkPathRole::Active, false)
+                    (ObservedLinkPathRole::Settling(_), false),
+                    (ObservedLinkPathRole::Active, false)
                 ) | (
-                    (LinkPathRole::Active, false),
-                    (LinkPathRole::Settling(_), false)
+                    (ObservedLinkPathRole::Active, false),
+                    (ObservedLinkPathRole::Settling(_), false)
                 )
             ),
             "the first validated path has a recovery layer when the second switch settles it: {first:?}, {second:?}"
@@ -258,19 +326,20 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
             )
         };
         let fallback = |server: &mut ConnectionDriver<ServerDriver>| {
-            server
+            let role = path_state(server, original).0;
+            let timer = server
                 .operate(&link_at(original), |view| {
                     let expiry = ViewField::<
                         v1::driver_declarations::LinkPathExpiry<std::time::Duration>,
                     >::waker(&view);
-                    let role = *ViewField::<LinkPathRole<std::time::Duration>>::field(&view);
                     let timers = ViewField::<
                         nitori_driver_timer::TimerTable<TestClock, ConnectionPriority>,
                     >::field(&view.parent.parent);
-                    (role, timers.get(&expiry))
+                    timers.get(&expiry)
                 })
                 .unwrap()
-                .expect("the fallback still exists")
+                .expect("the fallback still exists");
+            (role, timer)
         };
 
         let mut ping = Vec::new();
@@ -278,7 +347,10 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
         ping.resize(MIN_DATAGRAM_SIZE, 0);
         routing.deliver(seal(server, 100, &ping), &candidate);
         assert!(outer.poll(server).is_pending());
-        assert_eq!(path_state(server, &candidate).0, LinkPathRole::Active);
+        assert_eq!(
+            path_state(server, &candidate).0,
+            ObservedLinkPathRole::Active
+        );
         let abandon = server
             .operate(&link_at(&candidate), |view| {
                 ViewField::<v1::path_validation::PathValidationOf<ServerChoices>>::field(&view)
@@ -289,7 +361,10 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
             .unwrap();
         let granularity = LossThresholds::recommended(ms(1)).unwrap().granularity();
         let hold = abandon + granularity;
-        assert_eq!(fallback(server), (LinkPathRole::Settling(hold), Some(hold)));
+        assert_eq!(
+            fallback(server),
+            (ObservedLinkPathRole::Settling(hold), Some(hold))
+        );
 
         let sent = common::take_sent();
         let markings = common::take_sent_markings();
@@ -336,7 +411,7 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
         let extended = late + granularity;
         assert_eq!(
             fallback(server),
-            (LinkPathRole::Settling(extended), Some(extended))
+            (ObservedLinkPathRole::Settling(extended), Some(extended))
         );
 
         // Only an Active planner can send CRYPTO. Leave fresh 1-RTT data for
@@ -356,7 +431,7 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
         common::take_sent_markings();
         routing.deliver(seal(server, 102, &[0; 32]), original);
         assert!(outer.poll(server).is_pending());
-        assert_eq!(fallback(server), (LinkPathRole::Active, None));
+        assert_eq!(fallback(server), (ObservedLinkPathRole::Active, None));
         assert!(
             common::take_sent_markings()
                 .iter()
@@ -417,10 +492,13 @@ fn a_validation_given_up_with_a_late_timer_still_finds_its_fallback() {
         advance_to(common::now() + ms(10));
         routing.deliver(seal(server, 1001, &ping), &candidate);
         assert!(outer.poll(server).is_pending());
-        assert_eq!(path_state(server, &candidate).0, LinkPathRole::Active);
+        assert_eq!(
+            path_state(server, &candidate).0,
+            ObservedLinkPathRole::Active
+        );
         assert!(matches!(
             path_state(server, original).0,
-            LinkPathRole::Settling(_)
+            ObservedLinkPathRole::Settling(_)
         ));
 
         let sent = common::take_sent();
@@ -457,7 +535,7 @@ fn a_validation_given_up_with_a_late_timer_still_finds_its_fallback() {
         assert!(outer.poll(server).is_pending());
         advance_to(abandon - ms(550));
         assert!(outer.poll(server).is_pending());
-        let LinkPathRole::Settling(expires) = path_state(server, original).0 else {
+        let ObservedLinkPathRole::Settling(expires) = path_state(server, original).0 else {
             panic!("the original link provides the settling fallback");
         };
 
@@ -470,7 +548,10 @@ fn a_validation_given_up_with_a_late_timer_still_finds_its_fallback() {
             retained.closed()
         );
         assert!(server.operate(&link_at, |_| ()).unwrap().is_none());
-        assert_eq!(path_state(server, original), (LinkPathRole::Active, false));
+        assert_eq!(
+            path_state(server, original),
+            (ObservedLinkPathRole::Active, false)
+        );
 
         let entry = KeyAddress::<ServerRoot, ServerRoot>::child::<LinkEntry<ServerChoices, Parts>, _>(
             original.clone(),

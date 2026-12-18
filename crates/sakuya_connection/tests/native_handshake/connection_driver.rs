@@ -299,10 +299,12 @@ fn a_failed_handshake_closes_sends_the_close_and_ends_after_the_closing_period()
                 );
             let (closing, sealed) = client
                 .operate(&link_path, |view| {
-                    let list_pat![role, close] =
-                        view.into_fields::<List![LinkPathRole<std::time::Duration>, ClosePacket]>();
+                    let list_pat![expiry, close] = view.into_fields::<List![
+                        sakuya_connection::role::driver::LinkPathExpiry<std::time::Duration>,
+                        ClosePacket,
+                    ]>();
                     (
-                        matches!(role, LinkPathRole::Closing(_)),
+                        expiry.is_closing(),
                         close.sealed().map(|sealed| sealed.datagram().clone()),
                     )
                 })
@@ -366,9 +368,14 @@ fn closing_and_draining_end_with_the_last_link_path() {
                         SoleLogicalPath,
                         KeyAddress::child::<LinkPath<ClientChoices, Parts>, _>(client_link.clone()),
                     ),
-                    |view| match *ViewField::<LinkPathRole<std::time::Duration>>::field(&view) {
-                        LinkPathRole::Closing(at) => at,
-                        role => panic!("the client's link path is closing, not {role:?}"),
+                    |view| {
+                        let expiry = ViewField::<
+                            sakuya_connection::role::driver::LinkPathExpiry<std::time::Duration>,
+                        >::field(&view);
+                        assert!(expiry.is_closing());
+                        expiry
+                            .end_time()
+                            .expect("the closing link path has a deadline")
                     },
                 )
                 .unwrap()
@@ -379,13 +386,31 @@ fn closing_and_draining_end_with_the_last_link_path() {
                         SoleLogicalPath,
                         KeyAddress::child::<LinkPath<ServerChoices, Parts>, _>(server_link.clone()),
                     ),
-                    |view| match *ViewField::<LinkPathRole<std::time::Duration>>::field(&view) {
-                        LinkPathRole::Draining(at) => at,
-                        role => panic!("the server's link path is draining, not {role:?}"),
+                    |view| {
+                        let expiry = ViewField::<
+                            sakuya_connection::role::driver::LinkPathExpiry<std::time::Duration>,
+                        >::field(&view);
+                        assert!(expiry.is_closing());
+                        expiry
+                            .end_time()
+                            .expect("the draining link path has a deadline")
                     },
                 )
                 .unwrap()
                 .expect("the draining server has its link path");
+            assert!(
+                server
+                    .operate(
+                        &KeyAddress::<ServerRoot, ServerRoot>::child::<
+                            sakuya_connection::kind::BeforeDraining<ServerChoices, Parts>,
+                            _,
+                        >(()),
+                        |_| (),
+                    )
+                    .unwrap()
+                    .is_none(),
+                "the server entered draining"
+            );
 
             let (mut client_ended, mut server_ended) = (None, None);
             while client_ended.is_none() || server_ended.is_none() {

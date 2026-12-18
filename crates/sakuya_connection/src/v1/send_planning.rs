@@ -546,6 +546,11 @@ impl<P, J> LinkPathPlanner<P, J> {
         }
     }
 
+    /// The role this planner was last told.
+    pub fn role(&self) -> LinkPathRoleKind {
+        self.role
+    }
+
     /// The planner.
     pub fn planner(&self) -> &P {
         &self.planner

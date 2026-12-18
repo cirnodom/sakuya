@@ -11,12 +11,13 @@
 use alloc::vec::Vec;
 use nitori_driver::{
     need::{ComponentWaker, KeyedView, OwnSplit},
-    nitori_hetero::{List, list_pat},
+    nitori_hetero::{List, list, list_pat},
 };
 
 use crate::{
     clock::{InstantOf, LinkIdOf},
-    role::LinkPathRole,
+    role::{ActiveLinkPath, derive_link_path_role, driver::LinkPathExpiry},
+    send_strategy::LinkPathRoleKind,
     share::{LogicalPathKeys, PathKey},
     v1::{
         Choices,
@@ -43,7 +44,7 @@ use crate::{
 /// One link path's columns in the fill phase's paths.
 pub(super) type FillLinkPath<'a, T, P> = List![
     &'a mut DriverLinkPathPlannerOf<T, P>,
-    &'a LinkPathRole<InstantOf<T>>,
+    &'a LinkPathExpiry<InstantOf<T>>,
     &'a mut PendingPathResponse,
     &'a mut PendingProbePings,
     &'a mut PendingPmtuProbe,
@@ -67,8 +68,14 @@ pub(super) type FillLogicalPath<'a, T, P> = List![
 pub(super) type FillLogicalPaths<'a, T, P> = KeyedView<'a, PathKey<P>, FillLogicalPath<'a, T, P>>;
 
 /// The send sides by path key.
-pub(super) type FillSendSides<'a, T, P> =
-    KeyedView<'a, PathKey<P>, &'a mut PathDestinationConnectionIdsOf<T>>;
+pub(super) type FillSendSides<'a, T, P> = KeyedView<
+    'a,
+    PathKey<P>,
+    List![
+        &'a mut PathDestinationConnectionIdsOf<T>,
+        &'a ActiveLinkPath<LinkIdOf<T>>,
+    ],
+>;
 
 /// The recovery of the link path being filled, and the others' as its peers.
 pub(super) type TakenRecoveries<'a, T, P> =
@@ -80,7 +87,8 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
 {
     pub(super) planner: &'s mut DriverLinkPathPlannerOf<T, P>,
-    pub(super) role: &'s LinkPathRole<InstantOf<T>>,
+    pub(super) role: LinkPathRoleKind,
+    pub(super) active_link: &'s ActiveLinkPath<LinkIdOf<T>>,
     pub(super) response: &'s mut PendingPathResponse,
     pub(super) probe_pings: &'s mut PendingProbePings,
     pub(super) pmtu_probe: &'s mut PendingPmtuProbe,
@@ -184,8 +192,8 @@ where
     P: LogicalPathKeys,
     SendTypes<T, P>: HostSendStrategyTypes,
 {
-    split_sides(sides.iter_mut(), path, None, None, move |ids, sides| {
-        let ids = ids?;
+    split_sides(sides.iter_mut(), path, None, None, move |side, sides| {
+        let list_pat![ids, active_link] = side?;
         let OwnSplit {
             mut own,
             mut others,
@@ -205,21 +213,31 @@ where
         ] = member;
         let list_pat![
             planner,
-            role,
+            expiry,
             response,
             probe_pings,
             pmtu_probe,
             validation,
             close,
             registrar,
-            _
+            recovery
         ] = links
             .get_mut(link)
             .expect("the filled link path is among its logical path's");
+        let role = derive_link_path_role(
+            link,
+            active_link.link(),
+            true,
+            recovery.is_some(),
+            expiry.is_settling(),
+            true,
+            true,
+        );
         Some(run(
             OwnPath {
                 planner,
                 role,
+                active_link,
                 response,
                 probe_pings,
                 pmtu_probe,
@@ -248,33 +266,29 @@ struct Linked<'n, K, V, Next: ?Sized> {
     next: Option<&'n mut Next>,
 }
 
-type LinkedSide<'n, 't, T, P> = Linked<
-    'n,
-    PathKey<P>,
+type SendSideItem<'t, T> = List![
     &'t mut PathDestinationConnectionIdsOf<T>,
-    dyn OtherSendSides<T, P> + 'n,
->;
+    &'t ActiveLinkPath<LinkIdOf<T>>,
+];
+
+type LinkedSide<'n, 't, T, P> =
+    Linked<'n, PathKey<P>, SendSideItem<'t, T>, dyn OtherSendSides<T, P> + 'n>;
 
 /// Links every send side but `own`'s, and runs `run` with `own`'s and the
 /// others.
 fn split_sides<'s, 'n, 't, T, P, I, F, R>(
     mut rest: I,
     own: &PathKey<P>,
-    found: Option<&'s mut PathDestinationConnectionIdsOf<T>>,
+    found: Option<SendSideItem<'s, T>>,
     linked: Option<&'n mut (dyn OtherSendSides<T, P> + 'n)>,
     run: F,
 ) -> R
 where
     T: Choices,
     P: LogicalPathKeys,
-    I: Iterator<
-        Item = (
-            &'s PathKey<P>,
-            &'s mut &'t mut PathDestinationConnectionIdsOf<T>,
-        ),
-    >,
+    I: Iterator<Item = (&'s PathKey<P>, &'s mut SendSideItem<'t, T>)>,
     F: for<'c> FnOnce(
-        Option<&'s mut PathDestinationConnectionIdsOf<T>>,
+        Option<SendSideItem<'s, T>>,
         Option<&'c mut (dyn OtherSendSides<T, P> + 'c)>,
     ) -> R,
     't: 's,
@@ -282,7 +296,10 @@ where
 {
     match rest.next() {
         None => run(found, linked),
-        Some((key, ids)) if key == own => split_sides(rest, own, Some(&mut **ids), linked, run),
+        Some((key, value)) if key == own => {
+            let list_pat![ids, active] = value;
+            split_sides(rest, own, Some(list![&mut **ids, *active]), linked, run)
+        }
         Some((key, value)) => {
             let mut node: LinkedSide<'_, 't, T, P> = Linked {
                 key,
@@ -300,7 +317,7 @@ impl<T: Choices, P: LogicalPathKeys> OtherSendSides<T, P> for LinkedSide<'_, '_,
         P: LogicalPathKeys,
     {
         if self.key == path {
-            return Some(&mut **self.value);
+            return Some(&mut *self.value.0);
         }
         self.next.as_deref_mut()?.find(path)
     }
@@ -318,9 +335,9 @@ impl<T: Choices, P: LogicalPathKeys> OtherSendSides<T, P> for LinkedSide<'_, '_,
             None => [None, None],
         };
         if self.key == first {
-            found[0] = Some(&mut **self.value);
+            found[0] = Some(&mut *self.value.0);
         } else if self.key == second {
-            found[1] = Some(&mut **self.value);
+            found[1] = Some(&mut *self.value.0);
         }
         found
     }
@@ -330,7 +347,7 @@ impl<T: Choices, P: LogicalPathKeys> OtherSendSides<T, P> for LinkedSide<'_, '_,
         P: LogicalPathKeys,
     {
         if self.key == path {
-            return Some(&**self.value);
+            return Some(&*self.value.0);
         }
         self.next.as_deref()?.get(path)
     }
@@ -343,7 +360,19 @@ impl<T: Choices, P: LogicalPathKeys> OtherSendSides<T, P> for LinkedSide<'_, '_,
         if let Some(next) = self.next.as_deref() {
             next.each(read);
         }
-        read(self.key, &**self.value);
+        read(self.key, &*self.value.0);
+    }
+
+    fn has_active(&self, path: &PathKey<P>) -> bool
+    where
+        P: LogicalPathKeys,
+    {
+        if self.key == path {
+            return self.value.1.link().is_some();
+        }
+        self.next
+            .as_deref()
+            .is_some_and(|next| next.has_active(path))
     }
 }
 
@@ -368,7 +397,7 @@ where
 }
 
 fn logical_reading<'a, T: Choices, P: LogicalPathKeys>(
-    list_pat![local_ids, journals, obligations, _, _, links]: &'a FillLogicalPath<'_, T, P>,
+    list_pat![local_ids, journals, obligations, _, _, _]: &'a FillLogicalPath<'_, T, P>,
 ) -> LogicalPathReading<'a, T>
 where
     SendTypes<T, P>: HostSendStrategyTypes,
@@ -377,9 +406,7 @@ where
         local_ids,
         journals,
         obligations,
-        active: links
-            .iter()
-            .any(|(_, list_pat![_, role, _, _, _, _, _, _, _])| **role == LinkPathRole::Active),
+        active: false,
     }
 }
 

@@ -38,7 +38,7 @@ use crate::{
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     kind::{ConnectionPriority, LogicalPath},
     protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, VersionOf, VersionRecognizerOf},
-    role::LinkPathRole,
+    send_strategy::LinkPathRoleKind,
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
@@ -297,7 +297,7 @@ where
         // Settling the link request let other paths run. The connection
         // may have closed, even though this packet opened while it was live.
         let outcome = match phases.link_role(&over) {
-            Some(LinkPathRole::Draining(_)) => Ok(PacketOutcome::Dropped(DropReason::Draining)),
+            Some(LinkPathRoleKind::Draining) => Ok(PacketOutcome::Dropped(DropReason::Draining)),
             // Closing removes candidates. An abandoned path on an open
             // connection can still receive without a link path.
             None if phases.close_written() => Ok(PacketOutcome::Dropped(DropReason::NoLinkPath)),
@@ -307,7 +307,7 @@ where
                     phases,
                     &opened,
                     &path,
-                    matches!(role, Some(LinkPathRole::Closing(_))),
+                    matches!(role, Some(LinkPathRoleKind::Closing)),
                     |_| true,
                 )
             }
@@ -319,7 +319,7 @@ where
         DatagramCut::Protected(packet) => {
             let arrival = arrival_of_packet::<T, VersionOf<P>>(&packet);
             let role = phases.link_role(&over);
-            let seen_open = role.is_some_and(|role| !matches!(role, LinkPathRole::Closing(_)));
+            let seen_open = role.is_some_and(|role| !matches!(role, LinkPathRoleKind::Closing));
             let outcome = receive_packet_in_role::<T, P, Ie, Ik, _>(phases, packet, role, |_| true);
             datagram.seen_open = seen_open;
             apply_packet::<T, P, Ie>(phases, outcome, &arrival, Some(datagram))

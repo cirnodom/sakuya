@@ -1,10 +1,7 @@
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
-use sakuya_connection::{
-    role::LinkPathRole,
-    v1::{
-        amplification::AddressValidation, application_handles::connection::ConnectionHandleStateOf,
-        close::LocalCloseCause, error::ConnectionError, migration::SwitchTiming,
-    },
+use sakuya_connection::v1::{
+    amplification::AddressValidation, application_handles::connection::ConnectionHandleStateOf,
+    close::LocalCloseCause, error::ConnectionError, migration::SwitchTiming,
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_recovery_v1::rtt::{INITIAL_RTT, RttEstimate};
@@ -22,7 +19,7 @@ use sakuya_wire_v1::{
 
 use super::{
     admission::credit,
-    connection::{Parts, Peer, Sent, ServerRoot},
+    connection::{ObservedLinkPathRole, Parts, Peer, Sent, ServerRoot},
 };
 use crate::{
     common::{self, TestAdmission, TestLinkId, advance_to, ms},
@@ -62,10 +59,10 @@ pub(super) fn moved_and_validated_short(answer_old: bool) -> (Peer, TestLinkId) 
     advance_to(common::now() + ms(10));
     let bytes = peer.receive(&new, &ping);
 
-    assert_eq!(peer.role(&new), Some(LinkPathRole::Active));
+    assert_eq!(peer.role(&new), Some(ObservedLinkPathRole::Active));
     assert!(matches!(
         peer.role(&original),
-        Some(LinkPathRole::Settling(_))
+        Some(ObservedLinkPathRole::Settling(_))
     ));
     let sent = peer.sent();
     let (size, data) = challenge(&sent, &new);
@@ -112,7 +109,7 @@ fn a_new_link_path_that_cannot_carry_1200_bytes_with_no_fallback_closes_with_no_
     advance_to(old_abandon);
     peer.pending();
     assert_eq!(peer.role(&original), None, "the unanswered fallback ended");
-    assert_eq!(peer.role(&new), Some(LinkPathRole::Active));
+    assert_eq!(peer.role(&new), Some(ObservedLinkPathRole::Active));
     peer.sent();
 
     advance_to(minimum_abandon);
@@ -129,7 +126,7 @@ fn a_new_link_path_that_cannot_carry_1200_bytes_with_no_fallback_closes_with_no_
         "the active link sent a NO_VIABLE_PATH close"
     );
 
-    let Some(LinkPathRole::Closing(close_at)) = peer.role(&new) else {
+    let Some(ObservedLinkPathRole::Closing(close_at)) = peer.role(&new) else {
         panic!("the active link did not enter closing");
     };
     assert!(close_at > minimum_abandon);
@@ -153,12 +150,12 @@ fn a_new_link_path_that_cannot_carry_1200_bytes_reverts_to_the_fallback() {
     let original = peer.original.clone();
     assert!(matches!(
         peer.role(&original),
-        Some(LinkPathRole::Settling(_))
+        Some(ObservedLinkPathRole::Settling(_))
     ));
 
     advance_to(peer.abandon_at(&new));
     peer.pending();
-    assert_eq!(peer.role(&original), Some(LinkPathRole::Active));
+    assert_eq!(peer.role(&original), Some(ObservedLinkPathRole::Active));
     assert_eq!(peer.role(&new), None);
     assert!(peer.sent().iter().all(|packet| {
         packet
@@ -173,10 +170,10 @@ fn unanswered_active_validation() -> (Peer, TestLinkId) {
     let original = peer.original.clone();
     let candidate = link();
     peer.receive(&candidate, &super::admission::ping());
-    assert_eq!(peer.role(&candidate), Some(LinkPathRole::Active));
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Active));
     assert!(matches!(
         peer.role(&original),
-        Some(LinkPathRole::Settling(_))
+        Some(ObservedLinkPathRole::Settling(_))
     ));
     let sent = peer.sent();
     let (short, _) = challenge(&sent, &candidate);
@@ -213,7 +210,7 @@ fn reverts_at(peer: &mut Peer, failed: &TestLinkId, at: std::time::Duration) {
         retained.closed()
     );
     assert_eq!(peer.role(failed), None);
-    assert_eq!(peer.role(&original), Some(LinkPathRole::Active));
+    assert_eq!(peer.role(&original), Some(ObservedLinkPathRole::Active));
     assert_eq!(
         credit(peer, &original),
         Some((AddressValidation::Validated, None))
@@ -240,7 +237,7 @@ fn a_validation_given_up_with_a_late_timer_still_finds_its_fallback() {
     peer.pending();
     advance_to(abandon - ms(550));
     peer.pending();
-    let Some(LinkPathRole::Settling(expires)) = peer.role(&original) else {
+    let Some(ObservedLinkPathRole::Settling(expires)) = peer.role(&original) else {
         panic!("the original link provides the settling fallback");
     };
     reverts_at(&mut peer, &failed, abandon.max(expires) + ms(200));

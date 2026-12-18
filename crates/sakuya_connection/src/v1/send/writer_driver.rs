@@ -7,7 +7,10 @@ use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
 use nitori_crypto::Random;
 use nitori_driver::{
     capability::{BranchOwner, Contribute, DispatchBranch, DispatchRun},
-    need::{Clock, EmptyPos, Members, Mut, Optional, Pos, Ref, TreePosition, Under, View, WakerOf},
+    need::{
+        Clock, EmptyPos, Members, Mut, Optional, OwnKey, Pos, Ref, TreePosition, Under, View,
+        WakerOf,
+    },
 };
 use nitori_driver_timer::TimerTable;
 use nitori_hetero::{
@@ -18,7 +21,7 @@ use nitori_hetero::{
 use sakuya_wire_v1::frame::PATH_DATA_LEN;
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf},
+    clock::{ConnectionChoices, InstantOf, LinkIdOf},
     connection_id::local::NewConnectionIdSummary,
     error::ConnectionErrorsOf,
     feedback::InjectSummary,
@@ -28,7 +31,8 @@ use crate::{
     },
     kind::ConnectionPriority,
     part::BasePartIndex,
-    role::LinkPathRole,
+    role::ActiveLinkPath,
+    send_strategy::LinkPathRoleKind,
     share::PathKey,
     v1::{
         Choices, CloseCauseOf, Part, SendParametersOf, Side, StreamSetFamilyOf,
@@ -200,7 +204,9 @@ where
     pub publisher: &'a mut SendStrategyPublisher<PublisherOf<T, P>>,
     pub ack: View<'a, WriteAckNeeds<T>, EmptyPos>,
     pub crypto: &'a mut CryptoSender<CryptoSendBufferOf<T>>,
-    pub role: &'a LinkPathRole<InstantOf<T>>,
+    pub role: LinkPathRoleKind,
+    pub link: LinkIdOf<T>,
+    pub active_link: &'a ActiveLinkPath<LinkIdOf<T>>,
     pub response: &'a mut PendingPathResponse,
     pub probe_pings: &'a mut PendingProbePings,
     pub pmtu_probe: &'a mut PendingPmtuProbe,
@@ -298,7 +304,7 @@ where
                 *clock,
             ],
             Some(list![&mut *self.crypto, self.protection]),
-            self.role,
+            list![self.link.clone(), self.active_link],
             self.response,
             self.probe_pings,
             self.pmtu_probe,
@@ -361,7 +367,7 @@ where
             Clock<<T as ConnectionChoices>::Clock>,
         ],
         Under<DatagramAcceptance, List![Mut<CryptoSender<CryptoSendBufferOf<T>>>, Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>]>,
-        Ref<LinkPathRole<InstantOf<T>>>,
+        List![OwnKey<LinkIdOf<T>>, Ref<ActiveLinkPath<LinkIdOf<T>>>],
         Mut<PendingPathResponse>,
         Mut<PendingProbePings>,
         Mut<PendingPmtuProbe>,
@@ -478,7 +484,7 @@ where
             mut publishers,
             ack,
             mut open,
-            role,
+            list_pat![over, active_link],
             response,
             probe_pings,
             pmtu_probe,
@@ -558,7 +564,7 @@ where
                     FrameWriteEvent::NewConnectionId,
                 ),
             Sum6::Next(Sum7::Next(Sum7::V3(data))) => packet.supply_reporting::<_, Slot<Response>>(
-                &mut PathResponseSource::new(response, *role == LinkPathRole::Active),
+                &mut PathResponseSource::new(response, active_link.is_active(&over)),
                 data,
                 FrameWriteEvent::PathResponse,
             ),

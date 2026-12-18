@@ -29,7 +29,7 @@ use crate::{
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, SummaryFeedback},
     kind::{ConnectionPriority, PathEntryKey},
     part::{BasePartIndex, BaseTransportParameterPosition},
-    role::LinkPathRole,
+    role::ActiveLinkPath,
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     v1::{
         Choices, CloseCauseOf, EventsOf, SendParametersOf, Side, StreamSetFamilyOf,
@@ -54,7 +54,7 @@ use crate::{
             },
             timeout_driver::RecoveryPeerLimits,
         },
-        send::SendTypes,
+        send::{PendingProbePings, SendTypes},
         send_planning::{
             ComponentPublishing, DriverLinkPathPlannerOf, HostSendStrategyTypes, PublisherOf,
             StrategyPublisherFor,
@@ -189,8 +189,8 @@ crate::v1::input::driver::__v1_branch_tree! {
             Cap<HandshakePhase>, Ref<RecoveryPeerLimits>,
             Under<DatagramAcceptance, Ref<PeerTransportParameters<TransportParameterSlots<P>>>>,
         ]];
-        recovery => [EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
-            EachChild<LinkPathRole<InstantOf<T>>, RecoveryRtt<RttOf<T, P>>,
+        recovery => [EachChild<PacketNumbers, PendingProbePings,
+            EachChild<PendingProbePings, RecoveryRtt<RttOf<T, P>>,
                 Cap<SettleAckRecovery<T, P>>,
             >,
         >];
@@ -203,8 +203,9 @@ crate::v1::input::driver::__v1_branch_tree! {
         streams => [Under<DatagramAcceptance, Mut<DriverStreamSetOf<T, P>>>];
         roles => [List![
             nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
+            Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
             Under<PacketNumbers, List![
-                OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>, Mut<LinkPathMigrationOf<T>>,
+                OwnKey<LinkIdOf<T>>, Mut<LinkPathMigrationOf<T>>,
             ]>,
         ]];
     }
@@ -409,10 +410,11 @@ where
         packets: &[DeliveredPacket<T, P>],
         at: InstantOf<T>,
     ) -> Option<LinkIdOf<T>> {
-        self.roles(|list_pat![path, mut links]| {
+        self.roles(|list_pat![path, sides, mut links]| {
+            let (_, active) = sides.iter().next()?;
             let mut first = None;
-            for (_, list_pat![key, role, migration]) in links.iter_mut() {
-                if **role != LinkPathRole::Active {
+            for (_, list_pat![key, migration]) in links.iter_mut() {
+                if !active.is_active(key) {
                     continue;
                 }
                 first.get_or_insert_with(|| key.clone());

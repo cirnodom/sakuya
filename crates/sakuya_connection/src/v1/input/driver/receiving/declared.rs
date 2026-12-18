@@ -52,11 +52,12 @@ use crate::{
     error::ConnectionErrorsOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, SummaryFeedback},
     kind::{self, ConnectionPriority},
-    role::LinkPathRole,
+    role::{ActiveLinkPath, derive_link_path_role, driver::LinkPathExpiry},
     share::{InitialLogicalPathKey, LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
         Choices, CloseCauseOf, EventsOf, MakerChoices, Part, Side,
+        advancing::cancel_driver::HandshakeCancellation,
         aead_usage::AeadUsage,
         amplification::AntiAmplification,
         close::CloseReasonRecord,
@@ -115,7 +116,9 @@ use crate::{
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf, timeout_driver::RecoveryPeerLimits,
         },
+        send::PendingProbePings,
         send_planning::core_driver::SendKeysChanged,
+        sending::LinkPathSendingLimits,
         spaces::{
             ack_driver::PathAckObligationsOf,
             driver::PacketNumbers,
@@ -209,8 +212,26 @@ crate::v1::input::driver::__v1_branch_tree! {
     ];
     branches {
         reset => [Ref<PathResetSignal>];
-        reset_roles => [Under<DatagramAcceptance, Ref<LinkPathRole<InstantOf<T>>>>];
-        roles => [EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, Ref<LinkPathRole<InstantOf<T>>>>];
+        reset_roles => [SequentialNeeds<List![
+            List![
+                Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+                Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
+            ],
+            EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
+                Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+                EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, PendingProbePings, OwnKey<LinkIdOf<T>>>>,
+            ]>>,
+        ]>];
+        roles => [List![
+            Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+            Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
+            Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+            Under<PacketNumbers, List![
+                OwnKey<LinkIdOf<T>>,
+                Ref<LinkPathExpiry<InstantOf<T>>>,
+                Under<PendingProbePings, Ref<RecoveryRtt<RttOf<T, P>>>>,
+            ]>,
+        ]];
         queue => [Mut<LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver, VersionOf<P>>>];
         poll_fields => [List![
             Mut<LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver, VersionOf<P>>>,
@@ -223,7 +244,8 @@ crate::v1::input::driver::__v1_branch_tree! {
             Mut<LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver, VersionOf<P>>>,
             Ref<PeerHandshakeConnectionId>,
             Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
-            Under<PacketNumbers, List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>]>,
+            Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+            Under<PacketNumbers, List![OwnKey<LinkIdOf<T>>, Ref<PendingProbePings>]>,
         ]];
         closing => [Cap<CloseFromAnyNode<T, P>>];
         read_reason => [Ref<CloseReasonRecord<CloseCauseOf<T, P>>>];
@@ -254,12 +276,15 @@ crate::v1::input::driver::__v1_branch_tree! {
             Mut<PeerHandshakeConnectionId>, Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>,
         ]];
         destinations_changed => [Defer<DestinationConnectionIdsChanged>];
-        address_arrival => [EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, Mut<LinkPathMigrationOf<T>>>];
+        address_arrival => [EachChild<PacketNumbers, PendingProbePings, Mut<LinkPathMigrationOf<T>>>];
         current_address => [Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>];
         old_address => [List![
-            Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
+            Under<PathEntryKey<P>, List![
+                Mut<ConnectionMigrationOf<T>>,
+                Ref<ActiveLinkPath<LinkIdOf<T>>>,
+            ]>,
             Under<PacketNumbers, List![
-                Ref<LinkPathRole<InstantOf<T>>>, Ref<LinkPathMigrationOf<T>>,
+                OwnKey<LinkIdOf<T>>, Ref<LinkPathMigrationOf<T>>,
             ]>,
         ]];
         receive_generation => [List![
@@ -287,22 +312,38 @@ crate::v1::input::driver::__v1_branch_tree! {
             ]>,
         >];
         initial_keys => [Mut<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>];
-        closing_datagram => [EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
-            SequentialNeeds<List![
-                List![Ref<LinkPathRole<InstantOf<T>>>, Mut<ClosePacket>],
-                Fire<ClosePacketChanged>,
-            ]>,
-        >];
+        closing_datagram => [SequentialNeeds<List![
+            List![
+                Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+                Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
+                Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+            ],
+            EachChild<PacketNumbers, PendingProbePings,
+                SequentialNeeds<List![
+                    Mut<ClosePacket>,
+                    Fire<ClosePacketChanged>,
+                ]>,
+            >,
+        ]>];
         migration => [Cap<V1ReceiveMigration<T, P, Tokens>>];
         admission => [List![
             nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-            Under<PathEntryKey<P>, List![Ref<PathDestinationConnectionIdsOf<T>>, Mut<ConnectionMigrationOf<T>>]>,
+            Under<PathEntryKey<P>, List![
+                Ref<PathDestinationConnectionIdsOf<T>>,
+                Mut<ConnectionMigrationOf<T>>,
+                Ref<ActiveLinkPath<LinkIdOf<T>>>,
+            ]>,
             Under<DatagramAcceptance, Ref<LocalTransportParameters<Part>>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
+            Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+            Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
             Under<PacketNumbers, List![
-                OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
-                Ref<LinkPathMigrationOf<T>>, Ref<LocalConnectionIdUsedByPeer>,
+                OwnKey<LinkIdOf<T>>,
+                Ref<LinkPathExpiry<InstantOf<T>>>,
+                Ref<LinkPathMigrationOf<T>>,
+                Ref<LocalConnectionIdUsedByPeer>,
+                Under<PendingProbePings, Ref<RecoveryRtt<RttOf<T, P>>>>,
             ]>,
             Under<DatagramAcceptance, List![OwnKey<LinkIdOf<T>>, Ref<LinkFacts>]>,
             Ref<LocalHandshakeConnectionId>,
@@ -325,11 +366,12 @@ crate::v1::input::driver::__v1_branch_tree! {
         announce_retry => [At<DatagramAcceptance, Fire<RetryReceived>>];
         send_keys_changed => [At<DatagramAcceptance, Fire<SendKeysChanged>>];
         validation_paths => [EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
-            EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
+            Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+            EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, PendingProbePings,
                 List![
-                    Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
+                    Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>, Ref<LinkPathExpiry<InstantOf<T>>>,
                     Ref<PathValidationOf<T>>,
-                    Under<LinkPathRole<InstantOf<T>>, List![
+                    Under<PendingProbePings, List![
                         Ref<RecoveryRtt<RttOf<T, P>>>, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
                     ]>,
                 ]
@@ -702,23 +744,36 @@ where
                 parameters,
                 root_requests,
                 path_requests,
+                open,
+                sending,
                 links,
                 entries,
                 local
             ]| {
                 // An abandoned path takes no new link paths (RFC 10069 §3.4).
-                let Some((_, list_pat![_, migration])) = sides.iter_mut().next() else {
+                let Some((_, list_pat![_, migration, active])) = sides.iter_mut().next() else {
                     return CandidateRequestOutcome::Abandoned;
                 };
                 let Some((_, parameters)) = parameters.iter().next() else {
                     return CandidateRequestOutcome::Refused;
                 };
+                let open_alive = !open.is_empty();
+                let before_draining_alive = !sending.is_empty();
+                let active_link = active.link().cloned();
                 let paths = links
                     .iter()
                     .map(
-                        |(_, list_pat![link, role, migration, used])| MigrationPath {
+                        |(_, list_pat![link, expiry, migration, used, recovery])| MigrationPath {
                             link,
-                            role,
+                            role: derive_link_path_role(
+                                link,
+                                active_link.as_ref(),
+                                true,
+                                !recovery.is_empty(),
+                                expiry.is_settling(),
+                                open_alive,
+                                before_draining_alive,
+                            ),
                             migration,
                             used,
                             entry: entries.iter().find_map(|(_, list_pat![key, entry])| {
@@ -769,13 +824,20 @@ where
     }
 
     fn note_closing_datagram(&mut self, over: &LinkIdOf<T>) {
-        self.closing_datagram(|mut paths| {
-            paths.with_key(receive_link_key(over), |steps| {
-                let (changed, steps) =
-                    steps.next(|list_pat![role, packet]| count_closing_arrival(role, packet));
-                if changed {
-                    steps.next(|mut firing| firing.fire(()));
-                }
+        self.closing_datagram(|steps| {
+            let (closing, steps) = steps.next(|list_pat![open, sending, sides]| {
+                !sending.is_empty() && open.is_empty() && !sides.is_empty()
+            });
+            if !closing {
+                return;
+            }
+            steps.next(|mut paths| {
+                paths.with_key(receive_link_key(over), |steps| {
+                    let (changed, steps) = steps.next(|packet| count_closing_arrival(true, packet));
+                    if changed {
+                        steps.next(|mut firing| firing.fire(()));
+                    }
+                });
             });
         });
     }

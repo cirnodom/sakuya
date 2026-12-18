@@ -21,11 +21,16 @@ use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     kind,
     protocol::{InitialKeysOf, ProtocolList, VersionOf},
-    role::{LinkPathRole, LinkPathRoleChanged},
+    role::{
+        ActiveLinkPath, ActiveLinkPathChanged, LinkPathExpiryChanged, derive_link_path_role,
+        driver::LinkPathExpiry,
+    },
+    send_strategy::LinkPathRoleKind,
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
         Choices,
+        advancing::cancel_driver::HandshakeCancellation,
         close_request::DatagramAcceptance,
         component_events::{
             LocalConnectionIdsChanged, NewTokenPendingChanged, PathChallengePendingChanged,
@@ -49,6 +54,8 @@ use crate::{
         },
         pto::driver::RecoveryThresholds,
         recovery::{RttOf, driver::RecoveryRtt, timeout_driver::RecoveryPeerLimits},
+        send::PendingProbePings,
+        sending::LinkPathSendingLimits,
         spaces::driver::PacketNumbers,
         state_choices::{StateMakerChoices, StateSide},
     },
@@ -89,42 +96,52 @@ crate::v1::input::driver::__v1_branch_tree! {
     ];
     branches {
         arrival_fields => [List![
-            Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
+            Under<PathEntryKey<P>, List![Ref<PathDestinationConnectionIdsOf<T>>, Ref<ActiveLinkPath<LinkIdOf<T>>>]>,
             Under<PacketNumbers, List![
-                OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>, Ref<LocalConnectionIdUsedByPeer>,
+                OwnKey<LinkIdOf<T>>, Ref<LinkPathExpiry<InstantOf<T>>>, Ref<LocalConnectionIdUsedByPeer>,
+                Under<PendingProbePings, Ref<RecoveryRtt<RttOf<T, P>>>>,
             ]>,
             Ref<LocalHandshakeConnectionId>,
+            Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+            Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
         ]];
         paths => [List![
             Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
+            Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+            Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+            Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
             Under<PacketNumbers, List![
-                OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
+                OwnKey<LinkIdOf<T>>, Ref<LinkPathExpiry<InstantOf<T>>>,
                 Ref<LinkPathMigrationOf<T>>, Ref<LocalConnectionIdUsedByPeer>,
             ]>,
             Under<DatagramAcceptance, List![OwnKey<LinkIdOf<T>>, Ref<LinkFacts>]>,
             Under<PacketNumbers, List![
-                Ref<RecoveryRtt<RttOf<T, P>>>, At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
+                Ref<RecoveryRtt<RttOf<T, P>>>, At<PendingProbePings, OwnKey<LinkIdOf<T>>>,
             ]>,
         ]];
         state => [List![
             Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
             Clock<<T as ConnectionChoices>::Clock>,
         ]];
-        links => [Under<PacketNumbers, List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>]>];
+        active_link => [Under<PathEntryKey<P>, Mut<ActiveLinkPath<LinkIdOf<T>>>>];
+        links => [Under<PacketNumbers, List![OwnKey<LinkIdOf<T>>, Ref<PendingProbePings>]>];
         member => [List![
             Under<PacketNumbers, List![
-                OwnKey<LinkIdOf<T>>, Mut<LinkPathRole<InstantOf<T>>>,
+                OwnKey<LinkIdOf<T>>, Mut<LinkPathExpiry<InstantOf<T>>>,
                 Mut<LinkPathMigrationOf<T>>, Mut<LocalConnectionIdUsedByPeer>, Mut<PathValidationOf<T>>,
             ]>,
             Clock<<T as ConnectionChoices>::Clock>,
         ]];
-        role_notices => [EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
-            SequentialNeeds<List![OwnKey<LinkIdOf<T>>, Fire<LinkPathRoleChanged>]>,
+        role_notices => [EachChild<PacketNumbers, PendingProbePings,
+            SequentialNeeds<List![OwnKey<LinkIdOf<T>>, Fire<ActiveLinkPathChanged>]>,
         >];
-        challenge_notices => [EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
+        expiry_notices => [EachChild<PacketNumbers, PendingProbePings,
+            SequentialNeeds<List![OwnKey<LinkIdOf<T>>, Fire<LinkPathExpiryChanged>]>,
+        >];
+        challenge_notices => [EachChild<PacketNumbers, PendingProbePings,
             SequentialNeeds<List![OwnKey<LinkIdOf<T>>, Fire<PathChallengePendingChanged>]>,
         >];
-        failure_notices => [EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
+        failure_notices => [EachChild<PacketNumbers, PendingProbePings,
             SequentialNeeds<List![OwnKey<LinkIdOf<T>>, Fire<AdditionalPathValidationFailed>]>,
         >];
         used_id => [List![
@@ -156,49 +173,78 @@ where
         over: &LinkIdOf<T>,
         read: impl FnOnce(
             &LocalHandshakeConnectionId,
-            &LinkPathRole<InstantOf<T>>,
+            LinkPathRoleKind,
             &LocalConnectionIdUsedByPeer,
         ) -> R,
     ) -> Option<R> {
-        self.arrival_fields(|list_pat![sides, paths, local]| {
+        self.arrival_fields(|list_pat![sides, paths, local, open, sending]| {
             // An abandoned path no longer migrates: without its send side,
             // the packet is processed as if over an unknown link.
-            sides.iter().next()?;
-            let (_, list_pat![_, role, used]) =
+            let (_, list_pat![_, active]) = sides.iter().next()?;
+            let (_, list_pat![_, expiry, used, recovery]) =
                 paths.iter().find(|(_, fields)| &fields.0 == over)?;
+            let open_alive = !open.is_empty();
+            let before_draining_alive = !sending.is_empty();
+            let role = derive_link_path_role(
+                over,
+                active.link(),
+                true,
+                !recovery.is_empty(),
+                expiry.is_settling(),
+                open_alive,
+                before_draining_alive,
+            );
             Some(read(local, role, used))
         })
     }
 
     fn with_recovery_paths<R>(&mut self, read: impl FnOnce(RecoveryPaths<'_, T, P>) -> R) -> R {
-        self.paths(|list_pat![peer, thresholds, links, entries, recoveries]| {
-            let paths = links
-                .iter()
-                .map(|(_, list_pat![link, role, migration, used])| {
-                    let rtt = recoveries
-                        .iter()
-                        .find_map(|(_, list_pat![rtt, key])| (link == key).then_some(*rtt));
-                    let entry = entries
-                        .iter()
-                        .find_map(|(_, list_pat![key, facts])| (link == key).then_some(*facts));
-                    RecoveryPath {
-                        path: MigrationPath {
+        self.paths(
+            |list_pat![
+                peer, thresholds, sides, open, sending, links, entries, recoveries
+            ]| {
+                let side = sides.iter().next();
+                let has_send_side = side.is_some();
+                let active_link = side.and_then(|(_, active)| active.link());
+                let open_alive = !open.is_empty();
+                let before_draining_alive = !sending.is_empty();
+                let paths = links
+                    .iter()
+                    .map(|(_, list_pat![link, expiry, migration, used])| {
+                        let rtt = recoveries
+                            .iter()
+                            .find_map(|(_, list_pat![rtt, key])| (link == key).then_some(*rtt));
+                        let entry = entries
+                            .iter()
+                            .find_map(|(_, list_pat![key, facts])| (link == key).then_some(*facts));
+                        let role = derive_link_path_role(
                             link,
-                            role,
-                            migration,
-                            used,
-                            entry,
-                        },
-                        rtt,
-                    }
+                            active_link,
+                            has_send_side,
+                            rtt.is_some(),
+                            expiry.is_settling(),
+                            open_alive,
+                            before_draining_alive,
+                        );
+                        RecoveryPath {
+                            path: MigrationPath {
+                                link,
+                                role,
+                                migration,
+                                used,
+                                entry,
+                            },
+                            rtt,
+                        }
+                    })
+                    .collect();
+                read(RecoveryPaths {
+                    paths,
+                    peer,
+                    thresholds,
                 })
-                .collect();
-            read(RecoveryPaths {
-                paths,
-                peer,
-                thresholds,
-            })
-        })
+            },
+        )
     }
 
     fn with_migration<R>(
@@ -209,6 +255,14 @@ where
             let (_, migration) = sides.iter_mut().next()?;
             Some(run(migration, clock))
         })
+    }
+
+    fn set_active_link(&mut self, link: Option<LinkIdOf<T>>) {
+        self.active_link(|mut sides| {
+            if let Some((_, active)) = sides.iter_mut().next() {
+                active.set(link);
+            }
+        });
     }
 
     fn link_keys(&mut self) -> Vec<LinkIdOf<T>> {
@@ -226,10 +280,10 @@ where
         run: impl FnOnce(MigrationMember<'_, T>) -> R,
     ) -> Option<R> {
         self.member(|list_pat![mut links, clock]| {
-            let (_, list_pat![_, role, migration, used, validation]) =
+            let (_, list_pat![_, expiry, migration, used, validation]) =
                 links.iter_mut().find(|(_, fields)| &fields.0 == over)?;
             Some(run(MigrationMember {
-                role,
+                expiry,
                 migration,
                 used,
                 validation,
@@ -252,6 +306,17 @@ where
                 found,
                 "the link path whose role changed must remain live through its reaction"
             );
+        });
+    }
+
+    fn expiry_changed(&mut self, over: &LinkIdOf<T>) {
+        self.expiry_notices(|mut links| {
+            links.for_each_mut(|_, steps| {
+                let (key, steps) = steps.next(|key| key);
+                if &key == over {
+                    steps.next(|mut firing| firing.fire(()));
+                }
+            });
         });
     }
 
@@ -326,7 +391,7 @@ where
         visit: impl FnOnce(&LinkIdOf<T>, MigrationMember<'_, T>) -> R,
     ) -> Option<R> {
         self.member(|list_pat![mut links, clock]| {
-            for (index, (_, list_pat![key, role, migration, used, validation])) in
+            for (index, (_, list_pat![key, expiry, migration, used, validation])) in
                 links.iter_mut().enumerate().skip(*cursor)
             {
                 if validation.has_conclusion() {
@@ -334,7 +399,7 @@ where
                     return Some(visit(
                         key,
                         MigrationMember {
-                            role,
+                            expiry,
                             migration,
                             used,
                             validation,

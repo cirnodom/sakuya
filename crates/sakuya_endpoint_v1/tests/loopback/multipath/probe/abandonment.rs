@@ -106,7 +106,7 @@ impl Probe {
         within("the server builds the candidate", async {
             while !links(server, EXTRA)
                 .iter()
-                .any(|seen| seen.peer == peer && seen.role == LinkPathRole::Candidate)
+                .any(|seen| seen.peer == peer && seen.role == LinkPathRoleKind::Candidate)
             {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
@@ -135,7 +135,7 @@ impl Probe {
             let seen = links(server, EXTRA);
             if seen
                 .iter()
-                .all(|link| link.role != LinkPathRole::Active && link.peer != candidate)
+                .all(|link| link.role != LinkPathRoleKind::Active && link.peer != candidate)
             {
                 break seen;
             }
@@ -144,12 +144,12 @@ impl Probe {
         };
         assert!(
             seen.iter()
-                .any(|link| link.peer == active && matches!(link.role, LinkPathRole::Settling(_))),
+                .any(|link| link.peer == active && link.role == LinkPathRoleKind::Settling),
             "{seen:?}"
         );
         assert!(
             seen.iter()
-                .all(|link| matches!(link.role, LinkPathRole::Settling(_))),
+                .all(|link| link.role == LinkPathRoleKind::Settling),
             "{seen:?}"
         );
     }

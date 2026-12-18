@@ -8,7 +8,7 @@ use sakuya_wire_v1::role::Role;
 use crate::{
     clock::InstantOf,
     error::ConnectionErrorsOf,
-    role::LinkPathRole,
+    role::driver::LinkPathExpiry,
     v1::{
         Choices, CloseCauseOf,
         close_request::DatagramAcceptance,
@@ -135,31 +135,39 @@ pub enum ClosingLinkAction {
     End,
     /// Keep the path while it closes or drains.
     Keep {
-        /// Whether the path's role actually changed.
+        /// Whether the link path's expiry deadline changed.
         changed: bool,
-        /// Whether recovery existed before the role changed.
+        /// Whether recovery existed before closing.
         end_recovery: bool,
     },
 }
 
-/// Apply the closing or draining role to one link path.
+/// Apply the closing or draining deadline to one link path without writing
+/// any role component.
 #[doc(hidden)]
-pub fn apply_link_role<I: Copy>(
-    role: &mut LinkPathRole<I>,
+pub fn apply_link_close<I: Copy>(
+    expiry: &mut LinkPathExpiry<I>,
+    is_active: bool,
+    has_recovery: bool,
     mode: CloseMode,
-    end: I,
+    end: Option<I>,
 ) -> ClosingLinkAction {
-    if matches!(mode, CloseMode::Close) && matches!(role, LinkPathRole::Candidate) {
+    if !expiry.is_closing() && (matches!(mode, CloseMode::Close) && !has_recovery && !is_active) {
         return ClosingLinkAction::End;
     }
-    let end_recovery = role.has_recovery();
-    let changed = match mode {
-        CloseMode::Close => role.close(end),
-        CloseMode::Drain => role.drain(end),
+    let changed = if !expiry.is_closing() {
+        let Some(at) = end else {
+            return ClosingLinkAction::End;
+        };
+        expiry.enter_close(at).is_some()
+    } else if let Some(at) = end {
+        expiry.enter_close(at).is_some()
+    } else {
+        false
     };
     ClosingLinkAction::Keep {
-        changed: changed.is_some(),
-        end_recovery,
+        changed,
+        end_recovery: has_recovery,
     }
 }
 

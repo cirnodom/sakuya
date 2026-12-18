@@ -1,146 +1,215 @@
-//! What a link path does: the role of a link path.
+//! What a link path does: initial role, active-link tracking, role derivation,
+//! and role/expiry change events.
 
+#[cfg(feature = "test-util")]
+pub mod driver;
+#[cfg(not(feature = "test-util"))]
 pub(crate) mod driver;
 
 use nitori_driver::{
-    component::{ArgsOf, Component, Part, PartList},
+    component::{ArgsOf, Build, Component, Part, PartList},
+    driver::ExternalAuthority,
     id::Numbered,
-    need::{AtTarget, ExactlyOne, Pos, View},
+    need::{Pos, View},
+    react::ReactionPoint,
 };
+use nitori_hetero::list::List0;
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf},
-    component_event::{ComponentEvent, Happened},
-    kind::{self, LinkPathBuildStartOf},
-    layer::LinkPath,
-    send_strategy::LinkPathRoleKind,
-    share::LogicalPathKeys,
+    clock::ConnectionChoices, component_event::ComponentEvent, kind, layer::LinkPath,
+    send_strategy::LinkPathRoleKind, share::LogicalPathKeys, start::PartStarts,
 };
 
-/// The link path's role changed: it entered `Closing` or `Draining`,
-/// including when the peer's close or a stateless reset puts every link
-/// path into `Draining`.
-#[derive(Debug)]
-pub struct LinkPathRoleChanged;
-impl ComponentEvent for LinkPathRoleChanged {
-    type Layer = LinkPath;
+/// The initial role requested for a newly added link path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkPathInitialRole {
+    /// Start as the logical path's active link path.
+    Active,
+    /// Start as a candidate link path.
+    Candidate {
+        /// Whether validating this candidate automatically switches the
+        /// logical path's active link path to it.
+        activate_on_validation: bool,
+    },
 }
 
-/// What a link path does, and when it ends.
-///
-/// The role holds only its mark and its end time; the recovery state of the
-/// link path is the recovery layer below it, which exists while the role is
-/// `Active` or `Settling`. `I` is the instant of the connection's clock.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LinkPathRole<I> {
-    /// Being validated: only probing is sent, and no recovery layer exists.
-    Candidate,
-    /// The link path that application data is sent over (RFC 9000's active
-    /// path).
-    Active,
-    /// A link path that is no longer active: only PATH_RESPONSE is sent,
-    /// late acknowledgements are still settled, and at the instant the link
-    /// path ends with what is unsettled handed back.
-    Settling(I),
-    /// The connection is closing: when packets arrive, the close packet is
-    /// sent back; the link path ends at the instant.
-    Closing(I),
-    /// The connection is draining: nothing is sent; the link path ends at
-    /// the instant.
-    Draining(I),
+impl LinkPathInitialRole {
+    /// Whether this link path starts as the active link path.
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Active)
+    }
+
+    /// Whether validating this candidate automatically activates it.
+    pub fn activates_on_validation(self) -> bool {
+        matches!(
+            self,
+            Self::Candidate {
+                activate_on_validation: true,
+            }
+        )
+    }
+
+    /// The initial role as the send strategy sees it.
+    pub fn initial_kind(self) -> LinkPathRoleKind {
+        match self {
+            Self::Active => LinkPathRoleKind::Active,
+            Self::Candidate { .. } => LinkPathRoleKind::Candidate,
+        }
+    }
+}
+
+/// The unique active link path of a logical path's send side, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveLinkPath<Id>(Option<Id>);
+
+impl<Id> Default for ActiveLinkPath<Id> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<Id> ActiveLinkPath<Id> {
+    /// The active link path's link identifier, if there is one.
+    pub fn link(&self) -> Option<&Id> {
+        self.0.as_ref()
+    }
+
+    /// Whether `id` is the current active link path.
+    pub fn is_active(&self, id: &Id) -> bool
+    where
+        Id: PartialEq,
+    {
+        self.0.as_ref() == Some(id)
+    }
+
+    test_util_pub! {
+        /// Set the active link path.
+        pub fn set(&mut self, link: Option<Id>) {
+            self.0 = link;
+        }
+    }
+
+    test_util_pub! {
+        /// Clear the active link path if it currently names `id`.
+        pub fn clear_if(&mut self, id: &Id) -> bool
+        where
+            Id: PartialEq,
+        {
+            if self.0.as_ref() == Some(id) {
+                self.0 = None;
+                true
+            } else {
+                false
+            }
+        }
+    }
 }
 
 mod number {
-    use super::Numbered;
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct ActiveLinkPath;
 
-    #[derive(Numbered)]
-    pub struct LinkPathRole;
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct ActiveLinkPathChanged;
+
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct LinkPathExpiryChanged;
 }
 
-impl<I> Numbered for LinkPathRole<I> {
-    // All link paths of a composition use its one clock's instant type.
-    type Number = <number::LinkPathRole as Numbered>::Number;
+impl<Id> Numbered for ActiveLinkPath<Id> {
+    type Number = <number::ActiveLinkPath as Numbered>::Number;
 }
 
-impl<I> AtTarget for LinkPathRole<I> {
-    type Count = ExactlyOne;
+impl<Id> ExternalAuthority for ActiveLinkPath<Id> {
+    type Authority = crate::SakuyaAuth;
 }
 
 #[nitori_driver::export_needs(export)]
-impl<O, L, T, P> nitori_driver::component::Build<O, L, kind::LinkPath<T, P>>
-    for LinkPathRole<InstantOf<T>>
+impl<O, L, T, P> Build<O, L, kind::SendSide<T, P>> for ActiveLinkPath<crate::clock::LinkIdOf<T>>
 where
     O: Part<L>,
     L: PartList<L>,
     T: ConnectionChoices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
 {
     fn build<I: Pos>(
-        start: &mut LinkPathBuildStartOf<T, P>,
+        _: &mut crate::start::InitialSendSideStartOf<T, P>,
         _: &O::Args,
         _: &ArgsOf<L>,
-        _: View<'_, Self::BuildNeeds, I>,
+        _: View<'_, List0, I>,
     ) -> Self {
-        start.initial.role
+        Self(None)
     }
 }
 
 #[nitori_driver::export_needs(export)]
-impl<O, L, T, P> Component<O, L, kind::LinkPath<T, P>> for LinkPathRole<InstantOf<T>>
+impl<O, L, T, P> Component<O, L, kind::SendSide<T, P>> for ActiveLinkPath<crate::clock::LinkIdOf<T>>
 where
     O: Part<L>,
     L: PartList<L>,
     T: ConnectionChoices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
 {
 }
 
-impl<I: Copy> LinkPathRole<I> {
-    /// The instant the link path ends, if it has one.
-    pub fn end_time(&self) -> Option<I> {
-        match self {
-            Self::Candidate | Self::Active => None,
-            Self::Settling(at) | Self::Closing(at) | Self::Draining(at) => Some(*at),
+/// The active link path of a logical path changed while the connection was
+/// open (via switching or path abandonment).
+#[derive(Debug)]
+pub struct ActiveLinkPathChanged;
+
+impl ComponentEvent for ActiveLinkPathChanged {
+    type Layer = LinkPath;
+}
+
+impl Numbered for ActiveLinkPathChanged {
+    type Number = <number::ActiveLinkPathChanged as Numbered>::Number;
+}
+
+impl ReactionPoint for ActiveLinkPathChanged {
+    type Payload<'a> = ();
+}
+
+/// A link path's expiry deadline changed (entered settling, extended fallback
+/// settling, cleared settling, or entered closing/draining).
+#[derive(Debug)]
+pub struct LinkPathExpiryChanged;
+
+impl ComponentEvent for LinkPathExpiryChanged {
+    type Layer = LinkPath;
+}
+
+impl Numbered for LinkPathExpiryChanged {
+    type Number = <number::LinkPathExpiryChanged as Numbered>::Number;
+}
+
+impl ReactionPoint for LinkPathExpiryChanged {
+    type Payload<'a> = ();
+}
+
+/// Derive a link path's role purely from structural node presence, the active
+/// link path record, and whether the link path has a settling/closing deadline.
+pub fn derive_link_path_role<Id: PartialEq>(
+    link: &Id,
+    active_link: Option<&Id>,
+    has_send_side: bool,
+    has_recovery: bool,
+    has_expiry: bool,
+    open_alive: bool,
+    before_draining_alive: bool,
+) -> LinkPathRoleKind {
+    if !before_draining_alive {
+        LinkPathRoleKind::Draining
+    } else if !open_alive {
+        if has_send_side {
+            LinkPathRoleKind::Closing
+        } else {
+            LinkPathRoleKind::Draining
         }
-    }
-
-    /// The role as the send strategy sees it.
-    pub fn kind(&self) -> LinkPathRoleKind {
-        match self {
-            Self::Candidate => LinkPathRoleKind::Candidate,
-            Self::Active => LinkPathRoleKind::Active,
-            Self::Settling(_) => LinkPathRoleKind::Settling,
-            Self::Closing(_) => LinkPathRoleKind::Closing,
-            Self::Draining(_) => LinkPathRoleKind::Draining,
-        }
-    }
-
-    /// Whether the link path has a recovery layer in this role.
-    pub fn has_recovery(&self) -> bool {
-        matches!(self, Self::Active | Self::Settling(_))
-    }
-
-    /// Enter `Closing`, ending at `at`: a link path already closing or
-    /// draining keeps its role. What happened, when the role changed.
-    #[must_use = "what happened is to be published in the lend"]
-    pub fn close(&mut self, at: I) -> Option<Happened<LinkPathRoleChanged>> {
-        if matches!(self, Self::Closing(_) | Self::Draining(_)) {
-            return None;
-        }
-        *self = Self::Closing(at);
-        Some(Happened::new())
-    }
-
-    /// Enter `Draining`. A closing link path keeps its end time (RFC 9000
-    /// §10.2.2); any other ends at `at`. What happened, when the role
-    /// changed.
-    #[must_use = "what happened is to be published in the lend"]
-    pub fn drain(&mut self, at: I) -> Option<Happened<LinkPathRoleChanged>> {
-        let draining = matches!(self, Self::Draining(_));
-        *self = match *self {
-            Self::Closing(end) | Self::Draining(end) => Self::Draining(end),
-            Self::Candidate | Self::Active | Self::Settling(_) => Self::Draining(at),
-        };
-        (!draining).then(Happened::new)
+    } else if has_send_side && active_link == Some(link) {
+        LinkPathRoleKind::Active
+    } else if has_recovery && has_expiry {
+        LinkPathRoleKind::Settling
+    } else {
+        LinkPathRoleKind::Candidate
     }
 }

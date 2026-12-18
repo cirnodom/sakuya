@@ -294,7 +294,7 @@ fn a_link_below_the_minimum_declares_the_probe_lost_without_requesting_pto_datag
     common::set_link_ceiling(&server.link, 1172);
     common::report_link_ceiling_changed(&server.link);
     assert!(server.poll(ms(21)).is_pending());
-    assert_eq!(server.role(&other), Some(LinkPathRole::Candidate));
+    assert_eq!(server.role(&other), Some(ObservedLinkPathRole::Candidate));
     assert!(server.poll(original_deadline).is_pending());
     assert_eq!(flight(&mut server), 0);
     let observed: Vec<_> = congestion::take()

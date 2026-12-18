@@ -25,8 +25,6 @@
 //! 9000 §9.3, §9.3.3), and so does a switch that waits for the validation of
 //! its link path, on the active one; a switch back to a validated address
 //! challenges neither.
-use crate::role::LinkPathRoleChanged;
-
 use crate::v1::state_choices::StateChoices;
 use core::time::Duration;
 
@@ -44,7 +42,8 @@ use super::{
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     component_event::Happened,
-    role::LinkPathRole,
+    role::{LinkPathExpiryChanged, driver::LinkPathExpiry},
+    send_strategy::LinkPathRoleKind,
     v1::{
         MigrationPolicyOf,
         amplification::AddressValidation,
@@ -68,32 +67,42 @@ pub type LinkPathMigrationOf<T> = LinkPathMigration<LocalOf<T>, PeerOf<T>, Insta
 
 /// What the rules of connection migration are told of one link path.
 #[derive(Debug, Clone, Copy)]
-pub struct LinkPathState<'a, Lo, P, I> {
+pub struct LinkPathState<'a, Lo, P> {
     /// Its logical link.
     pub link: &'a LinkId<Lo, P>,
     /// Its role.
-    pub role: LinkPathRole<I>,
+    pub role: LinkPathRoleKind,
     /// Whether the address of its logical link is validated.
     pub validation: AddressValidation,
     /// Its probe timeout when it has a recovery layer; `None` without one.
     pub pto: Option<Duration>,
 }
 
-impl<Lo, P, I> LinkPathState<'_, Lo, P, I> {
+impl<Lo, P> LinkPathState<'_, Lo, P> {
     fn validated(&self) -> bool {
         self.validation == AddressValidation::Validated
     }
 }
 
-/// A change of the active link path: to `to`, the former active one taking
-/// the role `from` gives it, with the recovery layer `layer` says.
+/// How the former active link path leaves the active role during a switch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormerActive<Lo, P, I> {
+    /// The logical link of the former active link path.
+    pub link: LinkId<Lo, P>,
+    /// When it stops settling, or `None` when it returns directly to
+    /// `Candidate` (its recovery layer moved away or it had none).
+    pub settling_until: Option<I>,
+}
+
+/// A change of the active link path: to `to`, the former active one leaving
+/// as `from` says, with the recovery layer `layer` says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Switch<Lo, P, I> {
     /// The logical link of the link path that becomes active.
     pub to: LinkId<Lo, P>,
-    /// The logical link of the former active link path and its role from
-    /// now on; `None` when there was none.
-    pub from: Option<(LinkId<Lo, P>, LinkPathRole<I>)>,
+    /// The former active link path and its settling deadline, if any;
+    /// `None` when there was no former active link path.
+    pub from: Option<FormerActive<Lo, P, I>>,
     /// The recovery layer of the link path that becomes active.
     pub layer: SwitchLayer,
 }
@@ -181,9 +190,7 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
         };
         end.retain(|link| {
             cx.link_paths.iter().any(|facts| {
-                facts.link == *link
-                    && !matches!(facts.role, LinkPathRole::Active)
-                    && !facts.fallback
+                facts.link == *link && facts.role != LinkPathRoleKind::Active && !facts.fallback
             })
         });
         end.dedup();
@@ -206,9 +213,9 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
     #[allow(clippy::too_many_arguments)]
     pub fn on_processed<I: Copy>(
         &mut self,
-        arrival: &LinkPathState<'_, Lo, P, I>,
+        arrival: &LinkPathState<'_, Lo, P>,
         awaits: bool,
-        active: Option<&LinkPathState<'_, Lo, P, I>>,
+        active: Option<&LinkPathState<'_, Lo, P>>,
         moves: bool,
         peer_switched_local_id: bool,
         now: I,
@@ -226,7 +233,7 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
             || held_back
             || !matches!(
                 arrival.role,
-                LinkPathRole::Candidate | LinkPathRole::Settling(_)
+                LinkPathRoleKind::Candidate | LinkPathRoleKind::Settling
             )
         {
             return MigrationStep::Stay;
@@ -280,9 +287,9 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
     /// it. `active` is the active link path, unless `validated` is.
     pub fn on_validated<I: Copy>(
         &mut self,
-        validated: &LinkPathState<'_, Lo, P, I>,
+        validated: &LinkPathState<'_, Lo, P>,
         awaiting: Option<SwitchRecovery<Lo, P>>,
-        active: Option<&LinkPathState<'_, Lo, P, I>>,
+        active: Option<&LinkPathState<'_, Lo, P>>,
         initial_rtt: Option<Duration>,
         now: I,
         checked_add: impl Fn(I, Duration) -> Option<I>,
@@ -290,7 +297,7 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
     where
         M: MigrationPolicy<Lo, P, I>,
     {
-        if matches!(validated.role, LinkPathRole::Active) {
+        if validated.role == LinkPathRoleKind::Active {
             // the active link path is validated: nothing to revert to
             self.fallback = None;
             return MigrationStep::Stay;
@@ -313,15 +320,15 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
     /// one.
     pub fn on_validation_failed<I: Copy>(
         &mut self,
-        failed: &LinkPathState<'_, Lo, P, I>,
-        fallback: Option<&LinkPathState<'_, Lo, P, I>>,
+        failed: &LinkPathState<'_, Lo, P>,
+        fallback: Option<&LinkPathState<'_, Lo, P>>,
         now: I,
         checked_add: impl Fn(I, Duration) -> Option<I>,
     ) -> FailedValidation<Lo, P, I>
     where
         M: MigrationPolicy<Lo, P, I>,
     {
-        if !matches!(failed.role, LinkPathRole::Active) {
+        if failed.role != LinkPathRoleKind::Active {
             return FailedValidation::End(failed.link.clone());
         }
         let Some(fallback) = fallback else {
@@ -345,8 +352,8 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
     /// change the layer moved by follow it.
     fn switch<I: Copy>(
         &mut self,
-        to: &LinkPathState<'_, Lo, P, I>,
-        from: Option<&LinkPathState<'_, Lo, P, I>>,
+        to: &LinkPathState<'_, Lo, P>,
+        from: Option<&LinkPathState<'_, Lo, P>>,
         recovery: SwitchRecovery<Lo, P>,
         initial_rtt: Option<Duration>,
         now: I,
@@ -378,16 +385,19 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
         }
         self.moved = moved;
         let from = from.map(|from| {
-            let role = match from.pto {
+            let settling_until = match from.pto {
                 Some(pto) if layer != SwitchLayer::Move => {
                     let settling = self.policy.settling_for(&SettlingContext { pto });
                     // an end past what the instant type represents is none:
                     // the link path settles until now
-                    LinkPathRole::Settling(checked_add(now, settling).unwrap_or(now))
+                    Some(checked_add(now, settling).unwrap_or(now))
                 }
-                _ => LinkPathRole::Candidate,
+                _ => None,
             };
-            (from.link.clone(), role)
+            FormerActive {
+                link: from.link.clone(),
+                settling_until,
+            }
         });
         Switch {
             to: to.link.clone(),
@@ -433,22 +443,16 @@ impl<M, Lo: Clone + PartialEq, P: Clone + PartialEq> ConnectionMigration<M, Lo, 
     }
 }
 
-/// When the fallback, `role`, is `Settling`, it keeps at least until
+/// When the fallback's expiry is `Settling`, it keeps at least until
 /// `until`, the instant the path validation of the active link path gives
 /// up at, so that a failure still has it to revert to (RFC 9000 §9.3.2).
 /// What happened, when the end moved.
 #[must_use = "what happened is to be published in the lend"]
 pub fn hold_fallback<I: Copy + Ord>(
-    role: &mut LinkPathRole<I>,
+    expiry: &mut LinkPathExpiry<I>,
     until: I,
-) -> Option<Happened<LinkPathRoleChanged>> {
-    match role {
-        LinkPathRole::Settling(end) if *end < until => {
-            *end = until;
-            Some(Happened::new())
-        }
-        _ => None,
-    }
+) -> Option<Happened<LinkPathExpiryChanged>> {
+    expiry.hold_settling_until(until)
 }
 
 /// A link path admitted for a packet from a new logical link: the link
@@ -466,7 +470,7 @@ pub struct AdmittedLinkPath<Id> {
 /// What the rules of connection migration read of a link path of a lend.
 struct Gathered<T: StateChoices> {
     link: LinkIdOf<T>,
-    role: LinkPathRole<InstantOf<T>>,
+    role: LinkPathRoleKind,
     since: Option<InstantOf<T>>,
     awaits: bool,
     used: Option<ConnectionId>,
@@ -475,7 +479,7 @@ struct Gathered<T: StateChoices> {
 }
 
 impl<T: StateChoices> Gathered<T> {
-    fn state(&self) -> LinkPathState<'_, LocalOf<T>, PeerOf<T>, InstantOf<T>> {
+    fn state(&self) -> LinkPathState<'_, LocalOf<T>, PeerOf<T>> {
         LinkPathState {
             link: &self.link,
             role: self.role,
@@ -513,7 +517,7 @@ where
         .collect();
     let active_used = gathered
         .iter()
-        .find(|each| each.role == LinkPathRole::Active)
+        .find(|each| each.role == LinkPathRoleKind::Active)
         .and_then(|each| each.used);
     let peer_switched_local_id = !zero_length && active_used != Some(destination);
     let cx = LinkPathAdmissionContext {

@@ -212,7 +212,9 @@ fn ping_selects_the_active_link_path_of_just_the_requested_path_until_abandonmen
     let shared = link_id();
     let other = link_id();
     let (mut candidate, _) = start(&other, 1);
-    candidate.role = LinkPathRole::Candidate;
+    candidate.role = sakuya_connection::role::LinkPathInitialRole::Candidate {
+        activate_on_validation: false,
+    };
     let ping = |n| to_conn(ConnectionRequest::PingPath { path: key(n) });
     let pending = |d: &mut Driver<Q>, n, link: &Id| {
         d.operate(&link_path_at(n, link), |view| {

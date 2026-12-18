@@ -2,8 +2,8 @@ use super::*;
 
 fn receive(
     path: &mut ConnectionMigration<Counting, (), SocketAddr>,
-    arrival: &LinkPathState<'_, (), SocketAddr, Duration>,
-    active: Option<&LinkPathState<'_, (), SocketAddr, Duration>>,
+    arrival: &LinkPathState<'_, (), SocketAddr>,
+    active: Option<&LinkPathState<'_, (), SocketAddr>>,
     moves: bool,
 ) -> MigrationStep<(), SocketAddr, Duration> {
     path.on_processed(
@@ -35,8 +35,8 @@ fn only_the_first_link_path_says_whether_the_client_follows_the_peer() {
 fn a_client_following_the_peer_validates_its_new_address_before_switching() {
     let a = link("198.51.100.7:50000");
     let c = link("203.0.113.9:40000");
-    let active = state(&a, LinkPathRole::Active, true);
-    let arrival = state(&c, LinkPathRole::Candidate, false);
+    let active = state(&a, LinkPathRoleKind::Active, true);
+    let arrival = state(&c, LinkPathRoleKind::Candidate, false);
 
     let mut path = migration(SwitchTiming::Now);
     path.link_path_started(true);
@@ -61,8 +61,8 @@ fn a_client_following_the_peer_validates_its_new_address_before_switching() {
 fn a_client_not_following_the_peer_stays_and_a_server_switches_as_before() {
     let a = link("198.51.100.7:50000");
     let c = link("203.0.113.9:40000");
-    let active = state(&a, LinkPathRole::Active, true);
-    let arrival = state(&c, LinkPathRole::Candidate, false);
+    let active = state(&a, LinkPathRoleKind::Active, true);
+    let arrival = state(&c, LinkPathRoleKind::Candidate, false);
 
     // A client's packets move nothing on a path it does not follow the
     // peer on (`apply_processed_packet` passes `moves` as `false`).
@@ -87,7 +87,7 @@ fn a_client_following_the_peer_waits_even_without_an_active_link_path() {
     assert_eq!(
         receive(
             &mut path,
-            &state(&c, LinkPathRole::Candidate, false),
+            &state(&c, LinkPathRoleKind::Candidate, false),
             None,
             true
         ),
@@ -97,7 +97,7 @@ fn a_client_following_the_peer_waits_even_without_an_active_link_path() {
     assert!(matches!(
         receive(
             &mut path,
-            &state(&c, LinkPathRole::Candidate, true),
+            &state(&c, LinkPathRoleKind::Candidate, true),
             None,
             true
         ),

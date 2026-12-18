@@ -41,7 +41,7 @@ use sakuya_wire_v1::transport_error::TransportErrorCode;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
-    role::LinkPathRole,
+    role::ActiveLinkPath,
     share::{LogicalPathKeys, PathKey},
     start::{ConnectionStartOf, PartStarts},
     v1::{
@@ -399,7 +399,7 @@ pub enum ConnectionRequest<K, Id, Lk, I, S = ()> {
         link: Id,
         /// The link path's initial state, including the link to clone if
         /// the connection needs a new entry.
-        start: LinkPathStart<Lk, I>,
+        start: LinkPathStart<Lk>,
     },
     /// End the link's entry if no remaining link path uses it.
     ReleaseEntryIfUnused(Id),
@@ -504,15 +504,26 @@ fn set_path_ping<T, L, P>(
 {
     edit.lend(|steps| {
         steps.skip().skip().next(|mut entries| {
-            entries.with_key(entry_key::<L, _>(path), |mut links| {
-                for (_, nitori_hetero::list_pat![role, pings, notify]) in links.iter_mut() {
-                    if matches!(role, LinkPathRole::Active) {
-                        if pings.set_requested(pending).is_some() {
-                            notify.defer();
+            entries.with_key(entry_key::<L, _>(path), |steps| {
+                let (active, steps) = steps.next(|sides| {
+                    sides
+                        .iter()
+                        .next()
+                        .and_then(|(_, active)| active.link().cloned())
+                });
+                let Some(active) = active else {
+                    return;
+                };
+                steps.next(|mut links| {
+                    for (_, nitori_hetero::list_pat![link, pings, notify]) in links.iter_mut() {
+                        if *link == active {
+                            if pings.set_requested(pending).is_some() {
+                                notify.defer();
+                            }
+                            break;
                         }
-                        break;
                     }
-                }
+                });
             });
         });
     });
@@ -522,19 +533,36 @@ fn set_path_ping<T, L, P>(
 impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
     HandleRequest<Self, ConnectionPriority> for Connection<T, L>
 {
-    // Look for paths across the connection. The role selects LinkPath
+    // Look for paths across the connection. PendingProbePings selects LinkPath
     // members, since LinkEntry also has LinkIdOf<T> as its key type.
     type Needs = SequentialNeeds<
         nitori_hetero::List![
             Under<DatagramAcceptance, Mut<LogicalPathAdmissions<L>>>,
             Under<
                 DatagramAcceptance,
-                nitori_hetero::List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>],
+                nitori_hetero::List![OwnKey<LinkIdOf<T>>, Ref<PendingProbePings>],
             >,
-            EachChild<DatagramAcceptance, PathEntryKey<L>,
-                Under<PathEntryKey<L>, nitori_hetero::List![
-                    Ref<LinkPathRole<InstantOf<T>>>, Mut<PendingProbePings>, Defer<ProbePingsChanged>,
-                ]>,
+            EachChild<
+                DatagramAcceptance,
+                PathEntryKey<L>,
+                SequentialNeeds<
+                    nitori_hetero::List![
+                        Under<PathEntryKey<L>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+                        Under<
+                            PathEntryKey<L>,
+                            nitori_hetero::List![
+                                OwnKey<LinkIdOf<T>>,
+                                Mut<PendingProbePings>,
+                                Defer<ProbePingsChanged>,
+                            ],
+                        >,
+                    ],
+                >,
+            >,
+            EachChild<
+                DatagramAcceptance,
+                PathEntryKey<L>,
+                Under<PathEntryKey<L>, Mut<ActiveLinkPath<LinkIdOf<T>>>>,
             >,
         ],
     >;

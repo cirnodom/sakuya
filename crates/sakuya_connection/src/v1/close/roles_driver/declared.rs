@@ -17,7 +17,7 @@ use nitori_driver_timer::TimerTable;
 use sakuya_stream_v1::connection::CloseReason;
 
 use super::{
-    CloseDisposition, CloseMode, ClosingLinkAction, Disposition, apply_link_role, close_deadline,
+    CloseDisposition, CloseMode, ClosingLinkAction, Disposition, apply_link_close, close_deadline,
     close_rtt_estimate, disposition,
 };
 use crate::{
@@ -27,7 +27,7 @@ use crate::{
         self, ConnectionPriority, ConnectionRequest, LinkPath, LinkPathRequest, LogicalPath,
         LogicalPathRequest,
     },
-    role::{LinkPathRole, LinkPathRoleChanged},
+    role::{ActiveLinkPath, LinkPathExpiryChanged, driver::LinkPathExpiry},
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
@@ -42,6 +42,7 @@ use crate::{
         idle::IdleTimeout,
         pto::driver::RecoveryThresholds,
         recovery::{RttOf, driver::RecoveryRtt, timeout_driver::RecoveryPeerLimits},
+        send::PendingProbePings,
         spaces::driver::PacketNumbers,
     },
 };
@@ -98,13 +99,18 @@ close_branches! {
                 Ref<PathDestinationConnectionIdsOf<T>>,
                 Mut<ConnectionIdTimer<InstantOf<T>>>,
                 WakerOf<ConnectionIdTimer<InstantOf<T>>>,
+                Ref<ActiveLinkPath<LinkIdOf<T>>>,
             ]>,
         ],
         EachChild<PathEntryKey<P>, PacketNumbers, SequentialNeeds<List![
             nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-            EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
-                List![OwnKey<LinkIdOf<T>>, Mut<LinkPathRole<InstantOf<T>>>],
-                Fire<LinkPathRoleChanged>,
+            EachChild<PacketNumbers, PendingProbePings, SequentialNeeds<List![
+                List![
+                    OwnKey<LinkIdOf<T>>,
+                    Mut<LinkPathExpiry<InstantOf<T>>>,
+                    Under<PendingProbePings, Ref<RecoveryRtt<RttOf<T, P>>>>,
+                ],
+                Fire<LinkPathExpiryChanged>,
                 List![
                     Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
                     Requests<NodeRequest<kind::Connection<T, P>, kind::LinkPath<T, P>>>,
@@ -184,12 +190,13 @@ where
                 // An abandoned path sends nothing more, not even a close
                 // packet: its link paths drain, so that closing keeps only
                 // the receive keys once the others' close packets are sealed.
-                let (sends, steps) = steps.next(|list_pat![table, mut sides]| {
-                    let Some((_, list_pat![ids, timer, waker])) = sides.iter_mut().next() else {
-                        return false;
+                let ((sends, active_link), steps) = steps.next(|list_pat![table, mut sides]| {
+                    let Some((_, list_pat![ids, timer, waker, active])) = sides.iter_mut().next()
+                    else {
+                        return (false, None);
                     };
                     stop_local_deadline::<T>(timer, table, *waker, ids);
-                    true
+                    (true, active.link().cloned())
                 });
                 let mode = if sends { mode } else { CloseMode::Drain };
                 steps.next(|mut children| {
@@ -198,20 +205,17 @@ where
                         steps.next(|mut links| {
                             links.for_each_mut(|_, steps| {
                                 let ((link, action), steps) =
-                                    steps.next(|list_pat![link, role]| {
-                                        // A later drain outlives the open node. Each
-                                        // closing path already owns its deadline.
-                                        let end = match *role {
-                                            LinkPathRole::Closing(at)
-                                            | LinkPathRole::Draining(at) => at,
-                                            _ => {
-                                                let Some(at) = end else {
-                                                    return (link, ClosingLinkAction::End);
-                                                };
-                                                at
-                                            }
-                                        };
-                                        (link, apply_link_role(role, mode, end))
+                                    steps.next(|list_pat![link, expiry, recovery]| {
+                                        let is_active = active_link.as_ref() == Some(&link);
+                                        let has_recovery = !recovery.is_empty();
+                                        let action = apply_link_close(
+                                            expiry,
+                                            is_active,
+                                            has_recovery,
+                                            mode,
+                                            end,
+                                        );
+                                        (link, action)
                                     });
                                 match action {
                                     ClosingLinkAction::End => {

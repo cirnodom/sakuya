@@ -18,7 +18,7 @@ use nitori_hetero::list;
 use sakuya_connection::{
     connection_driver::ConnectionDriver,
     kind::{Connection, LinkEntry, LinkPath, LogicalPath, Recovery, driver_with_initial_path},
-    role::LinkPathRole,
+    role::{ActiveLinkPath, derive_link_path_role},
     share::SoleLogicalPath,
     v1::{
         self, CloseCauseOf, CryptoReceiveBufferOf,
@@ -137,16 +137,17 @@ fn build_server(args: v1::ConnectionArgs<ServerChoices, Parts>, link: &TestLinkI
         SoleLogicalPath,
         TestLink(link.clone()),
     );
-    let active = Path::below(
+    let send_side = KeyAddress::<Root, Root>::below::<
+        sakuya_connection::kind::PathEntry<ServerChoices, Parts>,
+        _,
+        _,
+    >(
         SoleLogicalPath,
-        KeyAddress::child::<LinkPath<ServerChoices, Parts>, _>(link.clone()),
+        KeyAddress::child::<sakuya_connection::kind::SendSide<ServerChoices, Parts>, _>(()),
     );
     assert_eq!(
-        driver.operate(&active, |view| {
-            matches!(
-                ViewField::<LinkPathRole<Duration>>::field(&view),
-                LinkPathRole::Active
-            )
+        driver.operate(&send_side, |view| {
+            ViewField::<ActiveLinkPath<TestLinkId>>::field(&view).is_active(link)
         }),
         Ok(Some(true))
     );

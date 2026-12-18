@@ -4,12 +4,9 @@
 use std::time::Duration;
 
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
-use sakuya_connection::{
-    role::LinkPathRole,
-    v1::{
-        application_handles::connection::ConnectionHandleStateOf, close::LocalCloseCause,
-        path_availability::driver::PathAvailabilityOf,
-    },
+use sakuya_connection::v1::{
+    application_handles::connection::ConnectionHandleStateOf, close::LocalCloseCause,
+    path_availability::driver::PathAvailabilityOf,
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_stream_v1::connection::CloseReason;
@@ -17,7 +14,7 @@ use sakuya_test_support::connection_driver::ServerChoices;
 
 use super::{
     admission::{path_challenge, ping},
-    connection::{Parts, Peer, ServerRoot},
+    connection::{ObservedLinkPathRole, Parts, Peer, ServerRoot},
     minimum::{challenge, respond},
 };
 use crate::{
@@ -41,7 +38,7 @@ fn deadline(peer: &mut Peer) -> Option<Duration> {
 fn candidate(peer: &mut Peer) -> (TestLinkId, [u8; 8]) {
     let candidate = link();
     peer.receive(&candidate, &path_challenge());
-    assert_eq!(peer.role(&candidate), Some(LinkPathRole::Candidate));
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Candidate));
     let (_, data) = challenge(&peer.sent(), &candidate);
     (candidate, data)
 }
@@ -74,7 +71,7 @@ fn an_ended_link_waits_for_a_candidate_that_closes_the_connection_when_it_gives_
     assert_eq!(peer.role(&peer.original.clone()), None);
     advance_to(abandon_at - ms(1));
     peer.pending();
-    assert_eq!(peer.role(&candidate), Some(LinkPathRole::Candidate));
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Candidate));
     assert!(retained.closed().is_none());
     advance_to(abandon_at);
     assert!(peer.poll().is_ready());
@@ -102,11 +99,11 @@ fn an_ended_link_waits_for_a_candidate_that_keeps_the_connection_when_validated(
     respond(&mut peer, &candidate, data);
     // The peer moves to the validated address.
     peer.receive(&candidate, &ping());
-    assert_eq!(peer.role(&candidate), Some(LinkPathRole::Active));
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Active));
     assert_eq!(deadline(&mut peer), None);
     advance_to(abandon_at + ms(1));
     peer.pending();
-    assert_eq!(peer.role(&candidate), Some(LinkPathRole::Active));
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Active));
 }
 
 // The active link can no longer carry the minimum datagram while a
@@ -122,7 +119,7 @@ fn a_ceiling_below_the_minimum_waits_for_a_candidate() {
     common::report_link_ceiling_changed(&original);
     peer.pending();
     assert_eq!(deadline(&mut peer), Some(abandon_at));
-    assert_eq!(peer.role(&original), Some(LinkPathRole::Active));
+    assert_eq!(peer.role(&original), Some(ObservedLinkPathRole::Active));
 }
 
 // The validation of the active link path's ability to carry 1200 bytes
@@ -149,7 +146,7 @@ fn a_new_link_path_that_cannot_carry_1200_bytes_waits_for_a_candidate() {
     peer.pending();
     assert_eq!(deadline(&mut peer), Some(candidate_abandon));
     assert_eq!(peer.role(&new), None);
-    assert_eq!(peer.role(&candidate), Some(LinkPathRole::Candidate));
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Candidate));
     assert!(peer.sent().iter().all(|packet| {
         packet
             .frames

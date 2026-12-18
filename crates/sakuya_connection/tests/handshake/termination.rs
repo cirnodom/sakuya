@@ -7,9 +7,9 @@ use nitori_driver::structure::KeyAddress;
 use nitori_hetero::{List, list_pat};
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use sakuya_connection::{
-    kind::{LinkPath, LogicalPath},
+    kind::{BeforeDraining, LinkPath, LogicalPath, Open},
     prelude::*,
-    role::LinkPathRole,
+    role::driver::LinkPathExpiry,
     share::SoleLogicalPath,
     v1::{
         CloseCauseOf,
@@ -74,17 +74,22 @@ fn closing_with_handshake_receive_keys(run: &Run) -> Duration {
         KeyAddress::<Path, Path>::child::<Link, _>(run.client_link.clone()),
     );
     let mut client = run.client.borrow_mut();
-    let (role, sealed) = client
+    let (closing, deadline, sealed) = client
         .operate(&link, |view| {
-            let list_pat![role, packet] =
-                view.into_fields::<List![LinkPathRole<Duration>, ClosePacket]>();
-            (*role, packet.is_sealed())
+            let list_pat![expiry, packet] =
+                view.into_fields::<List![LinkPathExpiry<Duration>, ClosePacket]>();
+            (expiry.is_closing(), expiry.end_time(), packet.is_sealed())
         })
         .unwrap()
         .expect("the closing link still exists");
-    let LinkPathRole::Closing(deadline) = role else {
-        panic!("the client is closing: {role:?}");
-    };
+    let before_draining =
+        KeyAddress::<ClientRoot, ClientRoot>::child::<BeforeDraining<ClientChoices, Parts>, _>(());
+    assert!(closing, "the client is closing");
+    assert!(
+        client.operate(&before_draining, |_| ()).unwrap().is_some(),
+        "the client is not draining yet"
+    );
+    let deadline = deadline.expect("the closing client has a deadline");
     assert!(sealed, "the peer received the client's sealed close packet");
 
     client
@@ -98,7 +103,7 @@ fn closing_with_handshake_receive_keys(run: &Run) -> Duration {
         })
         .unwrap()
         .expect("the client's root is still closing");
-    let open = sakuya_connection::kind::Open::<ClientChoices, Parts>::at();
+    let open = Open::<ClientChoices, Parts>::at();
     assert_eq!(client.operate(&open, |_| ()), Ok(None));
     deadline
 }

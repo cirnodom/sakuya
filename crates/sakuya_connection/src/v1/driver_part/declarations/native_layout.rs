@@ -2,7 +2,7 @@
 ///
 /// Needs use components as node anchors. Each selected component belongs to
 /// the indicated node throughout its lifetime: `DatagramAcceptance` at
-/// the root, `PacketNumbers` on a logical path, `LinkPathRole` on a link path,
+/// the root, `PacketNumbers` on a logical path, `PendingProbePings` on a link path,
 /// `RecoveryRtt` on a Recovery and `LinkClone` on its same-key LinkEntry.
 /// These names in `At`, `Under` or `EachChild` select the node even when
 /// the need does not read that component. Keep the anchors on these nodes
@@ -118,7 +118,7 @@ macro_rules! __v1_native_layout {
                     >(from).expect("a logical path belongs to a path entry");
                     kind::LogicalPath::<$choices, $protocol>::at(entry.key.clone())
                 };
-                [LinkPathRole<InstantOf<$choices>>] on [kind::LinkPath<$choices, $protocol>] =>
+                [PendingProbePings] on [kind::LinkPath<$choices, $protocol>] =>
                     |_, from| below_link_path::<_ $($g_args_lead)*>(from, KeyAddress::here());
                 [RecoveryRtt<RttOf<$choices, $protocol>>] on [kind::Recovery<$choices, $protocol>] =>
                     |_, from| below_link_path::<_ $($g_args_lead)*>(from, KeyAddress::child::<kind::Recovery<$choices, $protocol>, _>(()));

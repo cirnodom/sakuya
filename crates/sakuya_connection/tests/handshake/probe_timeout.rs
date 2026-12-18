@@ -176,7 +176,7 @@ fn client_with_recovery() -> (Driver<DriverChoices>, TestLinkId, RecoveryAddress
                         link.clone(),
                         LinkPathStart {
                             link: TestLink(link.clone()),
-                            role: LinkPathRole::Active,
+                            role: sakuya_connection::role::LinkPathInitialRole::Active,
                             peer_switched_local_id: false,
                             amplification_prepayment: 0,
                             validation: None,

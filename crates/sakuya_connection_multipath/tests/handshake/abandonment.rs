@@ -95,21 +95,10 @@ fn asked(reason: PathLossReason, path: PathId) -> client::PathLossAsked {
 
 // Whether path zero's link path drains.
 fn draining(pair: &mut Connected) -> bool {
-    use sakuya_connection::{kind::LinkPath, role::LinkPathRole};
+    use sakuya_connection::send_strategy::LinkPathRoleKind;
 
-    let link = Path::below(
-        PathId::ZERO,
-        KeyAddress::child::<LinkPath<ClientChoices, Parts>, _>(pair.client_link.clone()),
-    );
-    pair.client
-        .operate(&link, |view| {
-            matches!(
-                ViewField::<LinkPathRole<Duration>>::field(&view),
-                LinkPathRole::Draining(_)
-            )
-        })
-        .unwrap()
-        .expect("path zero keeps its link path while it drains")
+    link_role!(pair.client, ClientChoices, PathId::ZERO, &pair.client_link)
+        == Some(LinkPathRoleKind::Draining)
 }
 
 // Deliver one server packet on path zero and poll the client once.
@@ -213,7 +202,7 @@ fn another_active_path_keeps_the_connection_open() {
 fn request_candidate(links: &TwoLinks) {
     use sakuya_connection::{
         kind::{ConnectionRequest, LinkPathStart},
-        role::LinkPathRole,
+        role::LinkPathInitialRole,
     };
 
     request!(
@@ -223,7 +212,9 @@ fn request_candidate(links: &TwoLinks) {
             link: links.extra.clone(),
             start: LinkPathStart {
                 link: TestLink(links.extra.clone()),
-                role: LinkPathRole::Candidate,
+                role: LinkPathInitialRole::Candidate {
+                    activate_on_validation: false,
+                },
                 peer_switched_local_id: false,
                 amplification_prepayment: 0,
                 validation: None,

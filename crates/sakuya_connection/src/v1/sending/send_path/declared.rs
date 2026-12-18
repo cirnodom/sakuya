@@ -27,13 +27,14 @@ use crate::{
     frame_source::driver::FrameWritePlans,
     kind::{self, ConnectionPriority},
     part::BasePartIndex,
-    role::LinkPathRole,
+    role::{ActiveLinkPath, driver::LinkPathExpiry},
     send_strategy::SendStrategyTypes,
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
         Choices, CloseCauseOf, EventsOf, ImmediateClosePolicyOf, SendParametersOf, Side,
         StreamSetFamilyOf,
+        advancing::cancel_driver::HandshakeCancellation,
         aead_usage::AeadUsage,
         amplification::AntiAmplification,
         application_handles::connection::ConnectionHandleStateOf,
@@ -269,8 +270,11 @@ crate::v1::input::driver::__v1_branch_tree! {
         handover_fields => [SequentialNeeds<List![
             Ref<PathSendJournalsOf<T, P>>,
             List![
-                Ref<LinkPathRole<InstantOf<T>>>, OwnKey<LinkIdOf<T>>,
+                Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+                Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
                 Under<DatagramAcceptance, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
+                Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+                OwnKey<LinkIdOf<T>>,
             ],
             List![
                 Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
@@ -290,20 +294,39 @@ crate::v1::input::driver::__v1_branch_tree! {
         ]>];
         read_limits => [Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>];
         read_state => [List![
-            Ref<PathSendJournalsOf<T, P>>, Ref<LinkPathRole<InstantOf<T>>>,
-            Clock<<T as ConnectionChoices>::Clock>, Under<DatagramAcceptance, Ref<PathAvailabilityOf<T, P>>>,
-            // Whether the path still has its send side.
-            Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
+            Ref<PathSendJournalsOf<T, P>>,
+            OwnKey<LinkIdOf<T>>,
+            Ref<LinkPathExpiry<InstantOf<T>>>,
+            Under<PendingProbePings, Ref<RecoveryRtt<RttOf<T, P>>>>,
+            Under<DatagramAcceptance, List![
+                Ref<HandshakeCancellation>,
+                Ref<PathAvailabilityOf<T, P>>,
+            ]>,
+            Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
+            Clock<<T as ConnectionChoices>::Clock>,
+            // Whether the path still has its send side, and its active link.
+            Under<PathEntryKey<P>, List![
+                Ref<PathDestinationConnectionIdsOf<T>>,
+                Ref<ActiveLinkPath<LinkIdOf<T>>>,
+            ]>,
         ]];
         close => [Cap<CloseFromAnyNode<T, P>>];
         seal_facts => [List![
-            Under<KeyPhaseNumbers, List![Ref<ClosePacket>, Ref<LinkPathRole<InstantOf<T>>>]>,
+            Under<KeyPhaseNumbers, Ref<ClosePacket>>,
             Under<DatagramAcceptance, List![
                 Ref<LinkClone<<T as ConnectionChoices>::Link>>, Ref<LinkFacts>, Ref<AntiAmplification>,
             ]>,
             Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
-            Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>, Ref<RecoveryPeerLimits>,
+            Under<PathEntryKey<P>, List![
+                Ref<PathDestinationConnectionIdsOf<T>>,
+                Ref<ActiveLinkPath<LinkIdOf<T>>>,
+            ]>,
+            Ref<RecoveryPeerLimits>,
             OwnKey<LinkIdOf<T>>,
+            Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+            Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
+            Ref<LinkPathExpiry<InstantOf<T>>>,
+            Under<PendingProbePings, Ref<RecoveryRtt<RttOf<T, P>>>>,
         ]];
         seal_keys => [List![
             At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
@@ -353,32 +376,40 @@ crate::v1::input::driver::__v1_branch_tree! {
         ]>];
         read_datagram_facts => [List![
             OwnKey<LinkIdOf<T>>, Ref<RecoveryPeerLimits>,
-            Ref<LinkPathRole<InstantOf<T>>>, Cap<HandshakePhase>,
+            Cap<HandshakePhase>,
             Under<DatagramAcceptance, List![
                 Ref<LinkClone<<T as ConnectionChoices>::Link>>, Ref<LinkFacts>, Ref<AntiAmplification>,
             ]>,
         ]];
-        read_viability => [List![
-            // The link paths, with their validations and recovery layers,
-            // and the send sides: the routes part below the path entries
-            // once, as the walk allows.
-            Under<DatagramAcceptance, List![
-                Ref<LinkPathRole<InstantOf<T>>>, Ref<PathValidationOf<T>>,
-                Under<LinkPathRole<InstantOf<T>>, List![
-                    Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>, Ref<RecoveryRtt<RttOf<T, P>>>,
+        read_viability => [SequentialNeeds<List![
+            List![
+                // The link paths, with their validations and recovery layers,
+                // and the send sides: the routes part below the path entries
+                // once, as the walk allows.
+                Under<DatagramAcceptance, List![
+                    Ref<LinkPathExpiry<InstantOf<T>>>, Ref<PathValidationOf<T>>,
+                    Under<PendingProbePings, List![
+                        Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>, Ref<RecoveryRtt<RttOf<T, P>>>,
+                    ]>,
                 ]>,
-            ]>,
-            Under<DatagramAcceptance, Ref<ConnectionMigrationOf<T>>>,
-            Under<DatagramAcceptance, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
-            Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>,
-            Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>,
-            Under<DatagramAcceptance, List![
-                Mut<PathAvailabilityOf<T, P>>, WakerOf<PathAvailabilityOf<T, P>>,
-            ]>,
-            Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-            Clock<<T as ConnectionChoices>::Clock>,
-            Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
-        ]];
+                Under<DatagramAcceptance, List![
+                    Ref<ConnectionMigrationOf<T>>,
+                    Ref<ActiveLinkPath<LinkIdOf<T>>>,
+                ]>,
+                Under<DatagramAcceptance, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
+                Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>,
+                Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>,
+                Clock<<T as ConnectionChoices>::Clock>,
+                Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+            ],
+            List![
+                Under<DatagramAcceptance, List![
+                    Mut<PathAvailabilityOf<T, P>>, WakerOf<PathAvailabilityOf<T, P>>,
+                ]>,
+                Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+                Clock<<T as ConnectionChoices>::Clock>,
+            ],
+        ]>];
         read_overheads => [List![
             Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
             Ref<PacketNumbers>, Ref<PathSendJournalsOf<T, P>>,
@@ -436,10 +467,13 @@ crate::v1::input::driver::__v1_branch_tree! {
             // What reporting a datagram and measuring the next one under the loan need.
             Cap<HandshakePhase>,
             At<PacketNumbers, Defer<ConnectionIdDeadlinesChanged>>,
-            At<LinkPathRole<InstantOf<T>>, Defer<SharedSendInputsChanged>>,
+            At<PendingProbePings, Defer<SharedSendInputsChanged>>,
             // The send sides by path key. A path entry anchor is ruled out
             // beside the root anchors whose routes pass through the entry.
-            Under<DatagramAcceptance, Mut<PathDestinationConnectionIdsOf<T>>>,
+            Under<DatagramAcceptance, List![
+                Mut<PathDestinationConnectionIdsOf<T>>,
+                Ref<ActiveLinkPath<LinkIdOf<T>>>,
+            ]>,
             // Every logical path with its link paths and their recoveries,
             // the filled one's among them, so that a frame for another path
             // writes into that path's columns. A column taken here cannot
@@ -454,14 +488,14 @@ crate::v1::input::driver::__v1_branch_tree! {
                 WakerOf<PathAckObligationsOf<T>>,
                 Under<PathLocalConnectionIdsOf<T>, List![
                     Mut<DriverLinkPathPlannerOf<T, P>>,
-                    Ref<LinkPathRole<InstantOf<T>>>,
+                    Ref<LinkPathExpiry<InstantOf<T>>>,
                     Mut<PendingPathResponse>,
                     Mut<PendingProbePings>,
                     Mut<PendingPmtuProbe>,
                     Mut<PathValidationOf<T>>,
                     Ref<ClosePacket>,
                     Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>>,
-                    Under<LinkPathRole<InstantOf<T>>, List![
+                    Under<PendingProbePings, List![
                         Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
                         Ref<RecoveryRtt<RttOf<T, P>>>,
                         Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
@@ -488,7 +522,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         ]];
         accept_columns => [List![
             Ref<ZeroRttRejection>, Ref<RecoveryPeerLimits>, Mut<PathSendJournalsOf<T, P>>,
-            Under<LinkPathRole<InstantOf<T>>, List![
+            Under<PendingProbePings, List![
                 Mut<RecoveryLossDetection<T, P>>, Mut<LinkPathEcnState<InstantOf<T>>>,
             ]>,
             Mut<DatagramAcceptance>, Mut<PacketNumbers>, Mut<PathValidationOf<T>>,
@@ -497,7 +531,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         ]];
         unsent_fields => [List![
             Ref<ZeroRttRejection>, Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
-            Under<LinkPathRole<InstantOf<T>>, Ref<RecoveryRtt<RttOf<T, P>>>>,
+            Under<PendingProbePings, Ref<RecoveryRtt<RttOf<T, P>>>>,
             Mut<PathSendJournalsOf<T, P>>,
             Cap<ReturnLostFramesInPlace<T, P, Q, Own, Tokens, Retained>>,
         ]];
@@ -514,7 +548,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         pmtu_concluded => [At<RecoveryRtt<RttOf<T, P>>, Fire<PmtuConcluded>>];
         congestion_deadline_notice => [At<RecoveryRtt<RttOf<T, P>>, Defer<CongestionDeadlineChanged>>];
         congestion_changed => [At<RecoveryRtt<RttOf<T, P>>, Defer<CongestionChanged>>];
-        has_recovery => [Under<LinkPathRole<InstantOf<T>>, Ref<RecoveryRtt<RttOf<T, P>>>>];
+        has_recovery => [Under<PendingProbePings, Ref<RecoveryRtt<RttOf<T, P>>>>];
         probe_timeout_notice => [At<RecoveryRtt<RttOf<T, P>>, Defer<ProbeTimeoutInputsChanged>>];
         idle_deadline_changed => [Defer<IdleDeadlineChanged>];
         validation_timing_changed => [Fire<ValidationTimingChanged>];
@@ -540,11 +574,11 @@ pub(super) type HandoverEntriesPos<I> = Head<Tail2<Head<Tail<Inner<B0<B0<B0<Inne
 pub(super) type SealLinksPos<I> = Head<B0<B1<B0<Inner<I>>>>>;
 pub(super) type SealEntriesPos<I> = Head<Tail<B0<B1<B0<Inner<I>>>>>>;
 pub(super) type CloseCopiesEntriesPos<I> = Head<Tail<Tail3<B1<B2<B0<Inner<I>>>>>>>;
-pub(super) type DatagramFactsEntriesPos<I> = Head<Tail<Tail3<B3<B2<B0<Inner<I>>>>>>>;
-pub(super) type ViableLinksPos<I> = Head<B0<B3<B0<Inner<I>>>>>;
+pub(super) type DatagramFactsEntriesPos<I> = Head<Tail3<B3<B2<B0<Inner<I>>>>>>;
+pub(super) type ViableLinksPos<I> = Head<Head<Inner<B0<B3<B0<Inner<I>>>>>>>;
 pub(super) type ViableRecoveryPos<I> = Head<Tail2<Inner<ViableLinksPos<I>>>>;
-pub(super) type ViableSendSidesPos<I> = Head<Tail<B0<B3<B0<Inner<I>>>>>>;
-pub(super) type ViableEntriesPos<I> = Head<Tail2<B0<B3<B0<Inner<I>>>>>>;
+pub(super) type ViableSendSidesPos<I> = Head<Tail<Head<Inner<B0<B3<B0<Inner<I>>>>>>>>;
+pub(super) type ViableEntriesPos<I> = Head<Tail2<Head<Inner<B0<B3<B0<Inner<I>>>>>>>>;
 pub(super) type FillAddressPos<I> = Head<FillPos<I>>;
 pub(super) type FillStreamsPos<I> = Head<Head<Tail3<FillPos<I>>>>;
 pub(super) type FillEntriesPos<I> = Head<Tail<Tail3<Tail5<Tail5<FillPos<I>>>>>>;

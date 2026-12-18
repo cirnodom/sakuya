@@ -15,7 +15,7 @@ use crate::{
     clock::{InstantOf, LinkIdOf},
     dispatch::{DispatchFacts, FrameFieldsErrors, PacketFacts},
     error::{ConnectionErrorOf, ConnectionErrorsOf},
-    role::LinkPathRole,
+    send_strategy::LinkPathRoleKind,
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     v1::{
         Choices, EventsOf,
@@ -42,12 +42,12 @@ where
     T: Choices,
     P: ProtocolList + LogicalPathKeys + FrameFieldsErrors<P> + StreamResetsOf + 'static,
 {
-    fn link_role(&mut self, over: &LinkIdOf<T>) -> Option<LinkPathRole<InstantOf<T>>>;
+    fn link_role(&mut self, over: &LinkIdOf<T>) -> Option<LinkPathRoleKind>;
     fn path_key(&mut self) -> PathKey<P>;
     fn open<B: AsMut<[u8]> + AsRef<[u8]>>(
         &mut self,
         packet: ReceivedPacket<B, T::Link, VersionOf<P>>,
-        role: Option<LinkPathRole<InstantOf<T>>>,
+        role: Option<LinkPathRoleKind>,
     ) -> Result<Opening<B, T::Link, VersionOf<P>>, AeadLimitReachedError>;
     fn admit<B>(
         &mut self,
@@ -111,7 +111,7 @@ where
 pub fn receive_packet_in_role<T, P, Ie, Ik, B>(
     phases: &mut impl ReceivePacketPhases<T, P>,
     packet: ReceivedPacket<B, T::Link, VersionOf<P>>,
-    role: Option<LinkPathRole<InstantOf<T>>>,
+    role: Option<LinkPathRoleKind>,
     permits_address: impl FnOnce(&OpenedPacket<B, T::Link, VersionOf<P>>) -> bool,
 ) -> PacketResult<T, P>
 where
@@ -144,7 +144,7 @@ where
         phases,
         &opened,
         &path,
-        matches!(role, LinkPathRole::Closing(_)),
+        matches!(role, LinkPathRoleKind::Closing),
         permits_address,
     )
 }

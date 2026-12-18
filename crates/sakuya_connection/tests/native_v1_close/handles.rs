@@ -6,7 +6,7 @@ use nitori_hetero::{List, list_pat};
 use sakuya_connection::{
     kind::{ConnectionPriority, ConnectionRequest, Established},
     prelude::*,
-    role::LinkPathRole,
+    role::LinkPathInitialRole,
     v1::{
         amplification::AddressValidation::NotValidated,
         close::LocalCloseCause,
@@ -25,7 +25,7 @@ use sakuya_wire_v1::role::Role;
 
 use crate::{
     common::{self, AppClose, Outer, TestClock, advance_to, events, ms},
-    fixtures::{Client, Parts, Server, ServerCause, ServerRoot},
+    fixtures::{Client, ObservedLinkPathRole, Parts, Server, ServerCause, ServerRoot},
     handshake::{link, poll_now},
 };
 
@@ -125,8 +125,16 @@ fn the_end_of_one_link_ends_its_link_paths_and_the_connection_goes_on() {
     assert!(server.poll().is_pending());
     advance_to(ms(10));
     let candidate = link();
-    server.add_link(&candidate, LinkPathRole::Candidate);
-    assert_eq!(server.role(&candidate), Some(LinkPathRole::Candidate));
+    server.add_link(
+        &candidate,
+        LinkPathInitialRole::Candidate {
+            activate_on_validation: false,
+        },
+    );
+    assert_eq!(
+        server.role(&candidate),
+        Some(ObservedLinkPathRole::Candidate)
+    );
     assert!(server.has_entry(&candidate));
 
     advance_to(ms(20));
@@ -134,7 +142,10 @@ fn the_end_of_one_link_ends_its_link_paths_and_the_connection_goes_on() {
     assert!(server.poll().is_pending());
     assert_eq!(server.role(&candidate), None);
     assert!(!server.has_entry(&candidate));
-    assert_eq!(server.role(&server.link), Some(LinkPathRole::Active));
+    assert_eq!(
+        server.role(&server.link),
+        Some(ObservedLinkPathRole::Active)
+    );
     assert!(server.has_recovery(&server.link));
     assert!(poll_now(server.handle.closed()).is_pending());
 
@@ -150,7 +161,12 @@ fn the_end_of_the_active_link_leaves_the_candidate_and_the_connection_open() {
     assert!(server.poll().is_pending());
     advance_to(ms(10));
     let candidate = link();
-    server.add_link(&candidate, LinkPathRole::Candidate);
+    server.add_link(
+        &candidate,
+        LinkPathInitialRole::Candidate {
+            activate_on_validation: false,
+        },
+    );
     assert!(server.has_recovery(&server.link));
 
     advance_to(ms(20));
@@ -159,7 +175,10 @@ fn the_end_of_the_active_link_leaves_the_candidate_and_the_connection_open() {
     assert_eq!(server.role(&server.link), None);
     assert!(!server.has_recovery(&server.link));
     assert!(!server.has_entry(&server.link));
-    assert_eq!(server.role(&candidate), Some(LinkPathRole::Candidate));
+    assert_eq!(
+        server.role(&candidate),
+        Some(ObservedLinkPathRole::Candidate)
+    );
     assert!(server.has_entry(&candidate));
     assert!(poll_now(server.handle.closed()).is_pending());
 }
@@ -173,7 +192,7 @@ fn a_link_that_ends_while_the_connection_closes_keeps_the_first_reason() {
     assert!(server.poll().is_pending());
     assert!(matches!(
         server.role(&server.link),
-        Some(LinkPathRole::Closing(_))
+        Some(ObservedLinkPathRole::Closing(_))
     ));
 
     advance_to(ms(21));
@@ -226,7 +245,12 @@ fn a_close_of_this_side_closes_the_link_paths_and_ends_the_connection_after_them
     assert!(server.poll().is_pending());
     advance_to(ms(10));
     let candidate = link();
-    server.add_link(&candidate, LinkPathRole::Candidate);
+    server.add_link(
+        &candidate,
+        LinkPathInitialRole::Candidate {
+            activate_on_validation: false,
+        },
+    );
 
     // Supply an established layer and a second path to observe both lifetimes.
     let root = KeyAddress::<ServerRoot, ServerRoot>::here();
@@ -251,7 +275,10 @@ fn a_close_of_this_side_closes_the_link_paths_and_ends_the_connection_after_them
     server.handle.close(AppClose(7));
     assert!(server.poll().is_pending());
     let end = ms(20) + initial_closing_period();
-    assert_eq!(server.role(&server.link), Some(LinkPathRole::Closing(end)));
+    assert_eq!(
+        server.role(&server.link),
+        Some(ObservedLinkPathRole::Closing(end))
+    );
     assert!(!server.has_recovery(&server.link));
     assert_eq!(server.role(&candidate), None);
     assert!(!server.has_entry(&candidate));
@@ -287,13 +314,16 @@ fn closing_outlasts_the_idle_deadline_armed_by_the_client_hello() {
     advance_to(idle_deadline - ms(1));
     server.handle.close(AppClose(7));
     assert!(server.poll().is_pending());
-    let Some(LinkPathRole::Closing(end)) = server.role(&server.link) else {
+    let Some(ObservedLinkPathRole::Closing(end)) = server.role(&server.link) else {
         panic!("the application close started closing");
     };
     assert!(end > idle_deadline);
     advance_to(idle_deadline);
     assert!(server.poll().is_pending());
-    assert_eq!(server.role(&server.link), Some(LinkPathRole::Closing(end)));
+    assert_eq!(
+        server.role(&server.link),
+        Some(ObservedLinkPathRole::Closing(end))
+    );
     advance_to(end);
     assert!(server.poll().is_ready());
     assert_application_close(&closed(&server), 7);
@@ -311,7 +341,10 @@ fn a_close_the_application_asks_for_wakes_the_connection_and_closes_it() {
 
     assert!(server.poll().is_pending());
     let end = ms(20) + initial_closing_period();
-    assert_eq!(server.role(&server.link), Some(LinkPathRole::Closing(end)));
+    assert_eq!(
+        server.role(&server.link),
+        Some(ObservedLinkPathRole::Closing(end))
+    );
     assert!(!server.has_recovery(&server.link));
     advance_to(end);
     assert!(server.poll().is_ready());

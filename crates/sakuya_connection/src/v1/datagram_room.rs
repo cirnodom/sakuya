@@ -29,7 +29,7 @@ use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     connection_id::DestinationConnectionIdStrategy,
     kind,
-    role::LinkPathRole,
+    role::{ActiveLinkPath, derive_link_path_role, driver::LinkPathExpiry},
     send_strategy::{
         DatagramLimits, LinkPathRoleKind, SendStrategyTypes,
         datagram_room::{AnswerDatagramRoom, LinkPathDatagramRoom},
@@ -89,10 +89,16 @@ fn link_path_frame_room(
 pub type DatagramRoomNeeds<T, P, F> = SequentialNeeds<
     List![
         F,
-        Under<DatagramAcceptance, Ref<LinkPathRole<InstantOf<T>>>>,
+        Under<DatagramAcceptance, Ref<LinkPathExpiry<InstantOf<T>>>>,
         Under<DatagramAcceptance, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>>,
         Under<DatagramAcceptance, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
-        Under<DatagramAcceptance, Ref<PathDestinationConnectionIdsOf<T>>>,
+        Under<
+            DatagramAcceptance,
+            List![
+                Ref<PathDestinationConnectionIdsOf<T>>,
+                Ref<ActiveLinkPath<LinkIdOf<T>>>,
+            ],
+        >,
         Ref<RecoveryPeerLimits>,
         Ref<SendStrategyCore<SendStrategyOf<T, P>>>,
     ],
@@ -109,6 +115,8 @@ type LinkPathKey<T, P> = List![PathKey<P>, LinkIdOf<T>];
 /// A link path's reading as it is gathered, one branch after the other.
 struct Reading<T: Choices, P: LogicalPathKeys> {
     key: LinkPathKey<T, P>,
+    is_settling: bool,
+    has_recovery: bool,
     role: LinkPathRoleKind,
     /// What path MTU discovery concluded; 1200 without a recovery layer.
     conclusion: usize,
@@ -183,12 +191,14 @@ where
         answer: impl FnOnce(&SendStrategyCore<SendStrategyOf<T, P>>, &[RoomOf<T, P>]) -> A,
     ) -> (R, A) {
         let (first, view) = view.next(first);
-        let (mut readings, view) = view.next(|roles| {
-            roles
+        let (mut readings, view) = view.next(|expiries| {
+            expiries
                 .iter()
-                .map(|(key, role)| Reading::<T, P> {
+                .map(|(key, expiry)| Reading::<T, P> {
                     key: key.clone(),
-                    role: role.kind(),
+                    is_settling: expiry.is_settling(),
+                    has_recovery: false,
+                    role: LinkPathRoleKind::Candidate,
                     conclusion: DatagramLimits::MINIMUM,
                     ceiling: None,
                     dcid_len: None,
@@ -198,6 +208,7 @@ where
         let ((), view) = view.next(|recoveries| {
             for reading in &mut readings {
                 if let Some(pmtu) = recoveries.get(&reading.key) {
+                    reading.has_recovery = true;
                     reading.conclusion = pmtu.policy.conclusion();
                 }
             }
@@ -213,15 +224,24 @@ where
         let ((), view) = view.next(|sides| {
             for reading in &mut readings {
                 let list_pat![path, link] = &reading.key;
-                reading.dcid_len = sides.get(path).and_then(|ids| {
-                    DestinationConnectionIdStrategy::<
+                if let Some(list_pat![ids, active]) = sides.get(path) {
+                    reading.role = derive_link_path_role(
+                        link,
+                        active.link(),
+                        true,
+                        reading.has_recovery,
+                        reading.is_settling,
+                        true,
+                        true,
+                    );
+                    reading.dcid_len = DestinationConnectionIdStrategy::<
                         LinkIdOf<T>,
                         InstantOf<T>,
                         ResetTokenRegistrarOf<T>,
                     >::offer(ids.destination(), link)
                     .map(|offered| offered.id.len())
-                    .min()
-                });
+                    .min();
+                }
             }
         });
         let (rooms, view) = view.next(|peer| {

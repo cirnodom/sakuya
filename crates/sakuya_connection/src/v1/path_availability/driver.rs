@@ -27,7 +27,7 @@ use crate::{
     error::ConnectionErrorsOf,
     kind::{self, ConnectionPriority, PathEntryKey},
     part::DriverPart,
-    role::{LinkPathRole, LinkPathRoleChanged},
+    role::{ActiveLinkPath, ActiveLinkPathChanged, derive_link_path_role, driver::LinkPathExpiry},
     send_strategy::LinkPathRoleKind,
     share::{LogicalPathKeys, PathKey},
     start::{OpenStartOf, PartStarts},
@@ -51,6 +51,7 @@ use crate::{
             PmtuOf, RttOf, driver::RecoveryRtt, pmtu_driver::RecoveryPmtu,
             timeout_driver::RecoveryPeerLimits,
         },
+        send::PendingProbePings,
         sending::conditions_driver::supports_minimum,
         spaces::driver::PacketNumbers,
         state_choices::{MigrationPolicyOf, StateHostChoices},
@@ -164,7 +165,7 @@ type RestoreTypes<T, P, E> = fn() -> (T, P, E);
 pub struct RestorePathAvailability<T, P, E>(PhantomData<RestoreTypes<T, P, E>>);
 
 trait PathEvent: for<'a> Point<Payload<'a> = ()> {}
-impl PathEvent for LinkPathRoleChanged {}
+impl PathEvent for ActiveLinkPathChanged {}
 impl<T: Choices, P: LogicalPathKeys + 'static> PathEvent for NodeStarted<kind::LinkPath<T, P>> {}
 
 #[nitori_driver::export_needs(export)]
@@ -174,39 +175,55 @@ where
     P: LogicalPathKeys + ConnectionErrorsOf + 'static,
     E: PathEvent,
 {
-    type Needs = List![
-        Ref<LinkPathRole<InstantOf<T>>>,
-        OwnKey<LinkIdOf<T>>,
-        Under<DatagramAcceptance, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
-        Under<LinkPathRole<InstantOf<T>>, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>>,
-        Under<DatagramAcceptance, List![
-            Mut<PathAvailabilityOf<T, P>>, WakerOf<PathAvailabilityOf<T, P>>,
-        ]>,
-        Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-    ];
+    type Needs = SequentialNeeds<
+        List![
+            List![
+                OwnKey<LinkIdOf<T>>,
+                Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+                Under<PendingProbePings, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>>,
+                Under<
+                    DatagramAcceptance,
+                    List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>],
+                >,
+            ],
+            List![
+                Under<
+                    DatagramAcceptance,
+                    List![
+                        Mut<PathAvailabilityOf<T, P>>,
+                        WakerOf<PathAvailabilityOf<T, P>>,
+                    ],
+                >,
+                Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+            ],
+        ],
+    >;
 
-    fn run<I: Pos>(
-        list_pat![role, over, entries, recovery, mut availability, timers]: View<
-            '_,
-            Self::Needs,
-            I,
-        >,
-        _: (),
-    ) {
-        if let Some((_, list_pat![state, waker])) = availability.iter_mut().next()
-            && state.deadline().is_some()
-            && matches!(role, LinkPathRole::Active)
-            && entries.iter().any(|(_, list_pat![id, link])| {
-                id == &over
-                    && supports_minimum::<T, _>(
-                        &link.0,
-                        recovery.iter().next().map(|(_, pmtu)| *pmtu),
-                    )
-            })
-        {
-            state.restored();
-            timers.clear(waker);
+    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
+        let (restorable, next) = steps.next(|list_pat![over, sides, recovery, entries]| {
+            sides
+                .iter()
+                .next()
+                .is_some_and(|(_, active)| active.is_active(&over))
+                && entries.iter().any(|(_, list_pat![id, link])| {
+                    id == &over
+                        && supports_minimum::<T, _>(
+                            &link.0,
+                            recovery.iter().next().map(|(_, pmtu)| *pmtu),
+                        )
+                })
+        });
+        if !restorable {
+            return;
         }
+        next.next(|list_pat![mut availability, timers]| {
+            if let Some((_, list_pat![state, waker])) = availability.iter_mut().next()
+                && state.deadline().is_some()
+            {
+                state.restored();
+                timers.clear(waker);
+            }
+        });
     }
 }
 
@@ -257,7 +274,7 @@ impl<T: Choices, P: LogicalPathKeys> RemainingPaths<T, P> {
         &mut self,
         path: &PathKey<P>,
         link: LinkIdOf<T>,
-        role: &LinkPathRole<InstantOf<T>>,
+        role: LinkPathRoleKind,
         validation: &PathValidationOf<T>,
         rtt: Option<RttEstimate>,
         pmtu: Option<&RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
@@ -270,8 +287,8 @@ impl<T: Choices, P: LogicalPathKeys> RemainingPaths<T, P> {
         self.paths.push(Observed {
             path: path.clone(),
             link,
-            role: role.kind(),
-            active: matches!(role, LinkPathRole::Active)
+            role,
+            active: role == LinkPathRoleKind::Active
                 && pmtu
                     .is_none_or(|pmtu| pmtu.policy.conclusion() >= sakuya_link::MIN_DATAGRAM_SIZE),
             rtt,
@@ -357,25 +374,26 @@ impl<T: Choices, P: LogicalPathKeys> RemainingPaths<T, P> {
 }
 
 /// The link paths of a connection by their path entries, each entry's
-/// link paths first and then its send side, if it still has one.
+/// active-link record first, then its link paths, and then its send side.
 pub(in crate::v1) type LinkPathsByEntry<T, P> = EachChild<
     DatagramAcceptance,
     PathEntryKey<P>,
     SequentialNeeds<
         List![
+            Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
             EachChild<
                 PathEntryKey<P>,
                 PacketNumbers,
                 EachChild<
                     PacketNumbers,
-                    LinkPathRole<InstantOf<T>>,
+                    PendingProbePings,
                     List![
                         Ref<PathEntryKey<P>>,
                         OwnKey<LinkIdOf<T>>,
-                        Ref<LinkPathRole<InstantOf<T>>>,
+                        Ref<LinkPathExpiry<InstantOf<T>>>,
                         Ref<PathValidationOf<T>>,
                         Under<
-                            LinkPathRole<InstantOf<T>>,
+                            PendingProbePings,
                             List![
                                 Ref<RecoveryRtt<RttOf<T, P>>>,
                                 Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
@@ -397,7 +415,7 @@ pub(in crate::v1) type LinkPathsByEntry<T, P> = EachChild<
 pub(in crate::v1) struct WalkedLinkPath<'a, T: Choices, P: LogicalPathKeys> {
     pub(in crate::v1) path: &'a PathKey<P>,
     pub(in crate::v1) link: &'a LinkIdOf<T>,
-    pub(in crate::v1) role: &'a LinkPathRole<InstantOf<T>>,
+    pub(in crate::v1) role: LinkPathRoleKind,
     /// Its recovery layer's RTT estimate, if it has one.
     pub(in crate::v1) rtt: Option<RttEstimate>,
 }
@@ -419,11 +437,27 @@ pub(in crate::v1) fn observe_remaining<T, P, I: Pos>(
 {
     entries.for_each_mut(|_, steps| {
         let from = remaining.len();
+        let ((has_send_side, active_link), steps) = steps.next(|sides| {
+            let side = sides.iter().next();
+            (
+                side.is_some(),
+                side.and_then(|(_, active)| active.link().cloned()),
+            )
+        });
         let ((), steps) = steps.next(|mut children| {
             children.for_each_mut(|_, mut links| {
-                links.for_each_mut(|_, list_pat![entry, id, role, validation, recovery]| {
+                links.for_each_mut(|_, list_pat![entry, id, expiry, validation, recovery]| {
                     let measured = recovery.iter().next().map(|(_, fields)| fields);
                     let rtt = measured.map(|list_pat![rtt, _]| rtt.0.estimate());
+                    let role = derive_link_path_role(
+                        &id,
+                        active_link.as_ref(),
+                        has_send_side,
+                        measured.is_some(),
+                        expiry.is_settling(),
+                        true,
+                        true,
+                    );
                     let walked = WalkedLinkPath {
                         path: &entry.0,
                         link: &id,
@@ -513,11 +547,12 @@ where
     type Needs = SequentialNeeds<
         List![
             EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
-                EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
+                Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+                EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, PendingProbePings,
                     List![
-                        Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
+                        Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>, Ref<LinkPathExpiry<InstantOf<T>>>,
                         Ref<PathValidationOf<T>>,
-                        Under<LinkPathRole<InstantOf<T>>, List![
+                        Under<PendingProbePings, List![
                             Ref<RecoveryRtt<RttOf<T, P>>>, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
                         ]>,
                     ]
@@ -597,7 +632,7 @@ where
                     return false;
                 };
                 if lost.as_ref().is_none_or(|lost| lost.link.is_none())
-                    && matches!(walked.role, LinkPathRole::Active)
+                    && walked.role == LinkPathRoleKind::Active
                 {
                     lost = Some(LostPath {
                         key,

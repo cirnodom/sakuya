@@ -32,7 +32,9 @@ fn a_prepaid_candidate_of_the_server_challenges_within_its_prepayment() {
 
         claim_with_link_path!(
             ends.server_state, ServerChoices, EXTRA, link,
-            role: LinkPathRole::Candidate,
+            role: LinkPathInitialRole::Candidate {
+                activate_on_validation: false,
+            },
             prepayment: PREPAYMENT,
             validation: Some(AddressValidation::NotValidated),
             follows_peer: false,
@@ -65,7 +67,7 @@ fn a_prepaid_candidate_of_the_server_challenges_within_its_prepayment() {
                 .collect::<Vec<_>>(),
             [(
                 relay.far,
-                LinkPathRole::Candidate,
+                LinkPathRoleKind::Candidate,
                 AddressValidation::NotValidated
             )]
         );

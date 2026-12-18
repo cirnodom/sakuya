@@ -15,7 +15,6 @@ use crate::{
     dispatch::FrameFieldsErrors,
     error::ConnectionErrorsOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
-    role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
@@ -69,10 +68,29 @@ where
 {
     fn reset_received(&mut self, waker: &Waker) -> bool {
         self.reset(|signal| ResetSignal { signal }.received(waker))
-            && self.reset_roles(|links| {
-                links
-                    .iter()
-                    .any(|(_, role)| !matches!(**role, LinkPathRole::Draining(_)))
+            && self.reset_roles(|steps| {
+                let ((sending, open_alive), steps) =
+                    steps.next(|list_pat![open, sending]| (!sending.is_empty(), !open.is_empty()));
+                if !sending {
+                    return false;
+                }
+                steps
+                    .next(|mut entries| {
+                        let mut active = false;
+                        entries.for_each_mut(|_, steps| {
+                            let (keep, steps) = steps.next(|sides| open_alive || !sides.is_empty());
+                            if !keep {
+                                return;
+                            }
+                            steps.next(|mut logicals| {
+                                logicals.for_each_mut(|_, mut links| {
+                                    links.for_each_mut(|_, _| active = true);
+                                });
+                            });
+                        });
+                        active
+                    })
+                    .0
             })
     }
 
@@ -98,12 +116,10 @@ where
 
     fn take_delivery(&mut self) -> Option<ReceiveOwnedInput<T, P>> {
         let closing = self.read_reason(|record| record.is_written());
-        self.judge_fields(|list_pat![input, peer, keys, links]| {
+        self.judge_fields(|list_pat![input, peer, keys, open, links]| {
+            let open_ended = open.is_empty();
             take_delivery::<T, P>(input, peer, keys, |over| {
-                closing
-                    || links
-                        .iter()
-                        .any(|(_, list_pat![key, role])| key == over && closing_role(role))
+                closing || (open_ended && links.iter().any(|(_, list_pat![key, _])| key == over))
             })
         })
     }
@@ -113,16 +129,15 @@ where
         held: ReceiveBoxedDelivery<T>,
     ) -> Option<ReceiveOwnedInput<T, P>> {
         let closing = self.read_reason(|record| record.is_written());
-        self.judge_fields(|list_pat![input, peer, keys, links]| {
+        self.judge_fields(|list_pat![input, peer, keys, open, links]| {
+            let open_ended = open.is_empty();
             take_held_candidate::<T, P>(
                 input,
                 peer,
                 keys,
                 |over| {
                     closing
-                        || links
-                            .iter()
-                            .any(|(_, list_pat![key, role])| key == over && closing_role(role))
+                        || (open_ended && links.iter().any(|(_, list_pat![key, _])| key == over))
                 },
                 held,
             )
@@ -186,10 +201,4 @@ where
     fn stop_input(&mut self) {
         self.queue(stop_receive_input::<T, _>);
     }
-}
-
-/// Whether a link path of the role `role` is closing or draining: a
-/// datagram that arrived over it is not held.
-fn closing_role<I>(role: &LinkPathRole<I>) -> bool {
-    matches!(role, LinkPathRole::Closing(_) | LinkPathRole::Draining(_))
 }

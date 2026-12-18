@@ -15,7 +15,7 @@ use crate::{
     error::ConnectionErrorsOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     kind::{ConnectionPriority, LinkPath},
-    role::LinkPathRole,
+    send_strategy::LinkPathRoleKind,
     share::LogicalPathKeys,
     v1::Choices,
 };
@@ -63,7 +63,7 @@ pub async fn handover_batch<W, T, P, S>(
                 driver
                     .needs()
                     .send_state()
-                    .is_some_and(|state| !matches!(state.role, LinkPathRole::Draining(_)))
+                    .is_some_and(|state| !matches!(state.role, LinkPathRoleKind::Draining))
             });
             if !may_send {
                 return Poll::Ready(None);
@@ -106,9 +106,9 @@ macro_rules! __v1_prepare_handover {
             }
             let (link, steps) = steps.next(
                 |$crate::composition::__private::nitori_driver::nitori_hetero::list_pat![
-                    role, over, entries
+                    open, sending, entries, sides, over
                 ]| {
-                    if matches!(role, $crate::role::LinkPathRole::Draining(_)) {
+                    if sending.is_empty() || (open.is_empty() && sides.is_empty()) {
                         return None;
                     }
                     // A live non-draining link path keeps its same-key link entry.

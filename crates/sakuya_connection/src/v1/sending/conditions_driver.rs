@@ -2,7 +2,7 @@
 
 use crate::{
     clock::InstantOf,
-    role::LinkPathRole,
+    role::{ActiveLinkPath, derive_link_path_role, driver::LinkPathExpiry},
     send_strategy::{DatagramLimits, LinkPathRoleKind},
     v1::{
         Choices,
@@ -144,10 +144,10 @@ pub fn evaluate_datagram<L: Link>(
 }
 
 /// A link path's columns in a send loan's look at the link paths of the
-/// connection: its role, its path validation, and its recovery layer's PMTU
+/// connection: its expiry, its path validation, and its recovery layer's PMTU
 /// and RTT, if it has one.
 pub(super) type ViableLinkPath<'a, T, P> = List![
-    &'a LinkPathRole<InstantOf<T>>,
+    &'a LinkPathExpiry<InstantOf<T>>,
     &'a PathValidationOf<T>,
     Option<
         List![
@@ -161,26 +161,38 @@ pub(super) type ViableLinkPath<'a, T, P> = List![
 pub(super) type ViableLinkPaths<'a, T, P> =
     KeyedView<'a, SendPathKey<T, P>, ViableLinkPath<'a, T, P>>;
 
+/// The send sides of the logical paths that have one.
+pub(super) type SendSideLinks<'a, T, P> = KeyedView<
+    'a,
+    PathKey<P>,
+    List![
+        &'a ConnectionMigrationOf<T>,
+        &'a ActiveLinkPath<LinkIdOf<T>>
+    ],
+>;
+
 /// Whether an active link path can carry the minimum datagram over its
 /// link. A candidate still being validated is not usable: when no such
 /// active link path remains, the policy for loss of the last usable path
 /// weighs the candidates, and only a usable active path ends its wait.
 pub(super) fn has_usable_active_path<T: Choices, P: LogicalPathKeys>(
     links: &ViableLinkPaths<'_, T, P>,
+    sides: &SendSideLinks<'_, T, P>,
     entries: &KeyedView<'_, LinkIdOf<T>, &LinkClone<T::Link>>,
 ) -> bool {
-    links
-        .iter()
-        .any(|(key, list_pat![role, _, recovery])| match role {
-            LinkPathRole::Active => {
-                let list_pat![_, over] = key;
-                let Some(link) = entries.get(over) else {
-                    return false;
-                };
-                supports_minimum::<T, _>(&link.0, recovery.as_ref().map(|list_pat![pmtu, _]| *pmtu))
-            }
-            _ => false,
-        })
+    links.iter().any(|(key, list_pat![_, _, recovery])| {
+        let list_pat![on, over] = key;
+        let is_active = sides
+            .get(on)
+            .is_some_and(|list_pat![_, active]| active.is_active(over));
+        if !is_active {
+            return false;
+        }
+        let Some(link) = entries.get(over) else {
+            return false;
+        };
+        supports_minimum::<T, _>(&link.0, recovery.as_ref().map(|list_pat![pmtu, _]| *pmtu))
+    })
 }
 
 /// The link paths besides the one over `removed` of `path`, as the policy
@@ -195,7 +207,7 @@ pub(super) fn has_usable_active_path<T: Choices, P: LogicalPathKeys>(
 )]
 pub(super) fn remaining_link_paths<'a, T, P>(
     links: &'a ViableLinkPaths<'_, T, P>,
-    sides: &'a KeyedView<'_, PathKey<P>, &ConnectionMigrationOf<T>>,
+    sides: &'a SendSideLinks<'_, T, P>,
     path: &'a PathKey<P>,
     removed: &'a LinkIdOf<T>,
     granularity: Duration,
@@ -214,15 +226,26 @@ where
         recovery.as_ref().map(|list_pat![_, rtt]| rtt.0.estimate())
     };
     links.iter().filter(move |(key, _)| remains(key)).map(
-        move |(key, list_pat![role, validation, recovery])| {
+        move |(key, list_pat![expiry, validation, recovery])| {
             let list_pat![on, over] = key;
-            let migration = sides.get(on).map(|migration| &**migration);
+            let side = sides.get(on);
+            let migration = side.map(|list_pat![migration, _]| &**migration);
+            let active_link = side.and_then(|list_pat![_, active]| active.link());
+            let role = derive_link_path_role(
+                over,
+                active_link,
+                side.is_some(),
+                recovery.is_some(),
+                expiry.is_settling(),
+                true,
+                true,
+            );
             let first_challenge = || {
                 let active = links
                     .iter()
-                    .filter(|(other, list_pat![role, _, _])| {
-                        let list_pat![other_on, _] = *other;
-                        other_on == on && remains(other) && matches!(role, LinkPathRole::Active)
+                    .filter(|(other, _)| {
+                        let list_pat![other_on, other_over] = *other;
+                        other_on == on && remains(other) && active_link == Some(other_over)
                     })
                     .filter_map(|(_, list_pat![_, _, recovery])| rtt(recovery))
                     .last();
@@ -241,7 +264,7 @@ where
             RemainingLinkPath {
                 path: on,
                 link: over,
-                role: role.kind(),
+                role,
                 path_abandoned: migration.is_none(),
                 validation_gives_up_at,
             }

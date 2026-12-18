@@ -19,7 +19,7 @@ fn the_server_stops_waiting_once_its_candidate_is_validated() {
         until("the server has a candidate on path one", || {
             links(&ends.server_state, EXTRA)
                 .iter()
-                .any(|link| link.role == LinkPathRole::Candidate)
+                .any(|link| link.role == LinkPathRoleKind::Candidate)
         })
         .await;
 
@@ -37,7 +37,7 @@ fn the_server_stops_waiting_once_its_candidate_is_validated() {
         assert!(
             links(&ends.server_state, EXTRA)
                 .iter()
-                .any(|link| link.role == LinkPathRole::Active
+                .any(|link| link.role == LinkPathRoleKind::Active
                     && link.validation == AddressValidation::Validated),
             "{:?}",
             links(&ends.server_state, EXTRA)

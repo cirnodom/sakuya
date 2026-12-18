@@ -2,7 +2,6 @@ use sakuya_connection::prelude::*;
 use std::{rc::Rc, task::Poll};
 
 use bytes::Bytes;
-use sakuya_connection::role::LinkPathRole;
 use sakuya_connection_datagram::{
     ServerReceivedDatagram,
     application::{Datagrams, DetachedDatagrams},
@@ -35,10 +34,7 @@ fn a_datagram_intent_the_strategy_ends_is_published_again_at_once() {
                 return false;
             };
             match step {
-                0 => set_client_role(
-                    run,
-                    LinkPathRole::Settling(common::now() + common::ms(60_000)),
-                ),
+                0 => set_client_role(run, Some(common::now() + common::ms(60_000))),
                 1 => {
                     common::ending::end_at_next_role_change("DatagramIntent");
                     ticket = Some(
@@ -47,7 +43,7 @@ fn a_datagram_intent_the_strategy_ends_is_published_again_at_once() {
                             .expect("the server announced support"),
                     );
                     published.0 = common::ending::published("DatagramIntent");
-                    set_client_role(run, LinkPathRole::Active);
+                    set_client_role(run, None);
                     // Observe the reaction before the next exchange can acknowledge it.
                     published.1 = common::ending::published("DatagramIntent");
                     state = ticket.as_ref().map(|ticket| ticket.state());

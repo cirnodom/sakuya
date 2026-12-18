@@ -36,9 +36,9 @@ use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     kind,
     part::DriverPart,
-    role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
     start::{ConnectionStartOf, PartStarts},
+    v1::send::PendingProbePings,
     v1::{
         Choices, DriverConnectionArgs, EventsOf, Part,
         close_request::DatagramAcceptance,
@@ -142,9 +142,9 @@ where
             PacketNumbers,
             EachChild<
                 PacketNumbers,
-                LinkPathRole<InstantOf<T>>,
+                PendingProbePings,
                 EachChild<
-                    LinkPathRole<InstantOf<T>>,
+                    PendingProbePings,
                     RecoveryLossDetection<T, P>,
                     List![
                         Defer<LossTimeChanged>,
@@ -460,10 +460,10 @@ timeout_branches! {
     recovery_fields => [List![
         Under<DatagramAcceptance, Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>>,
         At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-        At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
+        At<PendingProbePings, OwnKey<LinkIdOf<T>>>,
         Under<DatagramAcceptance, List![
             At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-            At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
+            At<PendingProbePings, OwnKey<LinkIdOf<T>>>,
             Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
             Ref<RecoveryRtt<RttOf<T, P>>>,
             Mut<LinkPathCongestionState<InstantOf<T>>>,

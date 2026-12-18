@@ -36,7 +36,7 @@ use sakuya_connection::{
         Connection, ConnectionPriority, ConnectionRequest, LinkPath, LinkPathRequest,
         LinkPathStart, LogicalPath, RecoveryStart,
     },
-    role::LinkPathRole,
+    role::LinkPathInitialRole,
     share::SoleLogicalPath,
     v1::{
         self, Side,
@@ -137,7 +137,7 @@ fn receiving_connection() -> (Driver<ReceiveChoices>, Routing, TestLink) {
                     link.id().clone(),
                     LinkPathStart {
                         link: link.clone(),
-                        role: LinkPathRole::Active,
+                        role: LinkPathInitialRole::Active,
                         peer_switched_local_id: false,
                         amplification_prepayment: 0,
                         validation: None,

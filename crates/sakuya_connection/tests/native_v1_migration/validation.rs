@@ -1,9 +1,8 @@
 use std::time::Duration;
 
 use nitori_driver::driver::ViewField;
-use sakuya_connection::{
-    role::LinkPathRole,
-    v1::{amplification::AddressValidation, link::LinkFacts, migration::SwitchTiming},
+use sakuya_connection::v1::{
+    amplification::AddressValidation, link::LinkFacts, migration::SwitchTiming,
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_test_support::connection_driver::ServerChoices;
@@ -11,7 +10,7 @@ use sakuya_wire_v1::frame::Frame;
 
 use super::{
     admission::{credit, path_challenge, ping},
-    connection::{Parts, Peer, Sent},
+    connection::{ObservedLinkPathRole, Parts, Peer, Sent},
     minimum::{challenge, respond},
 };
 use crate::{
@@ -25,7 +24,7 @@ fn a_candidate_answers_and_challenges_in_a_probe_the_anti_amplification_limit_ho
     let candidate = link();
     let received = peer.receive(&candidate, &path_challenge());
     let sent = peer.sent();
-    assert_eq!(peer.role(&candidate), Some(LinkPathRole::Candidate));
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Candidate));
     let probes = sent
         .iter()
         .filter(|packet| packet.link == candidate)
@@ -95,7 +94,7 @@ fn short_candidate(peer: &mut Peer, candidate: &TestLinkId) -> [u8; 8] {
     peer.receive(candidate, &path_challenge());
     let (size, data) = challenge(&peer.sent(), candidate);
     assert!(size < MIN_DATAGRAM_SIZE);
-    assert_eq!(peer.role(candidate), Some(LinkPathRole::Candidate));
+    assert_eq!(peer.role(candidate), Some(ObservedLinkPathRole::Candidate));
     data
 }
 
@@ -240,7 +239,7 @@ fn a_challenge_goes_again_no_sooner_than_the_probe_timeout_whatever_the_policy_s
 fn awaiting_candidate(peer: &mut Peer, candidate: &TestLinkId) -> (Duration, [u8; 8]) {
     common::set_migration(TestAdmission::Accept, SwitchTiming::AfterValidation);
     peer.receive(candidate, &ping());
-    assert_eq!(peer.role(candidate), Some(LinkPathRole::Candidate));
+    assert_eq!(peer.role(candidate), Some(ObservedLinkPathRole::Candidate));
     assert!(!peer.recovery(candidate));
     let sent = peer.sent();
     let (size, data) = challenge(&sent, candidate);
@@ -267,10 +266,10 @@ fn check_sample(accepted_after: Duration) {
 
     advance_to(accepted_at + ms(4));
     respond(&mut peer, &candidate, data);
-    assert_eq!(peer.role(&candidate), Some(LinkPathRole::Active));
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Active));
     assert!(matches!(
         peer.role(&original),
-        Some(LinkPathRole::Settling(_))
+        Some(ObservedLinkPathRole::Settling(_))
     ));
     assert_eq!(peer.rtt(&candidate).smoothed, ms(4));
 }
@@ -293,7 +292,7 @@ fn a_switch_that_waits_for_validation_waits_no_more_once_the_peer_comes_back() {
     let (_, data) = awaiting_candidate(&mut peer, &candidate);
     peer.receive(&original, &ping());
     respond(&mut peer, &candidate, data);
-    assert_eq!(peer.role(&original), Some(LinkPathRole::Active));
+    assert_eq!(peer.role(&original), Some(ObservedLinkPathRole::Active));
     assert_eq!(
         credit(&mut peer, &candidate),
         Some((AddressValidation::Validated, None))
@@ -305,10 +304,10 @@ fn a_switch_that_waits_for_validation_waits_no_more_once_the_peer_comes_back() {
     peer.sent();
 
     peer.receive(&candidate, &ping());
-    assert_eq!(peer.role(&candidate), Some(LinkPathRole::Active));
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Active));
     assert!(matches!(
         peer.role(&original),
-        Some(LinkPathRole::Settling(_))
+        Some(ObservedLinkPathRole::Settling(_))
     ));
     assert_eq!(count_challenges(&peer.sent(), &candidate), 0);
 }
@@ -324,8 +323,8 @@ fn awaiting_while_the_active_fails() -> (Peer, TestLinkId, [u8; 8]) {
     assert!(active_abandon < candidate_abandon);
     advance_to(active_abandon);
     peer.pending();
-    assert_eq!(peer.role(&original), Some(LinkPathRole::Active));
-    assert_eq!(peer.role(&candidate), Some(LinkPathRole::Candidate));
+    assert_eq!(peer.role(&original), Some(ObservedLinkPathRole::Active));
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Candidate));
     peer.sent();
     (peer, candidate, data)
 }
@@ -336,16 +335,16 @@ fn an_active_link_path_that_fails_while_a_switch_waits_gives_way_to_the_candidat
     let original = peer.original.clone();
     advance_to(common::now() + ms(1));
     respond(&mut peer, &candidate, challenge);
-    assert_eq!(peer.role(&candidate), Some(LinkPathRole::Active));
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Active));
     assert!(peer.recovery(&candidate));
     let (_, minimum) = super::minimum::challenge(&peer.sent(), &candidate);
     respond(&mut peer, &candidate, minimum);
-    if let Some(LinkPathRole::Settling(expires)) = peer.role(&original) {
+    if let Some(ObservedLinkPathRole::Settling(expires)) = peer.role(&original) {
         advance_to(expires);
         peer.pending();
     }
     assert_eq!(peer.role(&original), None);
-    assert_eq!(peer.role(&candidate), Some(LinkPathRole::Active));
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Active));
 }
 
 #[test]
@@ -353,12 +352,12 @@ fn a_switch_that_waits_past_the_active_link_paths_failure_waits_on_when_the_peer
     let (mut peer, candidate, data) = awaiting_while_the_active_fails();
     let original = peer.original.clone();
     peer.receive(&original, &ping());
-    assert_eq!(peer.role(&original), Some(LinkPathRole::Active));
-    assert_eq!(peer.role(&candidate), Some(LinkPathRole::Candidate));
+    assert_eq!(peer.role(&original), Some(ObservedLinkPathRole::Active));
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Candidate));
 
     advance_to(common::now() + ms(1));
     respond(&mut peer, &candidate, data);
-    assert_eq!(peer.role(&candidate), Some(LinkPathRole::Active));
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Active));
     assert!(peer.recovery(&candidate));
 }
 
@@ -423,9 +422,9 @@ fn a_validation_of_the_active_link_path_that_gives_up_with_no_fallback_closes_si
     peer.receive(&new, &ping());
     assert!(matches!(
         peer.role(&original),
-        Some(LinkPathRole::Settling(_))
+        Some(ObservedLinkPathRole::Settling(_))
     ));
-    assert_eq!(peer.role(&new), Some(LinkPathRole::Active));
+    assert_eq!(peer.role(&new), Some(ObservedLinkPathRole::Active));
     let sent = peer.sent();
     assert_eq!(count_challenges(&sent, &new), 1);
     let abandon = peer.abandon_at(&new);
@@ -456,7 +455,7 @@ fn multiple_candidates_apply_conclusions_in_one_batch_when_earlier_links_have_no
     write_path_response_frame(&mut responses, PathResponseFrame::new(data_third));
     peer.receive(&original, &responses);
 
-    assert_eq!(peer.role(&first), Some(LinkPathRole::Candidate));
+    assert_eq!(peer.role(&first), Some(ObservedLinkPathRole::Candidate));
     assert_eq!(
         credit(&mut peer, &first),
         Some((AddressValidation::NotValidated, Some(0)))
@@ -472,4 +471,121 @@ fn multiple_candidates_apply_conclusions_in_one_batch_when_earlier_links_have_no
     let sent = peer.sent();
     assert_eq!(challenge(&sent, &second).0, MIN_DATAGRAM_SIZE);
     assert_eq!(challenge(&sent, &third).0, MIN_DATAGRAM_SIZE);
+}
+
+#[test]
+fn probe_only_candidate_with_activate_on_validation_promotes_without_non_probing_packets() {
+    use super::connection::{ServerPath, ServerRoot};
+    use crate::common::TestLink;
+    use nitori_driver::{request::NodeRequest, structure::KeyAddress};
+    use sakuya_connection::{
+        kind::{ConnectionRequest, LinkPath, LinkPathStart, SendSide},
+        role::{ActiveLinkPath, LinkPathInitialRole},
+        send_strategy::LinkPathRoleKind,
+        share::SoleLogicalPath,
+        v1::driver_declarations::DriverLinkPathPlannerOf,
+    };
+
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    let candidate = link();
+    peer.sent();
+
+    peer.server
+        .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
+            view.requests.push(NodeRequest::new(
+                KeyAddress::here(),
+                ConnectionRequest::AddLinkPath {
+                    path: SoleLogicalPath,
+                    link: candidate.clone(),
+                    start: LinkPathStart {
+                        link: TestLink(candidate.clone()),
+                        role: LinkPathInitialRole::Candidate {
+                            activate_on_validation: true,
+                        },
+                        peer_switched_local_id: false,
+                        amplification_prepayment: u64::try_from(MIN_DATAGRAM_SIZE).unwrap() * 2,
+                        validation: None,
+                        peer_address_may_change: false,
+                    },
+                },
+            ));
+        })
+        .unwrap()
+        .unwrap();
+    peer.pending();
+
+    let active_link = |peer: &mut Peer| {
+        peer.server
+            .operate(
+                &SendSide::<ServerChoices, Parts>::at(SoleLogicalPath),
+                |view| {
+                    ViewField::<ActiveLinkPath<TestLinkId>>::field(&view)
+                        .link()
+                        .cloned()
+                },
+            )
+            .unwrap()
+            .flatten()
+    };
+    let planner_role = |peer: &mut Peer, over: &TestLinkId| {
+        let at = ServerPath::below(
+            SoleLogicalPath,
+            KeyAddress::<ServerPath, ServerPath>::child::<LinkPath<ServerChoices, Parts>, _>(
+                over.clone(),
+            ),
+        );
+        peer.server
+            .operate(&at, |view| {
+                ViewField::<DriverLinkPathPlannerOf<ServerChoices, Parts>>::field(&view).role()
+            })
+            .unwrap()
+            .flatten()
+    };
+    let assert_probe_only = |sent: &[Sent]| {
+        for packet in sent.iter().filter(|packet| packet.link == candidate) {
+            assert!(
+                packet.frames.iter().all(|frame| {
+                    matches!(
+                        frame,
+                        Frame::PathChallenge(_) | Frame::PathResponse(_) | Frame::Padding(_)
+                    )
+                }),
+                "unexpected non-probing frame on candidate: {:?}",
+                packet.frames
+            );
+        }
+    };
+
+    assert_eq!(active_link(&mut peer), Some(original.clone()));
+    assert_eq!(
+        planner_role(&mut peer, &candidate),
+        Some(LinkPathRoleKind::Candidate)
+    );
+    assert!(!peer.recovery(&candidate));
+
+    let sent = peer.sent();
+    assert_probe_only(&sent);
+    let (size, data) = challenge(&sent, &candidate);
+    assert_eq!(size, MIN_DATAGRAM_SIZE);
+
+    // Peer sends a PATH_CHALLENGE-only probe on the candidate first, then
+    // answers our PATH_CHALLENGE with PATH_RESPONSE only (no non-probing packets).
+    peer.receive(&candidate, &path_challenge());
+    assert_probe_only(&peer.sent());
+    assert_eq!(active_link(&mut peer), Some(original.clone()));
+
+    respond(&mut peer, &candidate, data);
+
+    assert_eq!(active_link(&mut peer), Some(candidate.clone()));
+    assert_eq!(
+        planner_role(&mut peer, &candidate),
+        Some(LinkPathRoleKind::Active)
+    );
+    assert!(peer.recovery(&candidate));
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Active));
+    assert!(matches!(
+        peer.role(&original),
+        Some(ObservedLinkPathRole::Settling(_))
+    ));
 }

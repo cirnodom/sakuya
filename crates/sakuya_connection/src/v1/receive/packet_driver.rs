@@ -7,7 +7,7 @@ use sakuya_wire_v1::protected_packet::ProtectedPacket;
 use crate::{
     clock::{InstantOf, LinkIdOf},
     protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, VersionOf},
-    role::LinkPathRole,
+    send_strategy::LinkPathRoleKind,
     share::{LogicalPathKeys, PathKey, SoleLogicalPath},
     v1::{
         Choices, OwnZeroRttKeysOf, Part,
@@ -53,7 +53,7 @@ pub type OpenPacketNeeds<T, P = ::nitori_driver::nitori_hetero::List![Part]> = :
 pub fn open_packet<T, Pay, I>(
     needs: View<'_, OpenPacketNeeds<T>, I>,
     received: ReceivedPacket<Pay, T::Link>,
-    path_role: Option<LinkPathRole<InstantOf<T>>>,
+    path_role: Option<LinkPathRoleKind>,
 ) -> Result<Opening<Pay, T::Link>, AeadLimitReachedError>
 where
     T: Choices,
@@ -79,7 +79,7 @@ pub fn open_packet_for<T, P, Pay, I>(
     ]: View<'_, OpenPacketNeeds<T, P>, I>,
     path: &PathKey<P>,
     received: ReceivedPacket<Pay, T::Link, VersionOf<P>>,
-    path_role: Option<LinkPathRole<InstantOf<T>>>,
+    path_role: Option<LinkPathRoleKind>,
     follows_peer: bool,
 ) -> Result<Opening<Pay, T::Link, VersionOf<P>>, AeadLimitReachedError>
 where

@@ -105,7 +105,12 @@ fn acknowledge(driver: &mut Tree, over: &TestLinkId, number: PacketNumber, at: D
 fn the_idle_timeout_is_at_least_three_probe_timeouts_of_the_current_rtt() {
     let (mut server, routing, initial) = new_server(AddressValidation::Validated);
     let over = link();
-    add_link(&mut server, &over, LinkPathRole::Active, Some(initial));
+    add_link(
+        &mut server,
+        &over,
+        sakuya_connection::role::LinkPathInitialRole::Active,
+        Some(initial),
+    );
     add_recovery(&mut server, &over);
     server
         .operate(
@@ -191,7 +196,12 @@ fn status(driver: &mut Tree, over: &TestLinkId) -> RecoveryStatus {
 fn the_time_threshold_declares_lost_what_it_waits_on() {
     let (mut server, _routing, initial) = new_server(AddressValidation::Validated);
     let over = link();
-    add_link(&mut server, &over, LinkPathRole::Active, Some(initial));
+    add_link(
+        &mut server,
+        &over,
+        sakuya_connection::role::LinkPathInitialRole::Active,
+        Some(initial),
+    );
     add_recovery(&mut server, &over);
     let sent_at = ms(10);
     let first = record_initial(&mut server, &over, sent_at, true);

@@ -14,7 +14,7 @@ use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
     need::{Cap, Clock, Members, Mut, OwnKey, Pos, Ref, Requests, Under, View},
-    react::{NodeStarted, Point, Reaction},
+    react::{Point, Reaction},
     request::NodeRequest,
     structure::KeyAddress,
 };
@@ -27,7 +27,7 @@ use crate::{
     error::ConnectionErrorsOf,
     kind::{self, ConnectionPriority, ConnectionRequest, LinkPathStart},
     part::{BaseTransportParameterPosition, DriverPart},
-    role::LinkPathRole,
+    role::{ActiveLinkPath, LinkPathInitialRole},
     share::{InitialLogicalPathKey, LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
@@ -40,11 +40,9 @@ use crate::{
         events::{ConnectionEventSink, ConnectionEvents},
         key_phase::KeyPhaseNumbers,
         link::LinkClone,
-        migration::{
-            MigrationPolicy, PreferredAddressContext, SwitchRecovery,
-            rules::{ConnectionMigrationOf, LinkPathMigrationOf},
-        },
+        migration::{MigrationPolicy, PreferredAddressContext, rules::ConnectionMigrationOf},
         parameters::PeerTransportParameters,
+        send::PendingProbePings,
         socket_link_connector::{ConnectionSocketLinkConnector, SocketLinkConnector},
     },
 };
@@ -68,13 +66,17 @@ mod number {
     pub struct PreferredAddressMigration;
 }
 
-/// The wake for the logical path's migration call, or the candidate it requested.
+/// The wake for the logical path's migration call.
 pub struct PreferredAddressMigration<Id>(MigrationState<Id>);
 
 enum MigrationState<Id> {
     Idle,
     Waiting(Waker),
-    StartingLink(Id),
+    #[expect(
+        dead_code,
+        reason = "keeps the Id type parameter on PreferredAddressMigration"
+    )]
+    Unused(PhantomData<fn() -> Id>),
 }
 
 impl<Id> Numbered for PreferredAddressMigration<Id> {
@@ -134,34 +136,6 @@ where
     }
 }
 
-/// Register the switch before any receive or send call can use the candidate.
-pub struct AwaitPreferredAddressValidation<T, P>(PhantomData<fn() -> (T, P)>);
-
-#[nitori_driver::export_needs(export)]
-impl<T: Choices, P: LogicalPathKeys + 'static> Reaction<NodeStarted<kind::LinkPath<T, P>>>
-    for AwaitPreferredAddressValidation<T, P>
-{
-    type Needs = ::nitori_driver::nitori_hetero::List![
-        Mut<PreferredAddressMigration<LinkIdOf<T>>>,
-        OwnKey<LinkIdOf<T>>,
-        Mut<LinkPathMigrationOf<T>>,
-    ];
-
-    fn run<I: Pos>(
-        ::nitori_driver::nitori_hetero::list_pat![preferred, link, migration]: View<
-            '_,
-            Self::Needs,
-            I,
-        >,
-        _: (),
-    ) {
-        if matches!(&preferred.0, MigrationState::StartingLink(expected) if expected == &link) {
-            migration.await_validation(SwitchRecovery::New);
-            preferred.0 = MigrationState::Idle;
-        }
-    }
-}
-
 type PreferredAddressSlot<P> = <P as BaseTransportParameterPosition<PreferredAddress>>::Index;
 
 /// Migrate a logical path to the server’s preferred address.
@@ -206,8 +180,12 @@ macro_rules! preferred_address_needs {
 
 preferred_address_needs! { [
         Mut<PreferredAddressMigration<LinkIdOf<T>>>,
-        // The send side, a sibling of the logical path, holds both.
-        Under<PathEntryKey<P>, List![Mut<ConnectionMigrationOf<T>>, Ref<PathDestinationConnectionIdsOf<T>>]>,
+        // The send side, a sibling of the logical path, holds all three.
+        Under<PathEntryKey<P>, List![
+            Mut<ConnectionMigrationOf<T>>,
+            Ref<PathDestinationConnectionIdsOf<T>>,
+            Ref<ActiveLinkPath<LinkIdOf<T>>>,
+        ]>,
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
         Cap<HandshakePhase>,
         Under<DatagramAcceptance, Ref<PeerTransportParameters<TransportParameterSlots<P>>>>,
@@ -216,7 +194,7 @@ preferred_address_needs! { [
         Clock<ClockOf<Q>>,
         Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
         nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-        Under<KeyPhaseNumbers, List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>]>,
+        Under<KeyPhaseNumbers, List![OwnKey<LinkIdOf<T>>, Ref<PendingProbePings>]>,
         Under<DatagramAcceptance, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
         Ref<LocalHandshakeConnectionId>,
 ] }
@@ -303,9 +281,9 @@ where
 
     let mut failed = Vec::new();
     while let Some((address, connect)) = host.with(|mut view| {
-        let list_pat![_, sides, _, _, _, connector, _, _, _, _, links, entries, _] = view.needs();
+        let list_pat![_, sides, _, _, _, connector, _, _, _, _, _, entries, _] = view.needs();
         // An abandoned path no longer migrates.
-        let (_, list_pat![migration, _]) = sides.iter_mut().next()?;
+        let (_, list_pat![migration, _, active]) = sides.iter_mut().next()?;
         let address =
             migration
                 .policy_mut()
@@ -316,9 +294,7 @@ where
         if failed.contains(&address) {
             return None;
         }
-        let active = links
-            .iter()
-            .find_map(|(_, list_pat![id, role])| (**role == LinkPathRole::Active).then_some(id))?;
+        let active = active.link()?;
         let beside = entries
             .iter()
             .find_map(|(_, list_pat![id, entry])| (id == active).then_some(entry))?;
@@ -356,7 +332,7 @@ where
             None => return,
             Some(Ok(link)) => {
                 host.with(|mut view| {
-                    let list_pat![state, sides, _, _, _, _, _, _, requests, path, links, _, _] =
+                    let list_pat![_, sides, _, _, _, _, _, _, requests, path, links, _, _] =
                         view.needs();
                     // The path may have been abandoned while the link
                     // connected: it takes no candidate (RFC 10069 §3.4).
@@ -367,7 +343,6 @@ where
                     if links.iter().any(|(_, list_pat![key, _])| key == &id) {
                         return;
                     }
-                    state.0 = MigrationState::StartingLink(id.clone());
                     requests.push(NodeRequest::new(
                         KeyAddress::here(),
                         ConnectionRequest::AddLinkPath {
@@ -375,7 +350,9 @@ where
                             link: id,
                             start: LinkPathStart {
                                 link,
-                                role: LinkPathRole::Candidate,
+                                role: LinkPathInitialRole::Candidate {
+                                    activate_on_validation: true,
+                                },
                                 // A new server address needs a fresh destination connection ID.
                                 peer_switched_local_id: true,
                                 amplification_prepayment: 0,

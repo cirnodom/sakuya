@@ -333,11 +333,11 @@ where
 
 /// Record an arriving datagram when its link path is closing.
 #[doc(hidden)]
-pub fn count_closing_arrival<I>(
-    role: &crate::role::LinkPathRole<I>,
+pub fn count_closing_arrival(
+    closing: bool,
     close: &mut crate::v1::close_packet::ClosePacket,
 ) -> bool {
-    matches!(role, crate::role::LinkPathRole::Closing(_)) && close.datagram_received().is_some()
+    closing && close.datagram_received().is_some()
 }
 
 mod queued;

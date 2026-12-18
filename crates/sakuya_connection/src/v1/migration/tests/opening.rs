@@ -5,7 +5,7 @@ fn an_additional_path_waits_for_its_first_address_but_does_not_change_migration(
     let a = link("198.51.100.7:50000");
     let b = link("198.51.100.7:50001");
     let mut path = ConnectionMigration::<Counting, (), SocketAddr>::for_additional_path();
-    let candidate = state(&a, LinkPathRole::Candidate, false);
+    let candidate = state(&a, LinkPathRoleKind::Candidate, false);
     let receive = |path: &mut ConnectionMigration<Counting, (), SocketAddr>, awaits| {
         path.on_processed(
             &candidate,
@@ -44,12 +44,12 @@ fn an_additional_path_waits_for_its_first_address_but_does_not_change_migration(
         })
     );
     assert_eq!(path.policy().asked, 0);
-    let next = state(&b, LinkPathRole::Candidate, false);
+    let next = state(&b, LinkPathRoleKind::Candidate, false);
     assert!(matches!(
         path.on_processed(
             &next,
             false,
-            Some(&state(&a, LinkPathRole::Active, true)),
+            Some(&state(&a, LinkPathRoleKind::Active, true)),
             true,
             true,
             ms(2000),
@@ -71,7 +71,7 @@ fn an_already_validated_address_needs_no_additional_wait() {
     let mut path = ConnectionMigration::<Counting, (), SocketAddr>::for_additional_path();
     assert!(matches!(
         path.on_processed(
-            &state(&a, LinkPathRole::Candidate, true),
+            &state(&a, LinkPathRoleKind::Candidate, true),
             false,
             None,
             true,

@@ -365,17 +365,20 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
     assert_eq!(first_close.len(), 1);
 
     driver
-        .run_scoped::<Path, ClosingPathPlan, _>(&path, |mut paths| {
-            paths.for_each_mut(|key, member| {
-                if key == &link {
-                    let (changed, member) =
-                        member.next(|nitori_hetero::list_pat![role, packet]| {
-                            count_closing_arrival(role, packet)
-                        });
-                    if changed {
-                        member.next(|mut firing| firing.fire(()));
+        .run_scoped::<Path, ClosingPathPlan, _>(&path, |steps| {
+            let (closing, next) = steps.next(|list_pat![open, sending, sides]| {
+                open.is_none() && sending.is_some() && sides.is_some()
+            });
+            next.next(|mut paths| {
+                paths.for_each_mut(|key, member| {
+                    if key == &link {
+                        let (changed, member) =
+                            member.next(|packet| count_closing_arrival(closing, packet));
+                        if changed {
+                            member.next(|mut firing| firing.fire(()));
+                        }
                     }
-                }
+                });
             });
         })
         .unwrap()
@@ -646,10 +649,8 @@ fn the_sender_records_aead_limit_reached_when_it_cannot_update_its_key() {
     let at = Path::below(SoleLogicalPath, KeyAddress::child::<LinkNode, _>(link));
     assert_eq!(
         driver.operate(&at, |view| {
-            matches!(
-                ViewField::<sakuya_connection::role::LinkPathRole<Duration>>::field(&view),
-                sakuya_connection::role::LinkPathRole::Closing(_)
-            )
+            ViewField::<sakuya_connection::role::driver::LinkPathExpiry<Duration>>::field(&view)
+                .is_closing()
         }),
         Ok(Some(true)),
     );

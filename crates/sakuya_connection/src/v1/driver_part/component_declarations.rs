@@ -3,7 +3,7 @@
 #[nitori_driver::reexport_declarations(Build, Component)]
 pub use crate::{
     kind::{LogicalPathAdmissions, PathEntryKey},
-    role::{LinkPathRole, driver::LinkPathExpiry},
+    role::{ActiveLinkPath, driver::LinkPathExpiry},
     v1::{
         advancing::cancel_driver::HandshakeCancellation,
         application_handles::connection::established_driver::EstablishedLifecycle,

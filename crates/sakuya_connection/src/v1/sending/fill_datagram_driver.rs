@@ -26,7 +26,6 @@ use crate::{
         driver::{FrameWriteEvent, FrameWriteEvents, FrameWritePlans, FrameWriteRecorder},
     },
     protocol::{OneRttKeyOf, ProtocolList, VersionOf},
-    role::LinkPathRole,
     send_strategy::{
         DatagramFillPlan, DatagramLimits, FrameSourceSet, LinkPathRoleKind, PacketOverheads,
         SendIntentsOf,
@@ -120,7 +119,7 @@ pub fn prepare_datagram<T: Choices, Id>(
     own: &<T::Side as Side>::Own,
     pending: &PendingPmtuProbe,
     over: LinkIdOf<T>,
-    role: LinkPathRole<InstantOf<T>>,
+    role: LinkPathRoleKind,
     leading: crate::send_strategy::LeadingContent<Id>,
     room: &DatagramRoom<'_, T::Link>,
 ) -> Option<PreparedDatagram<T>> {
@@ -137,7 +136,7 @@ pub fn prepare_datagram<T: Choices, Id>(
         start,
         scid: local.get(),
         token: <T::Side as Side>::initial_token(own),
-        role: role.kind(),
+        role,
         over,
     })
 }

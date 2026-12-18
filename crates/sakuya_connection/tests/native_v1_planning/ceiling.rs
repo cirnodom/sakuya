@@ -111,7 +111,10 @@ fn the_first_link_path_planner_starts_active_and_a_later_one_as_a_candidate() {
         strategy_events("path 1: added"),
         ["path 1: added Candidate"]
     );
-    assert_eq!(server.role(&candidate), Some(LinkPathRole::Candidate));
+    assert_eq!(
+        server.role(&candidate),
+        Some(ObservedLinkPathRole::Candidate)
+    );
 }
 
 #[test]
@@ -120,7 +123,7 @@ fn a_local_close_notifies_the_core_once_and_the_planner_closes_then_ends() {
     let first = server.link.clone();
     assert!(server.poll(ms(19)).is_pending());
     assert!(strategy_events("core: closed").is_empty());
-    assert_eq!(server.role(&first), Some(LinkPathRole::Active));
+    assert_eq!(server.role(&first), Some(ObservedLinkPathRole::Active));
 
     advance_to(ms(20));
     server.application_close();
@@ -136,7 +139,7 @@ fn a_local_close_notifies_the_core_once_and_the_planner_closes_then_ends() {
             .iter()
             .any(|event| event == "path 0: role Closing")
     );
-    let Some(LinkPathRole::Closing(deadline)) = server.role(&first) else {
+    let Some(ObservedLinkPathRole::Closing(deadline)) = server.role(&first) else {
         panic!("the original path should be closing");
     };
     assert_eq!(deadline, ms(20) + 3 * ms(333 + 4 * 333 / 2 + 25));

@@ -15,6 +15,8 @@ use sakuya_connection::{
     clock::LinkIdOf,
     composition::__private::nitori_driver::request::NodeRequest,
     connection_id::DestinationConnectionIdStrategy,
+    role::LinkPathInitialRole,
+    send_strategy::LinkPathRoleKind,
     v1::connection_ids::{PathDestinationConnectionIdsOf, ResetTokenRegistrarOf},
 };
 use sakuya_connection_multipath::application::{
@@ -30,7 +32,7 @@ type ServerKeys = OneRttKeys<
     VersionOf<Parts>,
     OneRttKeyOf<AwsLcBackend, Parts>,
 >;
-type ClientRole = LinkPathRole<InstantOf<ClientChoices>>;
+type ClientRole = LinkPathRoleKind;
 type ClientHandle = ConnectionHandle<Rc<RefCell<ClientDriver>>>;
 type ServerHandle = ConnectionHandle<Rc<RefCell<ServerDriver>>>;
 /// The server's endpoint is a client as well, so that its binding takes
@@ -313,7 +315,7 @@ macro_rules! peer_ids_known {
     ($state:expr, $choices:ty, $path:expr) => {{
         type PathOf = LogicalPath<$choices, Parts>;
         type Side = sakuya_connection::kind::SendSide<$choices, Parts>;
-        type Links = Under<PacketNumbers, List![Ref<LinkPathRole<InstantOf<$choices>>>]>;
+        type Links = Under<PacketNumbers, List![Ref<LinkPathExpiry<InstantOf<$choices>>>]>;
         let mut driver = $state.borrow_mut();
         let link = driver
             .lend::<PathOf, Links, _>(&PathOf::at(PathId::ZERO), |links| {
@@ -349,14 +351,14 @@ struct ClientLinkPath {
 /// The client's link paths on `path`; none once the path ended.
 fn client_links(client: &RefCell<ClientDriver>, path: PathId) -> Vec<ClientLinkPath> {
     type ClientPath = LogicalPath<ClientChoices, Parts>;
-    type ReadLinks = Under<PacketNumbers, List![Ref<ClientRole>]>;
+    type ReadLinks = Under<PacketNumbers, List![Ref<LinkPathExpiry<InstantOf<ClientChoices>>>]>;
     type Root = Connection<ClientChoices, Parts>;
     let mut driver = client.borrow_mut();
     let Some(members) = driver
         .lend::<ClientPath, ReadLinks, _>(&ClientPath::at(path), |links| {
             links
                 .iter()
-                .map(|(link, list_pat![role])| (link.clone(), **role))
+                .map(|(link, list_pat![expiry])| (link.clone(), expiry.is_settling()))
                 .collect::<Vec<_>>()
         })
         .unwrap()
@@ -365,7 +367,8 @@ fn client_links(client: &RefCell<ClientDriver>, path: PathId) -> Vec<ClientLinkP
     };
     members
         .into_iter()
-        .map(|(link, role)| {
+        .map(|(link, is_settling)| {
+            let role = derive_path_link_role!(driver, ClientChoices, path, &link, is_settling);
             let peer = link.peer.extract();
             let entry = KeyAddress::<Root, _>::child::<LinkEntry<ClientChoices, Parts>, _>(link);
             let validation = driver

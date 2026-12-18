@@ -9,8 +9,8 @@
 use core::{fmt::Debug, time::Duration};
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf, LinkIdOf},
-    role::LinkPathRole,
+    clock::{ConnectionChoices, LinkIdOf},
+    role::LinkPathInitialRole,
     share::{LogicalPathKeys, PathKey},
     start::{ConnectionArgsOf, PartStarts},
 };
@@ -77,7 +77,7 @@ impl Layer for LogicalPath {
 }
 impl Layer for LinkPath {
     type Args<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L>> =
-        LinkPathArgs<PathKey<L>, LinkIdOf<T>, InstantOf<T>>;
+        LinkPathArgs<PathKey<L>, LinkIdOf<T>>;
     const INDEX: usize = 3;
 }
 impl Layer for Established {
@@ -114,17 +114,16 @@ pub struct LogicalPathArgs<K> {
 /// entry of the logical link when it builds that entry with this link
 /// path, and drops it when the entry is there already. The link path node
 /// itself is built from the logical link's identity (`Lk` is
-/// [`LinkIdOf`]); its components read the clone from the entry above. `I`
-/// is an instant of the connection's clock.
+/// [`LinkIdOf`]); its components read the clone from the entry above.
 #[derive(Clone, Debug)]
-pub struct LinkPathArgs<K, Lk, I> {
+pub struct LinkPathArgs<K, Lk> {
     /// The key of the link path's logical path.
     pub path: K,
     /// The link path's logical link.
     pub link: Lk,
-    /// The role the link path starts in: [`LinkPathRole::Active`] for the
-    /// connection's first link path, which the handshake runs over.
-    pub role: LinkPathRole<I>,
+    /// The role the link path starts in: [`LinkPathInitialRole::Active`] for
+    /// the connection's first link path, which the handshake runs over.
+    pub role: LinkPathInitialRole,
     /// Whether the peer, on this link path, uses another of this side's
     /// connection IDs than on the link path it came from; when it does
     /// not, RFC 9000 §9.5 lets this side keep its connection ID towards the

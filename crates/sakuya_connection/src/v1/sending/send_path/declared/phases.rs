@@ -32,10 +32,10 @@ use crate::{
     },
     kind::{self, ConnectionPriority},
     part::BasePartIndex,
-    role::LinkPathRole,
+    role::derive_link_path_role,
     send_strategy::{
-        DatagramFillPlan, FrameSourceSet, Observe, PacketOverheads, PlannedDatagram, SendIntentsOf,
-        SendStrategyTypes,
+        DatagramFillPlan, FrameSourceSet, LinkPathRoleKind, Observe, PacketOverheads,
+        PlannedDatagram, SendIntentsOf, SendStrategyTypes,
     },
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
@@ -53,7 +53,7 @@ use crate::{
         keys::OneRttProtection,
         migration::MigrationPolicy,
         path_availability::{
-            NoViablePathContext, NoViablePathDecision, PathLossReason,
+            NoViablePathContext, NoViablePathDecision, PathLossReason, RemainingLinkPath,
             driver::{path_pto, wait_for_path},
         },
         recovery::{
@@ -169,23 +169,84 @@ with_send_path_pos! {
     ]
     {
     fn read_send_state(&mut self) -> SendPathState<Instant<T>> {
-        let (state, waiting) = self.read_state(|list_pat![journals, role, clock, availability, sides]| (SendPathState {
-            retried: journals.was_retried(),
-            role: *role,
-            now: clock.now(),
-            has_send_side: sides.iter().next().is_some(),
-        }, availability.iter().any(|(_, state)| state.deadline().is_some())));
-        if waiting && state.role == LinkPathRole::Active {
-            self.read_viability(|list_pat![links, _, entries, _, _, _, _, mut availability, timers, _, _]| {
-                if let Some((_, list_pat![availability, waker])) = availability.iter_mut().next()
-                    && has_usable_active_path::<T, P>(&links, &entries)
-                {
-                    availability.restored();
-                    timers.clear(waker);
+        let (state, waiting) = self.read_state(
+            |list_pat![
+                journals,
+                link,
+                expiry,
+                recovery,
+                open_and_availability,
+                sending,
+                clock,
+                sides
+            ]| {
+                let mut open_alive = false;
+                let mut waiting = false;
+                for (_, list_pat![_, availability]) in open_and_availability.iter() {
+                    open_alive = true;
+                    waiting |= availability.deadline().is_some();
+                }
+                let side = sides.iter().next();
+                let has_send_side = side.is_some();
+                let active_link = side.and_then(|(_, list_pat![_, active])| active.link());
+                let role = derive_link_path_role(
+                    &link,
+                    active_link,
+                    has_send_side,
+                    !recovery.is_empty(),
+                    expiry.is_settling(),
+                    open_alive,
+                    !sending.is_empty(),
+                );
+                (
+                    SendPathState {
+                        retried: journals.was_retried(),
+                        role,
+                        now: clock.now(),
+                        has_send_side,
+                    },
+                    waiting,
+                )
+            },
+        );
+        if waiting && state.role == LinkPathRoleKind::Active {
+            self.read_viability(|steps| {
+                let (usable, next) = steps.next(|list_pat![links, sides, entries, _, _, _, _, _, _]| {
+                    has_usable_active_path::<T, P>(&links, &sides, &entries)
+                });
+                if usable {
+                    next.next(|list_pat![mut availability, timers, _]| {
+                        if let Some((_, list_pat![availability, waker])) =
+                            availability.iter_mut().next()
+                        {
+                            availability.restored();
+                            timers.clear(waker);
+                        }
+                    });
                 }
             });
         }
         state
+    }
+
+    fn derive_own_role(&mut self) -> LinkPathRoleKind {
+        self.read_state(
+            |list_pat![_, link, expiry, recovery, open_and_availability, sending, _, sides]| {
+                let open_alive = open_and_availability.iter().next().is_some();
+                let side = sides.iter().next();
+                let has_send_side = side.is_some();
+                let active_link = side.and_then(|(_, list_pat![_, active])| active.link());
+                derive_link_path_role(
+                    &link,
+                    active_link,
+                    has_send_side,
+                    !recovery.is_empty(),
+                    expiry.is_settling(),
+                    open_alive,
+                    !sending.is_empty(),
+                )
+            },
+        )
     }
 
     /// Lend the current recovery with its peers in storage order.
@@ -203,7 +264,8 @@ with_send_path_pos! {
 
     /// Read the live link path's datagram limits and amplification credit.
     pub fn path_facts<R>(&mut self, run: impl FnOnce(EvaluateDatagramNeeds<Transport<T>>) -> R) -> R {
-        self.read_datagram_facts(|list_pat![over, peer, role, confirmed, entries]| {
+        let role = self.derive_own_role();
+        self.read_datagram_facts(|list_pat![over, peer, confirmed, entries]| {
             // A live path retains its link entry throughout a send batch.
             let list_pat![link, facts, credit] = entries
                 .get(&over)
@@ -213,7 +275,7 @@ with_send_path_pos! {
                 facts,
                 credit,
                 *peer,
-                role.kind(),
+                role,
                 confirmed,
             ))
         })
@@ -295,6 +357,8 @@ with_send_path_pos! {
                         ],
                         crypto,
                         role: carrier.role,
+                        link: over.clone(),
+                        active_link: carrier.active_link,
                         response: carrier.response,
                         probe_pings: carrier.probe_pings,
                         pmtu_probe: carrier.pmtu_probe,
@@ -615,37 +679,67 @@ with_send_path_pos! {
         &mut self, cause: impl FnOnce() -> CloseCauseOf<T, P>,
     ) -> NoViablePathDecision<Instant<T>> {
         use sakuya_recovery_v1::rtt::RttEstimator as _;
+        struct OwnedRemaining<K, Lk, I> {
+            path: K,
+            link: Lk,
+            role: LinkPathRoleKind,
+            path_abandoned: bool,
+            validation_gives_up_at: Option<I>,
+        }
         let rtt = self.send_recovery(|own| own.map(|r| r.state.rtt.0.estimate()));
-        self.read_viability(|list_pat![
-            links, sides, _, key, over, thresholds, peer, mut availability, timers, clock,
-            close_reason,
-        ]| {
-            // The connection already closes for another reason.
-            if close_reason.is_written() {
-                return NoViablePathDecision::Close;
-            }
-            let Some((_, list_pat![state, waker])) = availability.iter_mut().next() else {
+        self.read_viability(|steps| {
+            let (observed, next) = steps.next(|list_pat![
+                links, sides, _, key, over, thresholds, peer, clock, close_reason
+            ]| {
+                // The connection already closes for another reason.
+                if close_reason.is_written() {
+                    return None;
+                }
+                let pto = rtt.map(|rtt| path_pto(thresholds, peer, rtt));
+                let now = clock.now();
+                let remaining: Vec<_> = remaining_link_paths::<T, P>(
+                    &links,
+                    &sides,
+                    &key.0,
+                    &over,
+                    thresholds.0.granularity(),
+                    peer.max_ack_delay,
+                    now,
+                    |at, by| clock.checked_add(at, by),
+                )
+                .map(|entry| OwnedRemaining {
+                    path: entry.path.clone(),
+                    link: entry.link.clone(),
+                    role: entry.role,
+                    path_abandoned: entry.path_abandoned,
+                    validation_gives_up_at: entry.validation_gives_up_at,
+                })
+                .collect();
+                Some((key.0.clone(), over.clone(), now, pto, remaining))
+            });
+            let Some((path, link, now, pto, remaining)) = observed else {
                 return NoViablePathDecision::Close;
             };
-            let pto = rtt.map(|rtt| path_pto(thresholds, peer, rtt));
-            let now = clock.now();
-            let remaining_link_paths = remaining_link_paths::<T, P>(
-                &links,
-                &sides,
-                &key.0,
-                &over,
-                thresholds.0.granularity(),
-                peer.max_ack_delay,
-                now,
-                |at, by| clock.checked_add(at, by),
-            );
-            wait_for_path::<T, P>(state, NoViablePathContext {
-                role: <T::Side as CommonSide>::ROLE,
-                reason: PathLossReason::BelowMinimum,
-                now, path: &key.0, link: Some(&over), rtt, pto, remaining_link_paths,
-            }, cause, |deadline| {
-                timers.set(deadline, waker, ConnectionPriority::Timer);
+            next.next(|list_pat![mut availability, timers, _]| {
+                let Some((_, list_pat![state, waker])) = availability.iter_mut().next() else {
+                    return NoViablePathDecision::Close;
+                };
+                let remaining_link_paths = remaining.iter().map(|entry| RemainingLinkPath {
+                    path: &entry.path,
+                    link: &entry.link,
+                    role: entry.role,
+                    path_abandoned: entry.path_abandoned,
+                    validation_gives_up_at: entry.validation_gives_up_at,
+                });
+                wait_for_path::<T, P>(state, NoViablePathContext {
+                    role: <T::Side as CommonSide>::ROLE,
+                    reason: PathLossReason::BelowMinimum,
+                    now, path: &path, link: Some(&link), rtt, pto, remaining_link_paths,
+                }, cause, |deadline| {
+                    timers.set(deadline, waker, ConnectionPriority::Timer);
+                })
             })
+            .0
         })
     }
 
@@ -770,15 +864,24 @@ with_send_path_pos! {
         crate::__v1_evaluate_datagram!(self, now)
     }
 
-    fn role(&mut self) -> LinkPathRole<Instant<T>> {
+    fn role(&mut self) -> LinkPathRoleKind {
         self.read_send_state().role
     }
 
     fn viable_path(&mut self) -> bool {
-        self.read_viability(|list_pat![links, _, entries, _, _, _, _, availability, _, _, _]| {
-            // A connection waiting for a path keeps filling.
-            availability.iter().any(|(_, list_pat![state, _])| state.deadline().is_some())
-                || has_usable_active_path::<T, P>(&links, &entries)
+        self.read_viability(|steps| {
+            let (usable, next) = steps.next(|list_pat![links, sides, entries, _, _, _, _, _, _]| {
+                has_usable_active_path::<T, P>(&links, &sides, &entries)
+            });
+            usable
+                || next
+                    .next(|list_pat![availability, _, _]| {
+                        // A connection waiting for a path keeps filling.
+                        availability
+                            .iter()
+                            .any(|(_, list_pat![state, _])| state.deadline().is_some())
+                    })
+                    .0
         })
     }
 
@@ -887,6 +990,7 @@ with_send_path_pos! {
             let OwnPath {
                 planner,
                 role,
+                active_link,
                 response,
                 probe_pings,
                 pmtu_probe,
@@ -920,6 +1024,8 @@ with_send_path_pos! {
                     ],
                     crypto: &mut **crypto,
                     role,
+                    link: over.clone(),
+                    active_link,
                     response: &mut *response,
                     probe_pings: &mut *probe_pings,
                     pmtu_probe: &mut *pmtu_probe,
@@ -956,7 +1062,7 @@ with_send_path_pos! {
                                 local_ids: &*writer.local_ids,
                                 journals: &**journals,
                                 obligations: &**acks,
-                                active: *writer.role == LinkPathRole::Active,
+                                active: writer.role == LinkPathRoleKind::Active,
                             }),
                             ids: Some(&*writer.ids),
                         },
@@ -1000,7 +1106,7 @@ with_send_path_pos! {
                             writer.own,
                             writer.pmtu_probe,
                             over.clone(),
-                            *writer.role,
+                            writer.role,
                             plan.leading_content()?,
                             &room,
                         )?;
@@ -1084,7 +1190,7 @@ with_send_path_pos! {
                 let Some(list_pat![link, facts, credit]) = entries.get(&over) else {
                     return done();
                 };
-                let needs = EvaluateDatagramNeeds::new(&link.0, facts, credit, peer, role.kind(), confirmed);
+                let needs = EvaluateDatagramNeeds::new(&link.0, facts, credit, peer, role, confirmed);
                 let Some(current) = recovery.as_mut() else {
                     return done();
                 };

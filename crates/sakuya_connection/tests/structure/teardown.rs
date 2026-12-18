@@ -11,7 +11,7 @@ use sakuya_connection::protocol::StreamResetsOfParts;
 use sakuya_connection::{
     kind::{LinkEntry, LinkPath, LogicalPath},
     prelude::*,
-    role::LinkPathRole,
+    role::driver::LinkPathExpiry,
     shared::{SharedConnection, SharedConnectionDriver},
     v1::{
         application_handles::{
@@ -163,8 +163,12 @@ fn application_close_ends_the_layer_before_the_link_path_and_root() {
         assert_eq!(latest_layer(server), Some(id), "the layer was not replaced");
         assert_eq!(server.operate(&entry, |_| ()), Ok(Some(())));
         assert!(ended::closed(server).is_none(), "the root is still live");
-        let Ok(Some(LinkPathRole::Closing(deadline))) = server.operate(&path, |view| {
-            *ViewField::<LinkPathRole<Duration>>::field(&view)
+        let Ok(Some(deadline)) = server.operate(&path, |view| {
+            let expiry = ViewField::<LinkPathExpiry<Duration>>::field(&view);
+            assert!(expiry.is_closing());
+            expiry
+                .end_time()
+                .expect("the link path is still in the closing period")
         }) else {
             panic!("the link path is still in the closing period");
         };

@@ -14,29 +14,38 @@ use nitori_driver::{
         AtTarget, BranchSource, Cap, EachChild, ExactlyOne, Fire, Members, Mut, OwnKey, Pos, Ref,
         Sequential, SequentialNeeds, Under, View,
     },
-    nitori_hetero::List,
-    react::{Reaction, ReactionPoint},
+    nitori_hetero::{List, list_pat},
+    react::{NodeEnding, Reaction, ReactionPoint},
 };
 
 use crate::{
     clock::{InstantOf, LinkIdOf},
+    error::ConnectionErrorsOf,
     kind,
     part::DriverPart,
-    role::{LinkPathRole, LinkPathRoleChanged},
+    role::{ActiveLinkPath, ActiveLinkPathChanged, derive_link_path_role, driver::LinkPathExpiry},
     send_strategy::{
         DatagramLimits, DriverContent, LinkPathRoleKind, LinkPathSendPlanner, Observe,
         PacketOverheads, PlannedDatagram, SendIntentsOf, SendStrategy, SendStrategyTypes,
     },
     share::{LinkPathIdentifierOf, LogicalPathKeys},
+    start::PartStarts,
     v1::{
-        Choices, DriverConnectionArgs, Part,
+        Choices, CloseCauseOf, DriverConnectionArgs, Part,
+        advancing::cancel_driver::HandshakeCancellation,
+        close::{
+            CloseReasonRecord,
+            roles_driver::{CloseMode, Disposition, disposition},
+        },
         close_request::DatagramAcceptance,
         component_events::{CryptoOutputChanged, SendIntentsChanged},
         key_phase::KeyPhaseNumbers,
+        recovery::{RttOf, driver::RecoveryRtt},
         send::{
             PendingProbePings, SendTypes,
             pending_driver::{DriverContentPlans, GatherDriverContents},
         },
+        sending::LinkPathSendingLimits,
         spaces::driver::PacketNumbers,
     },
 };
@@ -71,6 +80,11 @@ mod number {
 pub struct DriverLinkPathPlanner<P, J>(Option<LinkPathPlanner<P, J>>);
 
 impl<P, J> DriverLinkPathPlanner<P, J> {
+    /// The role the live planner was last told, if still open.
+    pub fn role(&self) -> Option<LinkPathRoleKind> {
+        self.0.as_ref().map(LinkPathPlanner::role)
+    }
+
     /// Keep the sender's waker while its link is holding a batch.
     #[doc(hidden)]
     pub fn keep_send_waker(&mut self, waker: &core::task::Waker) {
@@ -163,7 +177,7 @@ where
             KeyPhaseNumbers,
             EachChild<
                 KeyPhaseNumbers,
-                LinkPathRole<InstantOf<T>>,
+                PendingProbePings,
                 SequentialNeeds<List![Mut<DriverLinkPathPlannerOf<T, P>>, Cap<Gather>,]>,
             >,
         >,
@@ -341,7 +355,7 @@ where
             PacketNumbers,
             EachChild<
                 PacketNumbers,
-                LinkPathRole<InstantOf<T>>,
+                PendingProbePings,
                 SequentialNeeds<
                     List![
                         Mut<DriverLinkPathPlannerOf<T, P>>,
@@ -429,7 +443,7 @@ where
         _: &ArgsOf<L>,
         ::nitori_driver::nitori_hetero::list_pat![mut cores, link]: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        let role = start.initial.role.kind();
+        let role = start.initial.role.initial_kind();
         let identifier = P::link_path_identifier(start.path(), &link);
         // Link paths are admitted only while the open node is present.
         let (_, core) = cores
@@ -481,14 +495,14 @@ where
 
 type PlannerRoleTypes<T, P, Q> = fn() -> (T, P, Q);
 
-/// Tell the planner that its link path's role changed.
+/// Tell the planner that its link path's derived role changed during `Open`.
 pub struct UpdatePlannerRole<T, P, Q>(PhantomData<PlannerRoleTypes<T, P, Q>>);
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, Q> Reaction<LinkPathRoleChanged> for UpdatePlannerRole<T, P, Q>
+impl<T, P, Q> Reaction<ActiveLinkPathChanged> for UpdatePlannerRole<T, P, Q>
 where
     T: Choices,
-    P: 'static,
+    P: LogicalPathKeys + 'static,
     Q: 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     PublisherOf<T, P>: 'static,
@@ -499,8 +513,15 @@ where
     type Needs = SequentialNeeds<
         nitori_driver::nitori_hetero::List![
             nitori_driver::nitori_hetero::List![
+                OwnKey<LinkIdOf<T>>,
+                Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+                Under<PendingProbePings, Ref<RecoveryRtt<RttOf<T, P>>>>,
+                Ref<LinkPathExpiry<InstantOf<T>>>,
+                Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+                Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
+            ],
+            nitori_driver::nitori_hetero::List![
                 Mut<DriverLinkPathPlannerOf<T, P>>,
-                Ref<LinkPathRole<InstantOf<T>>>,
                 Mut<PendingProbePings>,
                 Under<DatagramAcceptance, List![
                     Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
@@ -512,36 +533,282 @@ where
     >;
 
     fn run<I: Pos>(needs: View<'_, Self::Needs, I>, _: ()) {
-        let (intents, notify) = needs.next(
-            |::nitori_hetero::list_pat![planner, role, pings, mut sending]| {
-                let role = role.kind();
-                if role != LinkPathRoleKind::Active {
-                    let _ = pings.set_requested(false);
-                }
-                let Some(planner) = planner.0.as_mut() else {
-                    return Vec::new();
-                };
-                let mut intents = Vec::new();
-                if role != planner.role {
-                    planner.role = role;
-                    if let Some((_, ::nitori_hetero::list_pat![core, publisher])) =
-                        sending.iter_mut().next()
-                    {
-                        let _ =
-                            planner
-                                .planner
-                                .role_changed(core.strategy_mut(), role, &mut intents);
-                        let _ = planner.planner.intents_changed(publisher.publisher_mut());
-                    }
-                    planner.told_anew();
-                    // The send call itself handles closing and draining.
-                    planner.wake();
-                }
-                intents
-            },
-        );
+        let (role, next) = needs.next(|list_pat![link, sides, recovery, expiry, open, sending]| {
+            let side = sides.iter().next();
+            let has_send_side = side.is_some();
+            let active_link = side.and_then(|(_, active)| active.link());
+            derive_link_path_role(
+                &link,
+                active_link,
+                has_send_side,
+                !recovery.is_empty(),
+                expiry.is_settling(),
+                !open.is_empty(),
+                !sending.is_empty(),
+            )
+        });
+        let (intents, notify) = next.next(|list_pat![planner, pings, mut sending]| {
+            let sending = sending
+                .iter_mut()
+                .next()
+                .map(|(_, list_pat![core, publisher])| (&mut **core, &mut **publisher));
+            apply_planner_role::<T, P>(planner, pings, sending, role)
+        });
         if !intents.is_empty() {
             notify.next(|mut firing| firing.fire(&intents));
         }
     }
+}
+
+type LinkPlannerUpdateNeeds<T, P> = SequentialNeeds<
+    List![
+        List![
+            Mut<DriverLinkPathPlannerOf<T, P>>,
+            Mut<PendingProbePings>,
+            Under<
+                DatagramAcceptance,
+                List![
+                    Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
+                    Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+                ],
+            >,
+        ],
+        Fire<SendIntentsUnfulfilled<T, P>>,
+    ],
+>;
+
+type EntryPlannerNeeds<T, P> = EachChild<
+    PathEntryKey<P>,
+    PacketNumbers,
+    EachChild<PacketNumbers, PendingProbePings, LinkPlannerUpdateNeeds<T, P>>,
+>;
+
+fn close_wait_mode<T, P>(
+    record: &CloseReasonRecord<CloseCauseOf<T, P>>,
+    acceptance: DatagramAcceptance,
+) -> Option<CloseMode>
+where
+    T: Choices,
+    P: ConnectionErrorsOf,
+{
+    if !record.is_written() {
+        return None;
+    }
+    match disposition::<T, P>(record, acceptance) {
+        Some(Disposition::Wait(mode)) => Some(mode),
+        Some(Disposition::End) | None => None,
+    }
+}
+
+fn update_entry_planners<T, P, I: Pos>(
+    mut children: View<'_, EntryPlannerNeeds<T, P>, I>,
+    role: LinkPathRoleKind,
+) where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    PublisherOf<T, P>: 'static,
+    SendStrategyOf<T, P>: 'static,
+    LinkPathSendPlannerOf<T, P>: 'static,
+    Intents<T, P>: 'static,
+{
+    children.for_each_mut(|_, mut links| {
+        links.for_each_mut(|_, steps| {
+            let (intents, notify) = steps.next(|list_pat![planner, pings, mut sending]| {
+                let sending = sending
+                    .iter_mut()
+                    .next()
+                    .map(|(_, list_pat![core, publisher])| (&mut **core, &mut **publisher));
+                apply_planner_role::<T, P>(planner, pings, sending, role)
+            });
+            if !intents.is_empty() {
+                notify.next(|mut firing| firing.fire(&intents));
+            }
+        });
+    });
+}
+
+/// Update every surviving link path planner to `Closing` or `Draining` when
+/// `Open` ends for a waiting close.
+pub struct UpdatePlannersOnOpenEnd<T, P>(PhantomData<fn() -> (T, P)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P> Reaction<NodeEnding<kind::Open<T, P>>> for UpdatePlannersOnOpenEnd<T, P>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    PublisherOf<T, P>: 'static,
+    SendStrategyOf<T, P>: 'static,
+    LinkPathSendPlannerOf<T, P>: 'static,
+    Intents<T, P>: 'static,
+{
+    type Needs = SequentialNeeds<
+        List![
+            List![
+                Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+                Ref<DatagramAcceptance>,
+            ],
+            EachChild<
+                DatagramAcceptance,
+                PathEntryKey<P>,
+                SequentialNeeds<
+                    List![
+                        Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
+                        EachChild<
+                            PathEntryKey<P>,
+                            PacketNumbers,
+                            EachChild<
+                                PacketNumbers,
+                                PendingProbePings,
+                                SequentialNeeds<
+                                    List![
+                                        List![
+                                            Mut<DriverLinkPathPlannerOf<T, P>>,
+                                            Mut<PendingProbePings>,
+                                            Under<
+                                                DatagramAcceptance,
+                                                List![
+                                                    Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
+                                                    Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+                                                ],
+                                            >,
+                                        ],
+                                        Fire<SendIntentsUnfulfilled<T, P>>,
+                                    ],
+                                >,
+                            >,
+                        >,
+                    ],
+                >,
+            >,
+        ],
+    >;
+
+    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
+        let (mode, next) = steps
+            .next(|list_pat![record, acceptance]| close_wait_mode::<T, P>(record, *acceptance));
+        let Some(mode) = mode else {
+            return;
+        };
+        next.next(|mut entries| {
+            entries.for_each_mut(|_, steps| {
+                let (has_send_side, next) = steps.next(|sides| !sides.is_empty());
+                let role = match mode {
+                    CloseMode::Close if has_send_side => LinkPathRoleKind::Closing,
+                    CloseMode::Close | CloseMode::Drain => LinkPathRoleKind::Draining,
+                };
+                next.next(|children| update_entry_planners::<T, P, _>(children, role));
+            });
+        });
+    }
+}
+
+/// Update any remaining link path planner to `Draining` when `BeforeDraining`
+/// ends for a waiting close.
+pub struct UpdatePlannersOnBeforeDrainingEnd<T, P>(PhantomData<fn() -> (T, P)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P> Reaction<NodeEnding<kind::BeforeDraining<T, P>>>
+    for UpdatePlannersOnBeforeDrainingEnd<T, P>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    PublisherOf<T, P>: 'static,
+    SendStrategyOf<T, P>: 'static,
+    LinkPathSendPlannerOf<T, P>: 'static,
+    Intents<T, P>: 'static,
+{
+    type Needs = SequentialNeeds<
+        List![
+            List![
+                Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+                Ref<DatagramAcceptance>,
+            ],
+            EachChild<
+                DatagramAcceptance,
+                PathEntryKey<P>,
+                EachChild<
+                    PathEntryKey<P>,
+                    PacketNumbers,
+                    EachChild<
+                        PacketNumbers,
+                        PendingProbePings,
+                        SequentialNeeds<
+                            List![
+                                List![
+                                    Mut<DriverLinkPathPlannerOf<T, P>>,
+                                    Mut<PendingProbePings>,
+                                    Under<
+                                        DatagramAcceptance,
+                                        List![
+                                            Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
+                                            Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+                                        ],
+                                    >,
+                                ],
+                                Fire<SendIntentsUnfulfilled<T, P>>,
+                            ],
+                        >,
+                    >,
+                >,
+            >,
+        ],
+    >;
+
+    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
+        let (waiting, next) = steps.next(|list_pat![record, acceptance]| {
+            close_wait_mode::<T, P>(record, *acceptance).is_some()
+        });
+        if !waiting {
+            return;
+        }
+        next.next(|mut entries| {
+            entries.for_each_mut(|_, children| {
+                update_entry_planners::<T, P, _>(children, LinkPathRoleKind::Draining);
+            });
+        });
+    }
+}
+
+type PlannerSending<'a, T, P> = (
+    &'a mut SendStrategyCore<SendStrategyOf<T, P>>,
+    &'a mut SendStrategyPublisher<PublisherOf<T, P>>,
+);
+
+fn apply_planner_role<T, P>(
+    planner: &mut DriverLinkPathPlannerOf<T, P>,
+    pings: &mut PendingProbePings,
+    sending: Option<PlannerSending<'_, T, P>>,
+    role: LinkPathRoleKind,
+) -> Vec<Intents<T, P>>
+where
+    T: Choices,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    PublisherOf<T, P>: 'static,
+    SendStrategyOf<T, P>: 'static,
+    LinkPathSendPlannerOf<T, P>: 'static,
+    Intents<T, P>: 'static,
+{
+    if role != LinkPathRoleKind::Active {
+        let _ = pings.set_requested(false);
+    }
+    let Some(planner) = planner.0.as_mut() else {
+        return Vec::new();
+    };
+    let mut intents = Vec::new();
+    if role != planner.role {
+        planner.role = role;
+        if let Some((core, publisher)) = sending {
+            let _ = planner
+                .planner
+                .role_changed(core.strategy_mut(), role, &mut intents);
+            let _ = planner.planner.intents_changed(publisher.publisher_mut());
+        }
+        planner.told_anew();
+        // The send call itself handles closing and draining.
+        planner.wake();
+    }
+    intents
 }

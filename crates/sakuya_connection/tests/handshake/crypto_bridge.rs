@@ -493,7 +493,7 @@ mod authenticated_initial {
                         usage,
                     ],
                     packet,
-                    Some(LinkPathRole::Active),
+                    Some(sakuya_connection::send_strategy::LinkPathRoleKind::Active),
                 )
             })
             .unwrap()
@@ -531,7 +531,7 @@ mod authenticated_initial {
                         link.id().clone(),
                         LinkPathStart {
                             link: link.clone(),
-                            role: LinkPathRole::Active,
+                            role: sakuya_connection::role::LinkPathInitialRole::Active,
                             peer_switched_local_id: false,
                             amplification_prepayment: 0,
                             validation: None,

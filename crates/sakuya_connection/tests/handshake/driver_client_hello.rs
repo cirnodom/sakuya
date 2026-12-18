@@ -579,6 +579,13 @@ fn a_closing_client_link_seals_one_initial_datagram() {
     );
     driver
         .operate(&root, |view: views::RootView<'_>| {
+            *ViewField::<decl::DatagramAcceptance>::into_field(view) =
+                decl::DatagramAcceptance::Accepted;
+        })
+        .unwrap()
+        .unwrap();
+    driver
+        .operate(&root, |view: views::RootView<'_>| {
             let requests = view.requests;
             let close = ViewField::<
                 decl::CloseReasonRecord<decl::CloseCauseOf<ClientChoices, ProtocolParts>>,
@@ -597,7 +604,7 @@ fn a_closing_client_link_seals_one_initial_datagram() {
                     link.clone(),
                     LinkPathStart {
                         link: TestLink(link.clone()),
-                        role: LinkPathRole::Closing(ms(100)),
+                        role: sakuya_connection::role::LinkPathInitialRole::Active,
                         peer_switched_local_id: false,
                         amplification_prepayment: 0,
                         validation: None,
@@ -605,6 +612,17 @@ fn a_closing_client_link_seals_one_initial_datagram() {
                     },
                 ),
             ));
+            requests.push(NodeRequest::new(
+                root.clone(),
+                sakuya_connection::kind::ConnectionRequest::test_end_open(),
+            ));
+        })
+        .unwrap()
+        .unwrap();
+    driver
+        .operate(&link_path, |view: views::LinkPathView<'_>| {
+            let _ =
+                ViewField::<decl::LinkPathExpiry<Duration>>::into_field(view).enter_close(ms(100));
         })
         .unwrap()
         .unwrap();

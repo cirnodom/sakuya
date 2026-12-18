@@ -16,8 +16,8 @@ use sakuya_recovery_v1::{factory::LendCongestion, packet_number_space::PacketNum
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
-    role::LinkPathRole,
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
+    v1::send::PendingProbePings,
     v1::{
         Choices, EventsOf,
         close_request::DatagramAcceptance,
@@ -91,7 +91,7 @@ ack_recovery_branches! {
     detection => [Mut<RecoveryLossDetection<T, P>>];
     sample_fields => [List![
         At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-        At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
+        At<PendingProbePings, OwnKey<LinkIdOf<T>>>,
         Under<DatagramAcceptance, List![
             OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>,
         ]>,
@@ -103,10 +103,10 @@ ack_recovery_branches! {
     settle_fields => [List![
         Under<DatagramAcceptance, Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>>,
         At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-        At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
+        At<PendingProbePings, OwnKey<LinkIdOf<T>>>,
         Under<DatagramAcceptance, List![
             At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-            At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
+            At<PendingProbePings, OwnKey<LinkIdOf<T>>>,
             Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
             Ref<RecoveryRtt<RttOf<T, P>>>,
             Mut<LinkPathCongestionState<InstantOf<T>>>,
@@ -263,9 +263,9 @@ where
     type Needs = SequentialNeeds<
         List![
             nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-            EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
+            EachChild<PacketNumbers, PendingProbePings, SequentialNeeds<List![
                 OwnKey<LinkIdOf<T>>,
-                EachChild<LinkPathRole<InstantOf<T>>, RecoveryRtt<RttOf<T, P>>, SequentialNeeds<List![
+                EachChild<PendingProbePings, RecoveryRtt<RttOf<T, P>>, SequentialNeeds<List![
                     List![Mut<LinkPathEcnState<InstantOf<T>>>, Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>],
                     Fire<PmtuDeadlineChanged>,
                     Fire<PmtuConcluded>,

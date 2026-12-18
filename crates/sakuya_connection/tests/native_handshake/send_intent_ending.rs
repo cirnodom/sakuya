@@ -22,7 +22,6 @@ use sakuya_connection::{
     connection_driver::ConnectionDriver,
     kind::{Connection, LinkPath, LogicalPath},
     prelude::*,
-    role::LinkPathRole,
     share::SoleLogicalPath,
     shared::SharedConnection,
     v1::{
@@ -85,7 +84,7 @@ mod client {
 fn set_role(
     client: &mut ConnectionDriver<client::Q>,
     link: &TestLinkId,
-    role: LinkPathRole<std::time::Duration>,
+    settling: Option<std::time::Duration>,
 ) {
     let at = ClientPath::below(
         SoleLogicalPath,
@@ -94,8 +93,32 @@ fn set_role(
     client
         .operate_named(|mut operations| {
             operations.change_role(&at, |steps| {
-                let (_, notify) = steps.next(|current| *current = role);
-                notify.next(|mut firing| firing.fire(()));
+                let ((active_changed, expiry_changed), notify) =
+                    steps.next(|list_pat![id, active, expiry]| {
+                        let mut active_changed = false;
+                        if let Some(until) = settling {
+                            if let Some(active) = active {
+                                active_changed = active.clear_if(&id);
+                            }
+                            (active_changed, expiry.set_settling(until).is_some())
+                        } else {
+                            if let Some(active) = active {
+                                active_changed = !active.is_active(&id);
+                                active.set(Some(id));
+                            }
+                            (active_changed, expiry.clear_settling().is_some())
+                        }
+                    });
+                let ((), notify) = notify.next(|mut firing| {
+                    if active_changed {
+                        firing.fire(());
+                    }
+                });
+                notify.next(|mut firing| {
+                    if expiry_changed {
+                        firing.fire(());
+                    }
+                });
             })
         })
         .unwrap()
@@ -174,11 +197,7 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
         advance_to(common::now() + ms(1));
     }
 
-    set_role(
-        &mut client,
-        &client_link,
-        LinkPathRole::Settling(common::now() + ms(1_000)),
-    );
+    set_role(&mut client, &client_link, Some(common::now() + ms(1_000)));
     let shared = Rc::new(RefCell::new(client));
     let handle = ConnectionHandle::new(Rc::clone(&shared));
     let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
@@ -202,7 +221,7 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
         "writing through the locked stream published an intent"
     );
 
-    shared.with(|client| set_role(client, &client_link, LinkPathRole::Active));
+    shared.with(|client| set_role(client, &client_link, None));
 
     assert_eq!(
         common::ending::published(STREAM_INTENT),

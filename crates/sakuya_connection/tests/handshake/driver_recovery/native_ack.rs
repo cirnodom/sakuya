@@ -122,7 +122,7 @@ fn settle_and_end_link(end_open: bool) {
                 for link in [&links[2], &links[0], &links[1]] {
                     let start = LinkPathStart {
                         link: TestLink(link.clone()),
-                        role: LinkPathRole::Active,
+                        role: LinkPathInitialRole::Active,
                         peer_switched_local_id: false,
                         amplification_prepayment: 0,
                         validation: None,
@@ -296,6 +296,18 @@ fn settle_and_end_link(end_open: bool) {
         links.each_ref().map(|link| last_new_ack(&mut driver, link)),
         [None; 3]
     );
+    let set_active = |driver: &mut Driver<DriverChoices>, target: Option<common::TestLinkId>| {
+        let side = sakuya_connection::kind::SendSide::<RecordingChoices, ProtocolParts>::at(
+            SoleLogicalPath,
+        );
+        driver
+            .operate(&side, |view| {
+                ViewField::<ActiveLinkPath<common::TestLinkId>>::into_field(view).set(target);
+            })
+            .unwrap()
+            .unwrap();
+    };
+    set_active(&mut driver, Some(links[0].clone()));
     events.borrow_mut().clear();
     ack(&mut driver, first..=first, received_at).unwrap();
     assert_eq!(
@@ -470,6 +482,18 @@ fn settle_and_end_link(end_open: bool) {
         return;
     }
     assert_eq!(unsent_crypto(&mut driver), Some(VarInt::from_u32(1)));
+    let set_active = |driver: &mut Driver<DriverChoices>, target: Option<common::TestLinkId>| {
+        let side = sakuya_connection::kind::SendSide::<RecordingChoices, ProtocolParts>::at(
+            SoleLogicalPath,
+        );
+        driver
+            .operate(&side, |view| {
+                ViewField::<ActiveLinkPath<common::TestLinkId>>::into_field(view).set(target);
+            })
+            .unwrap()
+            .unwrap();
+    };
+    set_active(&mut driver, Some(links[1].clone()));
     ack(&mut driver, recoveries[1].1..=recoveries[1].1, ms(16)).unwrap();
     assert_eq!(unsent_crypto(&mut driver), None);
     assert_eq!(last_new_ack(&mut driver, &links[1]), Some(ms(16)));
@@ -498,6 +522,7 @@ fn settle_and_end_link(end_open: bool) {
     };
     let fresh = padding(&mut driver, &links[2], false);
     let lost = padding(&mut driver, &links[1], true);
+    set_active(&mut driver, Some(links[2].clone()));
     ack(&mut driver, fresh..=lost, ms(20)).unwrap();
     assert_eq!(last_new_ack(&mut driver, &links[2]), Some(ms(20)));
     assert_eq!(last_new_ack(&mut driver, &links[1]), Some(ms(16)));
@@ -511,12 +536,7 @@ fn settle_and_end_link(end_open: bool) {
     assert_eq!(last_new_ack(&mut driver, &links[2]), Some(ms(20)));
 
     let inactive = padding(&mut driver, &links[2], false);
-    driver
-        .operate(&link_address(&links[2]), |view: LinkPathView<'_>| {
-            *ViewField::<decl::LinkPathRole<Duration>>::into_field(view) = LinkPathRole::Candidate;
-        })
-        .unwrap()
-        .unwrap();
+    set_active(&mut driver, None);
     ack(&mut driver, inactive..=inactive, ms(22)).unwrap();
     assert_eq!(last_new_ack(&mut driver, &links[2]), Some(ms(20)));
 }

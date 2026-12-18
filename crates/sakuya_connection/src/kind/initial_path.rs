@@ -22,7 +22,7 @@ use super::{
     LogicalPath, PathEntry, SendSide, add_link_path, add_logical_path, phases,
 };
 use crate::{
-    clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    clock::{ConnectionChoices, LinkIdOf},
     share::{LogicalPathKeys, PathKey},
     start::{NodeStarts, PartStarts},
 };
@@ -58,7 +58,7 @@ enum StartAction<T: ConnectionChoices, P: LogicalPathKeys + PartStarts<T, P>> {
     Link {
         path: PathKey<P>,
         link: LinkIdOf<T>,
-        start: LinkPathStart<T::Link, InstantOf<T>>,
+        start: LinkPathStart<T::Link>,
         initial: InitialLink<T, P>,
     },
 }
@@ -134,7 +134,7 @@ impl<T: ConnectionChoices, P: LogicalPathKeys + PartStarts<T, P> + 'static> Init
             self,
             path: PathKey<P>,
             link: LinkIdOf<T>,
-            start: LinkPathStart<T::Link, InstantOf<T>>,
+            start: LinkPathStart<T::Link>,
         ) -> <Connection<T, P> as NodeKind>::Request {
             ConnectionRequest::Start(
                 StartRequest(Box::new(StartAction::Link {
@@ -345,7 +345,7 @@ test_util_pub! {
                 id,
                 LinkPathStart {
                     link,
-                    role: crate::role::LinkPathRole::Active,
+                    role: crate::role::LinkPathInitialRole::Active,
                     peer_switched_local_id: false,
                     amplification_prepayment: 0,
                     validation: None,

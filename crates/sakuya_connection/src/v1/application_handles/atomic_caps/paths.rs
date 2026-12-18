@@ -18,17 +18,18 @@ use sakuya_wire_v1::transport_error::TransportErrorCode;
 
 use crate::{
     SAKUYA_AUTH,
-    clock::{InstantOf, LinkIdOf},
+    clock::LinkIdOf,
     connection_driver::{FindPartRetained, PartKeeps},
     error::ConnectionErrorsOf,
     kind,
-    role::LinkPathRole,
+    role::{ActiveLinkPath, LinkPathInitialRole},
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
         Choices, CloseCauseOf, advancing::cancel_driver::HandshakeCancellation,
         close::CloseReasonRecord, close_request::DatagramAcceptance,
-        connection_ids::PathDestinationConnectionIdsOf, spaces::driver::PacketNumbers,
+        connection_ids::PathDestinationConnectionIdsOf, send::PendingProbePings,
+        spaces::driver::PacketNumbers,
     },
 };
 
@@ -372,8 +373,14 @@ pub type AddLinkPathCapNeeds<T, P> = SequentialNeeds<
         Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
         Under<DatagramAcceptance, Ref<PacketNumbers>>,
-        Under<DatagramAcceptance, Ref<PathDestinationConnectionIdsOf<T>>>,
-        Under<DatagramAcceptance, Ref<LinkPathRole<InstantOf<T>>>>,
+        Under<
+            DatagramAcceptance,
+            List![
+                Ref<PathDestinationConnectionIdsOf<T>>,
+                Ref<ActiveLinkPath<LinkIdOf<T>>>,
+            ],
+        >,
+        Under<DatagramAcceptance, Ref<PendingProbePings>>,
         List![
             Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
             Requests<NodeRequest<kind::Connection<T, P>, kind::LinkPath<T, P>>>,
@@ -482,17 +489,16 @@ where
         if !has_path {
             return Err(AddLinkPathError::PathMissing);
         }
-        let (has_send_side, steps) = steps.next(|sides| sides.get(&path).is_some());
-        if !has_send_side {
-            return Err(AddLinkPathError::SendSideEnded);
-        }
+        let (has_active, steps) = steps.next(|sides| match sides.get(&path) {
+            None => Err(AddLinkPathError::SendSideEnded),
+            Some(list_pat![_, active]) => Ok(active.link().is_some()),
+        });
+        let has_active = has_active?;
         let link_path_key = list![path.clone(), link_id.clone()];
-        let (link_state, steps) = steps.next(|roles| {
-            if roles.get(&link_path_key).is_some() {
+        let (link_state, steps) = steps.next(|links| {
+            if links.get(&link_path_key).is_some() {
                 Err(AddLinkPathError::LinkPathOccupied)
-            } else if roles.iter().any(|(list_pat![existing_path, _], role)| {
-                existing_path == &path && matches!(role, LinkPathRole::Active)
-            }) {
+            } else if has_active {
                 Err(AddLinkPathError::ActiveLinkPathExists)
             } else {
                 Ok(())
@@ -507,7 +513,7 @@ where
                     link: link_id.clone(),
                     start: kind::LinkPathStart {
                         link,
-                        role: LinkPathRole::Active,
+                        role: LinkPathInitialRole::Active,
                         peer_switched_local_id: false,
                         amplification_prepayment: 0,
                         validation: None,
@@ -548,7 +554,14 @@ where
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
 {
     fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
-        list![(), (), (), (), (), list![SAKUYA_AUTH, SAKUYA_AUTH]]
+        list![
+            (),
+            (),
+            (),
+            list![(), ()],
+            (),
+            list![SAKUYA_AUTH, SAKUYA_AUTH]
+        ]
     }
 }
 

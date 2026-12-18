@@ -23,7 +23,7 @@ use crate::{
     error::ConnectionErrorsOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     kind::{ConnectionPriority, LinkPath},
-    role::LinkPathRole,
+    send_strategy::LinkPathRoleKind,
     share::LogicalPathKeys,
     v1::{
         Choices, CloseCauseOf,
@@ -54,7 +54,7 @@ pub use declared::{
 pub struct SendPathState<I> {
     /// Whether Retry has cleared the send records of this logical path.
     pub retried: bool,
-    pub role: LinkPathRole<I>,
+    pub role: LinkPathRoleKind,
     pub now: I,
     /// Whether the path still has its send side: once it is abandoned, the
     /// link path sends nothing more, close packets included.
@@ -153,7 +153,7 @@ where
         // the send side has ended since; a closing connection sends nothing
         // more on the path.
         if !batch.is_empty()
-            && !matches!(role, LinkPathRole::Closing(_) | LinkPathRole::Draining(_))
+            && !matches!(role, LinkPathRoleKind::Closing | LinkPathRoleKind::Draining)
         {
             return Poll::Ready(true);
         }
@@ -176,8 +176,8 @@ where
         *sealed_after_retry = retried;
     }
     match role {
-        LinkPathRole::Draining(_) => Poll::Ready(false),
-        LinkPathRole::Closing(_) => {
+        LinkPathRoleKind::Draining => Poll::Ready(false),
+        LinkPathRoleKind::Closing => {
             if !*closing && !batch.is_empty() {
                 needs.give_up(batch.take_accepted(usize::MAX), now, None);
             }

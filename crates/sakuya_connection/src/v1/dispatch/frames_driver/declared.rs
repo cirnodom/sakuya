@@ -13,8 +13,8 @@ use sakuya_wire_v1::frame::PATH_DATA_LEN;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
-    role::LinkPathRole,
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
+    v1::send::PendingProbePings,
     v1::{
         Choices, CryptoReceiveBufferOf, CryptoSendBufferOf,
         amplification::AntiAmplification,
@@ -61,7 +61,7 @@ where
                 Under<DatagramAcceptance, Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>>,
                 Under<DatagramAcceptance, List![
                     At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-                    At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
+                    At<PendingProbePings, OwnKey<LinkIdOf<T>>>,
                     Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
                     Ref<RecoveryRtt<RttOf<T, P>>>,
                 ]>,
@@ -187,7 +187,7 @@ where
     type Needs = SequentialNeeds<
         List![
             nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-            EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
+            EachChild<PacketNumbers, PendingProbePings, SequentialNeeds<List![
                 OwnKey<LinkIdOf<T>>,
                 Mut<PendingPathResponse>,
                 Fire<PathResponsePendingChanged>,

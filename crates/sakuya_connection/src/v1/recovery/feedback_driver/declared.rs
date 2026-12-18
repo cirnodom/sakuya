@@ -32,7 +32,6 @@ use crate::{
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, SummaryFeedback},
     kind::{self, ConnectionPriority},
     part::BasePartIndex,
-    role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
     v1::{
         Choices, CloseCauseOf, SendParametersOf, Side, StreamSetFamilyOf,
@@ -400,7 +399,7 @@ macro_rules! recovery_feedback {
                 ],
                 List![
                     Mut<PendingProbePings>,
-                    At<LinkPathRole<InstantOf<T>>, Defer<ProbePingsChanged>>,
+                    At<PendingProbePings, Defer<ProbePingsChanged>>,
                 ],
             ]>];
             fn run<I: Pos>(

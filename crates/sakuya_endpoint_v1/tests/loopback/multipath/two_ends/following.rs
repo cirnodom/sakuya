@@ -34,7 +34,7 @@ fn a_path_that_follows_the_server_validates_its_new_address_and_switches() {
         let (near, _alt, relay) = both_links(&ends).await;
         claim_with_link_path!(
             ends.client_state, ClientChoices, EXTRA, near,
-            role: LinkPathRole::Active,
+            role: LinkPathInitialRole::Active,
             prepayment: 0,
             validation: None,
             follows_peer: true,
@@ -55,7 +55,7 @@ fn a_path_that_follows_the_server_validates_its_new_address_and_switches() {
         until("the client switches to the new address", || {
             client_links(&ends.client_state, EXTRA).iter().any(|link| {
                 link.peer == relay.alt
-                    && link.role == LinkPathRole::Active
+                    && link.role == LinkPathRoleKind::Active
                     && link.validation == AddressValidation::Validated
             })
         })

@@ -167,7 +167,9 @@ fn sealed_batch(
                     link.clone(),
                     LinkPathStart {
                         link: TestLink(link.clone()),
-                        role: LinkPathRole::Candidate,
+                        role: sakuya_connection::role::LinkPathInitialRole::Candidate {
+                            activate_on_validation: false,
+                        },
                         peer_switched_local_id: false,
                         amplification_prepayment: 0,
                         validation: None,

@@ -13,7 +13,8 @@ use crate::{
     dispatch::{DispatchFacts, FrameFieldsErrors, PacketFacts},
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
-    role::LinkPathRole,
+    role::derive_link_path_role,
+    send_strategy::LinkPathRoleKind,
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
@@ -128,8 +129,29 @@ where
     Frames: DispatchFrameCapability<T, P>,
     Feedback: DispatchFeedbackCapability<T, P>,
 {
-    fn link_role(&mut self, over: &LinkIdOf<T>) -> Option<LinkPathRole<InstantOf<T>>> {
-        self.roles(|mut links| links.with_key(receive_link_key(over), |role| *role))
+    fn link_role(&mut self, over: &LinkIdOf<T>) -> Option<LinkPathRoleKind> {
+        self.roles(|list_pat![open, sending, sides, links]| {
+            let open_alive = !open.is_empty();
+            let before_draining_alive = !sending.is_empty();
+            let side = sides.iter().next();
+            let has_send_side = side.is_some();
+            let active_link = side.and_then(|(_, active)| active.link());
+            links
+                .iter()
+                .find_map(|(_, list_pat![link, expiry, recovery])| {
+                    (link == over).then(|| {
+                        derive_link_path_role(
+                            over,
+                            active_link,
+                            has_send_side,
+                            !recovery.is_empty(),
+                            expiry.is_settling(),
+                            open_alive,
+                            before_draining_alive,
+                        )
+                    })
+                })
+        })
     }
 
     fn path_key(&mut self) -> PathKey<P> {
@@ -139,7 +161,7 @@ where
     fn open<B: AsMut<[u8]> + AsRef<[u8]>>(
         &mut self,
         packet: ReceivedPacket<B, T::Link, VersionOf<P>>,
-        role: Option<LinkPathRole<InstantOf<T>>>,
+        role: Option<LinkPathRoleKind>,
     ) -> Result<Opening<B, T::Link, VersionOf<P>>, AeadLimitReachedError> {
         let path = self.path_key();
         // A client takes a packet over a new link only on a path it follows
@@ -148,15 +170,15 @@ where
         // own migration).
         let follows_peer = role.is_none()
             && <T::Side as CommonSide>::ROLE == Role::Client
-            && self.admission(|list_pat![_, mut sides, _, _, _, links, _, _]| {
+            && self.admission(|list_pat![_, mut sides, _, _, _, _, _, links, _, _]| {
                 let over = packet.arrival().link().id();
                 sides
                     .iter_mut()
                     .next()
-                    .is_some_and(|(_, list_pat![_, migration])| migration.follows_peer())
+                    .is_some_and(|(_, list_pat![_, migration, _])| migration.follows_peer())
                     && links
                         .iter()
-                        .any(|(_, list_pat![link, _, _, _])| link.local == over.local)
+                        .any(|(_, list_pat![link, _, _, _, _])| link.local == over.local)
             });
         self.open_packet(
             |list_pat![
@@ -240,12 +262,12 @@ where
             return allowed;
         }
         self.old_address(|list_pat![mut sides, links]| {
-            let Some((_, migration)) = sides.iter_mut().next() else {
+            let Some((_, list_pat![migration, active])) = sides.iter_mut().next() else {
                 return true;
             };
             let largest = links
                 .iter()
-                .find(|(_, list_pat![role, _])| **role == LinkPathRole::Active)
+                .find(|(_, list_pat![link, _])| active.is_active(link))
                 .and_then(|(_, list_pat![_, path])| path.largest_received());
             check_old_address::<T>(migration, over, number, built, largest)
         })

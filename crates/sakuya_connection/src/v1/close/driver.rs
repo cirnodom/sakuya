@@ -14,16 +14,14 @@ use nitori_driver::{
 use nitori_hetero::list::List0;
 
 use crate::{
-    clock::InstantOf,
     error::ConnectionErrorsOf,
     kind::{self, ConnectionRequest},
     part::DriverPart,
-    role::LinkPathRole,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
     v1::{
         Choices, CloseCauseOf, DriverConnectionArgs, Part, close_request::DatagramAcceptance,
-        component_events::CloseReasonWritten,
+        component_events::CloseReasonWritten, send::PendingProbePings,
     },
 };
 
@@ -100,7 +98,7 @@ where
 {
     type Needs = ::nitori_driver::nitori_hetero::List![
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
-        Under<DatagramAcceptance, Ref<LinkPathRole<InstantOf<T>>>>,
+        Under<DatagramAcceptance, Ref<PendingProbePings>>,
         Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
     ];
 

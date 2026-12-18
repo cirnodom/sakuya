@@ -22,7 +22,7 @@ use crate::{
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     feedback::FeedbackSummariesOf,
     protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, VersionOf},
-    role::LinkPathRole,
+    send_strategy::LinkPathRoleKind,
     share::{LogicalPathKeys, PathKey},
     v1::{
         Choices, CloseCauseOf, EventsOf, ImmediateClosePolicyOf, OwnZeroRttKeysOf, Side,
@@ -55,7 +55,7 @@ use super::{
 #[doc(hidden)]
 pub struct CloseSealFacts<'a, T: Choices, P: ConnectionErrorsOf> {
     pub packet: &'a ClosePacket,
-    pub role: &'a LinkPathRole<InstantOf<T>>,
+    pub role: LinkPathRoleKind,
     pub record: &'a CloseReasonRecord<CloseCauseOf<T, P>>,
     pub link: LinkIdOf<T>,
     pub ids: Option<&'a PathDestinationConnectionIdsOf<T>>,
@@ -148,7 +148,7 @@ where
                 facts,
                 amplification,
             } = facts;
-            if packet.is_sealed() || !matches!(role, LinkPathRole::Closing(_)) {
+            if packet.is_sealed() || !matches!(role, LinkPathRoleKind::Closing) {
                 return None;
             }
             let CloseReason::Local(cause) = record.reason()? else {

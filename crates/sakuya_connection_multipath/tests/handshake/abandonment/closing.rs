@@ -1,25 +1,12 @@
 //! Closing the connection while an abandoned path's link path settles.
 
 use super::*;
-use core::time::Duration;
-use sakuya_connection::role::LinkPathRole;
+use sakuya_connection::send_strategy::LinkPathRoleKind;
 
 // The role of the client's link path over `link` on `path`.
-fn role(links: &TwoLinks, path: PathId, link: &TestLinkId) -> LinkPathRole<Duration> {
-    use sakuya_connection::kind::LinkPath;
-
-    let at = Path::below(
-        path,
-        KeyAddress::child::<LinkPath<ClientChoices, Parts>, _>(link.clone()),
-    );
-    links
-        .client
-        .borrow_mut()
-        .operate(&at, |view| {
-            *ViewField::<LinkPathRole<Duration>>::field(&view)
-        })
-        .unwrap()
-        .expect("the link path is there")
+fn role(links: &TwoLinks, path: PathId, link: &TestLinkId) -> LinkPathRoleKind {
+    let mut client = links.client.borrow_mut();
+    link_role!(client, ClientChoices, path, link).expect("the link path is there")
 }
 
 // The senders whose 1-RTT keys the client discarded.
@@ -53,21 +40,21 @@ fn closing_while_an_abandoned_path_settles_keeps_only_the_receive_keys() {
     assert!(!links.has_send_side());
     let extra = links.extra.clone();
     let path_zero = links.path_zero.clone();
-    assert!(matches!(
+    assert_eq!(
         role(&links, ADDITIONAL_PATH, &extra),
-        LinkPathRole::Settling(_)
-    ));
+        LinkPathRoleKind::Settling
+    );
     assert_eq!(one_rtt_discarded(), []);
 
     ConnectionHandle::new(links.client.clone()).close(common::AppClose(7));
     links.poll();
     assert_eq!(one_rtt_discarded(), [Role::Client]);
-    assert!(matches!(
+    assert_eq!(
         role(&links, PathId::ZERO, &path_zero),
-        LinkPathRole::Closing(_)
-    ));
-    assert!(matches!(
+        LinkPathRoleKind::Closing
+    );
+    assert_eq!(
         role(&links, ADDITIONAL_PATH, &extra),
-        LinkPathRole::Draining(_)
-    ));
+        LinkPathRoleKind::Draining
+    );
 }

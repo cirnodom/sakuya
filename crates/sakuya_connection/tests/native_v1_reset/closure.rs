@@ -5,7 +5,6 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use sakuya_connection::{
     prelude::*,
-    role::LinkPathRole,
     v1::{
         close::LocalCloseCause,
         events::CloseTrigger,
@@ -34,7 +33,7 @@ use sakuya_wire_v1::{
 
 use crate::{
     common::{self, AppClose, advance_to, events::Recorded, ms},
-    fixtures::{Server, ServerRoot},
+    fixtures::{ObservedLinkPathRole, Server, ServerRoot},
     handshake::{CLIENT_CID, cid, link},
     peer,
 };
@@ -87,9 +86,12 @@ fn closed_events() -> Vec<Recorded> {
 fn a_stateless_reset_wakes_the_receiving_call_which_drains_the_link_paths() {
     let mut server = with_reset_token();
     let other = link();
-    server.add_link(&other, LinkPathRole::Settling(ms(25)));
+    server.add_settling_link(&other, ms(25));
     assert!(server.has_recovery(&server.link));
-    assert_eq!(server.role(&other), Some(LinkPathRole::Settling(ms(25))));
+    assert_eq!(
+        server.role(&other),
+        Some(ObservedLinkPathRole::Settling(ms(25)))
+    );
     advance_to(ms(10));
     assert!(server.poll().is_pending());
     reset(&server);
@@ -104,7 +106,7 @@ fn a_stateless_reset_wakes_the_receiving_call_which_drains_the_link_paths() {
             0,
         ) * 3;
     for link in [&server.link, &other] {
-        assert_eq!(server.role(link), Some(LinkPathRole::Draining(end)));
+        assert_eq!(server.role(link), Some(ObservedLinkPathRole::Draining(end)));
         assert!(!server.has_recovery(link));
     }
     assert!(matches!(peer::reason(&server), CloseReason::StatelessReset));
@@ -132,7 +134,7 @@ fn a_closing_connection_drains_on_a_stateless_reset_keeping_its_reason_and_end()
     // once-per-poll notification. Poll once more so that the flag is clear
     // and the reset wakes the receiving call anew.
     assert!(server.poll().is_pending());
-    let Some(LinkPathRole::Closing(end)) = server.role(&server.link) else {
+    let Some(ObservedLinkPathRole::Closing(end)) = server.role(&server.link) else {
         panic!("the application close started closing");
     };
     let original = closed_events();
@@ -141,7 +143,10 @@ fn a_closing_connection_drains_on_a_stateless_reset_keeping_its_reason_and_end()
     reset(&server);
     advance_to(ms(11));
     assert!(server.poll().is_pending());
-    assert_eq!(server.role(&server.link), Some(LinkPathRole::Draining(end)));
+    assert_eq!(
+        server.role(&server.link),
+        Some(ObservedLinkPathRole::Draining(end))
+    );
     assert!(matches!(peer::reason(&server), CloseReason::Local(cause)
         if matches!(*cause, LocalCloseCause::Application(AppClose(7)))));
     assert_eq!(closed_events(), original);
@@ -152,7 +157,7 @@ fn a_stateless_reset_after_the_link_paths_drained_changes_nothing() {
     let mut server = with_reset_token();
     advance_to(ms(9));
     peer::receive(&mut server, 0, 1, &[0x1c, 0x00, 0x00, 0x00]); // transport close, NO_ERROR
-    let Some(LinkPathRole::Draining(end)) = server.role(&server.link) else {
+    let Some(ObservedLinkPathRole::Draining(end)) = server.role(&server.link) else {
         panic!("the peer's close started draining");
     };
     let original = closed_events();
@@ -162,7 +167,10 @@ fn a_stateless_reset_after_the_link_paths_drained_changes_nothing() {
     reset(&server);
     advance_to(ms(11));
     assert!(server.poll().is_pending());
-    assert_eq!(server.role(&server.link), Some(LinkPathRole::Draining(end)));
+    assert_eq!(
+        server.role(&server.link),
+        Some(ObservedLinkPathRole::Draining(end))
+    );
     assert!(matches!(peer::reason(&server), CloseReason::Peer(_)));
     assert_eq!(closed_events(), original);
     assert!(common::take_sent().is_empty());

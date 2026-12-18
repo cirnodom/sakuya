@@ -11,14 +11,12 @@
 use super::*;
 use crate::client::{PathLossAnswer, answer_path_loss, take_path_loss_asked};
 use core::{pin::pin, task::Poll};
-use nitori_driver::need::Fire;
 use sakuya_connection::{
     kind::{ConnectionRequest, LinkPath, LinkPathStart},
-    role::LinkPathRole,
-    v1::{
-        path_availability::PathLossReason,
-        path_validation::{PathValidationOf, PathValidationOutcome, ValidationOutcomeReached},
-    },
+    role::LinkPathInitialRole,
+    send_strategy::LinkPathRoleKind,
+    v1::path_availability::PathLossReason,
+    v1::path_validation::{PathValidationOf, PathValidationOutcome},
 };
 use sakuya_connection_multipath::application::{
     AbandonPaths, AwaitPathValidation, OpenPaths, PathHandle, PathValidationError,
@@ -49,9 +47,10 @@ fn conclude(links: &TwoLinks, outcome: PathValidationOutcome) {
     links
         .client
         .borrow_mut()
-        .lend::<_, Fire<ValidationOutcomeReached>, _>(&link_path(links), |mut firing| {
-            firing.fire(outcome);
+        .operate_named(|mut operations| {
+            operations.conclude_validation(&link_path(links), |mut firing| firing.fire(outcome))
         })
+        .unwrap()
         .unwrap()
         .expect("path one has its link path");
 }
@@ -107,7 +106,9 @@ fn a_failed_active_link_does_not_override_a_candidates_success() {
             link: candidate.clone(),
             start: LinkPathStart {
                 link: TestLink(candidate.clone()),
-                role: LinkPathRole::Candidate,
+                role: LinkPathInitialRole::Candidate {
+                    activate_on_validation: false,
+                },
                 peer_switched_local_id: false,
                 amplification_prepayment: 0,
                 validation: None,
@@ -128,9 +129,12 @@ fn a_failed_active_link_does_not_override_a_candidates_success() {
     links
         .client
         .borrow_mut()
-        .lend::<_, Fire<ValidationOutcomeReached>, _>(&at, |mut firing| {
-            firing.fire(PathValidationOutcome::Validated);
+        .operate_named(|mut operations| {
+            operations.conclude_validation(&at, |mut firing| {
+                firing.fire(PathValidationOutcome::Validated);
+            })
         })
+        .unwrap()
         .unwrap()
         .unwrap();
     assert!(task.woken() > 0);
@@ -150,7 +154,9 @@ fn a_candidate_that_gives_up_leaves_its_path_unvalidated() {
             link: links.extra.clone(),
             start: LinkPathStart {
                 link: TestLink(links.extra.clone()),
-                role: LinkPathRole::Candidate,
+                role: LinkPathInitialRole::Candidate {
+                    activate_on_validation: false,
+                },
                 peer_switched_local_id: false,
                 amplification_prepayment: 0,
                 validation: None,
@@ -215,7 +221,7 @@ fn the_initial_path_is_validated() {
 
 // How long the validation of a path's link path waits for a response, once
 // its challenge was sent: `None` without a challenge sent.
-fn gives_up_at(links: &TwoLinks, path: PathId, link: &TestLinkId) -> Option<Duration> {
+pub(super) fn gives_up_at(links: &TwoLinks, path: PathId, link: &TestLinkId) -> Option<Duration> {
     links
         .client
         .borrow_mut()
@@ -239,7 +245,7 @@ fn has_link_path(links: &TwoLinks) -> bool {
         .is_some()
 }
 
-fn closed(links: &TwoLinks) -> bool {
+pub(super) fn closed(links: &TwoLinks) -> bool {
     !links
         .client
         .borrow_mut()
@@ -383,18 +389,10 @@ fn last_path_fails(answer: PathLossAnswer) {
         "{reason:?}"
     );
     if answer == PathLossAnswer::Close {
-        assert!(
-            links
-                .client
-                .borrow_mut()
-                .operate(&link_path(&links), |view| {
-                    matches!(
-                        ViewField::<LinkPathRole<Duration>>::field(&view),
-                        LinkPathRole::Draining(_)
-                    )
-                })
-                .unwrap()
-                .unwrap()
+        let mut client = links.client.borrow_mut();
+        assert_eq!(
+            link_role!(client, ClientChoices, ADDITIONAL_PATH, &links.extra),
+            Some(LinkPathRoleKind::Draining)
         );
     }
     let asked = take_path_loss_asked();

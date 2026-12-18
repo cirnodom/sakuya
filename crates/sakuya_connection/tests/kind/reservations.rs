@@ -508,7 +508,6 @@ fn a_shared_link_has_one_entry_but_separate_carrier_branches() {
         CarrierBranches, LinkPath, add_link_path, add_path, add_recovery, ask, driver, link_id,
         link_path_at, start,
     };
-    use sakuya_connection::role::LinkPathRole;
     use sakuya_link::EcnMarking;
     use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 
@@ -530,9 +529,12 @@ fn a_shared_link_has_one_entry_but_separate_carrier_branches() {
                 own.get(&key(k)).unwrap().0
             });
             assert_eq!(carrier, key(k));
-            phases.next(|list_pat![id, role, mut paths, mut recovery, entries]| {
+            let (id, phases) = phases.next(|list_pat![id, active]| {
                 assert_eq!(id, link);
-                assert_eq!(*role, LinkPathRole::Active);
+                assert!(active.is_some_and(|active| active.is_active(&id)));
+                id
+            });
+            phases.next(|list_pat![mut paths, mut recovery, entries]| {
                 assert_eq!(entries.len(), 1);
                 assert_eq!(entries.get(&id).unwrap().max_datagram_size(), Ok(1200));
                 let OwnSplit { own: path, .. } = paths.split_own();

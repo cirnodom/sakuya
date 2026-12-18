@@ -5,9 +5,7 @@ use core::marker::PhantomData;
 use nitori_driver::{
     capability::{Capability, CompositionContributions, ContributionsOf},
     export_needs,
-    need::{
-        Cap, Clock, Fire, Members, Mut, OwnKey, Pos, Ref, Requests, SequentialNeeds, Under, View,
-    },
+    need::{Cap, Clock, Fire, Members, Mut, Pos, Ref, Requests, SequentialNeeds, Under, View},
     nitori_hetero::{List, list_pat},
     request::NodeRequest,
 };
@@ -22,7 +20,7 @@ use crate::{
     error::ConnectionErrorsOf,
     kind,
     protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, VersionOf},
-    role::LinkPathRole,
+    role::ActiveLinkPath,
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
@@ -240,7 +238,7 @@ handshake_branches! {
     confirmation => [Under<DatagramAcceptance, Mut<HandshakeNotice>>];
     side_state => [Mut<Own>];
     new_tokens => [Mut<Tokens>];
-    active_links => [Under<DatagramAcceptance, List![Ref<LinkPathRole<InstantOf<T>>>, OwnKey<LinkIdOf<T>>]>];
+    active_links => [Under<DatagramAcceptance, Ref<ActiveLinkPath<LinkIdOf<T>>>>];
     requests => [Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>];
     close_record => [Mut<CloseReasonRecord<CloseCauseOf<T, P>>>];
     confirmed => [Fire<HandshakeConfirmed>];
@@ -458,10 +456,10 @@ where
     field_method!(with_new_tokens, &mut Tokens, new_tokens);
 
     fn active_peer(&mut self) -> Option<PeerOf<T>> {
-        self.active_links(|paths| {
-            paths.iter().find_map(|(_, list_pat![role, link])| {
-                (**role == LinkPathRole::Active).then(|| link.peer.clone())
-            })
+        self.active_links(|sides| {
+            sides
+                .iter()
+                .find_map(|(_, active)| active.link().map(|link| link.peer.clone()))
         })
     }
 

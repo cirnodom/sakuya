@@ -8,7 +8,7 @@ use core::{
 };
 use sakuya_connection::{
     kind::{LinkPath, Recovery},
-    role::LinkPathRole,
+    send_strategy::LinkPathRoleKind,
 };
 use sakuya_connection_multipath::{
     application::{
@@ -132,18 +132,10 @@ fn a_prepared_path_opens_at_once_with_an_active_link_path_and_its_recovery() {
     assert_eq!(again.id(), ADDITIONAL_PATH);
     links.poll();
 
-    let link_path = Path::below(
-        ADDITIONAL_PATH,
-        KeyAddress::child::<LinkPath<ClientChoices, Parts>, _>(links.extra.clone()),
-    );
     let mut client = links.client.borrow_mut();
-    let role = client
-        .operate(&link_path, |view| {
-            *ViewField::<LinkPathRole<Duration>>::field(&view)
-        })
-        .unwrap()
+    let role = link_role!(client, ClientChoices, ADDITIONAL_PATH, &links.extra)
         .expect("the open asked for the link path");
-    assert_eq!(role, LinkPathRole::Active);
+    assert_eq!(role, LinkPathRoleKind::Active);
     let recovery = Path::below(
         ADDITIONAL_PATH,
         KeyAddress::below::<LinkPath<ClientChoices, Parts>, _, _>(

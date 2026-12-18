@@ -5,11 +5,11 @@ use crate::kind::PathEntryKey;
 use core::marker::PhantomData;
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    clock::{ConnectionChoices, LinkIdOf},
     kind,
     part::DriverPart,
-    role::LinkPathRole,
     share::LogicalPathKeys,
+    v1::send::PendingProbePings,
     v1::{
         Choices, DriverConnectionArgs, Part,
         amplification::{AntiAmplification, PendingPrepayment},
@@ -56,9 +56,9 @@ where
         List![
             OwnKey<LinkIdOf<T>>,
             EachChild<DatagramAcceptance, PathEntryKey<P>, EachChild<PathEntryKey<P>, PacketNumbers, EachChild<
-                PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
+                PacketNumbers, PendingProbePings, SequentialNeeds<List![
                     OwnKey<LinkIdOf<T>>,
-                    EachChild<LinkPathRole<InstantOf<T>>, RecoveryRtt<RttOf<T, P>>, Defer<ProbeTimeoutInputsChanged>>,
+                    EachChild<PendingProbePings, RecoveryRtt<RttOf<T, P>>, Defer<ProbeTimeoutInputsChanged>>,
                 ]>,
             >>>,
         ],

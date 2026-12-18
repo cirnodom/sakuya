@@ -7,6 +7,7 @@ use nitori_driver::{id::Numbered, request::NodeRequest};
 
 use crate::{
     kind::{LogicalPath, LogicalPathRequest},
+    send_strategy::LinkPathRoleKind,
     share::{InitialLogicalPathKey, LogicalPathKeys},
     start::PartStarts,
     v1::{
@@ -20,9 +21,7 @@ use super::super::{FailedValidation, Gathered, MigrationStep, PathValidationClos
 use super::processed::{
     ApplyProcessedPacket, MigrationMember, MigrationRequests, gather, switch_path,
 };
-use super::{
-    Choices, InstantOf, LinkIdOf, LinkPathRole, LocalOf, MigrationPolicy, MigrationPolicyOf, PeerOf,
-};
+use super::{Choices, InstantOf, LinkIdOf, LocalOf, MigrationPolicy, MigrationPolicyOf, PeerOf};
 
 /// The migration phases and the independent token-issuance reaction.
 pub trait ApplyValidation<T: Choices, P: LogicalPathKeys + PartStarts<T, P> + 'static>:
@@ -142,8 +141,10 @@ where
     let Some(here) = paths.iter().find(|path| &path.link == over) else {
         return Ok(false);
     };
-    let active = paths.iter().find(|path| path.role == LinkPathRole::Active);
-    let was_active = here.role == LinkPathRole::Active;
+    let active = paths
+        .iter()
+        .find(|path| path.role == LinkPathRoleKind::Active);
+    let was_active = here.role == LinkPathRoleKind::Active;
     match conclusion {
         PathValidationConclusion::Validated {
             initial_rtt,
@@ -173,11 +174,11 @@ where
                 let failed = migration.failed_active().cloned();
                 migration.set_failed_active(None);
                 if !supports_minimum
-                    && let Some((from, _)) = &switch.from
+                    && let Some(former) = &switch.from
                     && active.as_ref().is_some_and(|active| active.validated())
-                    && failed.as_ref() != Some(from)
+                    && failed.as_ref() != Some(&former.link)
                 {
-                    migration.keep_fallback(from.clone());
+                    migration.keep_fallback(former.link.clone());
                 }
                 let effects = SwitchEffects {
                     challenge: false,

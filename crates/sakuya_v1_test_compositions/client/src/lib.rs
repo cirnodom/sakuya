@@ -161,19 +161,31 @@ mod active {
             [ApplyApplicationClose] on [kind::Connection<Choices, Protocol>] needs [
                 Cap<CloseFromAnyNode<Choices, Protocol>>
             ];
-            [ClosingPathPlan] on [kind::LogicalPath<Choices, Protocol>] needs [EachChild<
-                PacketNumbers,
-                ClosePacket,
-                SequentialNeeds<List![
-                    List![Ref<LinkPathRole<InstantOf<Choices>>>, Mut<ClosePacket>],
-                    Fire<ClosePacketChanged>,
-                ]>,
-            >];
+            [ClosingPathPlan] on [kind::LogicalPath<Choices, Protocol>] needs [SequentialNeeds<List![
+                List![
+                    Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+                    Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
+                    Under<PathEntryKey<Protocol>, Ref<ActiveLinkPath<LinkIdOf<Choices>>>>,
+                ],
+                EachChild<
+                    PacketNumbers,
+                    PendingProbePings,
+                    SequentialNeeds<List![
+                        Mut<ClosePacket>,
+                        Fire<ClosePacketChanged>,
+                    ]>,
+                >,
+            ]>];
 
             change_role [ChangeRole] on [kind::LinkPath<Choices, Protocol>] needs [
                 SequentialNeeds<List![
-                    Mut<LinkPathRole<InstantOf<Choices>>>,
-                    Fire<LinkPathRoleChanged>,
+                    List![
+                        OwnKey<LinkIdOf<Choices>>,
+                        Under<PathEntryKey<Protocol>, Mut<ActiveLinkPath<LinkIdOf<Choices>>>>,
+                        Mut<LinkPathExpiry<InstantOf<Choices>>>,
+                    ],
+                    Fire<ActiveLinkPathChanged>,
+                    Fire<LinkPathExpiryChanged>,
                 ]>
             ];
             [QueuePaths] on [kind::Connection<Choices, Protocol>] needs [
@@ -195,7 +207,12 @@ mod active {
                 Fire<CloseReasonWritten>,
             ]>];
             [InspectLinkPath] on [kind::LinkPath<Choices, Protocol>] needs [List![
-                Ref<LinkPathRole<InstantOf<Choices>>>,
+                OwnKey<LinkIdOf<Choices>>,
+                Under<PathEntryKey<Protocol>, Ref<ActiveLinkPath<LinkIdOf<Choices>>>>,
+                Ref<LinkPathExpiry<InstantOf<Choices>>>,
+                Under<PendingProbePings, Ref<RecoveryRtt<RttOf<Choices, Protocol>>>>,
+                Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+                Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
                 Ref<PathValidationOf<Choices>>,
                 Ref<LinkPathMigrationOf<Choices>>,
             ]];

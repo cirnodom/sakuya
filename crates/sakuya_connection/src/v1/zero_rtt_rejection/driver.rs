@@ -20,9 +20,9 @@ use sakuya_recovery_v1::{
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
-    role::LinkPathRole,
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     start::PartStarts,
+    v1::send::PendingProbePings,
     v1::{
         Choices,
         close_request::DatagramAcceptance,
@@ -143,13 +143,13 @@ where
                 Mut<ZeroRttRejection>,
                 Mut<PathSendJournalsOf<T, P>>,
                 nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
-                Under<KeyPhaseNumbers, List![Ref<LinkPathRole<InstantOf<T>>>, OwnKey<LinkIdOf<T>>]>,
+                Under<KeyPhaseNumbers, List![Ref<PendingProbePings>, OwnKey<LinkIdOf<T>>]>,
                 Clock<<T as ConnectionChoices>::Clock>,
             ],
             Fire<EarlyPacketContentsLost<T, P>>,
             Ref<RecoveryPeerLimits>,
-            EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
-                EachChild<LinkPathRole<InstantOf<T>>, RecoveryRtt<RttOf<T, P>>,
+            EachChild<PacketNumbers, PendingProbePings,
+                EachChild<PendingProbePings, RecoveryRtt<RttOf<T, P>>,
                     Fire<RemoveRejectedEarlyData>>>,
         ],
     >;

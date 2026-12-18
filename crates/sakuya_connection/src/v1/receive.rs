@@ -107,7 +107,7 @@ use super::{
         OneRttReceiveKeys, SingleSpaceOneRtt, ZeroRttReceiveKeys,
     },
 };
-use crate::role::LinkPathRole;
+use crate::send_strategy::LinkPathRoleKind;
 use crate::{
     clock::InstantOf,
     dispatch::{FrameFieldsErrors, PacketFacts, ReceivedProtection},
@@ -558,14 +558,14 @@ pub(super) fn destination_of<P, V>(packet: &ProtectedPacket<P, V>) -> Connection
 /// link path was asked for with
 /// [`peer_address_may_change`](crate::kind::LinkPathStart::peer_address_may_change),
 /// and the link's local end is that of one of the path's link paths.
-fn check_packet_route<P, I, V>(
+fn check_packet_route<P, V>(
     packet: &ProtectedPacket<P, V>,
-    path: Option<LinkPathRole<I>>,
+    path: Option<LinkPathRoleKind>,
     side: Role,
     follows_peer: bool,
     peer: Option<ConnectionId>,
 ) -> Result<bool, DropReason> {
-    if matches!(path, Some(LinkPathRole::Draining(_))) {
+    if matches!(path, Some(LinkPathRoleKind::Draining)) {
         return Err(DropReason::Draining);
     }
     // Only a 1-RTT packet can be from a peer on a new logical link: to a
@@ -583,7 +583,7 @@ fn check_packet_route<P, I, V>(
     {
         return Err(DropReason::OtherSourceConnectionId { scid });
     }
-    Ok(matches!(path, Some(LinkPathRole::Closing(_))))
+    Ok(matches!(path, Some(LinkPathRoleKind::Closing)))
 }
 
 /// The Source Connection ID of a long header packet; `None` for a short
@@ -1210,9 +1210,8 @@ mod tests {
         else {
             panic!("a 1-RTT packet")
         };
-        let route = |side, follows_peer| {
-            check_packet_route::<_, Duration, _>(&packet, None, side, follows_peer, None)
-        };
+        let route =
+            |side, follows_peer| check_packet_route(&packet, None, side, follows_peer, None);
         assert!(matches!(route(Role::Server, false), Ok(false)));
         assert!(matches!(
             route(Role::Client, false),

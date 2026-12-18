@@ -29,10 +29,13 @@ use sakuya_connection::{
     dispatch::FrameFieldsErrorPart,
     error::ConnectionErrorPart,
     frame_source::{FrameSourcePart, PacketKind},
-    kind::{self, Connection, ConnectionRequest, LinkPath, LinkPathStart, LogicalPath},
+    kind::{
+        self, BeforeDraining, Connection, ConnectionRequest, LinkPath, LinkPathStart, LogicalPath,
+        Open, PathEntry, Recovery, SendSide,
+    },
     part::BasePartIndex,
     protocol::{Protocol, ProtocolStep},
-    role::LinkPathRole,
+    role::{ActiveLinkPath, LinkPathInitialRole, derive_link_path_role, driver::LinkPathExpiry},
     send_strategy::{
         AnyActiveLinkPath, DatagramLimits, DriverContent, InjectSendIntent, LinkPathRoleKind,
         LinkPathSendPlanner, Observe, PacketOverheads, PlanChange, PlannedDatagram, SendIntentPart,
@@ -517,6 +520,15 @@ type EndRoot = Connection<EndChoices, EndParts>;
 type EndPath = LogicalPath<EndChoices, EndParts>;
 type EndLinkNode = LinkPath<EndChoices, EndParts>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ObservedLinkPathRole {
+    Active,
+    Candidate,
+    Settling(Duration),
+    Closing(Duration),
+    Draining(Duration),
+}
+
 struct EndServer {
     driver: ConnectionDriver<custom_driver::Q>,
     routing: Routing,
@@ -597,7 +609,9 @@ impl EndServer {
                         link: candidate.clone(),
                         start: LinkPathStart {
                             link: TestLink(candidate),
-                            role: LinkPathRole::Candidate,
+                            role: LinkPathInitialRole::Candidate {
+                                activate_on_validation: false,
+                            },
                             peer_switched_local_id: false,
                             amplification_prepayment: 0,
                             validation: None,
@@ -610,16 +624,75 @@ impl EndServer {
             .unwrap();
     }
 
-    fn role(&mut self, link: &TestLinkId) -> Option<LinkPathRole<Duration>> {
+    fn role(&mut self, link: &TestLinkId) -> Option<ObservedLinkPathRole> {
         let address = EndPath::below(
             SoleLogicalPath,
             KeyAddress::child::<EndLinkNode, _>(link.clone()),
         );
-        self.driver
+        let (end_time, is_settling) = self
+            .driver
             .operate(&address, |view| {
-                *ViewField::<LinkPathRole<Duration>>::field(&view)
+                let expiry = ViewField::<LinkPathExpiry<Duration>>::field(&view);
+                (expiry.end_time(), expiry.is_settling())
             })
+            .unwrap()?;
+        let recovery_at = EndPath::below(
+            SoleLogicalPath,
+            KeyAddress::below::<EndLinkNode, _, _>(
+                link.clone(),
+                KeyAddress::child::<Recovery<EndChoices, EndParts>, _>(()),
+            ),
+        );
+        let has_recovery = self.driver.operate(&recovery_at, |_| ()).unwrap().is_some();
+        let send_side =
+            KeyAddress::<EndRoot, EndRoot>::below::<PathEntry<EndChoices, EndParts>, _, _>(
+                SoleLogicalPath,
+                KeyAddress::child::<SendSide<EndChoices, EndParts>, _>(()),
+            );
+        let active_link = self
+            .driver
+            .operate(&send_side, |view| {
+                ViewField::<ActiveLinkPath<TestLinkId>>::into_field(view)
+                    .link()
+                    .cloned()
+            })
+            .unwrap();
+        let has_send_side = active_link.is_some();
+        let active_link = active_link.flatten();
+        let open_alive = self
+            .driver
+            .operate(&Open::<EndChoices, EndParts>::at(), |_| ())
             .unwrap()
+            .is_some();
+        let before_draining =
+            KeyAddress::<EndRoot, EndRoot>::child::<BeforeDraining<EndChoices, EndParts>, _>(());
+        let before_draining_alive = self
+            .driver
+            .operate(&before_draining, |_| ())
+            .unwrap()
+            .is_some();
+        let kind = derive_link_path_role(
+            link,
+            active_link.as_ref(),
+            has_send_side,
+            has_recovery,
+            is_settling,
+            open_alive,
+            before_draining_alive,
+        );
+        Some(match kind {
+            LinkPathRoleKind::Active => ObservedLinkPathRole::Active,
+            LinkPathRoleKind::Candidate => ObservedLinkPathRole::Candidate,
+            LinkPathRoleKind::Settling => {
+                ObservedLinkPathRole::Settling(end_time.expect("settling has a deadline"))
+            }
+            LinkPathRoleKind::Closing => {
+                ObservedLinkPathRole::Closing(end_time.expect("closing has a deadline"))
+            }
+            LinkPathRoleKind::Draining => {
+                ObservedLinkPathRole::Draining(end_time.expect("draining has a deadline"))
+            }
+        })
     }
 }
 
@@ -677,10 +750,13 @@ fn entering_draining_keeps_link_path_planners_unended_through_drain_expiry() {
     assert!(server.poll(ms(6)).is_pending());
 
     server.receive(ms(7), initial(1, TRANSPORT_NO_ERROR));
-    let Some(LinkPathRole::Draining(end)) = server.role(&server.link.clone()) else {
+    let Some(ObservedLinkPathRole::Draining(end)) = server.role(&server.link.clone()) else {
         panic!("expected active link path to enter draining");
     };
-    assert_eq!(server.role(&candidate), Some(LinkPathRole::Draining(end)));
+    assert_eq!(
+        server.role(&candidate),
+        Some(ObservedLinkPathRole::Draining(end))
+    );
     assert_eq!(ended_counts(), [0, 0]);
     assert!(take_unfulfilled().is_empty());
 
@@ -704,7 +780,7 @@ fn ending_a_single_link_path_ends_only_its_planner_once() {
     assert_eq!(server.role(&candidate), None);
     assert_eq!(
         server.role(&server.link.clone()),
-        Some(LinkPathRole::Active)
+        Some(ObservedLinkPathRole::Active)
     );
     assert_eq!(ended_counts(), [0, 1]);
     let unfulfilled = take_unfulfilled();

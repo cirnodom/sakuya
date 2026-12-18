@@ -1,7 +1,6 @@
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use sakuya_connection::{
     kind::LinkEntry,
-    role::LinkPathRole,
     v1::{
         amplification::{AddressValidation, AntiAmplification},
         link::LinkFacts,
@@ -15,7 +14,7 @@ use sakuya_wire_v1::frame::{
     ping::{PingFrame, codec::write_ping_frame},
 };
 
-use super::connection::{Parts, Peer, ServerRoot};
+use super::connection::{ObservedLinkPathRole, Parts, Peer, ServerRoot};
 use crate::{
     common::{self, TestAdmission, TestLinkId, advance_to, ms},
     fixtures::link,
@@ -66,7 +65,7 @@ fn a_packet_from_a_new_link_builds_a_candidate_whose_entry_counts_the_datagram_o
             .filter(|packet| packet.link == candidate)
             .map(|packet| packet.size)
             .sum::<usize>();
-        assert_eq!(peer.role(&candidate), Some(LinkPathRole::Candidate));
+        assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Candidate));
         let Some((AddressValidation::NotValidated, Some(remaining))) =
             credit(&mut peer, &candidate)
         else {
@@ -121,14 +120,14 @@ fn an_admission_ends_what_it_names_but_the_active_link_path() {
     common::set_migration(TestAdmission::AcceptEndingAll, SwitchTiming::Now);
 
     peer.receive(&second, &path_challenge());
-    assert_eq!(peer.role(&original), Some(LinkPathRole::Active));
-    assert_eq!(peer.role(&second), Some(LinkPathRole::Candidate));
+    assert_eq!(peer.role(&original), Some(ObservedLinkPathRole::Active));
+    assert_eq!(peer.role(&second), Some(ObservedLinkPathRole::Candidate));
 
     peer.receive(&third, &path_challenge());
-    assert_eq!(peer.role(&original), Some(LinkPathRole::Active));
+    assert_eq!(peer.role(&original), Some(ObservedLinkPathRole::Active));
     assert_eq!(peer.role(&second), None);
     assert_eq!(credit(&mut peer, &second), None);
-    assert_eq!(peer.role(&third), Some(LinkPathRole::Candidate));
+    assert_eq!(peer.role(&third), Some(ObservedLinkPathRole::Candidate));
 }
 
 #[test]
@@ -140,8 +139,11 @@ fn a_non_probing_packet_switches_at_once_with_a_new_layer_and_the_active_one_set
     advance_to(common::now() + ms(2));
     peer.receive(&candidate, &ping());
 
-    assert!(matches!(peer.role(&original), Some(LinkPathRole::Settling(at)) if at > common::now()));
-    assert_eq!(peer.role(&candidate), Some(LinkPathRole::Active));
+    assert!(matches!(
+        peer.role(&original),
+        Some(ObservedLinkPathRole::Settling(at)) if at > common::now()
+    ));
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Active));
     assert_eq!(
         credit(&mut peer, &original),
         Some((AddressValidation::Validated, None))
@@ -161,7 +163,7 @@ fn a_packet_on_the_validated_settling_link_path_switches_back_without_asking() {
     let candidate = link();
     peer.receive(&candidate, &ping());
     let settling = peer.role(&original);
-    assert!(matches!(settling, Some(LinkPathRole::Settling(_))));
+    assert!(matches!(settling, Some(ObservedLinkPathRole::Settling(_))));
 
     let older = peer.packet(1000, &ping());
     peer.deliver(older, &original);
@@ -172,10 +174,10 @@ fn a_packet_on_the_validated_settling_link_path_switches_back_without_asking() {
 
     common::take_log();
     peer.receive(&original, &ping());
-    assert_eq!(peer.role(&original), Some(LinkPathRole::Active));
+    assert_eq!(peer.role(&original), Some(ObservedLinkPathRole::Active));
     assert!(matches!(
         peer.role(&candidate),
-        Some(LinkPathRole::Settling(_))
+        Some(ObservedLinkPathRole::Settling(_))
     ));
     assert!(peer.recovery(&original));
     assert!(

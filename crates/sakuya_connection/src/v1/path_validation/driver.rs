@@ -20,11 +20,13 @@ use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     kind::{self, ConnectionPriority, PathEntryKey},
     part::DriverPart,
-    role::{LinkPathRole, LinkPathRoleChanged},
+    role::{ActiveLinkPath, LinkPathExpiryChanged, LinkPathInitialRole, driver::LinkPathExpiry},
     share::{InitialLogicalPathKey, LogicalPathKeys},
     start::PartStarts,
     v1::{
         Choices, DriverConnectionArgs, Part,
+        advancing::cancel_driver::HandshakeCancellation,
+        close_request::DatagramAcceptance,
         component_events::{PathChallengePendingChanged, PathValidationConcluded},
         key_phase::KeyPhaseNumbers,
         migration::{
@@ -33,6 +35,8 @@ use crate::{
         },
         pto::driver::RecoveryThresholds,
         recovery::{RttOf, driver::RecoveryRtt},
+        send::PendingProbePings,
+        sending::LinkPathSendingLimits,
         spaces::DEFAULT_MAX_ACK_DELAY,
         state_choices::MigrationPolicyOf,
     },
@@ -121,7 +125,6 @@ impl ReactionPoint for AdditionalPathValidationFailed {
     type Payload<'a> = PathValidationOutcome;
 }
 
-type Role<T> = LinkPathRole<InstantOf<T>>;
 enum ValidationNotice<I> {
     Failed {
         hold_fallback_at: Option<I>,
@@ -153,11 +156,8 @@ where
         // and its ability to carry the minimum size are what the
         // connection waits for before it counts on the path.
         let validates_at_start = match start.initial.role {
-            LinkPathRole::Candidate => true,
-            LinkPathRole::Active => *start.path() != P::initial_key(),
-            LinkPathRole::Settling(_) | LinkPathRole::Closing(_) | LinkPathRole::Draining(_) => {
-                false
-            }
+            LinkPathInitialRole::Candidate { .. } => true,
+            LinkPathInitialRole::Active => *start.path() != P::initial_key(),
         };
         if validates_at_start {
             let _ = validation.challenge_due();
@@ -195,8 +195,18 @@ macro_rules! validation_wake_branches {
             fn wake<I: Pos>(steps: View<'_, Self::Needs, I>) {
                 let mut wake = ValidationWake::<T, P, I> { steps };
                 let notice = wake.timer_and_role(
-                    |list_pat![validation, table, waker, clock, role]| {
-                        expire_validation::<T>(validation, table, waker, clock, role)
+                    |list_pat![validation, table, waker, clock, own, sides, open, sending]| {
+                        let is_closing = open.is_empty() || sending.is_empty();
+                        let is_active = !is_closing
+                            && sides.iter().next().is_some_and(|(_, active)| active.is_active(&own));
+                        expire_validation::<T>(
+                            validation,
+                            table,
+                            waker,
+                            clock,
+                            is_closing,
+                            is_active,
+                        )
                     },
                 );
                 match notice {
@@ -228,7 +238,7 @@ macro_rules! validation_wake_branches {
 
             fn end<I: Pos>(steps: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
                 ValidationWake::<T, P, I> { steps }
-                    .timer_and_role(|list_pat![_, table, waker, _, _]| table.clear(&waker));
+                    .timer_and_role(|list_pat![_, table, waker, _, _, _, _, _]| table.clear(&waker));
             }
         }
     };
@@ -240,7 +250,10 @@ validation_wake_branches! {
         Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
         WakerOf<PathValidationOf<T>>,
         Clock<<T as ConnectionChoices>::Clock>,
-        Ref<LinkPathRole<InstantOf<T>>>,
+        OwnKey<LinkIdOf<T>>,
+        Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+        Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+        Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
     ]];
     fallback_target => [List![
         // The migration state is on the send side, a sibling of the logical path.
@@ -248,8 +261,8 @@ validation_wake_branches! {
         Ref<RecoveryThresholds>,
         Clock<<T as ConnectionChoices>::Clock>,
     ]];
-    fallback_links => [EachChild<KeyPhaseNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
-        Mut<LinkPathRole<InstantOf<T>>>, Fire<LinkPathRoleChanged>,
+    fallback_links => [EachChild<KeyPhaseNumbers, PendingProbePings, SequentialNeeds<List![
+        Mut<LinkPathExpiry<InstantOf<T>>>, Fire<LinkPathExpiryChanged>,
     ]>>];
     validation_concluded => [Fire<PathValidationConcluded>];
     validation_outcome => [Fire<ValidationOutcomeReached>];
@@ -262,30 +275,30 @@ fn expire_validation<T: Choices<Clock: 'static>>(
     table: &mut TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>,
     waker: nitori_driver::need::ComponentWaker,
     clock: &nitori_driver::need::LentClock<<T as ConnectionChoices>::Clock>,
-    role: &Role<T>,
+    is_closing: bool,
+    is_active: bool,
 ) -> Option<ValidationNotice<InstantOf<T>>> {
     if table.get(&waker).is_some() {
         return None;
     }
     let armed = validation.armed?;
     let now = clock.now().max(armed);
-    let (failed, challenge) =
-        if matches!(role, LinkPathRole::Closing(_) | LinkPathRole::Draining(_)) {
-            validation.dropped();
-            (None, false)
-        } else if validation.deadline().is_some_and(|at| at <= now) {
-            let failed = validation
-                .expired(now)
-                .then(|| validation.latest_outcome())
-                .flatten();
-            (failed, validation.is_due())
-        } else {
-            (None, false)
-        };
+    let (failed, challenge) = if is_closing {
+        validation.dropped();
+        (None, false)
+    } else if validation.deadline().is_some_and(|at| at <= now) {
+        let failed = validation
+            .expired(now)
+            .then(|| validation.latest_outcome())
+            .flatten();
+        (failed, validation.is_due())
+    } else {
+        (None, false)
+    };
     update_timer::<T>(validation, table, &waker);
     if let Some(outcome) = failed {
         Some(ValidationNotice::Failed {
-            hold_fallback_at: (*role == LinkPathRole::Active).then_some(now),
+            hold_fallback_at: is_active.then_some(now),
             outcome,
         })
     } else if challenge {
@@ -351,16 +364,22 @@ where
             Ref<PathValidationOf<T>>,
             List![
                 OwnKey<LinkIdOf<T>>,
+                Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
                 Under<KeyPhaseNumbers, List![
-                    At<LinkPathRole<InstantOf<T>>, List![
-                        OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
-                    ]>,
+                    At<PendingProbePings, OwnKey<LinkIdOf<T>>>,
                     Ref<RecoveryRtt<RttOf<T, P>>>,
                 ]>,
             ],
             List![
-                Mut<PathValidationOf<T>>, Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>,
-                Ref<RecoveryThresholds>, Ref<LinkPathRole<InstantOf<T>>>,
+                Mut<PathValidationOf<T>>,
+                Under<PathEntryKey<P>, List![
+                    Ref<ConnectionMigrationOf<T>>,
+                    Ref<ActiveLinkPath<LinkIdOf<T>>>,
+                ]>,
+                Ref<RecoveryThresholds>,
+                OwnKey<LinkIdOf<T>>,
+                Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+                Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
                 Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
                 WakerOf<PathValidationOf<T>>, Clock<nitori_driver::call::ClockOf<Q>>,
             ],
@@ -368,24 +387,21 @@ where
                 Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>, Ref<RecoveryThresholds>,
                 Clock<nitori_driver::call::ClockOf<Q>>,
             ],
-            EachChild<KeyPhaseNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
-                Mut<LinkPathRole<InstantOf<T>>>, Fire<LinkPathRoleChanged>,
+            EachChild<KeyPhaseNumbers, PendingProbePings, SequentialNeeds<List![
+                Mut<LinkPathExpiry<InstantOf<T>>>, Fire<LinkPathExpiryChanged>,
             ]>>,
         ],
     >;
 
     fn run<I: Pos>(needs: View<'_, Self::Needs, I>, max_ack_delay: Option<Duration>) {
         let (needs_rtt, next) = needs.next(|validation| validation.untimed_attempt().is_some());
-        // Read each Recovery's owning role in the same loan as its RTT.
+        // Read each Recovery's owning link and active status in the same loan as its RTT.
         let (rtts, next) = if needs_rtt {
-            next.next(|list_pat![own, recoveries]| {
+            next.next(|list_pat![own, sides, recoveries]| {
+                let active_link = sides.iter().next().and_then(|(_, active)| active.link());
                 let mut rtts = ValidationRtts::default();
-                for (_, list_pat![list_pat![link, role], rtt]) in recoveries.iter() {
-                    rtts.record::<InstantOf<T>, _>(
-                        rtt,
-                        link == &own,
-                        **role == LinkPathRole::Active,
-                    );
+                for (_, list_pat![link, rtt]) in recoveries.iter() {
+                    rtts.record::<InstantOf<T>, _>(rtt, link == &own, active_link == Some(link));
                 }
                 rtts
             })
@@ -393,10 +409,18 @@ where
             (ValidationRtts::default(), next.skip())
         };
         let (when, next) = next.next(
-            |list_pat![validation, sides, thresholds, role, table, waker, clock]| {
-                let migration = sides.iter().next().map(|(_, migration)| &**migration);
+            |list_pat![
+                validation, sides, thresholds, own, open, sending, table, waker, clock
+            ]| {
+                let side = sides.iter().next();
+                let migration = side.map(|(_, list_pat![migration, _])| &**migration);
+                let is_active = !open.is_empty()
+                    && !sending.is_empty()
+                    && side.is_some_and(|(_, list_pat![_, active])| active.is_active(&own));
                 retime_validation::<T>(
-                    list![validation, migration, thresholds, role, table, waker, clock],
+                    list![
+                        validation, migration, thresholds, is_active, table, waker, clock
+                    ],
                     rtts,
                     max_ack_delay,
                 )
@@ -418,11 +442,13 @@ where
 /// Without the migration state the path was abandoned: its validation
 /// stays untimed, and its link path ends with its expiry.
 fn retime_validation<T: Choices<Clock: 'static>>(
-    list_pat![validation, migration, thresholds, role, table, waker, clock]: List![
+    list_pat![
+        validation, migration, thresholds, is_active, table, waker, clock
+    ]: List![
         &mut PathValidationOf<T>,
         Option<&ConnectionMigrationOf<T>>,
         &RecoveryThresholds,
-        &Role<T>,
+        bool,
         &mut TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>,
         nitori_driver::need::ComponentWaker,
         &nitori_driver::need::LentClock<<T as ConnectionChoices>::Clock>,
@@ -454,7 +480,7 @@ where
             timing.abandon_after,
             |at, by| clock.checked_add(at, by),
         );
-        if *role == LinkPathRole::Active {
+        if is_active {
             hold_fallback_at = validation.abandon_at();
         }
     }
@@ -511,8 +537,13 @@ fn fallback_target<T: Choices<Clock: 'static>>(
 
 type HoldFallback<T> = EachChild<
     KeyPhaseNumbers,
-    LinkPathRole<InstantOf<T>>,
-    SequentialNeeds<List![Mut<LinkPathRole<InstantOf<T>>>, Fire<LinkPathRoleChanged>,]>,
+    PendingProbePings,
+    SequentialNeeds<
+        List![
+            Mut<LinkPathExpiry<InstantOf<T>>>,
+            Fire<LinkPathExpiryChanged>
+        ],
+    >,
 >;
 
 fn hold_validation_fallback<T: Choices, I: Pos>(
@@ -530,7 +561,7 @@ fn hold_validation_fallback<T: Choices, I: Pos>(
     // clears the key. Structural edits cannot intervene in this loan.
     links
         .with_key(key, |child| {
-            let (changed, next) = child.next(|role| hold_fallback(role, until).is_some());
+            let (changed, next) = child.next(|expiry| hold_fallback(expiry, until).is_some());
             if changed {
                 next.next(|mut firing| firing.fire(()));
             }

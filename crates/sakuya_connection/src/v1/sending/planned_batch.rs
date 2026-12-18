@@ -10,8 +10,7 @@ use crate::{
     error::ConnectionErrorsOf,
     feedback::FeedbackSummariesOf,
     protocol::{ProtocolList, VersionOf},
-    role::LinkPathRole,
-    send_strategy::{PacketOverheads, PlannedDatagram},
+    send_strategy::{LinkPathRoleKind, PacketOverheads, PlannedDatagram},
     share::LogicalPathKeys,
     v1::{
         Choices,
@@ -42,7 +41,7 @@ pub trait FillBatchNeeds<T: Choices, P: LogicalPathKeys + FeedbackSummariesOf, S
         path: EvaluateDatagramNeeds<T::Link>,
         measured: MeasuredDatagram,
     ) -> DatagramConditions<T::Link>;
-    fn role(&mut self) -> LinkPathRole<InstantOf<T>>;
+    fn role(&mut self) -> LinkPathRoleKind;
     /// Whether the connection has another link path that can send, or
     /// already waits for one: a link path below the minimum datagram then
     /// goes on filling with content capacity 0, and only a PMTU probe's
@@ -132,7 +131,7 @@ where
             Some(Carried::Conditions(conditions)) => conditions,
         };
         if !conditions.limits.supports_minimum()
-            && needs.role() == LinkPathRole::Active
+            && needs.role() == LinkPathRoleKind::Active
             && !needs.viable_path()
         {
             return Err(ConnectionError::NoViablePath);

@@ -46,7 +46,7 @@ fn draining_after_a_local_close_reports_both_initial_key_directions_once() {
         server.connection.borrow_mut().operate(&open, |_| ()),
         Ok(None)
     );
-    let Some(LinkPathRole::Closing(deadline)) = server.role(&server.link) else {
+    let Some(ObservedLinkPathRole::Closing(deadline)) = server.role(&server.link) else {
         panic!("the server is closing");
     };
     assert_eq!(common::take_sent().len(), 1);
@@ -61,7 +61,7 @@ fn draining_after_a_local_close_reports_both_initial_key_directions_once() {
     assert!(server.poll().is_pending());
     assert_eq!(
         server.role(&server.link),
-        Some(LinkPathRole::Draining(deadline))
+        Some(ObservedLinkPathRole::Draining(deadline))
     );
     assert!(common::take_sent().is_empty());
     assert_eq!(initial_directions(&server), (false, false));

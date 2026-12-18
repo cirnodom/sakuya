@@ -4,17 +4,19 @@ use core::marker::PhantomData;
 use nitori_driver::{
     component::{ArgsOf, Build, Component, EndCause, Part as DriverPart, PartList},
     id::Numbered,
-    need::{At, Cap, Defer, Members, Mut, Pos, Ref, Requests, SequentialNeeds, Under, View},
+    need::{
+        At, Cap, Defer, Members, Mut, OwnKey, Pos, Ref, Requests, SequentialNeeds, Under, View,
+    },
     nitori_hetero::{List, list::List0, list_pat},
     react::{Deferred, NodeStarted, Reaction, ReactionPoint},
     request::NodeRequest,
     structure::KeyAddress,
 };
 use sakuya_connection::{
-    clock::InstantOf,
+    clock::LinkIdOf,
     error::ConnectionErrorsOf,
     kind::{self, ConnectionRequest, LogicalPathAdmissions, PathEntryKey},
-    role::{LinkPathRole, LinkPathRoleChanged},
+    role::{ActiveLinkPath, ActiveLinkPathChanged},
     share::LogicalPathKeys,
     start::{FindPartStart, OpenStartOf, PartStarts},
     v1::{
@@ -398,24 +400,38 @@ where
     T: Choices<Host: MultipathChoices>,
     P: LogicalPathKeys<Key = PathId> + 'static,
 {
-    type Needs = List![
-        Ref<LinkPathRole<InstantOf<T>>>,
-        Ref<PathEntryKey<P>>,
-        Under<DatagramAcceptance, Mut<PathTableOf<T>>>,
-    ];
+    type Needs = SequentialNeeds<
+        List![
+            List![
+                OwnKey<LinkIdOf<T>>,
+                Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+                Ref<PathEntryKey<P>>,
+            ],
+            Under<DatagramAcceptance, Mut<PathTableOf<T>>>,
+        ],
+    >;
 
-    fn run<I: Pos>(list_pat![role, key, mut tables]: View<'_, Self::Needs, I>, (): ()) {
-        if key.0 == PathId::ZERO {
+    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, (): ()) {
+        let ((path, is_active), next) = steps.next(|list_pat![link, sides, key]| {
+            let is_active = sides
+                .iter()
+                .next()
+                .is_some_and(|(_, active)| active.is_active(&link));
+            (key.0, is_active)
+        });
+        if path == PathId::ZERO {
             return;
         }
-        let Some((_, table)) = tables.iter_mut().next() else {
-            return;
-        };
-        if matches!(role, LinkPathRole::Active) {
-            table.note_role(key.0, role);
-        } else if let PathTable::Negotiated { paths, .. } = table {
-            paths.link_path_started(key.0);
-        }
+        next.next(|mut tables| {
+            let Some((_, table)) = tables.iter_mut().next() else {
+                return;
+            };
+            if is_active {
+                table.note_active(path);
+            } else if let PathTable::Negotiated { paths, .. } = table {
+                paths.link_path_started(path);
+            }
+        });
     }
 }
 
@@ -425,30 +441,47 @@ where
 pub struct ActivatePreparedPath<T, P>(PhantomData<fn() -> (T, P)>);
 
 #[nitori_driver::export_needs(export)]
-impl<T, P> Reaction<LinkPathRoleChanged> for ActivatePreparedPath<T, P>
+impl<T, P> Reaction<ActiveLinkPathChanged> for ActivatePreparedPath<T, P>
 where
     T: Choices<Host: MultipathChoices>,
     P: LogicalPathKeys<Key = PathId> + 'static,
 {
-    type Needs = List![
-        Ref<LinkPathRole<InstantOf<T>>>,
-        Ref<PathEntryKey<P>>,
-        Under<DatagramAcceptance, Mut<PathTableOf<T>>>,
-    ];
+    type Needs = SequentialNeeds<
+        List![
+            List![
+                OwnKey<LinkIdOf<T>>,
+                Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+                Ref<PathEntryKey<P>>,
+            ],
+            Under<DatagramAcceptance, Mut<PathTableOf<T>>>,
+        ],
+    >;
 
-    fn run<I: Pos>(list_pat![role, key, mut tables]: View<'_, Self::Needs, I>, (): ()) {
-        if let Some((_, table)) = tables.iter_mut().next() {
-            table.note_role(key.0, role);
+    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, (): ()) {
+        let ((path, is_active), next) = steps.next(|list_pat![link, sides, key]| {
+            let is_active = sides
+                .iter()
+                .next()
+                .is_some_and(|(_, active)| active.is_active(&link));
+            (key.0, is_active)
+        });
+        if !is_active || path == PathId::ZERO {
+            return;
         }
+        next.next(|mut tables| {
+            if let Some((_, table)) = tables.iter_mut().next() {
+                table.note_active(path);
+            }
+        });
     }
 }
 
 impl<F: PathLimitPolicy> PathTable<F> {
-    fn note_role<I>(&mut self, path: PathId, role: &LinkPathRole<I>) -> bool {
+    fn note_active(&mut self, path: PathId) -> bool {
         let Self::Negotiated { paths, .. } = self else {
             return false;
         };
-        path != PathId::ZERO && matches!(role, LinkPathRole::Active) && paths.validated(path)
+        path != PathId::ZERO && paths.validated(path)
     }
 }
 
@@ -544,7 +577,7 @@ where
 mod tests {
     use super::*;
     use crate::paths::budget::OnePathAtATime;
-    use core::{num::NonZeroU64, time::Duration};
+    use core::num::NonZeroU64;
     use sakuya_connection::{
         connection_id::factory::{ConnectionIdFactory, SequenceMapConnectionIdFactory},
         share::PathAdmission,
@@ -589,20 +622,16 @@ mod tests {
         let mut table = waiting();
         let mut admissions = PathAdmissions::default();
         let mut factory = SequenceMapConnectionIdFactory::new(&Default::default());
-        let active = LinkPathRole::<Duration>::Active;
         let key = PathId::new(1);
-        assert!(!table.note_role(key, &active));
+        assert!(!table.note_active(key));
         table.negotiate(parameter(3), parameter(2), id, id).unwrap();
         table.refresh(Confirmed, &mut factory);
-        assert!(!table.note_role(key, &active));
+        assert!(!table.note_active(key));
         assert_eq!(table.prepare(Confirmed, &mut admissions), Some(key));
         assert!(admissions.admit(&key));
-        assert!(!table.note_role(PathId::ZERO, &active));
-        assert!(!table.note_role(key, &LinkPathRole::<Duration>::Candidate));
-        assert!(!table.note_role(key, &LinkPathRole::Settling(Duration::ZERO)));
-        assert!(table.note_role(key, &active));
-        assert!(!table.note_role(key, &active));
-        assert!(!table.note_role(key, &LinkPathRole::Settling(Duration::ZERO)));
+        assert!(!table.note_active(PathId::ZERO));
+        assert!(table.note_active(key));
+        assert!(!table.note_active(key));
         let PathTable::Negotiated { paths, .. } = &mut table else {
             unreachable!()
         };
@@ -614,12 +643,12 @@ mod tests {
         paths.receive_abandon(&mut admissions, &frame).unwrap();
         paths.link_path_started(key);
         assert_eq!(paths.state(key), None);
-        assert!(!table.note_role(key, &active));
+        assert!(!table.note_active(key));
         let PathTable::Negotiated { paths, .. } = &mut table else {
             unreachable!()
         };
         assert!(paths.release_slot(key));
-        assert!(!table.note_role(key, &active));
+        assert!(!table.note_active(key));
         let PathTable::Negotiated { paths, .. } = &table else {
             unreachable!()
         };
@@ -635,15 +664,13 @@ mod tests {
         let mut table = waiting();
         let mut admissions = PathAdmissions::default();
         let mut factory = SequenceMapConnectionIdFactory::new(&Default::default());
-        let active = LinkPathRole::<Duration>::Active;
         table.negotiate(parameter(3), parameter(2), id, id).unwrap();
         table.refresh(Confirmed, &mut factory);
         let key = table.prepare(Confirmed, &mut admissions).unwrap();
         assert!(admissions.admit(&key));
         table.claim(key, &admissions).unwrap();
-        assert!(!table.note_role(key, &LinkPathRole::<Duration>::Candidate));
-        assert!(table.note_role(key, &active));
-        assert!(!table.note_role(key, &active));
+        assert!(table.note_active(key));
+        assert!(!table.note_active(key));
         let PathTable::Negotiated { paths, .. } = &table else {
             unreachable!()
         };

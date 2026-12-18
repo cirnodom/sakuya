@@ -59,8 +59,16 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
                 ));
                 let mut first_link = Some(initial.link);
                 for (link, role) in [
-                    (&active, LinkPathRole::Active),
-                    (&candidate, LinkPathRole::Candidate),
+                    (
+                        &active,
+                        sakuya_connection::role::LinkPathInitialRole::Active,
+                    ),
+                    (
+                        &candidate,
+                        sakuya_connection::role::LinkPathInitialRole::Candidate {
+                            activate_on_validation: false,
+                        },
+                    ),
                 ] {
                     let start = LinkPathStart {
                         link: TestLink(link.clone()),

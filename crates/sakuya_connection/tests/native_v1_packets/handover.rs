@@ -720,7 +720,7 @@ fn assert_returned_acks(server: &mut Server, destination: &[u8; 8]) {
     use nitori_driver::request::NodeRequest;
     use sakuya_connection::{
         kind::{ConnectionRequest, LinkPathRequest, LinkPathStart, RecoveryStart},
-        role::LinkPathRole,
+        role::LinkPathInitialRole,
     };
 
     common::take_sent_markings();
@@ -740,7 +740,7 @@ fn assert_returned_acks(server: &mut Server, destination: &[u8; 8]) {
                     link: replacement.clone(),
                     start: LinkPathStart {
                         link: TestLink(replacement.clone()),
-                        role: LinkPathRole::Active,
+                        role: LinkPathInitialRole::Active,
                         peer_switched_local_id: true,
                         amplification_prepayment: 0,
                         validation: None,

@@ -62,6 +62,7 @@ mod server {
         clock::ConnectionChoices,
         connection_driver::{ConnectionComposition, ConnectionDriver},
         kind,
+        role::{ActiveLinkPathChanged, LinkPathExpiryChanged, driver::LinkPathExpiry},
         start::{ConnectionArgsOf, PartStarts},
         v1::{
             driver_declarations::*, handshake_done::HandshakeDoneSource, keys::ZeroRttReceiving,
@@ -107,6 +108,12 @@ mod server {
         extra_parts [ObserveCeilings];
 
         scoped {
+            set_link_expiry [SetLinkExpiry] on [kind::LinkPath<Choices, Protocol>] needs [
+                SequentialNeeds<List![
+                    Mut<LinkPathExpiry<InstantOf<Choices>>>,
+                    Fire<LinkPathExpiryChanged>,
+                ]>
+            ];
             [EnqueueInitialPath] on [kind::Connection<Choices, Protocol>] needs [List![
                 Requests<NodeRequest<
                     kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>,
@@ -143,5 +150,5 @@ pub use sakuya_v1_test_client::{
 };
 pub use server::{
     EnqueueInitialPath as ServerEnqueueInitialPath, ReceiveBatch as ServerReceiveBatch,
-    ReceiveFirstFlight,
+    ReceiveFirstFlight, SetLinkExpiry,
 };

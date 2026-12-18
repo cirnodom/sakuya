@@ -3,7 +3,6 @@ use std::time::Duration;
 use nitori_driver::{driver::ViewField, request::NodeRequest};
 use sakuya_connection::{
     kind::LogicalPathRequest,
-    role::LinkPathRole,
     share::SoleLogicalPath,
     v1::{ecn::LinkPathEcnState, recovery::LinkPathCongestionState},
 };
@@ -21,7 +20,7 @@ use sakuya_wire_v1::{
 
 use super::{
     admission::{path_challenge, ping},
-    connection::{Peer, ServerPath, recovery_at},
+    connection::{ObservedLinkPathRole, Peer, ServerPath, recovery_at},
 };
 use crate::{
     common::{self, TestLinkId, advance_to, ms},
@@ -49,7 +48,7 @@ fn the_active_link_path_marks_and_a_candidates_probes_do_not() {
     let candidate = link();
     assert_eq!(response_marking(&mut peer, &original), EcnMarking::Ect0);
     assert_eq!(response_marking(&mut peer, &candidate), EcnMarking::NotEct);
-    assert_eq!(peer.role(&candidate), Some(LinkPathRole::Candidate));
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Candidate));
 }
 
 #[test]
@@ -114,10 +113,10 @@ fn switch_while_marked(peer: &mut Peer, original: &TestLinkId, new: &TestLinkId)
     let marked = send_marked_response(peer, original);
     advance_to(common::now() + ms(2));
     peer.receive(new, &ping());
-    assert_eq!(peer.role(new), Some(LinkPathRole::Active));
+    assert_eq!(peer.role(new), Some(ObservedLinkPathRole::Active));
     assert!(matches!(
         peer.role(original),
-        Some(LinkPathRole::Settling(_))
+        Some(ObservedLinkPathRole::Settling(_))
     ));
     let sent = peer.sent();
     for link in [original, new] {

@@ -30,18 +30,26 @@ use crate::{
         Connection, ConnectionRequest, LinkPathStart, LogicalPath, LogicalPathRequest,
         PathEntryKey, entry_key,
     },
-    role::LinkPathRoleChanged,
+    role::{
+        ActiveLinkPath, ActiveLinkPathChanged, LinkPathExpiryChanged, LinkPathInitialRole,
+        driver::LinkPathExpiry,
+    },
+    send_strategy::LinkPathRoleKind,
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
-    v1::{Choices, Part, spaces::driver::PacketNumbers},
+    v1::{
+        Choices, Part,
+        recovery::{RttOf, driver::RecoveryRtt},
+        send::PendingProbePings,
+        spaces::driver::PacketNumbers,
+    },
 };
 
 use super::{
     AddressValidation, AdmittedLinkPath, ConnectionId, ConnectionMigrationOf,
     DisableActiveMigration, Gathered, InstantOf, LinkFacts, LinkIdOf, LinkPathMigrationOf,
-    LinkPathRole, LocalConnectionIdUsedByPeer, LocalHandshakeConnectionId, LocalOf,
-    LocalTransportParameters, Lookup, MigrationPolicy, MigrationPolicyOf, PeerOf, SettlingContext,
-    admit_path,
+    LocalConnectionIdUsedByPeer, LocalHandshakeConnectionId, LocalOf, LocalTransportParameters,
+    Lookup, MigrationPolicy, MigrationPolicyOf, PeerOf, SettlingContext, admit_path,
 };
 
 /// A path entry's migration state, on its send side.
@@ -53,18 +61,29 @@ pub type AbandonedPathMigration<T, P> = Under<PathEntryKey<P>, Ref<ConnectionMig
 #[doc(hidden)]
 pub type AbandonedPathLinks<T, P> = SequentialNeeds<
     List![
-        Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
+        Under<
+            PathEntryKey<P>,
+            List![
+                Mut<ConnectionMigrationOf<T>>,
+                Mut<ActiveLinkPath<LinkIdOf<T>>>
+            ],
+        >,
         EachChild<
             PathEntryKey<P>,
             PacketNumbers,
             SequentialNeeds<
                 List![EachChild<
                     PacketNumbers,
-                    LinkPathRole<InstantOf<T>>,
+                    PendingProbePings,
                     SequentialNeeds<
                         List![
-                            List![OwnKey<LinkIdOf<T>>, Mut<LinkPathRole<InstantOf<T>>>],
-                            Fire<LinkPathRoleChanged>,
+                            List![
+                                OwnKey<LinkIdOf<T>>,
+                                Mut<LinkPathExpiry<InstantOf<T>>>,
+                                Under<PendingProbePings, Ref<RecoveryRtt<RttOf<T, P>>>>,
+                            ],
+                            Fire<LinkPathExpiryChanged>,
+                            Fire<ActiveLinkPathChanged>,
                         ],
                     >,
                 >],
@@ -120,29 +139,41 @@ where
 {
     let mut candidates = Vec::new();
     entries.with_key(entry_key::<P, _>(target), |steps| {
-        let (_, steps) = steps.next(|mut sides| {
-            if let Some((_, migration)) = sides.iter_mut().next() {
+        let (previous_active, steps) = steps.next(|mut sides| {
+            if let Some((_, list_pat![migration, active])) = sides.iter_mut().next() {
                 migration.abandon();
+                let previous = active.link().cloned();
+                active.set(None);
+                previous
+            } else {
+                None
             }
         });
         steps.next(|mut paths| {
             paths.for_each_mut(|_, steps| {
                 steps.next(|mut links| {
                     links.for_each_mut(|_, steps| {
-                        let (changed, steps) = steps.next(|list_pat![link, role]| match role {
-                            LinkPathRole::Candidate => {
-                                candidates.push(link.clone());
-                                false
-                            }
-                            LinkPathRole::Active => {
-                                *role = LinkPathRole::Settling(until);
-                                true
-                            }
-                            LinkPathRole::Settling(_)
-                            | LinkPathRole::Closing(_)
-                            | LinkPathRole::Draining(_) => false,
-                        });
-                        if changed {
+                        let ((expiry_changed, active_changed), steps) =
+                            steps.next(|list_pat![link, expiry, recovery]| {
+                                if previous_active.as_ref() == Some(&link) {
+                                    let expiry_changed = expiry.set_settling(until).is_some();
+                                    (expiry_changed, true)
+                                } else {
+                                    if recovery.is_empty()
+                                        && !expiry.is_settling()
+                                        && !expiry.is_closing()
+                                    {
+                                        candidates.push(link.clone());
+                                    }
+                                    (false, false)
+                                }
+                            });
+                        let steps = if expiry_changed {
+                            steps.next(|mut firing| firing.fire(())).1
+                        } else {
+                            steps.skip()
+                        };
+                        if active_changed {
                             steps.next(|mut firing| firing.fire(()));
                         }
                     });
@@ -157,7 +188,7 @@ where
 #[doc(hidden)]
 pub struct MigrationPath<'a, T: Choices> {
     pub link: &'a LinkIdOf<T>,
-    pub role: &'a LinkPathRole<InstantOf<T>>,
+    pub role: LinkPathRoleKind,
     pub migration: &'a LinkPathMigrationOf<T>,
     pub used: &'a LocalConnectionIdUsedByPeer,
     pub entry: Option<&'a LinkFacts>,
@@ -167,7 +198,7 @@ impl<T: Choices> MigrationPath<'_, T> {
     fn gathered(&self) -> Gathered<T> {
         Gathered {
             link: self.link.clone(),
-            role: *self.role,
+            role: self.role,
             since: self.migration.since(),
             awaits: self.migration.awaits_validation(),
             used: self.used.get(),
@@ -217,6 +248,7 @@ where
         root_requests,
         path_requests,
     } = fields;
+    let activate_on_validation = admission.migration.follows_peer();
     let Some(admitted) = admit_link_path::<T, D>(admission, link.id(), destination, now) else {
         return false;
     };
@@ -229,7 +261,9 @@ where
             link: link.id().clone(),
             start: LinkPathStart {
                 link,
-                role: LinkPathRole::Candidate,
+                role: LinkPathInitialRole::Candidate {
+                    activate_on_validation,
+                },
                 peer_switched_local_id: admitted.peer_switched_local_id,
                 // The peer's packet came first: what is sent answers it,
                 // within three times what arrived (RFC 9000 §8, §9.3), for a

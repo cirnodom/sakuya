@@ -19,7 +19,7 @@ use super::{
     },
     parameters::PeerTransportParameters,
 };
-use crate::{role::LinkPathRole, share::SoleLogicalPath};
+use crate::{role::driver::LinkPathExpiry, share::SoleLogicalPath};
 
 fn level_keys() -> LevelKeys<AwsLcBackend> {
     let cid = ConnectionId::new(&[0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08]).unwrap();
@@ -304,18 +304,20 @@ fn credit_growth_wakes_the_waiters_once() {
 
 #[test]
 fn draining_keeps_a_closing_end_time() {
-    let mut role = LinkPathRole::Active;
-    assert_eq!(role.end_time(), None);
-    drop(role.close(30));
-    drop(role.close(40));
-    assert_eq!(role, LinkPathRole::Closing(30));
-    drop(role.drain(50));
-    assert_eq!(role, LinkPathRole::Draining(30));
-    let mut role = LinkPathRole::Settling(10);
-    assert!(role.has_recovery());
-    drop(role.drain(50));
-    assert_eq!(role, LinkPathRole::Draining(50));
-    assert!(!role.has_recovery());
+    let mut expiry = LinkPathExpiry::default();
+    assert_eq!(expiry.end_time(), None);
+    assert!(expiry.enter_close(30).is_some());
+    assert!(expiry.enter_close(40).is_none());
+    assert!(expiry.is_closing());
+    assert_eq!(expiry.end_time(), Some(30));
+
+    let mut settling = LinkPathExpiry::default();
+    assert!(settling.set_settling(10).is_some());
+    assert!(settling.is_settling());
+    assert!(settling.enter_close(50).is_some());
+    assert!(settling.is_closing());
+    assert!(!settling.is_settling());
+    assert_eq!(settling.end_time(), Some(50));
 }
 
 fn ms(ms: u64) -> Duration {

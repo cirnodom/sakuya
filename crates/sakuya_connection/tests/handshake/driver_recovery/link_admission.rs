@@ -3,9 +3,14 @@
 use nitori_driver::driver::ViewField;
 use sakuya_connection::v1::driver_declarations as decl;
 
-use sakuya_connection::{kind::LinkEntry, v1::migration::SwitchTiming};
+use sakuya_connection::{
+    kind::{LinkEntry, SendSide},
+    v1::migration::SwitchTiming,
+};
 
 use super::*;
+
+type Side = SendSide<RecordingChoices, ProtocolParts>;
 
 #[test]
 fn the_native_migration_policy_adds_a_candidate_without_switching_the_active_path() {
@@ -51,7 +56,7 @@ fn the_native_migration_policy_adds_a_candidate_without_switching_the_active_pat
                     active.clone(),
                     LinkPathStart {
                         link: TestLink(active.clone()),
-                        role: LinkPathRole::Active,
+                        role: LinkPathInitialRole::Active,
                         peer_switched_local_id: false,
                         amplification_prepayment: 0,
                         validation: None,
@@ -66,16 +71,26 @@ fn the_native_migration_policy_adds_a_candidate_without_switching_the_active_pat
     type Entry = LinkEntry<RecordingChoices, ProtocolParts>;
     let entry = KeyAddress::<Root, Root>::child::<Entry, _>(candidate.clone());
     let role = |driver: &mut Driver<DriverChoices>, link: &TestLinkId| {
+        let send_side = Side::at(SoleLogicalPath);
+        let active = driver
+            .operate(&send_side, |view: views::SendSideView<'_>| {
+                ViewField::<ActiveLinkPath<TestLinkId>>::field(&view)
+                    .link()
+                    .cloned()
+            })
+            .unwrap();
         let at = Path::below(
             SoleLogicalPath,
             KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
         );
-        driver
-            .operate(&at, |view: LinkPathView<'_>| {
-                let role = ViewField::<decl::LinkPathRole<Duration>>::into_field(view);
-                *role
-            })
-            .unwrap()
+        let exists = driver.operate(&at, |_| ()).unwrap().is_some();
+        exists.then(|| {
+            if active.flatten().as_ref() == Some(link) {
+                sakuya_connection::send_strategy::LinkPathRoleKind::Active
+            } else {
+                sakuya_connection::send_strategy::LinkPathRoleKind::Candidate
+            }
+        })
     };
     let candidate_entry = |driver: &mut Driver<DriverChoices>| {
         driver
@@ -109,10 +124,16 @@ fn the_native_migration_policy_adds_a_candidate_without_switching_the_active_pat
 
     common::reset_migration();
     assert!(request(&mut driver));
-    assert_eq!(role(&mut driver, &candidate), Some(LinkPathRole::Candidate));
+    assert_eq!(
+        role(&mut driver, &candidate),
+        Some(sakuya_connection::send_strategy::LinkPathRoleKind::Candidate)
+    );
     assert_eq!(
         candidate_entry(&mut driver),
         Some((candidate, AddressValidation::NotValidated))
     );
-    assert_eq!(role(&mut driver, &active), Some(LinkPathRole::Active));
+    assert_eq!(
+        role(&mut driver, &active),
+        Some(sakuya_connection::send_strategy::LinkPathRoleKind::Active)
+    );
 }

@@ -21,6 +21,61 @@ use sakuya_connection_multipath::{
 use sakuya_endpoint_v1::part::PassThroughPart;
 use sakuya_wire_multipath::path_id::PathId;
 
+macro_rules! derive_path_link_role {
+    ($driver:expr, $choices:ty, $path:expr, $link:expr, $is_settling:expr) => {{
+        use sakuya_connection::{
+            clock::LinkIdOf,
+            kind::{BeforeDraining, LinkPath, Open, Recovery, SendSide},
+            role::{ActiveLinkPath, derive_link_path_role},
+        };
+        let path_id = $path;
+        let link_id = $link;
+        let recovery_at = LogicalPath::<$choices, Parts>::below(
+            path_id,
+            KeyAddress::below::<LinkPath<$choices, Parts>, _, _>(
+                link_id.clone(),
+                KeyAddress::<LinkPath<$choices, Parts>, LinkPath<$choices, Parts>>::child::<
+                    Recovery<$choices, Parts>,
+                    _,
+                >(()),
+            ),
+        );
+        let has_recovery = $driver.operate(&recovery_at, |_| ()).unwrap().is_some();
+        let active_link = $driver
+            .operate(&SendSide::<$choices, Parts>::at(path_id), |view| {
+                ViewField::<ActiveLinkPath<LinkIdOf<$choices>>>::field(&view)
+                    .link()
+                    .cloned()
+            })
+            .unwrap();
+        let has_send_side = active_link.is_some();
+        let active_link = active_link.flatten();
+        let open_alive = $driver
+            .operate(&Open::<$choices, Parts>::at(), |_| ())
+            .unwrap()
+            .is_some();
+        let before_draining_alive = $driver
+            .operate(
+                &KeyAddress::<Connection<$choices, Parts>, _>::child::<
+                    BeforeDraining<$choices, Parts>,
+                    _,
+                >(()),
+                |_| (),
+            )
+            .unwrap()
+            .is_some();
+        derive_link_path_role(
+            link_id,
+            active_link.as_ref(),
+            has_send_side,
+            has_recovery,
+            $is_settling,
+            open_alive,
+            before_draining_alive,
+        )
+    }};
+}
+
 #[path = "multipath/probe.rs"]
 mod probe;
 
@@ -135,7 +190,7 @@ macro_rules! assert_disclosed_on_path_zero {
             composition::__private::nitori_driver::need::{Ref, Under},
             connection_id::DestinationConnectionIdStrategy,
             kind::SendSide,
-            role::LinkPathRole,
+            role::driver::LinkPathExpiry,
             v1::{
                 connection_ids::{PathDestinationConnectionIdsOf, ResetTokenRegistrarOf},
                 driver_declarations::PathSendJournalsOf,
@@ -146,7 +201,7 @@ macro_rules! assert_disclosed_on_path_zero {
         type FromPath = LogicalPath<$from_choices, Parts>;
         type ToPath = LogicalPath<$to_choices, Parts>;
         type ToSide = SendSide<$to_choices, Parts>;
-        type ToLinks = Under<PacketNumbers, List![Ref<LinkPathRole<InstantOf<$to_choices>>>]>;
+        type ToLinks = Under<PacketNumbers, List![Ref<LinkPathExpiry<InstantOf<$to_choices>>>]>;
         // The IDs the sender issued for `path`, whether still waiting to
         // be disclosed, and the next packet number of the path's space.
         let issued = |path: PathId| {

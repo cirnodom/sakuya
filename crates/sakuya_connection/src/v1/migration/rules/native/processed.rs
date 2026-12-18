@@ -12,6 +12,8 @@ use sakuya_wire_v1::role::Role;
 
 use crate::{
     kind::{LinkPath, LinkPathRequest, LogicalPath, LogicalPathRequest, RecoveryStart},
+    role::driver::LinkPathExpiry,
+    send_strategy::LinkPathRoleKind,
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
@@ -26,14 +28,14 @@ use crate::{
 use super::super::{MigrationStep, Switch, SwitchEffects, SwitchLayer, hold_fallback};
 use super::{
     Choices, ConnectionId, ConnectionMigrationOf, Gathered, InstantOf, LinkIdOf,
-    LinkPathMigrationOf, LinkPathRole, LocalConnectionIdUsedByPeer, LocalHandshakeConnectionId,
-    LocalOf, MigrationPath, MigrationPolicy, MigrationPolicyOf, PeerOf, Root,
+    LinkPathMigrationOf, LocalConnectionIdUsedByPeer, LocalHandshakeConnectionId, LocalOf,
+    MigrationPath, MigrationPolicy, MigrationPolicyOf, PeerOf, Root,
 };
 
 /// Short mutable loan of a link path that can change role.
 #[doc(hidden)]
 pub struct MigrationMember<'a, T: Choices> {
-    pub role: &'a mut LinkPathRole<InstantOf<T>>,
+    pub expiry: &'a mut LinkPathExpiry<InstantOf<T>>,
     pub migration: &'a mut LinkPathMigrationOf<T>,
     pub used: &'a mut LocalConnectionIdUsedByPeer,
     pub validation: &'a mut PathValidationOf<T>,
@@ -70,7 +72,7 @@ pub trait ApplyProcessedPacket<T: Choices, P: LogicalPathKeys + PartStarts<T, P>
         link: &LinkIdOf<T>,
         read: impl FnOnce(
             &LocalHandshakeConnectionId,
-            &LinkPathRole<InstantOf<T>>,
+            LinkPathRoleKind,
             &LocalConnectionIdUsedByPeer,
         ) -> R,
     ) -> Option<R>;
@@ -81,6 +83,7 @@ pub trait ApplyProcessedPacket<T: Choices, P: LogicalPathKeys + PartStarts<T, P>
         &mut self,
         run: impl FnOnce(&mut ConnectionMigrationOf<T>, &LentClock<T::Clock>) -> R,
     ) -> Option<R>;
+    fn set_active_link(&mut self, link: Option<LinkIdOf<T>>);
     /// The current logical path's link keys in child storage order.
     fn link_keys(&mut self) -> Vec<LinkIdOf<T>>;
     fn with_member<R>(
@@ -89,6 +92,7 @@ pub trait ApplyProcessedPacket<T: Choices, P: LogicalPathKeys + PartStarts<T, P>
         run: impl FnOnce(MigrationMember<'_, T>) -> R,
     ) -> Option<R>;
     fn role_changed(&mut self, link: &LinkIdOf<T>);
+    fn expiry_changed(&mut self, link: &LinkIdOf<T>);
     fn challenge_changed(&mut self, link: &LinkIdOf<T>);
     /// Apply the ID to the issuer, fire the deadline point, then fire the local ID point if changed.
     fn record_used_id(&mut self, id: &ConnectionId, over: &LinkIdOf<T>);
@@ -117,11 +121,14 @@ where
     let Some((zero, quick, on_active)) = phases.arrival(link, |local, role, used| {
         let zero = local.get() == ConnectionId::EMPTY;
         let same_id = zero || used.get() == Some(destination);
-        let may_switch = matches!(role, LinkPathRole::Candidate | LinkPathRole::Settling(_));
+        let may_switch = matches!(
+            role,
+            LinkPathRoleKind::Candidate | LinkPathRoleKind::Settling
+        );
         (
             zero,
             same_id && !(moves && may_switch),
-            *role == LinkPathRole::Active,
+            role == LinkPathRoleKind::Active,
         )
     }) else {
         return false;
@@ -148,7 +155,7 @@ where
     };
     let active = paths
         .iter()
-        .position(|path| path.role == LinkPathRole::Active);
+        .position(|path| path.role == LinkPathRoleKind::Active);
     if !zero && paths[arrival].used != Some(destination) {
         let previous = paths[arrival]
             .used
@@ -255,43 +262,65 @@ where
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
 {
     let Switch { to, from, layer } = switch;
+    phases.set_active_link(Some(to.clone()));
     let mut until = None;
     let keys = phases.link_keys();
+    let mut expiry_changed = Vec::with_capacity(keys.len());
     for over in &keys {
-        let role = if over == &to {
-            Some(LinkPathRole::Active)
+        let changed = if over == &to {
+            phases
+                .with_member(over, |path| {
+                    let changed = path.expiry.clear_settling().is_some();
+                    path.migration.entered_role(now);
+                    until = path
+                        .validation
+                        .abandon_at()
+                        .and_then(|at| path.clock.checked_add(at, effects.granularity));
+                    if effects.challenge {
+                        let _ = path.validation.challenge_due();
+                    }
+                    changed
+                })
+                .unwrap_or(false)
+        } else if let Some(former) = from.as_ref().filter(|former| &former.link == over) {
+            phases
+                .with_member(over, |path| {
+                    let changed = match former.settling_until {
+                        Some(at) => path.expiry.set_settling(at).is_some(),
+                        None => path.expiry.clear_settling().is_some(),
+                    };
+                    path.migration.entered_role(now);
+                    if effects.challenge {
+                        let _ = path.validation.challenge_due();
+                    }
+                    changed
+                })
+                .unwrap_or(false)
         } else {
-            from.as_ref()
-                .and_then(|(key, role)| (key == over).then_some(*role))
+            false
         };
-        let Some(role) = role else { continue };
-        phases.with_member(over, |path| {
-            *path.role = role;
-            path.migration.entered_role(now);
-            if over == &to {
-                until = path
-                    .validation
-                    .abandon_at()
-                    .and_then(|at| path.clock.checked_add(at, effects.granularity));
-            }
-            if effects.challenge {
-                let _ = path.validation.challenge_due();
-            }
-        });
+        expiry_changed.push(changed);
     }
-    for over in &keys {
-        if over == &to || from.as_ref().is_some_and(|(key, _)| key == over) {
+    if let (Some(former), Some(until)) = (&from, until)
+        && former.settling_until.is_some()
+        && effects.fallback.as_ref() == Some(&former.link)
+        && phases.with_member(&former.link, |path| {
+            hold_fallback(path.expiry, until).is_some()
+        }) == Some(true)
+        && let Some(index) = keys.iter().position(|over| over == &former.link)
+    {
+        expiry_changed[index] = true;
+    }
+    for (over, changed) in keys.iter().zip(expiry_changed) {
+        if changed {
+            phases.expiry_changed(over);
+        }
+        if over == &to || from.as_ref().is_some_and(|former| &former.link == over) {
             phases.role_changed(over);
             if effects.challenge {
                 phases.challenge_changed(over);
             }
         }
-    }
-    if let (Some((from, LinkPathRole::Settling(_))), Some(until)) = (&from, until)
-        && effects.fallback.as_ref() == Some(from)
-        && phases.with_member(from, |path| hold_fallback(path.role, until).is_some()) == Some(true)
-    {
-        phases.role_changed(from);
     }
 
     phases.with_requests(
@@ -301,11 +330,14 @@ where
              links,
          }| match (layer, from) {
             (SwitchLayer::Keep, _) => false,
-            (SwitchLayer::Move, Some((from, _))) => {
+            (SwitchLayer::Move, Some(former)) => {
                 let at = LogicalPath::<T, P>::at(path);
                 requests.push(NodeRequest::new(
                     at,
-                    LogicalPathRequest::MoveRecovery { from, to },
+                    LogicalPathRequest::MoveRecovery {
+                        from: former.link,
+                        to,
+                    },
                 ));
                 true
             }

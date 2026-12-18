@@ -12,7 +12,6 @@ use nitori_driver::{
 };
 use sakuya_connection::{
     frame_source::FrameSource,
-    role::LinkPathRole,
     v1::{
         amplification::{AntiAmplification, AntiAmplificationFactor},
         datagram_batch::UnchargedCongestion,
@@ -250,17 +249,16 @@ fn handover_discards_initial_datagrams_after_the_keys_are_discarded() {
         })
         .unwrap()
         .unwrap();
-    let address = Path::below(
-        SoleLogicalPath,
-        KeyAddress::<Path, Path>::child::<LinkNode, _>(handover.over.clone()),
-    );
+    let send_side =
+        sakuya_connection::kind::SendSide::<ClientChoices, ProtocolParts>::at(SoleLogicalPath);
     assert_eq!(
         handover
             .driver
-            .operate(&address, |view: views::LinkPathView<'_>| {
-                *ViewField::<decl::LinkPathRole<Duration>>::into_field(view)
+            .operate(&send_side, |view: views::SendSideView<'_>| {
+                ViewField::<decl::ActiveLinkPath<common::TestLinkId>>::field(&view)
+                    .is_active(&handover.over)
             }),
-        Ok(Some(LinkPathRole::Active)),
+        Ok(Some(true)),
     );
 
     assert!(Outer::new().poll(&mut handover.driver).is_pending());
@@ -294,15 +292,24 @@ fn handover_leaves_the_sealed_batch_intact_on_a_draining_path() {
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<LinkNode, _>(handover.over.clone()),
     );
-    assert!(matches!(
+    assert_eq!(
         handover
             .driver
             .operate(&address, |view: views::LinkPathView<'_>| {
-                let role = ViewField::<decl::LinkPathRole<Duration>>::into_field(view);
-                *role
+                ViewField::<decl::LinkPathExpiry<Duration>>::field(&view).is_closing()
             }),
-        Ok(Some(LinkPathRole::Draining(_)))
-    ));
+        Ok(Some(true))
+    );
+    assert_eq!(
+        handover.driver.operate(
+            &KeyAddress::<Root, Root>::child::<
+                sakuya_connection::kind::BeforeDraining<ClientChoices, ProtocolParts>,
+                _,
+            >(()),
+            |_| ()
+        ),
+        Ok(None)
+    );
 
     assert!(Outer::new().poll(&mut handover.driver).is_pending());
 

@@ -15,7 +15,7 @@ use sakuya_connection::{
         LinkPathStart, LogicalPath, Recovery, RecoveryStart,
     },
     layer::{LogicalPathKey, NodeKey},
-    role::LinkPathRole,
+    role::{ActiveLinkPath, LinkPathInitialRole, derive_link_path_role, driver::LinkPathExpiry},
     share::SoleLogicalPath,
     v1::{
         self, MakerChoices,
@@ -326,8 +326,13 @@ fn recovery_factory_fixture() -> RecoveryFactoryFixture {
             ));
             let mut first_link = Some(initial.link);
             for (link, role) in [
-                (&first, LinkPathRole::Settling(ms(100))),
-                (&second, LinkPathRole::Active),
+                (
+                    &first,
+                    LinkPathInitialRole::Candidate {
+                        activate_on_validation: false,
+                    },
+                ),
+                (&second, LinkPathInitialRole::Active),
             ] {
                 let start = LinkPathStart {
                     link: TestLink(link.clone()),
@@ -347,6 +352,22 @@ fn recovery_factory_fixture() -> RecoveryFactoryFixture {
                 };
                 requests.push(NodeRequest::new(KeyAddress::here(), request));
             }
+        })
+        .unwrap()
+        .unwrap();
+    let first_path = Path::below(
+        SoleLogicalPath,
+        KeyAddress::<Path, Path>::child::<LinkNode, _>(first.clone()),
+    );
+    driver
+        .operate_named()
+        .set_link_role(&first_path, |phases| {
+            let (happened, changed) = phases.next(|expiry| expiry.set_settling(ms(100)));
+            changed.next(|mut firing| {
+                if happened.is_some() {
+                    firing.fire(());
+                }
+            });
         })
         .unwrap()
         .unwrap();
@@ -482,8 +503,12 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
     driver
         .operate_named()
         .set_link_role(&first_path, |phases| {
-            let (_, changed) = phases.next(|role| *role = LinkPathRole::Settling(ms(120)));
-            changed.next(|mut firing| firing.fire(()));
+            let (happened, changed) = phases.next(|expiry| expiry.set_settling(ms(120)));
+            changed.next(|mut firing| {
+                if happened.is_some() {
+                    firing.fire(());
+                }
+            });
         })
         .unwrap()
         .unwrap();
@@ -553,7 +578,7 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
                 for link in [&links[2], &links[0], &links[1]] {
                     let start = LinkPathStart {
                         link: TestLink(link.clone()),
-                        role: LinkPathRole::Active,
+                        role: LinkPathInitialRole::Active,
                         peer_switched_local_id: false,
                         amplification_prepayment: 0,
                         validation: None,

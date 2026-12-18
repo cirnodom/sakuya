@@ -49,7 +49,8 @@ use sakuya_connection::{
         Connection, ConnectionPriority, ConnectionRequest, LinkPath, LinkPathStart, LogicalPath,
         SendSide,
     },
-    role::LinkPathRole,
+    role::{LinkPathInitialRole, derive_link_path_role},
+    send_strategy::LinkPathRoleKind,
     share::SoleLogicalPath,
     v1::{
         self, Side,
@@ -253,7 +254,7 @@ fn client(
                     original.clone(),
                     LinkPathStart {
                         link: TestLink(original.clone()),
-                        role: LinkPathRole::Active,
+                        role: LinkPathInitialRole::Active,
                         peer_switched_local_id: false,
                         amplification_prepayment: 0,
                         validation: None,
@@ -321,7 +322,7 @@ fn close(driver: &mut Driver<MigrationChoices>) {
 fn link_path(
     driver: &mut Driver<MigrationChoices>,
     id: &TestLinkId,
-) -> Option<(LinkPathRole<Duration>, bool, bool)> {
+) -> Option<(LinkPathRoleKind, bool, bool)> {
     let path = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<LinkNode, _>(id.clone()),
@@ -329,8 +330,19 @@ fn link_path(
     driver
         .run_scoped::<LinkNode, composition::InspectLinkPath, _>(
             &path,
-            |list_pat![role, validation, migration]| {
-                (*role, validation.is_due(), migration.awaits_validation())
+            |list_pat![
+                link, sides, expiry, recovery, open, sending, validation, migration
+            ]| {
+                let role = derive_link_path_role(
+                    &link,
+                    sides.and_then(|active| active.link()),
+                    sides.is_some(),
+                    recovery.is_some(),
+                    expiry.is_settling(),
+                    open.is_some(),
+                    sending.is_some(),
+                );
+                (role, validation.is_due(), migration.awaits_validation())
             },
         )
         .unwrap()
@@ -407,11 +419,11 @@ fn confirmation_starts_connect_and_failure_retries_before_starting_a_candidate()
     assert!(outer.poll(&mut driver).is_pending());
     assert_eq!(
         link_path(&mut driver, &candidate),
-        Some((LinkPathRole::Candidate, true, true))
+        Some((LinkPathRoleKind::Candidate, true, true))
     );
     assert_eq!(
         link_path(&mut driver, &original),
-        Some((LinkPathRole::Active, false, false))
+        Some((LinkPathRoleKind::Active, false, false))
     );
 }
 
@@ -512,8 +524,18 @@ fn abandon(
     );
     driver
         .run_scoped::<LinkNode, composition::ChangeRole, _>(&path, |phases| {
-            let ((), notify) = phases.next(|role| *role = LinkPathRole::Settling(until));
-            notify.next(|mut firing| firing.fire(()));
+            let (happened, notify) = phases.next(|list_pat![link, sides, expiry]| {
+                if let Some(active) = sides {
+                    active.clear_if(&link);
+                }
+                expiry.set_settling(until)
+            });
+            let ((), notify) = notify.next(|mut fire| fire.fire(()));
+            notify.next(|mut fire| {
+                if happened.is_some() {
+                    fire.fire(());
+                }
+            });
         })
         .unwrap()
         .unwrap();

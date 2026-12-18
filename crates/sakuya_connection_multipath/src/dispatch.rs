@@ -16,7 +16,7 @@ use sakuya_connection::{
     dispatch::{DispatchFacts, FrameReceivers},
     error::{ConnectionErrorOf, ConnectionErrorPosition, ConnectionErrorsOf},
     kind::{self, ConnectionRequest, LogicalPathAdmissions, LogicalPathRequest, PathEntryKey},
-    role::{LinkPathRole, LinkPathRoleChanged},
+    role::{ActiveLinkPath, ActiveLinkPathChanged, LinkPathExpiryChanged},
     share::{LinkPathIdentifierOf, LogicalPathKeys},
     start::PartStarts,
     v1::{
@@ -31,8 +31,8 @@ use sakuya_connection::{
         },
         dispatch::frames_driver::ReceiveAck,
         driver_declarations::{
-            AskNoViablePathAfterAbandon, IdleTimeout, PacketNumbers, RecoveryPeerLimits,
-            RecoveryRtt, RecoveryThresholds, RttOf,
+            AskNoViablePathAfterAbandon, IdleTimeout, LinkPathExpiry, PacketNumbers,
+            PendingProbePings, RecoveryPeerLimits, RecoveryRtt, RecoveryThresholds, RttOf,
         },
         events::EventInitiator,
         migration::{
@@ -86,16 +86,18 @@ where
             Cap<ReceivePathAck<T, P, A>>,
             Cap<ReceivePathNewConnectionId<T, P>>,
             Cap<ReceivePathLocalIds<T, P>>,
-            EachChild<DatagramAcceptance, PathEntryKey<P>, EachChild<
-                PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
-                    List![
-                        Ref<PathEntryKey<P>>,
-                        OwnKey<LinkIdOf<T>>,
-                        Ref<LinkPathRole<InstantOf<T>>>,
-                        Under<LinkPathRole<InstantOf<T>>, Ref<RecoveryRtt<RttOf<T, P>>>>,
-                    ]
-                >
-            >>,
+            EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
+                Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+                EachChild<
+                    PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, PendingProbePings,
+                        List![
+                            Ref<PathEntryKey<P>>,
+                            OwnKey<LinkIdOf<T>>,
+                            Under<PendingProbePings, Ref<RecoveryRtt<RttOf<T, P>>>>,
+                        ]
+                    >
+                >,
+            ]>>,
             List![
                 Ref<RecoveryThresholds>,
                 Ref<RecoveryPeerLimits>,
@@ -116,11 +118,19 @@ where
             ],
             Cap<AskNoViablePathAfterAbandon<T, P>>,
             EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
-                Under<PathEntryKey<P>, Mut<ConnectionMigrationOf<T>>>,
+                Under<
+                    PathEntryKey<P>,
+                    List![Mut<ConnectionMigrationOf<T>>, Mut<ActiveLinkPath<LinkIdOf<T>>>],
+                >,
                 EachChild<PathEntryKey<P>, PacketNumbers, SequentialNeeds<List![
-                    EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
-                        List![OwnKey<LinkIdOf<T>>, Mut<LinkPathRole<InstantOf<T>>>],
-                        Fire<LinkPathRoleChanged>,
+                    EachChild<PacketNumbers, PendingProbePings, SequentialNeeds<List![
+                        List![
+                            OwnKey<LinkIdOf<T>>,
+                            Mut<LinkPathExpiry<InstantOf<T>>>,
+                            Under<PendingProbePings, Ref<RecoveryRtt<RttOf<T, P>>>>,
+                        ],
+                        Fire<LinkPathExpiryChanged>,
+                        Fire<ActiveLinkPathChanged>,
                     ]>>,
                 ]>>,
             ]>>,
@@ -182,21 +192,30 @@ where
                 let (estimate, next) = steps.skip().skip().skip().next(|mut paths| {
                     let mut target = None;
                     let mut carrier = None;
-                    paths.for_each_mut(|_, mut children| {
-                        children.for_each_mut(|_, mut links| {
-                            links.for_each_mut(|_, list_pat![entry, link, role, rtts]| {
-                                let estimate =
-                                    || rtts.iter().next().map(|(_, rtt)| close_rtt_estimate(rtt));
-                                if entry.0 == key && matches!(role, LinkPathRole::Active) {
-                                    target = estimate();
-                                }
-                                if entry.0 == packet.link_path().path
-                                    && link == packet.link_path().link
-                                {
-                                    carrier = estimate();
-                                }
+                    paths.for_each_mut(|_, steps| {
+                        let (active_link, next) = steps.next(|sides| {
+                            sides
+                                .iter()
+                                .next()
+                                .and_then(|(_, active)| active.link().cloned())
+                        });
+                        next.next(|mut children| {
+                            children.for_each_mut(|_, mut links| {
+                                links.for_each_mut(|_, list_pat![entry, link, rtts]| {
+                                    let estimate = || {
+                                        rtts.iter().next().map(|(_, rtt)| close_rtt_estimate(rtt))
+                                    };
+                                    if entry.0 == key && active_link.as_ref() == Some(&link) {
+                                        target = estimate();
+                                    }
+                                    if entry.0 == packet.link_path().path
+                                        && link == packet.link_path().link
+                                    {
+                                        carrier = estimate();
+                                    }
+                                });
                             });
-                        })
+                        });
                     });
                     target.or(carrier)
                 });

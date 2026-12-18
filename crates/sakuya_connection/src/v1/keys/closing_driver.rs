@@ -6,7 +6,8 @@ use core::marker::PhantomData;
 use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{
     need::{
-        At, Clock, Fire, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under, View, WakerOf,
+        At, Clock, EachChild, Fire, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under, View,
+        WakerOf,
     },
     nitori_hetero::{List, list_pat},
     react::{NodeEnding, Point, Reaction},
@@ -21,25 +22,60 @@ use crate::{
     error::ConnectionErrorsOf,
     kind::{self, ConnectionPriority},
     protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, VersionOf},
-    role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
         Choices, CloseCauseOf, ClosingKeys, CryptoSendBufferOf, EventsOf,
+        advancing::cancel_driver::HandshakeCancellation,
         close::CloseReasonRecord,
         close_packet::ClosePacket,
         close_request::DatagramAcceptance,
         common_choices::CommonSide,
         component_events::{
-            CryptoOutputChanged, KeysDiscarded,
+            ClosePacketChanged, CloseReasonWritten, CryptoOutputChanged, KeysDiscarded,
             level::{Handshake, Initial, OneRtt, ZeroRtt},
         },
+        connection_ids::PathDestinationConnectionIdsOf,
         crypto::send::CryptoSender,
         events::{ConnectionEventSink, ConnectionEvents, KeyChange},
+        send::PendingProbePings,
         send_planning::core_driver::SendKeysChanged,
+        sending::LinkPathSendingLimits,
+        spaces::driver::PacketNumbers,
         state_choices::StateMakerChoices,
     },
 };
+
+/// Whether a closing-key reconciliation event fires as `Open` or `BeforeDraining` ends.
+#[doc(hidden)]
+pub trait ClosingPhaseEvent: for<'a> Point<Payload<'a> = ()> {
+    const OPEN_ENDING: bool;
+    const BEFORE_DRAINING_ENDING: bool;
+}
+
+impl ClosingPhaseEvent for CloseReasonWritten {
+    const OPEN_ENDING: bool = false;
+    const BEFORE_DRAINING_ENDING: bool = false;
+}
+
+impl ClosingPhaseEvent for ClosePacketChanged {
+    const OPEN_ENDING: bool = false;
+    const BEFORE_DRAINING_ENDING: bool = false;
+}
+
+impl<T: ConnectionChoices, P: LogicalPathKeys + PartStarts<T, P> + 'static> ClosingPhaseEvent
+    for NodeEnding<kind::Open<T, P>>
+{
+    const OPEN_ENDING: bool = true;
+    const BEFORE_DRAINING_ENDING: bool = false;
+}
+
+impl<T: ConnectionChoices, P: LogicalPathKeys + PartStarts<T, P> + 'static> ClosingPhaseEvent
+    for NodeEnding<kind::BeforeDraining<T, P>>
+{
+    const OPEN_ENDING: bool = true;
+    const BEFORE_DRAINING_ENDING: bool = true;
+}
 
 type ClosingKeyReactionTypes<T, P, E, Early> = fn() -> (T, P, E, Early);
 type LinkEndKeyReactionTypes<T, P, Early> = fn() -> (T, P, Early);
@@ -54,7 +90,7 @@ pub struct ReconcileClosingKeys<T, P, E, Early>(
 #[doc(hidden)]
 pub struct ReconcileKeysOnLinkEnd<T, P, Early>(PhantomData<LinkEndKeyReactionTypes<T, P, Early>>);
 
-type AfterPaths<I> = <<<I as Pos>::Inner as Pos>::Tail as Pos>::Head;
+type AfterPaths<I> = <<<<I as Pos>::Inner as Pos>::Tail as Pos>::Tail as Pos>::Head;
 
 macro_rules! closing_key_needs {
     ($($update:tt)+) => {
@@ -66,23 +102,52 @@ macro_rules! closing_key_needs {
             T: Choices<Clock: 'static>,
             P: LogicalPathKeys + ProtocolList + ConnectionErrorsOf + 'static,
             VersionOf<P>: VersionProtection<T::Crypto>,
-            E: for<'a> Point<Payload<'a> = ()>,
+            E: ClosingPhaseEvent,
             Early: ClosingEarlyKeys + 'static,
             EventsOf<T, P>: 'static,
         {
             type Needs = SequentialNeeds<List![
                 List![
                     Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
-                    Under<DatagramAcceptance, List![Ref<LinkPathRole<InstantOf<T>>>, Ref<ClosePacket>]>,
+                    Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+                    Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
                 ],
+                EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
+                    Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
+                    EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, PendingProbePings, Ref<ClosePacket>>>,
+                ]>>,
                 $($update)+,
             ]>;
 
             fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
-                let ((written, disposition), update) = steps.next(|list_pat![record, paths]| {
-                    let written = record.is_written();
-                    let disposition = closing_disposition(written, paths.iter().map(|(_, list_pat![role, packet])| (*role, *packet)));
-                    (written, disposition)
+                let ((written, open_alive, before_draining_alive), steps) =
+                    steps.next(|list_pat![record, open, sending]| {
+                        (
+                            record.is_written(),
+                            !E::OPEN_ENDING && !open.is_empty(),
+                            !E::BEFORE_DRAINING_ENDING && !sending.is_empty(),
+                        )
+                    });
+                let (disposition, update) = steps.next(|mut entries| {
+                    let mut paths = Vec::new();
+                    entries.for_each_mut(|_, steps| {
+                        let (has_send_side, next) = steps.next(|sides| !sides.is_empty());
+                        next.next(|mut logicals| {
+                            logicals.for_each_mut(|_, mut links| {
+                                links.for_each_mut(|_, packet| {
+                                    paths.push((has_send_side, packet.clone()));
+                                });
+                            });
+                        });
+                    });
+                    closing_disposition(
+                        written,
+                        open_alive,
+                        before_draining_alive,
+                        paths
+                            .iter()
+                            .map(|(has_send_side, packet)| (*has_send_side, packet)),
+                    )
                 });
                 update.next(|fields| reconcile::<T, P, Early, AfterPaths<I>>(fields, written, disposition));
             }
@@ -102,21 +167,56 @@ macro_rules! closing_key_needs {
                     Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
                     At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
                     OwnKey<LinkIdOf<T>>,
-                    Under<DatagramAcceptance, List![
-                        At<PathEntryKey<P>, OwnKey<PathKey<P>>>, OwnKey<LinkIdOf<T>>,
-                        Ref<LinkPathRole<InstantOf<T>>>, Ref<ClosePacket>,
-                    ]>,
+                    Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+                    Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
                 ],
+                EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
+                    List![
+                        Ref<PathEntryKey<P>>,
+                        Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
+                    ],
+                    EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, PendingProbePings, List![
+                        OwnKey<LinkIdOf<T>>,
+                        Ref<ClosePacket>,
+                    ]>>,
+                ]>>,
                 $($update)+,
             ]>;
 
             fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
-                let ((written, disposition), update) = steps.next(|list_pat![record, path, link, paths]| {
-                    let written = record.is_written();
-                    let remaining = paths.iter().filter_map(|(_, list_pat![over_path, over_link, role, packet])| {
-                        (&path != over_path || &link != over_link).then_some((*role, *packet))
+                let ((written, path, link, open_alive, before_draining_alive), steps) =
+                    steps.next(|list_pat![record, path, link, open, sending]| {
+                        (
+                            record.is_written(),
+                            path,
+                            link,
+                            !open.is_empty(),
+                            !sending.is_empty(),
+                        )
                     });
-                    (written, closing_disposition(written, remaining))
+                let (disposition, update) = steps.next(|mut entries| {
+                    let mut paths = Vec::new();
+                    entries.for_each_mut(|_, steps| {
+                        let ((same_path, has_send_side), next) =
+                            steps.next(|list_pat![entry, sides]| (entry.0 == path, !sides.is_empty()));
+                        next.next(|mut logicals| {
+                            logicals.for_each_mut(|_, mut links| {
+                                links.for_each_mut(|_, list_pat![over_link, packet]| {
+                                    if !same_path || over_link != link {
+                                        paths.push((has_send_side, packet.clone()));
+                                    }
+                                });
+                            });
+                        });
+                    });
+                    closing_disposition(
+                        written,
+                        open_alive,
+                        before_draining_alive,
+                        paths
+                            .iter()
+                            .map(|(has_send_side, packet)| (*has_send_side, packet)),
+                    )
                 });
                 update.next(|fields| reconcile::<T, P, Early, AfterPaths<I>>(fields, written, disposition));
             }
@@ -161,27 +261,29 @@ closing_key_needs! {
     ]>
 }
 
-fn closing_disposition<'a, I: Copy + 'a>(
+fn closing_disposition<'a>(
     written: bool,
-    paths: impl Iterator<Item = (&'a LinkPathRole<I>, &'a ClosePacket)>,
+    open_alive: bool,
+    before_draining_alive: bool,
+    paths: impl Iterator<Item = (bool, &'a ClosePacket)>,
 ) -> ClosingKeys {
-    let mut any = false;
+    if !written {
+        return ClosingKeys::Kept;
+    }
     let mut draining = true;
     let mut sealed = true;
-    for (role, packet) in paths {
-        any = true;
-        match role {
-            LinkPathRole::Draining(_) => {}
-            LinkPathRole::Closing(_) => {
-                draining = false;
-                sealed &= packet.is_sealed();
-            }
-            _ => return ClosingKeys::Kept,
+    for (has_send_side, packet) in paths {
+        if open_alive {
+            return ClosingKeys::Kept;
+        }
+        if before_draining_alive && has_send_side {
+            draining = false;
+            sealed &= packet.is_sealed();
         }
     }
-    if draining && (any || written) {
+    if draining {
         ClosingKeys::Discarded
-    } else if written && sealed {
+    } else if sealed {
         ClosingKeys::ReceiveOnly
     } else {
         ClosingKeys::Kept

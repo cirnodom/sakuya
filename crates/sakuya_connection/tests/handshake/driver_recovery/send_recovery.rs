@@ -21,6 +21,9 @@ use sakuya_wire_v1::packet_number::PacketNumber;
 
 use super::*;
 
+#[path = "send_recovery/availability.rs"]
+mod availability;
+
 #[path = "send_recovery/reservations.rs"]
 mod reservations;
 
@@ -111,11 +114,11 @@ impl<Prev: Protocol> ProtocolStep<Prev> for crate::watch::Part<List![u32]> {
 }
 
 type Watch = crate::watch::Part<List![u32]>;
-type ProtocolParts = List![v1::Part, Watch];
-type Root = Connection<RecordingChoices, ProtocolParts>;
-type Path = LogicalPath<RecordingChoices, ProtocolParts>;
-type LinkNode = LinkPath<RecordingChoices, ProtocolParts>;
-type RecoveryNode = Recovery<RecordingChoices, ProtocolParts>;
+pub(super) type ProtocolParts = List![v1::Part, Watch];
+pub(super) type Root = Connection<RecordingChoices, ProtocolParts>;
+pub(super) type Path = LogicalPath<RecordingChoices, ProtocolParts>;
+pub(super) type LinkNode = LinkPath<RecordingChoices, ProtocolParts>;
+pub(super) type RecoveryNode = Recovery<RecordingChoices, ProtocolParts>;
 pub struct SendChoices;
 
 impl nitori_driver::id::Numbered for Watch {
@@ -189,9 +192,11 @@ crate::native_composition::native_composition! {
             Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>>>,
             Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::LinkPath<Choices, Protocol>>>,
         ]];
+        peer_parameters_known [PeerParametersKnown] on [kind::Connection<Choices, Protocol>]
+            needs [Fire<PeerTransportParametersKnown>];
     }
 }
-use send_views::{RecoveryView, RunLinkPathSend};
+pub(super) use send_views::{LinkEntryView, RecoveryView, RootView, RunLinkPathSend};
 
 fn measure_recovery(driver: &mut Driver<SendChoices>, at: &KeyAddress<Root, LinkNode>) -> usize {
     let path = driver
@@ -292,7 +297,7 @@ fn fixture() -> SendRecoveryFixture {
                 for (path, link) in registered {
                     let start = LinkPathStart {
                         link: TestLink(link.clone()),
-                        role: LinkPathRole::Active,
+                        role: LinkPathInitialRole::Active,
                         peer_switched_local_id: false,
                         amplification_prepayment: 0,
                         validation: None,
@@ -483,7 +488,8 @@ fn reset_on_a_draining_logical_path_checks_the_other_logical_paths() {
     let drain = |driver: &mut Driver<SendChoices>, link| {
         driver
             .operate(link, |view: send_views::LinkPathView<'_>| {
-                let _ = ViewField::<LinkPathRole<Duration>>::into_field(view).drain(ms(100));
+                let _ = ViewField::<decl::LinkPathExpiry<Duration>>::into_field(view)
+                    .enter_close(ms(100));
             })
             .unwrap()
             .unwrap();
@@ -491,6 +497,19 @@ fn reset_on_a_draining_logical_path_checks_the_other_logical_paths() {
     for link in &primary_links {
         drain(&mut driver, link);
     }
+    driver
+        .operate(&KeyAddress::here(), |view: send_views::RootView<'_>| {
+            view.requests.push(NodeRequest::new(
+                KeyAddress::here(),
+                ConnectionRequest::EndSendSide(primary_key),
+            ));
+            view.requests.push(NodeRequest::new(
+                KeyAddress::here(),
+                ConnectionRequest::test_end_open(),
+            ));
+        })
+        .unwrap()
+        .unwrap();
 
     let reset_received = |driver: &mut Driver<SendChoices>| {
         driver
@@ -513,6 +532,15 @@ fn reset_on_a_draining_logical_path_checks_the_other_logical_paths() {
     assert!(reset_received(&mut driver));
 
     drain(&mut driver, &other_link);
+    driver
+        .operate(&KeyAddress::here(), |view: send_views::RootView<'_>| {
+            view.requests.push(NodeRequest::new(
+                KeyAddress::here(),
+                ConnectionRequest::EndSendSide(list![2]),
+            ));
+        })
+        .unwrap()
+        .unwrap();
     assert!(!reset_received(&mut driver));
 }
 
@@ -694,114 +722,4 @@ fn an_ack_on_a_different_logical_path_settles_only_the_target_packet_zero() {
             .unwrap()
             .unwrap();
     }
-}
-
-#[test]
-fn the_last_usable_link_ends_while_another_path_is_below_the_minimum() {
-    let SendRecoveryFixture {
-        mut driver,
-        peers: [settling, small, ended],
-        current_path,
-        ..
-    } = fixture();
-    let primary = list![1];
-    let settling_path = Path::below(
-        primary,
-        KeyAddress::<Path, Path>::child::<LinkNode, _>(settling),
-    );
-    for path in [current_path, settling_path] {
-        driver
-            .operate(&path, |view: send_views::LinkPathView<'_>| {
-                let role = ViewField::<LinkPathRole<Duration>>::into_field(view);
-                *role = LinkPathRole::Settling(ms(100));
-            })
-            .unwrap()
-            .unwrap();
-    }
-    let deadline = |driver: &mut Driver<SendChoices>| {
-        driver
-            .operate(
-                &sakuya_connection::kind::Open::<RecordingChoices, ProtocolParts>::at(),
-                |view: send_views::OpenView<'_>| {
-                    ViewField::<decl::PathAvailabilityOf<RecordingChoices, ProtocolParts>>::field(
-                        &view,
-                    )
-                    .deadline()
-                },
-            )
-            .unwrap()
-            .unwrap()
-    };
-    let outer = Outer::new();
-    assert!(outer.poll(&mut driver).is_pending());
-    assert_eq!(deadline(&mut driver), None);
-    advance_to(ms(10));
-    // The surviving sender has not yet been notified of its new ceiling.
-    // The connection must consult the live link while the lost path's
-    // recovery measurements are still available.
-    common::set_link_ceiling(&small, 1172);
-    common::end_link(&ended);
-    assert!(outer.poll(&mut driver).is_pending());
-    assert_eq!(deadline(&mut driver), Some(ms(30)));
-}
-
-#[test]
-fn a_shared_link_loses_its_candidate_before_the_last_active_recovery() {
-    let SendRecoveryFixture {
-        mut driver,
-        peers: [a, b, shared],
-        current_path,
-        ..
-    } = fixture();
-    let primary = list![1];
-    let link_at =
-        |path, link| Path::below(path, KeyAddress::<Path, Path>::child::<LinkNode, _>(link));
-    for path in [current_path, link_at(primary, a), link_at(primary, b)] {
-        driver
-            .operate(&path, |view: send_views::LinkPathView<'_>| {
-                *ViewField::<LinkPathRole<Duration>>::into_field(view) =
-                    LinkPathRole::Settling(ms(100));
-            })
-            .unwrap()
-            .unwrap();
-    }
-    // The first logical path uses this link as a candidate with no RTT.
-    // The second is active over it and has recovery. WaitForReplacement
-    // requires the latter's measurements before that recovery goes away.
-    driver
-        .operate_named()
-        .path_requests(&KeyAddress::here(), |nitori_hetero::list_pat![root, _]| {
-            root.push(NodeRequest::new(
-                KeyAddress::here(),
-                ConnectionRequest::AddLinkPath {
-                    path: primary,
-                    link: shared.clone(),
-                    start: LinkPathStart {
-                        link: TestLink(shared.clone()),
-                        role: LinkPathRole::Candidate,
-                        peer_switched_local_id: false,
-                        amplification_prepayment: 0,
-                        validation: None,
-                        peer_address_may_change: false,
-                    },
-                },
-            ));
-        })
-        .unwrap()
-        .unwrap();
-    let outer = Outer::new();
-    assert!(outer.poll(&mut driver).is_pending());
-    advance_to(ms(10));
-    common::end_link(&shared);
-    assert!(outer.poll(&mut driver).is_pending());
-    for path in [primary, list![2]] {
-        assert!(
-            driver
-                .operate(&link_at(path, shared.clone()), |_| ())
-                .unwrap()
-                .is_none()
-        );
-    }
-    advance_to(ms(30));
-    assert!(outer.poll(&mut driver).is_ready());
 }

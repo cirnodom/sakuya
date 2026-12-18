@@ -21,7 +21,7 @@ impl Probe {
         loop {
             let seen = links(server, EXTRA);
             if let [link] = seen.as_slice()
-                && link.role == LinkPathRole::Active
+                && link.role == LinkPathRoleKind::Active
             {
                 assert_eq!(link.peer, self.binding.local_address());
                 assert_eq!(link.validation, AddressValidation::Validated);
@@ -197,13 +197,13 @@ impl Probe {
         assert!(
             probing
                 .iter()
-                .any(|entry| entry.role == LinkPathRole::Active
+                .any(|entry| entry.role == LinkPathRoleKind::Active
                     && entry.peer == self.binding.local_address())
         );
         assert!(
             probing
                 .iter()
-                .any(|entry| entry.role == LinkPathRole::Candidate
+                .any(|entry| entry.role == LinkPathRoleKind::Candidate
                     && entry.peer == new_peer
                     && entry.validation == AddressValidation::NotValidated)
         );
@@ -220,7 +220,7 @@ impl Probe {
             let seen = links(server, EXTRA);
             let mut active = seen
                 .iter()
-                .filter(|entry| entry.role == LinkPathRole::Active);
+                .filter(|entry| entry.role == LinkPathRoleKind::Active);
             if let Some(entry) = active.next()
                 && entry.peer == new_peer
             {

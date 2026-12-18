@@ -23,7 +23,8 @@ use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     error::ConnectionErrorsOf,
     kind::{self, ConnectionPriority, ConnectionRequest, LogicalPathRequest, PathEntryKey},
-    role::LinkPathRole,
+    role::{ActiveLinkPath, driver::LinkPathExpiry},
+    send_strategy::LinkPathRoleKind,
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
@@ -46,6 +47,7 @@ use crate::{
             PmtuOf, RttOf, driver::RecoveryRtt, pmtu_driver::RecoveryPmtu,
             timeout_driver::RecoveryPeerLimits,
         },
+        send::PendingProbePings,
         spaces::driver::PacketNumbers,
         state_choices::MigrationPolicyOf,
     },
@@ -94,11 +96,12 @@ where
             Ref<LinkClone<<T as ConnectionChoices>::Link>>,
             OwnKey<LinkIdOf<T>>,
             EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
-                EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
+                Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+                EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, PendingProbePings,
                     List![
-                        Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
+                        Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>, Ref<LinkPathExpiry<InstantOf<T>>>,
                         Ref<PathValidationOf<T>>,
-                        Under<LinkPathRole<InstantOf<T>>, List![
+                        Under<PendingProbePings, List![
                             Ref<RecoveryRtt<RttOf<T, P>>>, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
                         ]>,
                     ]
@@ -166,7 +169,7 @@ where
                 if *walked.link != link {
                     return false;
                 }
-                let active = matches!(walked.role, LinkPathRole::Active);
+                let active = walked.role == LinkPathRoleKind::Active;
                 shared |= target.is_some();
                 if target
                     .as_ref()

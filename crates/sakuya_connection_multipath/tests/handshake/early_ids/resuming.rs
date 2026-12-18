@@ -5,7 +5,7 @@ use common::events::{self, Recorded};
 use nitori_driver::{need::EmptyPos, react::Reaction};
 use sakuya_connection::{
     kind::LinkPath,
-    role::LinkPathRole,
+    send_strategy::LinkPathRoleKind,
     v1::{
         component_events::PathValidationConcluded,
         events::{CloseTrigger, EventInitiator},
@@ -105,14 +105,9 @@ fn a_packet_waiting_for_a_candidate_is_dropped_when_the_other_path_drains() {
 
     // This link could only have been created after the CRYPTO packet
     // authenticated. It was still a candidate when path zero drained it.
-    let role = pair
-        .server
-        .operate(&candidate, |view| {
-            *ViewField::<LinkPathRole<Duration>>::field(&view)
-        })
-        .unwrap()
+    let role = link_role!(pair.server, ServerChoices, ADDITIONAL_PATH, &extra)
         .expect("the new link path was admitted before the close");
-    assert!(matches!(role, LinkPathRole::Draining(_)));
+    assert_eq!(role, LinkPathRoleKind::Draining);
     let recorded = events::recorded(Role::Server);
     let observed = &recorded[from..];
     let closed = observed

@@ -224,17 +224,61 @@ fn retiring_a_connection_id_never_issued_is_a_connection_error() {
     });
 }
 
-fn role(server: &mut Server, link: &TestLinkId) -> LinkPathRole<Duration> {
+fn role(
+    server: &mut Server,
+    link: &TestLinkId,
+) -> sakuya_connection::send_strategy::LinkPathRoleKind {
+    use sakuya_connection::{
+        kind::{BeforeDraining, Open, PathEntry, SendSide},
+        role::{ActiveLinkPath, derive_link_path_role, driver::LinkPathExpiry},
+    };
     let path = Path::below(
         SoleLogicalPath,
         KeyAddress::child::<LinkPath<ServerChoices, Parts>, _>(link.clone()),
     );
-    server
+    let is_settling = server
         .operate(&path, |view| {
-            *ViewField::<LinkPathRole<Duration>>::field(&view)
+            ViewField::<LinkPathExpiry<Duration>>::field(&view).is_settling()
         })
         .unwrap()
+        .unwrap();
+    let recovery_at = Path::below(
+        SoleLogicalPath,
+        KeyAddress::below::<LinkPath<ServerChoices, Parts>, _, _>(
+            link.clone(),
+            KeyAddress::child::<Recovery<ServerChoices, Parts>, _>(()),
+        ),
+    );
+    let has_recovery = server.operate(&recovery_at, |_| ()).unwrap().is_some();
+    let send_side = KeyAddress::<Root, Root>::below::<PathEntry<ServerChoices, Parts>, _, _>(
+        SoleLogicalPath,
+        KeyAddress::child::<SendSide<ServerChoices, Parts>, _>(()),
+    );
+    let active_link = server
+        .operate(&send_side, |view| {
+            ViewField::<ActiveLinkPath<TestLinkId>>::into_field(view)
+                .link()
+                .cloned()
+        })
+        .unwrap();
+    let has_send_side = active_link.is_some();
+    let active_link = active_link.flatten();
+    let open_alive = server
+        .operate(&Open::<ServerChoices, Parts>::at(), |_| ())
         .unwrap()
+        .is_some();
+    let before_draining =
+        KeyAddress::<Root, Root>::child::<BeforeDraining<ServerChoices, Parts>, _>(());
+    let before_draining_alive = server.operate(&before_draining, |_| ()).unwrap().is_some();
+    derive_link_path_role(
+        link,
+        active_link.as_ref(),
+        has_send_side,
+        has_recovery,
+        is_settling,
+        open_alive,
+        before_draining_alive,
+    )
 }
 
 #[test]
@@ -266,7 +310,10 @@ fn a_path_response_that_answers_no_challenge_is_ignored() {
         received(),
         [(EncryptionLevel::Initial, 0), (EncryptionLevel::OneRtt, 0)]
     );
-    assert_eq!(role(&mut server, &link), LinkPathRole::Active);
+    assert_eq!(
+        role(&mut server, &link),
+        sakuya_connection::send_strategy::LinkPathRoleKind::Active
+    );
     assert!(is_open(&mut server));
     assert!(common::take_sent().is_empty());
 }

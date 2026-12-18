@@ -138,7 +138,9 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
                 ));
                 let candidate = |link: &common::TestLinkId, prepayment| LinkPathStart {
                     link: TestLink(link.clone()),
-                    role: LinkPathRole::Candidate,
+                    role: sakuya_connection::role::LinkPathInitialRole::Candidate {
+                        activate_on_validation: false,
+                    },
                     peer_switched_local_id: false,
                     amplification_prepayment: prepayment,
                     validation: None,

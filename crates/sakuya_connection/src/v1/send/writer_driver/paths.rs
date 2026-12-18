@@ -340,6 +340,11 @@ pub trait OtherSendSides<T: Choices, P> {
     fn each(&self, read: &mut dyn FnMut(&PathKey<P>, &PathDestinationConnectionIdsOf<T>))
     where
         P: LogicalPathKeys;
+
+    /// Whether `path`'s send side currently records an active link path.
+    fn has_active(&self, path: &PathKey<P>) -> bool
+    where
+        P: LogicalPathKeys;
 }
 
 /// The columns of the paths other than the filled one, found by key.
@@ -433,7 +438,8 @@ impl<'a, T: Choices, P> OtherPaths<'a, T, P> {
         let logical = self.logical.as_deref();
         let sides = self.sides.as_deref();
         if let Some(logical) = logical {
-            logical.each(&mut |path, columns| {
+            logical.each(&mut |path, mut columns| {
+                columns.active = sides.is_some_and(|sides| sides.has_active(path));
                 read(
                     path,
                     PathReading {

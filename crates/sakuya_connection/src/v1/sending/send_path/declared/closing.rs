@@ -14,6 +14,7 @@ use crate::{
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     kind::ConnectionPriority,
     part::BasePartIndex,
+    role::derive_link_path_role,
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
@@ -95,32 +96,56 @@ with_send_path_pos! {
     ]
     {
     fn close_facts<R>(&mut self, run: impl FnOnce(CloseSealFacts<'_, T, P>) -> R) -> Option<R> {
-        self.seal_facts(|list_pat![mut links, entries, record, sides, peer, link]| {
-            let ids = sides.iter().next().map(|(_, ids)| *ids);
-            let OwnSplit { own, others: other } = links.split_own();
-            let (_, list_pat![packet, role]) = own
-                .iter()
-                .next()
-                .expect("the closing link must be present in the close sweep");
-            let list_pat![entry, facts, amplification] = entries
-                .get(&link)
-                .expect("the closing link must have the corresponding link entry");
-            let packets = core::iter::once(*packet)
-                .chain(other.iter().map(|(_, list_pat![packet, _])| *packet))
-                .collect();
-            Some(run(CloseSealFacts {
-                packet,
-                role,
+        self.seal_facts(
+            |list_pat![
+                mut links,
+                entries,
                 record,
-                link,
-                ids,
+                sides,
                 peer,
-                packets,
-                entry,
-                facts,
-                amplification,
-            }))
-        })
+                link,
+                open,
+                sending,
+                expiry,
+                recovery
+            ]| {
+                let side = sides.iter().next();
+                let ids = side.map(|(_, list_pat![ids, _])| *ids);
+                let active_link = side.and_then(|(_, list_pat![_, active])| active.link());
+                let role = derive_link_path_role(
+                    &link,
+                    active_link,
+                    side.is_some(),
+                    !recovery.is_empty(),
+                    expiry.is_settling(),
+                    !open.is_empty(),
+                    !sending.is_empty(),
+                );
+                let OwnSplit { own, others: other } = links.split_own();
+                let (_, packet) = own
+                    .iter()
+                    .next()
+                    .expect("the closing link must be present in the close sweep");
+                let list_pat![entry, facts, amplification] = entries
+                    .get(&link)
+                    .expect("the closing link must have the corresponding link entry");
+                let packets = core::iter::once(*packet)
+                    .chain(other.iter().map(|(_, packet)| *packet))
+                    .collect();
+                Some(run(CloseSealFacts {
+                    packet,
+                    role,
+                    record,
+                    link,
+                    ids,
+                    peer,
+                    packets,
+                    entry,
+                    facts,
+                    amplification,
+                }))
+            },
+        )
     }
 
     fn close_keys<R>(

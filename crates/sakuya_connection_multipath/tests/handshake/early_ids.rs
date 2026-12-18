@@ -516,7 +516,7 @@ impl TwoLinks {
                 ConnectionRequest, LinkPath, LinkPathRequest, LinkPathStart, RecoveryStart,
                 StartInitialPath,
             },
-            role::LinkPathRole,
+            role::LinkPathInitialRole,
         };
 
         let extra = &self.extra;
@@ -533,7 +533,7 @@ impl TwoLinks {
                             link: extra.clone(),
                             start: LinkPathStart {
                                 link: TestLink(extra.clone()),
-                                role: LinkPathRole::Active,
+                                role: LinkPathInitialRole::Active,
                                 peer_switched_local_id: false,
                                 amplification_prepayment: 0,
                                 validation: None,
@@ -781,6 +781,9 @@ mod peer_abandonment;
 
 #[path = "early_ids/resuming.rs"]
 mod resuming;
+
+#[path = "early_ids/symmetric_nat.rs"]
+mod symmetric_nat;
 
 #[path = "early_ids/validating.rs"]
 mod validating;

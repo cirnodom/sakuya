@@ -75,12 +75,21 @@ fn a_draining_link_path_drops_the_send_its_link_holds() {
         SoleLogicalPath,
         KeyAddress::child::<LinkPath<ServerChoices, Parts>, _>(link),
     );
-    let role = server
+    let draining = server
         .operate(&at, |view| {
-            *ViewField::<LinkPathRole<std::time::Duration>>::into_field(view)
+            ViewField::<sakuya_connection::role::driver::LinkPathExpiry<std::time::Duration>>::field(
+                &view,
+            )
+            .is_closing()
         })
+        .unwrap()
         .unwrap();
-    assert!(matches!(role, Some(LinkPathRole::Draining(_))));
+    let before_draining = KeyAddress::<ServerRoot, ServerRoot>::child::<
+        sakuya_connection::kind::BeforeDraining<ServerChoices, Parts>,
+        _,
+    >(());
+    assert!(draining);
+    assert!(server.operate(&before_draining, |_| ()).unwrap().is_none());
 
     common::release_held_send();
     advance_to(ms(8));

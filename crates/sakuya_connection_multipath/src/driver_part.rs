@@ -44,7 +44,7 @@ use sakuya_connection::{
     feedback::FrameFeedback,
     frame_source::driver::FrameWriters,
     kind,
-    role::LinkPathRoleChanged,
+    role::ActiveLinkPathChanged,
     share::LogicalPathKeys,
     v1::{
         Choices,
@@ -178,7 +178,7 @@ nitori_driver::part! {
             ],
             kind::LinkPath<T, P>: [
                 NodeStarted<kind::LinkPath<T, P>> => NoteFirstLinkPath<T, P>,
-                LinkPathRoleChanged => ActivatePreparedPath<T, P>,
+                ActiveLinkPathChanged => ActivatePreparedPath<T, P>,
                 ValidationOutcomeReached => NoteValidationOutcome<T, P>,
                 AdditionalPathValidationFailed => AbandonPathFailingValidation<T, P>,
             ],

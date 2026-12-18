@@ -22,8 +22,8 @@ use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     kind::ConnectionPriority,
     protocol::{ProtocolList, VersionOf},
-    role::LinkPathRole,
     share::LogicalPathKeys,
+    v1::send::PendingProbePings,
     v1::{
         Choices,
         close_request::DatagramAcceptance,
@@ -121,9 +121,9 @@ where
     type Needs = SequentialNeeds<
         List![
             Under<DatagramAcceptance, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
-            EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
+            EachChild<PacketNumbers, PendingProbePings, SequentialNeeds<List![
                 OwnKey<LinkIdOf<T>>,
-                EachChild<LinkPathRole<InstantOf<T>>, RecoveryRtt<RttOf<T, P>>, SequentialNeeds<List![
+                EachChild<PendingProbePings, RecoveryRtt<RttOf<T, P>>, SequentialNeeds<List![
                     List![
                         Under<DatagramAcceptance, Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>>,
                         Mut<RecoveryRtt<RttOf<T, P>>>, Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
