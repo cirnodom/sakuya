@@ -50,7 +50,9 @@ use crate::{
 
 /// The handshake consumes the local policy once. Remembered parameters
 /// never create a path table or grant any path IDs.
-pub enum PathTable<F> {
+pub struct PathTable<F>(PathTableState<F>);
+
+enum PathTableState<F> {
     /// Waiting for both sides' parameters of this handshake.
     Negotiating {
         budget: Option<PathBudget>,
@@ -82,20 +84,55 @@ impl<F> PathTable<F> {
     /// Returns the negotiated [`Paths`] table, or `None` while negotiating
     /// or after falling back to single-path mode.
     pub fn paths(&self) -> Option<&Paths<F>> {
-        match self {
-            Self::Negotiated { paths, .. } => Some(paths),
-            Self::Negotiating { .. } | Self::SinglePath => None,
+        match &self.0 {
+            PathTableState::Negotiated { paths, .. } => Some(paths),
+            PathTableState::Negotiating { .. } | PathTableState::SinglePath => None,
         }
     }
 
     /// Returns whether multipath negotiation succeeded.
     pub fn is_negotiated(&self) -> bool {
-        matches!(self, Self::Negotiated { .. })
+        matches!(self.0, PathTableState::Negotiated { .. })
     }
 
     /// Returns whether negotiation settled into single-path mode.
     pub fn is_single_path(&self) -> bool {
-        matches!(self, Self::SinglePath)
+        matches!(self.0, PathTableState::SinglePath)
+    }
+
+    pub(crate) fn paths_mut(&mut self) -> Option<&mut Paths<F>> {
+        match &mut self.0 {
+            PathTableState::Negotiated { paths, .. } => Some(paths),
+            PathTableState::Negotiating { .. } | PathTableState::SinglePath => None,
+        }
+    }
+
+    pub(crate) fn negotiated_state_mut(&mut self) -> Option<(&mut Paths<F>, &mut PathId)> {
+        match &mut self.0 {
+            PathTableState::Negotiated {
+                paths,
+                prepare_through,
+            } => Some((paths, prepare_through)),
+            PathTableState::Negotiating { .. } | PathTableState::SinglePath => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_negotiating(budget: Option<PathBudget>, policy: F) -> Self {
+        Self(PathTableState::Negotiating { budget, policy })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn single_path() -> Self {
+        Self(PathTableState::SinglePath)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_negotiated(paths: Paths<F>, prepare_through: PathId) -> Self {
+        Self(PathTableState::Negotiated {
+            paths,
+            prepare_through,
+        })
     }
 }
 
@@ -113,10 +150,11 @@ impl<F: PathLimitPolicy> PathTable<F> {
         source: ConnectionId,
         destination: ConnectionId,
     ) -> Result<(), ConnectionError> {
-        if !matches!(self, Self::Negotiating { .. }) {
+        if !matches!(self.0, PathTableState::Negotiating { .. }) {
             return Ok(());
         }
-        let Self::Negotiating { budget, policy } = core::mem::replace(self, Self::SinglePath)
+        let PathTableState::Negotiating { budget, policy } =
+            core::mem::replace(&mut self.0, PathTableState::SinglePath)
         else {
             unreachable!("only a negotiating table can reach this transition")
         };
@@ -129,7 +167,7 @@ impl<F: PathLimitPolicy> PathTable<F> {
             destination,
             sakuya_packet_protection_v1::backend::AEAD_NONCE_LEN,
         )? {
-            *self = Self::Negotiated {
+            self.0 = PathTableState::Negotiated {
                 paths,
                 prepare_through: PathId::ZERO,
             };
@@ -148,8 +186,8 @@ impl<F: PathLimitPolicy> PathTable<F> {
         &self,
         value: sakuya_var_int::VarInt,
     ) -> Result<&Paths<F>, ConnectionError> {
-        match self {
-            Self::Negotiated { paths, .. } => Ok(paths),
+        match &self.0 {
+            PathTableState::Negotiated { paths, .. } => Ok(paths),
             _ => Err(Self::not_negotiated(value)),
         }
     }
@@ -158,8 +196,8 @@ impl<F: PathLimitPolicy> PathTable<F> {
         &mut self,
         value: sakuya_var_int::VarInt,
     ) -> Result<&mut Paths<F>, ConnectionError> {
-        match self {
-            Self::Negotiated { paths, .. } => Ok(paths),
+        match &mut self.0 {
+            PathTableState::Negotiated { paths, .. } => Ok(paths),
             _ => Err(Self::not_negotiated(value)),
         }
     }
@@ -187,7 +225,7 @@ impl<F: PathLimitPolicy> PathTable<F> {
     /// A client has no unused path ID for an open. Return whether it
     /// should wake senders for new limit frames.
     pub fn request_path_id(&mut self, confirmation: HandshakeConfirmation) -> bool {
-        if let Self::Negotiated { paths, .. } = self
+        if let PathTableState::Negotiated { paths, .. } = &mut self.0
             && confirmation == HandshakeConfirmation::Confirmed
         {
             return paths.request_path_id();
@@ -198,8 +236,8 @@ impl<F: PathLimitPolicy> PathTable<F> {
     /// Report a prepared path that lacks its first destination ID. An
     /// open never raises either path ID limit for this shortage.
     pub fn request_first_peer_id(&mut self, path: PathId) -> bool {
-        match self {
-            Self::Negotiated { paths, .. } => paths.need_first_peer_id(path),
+        match &mut self.0 {
+            PathTableState::Negotiated { paths, .. } => paths.need_first_peer_id(path),
             _ => false,
         }
     }
@@ -218,10 +256,10 @@ impl<F: PathLimitPolicy> PathTable<F> {
         confirmation: HandshakeConfirmation,
         factory: &mut impl MultipathConnectionIdFactory,
     ) {
-        if let Self::Negotiated {
+        if let PathTableState::Negotiated {
             paths,
             prepare_through,
-        } = self
+        } = &mut self.0
         {
             *prepare_through = paths.preparation_limit(confirmation, factory);
         }
@@ -234,10 +272,10 @@ impl<F: PathLimitPolicy> PathTable<F> {
         confirmation: HandshakeConfirmation,
         admissions: &mut PathAdmissions,
     ) -> Option<PathId> {
-        let Self::Negotiated {
+        let PathTableState::Negotiated {
             paths,
             prepare_through,
-        } = self
+        } = &mut self.0
         else {
             return None;
         };
@@ -271,10 +309,10 @@ where
         let policy = <P as FindPartStart<Part, T, P>>::open_start(start)
             .take()
             .expect("the open node builds its multipath table once");
-        Self::Negotiating {
+        Self(PathTableState::Negotiating {
             budget: *own,
             policy,
-        }
+        })
     }
 }
 
@@ -449,7 +487,7 @@ where
             };
             if is_active {
                 table.note_active(path);
-            } else if let PathTable::Negotiated { paths, .. } = table {
+            } else if let Some(paths) = table.paths_mut() {
                 paths.link_path_started(path);
             }
         });
@@ -499,7 +537,7 @@ where
 
 impl<F: PathLimitPolicy> PathTable<F> {
     fn note_active(&mut self, path: PathId) -> bool {
-        let Self::Negotiated { paths, .. } = self else {
+        let Some(paths) = self.paths_mut() else {
             return false;
         };
         path != PathId::ZERO && paths.validated(path)
@@ -553,7 +591,8 @@ where
         cause: EndCause<'_, ()>,
     ) {
         if let EndCause::Reason(()) = cause
-            && let Some((_, PathTable::Negotiated { paths, .. })) = tables.iter_mut().next()
+            && let Some((_, table)) = tables.iter_mut().next()
+            && let Some(paths) = table.paths_mut()
             && paths.release_slot(key.0)
         {
             pending.defer();
@@ -611,10 +650,10 @@ mod tests {
     }
 
     fn waiting() -> PathTable<OnePathAtATime> {
-        PathTable::Negotiating {
-            budget: Some(PathBudget::new(NonZeroU64::new(4).unwrap(), None).unwrap()),
-            policy: OnePathAtATime,
-        }
+        PathTable::new_negotiating(
+            Some(PathBudget::new(NonZeroU64::new(4).unwrap(), None).unwrap()),
+            OnePathAtATime,
+        )
     }
 
     #[test]
@@ -624,7 +663,7 @@ mod tests {
             let mut table = waiting();
             table.negotiate(local, peer, id, id).unwrap();
             table.negotiate(parameter(3), parameter(2), id, id).unwrap();
-            assert!(matches!(table, PathTable::SinglePath));
+            assert!(table.is_single_path());
             let value = sakuya_var_int::VarInt::from_u32(0x3e78);
             let Err(ConnectionError::NotNegotiated { frame_type }) = table.negotiated(value) else {
                 panic!("a multipath disclosure requires a negotiated path table")
@@ -653,9 +692,7 @@ mod tests {
         assert!(!table.note_active(PathId::ZERO));
         assert!(table.note_active(key));
         assert!(!table.note_active(key));
-        let PathTable::Negotiated { paths, .. } = &mut table else {
-            unreachable!()
-        };
+        let paths = table.paths_mut().unwrap();
         assert_eq!(paths.state(key), Some(State::Open));
         let frame = PathAbandonFrame::new(
             VarIntField::shortest(key),
@@ -665,14 +702,10 @@ mod tests {
         paths.link_path_started(key);
         assert_eq!(paths.state(key), None);
         assert!(!table.note_active(key));
-        let PathTable::Negotiated { paths, .. } = &mut table else {
-            unreachable!()
-        };
+        let paths = table.paths_mut().unwrap();
         assert!(paths.release_slot(key));
         assert!(!table.note_active(key));
-        let PathTable::Negotiated { paths, .. } = &table else {
-            unreachable!()
-        };
+        let paths = table.paths().unwrap();
         assert_eq!(paths.state(key), None);
         assert_eq!(paths.state(PathId::ZERO), Some(State::Open));
     }
@@ -692,9 +725,7 @@ mod tests {
         table.claim(key, &admissions).unwrap();
         assert!(table.note_active(key));
         assert!(!table.note_active(key));
-        let PathTable::Negotiated { paths, .. } = &table else {
-            unreachable!()
-        };
+        let paths = table.paths().unwrap();
         assert_eq!(paths.state(key), Some(State::Open));
     }
 
@@ -750,7 +781,7 @@ mod tests {
         assert_eq!(paths.local_limit(), PathId::new(3));
         assert_eq!(paths.peer_limit(), PathId::new(2));
 
-        let single = PathTable::<OnePathAtATime>::SinglePath;
+        let single = PathTable::<OnePathAtATime>::single_path();
         assert!(single.paths().is_none());
         assert!(!single.is_negotiated());
         assert!(single.is_single_path());

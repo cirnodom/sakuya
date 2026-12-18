@@ -26,6 +26,8 @@ mod ecn;
 mod minimum;
 #[path = "native_v1_migration/probe.rs"]
 mod probe;
+#[path = "native_v1_migration/probe_races.rs"]
+mod probe_races;
 #[path = "native_v1_migration/validation.rs"]
 mod validation;
 #[path = "native_v1_migration/validation_node.rs"]

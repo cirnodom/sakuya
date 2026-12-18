@@ -277,10 +277,10 @@ fn fixture() -> SendRecoveryFixture {
         )
     };
     let registered = [
-        (&primary, &last_allocated_peer),
-        (&primary, &current),
-        (&primary, &first_allocated_peer),
-        (&other, &off_path_peer),
+        (&primary, &last_allocated_peer, false),
+        (&primary, &current, true),
+        (&primary, &first_allocated_peer, false),
+        (&other, &off_path_peer, true),
     ];
     driver
         .operate_named()
@@ -294,10 +294,16 @@ fn fixture() -> SendRecoveryFixture {
                     ));
                 }
                 let mut first_link = Some(initial.link);
-                for (path, link) in registered {
+                for (path, link, active) in registered {
                     let start = LinkPathStart {
                         link: TestLink(link.clone()),
-                        role: LinkPathInitialRole::Active,
+                        role: if active {
+                            LinkPathInitialRole::Active
+                        } else {
+                            LinkPathInitialRole::Candidate {
+                                activate_on_validation: false,
+                            }
+                        },
                         peer_switched_local_id: false,
                         amplification_prepayment: 0,
                         validation: None,

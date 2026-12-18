@@ -557,6 +557,10 @@ pub struct ConnectionMigration<M, Lo, P> {
     /// what its request said. A server, which follows the peer on every
     /// path, keeps it `Some(false)`.
     follows_peer: Option<bool>,
+    /// Epoch assigned to `AutoActivate` candidates.
+    auto_activate_epoch: u64,
+    /// Minimum epoch permitted to auto-activate upon validation.
+    min_auto_activate_epoch: u64,
 }
 
 impl<M: Default, Lo, P> Default for ConnectionMigration<M, Lo, P> {
@@ -573,6 +577,8 @@ impl<M: Default, Lo, P> Default for ConnectionMigration<M, Lo, P> {
             answered: None,
             abandoned: false,
             follows_peer: None,
+            auto_activate_epoch: 0,
+            min_auto_activate_epoch: 0,
         }
     }
 }
@@ -671,7 +677,7 @@ impl<M, Lo, P> ConnectionMigration<M, Lo, P> {
     }
 
     /// Whether this logical path has been marked abandoned on its send side.
-    pub(crate) fn is_abandoned(&self) -> bool {
+    pub fn is_abandoned(&self) -> bool {
         self.abandoned
     }
 
@@ -679,6 +685,37 @@ impl<M, Lo, P> ConnectionMigration<M, Lo, P> {
     /// waiting for its first active link path.
     pub(crate) fn note_active(&mut self) {
         self.opening = false;
+    }
+
+    /// Whether this logical path has not yet opened an active link path.
+    pub(crate) fn is_opening(&self) -> bool {
+        self.opening
+    }
+
+    /// Assigns the epoch for a newly started `AutoActivate` candidate.
+    ///
+    /// Candidates on an unopened or peer-following path join the current epoch
+    /// so concurrent probes race fairly; explicit migrations on an opened,
+    /// non-following path advance both `auto_activate_epoch` and
+    /// `min_auto_activate_epoch` to supersede earlier incomplete probes.
+    pub(crate) fn assign_auto_activate_epoch(&mut self) -> u64 {
+        if !self.opening && !self.follows_peer() {
+            self.advance_auto_activate_epoch();
+        }
+        self.auto_activate_epoch
+    }
+
+    /// Returns whether an `AutoActivate` candidate with `epoch` is still
+    /// eligible to switch the active link path.
+    pub(crate) fn allows_auto_activate(&self, epoch: u64) -> bool {
+        epoch >= self.min_auto_activate_epoch
+    }
+
+    /// Advances the auto-activate epoch after an activation switch so losing
+    /// or older candidates cannot hijack the newly active link path.
+    pub(crate) fn advance_auto_activate_epoch(&mut self) {
+        self.auto_activate_epoch += 1;
+        self.min_auto_activate_epoch = self.auto_activate_epoch;
     }
 
     /// The link path over `link` ended: it is no longer the fallback, and a
@@ -713,6 +750,12 @@ impl<M, Lo, P> fmt::Debug for ConnectionMigration<M, Lo, P> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AwaitingValidation<Lo, P> {
+    PeerPacket(SwitchRecovery<Lo, P>),
+    AutoActivate { epoch: Option<u64> },
+}
+
 /// What connection migration keeps in a link path: when it entered its
 /// role, and the answer of the migration policy that waits for its
 /// validation. `Lo` and `P` are the types of the two ends of a link, `I` an
@@ -720,9 +763,8 @@ impl<M, Lo, P> fmt::Debug for ConnectionMigration<M, Lo, P> {
 pub struct LinkPathMigration<Lo, P, I> {
     /// `None` until the link path started.
     since: Option<I>,
-    /// The recovery layer the policy chose for a switch that waits for the
-    /// link path's validation.
-    awaiting: Option<SwitchRecovery<Lo, P>>,
+    /// What waits for this link path's validation to complete.
+    awaiting: Option<AwaitingValidation<Lo, P>>,
     last_new_ack_at: Option<I>,
     /// The largest number of the packets that opened on the link path.
     largest_received: Option<u64>,
@@ -788,13 +830,34 @@ impl<Lo, P, I: Copy> LinkPathMigration<Lo, P, I> {
 
     /// A switch to the link path waits for its validation, with `recovery`.
     pub(crate) fn await_validation(&mut self, recovery: SwitchRecovery<Lo, P>) {
-        self.awaiting = Some(recovery);
+        self.awaiting = Some(AwaitingValidation::PeerPacket(recovery));
+    }
+
+    /// Returns whether this link path is awaiting validation for automatic
+    /// activation.
+    pub(crate) fn is_auto_activate(&self) -> bool {
+        matches!(self.awaiting, Some(AwaitingValidation::AutoActivate { .. }))
+    }
+
+    /// Binds the auto-activate epoch once the link path node has started.
+    pub(crate) fn set_auto_activate_epoch(&mut self, epoch: u64) {
+        if let Some(AwaitingValidation::AutoActivate { epoch: slot }) = &mut self.awaiting {
+            *slot = Some(epoch);
+        }
     }
 
     /// The switch to the link path that waited for its validation, which
     /// waits no more.
-    pub(crate) fn take_awaiting(&mut self) -> Option<SwitchRecovery<Lo, P>> {
+    pub(crate) fn take_awaiting(&mut self) -> Option<AwaitingValidation<Lo, P>> {
         self.awaiting.take()
+    }
+
+    /// Clears only a peer-packet-triggered wait, preserving any explicit or
+    /// candidate `AutoActivate` intent.
+    pub(crate) fn clear_peer_awaiting(&mut self) {
+        if matches!(self.awaiting, Some(AwaitingValidation::PeerPacket(_))) {
+            self.awaiting = None;
+        }
     }
 
     /// The largest number of the packets that opened on the link path, and

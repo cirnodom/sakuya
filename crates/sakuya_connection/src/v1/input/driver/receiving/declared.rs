@@ -365,23 +365,29 @@ crate::v1::input::driver::__v1_branch_tree! {
         initial_installed => [At<DatagramAcceptance, Fire<KeysInstalled<Initial>>>];
         announce_retry => [At<DatagramAcceptance, Fire<RetryReceived>>];
         send_keys_changed => [At<DatagramAcceptance, Fire<SendKeysChanged>>];
-        validation_paths => [EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
-            Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
-            EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, PendingProbePings,
-                List![
-                    Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>, Ref<LinkPathExpiry<InstantOf<T>>>,
-                    Under<PendingProbePings, Ref<PathValidationOf<T>>>,
-                    Under<PendingProbePings, List![
-                        Ref<RecoveryRtt<RttOf<T, P>>>, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
-                    ]>,
-                ]
-            >>,
+        validation_paths => [SequentialNeeds<List![
             List![
-                Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>,
-                Ref<RecoveryThresholds>,
-                Ref<RecoveryPeerLimits>,
+                Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+                Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
             ],
-        ]>>];
+            EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
+                Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+                EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, PendingProbePings,
+                    List![
+                        Ref<PathEntryKey<P>>, OwnKey<LinkIdOf<T>>, Ref<LinkPathExpiry<InstantOf<T>>>,
+                        Under<PendingProbePings, Ref<PathValidationOf<T>>>,
+                        Under<PendingProbePings, List![
+                            Ref<RecoveryRtt<RttOf<T, P>>>, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
+                        ]>,
+                    ]
+                >>,
+                List![
+                    Under<PathEntryKey<P>, Ref<ConnectionMigrationOf<T>>>,
+                    Ref<RecoveryThresholds>,
+                    Ref<RecoveryPeerLimits>,
+                ],
+            ]>>,
+        ]>];
         minimum_failure => [List![
             Under<DatagramAcceptance, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
             Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>,
@@ -634,13 +640,23 @@ where
         let failed_link = over.clone();
         let mut rtt = None;
         let mut remaining = RemainingPaths::<T, P>::new();
-        self.validation_paths(|paths| {
-            observe_remaining::<T, P, _>(paths, &mut remaining, |walked| {
-                let failed = *walked.path == path && *walked.link == over;
-                if failed {
-                    rtt = walked.rtt;
-                }
-                failed
+        self.validation_paths(|steps| {
+            let ((open_alive, before_draining_alive), paths) =
+                steps.next(|list_pat![open, sending]| (!open.is_empty(), !sending.is_empty()));
+            paths.next(|paths| {
+                observe_remaining::<T, P, _>(
+                    paths,
+                    open_alive,
+                    before_draining_alive,
+                    &mut remaining,
+                    |walked| {
+                        let failed = *walked.path == path && *walked.link == over;
+                        if failed {
+                            rtt = walked.rtt;
+                        }
+                        failed
+                    },
+                );
             });
         });
         // Keep the failed link available to send a close if the policy

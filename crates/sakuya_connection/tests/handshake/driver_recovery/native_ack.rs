@@ -120,9 +120,16 @@ fn settle_and_end_link(end_open: bool) {
                 // peers a different tree order from their allocation order.
                 let mut first_link = Some(initial.link);
                 for link in [&links[2], &links[0], &links[1]] {
+                    let is_first = first_link.is_some();
                     let start = LinkPathStart {
                         link: TestLink(link.clone()),
-                        role: LinkPathInitialRole::Active,
+                        role: if is_first {
+                            LinkPathInitialRole::Active
+                        } else {
+                            LinkPathInitialRole::Candidate {
+                                activate_on_validation: false,
+                            }
+                        },
                         peer_switched_local_id: false,
                         amplification_prepayment: 0,
                         validation: None,

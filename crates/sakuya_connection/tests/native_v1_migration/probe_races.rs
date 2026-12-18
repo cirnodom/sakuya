@@ -1,0 +1,229 @@
+//! Regression tests for H1 (duplicate `ProbeLinkPathCap` in one borrow)
+//! and M1 (back-to-back `AutoActivate` `probe_and_switch` supersession).
+
+use std::rc::Rc;
+
+use nitori_driver::need::{Cap, SequentialNeeds};
+use nitori_hetero::List;
+use sakuya_connection::{
+    share::SoleLogicalPath,
+    v1::application_handles::{
+        atomic_caps::ProbeLinkPathCap, connection::ConnectionHandle, entry::ConnectionLoan,
+    },
+};
+use sakuya_wire_v1::{frame::Frame, packet_number::PacketNumber};
+
+use super::connection::{ObservedLinkPathRole, Parts};
+use super::probe::{
+    WaitClientChoices, WaitPair, client_active_link, client_link_role, decrypt_client_1rtt_frames,
+    decrypt_server_1rtt_frames, setup_wait_client_and_server,
+};
+use crate::{
+    common::{self, TestLink, TestLinkId, advance_to, ms},
+    fixtures::link,
+};
+
+fn drive_probe_exchange(
+    pair: &WaitPair,
+    client_probe_link: &TestLinkId,
+    server_probe_link: &TestLinkId,
+    server_largest: &mut Option<PacketNumber>,
+    client_largest: &mut Option<PacketNumber>,
+) -> (bool, bool) {
+    let mut saw_challenge = false;
+    let mut saw_response = false;
+    {
+        let mut c = pair.client.borrow_mut();
+        assert!(pair.client_outer.poll(&mut *c).is_pending());
+        let sent = common::take_sent();
+        let markings = common::take_sent_markings();
+        let mut s = pair.server.borrow_mut();
+        for ((_, datagram), (tx_link, _)) in sent.into_iter().zip(markings) {
+            if &tx_link == client_probe_link {
+                let frames = decrypt_server_1rtt_frames(&mut s, &datagram, server_largest);
+                if frames.iter().any(|f| matches!(f, Frame::PathChallenge(_))) {
+                    saw_challenge = true;
+                }
+                pair.server_routing.deliver(datagram, server_probe_link);
+            }
+        }
+    }
+    {
+        let mut s = pair.server.borrow_mut();
+        assert!(pair.server_outer.poll(&mut *s).is_pending());
+        let sent = common::take_sent();
+        let markings = common::take_sent_markings();
+        let mut c = pair.client.borrow_mut();
+        for ((_, datagram), (tx_link, _)) in sent.into_iter().zip(markings) {
+            if &tx_link == server_probe_link {
+                let frames = decrypt_client_1rtt_frames(&mut c, &datagram, client_largest);
+                if frames.iter().any(|f| matches!(f, Frame::PathResponse(_))) {
+                    saw_response = true;
+                }
+                pair.client_routing.deliver(datagram, client_probe_link);
+            }
+        }
+    }
+    (saw_challenge, saw_response)
+}
+
+#[test]
+fn sequential_needs_duplicate_probe_and_switch_does_not_panic() {
+    let pair = setup_wait_client_and_server(false);
+    pair.drive_until_confirmed_with_spares();
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let target_link = link();
+
+    let result = client_handle.lend_connection::<SequentialNeeds<
+        List![
+            Cap<ProbeLinkPathCap<WaitClientChoices, Parts>>,
+            Cap<ProbeLinkPathCap<WaitClientChoices, Parts>>,
+        ],
+    >, (), _>(|loan| match loan {
+        ConnectionLoan::Live(steps) => {
+            let (first, next) = steps.next(|guard| {
+                guard.probe_and_switch(SoleLogicalPath, TestLink(target_link.clone()))
+            });
+            let (second, _) = next.next(|guard| {
+                guard.probe_and_switch(SoleLogicalPath, TestLink(target_link.clone()))
+            });
+            (first, second)
+        }
+        ConnectionLoan::Ended(_) => panic!("client must be live"),
+    });
+    assert_eq!(result, (Ok(()), Ok(())));
+
+    let server_probe_link = link();
+    let mut server_largest = None;
+    let mut client_largest = None;
+    let mut switched = false;
+    for _ in 0..30 {
+        advance_to(common::now() + ms(1));
+        drive_probe_exchange(
+            &pair,
+            &target_link,
+            &server_probe_link,
+            &mut server_largest,
+            &mut client_largest,
+        );
+        let mut c = pair.client.borrow_mut();
+        if client_active_link(&mut c) == Some(target_link.clone()) {
+            switched = true;
+            break;
+        }
+    }
+    assert!(
+        switched,
+        "client driver stayed live and switched to target_link without panicking"
+    );
+}
+
+#[test]
+fn back_to_back_probe_and_switch_does_not_revert_to_earlier_link() {
+    let pair = setup_wait_client_and_server(false);
+    pair.drive_until_confirmed_with_spares();
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let link1 = link();
+    let link2 = link();
+
+    let r1 = client_handle
+        .lend_connection::<Cap<ProbeLinkPathCap<WaitClientChoices, Parts>>, (), _>(
+            |loan| match loan {
+                ConnectionLoan::Live(guard) => {
+                    guard.probe_and_switch(SoleLogicalPath, TestLink(link1.clone()))
+                }
+                ConnectionLoan::Ended(_) => panic!("client must be live"),
+            },
+        );
+    assert_eq!(r1, Ok(()));
+    assert!(
+        pair.client_outer
+            .poll(&mut *pair.client.borrow_mut())
+            .is_pending()
+    );
+
+    // Queue link1's challenge datagrams on server without delivering response back yet.
+    let s_link1 = link();
+    let mut server_largest = None;
+    for ((_, datagram), (tx_link, _)) in common::take_sent()
+        .into_iter()
+        .zip(common::take_sent_markings())
+    {
+        if tx_link == link1 {
+            let _ = decrypt_server_1rtt_frames(
+                &mut pair.server.borrow_mut(),
+                &datagram,
+                &mut server_largest,
+            );
+            pair.server_routing.deliver(datagram, &s_link1);
+        }
+    }
+    assert!(
+        pair.server_outer
+            .poll(&mut *pair.server.borrow_mut())
+            .is_pending()
+    );
+    let delayed_responses: Vec<_> = common::take_sent()
+        .into_iter()
+        .zip(common::take_sent_markings())
+        .filter_map(|((_, datagram), (tx_link, _))| (tx_link == s_link1).then_some(datagram))
+        .collect();
+    assert!(
+        !delayed_responses.is_empty(),
+        "server prepared PATH_RESPONSE for link1"
+    );
+
+    // Before link1 validates, start a second probe_and_switch on link2.
+    advance_to(common::now() + ms(1));
+    let r2 = client_handle
+        .lend_connection::<Cap<ProbeLinkPathCap<WaitClientChoices, Parts>>, (), _>(
+            |loan| match loan {
+                ConnectionLoan::Live(guard) => {
+                    guard.probe_and_switch(SoleLogicalPath, TestLink(link2.clone()))
+                }
+                ConnectionLoan::Ended(_) => panic!("client must be live"),
+            },
+        );
+    assert_eq!(r2, Ok(()));
+
+    let s_link2 = link();
+    let mut client_largest = None;
+    let mut link2_active = false;
+    for _ in 0..30 {
+        advance_to(common::now() + ms(1));
+        drive_probe_exchange(
+            &pair,
+            &link2,
+            &s_link2,
+            &mut server_largest,
+            &mut client_largest,
+        );
+        let mut c = pair.client.borrow_mut();
+        if client_active_link(&mut c) == Some(link2.clone()) {
+            link2_active = true;
+            break;
+        }
+    }
+    assert!(link2_active, "link2 validated and became active");
+
+    // Now deliver link1's delayed PATH_RESPONSE: active link MUST remain link2.
+    advance_to(common::now() + ms(1));
+    for datagram in delayed_responses {
+        pair.client_routing.deliver(datagram, &link1);
+    }
+    assert!(
+        pair.client_outer
+            .poll(&mut *pair.client.borrow_mut())
+            .is_pending()
+    );
+    let mut c = pair.client.borrow_mut();
+    assert_eq!(
+        client_active_link(&mut c),
+        Some(link2.clone()),
+        "late PATH_RESPONSE on superseded link1 must not revert active link"
+    );
+    assert_eq!(
+        client_link_role(&mut c, &link2),
+        Some(ObservedLinkPathRole::Active)
+    );
+}

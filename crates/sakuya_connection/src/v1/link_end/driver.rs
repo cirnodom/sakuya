@@ -29,6 +29,7 @@ use crate::{
     start::PartStarts,
     v1::{
         Choices, CloseCauseOf,
+        advancing::cancel_driver::HandshakeCancellation,
         close::{CloseReasonRecord, LocalCloseCause},
         close_request::DatagramAcceptance,
         common_choices::CommonSide,
@@ -48,6 +49,7 @@ use crate::{
             timeout_driver::RecoveryPeerLimits,
         },
         send::PendingProbePings,
+        sending::LinkPathSendingLimits,
         spaces::driver::PacketNumbers,
         state_choices::MigrationPolicyOf,
     },
@@ -94,7 +96,11 @@ where
     type Needs = SequentialNeeds<
         List![
             Ref<LinkClone<<T as ConnectionChoices>::Link>>,
-            OwnKey<LinkIdOf<T>>,
+            List![
+                OwnKey<LinkIdOf<T>>,
+                Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+                Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
+            ],
             EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
                 Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
                 EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, PendingProbePings,
@@ -160,29 +166,39 @@ where
     let ended = host.with(|mut view| view.needs().reborrow().next(|link| link.0.ended()).0);
     let reason = ended.await;
     while let Some(settle) = host.with(|mut view| {
-        let (link, next) = view.needs().reborrow().skip().next(|id| id);
+        let ((link, open_alive, before_draining_alive), next) = view
+            .needs()
+            .reborrow()
+            .skip()
+            .next(|list_pat![id, open, sending]| (id, !open.is_empty(), !sending.is_empty()));
         let mut target: Option<EndTarget<_>> = None;
         let mut shared = false;
         let mut remaining = RemainingPaths::<T, P>::new();
         let ((), next) = next.next(|paths| {
-            observe_remaining::<T, P, _>(paths, &mut remaining, |walked| {
-                if *walked.link != link {
-                    return false;
-                }
-                let active = walked.role == LinkPathRoleKind::Active;
-                shared |= target.is_some();
-                if target
-                    .as_ref()
-                    .is_none_or(|previous| previous.active && !active)
-                {
-                    target = Some(EndTarget {
-                        key: walked.path.clone(),
-                        active,
-                        rtt: walked.rtt,
-                    });
-                }
-                true
-            });
+            observe_remaining::<T, P, _>(
+                paths,
+                open_alive,
+                before_draining_alive,
+                &mut remaining,
+                |walked| {
+                    if *walked.link != link {
+                        return false;
+                    }
+                    let active = walked.role == LinkPathRoleKind::Active;
+                    shared |= target.is_some();
+                    if target
+                        .as_ref()
+                        .is_none_or(|previous| previous.active && !active)
+                    {
+                        target = Some(EndTarget {
+                            key: walked.path.clone(),
+                            active,
+                            rtt: walked.rtt,
+                        });
+                    }
+                    true
+                },
+            );
         });
         let (action, next) = next.next(
             |list_pat![

@@ -1077,7 +1077,7 @@ with_send_path_pos! {
                                 local_ids: &*writer.local_ids,
                                 journals: &**journals,
                                 obligations: &**acks,
-                                active: writer.role == LinkPathRoleKind::Active,
+                                active: writer.active_link.link().is_some(),
                             }),
                             ids: Some(&*writer.ids),
                         },

@@ -57,7 +57,7 @@ use crate::{
 };
 
 #[derive(Default)]
-struct WaitUntilWindowPolicy;
+pub(super) struct WaitUntilWindowPolicy;
 
 impl<K: sakuya_connection::layer::LogicalPathKey> NoViablePathPolicy<K, TestLinkId, Duration>
     for WaitUntilWindowPolicy
@@ -76,7 +76,7 @@ impl<K: sakuya_connection::layer::LogicalPathKey> NoViablePathPolicy<K, TestLink
     }
 }
 
-struct WaitClientChoices;
+pub(super) struct WaitClientChoices;
 
 impl ConnectionChoices for WaitClientChoices {
     type Clock = TestClock;
@@ -115,9 +115,9 @@ impl StateHostChoices<WaitClientChoices> for WaitClientChoices {
     type MigrationPolicy = common::TestMigrationPolicy;
 }
 
-type WaitClientDriver = sakuya_v1_test_client::Composition<WaitClientChoices>;
-type WaitClientRoot = Connection<WaitClientChoices, Parts>;
-type ServerRoot = Connection<ServerChoices, Parts>;
+pub(super) type WaitClientDriver = sakuya_v1_test_client::Composition<WaitClientChoices>;
+pub(super) type WaitClientRoot = Connection<WaitClientChoices, Parts>;
+pub(super) type ServerRoot = Connection<ServerChoices, Parts>;
 
 fn client_availability_deadline(
     client: &mut ConnectionDriver<WaitClientDriver>,
@@ -130,7 +130,9 @@ fn client_availability_deadline(
         .expect("client open node is live")
 }
 
-fn client_active_link(client: &mut ConnectionDriver<WaitClientDriver>) -> Option<TestLinkId> {
+pub(super) fn client_active_link(
+    client: &mut ConnectionDriver<WaitClientDriver>,
+) -> Option<TestLinkId> {
     client
         .operate(
             &SendSide::<WaitClientChoices, Parts>::at(SoleLogicalPath),
@@ -144,7 +146,7 @@ fn client_active_link(client: &mut ConnectionDriver<WaitClientDriver>) -> Option
         .flatten()
 }
 
-fn client_link_role(
+pub(super) fn client_link_role(
     client: &mut ConnectionDriver<WaitClientDriver>,
     link_id: &TestLinkId,
 ) -> Option<ObservedLinkPathRole> {
@@ -219,18 +221,18 @@ fn client_link_role(
     })
 }
 
-struct WaitPair {
-    client: Rc<RefCell<ConnectionDriver<WaitClientDriver>>>,
-    client_outer: Outer,
-    client_link: TestLinkId,
-    client_routing: Routing,
-    server: Rc<RefCell<ConnectionDriver<ServerDriver>>>,
-    server_outer: Outer,
-    server_link: TestLinkId,
-    server_routing: Routing,
+pub(super) struct WaitPair {
+    pub(super) client: Rc<RefCell<ConnectionDriver<WaitClientDriver>>>,
+    pub(super) client_outer: Outer,
+    pub(super) client_link: TestLinkId,
+    pub(super) client_routing: Routing,
+    pub(super) server: Rc<RefCell<ConnectionDriver<ServerDriver>>>,
+    pub(super) server_outer: Outer,
+    pub(super) server_link: TestLinkId,
+    pub(super) server_routing: Routing,
 }
 
-fn setup_wait_client_and_server(disable_active_migration_on_server: bool) -> WaitPair {
+pub(super) fn setup_wait_client_and_server(disable_active_migration_on_server: bool) -> WaitPair {
     common::reset_links();
     common::reset_migration();
     common::set_new_token_issuing(true);
@@ -326,7 +328,7 @@ fn setup_wait_client_and_server(disable_active_migration_on_server: bool) -> Wai
 }
 
 impl WaitPair {
-    fn drive_until_confirmed_with_spares(&self) {
+    pub(super) fn drive_until_confirmed_with_spares(&self) {
         let probe_link = link();
         let client_side = SendSide::<WaitClientChoices, Parts>::at(SoleLogicalPath);
         for tick in 0..=100 {
@@ -384,7 +386,7 @@ impl WaitPair {
     }
 }
 
-fn decrypt_server_1rtt_frames(
+pub(super) fn decrypt_server_1rtt_frames(
     server: &mut ConnectionDriver<ServerDriver>,
     datagram: &[u8],
     largest: &mut Option<PacketNumber>,
@@ -428,7 +430,7 @@ fn decrypt_server_1rtt_frames(
         .unwrap()
 }
 
-fn decrypt_client_1rtt_frames(
+pub(super) fn decrypt_client_1rtt_frames(
     client: &mut ConnectionDriver<WaitClientDriver>,
     datagram: &[u8],
     largest: &mut Option<PacketNumber>,

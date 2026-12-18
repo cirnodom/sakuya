@@ -156,11 +156,9 @@ fn abandonment_after_preparation_keeps_the_receiver_for_late_packets() {
         .operate(
             &sakuya_connection::kind::Open::<ClientChoices, Parts>::at(),
             |view| {
-                let PathTable::Negotiated { paths, .. } =
-                    ViewField::<PathTableOf<ClientChoices>>::field(&view)
-                else {
-                    panic!("multipath was negotiated")
-                };
+                let paths = ViewField::<PathTableOf<ClientChoices>>::field(&view)
+                    .paths()
+                    .expect("multipath was negotiated");
                 assert_eq!(paths.state(ADDITIONAL_PATH), None);
             },
         )

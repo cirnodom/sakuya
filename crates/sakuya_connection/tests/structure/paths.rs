@@ -336,3 +336,241 @@ fn probe_for_part_covers_errors_and_prepayment_with_not_validated() {
         );
     assert_eq!(probe_not_open, Err(ProbeLinkPathError::NotOpen));
 }
+
+#[test]
+fn add_candidate_and_probe_reject_ended_send_side_and_duplicate_loan_is_idempotent() {
+    use nitori_driver::need::{Cap, SequentialNeeds};
+    use nitori_hetero::List;
+    use sakuya_connection::{
+        kind::ConnectionRequest,
+        v1::application_handles::atomic_caps::{
+            AddCandidateLinkError, CandidateLinkOptions, ProbeLinkPathCap, ProbeLinkPathError,
+        },
+    };
+
+    let (server, outer, initial_link) = connected_kept_server();
+    let handle = KeptHandle::new(Rc::clone(&server));
+
+    // H1: duplicate ProbeLinkPathCap::probe_for_part in one SequentialNeeds loan does not panic.
+    let dup_link = link();
+    let dup_res = handle.lend_connection::<SequentialNeeds<
+        List![
+            Cap<ProbeLinkPathCap<ServerChoices, KeptParts>>,
+            Cap<ProbeLinkPathCap<ServerChoices, KeptParts>>,
+        ],
+    >, (), _>(|loan| match loan {
+        ConnectionLoan::Live(steps) => {
+            let (first, next) = steps.next(|guard| {
+                guard.probe_for_part::<test_kept::Part>(
+                    test_kept::TestAuth,
+                    list![0],
+                    TestLink(dup_link.clone()),
+                    CandidateLinkOptions::probe_only(),
+                )
+            });
+            let (second, _) = next.next(|guard| {
+                guard.probe_for_part::<test_kept::Part>(
+                    test_kept::TestAuth,
+                    list![0],
+                    TestLink(dup_link.clone()),
+                    CandidateLinkOptions::probe_only(),
+                )
+            });
+            (first, second)
+        }
+        ConnectionLoan::Ended(_) => panic!("connection must be live"),
+    });
+    assert_eq!(dup_res, (Ok(()), Ok(())));
+    assert!(server.with(|driver| outer.poll(driver)).is_pending());
+
+    // AddCandidateLinkError::LinkPathOccupied on add_candidate.
+    let cand_occ =
+        handle.lend_connection::<Cap<AddLinkPathCap<ServerChoices, KeptParts>>, (), _>(|loan| {
+            match loan {
+                ConnectionLoan::Live(guard) => guard.add_candidate(
+                    test_kept::TestAuth,
+                    list![0],
+                    TestLink(initial_link),
+                    CandidateLinkOptions::probe_only(),
+                ),
+                ConnectionLoan::Ended(_) => panic!("connection must be live"),
+            }
+        });
+    assert_eq!(cand_occ, Err(AddCandidateLinkError::LinkPathOccupied));
+
+    // EndSendSide while LogicalPath stays alive -> SendSideEnded on add, add_candidate, and probe.
+    let kept_root = KeyAddress::<kind::Connection<ServerChoices, KeptParts>, _>::here();
+    server
+        .borrow_mut()
+        .lend::<_, nitori_driver::need::Requests<
+            NodeRequest<
+                kind::Connection<ServerChoices, KeptParts>,
+                kind::Connection<ServerChoices, KeptParts>,
+            >,
+        >, _>(&kept_root, |root_requests| {
+            root_requests.push(NodeRequest::new(
+                kept_root.clone(),
+                ConnectionRequest::EndSendSide(list![0]),
+            ));
+        })
+        .unwrap()
+        .unwrap();
+
+    let add_ended =
+        handle.lend_connection::<Cap<AddLinkPathCap<ServerChoices, KeptParts>>, (), _>(|loan| {
+            match loan {
+                ConnectionLoan::Live(guard) => {
+                    guard.add(test_kept::TestAuth, list![0], TestLink(link()), None)
+                }
+                ConnectionLoan::Ended(_) => panic!("connection must be live"),
+            }
+        });
+    assert_eq!(add_ended, Err(AddLinkPathError::SendSideEnded));
+
+    let cand_ended = handle
+        .lend_connection::<Cap<AddLinkPathCap<ServerChoices, KeptParts>>, (), _>(
+            |loan| match loan {
+                ConnectionLoan::Live(guard) => guard.add_candidate(
+                    test_kept::TestAuth,
+                    list![0],
+                    TestLink(link()),
+                    CandidateLinkOptions::probe_only(),
+                ),
+                ConnectionLoan::Ended(_) => panic!("connection must be live"),
+            },
+        );
+    assert_eq!(cand_ended, Err(AddCandidateLinkError::SendSideEnded));
+
+    let probe_ended = handle
+        .lend_connection::<Cap<ProbeLinkPathCap<ServerChoices, KeptParts>>, (), _>(
+            |loan| match loan {
+                ConnectionLoan::Live(guard) => guard.probe_for_part::<test_kept::Part>(
+                    test_kept::TestAuth,
+                    list![0],
+                    TestLink(link()),
+                    CandidateLinkOptions::probe_only(),
+                ),
+                ConnectionLoan::Ended(_) => panic!("connection must be live"),
+            },
+        );
+    assert_eq!(probe_ended, Err(ProbeLinkPathError::SendSideEnded));
+}
+
+#[test]
+fn sequential_needs_duplicate_add_active_link_path_does_not_overwrite_or_panic() {
+    use nitori_driver::{
+        driver::ViewField,
+        need::{Cap, SequentialNeeds},
+    };
+    use nitori_hetero::List;
+    use sakuya_connection::{
+        kind::{ConnectionRequest, LinkEntry, LinkPath, LogicalPath, SendSide},
+        role::ActiveLinkPath,
+    };
+
+    let (server, outer, _initial_link) = connected_kept_server();
+    let handle = KeptHandle::new(Rc::clone(&server));
+
+    let kept_root = KeyAddress::<kind::Connection<ServerChoices, KeptParts>, _>::here();
+    server
+        .borrow_mut()
+        .lend::<_, nitori_driver::need::Requests<
+            NodeRequest<
+                kind::Connection<ServerChoices, KeptParts>,
+                kind::Connection<ServerChoices, KeptParts>,
+            >,
+        >, _>(&kept_root, |root_requests| {
+            root_requests.push(NodeRequest::new(
+                kept_root.clone(),
+                ConnectionRequest::AddLogicalPath(list![1]),
+            ));
+        })
+        .unwrap()
+        .unwrap();
+
+    let first_link = link();
+    let second_link = link();
+    let results = handle.lend_connection::<SequentialNeeds<
+        List![
+            Cap<AddLinkPathCap<ServerChoices, KeptParts>>,
+            Cap<AddLinkPathCap<ServerChoices, KeptParts>>,
+        ],
+    >, (), _>(|loan| match loan {
+        ConnectionLoan::Live(steps) => {
+            let (first, next) = steps.next(|guard| {
+                guard.add(
+                    test_kept::TestAuth,
+                    list![1],
+                    TestLink(first_link.clone()),
+                    None,
+                )
+            });
+            let (second, _) = next.next(|guard| {
+                guard.add(
+                    test_kept::TestAuth,
+                    list![1],
+                    TestLink(second_link.clone()),
+                    None,
+                )
+            });
+            (first, second)
+        }
+        ConnectionLoan::Ended(_) => panic!("connection must be live"),
+    });
+    assert_eq!(results, (Ok(()), Ok(())));
+
+    let active = server
+        .borrow_mut()
+        .operate(
+            &SendSide::<ServerChoices, KeptParts>::at(list![1]),
+            |view| {
+                ViewField::<ActiveLinkPath<TestLinkId>>::field(&view)
+                    .link()
+                    .cloned()
+            },
+        )
+        .unwrap()
+        .flatten();
+    assert_eq!(active, Some(first_link.clone()));
+
+    let first_link_exists = server
+        .borrow_mut()
+        .operate(
+            &LogicalPath::<ServerChoices, KeptParts>::below(
+                list![1],
+                KeyAddress::child::<LinkPath<ServerChoices, KeptParts>, _>(first_link),
+            ),
+            |_| (),
+        )
+        .unwrap()
+        .is_some();
+    assert!(first_link_exists);
+
+    let second_link_exists = server
+        .borrow_mut()
+        .operate(
+            &LogicalPath::<ServerChoices, KeptParts>::below(
+                list![1],
+                KeyAddress::child::<LinkPath<ServerChoices, KeptParts>, _>(second_link.clone()),
+            ),
+            |_| (),
+        )
+        .unwrap()
+        .is_some();
+    assert!(!second_link_exists);
+
+    let second_entry_exists = server
+        .borrow_mut()
+        .operate(
+            &KeyAddress::<Connection<ServerChoices, KeptParts>, _>::child::<
+                LinkEntry<ServerChoices, KeptParts>,
+                _,
+            >(second_link),
+            |_| (),
+        )
+        .unwrap()
+        .is_some();
+    assert!(!second_entry_exists);
+
+    assert!(server.with(|driver| outer.poll(driver)).is_pending());
+}

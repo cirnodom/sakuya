@@ -174,7 +174,9 @@ pub use crate::v1::{
     events::driver::{ReportCloseReason, ReportPreviousKeyDiscarded, ScheduleConnectionStart},
     idle::driver::{RefreshIdleInputs, RefreshIdleInputsOnRecoveryEnd, RefreshIdleTimeout},
     keys::{
-        closing_driver::{ReconcileClosingKeys, ReconcileKeysOnLinkEnd},
+        closing_driver::{
+            ReconcileClosingKeys, ReconcileKeysOnLinkEnd, ReconcileKeysOnSendSideEnd,
+        },
         driver::DiscardHandshakeWithNeeds,
         timer::UpdateKeyRetirement,
     },
@@ -203,6 +205,7 @@ pub use crate::v1::{
         link_path_driver::{
             NotifySendIntents, ObserveDescendantContentsWithNeeds, UpdatePlannerRole,
             UpdatePlannersOnBeforeDrainingEnd, UpdatePlannersOnOpenEnd,
+            UpdatePlannersOnSendSideEnd,
         },
         unfulfilled_driver::ReturnUnfulfilledIntents,
     },
@@ -474,6 +477,8 @@ nitori_driver::part! { pub
             NodeEnding<kind::BeforeDraining<T, P>> => UpdatePlannersOnBeforeDrainingEnd<T, P>,
             ClosePacketChanged => ReconcileClosingKeys<T, P, ClosePacketChanged, EarlyKeys>,
             NodeEnding<kind::LinkPath<T, P>> => ReconcileKeysOnLinkEnd<T, P, EarlyKeys>,
+            NodeEnding<kind::SendSide<T, P>> => ReconcileKeysOnSendSideEnd<T, P, EarlyKeys>,
+            NodeEnding<kind::SendSide<T, P>> => UpdatePlannersOnSendSideEnd<T, P>,
             ZeroRttRejected => RejectEarlyDataOnPaths<P>,
             ZeroRttRejected => RefreshLocalConnectionIds<T, P, ZeroRttRejected>,
             CryptoOutputChanged => ObserveDescendantContentsWithNeeds<T, P, Q, Gather>,

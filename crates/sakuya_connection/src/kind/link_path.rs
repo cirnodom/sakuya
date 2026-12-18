@@ -13,7 +13,7 @@ use nitori_driver::{
 
 use super::{
     Connection, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPath, LogicalPath,
-    LogicalPathAdmissions, PathEntry, PathEntryKey, PathValidation, Recovery, entry_key,
+    LogicalPathAdmissions, PathEntry, PathEntryKey, PathValidation, Recovery, SendSide, entry_key,
 };
 use crate::{
     clock::{ConnectionChoices, LinkIdOf},
@@ -175,16 +175,40 @@ pub(super) fn add_link_path<T, L, P>(
     if edit.lend(|steps| steps.next(|open| open.is_empty()).0) {
         return;
     }
-    let mut entry = edit
-        .child::<PathEntry<T, L>, _>(&path)
-        .expect("cannot add a link path without its logical path (missing entry)");
-    let mut parent = entry
-        .child::<LogicalPath<T, L>, _>(&())
-        .expect("cannot add a link path without its logical path");
-    assert!(
-        parent.child::<LinkPath<T, L>, _>(&link).is_none(),
-        "link path key is already occupied"
-    );
+    let Some(mut entry) = edit.child::<PathEntry<T, L>, _>(&path) else {
+        return;
+    };
+    if entry.child::<SendSide<T, L>, _>(&()).is_none() {
+        return;
+    }
+    let Some(mut parent) = entry.child::<LogicalPath<T, L>, _>(&()) else {
+        return;
+    };
+    if parent.child::<LinkPath<T, L>, _>(&link).is_some() {
+        return;
+    }
+    if start.role.is_active() {
+        let has_active = edit.lend(|steps| {
+            steps
+                .skip()
+                .skip()
+                .skip()
+                .next(|mut entries| {
+                    entries
+                        .with_key(entry_key::<L, _>(&path), |sides| {
+                            sides
+                                .iter()
+                                .next()
+                                .is_some_and(|(_, active)| active.link().is_some())
+                        })
+                        .unwrap_or(false)
+                })
+                .0
+        });
+        if has_active {
+            return;
+        }
+    }
 
     let entry_exists = edit.child::<LinkEntry<T, L>, _>(&link).is_some();
     if !entry_exists {
@@ -322,10 +346,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
                     initial_rtt: start.initial_rtt,
                 };
                 match edit.add_at::<Recovery<T, L>, _>((), start, ConnectionPriority::Normal) {
-                    Ok(()) => {}
-                    Err(AddChildError::Occupied { .. }) => {
-                        panic!("recovery layer already exists on the link path")
-                    }
+                    Ok(()) | Err(AddChildError::Occupied { .. }) => {}
                     Err(AddChildError::SerialsExhausted { .. }) => {
                         panic!("process-wide node serials exhausted")
                     }

@@ -78,9 +78,11 @@ impl Opening {
             .borrow_mut()
             .operate(
                 &sakuya_connection::kind::Open::<ClientChoices, Parts>::at(),
-                |view| match ViewField::<PathTableOf<ClientChoices>>::into_field(view) {
-                    PathTable::Negotiated { paths, .. } => paths.state(path),
-                    _ => panic!("multipath is negotiated"),
+                |view| {
+                    ViewField::<PathTableOf<ClientChoices>>::into_field(view)
+                        .paths()
+                        .expect("multipath is negotiated")
+                        .state(path)
                 },
             )
             .unwrap()

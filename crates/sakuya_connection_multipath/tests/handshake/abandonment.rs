@@ -12,6 +12,8 @@ use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
 
 #[path = "abandonment/closing.rs"]
 mod closing;
+#[path = "abandonment/closing_send_side_end.rs"]
+mod closing_send_side_end;
 #[path = "abandonment/peer_limit.rs"]
 mod peer_limit;
 #[path = "abandonment/reset_tokens.rs"]
@@ -274,9 +276,7 @@ fn assert_taken(links: &TwoLinks, expected: State) {
             let (_, list_pat![table, admissions]) = Members::iter_mut(&mut tables)
                 .next()
                 .expect("the open node exists");
-            let PathTable::Negotiated { paths, .. } = table else {
-                panic!("multipath is negotiated")
-            };
+            let paths = table.paths().expect("multipath is negotiated");
             assert_eq!(paths.state(ADDITIONAL_PATH), Some(expected));
             assert_eq!(
                 table.claim(ADDITIONAL_PATH, &admissions.paths),

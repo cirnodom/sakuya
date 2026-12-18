@@ -174,9 +174,7 @@ fn link_id() -> Id {
     LinkId::new::<TestLink>((), (), &BindingId::new())
 }
 
-/// The start of a link path over `id`, with a link tagged `tag` and the
-/// handle on its guard.
-fn start(id: &Id, tag: u32) -> (Start, Rc<()>) {
+fn start_with_role(id: &Id, tag: u32, role: LinkPathInitialRole) -> (Start, Rc<()>) {
     let guard = Rc::new(());
     let link = TestLink {
         id: id.clone(),
@@ -185,13 +183,29 @@ fn start(id: &Id, tag: u32) -> (Start, Rc<()>) {
     };
     let start = LinkPathStart {
         link,
-        role: LinkPathInitialRole::Active,
+        role,
         peer_switched_local_id: false,
         amplification_prepayment: 0,
         validation: None,
         peer_address_may_change: false,
     };
     (start, guard)
+}
+
+/// The start of a link path over `id`, with a link tagged `tag` and the
+/// handle on its guard.
+fn start(id: &Id, tag: u32) -> (Start, Rc<()>) {
+    start_with_role(id, tag, LinkPathInitialRole::Active)
+}
+
+fn start_candidate(id: &Id, tag: u32) -> (Start, Rc<()>) {
+    start_with_role(
+        id,
+        tag,
+        LinkPathInitialRole::Candidate {
+            activate_on_validation: false,
+        },
+    )
 }
 
 // ---------------------------------------------------------------- requests
@@ -899,7 +913,7 @@ fn a_link_path_over_a_new_link_of_the_same_logical_path_builds_another_entry() {
     let mut d = driver();
     let (a, b) = (link_id(), link_id());
     let (first, _) = start(&a, 1);
-    let (second, _) = start(&b, 2);
+    let (second, _) = start_candidate(&b, 2);
     ask(
         &mut d,
         [
@@ -919,7 +933,7 @@ fn a_link_path_over_a_new_link_of_the_same_logical_path_builds_another_entry() {
             "build LinkEntry",
             "entry link 2",
             "build LinkPath",
-            "link path starts Active false",
+            "link path starts Candidate { activate_on_validation: false } false",
         ],
         "each link has an entry of its own, with the clone of its own first link path"
     );
@@ -1005,7 +1019,7 @@ fn ending_a_logical_path_ends_its_link_paths_and_a_last_entry_after_them() {
     let mut d = driver();
     let (a, b) = (link_id(), link_id());
     let (on_a, _) = start(&a, 1);
-    let (on_b, _) = start(&b, 2);
+    let (on_b, _) = start_candidate(&b, 2);
     ask(
         &mut d,
         [
@@ -1128,13 +1142,15 @@ fn a_link_path_adds_and_ends_its_recovery_layer() {
 }
 
 #[test]
-#[should_panic(expected = "recovery layer already exists on the link path")]
-fn adding_recovery_to_a_link_path_with_recovery_panics() {
+fn adding_recovery_to_a_link_path_with_recovery_is_idempotent() {
     let mut d = driver();
     let a = link_id();
     let (first, _) = start(&a, 1);
     ask(&mut d, [add_path(1), add_link_path(1, &a, first)]);
+    log();
     ask(&mut d, [add_recovery(1, &a), add_recovery(1, &a)]);
+    assert_eq!(log(), ["build Recovery", "recovery starts None on link 1"]);
+    assert_eq!(recoveries(&mut d, 1, &[&a]), [true]);
 }
 
 #[test]
@@ -1160,7 +1176,7 @@ fn a_recovery_layer_moves_between_the_link_paths_of_one_logical_path() {
     let mut d = driver();
     let (a, b) = (link_id(), link_id());
     let (on_a, _) = start(&a, 1);
-    let (on_b, _) = start(&b, 2);
+    let (on_b, _) = start_candidate(&b, 2);
     ask(
         &mut d,
         [
@@ -1194,7 +1210,7 @@ fn moving_recovery_again_from_the_same_link_path_panics() {
     let mut d = driver();
     let (a, b) = (link_id(), link_id());
     let (on_a, _) = start(&a, 1);
-    let (on_b, _) = start(&b, 2);
+    let (on_b, _) = start_candidate(&b, 2);
     ask(
         &mut d,
         [
@@ -1233,7 +1249,7 @@ fn moving_recovery_to_a_path_with_its_own_recovery_panics() {
     let mut d = driver();
     let (a, b) = (link_id(), link_id());
     let (on_a, _) = start(&a, 1);
-    let (on_b, _) = start(&b, 2);
+    let (on_b, _) = start_candidate(&b, 2);
     ask(
         &mut d,
         [
@@ -1257,22 +1273,18 @@ fn adding_a_logical_path_with_an_occupied_key_panics() {
 }
 
 #[test]
-#[should_panic(expected = "cannot add a link path without its logical path")]
-fn adding_a_link_path_without_its_logical_path_panics() {
+fn adding_a_link_path_without_its_logical_path_is_ignored() {
     let mut d = driver();
     let a = link_id();
     let (no_path, guard) = start(&a, 1);
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        ask(&mut d, [add_link_path(9, &a, no_path)]);
-    }))
-    .expect_err("adding the link path without a logical path must panic");
+    ask(&mut d, [add_link_path(9, &a, no_path)]);
     assert_eq!(Rc::strong_count(&guard), 1, "the refused start is dropped");
-    std::panic::resume_unwind(failure);
+    assert!(log().is_empty());
+    assert!(entries(&mut d).is_empty());
 }
 
 #[test]
-#[should_panic(expected = "link path key is already occupied")]
-fn adding_a_link_path_with_an_occupied_key_panics() {
+fn adding_a_link_path_with_an_occupied_key_is_ignored() {
     let mut d = driver();
     let a = link_id();
     let (first, _) = start(&a, 2);
@@ -1280,14 +1292,33 @@ fn adding_a_link_path_with_an_occupied_key_panics() {
     assert_eq!(paths(&mut d), [1]);
     assert_eq!(entries(&mut d), std::slice::from_ref(&a));
     assert_eq!(link_paths(&mut d, 1), [(a.clone(), false)]);
+    log();
 
     let (again, guard) = start(&a, 3);
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        ask(&mut d, [add_link_path(1, &a, again)]);
-    }))
-    .expect_err("adding the duplicate link path must panic");
+    ask(&mut d, [add_link_path(1, &a, again)]);
     assert_eq!(Rc::strong_count(&guard), 1, "the refused start is dropped");
-    std::panic::resume_unwind(failure);
+    assert!(log().is_empty());
+    assert_eq!(link_paths(&mut d, 1), [(a, false)]);
+}
+
+#[test]
+fn adding_a_second_active_link_path_is_ignored_without_building_an_entry() {
+    let mut d = driver();
+    let (a, b) = (link_id(), link_id());
+    let (on_a, _) = start(&a, 1);
+    let (on_b, guard_b) = start(&b, 2);
+    ask(&mut d, [add_path(1), add_link_path(1, &a, on_a)]);
+    log();
+
+    ask(&mut d, [add_link_path(1, &b, on_b)]);
+    assert_eq!(
+        Rc::strong_count(&guard_b),
+        1,
+        "the refused start is dropped"
+    );
+    assert!(log().is_empty());
+    assert_eq!(entries(&mut d), std::slice::from_ref(&a));
+    assert_eq!(link_paths(&mut d, 1), [(a, false)]);
 }
 
 #[test]

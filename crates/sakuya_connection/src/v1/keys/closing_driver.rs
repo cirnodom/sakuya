@@ -79,6 +79,7 @@ impl<T: ConnectionChoices, P: LogicalPathKeys + PartStarts<T, P> + 'static> Clos
 
 type ClosingKeyReactionTypes<T, P, E, Early> = fn() -> (T, P, E, Early);
 type LinkEndKeyReactionTypes<T, P, Early> = fn() -> (T, P, Early);
+type SendSideEndKeyReactionTypes<T, P, Early> = fn() -> (T, P, Early);
 
 /// Reconcile keys with the current status of the closing paths.
 #[doc(hidden)]
@@ -89,6 +90,12 @@ pub struct ReconcileClosingKeys<T, P, E, Early>(
 /// Reconcile keys with the link paths that will remain after this one ends.
 #[doc(hidden)]
 pub struct ReconcileKeysOnLinkEnd<T, P, Early>(PhantomData<LinkEndKeyReactionTypes<T, P, Early>>);
+
+/// Reconcile keys when a path entry's send side ends during closing.
+#[doc(hidden)]
+pub struct ReconcileKeysOnSendSideEnd<T, P, Early>(
+    PhantomData<SendSideEndKeyReactionTypes<T, P, Early>>,
+);
 
 type AfterPaths<I> = <<<<I as Pos>::Inner as Pos>::Tail as Pos>::Tail as Pos>::Head;
 
@@ -129,25 +136,19 @@ macro_rules! closing_key_needs {
                         )
                     });
                 let (disposition, update) = steps.next(|mut entries| {
-                    let mut paths = Vec::new();
+                    let mut fold =
+                        ClosingDispositionFold::new(written, open_alive, before_draining_alive);
                     entries.for_each_mut(|_, steps| {
                         let (has_send_side, next) = steps.next(|sides| !sides.is_empty());
                         next.next(|mut logicals| {
                             logicals.for_each_mut(|_, mut links| {
                                 links.for_each_mut(|_, packet| {
-                                    paths.push((has_send_side, packet.clone()));
+                                    fold.push(has_send_side, &packet);
                                 });
                             });
                         });
                     });
-                    closing_disposition(
-                        written,
-                        open_alive,
-                        before_draining_alive,
-                        paths
-                            .iter()
-                            .map(|(has_send_side, packet)| (*has_send_side, packet)),
-                    )
+                    fold.finish()
                 });
                 update.next(|fields| reconcile::<T, P, Early, AfterPaths<I>>(fields, written, disposition));
             }
@@ -195,7 +196,8 @@ macro_rules! closing_key_needs {
                         )
                     });
                 let (disposition, update) = steps.next(|mut entries| {
-                    let mut paths = Vec::new();
+                    let mut fold =
+                        ClosingDispositionFold::new(written, open_alive, before_draining_alive);
                     entries.for_each_mut(|_, steps| {
                         let ((same_path, has_send_side), next) =
                             steps.next(|list_pat![entry, sides]| (entry.0 == path, !sides.is_empty()));
@@ -203,20 +205,71 @@ macro_rules! closing_key_needs {
                             logicals.for_each_mut(|_, mut links| {
                                 links.for_each_mut(|_, list_pat![over_link, packet]| {
                                     if !same_path || over_link != link {
-                                        paths.push((has_send_side, packet.clone()));
+                                        fold.push(has_send_side, &packet);
                                     }
                                 });
                             });
                         });
                     });
-                    closing_disposition(
-                        written,
-                        open_alive,
-                        before_draining_alive,
-                        paths
-                            .iter()
-                            .map(|(has_send_side, packet)| (*has_send_side, packet)),
-                    )
+                    fold.finish()
+                });
+                update.next(|fields| reconcile::<T, P, Early, AfterPaths<I>>(fields, written, disposition));
+            }
+        }
+
+        #[nitori_driver::export_needs(export)]
+        impl<T, P, Early> Reaction<NodeEnding<kind::SendSide<T, P>>>
+            for ReconcileKeysOnSendSideEnd<T, P, Early>
+        where
+            T: Choices<Clock: 'static>,
+            P: LogicalPathKeys + ProtocolList + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+            VersionOf<P>: VersionProtection<T::Crypto>,
+            Early: ClosingEarlyKeys + 'static,
+            EventsOf<T, P>: 'static,
+        {
+            type Needs = SequentialNeeds<List![
+                List![
+                    Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+                    At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
+                    Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+                    Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
+                ],
+                EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
+                    List![
+                        Ref<PathEntryKey<P>>,
+                        Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
+                    ],
+                    EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, PendingProbePings, Ref<ClosePacket>>>,
+                ]>>,
+                $($update)+,
+            ]>;
+
+            fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
+                let ((written, ending_path, open_alive, before_draining_alive), steps) =
+                    steps.next(|list_pat![record, path, open, sending]| {
+                        (
+                            record.is_written(),
+                            path,
+                            !open.is_empty(),
+                            !sending.is_empty(),
+                        )
+                    });
+                let (disposition, update) = steps.next(|mut entries| {
+                    let mut fold =
+                        ClosingDispositionFold::new(written, open_alive, before_draining_alive);
+                    entries.for_each_mut(|_, steps| {
+                        let ((same_path, has_send_side), next) =
+                            steps.next(|list_pat![entry, sides]| (entry.0 == ending_path, !sides.is_empty()));
+                        let has_send_side = !same_path && has_send_side;
+                        next.next(|mut logicals| {
+                            logicals.for_each_mut(|_, mut links| {
+                                links.for_each_mut(|_, packet| {
+                                    fold.push(has_send_side, &packet);
+                                });
+                            });
+                        });
+                    });
+                    fold.finish()
                 });
                 update.next(|fields| reconcile::<T, P, Early, AfterPaths<I>>(fields, written, disposition));
             }
@@ -261,32 +314,45 @@ closing_key_needs! {
     ]>
 }
 
-fn closing_disposition<'a>(
+struct ClosingDispositionFold {
     written: bool,
     open_alive: bool,
     before_draining_alive: bool,
-    paths: impl Iterator<Item = (bool, &'a ClosePacket)>,
-) -> ClosingKeys {
-    if !written {
-        return ClosingKeys::Kept;
-    }
-    let mut draining = true;
-    let mut sealed = true;
-    for (has_send_side, packet) in paths {
-        if open_alive {
-            return ClosingKeys::Kept;
+    any: bool,
+    all_draining: bool,
+    all_sealed: bool,
+}
+
+impl ClosingDispositionFold {
+    fn new(written: bool, open_alive: bool, before_draining_alive: bool) -> Self {
+        Self {
+            written,
+            open_alive,
+            before_draining_alive,
+            any: false,
+            all_draining: true,
+            all_sealed: true,
         }
-        if before_draining_alive && has_send_side {
-            draining = false;
-            sealed &= packet.is_sealed();
+    }
+
+    fn push(&mut self, has_send_side: bool, packet: &ClosePacket) {
+        self.any = true;
+        if self.before_draining_alive && has_send_side {
+            self.all_draining = false;
+            self.all_sealed &= packet.is_sealed();
         }
     }
-    if draining {
-        ClosingKeys::Discarded
-    } else if sealed {
-        ClosingKeys::ReceiveOnly
-    } else {
-        ClosingKeys::Kept
+
+    fn finish(self) -> ClosingKeys {
+        if !self.written || (self.open_alive && self.any) {
+            ClosingKeys::Kept
+        } else if self.all_draining {
+            ClosingKeys::Discarded
+        } else if self.all_sealed {
+            ClosingKeys::ReceiveOnly
+        } else {
+            ClosingKeys::Kept
+        }
     }
 }
 

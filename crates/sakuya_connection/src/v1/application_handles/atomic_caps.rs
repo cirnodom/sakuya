@@ -9,8 +9,8 @@ mod probe;
 
 pub use paths::{
     AbandonPath, AbandonPathCap, AbandonPathCapNeeds, AbandonPathError, AbandonPathPosition,
-    AddLinkPath, AddLinkPathCap, AddLinkPathCapNeeds, AddLinkPathError, AddLinkPathPosition,
-    PingPath, PingPathCap, WakeNormal, WakeNormalCap,
+    AddCandidateLinkError, AddLinkPath, AddLinkPathCap, AddLinkPathCapNeeds, AddLinkPathError,
+    AddLinkPathPosition, PingPath, PingPathCap, WakeNormal, WakeNormalCap,
 };
 pub use probe::{
     CandidateLinkOptions, ProbeLinkPath, ProbeLinkPathCap, ProbeLinkPathCapNeeds,

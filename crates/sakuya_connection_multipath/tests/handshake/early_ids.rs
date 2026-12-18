@@ -157,13 +157,18 @@ fn check_limit(pair: &mut Connected, expected: PathId) {
         .operate(
             &sakuya_connection::kind::Open::<ClientChoices, Parts>::at(),
             |view| {
-                let PathTable::Negotiated {
-                    prepare_through, ..
-                } = ViewField::<PathTableOf<ClientChoices>>::field(&view)
-                else {
-                    panic!("multipath was negotiated")
-                };
-                assert_eq!(*prepare_through, expected);
+                let paths = ViewField::<PathTableOf<ClientChoices>>::field(&view)
+                    .paths()
+                    .expect("multipath was negotiated");
+                assert_ne!(
+                    paths.target(expected),
+                    sakuya_connection_multipath::paths::PathIdStatus::Unused
+                );
+                let next = PathId::new(u32::from(expected) + 1);
+                assert_eq!(
+                    paths.target(next),
+                    sakuya_connection_multipath::paths::PathIdStatus::Unused
+                );
             },
         )
         .unwrap()

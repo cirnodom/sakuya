@@ -111,12 +111,12 @@ fn ending_the_connection_obsoletes_queued_rebuilds_additions_and_releases() {
 }
 
 #[test]
-#[should_panic(expected = "cannot add a link path after the connection ended")]
-fn adding_a_link_path_after_ending_the_connection_panics() {
+fn adding_a_link_path_after_ending_the_connection_is_ignored() {
     let mut d = driver();
     ask(&mut d, [add_path(1)]);
     let a = link_id();
-    let (initial, _) = start(&a, 1);
+    let (initial, guard) = start(&a, 1);
+    log();
     ask(
         &mut d,
         [
@@ -124,6 +124,12 @@ fn adding_a_link_path_after_ending_the_connection_panics() {
             add_link_path(1, &a, initial),
         ],
     );
+    assert_eq!(
+        Rc::strong_count(&guard),
+        1,
+        "the undelivered start is dropped"
+    );
+    assert_eq!(log(), ["end LogicalPath above", "end Connection ()"]);
 }
 
 #[test]

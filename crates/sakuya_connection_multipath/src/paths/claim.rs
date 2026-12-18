@@ -138,22 +138,33 @@ impl<F: PathLimitPolicy> PathTable<F> {
         admissions: &PathAdmissions,
         wake: impl FnOnce(),
     ) -> Result<PathId, OpenPathError> {
-        match self {
-            Self::SinglePath => Err(OpenPathError::NotNegotiated),
-            Self::Negotiating { .. } => Err(OpenPathError::Blocked {
+        if self.is_single_path() {
+            Err(OpenPathError::NotNegotiated)
+        } else if let Some((paths, prepare_through)) = self.negotiated_state_mut() {
+            paths.claim_next(confirmation, *prepare_through, admissions, wake)
+        } else {
+            Err(OpenPathError::Blocked {
                 reason: OpenPathBlocked::HandshakeUnconfirmed,
-            }),
-            Self::Negotiated {
-                paths,
-                prepare_through,
-            } => paths.claim_next(confirmation, *prepare_through, admissions, wake),
+            })
         }
+    }
+
+    /// Returns the smallest prepared path ID that `claim_next` would consider
+    /// next, without modifying the path table.
+    pub(crate) fn peek_next_claimable(&self) -> Option<PathId> {
+        self.paths()?.peek_next_claimable()
+    }
+
+    /// Returns whether `claim` can claim `path` without mutating the table.
+    pub(crate) fn can_claim(&self, path: PathId, admissions: &PathAdmissions) -> bool {
+        self.paths()
+            .is_some_and(|paths| paths.can_claim(path, admissions))
     }
 
     /// Refresh the ability to provide a local ID when the path starts
     /// and when its IDs change. Return whether an open should look again.
     pub(crate) fn update_local_ids(&mut self, path: PathId, exhausted: bool) -> bool {
-        let Self::Negotiated { paths, .. } = self else {
+        let Some(paths) = self.paths_mut() else {
             return false;
         };
         if paths.state(path) != Some(State::Prepared) {
@@ -186,11 +197,27 @@ impl<F: PathLimitPolicy> PathTable<F> {
         path: PathId,
         admissions: &PathAdmissions,
     ) -> Result<(), ClaimPathError> {
-        match self {
-            Self::SinglePath => Err(ClaimPathError::NotNegotiated),
-            Self::Negotiating { .. } => Err(ClaimPathError::NotPrepared),
-            Self::Negotiated { paths, .. } => paths.claim(path, admissions),
+        if self.is_single_path() {
+            Err(ClaimPathError::NotNegotiated)
+        } else if let Some(paths) = self.paths_mut() {
+            paths.claim(path, admissions)
+        } else {
+            Err(ClaimPathError::NotPrepared)
         }
+    }
+}
+
+impl<F> Paths<F> {
+    pub(crate) fn peek_next_claimable(&self) -> Option<PathId> {
+        self.nodes.iter().find_map(|(&path, &state)| {
+            (state == State::Prepared && !self.no_local_ids.contains(&path)).then_some(path)
+        })
+    }
+
+    pub(crate) fn can_claim(&self, path: PathId, admissions: &PathAdmissions) -> bool {
+        self.target(path) == PathIdStatus::Live(State::Prepared)
+            && !admissions.pending.contains(&path)
+            && !self.no_local_ids.contains(&path)
     }
 }
 

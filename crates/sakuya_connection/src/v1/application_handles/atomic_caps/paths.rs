@@ -29,8 +29,8 @@ use crate::{
     v1::{
         Choices, CloseCauseOf, advancing::cancel_driver::HandshakeCancellation,
         close::CloseReasonRecord, close_request::DatagramAcceptance,
-        connection_ids::PathDestinationConnectionIdsOf, send::PendingProbePings,
-        spaces::driver::PacketNumbers,
+        connection_ids::PathDestinationConnectionIdsOf, migration::rules::ConnectionMigrationOf,
+        send::PendingProbePings, spaces::driver::PacketNumbers,
     },
 };
 
@@ -311,7 +311,7 @@ mod add_error {
         /// The target logical path (or its path entry) does not exist.
         #[snafu(display("the logical path does not exist"))]
         PathMissing,
-        /// The logical path's send side has already ended.
+        /// The logical path's send side has ended or been marked abandoned.
         #[snafu(display("the logical path's send side has ended"))]
         SendSideEnded,
         /// A link path for `(path, link)` already exists.
@@ -323,6 +323,29 @@ mod add_error {
     }
 }
 
+mod add_candidate_error {
+    use snafu::Snafu;
+
+    /// Errors returned by [`AddLinkPath::add_candidate`](super::AddLinkPath::add_candidate)
+    /// when pre-checks fail.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
+    pub enum AddCandidateLinkError {
+        /// The connection is no longer open (ended or closing).
+        #[snafu(display("the connection is no longer open"))]
+        NotOpen,
+        /// The target logical path (or its path entry) does not exist.
+        #[snafu(display("the logical path does not exist"))]
+        PathMissing,
+        /// The logical path's send side has ended or been marked abandoned.
+        #[snafu(display("the logical path's send side has ended"))]
+        SendSideEnded,
+        /// A link path for `(path, link)` already exists.
+        #[snafu(display("a link path for this path and link already exists"))]
+        LinkPathOccupied,
+    }
+}
+
+pub use add_candidate_error::AddCandidateLinkError;
 pub use add_error::AddLinkPathError;
 
 /// Position bounds required by [`AddLinkPath::add`].
@@ -379,6 +402,7 @@ pub type AddLinkPathCapNeeds<T, P> = SequentialNeeds<
             List![
                 Ref<PathDestinationConnectionIdsOf<T>>,
                 Ref<ActiveLinkPath<LinkIdOf<T>>>,
+                Ref<ConnectionMigrationOf<T>>,
             ],
         >,
         Under<DatagramAcceptance, Ref<PendingProbePings>>,
@@ -502,14 +526,14 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`AddLinkPathError`] without panicking if any precondition fails.
+    /// Returns [`AddCandidateLinkError`] without panicking if any precondition fails.
     pub fn add_candidate(
         self,
         _admission_proof: <P::Admission as ExternalAuthority>::Authority,
         path: PathKey<P>,
         link: T::Link,
         options: CandidateLinkOptions,
-    ) -> Result<(), AddLinkPathError>
+    ) -> Result<(), AddCandidateLinkError>
     where
         P::Admission: ExternalAuthority,
     {
@@ -528,6 +552,15 @@ where
             false,
             None,
         )
+        .map_err(|err| match err {
+            AddLinkPathError::NotOpen | AddLinkPathError::Closing => AddCandidateLinkError::NotOpen,
+            AddLinkPathError::PathMissing => AddCandidateLinkError::PathMissing,
+            AddLinkPathError::SendSideEnded => AddCandidateLinkError::SendSideEnded,
+            AddLinkPathError::LinkPathOccupied => AddCandidateLinkError::LinkPathOccupied,
+            AddLinkPathError::ActiveLinkPathExists => {
+                unreachable!("add_candidate does not require an absent active link")
+            }
+        })
     }
 
     fn finish(
@@ -551,8 +584,10 @@ where
             return Err(AddLinkPathError::PathMissing);
         }
         let (has_active, steps) = steps.next(|sides| match sides.get(&path) {
-            None => Err(AddLinkPathError::SendSideEnded),
-            Some(list_pat![_, active]) => Ok(active.link().is_some()),
+            Some(list_pat![_, active, migration]) if !migration.is_abandoned() => {
+                Ok(active.link().is_some())
+            }
+            _ => Err(AddLinkPathError::SendSideEnded),
         });
         let has_active = has_active?;
         let link_path_key = list![path.clone(), link_id.clone()];
@@ -612,7 +647,7 @@ where
             (),
             (),
             (),
-            list![(), ()],
+            list![(), (), ()],
             (),
             list![SAKUYA_AUTH, SAKUYA_AUTH]
         ]

@@ -154,7 +154,7 @@ fn gather<F: PathLimitPolicy, J: Alternative<Intents, Idx>, Idx>(
     abandons: impl FnOnce(&mut dyn FnMut(&LocalAbandonRecord)),
     out: &mut DriverContent<J>,
 ) {
-    let PathTable::Negotiated { paths, .. } = table else {
+    let Some(paths) = table.paths() else {
         return;
     };
     abandons(&mut |abandon| {
@@ -205,7 +205,7 @@ where
         };
         gather::<_, _, <P as PartPosition<Part>>::Index>(table, |f| abandons.for_each(f), out);
         // Before the negotiation, no path but the initial one exists.
-        if let PathTable::Negotiated { paths: table, .. } = table {
+        if let Some(table) = table.paths() {
             // The handshake has concluded once it is confirmed: the peer
             // then knows the negotiation too (RFC 10069 §2.3).
             if paths.confirmation == HandshakeConfirmation::Confirmed {
@@ -283,10 +283,7 @@ where
     ) -> Supplied<W, ClassOfSource, Position> {
         // Only a negotiated table gathers the intents of paths.
         let list_pat![table, _, _, _] = &*loan.slot;
-        let negotiated = match table.as_deref() {
-            Some(PathTable::Negotiated { paths, .. }) => Some(paths),
-            _ => None,
-        };
+        let negotiated = table.as_deref().and_then(PathTable::paths);
         let intent = match item {
             Sum4::V0(intent) => intent,
             Sum4::V1(ack) => {
@@ -324,9 +321,10 @@ where
             Sum4::Next(never) => match never {},
         };
         let list_pat![table, permissions, list_pat![sent, written], abandons] = &mut *loan.slot;
-        let (Some(PathTable::Negotiated { paths, .. }), Some(permissions)) =
-            (table.as_deref_mut(), permissions.as_deref_mut())
-        else {
+        let (Some(paths), Some(permissions)) = (
+            table.as_deref_mut().and_then(PathTable::paths_mut),
+            permissions.as_deref_mut(),
+        ) else {
             return packet.unchanged();
         };
         let sending = loan.sending;
@@ -370,10 +368,7 @@ mod tests {
     fn regathering_observes_the_current_limit_once_and_only_for_active_one_rtt() {
         let initial = Some(InitialMaxPathId::new(PathId::ZERO));
         let budget = PathBudget::new(NonZeroU64::new(3).unwrap(), initial).unwrap();
-        let mut table = PathTable::<_>::Negotiating {
-            budget: Some(budget),
-            policy: OnePathAtATime,
-        };
+        let mut table = PathTable::<_>::new_negotiating(Some(budget), OnePathAtATime);
         let mut out = DriverContent::<Sum1<Intents>>::new();
         let read = |table: &PathTable<OnePathAtATime>, out: &mut DriverContent<Sum1<Intents>>| {
             out.clear();
@@ -385,9 +380,7 @@ mod tests {
         table.negotiate(initial, initial, id, id).unwrap();
         read(&table, &mut out);
         assert!(out.intents.is_empty());
-        let PathTable::Negotiated { paths, .. } = &mut table else {
-            panic!()
-        };
+        let paths = table.paths_mut().unwrap();
         assert!(paths.local_open_blocked());
         let first = paths.pending_max_path_id().unwrap();
         read(&table, &mut out);
@@ -402,15 +395,11 @@ mod tests {
         assert!(<Part as FrameSourcePart<OneRttProbePacket>>::item(intent).is_none());
         assert!(<Part as FrameSourcePart<SettlingProbePacket>>::item(intent).is_none());
 
-        let PathTable::Negotiated { paths, .. } = &mut table else {
-            panic!()
-        };
+        let paths = table.paths_mut().unwrap();
         paths.sent_max_path_id(&first);
         read(&table, &mut out);
         assert!(out.intents.is_empty());
-        let PathTable::Negotiated { paths, .. } = &mut table else {
-            panic!()
-        };
+        let paths = table.paths_mut().unwrap();
         paths.lost_max_path_id(first.maximum_path_id().get());
         assert!(paths.local_open_blocked());
         let next = paths.pending_max_path_id().unwrap();

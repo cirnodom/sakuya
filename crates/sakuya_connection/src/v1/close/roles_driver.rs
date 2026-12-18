@@ -160,8 +160,6 @@ pub fn apply_link_close<I: Copy>(
             return ClosingLinkAction::End;
         };
         expiry.enter_close(at).is_some()
-    } else if let Some(at) = end {
-        expiry.enter_close(at).is_some()
     } else {
         false
     };

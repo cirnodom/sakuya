@@ -112,6 +112,9 @@ mod probe_error {
         /// The logical path's send side has ended or been marked abandoned.
         #[snafu(display("the logical path's send side has ended"))]
         SendSideEnded,
+        /// The logical path has not opened an active link path yet.
+        #[snafu(display("the logical path has not opened yet"))]
+        PathNotOpened,
         /// A link path for `(path, link)` already exists.
         #[snafu(display("a link path for this path and link already exists"))]
         LinkPathOccupied,
@@ -260,7 +263,8 @@ where
     /// Returns [`ProbeLinkPathError`] if `Open` has ended, the connection is
     /// closing, the handshake is unconfirmed, the peer sent
     /// `disable_active_migration`, `path` is missing, its send side has ended
-    /// or been abandoned, or `(path, link.id())` already has a link path.
+    /// or been abandoned, the logical path has not opened an active link path
+    /// yet, or `(path, link.id())` already has a link path.
     pub fn probe_and_switch(self, path: PathKey<P>, link: T::Link) -> Result<(), ProbeLinkPathError>
     where
         T::Side: ClientSideTypes,
@@ -303,11 +307,13 @@ where
             link,
             CandidateLinkOptions {
                 activate_on_validation: true,
+                // RFC 9000 §9.5: client active migration switches to a new destination CID.
                 peer_switched_local_id: true,
                 amplification_prepayment: 0,
                 validation: None,
                 peer_address_may_change: false,
             },
+            true,
         )
     }
 
@@ -389,7 +395,7 @@ where
             return Err(ProbeLinkPathError::Closing);
         }
         let steps = steps.skip().skip();
-        queue_candidate::<T, P, I, _>(steps, path, link, options)
+        queue_candidate::<T, P, I, _>(steps, path, link, options, false)
     }
 }
 
@@ -411,6 +417,7 @@ fn queue_candidate<T, P, I, S>(
     path: PathKey<P>,
     link: T::Link,
     options: CandidateLinkOptions,
+    require_opened: bool,
 ) -> Result<(), ProbeLinkPathError>
 where
     T: Choices,
@@ -427,13 +434,19 @@ where
     if !has_path {
         return Err(ProbeLinkPathError::PathMissing);
     }
-    let (send_side_live, steps) = steps.next(|sides| match sides.get(&path) {
-        None => false,
-        Some(list_pat![_, migration]) => !migration.is_abandoned(),
+    let (side_state, steps) = steps.next(|sides| match sides.get(&path) {
+        None => Err(ProbeLinkPathError::SendSideEnded),
+        Some(list_pat![_, migration]) => {
+            if migration.is_abandoned() {
+                Err(ProbeLinkPathError::SendSideEnded)
+            } else if require_opened && migration.is_opening() {
+                Err(ProbeLinkPathError::PathNotOpened)
+            } else {
+                Ok(())
+            }
+        }
     });
-    if !send_side_live {
-        return Err(ProbeLinkPathError::SendSideEnded);
-    }
+    side_state?;
     let link_path_key = list![path.clone(), link_id.clone()];
     let (occupied, steps) = steps.next(|links| links.get(&link_path_key).is_some());
     if occupied {

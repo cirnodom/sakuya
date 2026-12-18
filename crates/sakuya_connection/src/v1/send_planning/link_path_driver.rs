@@ -1,5 +1,9 @@
 //! Create and end a planner with its link path in the driver.
 
+mod send_side_end;
+#[nitori_driver::reexport_declarations(Reaction)]
+pub use send_side_end::UpdatePlannersOnSendSideEnd;
+
 use crate::kind::PathEntryKey;
 use core::{
     marker::PhantomData,
@@ -583,7 +587,7 @@ type EntryPlannerNeeds<T, P> = EachChild<
     EachChild<PacketNumbers, PendingProbePings, LinkPlannerUpdateNeeds<T, P>>,
 >;
 
-fn close_wait_mode<T, P>(
+pub(super) fn close_wait_mode<T, P>(
     record: &CloseReasonRecord<CloseCauseOf<T, P>>,
     acceptance: DatagramAcceptance,
 ) -> Option<CloseMode>
@@ -600,7 +604,7 @@ where
     }
 }
 
-fn update_entry_planners<T, P, I: Pos>(
+pub(super) fn update_entry_planners<T, P, I: Pos>(
     mut children: View<'_, EntryPlannerNeeds<T, P>, I>,
     role: LinkPathRoleKind,
 ) where

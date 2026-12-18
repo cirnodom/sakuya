@@ -10,6 +10,7 @@ use nitori_driver::{
     nitori_hetero::{List, list, list_pat},
 };
 use sakuya_connection::{
+    clock::LinkIdOf,
     connection_driver::{FindPartRetained, PartKeeps},
     error::ConnectionErrorsOf,
     kind::LogicalPathAdmissions,
@@ -18,15 +19,20 @@ use sakuya_connection::{
     v1::{
         Choices, CloseCauseOf,
         application_handles::atomic_caps::{
-            AddLinkPathCap, AddLinkPathError, AddLinkPathPosition, CandidateLinkOptions,
+            AddCandidateLinkError, AddLinkPathCap, AddLinkPathPosition, CandidateLinkOptions,
             WakeNormalCap,
         },
         close::CloseReasonRecord,
         close_request::DatagramAcceptance,
         common_choices::ClientSideTypes,
         confirmation::HandshakeConfirmation,
+        connection_ids::PathDestinationConnectionIdsOf,
+        driver_declarations::{HandshakeCancellation, PacketNumbers},
+        migration::rules::ConnectionMigrationOf,
+        send::PendingProbePings,
     },
 };
+use sakuya_link::Link as _;
 use sakuya_stream_v1::connection::ConnectionClosedError;
 use sakuya_wire_multipath::path_id::PathId;
 use snafu::ResultExt as _;
@@ -42,7 +48,7 @@ use crate::{
 };
 
 mod claim_cap_error {
-    use sakuya_connection::v1::application_handles::atomic_caps::AddLinkPathError;
+    use sakuya_connection::v1::application_handles::atomic_caps::AddCandidateLinkError;
     use sakuya_stream_v1::connection::ConnectionClosedError;
     use snafu::Snafu;
 
@@ -68,7 +74,7 @@ mod claim_cap_error {
         #[snafu(display("failed to queue the candidate link path"))]
         AddLink {
             /// Why queuing the link path failed.
-            source: AddLinkPathError,
+            source: AddCandidateLinkError,
         },
     }
 
@@ -92,7 +98,7 @@ mod claim_cap_error {
         #[snafu(display("failed to queue the candidate link path"))]
         AddLink {
             /// Why queuing the link path failed.
-            source: AddLinkPathError,
+            source: AddCandidateLinkError,
         },
     }
 }
@@ -105,22 +111,58 @@ use claim_cap_error::{claim_and_add_error, claim_next_and_add_error};
 pub trait ClaimPathPosition<T, P>:
     Pos<
     Inner: Pos<
-        Tail: Pos<Tail: Pos<Tail: Pos<Tail: Pos<Head: Pos<Inner: AddLinkPathPosition<T, P>>>>>>,
+        Tail: Pos<
+            Tail: Pos<
+                Tail: Pos<
+                    Head: Pos<Shape = nitori_driver::need::Keyed<PathId>>,
+                    Tail: Pos<
+                        Head: Pos<Shape = nitori_driver::need::Keyed<PathId>>,
+                        Tail: Pos<
+                            Head: Pos<
+                                Shape = nitori_driver::need::Keyed<List![PathId, LinkIdOf<T>]>,
+                            >,
+                            Tail: Pos<
+                                Tail: Pos<Tail: Pos<Head: Pos<Inner: AddLinkPathPosition<T, P>>>>,
+                            >,
+                        >,
+                    >,
+                >,
+            >,
+        >,
     >,
 >
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys<Key = PathId> + 'static,
 {
 }
 
 impl<I, T, P> ClaimPathPosition<T, P> for I
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys<Key = PathId> + 'static,
     I: Pos<
         Inner: Pos<
-            Tail: Pos<Tail: Pos<Tail: Pos<Tail: Pos<Head: Pos<Inner: AddLinkPathPosition<T, P>>>>>>,
+            Tail: Pos<
+                Tail: Pos<
+                    Tail: Pos<
+                        Head: Pos<Shape = nitori_driver::need::Keyed<PathId>>,
+                        Tail: Pos<
+                            Head: Pos<Shape = nitori_driver::need::Keyed<PathId>>,
+                            Tail: Pos<
+                                Head: Pos<
+                                    Shape = nitori_driver::need::Keyed<List![PathId, LinkIdOf<T>]>,
+                                >,
+                                Tail: Pos<
+                                    Tail: Pos<
+                                        Tail: Pos<Head: Pos<Inner: AddLinkPathPosition<T, P>>>,
+                                    >,
+                                >,
+                            >,
+                        >,
+                    >,
+                >,
+            >,
         >,
     >,
 {
@@ -132,6 +174,23 @@ pub type ClaimPathCapNeeds<T, P> = SequentialNeeds<
     List![
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
         Cap<HandshakeConfirmation>,
+        Under<
+            DatagramAcceptance,
+            List![
+                Ref<HandshakeCancellation>,
+                Ref<PathTableOf<T>>,
+                Ref<LogicalPathAdmissions<P>>,
+            ],
+        >,
+        Under<DatagramAcceptance, Ref<PacketNumbers>>,
+        Under<
+            DatagramAcceptance,
+            List![
+                Ref<PathDestinationConnectionIdsOf<T>>,
+                Ref<ConnectionMigrationOf<T>>,
+            ],
+        >,
+        Under<DatagramAcceptance, Ref<PendingProbePings>>,
         Under<DatagramAcceptance, List![Mut<PathTableOf<T>>, Ref<LogicalPathAdmissions<P>>]>,
         List![Mut<PathHandleStates>, Cap<WakeNormalCap<T, P>>],
         Cap<AddLinkPathCap<T, P>>,
@@ -227,6 +286,50 @@ where
     /// }
     /// ```
     ///
+    /// Server endpoints cannot call `claim_next_and_add`:
+    ///
+    /// ```compile_fail,E0277
+    /// use sakuya_connection::{
+    ///     error::ConnectionErrorsOf,
+    ///     share::LogicalPathKeys,
+    ///     start::PartStarts,
+    ///     v1::{
+    ///         self, Choices, Server,
+    ///         application_handles::atomic_caps::CandidateLinkOptions,
+    ///         state_choices::StateSide,
+    ///     },
+    /// };
+    /// use sakuya_connection_multipath::{
+    ///     self as multipath, MultipathChoices,
+    ///     paths::{ClaimPath, ClaimPathPosition, PathAdmissions},
+    /// };
+    /// use sakuya_wire::parts::List;
+    /// use sakuya_wire_multipath::path_id::PathId;
+    ///
+    /// type Parts = List![v1::Part, multipath::Part];
+    ///
+    /// fn server_cannot_claim_next<T, E, Ti, I>(
+    ///     guard: ClaimPath<'_, T, Parts, I>,
+    ///     link: T::Link,
+    /// ) where
+    ///     T: Choices<Side = Server<E, Ti>, Host: MultipathChoices>,
+    ///     Server<E, Ti>: sakuya_connection::v1::Side<Tls = E>
+    ///         + sakuya_connection::v1::common_choices::CommonSide
+    ///         + StateSide,
+    ///     Parts: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
+    ///         + PartStarts<T, Parts>
+    ///         + ConnectionErrorsOf
+    ///         + 'static,
+    ///     I: ClaimPathPosition<T, Parts>,
+    /// {
+    ///     let _ = guard.claim_next_and_add::<multipath::Part>(
+    ///         todo!(),
+    ///         link,
+    ///         CandidateLinkOptions::auto_activate(),
+    ///     );
+    /// }
+    /// ```
+    ///
     /// # Errors
     ///
     /// Returns [`ClaimNextAndAddError`] if the connection is closed/closing,
@@ -247,11 +350,54 @@ where
             return Err(ConnectionClosedError::new(reason).into());
         }
         let (confirmation, next) = next.next(|confirmation| confirmation);
+        let link_id = link.id().clone();
+        let (check_path, next) = next.next(|open_nodes| {
+            let Some((_, list_pat![_, table, admissions])) = open_nodes.iter().next() else {
+                return Err(AddCandidateLinkError::NotOpen);
+            };
+            let check = (confirmation == HandshakeConfirmation::Confirmed)
+                .then(|| table.peek_next_claimable())
+                .flatten()
+                .filter(|path| {
+                    !admissions.paths.pending.contains(path)
+                        && !table
+                            .paths()
+                            .is_some_and(|paths| paths.lacks_first_peer_id(*path))
+                });
+            Ok(check)
+        });
+        let check_path = check_path.context(claim_next_and_add_error::AddLinkSnafu)?;
+        let (has_logical, next) =
+            next.next(|logicals| check_path.is_none_or(|path| logicals.get(&path).is_some()));
+        if !has_logical {
+            return Err(ClaimNextAndAddError::AddLink {
+                source: AddCandidateLinkError::PathMissing,
+            });
+        }
+        let (side_live, next) = next.next(|sides| {
+            check_path.is_none_or(|path| match sides.get(&path) {
+                Some(list_pat![_, migration]) => !migration.is_abandoned(),
+                None => false,
+            })
+        });
+        if !side_live {
+            return Err(ClaimNextAndAddError::AddLink {
+                source: AddCandidateLinkError::SendSideEnded,
+            });
+        }
+        let (occupied, next) = next.next(|links| {
+            check_path.is_some_and(|path| links.get(&list![path, link_id.clone()]).is_some())
+        });
+        if occupied {
+            return Err(ClaimNextAndAddError::AddLink {
+                source: AddCandidateLinkError::LinkPathOccupied,
+            });
+        }
         let mut hinted = false;
         let (claimed, next) = next.next(|mut tables| {
             let Some((_, list_pat![table, admissions])) = tables.iter_mut().next() else {
                 return Err(ClaimNextAndAddError::AddLink {
-                    source: AddLinkPathError::NotOpen,
+                    source: AddCandidateLinkError::NotOpen,
                 });
             };
             table
@@ -348,10 +494,43 @@ where
             return Err(ConnectionClosedError::new(reason).into());
         }
         let next = next.skip();
+        let link_id = link.id().clone();
+        let (can_claim, next) = next.next(|open_nodes| {
+            let Some((_, list_pat![_, table, admissions])) = open_nodes.iter().next() else {
+                return Err(AddCandidateLinkError::NotOpen);
+            };
+            Ok(table.can_claim(path, &admissions.paths))
+        });
+        let can_claim = can_claim.context(claim_and_add_error::AddLinkSnafu)?;
+        let (has_logical, next) = next.next(|logicals| !can_claim || logicals.get(&path).is_some());
+        if !has_logical {
+            return Err(ClaimAndAddError::AddLink {
+                source: AddCandidateLinkError::PathMissing,
+            });
+        }
+        let (side_live, next) = next.next(|sides| {
+            !can_claim
+                || match sides.get(&path) {
+                    Some(list_pat![_, migration]) => !migration.is_abandoned(),
+                    None => false,
+                }
+        });
+        if !side_live {
+            return Err(ClaimAndAddError::AddLink {
+                source: AddCandidateLinkError::SendSideEnded,
+            });
+        }
+        let (occupied, next) =
+            next.next(|links| can_claim && links.get(&list![path, link_id.clone()]).is_some());
+        if occupied {
+            return Err(ClaimAndAddError::AddLink {
+                source: AddCandidateLinkError::LinkPathOccupied,
+            });
+        }
         let (claimed, next) = next.next(|mut tables| {
             let Some((_, list_pat![table, admissions])) = tables.iter_mut().next() else {
                 return Err(ClaimAndAddError::AddLink {
-                    source: AddLinkPathError::NotOpen,
+                    source: AddCandidateLinkError::NotOpen,
                 });
             };
             table
@@ -393,6 +572,10 @@ where
     fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
         list![
             (),
+            (),
+            list![(), (), ()],
+            (),
+            list![(), ()],
             (),
             list![MULTIPATH_AUTH, ()],
             list![MULTIPATH_AUTH, ()],

@@ -41,7 +41,7 @@ use sakuya_connection_multipath::{
         MultipathConnectionIdFactory, State,
         budget::{OnePathAtATime, PathBudget},
     },
-    preparation::{PathTable, PathTableOf},
+    preparation::PathTableOf,
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{List, list};
@@ -204,20 +204,22 @@ macro_rules! assert_paths {
         let actual = $driver
             .operate(
                 &sakuya_connection::kind::Open::<$choices, Parts>::at(),
-                |view| match ViewField::<PathTableOf<$choices>>::into_field(view) {
-                    PathTable::Negotiated {
-                        paths,
-                        prepare_through,
-                    } => {
+                |view| {
+                    let table = ViewField::<PathTableOf<$choices>>::into_field(view);
+                    if let Some(paths) = table.paths() {
                         assert_eq!(paths.state(PathId::ZERO), Some(State::Open));
                         assert_eq!(
                             paths.state(ADDITIONAL_PATH),
                             has_additional_path.then_some(State::Prepared)
                         );
-                        Some(*prepare_through)
-                    }
-                    PathTable::SinglePath => None,
-                    PathTable::Negotiating { .. } => {
+                        Some(if has_additional_path {
+                            ADDITIONAL_PATH
+                        } else {
+                            PathId::ZERO
+                        })
+                    } else if table.is_single_path() {
+                        None
+                    } else {
                         panic!("{:?} did not finish negotiation", $role)
                     }
                 },
@@ -556,9 +558,7 @@ fn request_next_path(pair: Connected, proposed_local: Option<PathId>) {
                 let table = ViewField::<PathTableOf<ClientChoices>>::into_field(view);
                 assert!(table.request_path_id(confirmed));
                 assert!(!table.request_path_id(confirmed));
-                let PathTable::Negotiated { paths, .. } = table else {
-                    panic!()
-                };
+                let paths = table.paths().expect("negotiated path table");
                 assert_eq!(
                     paths
                         .pending_max_path_id()
@@ -602,11 +602,8 @@ fn request_next_path(pair: Connected, proposed_local: Option<PathId>) {
                 .operate(
                     &sakuya_connection::kind::Open::<ClientChoices, Parts>::at(),
                     |view| {
-                        let PathTable::Negotiated { paths, .. } =
-                            ViewField::<PathTableOf<ClientChoices>>::into_field(view)
-                        else {
-                            panic!()
-                        };
+                        let table = ViewField::<PathTableOf<ClientChoices>>::into_field(view);
+                        let paths = table.paths().expect("negotiated path table");
                         assert!(paths.pending_max_path_id().is_none());
                     },
                 )

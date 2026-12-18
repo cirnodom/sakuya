@@ -141,7 +141,7 @@ where
     {
         for key in phases.link_keys() {
             phases.with_member(&key, |path| {
-                let _ = path.migration.take_awaiting();
+                path.migration.clear_peer_awaiting();
             });
         }
     }
@@ -322,6 +322,10 @@ where
                 })
                 .unwrap_or((false, false, false))
         } else if let Some(former) = from.as_ref().filter(|former| &former.link == over) {
+            debug_assert!(
+                !effects.challenge || former.link.local == to.local,
+                "re-challenging former active link requires the same local end"
+            );
             phases
                 .with_member(over, |path| {
                     let changed = match former.settling_until {

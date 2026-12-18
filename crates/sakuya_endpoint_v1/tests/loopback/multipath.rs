@@ -16,7 +16,7 @@ use sakuya_connection_multipath::{
         State,
         budget::{OnePathAtATime, PathBudget},
     },
-    preparation::{PathTable, PathTableOf},
+    preparation::PathTableOf,
 };
 use sakuya_endpoint_v1::part::PassThroughPart;
 use sakuya_wire_multipath::path_id::PathId;
@@ -131,11 +131,9 @@ macro_rules! assert_registered {
             .operate(
                 &sakuya_connection::kind::Open::<$choices, Parts>::at(),
                 |view| {
-                    let PathTable::Negotiated { paths, .. } =
-                        ViewField::<PathTableOf<$choices>>::field(&view)
-                    else {
-                        panic!("both endpoints offered multipath");
-                    };
+                    let paths = ViewField::<PathTableOf<$choices>>::field(&view)
+                        .paths()
+                        .expect("both endpoints offered multipath");
                     assert_eq!(paths.state(PathId::ZERO), Some(State::Open));
                     assert_eq!(
                         [paths.state(extra), paths.state(probe::CARRIER)],

@@ -400,10 +400,10 @@ where
             |loan| {
                 if let ConnectionLoan::Live(steps) = loan {
                     let (negotiated, next) = steps.next(|tables| {
-                        matches!(
-                            tables.iter().next(),
-                            Some((_, crate::preparation::PathTable::Negotiated { .. }))
-                        )
+                        tables
+                            .iter()
+                            .next()
+                            .is_some_and(|(_, table)| table.is_negotiated())
                     });
                     if !negotiated {
                         return;

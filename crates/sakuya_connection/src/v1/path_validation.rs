@@ -520,28 +520,22 @@ impl<I: Copy + Ord + core::ops::Sub<Output = Duration>> PathValidation<I> {
         validation
     }
 
-    /// Take the staged challenge written during a fill loan, along with
-    /// whether its datagram was sealed as expanded (`None` when still filling).
-    pub(crate) fn take_staged_challenge(&mut self) -> Option<([u8; PATH_DATA_LEN], Option<bool>)> {
+    /// Take the staged challenge written during a fill loan, if its datagram
+    /// was sealed as expanded or unexpanded; an unsealed (`Filling`) entry is
+    /// discarded and returns `None`.
+    pub(crate) fn take_staged_challenge(&mut self) -> Option<([u8; PATH_DATA_LEN], bool)> {
         let challenge = self.challenges.pop_front()?;
-        let expanded = match challenge.datagram {
-            ChallengeDatagram::Sealed { expanded } => Some(expanded),
+        match challenge.datagram {
+            ChallengeDatagram::Sealed { expanded } => Some((challenge.data, expanded)),
             ChallengeDatagram::Filling | ChallengeDatagram::Sent { .. } => None,
-        };
-        Some((challenge.data, expanded))
+        }
     }
 
-    /// Commit a challenge written against a staged `PathValidation` into the
-    /// node's live `PathValidation`.
-    pub(crate) fn commit_staged_challenge(
-        &mut self,
-        data: [u8; PATH_DATA_LEN],
-        expanded: Option<bool>,
-    ) {
+    /// Commit a sealed challenge written against a staged `PathValidation` into
+    /// the node's live `PathValidation`.
+    pub(crate) fn commit_staged_challenge(&mut self, data: [u8; PATH_DATA_LEN], expanded: bool) {
         self.written(data);
-        if let Some(expanded) = expanded
-            && let Some(challenge) = self.challenges.back_mut()
-        {
+        if let Some(challenge) = self.challenges.back_mut() {
             challenge.datagram = ChallengeDatagram::Sealed { expanded };
         }
     }

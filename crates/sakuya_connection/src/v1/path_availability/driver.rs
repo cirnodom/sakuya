@@ -33,6 +33,7 @@ use crate::{
     start::{OpenStartOf, PartStarts},
     v1::{
         Choices, CloseCauseOf, DriverConnectionArgs, HostOf, Part,
+        advancing::cancel_driver::HandshakeCancellation,
         close::{
             CloseReasonRecord, LocalCloseCause,
             roles_driver::{CloseDisposition, CloseFromAnyNode},
@@ -52,7 +53,7 @@ use crate::{
             timeout_driver::RecoveryPeerLimits,
         },
         send::PendingProbePings,
-        sending::conditions_driver::supports_minimum,
+        sending::{LinkPathSendingLimits, conditions_driver::supports_minimum},
         spaces::driver::PacketNumbers,
         state_choices::{MigrationPolicyOf, StateHostChoices},
     },
@@ -426,6 +427,8 @@ pub(in crate::v1) struct WalkedLinkPath<'a, T: Choices, P: LogicalPathKeys> {
 /// not say are being removed.
 pub(in crate::v1) fn observe_remaining<T, P, I: Pos>(
     mut entries: View<'_, LinkPathsByEntry<T, P>, I>,
+    open_alive: bool,
+    before_draining_alive: bool,
     remaining: &mut RemainingPaths<T, P>,
     mut removed: impl FnMut(WalkedLinkPath<'_, T, P>) -> bool,
 ) where
@@ -457,8 +460,8 @@ pub(in crate::v1) fn observe_remaining<T, P, I: Pos>(
                         has_send_side,
                         measured.is_some(),
                         expiry.is_settling(),
-                        true,
-                        true,
+                        open_alive,
+                        before_draining_alive,
                     );
                     let walked = WalkedLinkPath {
                         path: &entry.0,
@@ -548,6 +551,10 @@ where
 {
     type Needs = SequentialNeeds<
         List![
+            List![
+                Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+                Under<DatagramAcceptance, Ref<LinkPathSendingLimits>>,
+            ],
             EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
                 Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
                 EachChild<PathEntryKey<P>, PacketNumbers, EachChild<PacketNumbers, PendingProbePings,
@@ -627,24 +634,33 @@ where
         };
         let mut lost: Option<LostPath<'_, PathKey<P>, LinkIdOf<T>>> = None;
         let mut remaining = RemainingPaths::<T, P>::new();
-        let ((), next) = self.steps.next(|entries| {
-            observe_remaining::<T, P, _>(entries, &mut remaining, |walked| {
-                let Some((key, error_code)) = paths.iter().find(|(key, _)| key == walked.path)
-                else {
-                    return false;
-                };
-                if lost.as_ref().is_none_or(|lost| lost.link.is_none())
-                    && walked.role == LinkPathRoleKind::Active
-                {
-                    lost = Some(LostPath {
-                        key,
-                        error_code: *error_code,
-                        link: Some(walked.link.clone()),
-                        rtt: walked.rtt,
-                    });
-                }
-                true
-            });
+        let ((open_alive, before_draining_alive), next) = self
+            .steps
+            .next(|list_pat![open, sending]| (!open.is_empty(), !sending.is_empty()));
+        let ((), next) = next.next(|entries| {
+            observe_remaining::<T, P, _>(
+                entries,
+                open_alive,
+                before_draining_alive,
+                &mut remaining,
+                |walked| {
+                    let Some((key, error_code)) = paths.iter().find(|(key, _)| key == walked.path)
+                    else {
+                        return false;
+                    };
+                    if lost.as_ref().is_none_or(|lost| lost.link.is_none())
+                        && walked.role == LinkPathRoleKind::Active
+                    {
+                        lost = Some(LostPath {
+                            key,
+                            error_code: *error_code,
+                            link: Some(walked.link.clone()),
+                            rtt: walked.rtt,
+                        });
+                    }
+                    true
+                },
+            );
         });
         let LostPath {
             key,

@@ -37,6 +37,10 @@ use super::{
 
 #[path = "claim_cap/fixture.rs"]
 mod fixture;
+#[path = "claim_cap/may_await.rs"]
+mod may_await;
+#[path = "claim_cap/prechecks.rs"]
+mod prechecks;
 pub use fixture::mock_ext;
 use fixture::{
     ExtClientChoices as ClientChoices, ExtParts, ExtServerChoices as ServerChoices,
@@ -114,8 +118,8 @@ fn claim_next_and_add_and_claim_and_add_validate_and_activate_new_path() {
 
     // Wait until both sides have prepared path 1 and exchanged its PATH_NEW_CONNECTION_IDs.
     let mut ready_to_claim = false;
-    for tick in 1..=200 {
-        advance_to(common::now() + ms(tick));
+    for _tick in 1..=200 {
+        advance_to(common::now() + ms(1));
         {
             let mut s = pair.server.borrow_mut();
             native_link::poll_and_deliver(
@@ -285,11 +289,29 @@ fn claim_next_and_add_and_claim_and_add_validate_and_activate_new_path() {
         });
     assert!(matches!(server_claimed, Ok(())));
 
+    let entry_addr =
+        KeyAddress::<sakuya_connection::kind::Connection<ClientChoices, ExtParts>, _>::child::<
+            LinkEntry<ClientChoices, ExtParts>,
+            _,
+        >(new_client_link.clone());
+    let (validation_before, credit_before) = pair
+        .client
+        .borrow_mut()
+        .operate(&entry_addr, |view| {
+            let validation = ViewField::<LinkFacts>::field(&view).validation;
+            let credit = ViewField::<AntiAmplification>::field(&view).credit(validation);
+            (validation, credit)
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(validation_before, AddressValidation::NotValidated);
+    assert_eq!(credit_before, Some(2400));
+
     // Drive bidirectional PATH_CHALLENGE / PATH_RESPONSE on the new link pair.
     let mut validated_fut = pin!(client_handle.path_validated(ADDITIONAL_PATH));
     let mut both_open = false;
-    for tick in 1..=100 {
-        advance_to(common::now() + ms(tick));
+    for _tick in 1..=100 {
+        advance_to(common::now() + ms(1));
         {
             assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
             let sent = common::take_sent();
@@ -402,4 +424,87 @@ fn claim_next_and_add_and_claim_and_add_validate_and_activate_new_path() {
         s_closed,
         Err(ClaimAndAddError::ConnectionClosed { .. })
     ));
+}
+
+#[test]
+fn unprivileged_probe_and_switch_rejects_prepared_path_without_claiming_it() {
+    use sakuya_connection::v1::application_handles::atomic_caps::{
+        ProbeLinkPathCap, ProbeLinkPathError,
+    };
+
+    let pair = connect_with_ext(
+        multipath_args(Some(ADDITIONAL_PATH)),
+        multipath_args(Some(ADDITIONAL_PATH)),
+    );
+    // Drive until path 1 is Prepared on client.
+    for _ in 1..=200 {
+        advance_to(common::now() + ms(1));
+        {
+            let mut s = pair.server.borrow_mut();
+            native_link::poll_and_deliver(
+                &pair.server_outer,
+                &mut *s,
+                &pair.client_routing,
+                &pair.client_link,
+            );
+        }
+        {
+            let mut c = pair.client.borrow_mut();
+            native_link::poll_and_deliver(
+                &pair.client_outer,
+                &mut *c,
+                &pair.server_routing,
+                &pair.server_link,
+            );
+        }
+        let prepared = pair
+            .client
+            .borrow_mut()
+            .operate(
+                &sakuya_connection::kind::Open::<ClientChoices, ExtParts>::at(),
+                |view| {
+                    ViewField::<multipath::paths::PathTableOf<ClientChoices>>::field(&view)
+                        .paths()
+                        .and_then(|paths| paths.state(ADDITIONAL_PATH))
+                        == Some(multipath::paths::State::Prepared)
+                },
+            )
+            .unwrap()
+            .unwrap_or(false);
+        if prepared {
+            break;
+        }
+    }
+
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let unprivileged = client_handle
+        .lend_connection::<Cap<ProbeLinkPathCap<ClientChoices, ExtParts>>, (), _>(
+            |loan| match loan {
+                ConnectionLoan::Live(guard) => {
+                    guard.probe_and_switch(ADDITIONAL_PATH, TestLink(link()))
+                }
+                ConnectionLoan::Ended(_) => panic!("client must be live"),
+            },
+        );
+    assert_eq!(unprivileged, Err(ProbeLinkPathError::PathNotOpened));
+
+    let state_after = pair
+        .client
+        .borrow_mut()
+        .operate(
+            &sakuya_connection::kind::Open::<ClientChoices, ExtParts>::at(),
+            |view| {
+                ViewField::<multipath::paths::PathTableOf<ClientChoices>>::field(&view)
+                    .paths()
+                    .unwrap()
+                    .state(ADDITIONAL_PATH)
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        state_after,
+        Some(multipath::paths::State::Prepared),
+        "rejected probe_and_switch must leave Prepared path unclaimed"
+    );
 }

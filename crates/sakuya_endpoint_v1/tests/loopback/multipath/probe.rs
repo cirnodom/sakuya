@@ -132,11 +132,9 @@ fn check_table(server: &RefCell<ServerDriver>, extra: State) {
         .operate(
             &sakuya_connection::kind::Open::<ServerChoices, Parts>::at(),
             |view| {
-                let PathTable::Negotiated { paths, .. } =
-                    ViewField::<PathTableOf<ServerChoices>>::field(&view)
-                else {
-                    panic!("the connection negotiated multipath")
-                };
+                let paths = ViewField::<PathTableOf<ServerChoices>>::field(&view)
+                    .paths()
+                    .expect("the connection negotiated multipath");
                 assert_eq!(paths.state(PathId::ZERO), Some(State::Open));
                 assert_eq!(paths.state(EXTRA), Some(extra));
             },

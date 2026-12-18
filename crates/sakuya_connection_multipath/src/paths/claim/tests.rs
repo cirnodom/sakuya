@@ -21,10 +21,7 @@ fn table(budget: PathBudget, peer: u32) -> PathTable<OnePathAtATime> {
     let paths = Paths::negotiate(Some(budget), OnePathAtATime, parameter(peer), cid, cid, 12)
         .unwrap()
         .unwrap();
-    PathTable::Negotiated {
-        paths,
-        prepare_through: PathId::MAX,
-    }
+    PathTable::from_negotiated(paths, PathId::MAX)
 }
 
 fn budget(local: u32) -> PathBudget {
@@ -32,10 +29,7 @@ fn budget(local: u32) -> PathBudget {
 }
 
 fn paths(table: &mut PathTable<OnePathAtATime>) -> &mut Paths<OnePathAtATime> {
-    let PathTable::Negotiated { paths, .. } = table else {
-        panic!("the table is negotiated")
-    };
-    paths
+    table.paths_mut().expect("the table is negotiated")
 }
 
 // Prepare the next path as the connection does, and run its logical path
@@ -100,10 +94,7 @@ fn the_smallest_prepared_path_is_claimed_and_never_twice() {
 
 #[test]
 fn an_unconfirmed_handshake_or_unfinished_negotiation_blocks() {
-    let mut waiting = PathTable::Negotiating {
-        budget: Some(budget(2)),
-        policy: OnePathAtATime,
-    };
+    let mut waiting = PathTable::new_negotiating(Some(budget(2)), OnePathAtATime);
     let admissions = PathAdmissions::default();
     for confirmation in [Confirmed, NotConfirmed] {
         assert_eq!(
@@ -120,7 +111,7 @@ fn an_unconfirmed_handshake_or_unfinished_negotiation_blocks() {
 
 #[test]
 fn without_multipath_no_path_is_claimed() {
-    let mut single = PathTable::<OnePathAtATime>::SinglePath;
+    let mut single = PathTable::<OnePathAtATime>::single_path();
     let admissions = PathAdmissions::default();
     assert_eq!(
         single.claim_next(Confirmed, &admissions, || ()),
@@ -225,12 +216,7 @@ fn a_path_not_yet_prepared_blocks_as_preparing_unless_the_factory_stops_short() 
     );
     // A factory that prepares no further holds the open under the local
     // limit, and no increase of that helps.
-    let PathTable::Negotiated {
-        prepare_through, ..
-    } = &mut table
-    else {
-        unreachable!()
-    };
+    let (_, prepare_through) = table.negotiated_state_mut().unwrap();
     *prepare_through = PathId::ZERO;
     assert_eq!(
         next(&mut table, &admissions),
@@ -333,10 +319,7 @@ fn a_named_path_is_claimed_once_when_prepared() {
     assert_eq!(table.claim(second, &admissions), Ok(()));
     assert!(paths(&mut table).sent_abandon(&mut admissions, second));
     assert_eq!(table.claim(second, &admissions), Err(ClaimPathError::Taken));
-    let mut waiting = PathTable::Negotiating {
-        budget: None,
-        policy: OnePathAtATime,
-    };
+    let mut waiting = PathTable::new_negotiating(None, OnePathAtATime);
     assert_eq!(
         waiting.claim(id(1), &admissions),
         Err(ClaimPathError::NotPrepared)

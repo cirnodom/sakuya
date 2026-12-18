@@ -608,10 +608,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        let mut table = PathTable::Negotiated {
-            paths,
-            prepare_through: peer_limit,
-        };
+        let mut table = PathTable::from_negotiated(paths, peer_limit);
         let mut admissions = PathAdmissions::default();
         let path = table.prepare(Confirmed, &mut admissions).unwrap();
         assert!(admissions.admit(&path));

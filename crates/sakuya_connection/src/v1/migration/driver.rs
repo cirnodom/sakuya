@@ -16,14 +16,12 @@ use crate::{
     part::DriverPart,
     role::ActiveLinkPath,
     share::LogicalPathKeys,
-    v1::{
-        Choices, DriverConnectionArgs, Part, common_choices::CommonSide, migration::SwitchRecovery,
-    },
+    v1::{Choices, DriverConnectionArgs, Part, common_choices::CommonSide},
 };
 use sakuya_wire_v1::role::Role;
 
 use super::{
-    LinkPathMigration,
+    AwaitingValidation, LinkPathMigration,
     rules::{ConnectionMigrationOf, LinkPathMigrationOf},
 };
 
@@ -138,7 +136,7 @@ where
                 .initial
                 .role
                 .activates_on_validation()
-                .then_some(SwitchRecovery::New),
+                .then_some(AwaitingValidation::AutoActivate { epoch: None }),
             peer_address_may_change: start.initial.peer_address_may_change,
             ..Self::default()
         }
@@ -214,6 +212,10 @@ impl<T: Choices<Clock: 'static>, P: LogicalPathKeys + 'static>
             path.link_path_started(follows);
             if active.is_active(&link) {
                 path.note_active();
+            }
+            if migration.is_auto_activate() {
+                let epoch = path.assign_auto_activate_epoch();
+                migration.set_auto_activate_epoch(epoch);
             }
         }
     }

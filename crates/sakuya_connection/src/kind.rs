@@ -790,11 +790,11 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 ConnectionRequest::Start(_, _) => {
                     // Shutdown releases any remaining inputs without building a subtree.
                 }
+                ConnectionRequest::AddLinkPath { .. } => {
+                    // Shutdown ended the connection before the queued link path could start.
+                }
                 ConnectionRequest::AddEstablished(_) => {
                     panic!("cannot add an established layer after the connection ended")
-                }
-                ConnectionRequest::AddLinkPath { .. } => {
-                    panic!("cannot add a link path after the connection ended")
                 }
                 ConnectionRequest::RebuildEstablished(_) => {
                     panic!("cannot rebuild the established layer after the connection ended")

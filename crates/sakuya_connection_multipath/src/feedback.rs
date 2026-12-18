@@ -31,7 +31,7 @@ use crate::{
     MultipathChoices, Part,
     abandonment::{AbandonMembers, LocalAbandonRecord},
     frames::{PathSummary, control::PathControlSummary},
-    preparation::{PathTable, PathTableOf},
+    preparation::PathTableOf,
     sending::PathControlPending,
 };
 
@@ -74,10 +74,10 @@ fn settle<'t, T: Choices<Host: MultipathChoices>>(
     lost: bool,
 ) -> Option<PathId> {
     // Local abandonment records can outlive the open node's path table.
-    let paths = match tables.iter_mut().next() {
-        Some((_, PathTable::Negotiated { paths, .. })) => Some(paths),
-        _ => None,
-    };
+    let paths = tables
+        .iter_mut()
+        .next()
+        .and_then(|(_, table)| table.paths_mut());
     let mut abandons = AbandonMembers(abandons);
     if lost {
         if summary.lost(paths, &mut abandons) {

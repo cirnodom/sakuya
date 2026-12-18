@@ -165,6 +165,15 @@ fn entering_closing_cleans_up_active_path_validation_node() {
         !new_has_validation,
         "entering Closing removes PathValidation from kept link paths"
     );
+    let original_has_validation = server
+        .borrow_mut()
+        .operate(&validation_at(&original), |_| ())
+        .unwrap()
+        .is_some();
+    assert!(
+        !original_has_validation,
+        "entering Closing removes PathValidation from settling fallback link paths too"
+    );
     let open_alive = server
         .borrow_mut()
         .operate(
@@ -201,4 +210,92 @@ fn entering_draining_cleans_up_active_path_validation_node() {
         !has_validation(&mut peer, &new),
         "entering Draining removes PathValidation from kept link paths"
     );
+}
+
+#[test]
+fn timeout_failure_destroys_path_validation_and_rechallenge_rebuilds_it() {
+    let mut peer = Peer::with_live_initial_keys();
+    let original = peer.original.clone();
+    common::set_migration(TestAdmission::Accept, SwitchTiming::Now);
+
+    // First switch to `first_new` via 1200B PING so `original` is challenged as Settling fallback,
+    // then let `first_new` stay unvalidated and time out? Wait: switch to `first_new` with
+    // unexpanded packet + respond, then switch to `second_new`? Even simpler: probe a candidate
+    // and let its validation time out -> PathValidation is destroyed along with the candidate;
+    // and re-challenging `original` after a validated switch rebuilds `PathValidation` a second time.
+    let candidate = link();
+    peer.receive(&candidate, &path_challenge());
+    assert!(has_validation(&mut peer, &candidate));
+
+    // Advance past candidate's validation abandon deadline (3 * PTO).
+    advance_to(common::now() + ms(10_000));
+    assert!(peer.outer.poll(&mut peer.server).is_pending());
+    assert!(
+        !has_validation(&mut peer, &candidate),
+        "timed-out validation failure destroys PathValidation node"
+    );
+    assert_eq!(peer.role(&candidate), None);
+
+    // Re-challenge `original` twice in sequence: first build -> validate -> destroy -> second build.
+    let mut expanded_ping = Vec::new();
+    sakuya_wire_v1::frame::ping::codec::write_ping_frame(
+        &mut expanded_ping,
+        sakuya_wire_v1::frame::ping::PingFrame,
+    );
+    expanded_ping.resize(MIN_DATAGRAM_SIZE, 0);
+
+    let new1 = link();
+    advance_to(common::now() + ms(10));
+    peer.receive(&new1, &expanded_ping);
+    assert!(has_validation(&mut peer, &original));
+    let sent = peer.sent();
+    let (_, old_data1) = challenge(&sent, &original);
+    let (_, new1_data) = challenge(&sent, &new1);
+    advance_to(common::now() + ms(2));
+    respond(&mut peer, &original, old_data1);
+    assert!(!has_validation(&mut peer, &original));
+
+    // Validate `new1` so it becomes a validated Active link, then migrate to `new2` so `new1`
+    // builds a fresh `PathValidation` node.
+    advance_to(common::now() + ms(2));
+    respond(&mut peer, &new1, new1_data);
+    assert!(!has_validation(&mut peer, &new1));
+
+    let new2 = link();
+    advance_to(common::now() + ms(10));
+    peer.receive(&new2, &expanded_ping);
+    assert!(
+        has_validation(&mut peer, &new1),
+        "re-challenging a previously validated link builds PathValidation again"
+    );
+}
+
+#[test]
+fn end_link_path_cascades_and_destroys_path_validation_node() {
+    let mut peer = Peer::with_live_initial_keys();
+    let candidate = link();
+    peer.receive(&candidate, &path_challenge());
+    assert!(has_validation(&mut peer, &candidate));
+
+    let path = super::connection::ServerPath::at(sakuya_connection::share::SoleLogicalPath);
+    peer.server
+        .lend::<_, nitori_driver::need::Requests<
+            nitori_driver::request::NodeRequest<
+                super::connection::ServerRoot,
+                super::connection::ServerPath,
+            >,
+        >, _>(&nitori_driver::structure::KeyAddress::here(), |requests| {
+            requests.push(nitori_driver::request::NodeRequest::new(
+                path,
+                sakuya_connection::kind::LogicalPathRequest::EndLinkPath(candidate.clone()),
+            ));
+        })
+        .unwrap()
+        .unwrap();
+
+    assert!(
+        !has_validation(&mut peer, &candidate),
+        "EndLinkPath cascades to destroy the LinkPath's PathValidation node"
+    );
+    assert_eq!(peer.role(&candidate), None);
 }

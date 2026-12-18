@@ -17,6 +17,7 @@ use crate::{
     },
 };
 
+use super::super::super::{AwaitingValidation, SwitchRecovery};
 use super::super::{FailedValidation, Gathered, MigrationStep, PathValidationClose, SwitchEffects};
 use super::processed::{
     ApplyProcessedPacket, MigrationMember, MigrationRequests, gather, switch_path,
@@ -171,6 +172,13 @@ where
                 .map(Gathered::state);
             // An abandoned path has no migration state, and switches no more.
             let Some(Some((switch, effects))) = phases.with_migration(|migration, clock| {
+                let awaiting = match awaiting {
+                    Some(AwaitingValidation::PeerPacket(recovery)) => Some(recovery),
+                    Some(AwaitingValidation::AutoActivate { epoch }) => epoch
+                        .is_some_and(|epoch| migration.allows_auto_activate(epoch))
+                        .then_some(SwitchRecovery::New),
+                    None => None,
+                };
                 let MigrationStep::Switch(switch) = migration.on_validated(
                     &here.state(),
                     awaiting,
@@ -181,6 +189,7 @@ where
                 ) else {
                     return None;
                 };
+                migration.advance_auto_activate_epoch();
                 let failed = migration.failed_active().cloned();
                 migration.set_failed_active(None);
                 if !supports_minimum

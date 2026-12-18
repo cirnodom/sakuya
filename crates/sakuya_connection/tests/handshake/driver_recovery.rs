@@ -408,15 +408,25 @@ fn add_recovery_layers<'a>(
 }
 
 #[test]
-#[should_panic(expected = "recovery layer already exists on the link path")]
-fn a_connection_factory_cannot_add_recovery_twice_to_one_link_path() {
+fn adding_recovery_twice_to_one_link_path_creates_only_once() {
     let RecoveryFactoryFixture {
         mut driver,
         routing: _routing,
+        events,
         first,
         ..
     } = recovery_factory_fixture();
     add_recovery_layers(&mut driver, [(&first, None), (&first, Some(ms(97)))]);
+    assert_eq!(
+        events.borrow().as_slice(),
+        &[
+            FactoryEvent::Constructed,
+            FactoryEvent::Created {
+                link: first,
+                initial_rtt: None,
+            },
+        ],
+    );
 }
 
 #[test]
@@ -576,9 +586,16 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
                 // Only the middle recovery will have packets to remove.
                 let mut first_link = Some(initial.link);
                 for link in [&links[2], &links[0], &links[1]] {
+                    let is_first = first_link.is_some();
                     let start = LinkPathStart {
                         link: TestLink(link.clone()),
-                        role: LinkPathInitialRole::Active,
+                        role: if is_first {
+                            LinkPathInitialRole::Active
+                        } else {
+                            LinkPathInitialRole::Candidate {
+                                activate_on_validation: false,
+                            }
+                        },
                         peer_switched_local_id: false,
                         amplification_prepayment: 0,
                         validation: None,
