@@ -656,3 +656,63 @@ fn one_datagram_carries_two_paths_acks_and_retirements_and_each_returns_to_its_p
 
 #[path = "own_frames.rs"]
 mod own_frames;
+
+// Six other paths are prepared without link paths, more send sides than a
+// fill loan keeps inline. Path zero's datagrams carry the PATH_RETIRE and
+// PATH_ACK frames of every one of them, and its own packets are
+// acknowledged.
+#[test]
+fn path_zero_carries_the_frames_of_more_other_paths_than_a_loan_keeps_inline() {
+    let last = PathId::new(6);
+    let others: Vec<PathId> = (1..=6).map(PathId::new).collect();
+    // Path zero and six more: the client's budget holds all seven.
+    let mut pair = connect(multipath_args(Some(last)), initially_limited());
+    let byte = |path: PathId| 0x70 + 0x10 * u8::try_from(path.get()).unwrap();
+    let mut payload = Vec::new();
+    for &path in &others {
+        disclose_on(&mut payload, path, 0, byte(path), 0);
+        disclose_on(&mut payload, path, 1, byte(path) + 1, 0);
+    }
+    write_max_path_id_frame(
+        &mut payload,
+        MaxPathIdFrame::new(VarIntField::shortest(last)),
+    );
+    deliver(&mut pair, 1000, &payload);
+    run_pair(&mut pair, 5);
+    for &path in &others {
+        assert!(
+            pair.client
+                .operate(&Path::at(path), |_| ())
+                .unwrap()
+                .is_some(),
+            "path {path} is prepared"
+        );
+    }
+
+    // The peer retires the first ID of each: path zero carries all six.
+    let from = sent_count();
+    let mut payload = Vec::new();
+    for &path in &others {
+        disclose_on(&mut payload, path, 2, byte(path) + 2, 1);
+    }
+    deliver(&mut pair, 1001, &payload);
+    let sent = carried_from(Role::Client, from);
+    let retired = others.iter().map(|&path| (path, 0)).collect();
+    assert_eq!(targets(&sent).1, retired, "{sent:?}");
+
+    // Packets of every path arrive after the client's next packet, and the
+    // client's packets on path zero are acknowledged: the acknowledgments
+    // of all six paths go on path zero.
+    prompt_pair_ack(&mut pair, 1002);
+    for &path in &others {
+        arrive(&mut pair.client, path, 0..=1);
+    }
+    let from = sent_count();
+    let payload = ack_path_zero_except(&mut pair.client, &[]);
+    deliver(&mut pair, 1004, &payload);
+    run_pair(&mut pair, 5);
+    let again = carried_from(Role::Client, from);
+    let acked = others.iter().map(|&path| (path, 1)).collect();
+    assert_eq!(targets(&again).0, acked, "{again:?}");
+    assert_open(&mut pair.client);
+}

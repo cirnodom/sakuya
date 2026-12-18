@@ -351,10 +351,15 @@ pub trait OtherSendSides<T: Choices, P> {
 ///
 /// The fill loan splits its paths once: the filled path's columns go to
 /// the writers as they are, and the others stay where the split left them
-/// (the send sides linked on the stack). The
-/// trait objects erase the lifetime of the loan's views, which a reborrow
-/// cannot shorten, so the writer loans keep a single lifetime. Finding a
-/// path walks the others in tree order.
+/// (the logical paths, in their view) or are borrowed into a small
+/// collection of the split (the send sides, which allocates once when
+/// there are more than a few).
+///
+/// The trait objects erase the lifetime of the loan's views, which a
+/// reborrow cannot shorten, so the writer loans keep a single lifetime.
+/// Finding a path walks the others in tree order, linearly; the walk over
+/// every other path ([`each_other`](Self::each_other)) looks each up by key
+/// and so is quadratic in the number of paths.
 #[doc(hidden)]
 pub struct OtherPaths<'a, T: Choices, P> {
     logical: Option<&'a mut (dyn OtherLogicalPaths<T, P> + 'a)>,

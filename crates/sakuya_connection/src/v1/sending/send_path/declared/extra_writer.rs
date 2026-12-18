@@ -222,8 +222,8 @@ impl<Anchor: 'static, T: UnderMemberExtra<P> + OptionalMemberExtra, P: Pos>
 /// loan cannot name the view. Erasing it needs a place that lives as long
 /// as the loan. [`ExtractSendExtraWriter::extract_extra`] returns the loan
 /// by value, so that place cannot be a local of the caller, as it is for
-/// the other paths of a fill loan, which are linked on the stack of a
-/// callback (`split_paths`). Lending the view on the stack would take a
+/// the other paths of a fill loan, which live in the frame of `split_paths`
+/// and are lent to a callback. Lending the view on the stack would take a
 /// callback in `extract_extra`, a change of that trait's shape; until then
 /// the box stays. A keyed view with two members or more gathers them into
 /// a vector of its own at each lend, so there the box adds one allocation

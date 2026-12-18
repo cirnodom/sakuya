@@ -8,12 +8,14 @@ use snafu::Snafu;
 /// The simultaneous path budget, including the initial path. The first
 /// advertisement may reserve some of that budget for later increases.
 ///
-/// The budget bounds the paths a fill loan walks. Version 1 links the other
-/// paths of each fill loan on the stack, one level of recursion per path,
-/// and each datagram's walk over them costs time quadratic in the number
-/// of paths. Budgets of a few paths keep both small; a large budget that
-/// the peer fills with paths risks the stack of the sending task. A
-/// structure without recursion is left to a later batch.
+/// The budget bounds the paths a fill loan walks. Version 1 borrows the
+/// other paths' send sides once per fill loan, into a collection that holds
+/// a few inline and allocates once for more; the stack depth does not grow
+/// with the number of paths. Each datagram's walk over the other paths
+/// looks every path up by key, which is linear for each, so it costs time
+/// quadratic in the number of paths. Budgets of a few paths keep that
+/// small; a large budget that the peer fills with paths makes it the cost
+/// to watch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PathBudget {
     capacity: NonZeroU64,
