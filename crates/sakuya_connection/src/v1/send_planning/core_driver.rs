@@ -218,7 +218,7 @@ where
     A: 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     Planner<T, P>: 'static,
-    E: for<'a> ReactionPoint<Payload<'a> = ()>,
+    E: for<'a> Point<Payload<'a> = ()>,
 {
     type Needs = Under<A, Mut<DriverLinkPathPlannerOf<T, P>>>;
 

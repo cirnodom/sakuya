@@ -26,6 +26,13 @@
 //! role change; the driver wakes the sending call when its own content
 //! changes.
 //!
+//! Not every active link path takes those intents: a link path that is
+//! regular and not stalled takes them, while one on standby
+//! ([`LinkPathPreference::Standby`]) or stalled
+//! ([`DatagramLimits::is_stalled`]) gives way as long as another does not
+//! (module `carrying`). What the driver's own components have to send goes
+//! out on every link path all the same.
+//!
 //! A closing link path sends its close packet again
 //! ([`PlannedDatagram::ResendClose`]) once it is sealed, and then for the
 //! first, second, fourth, eighth and every further power of two among the
@@ -122,15 +129,16 @@ use super::{
     AnyActiveLinkPath, CloseResendFacts, DatagramFillPlan, DatagramLimits, DriverContent,
     FrameSourceCursor, FrameSourceSet, InjectSendIntent, IntakeSendIntentHandle, IntentState,
     IntentTicketChanges, IntentTicketRelease, IntentTicketResize, IntentTicketState,
-    IntentTicketWithdraw, IntentWithdrawReport, LeadingContent, LinkPathRoleKind,
-    LinkPathSendPlanner, MinimumLengths, Observe, PacketOverheads, PlanChange, PlannedDatagram,
-    PlannedItem, PlannedPacket, PlannedPacketKind, PublishOutcome, PublishTo, SendIntent,
-    SendIntentIntake, SendIntentPublisher, SendStrategy, SendStrategyTypes, SharedPublishTo,
-    SharedSendStrategy, SupplyFeedback,
+    IntentTicketWithdraw, IntentWithdrawReport, LeadingContent, LinkPathPreference,
+    LinkPathRoleKind, LinkPathSendPlanner, MinimumLengths, Observe, PacketOverheads, PlanChange,
+    PlannedDatagram, PlannedItem, PlannedPacket, PlannedPacketKind, PublishOutcome, PublishTo,
+    SendIntent, SendIntentIntake, SendIntentPublisher, SendStrategy, SendStrategyTypes,
+    SharedPublishTo, SharedSendStrategy, SupplyFeedback,
     datagram_room::{AnswerDatagramRoom, LinkPathDatagramRoom, WatchDatagramRoom},
 };
 use sakuya_wire_v1::frame::write::FlightClass;
 
+mod carrying;
 mod room_watch;
 use room_watch::RoomWatch;
 
@@ -955,10 +963,25 @@ struct Published<J> {
     cell: Arc<IntentCell>,
 }
 
+/// What the core knows of a link path: its role, as its planner told, and
+/// what decides whether it carries the content of any active link path
+/// (see the module `carrying`).
 #[derive(Debug)]
-struct LinkPathEntry {
+struct LinkPathEntry<L> {
     serial: u64,
+    id: L,
     role: LinkPathRoleKind,
+    /// As the link path's planner last gathered it: regular until the
+    /// planner first plans ([`add_link_path`](SendStrategy::add_link_path)).
+    preference: LinkPathPreference,
+    /// Whether the link path's limits last told it stalled
+    /// ([`DatagramLimits::is_stalled`]): not stalled until the planner
+    /// first plans.
+    stalled: bool,
+    /// Whether the link path carries the content of any active link path:
+    /// kept as the core finds it, for the planner of the link path to read
+    /// where it has no access to the core.
+    carrying: Arc<AtomicBool>,
 }
 
 /// What the core shares once it is asked for an intake.
@@ -973,7 +996,7 @@ pub struct RankedSendStrategy<I: SendStrategyTypes> {
     keyed: Vec<Entry<I::SendIntents, Keyed>>,
     /// The intents taken in from the intake.
     celled: Vec<Entry<I::SendIntents, Arc<IntentCell>>>,
-    link_paths: Vec<LinkPathEntry>,
+    link_paths: Vec<LinkPathEntry<I::LinkPathIdentifier>>,
     keys: [bool; 4],
     handshake_confirmed: bool,
     closed: bool,
@@ -1135,8 +1158,9 @@ impl<I: SendStrategyTypes> RankedSendStrategy<I> {
 
     /// The link path of `serial` planned: the intents it passed over as
     /// too large for it are `too_large`, and the others it does not hold
-    /// so; an intent too large for every active link path, while there is
-    /// one, waits as too large, and the publisher and the cells say so.
+    /// so; an intent too large for every link path that carries, while
+    /// there is one, waits as too large, and the publisher and the cells
+    /// say so.
     fn found_too_large(
         &mut self,
         serial: u64,
@@ -1156,12 +1180,7 @@ impl<I: SendStrategyTypes> RankedSendStrategy<I> {
                 Held::Driver(_) => {}
             }
         }
-        let active: SmallVec<[u64; 2]> = self
-            .link_paths
-            .iter()
-            .filter(|link_path| link_path.role == LinkPathRoleKind::Active)
-            .map(|link_path| link_path.serial)
-            .collect();
+        let active = self.carrying_serials();
         let too_large_everywhere =
             |on: &[u64]| !active.is_empty() && active.iter().all(|serial| on.contains(serial));
         published.too_large.clear();
@@ -1274,24 +1293,44 @@ where
     type LinkPathSendPlanner = RankedLinkPathSendPlanner<I>;
     type Publisher = RankedSendPublisher<I>;
 
+    /// The link path counts as regular and not stalled until its planner
+    /// first plans and tells the core what the driver gathered for it. If
+    /// it is on standby or stalled, it keeps the other link paths back
+    /// until then: they carry again, and are woken, once it tells. That
+    /// matters only for a link path added with the role active whose logical
+    /// path is on standby already; the link paths of the multipath part
+    /// begin as candidates, which plan before they are active.
     fn add_link_path(
         &mut self,
-        _: I::LinkPathIdentifier,
+        id: I::LinkPathIdentifier,
         role: LinkPathRoleKind,
     ) -> Self::LinkPathSendPlanner {
         let serial = self.next_serial;
         self.next_serial += 1;
-        self.link_paths.push(LinkPathEntry { serial, role });
+        let before = self.carrying_serials();
+        let carrying = Arc::new(AtomicBool::new(false));
+        self.link_paths.push(LinkPathEntry {
+            serial,
+            id,
+            role,
+            preference: LinkPathPreference::Regular,
+            stalled: false,
+            carrying: Arc::clone(&carrying),
+        });
         if let Some(shared) = &self.shared {
             lock(&shared.zone.waits)
                 .link_paths
-                .push(LinkPathWait::new(serial, role == LinkPathRoleKind::Active));
+                .push(LinkPathWait::new(serial, false));
         }
+        // a link path that begins can only keep others back, so none that
+        // waits is woken
+        self.carriers_changed(&before, None, serial);
         self.room_watch.changed();
         RankedLinkPathSendPlanner {
             serial,
             zone: None,
             role,
+            carrying,
             limits: None,
             overheads: PacketOverheads::default(),
             thresholds: Thresholds::default(),
@@ -1349,6 +1388,7 @@ where
     type Intake = RankedSendIntake<I>;
 
     fn intake(&mut self) -> RankedSendIntake<I> {
+        let carrying = self.carrying_serials();
         let link_paths = &self.link_paths;
         let shared = self.shared.get_or_insert_with(|| Shared {
             published: Arc::new(Mutex::new(Vec::new())),
@@ -1356,10 +1396,7 @@ where
                 link_paths
                     .iter()
                     .map(|link_path| {
-                        LinkPathWait::new(
-                            link_path.serial,
-                            link_path.role == LinkPathRoleKind::Active,
-                        )
+                        LinkPathWait::new(link_path.serial, carrying.contains(&link_path.serial))
                     })
                     .collect(),
             ),
@@ -1372,11 +1409,13 @@ where
 }
 
 /// Any active link path, the one destination, may send content as large as
-/// the largest room of the active link paths: content too large for them
-/// all waits ([`IntentState::WaitingTooLarge`]), so the answer counts as
-/// the same link paths do. Candidate, settling, closing and draining link
-/// paths send no application data, and are not counted; with no active
-/// link path there is no answer.
+/// the largest room of the link paths that carry it: content too large for
+/// them all waits ([`IntentState::WaitingTooLarge`]), so the answer counts
+/// as the same link paths do. Candidate, settling, closing and draining
+/// link paths send no application data, and are not counted, nor are the
+/// active ones that give way to others (module `carrying`); with no link
+/// path that carries there is no answer. A reading of a link path the core
+/// does not know is counted if its role is active.
 impl<I> AnswerDatagramRoom<I> for RankedSendStrategy<I>
 where
     I: SendStrategyTypes,
@@ -1388,8 +1427,15 @@ where
         _: &AnyActiveLinkPath,
         link_paths: impl Iterator<Item = LinkPathDatagramRoom<I::LinkPathIdentifier>>,
     ) -> Option<usize> {
+        let carrying = self.carrying_serials();
         link_paths
             .filter(|link_path| link_path.role == LinkPathRoleKind::Active)
+            .filter(|link_path| {
+                self.link_paths
+                    .iter()
+                    .find(|entry| entry.id == link_path.link_path)
+                    .is_none_or(|entry| carrying.contains(&entry.serial))
+            })
             .map(|link_path| link_path.frame_room)
             .max()
     }
@@ -1564,6 +1610,9 @@ pub struct RankedLinkPathSendPlanner<I: SendStrategyTypes> {
     /// planned since.
     zone: Option<Arc<SyncZone<I::CloseCause>>>,
     role: LinkPathRoleKind,
+    /// Whether the link path carries the content of any active link path,
+    /// as the core finds it: what it leaves where it waits.
+    carrying: Arc<AtomicBool>,
     limits: Option<DatagramLimits>,
     overheads: PacketOverheads,
     thresholds: Thresholds,
@@ -1581,6 +1630,7 @@ impl<I: SendStrategyTypes> fmt::Debug for RankedLinkPathSendPlanner<I> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RankedLinkPathSendPlanner")
             .field("role", &self.role)
+            .field("carrying", &self.carrying.load(Ordering::Acquire))
             .field("limits", &self.limits)
             .field("overheads", &self.overheads)
             .field("close_resends", &self.close_resends)
@@ -1623,7 +1673,7 @@ impl<I: SendStrategyTypes> RankedLinkPathSendPlanner<I> {
     /// for any active link path, its room, no content that did not fit yet,
     /// and whether something blocks it.
     fn leave(&self, wait: &mut LinkPathWait, blocked: bool) {
-        wait.accepts = self.role == LinkPathRoleKind::Active;
+        wait.accepts = self.carrying.load(Ordering::Acquire);
         wait.room = self.limits.as_ref().map(Room::of);
         wait.unplanned = Thresholds::default();
         wait.blocked = blocked;
@@ -1704,13 +1754,18 @@ impl<I: SendStrategyTypes> Observe<DatagramLimits> for RankedLinkPathSendPlanner
                 limits.pmtu_conclusion,
             )
         });
+        let stalled_changed = self
+            .limits
+            .is_some_and(|before| before.is_stalled() != limits.is_stalled());
         self.limits = Some(limits);
         if room_moved {
             self.room_watch.changed();
         }
         // both are asked: the room in the zone follows the limits
         let zone_fits = self.zone_content_fits(&limits);
-        if self.thresholds.reached_by(&limits) || zone_fits {
+        // the core is told at the next plan, whether the link path carries
+        // then may change what it plans
+        if stalled_changed || self.thresholds.reached_by(&limits) || zone_fits {
             PlanChange::Possible
         } else {
             PlanChange::None
@@ -1873,7 +1928,8 @@ where
                 too_large,
             );
         };
-        let (keyed, celled) = if self.role == LinkPathRoleKind::Active {
+        let (keyed, celled) = if self.role == LinkPathRoleKind::Active && core.carries(self.serial)
+        {
             (core.keyed.as_slice(), core.celled.as_slice())
         } else {
             (&[][..], &[][..])
@@ -2167,12 +2223,15 @@ where
             }
             return Poll::Pending;
         }
+        self.tell_standing(core, published, driver.preference);
         loop {
             let seen = self.begin(core, published);
             core.keyed.retain(|entry| entry.state.waiting);
             core.celled.retain(|entry| entry.state.is_waiting());
             let (packets, items, thresholds, too_large) = self.plan_packets(core, driver);
             if self.role == LinkPathRoleKind::Active {
+                // also one that does not carry: what it held as too large
+                // for it is forgotten
                 core.found_too_large(self.serial, &too_large, published);
             }
             if !packets.is_empty() {
@@ -2221,7 +2280,7 @@ where
     /// its limits; content published that did not fit its room may fit now.
     fn intents_changed(&mut self, published: &mut Self::Publisher) -> PlanChange {
         let limits = self.limits;
-        let accepts = self.role == LinkPathRoleKind::Active;
+        let accepts = self.carrying.load(Ordering::Acquire);
         let wait = published.wait_of(self.serial);
         let marked = core::mem::take(&mut wait.marked);
         wait.wait.accepts = accepts;
@@ -2253,6 +2312,7 @@ where
         if role == LinkPathRoleKind::Draining {
             self.close_resends = CloseResends::default();
         }
+        let before = core.carrying_serials();
         if let Some(entry) = core
             .link_paths
             .iter_mut()
@@ -2261,19 +2321,15 @@ where
             entry.role = role;
         }
         core.room_watch.changed();
-        if let Some(shared) = &core.shared
-            && let Some(wait) = lock(&shared.zone.waits)
-                .link_paths
-                .iter_mut()
-                .find(|wait| wait.serial == self.serial)
-        {
-            wait.accepts = role == LinkPathRoleKind::Active;
-        }
+        // the publisher is not lent here: the driver wakes the sending
+        // calls of the other link paths
+        core.carriers_changed(&before, None, self.serial);
         PlanChange::Possible
     }
 
     /// The planner holds no intents of its own: nothing ends with it.
     fn ended(self, core: &mut Self::Core, _: &mut impl Extend<I::SendIntents>) {
+        let before = core.carrying_serials();
         core.link_paths.retain(|entry| entry.serial != self.serial);
         core.room_watch.changed();
         if let Some(shared) = &core.shared {
@@ -2281,6 +2337,9 @@ where
                 .link_paths
                 .retain(|wait| wait.serial != self.serial);
         }
+        // the publisher is not lent here: the driver wakes the sending
+        // calls of the other link paths
+        core.carriers_changed(&before, None, self.serial);
     }
 }
 
@@ -2517,4 +2576,4 @@ where
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

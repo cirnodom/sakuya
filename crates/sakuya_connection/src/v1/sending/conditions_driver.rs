@@ -96,6 +96,7 @@ fn measure_allowance<T: Choices>(
     (conclusion, probe, pmtu_changed): (usize, Option<usize>, bool),
     state: &mut LinkPathCongestionState<InstantOf<T>>,
     rtt: RttEstimate,
+    probe_timeout_backoff: u32,
     access: &mut (impl CongestionController<InstantOf<T>> + Pacer<InstantOf<T>>),
 ) -> MeasuredDatagram {
     let size = max_datagram_size_in_use(conclusion, path.peer, path.ceiling);
@@ -113,7 +114,7 @@ fn measure_allowance<T: Choices>(
         &context,
     );
     congestion_changed |= refill(access, now, &rtt, size);
-    let allowance = CongestionAllowance::measured(state, access);
+    let allowance = CongestionAllowance::measured(state, access, probe_timeout_backoff);
     MeasuredDatagram {
         conclusion,
         allowance,
@@ -293,6 +294,7 @@ use crate::{
             PathValidation, PathValidationOf,
             driver::{ValidationRtts, challenge_timing},
         },
+        pto::ProbeTimeout,
         recovery::{
             CongestionPartOf, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
             congestion_driver::{CongestionPeer, SelectedCongestion},
@@ -309,6 +311,7 @@ pub struct SendRecoveryState<'a, T: Choices, P: LogicalPathKeys> {
     pub pmtu: &'a mut RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>,
     pub flight: &'a mut LinkPathCongestionState<InstantOf<T>>,
     pub ecn: &'a mut LinkPathEcnState<InstantOf<T>>,
+    pub pto: &'a ProbeTimeout<InstantOf<T>>,
 }
 
 pub struct SendRecoveryFields<'a, T: Choices, P: LogicalPathKeys> {
@@ -338,6 +341,7 @@ where
                 pmtu,
                 self.state.flight,
                 self.state.rtt.0.estimate(),
+                self.state.pto.backoff(),
                 &mut access,
             )
         })
@@ -365,6 +369,7 @@ where
                 pmtu: &mut *self.state.pmtu,
                 flight: &mut *self.state.flight,
                 ecn: &mut *self.state.ecn,
+                pto: self.state.pto,
             },
         }
     }
@@ -418,6 +423,7 @@ pub(crate) type SendRecoveryMember<'a, T, P> = List![
     &'a mut RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>,
     &'a mut LinkPathCongestionState<InstantOf<T>>,
     &'a mut LinkPathEcnState<InstantOf<T>>,
+    &'a ProbeTimeout<InstantOf<T>>,
 ];
 
 pub(super) type SendPathKey<T, P> = List![PathKey<P>, LinkIdOf<T>];
@@ -437,9 +443,9 @@ pub fn with_send_recovery<T: Choices, P: LogicalPathKeys, R>(
         others: other,
     } = members.split_own();
     let state = own.iter_mut().next().map(|(_, member)| {
-        let list_pat![current, rtt, pmtu, flight, ecn] = &mut *member;
+        let list_pat![current, rtt, pmtu, flight, ecn, pto] = &mut *member;
         let peers = other.iter().map(|(list_pat![path, link], member)| {
-            let list_pat![part, rtt, _, _, _] = member;
+            let list_pat![part, rtt, _, _, _, _] = member;
             CongestionPeer {
                 path: path.clone(),
                 link: link.clone(),
@@ -449,7 +455,14 @@ pub fn with_send_recovery<T: Choices, P: LogicalPathKeys, R>(
         });
         select_send_recovery(
             factory,
-            list![&mut **current, *rtt, &mut **pmtu, &mut **flight, &mut **ecn],
+            list![
+                &mut **current,
+                *rtt,
+                &mut **pmtu,
+                &mut **flight,
+                &mut **ecn,
+                *pto
+            ],
             peers,
         )
     });
@@ -461,7 +474,7 @@ pub fn with_send_recovery<T: Choices, P: LogicalPathKeys, R>(
 /// in tree order.
 pub(crate) fn select_send_recovery<'a, T: Choices, P: LogicalPathKeys>(
     factory: &'a mut ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>,
-    list_pat![current, rtt, pmtu, flight, ecn]: SendRecoveryMember<'a, T, P>,
+    list_pat![current, rtt, pmtu, flight, ecn, pto]: SendRecoveryMember<'a, T, P>,
     peers: impl IntoIterator<Item = CongestionPeer<'a, T, P>>,
 ) -> SendRecoveryFields<'a, T, P> {
     SendRecoveryFields {
@@ -475,6 +488,7 @@ pub(crate) fn select_send_recovery<'a, T: Choices, P: LogicalPathKeys>(
             pmtu,
             ecn,
             rtt,
+            pto,
         },
     }
 }

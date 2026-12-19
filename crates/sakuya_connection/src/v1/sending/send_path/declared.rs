@@ -72,7 +72,10 @@ use crate::{
         path_response::PendingPathResponse,
         path_validation::{PathValidationOf, driver::ValidationTimingChanged},
         pmtu_probe::PendingPmtuProbe,
-        pto::driver::{ProbeTimeoutInputsChanged, RecoveryThresholds},
+        pto::{
+            ProbeTimeout,
+            driver::{ProbeTimeoutInputsChanged, RecoveryThresholds},
+        },
         recovery::{
             CongestionPartOf, LinkPathCongestionState, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
             driver::{ConnectionRecoveryFactory, RecoveryCongestion, RecoveryRtt},
@@ -501,6 +504,7 @@ crate::v1::input::driver::__v1_branch_tree! {
                         Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
                         Mut<LinkPathCongestionState<InstantOf<T>>>,
                         Mut<LinkPathEcnState<InstantOf<T>>>,
+                        Ref<ProbeTimeout<InstantOf<T>>>,
                     ]>,
                 ]>,
             ]>,
@@ -518,6 +522,7 @@ crate::v1::input::driver::__v1_branch_tree! {
                 Ref<RecoveryRtt<RttOf<T, P>>>,
                 Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
                 Mut<LinkPathCongestionState<InstantOf<T>>>, Mut<LinkPathEcnState<InstantOf<T>>>,
+                Ref<ProbeTimeout<InstantOf<T>>>,
             ]>,
         ]];
         accept_columns => [List![

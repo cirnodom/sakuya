@@ -121,7 +121,9 @@ where
                     other != link
                         && recovery
                             .as_ref()
-                            .is_some_and(|list_pat![_, _, _, _, ecn]| ecn.marked_outstanding() > 0)
+                            .is_some_and(|list_pat![_, _, _, _, ecn, _]| {
+                                ecn.marked_outstanding() > 0
+                            })
                 })
         })
 }
@@ -150,7 +152,7 @@ where
             if key == path && other == link {
                 current = Some(member);
             } else {
-                let list_pat![part, rtt, _, _, _] = member;
+                let list_pat![part, rtt, _, _, _, _] = member;
                 peers.push(CongestionPeer {
                     path: key.clone(),
                     link: other.clone(),

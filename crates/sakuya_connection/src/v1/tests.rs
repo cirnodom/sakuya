@@ -442,6 +442,7 @@ mod recovery {
             pacing_allowance: 0,
             pacing_release_pending: false,
             probe_permits: 0,
+            probe_timeout_backoff: 0,
         };
         assert_eq!(
             max_datagram_size_in_use(1400, Some(1350), Some(1452)),
@@ -461,15 +462,15 @@ mod recovery {
                 ))),
             );
         let mut state = LinkPathCongestionState::<Duration>::new();
-        let allowance = CongestionAllowance::measured(&state, &controller);
+        let allowance = CongestionAllowance::measured(&state, &controller, 0);
         assert!(allowance.nothing_in_flight);
         assert_eq!(allowance.window_left, controller.window());
         state.add_in_flight(1);
-        let allowance = CongestionAllowance::measured(&state, &controller);
+        let allowance = CongestionAllowance::measured(&state, &controller, 0);
         assert!(!allowance.nothing_in_flight);
         assert_eq!(allowance.window_left, controller.window() - 1);
         state.remove_in_flight(1);
-        assert!(CongestionAllowance::measured(&state, &controller).nothing_in_flight);
+        assert!(CongestionAllowance::measured(&state, &controller, 0).nothing_in_flight);
     }
 
     #[test]
@@ -508,6 +509,7 @@ mod recovery {
             pacing_allowance,
             pacing_release_pending: false,
             probe_permits: 0,
+            probe_timeout_backoff: 0,
         }
     }
 

@@ -408,6 +408,7 @@ pub(crate) fn limits() -> DatagramLimits {
         pacing_allowance: usize::MAX,
         pacing_release_pending: false,
         probe_permits: 0,
+        probe_timeout_backoff: 0,
     }
 }
 

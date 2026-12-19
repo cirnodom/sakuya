@@ -291,6 +291,7 @@ mod tests {
                 pacing_allowance: 12000,
                 pacing_release_pending: false,
                 probe_permits: 0,
+                probe_timeout_backoff: 0,
             },
             rtt_sampled: false,
         }

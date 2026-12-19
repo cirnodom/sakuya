@@ -19,6 +19,8 @@ mod ack;
 mod app_limited;
 #[path = "native_v1_planning/batch.rs"]
 mod batch;
+#[path = "native_v1_planning/carrying_wakes.rs"]
+mod carrying_wakes;
 #[path = "native_v1_planning/ceiling.rs"]
 mod ceiling;
 #[path = "native_v1_planning/congestion.rs"]

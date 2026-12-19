@@ -650,15 +650,23 @@ impl<P, J> LinkPathPlanner<P, J> {
         self.wake();
     }
 
+    /// The driver's components gathered `content` on an event, without the
+    /// sending call: see what it changes for the call that waits.
+    ///
+    /// The preference is not among what they gather here: the frame writers
+    /// know it, and the sending call gathers it with them. The call's own
+    /// is kept, so that the event neither wakes it for a preference that
+    /// is only missing nor makes it see the missing one.
     fn observe_contents<I: SendStrategyTypes<SendIntents = J>>(
         &mut self,
-        content: DriverContent<J>,
+        mut content: DriverContent<J>,
         role: LinkPathRoleKind,
         limits: Option<&DatagramLimits>,
         overheads: Option<&PacketOverheads>,
     ) where
         I::FrameSourceId: PartialEq,
     {
+        content.preference = self.seen.preference;
         let wakes = match limits.zip(overheads) {
             Some((limits, overheads)) => {
                 driver_content_wakes::<I>(&content, &self.seen, role, limits, overheads)
@@ -754,7 +762,9 @@ where
 /// Whether the driver's content `now` wakes a sending call that saw `seen`:
 /// the facts of the close packet changed, or one of the intents that does
 /// not only ride along, by its frame source and least room, is not among
-/// those seen and fits an empty datagram of the link path.
+/// those seen and fits an empty datagram of the link path. The preference
+/// is not compared: `now` is gathered without the frame writers that know
+/// it ([`LinkPathPlanner::observe_contents`]).
 fn driver_content_wakes<I: SendStrategyTypes>(
     now: &DriverContent<I::SendIntents>,
     seen: &DriverContent<I::SendIntents>,
@@ -947,6 +957,42 @@ mod tests {
             next: PacketNumber::new(next).unwrap(),
             largest_acked: largest_acked.map(|largest| PacketNumber::new(largest).unwrap()),
         })
+    }
+
+    /// A sending call that gathered the standby preference of its link path
+    /// while the driver's components, gathering on an event, know none: the
+    /// event does not wake it, and the call's preference stays the one it
+    /// saw.
+    #[test]
+    fn content_the_driver_gathers_on_an_event_keeps_the_preference_the_call_saw() {
+        use crate::send_strategy::{LinkPathPreference, ranked::tests::TestTypes};
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use std::{sync::Arc, task::Wake};
+
+        struct Woken(AtomicUsize);
+        impl Wake for Woken {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let woken = Arc::new(Woken(AtomicUsize::new(0)));
+        let mut planner = LinkPathPlanner::<(), <TestTypes as SendStrategyTypes>::SendIntents>::new(
+            (),
+            LinkPathRoleKind::Active,
+        );
+        planner.seen.preference = LinkPathPreference::Standby;
+        for _ in 0..2 {
+            planner.keep_waker(&Waker::from(Arc::clone(&woken)));
+            planner.observe_contents::<TestTypes>(
+                DriverContent::new(),
+                LinkPathRoleKind::Active,
+                None,
+                None,
+            );
+        }
+        assert_eq!(woken.0.load(Ordering::SeqCst), 0, "nothing changed");
+        assert_eq!(planner.seen.preference, LinkPathPreference::Standby);
     }
 
     #[test]

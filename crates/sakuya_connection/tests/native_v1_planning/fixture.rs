@@ -195,6 +195,13 @@ impl Server {
         assert!(self.poll(at).is_pending());
     }
 
+    /// A packet arrives over `link`, not necessarily the first link path's.
+    pub(super) fn receive_over(&mut self, at: Duration, packet: Bytes, link: &TestLinkId) {
+        advance_to(at);
+        self.routing.deliver(packet, link);
+        assert!(self.poll(at).is_pending());
+    }
+
     pub(super) fn add_candidate(&mut self, candidate: TestLinkId) {
         let here = KeyAddress::<Root, Root>::here();
         self.driver

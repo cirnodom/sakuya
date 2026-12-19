@@ -470,11 +470,21 @@ pub struct DatagramLimits {
     /// How many probe datagrams may still be sent past the congestion
     /// window and pacing (RFC 9002 §6.2.4, §7.5).
     pub probe_permits: u8,
+    /// How many times in a row the link path's probe timeout expired with
+    /// no new acknowledgment since (the backoff of RFC 9002 §6.2.1); 0
+    /// without a recovery layer or a probe timeout.
+    pub probe_timeout_backoff: u32,
 }
 
 impl SendConditionChange for DatagramLimits {}
 
 impl DatagramLimits {
+    /// The backoff from which a link path counts as stalled
+    /// ([`is_stalled`](Self::is_stalled)): about three probe timeouts
+    /// without any acknowledgment, as long as the duration of persistent
+    /// congestion (RFC 9002 §7.6).
+    pub const STALLED_PROBE_TIMEOUT_BACKOFF: u32 = 2;
+
     /// The least size every QUIC path supports (RFC 9000 §14).
     pub const MINIMUM: usize = 1200;
 
@@ -482,6 +492,13 @@ impl DatagramLimits {
     /// UDP payload, which `max_udp_payload_size` takes when the peer leaves
     /// it out (RFC 9000 §18.2); no datagram of any link path is larger.
     pub const MAXIMUM: usize = 65527;
+
+    /// Whether the link path is stalled for now: its probe timeout expired
+    /// [`STALLED_PROBE_TIMEOUT_BACKOFF`](Self::STALLED_PROBE_TIMEOUT_BACKOFF)
+    /// times in a row, and no acknowledgment has come since.
+    pub fn is_stalled(&self) -> bool {
+        self.probe_timeout_backoff >= Self::STALLED_PROBE_TIMEOUT_BACKOFF
+    }
 
     /// The size datagrams are sent at: the conclusion, within the peer's
     /// limit and the link's ceiling, the ceiling counted as at least 1200;
@@ -1200,23 +1217,42 @@ pub struct DriverContent<J> {
     pub intents: Vec<J>,
     /// The link path's close packet, once it is sealed.
     pub close: Option<CloseResendFacts>,
+    /// Whether the link path gives way to others for the content of any
+    /// active link path, as the components gave it when gathering; it is
+    /// [`Regular`](LinkPathPreference::Regular) when none gave it.
+    pub preference: LinkPathPreference,
 }
 
 impl<J> DriverContent<J> {
-    /// No content.
+    /// No content, and the regular preference.
     pub const fn new() -> Self {
         Self {
             intents: Vec::new(),
             close: None,
+            preference: LinkPathPreference::Regular,
         }
     }
 
-    /// Forget all content, keeping the room of the intents for the next
-    /// gathering.
+    /// Forget all content and the preference, keeping the room of the
+    /// intents for the next gathering.
     pub fn clear(&mut self) {
         self.intents.clear();
         self.close = None;
+        self.preference = LinkPathPreference::Regular;
     }
+}
+
+/// Whether a link path is to carry the content of any active link path
+/// before the other link paths (`LinkPathPreference`), as the components
+/// that know of it say ([`DriverContent::preference`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LinkPathPreference {
+    /// Used as usual.
+    #[default]
+    Regular,
+    /// Kept back: while another active link path is regular and not
+    /// stalled, it carries no content of any active link path.
+    Standby,
 }
 
 impl<J> Default for DriverContent<J> {

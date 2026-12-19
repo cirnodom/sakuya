@@ -201,6 +201,38 @@ fn a_probe_datagram_whose_crypto_frame_leaves_no_room_for_a_ping_is_one_of_the_t
     assert!(common::take_sent().is_empty());
 }
 
+/// What the planner of the link path was last told of the backoff of its
+/// probe timeout, and whether that is stalled.
+fn told_backoff() -> (u32, bool) {
+    let limits = strategy::observed_limits(0).expect("the sender planned");
+    (limits.probe_timeout_backoff, limits.is_stalled())
+}
+
+#[test]
+fn the_planner_is_told_the_backoff_of_the_probe_timeout_until_an_acknowledgment_resets_it() {
+    let mut server = Server::new(
+        AddressValidation::Validated,
+        MIN_DATAGRAM_SIZE,
+        Some(initial(0, PING)),
+    );
+    assert!(server.poll(ms(5)).is_pending());
+    record_ping(&mut server, Initial, ms(6));
+    assert!(server.poll(ms(7)).is_pending());
+    assert_eq!(told_backoff(), (0, false));
+    assert_eq!(deadline(&mut server), ms(1005));
+
+    assert!(server.poll(ms(1005)).is_pending());
+    assert_eq!(told_backoff(), (1, false), "one expiry is a lost tail");
+    assert_eq!(deadline(&mut server), ms(3003));
+    assert!(server.poll(ms(3003)).is_pending());
+    assert_eq!(told_backoff(), (2, true), "about three timeouts of silence");
+    common::take_sent();
+
+    // the second expiry sent packets 4 and 5: acknowledging one is news
+    server.receive(ms(3010), initial(1, &[0x02, 5, 0, 0, 0]));
+    assert_eq!(told_backoff(), (0, false), "the acknowledgment resets it");
+}
+
 fn before_confirmation() -> Server {
     let mut server = Server::new(AddressValidation::Validated, 1452, Some(initial(0, &[0])));
     server.install_application_keys();

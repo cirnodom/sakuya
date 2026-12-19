@@ -17,6 +17,7 @@ fn room_for_a_datagram() -> DatagramLimits {
         pacing_allowance: 2400,
         pacing_release_pending: false,
         probe_permits: 0,
+        probe_timeout_backoff: 0,
     }
 }
 

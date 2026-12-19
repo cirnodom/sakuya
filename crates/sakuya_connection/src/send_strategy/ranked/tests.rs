@@ -32,7 +32,7 @@ type Parts = List![Part, datagram_double::TestDatagramPart];
 
 /// A part that stands for one an extension adds, whose intents are
 /// datagrams of application data written whole, as DATAGRAM's are.
-mod datagram_double {
+pub(crate) mod datagram_double {
     use nitori_hetero::{
         list::List,
         sum::{Sum, Sum1},
@@ -51,18 +51,18 @@ mod datagram_double {
 
     /// The part (`TestDatagramPart`).
     #[derive(Debug)]
-    pub(super) enum TestDatagramPart {}
+    pub(crate) enum TestDatagramPart {}
 
     /// One datagram to send: the length of its payload and its urgency.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub(super) struct TestDatagramIntent {
+    pub(crate) struct TestDatagramIntent {
         len: usize,
         urgency: Urgency,
     }
 
     impl TestDatagramIntent {
         /// The intent of a datagram of `len` bytes of payload, of `urgency`.
-        pub(super) fn new(len: usize, urgency: Urgency) -> Self {
+        pub(crate) fn new(len: usize, urgency: Urgency) -> Self {
             Self { len, urgency }
         }
     }
@@ -100,7 +100,7 @@ mod datagram_double {
 
     /// The frames of the datagrams' intents, as a kind of frame source.
     #[derive(Debug)]
-    pub(super) enum TestDatagramFrames {}
+    pub(crate) enum TestDatagramFrames {}
 
     impl FrameSourceKind for TestDatagramFrames {
         type Item<'a> = &'a TestDatagramIntent;
@@ -131,8 +131,9 @@ mod datagram_double {
     }
 }
 
+/// The types of the send strategy the unit tests plan with.
 #[derive(Debug)]
-enum TestTypes {}
+pub(crate) enum TestTypes {}
 
 impl SendStrategyTypes for TestTypes {
     type SendIntents = <Parts as SendIntentsOf>::SendIntents;
@@ -194,6 +195,7 @@ fn limits(window: usize) -> DatagramLimits {
         pacing_allowance: usize::MAX,
         pacing_release_pending: false,
         probe_permits: 0,
+        probe_timeout_backoff: 0,
     }
 }
 
@@ -248,6 +250,7 @@ fn driver(intents: impl IntoIterator<Item = Intents>) -> DriverContent<Intents> 
     DriverContent {
         intents: intents.into_iter().collect(),
         close: None,
+        preference: LinkPathPreference::Regular,
     }
 }
 
@@ -259,6 +262,7 @@ fn sealed(received: u64) -> DriverContent<Intents> {
         close: Some(CloseResendFacts {
             datagrams_received: received,
         }),
+        preference: LinkPathPreference::Regular,
     }
 }
 
@@ -812,6 +816,7 @@ fn a_draining_link_path_resends_nothing() {
     assert!(!resends(&mut planner, &mut core, &sealed(1), &waker));
 }
 
+mod carrying;
 mod datagram_room;
 mod intake;
 mod publisher;
@@ -862,6 +867,7 @@ fn pacing_wait_tracks_the_current_stream_target_and_release_signal() {
         },
         DatagramLimits {
             probe_permits: 1,
+            probe_timeout_backoff: 0,
             ..start
         },
         DatagramLimits {
@@ -1012,6 +1018,7 @@ fn a_path_mtu_probe_waits_until_its_whole_size_fits_the_window() {
     let (mut core, mut planner) = setup(&ALL, 1399);
     let _ = planner.observe(DatagramLimits {
         probe_permits: 1,
+        probe_timeout_backoff: 0,
         ..limits(1399)
     });
     let content = driver([pmtu_probe(1400)]);
@@ -1121,6 +1128,7 @@ fn a_bulk_stream_waits_for_a_full_datagram_of_window() {
         },
         DatagramLimits {
             probe_permits: 1,
+            probe_timeout_backoff: 0,
             ..short_window()
         },
     ] {
@@ -1226,6 +1234,7 @@ fn only_a_bulk_one_rtt_stream_alone_in_a_short_window_waits() {
             ALL.as_slice(),
             DatagramLimits {
                 probe_permits: 1,
+                probe_timeout_backoff: 0,
                 ..short_window()
             },
             driver([bulk_stream(1)]),

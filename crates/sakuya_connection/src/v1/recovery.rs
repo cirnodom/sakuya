@@ -449,6 +449,7 @@ pub(super) fn datagram_size_limits(
         pacing_allowance: 0,
         pacing_release_pending: false,
         probe_permits: 0,
+        probe_timeout_backoff: 0,
     };
     datagram_limits(
         link_limit,
@@ -487,17 +488,20 @@ pub(super) struct CongestionAllowance {
     pub(super) pacing_allowance: usize,
     pub(super) pacing_release_pending: bool,
     pub(super) probe_permits: u8,
+    pub(super) probe_timeout_backoff: u32,
 }
 
 impl CongestionAllowance {
     /// What a link path's recovery layer allows now: the window `state`
     /// leaves of the controller's, whether nothing of `state` is in
     /// flight, what the pacer releases, whether it has a next release, and
-    /// the probe permits of `state`. The pacer is read as it is: refilling
+    /// the probe permits of `state`; with `probe_timeout_backoff` the
+    /// backoff of its probe timeout. The pacer is read as it is: refilling
     /// it is the caller's.
     pub(super) fn measured<I: Copy, C: CongestionController<I> + Pacer<I>>(
         state: &LinkPathCongestionState<I>,
         controller: &C,
+        probe_timeout_backoff: u32,
     ) -> Self {
         Self {
             window_left: state.window_left(controller),
@@ -505,6 +509,7 @@ impl CongestionAllowance {
             pacing_allowance: controller.allowance(),
             pacing_release_pending: controller.next_release().is_some(),
             probe_permits: state.probe_permits(),
+            probe_timeout_backoff,
         }
     }
 
@@ -518,6 +523,7 @@ impl CongestionAllowance {
         pacing_allowance: usize::MAX,
         pacing_release_pending: false,
         probe_permits: 0,
+        probe_timeout_backoff: 0,
     };
 }
 
@@ -550,6 +556,7 @@ pub(super) fn datagram_limits(
             pacing_allowance: 0,
             pacing_release_pending: false,
             probe_permits: 0,
+            probe_timeout_backoff: 0,
         },
     ));
     DatagramLimits {
@@ -562,5 +569,6 @@ pub(super) fn datagram_limits(
         pacing_allowance: congestion.pacing_allowance,
         pacing_release_pending: congestion.pacing_release_pending,
         probe_permits: congestion.probe_permits,
+        probe_timeout_backoff: congestion.probe_timeout_backoff,
     }
 }

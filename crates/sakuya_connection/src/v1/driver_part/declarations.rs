@@ -457,6 +457,8 @@ nitori_driver::part! { pub
             NodeEnding<kind::LinkPath<T, P>> => kind::ReleaseLinkEntry<T, P>,
             NodeEnding<kind::LinkPath<T, P>> => EndWithLastLinkPath<T, P>,
             NodeEnding<kind::LinkPath<T, P>> => EndRetainedWithLastLinkPath<T, P>,
+            NodeEnding<kind::LinkPath<T, P>> => WakeLinkPlanners<T, P, NodeEnding<kind::LinkPath<T, P>>, DatagramAcceptance>,
+            ActiveLinkPathChanged => WakeLinkPlanners<T, P, ActiveLinkPathChanged, DatagramAcceptance>,
             IdleDeadlineChanged => RefreshIdleTimeout<T>,
             LocalTransportParametersSent => RefreshIdleInputs<T, P, LocalTransportParametersSent>,
             PeerTransportParametersKnown => RefreshIdleInputs<T, P, PeerTransportParametersKnown>,
