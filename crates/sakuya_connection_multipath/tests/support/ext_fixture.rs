@@ -56,14 +56,15 @@ use sakuya_datagram_routing_v1::{
         index::{HashMapRouteEntryRegistration, HashMapRouteIndex, RouteIndex as _},
     },
 };
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{In, List0};
+use sakuya_wire::version::Version;
 use sakuya_wire_v1::{
     connection_id::{ConnectionId, NonEmptyCid, StatelessResetToken},
     encryption_level::EncryptionLevel,
     frame::set::{FrameKind, FrameSetPart, FrameTypeValues},
-    header::VERSION,
     parameters::{KeyedParameter, ParameterOffset, ParametersPart},
     role::Role,
     stream_count::StreamCount,
@@ -272,14 +273,16 @@ pub struct RoutedIssuer {
     regs: Vec<RouteRegistration>,
     prefix: u8,
     next: u8,
+    /// The versions of the long headers its connection IDs' entries match.
+    versions: Vec<Version>,
     /// The length of the connection IDs the paths' deliveries issue.
     delivered_length: usize,
 }
 
 impl RoutedIssuer {
     /// An issuer whose connection IDs are all eight bytes long.
-    pub(crate) fn new(
-        routing: &Routing,
+    pub(crate) fn new<R>(
+        routing: &Routing<R>,
         initial_poster: RefCellDatagramDeliveryPoster<Datagram, TestLink, ReleaseUnclaimed>,
         prefix: u8,
     ) -> LocalConnectionIdIssuer<Self> {
@@ -288,8 +291,8 @@ impl RoutedIssuer {
 
     /// An issuer whose connection IDs are eight bytes long but those the
     /// deliveries of the paths ask for, which are `delivered_length` long.
-    pub(crate) fn with_delivered_length(
-        routing: &Routing,
+    pub(crate) fn with_delivered_length<R>(
+        routing: &Routing<R>,
         initial_poster: RefCellDatagramDeliveryPoster<Datagram, TestLink, ReleaseUnclaimed>,
         prefix: u8,
         delivered_length: usize,
@@ -301,6 +304,7 @@ impl RoutedIssuer {
                 regs: Vec::new(),
                 prefix,
                 next: 0,
+                versions: routing.versions.clone(),
                 delivered_length,
             },
             Some(()),
@@ -326,7 +330,11 @@ impl RoutedIssuer {
             .expect("non-empty CID");
         let token = StatelessResetToken::new([self.prefix.wrapping_add(self.next); 16]);
         let reg = self.index.register(
-            RouteMatcher::new(MatchAssociation::LocalCid(id), PacketForms::ALL, VERSION),
+            RouteMatcher::for_versions(
+                MatchAssociation::LocalCid(id),
+                PacketForms::ALL,
+                self.versions.iter().copied(),
+            ),
             Arc::new(Posting(poster)) as Arc<Target>,
         );
         self.regs.push(reg);
@@ -427,17 +435,17 @@ impl<S: 'static, Ev: v1::events::ConnectionEvents<core::time::Duration> + 'stati
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn ext_args<T, P: sakuya_connection::share::LogicalPathKeys>(
+pub fn ext_args<T, P: sakuya_connection::share::LogicalPathKeys, V>(
     handshake: HandshakeStart<<T::Side as v1::Side>::Tls>,
     side: <T::Side as v1::Side>::Start,
     validation: AddressValidation,
     crypto_receive: CryptoReceiveCapacities,
-    first_flight: FirstFlight<T>,
+    first_flight: FirstFlight<T, V>,
     receiver: TestReceiver,
-    routing: &Routing,
+    routing: &Routing<impl Sized>,
     issuer: LocalConnectionIdIssuer<RoutedIssuer>,
     first_local_connection_id: FirstLocalConnectionId,
-) -> v1::ConnectionArgs<T, P>
+) -> v1::ConnectionArgs<T, P, V>
 where
     T: Choices<
             Crypto = AwsLcBackend,
@@ -454,6 +462,7 @@ where
                 ApplicationError = common::AppClose,
             >,
         >,
+    V: VersionProtection<AwsLcBackend>,
     v1::recovery::RecoveryConfigOf<T, P>: Default,
 {
     let mut parameters = TransportParameters::<Vec<u8>>::new();

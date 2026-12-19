@@ -5,17 +5,27 @@
 //! The including module (one combination of extensions) gives the fixture,
 //! as items of its own: `Parts`, the choices `ClientChoices` and
 //! `ServerChoices`, the compositions `ClientComp` and `ServerComp`, the
-//! arguments of its extension `extension(role)`, `Seen`, the frames of the
-//! tests' interest, and `seen(payload)`, which reads them from a packet's
-//! payload. The parts end with the external part the claims of paths need
+//! macro `arguments!(head, multipath, role)`, which makes the argument list
+//! of the parts from the first two and the arguments of the rest, `Seen`,
+//! the frames of the tests' interest, and `seen(payload)`, which reads them
+//! from a packet's payload. The parts end with the external part the claims of paths need
 //! ([`mock_ext`](crate::ext_fixture::mock_ext)), which stands for the host.
+//!
+//! It also gives the edition of the version the combination runs: the
+//! `Version` of its packet protection, the `Recognizer` of the versions of
+//! long headers, `routing(ids, lengths)`, which makes a routing domain that
+//! matches the versions the combination may use, and `client_head(base)` and
+//! `server_head(base)`, which make the first of the argument lists from the
+//! arguments of version 1 (version 1 alone, [`crate::v1_edition`], gives them
+//! as they are).
 
 use core::{pin::pin, task::Poll};
 use std::{cell::RefCell, rc::Rc};
 
 use bytes::Bytes;
 use kasen_handshake::message::MessageLimits;
-use nitori_driver::{driver::ViewField, need::Cap, nitori_hetero::list, structure::KeyAddress};
+use nitori_driver::{driver::ViewField, need::Cap, structure::KeyAddress};
+use sakuya_connection::v1::aead_usage::KeyUpdateThreshold;
 use sakuya_connection::{
     connection_driver::{ConnectionComposition, ConnectionDriver},
     kind::Connection,
@@ -47,7 +57,10 @@ use sakuya_datagram_routing_v1::claim::queue::DatagramDeliveryQueue as _;
 use sakuya_wire_multipath::path_id::PathId;
 use sakuya_wire_v1::{encryption_level::EncryptionLevel, role::Role};
 
-use super::{ClientChoices, ClientComp, Parts, Seen, ServerChoices, ServerComp, extension, seen};
+use super::{
+    ClientChoices, ClientComp, Parts, Recognizer, Seen, ServerChoices, ServerComp, Version,
+    client_head, routing, seen, server_head,
+};
 use crate::{
     CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, TestClock, TestLink, TestLinkId, advance_to, cid,
     common,
@@ -80,8 +93,8 @@ fn multipath_args() -> MultipathConnectionArgs {
 pub(super) struct Connected {
     pub(super) client: Rc<RefCell<ConnectionDriver<ClientComp>>>,
     pub(super) server: Rc<RefCell<ConnectionDriver<ServerComp>>>,
-    pub(super) client_routing: Routing,
-    pub(super) server_routing: Routing,
+    pub(super) client_routing: Routing<Recognizer>,
+    pub(super) server_routing: Routing<Recognizer>,
     pub(super) client_link: TestLinkId,
     pub(super) server_link: TestLinkId,
     pub(super) client_outer: common::Outer,
@@ -118,34 +131,38 @@ macro_rules! confirmed {
 /// Run the handshake of the two ends, which negotiate multipath with room
 /// for path one, and the extension as `extension` has it. The connection
 /// IDs the server gives for the paths after path zero are `path_cid_length`
-/// bytes long.
-pub(super) fn connect(path_cid_length: usize) -> Connected {
+/// bytes long, and each end starts a key update once it sealed
+/// `key_update` packets with its current keys.
+pub(super) fn connect(path_cid_length: usize, key_update: KeyUpdateThreshold) -> Connected {
     common::events::reset();
     common::reset_links();
     advance_to(ms(0));
 
     let clock = tls_clock();
     let (client_link, server_link) = (link(), link());
-    let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
+    let (client_routing, client_receiver) = routing(&[cid(&CLIENT_CID)], &[8]);
     let client_issuer = RoutedIssuer::new(&client_routing, client_receiver.poster(), 0xc0);
     let mut client = <ClientComp as ConnectionComposition>::connection(
         TestClock,
-        list![
-            ext_args::<ClientChoices, Parts>(
-                HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
-                ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
-                AddressValidation::Validated,
-                client_capacities(),
-                FirstFlight::Datagrams(Vec::new()),
-                client_receiver,
-                &client_routing,
-                client_issuer,
-                first_local(&CLIENT_CID, 0xc1),
-            ),
+        arguments!(
+            client_head({
+                let mut args = ext_args::<ClientChoices, Parts, Version>(
+                    HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
+                    ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
+                    AddressValidation::Validated,
+                    client_capacities(),
+                    FirstFlight::Datagrams(Vec::new()),
+                    client_receiver,
+                    &client_routing,
+                    client_issuer,
+                    first_local(&CLIENT_CID, 0xc1),
+                );
+                args.state.key_update = key_update;
+                args
+            }),
             multipath_args(),
-            extension(Role::Client),
-            (),
-        ],
+            Role::Client
+        ),
         PathId::ZERO,
         TestLink(client_link.clone()),
     );
@@ -156,7 +173,7 @@ pub(super) fn connect(path_cid_length: usize) -> Connected {
         .map(|(_, datagram)| arrived(datagram, &server_link))
         .collect();
 
-    let (server_routing, server_receiver) = Routing::with_id_lengths(
+    let (server_routing, server_receiver) = routing(
         &[cid(&CLIENT_DCID), cid(&SERVER_CID)],
         &[8, path_cid_length],
     );
@@ -168,22 +185,25 @@ pub(super) fn connect(path_cid_length: usize) -> Connected {
     );
     let server = <ServerComp as ConnectionComposition>::connection(
         TestClock,
-        list![
-            ext_args::<ServerChoices, Parts>(
-                HandshakeStart::new(server_engine(&clock), MessageLimits::default()),
-                ServerOnlyStart::new(common::TestNewTokenIssuer),
-                AddressValidation::NotValidated,
-                server_capacities(),
-                FirstFlight::Datagrams(first_flight),
-                server_receiver,
-                &server_routing,
-                server_issuer,
-                first_local(&SERVER_CID, 0x5e),
-            ),
+        arguments!(
+            server_head({
+                let mut args = ext_args::<ServerChoices, Parts, Version>(
+                    HandshakeStart::new(server_engine(&clock), MessageLimits::default()),
+                    ServerOnlyStart::new(common::TestNewTokenIssuer),
+                    AddressValidation::NotValidated,
+                    server_capacities(),
+                    FirstFlight::Datagrams(first_flight),
+                    server_receiver,
+                    &server_routing,
+                    server_issuer,
+                    first_local(&SERVER_CID, 0x5e),
+                );
+                args.state.key_update = key_update;
+                args
+            }),
             multipath_args(),
-            extension(Role::Server),
-            (),
-        ],
+            Role::Server
+        ),
         PathId::ZERO,
         TestLink(server_link.clone()),
     );
@@ -242,7 +262,13 @@ pub(super) struct Net {
 impl Net {
     /// The connection with path one open at both ends.
     pub(super) fn open(path_cid_length: usize) -> Self {
-        let pair = connect(path_cid_length);
+        Self::open_updating(path_cid_length, KeyUpdateThreshold::default())
+    }
+
+    /// As [`Net::open`], with each end starting a key update once it sealed
+    /// the packets `key_update` says.
+    pub(super) fn open_updating(path_cid_length: usize, key_update: KeyUpdateThreshold) -> Self {
+        let pair = connect(path_cid_length, key_update);
         let client: Handle<ClientComp> = ConnectionHandle::new(Rc::clone(&pair.client));
         let server: Handle<ServerComp> = ConnectionHandle::new(Rc::clone(&pair.server));
         let (client_one, server_one) = (link(), link());
@@ -385,25 +411,31 @@ fn collect(route: impl Fn(TestLinkId) -> (TestLinkId, bool)) -> Vec<Sent> {
         .collect()
 }
 
-/// One datagram the client sent.
+/// One datagram an end sent.
 #[derive(Debug)]
 pub(super) struct Flight {
     pub(super) on_path_one: bool,
-    /// Whether the network took it to the server.
+    /// Whether the network took it to the peer.
     pub(super) delivered: bool,
+    /// The Key Phase bit of its packet, if the packet is a 1-RTT packet.
+    #[allow(dead_code, reason = "only the combinations of versions look at it")]
+    pub(super) key_phase: Option<bool>,
     /// The frames of interest in its packet.
     pub(super) seen: Vec<Seen>,
 }
 
 /// The network between the two ends: what it drops on path one, in each
-/// direction, and what the client sent.
+/// direction, and what each end sent.
 pub(super) struct Wire {
     pub(super) net: Net,
     /// Path one drops what the client sends.
     pub(super) cut_to_server: bool,
     /// Path one drops what the server sends.
     pub(super) cut_to_client: bool,
+    /// What the client sent.
     pub(super) log: Vec<Flight>,
+    /// What the server sent.
+    pub(super) server_log: Vec<Flight>,
 }
 
 impl Wire {
@@ -411,11 +443,23 @@ impl Wire {
     /// connection IDs the server gave for path one `path_cid_length` bytes
     /// long.
     pub(super) fn open(path_cid_length: usize) -> Self {
+        Self::of(Net::open(path_cid_length))
+    }
+
+    /// As [`Wire::open`], with each end starting a key update once it sealed
+    /// the packets `key_update` says.
+    #[allow(dead_code, reason = "only the combinations of versions update keys")]
+    pub(super) fn open_updating(path_cid_length: usize, key_update: KeyUpdateThreshold) -> Self {
+        Self::of(Net::open_updating(path_cid_length, key_update))
+    }
+
+    fn of(net: Net) -> Self {
         Self {
-            net: Net::open(path_cid_length),
+            net,
             cut_to_server: false,
             cut_to_client: false,
             log: Vec::new(),
+            server_log: Vec::new(),
         }
     }
 
@@ -425,33 +469,27 @@ impl Wire {
         advance_to(common::now() + ms(1));
         let before = common::events::sent_details(Role::Client).len();
         let sent = self.net.poll_client();
-        let details = common::events::sent_details(Role::Client);
-        assert_eq!(details.len() - before, sent.len(), "a packet a datagram");
-        for (sent, detail) in sent.into_iter().zip(&details[before..]) {
-            let delivered = !(sent.on_path_one && self.cut_to_server);
-            self.log.push(Flight {
-                on_path_one: sent.on_path_one,
-                delivered,
-                seen: if detail.0 == EncryptionLevel::OneRtt {
-                    seen(&detail.3)
-                } else {
-                    Vec::new()
-                },
-            });
-            if delivered {
+        let taken = flights(Role::Client, before, &sent, self.cut_to_server);
+        for (sent, flight) in sent.into_iter().zip(taken) {
+            if flight.delivered {
                 self.net
                     .pair
                     .server_routing
                     .deliver(sent.datagram, &sent.target);
             }
+            self.log.push(flight);
         }
-        for sent in self.net.poll_server() {
-            if !(sent.on_path_one && self.cut_to_client) {
+        let before = common::events::sent_details(Role::Server).len();
+        let sent = self.net.poll_server();
+        let taken = flights(Role::Server, before, &sent, self.cut_to_client);
+        for (sent, flight) in sent.into_iter().zip(taken) {
+            if flight.delivered {
                 self.net
                     .pair
                     .client_routing
                     .deliver(sent.datagram, &sent.target);
             }
+            self.server_log.push(flight);
         }
     }
 
@@ -460,4 +498,26 @@ impl Wire {
             self.step();
         }
     }
+}
+
+/// The flights of the datagrams `sent`, which `role` sent in its last poll
+/// and whose packets are the records of `role` from the `before`th on: each
+/// is taken by the network unless it is on path one and `cut` is set.
+fn flights(role: Role, before: usize, sent: &[Sent], cut: bool) -> Vec<Flight> {
+    let details = common::events::sent_details(role);
+    let headers = common::events::sent_headers(role);
+    assert_eq!(details.len() - before, sent.len(), "a packet a datagram");
+    sent.iter()
+        .zip(&details[before..])
+        .zip(&headers[before..])
+        .map(|((sent, detail), header)| {
+            let one_rtt = detail.0 == EncryptionLevel::OneRtt;
+            Flight {
+                on_path_one: sent.on_path_one,
+                delivered: !(sent.on_path_one && cut),
+                key_phase: one_rtt.then(|| header[0] & 0x04 != 0),
+                seen: if one_rtt { seen(&detail.3) } else { Vec::new() },
+            }
+        })
+        .collect()
 }

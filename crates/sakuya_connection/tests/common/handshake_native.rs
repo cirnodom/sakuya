@@ -53,6 +53,7 @@ use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
 pub(crate) use sakuya_test_support::tls::*;
 use sakuya_var_int::VarInt;
+use sakuya_wire::version::Version;
 use sakuya_wire_v1::{
     connection_id::{ConnectionId, ConnectionIdLength, NonEmptyCid, StatelessResetToken},
     header::VERSION,
@@ -119,19 +120,29 @@ impl DatagramDeliverer<Datagram, TestLink> for Posting {
 /// The bytes the receive area of a receiver of the tests allocates at most.
 pub(crate) const RECEIVE_AREA_BYTES: usize = 64 * 1024;
 
+/// The router of a routing domain, which reads long headers with `R`.
+pub(crate) type TestRouter<R> = DatagramRouter<
+    BytesMut,
+    TestLink,
+    HashMapRouteIndex<Target, (), std::hash::RandomState>,
+    ConnectionIdLengths,
+    common::TestResetTokenRegistry,
+    (),
+    (),
+    (),
+    R,
+>;
+
 /// The routing domain of one side: an entry for each of its connection
 /// IDs, posting to the receiver of its connection's first logical path.
-pub(crate) struct Routing {
-    pub(crate) router: DatagramRouter<
-        BytesMut,
-        TestLink,
-        HashMapRouteIndex<Target, (), std::hash::RandomState>,
-        ConnectionIdLengths,
-        common::TestResetTokenRegistry,
-    >,
+/// `R` recognizes the versions of long headers; version 1 by default.
+pub(crate) struct Routing<R = sakuya_wire_v1::header::V1> {
+    pub(crate) router: TestRouter<R>,
     pub(crate) reset_tokens: common::TestResetTokenRegistry,
     pub(crate) _registrations:
         Vec<HashMapRouteEntryRegistration<Target, (), std::hash::RandomState>>,
+    /// The versions whose long headers the entries of this domain match.
+    pub(crate) versions: Vec<Version>,
 }
 
 impl Routing {
@@ -141,11 +152,25 @@ impl Routing {
     }
 
     /// As [`Routing::new`], for connection IDs of the lengths `lengths`.
+    pub(crate) fn with_id_lengths(ids: &[ConnectionId], lengths: &[usize]) -> (Self, TestReceiver) {
+        Self::with_recognizer(ids, lengths, sakuya_wire_v1::header::V1, [VERSION])
+    }
+}
+
+impl<R> Routing<R> {
+    /// As [`Routing::with_id_lengths`], for the long headers of `versions`,
+    /// which `recognizer` recognizes.
     #[allow(
         clippy::arc_with_non_send_sync,
         reason = "the in-memory routing domain runs on the test thread"
     )]
-    pub(crate) fn with_id_lengths(ids: &[ConnectionId], lengths: &[usize]) -> (Self, TestReceiver) {
+    pub(crate) fn with_recognizer(
+        ids: &[ConnectionId],
+        lengths: &[usize],
+        recognizer: R,
+        versions: impl IntoIterator<Item = Version>,
+    ) -> (Self, TestReceiver) {
+        let versions: Vec<Version> = versions.into_iter().collect();
         let queue = RefCellDatagramDeliveryQueue::new(RECEIVE_AREA_BYTES)
             .expect("a capacity a queue can have");
         let index = HashMapRouteIndex::<Target, (), std::hash::RandomState>::new();
@@ -153,23 +178,24 @@ impl Routing {
             .iter()
             .map(|id| {
                 index.register(
-                    RouteMatcher::new(
+                    RouteMatcher::for_versions(
                         MatchAssociation::LocalCid(NonEmptyCid::new(*id).expect("not empty")),
                         PacketForms::ALL,
-                        VERSION,
+                        versions.iter().copied(),
                     ),
                     Arc::new(Posting(queue.poster())) as Arc<Target>,
                 )
             })
             .collect();
         let reset_tokens = common::TestResetTokenRegistry::new();
-        let router = DatagramRouter::new(
+        let router = DatagramRouter::with_recognizer(
             index,
             ConnectionIdLengths::new(
                 lengths
                     .iter()
                     .map(|length| ConnectionIdLength::new(*length).expect("a length")),
             ),
+            recognizer,
         )
         .with_stateless_reset(reset_tokens.clone());
         (
@@ -177,11 +203,14 @@ impl Routing {
                 router,
                 reset_tokens,
                 _registrations: registrations,
+                versions,
             },
             queue,
         )
     }
+}
 
+impl<R: sakuya_wire_v1::header::VersionRecognizer> Routing<R> {
     /// Route `payload`, arrived over `link` now, lent as a link lends it.
     pub(crate) fn deliver(&self, payload: Bytes, link: &LinkId<(), ()>) {
         self.router.route(ReceivedDatagram::new(

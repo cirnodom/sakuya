@@ -71,7 +71,7 @@ pub fn connect_with_ext(
     let mut client = <ExtClientComp as ConnectionComposition>::connection(
         TestClock,
         list![
-            ext_args::<ExtClientChoices, ExtParts>(
+            ext_args::<ExtClientChoices, ExtParts, _>(
                 HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
                 ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
                 AddressValidation::Validated,
@@ -100,7 +100,7 @@ pub fn connect_with_ext(
     let server = <ExtServerComp as ConnectionComposition>::connection(
         TestClock,
         list![
-            ext_args::<ExtServerChoices, ExtParts>(
+            ext_args::<ExtServerChoices, ExtParts, _>(
                 HandshakeStart::new(server_engine(&clock), MessageLimits::default()),
                 ServerOnlyStart::new(common::TestNewTokenIssuer),
                 AddressValidation::NotValidated,

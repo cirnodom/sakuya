@@ -1,4 +1,4 @@
-//! Each extension of version 1 beside multipath, over a real client and a
+//! Multipath beside each extension of version 1, over a real client and a
 //! real server that each have two links: the frames of the extension, on
 //! which path they go and what comes of them.
 //!
@@ -20,29 +20,12 @@ mod native_link;
 
 use common::{TestClock, TestLink, TestLinkId, TestReceiver, advance_to, ms};
 use fixtures::{CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, cid};
-use sakuya_connection_multipath::{
-    blocked::MultipathLocalConnectionIdStrategy, paths::MultipathConnectionIdFactory,
-};
-use sakuya_var_int::VarInt;
-use sakuya_wire_multipath::path_id::PathId;
 
-// The host's connection IDs for the paths the extension asks for: those
-// each end is allowed to prepare once the handshake is confirmed.
-impl MultipathConnectionIdFactory for common::TestConnectionIdFactory {
-    fn prepare_up_to(&mut self, peer_max: PathId, local_max: PathId, confirmed: bool) -> PathId {
-        if confirmed {
-            peer_max.min(local_max)
-        } else {
-            PathId::ZERO
-        }
-    }
-}
+#[path = "support/connection_ids.rs"]
+mod connection_ids;
 
-impl MultipathLocalConnectionIdStrategy<()> for common::TestLocalConnectionIds {
-    fn next_sequence_number(&self) -> Option<VarInt> {
-        common::TestLocalConnectionIds::next_sequence_number(self)
-    }
-}
+#[path = "combinations/v1_edition.rs"]
+mod v1_edition;
 
 #[path = "combinations/datagram.rs"]
 mod datagram;

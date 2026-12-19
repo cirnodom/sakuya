@@ -4,10 +4,10 @@ use std::future::Future;
 
 use crate::{common, fixtures::Routing};
 
-pub(crate) fn poll_and_deliver<F: Future + Unpin>(
+pub(crate) fn poll_and_deliver<F: Future + Unpin, R: sakuya_wire_v1::header::VersionRecognizer>(
     outer: &common::Outer,
     sender: &mut F,
-    peer: &Routing,
+    peer: &Routing<R>,
     peer_link: &common::TestLinkId,
 ) {
     assert!(outer.poll(sender).is_pending());

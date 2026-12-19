@@ -38,11 +38,20 @@ use sakuya_wire_multipath::{error::APPLICATION_ABANDON_PATH, frame::Frame, path_
 use sakuya_wire_v1::{frame::set::Frames, role::Role};
 
 use self::fixture::{Flight, PATH_ONE, Wire};
+use crate::v1_edition::{Recognizer, Version, client_head, routing, server_head};
 use crate::{
     common::{self, events::RecordingEvents},
     ext_fixture::{ExtChoices, mock_ext},
     fixtures::{ClientEngine, ServerEngine, poll_now, ready},
 };
+
+/// The argument list: those of the version and of multipath, those of the
+/// extension, and those of the external part.
+macro_rules! arguments {
+    ($head:expr, $multipath:expr, $role:expr) => {
+        nitori_driver::nitori_hetero::list![$head, $multipath, super::extension($role), ()]
+    };
+}
 
 #[allow(
     clippy::duplicate_mod,
