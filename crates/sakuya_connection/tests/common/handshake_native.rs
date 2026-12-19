@@ -136,11 +136,16 @@ pub(crate) struct Routing {
 
 impl Routing {
     /// A routing domain for `ids`, and the receiver it posts to.
+    pub(crate) fn new(ids: &[ConnectionId]) -> (Self, TestReceiver) {
+        Self::with_id_lengths(ids, &[8])
+    }
+
+    /// As [`Routing::new`], for connection IDs of the lengths `lengths`.
     #[allow(
         clippy::arc_with_non_send_sync,
         reason = "the in-memory routing domain runs on the test thread"
     )]
-    pub(crate) fn new(ids: &[ConnectionId]) -> (Self, TestReceiver) {
+    pub(crate) fn with_id_lengths(ids: &[ConnectionId], lengths: &[usize]) -> (Self, TestReceiver) {
         let queue = RefCellDatagramDeliveryQueue::new(RECEIVE_AREA_BYTES)
             .expect("a capacity a queue can have");
         let index = HashMapRouteIndex::<Target, (), std::hash::RandomState>::new();
@@ -160,7 +165,11 @@ impl Routing {
         let reset_tokens = common::TestResetTokenRegistry::new();
         let router = DatagramRouter::new(
             index,
-            ConnectionIdLengths::new([ConnectionIdLength::new(8).expect("a length")]),
+            ConnectionIdLengths::new(
+                lengths
+                    .iter()
+                    .map(|length| ConnectionIdLength::new(*length).expect("a length")),
+            ),
         )
         .with_stateless_reset(reset_tokens.clone());
         (

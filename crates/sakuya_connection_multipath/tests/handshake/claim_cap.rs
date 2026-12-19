@@ -49,16 +49,6 @@ use fixture::{
     connect_with_ext,
 };
 
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __mock_ext_part_entry {
-    ([$($next:tt)+] [$($state:tt)*]) => {
-        $($next)+! { $($state)* [ext {
-            use $crate::claim_cap::mock_ext::driver_declarations::*;
-        } [MockExtDriverPart<Choices, Protocol>] [empty] []] }
-    };
-}
-
 #[test]
 fn claim_next_and_add_blocked_triggers_paths_blocked_via_path_control_pending() {
     let pair = connect_with_ext(

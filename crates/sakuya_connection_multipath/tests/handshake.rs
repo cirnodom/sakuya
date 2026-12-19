@@ -8,6 +8,8 @@ mod fixtures;
 include!("../../sakuya_connection/tests/common/choices.rs");
 #[path = "handshake/client.rs"]
 mod client;
+#[path = "support/ext_fixture.rs"]
+mod ext_fixture;
 #[allow(unused_macros, reason = "only the routed-link driver is needed")]
 #[path = "../../sakuya_connection/tests/common/native_link.rs"]
 mod native_link;
