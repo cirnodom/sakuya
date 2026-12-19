@@ -17,9 +17,10 @@ pub enum SendBufferLimit {
     Unbounded,
     /// A fixed number of bytes.
     Fixed(NonZeroUsize),
-    /// A multiple of the congestion window of the link path the connection
-    /// sends application data on, kept between a floor and a ceiling
-    /// ([`CongestionScaledSendBufferLimit`]).
+    /// A multiple of the bytes of stream data the send strategy lets be in
+    /// flight, as the connection hands it over with each ACK (by default
+    /// the sum of the congestion windows of the active link paths), kept
+    /// between a floor and a ceiling ([`CongestionScaledSendBufferLimit`]).
     CongestionScaled(CongestionScaledSendBufferLimit),
 }
 

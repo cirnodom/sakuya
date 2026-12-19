@@ -17,6 +17,7 @@ use sakuya_connection::send_strategy::{
     LinkPathRoleKind, LinkPathSendPlanner, Observe, PacketOverheads, PlanChange, PlannedDatagram,
     PublishOutcome, SendIntent, SendIntentIntake, SendStrategy, SendStrategyTypes, SharedPublishTo,
     SharedSendStrategy,
+    congestion_window::{AnswerCongestionWindow, LinkPathCongestionWindow},
     ranked::{
         CellIntentTicket, RankedIntent, RankedLinkPathSendPlanner, RankedSendIntake,
         RankedSendPublisher, RankedSendStrategy,
@@ -164,6 +165,21 @@ where
 
     fn no_more_active_link_paths(&mut self, reason: CloseReason<I::CloseCause>) {
         self.inner.no_more_active_link_paths(reason);
+    }
+}
+
+impl<I> AnswerCongestionWindow<I> for IntentEndingSendStrategy<I>
+where
+    I: SendStrategyTypes,
+    I::SendIntents: RankedIntent,
+    I::LinkPathIdentifier: Clone + PartialEq,
+{
+    fn congestion_window(
+        &self,
+        destination: &AnyActiveLinkPath,
+        link_paths: impl Iterator<Item = LinkPathCongestionWindow<I::LinkPathIdentifier>>,
+    ) -> Option<usize> {
+        self.inner.congestion_window(destination, link_paths)
     }
 }
 

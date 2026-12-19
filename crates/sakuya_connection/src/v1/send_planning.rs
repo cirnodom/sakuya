@@ -46,7 +46,7 @@ use crate::{
         IntentTicketState, IntentTicketWithdraw, LinkPathRoleKind, MinimumLengths, Observe,
         PacketOverheads, PlacedPublisher, PlanChange, PlannedPacketKind, PublishOutcome, PublishTo,
         SendIntent, SendIntentHandle, SendIntentPublisher, SendStrategy, SendStrategyTypes,
-        SharedPublishTo, SharedSendStrategy,
+        SharedPublishTo, SharedSendStrategy, congestion_window::AnswerCongestionWindow,
     },
 };
 
@@ -70,17 +70,33 @@ pub type SendStrategyOf<T, L> = <SendTypes<T, L> as HostSendStrategyTypes>::Stra
 
 /// Send strategy types that the send strategy of the host's choices runs
 /// on: [`SendTypes<T, L>`] once the strategy of `T`'s host is a
-/// [`SendStrategy`] over them. One bound stands for both, where each would
-/// otherwise be stated.
+/// [`SendStrategy`] over them, one that answers how many bytes of stream
+/// data may be in flight ([`AnswerCongestionWindow`]) for the destination
+/// any active link path, which its destination can be had from. One bound
+/// stands for all of them, where each would otherwise be stated.
 pub trait HostSendStrategyTypes: SendStrategyTypes + Sized {
-    /// The send strategy of the host's choices over these types.
-    type Strategy: SendStrategy<Self> + Default;
+    /// The send strategy of the host's choices over these types: the
+    /// connection asks it for the congestion window the streams'
+    /// send buffer limit follows.
+    ///
+    /// [`AnswerCongestionWindow::congestion_window`] takes the strategy's
+    /// own destination, as
+    /// [`AnswerDatagramRoom`](crate::send_strategy::datagram_room::AnswerDatagramRoom)
+    /// does, and the connection asks for the destination of stream data,
+    /// [`AnyActiveLinkPath`]: so the strategy's destination must be had
+    /// from that one. A strategy that streams can be written to has the
+    /// conversion already, since the stream writers publish to the same
+    /// destination.
+    type Strategy: SendStrategy<Self, Destination: From<AnyActiveLinkPath>>
+        + AnswerCongestionWindow<Self>
+        + Default;
 }
 
 impl<T: Choices, L> HostSendStrategyTypes for SendTypes<T, L>
 where
     Self: SendStrategyTypes,
-    <HostOf<T> as CommonHostChoices<T>>::SendStrategy<Self>: SendStrategy<Self>,
+    <HostOf<T> as CommonHostChoices<T>>::SendStrategy<Self>:
+        SendStrategy<Self, Destination: From<AnyActiveLinkPath>> + AnswerCongestionWindow<Self>,
 {
     type Strategy = <HostOf<T> as CommonHostChoices<T>>::SendStrategy<Self>;
 }

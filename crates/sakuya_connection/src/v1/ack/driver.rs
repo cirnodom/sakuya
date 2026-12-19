@@ -23,7 +23,7 @@ use sakuya_wire_v1::{
 use snafu::ResultExt as _;
 
 use crate::{
-    clock::{InstantOf, LinkIdOf},
+    clock::InstantOf,
     dispatch::DispatchFacts,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     part::BaseTransportParameterPosition,
@@ -175,13 +175,13 @@ where
         use_fields: impl for<'a> FnOnce(View<'a, AckPeer<P>, EmptyPos>) -> R,
     ) -> Option<R>;
     fn recoveries(&mut self, visit: impl for<'a> FnMut(Self::Recovery<'a>));
-    /// Record new acknowledgments on active sending link paths and return
-    /// the first active link for the stream set's congestion window.
+    /// Record new acknowledgments on the active sending link paths of this
+    /// logical path.
     fn record_new_acks_on_active_link(
         &mut self,
         packets: &[DeliveredPacket<T, P>],
         at: InstantOf<T>,
-    ) -> Option<LinkIdOf<T>>;
+    );
     fn report_delivered(
         &mut self,
         packets: Vec<DeliveredPacket<T, P>>,
@@ -197,21 +197,33 @@ where
         lost: Vec<usize>,
         at: InstantOf<T>,
     );
+    /// Asks the send strategy how many bytes of stream data may be in flight
+    /// for any active link path, from the congestion window and the role of
+    /// every link path with a recovery layer, on every logical path, each
+    /// window read once every recovery has settled the ACK. `None` when the
+    /// strategy can give no answer, or is gone, as when the connection is
+    /// draining.
+    fn stream_congestion_window(&mut self) -> Option<usize>;
     /// Hands the stream set of the established layer, if there is one, the
-    /// congestion window of the link path application data is sent on.
+    /// bytes of stream data that may be in flight.
     fn update_congestion_window(&mut self, window: usize);
 }
 
 /// Acknowledge what was sent on this logical path. Every recovery settles its
-/// state first; the stream set then hears the congestion window of the active
-/// link path, as that recovery left it, before a delivered frame is returned,
-/// followed by the frames lost. Writers woken by the delivered frames thus
-/// see the limit that window sets.
+/// state first; the stream set then hears how many bytes of stream data may
+/// be in flight, before a delivered frame is returned, followed by the frames
+/// lost. Writers woken by the delivered frames thus see the limit that
+/// window sets.
 ///
-/// With a single logical path, the active link path is its only one; how the
-/// windows of several logical paths combine is left for later. A window that
-/// changes off an ACK, such as after a loss timer or a PMTU conclusion,
-/// reaches the stream set with the next ACK.
+/// That number is the send strategy's answer for any active link path from
+/// the congestion window and the role of every link path with a recovery
+/// layer, on every logical path, each window read once all the recoveries
+/// have settled. It does not depend on which link path the ACK settled.
+/// With one active link path, the answer of the default strategy is its
+/// window. When the strategy gives no answer the stream set keeps what it
+/// has. A window that changes off an ACK, such
+/// as after a loss timer or a PMTU conclusion, reaches the stream set with
+/// the next ACK.
 pub fn receive_ack<T, P, Q, S, Ls, Ide>(
     needs: &mut impl AckPhases<T, P, Q>,
     frame: &AckFrame,
@@ -305,23 +317,15 @@ where
     };
     let mut deferred = Vec::new();
     let mut ecn_attributed = false;
-    let active = needs.record_new_acks_on_active_link(&packets.acknowledged, at);
-    let mut active_window = None;
+    needs.record_new_acks_on_active_link(&packets.acknowledged, at);
     needs.recoveries(|mut recovery| {
-        let Some(SettledRecovery {
-            link,
-            deferred: loss,
-            congestion_window,
-        }) = settle_recovery::<T, P, _, S, Ls>(&mut recovery, &facts, &mut ecn_attributed)
-        else {
-            return;
-        };
-        if active.as_ref() == Some(&link) {
-            active_window = Some(congestion_window);
+        if let Some(SettledRecovery { deferred: loss }) =
+            settle_recovery::<T, P, _, S, Ls>(&mut recovery, &facts, &mut ecn_attributed)
+        {
+            deferred.extend(loss);
         }
-        deferred.extend(loss);
     });
-    if let Some(window) = active_window {
+    if let Some(window) = needs.stream_congestion_window() {
         needs.update_congestion_window(window);
     }
     needs.report_delivered(packets.acknowledged, at, space);

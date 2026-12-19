@@ -17,7 +17,10 @@ use nitori_hetero::List;
 use sakuya_connection::{
     clock::{ConnectionChoices, InstantOf},
     protocol::StreamResetsOfParts,
-    send_strategy::{DatagramLimits, Observe, PacketOverheads, SendStrategy, SendStrategyTypes},
+    send_strategy::{
+        AnyActiveLinkPath, DatagramLimits, Observe, PacketOverheads, SendStrategy,
+        SendStrategyTypes, congestion_window::AnswerCongestionWindow,
+    },
     share::{LinkPathIdentifierOf, SoleLogicalPath},
     v1::{
         self, CloseCauseOf, Side,
@@ -84,10 +87,13 @@ where
 {
 }
 
-/// Bundles `SendStrategy` and its `'static` associated type bounds on a plain trait.
+/// Bundles `SendStrategy`, its answer of the congestion window and its
+/// `'static` associated type bounds on a plain trait.
 pub trait FamilySendStrategy<I: SendStrategyTypes, P, IntentSlot>:
-    SendStrategy<
+    AnswerCongestionWindow<I>
+    + SendStrategy<
         I,
+        Destination: From<AnyActiveLinkPath>,
         LinkPathSendPlanner: Observe<DatagramLimits> + Observe<PacketOverheads> + 'static,
         Publisher: StrategyPublisherFor<StreamIntent<P>, IntentSlot> + 'static,
     > + 'static
@@ -97,8 +103,10 @@ pub trait FamilySendStrategy<I: SendStrategyTypes, P, IntentSlot>:
 impl<S, I, P, IntentSlot> FamilySendStrategy<I, P, IntentSlot> for S
 where
     I: SendStrategyTypes,
-    S: SendStrategy<
+    S: AnswerCongestionWindow<I>
+        + SendStrategy<
             I,
+            Destination: From<AnyActiveLinkPath>,
             LinkPathSendPlanner: Observe<DatagramLimits> + Observe<PacketOverheads> + 'static,
             Publisher: StrategyPublisherFor<StreamIntent<P>, IntentSlot> + 'static,
         > + 'static,

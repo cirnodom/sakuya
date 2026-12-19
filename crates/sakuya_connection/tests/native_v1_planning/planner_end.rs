@@ -40,6 +40,7 @@ use sakuya_connection::{
         AnyActiveLinkPath, DatagramLimits, DriverContent, InjectSendIntent, LinkPathRoleKind,
         LinkPathSendPlanner, Observe, PacketOverheads, PlanChange, PlannedDatagram, SendIntentPart,
         SendIntentsOf, SendStrategy, SendStrategyTypes, SharedSendStrategy,
+        congestion_window::{AnswerCongestionWindow, LinkPathCongestionWindow},
         ranked::{
             RankedIntent, RankedLinkPathSendPlanner, RankedSendIntake, RankedSendPublisher,
             RankedSendStrategy,
@@ -332,6 +333,21 @@ where
         reason: sakuya_stream_v1::connection::CloseReason<I::CloseCause>,
     ) {
         self.inner.no_more_active_link_paths(reason);
+    }
+}
+
+impl<I> AnswerCongestionWindow<I> for RecordingEndStrategy<I>
+where
+    I: SendStrategyTypes,
+    I::SendIntents: RankedIntent + fmt::Debug + InjectSendIntent<AckIntent, (BasePartIndex, In<0>)>,
+    I::LinkPathIdentifier: Clone + PartialEq,
+{
+    fn congestion_window(
+        &self,
+        destination: &AnyActiveLinkPath,
+        link_paths: impl Iterator<Item = LinkPathCongestionWindow<I::LinkPathIdentifier>>,
+    ) -> Option<usize> {
+        self.inner.congestion_window(destination, link_paths)
     }
 }
 

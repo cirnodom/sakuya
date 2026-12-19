@@ -321,9 +321,12 @@ fn settle_and_end_link(end_open: bool) {
         links.each_ref().map(|link| last_new_ack(&mut driver, link)),
         [Some(received_at), None, None]
     );
-    assert_eq!(
-        events.borrow().as_slice(),
-        &[
+    // Each recovery lends its congestion state once to settle the ACK, then
+    // once more, after all of them settled, when the ACK reads the windows
+    // of all of them for the stream set. Both rounds see each recovery with
+    // the other two as peers, in tree order.
+    let round = || {
+        [
             FactoryEvent::CongestionLent {
                 at: received_at,
                 peers: vec![links[0].clone(), links[1].clone()],
@@ -336,8 +339,10 @@ fn settle_and_end_link(end_open: bool) {
                 at: received_at,
                 peers: vec![links[2].clone(), links[0].clone()],
             },
-        ],
-    );
+        ]
+    };
+    let expected: Vec<_> = round().into_iter().chain(round()).collect();
+    assert_eq!(events.borrow().as_slice(), expected);
     assert_eq!(observe(&mut driver), (Some(first), [0, BYTES, BYTES]));
     assert_eq!(unsent_crypto(&mut driver), Some(VarInt::from_u32(1)));
     ack(&mut driver, first..=first, ms(16)).unwrap();

@@ -136,13 +136,10 @@ pub(super) struct RecoveryFacts<'a, I, P, S> {
     pub(super) backoff_resets: bool,
 }
 
-/// What one recovery layer leaves once it settled an ACK: the link of its
-/// link path, the losses it declared, handed back after the delivered
-/// frames, and its congestion window afterwards.
-pub(super) struct SettledRecovery<I, L, P> {
-    pub(super) link: L,
+/// What one recovery layer leaves once it settled an ACK: the losses it
+/// declared, handed back after the delivered frames.
+pub(super) struct SettledRecovery<I, P> {
     pub(super) deferred: Option<DeferredLoss<I, P>>,
-    pub(super) congestion_window: usize,
 }
 
 pub(super) struct DeferredLoss<I, P> {
@@ -152,7 +149,7 @@ pub(super) struct DeferredLoss<I, P> {
 }
 
 type FactsOf<'a, T, P, S> = RecoveryFacts<'a, InstantOf<T>, LinkPathIdentifierOf<T, P>, S>;
-type SettledOf<T, P> = SettledRecovery<InstantOf<T>, LinkIdOf<T>, LinkPathIdentifierOf<T, P>>;
+type SettledOf<T, P> = SettledRecovery<InstantOf<T>, LinkPathIdentifierOf<T, P>>;
 
 pub(super) fn settle_recovery<T, P, C, S, Ls>(
     needs: &mut impl AckRecoveryPhases<T, P>,
@@ -184,7 +181,7 @@ where
             &facts.packets.newly_marked,
         ))
     })?;
-    let (link, identifier, loss_facts) = needs.with_sample(
+    let (identifier, loss_facts) = needs.with_sample(
         |AckRecoverySample {
              path,
              link,
@@ -225,7 +222,7 @@ where
                 ),
                 rtt_sampled,
             };
-            (link, identifier, loss_facts)
+            (identifier, loss_facts)
         },
     );
     let newly_acked = settled.newly_acked();
@@ -336,9 +333,5 @@ where
             }
         });
     }
-    Some(SettledRecovery {
-        link,
-        deferred,
-        congestion_window: window,
-    })
+    Some(SettledRecovery { deferred })
 }

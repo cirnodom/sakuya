@@ -1,6 +1,7 @@
 //! Borrow a recovery's congestion state alongside the other recoveries.
 
 use sakuya_recovery_v1::{
+    congestion::CongestionController,
     factory::LendCongestion,
     rtt::{RttEstimate, RttEstimator},
 };
@@ -138,4 +139,56 @@ where
         },
         rest,
     ))
+}
+
+/// A recovery whose congestion window is read, with its link path's key.
+#[doc(hidden)]
+pub struct WindowMember<'a, T: Choices, P: LogicalPathKeys> {
+    /// The recovery's logical path.
+    pub path: &'a PathKey<P>,
+    /// The recovery's link.
+    pub link: &'a LinkIdOf<T>,
+    /// The recovery's congestion state.
+    pub part: &'a mut Congestion<T, P>,
+    /// The recovery's RTT estimator.
+    pub rtt: &'a Rtt<T, P>,
+}
+
+/// The congestion window of each of `members`, in their order, read from
+/// its own controller, lent with the other members as observations in tree
+/// order, as when an ACK or a send uses it.
+pub(in crate::v1) fn congestion_windows<T, P>(
+    factory: &mut Factory<T, P>,
+    members: &mut [WindowMember<'_, T, P>],
+) -> Vec<usize>
+where
+    T: Choices,
+    P: LogicalPathKeys,
+    RecoveryFactoryOf<T, P>:
+        for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    (0..members.len())
+        .map(|index| {
+            let (before, rest) = members.split_at_mut(index);
+            let (this, after) = rest
+                .split_first_mut()
+                .expect("the index is below the length");
+            let peers = before
+                .iter()
+                .chain(after.iter())
+                .map(|peer| CongestionPeer::<T, P> {
+                    path: peer.path.clone(),
+                    link: peer.link.clone(),
+                    part: &*peer.part,
+                    rtt: peer.rtt,
+                })
+                .collect();
+            SelectedCongestion::<T, P> {
+                factory: &mut *factory,
+                current: &mut *this.part,
+                peers,
+            }
+            .lend(|access| CongestionController::<InstantOf<T>>::window(&access))
+        })
+        .collect()
 }

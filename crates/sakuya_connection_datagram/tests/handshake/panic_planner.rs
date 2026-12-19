@@ -10,6 +10,7 @@ use sakuya_connection::send_strategy::{
     AnyActiveLinkPath, DatagramLimits, DriverContent, LinkPathRoleKind, LinkPathSendPlanner,
     Observe, PacketOverheads, PlanChange, PlannedDatagram, SendStrategy, SendStrategyTypes,
     SharedSendStrategy,
+    congestion_window::{AnswerCongestionWindow, LinkPathCongestionWindow},
     datagram_room::{AnswerDatagramRoom, LinkPathDatagramRoom, WatchDatagramRoom},
     ranked::{
         RankedIntent, RankedLinkPathSendPlanner, RankedSendIntake, RankedSendPublisher,
@@ -76,6 +77,21 @@ where
 
     fn intake(&mut self) -> Self::Intake {
         self.0.intake()
+    }
+}
+
+impl<I> AnswerCongestionWindow<I> for PanicStrategy<I>
+where
+    I: SendStrategyTypes,
+    I::SendIntents: RankedIntent,
+    I::LinkPathIdentifier: Clone + PartialEq,
+{
+    fn congestion_window(
+        &self,
+        destination: &AnyActiveLinkPath,
+        link_paths: impl Iterator<Item = LinkPathCongestionWindow<I::LinkPathIdentifier>>,
+    ) -> Option<usize> {
+        self.0.congestion_window(destination, link_paths)
     }
 }
 

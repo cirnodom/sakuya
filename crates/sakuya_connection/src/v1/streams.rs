@@ -412,10 +412,14 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
     /// it takes its locks whatever a holder that panicked left of them.
     fn driver_panicked(&mut self, end: LayerEnd<Lc>);
 
-    /// The connection hands over the current congestion window, in bytes,
-    /// of the link path it sends application data on. A set whose send
-    /// buffer limit is [`SendBufferLimit::CongestionScaled`] sets its
-    /// limit from it; any other limit ignores it.
+    /// The connection hands over how many bytes of stream data may be in
+    /// flight now: what the send strategy answers for the destination of
+    /// stream data from the congestion windows of the link paths
+    /// ([`AnswerCongestionWindow`](crate::send_strategy::congestion_window::AnswerCongestionWindow));
+    /// by default the sum of the windows of
+    /// the active link paths. A set whose send buffer limit is
+    /// [`SendBufferLimit::CongestionScaled`] sets its limit from it; any
+    /// other limit ignores it.
     fn update_congestion_window(&mut self, window: usize);
 
     /// Opens the next stream of `directionality` of this side for holders

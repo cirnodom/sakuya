@@ -8,7 +8,7 @@ use sakuya_wire_v1::stream_id::StreamId;
 use super::*;
 
 /// A MAX_DATA intent: a frame of the v1 part that goes where it is planned.
-fn max_data() -> StreamIntent<Urgency> {
+pub(super) fn max_data() -> StreamIntent<Urgency> {
     StreamIntent::MaxData { len: 2 }
 }
 
@@ -26,13 +26,13 @@ fn stream_needing(number: u32, as_last: usize) -> StreamIntent<Urgency> {
     }
 }
 
-fn publish(published: &mut Publisher, intent: StreamIntent<Urgency>) -> KeyIntentTicket {
+pub(super) fn publish(published: &mut Publisher, intent: StreamIntent<Urgency>) -> KeyIntentTicket {
     published.publish_to(intent, AnyActiveLinkPath)
 }
 
 /// `limits(window)` of a link path whose probe timeout expired `backoff`
 /// times in a row.
-fn backed_off(window: usize, backoff: u32) -> DatagramLimits {
+pub(super) fn backed_off(window: usize, backoff: u32) -> DatagramLimits {
     DatagramLimits {
         probe_timeout_backoff: backoff,
         ..limits(window)
@@ -40,7 +40,7 @@ fn backed_off(window: usize, backoff: u32) -> DatagramLimits {
 }
 
 /// The driver's content of a link path on standby.
-fn on_standby(intents: impl IntoIterator<Item = Intents>) -> DriverContent<Intents> {
+pub(super) fn on_standby(intents: impl IntoIterator<Item = Intents>) -> DriverContent<Intents> {
     DriverContent {
         preference: LinkPathPreference::Standby,
         ..driver(intents)
@@ -59,7 +59,7 @@ fn active_link_path(core: &mut Core, id: u8, limits: DatagramLimits) -> Planner 
 /// A core with keys and the planners of two active link paths, 1 and 2,
 /// that have `window` bytes, with the intake asked for, so that they wait
 /// in its zone as well.
-fn two_link_paths(window: usize) -> (Core, Planner, Planner, Publisher) {
+pub(super) fn two_link_paths(window: usize) -> (Core, Planner, Planner, Publisher) {
     let mut core = Core::new();
     for level in ALL {
         let _ = core.send_keys_available(level);
@@ -72,7 +72,7 @@ fn two_link_paths(window: usize) -> (Core, Planner, Planner, Publisher) {
 
 /// What `planner` plans now: the frame sources of the items of its
 /// packets, each written; `None` when it plans nothing.
-fn plans(
+pub(super) fn plans(
     planner: &mut Planner,
     core: &mut Core,
     published: &mut Publisher,

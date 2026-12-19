@@ -6,7 +6,7 @@ use crate::protocol::{OneRttKeyOf, ProtocolList, StreamResetsOf, StreamResetsOfP
 use nitori_driver::{
     call::Composition,
     capability::Capability,
-    need::{Cap, EachChild, EmptyPos, Members, Mut, OwnKey, Pos, Ref, Under, View},
+    need::{At, Cap, EachChild, EmptyPos, Members, Mut, OwnKey, Pos, Ref, Under, View},
 };
 use nitori_hetero::{List, list_pat, sum::Alternative};
 use sakuya_recovery_v1::{
@@ -29,7 +29,11 @@ use crate::{
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, SummaryFeedback},
     kind::{ConnectionPriority, PathEntryKey},
     part::{BasePartIndex, BaseTransportParameterPosition},
-    role::ActiveLinkPath,
+    role::{ActiveLinkPath, derive_link_path_role, driver::LinkPathExpiry},
+    send_strategy::{
+        AnyActiveLinkPath, LinkPathRoleKind, SendStrategyTypes,
+        congestion_window::{AnswerCongestionWindow, LinkPathCongestionWindow},
+    },
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     v1::{
         Choices, CloseCauseOf, EventsOf, SendParametersOf, Side, StreamSetFamilyOf,
@@ -48,7 +52,8 @@ use crate::{
         parameters::PeerTransportParameters,
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf, RttOf,
-            driver::RecoveryRtt,
+            congestion_driver::{WindowMember, congestion_windows},
+            driver::{ConnectionRecoveryFactory, RecoveryCongestion, RecoveryRtt},
             feedback_driver::{
                 AdditionalRetainedFeedback, PacketLossLoans, ReturnLostFramesInPlace,
             },
@@ -57,7 +62,7 @@ use crate::{
         send::{PendingProbePings, SendTypes},
         send_planning::{
             ComponentPublishing, DriverLinkPathPlannerOf, HostSendStrategyTypes, PublisherOf,
-            StrategyPublisherFor,
+            SendStrategyCore, SendStrategyOf, StrategyPublisherFor,
         },
         spaces::{driver::PacketNumbers, send_journals_driver::PathSendJournalsOf},
         state_choices::{StateMakerChoices, StateSide},
@@ -202,11 +207,32 @@ crate::v1::input::driver::__v1_branch_tree! {
         sizes => [Cap<SettleAckSizes<T, P>>];
         streams => [Under<DatagramAcceptance, Mut<DriverStreamSetOf<T, P>>>];
         roles => [List![
-            nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
+            At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
             Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
             Under<PacketNumbers, List![
                 OwnKey<LinkIdOf<T>>, Mut<LinkPathMigrationOf<T>>,
             ]>,
+        ]];
+        windows => [List![
+            Under<DatagramAcceptance, Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>>,
+            Under<DatagramAcceptance, List![
+                At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
+                At<PendingProbePings, OwnKey<LinkIdOf<T>>>,
+                Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
+                Ref<RecoveryRtt<RttOf<T, P>>>,
+            ]>,
+        ]];
+        window_answer => [List![
+            Under<DatagramAcceptance, List![
+                At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
+                OwnKey<LinkIdOf<T>>,
+                Ref<LinkPathExpiry<InstantOf<T>>>,
+            ]>,
+            Under<DatagramAcceptance, List![
+                At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
+                Ref<ActiveLinkPath<LinkIdOf<T>>>,
+            ]>,
+            Under<DatagramAcceptance, Ref<SendStrategyCore<SendStrategyOf<T, P>>>>,
         ]];
     }
 }
@@ -248,7 +274,8 @@ where
     Feedback: DispatchFeedbackCapability<T, P>,
     S: 'static,
     Ls: Clone + 'static,
-    SendTypes<T, P>: HostSendStrategyTypes,
+    SendTypes<T, P>:
+        HostSendStrategyTypes + SendStrategyTypes<LinkPathIdentifier = LinkPathIdentifierOf<T, P>>,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
     StreamsOf<T, P>: StreamSet<
@@ -354,7 +381,8 @@ where
     Feedback: DispatchFeedbackCapability<T, P>,
     S: 'static,
     Ls: 'static,
-    SendTypes<T, P>: HostSendStrategyTypes,
+    SendTypes<T, P>:
+        HostSendStrategyTypes + SendStrategyTypes<LinkPathIdentifier = LinkPathIdentifierOf<T, P>>,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
     StreamsOf<T, P>: StreamSet<
@@ -365,7 +393,7 @@ where
         > + 'static,
     DriverLinkPathPlannerOf<T, P>: 'static,
     RecoveryFactoryOf<T, P>:
-        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+        for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
 {
     type Recovery<'a> = <SettleAckRecovery<T, P> as Capability>::Object<'a, AckRecoveryPosition<I>>;
 
@@ -409,17 +437,17 @@ where
         &mut self,
         packets: &[DeliveredPacket<T, P>],
         at: InstantOf<T>,
-    ) -> Option<LinkIdOf<T>> {
+    ) {
+        if packets.is_empty() {
+            return;
+        }
         self.roles(|list_pat![path, sides, mut links]| {
-            let (_, active) = sides.iter().next()?;
-            let mut first = None;
+            let Some((_, active)) = sides.iter().next() else {
+                return;
+            };
             for (_, list_pat![key, migration]) in links.iter_mut() {
                 if !active.is_active(key) {
                     continue;
-                }
-                first.get_or_insert_with(|| key.clone());
-                if packets.is_empty() {
-                    break;
                 }
                 // Recovery can move to another link after the packet was sent.
                 let identifier = P::link_path_identifier(&path, key);
@@ -430,7 +458,6 @@ where
                     migration.record_new_ack(at);
                 }
             }
-            first
         })
     }
 
@@ -463,6 +490,57 @@ where
         at: InstantOf<T>,
     ) {
         self.sizes(|sizes| sizes.apply(identifier, space, marked, acked, lost, at));
+    }
+
+    fn stream_congestion_window(&mut self) -> Option<usize> {
+        let windows = self.windows(|list_pat![mut factories, mut recoveries]| {
+            let (_, factory) = factories.iter_mut().next()?;
+            let mut members = recoveries
+                .iter_mut()
+                .map(
+                    |(_, list_pat![path, link, part, rtt])| WindowMember::<T, P> {
+                        path,
+                        link,
+                        part: &mut **part,
+                        rtt: &**rtt,
+                    },
+                )
+                .collect::<Vec<_>>();
+            let windows = congestion_windows::<T, P>(factory, &mut members);
+            Some(
+                members
+                    .iter()
+                    .zip(windows)
+                    .map(|(member, window)| (member.path.clone(), member.link.clone(), window))
+                    .collect::<Vec<_>>(),
+            )
+        })?;
+        self.window_answer(|list_pat![expiries, sides, cores]| {
+            let (_, core) = cores.iter().next()?;
+            // Few link paths are settling: look them up among those alone.
+            let settling = expiries
+                .iter()
+                .filter(|(_, list_pat![_, _, expiry])| expiry.is_settling())
+                .map(|(_, list_pat![path, link, _])| (path, link))
+                .collect::<Vec<_>>();
+            let link_paths = windows.into_iter().map(|(path, link, window)| {
+                let is_settling = settling.iter().any(|&(p, l)| *p == path && *l == link);
+                let side = sides.iter().find(|(_, list_pat![p, _])| *p == path);
+                // A link path whose logical path has no sending side does
+                // not send application data, as the room of a datagram is
+                // read.
+                let role = side.map_or(LinkPathRoleKind::Candidate, |(_, list_pat![_, active])| {
+                    derive_link_path_role(&link, active.link(), true, true, is_settling, true, true)
+                });
+                LinkPathCongestionWindow {
+                    link_path: P::link_path_identifier(&path, &link),
+                    role,
+                    congestion_window: window,
+                }
+            });
+            core.strategy()
+                .congestion_window(&AnyActiveLinkPath.into(), link_paths)
+        })
     }
 
     fn update_congestion_window(&mut self, window: usize) {
