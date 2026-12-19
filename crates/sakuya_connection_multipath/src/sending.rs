@@ -212,6 +212,7 @@ where
         gather::<_, _, <P as PartPosition<Part>>::Index>(table, |f| abandons.for_each(f), out);
         // Before the negotiation, no path but the initial one exists.
         if let Some(table) = table.paths() {
+            out.preference = targets::preference_of(table, *paths.own_key);
             // The handshake has concluded once it is confirmed: the peer
             // then knows the negotiation too (RFC 10069 §2.3).
             if paths.confirmation == HandshakeConfirmation::Confirmed {

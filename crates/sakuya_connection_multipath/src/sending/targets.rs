@@ -55,7 +55,7 @@ use sakuya_connection::{
     kind::PathEntryKey,
     part::BasePartIndex,
     role::ActiveLinkPath,
-    send_strategy::DriverContent,
+    send_strategy::{DriverContent, LinkPathPreference},
     share::LogicalPathKeys,
     v1::{
         Choices, DestinationConnectionIdStrategyOf, LocalConnectionIdStrategyOf,
@@ -85,7 +85,7 @@ use crate::frames::{
     },
     new_id_frame, retire_id_frame,
 };
-use crate::paths::{Paths, budget::PathLimitPolicy};
+use crate::paths::{PathStatus, Paths, budget::PathLimitPolicy};
 
 /// Gather the frames the other paths cannot carry themselves.
 pub(super) fn gather_targets<T, P, J, Idx>(
@@ -114,6 +114,25 @@ pub(super) fn gather_targets<T, P, J, Idx>(
             out,
         );
     });
+}
+
+/// Whether the link path of `path` gives way to the link paths of other
+/// logical paths for the content of any active link path: either endpoint
+/// marked the path as backup (RFC 10069 §3.3). A path no endpoint marked,
+/// or one the table does not hold, is used as usual.
+pub(super) fn preference_of(
+    table: &Paths<impl PathLimitPolicy>,
+    path: PathId,
+) -> LinkPathPreference {
+    match table.statuses(path) {
+        Some(statuses)
+            if statuses.local == Some(PathStatus::Backup)
+                || statuses.peer == Some(PathStatus::Backup) =>
+        {
+            LinkPathPreference::Standby
+        }
+        _ => LinkPathPreference::Regular,
+    }
 }
 
 /// Gather the filled path's own application ACK and connection ID frames

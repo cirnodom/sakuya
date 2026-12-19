@@ -54,7 +54,10 @@ use crate::{
     blocked::MultipathLocalConnectionIdStrategy,
     error::ConnectionError,
     feedback::member_key,
-    paths::{MultipathConnectionIdFactory, PathAdmissions, PathStatus, PeerAbandonAction},
+    paths::{
+        MultipathConnectionIdFactory, PathAdmissions, PathStatus, PeerAbandonAction,
+        PeerStatusChange,
+    },
     preparation::PathTableOf,
     receiving::{ReceivePathAck, ReceivePathLocalIds, ReceivePathNewConnectionId},
     sending::PathControlPending,
@@ -370,9 +373,10 @@ where
                             Ok(())
                         }
                         Frame::PathStatusAvailable(frame) => {
-                            // A later step hands a changed peer status to
-                            // the send strategy.
-                            let _ = table
+                            // A changed status can move the path's link
+                            // paths between the send strategy's tiers:
+                            // every sender plans again.
+                            let change = table
                                 .negotiated_mut(frame.type_value())?
                                 .receive_path_status(
                                     frame.path_id().get(),
@@ -380,12 +384,16 @@ where
                                     frame.path_status_sequence_number().get(),
                                     frame.type_value(),
                                 )?;
+                            if change == PeerStatusChange::Changed {
+                                pending.defer();
+                            }
                             Ok(())
                         }
                         Frame::PathStatusBackup(frame) => {
-                            // A later step hands a changed peer status to
-                            // the send strategy.
-                            let _ = table
+                            // A changed status can move the path's link
+                            // paths between the send strategy's tiers:
+                            // every sender plans again.
+                            let change = table
                                 .negotiated_mut(frame.type_value())?
                                 .receive_path_status(
                                     frame.path_id().get(),
@@ -393,6 +401,9 @@ where
                                     frame.path_status_sequence_number().get(),
                                     frame.type_value(),
                                 )?;
+                            if change == PeerStatusChange::Changed {
+                                pending.defer();
+                            }
                             Ok(())
                         }
                         _ => unreachable!("the other frames used their own target loans"),

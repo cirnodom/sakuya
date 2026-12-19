@@ -866,6 +866,9 @@ mod resuming;
 #[path = "early_ids/send_buffer_limit.rs"]
 mod send_buffer_limit;
 
+#[path = "scheduling.rs"]
+mod scheduling;
+
 #[path = "early_ids/symmetric_nat.rs"]
 mod symmetric_nat;
 

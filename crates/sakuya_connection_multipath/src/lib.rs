@@ -18,8 +18,11 @@
 //! the connection sets the local preference with the atomic
 //! [`paths::SetPathStatusCap`] capability; the host sets it and reads both with
 //! [`application::SetPathStatuses`] and [`application::ReadPathStatuses`] on
-//! the connection handle, which a path's handle forwards. No sending strategy
-//! reads either preference yet.
+//! the connection handle, which a path's handle forwards. A path either
+//! endpoint marked as backup is given to the sending strategy as a standby
+//! one: the strategy keeps the content of any active link path off it while
+//! another path is regular and not stalled (`sending::targets::preference_of`
+//! reads both preferences).
 #![feature(associated_type_defaults, impl_trait_in_assoc_type)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

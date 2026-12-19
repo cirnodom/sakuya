@@ -22,6 +22,7 @@ pub use claim_cap::{
     ClaimAndAddError, ClaimNextAndAddError, ClaimPath, ClaimPathCap, ClaimPathCapNeeds,
     ClaimPathPosition,
 };
+pub(crate) use status::PeerStatusChange;
 pub use status::{PathStatus, PathStatuses};
 pub(crate) use status_cap::set_path_status;
 pub use status_cap::{SetPathStatus, SetPathStatusCap, SetPathStatusCapNeeds, SetPathStatusError};

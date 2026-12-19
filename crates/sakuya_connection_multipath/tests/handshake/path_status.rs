@@ -38,7 +38,7 @@ use super::{
     common, link, ms, multipath_args,
 };
 
-type Handle<C> = ConnectionHandle<Rc<RefCell<ConnectionDriver<C>>>>;
+pub(super) type Handle<C> = ConnectionHandle<Rc<RefCell<ConnectionDriver<C>>>>;
 
 // A status frame in a packet an endpoint sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,10 +94,10 @@ fn statuses(local: Option<PathStatus>, peer: Option<PathStatus>) -> Option<PathS
 }
 
 // A datagram an endpoint sent, and where the network takes it.
-struct Sent {
-    datagram: Bytes,
-    target: TestLinkId,
-    on_path_one: bool,
+pub(super) struct Sent {
+    pub(super) datagram: Bytes,
+    pub(super) target: TestLinkId,
+    pub(super) on_path_one: bool,
 }
 
 // What the network loses.
@@ -109,12 +109,12 @@ struct Cuts {
     path_one: bool,
 }
 
-struct Net {
-    pair: ExtConnected,
-    client: Handle<ExtClientComp>,
-    server: Handle<ExtServerComp>,
+pub(super) struct Net {
+    pub(super) pair: ExtConnected,
+    pub(super) client: Handle<ExtClientComp>,
+    pub(super) server: Handle<ExtServerComp>,
     // Path one's links at the client and at the server, once they exist.
-    one: Option<(TestLinkId, TestLinkId)>,
+    pub(super) one: Option<(TestLinkId, TestLinkId)>,
 }
 
 impl Net {
@@ -146,7 +146,7 @@ impl Net {
     }
 
     // The connection with path one open, validated over links of its own.
-    fn open() -> Self {
+    pub(super) fn open() -> Self {
         let mut net = Self::prepared();
         // The ends disclose their connection IDs for path one.
         net.run(30, Cuts::default());
@@ -217,7 +217,7 @@ impl Net {
         false
     }
 
-    fn poll_client(&self) -> Vec<Sent> {
+    pub(super) fn poll_client(&self) -> Vec<Sent> {
         assert!(
             self.pair
                 .client
@@ -230,7 +230,7 @@ impl Net {
         })
     }
 
-    fn poll_server(&self) -> Vec<Sent> {
+    pub(super) fn poll_server(&self) -> Vec<Sent> {
         assert!(
             self.pair
                 .server
