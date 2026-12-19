@@ -5,7 +5,7 @@
 use core::{
     future::Future,
     net::{IpAddr, SocketAddr},
-    pin::Pin,
+    pin::{Pin, pin},
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     task::{Context, Poll},
     time::Duration,
@@ -17,6 +17,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
 
+use futures_util::future::{Either, select};
 use nitori_buffer::reclaimable::{
     ReclaimableBuffer, ReclaimableBufferPool, block::ReclaimableSlice,
 };
@@ -26,7 +27,7 @@ use sakuya_link::{BindingId, EcnCodepoint, LinkId};
 use tokio::{io::Interest, sync::Notify, sync::Semaphore};
 
 use crate::{
-    SocketFailedError, UdpBindingConfig, UdpLink,
+    BindingEndedError, SocketFailedError, UdpBindingConfig, UdpLink,
     receive_pool::{ReceivePool, new_receive_pool},
     sys,
 };
@@ -361,7 +362,8 @@ pub(crate) struct Shared<C: MonotonicClock + 'static> {
     pub(crate) demux: Mutex<Demux<C>>,
     pub(crate) new_link: Notify,
     pub(crate) ended: Arc<Notify>,
-    pub(crate) end: OnceLock<SocketFailedError>,
+    /// Why the binding ended, set once: the first reason is the one kept.
+    pub(crate) end: OnceLock<BindingEndedError>,
 }
 
 impl<C: MonotonicClock + 'static> Shared<C> {
@@ -416,7 +418,15 @@ impl<C: MonotonicClock + 'static> Shared<C> {
 
     /// The socket failed: every link and the binding end with `errno`.
     pub(crate) fn fail(&self, errno: Errno) {
-        if self.end.set(SocketFailedError { source: errno }).is_err() {
+        self.end_with(BindingEndedError::SocketFailed {
+            source: SocketFailedError { source: errno },
+        });
+    }
+
+    /// The binding ends with `reason`, and so does every link of it, unless
+    /// it has ended already: the first reason is the one kept.
+    pub(crate) fn end_with(&self, reason: BindingEndedError) {
+        if self.end.set(reason).is_err() {
             return;
         }
         self.reader.close();
@@ -427,6 +437,56 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         drop(demux);
         self.new_link.notify_waiters();
         self.ended.notify_waiters();
+    }
+
+    /// Waits until the binding has ended, and gives the reason. It owns its
+    /// share of the binding, so it borrows nothing.
+    pub(crate) async fn wait_for_end(self: Arc<Self>) -> BindingEndedError {
+        loop {
+            let ended = Arc::clone(&self.ended).notified_owned();
+            if let Some(end) = self.end.get() {
+                return end.clone();
+            }
+            ended.await;
+        }
+    }
+
+    /// Waits for `wait`, unless the binding ends first: `None` then. A
+    /// holder of the reader's permit or a send that waits on the socket
+    /// must not outlast the end.
+    pub(crate) async fn unless_ended<T>(&self, wait: impl Future<Output = T>) -> Option<T> {
+        // Made before looking at the end, so that an end in between wakes it.
+        let ended = pin!(self.ended.notified());
+        if self.end.get().is_some() {
+            return None;
+        }
+        match select(pin!(wait), ended).await {
+            Either::Left((output, _)) => Some(output),
+            Either::Right(_) => None,
+        }
+    }
+
+    /// The live link from `local_ip` to `peer`, made if there is none, as
+    /// [`connect`](sakuya_link::ConnectingLinkBinding::connect) and
+    /// [`connect_beside`](sakuya_link::Link::connect_beside) give it: with
+    /// one live link of the pair there is one, and what is given is a clone
+    /// of it. `peer` is in its canonical form.
+    pub(crate) fn connect_link(self: &Arc<Self>, local_ip: IpAddr, peer: SocketAddr) -> UdpLink<C> {
+        let key = (local_ip, peer);
+        let mut demux = self.demux();
+        let entry = match demux.live(&key) {
+            Some(entry) => {
+                demux.take(&entry);
+                entry
+            }
+            None => {
+                let local = SocketAddr::new(local_ip, self.bound.port());
+                let entry = new_entry::<C>(local, peer, &self.id, Charge::Taken);
+                demux.links.insert(key, Arc::clone(&entry));
+                entry
+            }
+        };
+        UdpLink::from_entry(entry, self)
     }
 
     /// Reads the socket until `own` has a datagram queued (for a link's
@@ -448,9 +508,13 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                 turn = 0;
                 YieldOnce(false).await;
             }
-            if let Err(error) = self.socket.readable().await {
-                self.fail(error.raw_os_error().map_or(Errno::EBADF, Errno::from_raw));
-                return;
+            match self.unless_ended(self.socket.readable()).await {
+                None => return,
+                Some(Err(error)) => {
+                    self.fail(error.raw_os_error().map_or(Errno::EBADF, Errno::from_raw));
+                    return;
+                }
+                Some(Ok(())) => {}
             }
             turn += 1;
             match self.socket.try_io(Interest::READABLE, || {

@@ -78,6 +78,7 @@
 //! they are. It is not `Copy`, which leaves its representation free to carry
 //! more information.
 
+#![feature(associated_type_defaults)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 

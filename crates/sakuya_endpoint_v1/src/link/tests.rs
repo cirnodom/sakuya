@@ -17,7 +17,7 @@ use sakuya_link::{BindingId, Link, LinkId};
 use sakuya_wire::parts::PartsError;
 
 use super::{EndpointLink, LinkCore};
-use crate::memory_link::MemoryLink;
+use crate::memory_link::{LinkEndedError, MemoryLink};
 
 struct First;
 struct Second;
@@ -107,7 +107,7 @@ fn the_end_of_a_member_is_injected() {
     let received = poll_once(pin!(link.recv()));
     assert!(matches!(
         received,
-        Poll::Ready(Err(PartsError(Sum2::V1(()))))
+        Poll::Ready(Err(PartsError(Sum2::V1(LinkEndedError::PeerEnded))))
     ));
 }
 

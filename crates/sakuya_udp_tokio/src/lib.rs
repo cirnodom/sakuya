@@ -19,6 +19,14 @@
 //! link automatically probes GSO again with exponential backoff after its
 //! cooldown and enough successful single-datagram sends.
 //!
+//! A binding ends when its socket fails or when its holder calls
+//! [`end`](sakuya_link::LinkBinding::end); the reason is a
+//! [`BindingEndedError`], which is also what its accepts and connects report
+//! from then on; the receives and sends of its links report
+//! [`LinkEndedError::BindingEnded`] with it. Every link of
+//! a binding ends with it, and none is given by
+//! [`connect_beside`](sakuya_link::Link::connect_beside) afterwards.
+//!
 //! Whichever receive or accept of a binding holds the reader's turn reads the
 //! socket for all of them, with the turn handed on when it is done or
 //! dropped; a datagram read goes into the queue of its link, so a dropped
@@ -54,7 +62,7 @@ mod shared;
 mod sys;
 
 #[cfg(target_os = "linux")]
-pub use binding::{ConnectError, UdpBinding, UdpBindingConfig};
+pub use binding::{BindingEndedError, ConnectError, UdpBinding, UdpBindingConfig};
 #[cfg(target_os = "linux")]
 pub use link::{LinkEndedError, SendDatagramError, SocketFailedError, UdpLentPayload, UdpLink};
 #[cfg(target_os = "linux")]

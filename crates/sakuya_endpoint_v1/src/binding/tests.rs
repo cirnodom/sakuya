@@ -467,20 +467,27 @@ fn a_link_that_always_has_a_datagram_lets_the_driver_yield() {
 
 #[test]
 fn an_always_ready_accept_binding_yields_after_quota_and_wakes_itself() {
+    use crate::memory_link::{BindingEnded, BindingEndedError};
     use core::future::ready;
     use sakuya_link::{AcceptingLinkBinding, BindingId};
     use std::sync::atomic::AtomicUsize;
 
+    /// A binding whose accept is always ready. Its end is the end of the
+    /// links it gave; unlike a real binding it goes on giving links after
+    /// it, since only the driver's turns are under test.
     struct AlwaysReadyBinding {
         id: BindingId,
+        ending: DialingBinding,
         accepts: Arc<AtomicUsize>,
         peers: Arc<Mutex<Vec<crate::memory_link::MemoryPeer>>>,
     }
 
     impl AlwaysReadyBinding {
         fn new() -> Self {
+            let ending = DialingBinding::new();
             Self {
-                id: BindingId::new(),
+                id: ending.id().clone(),
+                ending,
                 accepts: Arc::new(AtomicUsize::new(0)),
                 peers: Arc::new(Mutex::new(Vec::new())),
             }
@@ -489,6 +496,8 @@ fn an_always_ready_accept_binding_yields_after_quota_and_wakes_itself() {
 
     impl LinkBinding for AlwaysReadyBinding {
         type Link = MemoryLink;
+        type EndReason = BindingEndedError;
+        type Ended = BindingEnded;
 
         fn id(&self) -> &BindingId {
             &self.id
@@ -496,6 +505,14 @@ fn an_always_ready_accept_binding_yields_after_quota_and_wakes_itself() {
 
         fn local(&self) -> &u16 {
             &0
+        }
+
+        fn ended(&self) -> BindingEnded {
+            self.ending.ended()
+        }
+
+        fn end(&self) {
+            self.ending.end();
         }
     }
 
@@ -508,6 +525,7 @@ fn an_always_ready_accept_binding_yields_after_quota_and_wakes_itself() {
             let port = u16::try_from(10000 + n).expect("test port fits in u16");
             let peer_addr = SocketAddr::from(([192, 0, 2, 7], port));
             let (link, far) = MemoryLink::new(4433, peer_addr, &self.id);
+            self.ending.admit(&link);
             self.peers
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)

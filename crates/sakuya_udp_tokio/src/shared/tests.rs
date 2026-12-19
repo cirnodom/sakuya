@@ -7,11 +7,14 @@ use core::{
 };
 
 use nitori_clock_tokio::TokioClock;
+use nix::errno::Errno;
 use sakuya_link::{
-    AcceptingLinkBinding, ConnectingLinkBinding, EcnMarking, Link, OutgoingDatagram,
+    AcceptingLinkBinding, ConnectingLinkBinding, EcnMarking, Link, LinkBinding, OutgoingDatagram,
 };
 
-use crate::{UdpBinding, UdpBindingConfig, UdpLink};
+use crate::{
+    BindingEndedError, LinkEndedError, SocketFailedError, UdpBinding, UdpBindingConfig, UdpLink,
+};
 
 /// The bytes of a large datagram: four of them, and the start of the
 /// block, leave less than a receive's room in a block.
@@ -136,5 +139,33 @@ fn a_binding_with_zero_max_queued_datagrams_makes_no_unaccepted_link() {
         let demux = server.shared().demux();
         assert!(demux.unaccepted.is_empty());
         assert_eq!(demux.links.len(), 1);
+    });
+}
+
+#[test]
+fn a_socket_that_failed_ends_the_binding_and_its_links_with_the_failure() {
+    run(async {
+        let server = bind();
+        let client = bind();
+        let link = within(client.connect(server.local_address()))
+            .await
+            .unwrap();
+        let failure = BindingEndedError::SocketFailed {
+            source: SocketFailedError {
+                source: Errno::EBADF,
+            },
+        };
+
+        client.shared().fail(Errno::EBADF);
+
+        assert_eq!(within(client.ended()).await, failure);
+        let link_end = LinkEndedError::BindingEnded {
+            source: failure.clone(),
+        };
+        assert_eq!(within(link.ended()).await, link_end);
+        assert_eq!(within(link.recv()).await.err(), Some(link_end));
+        // The first reason is kept.
+        client.end();
+        assert_eq!(within(client.ended()).await, failure);
     });
 }

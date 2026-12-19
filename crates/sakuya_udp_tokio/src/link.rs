@@ -2,7 +2,7 @@
 
 use core::{
     fmt,
-    future::{Future, Pending},
+    future::{Future, Pending, Ready},
     marker::PhantomData,
     net::{IpAddr, SocketAddr},
     num::NonZeroUsize,
@@ -23,11 +23,12 @@ use snafu::Snafu;
 use tokio::io::Interest;
 
 use crate::shared::{GsoProbeGuard, LinkEntry, QueuedPayload, Shared};
-use crate::sys;
+use crate::{BindingEndedError, sys};
 
 /// The socket of a UDP link failed: why the link, its binding and all of
-/// the binding's other links ended.
-#[derive(Debug, Clone, Snafu)]
+/// the binding's other links ended, when that is why
+/// ([`BindingEndedError::SocketFailed`]).
+#[derive(Debug, Clone, PartialEq, Eq, Snafu)]
 #[snafu(display("the socket failed"))]
 pub struct SocketFailedError {
     /// The error of the socket call that failed.
@@ -46,20 +47,26 @@ pub enum SendDatagramError {
         /// The error of `sendmsg`.
         source: io::Error,
     },
-    /// The socket failed; the link has ended.
+    /// The link has ended.
     #[snafu(display("the link has ended"), context(false))]
     Ended {
-        /// Why the socket failed.
-        source: SocketFailedError,
+        /// Why the link ended.
+        source: LinkEndedError,
     },
 }
 
-/// Why [`UdpLink::max_datagram_size`](Link::max_datagram_size) cannot be
-/// told: the link has ended.
-#[derive(Debug, Snafu)]
-#[snafu(display("the link has ended"))]
-pub struct LinkEndedError {
-    source: SocketFailedError,
+/// Why a [`UdpLink`] has ended: the error of its
+/// [`recv`](Link::recv), the output of its [`ended`](Link::ended), and
+/// why [`max_datagram_size`](Link::max_datagram_size) cannot be told.
+#[derive(Debug, Clone, PartialEq, Eq, Snafu)]
+#[non_exhaustive]
+pub enum LinkEndedError {
+    /// The binding of the link has ended, and every link of it with it.
+    #[snafu(display("the link has ended"), context(false))]
+    BindingEnded {
+        /// Why the binding ended.
+        source: BindingEndedError,
+    },
 }
 
 /// A link to one peer over a [`UdpBinding`](crate::UdpBinding)'s socket.
@@ -112,15 +119,13 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
         )
     }
 
-    async fn receive(
-        &self,
-    ) -> Result<ReceivedDatagram<UdpLentPayload<'_>, Self>, SocketFailedError> {
+    async fn receive(&self) -> Result<ReceivedDatagram<UdpLentPayload<'_>, Self>, LinkEndedError> {
         let shared = &self.shared;
         let entry = &*self.entry;
         loop {
             let arrived = pin!(entry.arrived.notified());
             if let Some(end) = shared.end.get() {
-                return Err(end.clone());
+                return Err(end.clone().into());
             }
             if let Some(datagram) = entry.pop() {
                 return Ok(self.arrived(datagram));
@@ -149,7 +154,7 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
         let mut probe_guard = None;
         loop {
             if let Some(end) = shared.end.get() {
-                return Err(end.clone().into());
+                return Err(LinkEndedError::from(end.clone()).into());
             }
             let first = &batch[0];
             // A GSO batch names its datagrams' size; one too large for that
@@ -205,7 +210,9 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
                     return Ok(SendAcceptance { count, at });
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    if let Err(error) = shared.socket.writable().await {
+                    // The end of the binding stops the wait; the loop then
+                    // gives it as the error.
+                    if let Some(Err(error)) = shared.unless_ended(shared.socket.writable()).await {
                         shared.fail(error.raw_os_error().map_or(Errno::EBADF, Errno::from_raw));
                     }
                     continue;
@@ -401,18 +408,19 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
     where
         Self: 'a;
     type Instant = C::Instant;
-    type RecvError = SocketFailedError;
+    type RecvError = LinkEndedError;
     type Recv<'a>
-        = impl Future<Output = Result<ReceivedDatagram<UdpLentPayload<'a>, Self>, SocketFailedError>>
+        = impl Future<Output = Result<ReceivedDatagram<UdpLentPayload<'a>, Self>, LinkEndedError>>
         + 'a
     where
         Self: 'a;
-    type Ended = impl Future<Output = SocketFailedError>;
+    type Ended = impl Future<Output = LinkEndedError>;
     type MaxDatagramSizeError = LinkEndedError;
     type SendError = SendDatagramError;
     type Send<'a> =
         impl Future<Output = Result<SendAcceptance<C::Instant>, SendDatagramError>> + 'a;
     type MaxDatagramSizeChanged = Pending<()>;
+    type ConnectBeside = Ready<Result<Self, !>>;
 
     fn id(&self) -> &LinkId<SocketAddr, SocketAddr> {
         &self.entry.id
@@ -427,9 +435,7 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
     /// from fragmenting this peer's IP version.
     fn max_datagram_size(&self) -> Result<usize, LinkEndedError> {
         if let Some(end) = self.shared.end.get() {
-            return Err(LinkEndedError {
-                source: end.clone(),
-            });
+            return Err(end.clone().into());
         }
         let mtu = self.shared.config.interface_mtu;
         let (headers, no_fragment) = match self.entry.id.peer.ip() {
@@ -447,17 +453,11 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
         self.receive()
     }
 
+    /// Ready when the binding has ended: a link ends only with its
+    /// binding.
     fn ended(&self) -> Self::Ended {
         let shared = Arc::clone(&self.shared);
-        async move {
-            loop {
-                let ended = Arc::clone(&shared.ended).notified_owned();
-                if let Some(end) = shared.end.get() {
-                    return end.clone();
-                }
-                ended.await;
-            }
-        }
+        async move { Shared::wait_for_end(shared).await.into() }
     }
 
     fn send<'a>(&self, batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
@@ -468,6 +468,27 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
     /// change.
     fn max_datagram_size_changed(&self) -> Pending<()> {
         core::future::pending()
+    }
+
+    /// The link to `peer` from this link's local address, on the same
+    /// socket; ready at once. An IPv4 address mapped into IPv6 is taken as
+    /// the IPv4 address it is.
+    ///
+    /// `None` once the binding has ended, and for a peer of the other IP
+    /// version than the local address: the socket cannot send from that
+    /// address to it.
+    fn connect_beside(&self, peer: SocketAddr) -> Option<Self::ConnectBeside> {
+        if self.shared.end.get().is_some() {
+            return None;
+        }
+        let peer = sys::canonical(peer);
+        let local = self.entry.id.local.ip();
+        if local.is_ipv4() != peer.is_ipv4() {
+            return None;
+        }
+        Some(core::future::ready(Ok(self
+            .shared
+            .connect_link(local, peer))))
     }
 
     fn datagram_size_conclusion(&self) -> usize {

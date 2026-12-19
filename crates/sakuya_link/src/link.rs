@@ -26,13 +26,23 @@ pub const MIN_DATAGRAM_SIZE: usize = 1200;
 /// transport implementation keeps no clone of a link it has handed out.
 /// Each clone has a wait state of its own.
 ///
+/// Two things hold of every link:
+///
+/// - each datagram it sends goes from its local end to its peer, and each
+///   it receives is one that its peer sent to its local end;
+/// - while it is alive, the datagrams its peer sends to its local end are
+///   delivered by this link alone: the transport does not let another
+///   binding take them.
+///
 /// Besides carrying messages, a link states a few facts about itself, each
 /// through its own method because each changes by its own rule: whether it
 /// may mark ECN, its datagram size limit and when that limit may have
 /// changed, and the datagram size its clones have concluded works.
 ///
 /// A link ends when it can carry no more messages, for example when its
-/// socket fails or the session it runs over is closed. From then on
+/// socket fails, the session it runs over is closed, or the binding it
+/// came from ends ([`LinkBinding::ended`](crate::LinkBinding::ended)),
+/// which ends all its links, and the reason of each says so. From then on
 /// [`recv`](Self::recv) and [`send`](Self::send) return errors on every
 /// clone, and [`ended`](Self::ended) is ready with the reason. Transient
 /// failures, such as an ICMP Port Unreachable or a full buffer, do not end a
@@ -116,6 +126,18 @@ pub trait Link: Clone {
     /// A link that cannot detect a change uses
     /// [`core::future::Pending<()>`], which is never ready.
     type MaxDatagramSizeChanged: Future<Output = ()>;
+    /// Why [`connect_beside`](Self::connect_beside) could not give the link
+    /// it set out to get. A link that cannot fail to give one, or that
+    /// never gives one, uses `!`.
+    type ConnectBesideError = !;
+    /// The future of one [`connect_beside`](Self::connect_beside); it
+    /// borrows nothing of the link.
+    ///
+    /// A link that has no such way uses [`core::future::Pending`], which
+    /// is never ready: it is never made, because `connect_beside` gives
+    /// `None`.
+    type ConnectBeside: Future<Output = Result<Self, Self::ConnectBesideError>> =
+        core::future::Pending<Result<Self, Self::ConnectBesideError>>;
 
     /// The identity of this link, the same for all its clones.
     fn id(&self) -> &LinkId<Self::Local, Self::Peer>;
@@ -251,6 +273,32 @@ pub trait Link: Clone {
     /// By default the conclusion is not kept.
     fn record_datagram_size_lowered(&self, size: usize) {
         let _ = size;
+    }
+
+    /// Gets a link to `peer` from this link's local end: the same
+    /// [`Local`](Self::Local), another [`Peer`](Self::Peer). A connection
+    /// that moves to the server's preferred address (RFC 9000 §9.6) keeps
+    /// its local end and changes its peer, and takes its new link this way.
+    ///
+    /// - `None` means no link can be got beside this one, and says so at
+    ///   once; it is not a failure that is waited for. This is what a link
+    ///   that has no such way answers, which is the default; so does a link
+    ///   that has ended, whatever the reason, including the end of its
+    ///   binding; and so does one that cannot tell what `peer` is for it,
+    ///   as when `peer` is of another kind than its own peers.
+    /// - `Some` is the future of getting it. It gives a link whose
+    ///   [`LinkId::local`] is this link's and whose [`LinkId::peer`] is
+    ///   `peer`. For the same two ends, as long as one link is alive, what
+    ///   is given is a clone of that link, as with
+    ///   [`ConnectingLinkBinding::connect`](crate::ConnectingLinkBinding::connect);
+    ///   a caller that receives the same link twice tells them apart by
+    ///   [`LinkId`]. When it is not given, the reason is
+    ///   [`ConnectBesideError`](Self::ConnectBesideError).
+    ///
+    /// The link given belongs to the binding of this link, and ends with it.
+    fn connect_beside(&self, peer: Self::Peer) -> Option<Self::ConnectBeside> {
+        let _ = peer;
+        None
     }
 }
 

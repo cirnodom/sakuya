@@ -2,7 +2,7 @@
 //! receives over them as a link's receiver does.
 
 use core::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     future::{Future, Pending},
     pin::{Pin, pin},
     task::{Context, Poll, Waker},
@@ -99,14 +99,41 @@ impl Link for QueueLink {
     }
 }
 
-/// A binding that gives one link, then waits forever.
+/// A binding that gives one link, then waits forever. Its end is the end
+/// of the queue of the link it gives.
 struct OneLinkBinding {
     id: BindingId,
     link: RefCell<Option<QueueLink>>,
+    queue: Rc<RefCell<Queue>>,
+    end: Rc<Cell<Option<&'static str>>>,
+}
+
+impl OneLinkBinding {
+    fn new(link: QueueLink) -> Self {
+        Self {
+            id: link.id.binding.clone(),
+            queue: Rc::clone(&link.queue),
+            link: RefCell::new(Some(link)),
+            end: Rc::default(),
+        }
+    }
+}
+
+/// The end of a binding: it holds a handle to the reason, not the binding.
+struct BindingEnded(Rc<Cell<Option<&'static str>>>);
+
+impl Future for BindingEnded {
+    type Output = &'static str;
+
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<&'static str> {
+        self.0.get().map_or(Poll::Pending, Poll::Ready)
+    }
 }
 
 impl LinkBinding for OneLinkBinding {
     type Link = QueueLink;
+    type EndReason = &'static str;
+    type Ended = BindingEnded;
 
     fn id(&self) -> &BindingId {
         &self.id
@@ -114,6 +141,17 @@ impl LinkBinding for OneLinkBinding {
 
     fn local(&self) -> &() {
         &()
+    }
+
+    fn ended(&self) -> BindingEnded {
+        BindingEnded(Rc::clone(&self.end))
+    }
+
+    fn end(&self) {
+        if self.end.get().is_none() {
+            self.end.set(Some("held to end"));
+            self.queue.borrow_mut().end.get_or_insert("binding ended");
+        }
     }
 }
 
@@ -155,10 +193,7 @@ fn a_link_from_a_binding_delivers_until_it_ends_and_ended_gives_the_same_reason(
         id: LinkId::new::<QueueLink>((), (), &binding_id),
         queue: Rc::clone(&queue),
     };
-    let binding = OneLinkBinding {
-        id: binding_id,
-        link: RefCell::new(Some(link)),
-    };
+    let binding = OneLinkBinding::new(link);
     let Poll::Ready(Ok(link)) = poll_once(pin!(binding.accept())) else {
         panic!("the binding gives its link");
     };
@@ -177,4 +212,43 @@ fn a_link_from_a_binding_delivers_until_it_ends_and_ended_gives_the_same_reason(
         poll_once(pin!(link.recv())).map(|r| r.err()),
         Poll::Ready(Some(end))
     );
+}
+
+#[test]
+fn a_binding_that_ends_ends_its_links_and_ended_gives_the_same_reason() {
+    let binding_id = BindingId::new();
+    let link = QueueLink {
+        id: LinkId::new::<QueueLink>((), (), &binding_id),
+        queue: Rc::default(),
+    };
+    let binding = OneLinkBinding::new(link);
+    let Poll::Ready(Ok(link)) = poll_once(pin!(binding.accept())) else {
+        panic!("the binding gives its link");
+    };
+
+    // Ended borrows nothing: it is kept after the binding is gone.
+    let mut ended = pin!(binding.ended());
+    assert_eq!(poll_once(ended.as_mut()), Poll::Pending);
+    binding.end();
+    assert_eq!(poll_once(ended), Poll::Ready("held to end"));
+    // after the end, again and from the start, the same reason
+    binding.end();
+    assert_eq!(poll_once(pin!(binding.ended())), Poll::Ready("held to end"));
+    assert_eq!(poll_once(pin!(binding.ended())), Poll::Ready("held to end"));
+
+    // the link given ends with it, and says so
+    assert_eq!(
+        poll_once(pin!(link.recv())).map(|r| r.err()),
+        Poll::Ready(Some("binding ended"))
+    );
+    assert_eq!(poll_once(pin!(link.ended())), Poll::Ready("binding ended"));
+}
+
+#[test]
+fn a_link_has_no_connect_beside_unless_it_says_so() {
+    let link = QueueLink {
+        id: LinkId::new::<QueueLink>((), (), &BindingId::new()),
+        queue: Rc::default(),
+    };
+    assert!(link.connect_beside(()).is_none());
 }

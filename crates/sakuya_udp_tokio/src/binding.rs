@@ -14,7 +14,7 @@ use snafu::{ResultExt, Snafu};
 
 use crate::{
     SocketFailedError, UdpLink,
-    shared::{Charge, Shared, new_entry},
+    shared::Shared,
     sys::{self, BindError, RegisterSnafu},
 };
 
@@ -87,6 +87,27 @@ impl UdpBindingConfig {
     }
 }
 
+/// Why a [`UdpBinding`] ended: its
+/// [`EndReason`](LinkBinding::EndReason), and, since every link of it ends
+/// with it, the error that its links, and what the binding itself is asked
+/// after the end, give.
+///
+/// The first reason is the one kept.
+#[derive(Debug, Clone, PartialEq, Eq, Snafu)]
+#[non_exhaustive]
+pub enum BindingEndedError {
+    /// The holder of the binding ended it
+    /// ([`end`](LinkBinding::end)).
+    #[snafu(display("the binding was ended by its holder"))]
+    Requested,
+    /// The socket failed.
+    #[snafu(display("the binding ended because its socket failed"), context(false))]
+    SocketFailed {
+        /// The failure of the socket.
+        source: SocketFailedError,
+    },
+}
+
 /// A link could not be set up by [`UdpBinding::connect`].
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
@@ -108,11 +129,11 @@ pub enum ConnectError {
         /// The error of the lookup.
         source: std::io::Error,
     },
-    /// The socket failed.
+    /// The binding has ended.
     #[snafu(display("the binding has ended"), context(false))]
     Ended {
-        /// Why the socket failed.
-        source: SocketFailedError,
+        /// Why the binding ended.
+        source: BindingEndedError,
     },
 }
 
@@ -165,7 +186,7 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
         &self.shared
     }
 
-    async fn take_link(&self) -> Result<UdpLink<C>, SocketFailedError> {
+    async fn take_link(&self) -> Result<UdpLink<C>, BindingEndedError> {
         let shared = &self.shared;
         loop {
             let new_link = pin!(shared.new_link.notified());
@@ -203,21 +224,7 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
         } else {
             bound.ip()
         };
-        let key = (local_ip, peer);
-        let mut demux = shared.demux();
-        let entry = match demux.live(&key) {
-            Some(entry) => {
-                demux.take(&entry);
-                entry
-            }
-            None => {
-                let local = SocketAddr::new(local_ip, bound.port());
-                let entry = new_entry::<C>(local, peer, &shared.id, Charge::Taken);
-                demux.links.insert(key, Arc::clone(&entry));
-                entry
-            }
-        };
-        Ok(UdpLink::from_entry(entry, shared))
+        Ok(shared.connect_link(local_ip, peer))
     }
 }
 
@@ -251,6 +258,8 @@ impl<C: MonotonicClock + 'static> Drop for UdpBinding<C> {
 
 impl<C: MonotonicClock + 'static> LinkBinding for UdpBinding<C> {
     type Link = UdpLink<C>;
+    type EndReason = BindingEndedError;
+    type Ended = impl Future<Output = BindingEndedError>;
 
     fn id(&self) -> &BindingId {
         &self.shared.id
@@ -262,18 +271,30 @@ impl<C: MonotonicClock + 'static> LinkBinding for UdpBinding<C> {
     fn local(&self) -> &SocketAddr {
         &self.shared.bound
     }
+
+    /// Ready when the socket has failed, or [`end`](Self::end) was called:
+    /// whichever came first is the reason.
+    fn ended(&self) -> Self::Ended {
+        Shared::wait_for_end(Arc::clone(&self.shared))
+    }
+
+    /// Ends the binding and all its links with
+    /// [`BindingEndedError::Requested`], unless it has ended already. The
+    /// socket stays open until the binding and every link are dropped.
+    fn end(&self) {
+        self.shared.end_with(BindingEndedError::Requested);
+    }
 }
 
 impl<C: MonotonicClock + 'static> AcceptingLinkBinding for UdpBinding<C> {
-    type AcceptError = SocketFailedError;
+    type AcceptError = BindingEndedError;
     type Accept<'a>
-        = impl Future<Output = Result<UdpLink<C>, SocketFailedError>> + 'a
+        = impl Future<Output = Result<UdpLink<C>, BindingEndedError>> + 'a
     where
         Self: 'a;
 
-    /// The next link a new peer's datagram made, or the failure of the
-    /// socket. A binding configured not to accept new peers never gives
-    /// one.
+    /// The next link a new peer's datagram made, or the end of the binding.
+    /// A binding configured not to accept new peers never gives one.
     fn accept(&self) -> Self::Accept<'_> {
         self.take_link()
     }

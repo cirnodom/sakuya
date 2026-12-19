@@ -25,14 +25,19 @@
 //! towards the server, so that a server can have a preferred address on
 //! another port. A binding connects only to a peer of its own IP version.
 //!
-//! Links never end or mark ECN: the network in memory cannot validate ECN
-//! or make a CE mark. ECN is covered by the unit tests of
+//! A binding ends when its holder says so ([`end`](LinkBinding::end)), and
+//! every link it gave ends with it ([`BindingEndedError`]); datagrams sent
+//! to it afterwards go nowhere. Links end in no other way, and do not mark
+//! ECN: the network in memory cannot validate ECN or make a CE mark. ECN is covered by the unit tests of
 //! `sakuya_connection` and by the runner's `ecn` test case. A link accepts
 //! the prefix of a batch within its size limit and gives up a datagram over
 //! that limit.
 
+mod connect;
+mod end;
 mod impairment;
 mod random;
+mod receive;
 
 use core::{
     future::{Future, Ready},
@@ -44,7 +49,7 @@ use core::{
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError, Weak,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -52,15 +57,18 @@ use std::{
 use bytes::{Bytes, BytesMut};
 use nitori_clock::MonotonicClock;
 use sakuya_link::{
-    AcceptingLinkBinding, ArrivalFacts, BindingId, ConnectingLinkBinding, Link, LinkBinding,
-    LinkId, MIN_DATAGRAM_SIZE, OutgoingDatagram, ReceivedDatagram, SendAcceptance,
+    AcceptingLinkBinding, BindingId, ConnectingLinkBinding, Link, LinkBinding, LinkId,
+    MIN_DATAGRAM_SIZE, OutgoingDatagram, SendAcceptance,
 };
 
+pub use connect::{ConnectError, UnreachablePeerError};
+pub use end::{BindingEnded, BindingEndedError, MemoryLinkEnded, SendDatagramError};
 pub use impairment::{
     Blackhole, DatagramFate, Direction, DirectionImpairments, DropCause, Impairments, Probability,
     RandomLoss, Reorder,
 };
 pub use random::SplitMix64;
+pub use receive::MemoryRecv;
 
 use impairment::{DirectionCount, Verdict, decide};
 
@@ -150,10 +158,12 @@ impl<C: MonotonicClock + 'static> MemoryNetwork<C> {
         let shared = Arc::new(BindingShared {
             id: BindingId::new(),
             local,
+            end: OnceLock::new(),
             state: Mutex::new(BindingState {
                 links: HashMap::new(),
                 unaccepted: VecDeque::new(),
                 acceptor: None,
+                enders: Vec::new(),
                 max_datagram_size: DEFAULT_MAX_DATAGRAM_SIZE,
             }),
         });
@@ -300,7 +310,9 @@ impl<C: MonotonicClock + 'static> NetworkShared<C> {
             None if state.rebound_from.contains_key(&to) => None,
             None => Some(to),
         };
-        let binding = destination.and_then(|at| state.bindings.get(&at).cloned());
+        let binding = destination
+            .and_then(|at| state.bindings.get(&at).cloned())
+            .filter(|binding| binding.end.get().is_none());
         let delivery = match (verdict, binding) {
             (Verdict::Drop, _) => None,
             (Verdict::Deliver { .. }, None) => {
@@ -364,6 +376,9 @@ impl<C: MonotonicClock + 'static> MemoryBinding<C> {
 struct BindingShared<C: MonotonicClock + 'static> {
     id: BindingId,
     local: SocketAddr,
+    /// Why the binding ended, once it has. Its links read it under their own
+    /// state's lock, which is how they miss no wake of the end.
+    end: OnceLock<BindingEndedError>,
     state: Mutex<BindingState<C>>,
 }
 
@@ -372,10 +387,44 @@ struct BindingState<C: MonotonicClock + 'static> {
     links: HashMap<SocketAddr, Weak<LinkShared<C>>>,
     unaccepted: VecDeque<MemoryLink<C>>,
     acceptor: Option<Waker>,
+    /// The futures of [`LinkBinding::ended`] that wait.
+    enders: Vec<Waker>,
     max_datagram_size: usize,
 }
 
 impl<C: MonotonicClock + 'static> BindingShared<C> {
+    /// Ends the binding and every link of it with `reason`, unless it has
+    /// ended: the first reason is kept.
+    fn end(&self, reason: BindingEndedError) {
+        if self.end.set(reason).is_err() {
+            return;
+        }
+        let (wakers, links) = {
+            let mut state = lock(&self.state);
+            let wakers: Vec<Waker> = state
+                .acceptor
+                .take()
+                .into_iter()
+                .chain(core::mem::take(&mut state.enders))
+                .collect();
+            let links: Vec<_> = state.links.values().filter_map(Weak::upgrade).collect();
+            (wakers, links)
+        };
+        wakers.into_iter().for_each(Waker::wake);
+        for link in links {
+            let wakers: Vec<Waker> = {
+                let mut state = lock(&link.state);
+                state
+                    .receiver
+                    .take()
+                    .into_iter()
+                    .chain(core::mem::take(&mut state.enders))
+                    .collect()
+            };
+            wakers.into_iter().for_each(Waker::wake);
+        }
+    }
+
     /// The live link to `peer`, made if there is none.
     fn link_to(
         self: &Arc<Self>,
@@ -392,10 +441,12 @@ impl<C: MonotonicClock + 'static> BindingShared<C> {
         let shared = Arc::new(LinkShared {
             id: LinkId::new::<MemoryLink<C>>(self.local, peer, &self.id),
             local: self.local,
+            binding: Arc::downgrade(self),
             conclusion: AtomicUsize::new(MIN_DATAGRAM_SIZE),
             state: Mutex::new(LinkState {
                 queue: VecDeque::new(),
                 receiver: None,
+                enders: Vec::new(),
                 max_datagram_size: state.max_datagram_size,
                 generation: 0,
                 limit_wakers: Vec::new(),
@@ -419,6 +470,10 @@ impl<C: MonotonicClock + 'static> BindingShared<C> {
         at: C::Instant,
         copies: usize,
     ) -> bool {
+        if self.end.get().is_some() {
+            // an ended binding takes nothing, and not for want of room
+            return true;
+        }
         let mut state = lock(&self.state);
         let existing = state.links.get(&peer).and_then(Weak::upgrade);
         let (link, acceptor) = match existing {
@@ -452,6 +507,8 @@ impl<C: MonotonicClock + 'static> BindingShared<C> {
 
 impl<C: MonotonicClock + 'static> LinkBinding for MemoryBinding<C> {
     type Link = MemoryLink<C>;
+    type EndReason = BindingEndedError;
+    type Ended = BindingEnded<C>;
 
     fn id(&self) -> &BindingId {
         &self.shared.id
@@ -462,10 +519,23 @@ impl<C: MonotonicClock + 'static> LinkBinding for MemoryBinding<C> {
     fn local(&self) -> &SocketAddr {
         &self.shared.local
     }
+
+    fn ended(&self) -> BindingEnded<C> {
+        BindingEnded {
+            binding: Arc::clone(&self.shared),
+        }
+    }
+
+    /// Ends the binding and all its links, the ones not yet accepted
+    /// included, with [`BindingEndedError::Requested`]. The address stays
+    /// taken: the network binds an address once.
+    fn end(&self) {
+        self.shared.end(BindingEndedError::Requested);
+    }
 }
 
 impl<C: MonotonicClock + 'static> AcceptingLinkBinding for MemoryBinding<C> {
-    type AcceptError = !;
+    type AcceptError = BindingEndedError;
     type Accept<'a>
         = MemoryAccept<'a, C>
     where
@@ -482,10 +552,13 @@ pub struct MemoryAccept<'a, C: MonotonicClock + 'static> {
 }
 
 impl<C: MonotonicClock + 'static> Future for MemoryAccept<'_, C> {
-    type Output = Result<MemoryLink<C>, !>;
+    type Output = Result<MemoryLink<C>, BindingEndedError>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut state = lock(&self.binding.shared.state);
+        if let Some(end) = self.binding.shared.end.get() {
+            return Poll::Ready(Err(end.clone()));
+        }
         match state.unaccepted.pop_front() {
             Some(link) => Poll::Ready(Ok(link)),
             None => {
@@ -498,39 +571,31 @@ impl<C: MonotonicClock + 'static> Future for MemoryAccept<'_, C> {
 
 impl<C: MonotonicClock + 'static> ConnectingLinkBinding for MemoryBinding<C> {
     type Remote = SocketAddr;
-    type ConnectError = UnreachablePeerError;
+    type ConnectError = ConnectError;
     type Connect<'a>
-        = Ready<Result<MemoryLink<C>, UnreachablePeerError>>
+        = Ready<Result<MemoryLink<C>, ConnectError>>
     where
         Self: 'a;
 
     /// The link to `remote`, ready at once; none to a peer of the other IP
-    /// version, which a binding at an address of one does not reach.
+    /// version, which a binding at an address of one does not reach, and
+    /// none once the binding has ended.
     fn connect(&self, remote: SocketAddr) -> Self::Connect<'_> {
+        if let Some(end) = self.shared.end.get() {
+            return core::future::ready(Err(ConnectError::Ended {
+                source: end.clone(),
+            }));
+        }
         if remote.is_ipv4() != self.shared.local.is_ipv4() {
-            return core::future::ready(Err(UnreachablePeerError { peer: remote }));
+            return core::future::ready(Err(ConnectError::Unreachable {
+                source: UnreachablePeerError { peer: remote },
+            }));
         }
         let mut state = lock(&self.shared.state);
         let link = self.shared.link_to(&self.network, &mut state, remote);
         core::future::ready(Ok(link))
     }
 }
-
-/// A [`MemoryBinding`] does not reach the peer: it is of the other IP
-/// version.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UnreachablePeerError {
-    /// The peer.
-    pub peer: SocketAddr,
-}
-
-impl core::fmt::Display for UnreachablePeerError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "the binding cannot reach {}", self.peer)
-    }
-}
-
-impl std::error::Error for UnreachablePeerError {}
 
 /// A link of a [`MemoryNetwork`] between a binding's address and a peer's.
 pub struct MemoryLink<C: MonotonicClock + 'static> {
@@ -556,8 +621,20 @@ impl<C: MonotonicClock + 'static> core::fmt::Debug for MemoryLink<C> {
 struct LinkShared<C: MonotonicClock + 'static> {
     id: LinkId<SocketAddr, SocketAddr>,
     local: SocketAddr,
+    /// The binding that gave the link. The network keeps every binding, so
+    /// it is there as long as the link can be used.
+    binding: Weak<BindingShared<C>>,
     conclusion: AtomicUsize,
     state: Mutex<LinkState<C>>,
+}
+
+impl<C: MonotonicClock + 'static> LinkShared<C> {
+    /// Why the link has ended, if it has: its binding ended. Called with
+    /// the link's state locked, so that registering a waker after a `None`
+    /// misses no end.
+    fn end(&self) -> Option<BindingEndedError> {
+        self.binding.upgrade()?.end.get().cloned()
+    }
 }
 
 struct LinkState<C: MonotonicClock + 'static> {
@@ -565,6 +642,8 @@ struct LinkState<C: MonotonicClock + 'static> {
     /// due, in that order.
     queue: VecDeque<(C::Instant, BytesMut)>,
     receiver: Option<Waker>,
+    /// The futures of [`Link::ended`] that wait.
+    enders: Vec<Waker>,
     max_datagram_size: usize,
     /// How many times the limit was set.
     generation: u64,
@@ -579,16 +658,17 @@ impl<C: MonotonicClock + 'static> Link for MemoryLink<C> {
     where
         Self: 'a;
     type Instant = C::Instant;
-    type RecvError = !;
+    type RecvError = BindingEndedError;
     type Recv<'a>
         = MemoryRecv<'a, C>
     where
         Self: 'a;
-    type Ended = core::future::Pending<!>;
-    type MaxDatagramSizeError = !;
-    type SendError = ();
+    type Ended = MemoryLinkEnded<C>;
+    type MaxDatagramSizeError = BindingEndedError;
+    type SendError = SendDatagramError;
     type Send<'a> = Ready<Result<SendAcceptance<C::Instant>, Self::SendError>>;
     type MaxDatagramSizeChanged = MemoryLimitChanged<C>;
+    type ConnectBeside = Ready<Result<Self, !>>;
 
     fn id(&self) -> &LinkId<SocketAddr, SocketAddr> {
         &self.shared.id
@@ -601,8 +681,12 @@ impl<C: MonotonicClock + 'static> Link for MemoryLink<C> {
         false
     }
 
-    fn max_datagram_size(&self) -> Result<usize, !> {
-        Ok(lock(&self.shared.state).max_datagram_size)
+    fn max_datagram_size(&self) -> Result<usize, BindingEndedError> {
+        let state = lock(&self.shared.state);
+        match self.shared.end() {
+            Some(end) => Err(end),
+            None => Ok(state.max_datagram_size),
+        }
     }
 
     fn recv(&self) -> MemoryRecv<'_, C> {
@@ -613,12 +697,20 @@ impl<C: MonotonicClock + 'static> Link for MemoryLink<C> {
     }
 
     fn ended(&self) -> Self::Ended {
-        core::future::pending()
+        MemoryLinkEnded {
+            link: Arc::clone(&self.shared),
+        }
     }
 
     fn send<'a>(&self, batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
         let peer = self.shared.id.peer;
-        let limit = lock(&self.shared.state).max_datagram_size;
+        let limit = {
+            let state = lock(&self.shared.state);
+            if let Some(source) = self.shared.end() {
+                return core::future::ready(Err(SendDatagramError::Ended { source }));
+            }
+            state.max_datagram_size
+        };
         let accepted = batch.iter().take_while(|d| d.payload.len() <= limit);
         let mut count = 0;
         for datagram in accepted {
@@ -627,7 +719,7 @@ impl<C: MonotonicClock + 'static> Link for MemoryLink<C> {
                 .transmit(self.shared.local, peer, datagram.payload);
         }
         let Some(count) = NonZeroUsize::new(count) else {
-            return core::future::ready(Err(()));
+            return core::future::ready(Err(SendDatagramError::TooLarge));
         };
         core::future::ready(Ok(SendAcceptance {
             count,
@@ -646,6 +738,20 @@ impl<C: MonotonicClock + 'static> Link for MemoryLink<C> {
         self.shared.conclusion.load(Ordering::Relaxed)
     }
 
+    /// The link of the same binding from this link's local address to
+    /// `peer`, ready at once; none for a peer of the other IP version,
+    /// which the binding does not reach, and none once the binding has
+    /// ended or been dropped.
+    fn connect_beside(&self, peer: SocketAddr) -> Option<Self::ConnectBeside> {
+        let binding = self.shared.binding.upgrade()?;
+        if binding.end.get().is_some() || peer.is_ipv4() != self.shared.local.is_ipv4() {
+            return None;
+        }
+        let mut state = lock(&binding.state);
+        let link = binding.link_to(&self.network, &mut state, peer);
+        Some(core::future::ready(Ok(link)))
+    }
+
     fn record_datagram_size_confirmed(&self, size: usize) {
         self.shared.conclusion.fetch_max(size, Ordering::Relaxed);
     }
@@ -654,60 +760,6 @@ impl<C: MonotonicClock + 'static> Link for MemoryLink<C> {
         self.shared
             .conclusion
             .fetch_min(size.max(MIN_DATAGRAM_SIZE), Ordering::Relaxed);
-    }
-}
-
-/// The future of [`MemoryLink::recv`]: ready with the first datagram due,
-/// sleeping on the network's clock until the first one on its way is.
-pub struct MemoryRecv<'a, C: MonotonicClock + 'static> {
-    link: &'a MemoryLink<C>,
-    sleep: Option<DueSleep<C>>,
-}
-
-/// A sleep until the instant it holds.
-type DueSleep<C> = (
-    <C as MonotonicClock>::Instant,
-    Pin<Box<<C as MonotonicClock>::Sleep>>,
-);
-
-// nothing of it is pinned in place: the sleep is boxed
-impl<C: MonotonicClock + 'static> Unpin for MemoryRecv<'_, C> {}
-
-impl<C: MonotonicClock + 'static> Future for MemoryRecv<'_, C> {
-    type Output = Result<ReceivedDatagram<BytesMut, MemoryLink<C>>, !>;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        loop {
-            let now = this.link.network.clock.now();
-            let next = {
-                let mut state = lock(&this.link.shared.state);
-                let front = state.queue.front().map(|(due, _)| *due);
-                if front.is_some_and(|due| due <= now) {
-                    // invariant: the front was just looked at
-                    let (_, payload) = state.queue.pop_front().expect("a front");
-                    return Poll::Ready(Ok(ReceivedDatagram::new(
-                        payload,
-                        ArrivalFacts::new(this.link.clone(), now, None),
-                    )));
-                }
-                state.receiver = Some(cx.waker().clone());
-                front
-            };
-            let Some(due) = next else {
-                this.sleep = None;
-                return Poll::Pending;
-            };
-            if this.sleep.as_ref().is_none_or(|(at, _)| *at != due) {
-                this.sleep = Some((due, Box::pin(this.link.network.clock.sleep_until(due))));
-            }
-            // invariant: set just above
-            let (_, sleep) = this.sleep.as_mut().expect("a sleep");
-            if sleep.as_mut().poll(cx).is_pending() {
-                return Poll::Pending;
-            }
-            this.sleep = None;
-        }
     }
 }
 

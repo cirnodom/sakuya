@@ -21,9 +21,31 @@ use crate::{BindingId, Link};
 /// their own. Dropping the binding does not close the links it gave, which
 /// keep receiving whether or not anyone still takes new links from it; a
 /// transport implementation keeps whatever they need to make progress.
+///
+/// # The end of a binding
+///
+/// A binding ends, and that is a thing of its own, apart from dropping it
+/// and from [`accept`](AcceptingLinkBinding::accept) giving an error:
+///
+/// - It ends because the transport finds it can go on no longer, or
+///   because its holder calls [`end`](Self::end). Dropping the binding does
+///   not end it, and the links already given go on. An error of `accept`
+///   alone does not end it either: it only means no more new links.
+/// - When it ends, every link it gave ends, and the reason of each link's
+///   end says that its binding ended: from then on their `recv` and `send`
+///   return errors, as for any ended link. After it ends, `accept` and
+///   `connect` return errors, and [`Link::connect_beside`] gives `None`.
+/// - [`ended`](Self::ended) is how its user learns of it; the driver of a
+///   binding has no event of its own for it.
 pub trait LinkBinding {
     /// The links this binding gives.
     type Link: Link;
+    /// Why a binding ended; the transport defines it. It is `Clone`, so
+    /// that every call of [`ended`](Self::ended) gives the same one.
+    type EndReason: Clone;
+    /// The future of [`ended`](Self::ended); it borrows nothing, not even
+    /// the binding.
+    type Ended: Future<Output = Self::EndReason>;
 
     /// The identity of this binding, which every link it gives carries in
     /// its [`LinkId::binding`](crate::LinkId::binding).
@@ -41,6 +63,21 @@ pub trait LinkBinding {
     /// local end `x` exactly when `local()` is `x`: only then is a link it
     /// connects sure to leave from `x`.
     fn local(&self) -> &<Self::Link as Link>::Local;
+
+    /// A future that is ready when the binding has ended, with the reason.
+    ///
+    /// Called after the end, the future is ready at once and gives the
+    /// same reason. It borrows nothing: it may be kept after the binding
+    /// is dropped, and then it is ready when the binding ends, if it does.
+    fn ended(&self) -> Self::Ended;
+
+    /// Ends the binding, as its holder asks: the end is complete when this
+    /// returns, and takes no argument.
+    ///
+    /// When the binding has ended already, it does nothing: the reason
+    /// stays the one that came first, whether the transport's or this
+    /// holder's.
+    fn end(&self);
 }
 
 /// A link binding that takes new links as peers appear.
