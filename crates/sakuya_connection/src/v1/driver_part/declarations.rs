@@ -75,6 +75,7 @@ pub use crate::v1::{
     pto::driver::{ProbeTimeoutExpired, ProbeTimeoutInputsChanged},
     recovery::{
         CongestionPartOf, LossStateOf, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf, SentStateOf,
+        feedback_driver::ReturnPathContents,
         pacing_driver::CongestionDeadlineChanged,
         pmtu_driver::PmtuDeadlineChanged,
         retirement_driver::{RemoveRejectedEarlyData, RetireRecoverySpace},
@@ -190,7 +191,10 @@ pub use crate::v1::{
         StartProbeTimeoutWithNeeds,
     },
     recovery::{
-        feedback_driver::{FillProbeDatagrams, ReturnEndingLinkPackets, ReturnTimedPacketLosses},
+        feedback_driver::{
+            FillProbeDatagrams, ReturnEndedSendSideContents, ReturnEndingLinkPackets,
+            ReturnPathContentsInPlace, ReturnTimedPacketLosses,
+        },
         pacing_driver::RefreshCongestionTimer,
         pmtu_driver::StartPmtuTimer,
         retirement_driver::{RemoveRejectedRecoveryPackets, RemoveRetiredRecoverySpace},
@@ -481,6 +485,7 @@ nitori_driver::part! { pub
             NodeEnding<kind::LinkPath<T, P>> => ReconcileKeysOnLinkEnd<T, P, EarlyKeys>,
             NodeEnding<kind::SendSide<T, P>> => ReconcileKeysOnSendSideEnd<T, P, EarlyKeys>,
             NodeEnding<kind::SendSide<T, P>> => UpdatePlannersOnSendSideEnd<T, P>,
+            NodeEnding<kind::SendSide<T, P>> => ReturnEndedSendSideContents<T, P>,
             ZeroRttRejected => RejectEarlyDataOnPaths<P>,
             ZeroRttRejected => RefreshLocalConnectionIds<T, P, ZeroRttRejected>,
             CryptoOutputChanged => ObserveDescendantContentsWithNeeds<T, P, Q, Gather>,
@@ -542,6 +547,7 @@ nitori_driver::part! { pub
             AckPendingChanged => WakeLinkPlanners<T, P, AckPendingChanged, PacketNumbers>,
             LocalConnectionIdsChanged => WakeLinkPlanners<T, P, LocalConnectionIdsChanged, PacketNumbers>,
             EarlyPacketContentsLost<T, P> => ReturnEarlyPacketFrames<T, P, EarlyFeedback>,
+            ReturnPathContents => ReturnPathContentsInPlace<T, P, Q, Own, Tokens, Extra>,
             RetirePathSpace => RemovePathSpace<T, P, Q>,
             RejectPathEarlyData => RejectEarlyPacketRecords<T, P>,
         ],

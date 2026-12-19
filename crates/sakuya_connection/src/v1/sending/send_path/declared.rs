@@ -562,6 +562,12 @@ crate::v1::input::driver::__v1_branch_tree! {
         path_challenge_pending_changed => [Fire<PathChallengePendingChanged>];
         validation_due => [Under<PendingProbePings, Ref<PathValidationOf<T>>>];
         validation_mut => [Under<PendingProbePings, Mut<PathValidationOf<T>>>];
+        // Whether the connection is open, and whether the logical path still
+        // has its send side.
+        ended_send_side => [List![
+            Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+            Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
+        ]];
     }
 }
 

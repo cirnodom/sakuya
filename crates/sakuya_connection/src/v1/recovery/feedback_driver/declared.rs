@@ -9,8 +9,8 @@ use nitori_driver::{
     call::Composition,
     capability::Capability,
     need::{
-        At, Cap, Clock, Defer, Fire, Members, Mut, OwnKey, Pos, Ref, Sequential, SequentialNeeds,
-        Under, View, WakerOf,
+        At, Cap, Clock, Defer, EachChild, Fire, Members, Mut, OwnKey, Pos, Ref, Sequential,
+        SequentialNeeds, Under, View, WakerOf,
     },
 };
 use nitori_driver_timer::TimerTable;
@@ -32,9 +32,11 @@ use crate::{
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, SummaryFeedback},
     kind::{self, ConnectionPriority},
     part::BasePartIndex,
+    role::ActiveLinkPath,
     share::{LogicalPathKeys, PathKey},
     v1::{
         Choices, CloseCauseOf, SendParametersOf, Side, StreamSetFamilyOf,
+        advancing::cancel_driver::HandshakeCancellation,
         close_request::DatagramAcceptance,
         component_events::{AckPendingChanged, PacketsLost, PmtuConcluded},
         connection_ids::PathDestinationConnectionIdsOf,
@@ -64,7 +66,11 @@ use crate::{
     },
 };
 
-use super::{LostPacketContents, PacketLossReport, ProbePingsChanged, return_ending_records};
+use super::{
+    LostPacketContents, PacketLossReport, ProbePingsChanged,
+    early_return::{ActiveLinkPaths, ReturnPathContents, gives_way, hand_back_all_unacknowledged},
+    return_ending_records,
+};
 use crate::v1::recovery::{
     CongestionPartOf, OthersOf, PmtuOf, RecoveryFactoryOf,
     pmtu_driver::{PmtuDeadlineChanged, RecoveryPmtu},
@@ -178,6 +184,13 @@ pub struct ReturnLostFramesInPlace<T, P, Q, Own, Tokens, Extra = NoAdditionalFee
 /// Return records marked lost by a recovery timer.
 #[doc(hidden)]
 pub struct ReturnTimedPacketLosses<T, P, Q, Own, Tokens, Extra = NoAdditionalFeedback>(
+    PhantomData<FeedbackTypes<T, P, Q, Own, Tokens, Extra>>,
+);
+
+/// Return the content of the logical path's unacknowledged packets, which stay in
+/// their journals for late acknowledgments.
+#[doc(hidden)]
+pub struct ReturnPathContentsInPlace<T, P, Q, Own, Tokens, Extra = NoAdditionalFeedback>(
     PhantomData<FeedbackTypes<T, P, Q, Own, Tokens, Extra>>,
 );
 
@@ -394,6 +407,21 @@ macro_rules! recovery_feedback {
             [FillProbeDatagrams]; [ProbeRequested<InstantOf<T>>]; [$($bounds)+];
             [SequentialNeeds<List![
                 List![
+                    At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
+                    At<PendingProbePings, OwnKey<LinkIdOf<T>>>,
+                    Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
+                ],
+                // Where the active link paths are: each entry's key and
+                // active link path.
+                EachChild<
+                    DatagramAcceptance,
+                    PathEntryKey<P>,
+                    List![
+                        Ref<PathEntryKey<P>>,
+                        Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+                    ],
+                >,
+                List![
                     Mut<PathSendJournalsOf<T, P>>,
                     Cap<ReturnLostFramesInPlace<T, P, Q, Own, Tokens, Extra>>,
                 ],
@@ -403,29 +431,67 @@ macro_rules! recovery_feedback {
                 ],
             ]>];
             fn run<I: Pos>(
-                mut steps: View<'_, Self::Needs, I>,
-                ProbePlan { at, spaces, datagrams }: ProbePlan<InstantOf<T>>,
+                steps: View<'_, Self::Needs, I>,
+                ProbePlan { at, spaces, datagrams, backoff }: ProbePlan<InstantOf<T>>,
             ) {
-                for space in spaces.iter() {
-                    for _ in 0..datagrams.get() {
-                        if !steps.reborrow().next(|list_pat![journals, mut report]| {
+                let ((path, link, open_alive), steps) = steps.next(|list_pat![path, link, open]| {
+                    (path.clone(), link.clone(), !open.is_empty())
+                });
+                let (beside_another, mut steps) = steps.next(|mut entries| {
+                    let mut active_link_paths = ActiveLinkPaths::default();
+                    entries.for_each_mut(|_, list_pat![entry, sides]| {
+                        let active = sides.iter().next().and_then(|(_, active)| active.link());
+                        active_link_paths.see(&entry.0, active, (&path, &link));
+                    });
+                    open_alive && active_link_paths.own_beside_another()
+                });
+                // A stalled link path gives way: the unacknowledged content
+                // of its logical path goes back so that the others carry
+                // it. Otherwise each probe datagram takes the oldest
+                // packet's content.
+                let all = gives_way(backoff, beside_another);
+                steps.reborrow().next(|list_pat![journals, mut report]| {
+                    if all {
+                        hand_back_all_unacknowledged(&mut journals.spaces, at, |contents| {
+                            report.report(contents);
+                        });
+                        return;
+                    }
+                    for space in spaces.iter() {
+                        for _ in 0..datagrams.get() {
                             let Some(record) = journals.spaces.get_mut(space)
                                 .and_then(SendJournals::hand_back_oldest_ack_eliciting_content)
                             else {
-                                return false;
+                                break;
                             };
                             report.report(LostPacketContents {
                                 at, space, summaries: &record.summaries,
                             });
-                            true
-                        }).0 {
-                            break;
                         }
                     }
-                }
+                });
                 steps.skip().next(|list_pat![pings, notify]| {
                     let _ = pings.probe(spaces.iter(), datagrams);
                     notify.defer();
+                });
+            }
+        }
+
+        feedback_reaction! {
+            [ReturnPathContentsInPlace]; [ReturnPathContents]; [$($bounds)+];
+            [SequentialNeeds<List![
+                Clock<<T as ConnectionChoices>::Clock>,
+                List![
+                    Mut<PathSendJournalsOf<T, P>>,
+                    Cap<ReturnLostFramesInPlace<T, P, Q, Own, Tokens, Extra>>,
+                ],
+            ]>];
+            fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
+                let (at, steps) = steps.next(|clock| clock.now());
+                steps.next(|list_pat![journals, mut report]| {
+                    hand_back_all_unacknowledged(&mut journals.spaces, at, |contents| {
+                        report.report(contents);
+                    });
                 });
             }
         }

@@ -59,7 +59,9 @@ use crate::{
         path_validation::{PathValidation, PathValidationOf},
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf,
-            feedback_driver::AdditionalRetainedFeedback,
+            feedback_driver::{
+                AdditionalRetainedFeedback, PacketLossReport, hand_back_all_unacknowledged,
+            },
         },
         send::{
             GatherPaths, LogicalPathReading, PathReading, SendTypes, SendingPath,
@@ -440,7 +442,27 @@ with_send_path_pos! {
     ) where
         EventsOf<T, P>: PacketEvents<Instant<T>, P>,
     {
-        crate::__v1_accept_datagrams!(self, batch, receipt, now, ceiling, T, P, S, Ls)
+        crate::__v1_accept_datagrams!(self, batch, receipt, now, ceiling, T, P, S, Ls);
+        self.return_after_send_side_ended(now);
+    }
+
+    /// With the connection open and the logical path's send side ended, the
+    /// packets the link accepted just now are in flight on a path that sends
+    /// nothing more: their content goes back to its frame sources at once,
+    /// as that of the packets in flight when the send side ended did
+    /// ([`ReturnEndedSendSideContents`](crate::v1::recovery::feedback_driver::ReturnEndedSendSideContents)).
+    /// The packets stay in the journal for a late acknowledgment.
+    fn return_after_send_side_ended(&mut self, now: Instant<T>) {
+        let ended = self.ended_send_side(|list_pat![open, sides]| {
+            open.iter().next().is_some() && sides.iter().next().is_none()
+        });
+        if ended {
+            self.unsent_fields(|list_pat![_, _, _, _, journals, mut feedback]| {
+                hand_back_all_unacknowledged(&mut journals.spaces, now, |contents| {
+                    feedback.report(contents);
+                });
+            });
+        }
     }
 
     fn notify_congestion_update(&mut self) {

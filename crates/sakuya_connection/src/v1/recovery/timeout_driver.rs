@@ -192,6 +192,9 @@ pub struct ProbePlan<I> {
     pub spaces: PacketNumberSpaceSet,
     /// The number of probe datagrams the congestion controller permitted.
     pub datagrams: ProbeCount,
+    /// How many times in a row the probe timeout expired without a new
+    /// acknowledgment, this expiry included.
+    pub backoff: u32,
 }
 
 /// A probe timeout delivered to recovery with the peer limits used to arm it.
@@ -339,6 +342,7 @@ where
                 at,
                 spaces: spaces.with(expiry.expired_space),
                 datagrams,
+                backoff: expiry.backoff,
             });
             return (Vec::new(), window(&access));
         }

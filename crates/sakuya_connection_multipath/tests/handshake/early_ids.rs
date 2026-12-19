@@ -21,6 +21,7 @@ use sakuya_wire_multipath::frame::{
 use sakuya_wire_v1::{
     connection_id::{ConnectionId, NonEmptyCid, StatelessResetToken},
     packet_number::PacketNumber,
+    stream_id::StreamId,
     transport_error::TransportErrorCode,
 };
 use std::time::Duration;
@@ -211,7 +212,11 @@ fn assert_frame_error(pair: &mut Connected, code: TransportErrorCode, frame_type
 }
 
 fn assert_open(pair: &mut Connected) {
-    pair.client
+    assert_client_open(&mut pair.client);
+}
+
+fn assert_client_open(client: &mut ConnectionDriver<client::ClientDriver>) {
+    client
         .operate(&KeyAddress::<Root, _>::here(), |view| {
             let close =
                 ViewField::<CloseReasonRecord<v1::CloseCauseOf<ClientChoices, Parts>>>::field(
@@ -389,9 +394,16 @@ enum Answering {
 
 // The state of the client's own PATH_ABANDON for the path, if it has one.
 fn answer(pair: &mut Connected, path: PathId) -> Option<Answering> {
+    client_answer(&mut pair.client, path)
+}
+
+fn client_answer(
+    client: &mut ConnectionDriver<client::ClientDriver>,
+    path: PathId,
+) -> Option<Answering> {
     use multipath::driver_declarations::LocalAbandonRecord;
 
-    pair.client
+    client
         .operate(&Answer::at(path), |view| {
             let frame = ViewField::<LocalAbandonRecord>::field(&view);
             assert_eq!(frame.path(), path);
@@ -413,6 +425,11 @@ fn acknowledge_path_zero(pair: &mut Connected, number: u32) {
 
 // A PATH_ACK for every packet the client has sent on path zero.
 fn path_zero_ack(client: &mut ConnectionDriver<client::ClientDriver>) -> Vec<u8> {
+    path_ack(client, PathId::ZERO)
+}
+
+// A PATH_ACK for every packet the client has sent on `path`.
+fn path_ack(client: &mut ConnectionDriver<client::ClientDriver>, path: PathId) -> Vec<u8> {
     use sakuya_connection::v1::driver_declarations::PathSendJournalsOf;
     use sakuya_recovery_v1::{
         packet_number_space::PacketNumberSpaceKind::ApplicationData,
@@ -421,7 +438,7 @@ fn path_zero_ack(client: &mut ConnectionDriver<client::ClientDriver>) -> Vec<u8>
     use sakuya_wire_multipath::frame::path_ack::{PathAckFrame, codec::write_path_ack_frame};
 
     let next = client
-        .operate(&Path::at(PathId::ZERO), |view| {
+        .operate(&Path::at(path), |view| {
             ViewField::<PathSendJournalsOf<ClientChoices, Parts>>::into_field(view)
                 .journals_mut()
                 .get(ApplicationData)
@@ -430,12 +447,12 @@ fn path_zero_ack(client: &mut ConnectionDriver<client::ClientDriver>) -> Vec<u8>
         })
         .unwrap()
         .unwrap();
-    let last = next.checked_sub(1).expect("the client sent on path zero");
+    let last = next.checked_sub(1).expect("the client sent on the path");
     let mut payload = Vec::new();
     write_path_ack_frame(
         &mut payload,
         PathAckFrame::from_packet_ranges(
-            VarIntField::shortest(PathId::ZERO),
+            VarIntField::shortest(path),
             [PacketNumber::ZERO..=last],
             VarIntField::shortest(VarInt::ZERO),
             None,
@@ -707,6 +724,65 @@ fn sent_from(from: usize) -> Vec<SentPacket> {
             packet
         })
         .collect()
+}
+
+// The stream data in the client's 1-RTT packets from its `from`th sent
+// packet on: whether it went on path one, the stream, and the byte range.
+fn stream_data_from(from: usize) -> Vec<(bool, StreamId, core::ops::Range<u64>)> {
+    use core::marker::PhantomData;
+    use nitori_driver::nitori_hetero::sum::Sum2;
+    use sakuya_wire_v1::{
+        encryption_level::EncryptionLevel,
+        frame::{FrameRun, set::Frames},
+    };
+
+    let headers = common::events::sent_headers(Role::Client);
+    let mut data = Vec::new();
+    for ((level, _, _, payload), header) in common::events::sent_details(Role::Client)
+        .into_iter()
+        .zip(headers)
+        .skip(from)
+    {
+        if level != EncryptionLevel::OneRtt {
+            continue;
+        }
+        let on_path_one = header[1..9] == [0x51; 8] || header[1..9] == [0x52; 8];
+        for frame in Frames::new(&payload[..], PhantomData::<Parts>) {
+            if let Sum2::V0(FrameRun::Stream(stream)) = frame.unwrap()
+                && !stream.data().is_empty()
+            {
+                let start = stream.data_offset().get();
+                let end = start + stream.data().len() as u64;
+                data.push((on_path_one, stream.stream_id().get(), start..end));
+            }
+        }
+    }
+    data
+}
+
+// How many bytes of `stream` the `data` entries on path one (`on_path_one`)
+// or on path zero cover, a byte counted once.
+fn covered_bytes(
+    data: &[(bool, StreamId, core::ops::Range<u64>)],
+    on_path_one: bool,
+    stream: StreamId,
+) -> u64 {
+    let mut ranges: Vec<_> = data
+        .iter()
+        .filter(|(path_one, id, _)| *path_one == on_path_one && *id == stream)
+        .map(|(_, _, range)| range.clone())
+        .collect();
+    ranges.sort_by_key(|range| range.start);
+    let mut covered = 0;
+    let mut next = 0;
+    for range in ranges {
+        let start = range.start.max(next);
+        if range.end > start {
+            covered += range.end - start;
+            next = range.end;
+        }
+    }
+    covered
 }
 
 fn on_path_one(sent: Vec<SentPacket>) -> Vec<SentPacket> {

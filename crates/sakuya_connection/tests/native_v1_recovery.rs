@@ -305,6 +305,26 @@ impl Client {
             .unwrap();
     }
 
+    fn content_handed_back(
+        &mut self,
+        space: PacketNumberSpaceKind,
+        first: PacketNumber,
+        last: PacketNumber,
+    ) -> Vec<bool> {
+        self.driver
+            .operate(&Path::at(SoleLogicalPath), |mut view| {
+                ViewField::<PathSendJournalsOf<ClientChoices, Parts>>::field_mut(&mut view)
+                    .journals_mut()
+                    .get_mut(space)
+                    .expect("the space is live")
+                    .take_acknowledged(&(first..=last))
+                    .map(|record| record.content_handed_back)
+                    .collect()
+            })
+            .unwrap()
+            .unwrap()
+    }
+
     fn assert_application_content_was_handed_back(
         &mut self,
         first: PacketNumber,
@@ -476,6 +496,24 @@ fn the_probe_timeout_backs_off_and_grants_probe_permits() {
     assert_eq!(second.bytes, MIN_DATAGRAM_SIZE);
     assert_eq!(second.backoff, 2);
     assert_eq!(second.permits, 4);
+}
+
+#[test]
+fn with_one_active_link_path_each_probe_timeout_hands_back_only_the_oldest_packets_it_probes_with()
+{
+    let mut client = Client::new(ms(333));
+    client.poll_at(ms(0));
+    let numbers = [(); 6].map(|()| client.record(Initial, ms(10)));
+    client.poll_at(ms(1009));
+    assert_eq!(client.flight().backoff, 1);
+    client.poll_at(ms(3007));
+    assert_eq!(client.flight().backoff, 2, "the stalled backoff is reached");
+    // two probe datagrams a timeout, from the oldest packet: nothing more
+    // goes back while no other link path is active
+    assert_eq!(
+        client.content_handed_back(Initial, numbers[0], numbers[5]),
+        [true, true, true, true, false, false]
+    );
 }
 
 #[test]

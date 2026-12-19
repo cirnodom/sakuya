@@ -1,13 +1,20 @@
 //! Update the send journals and return the contents of lost packets.
 
 mod declared;
+mod early_return;
 pub use declared::AdditionalRetainedFeedback;
 #[doc(hidden)]
 pub use declared::assert_empty_retained_feedback_part;
 #[nitori_driver::reexport_declarations(Capability)]
 pub use declared::{CombinedRetainedFeedback, NoAdditionalFeedback, ReturnLostFramesInPlace};
 #[nitori_driver::reexport_declarations(Reaction)]
-pub use declared::{FillProbeDatagrams, ReturnEndingLinkPackets, ReturnTimedPacketLosses};
+pub use declared::{
+    FillProbeDatagrams, ReturnEndingLinkPackets, ReturnPathContentsInPlace, ReturnTimedPacketLosses,
+};
+#[nitori_driver::reexport_declarations(Reaction)]
+pub use early_return::ReturnEndedSendSideContents;
+pub use early_return::ReturnPathContents;
+pub(in crate::v1) use early_return::hand_back_all_unacknowledged;
 
 use nitori_driver::{
     component::{ArgsOf, Build, Component, Part, PartList},

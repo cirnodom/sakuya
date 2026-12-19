@@ -469,3 +469,115 @@ fn a_request_without_credit_gets_no_permit_and_waits_for_the_write() {
     assert!(!common::take_sent().is_empty());
     assert!(!ping_pending(&mut server));
 }
+
+/// Whether the content of the packets `first` to `last` of `space` was handed
+/// back to its frame sources, packet by packet. It takes the records out of
+/// the journal: ask once, at the end of a test.
+fn content_handed_back(
+    server: &mut Server,
+    space: PacketNumberSpaceKind,
+    first: PacketNumber,
+    last: PacketNumber,
+) -> Vec<bool> {
+    server
+        .driver
+        .operate(&Path::at(SoleLogicalPath), |mut view| {
+            ViewField::<PathSendJournalsOf<ServerChoices, Parts>>::field_mut(&mut view)
+                .journals_mut()
+                .get_mut(space)
+                .unwrap()
+                .take_acknowledged(&(first..=last))
+                .map(|record| record.content_handed_back)
+                .collect()
+        })
+        .unwrap()
+        .unwrap()
+}
+
+fn end_send_side(server: &mut Server) {
+    use nitori_driver::request::NodeRequest;
+    use sakuya_connection::kind::ConnectionRequest;
+    let here = KeyAddress::<Root, Root>::here();
+    server
+        .driver
+        .operate(&here, |view| {
+            view.requests.push(NodeRequest::new(
+                here.clone(),
+                ConnectionRequest::EndSendSide(SoleLogicalPath),
+            ));
+        })
+        .unwrap()
+        .unwrap();
+}
+
+/// A server with two unacknowledged ack-eliciting packets in the Initial space
+/// and two in the Application Data space.
+fn server_with_packets_in_flight() -> (Server, [(PacketNumberSpaceKind, PacketNumber); 4]) {
+    let mut server = Server::new(
+        AddressValidation::Validated,
+        MIN_DATAGRAM_SIZE,
+        Some(initial(0, PING)),
+    );
+    assert!(server.poll(ms(5)).is_pending());
+    common::take_sent();
+    let packets = [Initial, Initial, ApplicationData, ApplicationData]
+        .map(|space| (space, record_ping(&mut server, space, ms(6))));
+    (server, packets)
+}
+
+fn all_content_handed_back(
+    server: &mut Server,
+    packets: [(PacketNumberSpaceKind, PacketNumber); 4],
+) -> Vec<bool> {
+    let [
+        (_, first_initial),
+        (_, last_initial),
+        (_, first_data),
+        (_, last_data),
+    ] = packets;
+    let mut handed = content_handed_back(server, Initial, first_initial, last_initial);
+    handed.extend(content_handed_back(
+        server,
+        ApplicationData,
+        first_data,
+        last_data,
+    ));
+    handed
+}
+
+#[test]
+fn the_content_of_every_packet_in_flight_stays_with_its_packet_while_the_send_side_lives() {
+    let (mut server, packets) = server_with_packets_in_flight();
+    assert!(server.poll(ms(7)).is_pending());
+    assert_eq!(all_content_handed_back(&mut server, packets), [false; 4]);
+}
+
+#[test]
+fn ending_the_send_side_of_an_open_connection_hands_back_the_content_of_every_packet_in_flight() {
+    let (mut server, packets) = server_with_packets_in_flight();
+    end_send_side(&mut server);
+    assert!(server.poll(ms(7)).is_pending());
+    assert_eq!(all_content_handed_back(&mut server, packets), [true; 4]);
+}
+
+#[test]
+fn ending_the_send_side_after_the_connection_stopped_being_open_hands_back_nothing() {
+    use nitori_driver::request::NodeRequest;
+    use sakuya_connection::kind::ConnectionRequest;
+    let (mut server, packets) = server_with_packets_in_flight();
+    let here = KeyAddress::<Root, Root>::here();
+    server
+        .driver
+        .operate(&here, |view| {
+            view.requests.push(NodeRequest::new(
+                here.clone(),
+                ConnectionRequest::test_end_open(),
+            ));
+        })
+        .unwrap()
+        .unwrap();
+    let _ = server.poll(ms(7));
+    end_send_side(&mut server);
+    let _ = server.poll(ms(8));
+    assert_eq!(all_content_handed_back(&mut server, packets), [false; 4]);
+}

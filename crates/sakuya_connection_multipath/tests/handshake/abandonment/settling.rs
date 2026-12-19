@@ -261,10 +261,13 @@ fn coverage(of: &Range<u64>, ranges: &[Range<u64>]) -> Vec<usize> {
 }
 
 // The peer abandons path one, then acknowledges only the first of its
-// packets with stream data. When path one's link path stops settling, the
-// others are lost: path zero sends each of their bytes again exactly once,
-// and nothing of the acknowledged packet. Path zero's packets are
-// acknowledged as they go, so that only path one's loss sends data again.
+// packets with stream data. The abandonment hands back what path one had
+// in flight at once, the packet acknowledged just after included: path
+// zero sends each of those bytes again exactly once. Neither the late
+// acknowledgment nor the end of path one's settling, when its other
+// packets are lost, sends any of them a second time. Path zero's packets
+// are acknowledged as they go, so that only path one's content is sent
+// again.
 #[test]
 fn an_abandoned_paths_packets_are_settled_once() {
     use sakuya_wire_multipath::frame::path_ack::{PathAckFrame, codec::write_path_ack_frame};
@@ -298,7 +301,9 @@ fn an_abandoned_paths_packets_are_settled_once() {
 
     let start = common::now();
     let mut next = 2002;
-    let mut seen = sent_count();
+    // what path zero sent on the abandonment is acknowledged at the first
+    // tick, before its own probe timeout sends any of it again
+    let mut seen = from;
     for tick in 1..=5000 {
         advance_to(start + ms(tick));
         links.poll();
@@ -319,13 +324,10 @@ fn an_abandoned_paths_packets_are_settled_once() {
             range
         })
         .collect();
-    for range in kept {
-        assert!(
-            coverage(range, &again).iter().all(|count| *count == 0),
-            "the acknowledged {range:?} was sent again: {again:?}"
-        );
-    }
-    for range in lost.iter().flat_map(|(_, ranges)| ranges) {
+    for range in kept
+        .iter()
+        .chain(lost.iter().flat_map(|(_, ranges)| ranges))
+    {
         assert!(
             coverage(range, &again).iter().all(|count| *count == 1),
             "{range:?} was not sent again exactly once: {again:?}"
