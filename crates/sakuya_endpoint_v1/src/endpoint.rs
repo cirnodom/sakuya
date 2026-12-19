@@ -269,7 +269,11 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
             check_fully_deployed_versions(deployed).context(BindingFullyDeployedVersionsSnafu)?;
         }
         let registration = self.domain.next_registration(binding.id().clone());
-        let shared = Arc::new(BindingShared::registered::<I>(binding, registration));
+        let shared = Arc::new(BindingShared::registered::<I>(
+            binding,
+            registration,
+            self.domain.closed_flag(),
+        ));
         let listed = Arc::new(B::listed(Arc::clone(&shared)));
         let driver = BindingDriver::new(
             Arc::clone(&shared),
@@ -414,6 +418,19 @@ where
             link,
             server_name,
         ))
+    }
+}
+
+impl<B: LinkBinding, E: EndpointChoices, C: ClientRole<E>> BindingHandle<B, E, C> {
+    /// Ends the binding ([`LinkBinding::end`]): every link it gave ends,
+    /// and the binding's driver ends with the binding as its output says
+    /// ([`BindingStopReason::BindingEnded`](crate::binding::BindingStopReason::BindingEnded)).
+    ///
+    /// Dropping the binding's driver does not end the binding: the endpoint
+    /// only uses it no more, and the links it gave end when the transport
+    /// finds they can go on no longer.
+    pub fn end(&self) {
+        self.shared.binding().end();
     }
 }
 

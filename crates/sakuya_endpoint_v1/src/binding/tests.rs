@@ -17,7 +17,7 @@ use nitori_hetero::sum::Sum1;
 use sakuya_link::{CopiedPayload, Link, LinkBinding, ReceivedDatagram};
 
 use super::{
-    BindingDriver, BindingShared,
+    BindingDriver, BindingShared, BindingStopReason,
     driving::{AcceptMode, Accepting, ConnectOnly, LoopEnd, RouteDatagram, StopSignal},
 };
 use crate::link::EndpointLink;
@@ -29,7 +29,7 @@ type Sum = nitori_hetero::Sum![MemoryLink];
 type Synchronization = RefCellEndpointSynchronization<std::hash::RandomState>;
 
 /// A datagram the test keeps, copied out of the payload its link lent.
-type EndpointDatagram<M> = ReceivedDatagram<CopiedPayload, EndpointLink<M>>;
+type EndpointDatagram<M> = ReceivedDatagram<CopiedPayload, EndpointLink<M, Synchronization>>;
 
 /// Routing that keeps a copy of every datagram until the test takes them.
 #[derive(Clone, Default)]
@@ -45,8 +45,8 @@ impl Kept {
     }
 }
 
-impl RouteDatagram<EndpointLink<Sum>> for Kept {
-    fn route(&self, datagram: ReceivedDatagram<&[u8], EndpointLink<Sum>>) {
+impl RouteDatagram<EndpointLink<Sum, Synchronization>> for Kept {
+    fn route(&self, datagram: ReceivedDatagram<&[u8], EndpointLink<Sum, Synchronization>>) {
         let (payload, arrival) = datagram.into_parts();
         self.0
             .lock()
@@ -113,7 +113,7 @@ impl<B: LinkBinding<Link = MemoryLink>, A: AcceptMode<B, Sum, Kept, Synchronizat
         }
     }
 
-    fn poll(&mut self) -> Poll<()> {
+    fn poll(&mut self) -> Poll<BindingStopReason<B::EndReason>> {
         self.woken.0.store(false, Ordering::SeqCst);
         let waker = Waker::from(Arc::clone(&self.woken));
         Pin::new(&mut self.driver).poll(&mut Context::from_waker(&waker))
@@ -402,7 +402,10 @@ fn the_driver_ends_when_stopped_and_lets_its_links_go() {
 
     harness.stop.raise();
     assert!(harness.woken());
-    assert_eq!(harness.poll(), Poll::Ready(()));
+    assert_eq!(
+        harness.poll(),
+        Poll::Ready(BindingStopReason::EndpointStopped)
+    );
     assert_eq!(harness.loops(), 0);
     assert_eq!(harness.shared.dispatched_count(), 0);
     assert_eq!(connected.uses(), 1);
@@ -431,7 +434,10 @@ fn a_link_connected_after_the_driver_ended_is_let_go() {
     let mut harness = Harness::<_, ConnectOnly>::new(binding);
     assert_eq!(harness.poll(), Poll::Pending);
     harness.stop.raise();
-    assert_eq!(harness.poll(), Poll::Ready(()));
+    assert_eq!(
+        harness.poll(),
+        Poll::Ready(BindingStopReason::EndpointStopped)
+    );
 
     // The binding connected while the driver ended: nobody would receive on
     // the link, so it is not admitted.
@@ -570,4 +576,227 @@ fn an_always_ready_accept_binding_yields_after_quota_and_wakes_itself() {
     );
     assert!(harness.woken(), "the driver keeps waking itself");
     assert_eq!(harness.routed.len(), 1);
+}
+
+/// The address of the peer a link is got beside the others' to.
+fn other_peer() -> SocketAddr {
+    SocketAddr::from(([192, 0, 2, 8], 50001))
+}
+
+/// The endpoint link of the first datagram `harness` routed, whose link
+/// came from accepting and has `peer()` as its peer.
+fn first_link(harness: &Harness<MemoryBinding, Accepting>) -> EndpointLink<Sum, Synchronization> {
+    let routed = harness.routed.take();
+    routed[0].link().clone()
+}
+
+#[test]
+fn a_driver_stopped_by_the_endpoint_says_so() {
+    let binding = MemoryBinding::new();
+    let mut harness = Harness::<_, Accepting>::new(binding);
+    assert_eq!(harness.poll(), Poll::Pending);
+    harness.stop.raise();
+    assert_eq!(
+        harness.poll(),
+        Poll::Ready(BindingStopReason::EndpointStopped)
+    );
+}
+
+#[test]
+fn a_binding_that_ends_stops_its_driver_with_its_reason_and_lets_its_links_go() {
+    let binding = MemoryBinding::new();
+    let (link, far) = link_of(&binding);
+    binding.offer(link);
+    let mut harness = Harness::<_, Accepting>::new(binding.clone());
+    assert_eq!(harness.poll(), Poll::Pending);
+    drop(harness.routed.take());
+    assert_eq!(harness.shared.dispatched_count(), 1);
+
+    binding.end();
+    assert!(harness.woken(), "the end of the binding wakes the driver");
+    assert_eq!(
+        harness.poll(),
+        Poll::Ready(BindingStopReason::BindingEnded(
+            crate::memory_link::BindingEndedError::Requested
+        ))
+    );
+    assert_eq!(harness.loops(), 0);
+    assert_eq!(harness.shared.dispatched_count(), 0);
+    assert!(harness.shared.inbox_is_empty());
+    assert_eq!(far.link_clones(), 0, "the link is let go");
+
+    // The registration is withdrawn: no link is admitted any more.
+    let (late, _late_far) = link_of(&binding);
+    assert!(harness.shared.admit_connected(late).is_err());
+    assert_eq!(harness.shared.dispatched_count(), 0);
+    assert!(harness.shared.ended());
+}
+
+#[test]
+fn a_binding_that_ended_before_the_driver_first_ran_stops_it_at_once() {
+    let binding = DialingBinding::new();
+    binding.end();
+    let mut harness = Harness::<_, ConnectOnly>::new(binding);
+    assert_eq!(
+        harness.poll(),
+        Poll::Ready(BindingStopReason::BindingEnded(
+            crate::memory_link::BindingEndedError::Requested
+        ))
+    );
+}
+
+/// What `now_or_never` gives of a future of getting a link beside one.
+fn got<T, E: core::fmt::Debug>(connect: impl Future<Output = Result<T, E>>) -> T {
+    futures_util::FutureExt::now_or_never(connect)
+        .expect("the memory link gives at once")
+        .expect("the link is given")
+}
+
+#[test]
+fn a_link_beside_an_endpoint_link_is_admitted_and_received_on() {
+    let binding = MemoryBinding::new();
+    let (link, _far) = link_of(&binding);
+    binding.offer(link);
+    let mut harness = Harness::<_, Accepting>::new(binding.clone());
+    assert_eq!(harness.poll(), Poll::Pending);
+    let link = first_link(&harness);
+    assert_eq!(harness.loops(), 2);
+
+    let beside = got(link
+        .connect_beside(Sum1::V0(other_peer()))
+        .expect("a live link gives one"));
+    assert_eq!(beside.id().local, link.id().local);
+    assert_eq!(beside.id().peer, Sum1::V0(other_peer()));
+    assert_eq!(&beside.id().binding, binding.id());
+    assert_eq!(harness.shared.dispatched_count(), 2);
+    assert!(harness.woken(), "the driver is woken to receive on it");
+
+    // The driver starts its receive loop, and what the peer sends on the
+    // new link is routed on it.
+    assert_eq!(harness.poll(), Poll::Pending);
+    assert_eq!(harness.loops(), 3, "the accept loop and two receive loops");
+    binding
+        .peer_of(4433, other_peer())
+        .expect("the link beside is live")
+        .send(b"beside");
+    assert_eq!(harness.poll(), Poll::Pending);
+    let routed = harness.routed.take();
+    let [datagram] = routed.as_slice() else {
+        panic!("one datagram is routed, not {}", routed.len());
+    };
+    assert_eq!(&datagram.payload()[..], b"beside");
+    assert_eq!(datagram.link().id(), beside.id());
+}
+
+#[test]
+fn the_same_two_ends_give_the_same_link_beside() {
+    let binding = MemoryBinding::new();
+    let (link, _far) = link_of(&binding);
+    binding.offer(link);
+    let mut harness = Harness::<_, Accepting>::new(binding);
+    assert_eq!(harness.poll(), Poll::Pending);
+    let link = first_link(&harness);
+
+    let beside = got(link.connect_beside(Sum1::V0(other_peer())).unwrap());
+    let again = got(link.connect_beside(Sum1::V0(other_peer())).unwrap());
+    let from_beside = got(beside.connect_beside(Sum1::V0(other_peer())).unwrap());
+    assert_eq!(again.id(), beside.id());
+    assert_eq!(from_beside.id(), beside.id());
+    assert_eq!(beside.uses(), 3, "each use of the one link counts");
+    assert_eq!(harness.shared.dispatched_count(), 2, "one link was made");
+    assert_eq!(harness.poll(), Poll::Pending);
+    assert_eq!(harness.loops(), 3, "with one receive loop");
+
+    // The link of the first peer is the one a link beside the other gives
+    // back from there.
+    let back = got(beside.connect_beside(Sum1::V0(peer())).unwrap());
+    assert_eq!(back.id(), link.id());
+    assert_eq!(harness.shared.dispatched_count(), 2);
+}
+
+#[test]
+fn a_link_whose_member_gives_none_gives_none() {
+    let binding = MemoryBinding::new();
+    let (link, far) = link_of(&binding);
+    binding.offer(link);
+    let mut harness = Harness::<_, Accepting>::new(binding);
+    assert_eq!(harness.poll(), Poll::Pending);
+    let link = first_link(&harness);
+
+    far.end();
+    assert!(
+        link.connect_beside(Sum1::V0(other_peer())).is_none(),
+        "an ended link has none beside it"
+    );
+}
+
+#[test]
+fn no_link_beside_once_the_driver_stopped() {
+    let binding = MemoryBinding::new();
+    let (link, _far) = link_of(&binding);
+    binding.offer(link);
+    let mut harness = Harness::<_, Accepting>::new(binding);
+    assert_eq!(harness.poll(), Poll::Pending);
+    let link = first_link(&harness);
+
+    harness.stop.raise();
+    assert_eq!(
+        harness.poll(),
+        Poll::Ready(BindingStopReason::EndpointStopped)
+    );
+    let connect = link.connect_beside(Sum1::V0(other_peer())).unwrap();
+    assert!(matches!(
+        futures_util::FutureExt::now_or_never(connect),
+        Some(Err(
+            crate::link::EndpointLinkConnectBesideError::BindingStopped
+        ))
+    ));
+    assert_eq!(harness.shared.dispatched_count(), 0);
+}
+
+#[test]
+fn no_link_beside_once_the_driver_is_dropped() {
+    let binding = MemoryBinding::new();
+    let (link, _far) = link_of(&binding);
+    binding.offer(link);
+    let mut harness = Harness::<_, Accepting>::new(binding);
+    assert_eq!(harness.poll(), Poll::Pending);
+    let link = first_link(&harness);
+
+    let Harness { shared, driver, .. } = harness;
+    drop(driver);
+    let connect = link.connect_beside(Sum1::V0(other_peer())).unwrap();
+    assert!(matches!(
+        futures_util::FutureExt::now_or_never(connect),
+        Some(Err(
+            crate::link::EndpointLinkConnectBesideError::BindingStopped
+        ))
+    ));
+    assert_eq!(shared.dispatched_count(), 0);
+}
+
+#[test]
+fn a_driver_that_stopped_while_the_link_was_got_lets_it_go() {
+    let binding = MemoryBinding::new();
+    let (link, _far) = link_of(&binding);
+    binding.offer(link);
+    let mut harness = Harness::<_, Accepting>::new(binding.clone());
+    assert_eq!(harness.poll(), Poll::Pending);
+    let link = first_link(&harness);
+
+    // The future is made while the driver runs and first polled after it
+    // stopped: it admits nothing.
+    let connect = link.connect_beside(Sum1::V0(other_peer())).unwrap();
+    harness.stop.raise();
+    assert_eq!(
+        harness.poll(),
+        Poll::Ready(BindingStopReason::EndpointStopped)
+    );
+    assert!(matches!(
+        futures_util::FutureExt::now_or_never(connect),
+        Some(Err(
+            crate::link::EndpointLinkConnectBesideError::BindingStopped
+        ))
+    ));
+    assert_eq!(harness.shared.dispatched_count(), 0);
 }

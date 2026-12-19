@@ -295,7 +295,9 @@ fn make_server() -> (
         .add_accepting_binding(socket, BindingDeclarations::default())
         .unwrap();
     let reflow_task = tokio::task::spawn_local(reflow);
-    let driver_task = tokio::task::spawn_local(driver);
+    let driver_task = tokio::task::spawn_local(async move {
+        let _ = driver.await;
+    });
     (endpoint, address, reflow_task, driver_task)
 }
 

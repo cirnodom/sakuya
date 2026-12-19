@@ -616,12 +616,22 @@ impl Pair {
         let (_server_handle, server_driver) = server
             .add_accepting_binding(server_binding.clone(), BindingDeclarations::default())
             .unwrap();
-        drivers.push(("the server's binding driver", spawn_local(server_driver)));
+        drivers.push((
+            "the server's binding driver",
+            spawn_local(async move {
+                let _ = server_driver.await;
+            }),
+        ));
         for &preferred in &at.preferred_bindings {
             let (_handle, driver) = server
                 .add_accepting_binding(network.bind(preferred), BindingDeclarations::default())
                 .unwrap();
-            drivers.push(("a preferred address's binding driver", spawn_local(driver)));
+            drivers.push((
+                "a preferred address's binding driver",
+                spawn_local(async move {
+                    let _ = driver.await;
+                }),
+            ));
         }
         let mut incoming = server.incoming();
 
@@ -634,7 +644,12 @@ impl Pair {
         let (client_handle, client_driver) = client
             .add_connect_only_binding(network.bind(at.client), BindingDeclarations::default())
             .unwrap();
-        drivers.push(("the client's binding driver", spawn_local(client_driver)));
+        drivers.push((
+            "the client's binding driver",
+            spawn_local(async move {
+                let _ = client_driver.await;
+            }),
+        ));
 
         let outgoing = within(
             "the client takes a link",

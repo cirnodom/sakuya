@@ -18,6 +18,7 @@
 //! same moment.
 
 use core::{
+    error::Error,
     fmt,
     future::{Future, poll_fn},
     ops::{Deref, DerefMut},
@@ -29,10 +30,15 @@ use std::sync::{
 
 use futures_util::task::AtomicWaker;
 use sakuya_link::{ArrivalFacts, Link, LinkId, OutgoingDatagram, ReceivedDatagram};
-use sakuya_wire::parts::PartsError;
+use sakuya_wire::parts::{ErrorSum, PartsError};
 
 use self::sum::{Arrived, LentBytes, LinkSum};
-use crate::domain::{BindingGeneration, BindingRegistration};
+use crate::{
+    binding::shared::{Admitted, DriverEnded, LinkRegistry},
+    domain::BindingRegistration,
+    endpoint::EndpointClosedError,
+    synchronization::EndpointSynchronization,
+};
 
 /// What the endpoint itself keeps of one link: the member and the count of
 /// its uses, which this does not add to.
@@ -41,37 +47,41 @@ use crate::domain::{BindingGeneration, BindingRegistration};
 /// leaves the endpoint's own bookkeeping, to routing or to a connection, is
 /// an [`EndpointLink`] made from it.
 #[doc(hidden)]
-pub struct LinkCore<M: LinkSum> {
+pub struct LinkCore<M: LinkSum, Y: EndpointSynchronization> {
     member: M,
-    shared: Arc<Shared<M::Local, M::Peer>>,
+    shared: Arc<Shared<M, Y>>,
 }
 
-/// What a link's core and its uses share: its identity and the count of
-/// its uses.
-struct Shared<Local, Peer> {
-    id: LinkId<Local, Peer>,
-    generation: BindingGeneration,
+/// What a link's core and its uses share: its identity, the registry of
+/// its binding and the count of its uses.
+struct Shared<M: LinkSum, Y: EndpointSynchronization> {
+    id: LinkId<M::Local, M::Peer>,
+    /// Where the binding's links are admitted, which the link gets links
+    /// beside itself in.
+    registry: LinkRegistry<M, Y>,
     /// How many uses of the link exist: how many [`EndpointLink`]s.
     uses: AtomicUsize,
     /// Woken when the last use is gone.
     unused: AtomicWaker,
 }
 
-impl<M: LinkSum> LinkCore<M> {
+impl<M: LinkSum, Y: EndpointSynchronization> LinkCore<M, Y> {
     /// The core of `member`, a link of one of the bindings injected into
-    /// the sum, with no use yet.
+    /// the sum, with no use yet, of a binding whose driver has ended.
     #[cfg(test)]
     pub(crate) fn from_member(member: M) -> Self {
-        Self::on_binding(member, BindingGeneration::default())
+        Self::on_binding(member, LinkRegistry::detached())
     }
 
-    pub(crate) fn on_binding(member: M, generation: BindingGeneration) -> Self {
+    /// The core of `member`, a link of the binding whose links are
+    /// admitted in `registry`, with no use yet.
+    pub(crate) fn on_binding(member: M, registry: LinkRegistry<M, Y>) -> Self {
         let id = member.injected_id();
         Self {
             member,
             shared: Arc::new(Shared {
                 id,
-                generation,
+                registry,
                 uses: AtomicUsize::new(0),
                 unused: AtomicWaker::new(),
             }),
@@ -84,7 +94,7 @@ impl<M: LinkSum> LinkCore<M> {
     }
 
     /// A new use of the link.
-    pub(crate) fn endpoint_link(&self) -> EndpointLink<M> {
+    pub(crate) fn endpoint_link(&self) -> EndpointLink<M, Y> {
         self.shared.uses.fetch_add(1, Ordering::AcqRel);
         EndpointLink { core: self.clone() }
     }
@@ -113,8 +123,10 @@ impl<M: LinkSum> LinkCore<M> {
     /// is borrowed.
     pub(crate) async fn recv(
         &self,
-    ) -> Result<ReceivedDatagram<LentPayloadSum<M::LentPayload<'_>>, EndpointLink<M>>, M::RecvError>
-    {
+    ) -> Result<
+        ReceivedDatagram<LentPayloadSum<M::LentPayload<'_>>, EndpointLink<M, Y>>,
+        M::RecvError,
+    > {
         let Arrived { payload, at, ecn } = self.member.recv().await?;
         Ok(ReceivedDatagram::new(
             LentPayloadSum(payload),
@@ -124,7 +136,7 @@ impl<M: LinkSum> LinkCore<M> {
 }
 
 /// Clones share the count without adding to it.
-impl<M: LinkSum> Clone for LinkCore<M> {
+impl<M: LinkSum, Y: EndpointSynchronization> Clone for LinkCore<M, Y> {
     fn clone(&self) -> Self {
         Self {
             member: self.member.clone(),
@@ -133,7 +145,7 @@ impl<M: LinkSum> Clone for LinkCore<M> {
     }
 }
 
-impl<M: LinkSum> fmt::Debug for LinkCore<M> {
+impl<M: LinkSum, Y: EndpointSynchronization> fmt::Debug for LinkCore<M, Y> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LinkCore")
             .field("id", &self.shared.id)
@@ -147,7 +159,11 @@ impl<M: LinkSum> fmt::Debug for LinkCore<M> {
 ///
 /// `M` is the sum of the bindings' link types, such as `Sum![UdpLink<C>]`
 /// for an endpoint with UDP bindings
-/// only; two bindings of the same type share one member of the sum. Its
+/// only; two bindings of the same type share one member of the sum. `Y` is
+/// how the endpoint's state is synchronized, which the registry of the
+/// link's binding is kept with; it is
+/// [`EndpointChoices::Synchronization`](crate::choices::EndpointChoices::Synchronization).
+/// Its
 /// [`Local`](Link::Local) and [`Peer`](Link::Peer) are the sums of the
 /// members' ends, its errors and futures the sums of theirs, its
 /// [`LentPayload`](Link::LentPayload) the sum of theirs
@@ -166,15 +182,28 @@ impl<M: LinkSum> fmt::Debug for LinkCore<M> {
 /// the link came from accepting and has not received its first datagram
 /// yet; the transport closes the link once every clone of the member is
 /// gone.
-pub struct EndpointLink<M: LinkSum> {
-    core: LinkCore<M>,
+///
+/// # Getting a link beside it
+///
+/// [`connect_beside`](Link::connect_beside) asks the member for the link and
+/// admits it in the binding the link came from, as the binding's handle
+/// admits what it connects: when that link is dispatched already, it is the
+/// link given, and otherwise the binding's driver receives on it from then
+/// on. It gives `None` when the member does, or when `peer` is of another
+/// member of the sum than this link. It fails with
+/// [`EndpointLinkConnectBesideError`] when the member's link could not be
+/// got, when the endpoint has been closed, or when the binding's driver
+/// has ended or been dropped, which is when nothing receives on the
+/// binding's links any more.
+pub struct EndpointLink<M: LinkSum, Y: EndpointSynchronization> {
+    core: LinkCore<M, Y>,
 }
 
-impl<M: LinkSum> EndpointLink<M> {
+impl<M: LinkSum, Y: EndpointSynchronization> EndpointLink<M, Y> {
     pub(crate) fn registration(&self) -> BindingRegistration {
         BindingRegistration {
             id: self.core.id().binding.clone(),
-            generation: self.core.shared.generation,
+            generation: self.core.shared.registry.generation(),
         }
     }
 
@@ -185,13 +214,13 @@ impl<M: LinkSum> EndpointLink<M> {
     }
 }
 
-impl<M: LinkSum> Clone for EndpointLink<M> {
+impl<M: LinkSum, Y: EndpointSynchronization> Clone for EndpointLink<M, Y> {
     fn clone(&self) -> Self {
         self.core.endpoint_link()
     }
 }
 
-impl<M: LinkSum> Drop for EndpointLink<M> {
+impl<M: LinkSum, Y: EndpointSynchronization> Drop for EndpointLink<M, Y> {
     fn drop(&mut self) {
         if self.core.shared.uses.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.core.shared.unused.wake();
@@ -199,7 +228,7 @@ impl<M: LinkSum> Drop for EndpointLink<M> {
     }
 }
 
-impl<M: LinkSum> fmt::Debug for EndpointLink<M> {
+impl<M: LinkSum, Y: EndpointSynchronization> fmt::Debug for EndpointLink<M, Y> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EndpointLink")
             .field("id", &self.core.shared.id)
@@ -207,7 +236,7 @@ impl<M: LinkSum> fmt::Debug for EndpointLink<M> {
     }
 }
 
-impl<M: LinkSum> Link for EndpointLink<M> {
+impl<M: LinkSum, Y: EndpointSynchronization> Link for EndpointLink<M, Y> {
     type Local = M::Local;
     type Peer = M::Peer;
     /// The member's payload, in the sum of the members' payloads.
@@ -229,6 +258,10 @@ impl<M: LinkSum> Link for EndpointLink<M> {
     type SendError = M::SendError;
     type Send<'a> = M::Send<'a>;
     type MaxDatagramSizeChanged = M::MaxDatagramSizeChanged;
+    /// The member's reason for not giving the link, in the sum of the
+    /// members', or that the endpoint or the binding's driver is done.
+    type ConnectBesideError = EndpointLinkConnectBesideError<M::ConnectBesideError>;
+    type ConnectBeside = impl Future<Output = Result<Self, Self::ConnectBesideError>>;
 
     fn id(&self) -> &LinkId<M::Local, M::Peer> {
         self.core.id()
@@ -271,6 +304,75 @@ impl<M: LinkSum> Link for EndpointLink<M> {
     fn record_datagram_size_lowered(&self, size: usize) {
         self.core.member.record_datagram_size_lowered(size);
     }
+
+    /// Gives `None` when the member does and when `peer` is of another
+    /// member of the sum than this link. The future checks the endpoint
+    /// and the driver of the binding first, and again once the member gave
+    /// its link, as the admitting does.
+    fn connect_beside(&self, peer: M::Peer) -> Option<Self::ConnectBeside> {
+        let connect = self.core.member.connect_beside(peer)?;
+        let registry = self.core.shared.registry.clone();
+        Some(async move {
+            if registry.endpoint_closed() || registry.driver_ended() {
+                return Err(registry.refusal());
+            }
+            let member = connect
+                .await
+                .map_err(EndpointLinkConnectBesideError::Member)?;
+            registry
+                .admit(member, Admitted::Connected)
+                .map_err(|DriverEnded| registry.refusal())
+        })
+    }
+}
+
+/// Why an [`EndpointLink`] did not give a link beside it; `Es` is the sum of
+/// the reasons of the members of the endpoint's links, one member for each
+/// link type.
+#[derive(Debug)]
+pub enum EndpointLinkConnectBesideError<Es> {
+    /// The link of the binding could not be got, for its own reason: it
+    /// shows as that reason.
+    Member(Es),
+    /// The endpoint has been closed.
+    EndpointClosed(EndpointClosedError),
+    /// The driver of the link's binding has ended or been dropped: the
+    /// endpoint receives on no link of the binding any more.
+    BindingStopped,
+}
+
+impl<Es: ErrorSum> fmt::Display for EndpointLinkConnectBesideError<Es> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Member(reason) => fmt::Display::fmt(reason.as_error(), f),
+            Self::EndpointClosed(_) => {
+                f.write_str("getting a link beside one on a closed endpoint")
+            }
+            Self::BindingStopped => f.write_str("getting a link beside one of a stopped binding"),
+        }
+    }
+}
+
+impl<Es: ErrorSum + fmt::Debug> Error for EndpointLinkConnectBesideError<Es> {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Member(reason) => reason.as_error().source(),
+            Self::EndpointClosed(source) => Some(source),
+            Self::BindingStopped => None,
+        }
+    }
+}
+
+impl<M: LinkSum, Y: EndpointSynchronization> LinkRegistry<M, Y> {
+    /// Why no link is admitted: the endpoint has been closed, which is the
+    /// reason when it has been, or the driver has ended without it.
+    fn refusal<Es>(&self) -> EndpointLinkConnectBesideError<Es> {
+        if self.endpoint_closed() {
+            EndpointLinkConnectBesideError::EndpointClosed(EndpointClosedError)
+        } else {
+            EndpointLinkConnectBesideError::BindingStopped
+        }
+    }
 }
 
 /// The payload an [`EndpointLink`] lends: the sum `S` of its members'
@@ -300,407 +402,7 @@ impl<S: LentBytes> fmt::Debug for LentPayloadSum<S> {
     }
 }
 
-/// The sums of link types an endpoint link can hold.
-pub(crate) mod sum {
-    use core::{
-        future::Future,
-        hash::Hash,
-        ops::{Add, DerefMut},
-        time::Duration,
-    };
-
-    use nitori_hetero::sum::{FullSum, Sum1, Sum7, for_sum_shapes};
-    use sakuya_link::{EcnCodepoint, Link, LinkId, OutgoingDatagram, SendAcceptance};
-
-    /// A received datagram without the link it arrived on, which the
-    /// link's core puts back as a new use of the link.
-    pub struct Arrived<Payload, Instant> {
-        pub payload: Payload,
-        pub at: Instant,
-        pub ecn: Option<EcnCodepoint>,
-    }
-
-    impl<Payload, Instant> Arrived<Payload, Instant> {
-        /// The datagram a member received, with its payload put into the
-        /// sum by `inject`.
-        fn of<L: Link<Instant = Instant>, Member>(
-            datagram: sakuya_link::ReceivedDatagram<Member, L>,
-            inject: impl FnOnce(Member) -> Payload,
-        ) -> Self {
-            let (payload, arrival) = datagram.into_parts();
-            Self {
-                payload: inject(payload),
-                at: arrival.at(),
-                ecn: arrival.ecn(),
-            }
-        }
-
-        /// The same datagram with its payload put into a larger sum by
-        /// `inject`.
-        fn injected<Outer>(self, inject: impl FnOnce(Payload) -> Outer) -> Arrived<Outer, Instant> {
-            Arrived {
-                payload: inject(self.payload),
-                at: self.at,
-                ecn: self.ecn,
-            }
-        }
-    }
-
-    /// A sum of lent payloads: the bytes of the one it holds.
-    pub trait LentBytes {
-        /// The bytes of the payload held.
-        fn bytes(&self) -> &[u8];
-        /// The bytes of the payload held, to change.
-        fn bytes_mut(&mut self) -> &mut [u8];
-    }
-
-    macro_rules! lent_bytes_segment {
-        (empty $empty:path) => {
-            impl LentBytes for $empty {
-                fn bytes(&self) -> &[u8] {
-                    match *self {}
-                }
-
-                fn bytes_mut(&mut self) -> &mut [u8] {
-                    match *self {}
-                }
-            }
-        };
-        (segment $krate:ident::sum::$sum:ident; $r:ident Next; $(($member:ident $value:ident $variant:ident))+) => {
-            impl<$($member: DerefMut<Target = [u8]>,)+ $r: LentBytes + FullSum> LentBytes
-                for $krate::sum::$sum<$($member,)+ $r>
-            {
-                fn bytes(&self) -> &[u8] {
-                    match self {
-                        $(Self::$variant($value) => $value,)+
-                        Self::Next(tail) => tail.bytes(),
-                    }
-                }
-
-                fn bytes_mut(&mut self) -> &mut [u8] {
-                    match self {
-                        $(Self::$variant($value) => $value,)+
-                        Self::Next(tail) => tail.bytes_mut(),
-                    }
-                }
-            }
-        };
-    }
-
-    for_sum_shapes!(lent_bytes_segment);
-
-    /// A canonical sum of link types:
-    /// what [`Link`] asks of a link, with each type the sum of the members'
-    /// types, or, for the instant, the members' common one.
-    pub trait LinkSum: Clone {
-        /// The sum of the members' local ends.
-        type Local: Clone + Eq + Hash;
-        /// The sum of the members' peers.
-        type Peer: Clone + Eq + Hash;
-        /// The sum of the members' lent payloads.
-        type LentPayload<'a>: LentBytes
-        where
-            Self: 'a;
-        /// The members' instant.
-        type Instant: Ord + Copy + Add<Duration, Output = Self::Instant>;
-        /// The sum of the members' reasons for ending.
-        type RecvError: Clone;
-        /// The future of one receive.
-        type Recv<'a>: Future<Output = Result<Arrived<Self::LentPayload<'a>, Self::Instant>, Self::RecvError>>
-            + 'a
-        where
-            Self: 'a;
-        /// The future of the end.
-        type Ended: Future<Output = Self::RecvError>;
-        /// The sum of the members' reasons for not telling their limits.
-        type MaxDatagramSizeError;
-        /// The sum of the members' send errors.
-        type SendError;
-        /// The future of one send.
-        type Send<'a>: Future<Output = Result<SendAcceptance<Self::Instant>, Self::SendError>> + 'a;
-        /// The future of a change of the limit.
-        type MaxDatagramSizeChanged: Future<Output = ()>;
-
-        /// The member's identity with its ends injected into the sums.
-        fn injected_id(&self) -> LinkId<Self::Local, Self::Peer>;
-        /// [`Link::may_mark_ecn`] of the member.
-        fn may_mark_ecn(&self) -> bool;
-        /// [`Link::max_datagram_size`] of the member.
-        fn max_datagram_size(&self) -> Result<usize, Self::MaxDatagramSizeError>;
-        /// [`Link::recv`] of the member.
-        fn recv(&self) -> Self::Recv<'_>;
-        /// [`Link::ended`] of the member.
-        fn ended(&self) -> Self::Ended;
-        /// [`Link::send`] of the member.
-        fn send<'a>(&self, batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a>;
-        /// [`Link::max_datagram_size_changed`] of the member.
-        fn max_datagram_size_changed(&self) -> Self::MaxDatagramSizeChanged;
-        /// [`Link::datagram_size_conclusion`] of the member.
-        fn datagram_size_conclusion(&self) -> usize;
-        /// [`Link::record_datagram_size_confirmed`] of the member.
-        fn record_datagram_size_confirmed(&self, size: usize);
-        /// [`Link::record_datagram_size_lowered`] of the member.
-        fn record_datagram_size_lowered(&self, size: usize);
-    }
-
-    /// The sum of one link type: the last member of every sum.
-    impl<H: Link> LinkSum for Sum1<H> {
-        type Local = Sum1<H::Local>;
-        type Peer = Sum1<H::Peer>;
-        type LentPayload<'a>
-            = Sum1<H::LentPayload<'a>>
-        where
-            Self: 'a;
-        type Instant = H::Instant;
-        type RecvError = Sum1<H::RecvError>;
-        type Recv<'a>
-            = impl Future<Output = Result<Arrived<Self::LentPayload<'a>, H::Instant>, Self::RecvError>>
-            + 'a
-        where
-            Self: 'a;
-        type Ended = impl Future<Output = Self::RecvError>;
-        type MaxDatagramSizeError = Sum1<H::MaxDatagramSizeError>;
-        type SendError = Sum1<H::SendError>;
-        type Send<'a> =
-            impl Future<Output = Result<SendAcceptance<H::Instant>, Self::SendError>> + 'a;
-        type MaxDatagramSizeChanged = H::MaxDatagramSizeChanged;
-
-        fn injected_id(&self) -> LinkId<Self::Local, Self::Peer> {
-            only(self).id().clone().map(Sum1::V0, Sum1::V0)
-        }
-
-        fn may_mark_ecn(&self) -> bool {
-            only(self).may_mark_ecn()
-        }
-
-        fn max_datagram_size(&self) -> Result<usize, Self::MaxDatagramSizeError> {
-            only(self).max_datagram_size().map_err(Sum1::V0)
-        }
-
-        fn recv(&self) -> Self::Recv<'_> {
-            let member = only(self);
-            async move {
-                let datagram = member.recv().await.map_err(Sum1::V0)?;
-                Ok(Arrived::of(datagram, Sum1::V0))
-            }
-        }
-
-        fn ended(&self) -> Self::Ended {
-            let ended = only(self).ended();
-            async move { Sum1::V0(ended.await) }
-        }
-
-        fn send<'a>(&self, batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
-            let send = only(self).send(batch);
-            async move { send.await.map_err(Sum1::V0) }
-        }
-
-        fn max_datagram_size_changed(&self) -> Self::MaxDatagramSizeChanged {
-            only(self).max_datagram_size_changed()
-        }
-
-        fn datagram_size_conclusion(&self) -> usize {
-            only(self).datagram_size_conclusion()
-        }
-
-        fn record_datagram_size_confirmed(&self, size: usize) {
-            only(self).record_datagram_size_confirmed(size);
-        }
-
-        fn record_datagram_size_lowered(&self, size: usize) {
-            only(self).record_datagram_size_lowered(size);
-        }
-    }
-
-    /// The link a sum of one link type holds: the only value it can.
-    fn only<H>(sum: &Sum1<H>) -> &H {
-        match sum {
-            Sum1::V0(member) => member,
-            Sum1::Next(nothing) => match *nothing {},
-        }
-    }
-
-    // A recursive tail has a full, nonempty segment. The outer segment can
-    // have any width, including a single member.
-    trait MoreLinks: LinkSum + FullSum {}
-
-    impl<A, B, C, D, E, F, G, R: FullSum> MoreLinks for Sum7<A, B, C, D, E, F, G, R> where Self: LinkSum {}
-
-    macro_rules! link_tail {
-        ($tail:ident) => {
-            match *$tail {}
-        };
-        ($tail:ident; $rest:ident => $operation:expr) => {{
-            let $rest = $tail;
-            $operation
-        }};
-    }
-
-    macro_rules! link_segment_impl {
-        ($krate:ident::sum::$sum:ident; $first:ident $($other:ident)*;
-         $(($member:ident $variant:ident))+; $($r:ident $rest:ident)?) => {
-            impl<$($member,)+ $($r)?> LinkSum for $krate::sum::$sum<$($member,)+ $($r)?>
-            where
-                $first: Link,
-                $($other: Link<Instant = $first::Instant>,)*
-                $($r: MoreLinks<
-                    Instant = $first::Instant,
-                    Local: FullSum,
-                    Peer: FullSum,
-                    RecvError: FullSum,
-                    MaxDatagramSizeError: FullSum,
-                    SendError: FullSum,
-                >,
-                for<'a> <$r as LinkSum>::LentPayload<'a>: FullSum,)?
-            {
-                type Local = $krate::sum::$sum<$($member::Local,)+ $($r::Local)?>;
-                type Peer = $krate::sum::$sum<$($member::Peer,)+ $($r::Peer)?>;
-                type LentPayload<'a>
-                    = $krate::sum::$sum<$($member::LentPayload<'a>,)+ $(<$r as LinkSum>::LentPayload<'a>)?>
-                where
-                    Self: 'a;
-                type Instant = $first::Instant;
-                type RecvError = $krate::sum::$sum<$($member::RecvError,)+ $($r::RecvError)?>;
-                type Recv<'a>
-                    = impl Future<Output = Result<Arrived<Self::LentPayload<'a>, Self::Instant>, Self::RecvError>> + 'a
-                where
-                    Self: 'a;
-                type Ended = impl Future<Output = Self::RecvError>;
-                type MaxDatagramSizeError =
-                    $krate::sum::$sum<$($member::MaxDatagramSizeError,)+ $($r::MaxDatagramSizeError)?>;
-                type SendError = $krate::sum::$sum<$($member::SendError,)+ $($r::SendError)?>;
-                type Send<'a> =
-                    impl Future<Output = Result<SendAcceptance<Self::Instant>, Self::SendError>> + 'a;
-                type MaxDatagramSizeChanged = impl Future<Output = ()>;
-
-                fn injected_id(&self) -> LinkId<Self::Local, Self::Peer> {
-                    match self {
-                        $(Self::$variant(link) => link.id().clone().map($krate::sum::$sum::$variant, $krate::sum::$sum::$variant),)+
-                        Self::Next(tail) => link_tail!(tail $(; $rest => $rest.injected_id().map($krate::sum::$sum::Next, $krate::sum::$sum::Next))?),
-                    }
-                }
-
-                fn may_mark_ecn(&self) -> bool {
-                    match self {
-                        $(Self::$variant(link) => link.may_mark_ecn(),)+
-                        Self::Next(tail) => link_tail!(tail $(; $rest => $rest.may_mark_ecn())?),
-                    }
-                }
-
-                fn max_datagram_size(&self) -> Result<usize, Self::MaxDatagramSizeError> {
-                    match self {
-                        $(Self::$variant(link) => link.max_datagram_size().map_err($krate::sum::$sum::$variant),)+
-                        Self::Next(tail) => link_tail!(tail $(; $rest => $rest.max_datagram_size().map_err($krate::sum::$sum::Next))?),
-                    }
-                }
-
-                fn recv(&self) -> Self::Recv<'_> {
-                    async move {
-                        match self {
-                            $(Self::$variant(link) => {
-                                let datagram = link.recv().await.map_err($krate::sum::$sum::$variant)?;
-                                Ok(Arrived::of(datagram, $krate::sum::$sum::$variant))
-                            })+
-                            Self::Next(tail) => link_tail!(tail $(; $rest => {
-                                let arrived = $rest.recv().await.map_err($krate::sum::$sum::Next)?;
-                                Ok(arrived.injected($krate::sum::$sum::Next))
-                            })?),
-                        }
-                    }
-                }
-
-                fn ended(&self) -> Self::Ended {
-                    enum Call<$($member,)+ $($r)?> {
-                        $($variant($member),)+
-                        $(Tail($r),)?
-                    }
-
-                    let ended = match self {
-                        $(Self::$variant(link) => Call::$variant(link.ended()),)+
-                        Self::Next(tail) => link_tail!(tail $(; $rest => Call::Tail($rest.ended()))?),
-                    };
-                    async move {
-                        match ended {
-                            $(Call::$variant(ended) => $krate::sum::$sum::$variant(ended.await),)+
-                            $(Call::Tail($rest) => $krate::sum::$sum::Next($rest.await),)?
-                        }
-                    }
-                }
-
-                fn send<'a>(&self, batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
-                    enum Call<$($member,)+ $($r)?> {
-                        $($variant($member),)+
-                        $(Tail($r),)?
-                    }
-
-                    let send = match self {
-                        $(Self::$variant(link) => Call::$variant(link.send(batch)),)+
-                        Self::Next(tail) => link_tail!(tail $(; $rest => Call::Tail($rest.send(batch)))?),
-                    };
-                    async move {
-                        match send {
-                            $(Call::$variant(send) => send.await.map_err($krate::sum::$sum::$variant),)+
-                            $(Call::Tail($rest) => $rest.await.map_err($krate::sum::$sum::Next),)?
-                        }
-                    }
-                }
-
-                fn max_datagram_size_changed(&self) -> Self::MaxDatagramSizeChanged {
-                    enum Call<$($member,)+ $($r)?> {
-                        $($variant($member),)+
-                        $(Tail($r),)?
-                    }
-
-                    let changed = match self {
-                        $(Self::$variant(link) => Call::$variant(link.max_datagram_size_changed()),)+
-                        Self::Next(tail) => link_tail!(tail $(; $rest => Call::Tail($rest.max_datagram_size_changed()))?),
-                    };
-                    async move {
-                        match changed {
-                            $(Call::$variant(changed) => changed.await,)+
-                            $(Call::Tail($rest) => $rest.await,)?
-                        }
-                    }
-                }
-
-                fn datagram_size_conclusion(&self) -> usize {
-                    match self {
-                        $(Self::$variant(link) => link.datagram_size_conclusion(),)+
-                        Self::Next(tail) => link_tail!(tail $(; $rest => $rest.datagram_size_conclusion())?),
-                    }
-                }
-
-                fn record_datagram_size_confirmed(&self, size: usize) {
-                    match self {
-                        $(Self::$variant(link) => link.record_datagram_size_confirmed(size),)+
-                        Self::Next(tail) => link_tail!(tail $(; $rest => $rest.record_datagram_size_confirmed(size))?),
-                    }
-                }
-
-                fn record_datagram_size_lowered(&self, size: usize) {
-                    match self {
-                        $(Self::$variant(link) => link.record_datagram_size_lowered(size),)+
-                        Self::Next(tail) => link_tail!(tail $(; $rest => $rest.record_datagram_size_lowered(size))?),
-                    }
-                }
-            }
-        };
-    }
-
-    macro_rules! link_segment {
-        (empty $empty:path) => {};
-        (segment $krate:ident::sum::Sum1; $r:ident Next; ($first:ident $value:ident $variant:ident)) => {
-            link_segment_impl!($krate::sum::Sum1; $first; ($first $variant); $r rest);
-        };
-        (segment $krate:ident::sum::$sum:ident; $r:ident Next;
-         ($first:ident $first_value:ident $first_variant:ident) $(($member:ident $value:ident $variant:ident))+) => {
-            link_segment_impl!($krate::sum::$sum; $first $($member)+; ($first $first_variant) $(($member $variant))+;);
-            link_segment_impl!($krate::sum::$sum; $first $($member)+; ($first $first_variant) $(($member $variant))+; $r rest);
-        };
-    }
-
-    for_sum_shapes!(link_segment);
-}
+pub(crate) mod sum;
 
 #[cfg(test)]
 mod tests;

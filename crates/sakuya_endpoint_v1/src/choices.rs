@@ -256,7 +256,8 @@ pub(crate) type HashBuilderOf<E> = <SynchronizationOf<E> as EndpointSynchronizat
 pub(crate) type SharedStateOf<E, T> = <SynchronizationOf<E> as Synchronization>::SharedState<T>;
 
 /// The link of an endpoint of the choices `E`.
-pub type LinkOf<E> = EndpointLink<<E as EndpointChoices>::Links>;
+pub type LinkOf<E> =
+    EndpointLink<<E as EndpointChoices>::Links, <E as EndpointChoices>::Synchronization>;
 /// This side's end of a link of an endpoint of the choices `E`.
 pub type LocalOf<E> = <<E as EndpointChoices>::Links as LinkSum>::Local;
 /// The peer's end of a link of an endpoint of the choices `E`.

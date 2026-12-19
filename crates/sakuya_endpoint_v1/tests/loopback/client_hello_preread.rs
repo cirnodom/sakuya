@@ -105,7 +105,9 @@ fn spawn_counting_server(
     let (_handle, driver) = endpoint
         .add_accepting_binding(socket, BindingDeclarations::default())
         .unwrap();
-    let driver = tokio::task::spawn_local(driver);
+    let driver = tokio::task::spawn_local(async move {
+        let _ = driver.await;
+    });
     CountingServerRunning {
         endpoint,
         address,

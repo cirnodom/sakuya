@@ -20,7 +20,7 @@ use std::sync::{
 
 use futures_util::task::AtomicWaker;
 use nitori_clock_tokio::TokioClock;
-use nitori_hetero::sum::get;
+use nitori_hetero::sum::{Sum1, get};
 use sakuya_link::{
     ConnectingLinkBinding, CopiedPayload, EcnMarking, Link, LinkBinding, OutgoingDatagram,
     ReceivedDatagram,
@@ -29,7 +29,7 @@ use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
 use tokio::sync::mpsc;
 
 use super::{
-    BindingDriver, BindingShared,
+    BindingDriver, BindingShared, BindingStopReason,
     driving::{Accepting, RouteDatagram, StopSignal},
 };
 use crate::link::EndpointLink;
@@ -43,14 +43,14 @@ type Synchronization =
 const DEADLINE: Duration = Duration::from_secs(5);
 
 /// A datagram handed to the test, copied out of the payload its link lent.
-type EndpointDatagram<M> = ReceivedDatagram<CopiedPayload, EndpointLink<M>>;
+type EndpointDatagram<M> = ReceivedDatagram<CopiedPayload, EndpointLink<M, Synchronization>>;
 
 /// Routing that hands a copy of every datagram to the test.
 #[derive(Clone)]
 struct ToTest(mpsc::UnboundedSender<EndpointDatagram<Sum>>);
 
-impl RouteDatagram<EndpointLink<Sum>> for ToTest {
-    fn route(&self, datagram: ReceivedDatagram<&[u8], EndpointLink<Sum>>) {
+impl RouteDatagram<EndpointLink<Sum, Synchronization>> for ToTest {
+    fn route(&self, datagram: ReceivedDatagram<&[u8], EndpointLink<Sum, Synchronization>>) {
         let (payload, arrival) = datagram.into_parts();
         // The test may have stopped listening; then the datagram is dropped.
         let _ = self
@@ -193,5 +193,121 @@ fn a_driver_accepts_routes_and_lets_unused_links_go() {
             within("a stopped binding cannot give a new link", connect).await,
             Err(EndpointSocketLinkConnectError::NoBinding)
         ));
+    });
+}
+
+#[test]
+fn a_link_beside_an_accepted_link_is_received_on_over_udp() {
+    run(async {
+        let server = bind();
+        let server_address = server.local_address();
+        let client = bind();
+        let to_server = within("the client connects", client.connect(server_address))
+            .await
+            .expect("the client connects");
+
+        let shared = Arc::new(BindingShared::<_, Sum, Synchronization>::new(server));
+        let (routed, mut arrivals) = mpsc::unbounded_channel();
+        let stop = Stop::default();
+        let driver = BindingDriver::<_, Sum, _, _, Accepting, Synchronization>::new(
+            Arc::clone(&shared),
+            ToTest(routed),
+            stop.clone(),
+        );
+        let driver = tokio::task::spawn_local(driver);
+
+        send(&to_server, b"hello").await;
+        let datagram = within("the datagram is routed", arrivals.recv())
+            .await
+            .expect("the driver routes");
+        let link = datagram.link().clone();
+        drop(datagram);
+
+        // A link to a third socket from the server's own local end.
+        let third = bind();
+        let third_address = third.local_address();
+        let beside = within(
+            "the link beside is got",
+            link.connect_beside(Sum1::V0(third_address))
+                .expect("a live UDP link gives one"),
+        )
+        .await
+        .expect("the link beside is got");
+        assert_eq!(beside.id().local, link.id().local);
+        assert_eq!(
+            get::<SocketAddr, _, _>(&beside.id().peer),
+            Some(&third_address)
+        );
+        assert_ne!(beside.id(), link.id());
+        let again = within(
+            "the same link beside is got again",
+            link.connect_beside(Sum1::V0(third_address)).unwrap(),
+        )
+        .await
+        .expect("the link beside is got");
+        assert_eq!(again.id(), beside.id());
+
+        // What the third socket sends arrives on the link beside.
+        let from_third = within("the third socket connects", third.connect(server_address))
+            .await
+            .expect("the third socket connects");
+        send(&from_third, b"from the third").await;
+        let datagram = within("the datagram of the third is routed", arrivals.recv())
+            .await
+            .expect("the driver routes");
+        assert_eq!(datagram.payload().as_ref(), b"from the third");
+        assert_eq!(datagram.link().id(), beside.id());
+        drop(datagram);
+
+        stop.raise();
+        let reason = within("the driver ends", driver)
+            .await
+            .expect("the driver does not panic");
+        assert!(matches!(reason, BindingStopReason::EndpointStopped));
+    });
+}
+
+#[test]
+fn an_udp_binding_that_ends_stops_its_driver_with_its_reason() {
+    run(async {
+        let server = bind();
+        let server_address = server.local_address();
+        let client = bind();
+        let to_server = within("the client connects", client.connect(server_address))
+            .await
+            .expect("the client connects");
+
+        let shared = Arc::new(BindingShared::<_, Sum, Synchronization>::new(server));
+        let (routed, mut arrivals) = mpsc::unbounded_channel();
+        let driver = BindingDriver::<_, Sum, _, _, Accepting, Synchronization>::new(
+            Arc::clone(&shared),
+            ToTest(routed),
+            Stop::default(),
+        );
+        let driver = tokio::task::spawn_local(driver);
+        send(&to_server, b"hello").await;
+        let datagram = within("the datagram is routed", arrivals.recv())
+            .await
+            .expect("the driver routes");
+        let link = datagram.link().clone();
+        drop(datagram);
+
+        shared.binding().end();
+
+        let reason = within("the driver ends", driver)
+            .await
+            .expect("the driver does not panic");
+        let expected = shared.binding().ended().await;
+        assert!(
+            matches!(&reason, BindingStopReason::BindingEnded(given) if *given == expected),
+            "the binding's own reason is the output: {reason:?}"
+        );
+        assert!(shared.ended());
+        assert_eq!(shared.dispatched_count(), 0);
+        assert!(
+            link.connect_beside(Sum1::V0(client.local_address()))
+                .is_none(),
+            "a link of an ended binding has none beside it"
+        );
     });
 }

@@ -12,17 +12,21 @@ use std::{
     task::Wake,
 };
 
+use futures_util::FutureExt as _;
 use nitori_hetero::sum::{Alternative, Sum, Sum2};
-use sakuya_link::{BindingId, Link, LinkId};
+use sakuya_link::{BindingId, Link, LinkBinding as _, LinkId};
 use sakuya_wire::parts::PartsError;
 
 use super::{EndpointLink, LinkCore};
 use crate::memory_link::{LinkEndedError, MemoryLink};
+use crate::synchronization::RefCellEndpointSynchronization;
 
 struct First;
 struct Second;
 
 type Two = Sum![MemoryLink<First>, MemoryLink<Second>];
+/// The synchronization of the links under test, on one thread.
+type Synchronization = RefCellEndpointSynchronization<std::hash::RandomState>;
 
 /// The identity of a link of `Two`: both members have the same ends.
 type TwoId = LinkId<Sum![u16, u16], Sum![SocketAddr, SocketAddr]>;
@@ -31,11 +35,11 @@ fn peer() -> SocketAddr {
     SocketAddr::from(([192, 0, 2, 7], 50000))
 }
 
-fn endpoint_link<L, I>(member: L) -> EndpointLink<Two>
+fn endpoint_link<L, I>(member: L) -> EndpointLink<Two, Synchronization>
 where
     Two: Alternative<L, I>,
 {
-    LinkCore::from_member(Two::inject(member)).endpoint_link()
+    LinkCore::<Two, Synchronization>::from_member(Two::inject(member)).endpoint_link()
 }
 
 #[derive(Default)]
@@ -125,7 +129,7 @@ fn the_facts_of_the_member_are_its_own() {
 #[test]
 fn endpoint_links_are_the_uses_and_none_left_is_unused() {
     let (member, far) = MemoryLink::<First>::new(4433, peer(), &BindingId::new());
-    let core = LinkCore::from_member(Two::inject(member));
+    let core = LinkCore::<Two, Synchronization>::from_member(Two::inject(member));
     assert_eq!(core.uses(), 0, "the core is not a use");
     let link = core.endpoint_link();
     let user = link.clone();
@@ -148,4 +152,44 @@ fn endpoint_links_are_the_uses_and_none_left_is_unused() {
 
     drop(core);
     assert_eq!(far.link_clones(), 0, "every clone of the member is gone");
+}
+
+/// A sum of a link that a binding can adopt and one that it cannot.
+type Mixed = Sum![MemoryLink, MemoryLink<Second>];
+
+#[test]
+fn a_peer_of_another_member_of_the_sum_gives_no_link_beside() {
+    use crate::{
+        link::EndpointLinkConnectBesideError,
+        memory_link::{BindingEndedError, DialingBinding},
+    };
+
+    let binding = DialingBinding::new();
+    let (member, _far) = MemoryLink::new(4433, peer(), &BindingId::new());
+    binding.admit(&member);
+    let link =
+        LinkCore::<Mixed, Synchronization>::from_member(Mixed::inject(member)).endpoint_link();
+    let other = SocketAddr::from(([192, 0, 2, 8], 50001));
+
+    assert!(
+        link.connect_beside(Sum2::V1(other)).is_none(),
+        "the peer is of the second member and the link of the first"
+    );
+    // The peer of its own member: the member gives the link, and the core
+    // of no binding's driver admits nothing.
+    let connect = link
+        .connect_beside(Sum2::V0(other))
+        .expect("the member gives one");
+    assert!(matches!(
+        connect.now_or_never(),
+        Some(Err(EndpointLinkConnectBesideError::BindingStopped))
+    ));
+
+    // The binding ended: the member gives none at all.
+    binding.end();
+    assert_eq!(
+        binding.ended().now_or_never(),
+        Some(BindingEndedError::Requested)
+    );
+    assert!(link.connect_beside(Sum2::V0(other)).is_none());
 }

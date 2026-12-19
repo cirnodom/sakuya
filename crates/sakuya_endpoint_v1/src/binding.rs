@@ -27,7 +27,7 @@
 //! the count again within the borrow: if somebody took a use of the link in
 //! the meantime, its receive loop starts again.
 
-use alloc::sync::Arc;
+use alloc::{boxed::Box, sync::Arc};
 use core::{
     fmt,
     future::{Future, poll_fn},
@@ -58,6 +58,17 @@ pub use self::driving::{Accepting, ConnectOnly};
 /// The identity of a link of an endpoint whose links are the sum `M`.
 type EndpointLinkId<M> = LinkId<<M as LinkSum>::Local, <M as LinkSum>::Peer>;
 
+/// Why a [`BindingDriver`] stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BindingStopReason<R> {
+    /// The endpoint made it stop: it has been closed and nothing is
+    /// registered any more.
+    EndpointStopped,
+    /// The binding ended ([`LinkBinding::ended`]), for the reason the
+    /// binding gave.
+    BindingEnded(R),
+}
+
 /// The driver of one link binding: its accept loop and the receive loop of
 /// each of its links.
 ///
@@ -75,9 +86,12 @@ type EndpointLinkId<M> = LinkId<<M as LinkSum>::Local, <M as LinkSum>::Peer>;
 /// not be able to.
 ///
 /// The driver ends when the endpoint has been closed and no registration is
-/// left in its routing domain, that is when every connection is over. Its
-/// links' receive loops end with it, and dropping it before then stops them
-/// as well.
+/// left in its routing domain, that is when every connection is over, or
+/// when the binding ends ([`LinkBinding::ended`]); its output is
+/// [`BindingStopReason`], which says which. It lets go of the links and
+/// takes its registration out then. Its links' receive loops end with it,
+/// and dropping it before then stops them as well, which does not end the
+/// binding.
 #[must_use = "a binding driver receives nothing unless it is polled"]
 pub struct BindingDriver<B, M, R, S, A, Y>
 where
@@ -89,6 +103,9 @@ where
     shared: Arc<BindingShared<B, M, Y>>,
     route: R,
     stop: S,
+    /// The end of the binding: not `Unpin` as such, so pinned on the heap,
+    /// once for each binding.
+    binding_ended: Pin<Box<B::Ended>>,
     // Only the driver owns the registration. A binding kept by the
     // domain must not hold a guard that keeps the domain alive.
     unregister: Option<fn(&S, &BindingRegistration)>,
@@ -100,7 +117,7 @@ impl<B, M, R, S, A, Y> BindingDriver<B, M, R, S, A, Y>
 where
     B: LinkBinding,
     M: LinkSum,
-    R: RouteDatagram<EndpointLink<M>> + Clone,
+    R: RouteDatagram<EndpointLink<M, Y>> + Clone,
     A: AcceptMode<B, M, R, Y>,
     Y: EndpointSynchronization,
 {
@@ -113,10 +130,12 @@ where
         if let Some(accept) = A::accept_loop(Arc::clone(&shared)) {
             loops.push(accept);
         }
+        let binding_ended = Box::pin(shared.binding().ended());
         Self {
             shared,
             route,
             stop,
+            binding_ended,
             unregister: None,
             loops,
         }
@@ -128,7 +147,7 @@ where
     }
 
     /// Acts on the end of one loop.
-    fn loop_ended(&mut self, end: LoopEnd<M>) {
+    fn loop_ended(&mut self, end: LoopEnd<M, Y>) {
         match end {
             LoopEnd::AcceptEnded => {}
             LoopEnd::LinkEnded(link) => self.shared.release_ended(link.id()),
@@ -149,19 +168,24 @@ impl<B, M, R, S, A, Y> Future for BindingDriver<B, M, R, S, A, Y>
 where
     B: LinkBinding,
     M: LinkSum,
-    R: RouteDatagram<EndpointLink<M>> + Clone + Unpin,
+    R: RouteDatagram<EndpointLink<M, Y>> + Clone + Unpin,
     S: StopSignal + Unpin,
     A: AcceptMode<B, M, R, Y>,
     Y: EndpointSynchronization,
 {
-    type Output = ();
+    type Output = BindingStopReason<B::EndReason>;
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         if this.stop.poll_stop(cx).is_ready() {
             this.loops.clear();
             this.release();
-            return Poll::Ready(());
+            return Poll::Ready(BindingStopReason::EndpointStopped);
+        }
+        if let Poll::Ready(reason) = this.binding_ended.as_mut().poll(cx) {
+            this.loops.clear();
+            this.release();
+            return Poll::Ready(BindingStopReason::BindingEnded(reason));
         }
         this.shared.register_driver(cx.waker());
         let mut drained_after_pending = false;
@@ -244,7 +268,7 @@ const ACCEPTS_PER_TURN: usize = 32;
 
 /// The accept loop: admits each link the binding gives, until it gives no
 /// more.
-async fn accept_loop<B, M, Y>(shared: Arc<BindingShared<B, M, Y>>) -> LoopEnd<M>
+async fn accept_loop<B, M, Y>(shared: Arc<BindingShared<B, M, Y>>) -> LoopEnd<M, Y>
 where
     B: AcceptingLinkBinding,
     M: LinkSum,
@@ -267,10 +291,15 @@ where
 /// The receive loop of `link`, its datagram dispatcher: receives on it and
 /// hands each datagram to `route`, until the link ends or no use of it is
 /// left, but not while its first datagram is `Awaited`.
-async fn receive_loop<M, R>(link: LinkCore<M>, route: R, mut first: FirstDatagram) -> LoopEnd<M>
+async fn receive_loop<M, R, Y>(
+    link: LinkCore<M, Y>,
+    route: R,
+    mut first: FirstDatagram,
+) -> LoopEnd<M, Y>
 where
     M: LinkSum,
-    R: RouteDatagram<EndpointLink<M>>,
+    Y: EndpointSynchronization,
+    R: RouteDatagram<EndpointLink<M, Y>>,
 {
     let mut routed = 0;
     loop {
@@ -377,13 +406,13 @@ pub(crate) mod driving {
     }
 
     /// How one loop of a binding driver ended.
-    pub enum LoopEnd<M: LinkSum> {
+    pub enum LoopEnd<M: LinkSum, Y: EndpointSynchronization> {
         /// The binding gives no more new links.
         AcceptEnded,
         /// The link has ended.
-        LinkEnded(LinkCore<M>),
+        LinkEnded(LinkCore<M, Y>),
         /// No use of the link was left.
-        Unused(LinkCore<M>),
+        Unused(LinkCore<M, Y>),
     }
 
     /// Where a binding driver hands the datagrams it receives over links of
@@ -405,7 +434,7 @@ pub(crate) mod driving {
     /// its loops.
     pub trait AcceptMode<B: LinkBinding, M: LinkSum, R, Y: EndpointSynchronization> {
         /// The future of one loop.
-        type Loop: Future<Output = LoopEnd<M>>;
+        type Loop: Future<Output = LoopEnd<M, Y>>;
 
         /// The accept loop of the binding of `shared`, if the driver runs
         /// one.
@@ -413,7 +442,7 @@ pub(crate) mod driving {
 
         /// The receive loop of `link`, which waits for the link's first
         /// datagram when `first` is [`FirstDatagram::Awaited`].
-        fn receive_loop(link: LinkCore<M>, route: R, first: FirstDatagram) -> Self::Loop;
+        fn receive_loop(link: LinkCore<M, Y>, route: R, first: FirstDatagram) -> Self::Loop;
     }
 
     /// The driver runs the binding's accept loop.
@@ -427,33 +456,33 @@ pub(crate) mod driving {
     /// One loop of an accepting driver.
     enum AcceptingLoop<B: LinkBinding, M: LinkSum, R, Y: EndpointSynchronization> {
         Accept(Arc<BindingShared<B, M, Y>>),
-        Receive(LinkCore<M>, R, FirstDatagram),
+        Receive(LinkCore<M, Y>, R, FirstDatagram),
     }
 
     impl<B, M, R, Y> AcceptMode<B, M, R, Y> for Accepting
     where
         B: AcceptingLinkBinding,
         M: LinkSum,
-        R: RouteDatagram<EndpointLink<M>>,
+        R: RouteDatagram<EndpointLink<M, Y>>,
         Y: EndpointSynchronization,
     {
-        type Loop = impl Future<Output = LoopEnd<M>>;
+        type Loop = impl Future<Output = LoopEnd<M, Y>>;
 
         fn accept_loop(shared: Arc<BindingShared<B, M, Y>>) -> Option<Self::Loop> {
             Some(run::<B, M, R, Y>(AcceptingLoop::Accept(shared)))
         }
 
-        fn receive_loop(link: LinkCore<M>, route: R, first: FirstDatagram) -> Self::Loop {
+        fn receive_loop(link: LinkCore<M, Y>, route: R, first: FirstDatagram) -> Self::Loop {
             run::<B, M, R, Y>(AcceptingLoop::Receive(link, route, first))
         }
     }
 
     /// Runs one loop of an accepting driver.
-    async fn run<B, M, R, Y>(task: AcceptingLoop<B, M, R, Y>) -> LoopEnd<M>
+    async fn run<B, M, R, Y>(task: AcceptingLoop<B, M, R, Y>) -> LoopEnd<M, Y>
     where
         B: AcceptingLinkBinding,
         M: LinkSum,
-        R: RouteDatagram<EndpointLink<M>>,
+        R: RouteDatagram<EndpointLink<M, Y>>,
         Y: EndpointSynchronization,
     {
         match task {
@@ -466,19 +495,19 @@ pub(crate) mod driving {
     where
         B: LinkBinding,
         M: LinkSum,
-        R: RouteDatagram<EndpointLink<M>>,
+        R: RouteDatagram<EndpointLink<M, Y>>,
         Y: EndpointSynchronization,
     {
-        type Loop = impl Future<Output = LoopEnd<M>>;
+        type Loop = impl Future<Output = LoopEnd<M, Y>>;
 
         fn accept_loop(_shared: Arc<BindingShared<B, M, Y>>) -> Option<Self::Loop> {
             // None, of the type of the receive loop, which is this mode's
             // only loop.
-            None::<(LinkCore<M>, R, FirstDatagram)>
+            None::<(LinkCore<M, Y>, R, FirstDatagram)>
                 .map(|(link, route, first)| receive_loop(link, route, first))
         }
 
-        fn receive_loop(link: LinkCore<M>, route: R, first: FirstDatagram) -> Self::Loop {
+        fn receive_loop(link: LinkCore<M, Y>, route: R, first: FirstDatagram) -> Self::Loop {
             receive_loop(link, route, first)
         }
     }

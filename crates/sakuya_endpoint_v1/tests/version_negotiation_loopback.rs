@@ -480,7 +480,9 @@ where
     let (_handle, driver) = endpoint
         .add_accepting_binding(socket, declarations)
         .unwrap();
-    let driver = tokio::task::spawn_local(driver);
+    let driver = tokio::task::spawn_local(async move {
+        let _ = driver.await;
+    });
     RunningServer {
         endpoint,
         address,
@@ -517,7 +519,9 @@ where
     let (handle, driver) = endpoint
         .add_connect_only_binding(bind(), BindingDeclarations::default())
         .unwrap();
-    let driver = tokio::task::spawn_local(driver);
+    let driver = tokio::task::spawn_local(async move {
+        let _ = driver.await;
+    });
     (endpoint, handle, reflow, driver)
 }
 

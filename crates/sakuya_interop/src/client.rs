@@ -239,7 +239,9 @@ async fn fetch_all(
             }
         };
     crate::assert_send(&driver);
-    let driver = tokio::task::spawn_local(driver);
+    let driver = tokio::task::spawn_local(async move {
+        let _ = driver.await;
+    });
     let mut outcome = ExitCode::SUCCESS;
     // connections that were asked to close: their closing periods run while
     // the next connection is made, and are waited for at the end

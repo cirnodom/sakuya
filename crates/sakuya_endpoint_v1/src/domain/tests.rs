@@ -1,6 +1,10 @@
 //! Tests of the endpoint domain: its router, bindings and shared state.
 
-use core::{future::Pending, time::Duration};
+use core::{
+    future::{Future as _, Pending},
+    net::SocketAddr,
+    time::Duration,
+};
 
 use kasen_handshake::clock::SystemClock;
 use nitori_clock::MonotonicClock;
@@ -369,4 +373,135 @@ fn connection_ids_share_a_generator_and_route_to_the_selected_receivers() {
     assert_delivery(&mut initial, route(first));
     assert_delivery(&mut initial, route(third.id));
     assert!(additional.lock().is_empty());
+}
+
+/// An endpoint without roles, for the tests of its bindings.
+fn bare_endpoint() -> Endpoint<TestChoices, NoServer, NoClient> {
+    let (endpoint, _reflow) = Endpoint::<TestChoices, NoServer, NoClient>::new(EndpointConfig {
+        server: (),
+        client: (),
+        clock: ZeroClock,
+        crypto: AwsLcBackend,
+        random: AwsLcBackend,
+        wall_clock: SystemClock,
+        connection_ids: crate::issuer::generator::DeduplicatingConnectionIdGenerator::new(
+            CountingGenerator::default(),
+            crate::issuer::generator::ConnectionIdLimits {
+                total: core::num::NonZeroUsize::new(128).unwrap(),
+                attempts: core::num::NonZeroUsize::new(1).unwrap(),
+            },
+        ),
+        recognizer: ConnectionIdLengths::new([ConnectionIdLength::try_from(8).unwrap()]),
+    })
+    .unwrap();
+    endpoint
+}
+
+/// A link of the binding of the one declaration `endpoint` has, admitted as
+/// a connect admits it.
+fn link_of_the_only_binding(
+    endpoint: &Endpoint<TestChoices, NoServer, NoClient>,
+    binding: &MemoryBinding,
+) -> (LinkOf<TestChoices>, crate::memory_link::MemoryPeer) {
+    let original = endpoint
+        .domain()
+        .shared
+        .with(|state| state.declarations.values().next().unwrap().binding.clone());
+    let Sum1::V0(shared) = original.as_ref() else {
+        unreachable!("the endpoint has one binding type")
+    };
+    let (member, far) = MemoryLink::new(4433, ([192, 0, 2, 7], 50000).into(), binding.id());
+    // The binding adopts the link, as it does one it gave.
+    binding.offer(member.clone());
+    (shared.admit_connected(member).unwrap(), far)
+}
+
+fn poll_driver<D: core::future::Future + Unpin>(driver: &mut D) -> core::task::Poll<D::Output> {
+    let waker = futures_util::task::noop_waker();
+    core::pin::Pin::new(driver).poll(&mut core::task::Context::from_waker(&waker))
+}
+
+use crate::choices::LinkOf;
+use crate::memory_link::BindingEndedError;
+use sakuya_link::Link as _;
+
+#[test]
+fn the_handle_ends_the_binding_and_the_driver_says_so() {
+    use crate::binding::BindingStopReason;
+
+    let endpoint = bare_endpoint();
+    let binding = MemoryBinding::new();
+    let (handle, mut driver) = endpoint
+        .add_accepting_binding(binding.clone(), BindingDeclarations::default())
+        .unwrap();
+    let (link, _far) = link_of_the_only_binding(&endpoint, &binding);
+    let mut link_ended = core::pin::pin!(link.ended());
+    let waker = futures_util::task::noop_waker();
+    let mut cx = core::task::Context::from_waker(&waker);
+    assert!(poll_driver(&mut driver).is_pending());
+    assert!(link_ended.as_mut().poll(&mut cx).is_pending());
+    assert!(futures_util::FutureExt::now_or_never(binding.ended()).is_none());
+
+    handle.end();
+
+    assert_eq!(
+        futures_util::FutureExt::now_or_never(binding.ended()),
+        Some(BindingEndedError::Requested)
+    );
+    assert!(
+        link_ended.as_mut().poll(&mut cx).is_ready(),
+        "the link given ends with its binding"
+    );
+    assert_eq!(
+        poll_driver(&mut driver),
+        core::task::Poll::Ready(BindingStopReason::BindingEnded(
+            BindingEndedError::Requested
+        ))
+    );
+    assert_eq!(endpoint.domain().declarations_len_and_capacity().0, 0);
+}
+
+#[test]
+fn dropping_the_driver_does_not_end_the_binding() {
+    let endpoint = bare_endpoint();
+    let binding = MemoryBinding::new();
+    let (_handle, driver) = endpoint
+        .add_accepting_binding(binding.clone(), BindingDeclarations::default())
+        .unwrap();
+    let (link, _far) = link_of_the_only_binding(&endpoint, &binding);
+    let mut link_ended = core::pin::pin!(link.ended());
+
+    drop(driver);
+
+    assert!(futures_util::FutureExt::now_or_never(binding.ended()).is_none());
+    assert!(futures_util::FutureExt::now_or_never(link_ended.as_mut()).is_none());
+}
+
+#[test]
+fn no_link_beside_once_the_endpoint_is_closed() {
+    use crate::link::EndpointLinkConnectBesideError;
+
+    let endpoint = bare_endpoint();
+    let binding = MemoryBinding::new();
+    let (_handle, mut driver) = endpoint
+        .add_accepting_binding(binding.clone(), BindingDeclarations::default())
+        .unwrap();
+    let (link, _far) = link_of_the_only_binding(&endpoint, &binding);
+    let peer = Sum1::V0(SocketAddr::from(([192, 0, 2, 8], 50001)));
+
+    // While the endpoint is open, the driver runs and a link is given.
+    assert!(poll_driver(&mut driver).is_pending());
+    let beside = futures_util::FutureExt::now_or_never(link.connect_beside(peer).unwrap())
+        .expect("the memory link gives at once")
+        .expect("the endpoint is open");
+    assert_eq!(beside.id().local, link.id().local);
+
+    endpoint.close();
+    let connect = link
+        .connect_beside(Sum1::V0(SocketAddr::from(([192, 0, 2, 9], 50002))))
+        .unwrap();
+    assert!(matches!(
+        futures_util::FutureExt::now_or_never(connect),
+        Some(Err(EndpointLinkConnectBesideError::EndpointClosed(_)))
+    ));
 }

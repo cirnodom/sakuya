@@ -38,7 +38,10 @@ use crate::{
 /// Why an [`EndpointSocketLinkConnector`] of an endpoint of the choices `E` took
 /// no link.
 pub type EndpointSocketLinkConnectErrorOf<E> = EndpointSocketLinkConnectError<
-    <SharedBindingOf<E> as ConnectingBindingSum<<E as EndpointChoices>::Links>>::ConnectError,
+    <SharedBindingOf<E> as ConnectingBindingSum<
+        <E as EndpointChoices>::Links,
+        <E as EndpointChoices>::Synchronization,
+    >>::ConnectError,
 >;
 
 /// The link connector of a connection of an endpoint of the choices
@@ -70,7 +73,7 @@ impl<E: EndpointChoices> fmt::Debug for EndpointSocketLinkConnector<E> {
 impl<E> SocketLinkConnector<LinkOf<E>> for EndpointSocketLinkConnector<E>
 where
     E: EndpointChoices,
-    SharedBindingOf<E>: ConnectingBindingSum<E::Links>,
+    SharedBindingOf<E>: ConnectingBindingSum<E::Links, E::Synchronization>,
 {
     type Error = EndpointSocketLinkConnectErrorOf<E>;
     type Connect = impl Future<Output = Result<LinkOf<E>, EndpointSocketLinkConnectErrorOf<E>>>;
@@ -161,12 +164,12 @@ pub(crate) mod sum {
 
     /// A sum of the shared states of bindings that connect, whose links are
     /// in the sum `M`.
-    pub trait ConnectingBindingSum<M: LinkSum> {
+    pub trait ConnectingBindingSum<M: LinkSum, Y: EndpointSynchronization> {
         /// The sum of the members' reasons for taking no link.
         type ConnectError: DisplaySum;
         /// The taking of one link, under way.
         type Connect: Future<
-            Output = Result<EndpointLink<M>, EndpointSocketLinkConnectError<Self::ConnectError>>,
+            Output = Result<EndpointLink<M, Y>, EndpointSocketLinkConnectError<Self::ConnectError>>,
         >;
 
         /// The taking of a link from `local` to `peer` on the member's
@@ -176,10 +179,10 @@ pub(crate) mod sum {
     }
 
     /// The sum of no binding, which holds nothing.
-    impl<M: LinkSum> ConnectingBindingSum<M> for Sum0 {
+    impl<M: LinkSum, Y: EndpointSynchronization> ConnectingBindingSum<M, Y> for Sum0 {
         type ConnectError = Sum0;
         type Connect =
-            core::future::Pending<Result<EndpointLink<M>, EndpointSocketLinkConnectError<Sum0>>>;
+            core::future::Pending<Result<EndpointLink<M, Y>, EndpointSocketLinkConnectError<Sum0>>>;
 
         fn connect_beside(&self, _: &M::Local, _: SocketAddr) -> Self::Connect {
             match *self {}
@@ -190,17 +193,17 @@ pub(crate) mod sum {
         (empty $empty:path) => {};
         (segment $krate:ident::sum::$segment:ident; $rest:ident Next;
             $(($binding:ident $value:ident $variant:ident))+) => {
-            impl<M, Y, $($binding,)+ $rest> ConnectingBindingSum<M>
+            impl<M, Y, $($binding,)+ $rest> ConnectingBindingSum<M, Y>
                 for $krate::sum::$segment<$(Arc<BindingShared<$binding, M, Y>>,)+ $rest>
             where
                 M: LinkSum,
                 Y: EndpointSynchronization,
                 $($binding: ConnectingLinkBinding<Remote: TryFrom<SocketAddr>, ConnectError: fmt::Display>,)+
-                $rest: FullSum + ConnectingBindingSum<M, ConnectError: FullSum>,
+                $rest: FullSum + ConnectingBindingSum<M, Y, ConnectError: FullSum>,
             {
                 type ConnectError = $krate::sum::$segment<$($binding::ConnectError,)+ $rest::ConnectError>;
                 type Connect = impl Future<
-                    Output = Result<EndpointLink<M>, EndpointSocketLinkConnectError<Self::ConnectError>>,
+                    Output = Result<EndpointLink<M, Y>, EndpointSocketLinkConnectError<Self::ConnectError>>,
                 >;
 
                 fn connect_beside(&self, local: &M::Local, peer: SocketAddr) -> Self::Connect {
@@ -248,7 +251,7 @@ pub(crate) mod sum {
         local: &M::Local,
         peer: SocketAddr,
     ) -> impl Future<
-        Output = Result<EndpointLink<M>, EndpointSocketLinkConnectError<B::ConnectError>>,
+        Output = Result<EndpointLink<M, Y>, EndpointSocketLinkConnectError<B::ConnectError>>,
     > + use<B, M, Y>
     where
         M: LinkSum,

@@ -523,7 +523,9 @@ impl Ends {
         let (server_binding, server_driver) = server
             .add_accepting_binding(socket, BindingDeclarations::default())
             .unwrap();
-        tasks.push(tokio::task::spawn_local(server_driver));
+        tasks.push(tokio::task::spawn_local(async move {
+            let _ = server_driver.await;
+        }));
         let mut incoming = server.incoming();
 
         let (client, client_reflow) =
@@ -535,7 +537,9 @@ impl Ends {
         let (handle, client_driver) = client
             .add_connect_only_binding(socket, BindingDeclarations::default())
             .unwrap();
-        tasks.push(tokio::task::spawn_local(client_driver));
+        tasks.push(tokio::task::spawn_local(async move {
+            let _ = client_driver.await;
+        }));
         let initial = Relay::start(local, address).await;
         let outgoing = within(
             "the client takes its first link",
