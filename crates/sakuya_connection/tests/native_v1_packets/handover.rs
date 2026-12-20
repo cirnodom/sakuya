@@ -1,5 +1,8 @@
 //! Native datagram handover, loss of unsent frames, and acceptance times.
 
+#[path = "handover/owner.rs"]
+mod owner;
+
 use kasen_handshake::engine::CryptoLevel;
 use sakuya_connection::{
     kind::LinkEntry,
