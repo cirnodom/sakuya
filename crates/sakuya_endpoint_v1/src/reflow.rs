@@ -6,7 +6,7 @@ use core::{
     fmt,
     future::Future,
     pin::Pin,
-    task::{Context, Poll, Waker},
+    task::{Context, Poll, Waker, ready},
 };
 
 use bytes::Bytes;
@@ -21,7 +21,7 @@ use sakuya_link::{
 
 use crate::{
     address_token::AddressTokens as _,
-    choices::{EndpointChoices, LinkOf, SharedStateOf, SynchronizationOf, WorkOf},
+    choices::{DatagramOf, EndpointChoices, LinkOf, SharedStateOf, SynchronizationOf, WorkOf},
     domain::Domain,
     incoming::{IncomingShared, TerminableIncoming},
     late_initial::{Answer, LateInitial},
@@ -111,6 +111,9 @@ pub struct ReflowQueues<E: EndpointChoices> {
 pub(crate) struct UnclaimedWorkQueue<E: EndpointChoices> {
     shared: SharedStateOf<E, WorkQueueState<E>>,
     quota: Arc<ByteQuota>,
+    // Only the consumer touches this slot. A loan never holds the lock
+    // routing uses to post new work, and keeps the original byte charge.
+    current: Option<WorkOf<E>>,
 }
 
 /// The works waiting for the reflow driver, whether the queue is closed and
@@ -131,6 +134,7 @@ impl<E: EndpointChoices> UnclaimedWorkQueue<E> {
                 waker: None,
             }),
             quota,
+            current: None,
         }
     }
 
@@ -143,7 +147,7 @@ impl<E: EndpointChoices> UnclaimedWorkQueue<E> {
     }
 
     /// The next work, or `Pending` until one is posted.
-    pub(crate) fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<WorkOf<E>> {
+    fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<WorkOf<E>> {
         self.shared.with(|state| {
             if let Some(work) = state.works.pop_front() {
                 return Poll::Ready(work);
@@ -154,6 +158,64 @@ impl<E: EndpointChoices> UnclaimedWorkQueue<E> {
             }
             Poll::Pending
         })
+    }
+
+    /// Lends the same datagram until the consumer disposes of it.
+    /// `Ready(None)` accounts for a turn spent on work that needed no
+    /// decision, so a busy queue cannot starve other kinds of input.
+    pub(crate) fn poll_current(
+        &mut self,
+        domain: &Domain<E>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<UnclaimedDatagram<'_, E>>> {
+        if self.current.is_none() {
+            let work = ready!(self.poll_recv(cx));
+            // A whole flight can arrive before its first datagram makes
+            // a receiver. Give the receiver the rest before considering
+            // a stateless answer, even when new admissions have stopped.
+            let Some(work) = domain.router.offer_to_existing_entries(work) else {
+                return Poll::Ready(None);
+            };
+            if !domain.births.is_offering() {
+                return Poll::Ready(None);
+            }
+            self.current = Some(work);
+        }
+        Poll::Ready(Some(UnclaimedDatagram {
+            current: &mut self.current,
+        }))
+    }
+}
+
+/// An exclusive loan of the work awaiting a decision. Ending the loan
+/// without a decision leaves both the datagram and its routing history in
+/// the queue.
+pub(crate) struct UnclaimedDatagram<'a, E: EndpointChoices> {
+    current: &'a mut Option<WorkOf<E>>,
+}
+
+impl<E: EndpointChoices> UnclaimedDatagram<'_, E> {
+    pub(crate) fn datagram(&self) -> &DatagramOf<E> {
+        // Only poll_current lends the slot, and only a consuming operation
+        // can empty it.
+        self.current.as_ref().expect("a loan has work").datagram()
+    }
+
+    pub(crate) fn take(self) -> WorkOf<E> {
+        // The slot is filled before lending and this loan is exclusive.
+        self.current.take().expect("a loan has work")
+    }
+
+    pub(crate) fn discard(self) {
+        drop(self.take());
+    }
+
+    /// Detaches the send from this loan. Neither a pending send nor a
+    /// cancelled one can make this datagram the current one again.
+    pub(crate) fn respond(self, packet: Bytes) -> ResponseOf<E> {
+        let link = self.datagram().link().clone();
+        self.discard();
+        Responses::respond(link, packet)
     }
 }
 
@@ -360,18 +422,10 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ServerReflow<E, S> {
     }
 
     /// Handles one datagram no connection claimed.
-    fn unclaimed(&mut self, domain: &Arc<Domain<E>>, work: WorkOf<E>) {
-        // The stateless steps are for a datagram no incoming connection
-        // takes: one that a receiver published since the work was handed
-        // off takes, such as the rest of a client's first flight that
-        // reflowed before the receiver of its first part was published,
-        // goes to it first.
-        let Some(work) = domain.router.offer_to_existing_entries(work) else {
-            return;
+    fn poll_unclaimed(&mut self, domain: &Arc<Domain<E>>, cx: &mut Context<'_>) -> Poll<()> {
+        let Some(work) = ready!(self.queues.unclaimed.poll_current(domain, cx)) else {
+            return Poll::Ready(());
         };
-        if !domain.births.is_offering() {
-            return;
-        }
         let datagram = work.datagram();
         let peer = &datagram.link().id().peer;
         let peer = self.check.tokens().binds(peer).then_some(peer);
@@ -387,7 +441,8 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ServerReflow<E, S> {
                 // here leaves it for the client's next Initial.
                 if load.waiting >= self.shared.capacity() {
                     self.shared.count_incoming_queue_full();
-                    return;
+                    work.discard();
+                    return Poll::Ready(());
                 }
                 // The datagram moves into the incoming connection, if one is
                 // made, from the unclaimed quota to the incoming one: it is
@@ -396,9 +451,10 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ServerReflow<E, S> {
                 let quota = self.shared.incoming_quota();
                 let Some(charge) = quota.charge(work.datagram().payload().len()) else {
                     quota.count_refused();
-                    return;
+                    work.discard();
+                    return Poll::Ready(());
                 };
-                domain.router.resume(work);
+                domain.router.resume(work.take());
                 if let Some(born) = domain.births.take_born() {
                     if let Some(new_token) = new_token {
                         self.check.record_new_token(new_token, now);
@@ -416,13 +472,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ServerReflow<E, S> {
             }
             FirstDatagramOutcome::SendRetry(packet)
             | FirstDatagramOutcome::SendInvalidTokenClose(packet) => {
-                let link = work.datagram().link().clone();
-                drop(work);
-                if self
-                    .retry_sends
-                    .try_push(Responses::respond(link, packet))
-                    .is_err()
-                {
+                if self.retry_sends.try_push(work.respond(packet)).is_err() {
                     self.shared.count_retry_send_set_full();
                 }
             }
@@ -430,9 +480,10 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ServerReflow<E, S> {
                 if reason == ReleaseReason::ZeroRttIncomingLimitReached {
                     self.shared.count_zero_rtt_incoming_limit_reached();
                 }
-                drop(work);
+                work.discard();
             }
         }
+        Poll::Ready(())
     }
 
     /// Checks an Initial that arrived late for an incoming connection born
@@ -498,9 +549,8 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ReflowSteps<E> for ServerRef
                 busy = true;
                 break;
             }
-            match self.queues.unclaimed.poll_recv(cx) {
-                Poll::Ready(work) => self.unclaimed(domain, work),
-                Poll::Pending => break,
+            if self.poll_unclaimed(domain, cx).is_pending() {
+                break;
             }
         }
         for handled in 0.. {
