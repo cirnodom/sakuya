@@ -435,7 +435,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ServerReflow<E, S> {
             self.check
                 .first_datagram_unrecorded(datagram.payload().as_ref(), peer, load, now);
         match outcome {
-            FirstDatagramOutcome::Admit(admitted) => {
+            FirstDatagramOutcome::Admit(mut admitted) => {
                 // A NEW_TOKEN token counts as accepted only once a new
                 // incoming connection is made with it: a datagram dropped
                 // here leaves it for the client's next Initial.
@@ -457,7 +457,9 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ServerReflow<E, S> {
                 domain.router.resume(work.take());
                 if let Some(born) = domain.births.take_born() {
                     if let Some(new_token) = new_token {
-                        self.check.record_new_token(new_token, now);
+                        admitted.token = self
+                            .check
+                            .record_new_token(new_token, domain.wall_clock.now());
                     }
                     let half = TerminableIncoming::born(
                         domain,

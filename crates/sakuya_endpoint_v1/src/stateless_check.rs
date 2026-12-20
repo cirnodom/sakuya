@@ -151,9 +151,9 @@ where
         T: AddressTokens<Peer>,
         P: StatelessRetryPolicy<Peer>,
     {
-        let (outcome, new_token) = self.first_datagram_unrecorded(datagram, peer, load, now);
-        if let Some(new_token) = new_token {
-            self.record_new_token(new_token, now);
+        let (mut outcome, new_token) = self.first_datagram_unrecorded(datagram, peer, load, now);
+        if let (FirstDatagramOutcome::Admit(admitted), Some(token)) = (&mut outcome, new_token) {
+            admitted.token = self.record_new_token(token, now);
         }
         outcome
     }
@@ -179,11 +179,19 @@ where
         (outcome, new_token)
     }
 
-    /// Records `token` as accepted at `now`, so that it is not accepted
-    /// again.
-    pub(crate) fn record_new_token(&mut self, token: UnrecordedNewToken, now: UtcDateTime) {
-        let recorded = self.used_new_tokens.accept_once(&token.0, now);
-        debug_assert!(recorded, "nothing recorded the token since it was checked");
+    /// The address status at admission. A prior inspection does not
+    /// reserve the token against another attempt or extend its lifetime.
+    #[must_use]
+    pub(crate) fn record_new_token(
+        &mut self,
+        token: UnrecordedNewToken,
+        now: UtcDateTime,
+    ) -> ReturnedToken {
+        if self.used_new_tokens.accept_once(&token.0, now) {
+            ReturnedToken::NewToken(token.0.address)
+        } else {
+            ReturnedToken::InvalidNewToken
+        }
     }
 
     fn decide_first_datagram<Peer>(
@@ -268,14 +276,13 @@ where
             return LateInitialOutcome::Release(ReleaseReason::TooSmall);
         }
         let mut new_token = None;
-        let outcome = match self.unrecorded_returned_token(&initial, peer, now, &mut new_token) {
-            Ok(token) => LateInitialOutcome::Admit(token),
-            Err(close) => LateInitialOutcome::SendInvalidTokenClose(close),
+        let token = match self.unrecorded_returned_token(&initial, peer, now, &mut new_token) {
+            Ok(token) => token,
+            Err(close) => return LateInitialOutcome::SendInvalidTokenClose(close),
         };
-        if let Some(new_token) = new_token {
-            self.record_new_token(new_token, now);
-        }
-        outcome
+        LateInitialOutcome::Admit(
+            new_token.map_or(token, |checked| self.record_new_token(checked, now)),
+        )
     }
 
     fn zero_rtt(&self, dcid: &ConnectionId, load: IncomingLoad) -> FirstDatagramOutcome {
@@ -382,7 +389,7 @@ impl<T, P, B, G: ConnectionIdGenerator, R> fmt::Debug for StatelessCheck<T, P, B
     }
 }
 
-/// A NEW_TOKEN token accepted for the first time and not yet recorded.
+/// A NEW_TOKEN token that was available when inspected.
 #[derive(Debug)]
 pub(crate) struct UnrecordedNewToken(ValidNewToken);
 

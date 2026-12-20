@@ -35,12 +35,11 @@ impl UsedNewTokens {
         }
     }
 
-    /// Records `token` as accepted at `now`; `false` when it was accepted
-    /// before and is still recorded, in which case it must not be accepted
-    /// again.
+    /// Records `token` as accepted at `now`. Returns `false` if it has
+    /// expired since validation or an earlier acceptance is still recorded.
     pub fn accept_once(&mut self, token: &ValidNewToken, now: UtcDateTime) -> bool {
         self.forget_expired(now);
-        if self.expiry.contains_key(&token.id) {
+        if now >= token.expires_at || self.expiry.contains_key(&token.id) {
             return false;
         }
         if self.expiry.len() >= self.capacity.get()
@@ -120,6 +119,21 @@ mod tests {
         assert!(used.accept_once(&token(1, 60), start()));
         let later = start() + Duration::from_secs(60);
         assert!(used.accept_once(&token(2, 120), later));
+        assert_eq!(used.len(), 1);
+    }
+
+    #[test]
+    fn expiry_between_inspection_and_acceptance_cannot_evict_a_live_token() {
+        let mut used = UsedNewTokens::new(NonZeroUsize::MIN);
+        let live = token(1, 120);
+        let delayed = token(2, 60);
+        assert!(used.accept_once(&live, start()));
+        assert!(!used.was_accepted(&delayed, start()));
+
+        let deadline = delayed.expires_at;
+        assert!(!used.accept_once(&delayed, deadline));
+        assert!(!used.accept_once(&delayed, deadline + Duration::from_secs(1)));
+        assert!(used.was_accepted(&live, deadline));
         assert_eq!(used.len(), 1);
     }
 

@@ -261,6 +261,75 @@ fn an_invalid_retry_token_closes_the_attempt() {
 }
 
 #[test]
+fn sending_a_retry_instead_of_admitting_an_initial_leaves_its_new_token_unused() {
+    use crate::retry::{StatelessRetryDecision, StatelessRetryInput, StatelessRetryPolicy};
+
+    struct RetryWhenBusy;
+
+    impl StatelessRetryPolicy<SocketAddr> for RetryWhenBusy {
+        fn decide(&self, input: &StatelessRetryInput<'_, SocketAddr>) -> StatelessRetryDecision {
+            if input.waiting_incoming > 0 {
+                StatelessRetryDecision::SendRetry
+            } else {
+                StatelessRetryDecision::Continue
+            }
+        }
+    }
+
+    let mut check = StatelessCheck::<_, _, _, FixedGenerator>::new(
+        check().tokens,
+        RetryWhenBusy,
+        AwsLcBackend,
+        non_empty_cid(&[0x5e; 8]),
+        &ServerQuotas::default(),
+    );
+    let token = AddressTokens::<SocketAddr>::new_token_issuer(check.tokens())
+        .issue(&peer(), VERSION, now())
+        .unwrap();
+    let datagram = initial(client_dcid(), &token, 1200);
+    assert!(matches!(
+        check.first_datagram(&datagram, Some(&peer()), LOADED, now()),
+        FirstDatagramOutcome::SendRetry(_)
+    ));
+    assert!(check.used_new_tokens.is_empty());
+
+    // If the Retry was lost, the client's next Initial can still use
+    // the same token.
+    let FirstDatagramOutcome::Admit(admitted) =
+        check.first_datagram(&datagram, Some(&peer()), IDLE, now())
+    else {
+        panic!("the retransmission should be admitted");
+    };
+    assert_eq!(
+        admitted.token,
+        ReturnedToken::NewToken(NewTokenAddress::Validated)
+    );
+}
+
+#[test]
+fn a_late_initial_can_use_a_new_token_while_another_attempt_is_still_deciding() {
+    let mut check = check();
+    let token = AddressTokens::<SocketAddr>::new_token_issuer(check.tokens())
+        .issue(&peer(), VERSION, now())
+        .unwrap();
+    let first = initial(client_dcid(), &token, 1200);
+    let (decision, pending) = check.first_datagram_unrecorded(&first, Some(&peer()), IDLE, now());
+    assert!(matches!(decision, FirstDatagramOutcome::Admit(_)));
+    assert!(check.used_new_tokens.is_empty());
+
+    let other = initial(cid(&[0x43; 8]), &token, 1200);
+    assert_eq!(
+        check.late_initial(&other, Some(&peer()), now()),
+        LateInitialOutcome::Admit(ReturnedToken::NewToken(NewTokenAddress::Validated))
+    );
+    assert_eq!(
+        check.record_new_token(pending.unwrap(), now()),
+        ReturnedToken::InvalidNewToken
+    );
+    assert_eq!(check.used_new_tokens.len(), 1);
+}
+
+#[test]
 fn a_new_token_is_accepted_once() {
     let mut check = check();
     let token = AddressTokens::<SocketAddr>::new_token_issuer(check.tokens())
