@@ -16,13 +16,6 @@ use super::amplification::AddressValidation;
 #[derive(Debug)]
 pub struct LinkClone<Lk>(pub(crate) Lk);
 
-impl<Lk> LinkClone<Lk> {
-    /// The underlying logical link.
-    pub(crate) fn link(&self) -> &Lk {
-        &self.0
-    }
-}
-
 impl<Lk: sakuya_link::Link> LinkClone<Lk> {
     /// The identity of this link, the same for all its clones.
     pub fn id(&self) -> &sakuya_link::LinkId<Lk::Local, Lk::Peer> {
@@ -33,6 +26,16 @@ impl<Lk: sakuya_link::Link> LinkClone<Lk> {
     /// its own layer, as far as it knows locally.
     pub fn max_datagram_size(&self) -> Result<usize, Lk::MaxDatagramSizeError> {
         self.0.max_datagram_size()
+    }
+
+    /// A link beside this one, to `peer`, as the link itself gives it
+    /// ([`Link::connect_beside`](sakuya_link::Link::connect_beside)):
+    /// `None` when the link has no way to.
+    ///
+    /// Any component that holds the clone may ask; the link that comes of
+    /// it is not the connection's until a link entry is started over it.
+    pub fn connect_beside(&self, peer: Lk::Peer) -> Option<Lk::ConnectBeside> {
+        self.0.connect_beside(peer)
     }
 }
 

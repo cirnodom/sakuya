@@ -307,11 +307,11 @@ where
         // from the link when it is of another type than that member's.
         // The link then has a way to get a link beside it or has not.
         let connect = <<T::Link as Link>::Peer as Sum>::try_inject_same_alternative(
-            &beside.link().id().peer,
+            &beside.id().peer,
             address,
         )
         .ok()
-        .and_then(|peer| beside.link().connect_beside(peer));
+        .and_then(|peer| beside.connect_beside(peer));
         Some((address, connect))
     }) {
         let Some(connect) = connect else {
