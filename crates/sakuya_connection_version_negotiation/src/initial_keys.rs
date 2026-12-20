@@ -2,9 +2,9 @@
 //!
 //! Implements [`InitialKeyStore`] according to [RFC 9368 §2.3] (client
 //! pre-derived candidate receive keys and automatic switch on the first server
-//! Initial packet of a compatible target version) and [RFC 9369 §4.1] (server
-//! dual Initial receive keys holding both `original` and `negotiated` until
-//! discarded).
+//! Initial packet of a compatible target version) and [RFC 9369 §4.1]
+//! (client lock on the first server Initial CRYPTO frame and server dual
+//! Initial receive keys holding both `original` and `negotiated` until discarded).
 //!
 //! [RFC 9368 §2.3]: https://www.rfc-editor.org/rfc/rfc9368.html#section-2.3
 //! [RFC 9369 §4.1]: https://www.rfc-editor.org/rfc/rfc9369.html#section-4.1
@@ -222,8 +222,8 @@ where
         self.negotiated.unwrap_or(self.original)
     }
 
-    /// Locks the client store to `version` once peer transport parameters have
-    /// been validated, releasing any unused candidate receive keys.
+    /// Locks the client store to `version`, releasing unused candidate
+    /// receive keys. The peer transport parameters still require validation.
     pub fn lock_negotiated(&mut self, version: VS::Version) {
         self.negotiated = Some(version);
         let RoleKeys::Client { keys, .. } = &mut self.state else {
@@ -461,6 +461,21 @@ where
         *keys = ClientKeys::Locked(Box::new(candidates.swap_remove(pos)));
         self.negotiated = Some(version);
         true
+    }
+
+    fn on_server_initial_crypto(&mut self) {
+        // Opening an Initial of another version would already have selected
+        // it. If still negotiating, this frame establishes the original
+        // version without switching sending keys (RFC 9369 §4.1).
+        if matches!(
+            &self.state,
+            RoleKeys::Client {
+                keys: ClientKeys::Negotiating { .. },
+                ..
+            }
+        ) {
+            self.lock_negotiated(self.original);
+        }
     }
 
     fn accepts_version_negotiation(&self) -> bool {

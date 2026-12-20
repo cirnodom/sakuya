@@ -197,6 +197,12 @@ pub trait InitialKeyStore<B: CryptoBackend, V: VersionProtection<B>> {
         false
     }
 
+    /// Notify the store when the client receives a CRYPTO frame in a server
+    /// Initial, after [`Self::on_server_initial_opened`] for that packet.
+    /// The frame need not contain a complete handshake message. This does
+    /// not change the sending keys.
+    fn on_server_initial_crypto(&mut self) {}
+
     /// Whether a client accepts Version Negotiation packets in its current
     /// state.
     fn accepts_version_negotiation(&self) -> bool {
@@ -355,6 +361,15 @@ impl<K> InitialKeySlot<K> {
         self.0.on_server_initial_opened(version)
     }
 
+    pub(crate) fn on_server_initial_crypto<B, V>(&mut self)
+    where
+        B: CryptoBackend,
+        V: VersionProtection<B>,
+        K: InitialKeyStore<B, V>,
+    {
+        self.0.on_server_initial_crypto();
+    }
+
     pub(crate) fn keep_receive_only<B, V>(&mut self) -> Option<Happened<KeysDiscarded<Initial>>>
     where
         B: CryptoBackend,
@@ -443,6 +458,20 @@ mod tests {
         drop(one_rtt.install_receive_for::<SoleLogicalPath>(secret(3)));
         assert!(one_rtt.send().is_some() && one_rtt.receive().is_some());
         assert!(one_rtt.promote_next_for::<SoleLogicalPath>().is_some());
+    }
+
+    #[test]
+    fn server_initial_crypto_leaves_single_version_keys_unchanged() {
+        let cid = ConnectionId::new(&[1; 8]).unwrap();
+        let mut store = InitialKeys::new_for(V1, &AwsLcBackend, &cid, Role::Client);
+        assert!(!store.on_server_initial_opened(V1));
+        store.on_server_initial_crypto();
+        assert_eq!(store.current_send_version(), Some(V1));
+        assert!(store.receive_keys_for(V1).is_some());
+        assert!(store.discard().is_some());
+        store.on_server_initial_crypto();
+        assert!(!store.has_receive_keys());
+        assert!(store.send_keys().is_none());
     }
 
     #[test]

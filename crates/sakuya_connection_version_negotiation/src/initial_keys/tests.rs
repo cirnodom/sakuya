@@ -234,6 +234,12 @@ fn client_keeps_candidates_on_original_initial_and_switches_on_target_initial() 
     assert!(keys.receive_keys_for(TwoVersions::One).is_none());
     assert!(!keys.accepts_version_negotiation());
 
+    keys.on_server_initial_crypto();
+    assert_eq!(keys.active_version(), TwoVersions::Alt);
+    assert_eq!(keys.current_send_version(), Some(TwoVersions::Alt));
+    assert!(keys.receive_keys_for(TwoVersions::One).is_none());
+    assert!(keys.receive_keys_for(TwoVersions::Alt).is_some());
+
     // Retry resets back to `original` and restores both candidates.
     let retry_dcid = ConnectionId::new(&[9, 9, 9, 9, 9, 9, 9, 9]).unwrap();
     keys.on_retry(&AwsLcBackend, &retry_dcid, Role::Client);
@@ -241,6 +247,54 @@ fn client_keeps_candidates_on_original_initial_and_switches_on_target_initial() 
     assert!(keys.receive_keys_for(TwoVersions::One).is_some());
     assert!(keys.receive_keys_for(TwoVersions::Alt).is_some());
     assert!(keys.accepts_version_negotiation());
+}
+
+#[test]
+fn original_initial_crypto_locks_only_the_still_negotiating_client() {
+    let dcid = ConnectionId::new(&[1; 8]).unwrap();
+    for reacted_to_vn in [false, true] {
+        let mut keys = NegotiatedInitialKeys::<AwsLcBackend, DummyTwoSuite>::new_client(
+            &AwsLcBackend,
+            &dcid,
+            TwoVersions::One,
+            &[TwoVersions::Alt, TwoVersions::One],
+            reacted_to_vn,
+        );
+        assert!(!keys.on_server_initial_opened(TwoVersions::One));
+        assert!(keys.receive_keys_for(TwoVersions::Alt).is_some());
+        keys.on_server_initial_crypto();
+        assert_eq!(keys.negotiated, Some(TwoVersions::One));
+        assert!(!keys.accepts_version_negotiation());
+        assert!(keys.receive_keys_for(TwoVersions::Alt).is_none());
+        assert!(keys.receive_keys_for(TwoVersions::One).is_some());
+        keys.on_server_initial_crypto();
+        assert!(!keys.on_server_initial_opened(TwoVersions::Alt));
+        assert_eq!(keys.current_send_version(), Some(TwoVersions::One));
+        assert!(keys.receive_keys_for(TwoVersions::Alt).is_none());
+        assert!(keys.receive_keys_for(TwoVersions::One).is_some());
+    }
+}
+
+#[test]
+fn initial_crypto_does_not_select_a_version_after_sending_keys_are_gone() {
+    let dcid = ConnectionId::new(&[2; 8]).unwrap();
+    let mut client = NegotiatedInitialKeys::<AwsLcBackend, DummyTwoSuite>::new_client(
+        &AwsLcBackend,
+        &dcid,
+        TwoVersions::One,
+        &[TwoVersions::One, TwoVersions::Alt],
+        false,
+    );
+    assert!(client.keep_receive_only().is_some());
+    client.on_server_initial_crypto();
+    assert_eq!(client.negotiated, None);
+    assert!(client.send_keys().is_none());
+    assert!(client.receive_keys_for(TwoVersions::One).is_some());
+    assert!(client.receive_keys_for(TwoVersions::Alt).is_some());
+    assert!(client.discard().is_some());
+    client.on_server_initial_crypto();
+    assert_eq!(client.negotiated, None);
+    assert!(!client.has_receive_keys());
 }
 
 #[test]
@@ -268,7 +322,10 @@ fn server_retains_dual_receive_keys_until_discard() {
     assert_eq!(keys.current_send_version(), Some(TwoVersions::One));
     assert!(!keys.accepts_version_negotiation());
 
+    keys.on_server_initial_crypto();
+    assert_eq!(keys.negotiated, None);
     assert!(keys.on_server_negotiated(&AwsLcBackend, &dcid, TwoVersions::Alt));
+    keys.on_server_initial_crypto();
     assert_eq!(keys.current_send_version(), Some(TwoVersions::Alt));
     assert_eq!(keys.negotiated_version(), TwoVersions::Alt);
     // RFC 9369 §4.1: both original and negotiated Initial receive keys remain live.

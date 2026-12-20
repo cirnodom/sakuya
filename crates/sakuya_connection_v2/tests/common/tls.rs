@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use bytes::Bytes;
 use kasen_handshake::{
     cipher_suite::CipherSuite,
     client::{
@@ -16,7 +17,7 @@ use kasen_handshake::{
         ticket::{ClientTicketStore, StoredTicket, TakeOnceTicketMap},
     },
     engine::ResumptionScope,
-    extension::alpn::ProtocolNameList,
+    extension::alpn::{ProtocolName, ProtocolNameList},
 };
 use nitori_crypto::NamedGroup;
 use nitori_crypto_aws_lc::AwsLcBackend;
@@ -112,6 +113,25 @@ pub fn client_tickets(clock: &TlsClock) -> ClientTickets {
 }
 
 pub fn client_engine_with_tickets(clock: &TlsClock, tickets: ClientTickets) -> ClientEngine {
+    client_engine_with_protocols(clock, tickets, vec![h3()])
+}
+
+/// Keep h3 as the first choice and make the ClientHello span several Initials.
+pub fn client_engine_with_large_hello(clock: &TlsClock) -> ClientEngine {
+    let mut protocols = vec![h3()];
+    for i in 0..15u8 {
+        let mut name = vec![b'x'; 200];
+        name[0] = b'a' + i;
+        protocols.push(ProtocolName::new(Bytes::from(name)).unwrap());
+    }
+    client_engine_with_protocols(clock, client_tickets(clock), protocols)
+}
+
+fn client_engine_with_protocols(
+    clock: &TlsClock,
+    tickets: ClientTickets,
+    protocols: Vec<ProtocolName<Bytes>>,
+) -> ClientEngine {
     let verifier = pki::verifier(1, clock);
     ClientHandshake::new(
         AwsLcBackend,
@@ -130,7 +150,7 @@ pub fn client_engine_with_tickets(clock: &TlsClock, tickets: ClientTickets) -> C
         Arc::clone(clock),
         (),
         ServerTarget::from_host_name("example.com").unwrap(),
-        Some(ProtocolNameList::new(vec![h3()]).unwrap()),
+        Some(ProtocolNameList::new(protocols).unwrap()),
         ClientHandshakeSettings::default(),
     )
 }

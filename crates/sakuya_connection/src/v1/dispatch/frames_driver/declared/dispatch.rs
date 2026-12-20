@@ -19,12 +19,14 @@ use nitori_hetero::sum::Alternative;
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::factory::LendCongestion;
 use sakuya_wire_v1::{
+    encryption_level::EncryptionLevel,
     frame::{
         FrameRun, ack::AckFrame, connection_close::ConnectionCloseFrame, crypto::CryptoFrame,
         new_token::NewTokenFrame, path_challenge::PathChallengeFrame,
         path_response::PathResponseFrame,
     },
     header::LongHeaderVersion as _,
+    role::Role,
 };
 
 use crate::{
@@ -44,6 +46,7 @@ use crate::{
         ack::AckError,
         close::roles_driver::CloseFromAnyNode,
         close_request::DatagramAcceptance,
+        common_choices::CommonSide,
         component_events::{
             DestinationConnectionIdsChanged, HandshakeConfirmed, LocalConnectionIdsChanged,
             SendIntentsChanged,
@@ -191,7 +194,7 @@ receive_frame_branches! {
     connection_events => [Mut<ConnectionEventSink<EventsOf<T, P>>>];
     closing => [Cap<CloseFromAnyNode<T, P>>];
     side_state => [Mut<Own>];
-    initial_keys => [Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>];
+    initial_keys => [Mut<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>];
     retirement_timing => [List![
         Ref<RecoveryThresholds>,
         Ref<RecoveryPeerLimits>,
@@ -304,6 +307,13 @@ where
         frame: CryptoFrame<&[u8]>,
         facts: &Facts<T, P>,
     ) -> Result<(), V1ConnectionErrorOf<P>> {
+        // The version is known from the frame even when the reader still
+        // needs more bytes or the CRYPTO stream has a gap (RFC 9369 §4.1).
+        if <T::Side as CommonSide>::ROLE == Role::Client
+            && facts.level() == EncryptionLevel::Initial
+        {
+            self.initial_keys(|keys| keys.on_server_initial_crypto::<T::Crypto, VersionOf<P>>());
+        }
         self.crypto_receiver(|mut crypto| receive_crypto::<T, P>(&mut crypto, frame, facts))
     }
 

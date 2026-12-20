@@ -6,8 +6,8 @@ mod wire;
 #[allow(unused_imports)]
 pub use tls::{
     ClientEngine, ClientTickets, ServerEngine, ServerTickets, TicketOp, TlsClock, client_engine,
-    client_engine_with_tickets, client_tickets, server_engine, server_engine_with_tickets,
-    server_tickets, tls_clock,
+    client_engine_with_large_hello, client_engine_with_tickets, client_tickets, server_engine,
+    server_engine_with_tickets, server_tickets, tls_clock,
 };
 #[allow(unused_imports)]
 pub use wire::WirePacketKind;
@@ -15,6 +15,7 @@ pub use wire::WirePacketKind;
 pub use wire::{
     build_dummy_handshake_packet, build_retry_packet, build_sealed_initial_packet,
     build_sealed_initial_with_frames, build_version_negotiation, inspect_datagram,
+    server_initial_response,
 };
 
 use std::{

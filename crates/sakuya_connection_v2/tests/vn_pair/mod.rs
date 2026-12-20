@@ -41,6 +41,33 @@ where
     v1::recovery::RecoveryConfigOf<ClientChoices, List![vn::Part<VS>]>: Default,
     v1::recovery::RecoveryConfigOf<ServerChoices, List![vn::Part<VS>]>: Default,
 {
+    spawn_vn_pair_with_flight::<CH, SH, VS>(
+        client_args,
+        original_server,
+        server_args,
+        client_engine,
+        <[Bytes]>::to_vec,
+    )
+}
+
+/// The server receives the selected datagrams at construction. The pair
+/// keeps the complete first flight so the test can deliver the rest.
+pub(super) fn spawn_vn_pair_with_flight<CH, SH, VS>(
+    client_args: VS::ClientArgs,
+    original_server: VS::Version,
+    server_args: VS::ServerArgs,
+    make_client: impl FnOnce(&crate::common::TlsClock) -> crate::common::ClientEngine,
+    deliver: impl FnOnce(&[Bytes]) -> Vec<Bytes>,
+) -> Handshake<CH, SH>
+where
+    VS: VersionSuite,
+    VS::Version: sakuya_packet_protection_v1::version::VersionProtection<AwsLcBackend>,
+    List![vn::Part<VS>]: LogicalPathKeys<Key = SoleLogicalPath>,
+    CH: ConnectionComposition<Choices = ClientChoices, Protocol = List![vn::Part<VS>]>,
+    SH: ConnectionComposition<Choices = ServerChoices, Protocol = List![vn::Part<VS>]>,
+    v1::recovery::RecoveryConfigOf<ClientChoices, List![vn::Part<VS>]>: Default,
+    v1::recovery::RecoveryConfigOf<ServerChoices, List![vn::Part<VS>]>: Default,
+{
     reset_test_env();
     let clock = tls_clock();
     let client_link = link();
@@ -49,7 +76,7 @@ where
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
 
     let c_base = client_base_args::<ClientChoices, List![vn::Part<VS>], VS::Version>(
-        client_engine(&clock),
+        make_client(&clock),
         client_receiver,
         &client_routing,
     );
@@ -65,7 +92,7 @@ where
 
     let s_base = server_base_args::<ServerChoices, List![vn::Part<VS>], VS::Version>(
         server_engine(&clock),
-        first_flight.clone(),
+        deliver(&first_flight),
         server_receiver,
         &server_routing,
         &server_link,

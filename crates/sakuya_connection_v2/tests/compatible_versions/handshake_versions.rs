@@ -7,10 +7,10 @@ use sakuya_wire_v1::{
 use sakuya_wire_v2::VERSION as V2_VERSION;
 
 use crate::common::{
-    self, CLIENT_DCID, ClientChoices, SERVER_CID, ServerChoices, WirePacketKind,
-    build_sealed_initial_with_frames, cid, inspect_datagram,
+    self, ClientChoices, Endpoint, ServerChoices, WirePacketKind, inspect_datagram,
+    server_initial_response, test_common::events,
 };
-use crate::vn_pair::{VnPair, exchange_bidi_streams, spawn_vn_pair};
+use crate::vn_pair::{VnPair, exchange_bidi_streams, spawn_vn_pair, spawn_vn_pair_with_flight};
 use crate::{CompatibleClientHost, CompatibleProtocol, CompatibleServerHost, complete_pair_with};
 
 #[test]
@@ -96,8 +96,88 @@ fn compatible_v1_to_v2_upgrades_without_extra_rtt_and_exchanges_streams() {
     );
 }
 
+fn assert_received_initial(expected: u64) {
+    use sakuya_wire_v1::encryption_level::EncryptionLevel;
+
+    assert!(events::recorded(Role::Client).iter().any(|event| matches!(
+        event,
+        events::Recorded::Received {
+            level: EncryptionLevel::Initial,
+            number,
+            whole: true,
+        } if *number == expected
+    )));
+}
+
+/// The active version alone cannot distinguish an undecided client from
+/// one that has learned the server selected the original version.
+fn client_initial_versions(client: &mut Endpoint<CompatibleClientHost>) -> Vec<V1OrV2> {
+    use nitori_crypto_aws_lc::AwsLcBackend;
+    use nitori_driver::structure::KeyAddress;
+    use sakuya_connection::{
+        kind::Connection,
+        protocol::InitialKeysOf,
+        v1::keys::{InitialKeySlot, InitialKeyStore as _},
+    };
+
+    type Root = Connection<ClientChoices, CompatibleProtocol>;
+    client
+        .driver
+        .operate(&KeyAddress::<Root, Root>::here(), |view| {
+            let nitori_driver::nitori_hetero::list_pat![slot] = view
+                .into_fields::<nitori_driver::nitori_hetero::List![
+                    InitialKeySlot<InitialKeysOf<AwsLcBackend, CompatibleProtocol>>,
+                ]>();
+            assert_eq!(slot.active_version(), V1OrV2::V1);
+            [V1OrV2::V1, V1OrV2::V2]
+                .into_iter()
+                .filter(|&version| slot.keys().receive_keys_for(version).is_some())
+                .collect()
+        })
+        .unwrap()
+        .expect("client root exists")
+}
+
+#[test]
+fn the_first_v1_crypto_fragment_locks_v1_before_server_hello_is_complete() {
+    use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
+    use sakuya_wire_v1::frame::crypto::{CryptoFrame, codec::write_crypto_frame};
+
+    let client_args =
+        CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V1, V1OrV2::V2]).unwrap();
+    let server_args = CompatibleV1V2ServerArgs::new(vec![V1OrV2::V1]).unwrap();
+    let VnPair { mut client, .. } = spawn_vn_pair::<
+        CompatibleClientHost,
+        CompatibleServerHost,
+        CompatibleV1V2,
+    >(client_args, V1OrV2::V1, server_args);
+    assert_eq!(
+        client_initial_versions(&mut client),
+        [V1OrV2::V1, V1OrV2::V2]
+    );
+
+    // Just the ServerHello message type. TLS still needs the length and
+    // body, but the version is already known from the frame (RFC 9369 §4.1).
+    let mut frames = Vec::new();
+    let offset = VarIntField::shortest(VarInt::ZERO);
+    let fragment = CryptoFrame::new(offset, VarIntWidth::One, &[0x02][..]).unwrap();
+    write_crypto_frame(&mut frames, fragment);
+    client.deliver(server_initial_response(V1, 0, &frames));
+    let _ = client.poll_outbound();
+
+    assert_received_initial(0);
+    assert_eq!(client_initial_versions(&mut client), [V1OrV2::V1]);
+}
+
 #[test]
 fn compatible_v1_to_v2_client_handles_server_v1_initial_ack_before_v2_initial() {
+    use core::marker::PhantomData;
+    use sakuya_wire::parts::get;
+    use sakuya_wire_v1::{
+        encryption_level::EncryptionLevel,
+        frame::{FrameRun, set::Frames},
+    };
+
     let client_args =
         CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V1, V1OrV2::V2]).unwrap();
     let server_args = CompatibleV1V2ServerArgs::new(vec![V1OrV2::V2, V1OrV2::V1]).unwrap();
@@ -105,40 +185,52 @@ fn compatible_v1_to_v2_client_handles_server_v1_initial_ack_before_v2_initial() 
         mut client,
         mut server,
         first_flight: mut c2s,
-    } = spawn_vn_pair::<CompatibleClientHost, CompatibleServerHost, CompatibleV1V2>(
+    } = spawn_vn_pair_with_flight::<CompatibleClientHost, CompatibleServerHost, CompatibleV1V2>(
         client_args,
         V1OrV2::V1,
         server_args,
+        common::client_engine_with_large_hello,
+        |flight| {
+            assert!(flight.len() > 1, "the ClientHello spans datagrams");
+            vec![flight[0].clone()]
+        },
     );
 
-    // Poll server to produce its V2 Initial + Handshake reply, but hold it briefly.
-    let held_server_reply = server.poll_outbound();
-    assert!(!held_server_reply.is_empty());
-
-    // Inject a genuine server V1 Initial packet carrying an ACK for PN=0 (RFC 9368 §2.3)
-    // before the server's V2 Initial arrives.
-    let ack_frame = [0x02, 0x00, 0x00, 0x00, 0x00];
-    let v1_ack_initial = build_sealed_initial_with_frames(
-        V1,
-        cid(&CLIENT_DCID),
-        cid(&SERVER_CID),
-        99,
-        Role::Server,
-        &ack_frame,
-    );
-    client.deliver(v1_ack_initial);
-    for _ in 0..3 {
-        common::test_common::advance_to(common::test_common::now() + common::test_common::ms(1));
-        for d in client.poll_outbound() {
-            c2s.push(d.clone());
-            server.deliver(d);
+    // The server can acknowledge the first fragment in V1 before it knows
+    // which version to select from the client's parameters (RFC 9369 §4.1).
+    let mut s2c = server.poll_outbound();
+    let sent = events::sent_details(Role::Server);
+    let [(EncryptionLevel::Initial, number, _, payload)] = sent.as_slice() else {
+        panic!("expected one server Initial before the rest of ClientHello");
+    };
+    let mut saw_ack = false;
+    for frame in Frames::new(payload.as_slice(), PhantomData::<CompatibleProtocol>) {
+        match get::<FrameRun<&[u8]>, _, _>(&frame.unwrap()) {
+            Some(FrameRun::Ack(_)) => saw_ack = true,
+            Some(FrameRun::Padding(_)) => {}
+            _ => panic!("expected only ACK and optional padding"),
         }
     }
+    assert!(saw_ack);
+    assert!(
+        s2c.iter()
+            .flat_map(|d| inspect_datagram(d, V1OrV2Recognizer))
+            .any(|h| { h.kind == WirePacketKind::Initial && h.version == Some(V1_VERSION) })
+    );
+    for datagram in &s2c {
+        client.deliver(datagram.clone());
+    }
+    c2s.extend(client.poll_outbound());
+    assert_received_initial(*number);
+    assert_eq!(
+        client_initial_versions(&mut client),
+        [V1OrV2::V1, V1OrV2::V2]
+    );
 
-    // Now deliver the server's V2 Initial + Handshake; the client must still switch to V2.
-    let mut s2c = held_server_reply.clone();
-    for d in held_server_reply {
-        client.deliver(d);
+    // The client still addresses the rest of the first flight to the
+    // original destination CID. Deliver each remaining datagram once.
+    for datagram in &c2s[1..] {
+        server.deliver(datagram.clone());
     }
 
     complete_pair_with!(
@@ -150,6 +242,16 @@ fn compatible_v1_to_v2_client_handles_server_v1_initial_ack_before_v2_initial() 
         ServerChoices,
         CompatibleProtocol,
         CompatibleProtocol
+    );
+    assert!(
+        s2c.iter()
+            .flat_map(|d| inspect_datagram(d, V1OrV2Recognizer))
+            .any(|h| { h.kind == WirePacketKind::Initial && h.version == Some(V2_VERSION) })
+    );
+    assert!(
+        c2s.iter()
+            .flat_map(|d| inspect_datagram(d, V1OrV2Recognizer))
+            .any(|h| { h.kind == WirePacketKind::Handshake && h.version == Some(V2_VERSION) })
     );
     exchange_bidi_streams!(
         client,

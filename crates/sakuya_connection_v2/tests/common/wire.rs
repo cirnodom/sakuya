@@ -136,7 +136,42 @@ pub fn build_sealed_initial_with_frames<V: VersionProtection<AwsLcBackend>>(
     role: Role,
     frames: &[u8],
 ) -> Bytes {
-    let secrets = version.initial_secrets(&AwsLcBackend, &dcid).unwrap();
+    seal_initial(version, dcid, dcid, scid, pn, role, frames)
+}
+
+/// A response to the client's first flight. Its header addresses the
+/// client's source CID, while both ends derive Initial keys from the
+/// destination CID of the client's first packet.
+pub fn server_initial_response<V: VersionProtection<AwsLcBackend>>(
+    version: V,
+    pn: u64,
+    frames: &[u8],
+) -> Bytes {
+    use super::{CLIENT_CID, CLIENT_DCID, SERVER_CID, cid};
+
+    seal_initial(
+        version,
+        cid(&CLIENT_DCID),
+        cid(&CLIENT_CID),
+        cid(&SERVER_CID),
+        pn,
+        Role::Server,
+        frames,
+    )
+}
+
+fn seal_initial<V: VersionProtection<AwsLcBackend>>(
+    version: V,
+    client_dcid: ConnectionId,
+    dcid: ConnectionId,
+    scid: ConnectionId,
+    pn: u64,
+    role: Role,
+    frames: &[u8],
+) -> Bytes {
+    let secrets = version
+        .initial_secrets(&AwsLcBackend, &client_dcid)
+        .unwrap();
     let secret = match role {
         Role::Client => secrets.client,
         Role::Server => secrets.server,
