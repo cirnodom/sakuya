@@ -426,6 +426,27 @@ fn a_zero_rtt_first_packet_is_admitted_within_its_bounds() {
 }
 
 #[test]
+fn the_new_token_of_a_zero_rtt_attempt_is_recorded_when_its_initial_is_admitted() {
+    let mut check = check();
+    let token = AddressTokens::<SocketAddr>::new_token_issuer(check.tokens())
+        .issue(&peer(), VERSION, now())
+        .unwrap();
+    let first = check.first_datagram(&zero_rtt(client_dcid(), 60), Some(&peer()), IDLE, now());
+    let FirstDatagramOutcome::Admit(admitted) = first else {
+        panic!("not admitted: {first:?}");
+    };
+    assert!(admitted.born_from_zero_rtt);
+    assert!(check.used_new_tokens.is_empty());
+
+    let initial = initial(client_dcid(), &token, 1200);
+    assert_eq!(
+        check.late_initial(&initial, Some(&peer()), now()),
+        LateInitialOutcome::Admit(ReturnedToken::NewToken(NewTokenAddress::Validated))
+    );
+    assert_eq!(check.used_new_tokens.len(), 1);
+}
+
+#[test]
 fn a_late_initial_is_checked_without_a_retry() {
     let mut check = check();
     let outcome = check.late_initial(&initial(client_dcid(), &[], 1200), Some(&peer()), now());

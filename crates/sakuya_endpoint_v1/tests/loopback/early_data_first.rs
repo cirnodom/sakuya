@@ -1,10 +1,13 @@
-//! Deliver a real 0-RTT datagram before the retried Initial on loopback.
+//! Deliver 0-RTT before the Initial carrying a Retry token or NEW_TOKEN.
 use super::*;
 
 use futures_util::future::{Either, select};
 use sakuya_wire::header::codec::read_long_header;
 use sakuya_wire_v1::header::{LongPacket, LongPacketType, TypeFields, codec::read_long_packet};
 use tokio::net::UdpSocket;
+
+#[path = "new_token_reordered.rs"]
+mod new_token_reordered;
 
 fn first_packet(mut bytes: &[u8]) -> LongPacket<&[u8]> {
     let header = read_long_header(&mut bytes).unwrap();

@@ -2741,8 +2741,8 @@ mod byte_quotas;
 #[path = "loopback/client_hello_preread.rs"]
 mod client_hello_preread;
 
-#[path = "loopback/retry_reordered.rs"]
-mod retry_reordered;
+#[path = "loopback/early_data_first.rs"]
+mod early_data_first;
 
 #[path = "loopback/zero_rtt_initial_claims.rs"]
 mod zero_rtt_initial_claims;
