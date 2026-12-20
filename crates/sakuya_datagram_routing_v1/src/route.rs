@@ -2,7 +2,9 @@
 //!
 //! A link's datagram dispatcher receives each complete UDP datagram, with the
 //! facts of its arrival, as a [`ReceivedDatagram`] and passes it to
-//! [`DatagramRouter::route`].
+//! [`DatagramRouter::route`] or [`DatagramRouter::route_with`]. The latter
+//! gives [direct misses](router::Unmatched) to the caller for that datagram
+//! in place of the version and stateless reset services.
 //! Routing keeps the receive registrations of one routing domain in a
 //! [`RouteIndex`], recognizes the first packet of the datagram, finds every
 //! route entry that applies, and delivers one claim candidate per entry
@@ -38,13 +40,15 @@
 //! the datagram, on the receive loop's stack. The complete set of entries is
 //! frozen, the index is left, the light candidate objects are built, and only
 //! then is each deliverer called, to copy the datagram into its receiver.
-//! Entries registered after the freeze do not join the round. A supported
-//! Initial the domain may accept uses the on-unclaimed finish policy; every
-//! other datagram uses last takes.
+//! Entries registered after the freeze do not join the round. Delivery of
+//! an admissible Initial or 0-RTT with no local connection ID match uses
+//! the on-unclaimed finish policy. Other deliveries use last takes.
 //!
 //! # Accepting new Initials
 //!
-//! When no candidate of an acceptable Initial claims, the last one to decide
+//! With no candidates for an admissible Initial or 0-RTT, the provider
+//! [borrows the datagram](acceptance::ReflowProvider::borrow_initial) and can choose
+//! whether to keep a copy. With candidates, if none claims, the last to decide
 //! hands an [`UnclaimedWork`], holding the reflow copy of the datagram, to
 //! the configured [`ReflowProvider`] through the domain's [`ReflowHandoff`],
 //! without continuing on that call stack. The outer layer
@@ -65,10 +69,11 @@
 //!
 //! Sending a stateless reset is a separate matter: a short header datagram
 //! whose lookups found no entry, read with a non-empty destination connection
-//! ID, goes to the configured [`StatelessResetService`] instead of being
-//! released.
+//! ID, goes to the configured [`StatelessResetService`] with
+//! [`DatagramRouter::route`] or to the caller with [`DatagramRouter::route_with`].
 //!
 //! [`DatagramRouter::route`]: router::DatagramRouter::route
+//! [`DatagramRouter::route_with`]: router::DatagramRouter::route_with
 //! [`DatagramRouter::resume`]: router::DatagramRouter::resume
 //! [`DatagramRouter::offer_to_existing_entries`]: router::DatagramRouter::offer_to_existing_entries
 //! [`ReceivedDatagram`]: sakuya_link::ReceivedDatagram

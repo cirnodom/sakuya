@@ -88,9 +88,20 @@ fn stateless_reset_hit_ends_ordinary_routing() {
     assert_eq!(counts(&entries), [0, 0, 0]);
     assert_eq!(probe.0.load(Ordering::SeqCst), 1);
 
+    let mut miss = short(&cid(2), 30);
+    let tail = miss.len() - token.len();
+    miss[tail..].copy_from_slice(&token);
+    let miss = super::support::datagram(miss, &arrival);
+    domain
+        .router
+        .route_with(super::support::lent(&miss), |_, _| {
+            panic!("received reset detection precedes the miss callback");
+        });
+    assert_eq!(probe.0.load(Ordering::SeqCst), 2);
+
     drop(registration);
     domain.route(datagram, &arrival);
-    assert_eq!(probe.0.load(Ordering::SeqCst), 1);
+    assert_eq!(probe.0.load(Ordering::SeqCst), 2);
     assert_eq!(counts(&entries), [1, 0, 0]);
 }
 

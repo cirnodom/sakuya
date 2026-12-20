@@ -19,8 +19,8 @@ use crate::claim::candidate::DatagramClaimCandidate;
 use crate::claim::deliverer::DatagramDeliverer;
 use crate::claim::erased::ErasedDatagramDeliverer;
 use crate::route::acceptance::{
-    InitialAcceptance, InitialDatagramReceiver, InitialReceiverFactory, PreparedReceiver,
-    ReflowHandoff, ReflowProvider, UnclaimedWork,
+    BorrowedInitial, InitialAcceptance, InitialDatagramReceiver, InitialReceiverFactory,
+    PreparedReceiver, ReflowHandoff, ReflowProvider, UnclaimedWork,
 };
 use crate::route::association::{MatchAssociation, PacketForms, RouteMatcher};
 use crate::route::index::{HashMapRouteEntryRegistration, HashMapRouteIndex, RouteIndex};
@@ -38,11 +38,19 @@ type LocalIndex = HashMapRouteIndex<LocalTarget, Local, std::hash::RandomState>;
 /// A reflow provider that keeps the work in a queue shared through `Rc`, and
 /// counts the copies it admits in a byte quota.
 struct LocalReflow {
+    observations: Rc<Observations>,
     queue: Rc<RefCell<Vec<LocalWork>>>,
     quota: Arc<ByteQuota>,
     /// How often it was told that a datagram whose copy it declined was
     /// not claimed.
     refused: Rc<Cell<usize>>,
+}
+
+#[derive(Default)]
+struct Observations {
+    borrowed: Cell<usize>,
+    requested: Cell<usize>,
+    filter: Cell<bool>,
 }
 
 impl LocalReflow {
@@ -53,6 +61,7 @@ impl LocalReflow {
 
     fn limited(queue: &Rc<RefCell<Vec<LocalWork>>>, quota: Arc<ByteQuota>) -> Self {
         Self {
+            observations: Rc::default(),
             queue: Rc::clone(queue),
             quota,
             refused: Rc::default(),
@@ -64,7 +73,25 @@ impl ReflowProvider<LocalPayload, LocalLink> for LocalReflow {
     type Ticket = ByteCharge;
 
     fn admit_copy(&self, len: usize) -> Option<ByteCharge> {
+        let count = &self.observations.requested;
+        count.set(count.get() + 1);
         self.quota.charge(len)
+    }
+
+    fn borrow_initial(&self, input: BorrowedInitial<'_, LocalPayload, LocalLink, Self>) {
+        let observed = &self.observations;
+        observed.borrowed.set(observed.borrowed.get() + 1);
+        assert_eq!(input.initial().dcid().as_bytes(), cid(21));
+        assert_eq!(input.initial().scid().as_bytes(), cid(9));
+        assert_eq!(
+            *input.datagram().payload(),
+            initial(&cid(21), &cid(9)).as_slice()
+        );
+        if !observed.filter.get()
+            && let Ok(work) = input.try_keep()
+        {
+            self.hand_off(work);
+        }
     }
 
     fn hand_off(&self, work: LocalWork) {
@@ -239,6 +266,7 @@ fn local_routing_domain_accepts_new_initials_without_send() {
 /// A local routing domain whose provider admits copies up to a quota, with
 /// one existing entry under the Initial DCID `cid(20)`.
 struct QuotaDomain {
+    observations: Rc<Observations>,
     router: DatagramRouter<
         LocalPayload,
         LocalLink,
@@ -269,6 +297,7 @@ fn quota_domain(quota: &Arc<ByteQuota>) -> QuotaDomain {
     let accepted = Rc::new(RefCell::new(Vec::new()));
     let index = LocalIndex::new();
     let provider = LocalReflow::limited(&queue, Arc::clone(quota));
+    let observations = Rc::clone(&provider.observations);
     let refused = Rc::clone(&provider.refused);
     let router = DatagramRouter::new(index.clone(), lengths(&[8])).with_initial_acceptance(
         InitialAcceptance::new(
@@ -288,6 +317,7 @@ fn quota_domain(quota: &Arc<ByteQuota>) -> QuotaDomain {
         Arc::clone(&existing) as Arc<LocalTarget>,
     );
     QuotaDomain {
+        observations,
         router,
         queue,
         refused,
@@ -318,6 +348,7 @@ fn the_copy_counts_in_the_providers_quota_until_the_work_is_resumed() {
     // the candidate holds the copy
     assert_eq!(quota.used(), bytes.len());
     drop(candidate);
+    assert_eq!(domain.observations.borrowed.get(), 0);
     // handed off with its ticket
     let work = queue.borrow_mut().pop().unwrap();
     assert_eq!(quota.used(), bytes.len());
@@ -407,4 +438,73 @@ fn another_round_keeps_the_ticket_of_the_copy_it_replaces() {
     drop(work);
     assert_eq!(quota.used(), 0);
     assert!(accepted.borrow().is_empty());
+}
+
+#[test]
+fn empty_quota_allows_inspection_and_only_declines_a_requested_copy() {
+    let quota = ByteQuota::new(0);
+    let domain = quota_domain(&quota);
+    let link = link(&local_end()).into_rc();
+    let bytes = initial(&cid(21), &cid(9));
+    let observed = &domain.observations;
+    observed.filter.set(true);
+    domain
+        .router
+        .route(ReceivedDatagram::new(&bytes[..], arrival(&link)));
+    assert_eq!(observed.borrowed.get(), 1);
+    assert_eq!(observed.requested.get(), 0);
+    assert_eq!(domain.refused.get(), 0);
+    observed.filter.set(false);
+    domain
+        .router
+        .route(ReceivedDatagram::new(&bytes[..], arrival(&link)));
+    assert_eq!(observed.borrowed.get(), 2);
+    assert_eq!(observed.requested.get(), 1);
+    assert_eq!(domain.refused.get(), 1);
+    assert!(domain.queue.borrow().is_empty());
+    assert_eq!(quota.used(), 0);
+}
+
+#[test]
+fn keeping_the_loan_reserves_once_and_rechecks_later_registrations() {
+    let bytes = initial(&cid(21), &cid(9));
+    let quota = ByteQuota::new(bytes.len());
+    let domain = quota_domain(&quota);
+    let link = link(&local_end()).into_rc();
+    domain
+        .router
+        .route(ReceivedDatagram::new(&bytes[..], arrival(&link)));
+    let work = domain.queue.borrow_mut().pop().unwrap();
+    assert_eq!(work.offered_len(), 0);
+    assert_eq!(&work.datagram().payload()[..], &bytes[..]);
+    assert_eq!(quota.used(), bytes.len());
+    drop(work);
+    assert_eq!(quota.used(), 0);
+
+    domain
+        .router
+        .route(ReceivedDatagram::new(&bytes[..], arrival(&link)));
+    let work = domain.queue.borrow_mut().pop().unwrap();
+    let late = LocalDeliverer::new();
+    let _registration = domain.router.index().register(
+        RouteMatcher::new(
+            MatchAssociation::InitialDcid(nonempty(&cid(21))),
+            PacketForms::INITIAL,
+            VERSION,
+        ),
+        Arc::clone(&late) as Arc<LocalTarget>,
+    );
+    assert!(domain.router.resume(work).is_none());
+    assert!(domain.accepted.borrow().is_empty());
+    let (_, candidate) = late.deliveries.borrow_mut().pop().unwrap();
+    assert_eq!(quota.used(), bytes.len());
+    drop(candidate);
+    let again = domain.queue.borrow_mut().pop().unwrap();
+    assert_eq!(again.offered_len(), 1);
+    assert_eq!(domain.observations.borrowed.get(), 2);
+    assert_eq!(domain.observations.requested.get(), 2);
+    assert_eq!(domain.refused.get(), 0);
+    assert_eq!(domain.router.resume(again), Some(()));
+    assert_eq!(domain.accepted.borrow().len(), 1);
+    assert_eq!(quota.used(), 0);
 }

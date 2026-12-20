@@ -3,7 +3,9 @@
 //! A supported Initial that the routing domain may accept, or a supported
 //! 0-RTT packet heading a datagram, which carries the destination connection
 //! ID of the client's first Initial, is routed with the on-unclaimed finish
-//! policy: delivery makes one more copy of the datagram, the reflow copy. If
+//! policy. With no candidates the provider first borrows the datagram through
+//! [`ReflowProvider::borrow_initial`] and chooses whether to keep a copy.
+//! With candidates, delivery requests the reflow copy before dispatch. If
 //! no candidate claims, the last candidate to decide hands it as an
 //! [`UnclaimedWork`] to the [`ReflowProvider`], synchronously and exactly
 //! once, through the routing domain's [`ReflowHandoff`]. The provider only takes the work over: the next
@@ -126,6 +128,60 @@ where
     }
 }
 
+/// The reflow provider declined to retain a copy of this datagram.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, snafu::Snafu)]
+#[snafu(display("the reflow provider refused a datagram copy"))]
+pub struct ReflowCopyRefusedError;
+
+/// A first-round Initial or 0-RTT datagram admitted for a possible new
+/// connection, with no matching route entries. Only routing creates this
+/// loan. Dropping it neither requests a copy nor reports a refusal.
+pub struct BorrowedInitial<'a, Payload, Link: sakuya_link::Link, Provider> {
+    datagram: &'a ReceivedDatagram<&'a [u8], Link>,
+    initial: &'a RecognizedInitial<Link::Local>,
+    provider: &'a Provider,
+    payload: core::marker::PhantomData<fn() -> Payload>,
+}
+
+impl<'a, Payload, Link, Provider> BorrowedInitial<'a, Payload, Link, Provider>
+where
+    Payload: for<'b> From<&'b [u8]>,
+    Link: sakuya_link::Link,
+    Provider: ReflowProvider<Payload, Link>,
+{
+    /// The complete datagram, including its arrival facts.
+    pub fn datagram(&self) -> &ReceivedDatagram<&'a [u8], Link> {
+        self.datagram
+    }
+
+    /// What routing recognized in its first packet.
+    pub fn initial(&self) -> &RecognizedInitial<Link::Local> {
+        self.initial
+    }
+
+    /// Ask this domain for one copy. The work retains the ticket and can
+    /// be resumed later, outside the current call stack.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReflowCopyRefusedError`] when the provider declines the
+    /// copy. Only this case calls [`ReflowProvider::copy_refused`], once.
+    pub fn try_keep(
+        self,
+    ) -> Result<UnclaimedWork<Payload, Link, Provider::Ticket>, ReflowCopyRefusedError> {
+        let Some(ticket) = self.provider.admit_copy(self.datagram.payload().len()) else {
+            self.provider.copy_refused();
+            return Err(ReflowCopyRefusedError);
+        };
+        Ok(UnclaimedWork::from_parts(
+            super::router::owned(self.datagram),
+            OfferedRouteHistory::new(),
+            self.initial.clone(),
+            Some(ticket),
+        ))
+    }
+}
+
 /// The outside capability that takes over unclaimed work.
 ///
 /// [`hand_off`](Self::hand_off) is called synchronously by the last candidate
@@ -156,6 +212,20 @@ pub trait ReflowProvider<Payload, Link: sakuya_link::Link> {
     /// It runs while routing may be within an access of its index: it must
     /// not call back into routing, wait or run other author code.
     fn admit_copy(&self, len: usize) -> Option<Self::Ticket>;
+
+    /// Inspect an admissible first-round datagram without any candidates,
+    /// outside the index and before asking for copy space. The default
+    /// keeps a copy and hands it off. As with [`Self::hand_off`], never
+    /// resume work on this call stack.
+    fn borrow_initial(&self, input: BorrowedInitial<'_, Payload, Link, Self>)
+    where
+        Self: Sized,
+        Payload: for<'b> From<&'b [u8]>,
+    {
+        if let Ok(work) = input.try_keep() {
+            self.hand_off(work);
+        }
+    }
 
     /// Takes over one round of unclaimed work.
     fn hand_off(&self, work: UnclaimedWork<Payload, Link, Self::Ticket>);
@@ -366,6 +436,23 @@ impl<Factory, Provider> InitialAcceptance<Factory, Provider> {
     /// Accepts with `factory`, handing unclaimed work to `provider`.
     pub fn new(factory: Factory, provider: Arc<Provider>) -> Self {
         Self { factory, provider }
+    }
+
+    pub(super) fn borrow_initial<Payload, Link>(
+        &self,
+        datagram: &ReceivedDatagram<&[u8], Link>,
+        initial: &RecognizedInitial<Link::Local>,
+    ) where
+        Payload: for<'b> From<&'b [u8]>,
+        Link: sakuya_link::Link,
+        Provider: ReflowProvider<Payload, Link>,
+    {
+        self.provider.borrow_initial(BorrowedInitial {
+            datagram,
+            initial,
+            provider: self.provider.as_ref(),
+            payload: core::marker::PhantomData,
+        });
     }
 
     pub(crate) fn factory(&self) -> &Factory {

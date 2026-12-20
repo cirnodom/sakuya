@@ -30,13 +30,23 @@ use crate::claim::route_match::DatagramRouteMatchInfo;
 use crate::claim::shared::DatagramFinishPolicy;
 use classify::{Classification, Queries, classify};
 
-/// Why a readable first packet was not delivered or handed off for a
-/// possible new connection. Only a short header with a non-empty
-/// destination is eligible for the stateless reset service.
+/// Why [`DatagramRouter::route_with`] handed the caller a datagram.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Unmatched {
+pub enum Unmatched {
+    /// An unsupported non-zero version. No lookup was attempted.
+    /// [`DatagramRouter::route`] sends it to the [`VersionService`].
     UnsupportedVersion(Version),
-    Short { nonempty_dcid: bool },
+    /// No entry applied to any readable short header interpretation.
+    Short {
+        /// At least one readable interpretation had a non-empty destination
+        /// connection ID. Only then does [`DatagramRouter::route`] call the
+        /// [`StatelessResetService`]. A response still requires the checks
+        /// of RFC 9000 §10.3.
+        nonempty_dcid: bool,
+    },
+    /// A supported long header or Version Negotiation packet found no
+    /// entry and did not enter the new connection path.
+    /// [`DatagramRouter::route`] releases this input.
     Long,
 }
 
@@ -61,7 +71,7 @@ impl<Payload, Link: sakuya_link::Link> VersionService<Payload, Link> for () {
 ///
 /// It is the entry point for sending a stateless reset ([RFC 9000 §10.3]),
 /// unrelated to detecting one this side receives
-/// ([`StatelessResetDetector`]). Routing calls it on the caller's stack, with
+/// ([`StatelessResetDetector`]). [`DatagramRouter::route`] calls it synchronously, with
 /// ownership of the datagram, when the first packet has a short header, at
 /// least one interpretation the recognizer yields reads a non-empty
 /// destination connection ID, and the lookups found no entry at all. Short
@@ -98,13 +108,14 @@ pub(super) mod sealed {
         /// The new receiver’s answer, when a receiver is published.
         type Output;
 
-        /// The finish policy of a first-round supported Initial.
+        /// The finish policy, or None when the provider already handled
+        /// the borrowed first-round input without candidates.
         fn first_round(
             &self,
             initial: &RecognizedInitial<Link::Local>,
             datagram: &ReceivedDatagram<&[u8], Link>,
             frozen: &FrozenEntries<Index::Target, Link::Local>,
-        ) -> DatagramFinishPolicy<Self::Handoff>;
+        ) -> Option<DatagramFinishPolicy<Self::Handoff>>;
 
         /// Runs one reflow round.
         fn resume(
@@ -163,8 +174,8 @@ impl<Payload, Link: sakuya_link::Link, Index: RouteIndex<Link::Local>>
         _initial: &RecognizedInitial<Link::Local>,
         _datagram: &ReceivedDatagram<&[u8], Link>,
         _frozen: &FrozenEntries<Index::Target, Link::Local>,
-    ) -> DatagramFinishPolicy<ReleaseUnclaimed> {
-        DatagramFinishPolicy::LastTakes
+    ) -> Option<DatagramFinishPolicy<ReleaseUnclaimed>> {
+        Some(DatagramFinishPolicy::LastTakes)
     }
 
     fn resume(&self, _index: &Index, work: UnclaimedWork<Payload, Link, ()>) -> Option<!> {
@@ -210,23 +221,27 @@ where
         initial: &RecognizedInitial<Link::Local>,
         datagram: &ReceivedDatagram<&[u8], Link>,
         frozen: &FrozenEntries<Index::Target, Link::Local>,
-    ) -> DatagramFinishPolicy<ReflowHandoff<Provider, Link::Local, Provider::Ticket>> {
+    ) -> Option<DatagramFinishPolicy<Self::Handoff>> {
         let local = frozen
             .iter()
             .any(|(_, association, _)| matches!(association, MatchAssociation::LocalCid(_)));
         if local || !self.factory().admits(initial, datagram) {
-            return DatagramFinishPolicy::LastTakes;
+            return Some(DatagramFinishPolicy::LastTakes);
+        }
+        if frozen.is_empty() {
+            self.borrow_initial::<Payload, Link>(datagram, initial);
+            return None;
         }
         let mut offered = OfferedRouteHistory::new();
         for (entry, _, interpretation) in frozen {
             offered.record(entry, *interpretation);
         }
-        DatagramFinishPolicy::OnUnclaimed(ReflowHandoff::new(
+        Some(DatagramFinishPolicy::OnUnclaimed(ReflowHandoff::new(
             self.provider(),
             offered,
             initial.clone(),
             None,
-        ))
+        )))
     }
 
     fn resume(
@@ -391,7 +406,8 @@ impl<
         }
     }
 
-    /// Hands datagrams of unsupported versions to `versions`.
+    /// Sets the [`VersionService`] for [`route`](Self::route).
+    /// [`route_with`](Self::route_with) bypasses it.
     pub fn with_version_service<Service>(
         self,
         versions: Service,
@@ -436,8 +452,8 @@ impl<
         }
     }
 
-    /// Hands short header datagrams that no route entry applies to to
-    /// `service`.
+    /// Sets the [`StatelessResetService`] for [`route`](Self::route).
+    /// [`route_with`](Self::route_with) bypasses it.
     pub fn with_stateless_reset_service<Service>(
         self,
         service: Service,
@@ -497,6 +513,8 @@ where
     /// | Version Negotiation | the local association of its destination connection ID, or the zero-length one; last takes | released |
     /// | Unsupported non-zero version | nothing | handed to the version service |
     ///
+    /// For direct access to misses, see [`route_with`](Self::route_with).
+    ///
     /// The services and the handoff take copies, made of the datagram as
     /// they are needed. Entries registered after the set was frozen do not
     /// join this round. The call returns once every candidate was
@@ -518,10 +536,29 @@ where
         });
     }
 
-    /// A direct miss still borrows the link's bytes. A possible new
-    /// connection follows the acceptance path instead, even with no
-    /// existing receiver, so that it carries its routing history.
-    pub(super) fn route_with<'a>(
+    /// Routes as [`route`](Self::route) does, giving direct misses to
+    /// `unmatched` instead. Neither the configured [`VersionService`] nor
+    /// the [`StatelessResetService`] runs for this call, even if the
+    /// callback drops the datagram.
+    ///
+    /// The callback runs synchronously at most once, outside the index.
+    /// It takes the [reason](Unmatched) and the original datagram by value,
+    /// including its arrival facts and all coalesced packets. The bytes
+    /// retain their input lifetime `'a`, so the loan can outlive the callback.
+    /// Routing makes no copy for it.
+    ///
+    /// Detection of a received stateless reset still comes first. A hit
+    /// runs the target and ends routing. An unreadable first packet, a
+    /// packet discarded during classification, or a short header without
+    /// a readable interpretation also produces no callback.
+    ///
+    /// For a supported Initial or 0-RTT without candidates, if the
+    /// configured factory admits it, [`ReflowProvider::borrow_initial`]
+    /// gets it even if the provider decides against keeping it. Otherwise
+    /// such a miss is [`Unmatched::Long`]. Once a candidate is found, even
+    /// if every candidate declines, the round follows its usual delivery
+    /// and reflow rules and never calls `unmatched`.
+    pub fn route_with<'a>(
         &self,
         datagram: ReceivedDatagram<&'a [u8], Link>,
         unmatched: impl FnOnce(Unmatched, ReceivedDatagram<&'a [u8], Link>),
@@ -565,7 +602,9 @@ where
             }
             Classification::RouteInitial { queries, initial } => {
                 let frozen = self.freeze(&queries);
-                let finish = self.acceptance.first_round(&initial, &datagram, &frozen);
+                let Some(finish) = self.acceptance.first_round(&initial, &datagram, &frozen) else {
+                    return;
+                };
                 if frozen.is_empty() && matches!(finish, DatagramFinishPolicy::LastTakes) {
                     unmatched(Unmatched::Long, datagram);
                 } else {
@@ -685,7 +724,9 @@ fn dispatch<Payload, Link, Handoff, Target>(
 
 /// A copy of `datagram` that owns its bytes, in an allocation of their
 /// size as `Payload` makes it.
-fn owned<Payload, Link>(datagram: &ReceivedDatagram<&[u8], Link>) -> ReceivedDatagram<Payload, Link>
+pub(super) fn owned<Payload, Link>(
+    datagram: &ReceivedDatagram<&[u8], Link>,
+) -> ReceivedDatagram<Payload, Link>
 where
     Payload: for<'b> From<&'b [u8]>,
     Link: sakuya_link::Link,

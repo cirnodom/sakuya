@@ -99,3 +99,93 @@ fn a_lookup_does_not_combine_two_states_of_a_bucket() {
         "routed {routed} datagrams; a lookup found neither association"
     );
 }
+
+#[test]
+fn route_with_hands_back_the_original_loan_and_bypasses_both_reply_services() {
+    use std::cell::Cell;
+
+    use sakuya_datagram_routing_v1::route::router::{
+        StatelessResetService, Unmatched, VersionService,
+    };
+    use sakuya_link::Link as _;
+    use sakuya_wire::version::Version;
+    use sakuya_wire_v1::{
+        connection_id::ConnectionId,
+        header::{KeyPhase, ShortPacketHeader, codec::write_short_packet_header},
+        packet_number::PacketNumberLength,
+    };
+
+    #[derive(Default)]
+    struct Replies {
+        versions: Cell<usize>,
+        resets: Cell<usize>,
+    }
+
+    impl VersionService<Vec<u8>, TestLink> for &Replies {
+        fn unsupported_version(&self, _: Version, _: Datagram) {
+            self.versions.set(self.versions.get() + 1);
+        }
+    }
+
+    impl StatelessResetService<Vec<u8>, TestLink> for &Replies {
+        fn unclaimed_short_header(&self, _: Datagram) {
+            self.resets.set(self.resets.get() + 1);
+        }
+    }
+
+    let replies = Replies::default();
+    let router = DatagramRouter::<Vec<u8>, TestLink, _, _>::new(
+        DashMapRouteIndex::<Target, Local>::new(),
+        ConnectionIdLengths::new([ConnectionIdLength::new(8).unwrap()]),
+    )
+    .with_version_service(&replies)
+    .with_stateless_reset_service(&replies);
+    let arrival = link(7);
+    let dcid = [0x77; 8];
+    let mut short = Vec::new();
+    write_short_packet_header(
+        &mut short,
+        ShortPacketHeader::new(
+            false,
+            KeyPhase::Zero,
+            PacketNumberLength::One,
+            ConnectionId::new(&dcid).unwrap(),
+        ),
+    );
+    short.extend([0xa5; 32]);
+    let mut coalesced = zero_rtt(dcid, [0x10; 8], 20);
+    coalesced.extend_from_slice(&short);
+    let version = Version::new(0x6b33_43cf);
+    let mut unsupported = coalesced.clone();
+    unsupported[1..5].copy_from_slice(&version.to_be_bytes());
+
+    for (bytes, expected) in [
+        (&coalesced, Unmatched::Long),
+        (
+            &short,
+            Unmatched::Short {
+                nonempty_dcid: true,
+            },
+        ),
+        (&unsupported, Unmatched::UnsupportedVersion(version)),
+    ] {
+        let mut received = None;
+        router.route_with(datagram(bytes, &arrival), |reason, input| {
+            assert_eq!(reason, expected);
+            received = Some(input);
+        });
+        // The loan outlives the callback and includes the entire datagram.
+        let received = received.expect("a direct miss");
+        assert!(std::ptr::eq(*received.payload(), bytes.as_slice()));
+        assert_eq!(received.link().id(), arrival.id());
+        assert_eq!(received.arrival().at(), Duration::ZERO);
+        assert_eq!(received.arrival().ecn(), None);
+    }
+    assert_eq!(replies.versions.get(), 0);
+    assert_eq!(replies.resets.get(), 0);
+
+    router.route(datagram(&unsupported, &arrival));
+    router.route(datagram(&short, &arrival));
+    assert_eq!(replies.versions.get(), 1);
+    assert_eq!(replies.resets.get(), 1);
+}
