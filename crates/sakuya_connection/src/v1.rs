@@ -478,13 +478,15 @@ pub struct ConnectionArgs<
     /// How many inputs, datagrams and held inputs released, the receiving
     /// call of a logical path handles at most in one poll before it yields.
     pub max_datagrams_per_poll: NonZeroUsize,
-    /// How many inputs a logical path holds at most until the keys to
-    /// process them come.
+    /// The number of inputs a logical path may retain while waiting for
+    /// keys. Zero admits no new input. A server keeps inputs admitted
+    /// during prereading even when it accepts with a lower limit.
     pub max_held_inputs: usize,
-    /// How many bytes the inputs a logical path holds take at most until the
-    /// keys to process them come, each counted as the size of its own
-    /// allocation. Either this or `max_held_inputs` is reached first: the
-    /// input that arrives then is dropped.
+    /// The byte limit for retaining inputs while waiting for keys. A
+    /// packet or a datagram waiting for its first packet's 1-RTT keys
+    /// occupies an allocation of exactly its size. Inputs already held
+    /// count toward both limits. An arriving input that would put the
+    /// path over either limit is dropped.
     pub max_held_input_bytes: usize,
     /// How many datagrams the sending call of a link path hands to its link
     /// at once at most.

@@ -30,6 +30,15 @@ async fn forward(from: &UdpSocket, to: &UdpSocket) {
 
 #[test]
 fn waiting_for_the_retried_initial_preserves_the_retry_and_early_data() {
+    retried_initial(false);
+}
+
+#[test]
+fn prereading_retains_early_data_under_the_original_limits() {
+    retried_initial(true);
+}
+
+fn retried_initial(preread: bool) {
     run(async {
         let server = server_on(resuming_server_config(
             ServerStarts::new(true),
@@ -125,15 +134,36 @@ fn waiting_for_the_retried_initial_preserves_the_retry_and_early_data() {
                 retry_scid,
             }
         );
-        let (server_conn, server_task) = accept!(checked);
+        let ready = if preread {
+            let (_, mut read) =
+                within("read the complete ClientHello", checked.read_client_hello())
+                    .await
+                    .unwrap();
+            // The server already held the client's 0-RTT under the limits
+            // used for this first flight. Acceptance cannot discard it.
+            let config = read.config_mut().part_mut::<v1::Part, _>();
+            config.max_held_inputs = 0;
+            config.max_held_input_bytes = 0;
+            read
+        } else {
+            checked
+        };
+        let (server_conn, server_task) = accept!(ready);
+        // No later client packet can account for the first stream. In
+        // particular a retransmission must not hide a missing held input.
+        let layer = within("server early layer", server_conn.early())
+            .await
+            .unwrap()
+            .unwrap();
+        let (_answer, mut request) = within("queued 0-RTT stream", layer.accept_bi())
+            .await
+            .unwrap();
         // Forward the remaining datagrams unchanged until the drivers finish.
         // These forwarding futures are scoped to the exchange.
         let to_server = pin!(forward(&front, &back));
         let to_client = pin!(forward(&back, &front));
         let relay = select(to_server, to_client);
         let exchange = async {
-            let layer = server_conn.early().await.unwrap().unwrap();
-            let (_answer, mut request) = layer.accept_bi().await.unwrap();
             let mut bytes = Vec::new();
             while let Some(segment) = request
                 .read_chunk_unpin(NonZeroUsize::new(1024).unwrap())

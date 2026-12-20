@@ -83,9 +83,11 @@ pub struct DriverConnectionArgs<T: Choices, P: LogicalPathKeys> {
     pub state: StateConnectionConfig<T, P>,
     /// The maximum number of inputs handled in one receiving poll.
     pub max_datagrams_per_poll: NonZeroUsize,
-    /// The maximum number of inputs held until their keys arrive.
+    /// Admission limit for inputs waiting for keys. Inputs already held
+    /// in the first flight count against this limit and are never evicted.
     pub max_held_inputs: usize,
-    /// The maximum number of bytes of inputs held until their keys arrive.
+    /// Byte limit for admitting inputs waiting for keys, including those
+    /// held in the first flight.
     pub max_held_input_bytes: usize,
     /// The maximum number of datagrams in one send to a link.
     pub max_datagrams_per_send: NonZeroUsize,
@@ -116,7 +118,7 @@ impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> Connection
             loss_thresholds,
             max_ack_ranges,
             key_update,
-            crypto_receive,
+            mut crypto_receive,
             connection_id_factory,
             reset_token_registry,
             first_local_connection_id,
@@ -136,7 +138,7 @@ impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> Connection
             },
             open: OpenStart {
                 local_connection_id_issuer,
-                crypto_receiver: first_flight.take_crypto_receiver(&crypto_receive),
+                crypto_receiver: first_flight.take_crypto_receiver(&mut crypto_receive),
                 handshake,
                 handshake_cancellation: HandshakeCancellationStart::new(),
                 first_client_hello: first_flight.take_first_client_hello(),

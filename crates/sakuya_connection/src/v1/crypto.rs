@@ -534,7 +534,22 @@ impl<B: CryptoReceiveBuffer + Default> FirstFlightCrypto<B> {
         result
     }
 
-    pub(super) fn into_receiver(self, capacities: &CryptoReceiveCapacities) -> CryptoReceiver<B> {
+    /// Enlarge the active Initial window when the host supplies a larger
+    /// bound. Keep the same read position and out-of-order data. The
+    /// driver's settings must describe the bound actually in force.
+    pub(super) fn into_receiver(
+        mut self,
+        capacities: &mut CryptoReceiveCapacities,
+    ) -> CryptoReceiver<B> {
+        // Invariant: all configurations open Initial, and prereading
+        // cannot advance the reader to a later encryption level.
+        let (LevelInput::Open { capacity, .. }, LevelCapacity::Open(requested)) =
+            (&mut self.0.initial, &mut capacities.initial)
+        else {
+            unreachable!("the first flight reads only at Initial");
+        };
+        *capacity = (*capacity).max(*requested);
+        *requested = *capacity;
         CryptoReceiver::with_initial(self.0.initial, capacities)
     }
 }

@@ -72,6 +72,8 @@ use super::{
 mod application_packets;
 #[path = "receiving/connection_ids.rs"]
 mod connection_ids;
+#[path = "receiving/held_at_acceptance.rs"]
+mod held_at_acceptance;
 #[path = "receiving/initial_packets.rs"]
 mod initial_packets;
 
@@ -432,7 +434,9 @@ fn a_server_started_after_prereading_keeps_the_read_state() {
         ))),
         Poll::Ready(Ok(()))
     ));
-    let mut driver = start_server(FirstFlight::Read(state), receiver, &routing, &link, 16);
+    // An acceptance setting cannot retroactively take away the space
+    // the first flight already used to hold 0-RTT.
+    let mut driver = start_server(FirstFlight::Read(state), receiver, &routing, &link, 0);
     assert!(has_initial_keys(&mut driver));
     assert_eq!(held(&mut driver), 1);
     assert_eq!(credit(&mut driver, &link), Some(3 * size as u64));

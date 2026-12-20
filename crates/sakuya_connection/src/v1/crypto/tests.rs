@@ -31,12 +31,12 @@ fn read_all(receiver: &mut CryptoReceiver<FragmentedCryptoReceiveBuffer>) -> Vec
 }
 
 #[test]
-fn first_flight_keeps_initial_and_opens_handshake_at_acceptance() {
+fn first_flight_grows_initial_in_place_and_opens_handshake_at_acceptance() {
     use core::task::{Context, Poll, Waker};
 
     let before =
         CryptoReceiveCapacities::server(MessageLimits::default(), false, 20_000, 4096).unwrap();
-    let accepted =
+    let mut accepted =
         CryptoReceiveCapacities::server(MessageLimits::default(), false, 32_000, 8192).unwrap();
     let mut first = super::FirstFlightCrypto::<FragmentedCryptoReceiveBuffer>::new(&before);
     assert!(matches!(first.0.handshake, super::LevelInput::Refused));
@@ -52,15 +52,24 @@ fn first_flight_keeps_initial_and_opens_handshake_at_acceptance() {
     assert_eq!(out, b"abc");
     assert!(first.0.reader.is_none());
 
-    let mut r = first.into_receiver(&accepted);
+    // A peer cannot enlarge the window by sending a faraway byte.
+    assert_eq!(
+        first.receive_frame(v(20_003), b"x"),
+        Err(CryptoFrameError::BufferExceeded {
+            level: CryptoLevel::Initial
+        })
+    );
+    let mut r = first.into_receiver(&mut accepted);
     assert!(r.reader.is_none());
     let level = CryptoLevel::Initial;
     assert_eq!(r.reading(), level);
     assert!(r.already_received(level, v(0), 3));
-    // The old window still ends 20,000 bytes past offset 3.
-    r.receive_frame(level, v(20_002), b"x").unwrap();
+    // The host grew the window to 32,000 bytes past the same offset 3.
+    assert_eq!(accepted.capacity(level), Some(32_000));
+    r.receive_frame(level, v(20_003), b"x").unwrap();
+    r.receive_frame(level, v(32_002), b"x").unwrap();
     assert_eq!(
-        r.receive_frame(level, v(20_003), b"y"),
+        r.receive_frame(level, v(32_003), b"y"),
         Err(CryptoFrameError::BufferExceeded { level })
     );
     r.receive_frame(level, v(3), b"de").unwrap();
@@ -76,6 +85,27 @@ fn first_flight_keeps_initial_and_opens_handshake_at_acceptance() {
         r.receive_frame(CryptoLevel::OneRtt, v(0), b"x"),
         Err(CryptoFrameError::Refused)
     );
+}
+
+#[test]
+fn acceptance_does_not_discard_the_existing_initial_window() {
+    let before =
+        CryptoReceiveCapacities::server(MessageLimits::default(), false, 32_000, 4096).unwrap();
+    let mut accepted =
+        CryptoReceiveCapacities::server(MessageLimits::default(), false, 20_000, 8192).unwrap();
+    let mut first = super::FirstFlightCrypto::<FragmentedCryptoReceiveBuffer>::new(&before);
+    first.receive_frame(v(31_999), b"z").unwrap();
+    let mut receiver = first.into_receiver(&mut accepted);
+    let level = CryptoLevel::Initial;
+    assert_eq!(accepted.capacity(level), Some(32_000));
+    assert_eq!(accepted.capacity(CryptoLevel::Handshake), Some(8192));
+    receiver.receive_frame(level, v(31_998), b"y").unwrap();
+    receiver
+        .receive_frame(level, v(0), &vec![0; 31_998])
+        .unwrap();
+    let bytes = read_all(&mut receiver);
+    assert_eq!(bytes.len(), 32_000);
+    assert_eq!(&bytes[31_998..], b"yz");
 }
 
 #[test]

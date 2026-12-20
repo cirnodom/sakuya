@@ -40,7 +40,7 @@ pub(super) fn state() -> FirstFlightReadState<ServerChoices> {
 
 /// A read state that holds at most `max_held_inputs` 0-RTT packets and
 /// `max_held_input_bytes` bytes of them.
-fn state_holding(
+pub(super) fn state_holding(
     max_held_inputs: usize,
     max_held_input_bytes: usize,
 ) -> FirstFlightReadState<ServerChoices> {

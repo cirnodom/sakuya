@@ -69,13 +69,14 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
     let server_link = link();
     let (server_routing, mut server_receiver) = Routing::new(&[client_dcid, cid(&SERVER_CID)]);
     let receiver_poster = server_receiver.poster();
+    let initial_ranges = MaxAckRanges::new(core::num::NonZeroUsize::new(7).unwrap());
     let mut read = FirstFlightReadState::<ServerChoices>::new(
         &AwsLcBackend,
         &client_dcid,
         &server_capacities(),
-        MaxAckRanges::DEFAULT,
-        16,
-        64 << 10,
+        initial_ranges,
+        13,
+        48 << 10,
     );
     let datagrams = sent
         .into_iter()
@@ -91,7 +92,7 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
         Poll::Ready(Ok(()))
     ));
     let hello_len = read.first_client_hello().unwrap().encoded().encoded().len();
-    let old_args = args::<ServerChoices, ProtocolParts>(
+    let mut old_args = args::<ServerChoices, ProtocolParts>(
         HandshakeStart::new(server_engine(&clock), limits),
         v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
@@ -104,8 +105,24 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
         &server_routing,
         first_local(&SERVER_CID, 0x5e),
     );
+    // The first flight keeps its receive history. It must not replace
+    // the limits supplied for subsequent arrivals and other spaces.
+    old_args.state.max_ack_ranges = MaxAckRanges::DEFAULT;
+    old_args.max_held_inputs = 0;
+    old_args.max_held_input_bytes = 0;
     let (start, args) = old_args.into_driver_inputs();
     assert!(start.open.first_client_hello.is_some());
+    assert_eq!(
+        args.state.crypto_receive.capacity(CryptoLevel::Initial),
+        Some(32 * 1024)
+    );
+    assert_eq!(
+        args.state.crypto_receive.capacity(CryptoLevel::Handshake),
+        Some(64 * 1024 + 4)
+    );
+    assert_eq!(args.state.max_ack_ranges, MaxAckRanges::DEFAULT);
+    assert_eq!(args.max_held_inputs, 0);
+    assert_eq!(args.max_held_input_bytes, 0);
     let sakuya_connection::kind::BeforeInitialPath {
         mut driver,
         initial,
@@ -135,9 +152,16 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
                 assert_eq!(crypto.read_into(&mut received), following.len());
                 assert_eq!(received.as_slice(), &following[..]);
 
-                // Initial keeps its original window at the new read
-                // offset. The Handshake window is the one just supplied.
-                let initial_end = hello_len + following.len() + 16 * 1024 + 4;
+                // Initial now accepts more at the same read offset. The
+                // Handshake window is the one supplied at acceptance.
+                let initial_end = hello_len + following.len() + 32 * 1024;
+                crypto
+                    .receive_frame(
+                        CryptoLevel::Initial,
+                        VarInt::try_from(initial_end - 1).unwrap(),
+                        b"x",
+                    )
+                    .unwrap();
                 assert_eq!(
                     crypto.receive_frame(
                         CryptoLevel::Initial,

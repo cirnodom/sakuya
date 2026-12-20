@@ -278,6 +278,172 @@ fn server_connection_config_constructs_validates_and_updates_fields() {
 }
 
 #[test]
+fn replacing_the_config_after_preread_can_raise_the_initial_budget() {
+    #[derive(Clone)]
+    struct CountedHandshake {
+        starts: ServerStarts,
+        limits: MessageLimits,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl ServerHandshakeConfig for CountedHandshake {
+        type Start = ServerEngine;
+
+        fn start(&self) -> ServerEngine {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let mut targets = SniTargets::new();
+            targets.insert("example.com", "web", vec![h3()]);
+            ServerHandshake::new(
+                AwsLcBackend,
+                PreferenceTable::new(
+                    vec![CipherSuite::TLS_AES_128_GCM_SHA256],
+                    vec![NamedGroup::X25519],
+                    GroupPreference::KeyShareFirst,
+                ),
+                self.starts.tickets.clone(),
+                PassThroughLayers,
+                targets,
+                CertifiedKey::new(vec![Bytes::from(pki::leaf())], pki::key(2)).unwrap(),
+                NoCertificateRequest,
+                SystemClock,
+                (),
+                ServerHandshakeSettings {
+                    limits: self.limits,
+                    ..Default::default()
+                },
+            )
+        }
+
+        fn limits(&self) -> MessageLimits {
+            self.limits
+        }
+
+        fn requests_client_certificate(&self) -> bool {
+            false
+        }
+    }
+
+    type CountedServer = AcceptingServer<
+        ServerComposition,
+        Parts,
+        CountedHandshake,
+        AeadAddressTokens<AwsLcBackend>,
+        LoadStatelessRetryPolicy,
+    >;
+
+    run(async {
+        let starts = ServerStarts::new(false);
+        let config_for = |body_limit: u32, initial| {
+            let mut limits = starts.limits();
+            limits.client_hello = kasen_handshake::message::MessageLimit::new(body_limit).unwrap();
+            ServerConnectionConfig::<ServerChoices, Parts, CountedHandshake>::new(
+                CountedHandshake {
+                    starts: starts.clone(),
+                    limits,
+                    calls: Arc::default(),
+                },
+                ServerCryptoReceiveCapacities {
+                    initial,
+                    handshake: 4096,
+                },
+                thresholds(),
+                list![v1_config!(ServerChoices)],
+            )
+            .unwrap()
+        };
+        let config = ServerConfig::from_parts(
+            config_for(16 * 1024, 16 * 1024 + 4),
+            aead_tokens(),
+            LoadStatelessRetryPolicy::default(),
+        );
+        let (server, reflow) =
+            Endpoint::<Udp, CountedServer, NoClient>::new(endpoint_config(config, ())).unwrap();
+        let server_reflow = tokio::task::spawn_local(reflow);
+        let socket = bind();
+        let address = socket.local_address();
+        let (_binding, driver) = server
+            .add_accepting_binding(socket, BindingDeclarations::default())
+            .unwrap();
+        let server_driver = tokio::task::spawn_local(driver);
+        let mut incoming = server.incoming();
+
+        let labels = Arc::new(RecordedLabels::default());
+        let (client, reflow) =
+            Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_config(&labels)))
+                .unwrap();
+        let client_reflow = tokio::task::spawn_local(reflow);
+        let (handle, driver) = client
+            .add_connect_only_binding(bind(), BindingDeclarations::default())
+            .unwrap();
+        let client_driver = tokio::task::spawn_local(driver);
+        let (connection, task) = connect!(handle, address);
+        let half = next_incoming!(incoming);
+        let (hello, mut half) = within("read the complete ClientHello", half.read_client_hello())
+            .await
+            .unwrap();
+        assert!(!hello.encoded().encoded().is_empty());
+        let original = half.config().crypto_receive();
+        let original_limit = half.config().handshake().limits().client_hello;
+        let original_calls = Arc::clone(&half.config().handshake().calls);
+        assert_eq!(original.initial, 16 * 1024 + 4);
+        assert_eq!(original_calls.load(Ordering::Relaxed), 0);
+
+        // Raising only the handshake requirement is still invalid.
+        let replacement = config_for(32 * 1024, 32 * 1024 + 4);
+        let replacement_calls = Arc::clone(&replacement.handshake().calls);
+        assert!(matches!(
+            half.config_mut()
+                .set_handshake(replacement.handshake().clone()),
+            Err(InvalidEndpointConfigError::CryptoReceiveCapacity {
+                role: EndpointRole::Server,
+                ..
+            })
+        ));
+        assert_eq!(half.config().crypto_receive(), original);
+        assert_eq!(
+            half.config().handshake().limits().client_hello,
+            original_limit
+        );
+        assert!(Arc::ptr_eq(
+            &half.config().handshake().calls,
+            &original_calls
+        ));
+
+        // The complete replacement explicitly budgets the larger Initial
+        // window and starts only its own engine, with the preread ClientHello.
+        *half.config_mut() = replacement;
+        assert_eq!(replacement_calls.load(Ordering::Relaxed), 0);
+        let (accepted, server_task) = accept!(half);
+        assert_eq!(replacement_calls.load(Ordering::Relaxed), 1);
+        within("both handshakes complete", async {
+            connection.handshake_completed().await.unwrap();
+            accepted.handshake_completed().await.unwrap();
+        })
+        .await;
+        connection.close(AppClose(0));
+        within("both connections end", async {
+            connection.closed().await;
+            accepted.closed().await;
+            task.await.unwrap();
+            server_task.await.unwrap();
+        })
+        .await;
+        drop(incoming);
+        server.close();
+        client.close();
+        within("both endpoints stop", async {
+            server_reflow.await.unwrap();
+            server_driver.await.unwrap();
+            client_reflow.await.unwrap();
+            client_driver.await.unwrap();
+        })
+        .await;
+        assert_eq!(original_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(replacement_calls.load(Ordering::Relaxed), 1);
+    });
+}
+
+#[test]
 fn incoming_config_mut_updates_loss_thresholds_and_rejects_too_fine_granularity() {
     run(async {
         let server = server();

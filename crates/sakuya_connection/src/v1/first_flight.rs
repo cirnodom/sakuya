@@ -119,12 +119,12 @@ pub enum FirstFlight<T: Choices, V: VersionProtection<T::Crypto> = V1> {
 }
 
 impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlight<T, V> {
-    /// Keep the Initial input the first flight was read into and open
-    /// the later levels with the connection's settings. Returns `None`
+    /// Keep the Initial input, increasing its window if requested, and
+    /// open later levels with the connection's settings. Returns `None`
     /// after the first take and when the first flight was not read.
     pub(super) fn take_crypto_receiver(
         &mut self,
-        capacities: &CryptoReceiveCapacities,
+        capacities: &mut CryptoReceiveCapacities,
     ) -> Option<CryptoReceiver<CryptoReceiveBufferOf<T>>> {
         match self {
             Self::Datagrams(_) => None,
@@ -252,8 +252,9 @@ where
     V: VersionProtection<T::Crypto>,
 {
     /// Nothing read yet from a first flight of QUIC version `version` sent
-    /// to `client_dcid`. Only the Initial capacity is used here. Later
-    /// levels take their capacities when the connection is made.
+    /// to `client_dcid`. Only the Initial capacity is used here. The host
+    /// can enlarge it at acceptance, when the later levels also take
+    /// their capacities.
     pub fn new_for(
         version: V,
         crypto: &T::Crypto,

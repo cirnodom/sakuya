@@ -94,11 +94,12 @@
 //!    counts it, and the link path's planner decides by the count whether
 //!    it goes again.
 //!
-//! The inputs held, packets and candidates alike, are at most
-//! [`max_held_inputs`](LogicalPathReceivingLimits::max_held_inputs) in
-//! number and [`max_held_input_bytes`](LogicalPathReceivingLimits::max_held_input_bytes)
-//! in bytes for the logical path; past either the input that arrives is
-//! dropped. A packet or datagram held owns its bytes in an allocation of
+//! Holding a new input, packet or candidate, must fit both the path's
+//! [`max_held_inputs`](LogicalPathReceivingLimits::max_held_inputs) and its
+//! [`max_held_input_bytes`](LogicalPathReceivingLimits::max_held_input_bytes).
+//! The first flight can have admitted more under its own limits. These
+//! inputs remain held and count against both limits until released.
+//! A packet or datagram held owns its bytes in an allocation of
 //! exactly their size, which the logical path counts; the record it was cut
 //! or moved from is released when the datagram is done with, and its block
 //! freed once its last record is. A server
@@ -320,12 +321,12 @@ pub struct LogicalPathReceivingLimits {
     /// How many inputs, datagrams and held inputs released, one poll of the
     /// call handles at most before it yields.
     pub max_datagrams_per_poll: NonZeroUsize,
-    /// How many inputs a logical path holds at most until their keys come.
+    /// Input count limit for admitting new inputs waiting for keys.
+    /// Inputs held during prereading stay and count toward both limits.
     pub max_held_inputs: usize,
-    /// How many bytes the inputs a logical path holds take at most until
-    /// their keys come, each counted as the size of its own allocation.
-    /// With [`max_held_inputs`](Self::max_held_inputs) it limits what is
-    /// held: the input that arrives when either would be passed is dropped.
+    /// Byte limit for admitting new inputs, counting each allocation at
+    /// its actual size. An arriving input that would exceed either limit
+    /// is dropped, even if the first flight already exceeds the limit.
     pub max_held_input_bytes: usize,
 }
 
@@ -390,14 +391,18 @@ pub(super) fn initial_path_input<T: Choices, V: VersionProtection<T::Crypto>>(
     limits: LogicalPathReceivingLimits,
     start: &mut FirstFlightStart<T, V>,
 ) -> LogicalPathInput<T::Link, T::Receiver, V> {
-    let mut input = LogicalPathInput::new(receiver, limits);
-    input.start_with(
-        start.take_datagrams(),
-        start.dcid_len(),
-        start.take_held(),
-        start.take_received(),
-    );
-    input
+    let held = start.take_held();
+    // The first flight checked this total against its byte budget as
+    // it admitted each input. Do not admit the same inputs a second time.
+    let held_bytes = held.iter().map(HeldInput::held_bytes).sum();
+    LogicalPathInput {
+        first: start.take_datagrams().into(),
+        first_dcid_len: start.dcid_len(),
+        first_read: start.take_received(),
+        held: held.into(),
+        held_bytes,
+        ..LogicalPathInput::new(receiver, limits)
+    }
 }
 
 /// What cutting the datagram being received came to.
@@ -632,26 +637,6 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>, V> LogicalPathInput<Lk, R, V>
         }
     }
 
-    /// Receive `datagrams`, which the logical path owns, before anything
-    /// the receiver delivers, cutting them with `dcid_len` as the length of
-    /// a short header's Destination Connection ID; hold `held`, as far as
-    /// the limit allows; and give the connection's events `read`, the
-    /// Initial packets read with the first flight, first.
-    pub(super) fn start_with(
-        &mut self,
-        datagrams: Vec<DatagramOf<Lk>>,
-        dcid_len: ConnectionIdLength,
-        held: Vec<HeldInput<Lk, R::Handoff, V>>,
-        read: Vec<FirstFlightPacket<Lk::Instant>>,
-    ) {
-        self.first.extend(datagrams);
-        self.first_dcid_len = dcid_len;
-        self.first_read = read;
-        for input in held {
-            self.hold(input);
-        }
-    }
-
     /// The limits the logical path receives within.
     pub fn limits(&self) -> LogicalPathReceivingLimits {
         self.limits
@@ -678,13 +663,16 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>, V> LogicalPathInput<Lk, R, V>
         }
     }
 
-    /// How many bytes one more input held may take: `None` when as many
-    /// inputs as the limit allows are held already.
+    /// How many bytes another input may take, if both limits have room.
+    /// The first flight may already hold more than the new byte limit.
     fn room(&self) -> Option<usize> {
-        // invariant: what is held never passes the limit of bytes, so the
-        // subtraction does not underflow
-        (self.held.len() < self.limits.max_held_inputs)
-            .then(|| self.limits.max_held_input_bytes - self.held_bytes)
+        if self.held.len() >= self.limits.max_held_inputs {
+            return None;
+        }
+        self.limits
+            .max_held_input_bytes
+            .checked_sub(self.held_bytes)
+            .filter(|remaining| *remaining > 0)
     }
 
     /// The first held input, in the order of arrival, that `levels`
