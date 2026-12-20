@@ -22,13 +22,6 @@ pub struct DroppedInputCounts {
     /// Datagrams whose first packet is 0-RTT dropped because as many
     /// incoming connections born from 0-RTT were waiting as allowed.
     pub zero_rtt_incoming_limit_reached: u64,
-    /// Initial datagrams for an incoming connection born from 0-RTT dropped
-    /// because the queue of those waiting to be checked was full.
-    pub late_initial_queue_full: u64,
-    /// Initial datagrams for an incoming connection born from 0-RTT dropped
-    /// because those waiting to be checked already held as many bytes as
-    /// allowed.
-    pub late_initial_queue_bytes_full: u64,
     /// Datagrams that may start a connection dropped, when no connection
     /// claimed them, because the copies waiting for a claim or for the
     /// endpoint already held as many bytes as allowed.

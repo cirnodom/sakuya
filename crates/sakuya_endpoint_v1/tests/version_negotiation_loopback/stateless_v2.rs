@@ -300,8 +300,33 @@ fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
     });
 }
 
+enum LateWait {
+    Initial,
+    ClientHello,
+}
+
 #[test]
 fn tampered_v2_retry_token_gets_v2_initial_invalid_token_close() {
+    check_v2_invalid_token_close(None);
+}
+
+#[test]
+fn a_late_v2_initial_returns_the_waiting_half_and_an_invalid_token_close() {
+    check_v2_invalid_token_close(Some(LateWait::Initial));
+}
+
+#[test]
+fn a_late_v2_initial_returns_the_prereading_half_and_an_invalid_token_close() {
+    check_v2_invalid_token_close(Some(LateWait::ClientHello));
+}
+
+fn check_v2_invalid_token_close(late: Option<LateWait>) {
+    use super::security_regressions::build_unencrypted_long_packet;
+    use futures_util::FutureExt as _;
+    use sakuya_endpoint_v1::incoming::{
+        InitialArrivedError, InitialInputError, ReadClientHelloError,
+    };
+
     run(async {
         let mut s_cfg = ServerConfig::new(
             ServerStarts::new(false),
@@ -317,7 +342,7 @@ fn tampered_v2_retry_token_gets_v2_initial_invalid_token_close() {
         .unwrap();
         s_cfg.offered_versions = vec![V2_VERSION];
         let server = spawn_server::<UdpV2, ServerOnlyV2>(s_cfg, BindingDeclarations::default());
-        let _incoming = server.endpoint.incoming();
+        let mut incoming = server.endpoint.incoming();
 
         let peer_sock = bind();
         let peer_link = within("peer link", peer_sock.connect(server.address))
@@ -355,6 +380,29 @@ fn tampered_v2_retry_token_gets_v2_initial_invalid_token_close() {
             panic!("expected Retry");
         };
 
+        // With 0-RTT first, the application holds the registration before
+        // the Initial arrives. Otherwise the server answers it directly.
+        let waiting = if let Some(wait) = late {
+            let early = build_unencrypted_long_packet(V2, false, retry_scid, scid, 120);
+            let batch = [sakuya_link::OutgoingDatagram {
+                payload: &early,
+                ecn: sakuya_link::EcnMarking::NotEct,
+            }];
+            within("send v2 0-RTT", sakuya_link::Link::send(&peer_link, &batch))
+                .await
+                .unwrap();
+            let Some(Incoming::Terminable(half)) =
+                within("v2 0-RTT incoming", incoming.next()).await
+            else {
+                panic!("server ended before the incoming connection arrived");
+            };
+            assert!(half.facts().born_from_zero_rtt);
+            assert_eq!(half.facts().version, V2_VERSION);
+            Some((wait, half))
+        } else {
+            None
+        };
+
         // 2) Flip a byte inside the Retry token and resend V2 Initial.
         let mut tampered_token = token.to_vec();
         let last = tampered_token.len() - 1;
@@ -371,6 +419,70 @@ fn tampered_v2_retry_token_gets_v2_initial_invalid_token_close() {
         .await
         .unwrap();
 
+        if let Some((wait, half)) = waiting {
+            let facts = half.facts().clone();
+            let (half, response) = match wait {
+                LateWait::Initial => {
+                    let Err(InitialArrivedError {
+                        half,
+                        source: InitialInputError::InvalidRetryToken { response },
+                    }) = within("late v2 Initial", half.initial_arrived()).await
+                    else {
+                        panic!("waiting for Initial must return the half and its response");
+                    };
+                    (half, response)
+                }
+                LateWait::ClientHello => {
+                    let Err(ReadClientHelloError::InitialInput {
+                        half,
+                        source: InitialInputError::InvalidRetryToken { response },
+                    }) = within("v2 preread", half.read_client_hello()).await
+                    else {
+                        panic!("waiting for ClientHello must return the half and its response");
+                    };
+                    (half, response)
+                }
+            };
+            assert_eq!(half.facts(), &facts);
+
+            // The response can outlive the incoming connection. First
+            // receive the matching Initial with the original Retry token.
+            let correct = build_v2_initial_with_token(&retry_scid, &scid, token);
+            let batch = [sakuya_link::OutgoingDatagram {
+                payload: &correct,
+                ecn: sakuya_link::EcnMarking::NotEct,
+            }];
+            within(
+                "send corrected v2 Initial",
+                sakuya_link::Link::send(&peer_link, &batch),
+            )
+            .await
+            .unwrap();
+            let half = within(
+                "the same half takes the corrected Initial",
+                half.initial_arrived(),
+            )
+            .await
+            .unwrap();
+            assert!(half.facts().born_from_zero_rtt);
+            assert_eq!(half.facts().version, V2_VERSION);
+            assert_eq!(
+                half.facts().token,
+                ReturnedToken::Retry {
+                    original_dcid: orig_dcid,
+                    retry_scid
+                }
+            );
+            drop(half);
+            assert!(
+                sakuya_link::Link::recv(&peer_link).now_or_never().is_none(),
+                "the application has not sent the returned close yet"
+            );
+            within("send the returned v2 close", response.send())
+                .await
+                .unwrap();
+        }
+
         let close_dgram = within(
             "recv v2 INVALID_TOKEN close",
             sakuya_link::Link::recv(&peer_link),
@@ -382,7 +494,7 @@ fn tampered_v2_retry_token_gets_v2_initial_invalid_token_close() {
         assert_eq!(close_version, V2_VERSION);
         assert_eq!(close_code, TransportErrorCode::INVALID_TOKEN);
 
-        drop(_incoming);
+        drop(incoming);
         server.endpoint.close();
         within("server reflow", server.reflow).await.unwrap();
         within("server driver", server.driver).await.unwrap();

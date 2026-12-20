@@ -1,6 +1,5 @@
-//! Verifies that an endpoint's reflow byte quotas (`unclaimed`, `incoming`,
-//! and `late_initial`) return to zero after datagrams are handed off to a
-//! connection, refused, dropped, or drained on shutdown.
+//! Verifies that the unclaimed and incoming byte quotas return to zero
+//! after handoff, drop, or shutdown.
 
 use core::{
     fmt,
@@ -47,7 +46,7 @@ use sakuya_endpoint_v1::{
     },
     choices::EndpointChoices,
     config::{BindingDeclarations, EndpointConfig, ServerConfig, ServerCryptoReceiveCapacities},
-    endpoint::{Endpoint, QuotaUsedBytes},
+    endpoint::Endpoint,
     handshake::ServerHandshakeConfig,
     incoming::{Incoming, TerminableIncoming},
     retry::{CapacityFraction, LoadStatelessRetryPolicy},
@@ -355,23 +354,15 @@ async fn wait_until<T: PartialEq + core::fmt::Debug>(
 }
 
 async fn assert_quotas_zero(endpoint: &Endpoint<Udp, Server, NoClient>, context: &str) {
-    wait_until(
-        context,
-        QuotaUsedBytes {
-            unclaimed: 0,
-            incoming: 0,
-            late_initial: 0,
-        },
-        || endpoint.quota_used_bytes(),
-    )
+    wait_until(context, (0, 0), || {
+        let used = endpoint.quota_used_bytes();
+        (used.unclaimed, used.incoming)
+    })
     .await;
 }
 
-/// Covers all three reflow/incoming byte accounting classes returning to zero:
-/// 1. Handing an incoming connection (with queued receiver datagrams) off via `accept()`;
-/// 2. Dropping an incoming connection (and reflowed unclaimed copies);
-/// 3. Late Initials delivered to a 0-RTT incoming connection, dropped on invalid token,
-///    and cleared when the reflow driver shuts down.
+/// Checks handoff to a connection, release of unclaimed copies, and
+/// delivery of late Initials with and without a running reflow driver.
 pub async fn run_reflow_quota_zero_checks() {
     let (endpoint, address, reflow_task, driver_task) = make_server();
     let mut incoming = endpoint.incoming();
@@ -433,82 +424,96 @@ pub async fn run_reflow_quota_zero_checks() {
     )
     .await;
 
-    // 3a. Late Initial for a 0-RTT incoming connection: an undersized Initial
-    //     (< MIN_DATAGRAM_SIZE) is dropped by the reflow driver while keeping `half`
-    //     alive, and a 1200-byte Initial is handed over.
+    // 3a. The incoming connection can decide on a queued Initial in
+    // one poll. A short Initial leaves it waiting for the next one.
     let dcid_zero_rtt = [0x33; 8];
-    send_on(&link, long_packet(false, &dcid_zero_rtt, &scid, &[], 120)).await;
-    let half = next_half(&mut incoming).await;
-    assert!(half.facts().born_from_zero_rtt);
-    let mut arrived = pin!(half.initial_arrived());
-    // Drive `initial_arrived()` once so it registers its wait and sends nothing yet.
-    assert!(
-        tokio::time::timeout(Duration::from_millis(20), arrived.as_mut())
-            .await
-            .is_err()
-    );
-
-    // Undersized late Initial (< 1200 B) -> dropped by reflow driver -> `late_initial` and
-    // `unclaimed` return to 0 while `arrived` stays pending.
-    send_on(&link, long_packet(true, &dcid_zero_rtt, &scid, &[], 600)).await;
-    assert!(
-        tokio::time::timeout(Duration::from_millis(80), arrived.as_mut())
-            .await
-            .is_err()
-    );
-    wait_until(
-        "dropped late Initial returns late_initial and unclaimed to zero",
-        (0, 0),
-        || {
-            let used = endpoint.quota_used_bytes();
-            (used.unclaimed, used.late_initial)
-        },
+    let early_len = 120;
+    send_on(
+        &link,
+        long_packet(false, &dcid_zero_rtt, &scid, &[], early_len),
     )
     .await;
+    let half = next_half(&mut incoming).await;
+    assert!(half.facts().born_from_zero_rtt);
+    assert_eq!(endpoint.quota_used_bytes().incoming, early_len);
+    let mut arrived = pin!(half.initial_arrived());
+    assert!(
+        poll_fn(|cx| Poll::Ready(arrived.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
 
-    // Valid 1200-byte Initial -> delivered to `half` -> all quotas return to 0 once dropped.
+    send_on(&link, long_packet(true, &dcid_zero_rtt, &scid, &[], 600)).await;
+    wait_until("the short Initial is queued", true, || {
+        endpoint.quota_used_bytes().incoming > early_len
+    })
+    .await;
+    assert!(
+        poll_fn(|cx| Poll::Ready(arrived.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+    let used = endpoint.quota_used_bytes();
+    assert_eq!(used.incoming, early_len);
+    assert_eq!(used.unclaimed, 0);
+
     send_on(
         &link,
         long_packet(true, &dcid_zero_rtt, &scid, &[], INITIAL_LEN),
     )
     .await;
-    let half = within(arrived).await.expect("late Initial completes");
+    wait_until("the Initial reaches the receive area", true, || {
+        endpoint.quota_used_bytes().incoming > early_len
+    })
+    .await;
+    let Poll::Ready(result) = poll_fn(|cx| Poll::Ready(arrived.as_mut().poll(cx))).await else {
+        panic!("the incoming connection must check a queued Initial in place");
+    };
+    let half = result.expect("late Initial completes");
+    let delivered = endpoint.quota_used_bytes();
+    assert_eq!(delivered.incoming, early_len + INITIAL_LEN);
+    assert_eq!(delivered.unclaimed, 0);
     drop(half);
-    assert_quotas_zero(
-        &endpoint,
-        "after late Initial is delivered and half dropped",
+    assert_eq!(endpoint.quota_used_bytes().incoming, 0);
+
+    // 3b. Once the application holds the incoming connection, dropping
+    // the reflow driver does not end its wait for an Initial.
+    let dcid_close = [0x44; 8];
+    send_on(
+        &link,
+        long_packet(false, &dcid_close, &scid, &[], early_len),
     )
     .await;
-
-    // 3b. Pending late Initial cleared when `ReflowDriver` drops / endpoint closes.
-    let dcid_close = [0x44; 8];
-    send_on(&link, long_packet(false, &dcid_close, &scid, &[], 120)).await;
-    let half_close = next_half(&mut incoming).await;
-    let mut arrived_close = Box::pin(half_close.initial_arrived());
+    let half = next_half(&mut incoming).await;
+    let mut arrived = pin!(half.initial_arrived());
     assert!(
-        tokio::time::timeout(Duration::from_millis(20), arrived_close.as_mut())
+        poll_fn(|cx| Poll::Ready(arrived.as_mut().poll(cx)))
             .await
-            .is_err()
+            .is_pending()
+    );
+    reflow_task.abort();
+    assert!(within(reflow_task).await.unwrap_err().is_cancelled());
+    assert!(
+        poll_fn(|cx| Poll::Ready(arrived.as_mut().poll(cx)))
+            .await
+            .is_pending()
     );
     send_on(
         &link,
         long_packet(true, &dcid_close, &scid, &[], INITIAL_LEN),
     )
     .await;
-    wait_until("late Initial arrives in incoming receiver", true, || {
-        endpoint.quota_used_bytes().incoming > 120
-    })
-    .await;
-    // Poll `initial_arrived` once so it moves the Initial into `LateInitials`,
-    // then abort `reflow_task` before it polls `LateInitials::poll_pop`.
-    let polled = poll_fn(|cx| Poll::Ready(arrived_close.as_mut().poll(cx))).await;
-    assert!(polled.is_pending());
-    assert_eq!(endpoint.quota_used_bytes().late_initial, INITIAL_LEN);
+    let half = within(arrived)
+        .await
+        .expect("late Initial after reflow shutdown");
+    assert_eq!(
+        endpoint.quota_used_bytes().incoming,
+        early_len + INITIAL_LEN
+    );
+    drop(half);
+    assert_eq!(endpoint.quota_used_bytes().incoming, 0);
     drop(incoming);
     endpoint.close();
-    reflow_task.abort();
-    let _ = reflow_task.await;
-    drop(arrived_close);
     assert_quotas_zero(&endpoint, "after endpoint close and reflow shutdown").await;
     within(driver_task).await.unwrap();
 }

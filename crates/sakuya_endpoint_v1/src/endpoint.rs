@@ -165,7 +165,6 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
         QuotaUsedBytes {
             unclaimed: accounts.unclaimed().used(),
             incoming: accounts.incoming().used(),
-            late_initial: S::late_initial_held_bytes(&self.server),
         }
     }
 
@@ -446,8 +445,6 @@ pub struct QuotaUsedBytes {
     pub unclaimed: usize,
     /// Bytes reserved in the incoming connection quota.
     pub incoming: usize,
-    /// Bytes held in the late-Initial queue.
-    pub late_initial: usize,
 }
 
 /// The endpoint has been closed: it makes no new connection.

@@ -409,6 +409,14 @@ fn bare_endpoint() -> Endpoint<TestChoices, NoServer, NoClient> {
     endpoint
 }
 
+#[test]
+fn incoming_waits_follow_endpoint_close() {
+    super::closing::check_while_open(
+        bare_endpoint().domain().as_ref(),
+        bare_endpoint().domain().as_ref(),
+    );
+}
+
 /// Admit a link through the handle as a connect does.
 fn link_on_handle(
     handle: &BindingHandle<MemoryBinding, TestChoices, NoClient>,

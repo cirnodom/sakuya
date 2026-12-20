@@ -1,6 +1,8 @@
 //! The routing domain of an endpoint: its router, and what its bindings,
 //! its reflow driver and its incoming and outgoing connections share.
 
+mod closing;
+
 use alloc::{sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::{
@@ -115,6 +117,7 @@ pub struct Domain<E: EndpointChoices> {
 /// The declarations of the bindings currently driven by the endpoint.
 struct DomainState<E: EndpointChoices> {
     close_wakers: Vec<Waker>,
+    incoming_waiters: Vec<Arc<closing::IncomingWaiter>>,
     next_declaration_generation: BindingGeneration,
     declarations: HashMap<BindingRegistration, BindingDeclarations, HashBuilderOf<E>>,
 }
@@ -188,9 +191,15 @@ impl<E: EndpointChoices> Domain<E> {
             return;
         }
         self.births.stop_offering();
-        let wakers = self
-            .shared
-            .with(|state| core::mem::take(&mut state.close_wakers));
+        let (wakers, incoming) = self.shared.with(|state| {
+            (
+                core::mem::take(&mut state.close_wakers),
+                core::mem::take(&mut state.incoming_waiters),
+            )
+        });
+        for waiter in incoming {
+            waiter.notify();
+        }
         for waker in wakers {
             waker.wake();
         }
@@ -435,6 +444,7 @@ impl<E: EndpointChoices> Births<E> {
             fully_deployed_versions,
             shared: SynchronizationOf::<E>::share(DomainState {
                 close_wakers: Vec::new(),
+                incoming_waiters: Vec::new(),
                 next_declaration_generation: BindingGeneration::default(),
                 declarations: HashMap::with_hasher(HashBuilderOf::<E>::default()),
             }),

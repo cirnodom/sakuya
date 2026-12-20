@@ -66,6 +66,130 @@ fn closing_the_endpoint_keeps_only_the_accepted_attempt_in_the_handshake() {
     });
 }
 
+/// Check the wake before polling again, with no intervening executor turn.
+#[track_caller]
+pub(super) fn close_and_check_waker_release<F: Future>(
+    future: F,
+    close: impl FnOnce(),
+) -> F::Output {
+    use core::{
+        sync::atomic::AtomicUsize,
+        task::{Context, Poll, Waker},
+    };
+    use std::task::Wake;
+
+    #[derive(Default)]
+    struct Signal(AtomicUsize);
+
+    impl Wake for Signal {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let signal = Arc::<Signal>::default();
+    let task = Arc::downgrade(&signal);
+    let result = {
+        let waker = Waker::from(Arc::clone(&signal));
+        let mut cx = Context::from_waker(&waker);
+        let mut future = pin!(future);
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        let before = signal.0.load(Ordering::Relaxed);
+        close();
+        assert!(
+            signal.0.load(Ordering::Relaxed) > before,
+            "close did not wake the wait"
+        );
+        let Poll::Ready(result) = future.poll(&mut cx) else {
+            panic!("the wait did not end on close");
+        };
+        result
+    };
+    // The caller's waker and the completed future are gone. Keep the
+    // returned half alive: its receive area must not retain the task.
+    drop(signal);
+    assert!(
+        task.upgrade().is_none(),
+        "the returned half retained the waiting task"
+    );
+    result
+}
+
+#[test]
+fn closing_returns_incoming_connections_waiting_for_their_initial() {
+    use futures_util::FutureExt as _;
+    use sakuya_endpoint_v1::incoming::{InitialInputError, ReadClientHelloError};
+
+    run(async {
+        let server = server();
+        let mut incoming = server.endpoint.incoming();
+        let peer = bind();
+        let link = within("a link to the server", peer.connect(server.address))
+            .await
+            .unwrap();
+        send_on(&link, long_packet(false, &[0x17; 8], &[0x51; 4], 120)).await;
+        let waiting = next_incoming!(incoming);
+        let other = bind();
+        let other_link = within("a second link", other.connect(server.address))
+            .await
+            .unwrap();
+        send_on(&other_link, long_packet(false, &[0x18; 8], &[0x52; 4], 180)).await;
+        let unpolled = next_incoming!(incoming);
+        let first = waiting.facts().clone();
+        let second = unpolled.facts().clone();
+        assert!(first.born_from_zero_rtt && second.born_from_zero_rtt);
+        assert_ne!(first.peer, second.peer);
+        #[cfg(feature = "passthrough_experiment")]
+        assert_eq!(server.endpoint.registration_count(), 2);
+
+        let error =
+            close_and_check_waker_release(waiting.initial_arrived(), || server.endpoint.close())
+                .unwrap_err();
+        assert!(matches!(
+            error.source,
+            InitialInputError::EndpointClosed { .. }
+        ));
+        assert_eq!(error.half.facts(), &first);
+        let after = unpolled
+            .initial_arrived()
+            .now_or_never()
+            .expect("a wait started after close must not suspend")
+            .unwrap_err();
+        assert!(matches!(
+            after.source,
+            InitialInputError::EndpointClosed { .. }
+        ));
+        assert_eq!(after.half.facts(), &second);
+        #[cfg(feature = "test-util")]
+        assert_eq!(server.endpoint.quota_used_bytes().incoming, 120 + 180);
+        // Starting a preread on the returned half would also need an
+        // Initial. A closed endpoint cannot leave that wait pending.
+        let Some(Err(ReadClientHelloError::InitialInput {
+            half,
+            source: InitialInputError::EndpointClosed { .. },
+        })) = after.half.read_client_hello().now_or_never()
+        else {
+            panic!("a preread started after close must return its half immediately");
+        };
+        assert_eq!(half.facts(), &second);
+        drop(half);
+        #[cfg(feature = "test-util")]
+        assert_eq!(server.endpoint.quota_used_bytes().incoming, 120);
+        assert_refusable(error.half).await;
+        #[cfg(feature = "passthrough_experiment")]
+        assert_eq!(server.endpoint.registration_count(), 0);
+        #[cfg(feature = "test-util")]
+        assert_eq!(server.endpoint.quota_used_bytes().incoming, 0);
+        drop(incoming);
+        let (reflow, driver) = server.drivers;
+        within("the server stops", async {
+            reflow.await.unwrap();
+            driver.await.unwrap();
+        })
+        .await;
+    });
+}
+
 /// How long a datagram that is not taken is given to show that it is not.
 const QUIET: Duration = Duration::from_millis(300);
 
@@ -168,7 +292,9 @@ fn more_zero_rtt_of_the_attempt_makes_no_other_incoming_connection() {
 }
 
 #[test]
-fn without_the_reflow_driver_the_wait_for_an_initial_fails() {
+fn stopping_new_admissions_leaves_incoming_connections_waiting_for_their_own_initials() {
+    use core::{future::poll_fn, task::Poll};
+
     run(async {
         let server = server();
         let mut incoming = server.endpoint.incoming();
@@ -177,48 +303,53 @@ fn without_the_reflow_driver_the_wait_for_an_initial_fails() {
             .await
             .unwrap();
         let scid = [0x5c; 4];
-        let mut halves = Vec::new();
-        for dcid in [[0x0a; 8], [0x0b; 8], [0x0c; 8], [0x0d; 8]] {
-            send_on(&link, long_packet(false, &dcid, &scid, 100)).await;
-            let Some(Incoming::Terminable(half)) =
-                within("an incoming connection", incoming.next()).await
-            else {
-                panic!("the server endpoint ends before a connection comes");
-            };
-            halves.push(half);
-        }
-        let reading = halves.pop().unwrap();
-        let late = halves.pop().unwrap();
-        let waits: Vec<_> = halves
-            .into_iter()
-            .map(|half| tokio::task::spawn_local(half.initial_arrived()))
-            .collect();
-        tokio::task::yield_now().await;
-        let (reflow, _driver) = server.drivers;
+        let before = [0x0a; 8];
+        let after = [0x0b; 8];
+        send_on(&link, long_packet(false, &before, &scid, 100)).await;
+        let mut first = pin!(next_incoming!(incoming).initial_arrived());
+        send_on(&link, long_packet(false, &after, &scid, 100)).await;
+        let second = next_incoming!(incoming);
+        assert!(
+            poll_fn(|cx| Poll::Ready(first.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        let (reflow, driver) = server.drivers;
         reflow.abort();
-        assert!(reflow.await.unwrap_err().is_cancelled());
-
-        // Each wait ends at once, without an Initial, and gives the incoming
-        // connection back.
-        for wait in waits {
-            let wait = within("the wait ends", wait).await.unwrap();
-            let error = wait.unwrap_err();
-            assert!(error.half.facts().born_from_zero_rtt);
-        }
-        // So does a wait that starts once the driver is gone.
-        let error = within("the wait ends", late.initial_arrived())
+        assert!(
+            within("admissions stop", reflow)
+                .await
+                .unwrap_err()
+                .is_cancelled()
+        );
+        assert!(within("no new admissions", incoming.next()).await.is_none());
+        let mut second = pin!(second.initial_arrived());
+        assert!(
+            poll_fn(|cx| Poll::Ready(second.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        // Complete the later wait first, then the earlier one.
+        send_on(&link, long_packet(true, &after, &scid, 1200)).await;
+        let checked = within("Initial after shutdown", second).await.unwrap();
+        assert!(checked.facts().born_from_zero_rtt);
+        assert!(
+            poll_fn(|cx| Poll::Ready(first.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        drop(checked.accept().unwrap());
+        send_on(&link, long_packet(true, &before, &scid, 1200)).await;
+        let checked = within("Initial for a previous waiter", first)
             .await
-            .unwrap_err();
-        assert!(error.half.facts().born_from_zero_rtt);
-        // Reading the ClientHello waits for the Initial first, and fails
-        // the same way.
-        let error = within("the reading ends", reading.read_client_hello())
-            .await
-            .unwrap_err();
-        let ReadClientHelloError::InitialCannotArrive { half, .. } = error else {
-            panic!("not for want of an Initial: {error:?}");
-        };
-        assert!(half.facts().born_from_zero_rtt);
+            .unwrap();
+        assert!(checked.facts().born_from_zero_rtt);
+        server.endpoint.close();
+        assert!(matches!(
+            checked.accept(),
+            Err(AcceptIncomingError::EndpointClosed { .. })
+        ));
+        within("binding ends", driver).await.unwrap();
     });
 }
 

@@ -287,6 +287,19 @@ fn sending_a_retry_instead_of_admitting_an_initial_leaves_its_new_token_unused()
         .issue(&peer(), VERSION, now())
         .unwrap();
     let datagram = initial(client_dcid(), &token, 1200);
+    let checked = check.datagrams.first_datagram_unrecorded(
+        &check.tokens,
+        &datagram,
+        Some(&peer()),
+        LOADED,
+        now(),
+        |valid| check.used_new_tokens.was_accepted(valid, now()),
+    );
+    assert!(matches!(
+        checked.outcome,
+        FirstDatagramOutcome::SendRetry(_)
+    ));
+    assert!(checked.new_token.is_none());
     assert!(matches!(
         check.first_datagram(&datagram, Some(&peer()), LOADED, now()),
         FirstDatagramOutcome::SendRetry(_)
@@ -313,8 +326,15 @@ fn a_late_initial_can_use_a_new_token_while_another_attempt_is_still_deciding() 
         .issue(&peer(), VERSION, now())
         .unwrap();
     let first = initial(client_dcid(), &token, 1200);
-    let (decision, pending) = check.first_datagram_unrecorded(&first, Some(&peer()), IDLE, now());
-    assert!(matches!(decision, FirstDatagramOutcome::Admit(_)));
+    let pending = check.datagrams.first_datagram_unrecorded(
+        &check.tokens,
+        &first,
+        Some(&peer()),
+        IDLE,
+        now(),
+        |valid| check.used_new_tokens.was_accepted(valid, now()),
+    );
+    assert!(matches!(pending.outcome, FirstDatagramOutcome::Admit(_)));
     assert!(check.used_new_tokens.is_empty());
 
     let other = initial(cid(&[0x43; 8]), &token, 1200);
@@ -323,10 +343,43 @@ fn a_late_initial_can_use_a_new_token_while_another_attempt_is_still_deciding() 
         LateInitialOutcome::Admit(ReturnedToken::NewToken(NewTokenAddress::Validated))
     );
     assert_eq!(
-        check.record_new_token(pending.unwrap(), now()),
+        pending
+            .new_token
+            .unwrap()
+            .record(&mut check.used_new_tokens, now()),
         ReturnedToken::InvalidNewToken
     );
     assert_eq!(check.used_new_tokens.len(), 1);
+}
+
+#[test]
+fn a_late_initial_does_not_reserve_or_extend_a_new_token() {
+    let mut check = check();
+    let token = AddressTokens::<SocketAddr>::new_token_issuer(check.tokens())
+        .issue(&peer(), VERSION, now())
+        .unwrap();
+    let datagram = initial(client_dcid(), &token, 1200);
+    let mut expires_at = None;
+    let checked = check
+        .datagrams
+        .token_check(&check.tokens)
+        .late_initial_unrecorded(&datagram, Some(&peer()), now(), |valid| {
+            expires_at = Some(valid.expires_at);
+            check.used_new_tokens.was_accepted(valid, now())
+        });
+    assert_eq!(
+        checked.outcome,
+        LateInitialOutcome::Admit(ReturnedToken::NewToken(NewTokenAddress::Validated))
+    );
+    assert!(check.used_new_tokens.is_empty());
+    assert_eq!(
+        checked
+            .new_token
+            .unwrap()
+            .record(&mut check.used_new_tokens, expires_at.unwrap()),
+        ReturnedToken::InvalidNewToken
+    );
+    assert!(check.used_new_tokens.is_empty());
 }
 
 #[test]

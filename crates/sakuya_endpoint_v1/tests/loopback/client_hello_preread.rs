@@ -519,6 +519,75 @@ fn fragmented_client_hello_preread_claims_continuations_once_and_accepts() {
 }
 
 #[test]
+fn closing_returns_an_incoming_connection_with_a_partial_client_hello() {
+    use super::incoming_attempts::close_and_check_waker_release;
+    use sakuya_endpoint_v1::incoming::{InitialInputError, ReadClientHelloError};
+
+    run(async {
+        let server = server();
+        let mut incoming = server.endpoint.incoming();
+        let relay = spawn_hold_continuations_relay(server.address).await;
+        let labels = Arc::new(RecordedLabels::default());
+        let (client, client_reflow) = Endpoint::<Udp, NoServer, LargeClient>::new(endpoint_config(
+            (),
+            large_client_config(&labels),
+        ))
+        .unwrap();
+        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let (handle, driver) = client
+            .add_connect_only_binding(bind(), BindingDeclarations::default())
+            .unwrap();
+        let client_driver = tokio::task::spawn_local(driver);
+        let (connection, task) = connect!(handle, relay.relay_addr);
+        let half = next_incoming!(incoming);
+        let facts = half.facts().clone();
+        assert!(!facts.born_from_zero_rtt);
+        // Only the first datagram can reach the server. Keep the rest
+        // at the relay until both the pending read and the refusal finish.
+        within("the relay holds the continuation", async {
+            while relay.client_datagrams.load(Ordering::Relaxed) < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        #[cfg(feature = "passthrough_experiment")]
+        assert_eq!(server.endpoint.registration_count(), 1);
+        #[cfg(feature = "test-util")]
+        assert!(server.endpoint.quota_used_bytes().incoming >= MIN_DATAGRAM_SIZE);
+        let Err(ReadClientHelloError::InitialInput {
+            half,
+            source: InitialInputError::EndpointClosed { .. },
+        }) = close_and_check_waker_release(half.read_client_hello(), || server.endpoint.close())
+        else {
+            panic!("close must return the incoming connection while reading ClientHello");
+        };
+        assert_eq!(half.facts(), &facts);
+        assert_refusable(half).await;
+        #[cfg(feature = "passthrough_experiment")]
+        assert_eq!(server.endpoint.registration_count(), 0);
+        #[cfg(feature = "test-util")]
+        assert_eq!(server.endpoint.quota_used_bytes().incoming, 0);
+        assert!(matches!(
+            within("the client sees the refusal", connection.closed()).await,
+            CloseReason::Peer(ImmediateClose::Transport(close))
+                if close.code == TransportErrorCode::CONNECTION_REFUSED
+        ));
+        within("the client connection ends", task).await.unwrap();
+        relay.abort();
+        client.close();
+        drop(incoming);
+        let (server_reflow, server_driver) = server.drivers;
+        within("both endpoints stop", async {
+            server_reflow.await.unwrap();
+            server_driver.await.unwrap();
+            client_reflow.await.unwrap();
+            client_driver.await.unwrap();
+        })
+        .await;
+    });
+}
+
+#[test]
 fn pre_birth_queued_fragmented_client_hello_triggers_stateless_check_once() {
     run(async {
         let retry_calls = Arc::new(AtomicUsize::new(0));

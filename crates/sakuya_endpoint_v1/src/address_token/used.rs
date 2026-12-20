@@ -13,8 +13,8 @@ use super::{NewTokenId, ValidNewToken};
 /// The record holds at most its capacity. A token is kept until it expires,
 /// after which it would not validate again anyway; when the record is full,
 /// the token that expires first is forgotten to make room, so such a token
-/// could be accepted a second time. Only the endpoint's reflow driver uses
-/// the record, so it takes no lock.
+/// could be accepted a second time. First and late Initials consult the
+/// same record. The caller synchronizes access to it at admission.
 ///
 /// [RFC 9000 §8.1.4]: https://www.rfc-editor.org/rfc/rfc9000.html#section-8.1.4
 #[derive(Debug)]

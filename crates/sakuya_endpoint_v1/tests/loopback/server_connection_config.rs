@@ -56,13 +56,60 @@ impl StatelessRetryPolicy<PeerOf<Udp>> for TrackedRetryPolicy {
     }
 }
 
-type TrackedServer = AcceptingServer<
-    ServerComposition,
-    Parts,
-    ServerStarts,
-    AeadAddressTokens<AwsLcBackend>,
-    TrackedRetryPolicy,
->;
+/// Count validation calls on the original token component itself. A
+/// clone still validates real tokens but has its own call counter.
+struct TrackedTokens {
+    inner: AeadAddressTokens<AwsLcBackend>,
+    clones: Arc<AtomicUsize>,
+    validations: Arc<AtomicUsize>,
+}
+
+impl Clone for TrackedTokens {
+    fn clone(&self) -> Self {
+        self.clones.fetch_add(1, Ordering::Relaxed);
+        Self {
+            inner: self.inner.clone(),
+            clones: Arc::clone(&self.clones),
+            validations: Arc::default(),
+        }
+    }
+}
+
+impl AddressTokens<PeerOf<Udp>> for TrackedTokens {
+    type NewTokenIssuer = AeadNewTokenIssuer<AwsLcBackend>;
+
+    fn new_token_issuer(&self) -> Self::NewTokenIssuer {
+        AddressTokens::<PeerOf<Udp>>::new_token_issuer(&self.inner)
+    }
+
+    fn binds(&self, peer: &PeerOf<Udp>) -> bool {
+        self.inner.binds(peer)
+    }
+
+    fn issue_retry(
+        &self,
+        peer: &PeerOf<Udp>,
+        original_dcid: &ConnectionId,
+        version: sakuya_wire::version::Version,
+        now: UtcDateTime,
+    ) -> Result<Bytes, nitori_crypto::RandomError> {
+        self.inner.issue_retry(peer, original_dcid, version, now)
+    }
+
+    fn validate(
+        &self,
+        token: &[u8],
+        peer: &PeerOf<Udp>,
+        version: sakuya_wire::version::Version,
+        now: UtcDateTime,
+    ) -> TokenOutcome {
+        self.validations.fetch_add(1, Ordering::Relaxed);
+        self.inner.validate(token, peer, version, now)
+    }
+}
+
+type TrackedServer =
+    AcceptingServer<ServerComposition, Parts, ServerStarts, TrackedTokens, TrackedRetryPolicy>;
 
 #[test]
 fn server_connection_config_constructs_validates_and_updates_fields() {
@@ -475,8 +522,19 @@ fn incoming_config_mut_updates_parts() {
 
 #[test]
 fn incoming_connection_does_not_clone_endpoint_retry_policy() {
+    use nitori_hetero::sum::inject;
+    use sakuya_endpoint_v1::address_token::{NewTokenAddress, NewTokenIssuer as _};
+
     run(async {
         let clones = Arc::new(AtomicUsize::new(0));
+        let token_clones = Arc::new(AtomicUsize::new(0));
+        let validations = Arc::new(AtomicUsize::new(0));
+        let tokens = TrackedTokens {
+            inner: aead_tokens(),
+            clones: Arc::clone(&token_clones),
+            validations: Arc::clone(&validations),
+        };
+        let issuer = tokens.new_token_issuer();
         let config = ServerConfig::new(
             ServerStarts::new(false),
             ServerCryptoReceiveCapacities {
@@ -485,7 +543,7 @@ fn incoming_connection_does_not_clone_endpoint_retry_policy() {
             },
             thresholds(),
             list![v1_config!(ServerChoices)],
-            aead_tokens(),
+            tokens,
             TrackedRetryPolicy {
                 inner: LoadStatelessRetryPolicy::new(
                     CapacityFraction::new(1, NonZeroU32::new(2).unwrap()).unwrap(),
@@ -506,19 +564,38 @@ fn incoming_connection_does_not_clone_endpoint_retry_policy() {
         let driver = tokio::task::spawn_local(driver);
         let mut incoming = endpoint.incoming();
 
-        // Only ServerReflow::new clones retry_policy once at endpoint startup.
-        assert_eq!(clones.load(Ordering::Relaxed), 1);
+        // Setup transfers the policy and tokens without cloning either.
+        assert_eq!(clones.load(Ordering::Relaxed), 0);
+        assert_eq!(token_clones.load(Ordering::Relaxed), 0);
 
         let peer = bind();
+        let address_to_validate: PeerOf<Udp> = inject(peer.local_address());
+        let token = issuer
+            .issue(
+                &address_to_validate,
+                sakuya_wire_v1::header::VERSION,
+                UtcDateTime::now(),
+            )
+            .unwrap();
         let link = within("a link to the server", peer.connect(address))
             .await
             .unwrap();
-        send_on(&link, long_packet(true, &[0x0a; 8], &[0x5c; 4], 1200)).await;
+        send_on(
+            &link,
+            initial_with_token(&[0x0a; 8], &[0x5c; 4], &token, 1200),
+        )
+        .await;
         let Some(Incoming::Terminable(half1)) =
             within("first incoming connection", incoming.next()).await
         else {
             panic!("the server endpoint ends before first connection comes");
         };
+        assert_eq!(
+            half1.facts().token,
+            ReturnedToken::NewToken(NewTokenAddress::Validated)
+        );
+        assert_eq!(validations.load(Ordering::Relaxed), 1);
+
         send_on(&link, long_packet(true, &[0x0b; 8], &[0x5d; 4], 1200)).await;
         let Some(Incoming::Terminable(half2)) =
             within("second incoming connection", incoming.next()).await
@@ -526,14 +603,29 @@ fn incoming_connection_does_not_clone_endpoint_retry_policy() {
             panic!("the server endpoint ends before second connection comes");
         };
 
+        // The same token arrives late on a different attempt. The same
+        // component checks it and the earlier acceptance still counts.
+        let dcid = [0x0c; 8];
+        let scid = [0x5e; 4];
+        send_on(&link, long_packet(false, &dcid, &scid, 120)).await;
+        let early = next_incoming!(incoming);
+        assert!(early.facts().born_from_zero_rtt);
+        assert_eq!(validations.load(Ordering::Relaxed), 1);
+        send_on(&link, initial_with_token(&dcid, &scid, &token, 1200)).await;
+        let late = within("the Initial after 0-RTT", early.initial_arrived())
+            .await
+            .unwrap();
+        assert_eq!(late.facts().token, ReturnedToken::InvalidNewToken);
+        assert_eq!(validations.load(Ordering::Relaxed), 2);
+        assert_eq!(token_clones.load(Ordering::Relaxed), 0);
         assert_eq!(
             clones.load(Ordering::Relaxed),
-            1,
+            0,
             "TerminableIncoming must not clone endpoint-level RetryPolicy"
         );
         // Compile-time contract: TerminableIncoming::config returns &ServerConnectionConfig.
         let _: &ServerConnectionConfig<ServerChoices, Parts, ServerStarts> = half1.config();
-        drop((half1, half2, incoming));
+        drop((half1, half2, late, incoming));
 
         endpoint.close();
         within("the server's reflow driver ends", reflow)

@@ -66,7 +66,7 @@ use sakuya_wire_v1::header::{
 };
 
 use crate::{
-    address_token::{AddressTokens as _, DatedNewTokenIssuer, NewTokenAddress},
+    address_token::{AddressTokens as _, DatedNewTokenIssuer, NewTokenAddress, UsedNewTokens},
     choices::{
         ConnectionDatagramReceiver, DatagramOf, EndpointChoices, LinkOf, PeerOf, SharedStateOf,
         SynchronizationOf, ZeroLengthOccupancyOf, claim_copied,
@@ -78,7 +78,6 @@ use crate::{
     endpoint::EndpointClosedError,
     handshake::ServerHandshakeConfig as _,
     invalid_token::encode_initial_close_for,
-    late_initial::{Answer, GoneWatch, LateInitials},
     part::{ConnectionPartsOf, CoreFacts, EndpointRootConfig},
     passthrough::{PassthroughHandoff, PassthroughReceiver},
     reflow,
@@ -90,7 +89,7 @@ use crate::{
 
 mod initial_arrival;
 
-pub use initial_arrival::{InitialArrivedError, ReflowDriverGoneError};
+pub use initial_arrival::{InitialArrivedError, InitialInputError};
 
 /// What [`Endpoint::incoming`](crate::endpoint::Endpoint::incoming) gives: a
 /// new connection before it is accepted, of a version the server can
@@ -146,11 +145,11 @@ pub struct TerminableIncoming<E: EndpointChoices, S: AcceptingServerRole<E>> {
     /// Whether a datagram whose first packet is an Initial is in the first
     /// flight.
     has_initial: bool,
-    late: Arc<LateInitials<E>>,
+    used_new_tokens: SharedStateOf<E, UsedNewTokens>,
     /// The endpoint's token component, which issues the token of a Retry
     /// sent for this connection; the endpoint validates the token the
     /// client returns with the same component.
-    tokens: S::Tokens,
+    tokens: Arc<S::Tokens>,
     /// Effective `fully_deployed_versions` of the binding on which this
     /// incoming connection arrived.
     fully_deployed_versions: Vec<Version>,
@@ -228,12 +227,10 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingFlight<E, S> {
 }
 
 impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
-    /// The incoming connection of what routing published, with a clone of
-    /// the server's connection configuration from `config`.
+    /// The receiver routing published and the flight that started it.
     pub(crate) fn born(
         domain: &Arc<Domain<E>>,
-        config: &S::Config,
-        late: &Arc<LateInitials<E>>,
+        shared: &IncomingShared<E, S>,
         born: Born<E>,
         admitted: AdmittedDatagram,
         charge: ByteCharge,
@@ -250,7 +247,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         Self {
             transport_validated: domain.transport_validated(&registration),
             domain: Arc::clone(domain),
-            config: config.connection.clone(),
+            config: shared.connection.clone(),
             receiver: born.receiver,
             client_dcid: *born.initial.dcid(),
             client_scid: *born.initial.scid(),
@@ -263,8 +260,8 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             has_initial: !admitted.born_from_zero_rtt,
             facts,
             zero_length: None,
-            late: Arc::clone(late),
-            tokens: config.tokens.clone(),
+            used_new_tokens: shared.used_new_tokens.clone(),
+            tokens: Arc::clone(&shared.tokens),
             fully_deployed_versions,
         }
     }
@@ -428,7 +425,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             flight,
             connection_ids: _,
             has_initial: _,
-            late: _,
+            used_new_tokens: _,
             tokens,
             fully_deployed_versions,
         } = self;
@@ -486,75 +483,71 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
     /// the client's address and carry the client's source connection ID of
     /// the first 0-RTT packet. Datagrams of 0-RTT that do so join the first
     /// flight before it, up to a limit; any other datagram belongs to
-    /// another attempt and is not taken. The endpoint checks its token as
-    /// it checks the first datagram of every other incoming connection; one
-    /// that fails is dropped, and the wait goes on. Only the packet type is
-    /// read: whether the Initial is valid is the connection's to find. How
-    /// long to wait is the application's: dropping the future drops the
-    /// incoming connection.
+    /// another attempt and is not taken. The incoming connection checks
+    /// its token and records a NEW_TOKEN token only when the datagram fits.
+    /// Whether the protected packet is valid is the connection's to find.
+    /// How long to wait is the application's: dropping the future drops the
+    /// incoming connection. Stopping new admissions does not cancel it.
     ///
     /// # Errors
     ///
-    /// [`InitialArrivedError`] once the endpoint's reflow driver is gone:
-    /// nothing checks an Initial any more, so none can complete the wait.
-    /// The incoming connection comes back without its Initial, for the
-    /// application to refuse or drop.
+    /// [Returns the incoming connection](InitialArrivedError) on endpoint
+    /// closure or on an invalid Retry token. In the latter case the error
+    /// also carries the INVALID_TOKEN response to send.
     #[expect(
         clippy::result_large_err,
         reason = "the error gives the incoming connection back by value"
     )]
-    pub async fn initial_arrived(mut self) -> Result<Self, InitialArrivedError<Self>> {
-        // made once there is something to wait for
-        let mut watch = None;
+    pub async fn initial_arrived(mut self) -> Result<Self, InitialArrivedError<Self, LinkOf<E>>> {
         while !self.has_initial {
-            let watch = watch.get_or_insert_with(GoneWatch::default);
             let link = self.link.id().clone();
             let scid = self.client_scid;
             let expected_version = self.facts.version;
-            let datagram = poll_fn(|cx| {
-                if self.late.poll_gone(watch, cx).is_ready() {
-                    return Poll::Ready(None);
-                }
-                loop {
-                    let mut area = self.receiver.lock();
-                    let Some(delivery) = area.front() else {
-                        match area.poll_ready(cx) {
-                            Poll::Ready(()) => continue,
-                            Poll::Pending => return Poll::Pending,
+            let delivery = self
+                .domain
+                .while_open(poll_fn(|cx| {
+                    loop {
+                        let mut area = self.receiver.lock();
+                        let Some(delivery) = area.front() else {
+                            match area.poll_ready(cx) {
+                                Poll::Ready(()) => continue,
+                                Poll::Pending => return Poll::Pending,
+                            }
+                        };
+                        // the same attempt: the link, the client's source
+                        // connection ID, and the version of the first 0-RTT
+                        // packet, on an Initial or more 0-RTT; any other datagram
+                        // is another attempt's, and is not wanted
+                        let packet = (delivery.arrival().link().id() == &link)
+                            .then(|| first_packet::<E>(delivery.bytes()))
+                            .flatten()
+                            .filter(|(source, version, _)| {
+                                *source == scid && *version == expected_version
+                            });
+                        let datagram =
+                            packet.map(|(_, _, initial)| (claim_copied::<E>(delivery), initial));
+                        let candidate = area.discard_front();
+                        // the candidate goes outside the receive area: dropping
+                        // one not claimed may hand the datagram off
+                        drop(area);
+                        drop(candidate);
+                        if let Some(datagram) = datagram {
+                            return Poll::Ready(datagram);
                         }
-                    };
-                    // the same attempt: the link, the client's source
-                    // connection ID, and the version of the first 0-RTT
-                    // packet, on an Initial or more 0-RTT; any other datagram
-                    // is another attempt's, and is not wanted
-                    let ours = delivery.arrival().link().id() == &link
-                        && first_packet::<E>(delivery.bytes()).is_some_and(
-                            |(packet_scid, packet_version, _)| {
-                                packet_scid == scid && packet_version == expected_version
-                            },
-                        );
-                    let datagram = ours.then(|| claim_copied::<E>(delivery));
-                    let candidate = area.discard_front();
-                    // the candidate goes outside the receive area: dropping
-                    // one not claimed may hand the datagram off
-                    drop(area);
-                    drop(candidate);
-                    if let Some(datagram) = datagram {
-                        return Poll::Ready(Some(datagram));
                     }
+                }))
+                .await;
+            let (datagram, initial) = match delivery {
+                Ok(ready) => ready,
+                Err(source) => {
+                    return Err(InitialArrivedError {
+                        half: self,
+                        source: InitialInputError::EndpointClosed { source },
+                    });
                 }
-            })
-            .await;
-            let Some(datagram) = datagram else {
-                return Err(InitialArrivedError {
-                    half: self,
-                    source: ReflowDriverGoneError,
-                });
             };
             let quota = self.domain.births.accounts().incoming();
-            if first_packet::<E>(datagram.payload().as_ref())
-                .is_some_and(|(_, _, initial)| !initial)
-            {
+            if !initial {
                 // More of the client's 0-RTT, before its Initial.
                 if self.flight.can_take_before_initial() {
                     if let Some(charge) = quota.charge(datagram.payload().len()) {
@@ -568,26 +561,11 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             if datagram.payload().as_ref().len() < MIN_DATAGRAM_SIZE {
                 continue;
             }
-            match self.late.check(datagram).await {
-                Answer::Admitted(token, datagram) => {
-                    // The Initial counts in the quota of the incoming
-                    // connections from here on; if it has no room, it is
-                    // dropped and the client sends it again.
-                    if let Some(charge) = quota.charge(datagram.payload().len()) {
-                        self.facts.token = token;
-                        self.flight.take(datagram, charge);
-                        self.has_initial = true;
-                    } else {
-                        quota.count_refused();
-                    }
-                }
-                Answer::Dropped => {}
-                Answer::Gone => {
-                    return Err(InitialArrivedError {
-                        half: self,
-                        source: ReflowDriverGoneError,
-                    });
-                }
+            if let Some(response) = self.check_initial(datagram) {
+                return Err(InitialArrivedError {
+                    half: self,
+                    source: InitialInputError::InvalidRetryToken { response },
+                });
             }
         }
         Ok(self)
@@ -613,12 +591,9 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
     ///
     /// # Errors
     ///
-    /// [`ReadClientHelloError`] when no Initial can arrive for an incoming
-    /// connection born from 0-RTT, as for `initial_arrived`, or when a
-    /// packet of the first flight causes a connection error, the client
-    /// closed the attempt, or the ClientHello does not read, as
-    /// [`ReadFirstFlightError`] says. Nothing was sent; the incoming connection comes back with what
-    /// was read, for the application to refuse or drop.
+    /// [ReadClientHelloError] gives the incoming connection back if the
+    /// endpoint closes, a late Initial needs an INVALID_TOKEN response, or
+    /// reading the first flight fails. No response is sent by this operation.
     #[expect(
         clippy::result_large_err,
         reason = "the error gives the incoming connection back by value"
@@ -627,7 +602,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         mut self,
     ) -> Result<
         (FirstClientHello, Self),
-        ReadClientHelloError<Self, ConnectionErrorOf<ConnectionPartsOf<S::Parts>>>,
+        ReadClientHelloError<Self, ConnectionErrorOf<ConnectionPartsOf<S::Parts>>, LinkOf<E>>,
     >
     where
         CryptoReceiveBufferOf<S::Choices>: Unpin,
@@ -642,9 +617,17 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             self = match self.initial_arrived().await {
                 Ok(half) => half,
                 Err(InitialArrivedError { half, source }) => {
-                    return Err(ReadClientHelloError::InitialCannotArrive { half, source });
+                    return Err(ReadClientHelloError::InitialInput { half, source });
                 }
             };
+        }
+        if self.domain.is_closed() {
+            return Err(ReadClientHelloError::InitialInput {
+                half: self,
+                source: InitialInputError::EndpointClosed {
+                    source: EndpointClosedError,
+                },
+            });
         }
         let recognizer = E::VersionRecognizer::default();
         let flight = core::mem::replace(&mut self.flight, IncomingFlight::Taken(Vec::new()));
@@ -683,19 +666,32 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             }
         };
         let limits = self.config.handshake().limits();
-        let read = read_first_flight_for::<
-            S::Choices,
-            ConnectionPartsOf<S::Parts>,
-            Ie,
-            Iv,
-            _,
-            _,
-            <E::VersionRecognizer as sakuya_wire_v1::header::VersionRecognizer>::Version,
-            E::VersionRecognizer,
-        >(&mut state, recognizer, taken, &mut self.receiver, limits)
-        .await;
+        let read = self
+            .domain
+            .while_open(read_first_flight_for::<
+                S::Choices,
+                ConnectionPartsOf<S::Parts>,
+                Ie,
+                Iv,
+                _,
+                _,
+                <E::VersionRecognizer as sakuya_wire_v1::header::VersionRecognizer>::Version,
+                E::VersionRecognizer,
+            >(
+                &mut state, recognizer, taken, &mut self.receiver, limits
+            ))
+            .await;
         let first = state.first_client_hello().cloned();
         self.flight = IncomingFlight::Read(state);
+        let read = match read {
+            Ok(read) => read,
+            Err(source) => {
+                return Err(ReadClientHelloError::InitialInput {
+                    half: self,
+                    source: InitialInputError::EndpointClosed { source },
+                });
+            }
+        };
         match (read, first) {
             (Ok(()), Some(first)) => Ok((first, self)),
             // invariant: the reading ends well only once it read the first
@@ -1065,14 +1061,13 @@ impl<H, S: core::error::Error + 'static> core::error::Error for RefuseError<H, S
 
 /// The first ClientHello of the incoming connection `H` could not be read;
 /// `C` is the connection's error. Nothing was sent.
-pub enum ReadClientHelloError<H, C> {
-    /// The incoming connection was born from 0-RTT, and no Initial can
-    /// arrive for it.
-    InitialCannotArrive {
-        /// The incoming connection, without its Initial.
+pub enum ReadClientHelloError<H, C, L> {
+    /// The endpoint closed or a late Initial failed its Retry token check.
+    InitialInput {
+        /// The incoming connection and all progress up to the interruption.
         half: H,
-        /// Why no Initial can arrive.
-        source: ReflowDriverGoneError,
+        /// The reason, with the response if one is needed.
+        source: InitialInputError<L>,
     },
     /// Reading the first flight failed.
     FirstFlight {
@@ -1083,11 +1078,11 @@ pub enum ReadClientHelloError<H, C> {
     },
 }
 
-impl<H, C: fmt::Debug> fmt::Debug for ReadClientHelloError<H, C> {
+impl<H, C: fmt::Debug, L> fmt::Debug for ReadClientHelloError<H, C, L> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InitialCannotArrive { source, .. } => f
-                .debug_struct("InitialCannotArrive")
+            Self::InitialInput { source, .. } => f
+                .debug_struct("InitialInput")
                 .field("source", source)
                 .finish_non_exhaustive(),
             Self::FirstFlight { source, .. } => f
@@ -1098,16 +1093,18 @@ impl<H, C: fmt::Debug> fmt::Debug for ReadClientHelloError<H, C> {
     }
 }
 
-impl<H, C> fmt::Display for ReadClientHelloError<H, C> {
+impl<H, C, L> fmt::Display for ReadClientHelloError<H, C, L> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("the first ClientHello of the incoming connection could not be read")
     }
 }
 
-impl<H, C: core::error::Error + 'static> core::error::Error for ReadClientHelloError<H, C> {
+impl<H, C: core::error::Error + 'static, L: 'static> core::error::Error
+    for ReadClientHelloError<H, C, L>
+{
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
-            Self::InitialCannotArrive { source, .. } => Some(source),
+            Self::InitialInput { source, .. } => Some(source),
             Self::FirstFlight { source, .. } => Some(source),
         }
     }
@@ -1249,13 +1246,14 @@ impl<H, S: core::error::Error + 'static> core::error::Error for RetryError<H, S>
 /// driver fills and the application's incoming streams take from.
 #[doc(hidden)]
 pub struct IncomingShared<E: EndpointChoices, S: AcceptingServerRole<E>> {
-    config: S::Config,
+    connection: ServerConnectionConfig<S::Choices, S::Parts, S::Handshake>,
+    pub(crate) tokens: Arc<S::Tokens>,
     domain: Arc<Domain<E>>,
     capacity: NonZeroUsize,
     /// The queue and its receivers, in the wrapper the host chose.
     state: SharedStateOf<E, IncomingState<E, S>>,
     counts: DropCounts,
-    late: Arc<LateInitials<E>>,
+    pub(crate) used_new_tokens: SharedStateOf<E, UsedNewTokens>,
 }
 
 struct IncomingState<E: EndpointChoices, S: AcceptingServerRole<E>> {
@@ -1279,12 +1277,18 @@ struct DropCounts {
 }
 
 impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingShared<E, S> {
-    pub(crate) fn new(config: S::Config, domain: &Arc<Domain<E>>) -> Self {
-        let late_capacity = config.quotas.late_initial_queue_capacity;
-        let late_byte_capacity = config.quotas.late_initial_queue_byte_capacity;
+    pub(crate) fn new(
+        connection: ServerConnectionConfig<S::Choices, S::Parts, S::Handshake>,
+        tokens: S::Tokens,
+        quotas: &crate::quota::ServerQuotas,
+        domain: &Arc<Domain<E>>,
+    ) -> Self {
+        let used_new_tokens =
+            SynchronizationOf::<E>::share(UsedNewTokens::new(quotas.used_new_tokens_capacity));
         Self {
-            capacity: config.quotas.incoming_queue_capacity,
-            config,
+            capacity: quotas.incoming_queue_capacity,
+            connection,
+            tokens: Arc::new(tokens),
             domain: Arc::clone(domain),
             state: SynchronizationOf::<E>::share(IncomingState {
                 queue: VecDeque::new(),
@@ -1295,22 +1299,14 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingShared<E, S> {
                 ended: false,
             }),
             counts: DropCounts::default(),
-            late: Arc::new(LateInitials::new(late_capacity, late_byte_capacity)),
+            used_new_tokens,
         }
-    }
-
-    pub(crate) fn late(&self) -> &Arc<LateInitials<E>> {
-        &self.late
     }
 
     /// The quota of the datagrams that incoming connections not accepted
     /// yet hold.
     pub(crate) fn incoming_quota(&self) -> &Arc<ByteQuota> {
         self.domain.births.accounts().incoming()
-    }
-
-    pub(crate) fn config(&self) -> &S::Config {
-        &self.config
     }
 
     pub(crate) fn capacity(&self) -> usize {
@@ -1463,8 +1459,6 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingShared<E, S> {
             incoming_queue_full: read(&self.counts.incoming_queue_full),
             incoming_queue_bytes_full: self.incoming_quota().refused(),
             zero_rtt_incoming_limit_reached: read(&self.counts.zero_rtt_incoming_limit_reached),
-            late_initial_queue_full: self.late.dropped(),
-            late_initial_queue_bytes_full: self.late.dropped_bytes(),
             unclaimed_bytes_full: self.domain.births.accounts().unclaimed().refused(),
             version_negotiation_queue_full: read(&self.counts.version_negotiation_queue_full),
             version_negotiation_send_set_full: read(&self.counts.version_negotiation_send_set_full),

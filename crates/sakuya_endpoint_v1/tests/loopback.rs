@@ -93,7 +93,7 @@ use sakuya_endpoint_v1::{
     },
     endpoint::{AddBindingError, BindingHandleConnectError, Endpoint},
     handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
-    incoming::{Incoming, ReadClientHelloError, RetryError, TerminableIncoming},
+    incoming::{Incoming, RetryError, TerminableIncoming},
     outgoing::StartOutgoingError,
     retry::{CapacityFraction, EncodeStatelessRetryError, LoadStatelessRetryPolicy},
     role::{AcceptingServer, ConnectingClient, NoClient, NoServer},
@@ -1324,13 +1324,7 @@ fn an_incoming_connection_born_from_zero_rtt_waits_for_its_initial() {
             half.facts().token,
             sakuya_endpoint_v1::stateless_check::ReturnedToken::Absent
         );
-        assert_eq!(
-            server
-                .endpoint
-                .dropped_input_counts()
-                .late_initial_queue_full,
-            0
-        );
+        assert_eq!(server.endpoint.dropped_input_counts(), Default::default());
         drop((half, other));
     });
 }

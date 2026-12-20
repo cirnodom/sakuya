@@ -33,14 +33,6 @@ pub struct ServerQuotas {
     /// a datagram; zero drops all of them. The count only covers the queue:
     /// once the application takes one, it is the application's to count.
     pub zero_rtt_incoming_limit: usize,
-    /// How many Initial datagrams that arrive late for an incoming
-    /// connection born from 0-RTT can wait to be checked by the endpoint
-    /// before they reach that connection.
-    pub late_initial_queue_capacity: NonZeroUsize,
-    /// How many bytes of Initial datagrams that arrive late can wait together
-    /// to be checked, counted apart from their number. A datagram that would
-    /// pass it is dropped.
-    pub late_initial_queue_byte_capacity: usize,
     /// How many bytes the copies of datagrams that may start a connection
     /// can hold together while no connection has claimed them or the reflow
     /// driver has not dealt with them: the copy routing makes for a datagram
@@ -64,8 +56,8 @@ pub struct ServerQuotas {
 
 impl Default for ServerQuotas {
     /// An incoming queue of 1024 connections and 4 MiB of datagrams, at most
-    /// 64 incoming connections born from 0-RTT, a late Initial queue of 64
-    /// and 256 KiB, 1 MiB of unclaimed copies, a Version Negotiation queue of
+    /// 64 incoming connections born from 0-RTT, 1 MiB of unclaimed copies,
+    /// a Version Negotiation queue of
     /// 64 with 16 sends in progress, 64 Retry and INVALID_TOKEN sends in
     /// progress, and a record of 65536 accepted NEW_TOKEN tokens.
     fn default() -> Self {
@@ -73,8 +65,6 @@ impl Default for ServerQuotas {
             incoming_queue_capacity: NonZeroUsize::new(1024).unwrap(),
             incoming_queue_byte_capacity: 4 * 1024 * 1024,
             zero_rtt_incoming_limit: 64,
-            late_initial_queue_capacity: NonZeroUsize::new(64).unwrap(),
-            late_initial_queue_byte_capacity: 256 * 1024,
             unclaimed_byte_capacity: 1024 * 1024,
             version_negotiation_queue_capacity: NonZeroUsize::new(64).unwrap(),
             version_negotiation_send_set_capacity: NonZeroUsize::new(16).unwrap(),

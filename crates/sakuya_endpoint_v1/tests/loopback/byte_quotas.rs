@@ -123,11 +123,12 @@ fn the_datagrams_queued_for_an_incoming_connection_count_in_the_same_quota() {
 }
 
 #[test]
-fn a_late_initial_queue_takes_a_datagram_that_fills_it_and_drops_one_past_it() {
+fn the_same_incoming_quota_bounds_late_initials_at_the_receiver() {
     run(async {
-        for (byte_capacity, fits) in [(INITIAL, true), (INITIAL - 1, false)] {
+        const EARLY: usize = 100;
+        for (byte_capacity, fits) in [(EARLY + BLOCK, true), (EARLY + BLOCK - 1, false)] {
             let mut config = server_config();
-            config.quotas.late_initial_queue_byte_capacity = byte_capacity;
+            config.quotas.incoming_queue_byte_capacity = byte_capacity;
             let server = server_on(config);
             let mut incoming = server.endpoint.incoming();
             let peer = bind();
@@ -136,33 +137,22 @@ fn a_late_initial_queue_takes_a_datagram_that_fills_it_and_drops_one_past_it() {
                 .unwrap();
             let dcid = [0x0d; 8];
             let scid = [0x5c; 4];
-            send_on(&link, long_packet(false, &dcid, &scid, 100)).await;
+            send_on(&link, long_packet(false, &dcid, &scid, EARLY)).await;
             let half = next_half(&mut incoming).await;
+            // With new admissions stopped, refusal at this receiver
+            // cannot start a second attempt.
+            drop(incoming);
             let mut arrived = pin!(half.initial_arrived());
             send_on(&link, long_packet(true, &dcid, &scid, INITIAL)).await;
             if fits {
                 let half = within("the Initial arrives", arrived).await.unwrap();
-                assert_eq!(
-                    server
-                        .endpoint
-                        .dropped_input_counts()
-                        .late_initial_queue_bytes_full,
-                    0
-                );
+                assert_eq!(server.endpoint.dropped_input_counts(), Default::default());
                 drop(half);
             } else {
-                let counted = pin!(counted(&server, |c| c.late_initial_queue_bytes_full, 1));
-                // the wait goes on while the datagram is dropped and counted
-                let Either::Right(_) = select(arrived.as_mut(), counted).await else {
+                let dropped = pin!(counted(&server, |c| c.incoming_queue_bytes_full, 1));
+                let Either::Right(_) = select(arrived.as_mut(), dropped).await else {
                     panic!("the Initial that does not fit completed the wait");
                 };
-                assert_eq!(
-                    server
-                        .endpoint
-                        .dropped_input_counts()
-                        .late_initial_queue_full,
-                    0
-                );
             }
         }
     });

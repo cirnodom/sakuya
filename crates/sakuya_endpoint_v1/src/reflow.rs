@@ -15,7 +15,7 @@ use kasen_handshake::clock::Clock as _;
 use nitori_sync::{SharedState as _, Synchronization as _};
 use sakuya_datagram_routing_v1::route::{acceptance::ReflowProvider, index::RouteIndex};
 use sakuya_link::{
-    CopiedPayload, EcnMarking, Link, OutgoingDatagram,
+    CopiedPayload, Link,
     byte_quota::{ByteCharge, ByteQuota},
 };
 
@@ -24,11 +24,11 @@ use crate::{
     choices::{DatagramOf, EndpointChoices, LinkOf, SharedStateOf, SynchronizationOf, WorkOf},
     domain::Domain,
     incoming::{IncomingShared, TerminableIncoming},
-    late_initial::{Answer, LateInitial},
     role::{AcceptingServerRole, ServerRole},
     send_set::BoundedSendSet,
     stateless_check::{
-        FirstDatagramOutcome, IncomingLoad, LateInitialOutcome, ReleaseReason, StatelessCheck,
+        CheckedDatagram, DatagramCheck, FirstDatagramOutcome, IncomingLoad, ReleaseReason,
+        StatelessResponse,
     },
     version_negotiation::{
         PendingVersionNegotiation, VersionNegotiationQueue, encode_version_negotiation,
@@ -360,13 +360,9 @@ impl<L: Link + 'static> Respond<L> for Responses {
 
     fn respond(link: L, payload: Bytes) -> Self::Send {
         async move {
-            let batch = [OutgoingDatagram {
-                payload: &payload,
-                ecn: EcnMarking::NotEct,
-            }];
             // A response that is not sent is as if it were lost: the
             // client sends its Initial again.
-            let _ = link.send(&batch).await;
+            let _ = StatelessResponse { link, payload }.send().await;
         }
     }
 }
@@ -376,8 +372,7 @@ type ResponseOf<E> = <Responses as Respond<LinkOf<E>>>::Send;
 
 /// The stateless checks of a server endpoint, with the components of the
 /// role `S`.
-type CheckOf<E, S> = StatelessCheck<
-    <S as AcceptingServerRole<E>>::Tokens,
+type CheckOf<E, S> = DatagramCheck<
     <S as AcceptingServerRole<E>>::RetryPolicy,
     <E as EndpointChoices>::Crypto,
     <E as EndpointChoices>::ConnectionIds,
@@ -399,15 +394,14 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ServerReflow<E, S> {
         shared: Arc<IncomingShared<E, S>>,
         domain: &Arc<Domain<E>>,
         queues: ReflowQueues<E>,
+        retry_policy: S::RetryPolicy,
+        quotas: &crate::quota::ServerQuotas,
     ) -> Self {
-        let config = shared.config();
-        let quotas = config.quotas;
-        let check = StatelessCheck::with_recognizer(
-            config.tokens.clone(),
-            config.retry_policy.clone(),
+        let check = DatagramCheck::with_recognizer(
+            retry_policy,
             domain.crypto.clone(),
             domain.connection_ids.clone(),
-            &quotas,
+            quotas,
             E::VersionRecognizer::default(),
         );
         Self {
@@ -428,12 +422,21 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ServerReflow<E, S> {
         };
         let datagram = work.datagram();
         let peer = &datagram.link().id().peer;
-        let peer = self.check.tokens().binds(peer).then_some(peer);
+        let peer = self.shared.tokens.binds(peer).then_some(peer);
         let load = self.shared.load();
         let now = domain.wall_clock.now();
-        let (outcome, new_token) =
-            self.check
-                .first_datagram_unrecorded(datagram.payload().as_ref(), peer, load, now);
+        let CheckedDatagram { outcome, new_token } = self.check.first_datagram_unrecorded(
+            self.shared.tokens.as_ref(),
+            datagram.payload().as_ref(),
+            peer,
+            load,
+            now,
+            |valid| {
+                self.shared
+                    .used_new_tokens
+                    .with(|used| used.was_accepted(valid, now))
+            },
+        );
         match outcome {
             FirstDatagramOutcome::Admit(mut admitted) => {
                 // A NEW_TOKEN token counts as accepted only once a new
@@ -457,18 +460,14 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ServerReflow<E, S> {
                 domain.router.resume(work.take());
                 if let Some(born) = domain.births.take_born() {
                     if let Some(new_token) = new_token {
+                        let now = domain.wall_clock.now();
                         admitted.token = self
-                            .check
-                            .record_new_token(new_token, domain.wall_clock.now());
+                            .shared
+                            .used_new_tokens
+                            .with(|used| new_token.record(used, now));
                     }
-                    let half = TerminableIncoming::born(
-                        domain,
-                        self.shared.config(),
-                        self.shared.late(),
-                        born,
-                        admitted,
-                        charge,
-                    );
+                    let half =
+                        TerminableIncoming::born(domain, &self.shared, born, admitted, charge);
                     self.shared.push(half);
                 }
             }
@@ -486,33 +485,6 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ServerReflow<E, S> {
             }
         }
         Poll::Ready(())
-    }
-
-    /// Checks an Initial that arrived late for an incoming connection born
-    /// from 0-RTT.
-    fn late_initial(&mut self, domain: &Arc<Domain<E>>, late: LateInitial<E>) {
-        let LateInitial { datagram, reply } = late;
-        let peer = &datagram.link().id().peer;
-        let peer = self.check.tokens().binds(peer).then_some(peer);
-        match self
-            .check
-            .late_initial(datagram.payload().as_ref(), peer, domain.wall_clock.now())
-        {
-            LateInitialOutcome::Admit(token) => reply.answer(Answer::Admitted(token, datagram)),
-            LateInitialOutcome::SendInvalidTokenClose(packet) => {
-                let link = datagram.link().clone();
-                drop(datagram);
-                reply.answer(Answer::Dropped);
-                if self
-                    .retry_sends
-                    .try_push(Responses::respond(link, packet))
-                    .is_err()
-                {
-                    self.shared.count_retry_send_set_full();
-                }
-            }
-            LateInitialOutcome::Release(_) => reply.answer(Answer::Dropped),
-        }
     }
 
     /// Answers one datagram of an unsupported version.
@@ -565,16 +537,6 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ReflowSteps<E> for ServerRef
                 Poll::Pending => break,
             }
         }
-        for handled in 0.. {
-            if handled == INPUTS_PER_POLL {
-                busy = true;
-                break;
-            }
-            match self.shared.late().poll_pop(cx) {
-                Poll::Ready(late) => self.late_initial(domain, late),
-                Poll::Pending => break,
-            }
-        }
         self.shared
             .set_version_negotiation_queue_dropped(self.queues.version_negotiation.dropped());
         while let Poll::Ready(Some(())) = self.retry_sends.poll_next_unpin(cx) {}
@@ -586,19 +548,16 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ReflowSteps<E> for ServerRef
 }
 
 impl<E: EndpointChoices, S: AcceptingServerRole<E>> Drop for ServerReflow<E, S> {
-    /// Without its reflow driver the endpoint offers no new connection, the
-    /// application's incoming streams end, and no late Initial is checked
-    /// any more: every incoming connection waiting for one is told so.
+    /// Already delivered incoming connections keep their receivers and
+    /// check their own Initials after this driver stops.
     fn drop(&mut self) {
         self.shared.end();
-        self.shared.late().close();
     }
 }
 
 impl<E: EndpointChoices, S: AcceptingServerRole<E>> fmt::Debug for ServerReflow<E, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerReflow")
-            .field("check", &self.check)
             .field("retry_sends", &self.retry_sends)
             .field("version_negotiation_sends", &self.version_negotiation_sends)
             .finish_non_exhaustive()

@@ -14,7 +14,7 @@ use sakuya_wire_v1::{
 };
 use tokio::net::UdpSocket;
 
-fn build_unencrypted_long_packet<V: sakuya_wire_v1::header::LongHeaderVersion>(
+pub(super) fn build_unencrypted_long_packet<V: sakuya_wire_v1::header::LongHeaderVersion>(
     version: V,
     is_initial: bool,
     dcid: ConnectionId,

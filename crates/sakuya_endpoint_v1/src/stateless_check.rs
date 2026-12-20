@@ -20,9 +20,8 @@
 //!   connection ID length and the bound on incoming connections born from
 //!   0-RTT, and never sends a Retry.
 //!
-//! An Initial that arrives later for an incoming connection born from 0-RTT
-//! comes back here too ([`StatelessCheck::late_initial`]), so the token is
-//! validated in one place.
+//! An incoming connection born from 0-RTT checks its own late Initial
+//! with the same token checks and record as a first Initial.
 //!
 //! [RFC 9000 §7.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-7.2
 //! [RFC 9000 §8.1.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-8.1.2
@@ -63,14 +62,19 @@ const MIN_CLIENT_DCID_LEN: usize = 8;
 /// It holds the server's token component `T`, its stateless Retry policy
 /// `P`, the packet protection backend `B` for Retry and Initial packets, the
 /// configuration of the connection ID generator `G` for their source
-/// connection IDs, and the record of accepted NEW_TOKEN tokens, which only
-/// the reflow driver touches.
+/// connection IDs, and the record of accepted NEW_TOKEN tokens, shared by
+/// its first and late Initial checks.
 pub struct StatelessCheck<T, P, B, G: ConnectionIdGenerator, R = V1> {
     tokens: T,
+    datagrams: DatagramCheck<P, B, G, R>,
+    used_new_tokens: UsedNewTokens,
+}
+
+/// The checks a server can run without holding its record of accepted tokens.
+pub(crate) struct DatagramCheck<P, B, G: ConnectionIdGenerator, R> {
     retry_policy: P,
     backend: B,
     generator: G::Config,
-    used_new_tokens: UsedNewTokens,
     incoming_capacity: NonZeroUsize,
     zero_rtt_incoming_limit: usize,
     version_recognizer: R,
@@ -116,14 +120,14 @@ where
     ) -> Self {
         Self {
             tokens,
-            retry_policy,
-            backend,
-            generator,
+            datagrams: DatagramCheck::with_recognizer(
+                retry_policy,
+                backend,
+                generator,
+                quotas,
+                version_recognizer,
+            ),
             used_new_tokens: UsedNewTokens::new(quotas.used_new_tokens_capacity),
-            incoming_capacity: quotas.incoming_queue_capacity,
-            zero_rtt_incoming_limit: quotas.zero_rtt_incoming_limit,
-            version_recognizer,
-            generator_type: PhantomData,
         }
     }
 
@@ -151,104 +155,21 @@ where
         T: AddressTokens<Peer>,
         P: StatelessRetryPolicy<Peer>,
     {
-        let (mut outcome, new_token) = self.first_datagram_unrecorded(datagram, peer, load, now);
+        let CheckedDatagram {
+            mut outcome,
+            new_token,
+        } = self.datagrams.first_datagram_unrecorded(
+            &self.tokens,
+            datagram,
+            peer,
+            load,
+            now,
+            |valid| self.used_new_tokens.was_accepted(valid, now),
+        );
         if let (FirstDatagramOutcome::Admit(admitted), Some(token)) = (&mut outcome, new_token) {
-            admitted.token = self.record_new_token(token, now);
+            admitted.token = token.record(&mut self.used_new_tokens, now);
         }
         outcome
-    }
-
-    /// What [`first_datagram`](Self::first_datagram) decides, without
-    /// recording the NEW_TOKEN token it accepts for the first time; that
-    /// token comes back with the outcome, for
-    /// [`record_new_token`](Self::record_new_token) once the datagram is
-    /// admitted for good.
-    pub(crate) fn first_datagram_unrecorded<Peer>(
-        &mut self,
-        datagram: &[u8],
-        peer: Option<&Peer>,
-        load: IncomingLoad,
-        now: UtcDateTime,
-    ) -> (FirstDatagramOutcome, Option<UnrecordedNewToken>)
-    where
-        T: AddressTokens<Peer>,
-        P: StatelessRetryPolicy<Peer>,
-    {
-        let mut new_token = None;
-        let outcome = self.decide_first_datagram(datagram, peer, load, now, &mut new_token);
-        (outcome, new_token)
-    }
-
-    /// The address status at admission. A prior inspection does not
-    /// reserve the token against another attempt or extend its lifetime.
-    #[must_use]
-    pub(crate) fn record_new_token(
-        &mut self,
-        token: UnrecordedNewToken,
-        now: UtcDateTime,
-    ) -> ReturnedToken {
-        if self.used_new_tokens.accept_once(&token.0, now) {
-            ReturnedToken::NewToken(token.0.address)
-        } else {
-            ReturnedToken::InvalidNewToken
-        }
-    }
-
-    fn decide_first_datagram<Peer>(
-        &mut self,
-        datagram: &[u8],
-        peer: Option<&Peer>,
-        load: IncomingLoad,
-        now: UtcDateTime,
-        new_token: &mut Option<UnrecordedNewToken>,
-    ) -> FirstDatagramOutcome
-    where
-        T: AddressTokens<Peer>,
-        P: StatelessRetryPolicy<Peer>,
-    {
-        let Some(packet) = FirstPacket::read(datagram, &self.version_recognizer) else {
-            return FirstDatagramOutcome::Release(ReleaseReason::Unreadable);
-        };
-        let initial = match packet {
-            FirstPacket::ZeroRtt { dcid } => return self.zero_rtt(&dcid, load),
-            FirstPacket::Initial(initial) => initial,
-        };
-        if datagram.len() < MIN_DATAGRAM_SIZE {
-            return FirstDatagramOutcome::Release(ReleaseReason::TooSmall);
-        }
-        let token = match self.unrecorded_returned_token(&initial, peer, now, new_token) {
-            Ok(token) => token,
-            Err(close) => return FirstDatagramOutcome::SendInvalidTokenClose(close),
-        };
-        let presented = match token {
-            ReturnedToken::Retry { .. } => return FirstDatagramOutcome::Admit(admitted(token)),
-            ReturnedToken::Absent => PresentedToken::Absent,
-            ReturnedToken::NewToken(address) => PresentedToken::NewToken(address),
-            ReturnedToken::InvalidNewToken => PresentedToken::InvalidNewToken,
-        };
-        // A client's first Initial carries a destination connection ID of at
-        // least 8 bytes ([RFC 9000 §7.2]), and one that does not conform is
-        // dropped ([RFC 9000 §5.2.2]). An Initial with a Retry token, admitted
-        // above, carries the source connection ID the Retry chose instead.
-        if initial.dcid.as_bytes().len() < MIN_CLIENT_DCID_LEN {
-            *new_token = None;
-            return FirstDatagramOutcome::Release(ReleaseReason::InitialDcidTooShort);
-        }
-        let Some(peer) = peer else {
-            return FirstDatagramOutcome::Admit(admitted(token));
-        };
-        let decision = self.retry_policy.decide(&StatelessRetryInput {
-            token: presented,
-            peer,
-            waiting_incoming: load.waiting,
-            incoming_capacity: self.incoming_capacity,
-        });
-        if decision == StatelessRetryDecision::SendRetry
-            && let Some(retry) = self.retry(&initial, peer, now)
-        {
-            return FirstDatagramOutcome::SendRetry(retry);
-        }
-        FirstDatagramOutcome::Admit(admitted(token))
     }
 
     /// What to do with `datagram`, a datagram whose first packet is an
@@ -267,22 +188,131 @@ where
     where
         T: AddressTokens<Peer>,
     {
-        let Some(FirstPacket::Initial(initial)) =
-            FirstPacket::read(datagram, &self.version_recognizer)
-        else {
-            return LateInitialOutcome::Release(ReleaseReason::Unreadable);
+        let CheckedDatagram {
+            mut outcome,
+            new_token,
+        } = self
+            .datagrams
+            .token_check(&self.tokens)
+            .late_initial_unrecorded(datagram, peer, now, |valid| {
+                self.used_new_tokens.was_accepted(valid, now)
+            });
+        if let (LateInitialOutcome::Admit(returned), Some(token)) = (&mut outcome, new_token) {
+            *returned = token.record(&mut self.used_new_tokens, now);
+        }
+        outcome
+    }
+}
+
+impl<P, B, G, R> DatagramCheck<P, B, G, R>
+where
+    B: CryptoBackend,
+    G: ConnectionIdGenerator,
+    R: VersionRecognizer + Copy,
+    R::Version: VersionProtection<B>,
+{
+    #[must_use]
+    pub(crate) fn with_recognizer(
+        retry_policy: P,
+        backend: B,
+        generator: G::Config,
+        quotas: &ServerQuotas,
+        version_recognizer: R,
+    ) -> Self {
+        Self {
+            retry_policy,
+            backend,
+            generator,
+            incoming_capacity: quotas.incoming_queue_capacity,
+            zero_rtt_incoming_limit: quotas.zero_rtt_incoming_limit,
+            version_recognizer,
+            generator_type: PhantomData,
+        }
+    }
+
+    fn token_check<'a, T>(&'a self, tokens: &'a T) -> TokenCheck<'a, T, B, G, R> {
+        TokenCheck::new(
+            tokens,
+            &self.backend,
+            &self.generator,
+            self.version_recognizer,
+        )
+    }
+
+    /// Consult the record only for a valid NEW_TOKEN. Admission, if it
+    /// happens, records the token after the policy and quota checks.
+    pub(crate) fn first_datagram_unrecorded<Peer, T>(
+        &self,
+        tokens: &T,
+        datagram: &[u8],
+        peer: Option<&Peer>,
+        load: IncomingLoad,
+        now: UtcDateTime,
+        was_accepted: impl FnOnce(&ValidNewToken) -> bool,
+    ) -> CheckedDatagram<FirstDatagramOutcome>
+    where
+        T: AddressTokens<Peer>,
+        P: StatelessRetryPolicy<Peer>,
+    {
+        let Some(packet) = FirstPacket::read(datagram, &self.version_recognizer) else {
+            return CheckedDatagram::without_new_token(FirstDatagramOutcome::Release(
+                ReleaseReason::Unreadable,
+            ));
+        };
+        let initial = match packet {
+            FirstPacket::ZeroRtt { dcid } => {
+                return CheckedDatagram::without_new_token(self.zero_rtt(&dcid, load));
+            }
+            FirstPacket::Initial(initial) => initial,
         };
         if datagram.len() < MIN_DATAGRAM_SIZE {
-            return LateInitialOutcome::Release(ReleaseReason::TooSmall);
+            return CheckedDatagram::without_new_token(FirstDatagramOutcome::Release(
+                ReleaseReason::TooSmall,
+            ));
         }
-        let mut new_token = None;
-        let token = match self.unrecorded_returned_token(&initial, peer, now, &mut new_token) {
+        let checked = match self.token_check(tokens).unrecorded_returned_token(
+            &initial,
+            peer,
+            now,
+            was_accepted,
+        ) {
             Ok(token) => token,
-            Err(close) => return LateInitialOutcome::SendInvalidTokenClose(close),
+            Err(close) => {
+                return CheckedDatagram::without_new_token(
+                    FirstDatagramOutcome::SendInvalidTokenClose(close),
+                );
+            }
         };
-        LateInitialOutcome::Admit(
-            new_token.map_or(token, |checked| self.record_new_token(checked, now)),
-        )
+        let presented = match checked.outcome {
+            ReturnedToken::Retry { .. } => return checked.map(admit_initial),
+            ReturnedToken::Absent => PresentedToken::Absent,
+            ReturnedToken::NewToken(address) => PresentedToken::NewToken(address),
+            ReturnedToken::InvalidNewToken => PresentedToken::InvalidNewToken,
+        };
+        // A client's first Initial carries a destination connection ID of at
+        // least 8 bytes ([RFC 9000 §7.2]), and one that does not conform is
+        // dropped ([RFC 9000 §5.2.2]). An Initial with a Retry token, admitted
+        // above, carries the source connection ID the Retry chose instead.
+        if initial.dcid.as_bytes().len() < MIN_CLIENT_DCID_LEN {
+            return CheckedDatagram::without_new_token(FirstDatagramOutcome::Release(
+                ReleaseReason::InitialDcidTooShort,
+            ));
+        }
+        let Some(peer) = peer else {
+            return checked.map(admit_initial);
+        };
+        let decision = self.retry_policy.decide(&StatelessRetryInput {
+            token: presented,
+            peer,
+            waiting_incoming: load.waiting,
+            incoming_capacity: self.incoming_capacity,
+        });
+        if decision == StatelessRetryDecision::SendRetry
+            && let Some(retry) = self.retry(tokens, &initial, peer, now)
+        {
+            return CheckedDatagram::without_new_token(FirstDatagramOutcome::SendRetry(retry));
+        }
+        checked.map(admit_initial)
     }
 
     fn zero_rtt(&self, dcid: &ConnectionId, load: IncomingLoad) -> FirstDatagramOutcome {
@@ -300,61 +330,13 @@ where
         })
     }
 
-    /// The token the Initial returned, or the INVALID_TOKEN close to send
-    /// when it is a Retry token that does not validate. A NEW_TOKEN token
-    /// not accepted before is left in `new_token`, not yet recorded.
-    fn unrecorded_returned_token<Peer>(
-        &mut self,
-        initial: &FirstInitial<R::Version>,
-        peer: Option<&Peer>,
-        now: UtcDateTime,
-        new_token: &mut Option<UnrecordedNewToken>,
-    ) -> Result<ReturnedToken, Bytes>
-    where
-        T: AddressTokens<Peer>,
-    {
-        if initial.token.is_empty() {
-            return Ok(ReturnedToken::Absent);
-        }
-        let Some(peer) = peer else {
-            return Ok(ReturnedToken::InvalidNewToken);
-        };
-        match self
-            .tokens
-            .validate(&initial.token, peer, initial.version.version(), now)
-        {
-            TokenOutcome::Retry { original_dcid } => Ok(ReturnedToken::Retry {
-                original_dcid,
-                retry_scid: initial.dcid,
-            }),
-            TokenOutcome::NewToken(valid) => {
-                if self.used_new_tokens.was_accepted(&valid, now) {
-                    return Ok(ReturnedToken::InvalidNewToken);
-                }
-                let address = valid.address;
-                *new_token = Some(UnrecordedNewToken(valid));
-                Ok(ReturnedToken::NewToken(address))
-            }
-            TokenOutcome::InvalidNewToken => Ok(ReturnedToken::InvalidNewToken),
-            TokenOutcome::InvalidRetry => {
-                let scid = generate_stateless_scid::<G>(&self.generator);
-                Err(encode_invalid_token_close_for(
-                    initial.version,
-                    &self.backend,
-                    &initial.dcid,
-                    &initial.scid,
-                    &scid,
-                ))
-            }
-        }
-    }
-
     /// The stateless Retry for `initial`, or `None` when none can be made:
     /// the random source failed, the generated source connection ID equals the
     /// Initial's destination connection ID, or `backend` does not support
     /// AES-128-GCM for the Retry integrity tag.
-    fn retry<Peer>(
+    fn retry<Peer, T>(
         &self,
+        tokens: &T,
         initial: &FirstInitial<R::Version>,
         peer: &Peer,
         now: UtcDateTime,
@@ -362,8 +344,7 @@ where
     where
         T: AddressTokens<Peer>,
     {
-        let token = self
-            .tokens
+        let token = tokens
             .issue_retry(peer, &initial.dcid, initial.version.version(), now)
             .ok()?;
         let scid = generate_stateless_scid::<G>(&self.generator);
@@ -379,13 +360,157 @@ where
     }
 }
 
+/// An incoming connection checks a late Initial without a Retry policy.
+pub(crate) struct TokenCheck<'a, T, B, G: ConnectionIdGenerator, R> {
+    tokens: &'a T,
+    backend: &'a B,
+    generator: &'a G::Config,
+    version_recognizer: R,
+}
+
+impl<'a, T, B, G, R> TokenCheck<'a, T, B, G, R>
+where
+    B: CryptoBackend,
+    G: ConnectionIdGenerator,
+    R: VersionRecognizer + Copy,
+    R::Version: VersionProtection<B>,
+{
+    pub(crate) fn new(
+        tokens: &'a T,
+        backend: &'a B,
+        generator: &'a G::Config,
+        version_recognizer: R,
+    ) -> Self {
+        Self {
+            tokens,
+            backend,
+            generator,
+            version_recognizer,
+        }
+    }
+
+    pub(crate) fn late_initial_unrecorded<Peer>(
+        &self,
+        datagram: &[u8],
+        peer: Option<&Peer>,
+        now: UtcDateTime,
+        was_accepted: impl FnOnce(&ValidNewToken) -> bool,
+    ) -> CheckedDatagram<LateInitialOutcome>
+    where
+        T: AddressTokens<Peer>,
+    {
+        let Some(FirstPacket::Initial(initial)) =
+            FirstPacket::read(datagram, &self.version_recognizer)
+        else {
+            return CheckedDatagram::without_new_token(LateInitialOutcome::Release(
+                ReleaseReason::Unreadable,
+            ));
+        };
+        if datagram.len() < MIN_DATAGRAM_SIZE {
+            return CheckedDatagram::without_new_token(LateInitialOutcome::Release(
+                ReleaseReason::TooSmall,
+            ));
+        }
+        match self.unrecorded_returned_token(&initial, peer, now, was_accepted) {
+            Ok(checked) => checked.map(LateInitialOutcome::Admit),
+            Err(close) => {
+                CheckedDatagram::without_new_token(LateInitialOutcome::SendInvalidTokenClose(close))
+            }
+        }
+    }
+
+    /// The token the Initial returned, or the INVALID_TOKEN close to send
+    /// when it is a Retry token that does not validate. A NEW_TOKEN token
+    /// not accepted before accompanies the result until admission.
+    fn unrecorded_returned_token<Peer>(
+        &self,
+        initial: &FirstInitial<R::Version>,
+        peer: Option<&Peer>,
+        now: UtcDateTime,
+        was_accepted: impl FnOnce(&ValidNewToken) -> bool,
+    ) -> Result<CheckedDatagram<ReturnedToken>, Bytes>
+    where
+        T: AddressTokens<Peer>,
+    {
+        if initial.token.is_empty() {
+            return Ok(CheckedDatagram::without_new_token(ReturnedToken::Absent));
+        }
+        let Some(peer) = peer else {
+            return Ok(CheckedDatagram::without_new_token(
+                ReturnedToken::InvalidNewToken,
+            ));
+        };
+        match self
+            .tokens
+            .validate(&initial.token, peer, initial.version.version(), now)
+        {
+            TokenOutcome::Retry { original_dcid } => {
+                Ok(CheckedDatagram::without_new_token(ReturnedToken::Retry {
+                    original_dcid,
+                    retry_scid: initial.dcid,
+                }))
+            }
+            TokenOutcome::NewToken(valid) => {
+                if was_accepted(&valid) {
+                    return Ok(CheckedDatagram::without_new_token(
+                        ReturnedToken::InvalidNewToken,
+                    ));
+                }
+                Ok(CheckedDatagram {
+                    outcome: ReturnedToken::NewToken(valid.address),
+                    new_token: Some(UnrecordedNewToken(valid)),
+                })
+            }
+            TokenOutcome::InvalidNewToken => Ok(CheckedDatagram::without_new_token(
+                ReturnedToken::InvalidNewToken,
+            )),
+            TokenOutcome::InvalidRetry => {
+                let scid = generate_stateless_scid::<G>(self.generator);
+                Err(encode_invalid_token_close_for(
+                    initial.version,
+                    self.backend,
+                    &initial.dcid,
+                    &initial.scid,
+                    &scid,
+                ))
+            }
+        }
+    }
+}
+
 impl<T, P, B, G: ConnectionIdGenerator, R> fmt::Debug for StatelessCheck<T, P, B, G, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StatelessCheck")
             .field("used_new_tokens", &self.used_new_tokens.len())
-            .field("incoming_capacity", &self.incoming_capacity)
-            .field("zero_rtt_incoming_limit", &self.zero_rtt_incoming_limit)
+            .field("incoming_capacity", &self.datagrams.incoming_capacity)
+            .field(
+                "zero_rtt_incoming_limit",
+                &self.datagrams.zero_rtt_incoming_limit,
+            )
             .finish_non_exhaustive()
+    }
+}
+
+/// Only an admission can carry a NEW_TOKEN to record.
+#[derive(Debug)]
+pub(crate) struct CheckedDatagram<O> {
+    pub(crate) outcome: O,
+    pub(crate) new_token: Option<UnrecordedNewToken>,
+}
+
+impl<O> CheckedDatagram<O> {
+    fn without_new_token(outcome: O) -> Self {
+        Self {
+            outcome,
+            new_token: None,
+        }
+    }
+
+    fn map<U>(self, map: impl FnOnce(O) -> U) -> CheckedDatagram<U> {
+        CheckedDatagram {
+            outcome: map(self.outcome),
+            new_token: self.new_token,
+        }
     }
 }
 
@@ -393,11 +518,23 @@ impl<T, P, B, G: ConnectionIdGenerator, R> fmt::Debug for StatelessCheck<T, P, B
 #[derive(Debug)]
 pub(crate) struct UnrecordedNewToken(ValidNewToken);
 
-fn admitted(token: ReturnedToken) -> AdmittedDatagram {
-    AdmittedDatagram {
+impl UnrecordedNewToken {
+    /// Inspection neither reserves the token nor extends its lifetime.
+    #[must_use]
+    pub(crate) fn record(self, used: &mut UsedNewTokens, now: UtcDateTime) -> ReturnedToken {
+        if used.accept_once(&self.0, now) {
+            ReturnedToken::NewToken(self.0.address)
+        } else {
+            ReturnedToken::InvalidNewToken
+        }
+    }
+}
+
+fn admit_initial(token: ReturnedToken) -> FirstDatagramOutcome {
+    FirstDatagramOutcome::Admit(AdmittedDatagram {
         born_from_zero_rtt: false,
         token,
-    }
+    })
 }
 
 /// The incoming connections waiting for the application when a datagram
@@ -409,6 +546,41 @@ pub struct IncomingLoad {
     /// How many of those were born from a datagram whose first packet is
     /// 0-RTT.
     pub waiting_born_from_zero_rtt: usize,
+}
+
+/// A complete response on the link a datagram arrived on. The original
+/// datagram and any loan of it are no longer needed to send this packet.
+#[must_use = "a response is only sent if the application submits it"]
+pub struct StatelessResponse<L> {
+    /// The link the request arrived on.
+    pub link: L,
+    /// The encoded packet.
+    pub payload: Bytes,
+}
+
+impl<L: sakuya_link::Link> StatelessResponse<L> {
+    /// Offers the packet to the link once. Cancelling the send does not
+    /// return the request; the packet might already have gone out.
+    ///
+    /// # Errors
+    ///
+    /// The link's send error if it cannot take the packet.
+    pub async fn send(self) -> Result<sakuya_link::SendAcceptance<L::Instant>, L::SendError> {
+        self.link
+            .send(&[sakuya_link::OutgoingDatagram {
+                payload: &self.payload,
+                ecn: sakuya_link::EcnMarking::NotEct,
+            }])
+            .await
+    }
+}
+
+impl<L> fmt::Debug for StatelessResponse<L> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StatelessResponse")
+            .field("bytes", &self.payload.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// What to do with the first datagram of a possible new connection.

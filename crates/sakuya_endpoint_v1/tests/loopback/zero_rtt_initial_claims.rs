@@ -311,6 +311,90 @@ fn zero_rtt_half_rejects_foreign_scid_and_link_then_completes_with_real_initial(
 }
 
 #[test]
+fn a_server_can_read_the_client_hello_and_accept_after_it_stops_new_admissions() {
+    use core::{future::poll_fn, task::Poll};
+
+    run(async {
+        let server = server();
+        let mut incoming = server.endpoint.incoming();
+        let (relay, first_initial) = spawn_initial_hold_relay(server.address).await;
+        let labels = Arc::new(RecordedLabels::default());
+        let (client, reflow) =
+            Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_config(&labels)))
+                .unwrap();
+        let client_reflow = tokio::task::spawn_local(reflow);
+        let (handle, driver) = client
+            .add_connect_only_binding(bind(), BindingDeclarations::default())
+            .unwrap();
+        let client_driver = tokio::task::spawn_local(driver);
+        let (client_conn, client_task) = connect!(handle, relay.relay_addr);
+        let (dcid, scid) = within("held Initial", first_initial).await.unwrap();
+        relay
+            .inject_tx
+            .send(long_packet(false, &dcid, &scid, 100))
+            .unwrap();
+        let half = next_incoming!(incoming);
+        assert!(half.facts().born_from_zero_rtt);
+        let mut reading = pin!(half.read_client_hello());
+        assert!(
+            poll_fn(|cx| Poll::Ready(reading.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        let (reflow, server_driver) = server.drivers;
+        reflow.abort();
+        assert!(
+            within("the server stops new admissions", reflow)
+                .await
+                .unwrap_err()
+                .is_cancelled()
+        );
+        assert!(
+            within("the admission stream ends", incoming.next())
+                .await
+                .is_none()
+        );
+        assert!(
+            poll_fn(|cx| Poll::Ready(reading.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+
+        relay.release_initial.notify_one();
+        let (hello, half) = within("ClientHello after stopping admissions", reading)
+            .await
+            .unwrap();
+        assert_eq!(
+            hello
+                .client_hello()
+                .server_name()
+                .map(|name| name.host_name().as_ref()),
+            Some(&b"example.com"[..])
+        );
+        let (server_conn, server_task) = accept!(half);
+        within("the connection handshakes and closes", async {
+            client_conn.handshake_completed().await.unwrap();
+            server_conn.handshake_completed().await.unwrap();
+            client_conn.close(AppClose(7));
+            client_conn.closed().await;
+            server_conn.closed().await;
+            client_task.await.unwrap();
+            server_task.await.unwrap();
+        })
+        .await;
+        relay.abort();
+        server.endpoint.close();
+        client.close();
+        within("both endpoints stop", async {
+            server_driver.await.unwrap();
+            client_driver.await.unwrap();
+            client_reflow.await.unwrap();
+        })
+        .await;
+    });
+}
+
+#[test]
 fn draining_server_claims_same_scid_initial_and_reflows_foreign_scid() {
     run(async {
         let server = server();
