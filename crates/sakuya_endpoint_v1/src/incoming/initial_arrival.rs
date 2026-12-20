@@ -10,7 +10,8 @@ use super::TerminableIncoming;
 use crate::{
     address_token::AddressTokens as _,
     choices::{DatagramOf, EndpointChoices, LinkOf},
-    endpoint::EndpointClosedError,
+    domain::InputProgress,
+    endpoint::{BindingStoppedError, EndpointClosedError},
     role::AcceptingServerRole,
     stateless_check::{CheckedDatagram, LateInitialOutcome, StatelessResponse, TokenCheck},
 };
@@ -78,6 +79,12 @@ pub enum InitialInputError<L> {
         /// The endpoint's reason.
         source: EndpointClosedError,
     },
+    /// The original binding driver stopped and more input is needed.
+    #[snafu(display("the binding driver stopped during initial input"))]
+    BindingStopped {
+        /// Why the original link no longer receives.
+        source: BindingStoppedError,
+    },
     /// The client returned an invalid Retry token. This Initial was not
     /// admitted. The application can send the response independently of
     /// keeping the incoming connection to wait for a different Initial.
@@ -88,11 +95,28 @@ pub enum InitialInputError<L> {
     },
 }
 
+impl<L> InitialInputError<L> {
+    pub(super) fn resolve_wait<T>(
+        wait: Result<InputProgress<T>, EndpointClosedError>,
+    ) -> Result<T, Self> {
+        match wait {
+            Ok(InputProgress::Ready(value)) => Ok(value),
+            Ok(InputProgress::BindingStopped) => Err(Self::BindingStopped {
+                source: BindingStoppedError,
+            }),
+            Err(source) => Err(Self::EndpointClosed { source }),
+        }
+    }
+}
+
 impl<L> fmt::Debug for InitialInputError<L> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EndpointClosed { source } => {
                 f.debug_tuple("EndpointClosed").field(source).finish()
+            }
+            Self::BindingStopped { source } => {
+                f.debug_tuple("BindingStopped").field(source).finish()
             }
             Self::InvalidRetryToken { .. } => {
                 f.debug_struct("InvalidRetryToken").finish_non_exhaustive()

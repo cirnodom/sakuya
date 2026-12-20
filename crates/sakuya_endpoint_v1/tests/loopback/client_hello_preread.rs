@@ -21,6 +21,10 @@ use sakuya_wire_v1::{
 use tokio::net::UdpSocket;
 use tokio::sync::Notify;
 
+#[cfg(feature = "test-util")]
+#[path = "client_hello_preread/stopped.rs"]
+mod stopped;
+
 const QUIET: Duration = Duration::from_millis(250);
 const BLOCK: usize = 16 * 1024;
 const NUMBER_LEN: PacketNumberLength = PacketNumberLength::Four;

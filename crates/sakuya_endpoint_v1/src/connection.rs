@@ -29,7 +29,7 @@ use crate::{
         ConnectionDatagramReceiver, EndpointChoices, LinkOf, RegistrationOf, ZeroLengthOccupancyOf,
     },
     domain::Domain,
-    endpoint::EndpointClosedError,
+    endpoint::{BindingStoppedError, EndpointClosedError},
     issuer::{
         EndpointConnectionIdIssuer,
         generator::{ConnectionIdSequence, GeneratedConnectionId, IntoConnectionIdSequence},
@@ -45,6 +45,8 @@ pub(crate) enum RegisterFirstLocalError {
     Closed { source: EndpointClosedError },
     #[snafu(transparent)]
     Generation { source: ConnectionIdGenerationError },
+    #[snafu(transparent)]
+    BindingStopped { source: BindingStoppedError },
 }
 
 /// The first local connection ID of a connection, as
@@ -60,8 +62,8 @@ pub(crate) struct RegisteredFirstLocal<E: EndpointChoices> {
 
 /// The entry of a first local connection ID, registered and not yet kept.
 enum Registered<E: EndpointChoices> {
-    /// The zero-length connection ID, with the occupancy of its local end.
-    ZeroLength(RegistrationOf<E>, ZeroLengthOccupancyOf<E>),
+    /// The caller keeps the occupancy until this registration succeeds.
+    ZeroLength(RegistrationOf<E>),
     /// A connection ID that is not empty.
     Issued {
         id: NonEmptyCid,
@@ -86,58 +88,61 @@ enum Registered<E: EndpointChoices> {
 ///
 /// [`EndpointClosedError`] once the endpoint has been closed; nothing is
 /// registered then, and `zero_length` is left as it was.
+/// The same holds for a stopped original driver ([`BindingStoppedError`]).
 /// A failed first generation leaves no registration either.
 pub(crate) fn register_first_local<E: EndpointChoices>(
     domain: &Arc<Domain<E>>,
     receiver: &mut ConnectionDatagramReceiver<E>,
     link: &LinkOf<E>,
     zero_length: &mut Option<ZeroLengthOccupancyOf<E>>,
-    generator: Option<E::ConnectionIds>,
+    generator: &mut Option<E::ConnectionIds>,
     versions: SmallVec<[Version; 2]>,
 ) -> Result<RegisteredFirstLocal<E>, RegisterFirstLocalError> {
-    if domain.is_closed() {
-        return Err(EndpointClosedError.into());
-    }
+    // Check before taking the caller's generator, after generation, and
+    // after publication. Never hold the binding registry while running
+    // the generator or the route index.
+    let check = || -> Result<(), RegisterFirstLocalError> {
+        let stopped = link.binding_stopped();
+        if domain.is_closed_after_registering() {
+            return Err(EndpointClosedError.into());
+        }
+        if stopped {
+            return Err(BindingStoppedError.into());
+        }
+        Ok(())
+    };
+    check()?;
     let mut generator = generator
+        .take()
         .unwrap_or_else(|| E::ConnectionIds::new(&domain.connection_ids))
         .into_sequence();
-    let registered: Registered<E> = match zero_length.take() {
-        Some(occupancy) => Registered::ZeroLength(
-            domain.register(
-                MatchAssociation::ZeroCid(link.id().local.clone()),
-                receiver,
-                versions.iter().copied(),
-            ),
-            occupancy,
-        ),
-        None => {
-            let GeneratedConnectionId {
-                id,
-                token: reset_token,
-            } = generator.generate_unique()?;
-            Registered::Issued {
-                id,
-                reset_token,
-                registration: domain.register(
-                    MatchAssociation::LocalCid(id),
-                    receiver,
-                    versions.iter().copied(),
-                ),
-            }
+    let register = |association| -> Result<_, RegisterFirstLocalError> {
+        check()?;
+        Ok(domain.register(association, receiver, versions.iter().copied()))
+    };
+    let registered: Registered<E> = if zero_length.is_some() {
+        Registered::ZeroLength(register(MatchAssociation::ZeroCid(
+            link.id().local.clone(),
+        ))?)
+    } else {
+        let GeneratedConnectionId {
+            id,
+            token: reset_token,
+        } = generator.generate_unique()?;
+        Registered::Issued {
+            id,
+            reset_token,
+            registration: register(MatchAssociation::LocalCid(id))?,
         }
     };
-    // A binding driver ends once the endpoint was closed and nothing is
-    // registered. A close between the check above and the registration may
-    // have ended it, with nobody to receive for this connection; then the
-    // registration is revoked, by dropping it.
-    if domain.is_closed_after_registering() {
-        if let Registered::ZeroLength(_, occupancy) = registered {
-            *zero_length = Some(occupancy);
-        }
-        return Err(EndpointClosedError.into());
-    }
+    // If the driver stopped or the endpoint closed during registration,
+    // dropping the registration revokes its entry before disclosure. The
+    // caller still holds the original zero-length occupancy.
+    check()?;
     let (id, registration): (_, Option<RegistrationOf<E>>) = match registered {
-        Registered::ZeroLength(registration, occupancy) => {
+        Registered::ZeroLength(registration) => {
+            // Only the branch with an occupancy creates this variant.
+            let occupancy = zero_length.take().expect("local end was reserved");
             receiver.keep_first_local(ZeroLengthRegistration::new(registration, occupancy));
             (FirstLocalConnectionId::ZeroLength, None)
         }

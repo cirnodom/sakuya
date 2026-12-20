@@ -1,5 +1,7 @@
 //! An unclaimed datagram stays with the consumer until it decides its fate.
 
+mod stopped;
+
 use super::*;
 use crate::{
     issuer::generator::ConnectionIdLimits,

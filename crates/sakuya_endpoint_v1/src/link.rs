@@ -207,6 +207,11 @@ impl<M: LinkSum, Y: EndpointSynchronization> EndpointLink<M, Y> {
         }
     }
 
+    /// Only the registry that admitted this link can receive on its behalf.
+    pub(crate) fn binding_stopped(&self) -> bool {
+        self.core.shared.registry.driver_ended()
+    }
+
     /// How many uses of this link exist, this one included.
     #[cfg(test)]
     pub(crate) fn uses(&self) -> usize {

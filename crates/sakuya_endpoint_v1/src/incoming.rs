@@ -75,7 +75,7 @@ use crate::{
     connection::{make_connection, register_first_local},
     domain::{Born, Domain},
     dropped_input::DroppedInputCounts,
-    endpoint::EndpointClosedError,
+    endpoint::{BindingStoppedError, EndpointClosedError},
     handshake::ServerHandshakeConfig as _,
     invalid_token::encode_initial_close_for,
     part::{ConnectionFacts, ConnectionPartsOf, CoreFacts, EndpointRootConfig},
@@ -328,7 +328,8 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
     ///
     /// [`AcceptIncomingError`] ends the attempt if the handshake ID or an
     /// ID for a required preferred address cannot be generated. A closed
-    /// endpoint, a timer granularity finer than its clock, or a required
+    /// endpoint, a stopped original binding driver, a timer granularity
+    /// finer than its clock, or a required
     /// address with a zero-length ID returns the incoming connection with
     /// its existing registration. The application can still refuse it.
     #[expect(
@@ -336,10 +337,17 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         reason = "the error gives the incoming connection back by value"
     )]
     pub fn accept(mut self) -> Result<ConnectionDriver<S::Composition>, AcceptIncomingError<Self>> {
+        let stopped = self.link.binding_stopped();
         if self.domain.is_closed() {
             return Err(AcceptIncomingError::EndpointClosed {
                 half: self,
                 source: EndpointClosedError,
+            });
+        }
+        if stopped {
+            return Err(AcceptIncomingError::BindingStopped {
+                half: self,
+                source: BindingStoppedError,
             });
         }
         let loss_thresholds = match thresholds_against_clock(
@@ -385,12 +393,15 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             &mut self.receiver,
             &link,
             &mut self.zero_length,
-            self.connection_ids.take(),
+            &mut self.connection_ids,
             route_versions,
         ) {
             Ok(first_local) => first_local,
             Err(RegisterFirstLocalError::Closed { source }) => {
                 return Err(AcceptIncomingError::EndpointClosed { half: self, source });
+            }
+            Err(RegisterFirstLocalError::BindingStopped { source }) => {
+                return Err(AcceptIncomingError::BindingStopped { half: self, source });
             }
             Err(RegisterFirstLocalError::Generation { source }) => {
                 return Err(AcceptIncomingError::FirstLocalConnectionId { source });
@@ -496,8 +507,9 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
     /// # Errors
     ///
     /// [Returns the incoming connection](InitialArrivedError) on endpoint
-    /// closure or on an invalid Retry token. In the latter case the error
-    /// also carries the INVALID_TOKEN response to send.
+    /// closure, when the original binding driver stops and the queued input
+    /// does not suffice, or on an invalid Retry token. In the last case the
+    /// error also carries the INVALID_TOKEN response to send.
     #[expect(
         clippy::result_large_err,
         reason = "the error gives the incoming connection back by value"
@@ -509,45 +521,45 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             let expected_version = self.facts.version;
             let delivery = self
                 .domain
-                .while_open(poll_fn(|cx| {
-                    loop {
-                        let mut area = self.receiver.lock();
-                        let Some(delivery) = area.front() else {
-                            match area.poll_ready(cx) {
-                                Poll::Ready(()) => continue,
-                                Poll::Pending => return Poll::Pending,
+                .wait_for_input(
+                    Some(self.link.registration()),
+                    poll_fn(|cx| {
+                        loop {
+                            let mut area = self.receiver.lock();
+                            let Some(delivery) = area.front() else {
+                                match area.poll_ready(cx) {
+                                    Poll::Ready(()) => continue,
+                                    Poll::Pending => return Poll::Pending,
+                                }
+                            };
+                            // the same attempt: the link, the client's source
+                            // connection ID, and the version of the first 0-RTT
+                            // packet, on an Initial or more 0-RTT; any other datagram
+                            // is another attempt's, and is not wanted
+                            let packet = (delivery.arrival().link().id() == &link)
+                                .then(|| first_packet::<E>(delivery.bytes()))
+                                .flatten()
+                                .filter(|(source, version, _)| {
+                                    *source == scid && *version == expected_version
+                                });
+                            let datagram = packet
+                                .map(|(_, _, initial)| (claim_copied::<E>(delivery), initial));
+                            let candidate = area.discard_front();
+                            // the candidate goes outside the receive area: dropping
+                            // one not claimed may hand the datagram off
+                            drop(area);
+                            drop(candidate);
+                            if let Some(datagram) = datagram {
+                                return Poll::Ready(datagram);
                             }
-                        };
-                        // the same attempt: the link, the client's source
-                        // connection ID, and the version of the first 0-RTT
-                        // packet, on an Initial or more 0-RTT; any other datagram
-                        // is another attempt's, and is not wanted
-                        let packet = (delivery.arrival().link().id() == &link)
-                            .then(|| first_packet::<E>(delivery.bytes()))
-                            .flatten()
-                            .filter(|(source, version, _)| {
-                                *source == scid && *version == expected_version
-                            });
-                        let datagram =
-                            packet.map(|(_, _, initial)| (claim_copied::<E>(delivery), initial));
-                        let candidate = area.discard_front();
-                        // the candidate goes outside the receive area: dropping
-                        // one not claimed may hand the datagram off
-                        drop(area);
-                        drop(candidate);
-                        if let Some(datagram) = datagram {
-                            return Poll::Ready(datagram);
                         }
-                    }
-                }))
+                    }),
+                )
                 .await;
-            let (datagram, initial) = match delivery {
+            let (datagram, initial) = match InitialInputError::resolve_wait(delivery) {
                 Ok(ready) => ready,
                 Err(source) => {
-                    return Err(InitialArrivedError {
-                        half: self,
-                        source: InitialInputError::EndpointClosed { source },
-                    });
+                    return Err(InitialArrivedError { half: self, source });
                 }
             };
             let quota = self.domain.births.accounts().incoming();
@@ -596,8 +608,9 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
     /// # Errors
     ///
     /// [ReadClientHelloError] gives the incoming connection back if the
-    /// endpoint closes, a late Initial needs an INVALID_TOKEN response, or
-    /// reading the first flight fails. No response is sent by this operation.
+    /// endpoint closes, the original driver stops without enough queued
+    /// input, a late Initial needs an INVALID_TOKEN response, or reading the
+    /// first flight fails. No response is sent by this operation.
     #[expect(
         clippy::result_large_err,
         reason = "the error gives the incoming connection back by value"
@@ -672,28 +685,26 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         let limits = self.config.handshake().limits();
         let read = self
             .domain
-            .while_open(read_first_flight_for::<
-                S::Choices,
-                ConnectionPartsOf<S::Parts>,
-                Ie,
-                Iv,
-                _,
-                _,
-                <E::VersionRecognizer as sakuya_wire_v1::header::VersionRecognizer>::Version,
-                E::VersionRecognizer,
-            >(
-                &mut state, recognizer, taken, &mut self.receiver, limits
-            ))
+            .wait_for_input(
+                Some(self.link.registration()),
+                read_first_flight_for::<
+                    S::Choices,
+                    ConnectionPartsOf<S::Parts>,
+                    Ie,
+                    Iv,
+                    _,
+                    _,
+                    <E::VersionRecognizer as sakuya_wire_v1::header::VersionRecognizer>::Version,
+                    E::VersionRecognizer,
+                >(&mut state, recognizer, taken, &mut self.receiver, limits),
+            )
             .await;
         let first = state.first_client_hello().cloned();
         self.flight = IncomingFlight::Read(state);
-        let read = match read {
+        let read = match InitialInputError::resolve_wait(read) {
             Ok(read) => read,
             Err(source) => {
-                return Err(ReadClientHelloError::InitialInput {
-                    half: self,
-                    source: InitialInputError::EndpointClosed { source },
-                });
+                return Err(ReadClientHelloError::InitialInput { half: self, source });
             }
         };
         match (read, first) {
@@ -979,6 +990,13 @@ pub enum AcceptIncomingError<H> {
         /// The endpoint's closing.
         source: EndpointClosedError,
     },
+    /// The original binding driver stopped before the connection started.
+    BindingStopped {
+        /// The incoming connection with its original link.
+        half: H,
+        /// Why the link no longer receives.
+        source: BindingStoppedError,
+    },
     /// The timer granularity of the loss detection thresholds in the
     /// configuration is finer than the endpoint's clock (RFC 9002 §6.1.2).
     TimerGranularity {
@@ -1008,6 +1026,10 @@ impl<H> fmt::Debug for AcceptIncomingError<H> {
                 .debug_struct("EndpointClosed")
                 .field("source", source)
                 .finish_non_exhaustive(),
+            Self::BindingStopped { source, .. } => f
+                .debug_struct("BindingStopped")
+                .field("source", source)
+                .finish_non_exhaustive(),
             Self::TimerGranularity { source, .. } => f
                 .debug_struct("TimerGranularity")
                 .field("source", source)
@@ -1029,6 +1051,7 @@ impl<H> core::error::Error for AcceptIncomingError<H> {
             Self::FirstLocalConnectionId { source }
             | Self::PreferredAddressConnectionId { source } => Some(source),
             Self::EndpointClosed { source, .. } => Some(source),
+            Self::BindingStopped { source, .. } => Some(source),
             Self::TimerGranularity { source, .. } => Some(source),
         }
     }
@@ -1066,7 +1089,8 @@ impl<H, S: core::error::Error + 'static> core::error::Error for RefuseError<H, S
 /// The first ClientHello of the incoming connection `H` could not be read;
 /// `C` is the connection's error. Nothing was sent.
 pub enum ReadClientHelloError<H, C, L> {
-    /// The endpoint closed or a late Initial failed its Retry token check.
+    /// The endpoint closed, the binding stopped before enough input
+    /// arrived, or a late Initial failed its Retry token check.
     InitialInput {
         /// The incoming connection and all progress up to the interruption.
         half: H,

@@ -44,6 +44,13 @@ use crate::{
     zero_length::ZeroLengthLocalRecognizer,
 };
 
+/// What remained possible with the input already delivered.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum InputProgress<T> {
+    Ready(T),
+    BindingStopped,
+}
+
 /// The router of an endpoint of the choices `E`.
 pub(crate) type RouterOf<E> = DatagramRouter<
     CopiedPayload,
@@ -246,14 +253,22 @@ impl<E: EndpointChoices> Domain<E> {
     }
 
     pub(crate) fn release_binding(&self, registration: &BindingRegistration) {
-        self.shared.with(|state| {
+        let incoming = self.shared.with(|state| {
             let declarations = &mut state.declarations;
             declarations.remove(registration);
             let capacity = declarations.capacity();
             if capacity >= 64 && declarations.len().saturating_mul(4) <= capacity {
                 declarations.shrink_to(capacity / 2);
             }
+            state
+                .incoming_waiters
+                .extract_if(.., |waiter| waiter.binding.as_ref() == Some(registration))
+                .collect::<Vec<_>>()
         });
+        // A wake can immediately start another operation on this domain.
+        for waiter in incoming {
+            waiter.notify();
+        }
     }
 
     /// Length and capacity of `declarations`, for regression tests.

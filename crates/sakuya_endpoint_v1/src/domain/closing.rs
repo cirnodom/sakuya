@@ -1,4 +1,4 @@
-//! Cancel an incoming connection's wait when its endpoint closes.
+//! Interrupt input waits on endpoint close or the end of their own binding driver.
 
 use alloc::{sync::Arc, task::Wake};
 use core::{
@@ -10,16 +10,19 @@ use core::{
 use futures_util::task::AtomicWaker;
 use nitori_sync::SharedState as _;
 
-use super::Domain;
+use super::{BindingRegistration, Domain, InputProgress};
 use crate::{choices::EndpointChoices, endpoint::EndpointClosedError};
 
 /// The receive area and the CRYPTO reader can outlive an interrupted
 /// operation. Lend them this notification, never the task itself.
-pub(super) struct IncomingWaiter(AtomicWaker);
+pub(super) struct IncomingWaiter {
+    task: AtomicWaker,
+    pub(super) binding: Option<BindingRegistration>,
+}
 
 impl IncomingWaiter {
     pub(super) fn notify(&self) {
-        self.0.wake();
+        self.task.wake();
     }
 }
 
@@ -41,18 +44,26 @@ struct Registration<'a, E: EndpointChoices> {
 }
 
 impl<E: EndpointChoices> Registration<'_, E> {
-    fn register(&mut self) {
-        if !self.registered {
-            self.registered = self.domain.shared.with(|state| {
-                // Close sets the flag before taking the list under this
-                // same borrow. Never add a waiter after the list was taken.
-                if self.domain.is_closed() {
-                    return false;
-                }
+    /// Check the source and register under the same borrow that removes
+    /// the declaration and takes its waiters. A registration held across
+    /// polls may have been removed while the operation was running.
+    fn can_wait(&mut self) -> bool {
+        self.domain.shared.with(|state| {
+            if self.domain.is_closed()
+                || self
+                    .waiter
+                    .binding
+                    .as_ref()
+                    .is_some_and(|id| !state.declarations.contains_key(id))
+            {
+                return false;
+            }
+            if !self.registered {
                 state.incoming_waiters.push(Arc::clone(&self.waiter));
-                true
-            });
-        }
+                self.registered = true;
+            }
+            true
+        })
     }
 }
 
@@ -60,7 +71,7 @@ impl<E: EndpointChoices> Drop for Registration<'_, E> {
     fn drop(&mut self) {
         // Disconnect every copy of the waker, including those in the
         // incoming connection returned to the application.
-        drop(self.waiter.0.take());
+        drop(self.waiter.task.take());
         if self.registered {
             self.domain.shared.with(|state| {
                 let waiters = &mut state.incoming_waiters;
@@ -75,14 +86,33 @@ impl<E: EndpointChoices> Drop for Registration<'_, E> {
 impl<E: EndpointChoices> Domain<E> {
     /// Poll the incoming connection's operation only while the endpoint
     /// is open. A completed operation needs no close notification.
+    #[cfg(test)]
     pub(crate) async fn while_open<F: Future>(
         &self,
         operation: F,
     ) -> Result<F::Output, EndpointClosedError> {
+        match self.wait_for_input(None, operation).await? {
+            InputProgress::Ready(output) => Ok(output),
+            // There is no binding to stop in this endpoint-only wait.
+            InputProgress::BindingStopped => unreachable!("no binding was supplied"),
+        }
+    }
+
+    /// The operation must drain available input before returning Pending.
+    /// Binding shutdown ends the wait for more input, not the use of input
+    /// the operation can already read.
+    pub(crate) async fn wait_for_input<F: Future>(
+        &self,
+        binding: Option<BindingRegistration>,
+        operation: F,
+    ) -> Result<InputProgress<F::Output>, EndpointClosedError> {
         let mut operation = pin!(operation);
         let mut registration = Registration {
             domain: self,
-            waiter: Arc::new(IncomingWaiter(AtomicWaker::new())),
+            waiter: Arc::new(IncomingWaiter {
+                task: AtomicWaker::new(),
+                binding,
+            }),
             registered: false,
         };
         let waker = Waker::from(Arc::clone(&registration.waiter));
@@ -90,17 +120,28 @@ impl<E: EndpointChoices> Domain<E> {
             if self.is_closed() {
                 return Poll::Ready(Err(EndpointClosedError));
             }
-            registration.waiter.0.register(cx.waker());
-            if let Poll::Ready(output) = operation.as_mut().poll(&mut Context::from_waker(&waker)) {
-                return Poll::Ready(Ok(output));
-            }
-            registration.register();
-            // Close could have raced the first pending poll, before there
-            // was an entry for it to notify.
+            registration.waiter.task.register(cx.waker());
+            // Cloning or replacing the caller's waker can run host code.
             if self.is_closed() {
-                Poll::Ready(Err(EndpointClosedError))
-            } else {
-                Poll::Pending
+                return Poll::Ready(Err(EndpointClosedError));
+            }
+            let mut input = Context::from_waker(&waker);
+            if let Poll::Ready(output) = operation.as_mut().poll(&mut input) {
+                return Poll::Ready(Ok(InputProgress::Ready(output)));
+            }
+            if registration.can_wait() {
+                return Poll::Pending;
+            }
+            if self.is_closed() {
+                return Poll::Ready(Err(EndpointClosedError));
+            }
+            // The last datagram could have arrived after the operation
+            // saw an empty queue but before we observed the stop. Give
+            // this same operation one final chance, without waiting.
+            match operation.as_mut().poll(&mut input) {
+                Poll::Ready(output) => Poll::Ready(Ok(InputProgress::Ready(output))),
+                Poll::Pending if self.is_closed() => Poll::Ready(Err(EndpointClosedError)),
+                Poll::Pending => Poll::Ready(Ok(InputProgress::BindingStopped)),
             }
         })
         .await

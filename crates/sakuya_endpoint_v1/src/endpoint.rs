@@ -452,6 +452,11 @@ pub struct QuotaUsedBytes {
 #[snafu(display("the endpoint is closed"))]
 pub struct EndpointClosedError;
 
+/// The receive driver of the original binding has stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
+#[snafu(display("the original binding driver stopped"))]
+pub struct BindingStoppedError;
+
 /// A binding could not be added.
 #[derive(Debug, Snafu)]
 pub enum AddBindingError {

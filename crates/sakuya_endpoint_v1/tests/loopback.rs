@@ -160,6 +160,20 @@ impl EndpointChoices for Udp {
 #[derive(Clone)]
 struct CountingConnectionIds(Arc<AtomicU64>);
 
+fn counted_ids(counter: Arc<AtomicU64>) -> <Udp as EndpointChoices>::ConnectionIds {
+    use sakuya_endpoint_v1::issuer::generator::{
+        ConnectionIdLimits, DeduplicatingConnectionIdGenerator,
+    };
+
+    DeduplicatingConnectionIdGenerator::new(
+        CountingConnectionIds(counter),
+        ConnectionIdLimits {
+            total: NonZeroUsize::new(1024).unwrap(),
+            attempts: NonZeroUsize::MIN,
+        },
+    )
+}
+
 impl ConnectionIdGenerator for CountingConnectionIds {
     type Config = Self;
 
@@ -691,14 +705,7 @@ where
         crypto: AwsLcBackend,
         random: AwsLcBackend,
         wall_clock: SystemClock,
-        connection_ids:
-            sakuya_endpoint_v1::issuer::generator::DeduplicatingConnectionIdGenerator::new(
-                CountingConnectionIds(Arc::new(AtomicU64::new(0x5e5e_0000_0000_0000))),
-                sakuya_endpoint_v1::issuer::generator::ConnectionIdLimits {
-                    total: core::num::NonZeroUsize::new(1024).unwrap(),
-                    attempts: core::num::NonZeroUsize::new(1).unwrap(),
-                },
-            ),
+        connection_ids: counted_ids(Arc::new(AtomicU64::new(0x5e5e_0000_0000_0000))),
         recognizer: ConnectionIdLengths::new([ConnectionIdLength::new(8).unwrap()]),
     }
 }

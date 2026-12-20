@@ -29,6 +29,77 @@ async fn forward(from: &UdpSocket, to: &UdpSocket) {
 }
 
 #[test]
+fn an_outgoing_keeps_its_input_when_the_binding_driver_stops_before_start() {
+    use futures_util::FutureExt as _;
+    use sakuya_endpoint_v1::{
+        client_token::AddressTokenStore, endpoint::BindingStoppedError,
+        zero_length::ZeroLengthLocalCidInUseError,
+    };
+    use sakuya_wire_v1::header::VERSION;
+
+    run(async {
+        let peer = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .unwrap();
+        let address = peer.local_addr().unwrap();
+        let target = || ServerTarget::from_host_name("example.com").unwrap();
+        let labels = Arc::new(RecordedLabels::default());
+        let mut config = endpoint_config::<NoServer, Client>((), client_config(&labels));
+        let initial = 0x5e5e_0000_0000_0000u64;
+        let generated = Arc::new(AtomicU64::new(initial));
+        config.connection_ids = counted_ids(Arc::clone(&generated));
+        let (client, reflow) = Endpoint::<Udp, NoServer, Client>::new(config).unwrap();
+        let (handle, mut driver) = client
+            .add_connect_only_binding(bind(), BindingDeclarations::default())
+            .unwrap();
+        let outgoing = within("take the link", handle.connect(address, target()))
+            .await
+            .unwrap();
+        let id = outgoing.link().id().clone();
+        let mut zero = handle.connect_on(&id, target()).unwrap();
+        zero.use_zero_length_local_cid().unwrap();
+        assert!((&mut driver).now_or_never().is_none());
+        drop(driver);
+        assert!(matches!(
+            handle.connect(address, target()).now_or_never(),
+            Some(Err(BindingHandleConnectError::BindingStopped))
+        ));
+
+        let saved = Bytes::from_static(b"saved NEW_TOKEN");
+        let tokens = outgoing.config().address_tokens.clone();
+        tokens.insert(target(), VERSION, saved.clone());
+        let Err(StartOutgoingError::BindingStopped {
+            mut half,
+            source: BindingStoppedError,
+        }) = outgoing.start()
+        else {
+            panic!("the stopped driver cannot start a connection");
+        };
+        assert_eq!(half.link().id(), &id);
+        let Err(StartOutgoingError::BindingStopped { half: reserved, .. }) = zero.start() else {
+            panic!("zero-length IDs also need a receiving driver");
+        };
+        assert!(matches!(
+            half.use_zero_length_local_cid(),
+            Err(ZeroLengthLocalCidInUseError)
+        ));
+        drop(reserved);
+        half.use_zero_length_local_cid().unwrap();
+        assert_eq!(generated.load(Ordering::Relaxed), initial);
+        #[cfg(feature = "passthrough_experiment")]
+        assert_eq!(client.registration_count(), 0);
+        client.close();
+        let Err(StartOutgoingError::EndpointClosed { half, .. }) = half.start() else {
+            panic!("endpoint closure takes precedence");
+        };
+        assert_eq!(half.link().id(), &id);
+        assert_eq!(tokens.take(&target(), VERSION), Some(saved));
+        drop(half);
+        within("client reflow stops", reflow).await;
+    });
+}
+
+#[test]
 fn waiting_for_the_retried_initial_preserves_the_retry_and_early_data() {
     retried_initial(false);
 }

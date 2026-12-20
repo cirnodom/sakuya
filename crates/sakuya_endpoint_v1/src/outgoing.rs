@@ -33,7 +33,7 @@ use crate::{
     config::thresholds_against_clock,
     connection::{make_connection, register_first_local},
     domain::Domain,
-    endpoint::{EndpointClosedError, receive_area_capacity},
+    endpoint::{BindingStoppedError, EndpointClosedError, receive_area_capacity},
     handshake::ClientHandshakeConfig,
     part::{ConnectionFacts, CoreFacts, EndpointRootConfig},
     role::ConnectingClientRole,
@@ -141,14 +141,22 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
     /// # Errors
     ///
     /// [`StartOutgoingError`] ends the attempt if the first local ID cannot
-    /// be generated. A closed endpoint, a timer granularity finer than its
+    /// be generated. A closed endpoint, a stopped original binding driver,
+    /// a timer granularity finer than its
     /// clock, or failure to draw the initial destination ID returns the
     /// outgoing connection with nothing registered.
     pub fn start(mut self) -> Result<ConnectionDriver<C::Composition>, StartOutgoingError<Self>> {
+        let stopped = self.link.binding_stopped();
         if self.domain.is_closed() {
             return Err(StartOutgoingError::EndpointClosed {
                 half: self,
                 source: EndpointClosedError,
+            });
+        }
+        if stopped {
+            return Err(StartOutgoingError::BindingStopped {
+                half: self,
+                source: BindingStoppedError,
             });
         }
         let loss_thresholds = match thresholds_against_clock(
@@ -177,12 +185,15 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
             &mut receiver,
             &self.link,
             &mut self.zero_length,
-            None,
+            &mut None,
             route_versions,
         ) {
             Ok(first_local) => first_local,
             Err(RegisterFirstLocalError::Closed { source }) => {
                 return Err(StartOutgoingError::EndpointClosed { half: self, source });
+            }
+            Err(RegisterFirstLocalError::BindingStopped { source }) => {
+                return Err(StartOutgoingError::BindingStopped { half: self, source });
             }
             Err(RegisterFirstLocalError::Generation { source }) => {
                 return Err(StartOutgoingError::FirstLocalConnectionId { source });
@@ -257,6 +268,13 @@ pub enum StartOutgoingError<H> {
         /// The endpoint's closing.
         source: EndpointClosedError,
     },
+    /// The original binding driver stopped before the connection started.
+    BindingStopped {
+        /// The outgoing connection with its original link.
+        half: H,
+        /// Why the link no longer receives.
+        source: BindingStoppedError,
+    },
     /// The timer granularity of the loss detection thresholds in the
     /// configuration is finer than the endpoint's clock (RFC 9002 §6.1.2).
     TimerGranularity {
@@ -280,6 +298,7 @@ impl<H> fmt::Debug for StartOutgoingError<H> {
         let (name, source): (_, &dyn fmt::Debug) = match self {
             Self::FirstLocalConnectionId { source } => ("FirstLocalConnectionId", source),
             Self::EndpointClosed { source, .. } => ("EndpointClosed", source),
+            Self::BindingStopped { source, .. } => ("BindingStopped", source),
             Self::TimerGranularity { source, .. } => ("TimerGranularity", source),
             Self::Random { source, .. } => ("Random", source),
         };
@@ -300,6 +319,7 @@ impl<H> core::error::Error for StartOutgoingError<H> {
         match self {
             Self::FirstLocalConnectionId { source } => Some(source),
             Self::EndpointClosed { source, .. } => Some(source),
+            Self::BindingStopped { source, .. } => Some(source),
             Self::TimerGranularity { source, .. } => Some(source),
             Self::Random { source, .. } => Some(source),
         }

@@ -213,6 +213,23 @@ fn an_old_link_cannot_take_the_replacement_binding_or_unregister_it() {
         Some(Err(EndpointLinkConnectBesideError::BindingStopped))
     ));
     assert_eq!(held.link_clones(), 0, "neither driver retained the link");
+    // Nor can the new driver authorize a first local ID on the old link.
+    let mut receiver = ConnectionDatagramReceiver::<TestChoices>::new(64 << 10).unwrap();
+    let mut generator = Some(domain.connection_ids.clone());
+    let result = crate::connection::register_first_local(
+        domain,
+        &mut receiver,
+        &link,
+        &mut None,
+        &mut generator,
+        smallvec::smallvec![VERSION],
+    );
+    assert!(matches!(
+        result,
+        Err(crate::connection::RegisterFirstLocalError::BindingStopped { .. })
+    ));
+    assert!(generator.is_some());
+    assert_eq!(domain.router.index().registration_count(), 0);
     // The same peer can still be reached through the new registration.
     let (new_link, _far) = link_on_handle(&second, &binding);
     let new_beside = new_link
@@ -258,16 +275,19 @@ fn first_generation_failure_never_registers_a_route() {
     })
     .unwrap();
     let mut receiver = ConnectionDatagramReceiver::<Empty>::new(64 * 1024).unwrap();
-    let binding = BindingId::new();
-    let (member, _peer) = MemoryLink::<()>::new(4433, ([192, 0, 2, 7], 50000).into(), &binding);
-    let link = LinkCore::from_member(Sum1::V0(member)).endpoint_link();
+    let binding = MemoryBinding::new();
+    let (handle, _driver) = endpoint
+        .add_accepting_binding(binding.clone(), BindingDeclarations::default())
+        .unwrap();
+    let (member, _peer) = MemoryLink::new(4433, ([192, 0, 2, 7], 50000).into(), binding.id());
+    let link = handle.shared().admit_connected(member).unwrap();
     let domain = endpoint.domain();
     let result = crate::connection::register_first_local(
         domain,
         &mut receiver,
         &link,
         &mut None,
-        None,
+        &mut None,
         smallvec::smallvec![VERSION],
     );
     assert!(matches!(
@@ -305,15 +325,18 @@ fn connection_ids_share_a_generator_and_route_to_the_selected_receivers() {
     let domain = endpoint.domain();
     const CAPACITY: usize = 16 * 1024;
     let mut initial = ConnectionDatagramReceiver::<TestChoices>::new(CAPACITY).unwrap();
-    let binding = BindingId::new();
-    let (member, _peer) = MemoryLink::<()>::new(4433, ([192, 0, 2, 7], 50000).into(), &binding);
-    let link = LinkCore::from_member(Sum1::V0(member)).endpoint_link();
+    let binding = MemoryBinding::new();
+    let (handle, _driver) = endpoint
+        .add_accepting_binding(binding.clone(), BindingDeclarations::default())
+        .unwrap();
+    let (member, _peer) = MemoryLink::new(4433, ([192, 0, 2, 7], 50000).into(), binding.id());
+    let link = handle.shared().admit_connected(member).unwrap();
     let mut registered = crate::connection::register_first_local(
         domain,
         &mut initial,
         &link,
         &mut None,
-        None,
+        &mut None,
         smallvec::smallvec![VERSION],
     )
     .unwrap();
