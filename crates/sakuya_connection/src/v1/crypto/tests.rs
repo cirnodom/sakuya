@@ -456,3 +456,131 @@ fn paged_receiver_refuses_to_leave_unread_bytes() {
         })
     );
 }
+
+mod windows {
+    use super::*;
+    use crate::v1::crypto::{FirstFlightCrypto, HandshakeWindow, InitialWindow, OneRttWindow};
+    use core::cell::Cell;
+
+    std::thread_local! {
+        static BUILT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    struct Counted(FragmentedCryptoReceiveBuffer);
+
+    impl Default for Counted {
+        fn default() -> Self {
+            BUILT.with(|n| n.set(n.get() + 1));
+            Self(FragmentedCryptoReceiveBuffer::default())
+        }
+    }
+
+    impl CryptoReceiveBuffer for Counted {
+        type Chunk = Bytes;
+
+        fn receive(&mut self, offset: VarInt, data: &[u8]) {
+            self.0.receive(offset, data);
+        }
+
+        fn received_end(&self) -> VarInt {
+            self.0.received_end()
+        }
+
+        fn read_end(&self) -> VarInt {
+            self.0.read_end()
+        }
+
+        fn read_chunk(&mut self, limit: VarInt) -> Option<Bytes> {
+            self.0.read_chunk(limit)
+        }
+
+        fn read_into<T: bytes::BufMut + ?Sized>(&mut self, limit: VarInt, target: &mut T) -> usize {
+            self.0.read_into(limit, target)
+        }
+    }
+
+    #[test]
+    fn a_grant_checks_the_transport_floor_and_the_declared_requirement() {
+        assert_eq!(
+            InitialWindow::check(4095, 0).unwrap_err(),
+            CryptoCapacityError {
+                level: CryptoLevel::Initial,
+                capacity: 4095,
+                minimum: 4096,
+            }
+        );
+        assert_eq!(
+            OneRttWindow::check(8000, 8001).unwrap_err(),
+            CryptoCapacityError {
+                level: CryptoLevel::OneRtt,
+                capacity: 8000,
+                minimum: 8001,
+            }
+        );
+        assert!(InitialWindow::check(4096, 1).is_ok());
+        assert!(OneRttWindow::check(8001, 8001).is_ok());
+    }
+
+    #[test]
+    fn enabling_each_input_only_builds_that_buffer_and_preserves_earlier_progress() {
+        use CryptoLevel::{Handshake, Initial, OneRtt};
+
+        BUILT.with(|count| count.set(0));
+        let initial = InitialWindow::check(4096, 0).unwrap();
+        let tickets = OneRttWindow::check(6000, 5000).unwrap();
+        assert_eq!(BUILT.with(Cell::get), 0);
+        let mut first = FirstFlightCrypto::<Counted>::start(initial);
+        first.receive_frame(v(0), b"ab").unwrap();
+        first.receive_frame(v(3), b"d").unwrap();
+        let mut bytes = Vec::new();
+        assert_eq!(first.with_reader(|input| input.read_into(&mut bytes)), 2);
+        assert_eq!(
+            HandshakeWindow::check(4999, 5000).unwrap_err(),
+            CryptoCapacityError {
+                level: Handshake,
+                capacity: 4999,
+                minimum: 5000,
+            }
+        );
+        assert_eq!(BUILT.with(Cell::get), 1);
+
+        let mut next = first.enable_handshake(HandshakeWindow::check(5000, 5000).unwrap());
+        assert_eq!(BUILT.with(Cell::get), 2);
+        next.0.receive_frame(Handshake, v(1), b"f").unwrap();
+        next.0.receive_frame(Initial, v(2), b"c").unwrap();
+        assert_eq!(next.0.read_into(&mut bytes), 2);
+        assert_eq!(bytes, b"abcd");
+        next.0.move_input_to(Handshake).unwrap();
+        let mut active = next.finish(Some(tickets));
+        assert_eq!(BUILT.with(Cell::get), 3);
+        assert_eq!(active.reading(), Handshake);
+        assert_eq!(
+            active.receive_frame(Initial, v(4), b"x"),
+            Err(CryptoFrameError::BeyondReceivedEnd { level: Initial })
+        );
+        active.receive_frame(Handshake, v(0), b"e").unwrap();
+        assert_eq!(active.read_into(&mut bytes), 2);
+        assert_eq!(bytes, b"abcdef");
+        for (level, end) in [(Handshake, 5002), (OneRtt, 6000)] {
+            active.receive_frame(level, v(end - 1), b"x").unwrap();
+            assert_eq!(
+                active.receive_frame(level, v(end), b"x"),
+                Err(CryptoFrameError::BufferExceeded { level })
+            );
+        }
+    }
+
+    #[test]
+    fn a_server_never_builds_the_ticket_input() {
+        BUILT.with(|count| count.set(0));
+        let limits =
+            CryptoReceiveCapacities::server(MessageLimits::default(), false, 20_000, 4096).unwrap();
+        let mut receiver = CryptoReceiver::<Counted>::new(&limits);
+        assert_eq!(BUILT.with(Cell::get), 2);
+        assert_eq!(
+            receiver.receive_frame(CryptoLevel::OneRtt, v(0), b"x"),
+            Err(CryptoFrameError::Refused)
+        );
+        assert_eq!(BUILT.with(Cell::get), 2);
+    }
+}
