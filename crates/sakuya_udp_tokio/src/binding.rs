@@ -185,7 +185,7 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
     }
 
     #[cfg(test)]
-    pub(crate) fn shared(&self) -> &Shared<C> {
+    pub(crate) fn shared(&self) -> &Arc<Shared<C>> {
         &self.shared
     }
 
@@ -261,9 +261,10 @@ impl<C: MonotonicClock + 'static> LinkBinding for UdpBinding<C> {
     }
 
     /// Ready when the socket has failed, or [`end`](Self::end) was called:
-    /// whichever came first is the reason.
+    /// whichever came first is the reason. Keeping this wait does not keep
+    /// the socket open.
     fn ended(&self) -> Self::Ended {
-        Shared::wait_for_end(Arc::clone(&self.shared))
+        Arc::clone(&self.shared.end).wait()
     }
 
     /// Ends the binding and all its links with

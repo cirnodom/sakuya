@@ -154,6 +154,55 @@ fn a_binding_with_zero_max_queued_datagrams_makes_no_unaccepted_link() {
 }
 
 #[test]
+fn an_end_wait_keeps_neither_the_socket_nor_its_queues_after_the_last_owner_drops() {
+    run(async {
+        let client = bind();
+        let shared = Arc::downgrade(client.shared());
+        let mut ended = pin!(client.ended());
+        let flag = pending(ended.as_mut());
+
+        drop(client);
+        assert!(shared.upgrade().is_none());
+        assert!(!flag.0.load(Ordering::Relaxed));
+        // Dropping a binding is not a reason for it to end.
+        assert!(
+            ended
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+    });
+}
+
+#[test]
+fn late_observers_read_the_end_even_after_the_last_link_releases_the_socket() {
+    run(async {
+        let client = bind();
+        let server = bind();
+        let link = within(client.connect(server.local_address()))
+            .await
+            .unwrap();
+        let shared = Arc::downgrade(client.shared());
+        let binding_ended = client.ended();
+        let link_ended = link.ended();
+        let limit_changed = link.max_datagram_size_changed();
+        client.end();
+        drop(client);
+        assert!(shared.upgrade().is_some());
+        drop(link);
+        assert!(shared.upgrade().is_none());
+        assert_eq!(within(binding_ended).await, BindingEndedError::Requested);
+        assert_eq!(
+            within(link_ended).await,
+            LinkEndedError::BindingEnded {
+                source: BindingEndedError::Requested,
+            }
+        );
+        within(limit_changed).await;
+    });
+}
+
+#[test]
 fn a_socket_that_failed_ends_the_binding_and_its_links_with_the_failure() {
     run(async {
         let server = bind();

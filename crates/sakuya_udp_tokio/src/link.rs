@@ -455,10 +455,10 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
     }
 
     /// Ready when the binding has ended: a link ends only with its
-    /// binding.
+    /// binding. This wait does not keep the socket open.
     fn ended(&self) -> Self::Ended {
-        let shared = Arc::clone(&self.shared);
-        async move { Shared::wait_for_end(shared).await.into() }
+        let end = Arc::clone(&self.shared.end);
+        async move { end.wait().await.into() }
     }
 
     fn send<'a>(&self, batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
@@ -468,14 +468,19 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
     /// The configured limit changes only when the binding ends and the
     /// query starts returning an error. A wait made after that never ends.
     fn max_datagram_size_changed(&self) -> Self::MaxDatagramSizeChanged {
-        // Subscribe before checking the reason, even before the first poll.
-        // If the reason is already visible, the corresponding notification
-        // may still be on its way but is not a new change for this wait.
-        let ended = Arc::clone(&self.shared.ended).notified_owned();
-        let change = self.shared.end.get().is_none().then_some(ended);
+        // Take the snapshot now. The reason, once set, is still observable
+        // even if the notification precedes the first poll.
+        let change = self
+            .shared
+            .end
+            .get()
+            .is_none()
+            .then(|| Arc::clone(&self.shared.end));
         async move {
             match change {
-                Some(ended) => ended.await,
+                Some(end) => {
+                    let _ = end.wait().await;
+                }
                 None => core::future::pending().await,
             }
         }

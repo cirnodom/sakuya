@@ -358,6 +358,29 @@ struct ReadBuffers {
     control: Vec<u8>,
 }
 
+/// End notifications can outlive the socket and its queues.
+/// Dropping every owner without ending the binding leaves a wait pending.
+pub(crate) struct BindingEnd {
+    reason: OnceLock<BindingEndedError>,
+    notification: Notify,
+}
+
+impl BindingEnd {
+    pub(crate) fn get(&self) -> Option<&BindingEndedError> {
+        self.reason.get()
+    }
+
+    pub(crate) async fn wait(self: Arc<Self>) -> BindingEndedError {
+        loop {
+            let ended = self.notification.notified();
+            if let Some(reason) = self.get() {
+                return reason.clone();
+            }
+            ended.await;
+        }
+    }
+}
+
 pub(crate) struct Shared<C: MonotonicClock + 'static> {
     pub(crate) socket: tokio::net::UdpSocket,
     pub(crate) clock: C,
@@ -372,9 +395,7 @@ pub(crate) struct Shared<C: MonotonicClock + 'static> {
     buffers: Mutex<ReadBuffers>,
     pub(crate) demux: Mutex<Demux<C>>,
     pub(crate) new_link: Notify,
-    pub(crate) ended: Arc<Notify>,
-    /// Why the binding ended, set once: the first reason is the one kept.
-    pub(crate) end: OnceLock<BindingEndedError>,
+    pub(crate) end: Arc<BindingEnd>,
 }
 
 impl<C: MonotonicClock + 'static> Shared<C> {
@@ -403,8 +424,10 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                 unaccepted_bytes: 0,
             }),
             new_link: Notify::new(),
-            ended: Arc::new(Notify::new()),
-            end: OnceLock::new(),
+            end: Arc::new(BindingEnd {
+                reason: OnceLock::new(),
+                notification: Notify::new(),
+            }),
         })
     }
 
@@ -439,7 +462,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
     pub(crate) fn end_with(&self, reason: BindingEndedError) {
         let (links, unaccepted) = {
             let mut demux = self.demux();
-            if self.end.set(reason).is_err() {
+            if self.end.reason.set(reason).is_err() {
                 return;
             }
             let unaccepted = demux.stop_accepting();
@@ -455,19 +478,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
             entry.arrived.notify_waiters();
         }
         self.new_link.notify_waiters();
-        self.ended.notify_waiters();
-    }
-
-    /// Waits until the binding has ended, and gives the reason. It owns its
-    /// share of the binding, so it borrows nothing.
-    pub(crate) async fn wait_for_end(self: Arc<Self>) -> BindingEndedError {
-        loop {
-            let ended = Arc::clone(&self.ended).notified_owned();
-            if let Some(end) = self.end.get() {
-                return end.clone();
-            }
-            ended.await;
-        }
+        self.end.notification.notify_waiters();
     }
 
     /// Waits for `wait`, unless the binding ends first: `None` then. A
@@ -475,7 +486,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
     /// must not outlast the end.
     pub(crate) async fn unless_ended<T>(&self, wait: impl Future<Output = T>) -> Option<T> {
         // Made before looking at the end, so that an end in between wakes it.
-        let ended = pin!(self.ended.notified());
+        let ended = pin!(self.end.notification.notified());
         if self.end.get().is_some() {
             return None;
         }
