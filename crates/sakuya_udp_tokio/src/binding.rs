@@ -5,7 +5,7 @@ use core::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     pin::pin,
 };
-use std::{mem, sync::Arc};
+use std::sync::Arc;
 
 use futures_util::future::{Either, select};
 use nitori_clock::MonotonicClock;
@@ -227,7 +227,7 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
         } else {
             bound.ip()
         };
-        Ok(shared.connect_link(local_ip, peer))
+        Ok(shared.connect_link(local_ip, peer)?)
     }
 }
 
@@ -245,15 +245,7 @@ fn route_source(peer: SocketAddr) -> std::io::Result<IpAddr> {
 impl<C: MonotonicClock + 'static> Drop for UdpBinding<C> {
     /// Takes no more new peers, and closes the links not yet accepted.
     fn drop(&mut self) {
-        let unaccepted = {
-            let mut demux = self.shared.demux();
-            demux.accepting = false;
-            let unaccepted = mem::take(&mut demux.unaccepted);
-            for link in &unaccepted {
-                demux.take(link.entry());
-            }
-            unaccepted
-        };
+        let unaccepted = self.shared.demux().stop_accepting();
         // Outside the lock: dropping the last clone of a link takes it.
         drop(unaccepted);
     }

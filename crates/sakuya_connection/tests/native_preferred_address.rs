@@ -288,6 +288,38 @@ fn preferred_id_is_offered(driver: &mut Driver<MigrationChoices>, link: &TestLin
 }
 
 #[test]
+fn a_component_can_get_a_link_beside_the_clone_it_borrows() {
+    use nitori_driver::need::Ref;
+    use sakuya_connection::{kind::LinkEntry, v1::link::LinkClone};
+
+    let v4 = "192.0.2.1:4433".parse().unwrap();
+    let (mut driver, original) = client(PreferredAddressFamilies::Ipv4(v4), None);
+    let entry =
+        KeyAddress::<Root, Root>::child::<LinkEntry<MigrationClient, Parts>, _>(original.clone());
+    let address = "192.0.2.99:4433".parse().unwrap();
+    let mut connect = driver
+        .lend::<_, Ref<LinkClone<TestLink>>, _>(&entry, |beside| {
+            beside.connect_beside(common::address(address))
+        })
+        .unwrap()
+        .unwrap()
+        .expect("the link offers an attempt");
+
+    // The connection is no longer borrowed while the component waits.
+    assert_eq!(
+        common::beside::attempts(),
+        [(original, common::address(address))]
+    );
+    let candidate = link_to(address);
+    common::beside::push_result(Ok(TestLink(candidate.clone())));
+    assert!(matches!(
+        Outer::new().poll(&mut connect),
+        std::task::Poll::Ready(Ok(TestLink(id))) if id == candidate
+    ));
+    assert!(link_path(&mut driver, &candidate).is_none());
+}
+
+#[test]
 fn confirmation_starts_connect_and_failure_retries_before_starting_a_candidate() {
     let v4: SocketAddrV4 = "192.0.2.1:4433".parse().unwrap();
     let v6: SocketAddrV6 = "[2001:db8::1]:4433".parse().unwrap();

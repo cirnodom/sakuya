@@ -308,6 +308,17 @@ pub(crate) struct Demux<C: MonotonicClock + 'static> {
 }
 
 impl<C: MonotonicClock + 'static> Demux<C> {
+    /// Stops accepting new peers and releases the budget of the links still
+    /// waiting. Drop the links after releasing the demux lock.
+    pub(crate) fn stop_accepting(&mut self) -> VecDeque<UdpLink<C>> {
+        self.accepting = false;
+        let unaccepted = core::mem::take(&mut self.unaccepted);
+        for link in &unaccepted {
+            self.take(link.entry());
+        }
+        unaccepted
+    }
+
     /// The live link of `key`: an entry whose clones are all dropped is a
     /// closed link, even before its last clone has taken it out.
     pub(crate) fn live(&self, key: &Key) -> Option<Arc<LinkEntry<C::Instant>>> {
@@ -426,15 +437,23 @@ impl<C: MonotonicClock + 'static> Shared<C> {
     /// The binding ends with `reason`, and so does every link of it, unless
     /// it has ended already: the first reason is the one kept.
     pub(crate) fn end_with(&self, reason: BindingEndedError) {
-        if self.end.set(reason).is_err() {
-            return;
-        }
+        let (links, unaccepted) = {
+            let mut demux = self.demux();
+            if self.end.set(reason).is_err() {
+                return;
+            }
+            let unaccepted = demux.stop_accepting();
+            (core::mem::take(&mut demux.links), unaccepted)
+        };
+        // Dropping the last clone takes the demux lock. Release payloads
+        // and wake waiters outside the locks as well.
+        drop(unaccepted);
         self.reader.close();
-        let demux = self.demux();
-        for entry in demux.links.values() {
+        for entry in links.into_values() {
+            let queued = core::mem::take(&mut *lock(&entry.queue));
+            drop(queued);
             entry.arrived.notify_waiters();
         }
-        drop(demux);
         self.new_link.notify_waiters();
         self.ended.notify_waiters();
     }
@@ -471,12 +490,30 @@ impl<C: MonotonicClock + 'static> Shared<C> {
     /// [`connect_beside`](sakuya_link::Link::connect_beside) give it: with
     /// one live link of the pair there is one, and what is given is a clone
     /// of it. `peer` is in its canonical form.
-    pub(crate) fn connect_link(self: &Arc<Self>, local_ip: IpAddr, peer: SocketAddr) -> UdpLink<C> {
+    pub(crate) fn connect_link(
+        self: &Arc<Self>,
+        local_ip: IpAddr,
+        peer: SocketAddr,
+    ) -> Result<UdpLink<C>, BindingEndedError> {
         let key = (local_ip, peer);
         let mut demux = self.demux();
+        if let Some(end) = self.end.get() {
+            return Err(end.clone());
+        }
         let entry = match demux.live(&key) {
             Some(entry) => {
-                demux.take(&entry);
+                if matches!(*lock(&entry.charge), Charge::Unaccepted { .. }) {
+                    // Under the demux lock an unaccepted entry still owns
+                    // exactly one place in the backlog. Transfer that clone.
+                    let queued = demux
+                        .unaccepted
+                        .iter()
+                        .position(|link| Arc::ptr_eq(link.entry(), &entry))
+                        .expect("an unaccepted link is in the backlog");
+                    demux.take(&entry);
+                    let link = demux.unaccepted.remove(queued).expect("found above");
+                    return Ok(link);
+                }
                 entry
             }
             None => {
@@ -486,7 +523,12 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                 entry
             }
         };
-        UdpLink::from_entry(entry, self)
+        Ok(UdpLink::from_entry(entry, self))
+    }
+
+    async fn back_off(&self, delay: Duration) -> Option<()> {
+        self.unless_ended(self.clock.sleep_until(self.clock.now() + delay))
+            .await
     }
 
     /// Reads the socket until `own` has a datagram queued (for a link's
@@ -531,7 +573,9 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                         self.fail(errno);
                         return;
                     }
-                    self.clock.sleep_until(self.clock.now() + backoff).await;
+                    if self.back_off(backoff).await.is_none() {
+                        return;
+                    }
                     backoff = (backoff * 2).min(MAX_BACKOFF);
                 }
             }
@@ -568,6 +612,9 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         // which also closes a link and makes a new one: a datagram never
         // goes to a link that has closed.
         let mut demux = self.demux();
+        if self.end.get().is_some() {
+            return Ok(());
+        }
         let entry = match demux.live(&key) {
             Some(entry) => entry,
             // A new link is made only when its first datagram fits the

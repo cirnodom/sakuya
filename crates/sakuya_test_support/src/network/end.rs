@@ -11,7 +11,7 @@ use std::sync::Arc;
 use nitori_clock::MonotonicClock;
 use snafu::Snafu;
 
-use super::{BindingShared, LinkShared, lock};
+use super::{BindingShared, LinkShared, Waiter, lock};
 
 /// Why a [`MemoryBinding`](super::MemoryBinding) ended: its
 /// [`EndReason`](sakuya_link::LinkBinding::EndReason), and, since every link of it ends
@@ -27,6 +27,7 @@ pub enum BindingEndedError {
 /// The future of [`ended`](sakuya_link::LinkBinding::ended): it holds the
 /// binding's shared state, not the binding.
 pub struct BindingEnded<C: MonotonicClock + 'static> {
+    pub(super) waiter: Waiter,
     pub(super) binding: Arc<BindingShared<C>>,
 }
 
@@ -34,15 +35,25 @@ impl<C: MonotonicClock + 'static> Future for BindingEnded<C> {
     type Output = BindingEndedError;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<BindingEndedError> {
-        let mut state = lock(&self.binding.state);
-        if let Some(end) = self.binding.end.get() {
+        let this = self.get_mut();
+        let waker = cx.waker().clone();
+        let mut state = lock(&this.binding.state);
+        if let Some(end) = this.binding.end.get() {
             return Poll::Ready(end.clone());
         }
-        // a future polled again while waiting keeps one waker
-        if !state.enders.iter().any(|waker| waker.will_wake(cx.waker())) {
-            state.enders.push(cx.waker().clone());
-        }
+        let old = state.enders.register(&mut this.waiter, waker);
+        drop(state);
+        drop(old);
         Poll::Pending
+    }
+}
+
+impl<C: MonotonicClock + 'static> Drop for BindingEnded<C> {
+    fn drop(&mut self) {
+        if self.waiter.registered() {
+            let old = lock(&self.binding.state).enders.remove(&mut self.waiter);
+            drop(old);
+        }
     }
 }
 
@@ -64,6 +75,7 @@ pub enum SendDatagramError {
 /// The future of [`MemoryLink::ended`](super::MemoryLink): ready with the end of
 /// the link's binding, which is the only way a link ends.
 pub struct MemoryLinkEnded<C: MonotonicClock + 'static> {
+    pub(super) waiter: Waiter,
     pub(super) link: Arc<LinkShared<C>>,
 }
 
@@ -71,14 +83,24 @@ impl<C: MonotonicClock + 'static> Future for MemoryLinkEnded<C> {
     type Output = BindingEndedError;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<BindingEndedError> {
-        let mut state = lock(&self.link.state);
-        if let Some(end) = self.link.end() {
+        let this = self.get_mut();
+        let waker = cx.waker().clone();
+        let mut state = lock(&this.link.state);
+        if let Some(end) = this.link.end() {
             return Poll::Ready(end);
         }
-        // a future polled again while waiting keeps one waker
-        if !state.enders.iter().any(|waker| waker.will_wake(cx.waker())) {
-            state.enders.push(cx.waker().clone());
-        }
+        let old = state.enders.register(&mut this.waiter, waker);
+        drop(state);
+        drop(old);
         Poll::Pending
+    }
+}
+
+impl<C: MonotonicClock + 'static> Drop for MemoryLinkEnded<C> {
+    fn drop(&mut self) {
+        if self.waiter.registered() {
+            let old = lock(&self.link.state).enders.remove(&mut self.waiter);
+            drop(old);
+        }
     }
 }

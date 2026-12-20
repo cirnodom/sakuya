@@ -306,9 +306,9 @@ impl<M: LinkSum, Y: EndpointSynchronization> Link for EndpointLink<M, Y> {
     }
 
     /// Gives `None` when the member does and when `peer` is of another
-    /// member of the sum than this link. The future checks the endpoint
-    /// and the driver of the binding first, and again once the member gave
-    /// its link, as the admitting does.
+    /// member of the sum than this link. The future checks that the
+    /// endpoint is open and the binding's driver is running both before
+    /// polling the member and when admitting the link it gives.
     fn connect_beside(&self, peer: M::Peer) -> Option<Self::ConnectBeside> {
         let connect = self.core.member.connect_beside(peer)?;
         let registry = self.core.shared.registry.clone();
@@ -319,6 +319,9 @@ impl<M: LinkSum, Y: EndpointSynchronization> Link for EndpointLink<M, Y> {
             let member = connect
                 .await
                 .map_err(EndpointLinkConnectBesideError::Member)?;
+            if registry.endpoint_closed() {
+                return Err(registry.refusal());
+            }
             registry
                 .admit(member, Admitted::Connected)
                 .map_err(|DriverEnded| registry.refusal())

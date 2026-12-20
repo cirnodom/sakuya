@@ -3,7 +3,16 @@
 use core::{
     future::Future,
     net::{Ipv4Addr, SocketAddr},
+    pin::{Pin, pin},
+    task::{Context, Waker},
     time::Duration,
+};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::Wake,
 };
 
 use nitori_clock_tokio::TokioClock;
@@ -12,8 +21,10 @@ use sakuya_link::{
     AcceptingLinkBinding, ConnectingLinkBinding, EcnMarking, Link, LinkBinding, OutgoingDatagram,
 };
 
+use super::{Charge, QueuedPayload, Shared, lock};
 use crate::{
     BindingEndedError, LinkEndedError, SocketFailedError, UdpBinding, UdpBindingConfig, UdpLink,
+    sys,
 };
 
 /// The bytes of a large datagram: four of them, and the start of the
@@ -167,5 +178,152 @@ fn a_socket_that_failed_ends_the_binding_and_its_links_with_the_failure() {
         // The first reason is kept.
         client.end();
         assert_eq!(within(client.ended()).await, failure);
+    });
+}
+
+#[derive(Default)]
+struct WakeFlag(AtomicBool);
+
+impl Wake for WakeFlag {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+fn pending<F: Future>(future: Pin<&mut F>) -> Arc<WakeFlag> {
+    let flag = Arc::new(WakeFlag::default());
+    let waker = Waker::from(Arc::clone(&flag));
+    assert!(future.poll(&mut Context::from_waker(&waker)).is_pending());
+    assert!(!flag.0.load(Ordering::Relaxed));
+    flag
+}
+
+#[test]
+fn ending_interrupts_the_readers_backoff_and_wakes_each_wait_queue() {
+    run(async {
+        let server = bind();
+        let client = bind();
+        let link = server.connect(client.local_address()).await.unwrap();
+        let shared = server.shared();
+        let _permit = shared.reader.acquire().await.unwrap();
+        let mut backoff = pin!(shared.back_off(Duration::from_secs(60)));
+        let mut arrived = pin!(link.entry().arrived.notified());
+        let mut turn = pin!(shared.reader.acquire());
+        let sleep_wake = pending(backoff.as_mut());
+        let arrival_wake = pending(arrived.as_mut());
+        let turn_wake = pending(turn.as_mut());
+
+        server.end();
+
+        assert!(sleep_wake.0.load(Ordering::Relaxed));
+        assert!(arrival_wake.0.load(Ordering::Relaxed));
+        assert!(turn_wake.0.load(Ordering::Relaxed));
+        assert_eq!(within(backoff).await, None);
+        within(arrived).await;
+        assert!(within(turn).await.is_err());
+    });
+}
+
+#[test]
+fn ending_discards_pooled_and_unaccepted_datagrams_even_with_live_links() {
+    run(async {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let config = UdpBindingConfig::new(address);
+        let opened = sys::open(address).unwrap();
+        let shared = Arc::new(Shared::new(opened, config, TokioClock).unwrap());
+        let known = bind();
+        let stranger = bind();
+        let link = shared
+            .connect_link(shared.bound.ip(), known.local_address())
+            .unwrap();
+        let from_known = known.connect(shared.bound).await.unwrap();
+        let from_stranger = stranger.connect(shared.bound).await.unwrap();
+        let _permit = shared.reader.acquire().await.unwrap();
+
+        send(&from_known, b"known").await;
+        within(shared.read(Some(link.entry()))).await;
+        assert!(matches!(
+            lock(&link.entry().queue).front().map(|d| &d.payload),
+            Some(QueuedPayload::Pooled(_))
+        ));
+        send(&from_stranger, b"new").await;
+        within(shared.read(None)).await;
+        let queued = {
+            let demux = shared.demux();
+            assert_eq!(demux.unaccepted_datagrams, 1);
+            assert_eq!(demux.unaccepted_bytes, 3);
+            Arc::clone(demux.unaccepted.front().unwrap().entry())
+        };
+        assert!(queued.has_queued());
+
+        shared.end_with(BindingEndedError::Requested);
+
+        assert!(!link.entry().has_queued());
+        assert!(!queued.has_queued());
+        assert_eq!(queued.clones.load(Ordering::Relaxed), 0);
+        assert!(matches!(*lock(&queued.charge), Charge::Taken));
+        assert!(shared.take_unaccepted().is_none());
+        // A reader or a connect that passed its first end check cannot
+        // recreate a link after the queues have been drained.
+        send(&from_stranger, b"late").await;
+        within(shared.socket.peek_from(&mut [0; 4])).await.unwrap();
+        shared.receive_once().unwrap();
+        assert!(matches!(
+            shared.connect_link(shared.bound.ip(), known.local_address()),
+            Err(BindingEndedError::Requested)
+        ));
+        let demux = shared.demux();
+        assert!(demux.links.is_empty());
+        assert!(demux.unaccepted.is_empty());
+        assert_eq!(demux.unaccepted_datagrams, 0);
+        assert_eq!(demux.unaccepted_bytes, 0);
+    });
+}
+
+#[test]
+fn a_link_taken_beside_another_leaves_the_backlog_with_its_first_datagram() {
+    run(async {
+        let server = bind();
+        let known = bind();
+        let stranger = bind();
+        let from_known = known.connect(server.local_address()).await.unwrap();
+        let from_stranger = stranger.connect(server.local_address()).await.unwrap();
+        let to_known = server.connect(known.local_address()).await.unwrap();
+
+        send(&from_stranger, b"first").await;
+        send(&from_known, b"drive").await;
+        assert_eq!(
+            &within(to_known.recv()).await.unwrap().payload()[..],
+            b"drive"
+        );
+        let queued = {
+            let demux = server.shared().demux();
+            assert_eq!(demux.unaccepted_datagrams, 1);
+            assert_eq!(demux.unaccepted_bytes, 5);
+            Arc::clone(demux.unaccepted.front().unwrap().entry())
+        };
+
+        let link = to_known
+            .connect_beside(stranger.local_address())
+            .unwrap()
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&queued, link.entry()));
+        assert_eq!(queued.clones.load(Ordering::Relaxed), 1);
+        assert_eq!(&within(link.recv()).await.unwrap().payload()[..], b"first");
+        assert!(!queued.has_queued());
+        {
+            let demux = server.shared().demux();
+            assert!(demux.unaccepted.is_empty());
+            assert_eq!(demux.unaccepted_datagrams, 0);
+            assert_eq!(demux.unaccepted_bytes, 0);
+        }
+        drop(link);
+        assert_eq!(queued.clones.load(Ordering::Relaxed), 0);
+
+        send(&from_stranger, b"next").await;
+        let fresh = within(server.accept()).await.unwrap();
+        assert_ne!(fresh.id(), &queued.id);
+        assert_eq!(&within(fresh.recv()).await.unwrap().payload()[..], b"next");
     });
 }

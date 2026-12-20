@@ -285,7 +285,12 @@ where
 
     let mut failed = Vec::new();
     while let Some((address, connect)) = host.with(|mut view| {
-        let list_pat![_, sides, _, _, _, _, _, _, _, _, entries, _] = view.needs();
+        let list_pat![_, sides, closing, _, _, _, _, _, _, _, entries, _] = view.needs();
+        // A link can decline an address without giving us a future to poll.
+        // Check before asking the policy again even in that case.
+        if closing.is_written() {
+            return None;
+        }
         // An abandoned path no longer migrates.
         let (_, list_pat![migration, _, active]) = sides.iter_mut().next()?;
         let address =

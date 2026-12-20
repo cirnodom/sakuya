@@ -291,8 +291,8 @@ pub trait Link: Clone {
     ///   `peer`. For the same two ends, as long as one link is alive, what
     ///   is given is a clone of that link, as with
     ///   [`ConnectingLinkBinding::connect`](crate::ConnectingLinkBinding::connect);
-    ///   a caller that receives the same link twice tells them apart by
-    ///   [`LinkId`]. When it is not given, the reason is
+    ///   a caller that receives the same link twice recognizes them as
+    ///   the same link by [`LinkId`]. When it is not given, the reason is
     ///   [`ConnectBesideError`](Self::ConnectBesideError).
     ///
     /// The link given belongs to the binding of this link, and ends with it.

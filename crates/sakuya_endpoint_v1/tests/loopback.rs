@@ -142,7 +142,6 @@ type UdpSynchronization = sakuya_sync_std::endpoint::LockingEndpointSynchronizat
 
 impl EndpointChoices for Udp {
     type Links = Links;
-    type Bindings = List![UdpBinding<TokioClock>];
     type Clock = TokioClock;
     type Crypto = AwsLcBackend;
     type Random = AwsLcBackend;
@@ -2755,3 +2754,6 @@ mod zero_length_local_cid;
 
 #[path = "loopback/multipath.rs"]
 mod multipath;
+
+#[path = "loopback/binding_connect.rs"]
+mod binding_connect;

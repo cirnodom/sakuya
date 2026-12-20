@@ -157,7 +157,6 @@ type InMemorySynchronization =
 
 impl EndpointChoices for InMemory {
     type Links = Sum![Link];
-    type Bindings = List![sakuya_test_support::network::MemoryBinding<TokioClock>];
     type Clock = TokioClock;
     type Crypto = AwsLcBackend;
     type Random = AwsLcBackend;

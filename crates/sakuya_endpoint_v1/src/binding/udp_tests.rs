@@ -300,7 +300,7 @@ fn an_udp_binding_that_ends_stops_its_driver_with_its_reason() {
             matches!(&reason, BindingStopReason::BindingEnded(given) if *given == expected),
             "the binding's own reason is the output: {reason:?}"
         );
-        assert!(shared.ended());
+        assert!(shared.driver_ended());
         assert_eq!(shared.dispatched_count(), 0);
         assert!(
             link.connect_beside(Sum1::V0(client.local_address()))

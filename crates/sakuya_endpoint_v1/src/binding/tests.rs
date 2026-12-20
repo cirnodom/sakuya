@@ -478,9 +478,7 @@ fn an_always_ready_accept_binding_yields_after_quota_and_wakes_itself() {
     use sakuya_link::{AcceptingLinkBinding, BindingId};
     use std::sync::atomic::AtomicUsize;
 
-    /// A binding whose accept is always ready. Its end is the end of the
-    /// links it gave; unlike a real binding it goes on giving links after
-    /// it, since only the driver's turns are under test.
+    /// A binding whose accept is always ready, giving a link until it ends.
     struct AlwaysReadyBinding {
         id: BindingId,
         ending: DialingBinding,
@@ -519,10 +517,13 @@ fn an_always_ready_accept_binding_yields_after_quota_and_wakes_itself() {
     }
 
     impl AcceptingLinkBinding for AlwaysReadyBinding {
-        type AcceptError = !;
+        type AcceptError = BindingEndedError;
         type Accept<'a> = impl Future<Output = Result<MemoryLink, Self::AcceptError>> + 'a;
 
         fn accept(&self) -> Self::Accept<'_> {
+            if let Some(end) = futures_util::FutureExt::now_or_never(self.ended()) {
+                return ready(Err(end));
+            }
             let n = self.accepts.fetch_add(1, Ordering::SeqCst);
             let port = u16::try_from(10000 + n).expect("test port fits in u16");
             let peer_addr = SocketAddr::from(([192, 0, 2, 7], port));
@@ -625,7 +626,7 @@ fn a_binding_that_ends_stops_its_driver_with_its_reason_and_lets_its_links_go() 
     let (late, _late_far) = link_of(&binding);
     assert!(harness.shared.admit_connected(late).is_err());
     assert_eq!(harness.shared.dispatched_count(), 0);
-    assert!(harness.shared.ended());
+    assert!(harness.shared.driver_ended());
 }
 
 #[test]
@@ -772,7 +773,7 @@ fn no_link_beside_once_the_driver_is_dropped() {
 }
 
 #[test]
-fn a_driver_that_stopped_while_the_link_was_got_lets_it_go() {
+fn a_driver_that_stopped_before_the_first_poll_refuses_the_link() {
     let binding = MemoryBinding::new();
     let (link, _far) = link_of(&binding);
     binding.offer(link);
@@ -794,5 +795,40 @@ fn a_driver_that_stopped_while_the_link_was_got_lets_it_go() {
             crate::link::EndpointLinkConnectBesideError::BindingStopped
         ))
     ));
+    assert_eq!(harness.shared.dispatched_count(), 0);
+}
+
+#[test]
+fn a_driver_that_stops_while_waiting_for_the_member_releases_the_new_link() {
+    let binding = MemoryBinding::new();
+    let (link, far) = link_of(&binding);
+    binding.offer(link);
+    let mut harness = Harness::<_, Accepting>::new(binding.clone());
+    assert_eq!(harness.poll(), Poll::Pending);
+    let link = first_link(&harness);
+
+    let resume = far.hold_next_beside();
+    let mut connect = core::pin::pin!(link.connect_beside(Sum1::V0(other_peer())).unwrap());
+    let flag = Arc::<Flag>::default();
+    let waker = Waker::from(Arc::clone(&flag));
+    let mut cx = Context::from_waker(&waker);
+    assert!(connect.as_mut().poll(&mut cx).is_pending());
+    let other = binding.peer_of(4433, other_peer()).unwrap();
+    assert_eq!(other.link_clones(), 1);
+
+    harness.stop.raise();
+    assert_eq!(
+        harness.poll(),
+        Poll::Ready(BindingStopReason::EndpointStopped)
+    );
+    resume.send(()).unwrap();
+    assert!(flag.0.load(Ordering::SeqCst));
+    assert!(matches!(
+        connect.as_mut().poll(&mut cx),
+        Poll::Ready(Err(
+            crate::link::EndpointLinkConnectBesideError::BindingStopped
+        ))
+    ));
+    assert_eq!(other.link_clones(), 0);
     assert_eq!(harness.shared.dispatched_count(), 0);
 }

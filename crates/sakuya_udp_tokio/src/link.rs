@@ -2,7 +2,7 @@
 
 use core::{
     fmt,
-    future::{Future, Pending, Ready},
+    future::{Future, Ready},
     marker::PhantomData,
     net::{IpAddr, SocketAddr},
     num::NonZeroUsize,
@@ -419,7 +419,7 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
     type SendError = SendDatagramError;
     type Send<'a> =
         impl Future<Output = Result<SendAcceptance<C::Instant>, SendDatagramError>> + 'a;
-    type MaxDatagramSizeChanged = Pending<()>;
+    type MaxDatagramSizeChanged = impl Future<Output = ()>;
     type ConnectBeside = Ready<Result<Self, !>>;
 
     fn id(&self) -> &LinkId<SocketAddr, SocketAddr> {
@@ -432,7 +432,8 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
 
     /// The interface MTU of the binding's configuration less the IP and UDP
     /// headers, or [`MIN_DATAGRAM_SIZE`] when the socket could not be kept
-    /// from fragmenting this peer's IP version.
+    /// from fragmenting this peer's IP version. Once the binding ends,
+    /// the query returns the reason the link ended.
     fn max_datagram_size(&self) -> Result<usize, LinkEndedError> {
         if let Some(end) = self.shared.end.get() {
             return Err(end.clone().into());
@@ -464,10 +465,20 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
         Self::send_batch(Arc::clone(&self.shared), Arc::clone(&self.entry), batch)
     }
 
-    /// Never ready: the limit comes from the configuration and does not
-    /// change.
-    fn max_datagram_size_changed(&self) -> Pending<()> {
-        core::future::pending()
+    /// The configured limit changes only when the binding ends and the
+    /// query starts returning an error. A wait made after that never ends.
+    fn max_datagram_size_changed(&self) -> Self::MaxDatagramSizeChanged {
+        // Subscribe before checking the reason, even before the first poll.
+        // If the reason is already visible, the corresponding notification
+        // may still be on its way but is not a new change for this wait.
+        let ended = Arc::clone(&self.shared.ended).notified_owned();
+        let change = self.shared.end.get().is_none().then_some(ended);
+        async move {
+            match change {
+                Some(ended) => ended.await,
+                None => core::future::pending().await,
+            }
+        }
     }
 
     /// The link to `peer` from this link's local address, on the same
@@ -486,9 +497,8 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
         if local.is_ipv4() != peer.is_ipv4() {
             return None;
         }
-        Some(core::future::ready(Ok(self
-            .shared
-            .connect_link(local, peer))))
+        let link = self.shared.connect_link(local, peer).ok()?;
+        Some(core::future::ready(Ok(link)))
     }
 
     fn datagram_size_conclusion(&self) -> usize {

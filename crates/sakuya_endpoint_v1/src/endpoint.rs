@@ -16,10 +16,7 @@ use snafu::{ResultExt as _, Snafu};
 
 use crate::{
     binding::{Accepting, BindingDriver, ConnectOnly, driving::AcceptMode, shared::BindingShared},
-    choices::{
-        EndpointChoices, LinkOf, ListedBinding, LocalOf, ResetTokensOf, RouteIndexOf,
-        ZeroLengthLocalsOf,
-    },
+    choices::{EndpointChoices, LinkOf, LocalOf, ResetTokensOf, RouteIndexOf, ZeroLengthLocalsOf},
     config::{
         BindingDeclarations, EndpointConfig, FullyDeployedVersionsError,
         FullyDeployedVersionsSnafu, InvalidEndpointConfigError, OfferedVersionsError,
@@ -190,15 +187,15 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
 
     /// Adds `binding`, whose new links the endpoint takes, with what the
     /// host declares about it; gives its handle, and its driver, which the
-    /// host spawns. The binding's type is one of the endpoint's
-    /// ([`EndpointChoices::Bindings`]).
+    /// host spawns. The binding's link type must be a member of
+    /// [`EndpointChoices::Links`].
     ///
     /// # Errors
     ///
     /// [`AddBindingError`] when the declarations offer versions they should
     /// not, or once the endpoint has been closed.
     #[expect(clippy::type_complexity, reason = "the driver's type names its parts")]
-    pub fn add_accepting_binding<B, I, J>(
+    pub fn add_accepting_binding<B, I>(
         &self,
         binding: B,
         declarations: BindingDeclarations,
@@ -210,24 +207,24 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
         AddBindingError,
     >
     where
-        B: AcceptingLinkBinding + ListedBinding<E::Bindings, J>,
+        B: AcceptingLinkBinding,
         E::Links: Alternative<B::Link, I>,
         LocalOf<E>: Alternative<<B::Link as Link>::Local, I>,
     {
-        self.add_binding::<B, I, J, _>(binding, declarations)
+        self.add_binding::<B, I, _>(binding, declarations)
     }
 
     /// Adds `binding`, on which the endpoint only connects: its driver takes
     /// no new links from peers, though a peer can still start a connection
-    /// on a link the endpoint connected. The binding's type is one of the
-    /// endpoint's ([`EndpointChoices::Bindings`]).
+    /// on a link the endpoint connected. The binding's link type must be a
+    /// member of [`EndpointChoices::Links`].
     ///
     /// # Errors
     ///
     /// [`AddBindingError`] when the declarations offer versions they should
     /// not, or once the endpoint has been closed.
     #[expect(clippy::type_complexity, reason = "the driver's type names its parts")]
-    pub fn add_connect_only_binding<B, I, J>(
+    pub fn add_connect_only_binding<B, I>(
         &self,
         binding: B,
         declarations: BindingDeclarations,
@@ -239,22 +236,22 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
         AddBindingError,
     >
     where
-        B: ConnectingLinkBinding + ListedBinding<E::Bindings, J>,
+        B: ConnectingLinkBinding,
         E::Links: Alternative<B::Link, I>,
         LocalOf<E>: Alternative<<B::Link as Link>::Local, I>,
     {
-        self.add_binding::<B, I, J, _>(binding, declarations)
+        self.add_binding::<B, I, _>(binding, declarations)
     }
 
     #[expect(clippy::type_complexity, reason = "the driver's type names its parts")]
-    fn add_binding<B, I, J, A>(
+    fn add_binding<B, I, A>(
         &self,
         binding: B,
         declarations: BindingDeclarations,
     ) -> Result<(BindingHandle<B, E, C>, EndpointBindingDriver<E, B, A>), AddBindingError>
     where
         A: AcceptMode<B, E::Links, Arc<Domain<E>>, E::Synchronization>,
-        B: LinkBinding + ListedBinding<E::Bindings, J>,
+        B: LinkBinding,
         E::Links: Alternative<B::Link, I>,
         LocalOf<E>: Alternative<<B::Link as Link>::Local, I>,
     {
@@ -274,7 +271,6 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
             registration,
             self.domain.closed_flag(),
         ));
-        let listed = Arc::new(B::listed(Arc::clone(&shared)));
         let driver = BindingDriver::new(
             Arc::clone(&shared),
             Arc::clone(&self.domain),
@@ -282,13 +278,20 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
         )
         .registered(|domain, registration| domain.release_binding(registration));
         self.domain
-            .declare(shared.registration.clone(), declarations, listed);
+            .declare(shared.registration.clone(), declarations);
         let handle = BindingHandle {
             shared,
             domain: Arc::clone(&self.domain),
             client: self.client.clone(),
         };
         Ok((handle, driver))
+    }
+}
+
+#[cfg(test)]
+impl<B: LinkBinding, E: EndpointChoices, C: ClientRole<E>> BindingHandle<B, E, C> {
+    pub(crate) fn shared(&self) -> &BindingSharedOf<B, E> {
+        &self.shared
     }
 }
 
@@ -347,11 +350,13 @@ where
     ///
     /// # Errors
     ///
-    /// [`BindingHandleConnectError::EndpointClosed`] once the endpoint has
-    /// been closed, before any link is taken, or when the binding's driver
-    /// ended while the binding set up the link, which is let go then;
-    /// [`BindingHandleConnectError::Binding`] when the binding could not set
-    /// up the link.
+    /// Before asking the binding for a link, this checks for
+    /// [`BindingHandleConnectError::EndpointClosed`] and then for
+    /// [`BindingHandleConnectError::BindingStopped`]. If the driver stops
+    /// while the binding sets up the link, this releases the link and
+    /// returns one of the same errors, in the same order of precedence.
+    /// If only the endpoint closes during setup, [`Outgoing::start`] reports
+    /// it. A failure of setup itself is [`BindingHandleConnectError::Binding`].
     pub async fn connect(
         &self,
         remote: B::Remote,
@@ -360,10 +365,15 @@ where
     where
         B: ConnectingLinkBinding,
     {
-        if self.domain.is_closed() {
-            return Err(BindingHandleConnectError::EndpointClosed(
-                EndpointClosedError,
-            ));
+        let refusal = || {
+            if self.domain.is_closed() {
+                BindingHandleConnectError::EndpointClosed(EndpointClosedError)
+            } else {
+                BindingHandleConnectError::BindingStopped
+            }
+        };
+        if self.domain.is_closed() || self.shared.driver_ended() {
+            return Err(refusal());
         }
         let member = self
             .shared
@@ -371,12 +381,7 @@ where
             .connect(remote)
             .await
             .map_err(BindingHandleConnectError::Binding)?;
-        // The binding's driver ends once the endpoint was closed and nothing
-        // is registered, which can be while the binding connected.
-        let link = self
-            .shared
-            .admit_connected(member)
-            .map_err(|_| BindingHandleConnectError::EndpointClosed(EndpointClosedError))?;
+        let link = self.shared.admit_connected(member).map_err(|_| refusal())?;
         Ok(Outgoing::new(
             Arc::clone(&self.domain),
             (*self.client).clone(),
@@ -482,8 +487,11 @@ pub enum AddBindingError {
 /// A binding handle could not give an outgoing connection.
 #[derive(Debug)]
 pub enum BindingHandleConnectError<B> {
-    /// The endpoint has been closed; no link was taken.
+    /// The endpoint has been closed.
     EndpointClosed(EndpointClosedError),
+    /// The binding's driver has ended or been dropped while the endpoint
+    /// is still open.
+    BindingStopped,
     /// The binding could not set up the link, for its own reason.
     Binding(B),
 }
@@ -492,6 +500,7 @@ impl<B> fmt::Display for BindingHandleConnectError<B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EndpointClosed(_) => f.write_str("connecting on a closed endpoint"),
+            Self::BindingStopped => f.write_str("connecting after the binding driver stopped"),
             Self::Binding(_) => f.write_str("the binding did not set up the link"),
         }
     }
@@ -501,6 +510,7 @@ impl<B: core::error::Error + 'static> core::error::Error for BindingHandleConnec
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::EndpointClosed(source) => Some(source),
+            Self::BindingStopped => None,
             Self::Binding(source) => Some(source),
         }
     }

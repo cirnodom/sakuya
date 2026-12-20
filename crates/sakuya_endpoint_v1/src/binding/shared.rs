@@ -213,8 +213,7 @@ impl<B: LinkBinding, M: LinkSum, Y: EndpointSynchronization> BindingShared<B, M,
     }
 
     /// Whether the driver has stopped accepting new links.
-    #[cfg(test)]
-    pub(crate) fn ended(&self) -> bool {
+    pub(crate) fn driver_ended(&self) -> bool {
         self.registry.driver_ended()
     }
 

@@ -11,7 +11,7 @@
 //! of that one for the test to take ([`peer_of`](MemoryBinding::peer_of)).
 
 use core::{
-    future::{Future, Pending, Ready, poll_fn},
+    future::{Future, Pending},
     marker::PhantomData,
     pin::Pin,
     task::{Context, Poll, Waker},
@@ -31,6 +31,7 @@ use sakuya_link::{
     OutgoingDatagram, ReceivedDatagram, SendAcceptance,
 };
 use snafu::Snafu;
+use tokio::sync::{Notify, oneshot};
 
 /// Why a memory binding ended.
 #[derive(Debug, Clone, PartialEq, Eq, Snafu)]
@@ -74,6 +75,7 @@ pub(crate) enum AcceptError {
 struct Wire {
     id: Arc<LinkId<u16, SocketAddr>>,
     state: Mutex<WireState>,
+    receivers: Notify,
     conclusion: AtomicUsize,
 }
 
@@ -81,11 +83,12 @@ struct Wire {
 struct WireState {
     queue: VecDeque<Vec<u8>>,
     ended: Option<LinkEndedError>,
-    receiver: Option<Waker>,
     /// The futures of [`Link::ended`] that wait.
     enders: Vec<Waker>,
     /// The binding that gave the link, once one did.
     binding: Option<Arc<BindingCore>>,
+    /// If set, hold the next link requested beside this one until signalled.
+    next_beside: Option<oneshot::Receiver<()>>,
 }
 
 impl Wire {
@@ -96,6 +99,7 @@ impl Wire {
     fn new(id: LinkId<u16, SocketAddr>) -> Arc<Self> {
         Arc::new(Self {
             id: Arc::new(id),
+            receivers: Notify::new(),
             state: Mutex::default(),
             conclusion: AtomicUsize::new(MIN_DATAGRAM_SIZE),
         })
@@ -109,13 +113,9 @@ impl Wire {
             return;
         }
         state.ended = Some(reason);
-        let wakers: Vec<Waker> = state
-            .receiver
-            .take()
-            .into_iter()
-            .chain(core::mem::take(&mut state.enders))
-            .collect();
+        let wakers = core::mem::take(&mut state.enders);
         drop(state);
+        self.receivers.notify_waiters();
         wakers.into_iter().for_each(Waker::wake);
     }
 }
@@ -252,13 +252,18 @@ pub(crate) struct MemoryPeer {
 }
 
 impl MemoryPeer {
+    /// Keeps the next attempt to get a link beside this one pending until
+    /// the sender signals or is dropped.
+    pub(crate) fn hold_next_beside(&self) -> oneshot::Sender<()> {
+        let (resume, wait) = oneshot::channel();
+        self.wire.state().next_beside = Some(wait);
+        resume
+    }
+
     /// Sends `payload` to the link.
     pub(crate) fn send(&self, payload: &[u8]) {
-        let mut state = self.wire.state();
-        state.queue.push_back(payload.to_vec());
-        let receiver = state.receiver.take();
-        drop(state);
-        receiver.into_iter().for_each(Waker::wake);
+        self.wire.state().queue.push_back(payload.to_vec());
+        self.wire.receivers.notify_waiters();
     }
 
     /// Ends the link.
@@ -315,10 +320,10 @@ impl<T: 'static> Link for MemoryLink<T> {
         Self: 'a;
     type Ended = LinkEnded;
     type MaxDatagramSizeError = ();
-    type SendError = ();
-    type Send<'a> = Pending<Result<SendAcceptance<Duration>, ()>>;
+    type SendError = LinkEndedError;
+    type Send<'a> = impl Future<Output = Result<SendAcceptance<Duration>, LinkEndedError>>;
     type MaxDatagramSizeChanged = Pending<()>;
-    type ConnectBeside = Ready<Result<Self, !>>;
+    type ConnectBeside = impl Future<Output = Result<Self, !>>;
 
     fn id(&self) -> &LinkId<u16, SocketAddr> {
         &self.id
@@ -333,22 +338,26 @@ impl<T: 'static> Link for MemoryLink<T> {
     }
 
     fn recv(&self) -> Self::Recv<'_> {
-        poll_fn(move |cx| {
-            let mut state = self.wire.state();
-            if let Some(end) = &state.ended {
-                return Poll::Ready(Err(end.clone()));
-            }
-            match state.queue.pop_front() {
-                Some(payload) => Poll::Ready(Ok(ReceivedDatagram::new(
-                    payload.into_boxed_slice(),
-                    ArrivalFacts::new(self.clone(), Duration::ZERO, None),
-                ))),
-                None => {
-                    state.receiver = Some(cx.waker().clone());
-                    Poll::Pending
+        async move {
+            loop {
+                // Subscribe before checking the queue so a concurrent send
+                // or end cannot fall between the check and the wait.
+                let arrived = self.wire.receivers.notified();
+                {
+                    let mut state = self.wire.state();
+                    if let Some(end) = &state.ended {
+                        return Err(end.clone());
+                    }
+                    if let Some(payload) = state.queue.pop_front() {
+                        return Ok(ReceivedDatagram::new(
+                            payload.into_boxed_slice(),
+                            ArrivalFacts::new(self.clone(), Duration::ZERO, None),
+                        ));
+                    }
                 }
+                arrived.await;
             }
-        })
+        }
     }
 
     fn ended(&self) -> LinkEnded {
@@ -356,7 +365,8 @@ impl<T: 'static> Link for MemoryLink<T> {
     }
 
     fn send<'a>(&self, _batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
-        core::future::pending()
+        let ended = self.ended();
+        async move { Err(ended.await) }
     }
 
     fn max_datagram_size_changed(&self) -> Pending<()> {
@@ -375,15 +385,20 @@ impl<T: 'static> Link for MemoryLink<T> {
     /// none when this link has ended, was not given by a binding, or its
     /// binding has ended.
     fn connect_beside(&self, peer: SocketAddr) -> Option<Self::ConnectBeside> {
-        let binding = {
-            let state = self.wire.state();
+        let (binding, wait) = {
+            let mut state = self.wire.state();
             if state.ended.is_some() {
                 return None;
             }
-            state.binding.clone()?
+            (state.binding.clone()?, state.next_beside.take())
         };
         let wire = binding.link_to::<T>(self.id.local, peer)?;
-        Some(core::future::ready(Ok(Self::of(wire))))
+        Some(async move {
+            if let Some(wait) = wait {
+                let _ = wait.await;
+            }
+            Ok(Self::of(wire))
+        })
     }
 }
 
@@ -393,7 +408,6 @@ struct Offers {
     links: VecDeque<MemoryLink>,
     failed: bool,
     accepts: usize,
-    acceptor: Option<Waker>,
 }
 
 /// The future of [`MemoryBinding::ended`](LinkBinding::ended): it holds the
@@ -423,6 +437,7 @@ impl Future for BindingEnded {
 pub(crate) struct MemoryBinding {
     core: Arc<BindingCore>,
     offers: Arc<Mutex<Offers>>,
+    acceptors: Arc<Notify>,
 }
 
 impl MemoryBinding {
@@ -430,6 +445,7 @@ impl MemoryBinding {
         Self {
             core: BindingCore::new(),
             offers: Arc::default(),
+            acceptors: Arc::default(),
         }
     }
 
@@ -441,21 +457,15 @@ impl MemoryBinding {
     /// from now on.
     pub(crate) fn offer(&self, link: MemoryLink) {
         self.core.adopt(&link.wire);
-        let mut offers = self.offers();
-        offers.links.push_back(link);
-        let acceptor = offers.acceptor.take();
-        drop(offers);
-        acceptor.into_iter().for_each(Waker::wake);
+        self.offers().links.push_back(link);
+        self.acceptors.notify_waiters();
     }
 
     /// Makes accept fail once the links offered are taken. It does not end
     /// the binding.
     pub(crate) fn fail(&self) {
-        let mut offers = self.offers();
-        offers.failed = true;
-        let acceptor = offers.acceptor.take();
-        drop(offers);
-        acceptor.into_iter().for_each(Waker::wake);
+        self.offers().failed = true;
+        self.acceptors.notify_waiters();
     }
 
     /// How many accepts were made.
@@ -488,8 +498,7 @@ impl LinkBinding for MemoryBinding {
     /// end.
     fn end(&self) {
         self.core.end(BindingEndedError::Requested);
-        let acceptor = self.offers().acceptor.take();
-        acceptor.into_iter().for_each(Waker::wake);
+        self.acceptors.notify_waiters();
     }
 }
 
@@ -499,20 +508,24 @@ impl AcceptingLinkBinding for MemoryBinding {
 
     fn accept(&self) -> Self::Accept<'_> {
         self.offers().accepts += 1;
-        poll_fn(move |cx| {
-            if let Some(end) = self.core.state().end.clone() {
-                return Poll::Ready(Err(end.into()));
+        async move {
+            loop {
+                let changed = self.acceptors.notified();
+                {
+                    let mut offers = self.offers();
+                    if let Some(end) = self.core.state().end.clone() {
+                        return Err(end.into());
+                    }
+                    if let Some(link) = offers.links.pop_front() {
+                        return Ok(link);
+                    }
+                    if offers.failed {
+                        return Err(AcceptError::Failed);
+                    }
+                }
+                changed.await;
             }
-            let mut offers = self.offers();
-            if let Some(link) = offers.links.pop_front() {
-                return Poll::Ready(Ok(link));
-            }
-            if offers.failed {
-                return Poll::Ready(Err(AcceptError::Failed));
-            }
-            offers.acceptor = Some(cx.waker().clone());
-            Poll::Pending
-        })
+        }
     }
 }
 

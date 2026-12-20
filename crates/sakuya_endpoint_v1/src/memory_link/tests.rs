@@ -3,16 +3,59 @@ use core::{
     pin::{Pin, pin},
     task::{Context, Poll, Waker},
 };
-use std::net::SocketAddr;
+use std::{net::SocketAddr, sync::Arc, task::Wake};
 
-use sakuya_link::{AcceptingLinkBinding, Link, LinkBinding};
+use sakuya_link::{AcceptingLinkBinding, EcnMarking, Link, LinkBinding, OutgoingDatagram};
+use sakuya_test_support::measure::Counted;
 
 use super::{
     AcceptError, BindingEndedError, DialingBinding, LinkEndedError, MemoryBinding, MemoryLink,
 };
 
+struct Probe;
+
+impl Wake for Probe {
+    fn wake(self: Arc<Self>) {
+        panic!("no input arrived while the task was registered");
+    }
+}
+
+/// Neither a superseded waker nor a cancelled future should keep a task alive.
+fn check_cancellation<F: Future>(future: F) {
+    let mut task = Box::pin(future);
+    let mut register = || {
+        let probe = Arc::new(Probe);
+        let weak = Arc::downgrade(&probe);
+        let waker = Waker::from(probe);
+        assert!(
+            task.as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        weak
+    };
+    let first = register();
+    assert!(first.upgrade().is_some());
+    let second = register();
+    assert!(first.upgrade().is_none());
+    assert!(second.upgrade().is_some());
+    drop(task);
+    assert!(second.upgrade().is_none());
+}
+
 fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+/// Poll once and require a wake before checking the result.
+fn pending<F: Future>(future: F) -> impl FnOnce() -> F::Output {
+    let (mut task, reader) = Counted::new(future);
+    assert!(poll_once(Pin::new(&mut task)).is_pending());
+    let before = reader.counts();
+    move || {
+        assert!(reader.counts().wakes > before.wakes);
+        ready(task)
+    }
 }
 
 /// What a future that is ready gives.
@@ -36,11 +79,10 @@ fn binding_ended() -> LinkEndedError {
 #[test]
 fn a_binding_that_is_ended_is_ready_with_the_same_reason_every_time() {
     let binding = MemoryBinding::new();
-    let mut ended = pin!(binding.ended());
-    assert_eq!(poll_once(ended.as_mut()), Poll::Pending);
+    let finish_ended = pending(binding.ended());
 
     binding.end();
-    assert_eq!(poll_once(ended), Poll::Ready(BindingEndedError::Requested));
+    assert_eq!(finish_ended(), BindingEndedError::Requested);
     binding.end();
     assert_eq!(ready(binding.ended()), BindingEndedError::Requested);
     assert_eq!(ready(binding.ended()), BindingEndedError::Requested);
@@ -52,12 +94,18 @@ fn the_links_a_memory_binding_gave_end_with_it_and_say_the_binding_ended() {
     let (link, far) = MemoryLink::new(4433, peer(1), binding.id());
     far.send(b"queued");
     binding.offer(link.clone());
-    let mut waiting = pin!(link.ended());
-    assert_eq!(poll_once(waiting.as_mut()), Poll::Pending);
+    let finish_waiting = pending(link.ended());
+    let batch = [OutgoingDatagram {
+        payload: b"queued",
+        ecn: EcnMarking::NotEct,
+    }];
+    let finish_send = pending(link.send(&batch));
 
     binding.end();
 
-    assert_eq!(poll_once(waiting), Poll::Ready(binding_ended()));
+    assert_eq!(finish_waiting(), binding_ended());
+    assert_eq!(finish_send().err(), Some(binding_ended()));
+    assert_eq!(ready(link.send(&batch)).err(), Some(binding_ended()));
     assert_eq!(ready(link.ended()), binding_ended());
     // The datagram that was queued is not delivered: the link has ended.
     assert_eq!(ready(link.recv()).err(), Some(binding_ended()));
@@ -83,14 +131,22 @@ fn an_ended_memory_binding_does_not_accept() {
 #[test]
 fn a_pending_accept_gets_the_end() {
     let binding = MemoryBinding::new();
-    let mut accept = pin!(binding.accept());
-    assert!(poll_once(accept.as_mut()).is_pending());
+    let other = binding.clone();
+    let finish_accept = pending(binding.accept());
+    let finish_other = pending(other.accept());
+    check_cancellation(other.accept());
     binding.end();
     assert_eq!(
-        poll_once(accept).map(|accepted| accepted.err()),
-        Poll::Ready(Some(AcceptError::Ended {
+        finish_other().err(),
+        Some(AcceptError::Ended {
             source: BindingEndedError::Requested
-        }))
+        })
+    );
+    assert_eq!(
+        finish_accept().err(),
+        Some(AcceptError::Ended {
+            source: BindingEndedError::Requested
+        })
     );
 }
 
@@ -182,12 +238,15 @@ fn a_dialing_binding_ends_the_links_admitted_and_gets_links_beside_them() {
     let far = binding.peer_of(4433, peer(2)).expect("the link is live");
     far.send(b"over");
     assert!(ready(beside.recv()).is_ok());
-    let mut ended = pin!(binding.ended());
-    assert_eq!(poll_once(ended.as_mut()), Poll::Pending);
+    let finish_ended = pending(binding.ended());
+    let finish_recv = pending(beside.recv());
+    let finish_link = pending(beside.ended());
 
     binding.end();
 
-    assert_eq!(poll_once(ended), Poll::Ready(BindingEndedError::Requested));
+    assert_eq!(finish_ended(), BindingEndedError::Requested);
+    assert_eq!(finish_recv().err(), Some(binding_ended()));
+    assert_eq!(finish_link(), binding_ended());
     assert_eq!(ready(binding.ended()), BindingEndedError::Requested);
     assert_eq!(ready(link.ended()), binding_ended());
     assert_eq!(ready(beside.recv()).err(), Some(binding_ended()));
@@ -196,4 +255,26 @@ fn a_dialing_binding_ends_the_links_admitted_and_gets_links_beside_them() {
     let (late, _) = MemoryLink::new(4433, peer(4), binding.id());
     binding.admit(&late);
     assert_eq!(ready(late.ended()), binding_ended());
+}
+
+#[test]
+fn concurrent_receives_release_cancelled_tasks_and_deliver_each_datagram_once() {
+    let binding = MemoryBinding::new();
+    let (link, far) = MemoryLink::<()>::new(4433, peer(1), binding.id());
+    binding.offer(link.clone());
+    let first = pending(link.recv());
+    let second = pending(link.recv());
+    check_cancellation(link.recv());
+
+    far.send(b"one");
+    far.send(b"two");
+
+    assert_eq!(&**first().unwrap().payload(), b"one");
+    assert_eq!(&**second().unwrap().payload(), b"two");
+    let first = pending(link.recv());
+    let second = pending(link.recv());
+    check_cancellation(link.recv());
+    binding.end();
+    assert_eq!(first().err(), Some(binding_ended()));
+    assert_eq!(second().err(), Some(binding_ended()));
 }

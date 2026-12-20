@@ -7,11 +7,13 @@ use core::{
     pin::{Pin, pin},
     task::{Context, Poll, Waker},
 };
+use std::{sync::Arc, task::Wake};
 
 use nitori_clock_tokio::TokioClock;
 use sakuya_link::{
     AcceptingLinkBinding, ConnectingLinkBinding, EcnMarking, Link, LinkBinding, OutgoingDatagram,
 };
+use sakuya_test_support::measure::Counted;
 use sakuya_test_support::network::{
     BindingEndedError, ConnectError, Direction, DropCause, Impairments, MemoryBinding, MemoryLink,
     MemoryNetwork, SendDatagramError,
@@ -41,8 +43,50 @@ fn client_address() -> SocketAddr {
     SocketAddr::from(([198, 51, 100, 1], 5000))
 }
 
+struct Probe;
+
+impl Wake for Probe {
+    fn wake(self: Arc<Self>) {
+        panic!("no input arrived while the task was registered");
+    }
+}
+
+/// Neither a superseded waker nor a cancelled future should keep a task alive.
+fn check_cancellation<F: Future>(future: F) {
+    let mut task = Box::pin(future);
+    let mut register = || {
+        let probe = Arc::new(Probe);
+        let weak = Arc::downgrade(&probe);
+        let waker = Waker::from(probe);
+        assert!(
+            task.as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        weak
+    };
+    let first = register();
+    assert!(first.upgrade().is_some());
+    let second = register();
+    assert!(first.upgrade().is_none());
+    assert!(second.upgrade().is_some());
+    drop(task);
+    assert!(second.upgrade().is_none());
+}
+
 fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+/// Poll once and require a wake before checking the result.
+fn pending<F: Future>(future: F) -> impl FnOnce() -> F::Output {
+    let (mut task, reader) = Counted::new(future);
+    assert!(poll_once(Pin::new(&mut task)).is_pending());
+    let before = reader.counts();
+    move || {
+        assert!(reader.counts().wakes > before.wakes);
+        ready(task)
+    }
 }
 
 /// What a future that is ready gives.
@@ -73,14 +117,71 @@ fn linked(client: &Binding, server: &Binding) -> (Link_, Link_) {
 fn a_binding_that_is_ended_is_ready_with_the_same_reason_every_time() {
     run(async {
         let binding = network().bind(client_address());
-        let mut ended = pin!(binding.ended());
-        assert!(poll_once(ended.as_mut()).is_pending());
+        let finish_ended = pending(binding.ended());
+        check_cancellation(binding.ended());
 
         binding.end();
-        assert_eq!(poll_once(ended), Poll::Ready(BindingEndedError::Requested));
+        assert_eq!(finish_ended(), BindingEndedError::Requested);
         binding.end();
         assert_eq!(ready(binding.ended()), BindingEndedError::Requested);
         assert_eq!(ready(binding.ended()), BindingEndedError::Requested);
+    });
+}
+
+#[test]
+fn a_link_end_survives_its_link_binding_and_network() {
+    run(async {
+        let binding = network().bind(client_address());
+        let link = ready(binding.connect(address(443))).unwrap();
+        let finish = pending(link.ended());
+        check_cancellation(link.ended());
+        let unpolled = link.ended();
+        binding.end();
+        drop(link);
+        drop(binding);
+
+        assert_eq!(finish(), BindingEndedError::Requested);
+        assert_eq!(ready(unpolled), BindingEndedError::Requested);
+    });
+}
+
+#[test]
+fn changing_the_limit_wakes_each_remaining_waiter() {
+    run(async {
+        let network = network();
+        let binding = network.bind(client_address());
+        let link = ready(binding.connect(address(443))).unwrap();
+        let first = pending(link.max_datagram_size_changed());
+        let second = pending(link.max_datagram_size_changed());
+        check_cancellation(link.max_datagram_size_changed());
+
+        network.set_max_datagram_size(client_address(), 1280);
+
+        first();
+        second();
+        assert_eq!(link.max_datagram_size(), Ok(1280));
+        check_cancellation(link.max_datagram_size_changed());
+    });
+}
+
+#[test]
+fn the_datagram_limit_changes_to_an_error_once_at_the_end() {
+    run(async {
+        let binding = network().bind(client_address());
+        let link = ready(binding.connect(address(443))).unwrap();
+        let finish = pending(link.max_datagram_size_changed());
+        check_cancellation(link.max_datagram_size_changed());
+        let unpolled = link.max_datagram_size_changed();
+        assert!(link.max_datagram_size().is_ok());
+
+        binding.end();
+
+        finish();
+        ready(unpolled);
+        assert_eq!(link.max_datagram_size(), Err(BindingEndedError::Requested));
+        let mut after = pin!(link.max_datagram_size_changed());
+        binding.end();
+        assert!(poll_once(after.as_mut()).is_pending());
     });
 }
 
@@ -91,21 +192,13 @@ fn the_links_a_binding_gave_end_with_it_and_say_the_binding_ended() {
         let client = network.bind(client_address());
         let server = network.bind(address(443));
         let (connected, accepted) = linked(&client, &server);
-        let mut waiting = pin!(connected.ended());
-        let mut receiving = pin!(connected.recv());
-        assert!(poll_once(waiting.as_mut()).is_pending());
-        assert!(poll_once(receiving.as_mut()).is_pending());
+        let finish_waiting = pending(connected.ended());
+        let finish_receiving = pending(connected.recv());
 
         client.end();
 
-        assert_eq!(
-            poll_once(waiting),
-            Poll::Ready(BindingEndedError::Requested)
-        );
-        assert_eq!(
-            poll_once(receiving).map(|received| received.err()),
-            Poll::Ready(Some(BindingEndedError::Requested))
-        );
+        assert_eq!(finish_waiting(), BindingEndedError::Requested);
+        assert_eq!(finish_receiving().err(), Some(BindingEndedError::Requested));
         assert_eq!(ready(connected.ended()), BindingEndedError::Requested);
         assert_eq!(
             send(&connected, b"late"),
@@ -125,7 +218,7 @@ fn the_links_a_binding_gave_end_with_it_and_say_the_binding_ended() {
 }
 
 #[test]
-fn the_links_not_yet_accepted_end_too() {
+fn an_ended_binding_does_not_accept_a_queued_link() {
     run(async {
         let network = network();
         let client = network.bind(client_address());
@@ -167,13 +260,13 @@ fn an_ended_binding_neither_accepts_nor_connects() {
 fn a_pending_accept_gets_the_end() {
     run(async {
         let binding = network().bind(client_address());
-        let mut accept = pin!(binding.accept());
-        assert!(poll_once(accept.as_mut()).is_pending());
+        let other = binding.clone();
+        let finish_accept = pending(binding.accept());
+        let finish_other = pending(other.accept());
+        check_cancellation(other.accept());
         binding.end();
-        assert_eq!(
-            poll_once(accept).map(|accepted| accepted.err()),
-            Poll::Ready(Some(BindingEndedError::Requested))
-        );
+        assert_eq!(finish_accept().err(), Some(BindingEndedError::Requested));
+        assert_eq!(finish_other().err(), Some(BindingEndedError::Requested));
     });
 }
 
@@ -205,6 +298,8 @@ fn dropping_a_binding_does_not_end_its_links() {
         drop(client);
 
         assert!(poll_once(ended.as_mut()).is_pending());
+        let beside = ready(connected.connect_beside(address(444)).unwrap()).unwrap();
+        assert_eq!(beside.id().binding, connected.id().binding);
         send(&connected, b"still").unwrap();
     });
 }
@@ -285,5 +380,56 @@ fn no_link_is_got_beside_for_a_peer_of_the_other_ip_version() {
         let peer = SocketAddr::from(([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1], 443));
 
         assert!(original.connect_beside(peer).is_none());
+    });
+}
+
+#[test]
+fn concurrent_receives_release_cancelled_tasks_and_deliver_each_datagram_once() {
+    run(async {
+        let network = network();
+        let binding = network.bind(address(443));
+        let link = ready(binding.connect(client_address())).unwrap();
+        let first = pending(link.recv());
+        let second = pending(link.recv());
+        check_cancellation(link.recv());
+
+        network.inject(client_address(), address(443), b"one");
+        network.inject(client_address(), address(443), b"two");
+
+        assert_eq!(&first().unwrap().payload()[..], b"one");
+        assert_eq!(&second().unwrap().payload()[..], b"two");
+        let first = pending(link.recv());
+        let second = pending(link.recv());
+        check_cancellation(link.recv());
+        binding.end();
+        assert_eq!(first().err(), Some(BindingEndedError::Requested));
+        assert_eq!(second().err(), Some(BindingEndedError::Requested));
+    });
+}
+
+#[test]
+fn connecting_takes_the_queued_link_and_leaves_no_clone_for_accept() {
+    run(async {
+        let network = network();
+        let server = network.bind(address(443));
+        let beside = ready(server.connect(address(444))).unwrap();
+        for peer in [client_address(), address(445)] {
+            network.inject(peer, address(443), b"first");
+            let link = if peer == client_address() {
+                ready(server.connect(peer)).unwrap()
+            } else {
+                ready(beside.connect_beside(peer).unwrap()).unwrap()
+            };
+            assert_eq!(&ready(link.recv()).unwrap().payload()[..], b"first");
+            assert!(poll_once(pin!(link.recv())).is_pending());
+            let old = link.id().clone();
+            drop(link);
+
+            let accept = pending(server.accept());
+            network.inject(peer, address(443), b"next");
+            let fresh = accept().unwrap();
+            assert_ne!(fresh.id(), &old);
+            assert_eq!(&ready(fresh.recv()).unwrap().payload()[..], b"next");
+        }
     });
 }

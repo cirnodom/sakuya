@@ -106,8 +106,7 @@ where
     /// The end of the binding: not `Unpin` as such, so pinned on the heap,
     /// once for each binding.
     binding_ended: Pin<Box<B::Ended>>,
-    // Only the driver owns the registration. A binding kept by the
-    // domain must not hold a guard that keeps the domain alive.
+    // Only the driver withdraws the declarations for its registration.
     unregister: Option<fn(&S, &BindingRegistration)>,
     /// The accept loop, if it runs, and the receive loops.
     loops: FuturesUnordered<A::Loop>,

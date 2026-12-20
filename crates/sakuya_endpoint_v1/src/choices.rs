@@ -4,13 +4,6 @@
 use alloc::sync::Arc;
 use core::fmt;
 
-use nitori_hetero::{
-    for_list_sum_shapes,
-    list::{FullList, List0, List7},
-    position::{In, Next},
-    sum::{FullSum, Sum0},
-};
-
 use nitori_clock::MonotonicClock;
 use nitori_crypto::Random;
 use nitori_sync::Synchronization;
@@ -32,12 +25,11 @@ use sakuya_datagram_routing_v1::{
         recognizer::ConnectionIdRecognizer,
     },
 };
-use sakuya_link::{CopiedPayload, LinkBinding, ReceivedDatagram, byte_quota::ByteCharge};
+use sakuya_link::{CopiedPayload, ReceivedDatagram, byte_quota::ByteCharge};
 use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtection};
 use sakuya_wire_v1::header::{V1, VersionRecognizer};
 
 use crate::{
-    binding::shared::BindingShared,
     domain::ReceiveAccounts,
     link::{EndpointLink, sum::LinkSum},
     reflow::UnclaimedWorkPoster,
@@ -54,12 +46,6 @@ pub trait EndpointChoices: 'static {
     /// The links of the endpoint's bindings, as a sum such as
     /// `Sum![UdpLink<C>]`.
     type Links: LinkSum;
-    /// The types of the endpoint's bindings, as a list such as
-    /// `List![UdpBinding<C>]`. A binding is added only when
-    /// its type is in the list ([`ListedBinding`]); what the endpoint keeps
-    /// of each binding is of these types, not erased, so whether it is
-    /// `Send` is checked where the endpoint is composed.
-    type Bindings: BindingList;
     /// The clock of the endpoint and its connections, whose instants are
     /// those its links report.
     type Clock: MonotonicClock<Instant = <Self::Links as LinkSum>::Instant> + 'static;
@@ -100,153 +86,6 @@ pub trait EndpointChoices: 'static {
         + Sync
         + 'static = V1;
 }
-
-/// The types of an endpoint's bindings, as a canonical heterogeneous list.
-pub trait BindingList: sealed::Sealed + 'static {
-    /// What the endpoint keeps of one binding of the list, whose links are
-    /// in the sum `M` and whose state is synchronized by `Y`: a sum of
-    /// the bindings' shared states.
-    #[doc(hidden)]
-    type Shared<M: LinkSum, Y: EndpointSynchronization>;
-}
-
-impl BindingList for List0 {
-    type Shared<M: LinkSum, Y: EndpointSynchronization> = Sum0;
-}
-
-mod sealed {
-    use super::{EndpointSynchronization, FullSum, LinkSum};
-    use nitori_hetero::list::List;
-
-    pub trait Sealed {}
-
-    impl<L: List> Sealed for L {}
-
-    pub trait FullBindingList {
-        type Shared<M: LinkSum, Y: EndpointSynchronization>: FullSum;
-    }
-}
-
-/// A binding whose type is in the list `L`, at the index `J`, which is
-/// inferred.
-pub trait ListedBinding<L: BindingList, J>: LinkBinding + Sized {
-    /// What the endpoint keeps of the binding, as one of the list's.
-    #[doc(hidden)]
-    fn listed<M: LinkSum, Y: EndpointSynchronization>(
-        shared: Arc<BindingShared<Self, M, Y>>,
-    ) -> L::Shared<M, Y>;
-}
-
-use sealed::FullBindingList;
-
-impl FullBindingList for List0 {
-    type Shared<M: LinkSum, Y: EndpointSynchronization> = Sum0;
-}
-
-trait ListedFullBinding<L: FullBindingList, J>: LinkBinding + Sized {
-    fn listed_full<M: LinkSum, Y: EndpointSynchronization>(
-        shared: Arc<BindingShared<Self, M, Y>>,
-    ) -> L::Shared<M, Y>;
-}
-
-impl<B, J, A0, A1, A2, A3, A4, A5, A6, R> ListedFullBinding<List7<A0, A1, A2, A3, A4, A5, A6, R>, J>
-    for B
-where
-    B: ListedBinding<List7<A0, A1, A2, A3, A4, A5, A6, R>, J>,
-    A0: LinkBinding + 'static,
-    A1: LinkBinding + 'static,
-    A2: LinkBinding + 'static,
-    A3: LinkBinding + 'static,
-    A4: LinkBinding + 'static,
-    A5: LinkBinding + 'static,
-    A6: LinkBinding + 'static,
-    R: FullList + FullBindingList + 'static,
-{
-    fn listed_full<M: LinkSum, Y: EndpointSynchronization>(
-        shared: Arc<BindingShared<Self, M, Y>>,
-    ) -> <List7<A0, A1, A2, A3, A4, A5, A6, R> as FullBindingList>::Shared<M, Y> {
-        B::listed(shared)
-    }
-}
-
-macro_rules! listed_slots {
-    ($klist:ident::list::$list:ident, $ksum:ident::sum::$sum:ident; [$($before:ident),*];) => {};
-    ($klist:ident::list::$list:ident, $ksum:ident::sum::$sum:ident; [$($before:ident),*];
-     ($current:ident, $variant:ident, $index:literal)
-     $(($after:ident, $later_variant:ident, $later_index:literal))*) => {
-        impl<$($before,)* $current, $($after,)* R>
-            ListedBinding<$klist::list::$list<$($before,)* $current, $($after,)* R>, In<$index>> for $current
-        where
-            $($before: LinkBinding + 'static,)*
-            $current: LinkBinding + 'static,
-            $($after: LinkBinding + 'static,)*
-            R: FullList + FullBindingList + 'static,
-        {
-            fn listed<M: LinkSum, Y: EndpointSynchronization>(
-                shared: Arc<BindingShared<Self, M, Y>>,
-            ) -> <$klist::list::$list<$($before,)* $current, $($after,)* R> as BindingList>::Shared<M, Y> {
-                $ksum::sum::$sum::$variant(shared)
-            }
-        }
-
-        listed_slots!($klist::list::$list, $ksum::sum::$sum; [$($before,)* $current]; $(($after, $later_variant, $later_index))*);
-    };
-}
-
-macro_rules! binding_segment {
-    (empty $empty_list:path, $empty_sum:path) => {};
-    (segment $klist:ident::list::$list:ident, $ksum:ident::sum::$sum:ident;
-        $r:ident $tail:ident, $s:ident $next:ident;
-        $(($member:ident $st:ident $val:ident $variant:ident $index:literal))+
-    ) => {
-        impl<$($member,)+ $r> BindingList for $klist::list::$list<$($member,)+ $r>
-        where
-            $($member: LinkBinding + 'static,)+
-            $r: FullList + FullBindingList + 'static,
-        {
-            type Shared<M: LinkSum, Y: EndpointSynchronization> =
-                $ksum::sum::$sum<$(Arc<BindingShared<$member, M, Y>>,)+ $r::Shared<M, Y>>;
-        }
-
-        impl<Target, J, $($member,)+ $r> ListedBinding<$klist::list::$list<$($member,)+ $r>, Next<J>> for Target
-        where
-            $($member: LinkBinding + 'static,)+
-            $r: FullList + FullBindingList + 'static,
-            Target: ListedFullBinding<$r, J>,
-        {
-            fn listed<M: LinkSum, Y: EndpointSynchronization>(
-                shared: Arc<BindingShared<Self, M, Y>>,
-            ) -> <$klist::list::$list<$($member,)+ $r> as BindingList>::Shared<M, Y> {
-                $ksum::sum::$sum::$next(Target::listed_full(shared))
-            }
-        }
-
-        listed_slots!($klist::list::$list, $ksum::sum::$sum; []; $(($member, $variant, $index))+);
-    };
-}
-
-for_list_sum_shapes!(binding_segment);
-
-impl<A0, A1, A2, A3, A4, A5, A6, R> FullBindingList for List7<A0, A1, A2, A3, A4, A5, A6, R>
-where
-    A0: LinkBinding + 'static,
-    A1: LinkBinding + 'static,
-    A2: LinkBinding + 'static,
-    A3: LinkBinding + 'static,
-    A4: LinkBinding + 'static,
-    A5: LinkBinding + 'static,
-    A6: LinkBinding + 'static,
-    R: FullList + FullBindingList + 'static,
-{
-    type Shared<M: LinkSum, Y: EndpointSynchronization> = <Self as BindingList>::Shared<M, Y>;
-}
-
-/// What an endpoint of the choices `E` keeps of one of its bindings: the
-/// binding's shared state, as a member of the sum of its binding types.
-pub(crate) type SharedBindingOf<E> = <<E as EndpointChoices>::Bindings as BindingList>::Shared<
-    <E as EndpointChoices>::Links,
-    <E as EndpointChoices>::Synchronization,
->;
 
 /// How the state of an endpoint of the choices `E` is synchronized.
 pub type SynchronizationOf<E> = <E as EndpointChoices>::Synchronization;

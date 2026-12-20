@@ -164,7 +164,6 @@ type UdpSynchronization =
 
 impl EndpointChoices for Udp {
     type Links = Links;
-    type Bindings = List![UdpBinding<TokioClock>];
     type Clock = TokioClock;
     type Crypto = AwsLcBackend;
     type Random = AwsLcBackend;

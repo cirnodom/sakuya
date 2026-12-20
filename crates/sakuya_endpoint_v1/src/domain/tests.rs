@@ -9,7 +9,7 @@ use core::{
 use kasen_handshake::clock::SystemClock;
 use nitori_clock::MonotonicClock;
 use nitori_crypto_aws_lc::AwsLcBackend;
-use nitori_hetero::{List, Sum, sum::Sum1};
+use nitori_hetero::{Sum, sum::Sum1};
 use sakuya_connection::connection_id::local::ConnectionIdIssuer;
 use sakuya_datagram_routing_v1::route::recognizer::{ConnectionIdGenerator, ConnectionIdLengths};
 use sakuya_link::{ArrivalFacts, LinkBinding};
@@ -21,7 +21,7 @@ use sakuya_wire_v1::{
 use crate::{
     choices::EndpointChoices,
     config::{BindingDeclarations, EndpointConfig},
-    endpoint::Endpoint,
+    endpoint::{BindingHandle, Endpoint},
     link::LinkCore,
     memory_link::{MemoryBinding, MemoryLink},
     role::{NoClient, NoServer},
@@ -89,7 +89,6 @@ struct TestChoices<G = DeduplicatingConnectionIdGenerator<CountingGenerator>>(
 
 impl<G: IntoConnectionIdSequence<Sequence: 'static> + 'static> EndpointChoices for TestChoices<G> {
     type Links = Sum![MemoryLink];
-    type Bindings = List![MemoryBinding];
     type Clock = ZeroClock;
     type Crypto = AwsLcBackend;
     type Random = AwsLcBackend;
@@ -148,71 +147,84 @@ fn releasing_bindings_removes_declarations_and_shrinks_capacity() {
 
 #[test]
 fn an_old_link_cannot_take_the_replacement_binding_or_unregister_it() {
-    let (endpoint, _reflow) = Endpoint::<TestChoices, NoServer, NoClient>::new(EndpointConfig {
-        server: (),
-        client: (),
-        clock: ZeroClock,
-        crypto: AwsLcBackend,
-        random: AwsLcBackend,
-        wall_clock: SystemClock,
-        connection_ids: crate::issuer::generator::DeduplicatingConnectionIdGenerator::new(
-            CountingGenerator::default(),
-            crate::issuer::generator::ConnectionIdLimits {
-                total: core::num::NonZeroUsize::new(128).unwrap(),
-                attempts: core::num::NonZeroUsize::new(1).unwrap(),
-            },
-        ),
-        recognizer: ConnectionIdLengths::new([ConnectionIdLength::try_from(8).unwrap()]),
-    })
-    .unwrap();
+    use crate::link::EndpointLinkConnectBesideError;
+    use futures_util::FutureExt as _;
 
+    let endpoint = bare_endpoint();
     let binding = MemoryBinding::new();
-    let id = binding.id().clone();
-    let (_first, first_driver) = endpoint
+    let (first, mut first_driver) = endpoint
         .add_accepting_binding(binding.clone(), BindingDeclarations::default())
         .unwrap();
-    let original = endpoint
-        .domain()
-        .shared
-        .with(|state| state.declarations.values().next().unwrap().binding.clone());
-    let shared = match original.as_ref() {
-        Sum1::V0(shared) => shared,
-        Sum1::Next(never) => match *never {},
-    };
-    let (member, _peer) = MemoryLink::new(1, ([127, 0, 0, 1], 443).into(), &id);
-    let link = shared.admit_connected(member).unwrap();
-    assert!(Arc::ptr_eq(
-        &endpoint.domain().binding_for(&link.registration()).unwrap(),
-        &original
-    ));
+    let (member, far) = MemoryLink::new(4433, ([192, 0, 2, 7], 50000).into(), binding.id());
+    let id = member.id().clone().map(Sum1::V0, Sum1::V0);
+    binding.offer(member);
+    assert!(poll_driver(&mut first_driver).is_pending());
+    let link = first.shared().dispatched_link(&id).unwrap();
 
-    let (_second, second_driver) = endpoint
+    // Start on the old registry and finish after its driver has gone.
+    let target = SocketAddr::from(([192, 0, 2, 8], 50001));
+    let peer = Sum1::V0(target);
+    let resume = far.hold_next_beside();
+    let mut pending = core::pin::pin!(link.connect_beside(peer).unwrap());
+    assert!(pending.as_mut().now_or_never().is_none());
+    let held = binding.peer_of(4433, target).unwrap();
+    assert_eq!(held.link_clones(), 1);
+
+    let (second, second_driver) = endpoint
         .add_accepting_binding(
-            binding,
+            binding.clone(),
             BindingDeclarations {
                 transport_validated: true,
                 ..Default::default()
             },
         )
         .unwrap();
+    let domain = endpoint.domain();
+    let replacement = &second.shared().registration;
+    assert_eq!(domain.declarations_len_and_capacity().0, 2);
+    assert!(link.registration() == first.shared().registration);
+    assert!(link.registration() != *replacement);
+    assert!(!domain.transport_validated(&link.registration()));
+    assert!(domain.transport_validated(replacement));
 
-    assert_eq!(endpoint.domain().declarations_len_and_capacity().0, 2);
-    assert!(Arc::ptr_eq(
-        &endpoint.domain().binding_for(&link.registration()).unwrap(),
-        &original
-    ));
-    assert!(!endpoint.domain().transport_validated(&link.registration()));
+    // Both drivers still exist. A new request on the first link is
+    // dispatched only by its original driver.
+    let beside = link
+        .connect_beside(Sum1::V0(SocketAddr::from(([192, 0, 2, 9], 50002))))
+        .unwrap()
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert!(beside.registration() == link.registration());
+    assert!(first.shared().dispatched_link(beside.id()).is_some());
+    assert!(second.shared().dispatched_link(beside.id()).is_none());
 
     drop(first_driver);
+    assert_eq!(domain.declarations_len_and_capacity().0, 1);
+    assert!(domain.transport_validated(replacement));
     assert!(
-        endpoint
-            .domain()
-            .binding_for(&link.registration())
-            .is_none()
+        !domain
+            .shared
+            .with(|state| state.declarations.contains_key(&link.registration()))
     );
-    assert_eq!(endpoint.domain().declarations_len_and_capacity().0, 1);
+    resume.send(()).unwrap();
+    assert!(matches!(
+        pending.now_or_never(),
+        Some(Err(EndpointLinkConnectBesideError::BindingStopped))
+    ));
+    assert_eq!(held.link_clones(), 0, "neither driver retained the link");
+    // The same peer can still be reached through the new registration.
+    let (new_link, _far) = link_on_handle(&second, &binding);
+    let new_beside = new_link
+        .connect_beside(peer)
+        .unwrap()
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert!(new_beside.registration() == *replacement);
+    assert!(domain.transport_validated(&new_beside.registration()));
     drop(second_driver);
-    assert_eq!(endpoint.domain().declarations_len_and_capacity().0, 0);
+    assert_eq!(domain.declarations_len_and_capacity().0, 0);
 }
 
 // No candidates were allocated for this connection. The routing generator
@@ -397,23 +409,14 @@ fn bare_endpoint() -> Endpoint<TestChoices, NoServer, NoClient> {
     endpoint
 }
 
-/// A link of the binding of the one declaration `endpoint` has, admitted as
-/// a connect admits it.
-fn link_of_the_only_binding(
-    endpoint: &Endpoint<TestChoices, NoServer, NoClient>,
+/// Admit a link through the handle as a connect does.
+fn link_on_handle(
+    handle: &BindingHandle<MemoryBinding, TestChoices, NoClient>,
     binding: &MemoryBinding,
 ) -> (LinkOf<TestChoices>, crate::memory_link::MemoryPeer) {
-    let original = endpoint
-        .domain()
-        .shared
-        .with(|state| state.declarations.values().next().unwrap().binding.clone());
-    let Sum1::V0(shared) = original.as_ref() else {
-        unreachable!("the endpoint has one binding type")
-    };
-    let (member, far) = MemoryLink::new(4433, ([192, 0, 2, 7], 50000).into(), binding.id());
-    // The binding adopts the link, as it does one it gave.
+    let (member, far) = MemoryLink::new(4433, ([192, 0, 2, 10], 50003).into(), binding.id());
     binding.offer(member.clone());
-    (shared.admit_connected(member).unwrap(), far)
+    (handle.shared().admit_connected(member).unwrap(), far)
 }
 
 fn poll_driver<D: core::future::Future + Unpin>(driver: &mut D) -> core::task::Poll<D::Output> {
@@ -434,7 +437,7 @@ fn the_handle_ends_the_binding_and_the_driver_says_so() {
     let (handle, mut driver) = endpoint
         .add_accepting_binding(binding.clone(), BindingDeclarations::default())
         .unwrap();
-    let (link, _far) = link_of_the_only_binding(&endpoint, &binding);
+    let (link, _far) = link_on_handle(&handle, &binding);
     let mut link_ended = core::pin::pin!(link.ended());
     let waker = futures_util::task::noop_waker();
     let mut cx = core::task::Context::from_waker(&waker);
@@ -465,10 +468,10 @@ fn the_handle_ends_the_binding_and_the_driver_says_so() {
 fn dropping_the_driver_does_not_end_the_binding() {
     let endpoint = bare_endpoint();
     let binding = MemoryBinding::new();
-    let (_handle, driver) = endpoint
+    let (handle, driver) = endpoint
         .add_accepting_binding(binding.clone(), BindingDeclarations::default())
         .unwrap();
-    let (link, _far) = link_of_the_only_binding(&endpoint, &binding);
+    let (link, _far) = link_on_handle(&handle, &binding);
     let mut link_ended = core::pin::pin!(link.ended());
 
     drop(driver);
@@ -483,10 +486,10 @@ fn no_link_beside_once_the_endpoint_is_closed() {
 
     let endpoint = bare_endpoint();
     let binding = MemoryBinding::new();
-    let (_handle, mut driver) = endpoint
+    let (handle, mut driver) = endpoint
         .add_accepting_binding(binding.clone(), BindingDeclarations::default())
         .unwrap();
-    let (link, _far) = link_of_the_only_binding(&endpoint, &binding);
+    let (link, _far) = link_on_handle(&handle, &binding);
     let peer = Sum1::V0(SocketAddr::from(([192, 0, 2, 8], 50001)));
 
     // While the endpoint is open, the driver runs and a link is given.
@@ -504,4 +507,33 @@ fn no_link_beside_once_the_endpoint_is_closed() {
         futures_util::FutureExt::now_or_never(connect),
         Some(Err(EndpointLinkConnectBesideError::EndpointClosed(_)))
     ));
+}
+
+#[test]
+fn closing_the_endpoint_while_waiting_for_a_link_beside_releases_the_member() {
+    use crate::link::EndpointLinkConnectBesideError;
+    use futures_util::FutureExt as _;
+
+    let endpoint = bare_endpoint();
+    let binding = MemoryBinding::new();
+    let (handle, _driver) = endpoint
+        .add_accepting_binding(binding.clone(), BindingDeclarations::default())
+        .unwrap();
+    let (link, far) = link_on_handle(&handle, &binding);
+    let peer = SocketAddr::from(([192, 0, 2, 8], 50001));
+    let resume = far.hold_next_beside();
+    let mut connect = core::pin::pin!(link.connect_beside(Sum1::V0(peer)).unwrap());
+    assert!(connect.as_mut().now_or_never().is_none());
+    let held = binding.peer_of(4433, peer).unwrap();
+    assert_eq!(held.link_clones(), 1);
+
+    endpoint.close();
+    assert!(!handle.shared().driver_ended());
+    resume.send(()).unwrap();
+    assert!(matches!(
+        connect.now_or_never(),
+        Some(Err(EndpointLinkConnectBesideError::EndpointClosed(_)))
+    ));
+    assert_eq!(held.link_clones(), 0);
+    assert!(handle.shared().dispatched_link(link.id()).is_some());
 }

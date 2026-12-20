@@ -15,7 +15,7 @@ use crate::{BindingId, Link};
 ///
 /// For the same two ends, as long as one link is alive, both ways give that
 /// link, as clones of it; a caller that receives the same link from both
-/// tells them apart by [`LinkId`](crate::LinkId).
+/// recognizes them as the same link by [`LinkId`](crate::LinkId).
 ///
 /// A binding, its links and the driver that bound it have lifetimes of
 /// their own. Dropping the binding does not close the links it gave, which
@@ -111,9 +111,8 @@ pub trait ConnectingLinkBinding: LinkBinding {
     /// Where to connect to, in the form the binding chooses: for UDP, for
     /// example, the peer's address.
     type Remote;
-    /// Why a link could not be set up. A binding whose
-    /// [`connect`](Self::connect) cannot fail uses
-    /// `!`.
+    /// Why a link could not be set up. It includes that the binding has
+    /// ended: after that, [`connect`](Self::connect) returns an error.
     type ConnectError;
     /// The future of one [`connect`](Self::connect): it borrows the binding.
     type Connect<'a>: Future<Output = Result<Self::Link, Self::ConnectError>> + 'a

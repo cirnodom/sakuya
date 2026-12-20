@@ -145,7 +145,6 @@ macro_rules! define_udp_endpoint {
 
         impl EndpointChoices for $name {
             type Links = Links;
-            type Bindings = List![UdpBinding<TokioClock>];
             type Clock = TokioClock;
             type Crypto = AwsLcBackend;
             type Random = AwsLcBackend;
@@ -461,7 +460,6 @@ fn spawn_server<E, S>(config: S::Config, declarations: BindingDeclarations) -> R
 where
     E: EndpointChoices<
             Links = Links,
-            Bindings = List![UdpBinding<TokioClock>],
             Clock = TokioClock,
             Crypto = AwsLcBackend,
             Random = AwsLcBackend,
@@ -502,7 +500,6 @@ fn spawn_client<E, C>(config: C::Config) -> SpawnedClient<E, C>
 where
     E: EndpointChoices<
             Links = Links,
-            Bindings = List![UdpBinding<TokioClock>],
             Clock = TokioClock,
             Crypto = AwsLcBackend,
             Random = AwsLcBackend,

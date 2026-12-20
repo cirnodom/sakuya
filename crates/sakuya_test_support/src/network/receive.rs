@@ -10,13 +10,14 @@ use bytes::BytesMut;
 use nitori_clock::MonotonicClock;
 use sakuya_link::{ArrivalFacts, ReceivedDatagram};
 
-use super::{BindingEndedError, MemoryLink, lock};
+use super::{BindingEndedError, MemoryLink, Waiter, lock};
 
 /// The future of a [`MemoryLink`]'s [`recv`](sakuya_link::Link::recv): ready
 /// with the first datagram due, sleeping on the network's clock until the
 /// first one on its way is.
 pub struct MemoryRecv<'a, C: MonotonicClock + 'static> {
     pub(super) link: &'a MemoryLink<C>,
+    pub(super) waiter: Waiter,
     pub(super) sleep: Option<DueSleep<C>>,
 }
 
@@ -36,21 +37,30 @@ impl<C: MonotonicClock + 'static> Future for MemoryRecv<'_, C> {
         let this = self.get_mut();
         loop {
             let now = this.link.network.clock.now();
+            let waker = cx.waker().clone();
             let next = {
                 let mut state = lock(&this.link.shared.state);
                 if let Some(end) = this.link.shared.end() {
+                    drop(state);
+                    this.sleep = None;
                     return Poll::Ready(Err(end));
                 }
                 let front = state.queue.front().map(|(due, _)| *due);
                 if front.is_some_and(|due| due <= now) {
                     // invariant: the front was just looked at
                     let (_, payload) = state.queue.pop_front().expect("a front");
+                    let old = state.receivers.remove(&mut this.waiter);
+                    drop(state);
+                    drop(old);
+                    this.sleep = None;
                     return Poll::Ready(Ok(ReceivedDatagram::new(
                         payload,
                         ArrivalFacts::new(this.link.clone(), now, None),
                     )));
                 }
-                state.receiver = Some(cx.waker().clone());
+                let old = state.receivers.register(&mut this.waiter, waker);
+                drop(state);
+                drop(old);
                 front
             };
             let Some(due) = next else {
@@ -66,6 +76,17 @@ impl<C: MonotonicClock + 'static> Future for MemoryRecv<'_, C> {
                 return Poll::Pending;
             }
             this.sleep = None;
+        }
+    }
+}
+
+impl<C: MonotonicClock + 'static> Drop for MemoryRecv<'_, C> {
+    fn drop(&mut self) {
+        if self.waiter.registered() {
+            let old = lock(&self.link.shared.state)
+                .receivers
+                .remove(&mut self.waiter);
+            drop(old);
         }
     }
 }
