@@ -2,6 +2,69 @@
 //! loopback interface.
 
 use super::*;
+use sakuya_endpoint_v1::incoming::AcceptIncomingError;
+
+#[test]
+fn closing_the_endpoint_keeps_only_the_accepted_attempt_in_the_handshake() {
+    run(async {
+        let server = server();
+        let mut incoming = server.endpoint.incoming();
+        let labels = Arc::new(RecordedLabels::default());
+        let (client, reflow) =
+            Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_config(&labels)))
+                .unwrap();
+        let client_reflow = tokio::task::spawn_local(reflow);
+        let (handle, driver) = client
+            .add_connect_only_binding(bind(), BindingDeclarations::default())
+            .unwrap();
+        let client_driver = tokio::task::spawn_local(driver);
+
+        let (first_client, first_task) = connect!(handle, server.address);
+        let first = next_incoming!(incoming);
+        let (second_client, second_task) = connect!(handle, server.address);
+        let second = next_incoming!(incoming);
+        assert!(!first.facts().born_from_zero_rtt);
+        assert!(!second.facts().born_from_zero_rtt);
+
+        // No server connection has been polled when the endpoint closes.
+        let accepted = first.accept().unwrap();
+        server.endpoint.close();
+        let Err(AcceptIncomingError::EndpointClosed { half, .. }) = second.accept() else {
+            panic!("taking the second attempt did not accept it");
+        };
+        let connection = Rc::new(RefCell::new(accepted));
+        let first_server = ConnectionHandle::new(connection.clone());
+        let server_task = tokio::task::spawn_local(SharedConnectionDriver::new(connection));
+        assert_refusable(half).await;
+        within("the two clients see different outcomes", async {
+            assert!(matches!(
+                second_client.closed().await,
+                CloseReason::Peer(ImmediateClose::Transport(close))
+                    if close.code == TransportErrorCode::CONNECTION_REFUSED
+            ));
+            first_client.handshake_completed().await.unwrap();
+            first_server.handshake_completed().await.unwrap();
+            first_client.close(AppClose(7));
+            first_client.closed().await;
+            first_server.closed().await;
+            first_task.await.unwrap();
+            second_task.await.unwrap();
+            server_task.await.unwrap();
+        })
+        .await;
+
+        drop(incoming);
+        client.close();
+        let (server_reflow, server_driver) = server.drivers;
+        within("both endpoints stop", async {
+            server_reflow.await.unwrap();
+            server_driver.await.unwrap();
+            client_reflow.await.unwrap();
+            client_driver.await.unwrap();
+        })
+        .await;
+    });
+}
 
 /// How long a datagram that is not taken is given to show that it is not.
 const QUIET: Duration = Duration::from_millis(300);
