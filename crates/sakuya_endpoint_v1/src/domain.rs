@@ -104,8 +104,8 @@ pub struct Domain<E: EndpointChoices> {
     /// The calendar clock, shared with the issuers of the NEW_TOKEN tokens
     /// of the server's connections.
     pub(crate) wall_clock: Arc<E::WallClock>,
-    /// Whether the endpoint has been closed, shared with the link
-    /// connectors of both sides.
+    /// Whether the endpoint has been closed, shared with the registries
+    /// of the bindings' links.
     closed: Arc<AtomicBool>,
     /// What the drivers waiting for the close and the bindings' declarations
     /// share, in the wrapper the host chose.
@@ -132,6 +132,14 @@ pub(crate) struct BindingRegistration {
 
 struct DeclaredBinding<E: EndpointChoices> {
     declarations: BindingDeclarations,
+    /// Only the tests of the domain read it.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no link takes its binding from the domain any more"
+        )
+    )]
     binding: Arc<SharedBindingOf<E>>,
 }
 
@@ -180,8 +188,8 @@ impl<E: EndpointChoices> Domain<E> {
         self.closed.load(Ordering::SeqCst)
     }
 
-    /// Whether the endpoint has been closed, as a flag a link connector
-    /// keeps.
+    /// Whether the endpoint has been closed, as a flag a binding's link
+    /// registry keeps.
     pub(crate) fn closed_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.closed)
     }
@@ -264,6 +272,7 @@ impl<E: EndpointChoices> Domain<E> {
     }
 
     /// A later registration of the same binding cannot replace this driver.
+    #[cfg(test)]
     pub(crate) fn binding_for(
         &self,
         registration: &BindingRegistration,

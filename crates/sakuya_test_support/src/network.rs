@@ -514,12 +514,6 @@ impl<C: MonotonicClock + 'static> LinkBinding for MemoryBinding<C> {
         &self.shared.id
     }
 
-    /// The address of the binding, which every link it gives has as its
-    /// local end.
-    fn local(&self) -> &SocketAddr {
-        &self.shared.local
-    }
-
     fn ended(&self) -> BindingEnded<C> {
         BindingEnded {
             binding: Arc::clone(&self.shared),

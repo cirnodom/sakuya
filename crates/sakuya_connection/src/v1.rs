@@ -39,8 +39,8 @@
 //! migration policy ([`migration`]): what packets from a new logical link
 //! make, and which link path is active; a client's second call of the
 //! logical path migrates it to its server's preferred address
-//! ([`preferred_address`]), on a link its connector takes
-//! ([`socket_link_connector`]).
+//! ([`preferred_address`]), on a link it gets beside the link of its active
+//! link path.
 
 pub mod ack;
 pub mod address_token;
@@ -91,7 +91,6 @@ mod part;
 pub mod path_availability;
 pub mod path_response;
 mod path_send_state;
-pub mod socket_link_connector;
 
 pub mod path_validation;
 pub mod pmtu_probe;
@@ -274,9 +273,6 @@ pub use self::state_choices::{
 /// sending: the endpoint, or a test. What it fixes of the connection's
 /// state is [`StateMakerChoices`].
 pub trait MakerChoices: StateMakerChoices {
-    /// The connector supplied by the maker. Only components that take
-    /// links require it to implement [`socket_link_connector::SocketLinkConnector`].
-    type SocketLinkConnector: 'static;
     /// The datagram receiver of a logical path.
     type Receiver: LogicalPathDatagramReceiver<Self::Link> + 'static;
     /// The weak posting handle for IDs issued on additional paths.
@@ -474,8 +470,6 @@ pub struct ConnectionArgs<
     /// [`ServerOnlyStart`] for a server, a [`ClientOnlyStart`] for a
     /// client.
     pub side: <T::Side as Side>::Start,
-    /// The connector for the socket used by this connection.
-    pub socket_link_connector: T::SocketLinkConnector,
     /// The first flight: the first datagrams, or what reading them before
     /// deciding left.
     pub first_flight: FirstFlight<T, V>,

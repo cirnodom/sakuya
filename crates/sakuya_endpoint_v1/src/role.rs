@@ -38,7 +38,6 @@ use crate::{
     part::{ConnectionPartsOf, EndpointMarkers, EndpointRootConfig, PartConfigs},
     reflow::{NoServerReflow, ReflowQueues, ReflowSteps, ServerReflow},
     retry::StatelessRetryPolicy,
-    socket_link_connector::EndpointSocketLinkConnector,
 };
 
 /// What keeps the role traits to the role types of this crate: their hidden
@@ -277,7 +276,6 @@ pub trait EndpointConnectionChoices<E: EndpointChoices>:
         Link = LinkOf<E>,
         Crypto = E::Crypto,
         Receiver = ConnectionDatagramReceiver<E>,
-        SocketLinkConnector = EndpointSocketLinkConnector<E>,
         ResetTokenRegistry = ResetTokensOf<E>,
         ConnectionIdIssuer = EndpointConnectionIdIssuer<E>,
     >
@@ -290,7 +288,6 @@ impl<E: EndpointChoices, T> EndpointConnectionChoices<E> for T where
             Link = LinkOf<E>,
             Crypto = E::Crypto,
             Receiver = ConnectionDatagramReceiver<E>,
-            SocketLinkConnector = EndpointSocketLinkConnector<E>,
             ResetTokenRegistry = ResetTokensOf<E>,
             ConnectionIdIssuer = EndpointConnectionIdIssuer<E>,
         >
@@ -399,7 +396,6 @@ where
     Ti: 'static,
 {
     type Receiver = ConnectionDatagramReceiver<E>;
-    type SocketLinkConnector = EndpointSocketLinkConnector<E>;
     type PathDelivery = crate::issuer::PosterPathDelivery<E>;
 }
 
@@ -460,7 +456,6 @@ where
     Rp: v1::retry::ClientRetryPolicy + Clone + 'static,
 {
     type Receiver = ConnectionDatagramReceiver<E>;
-    type SocketLinkConnector = EndpointSocketLinkConnector<E>;
     type PathDelivery = crate::issuer::PosterPathDelivery<E>;
 }
 

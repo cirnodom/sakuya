@@ -81,6 +81,11 @@ fn the_handshake_reset_token_is_registered_without_a_preferred_address() {
     with_native_handshake_drivers(|_, _, routing, _, _, _, _, _| {
         // The server's initial source CID carries this token in its transport parameters.
         let token = StatelessResetToken::new([0x5e; StatelessResetToken::LEN]);
-        assert!(routing.reset_tokens.detect_from(&token, &()).is_some());
+        assert!(
+            routing
+                .reset_tokens
+                .detect_from(&token, &common::no_address())
+                .is_some()
+        );
     });
 }

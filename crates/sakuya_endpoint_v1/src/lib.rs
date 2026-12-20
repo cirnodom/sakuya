@@ -84,8 +84,6 @@
 //! - [`client_token`]: where a client keeps the tokens servers gave it for
 //!   later connections.
 //! - [`link`]: the endpoint's link, the sum of the links of its bindings.
-//! - [`socket_link_connector`]: how either side takes a link to a new peer
-//!   on the binding the connection started on.
 //! - [`binding`]: the driver of each link binding, which takes the binding's
 //!   new links and receives on each of them.
 //!
@@ -117,7 +115,6 @@ pub mod reflow;
 pub mod retry;
 pub mod role;
 pub mod send_set;
-pub mod socket_link_connector;
 pub mod stateless_check;
 pub mod synchronization;
 pub mod v1;

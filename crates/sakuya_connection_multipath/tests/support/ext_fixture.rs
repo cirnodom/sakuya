@@ -413,7 +413,6 @@ impl<S: 'static, Ev: v1::events::ConnectionEvents<core::time::Duration> + 'stati
 impl<S: 'static, Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static> v1::MakerChoices
     for ExtChoices<S, Ev>
 {
-    type SocketLinkConnector = ();
     type Receiver = TestReceiver;
     type PathDelivery = RoutedDelivery;
 }
@@ -461,7 +460,6 @@ where
             Crypto = AwsLcBackend,
             Link = TestLink,
             Receiver = TestReceiver,
-            SocketLinkConnector = (),
             ResetTokenRegistry = common::TestResetTokenRegistry,
             ConnectionIdIssuer = RoutedIssuer,
             Host: v1::HostChoices<
@@ -512,7 +510,6 @@ where
         },
         handshake,
         side,
-        socket_link_connector: (),
         first_flight,
         initial_receiver: InitialPathReceiver::new(receiver),
         max_datagrams_per_poll: core::num::NonZeroUsize::new(16).expect("not zero"),

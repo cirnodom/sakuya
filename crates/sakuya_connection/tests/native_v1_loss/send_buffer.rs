@@ -260,7 +260,6 @@ impl StateMakerChoices for ServerChoices {
 }
 
 impl MakerChoices for ServerChoices {
-    type SocketLinkConnector = ();
     type Receiver = TestReceiver;
 }
 

@@ -38,6 +38,7 @@ use sakuya_connection::{
 };
 use sakuya_link::{EcnMarking, Link, LinkId, MIN_DATAGRAM_SIZE, OutgoingDatagram, SendAcceptance};
 
+pub mod beside;
 pub mod ending;
 pub mod events;
 pub mod strategy;
@@ -107,8 +108,11 @@ impl MonotonicClock for TestClock {
     }
 }
 
-/// A link of the tests: an identity and nothing else; its two ends are
-/// `()`, and a datagram's payload is a `BytesMut`.
+/// A link of the tests: an identity and nothing else; its local end is `()`,
+/// its peer is a [`TestPeer`], and a datagram's payload is a `BytesMut`.
+///
+/// Asked for a link beside it, it gives none unless [`beside::enable`] says
+/// it does; then the test answers what it gives ([`beside`]).
 ///
 /// What it does with a batch is what the test planned with
 /// [`plan_sends`], and accepting all of it otherwise; what it accepted and
@@ -197,6 +201,7 @@ pub fn reset_links() {
     BATCHES.with(|b| b.borrow_mut().clear());
     NEW_TOKENS_ISSUED.with(|i| i.borrow_mut().clear());
     TOKENS_KEPT.with(|k| k.borrow_mut().clear());
+    beside::reset();
 }
 
 /// The issuer of the NEW_TOKEN tokens of the tests' servers: the n-th
@@ -300,15 +305,31 @@ impl Future for TestSend<'_> {
 }
 
 /// The identity of a [`TestLink`].
-pub type TestLinkId = LinkId<(), ()>;
+pub type TestLinkId = LinkId<(), TestPeer>;
+
+/// The peer of a [`TestLink`]: nothing in particular, or a socket address,
+/// the one a preferred address of the server's can be one of.
+pub type TestPeer = sakuya_wire::parts::Sum![(), std::net::SocketAddr];
+
+/// The peer of the tests' links that are not a socket address.
+pub fn no_address() -> TestPeer {
+    sakuya_wire::parts::Sum2::V0(())
+}
+
+/// The peer that is the socket address `address`.
+pub fn address(address: std::net::SocketAddr) -> TestPeer {
+    sakuya_wire::parts::Sum2::V1(address)
+}
 
 impl Link for TestLink {
     type Local = ();
-    type Peer = ();
+    type Peer = TestPeer;
     type LentPayload<'a> = Box<[u8]>;
     type Instant = Duration;
     type MaxDatagramSizeError = ();
     type SendError = ();
+    type ConnectBesideError = &'static str;
+    type ConnectBeside = beside::ConnectAttempt;
     type RecvError = ();
     type Recv<'a> =
         core::future::Pending<Result<sakuya_link::ReceivedDatagram<Box<[u8]>, Self>, ()>>;
@@ -339,6 +360,9 @@ impl Link for TestLink {
             batch,
             outcome: None,
         }
+    }
+    fn connect_beside(&self, peer: TestPeer) -> Option<Self::ConnectBeside> {
+        beside::connect(&self.0, peer)
     }
     fn max_datagram_size_changed(&self) -> Self::MaxDatagramSizeChanged {
         LinkCeilingChanged {
@@ -635,7 +659,6 @@ impl StateMakerChoices for Mine {
     type ConnectionIdIssuer = TestConnectionIdIssuer;
 }
 impl sakuya_connection::v1::MakerChoices for Mine {
-    type SocketLinkConnector = ();
     type Receiver = TestReceiver;
 }
 impl CommonHostChoices<Mine> for Mine {
@@ -697,7 +720,7 @@ pub fn reset_close_policy() {
 /// The destination connection ID strategy of the tests' compositions.
 pub type TestDestinationConnectionIds =
     sakuya_connection::connection_id::sequence_map::SequenceMapDestinationConnectionIdStrategy<
-        LinkId<(), ()>,
+        TestLinkId,
         TestResetTokenRegistrar,
     >;
 
@@ -706,7 +729,7 @@ pub type TestDestinationConnectionIds =
 pub type TestResetTokenRegistrar =
     sakuya_connection::connection_id::reset_token::PeerGroupedResetTokenRegistrar<
         TestResetTokenRegistry,
-        (),
+        TestPeer,
         std::sync::Arc<sakuya_connection::v1::stateless_reset::StatelessResetSignal>,
     >;
 
@@ -963,7 +986,7 @@ pub fn local_connection_id_issuer(
 /// What the tests' connections register reset tokens in.
 pub type TestResetTokenRegistry =
     sakuya_datagram_routing_v1::route::reset::HashMapStatelessResetTokens<
-        (),
+        TestPeer,
         std::sync::Arc<sakuya_connection::v1::stateless_reset::StatelessResetSignal>,
         std::hash::RandomState,
     >;

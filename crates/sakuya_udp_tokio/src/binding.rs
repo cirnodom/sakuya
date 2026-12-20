@@ -176,6 +176,9 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
 
     /// The address the socket is bound to, with the port the kernel chose
     /// when the configuration asked for port 0.
+    ///
+    /// On the unspecified address no link has it as its local end: each
+    /// link's is the specific address its datagrams arrive at.
     #[must_use]
     pub fn local_address(&self) -> SocketAddr {
         self.shared.bound
@@ -263,13 +266,6 @@ impl<C: MonotonicClock + 'static> LinkBinding for UdpBinding<C> {
 
     fn id(&self) -> &BindingId {
         &self.shared.id
-    }
-
-    /// The address the socket is bound to, with the port the kernel chose.
-    /// On the unspecified address no link has it as its local end: each
-    /// link's is the specific address its datagrams arrive at.
-    fn local(&self) -> &SocketAddr {
-        &self.shared.bound
     }
 
     /// Ready when the socket has failed, or [`end`](Self::end) was called:

@@ -15,18 +15,6 @@ macro_rules! choices {
             sakuya_connection::send_strategy::ranked::RankedSendStrategy<I>
         );
     };
-    ($(#[$attr:meta])* $vis:vis $name:ident, $side:ty, $events:ty, socket_link_connector = $connector:ty) => {
-        choices!(
-            $(#[$attr])* $vis $name,
-            $side,
-            $events,
-            sakuya_connection::send_strategy::ranked::RankedSendStrategy<I>,
-            sakuya_connection::v1::streams::owned::OwnedStreamSetFamily,
-            sakuya_connection::v1::crypto::send::OffsetMapCryptoSendBuffer,
-            sakuya_connection::v1::path_availability::CloseWithoutPath,
-            $connector
-        );
-    };
     ($(#[$attr:meta])* $vis:vis $name:ident, $side:ty, $events:ty, no_viable_path = $policy:ty) => {
         choices!(
             $(#[$attr])* $vis $name,
@@ -69,9 +57,6 @@ macro_rules! choices {
         );
     };
     ($(#[$attr:meta])* $vis:vis $name:ident, $side:ty, $events:ty, $strategy:ty, $streams:ty, $crypto_send:ty, $policy:ty) => {
-        choices!($(#[$attr])* $vis $name, $side, $events, $strategy, $streams, $crypto_send, $policy, ());
-    };
-    ($(#[$attr:meta])* $vis:vis $name:ident, $side:ty, $events:ty, $strategy:ty, $streams:ty, $crypto_send:ty, $policy:ty, $connector:ty) => {
         $(#[$attr])*
         $vis struct $name;
         impl ConnectionChoices for $name {
@@ -88,7 +73,6 @@ macro_rules! choices {
             type ConnectionIdIssuer = common::TestConnectionIdIssuer;
         }
         impl v1::MakerChoices for $name {
-            type SocketLinkConnector = $connector;
             type Receiver = TestReceiver;
         }
         impl v1::common_choices::CommonHostChoices<$name> for $name {

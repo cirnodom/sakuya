@@ -7,9 +7,12 @@
 //! `preferred_address` and this side's connection ID is not zero-length,
 //! it asks the migration policy which address to go to
 //! ([`choose_preferred_address`](super::migration::MigrationPolicy::choose_preferred_address)),
-//! and takes a link to it with the client's
-//! [`SocketLinkConnector`](super::socket_link_connector::SocketLinkConnector), beside the link
-//! of the active link path, awaiting it in the call:
+//! and takes a link to it beside the link of the active link path
+//! ([`Link::connect_beside`](sakuya_link::Link::connect_beside)), awaiting
+//! it in the call. The address becomes a peer of that link with the sum's
+//! [`try_inject_same_alternative`](nitori_hetero::sum::Sum::try_inject_same_alternative),
+//! so the link's peer type is a sum, and an address whose type is not the one
+//! of the member the active link's peer is in is out of reach of the link:
 //!
 //! - With the link, it asks for a `Candidate` link path over it, unless the
 //!   connection is closing or the logical path has one there already. The
@@ -22,10 +25,12 @@
 //!   validation fails the candidate ends and the client stays on the
 //!   original address (MUST). The server's `disable_active_migration` does
 //!   not stop it (§9).
-//! - Without, the reason goes to the connection's events
-//!   ([`preferred_address_connect_failed`](super::events::ConnectionEvents::preferred_address_connect_failed))
-//!   and the policy is asked again, the address among those that failed;
-//!   no address is tried twice.
+//! - Without (the address does not fit the active link's peer, the link has
+//!   no way to give one, or getting it failed), the policy is asked again,
+//!   the address among those that failed; no address is tried twice. The
+//!   reason of a failed getting goes to the connection's events
+//!   ([`preferred_address_connect_failed`](super::events::ConnectionEvents::preferred_address_connect_failed));
+//!   an address that does not fit, and a link that gives none, have none.
 //!
 //! The call does nothing else, and ends once it asked for the candidate or
 //! the policy chose no address.

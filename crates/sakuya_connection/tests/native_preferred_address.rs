@@ -23,15 +23,9 @@ mod composition;
 mod fixtures;
 
 use std::{
-    cell::RefCell,
-    collections::VecDeque,
-    future::Future,
-    net::SocketAddr,
+    net::{SocketAddrV4, SocketAddrV6},
     num::NonZeroUsize,
-    pin::Pin,
-    rc::Rc,
     sync::Arc,
-    task::{Context, Poll, Waker},
     time::Duration,
 };
 
@@ -64,7 +58,6 @@ use sakuya_connection::{
         input::InitialPathReceiver,
         link::LinkFacts,
         retry::ContinueOnRetry,
-        socket_link_connector::SocketLinkConnector,
     },
 };
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
@@ -93,8 +86,7 @@ const PREFERRED_TOKEN: [u8; 16] = [0x2b; 16];
 choices!(
     pub MigrationClient,
     v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
-    events::RecordingEvents,
-    socket_link_connector = TestConnector
+    events::RecordingEvents
 );
 
 type Parts = sakuya_wire::parts::List![v1::Part];
@@ -119,137 +111,33 @@ impl sakuya_v1_test_client::ClientFixture for UnobservedMigration {
 }
 pub type MigrationChoices = sakuya_v1_test_client::Composition<UnobservedMigration>;
 
-// An accepting socket need not support outbound connections.
-#[derive(Default)]
-struct AcceptOnlyConnector(Rc<()>);
+// The address of the server the client connects to, before it migrates.
+const SERVER_ADDRESS: &str = "192.0.2.100:4433";
 
-choices!(
-    ServerChoices,
-    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
-    events::RecordingEvents,
-    socket_link_connector = AcceptOnlyConnector
-);
-
-#[test]
-fn a_server_lends_the_supplied_connector_without_requiring_connect() {
-    use nitori_driver::need::Ref;
-    use v1::socket_link_connector::ConnectionSocketLinkConnector;
-
-    type ServerRoot = Connection<ServerChoices, Parts>;
-    type Connector = ConnectionSocketLinkConnector<AcceptOnlyConnector>;
-
-    common::reset_links();
-    events::reset();
-    advance_to(ms(0));
-    let args = server_driver_args!(Parts);
-    let supplied = Rc::clone(&args.socket_link_connector.0);
-    let mut server = sakuya_v1_test_server::connection::<ServerChoices>(
-        TestClock,
-        list![args],
-        SoleLogicalPath,
-        TestLink(link()),
-    );
-    let root = KeyAddress::<ServerRoot, ServerRoot>::here();
-    assert_eq!(
-        server.lend::<_, Ref<Connector>, _>(&root, |component| {
-            Rc::ptr_eq(&component.connector().0, &supplied)
-        }),
-        Ok(Some(true)),
-    );
-}
-
-#[test]
-fn connection_socket_link_connector_connects_beside_link_clone() {
-    use nitori_driver::need::{Mut, Ref};
-    use nitori_hetero::List;
-    use sakuya_connection::{
-        kind::LinkEntry,
-        v1::{link::LinkClone, socket_link_connector::ConnectionSocketLinkConnector},
-    };
-
-    let connector = TestConnector::default();
-    let v4 = "192.0.2.1:4433".parse().unwrap();
-    let peer: SocketAddr = "192.0.2.99:4433".parse().unwrap();
-    let (mut driver, initial_link) = client(&connector, PreferredAddressFamilies::Ipv4(v4), None);
-    let entry_addr = KeyAddress::<Root, Root>::child::<LinkEntry<MigrationClient, Parts>, _>(
-        initial_link.clone(),
-    );
-    let attempt = driver
-        .lend::<_, List![
-            Mut<ConnectionSocketLinkConnector<TestConnector>>,
-            Ref<LinkClone<TestLink>>,
-        ], _>(&entry_addr, |list_pat![conn_connector, beside]| {
-            conn_connector.connect_beside(beside, peer)
-        })
-        .unwrap()
-        .unwrap();
-    drop(attempt);
-
-    assert_eq!(connector.0.borrow().attempts, vec![(initial_link, peer)]);
-}
-
-#[derive(Default)]
-struct ConnectControl {
-    attempts: Vec<(TestLinkId, SocketAddr)>,
-    results: VecDeque<Result<TestLink, &'static str>>,
-    waker: Option<Waker>,
-    polls: usize,
-    drops: usize,
-}
-
-#[derive(Clone, Default)]
-pub struct TestConnector(Rc<RefCell<ConnectControl>>);
-
-pub struct ConnectAttempt(Rc<RefCell<ConnectControl>>);
-
-impl SocketLinkConnector<TestLink> for TestConnector {
-    type Error = &'static str;
-    type Connect = ConnectAttempt;
-
-    fn connect_beside(&self, beside: &TestLink, address: SocketAddr) -> Self::Connect {
-        self.0
-            .borrow_mut()
-            .attempts
-            .push((beside.0.clone(), address));
-        ConnectAttempt(self.0.clone())
-    }
-}
-
-impl Future for ConnectAttempt {
-    type Output = Result<TestLink, &'static str>;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut control = self.0.borrow_mut();
-        control.polls += 1;
-        match control.results.pop_front() {
-            Some(result) => Poll::Ready(result),
-            None => {
-                control.waker = Some(cx.waker().clone());
-                Poll::Pending
-            }
-        }
-    }
-}
-
-impl Drop for ConnectAttempt {
-    fn drop(&mut self) {
-        let mut control = self.0.borrow_mut();
-        control.drops += 1;
-        control.waker = None;
-    }
-}
-
+// A client whose active link goes to the server's address, which gives a link
+// beside it as the test answers.
 fn client(
-    connector: &TestConnector,
+    addresses: PreferredAddressFamilies,
+    handshake_token: Option<StatelessResetToken>,
+) -> (Driver<MigrationChoices>, TestLinkId) {
+    client_over(
+        link_to(SERVER_ADDRESS.parse().unwrap()),
+        addresses,
+        handshake_token,
+    )
+}
+
+fn client_over(
+    original: TestLinkId,
     addresses: PreferredAddressFamilies,
     handshake_token: Option<StatelessResetToken>,
 ) -> (Driver<MigrationChoices>, TestLinkId) {
     common::reset_links();
     events::reset();
     advance_to(ms(0));
-    let original = link();
+    common::beside::enable();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&CLIENT_CID)]);
-    let mut args = args::<MigrationClient, Parts>(
+    let args = args::<MigrationClient, Parts>(
         HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
@@ -259,7 +147,6 @@ fn client(
         &routing,
         first_local(&CLIENT_CID, 0xc1),
     );
-    args.socket_link_connector = connector.clone();
     let (start, args) = args.into_driver_inputs();
     let sakuya_connection::kind::BeforeInitialPath {
         mut driver,
@@ -402,20 +289,15 @@ fn preferred_id_is_offered(driver: &mut Driver<MigrationChoices>, link: &TestLin
 
 #[test]
 fn confirmation_starts_connect_and_failure_retries_before_starting_a_candidate() {
-    let connector = TestConnector::default();
-    let v4 = "192.0.2.1:4433".parse().unwrap();
-    let v6 = "[2001:db8::1]:4433".parse().unwrap();
-    let candidate = link();
-    connector
-        .0
-        .borrow_mut()
-        .results
-        .push_back(Err("binding unavailable"));
-    let (mut driver, original) = client(&connector, PreferredAddressFamilies::Both(v4, v6), None);
+    let v4: SocketAddrV4 = "192.0.2.1:4433".parse().unwrap();
+    let v6: SocketAddrV6 = "[2001:db8::1]:4433".parse().unwrap();
+    let candidate = link_to(v6.into());
+    let (mut driver, original) = client(PreferredAddressFamilies::Both(v4, v6), None);
+    common::beside::push_result(Err("binding unavailable"));
     let outer = Outer::new();
 
     assert!(outer.poll(&mut driver).is_pending());
-    assert!(connector.0.borrow().attempts.is_empty());
+    assert!(common::beside::attempts().is_empty());
     assert!(preferred_id_is_offered(&mut driver, &original));
     let wakes = outer.wakes();
     confirm(&mut driver);
@@ -423,32 +305,23 @@ fn confirmation_starts_connect_and_failure_retries_before_starting_a_candidate()
     assert!(outer.poll(&mut driver).is_pending());
 
     assert_eq!(
-        connector.0.borrow().attempts,
-        [(original.clone(), v4.into()), (original.clone(), v6.into())]
+        common::beside::attempts(),
+        [
+            (original.clone(), common::address(v4.into())),
+            (original.clone(), common::address(v6.into()))
+        ]
     );
     assert!(link_path(&mut driver, &candidate).is_none());
-    let failures: Vec<_> = events::recorded(Role::Client)
-        .into_iter()
-        .filter(|event| {
-            matches!(
-                event,
-                events::Recorded::PreferredAddressConnectFailed { .. }
-            )
-        })
-        .collect();
     assert_eq!(
-        failures,
+        connect_failures(),
         [events::Recorded::PreferredAddressConnectFailed {
             address: v4.into(),
             reason: "binding unavailable".into(),
         }]
     );
 
-    let waker = {
-        let mut control = connector.0.borrow_mut();
-        control.results.push_back(Ok(TestLink(candidate.clone())));
-        control.waker.take().expect("the second connect is pending")
-    };
+    common::beside::push_result(Ok(TestLink(candidate.clone())));
+    let waker = common::beside::take_waker().expect("the second connect is pending");
     waker.wake();
     assert!(outer.poll(&mut driver).is_pending());
     assert_eq!(
@@ -463,10 +336,8 @@ fn confirmation_starts_connect_and_failure_retries_before_starting_a_candidate()
 
 #[test]
 fn a_preferred_address_id_with_the_handshake_reset_token_is_ignored() {
-    let connector = TestConnector::default();
-    let v4 = "192.0.2.1:4433".parse().unwrap();
+    let v4: SocketAddrV4 = "192.0.2.1:4433".parse().unwrap();
     let (mut driver, original) = client(
-        &connector,
         PreferredAddressFamilies::Ipv4(v4),
         Some(StatelessResetToken::new(PREFERRED_TOKEN)),
     );
@@ -476,9 +347,8 @@ fn a_preferred_address_id_with_the_handshake_reset_token_is_ignored() {
 
 #[test]
 fn close_cancels_the_wait_for_handshake_confirmation() {
-    let connector = TestConnector::default();
-    let v4 = "192.0.2.1:4433".parse().unwrap();
-    let (mut driver, _) = client(&connector, PreferredAddressFamilies::Ipv4(v4), None);
+    let v4: SocketAddrV4 = "192.0.2.1:4433".parse().unwrap();
+    let (mut driver, _) = client(PreferredAddressFamilies::Ipv4(v4), None);
     let outer = Outer::new();
 
     assert!(outer.poll(&mut driver).is_pending());
@@ -488,40 +358,93 @@ fn close_cancels_the_wait_for_handshake_confirmation() {
     assert!(outer.poll(&mut driver).is_pending());
     confirm(&mut driver);
     assert!(outer.poll(&mut driver).is_pending());
-    assert!(connector.0.borrow().attempts.is_empty());
+    assert!(common::beside::attempts().is_empty());
 }
 
 #[test]
 fn close_drops_a_pending_connect_without_polling_it_again() {
-    let connector = TestConnector::default();
-    let v4 = "192.0.2.1:4433".parse().unwrap();
-    let (mut driver, original) = client(&connector, PreferredAddressFamilies::Ipv4(v4), None);
+    let v4: SocketAddrV4 = "192.0.2.1:4433".parse().unwrap();
+    let (mut driver, original) = client(PreferredAddressFamilies::Ipv4(v4), None);
     let outer = Outer::new();
 
     assert!(outer.poll(&mut driver).is_pending());
     confirm(&mut driver);
     assert!(outer.poll(&mut driver).is_pending());
     assert_eq!(
-        connector.0.borrow().attempts,
-        [(original.clone(), v4.into())]
+        common::beside::attempts(),
+        [(original.clone(), common::address(v4.into()))]
     );
-    let polls = connector.0.borrow().polls;
+    let polls = common::beside::polls();
     assert!(polls > 0);
-    assert_eq!(connector.0.borrow().drops, 0);
+    assert_eq!(common::beside::drops(), 0);
 
-    let candidate = link();
-    connector
-        .0
-        .borrow_mut()
-        .results
-        .push_back(Ok(TestLink(candidate.clone())));
+    let candidate = link_to(v4.into());
+    common::beside::push_result(Ok(TestLink(candidate.clone())));
     let wakes = outer.wakes();
     close(&mut driver);
     assert!(outer.wakes() > wakes);
     assert!(outer.poll(&mut driver).is_pending());
-    assert_eq!(connector.0.borrow().polls, polls);
-    assert_eq!(connector.0.borrow().drops, 1);
+    assert_eq!(common::beside::polls(), polls);
+    assert_eq!(common::beside::drops(), 1);
     assert!(link_path(&mut driver, &candidate).is_none());
+}
+
+// The addresses that cannot be tried take no link, and have no reason to give
+// the events: the policy is asked again among the addresses that failed.
+fn connect_failures() -> Vec<events::Recorded> {
+    events::recorded(Role::Client)
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                event,
+                events::Recorded::PreferredAddressConnectFailed { .. }
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_link_that_gives_none_beside_it_leaves_the_address_untried_and_asks_the_policy_again() {
+    let v4: SocketAddrV4 = "192.0.2.1:4433".parse().unwrap();
+    let v6: SocketAddrV6 = "[2001:db8::1]:4433".parse().unwrap();
+    let (mut driver, original) = client(PreferredAddressFamilies::Both(v4, v6), None);
+    common::beside::refuse_next();
+    let outer = Outer::new();
+
+    assert!(outer.poll(&mut driver).is_pending());
+    confirm(&mut driver);
+    assert!(outer.poll(&mut driver).is_pending());
+
+    // The first address got no attempt, the second got one.
+    assert_eq!(
+        common::beside::attempts(),
+        [(original.clone(), common::address(v6.into()))]
+    );
+    assert!(connect_failures().is_empty());
+    assert_eq!(
+        link_path(&mut driver, &original),
+        Some((LinkPathRoleKind::Active, false, false))
+    );
+}
+
+#[test]
+fn an_address_of_another_type_than_the_active_links_peer_is_not_tried() {
+    let v4: SocketAddrV4 = "192.0.2.1:4433".parse().unwrap();
+    let v6: SocketAddrV6 = "[2001:db8::1]:4433".parse().unwrap();
+    // A peer in the member of the sum that holds no socket address.
+    let (mut driver, original) = client_over(link(), PreferredAddressFamilies::Both(v4, v6), None);
+    let outer = Outer::new();
+
+    assert!(outer.poll(&mut driver).is_pending());
+    confirm(&mut driver);
+    assert!(outer.poll(&mut driver).is_pending());
+
+    assert!(common::beside::attempts().is_empty());
+    assert!(connect_failures().is_empty());
+    assert_eq!(
+        link_path(&mut driver, &original),
+        Some((LinkPathRoleKind::Active, false, false))
+    );
 }
 
 // Abandon the sole path as a peer's PATH_ABANDON does: its send side ends,
@@ -589,31 +512,27 @@ fn has_path(driver: &mut Driver<MigrationChoices>) -> bool {
 // its retention and its settling link path.
 #[test]
 fn a_connect_completing_after_the_abandonment_builds_no_candidate() {
-    let connector = TestConnector::default();
-    let v4 = "192.0.2.1:4433".parse().unwrap();
-    let (mut driver, original) = client(&connector, PreferredAddressFamilies::Ipv4(v4), None);
+    let v4: SocketAddrV4 = "192.0.2.1:4433".parse().unwrap();
+    let (mut driver, original) = client(PreferredAddressFamilies::Ipv4(v4), None);
     let outer = Outer::new();
 
     assert!(outer.poll(&mut driver).is_pending());
     confirm(&mut driver);
     assert!(outer.poll(&mut driver).is_pending());
     assert_eq!(
-        connector.0.borrow().attempts,
-        [(original.clone(), v4.into())]
+        common::beside::attempts(),
+        [(original.clone(), common::address(v4.into()))]
     );
     let until = common::now() + ms(50);
     abandon(&mut driver, &original, until, Some(until));
     assert!(outer.poll(&mut driver).is_pending());
 
-    let candidate = link();
-    let waker = {
-        let mut control = connector.0.borrow_mut();
-        control.results.push_back(Ok(TestLink(candidate.clone())));
-        control.waker.take().expect("the connect is pending")
-    };
+    let candidate = link_to(v4.into());
+    common::beside::push_result(Ok(TestLink(candidate.clone())));
+    let waker = common::beside::take_waker().expect("the connect is pending");
     waker.wake();
     let _ = outer.poll(&mut driver);
-    assert_eq!(connector.0.borrow().drops, 1, "the connect completed");
+    assert_eq!(common::beside::drops(), 1, "the connect completed");
     assert!(link_path(&mut driver, &candidate).is_none());
     assert!(has_path(&mut driver));
 
@@ -628,9 +547,8 @@ fn a_connect_completing_after_the_abandonment_builds_no_candidate() {
 // the logical path ends with its last link path.
 #[test]
 fn a_retention_past_what_the_clock_represents_passes_at_once() {
-    let connector = TestConnector::default();
-    let v4 = "192.0.2.1:4433".parse().unwrap();
-    let (mut driver, original) = client(&connector, PreferredAddressFamilies::Ipv4(v4), None);
+    let v4: SocketAddrV4 = "192.0.2.1:4433".parse().unwrap();
+    let (mut driver, original) = client(PreferredAddressFamilies::Ipv4(v4), None);
     let outer = Outer::new();
 
     assert!(outer.poll(&mut driver).is_pending());

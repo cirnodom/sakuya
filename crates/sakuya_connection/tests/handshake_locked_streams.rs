@@ -101,7 +101,6 @@ mod composition_hygiene {
     }
 
     impl<Tag: 'static> v1::MakerChoices for GenericServerChoices<Tag> {
-        type SocketLinkConnector = <ServerChoices as v1::MakerChoices>::SocketLinkConnector;
         type Receiver = <ServerChoices as v1::MakerChoices>::Receiver;
     }
 

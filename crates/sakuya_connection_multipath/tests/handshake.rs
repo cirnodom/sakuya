@@ -408,8 +408,10 @@ fn only_path_zero_asks_for_the_servers_preferred_address() {
         multipath_args(Some(ADDITIONAL_PATH)),
         Some(offer),
     );
-    // The test connector stays pending. Run the newly prepared path's calls
-    // before checking which questions reached the client's migration policy.
+    // The test link gives no link beside it, so the policy is asked once
+    // more, with the address among those that failed. Run the newly prepared
+    // path's calls before checking which questions reached the client's
+    // migration policy: only path zero asks.
     assert!(client_outer.poll(&mut client).is_pending());
     assert_paths!(client, ClientChoices, Some(ADDITIONAL_PATH), Role::Client);
     let choices: Vec<_> = common::take_log()
@@ -418,7 +420,10 @@ fn only_path_zero_asks_for_the_servers_preferred_address() {
         .collect();
     assert_eq!(
         choices,
-        ["preferred address Some(192.0.2.1:4433), failed []"]
+        [
+            "preferred address Some(192.0.2.1:4433), failed []",
+            "preferred address None, failed [192.0.2.1:4433]",
+        ]
     );
 }
 

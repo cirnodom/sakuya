@@ -165,7 +165,6 @@ macro_rules! send_choices {
         }
 
         impl v1::MakerChoices for $name {
-            type SocketLinkConnector = ();
             type Receiver = SendReceiver;
         }
 
@@ -216,7 +215,6 @@ where
             Crypto = AwsLcBackend,
             Link = TestLink,
             Receiver = SendReceiver,
-            SocketLinkConnector = (),
             ResetTokenRegistry = SendResetTokenRegistry,
             ConnectionIdIssuer = common::TestConnectionIdIssuer,
             Host: v1::HostChoices<
@@ -272,7 +270,6 @@ where
         },
         handshake,
         side,
-        socket_link_connector: (),
         first_flight: FirstFlight::Datagrams(Vec::new()),
         initial_receiver: InitialPathReceiver::new(SendReceiver::new()),
         max_datagrams_per_poll: NonZeroUsize::new(16).expect("not zero"),
@@ -541,7 +538,7 @@ fn part_only_v1_with_six_tail_extensions_compiles_and_resolves_second_error_slot
         Some(&vn_err)
     );
 
-    let link_id = LinkId::new::<()>((), (), &BindingId::new());
+    let link_id = LinkId::new::<()>((), common::no_address(), &BindingId::new());
     let server_base = base_args::<SendServerChoices, Parts, V1>(
         HandshakeStart::new(PendingServerEngine, MessageLimits::default()),
         ServerOnlyStart::new(common::TestNewTokenIssuer),

@@ -43,7 +43,6 @@ pub struct RootStart<T: Choices, V: VersionProtection<T::Crypto> = V1> {
     pub initial_keys: Option<InitialKeys<T::Crypto, V>>,
     /// What the components specific to this side start with.
     pub side: <T::Side as Side>::Start,
-    pub(super) socket_link_connector: Option<T::SocketLinkConnector>,
 }
 
 /// Inputs for the open node and its handshake call.
@@ -103,7 +102,6 @@ impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> Connection
             state,
             handshake,
             side,
-            socket_link_connector,
             mut first_flight,
             initial_receiver,
             max_datagrams_per_poll,
@@ -135,7 +133,6 @@ impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> Connection
             root: RootStart {
                 initial_keys: first_flight.take_initial_keys(),
                 side,
-                socket_link_connector: Some(socket_link_connector),
             },
             open: OpenStart {
                 local_connection_id_issuer,

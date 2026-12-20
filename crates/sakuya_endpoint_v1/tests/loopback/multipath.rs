@@ -19,6 +19,7 @@ use sakuya_connection_multipath::{
     preparation::PathTableOf,
 };
 use sakuya_endpoint_v1::part::PassThroughPart;
+use sakuya_wire::parts::Sum1;
 use sakuya_wire_multipath::path_id::PathId;
 
 macro_rules! derive_path_link_role {
@@ -401,26 +402,17 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
         assert_registered!(client_state, ClientChoices);
         assert_registered!(server_state, ServerChoices);
 
-        // Borrow the connector supplied by accept, then release the
-        // driver before waiting for the new link.
+        // Get a link beside the server's link on its accepting socket, then
+        // release the driver before waiting for the new link.
         {
             use sakuya_connection::{
                 composition::__private::nitori_driver::need::{Ref, Under},
-                v1::{
-                    link::LinkClone,
-                    socket_link_connector::{ConnectionSocketLinkConnector, SocketLinkConnector},
-                },
+                v1::link::LinkClone,
             };
-            use sakuya_endpoint_v1::{
-                choices::LinkOf,
-                socket_link_connector::{
-                    EndpointSocketLinkConnectError, EndpointSocketLinkConnector,
-                },
-            };
+            use sakuya_endpoint_v1::choices::LinkOf;
             use sakuya_link::Link as _;
 
             type Root = Connection<ServerChoices, Parts>;
-            type Connector = ConnectionSocketLinkConnector<EndpointSocketLinkConnector<Udp>>;
             type LinksOnServer = Under<DatagramAcceptance, Ref<LinkClone<LinkOf<Udp>>>>;
             let root = KeyAddress::<Root, Root>::here();
             let original_id = server_state
@@ -439,24 +431,11 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
                 .link()
                 .clone();
             let peer = bind();
-            let connect = |beside: &LinkOf<Udp>| {
-                server_state
-                    .borrow_mut()
-                    .lend::<Root, Ref<Connector>, _>(&root, |component| {
-                        component
-                            .connector()
-                            .connect_beside(beside, peer.local_address())
-                    })
-                    .unwrap()
-                    .unwrap()
-            };
-            assert!(matches!(
-                connect(&client_link).await,
-                Err(EndpointSocketLinkConnectError::NoBinding)
-            ));
             let new_link = within(
-                "server takes a link on the accepting socket",
-                connect(&original),
+                "server gets a link beside its link on the accepting socket",
+                original
+                    .connect_beside(Sum1::V0(peer.local_address()))
+                    .expect("a live UDP link gives one"),
             )
             .await
             .unwrap();

@@ -139,10 +139,6 @@ impl LinkBinding for OneLinkBinding {
         &self.id
     }
 
-    fn local(&self) -> &() {
-        &()
-    }
-
     fn ended(&self) -> BindingEnded {
         BindingEnded(Rc::clone(&self.end))
     }

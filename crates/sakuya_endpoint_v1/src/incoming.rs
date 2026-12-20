@@ -68,8 +68,8 @@ use sakuya_wire_v1::header::{
 use crate::{
     address_token::{AddressTokens as _, DatedNewTokenIssuer, NewTokenAddress},
     choices::{
-        ConnectionDatagramReceiver, DatagramOf, EndpointChoices, LinkOf, PeerOf, SharedBindingOf,
-        SharedStateOf, SynchronizationOf, ZeroLengthOccupancyOf, claim_copied,
+        ConnectionDatagramReceiver, DatagramOf, EndpointChoices, LinkOf, PeerOf, SharedStateOf,
+        SynchronizationOf, ZeroLengthOccupancyOf, claim_copied,
     },
     config::{PreferredAddressConfig, ServerConnectionConfig, thresholds_against_clock},
     connection::{make_connection, register_first_local},
@@ -84,7 +84,6 @@ use crate::{
     reflow,
     retry::{EncodeStatelessRetryError, encode_stateless_retry_for, generate_stateless_scid},
     role::AcceptingServerRole,
-    socket_link_connector::EndpointSocketLinkConnector,
     stateless_check::{AdmittedDatagram, IncomingLoad, ReturnedToken},
     zero_length::{ZeroLengthLocalCidInUseError, ZeroLengthLocals as _},
 };
@@ -134,8 +133,6 @@ pub struct TerminableIncoming<E: EndpointChoices, S: AcceptingServerRole<E>> {
     receiver: ConnectionDatagramReceiver<E>,
     /// The link the first datagram arrived on.
     link: LinkOf<E>,
-    /// Captured at birth, before accepting the connection can be deferred.
-    binding: Option<Arc<SharedBindingOf<E>>>,
     facts: IncomingFacts<PeerOf<E>>,
     client_dcid: ConnectionId,
     client_scid: ConnectionId,
@@ -257,7 +254,6 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             receiver: born.receiver,
             client_dcid: *born.initial.dcid(),
             client_scid: *born.initial.scid(),
-            binding: domain.binding_for(&registration),
             link: born.datagram.link().clone(),
             flight: IncomingFlight::Taken(vec![TakenDatagram {
                 datagram: born.datagram,
@@ -424,7 +420,6 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             config,
             receiver,
             link: _,
-            binding,
             facts,
             client_dcid,
             client_scid: _,
@@ -449,7 +444,6 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         };
         let handshake = config.handshake();
         let core = CoreFacts {
-            socket_link_connector: EndpointSocketLinkConnector::new(binding, domain.closed_flag()),
             side: ServerOnlyStart::new(DatedNewTokenIssuer::new(
                 tokens.new_token_issuer(),
                 Arc::clone(&domain.wall_clock),

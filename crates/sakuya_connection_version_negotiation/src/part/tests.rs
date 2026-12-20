@@ -89,7 +89,6 @@ fn server_splits_initial_versions_from_handshake_and_path_receiver() {
         },
         handshake: HandshakeStart::new(PendingServerEngine, MessageLimits::default()),
         side: ServerOnlyStart::new(common::TestNewTokenIssuer),
-        socket_link_connector: (),
         first_flight: FirstFlight::Datagrams(Vec::new()),
         initial_receiver: InitialPathReceiver::new(receiver),
         max_datagrams_per_poll: NonZeroUsize::MIN,

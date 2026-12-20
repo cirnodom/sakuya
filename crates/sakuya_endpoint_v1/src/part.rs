@@ -277,7 +277,6 @@ pub(crate) struct CoreFacts<T: v1::Choices, V: VersionProtection<T::Crypto> = V1
     pub(crate) crypto: T::Crypto,
     pub(crate) handshake: HandshakeStart<<T::Side as Side>::Tls>,
     pub(crate) side: <T::Side as Side>::Start,
-    pub(crate) socket_link_connector: T::SocketLinkConnector,
     pub(crate) client_dcid: ConnectionId,
     pub(crate) original_destination_connection_id: Option<ConnectionId>,
     pub(crate) original_version: Option<Version>,

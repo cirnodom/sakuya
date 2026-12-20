@@ -18,7 +18,7 @@ use crate::{
     binding::{Accepting, BindingDriver, ConnectOnly, driving::AcceptMode, shared::BindingShared},
     choices::{
         EndpointChoices, LinkOf, ListedBinding, LocalOf, ResetTokensOf, RouteIndexOf,
-        SharedBindingOf, ZeroLengthLocalsOf,
+        ZeroLengthLocalsOf,
     },
     config::{
         BindingDeclarations, EndpointConfig, FullyDeployedVersionsError,
@@ -281,14 +281,10 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
             Arc::clone(&self.domain),
         )
         .registered(|domain, registration| domain.release_binding(registration));
-        self.domain.declare(
-            shared.registration.clone(),
-            declarations,
-            Arc::clone(&listed),
-        );
+        self.domain
+            .declare(shared.registration.clone(), declarations, listed);
         let handle = BindingHandle {
             shared,
-            listed,
             domain: Arc::clone(&self.domain),
             client: self.client.clone(),
         };
@@ -326,8 +322,6 @@ pub(crate) fn receive_area_capacity(bytes: usize) -> usize {
 /// connections on the binding are started.
 pub struct BindingHandle<B: LinkBinding, E: EndpointChoices, C: ClientRole<E>> {
     shared: Arc<BindingSharedOf<B, E>>,
-    /// The same state as a member of the endpoint's binding sum.
-    listed: Arc<SharedBindingOf<E>>,
     domain: Arc<Domain<E>>,
     client: C::Kept,
 }
@@ -348,10 +342,8 @@ where
     /// cancels it.
     ///
     /// The connection takes the links it migrates to, to a server's
-    /// preferred address, on this binding, when the binding corresponds
-    /// strictly to the local end of its link ([`LinkBinding::local`]); the
-    /// binding's type is in the endpoint's list, as adding it checked
-    /// ([`EndpointSocketLinkConnector`](crate::socket_link_connector::EndpointSocketLinkConnector)).
+    /// preferred address, beside the link given, as that link's
+    /// [`connect_beside`](sakuya_link::Link::connect_beside) says.
     ///
     /// # Errors
     ///
@@ -388,7 +380,6 @@ where
         Ok(Outgoing::new(
             Arc::clone(&self.domain),
             (*self.client).clone(),
-            Arc::clone(&self.listed),
             link,
             server_name,
         ))
@@ -414,7 +405,6 @@ where
         Ok(Outgoing::new(
             Arc::clone(&self.domain),
             (*self.client).clone(),
-            Arc::clone(&self.listed),
             link,
             server_name,
         ))

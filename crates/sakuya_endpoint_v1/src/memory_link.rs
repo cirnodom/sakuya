@@ -480,11 +480,6 @@ impl LinkBinding for MemoryBinding {
         &self.core.id
     }
 
-    /// A port no link of the tests has: the links offered bring their own.
-    fn local(&self) -> &u16 {
-        &0
-    }
-
     fn ended(&self) -> BindingEnded {
         BindingEnded(Arc::clone(&self.core))
     }
@@ -553,11 +548,6 @@ impl LinkBinding for DialingBinding {
 
     fn id(&self) -> &BindingId {
         &self.core.id
-    }
-
-    /// A port no link of the tests has.
-    fn local(&self) -> &u16 {
-        &0
     }
 
     fn ended(&self) -> BindingEnded {

@@ -95,7 +95,6 @@ impl StateMakerChoices for WaitClientChoices {
 }
 
 impl v1::MakerChoices for WaitClientChoices {
-    type SocketLinkConnector = ();
     type Receiver = TestReceiver;
 }
 

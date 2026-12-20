@@ -116,7 +116,11 @@ pub fn first_local(bytes: &[u8; 8], token: u8) -> FirstLocalConnectionId {
 }
 
 pub fn link() -> TestLinkId {
-    LinkId::new::<()>((), (), &BindingId::new())
+    LinkId::new::<()>(
+        (),
+        sakuya_test_support::common::no_address(),
+        &BindingId::new(),
+    )
 }
 
 pub fn arrived(payload: Bytes, link: &TestLinkId) -> Datagram {
@@ -151,7 +155,6 @@ macro_rules! define_choices {
         }
 
         impl v1::MakerChoices for $name {
-            type SocketLinkConnector = ();
             type Receiver = TestReceiver;
         }
 
@@ -286,7 +289,6 @@ where
             Crypto = AwsLcBackend,
             Link = TestLink,
             Receiver = TestReceiver,
-            SocketLinkConnector = (),
             ResetTokenRegistry = test_common::TestResetTokenRegistry,
             ConnectionIdIssuer = test_common::TestConnectionIdIssuer,
             Host: v1::HostChoices<
@@ -340,7 +342,6 @@ where
         },
         handshake,
         side,
-        socket_link_connector: (),
         first_flight,
         initial_receiver: InitialPathReceiver::new(receiver),
         max_datagrams_per_poll: NonZeroUsize::new(16).expect("non-zero"),
@@ -361,7 +362,6 @@ where
             Crypto = AwsLcBackend,
             Link = TestLink,
             Receiver = TestReceiver,
-            SocketLinkConnector = (),
             ResetTokenRegistry = test_common::TestResetTokenRegistry,
             ConnectionIdIssuer = test_common::TestConnectionIdIssuer,
             Side = v1::Client<ClientEngine, test_common::TestTokenSink, ContinueOnRetry>,
@@ -412,7 +412,6 @@ where
             Crypto = AwsLcBackend,
             Link = TestLink,
             Receiver = TestReceiver,
-            SocketLinkConnector = (),
             ResetTokenRegistry = test_common::TestResetTokenRegistry,
             ConnectionIdIssuer = test_common::TestConnectionIdIssuer,
             Side = v1::Server<ServerEngine, test_common::TestNewTokenIssuer>,

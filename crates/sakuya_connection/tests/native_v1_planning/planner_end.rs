@@ -454,7 +454,6 @@ macro_rules! server_choices {
         }
 
         impl v1::MakerChoices for $name {
-            type SocketLinkConnector = ();
             type Receiver = TestReceiver;
         }
 

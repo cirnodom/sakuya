@@ -2137,7 +2137,7 @@ fn a_client_migrates_to_the_preferred_address_of_its_family() {
 }
 
 /// The same with the client at an IPv6 address: the IPv4 address comes
-/// first, which no link from the client's address reaches, so the policy
+/// first, which the client's link gives no link beside it to, so the policy
 /// is asked again and the client migrates to the IPv6 one.
 #[test]
 fn a_client_that_takes_no_link_to_one_address_is_asked_again_and_migrates_to_the_other() {
@@ -2156,10 +2156,9 @@ fn a_client_that_takes_no_link_to_one_address_is_asked_again_and_migrates_to_the
     );
     let run = preferred_exchange("preferred-v6", at, vec![v6, v4], false);
     let [to_v6, to_v4] = <[_; 2]>::try_from(run.to_preferred).unwrap();
-    assert!(
-        connect_failed(&run.client, v4),
-        "the reason the IPv4 address failed is an event"
-    );
+    // The link gives none for the other family, and that has no reason to
+    // give the events.
+    assert!(!connect_failed(&run.client, v4));
     assert!(to_v4.is_empty());
     assert!(
         to_v6.len() > 20,
@@ -2167,8 +2166,8 @@ fn a_client_that_takes_no_link_to_one_address_is_asked_again_and_migrates_to_the
     );
 }
 
-/// A preferred address of the other family only: no link reaches it, and
-/// the client stays on the server's original address (RFC 9000 §9.6.1).
+/// A preferred address of the other family only: its link gives none to it,
+/// and the client stays on the server's original address (RFC 9000 §9.6.1).
 #[test]
 fn a_client_offered_only_the_other_family_stays_on_the_original_address() {
     let v6 = SocketAddr::new("fd00::1".parse().unwrap(), PREFERRED_PORT);
@@ -2184,7 +2183,7 @@ fn a_client_offered_only_the_other_family_stays_on_the_original_address() {
         &[v6],
     );
     let run = preferred_exchange("preferred-other-family", at, vec![v6], false);
-    assert!(connect_failed(&run.client, v6));
+    assert!(!connect_failed(&run.client, v6));
     assert!(run.to_preferred[0].is_empty());
 }
 

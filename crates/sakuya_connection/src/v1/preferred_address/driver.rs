@@ -2,6 +2,7 @@
 
 use crate::kind::PathEntryKey;
 use core::{
+    fmt,
     future::{Future, poll_fn},
     marker::PhantomData,
     pin::pin,
@@ -18,7 +19,10 @@ use nitori_driver::{
     request::NodeRequest,
     structure::KeyAddress,
 };
-use nitori_hetero::list::{List0, list_pat};
+use nitori_hetero::{
+    list::{List0, list_pat},
+    sum::Sum,
+};
 use sakuya_link::Link;
 use sakuya_wire::parts::{List, Lookup};
 
@@ -31,8 +35,7 @@ use crate::{
     share::{InitialLogicalPathKey, LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
-        Choices, CloseCauseOf, DriverConnectionArgs, EventsOf, MakerChoices, MigrationPolicyOf,
-        Part,
+        Choices, CloseCauseOf, DriverConnectionArgs, EventsOf, MigrationPolicyOf, Part,
         close::CloseReasonRecord,
         close_request::DatagramAcceptance,
         confirmation::{HandshakeConfirmation, HandshakePhase},
@@ -43,7 +46,6 @@ use crate::{
         migration::{MigrationPolicy, PreferredAddressContext, rules::ConnectionMigrationOf},
         parameters::PeerTransportParameters,
         send::PendingProbePings,
-        socket_link_connector::{ConnectionSocketLinkConnector, SocketLinkConnector},
     },
 };
 
@@ -162,7 +164,8 @@ macro_rules! preferred_address_needs {
                 + BaseTransportParameterPosition<PreferredAddress>
                 + 'static,
             TransportParameterSlots<P>: Lookup<Option<PreferredAddress>, PreferredAddressSlot<P>> + 'static,
-            T::SocketLinkConnector: SocketLinkConnector<T::Link>,
+            <T::Link as Link>::Peer: Sum + 'static,
+            <T::Link as Link>::ConnectBesideError: fmt::Display,
             MigrationPolicyOf<T>:
                 MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
             EventsOf<T, P>: 'static,
@@ -189,7 +192,6 @@ preferred_address_needs! { [
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
         Cap<HandshakePhase>,
         Under<DatagramAcceptance, Ref<PeerTransportParameters<TransportParameterSlots<P>>>>,
-        Ref<ConnectionSocketLinkConnector<<T as MakerChoices>::SocketLinkConnector>>,
         Mut<ConnectionEventSink<EventsOf<T, P>>>,
         Clock<ClockOf<Q>>,
         Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
@@ -212,7 +214,8 @@ where
         + BaseTransportParameterPosition<PreferredAddress>
         + 'static,
     TransportParameterSlots<P>: Lookup<Option<PreferredAddress>, PreferredAddressSlot<P>> + 'static,
-    T::SocketLinkConnector: SocketLinkConnector<T::Link>,
+    <T::Link as Link>::Peer: Sum + 'static,
+    <T::Link as Link>::ConnectBesideError: fmt::Display,
     MigrationPolicyOf<T>:
         MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
     EventsOf<T, P>: 'static,
@@ -235,7 +238,8 @@ where
         + BaseTransportParameterPosition<PreferredAddress>
         + 'static,
     TransportParameterSlots<P>: Lookup<Option<PreferredAddress>, PreferredAddressSlot<P>> + 'static,
-    T::SocketLinkConnector: SocketLinkConnector<T::Link>,
+    <T::Link as Link>::Peer: Sum + 'static,
+    <T::Link as Link>::ConnectBesideError: fmt::Display,
     MigrationPolicyOf<T>:
         MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
     EventsOf<T, P>: 'static,
@@ -250,7 +254,7 @@ where
         poll_fn(|cx| {
             host.with(|mut view| {
                 let list_pat![
-                    state, sides, closing, confirmed, peer, _, _, _, _, path, _, _, local
+                    state, sides, closing, confirmed, peer, _, _, _, path, _, _, local
                 ] = view.needs();
                 // The preferred address CID belongs to the initial path (RFC 10069 §2.2).
                 if path != &P::initial_key() || closing.is_written() {
@@ -281,7 +285,7 @@ where
 
     let mut failed = Vec::new();
     while let Some((address, connect)) = host.with(|mut view| {
-        let list_pat![_, sides, _, _, _, connector, _, _, _, _, _, entries, _] = view.needs();
+        let list_pat![_, sides, _, _, _, _, _, _, _, _, entries, _] = view.needs();
         // An abandoned path no longer migrates.
         let (_, list_pat![migration, _, active]) = sides.iter_mut().next()?;
         let address =
@@ -298,15 +302,28 @@ where
         let beside = entries
             .iter()
             .find_map(|(_, list_pat![id, entry])| (id == active).then_some(entry))?;
-        Some((
+        // The address becomes a peer of the active link's kind, in the
+        // member of the sum the active link's peer is in; it is unreachable
+        // from the link when it is of another type than that member's.
+        // The link then has a way to get a link beside it or has not.
+        let connect = <<T::Link as Link>::Peer as Sum>::try_inject_same_alternative(
+            &beside.link().id().peer,
             address,
-            connector.connector().connect_beside(&beside.0, address),
-        ))
+        )
+        .ok()
+        .and_then(|peer| beside.link().connect_beside(peer));
+        Some((address, connect))
     }) {
+        let Some(connect) = connect else {
+            // No reason to give: the policy is asked again, among the
+            // addresses that failed.
+            failed.push(address);
+            continue;
+        };
         let mut connect = pin!(connect);
         let result = poll_fn(|cx| {
             let closed = host.with(|mut view| {
-                let list_pat![state, _, closing, _, _, _, _, _, _, _, _, _, _] = view.needs();
+                let list_pat![state, _, closing, _, _, _, _, _, _, _, _, _] = view.needs();
                 if closing.is_written() {
                     state.0 = MigrationState::Idle;
                     true
@@ -321,7 +338,7 @@ where
             let result = connect.as_mut().poll(cx);
             if result.is_ready() {
                 host.with(|mut view| {
-                    let list_pat![state, _, _, _, _, _, _, _, _, _, _, _, _] = view.needs();
+                    let list_pat![state, _, _, _, _, _, _, _, _, _, _, _] = view.needs();
                     state.0 = MigrationState::Idle;
                 });
             }
@@ -332,7 +349,7 @@ where
             None => return,
             Some(Ok(link)) => {
                 host.with(|mut view| {
-                    let list_pat![_, sides, _, _, _, _, _, _, requests, path, links, _, _] =
+                    let list_pat![_, sides, _, _, _, _, _, requests, path, links, _, _] =
                         view.needs();
                     // The path may have been abandoned while the link
                     // connected: it takes no candidate (RFC 10069 §3.4).
@@ -367,8 +384,7 @@ where
             Some(Err(error)) => {
                 host.with(|mut view| {
                     if <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED {
-                        let list_pat![_, _, _, _, _, _, events, clock, _, _, _, _, _] =
-                            view.needs();
+                        let list_pat![_, _, _, _, _, events, clock, _, _, _, _, _] = view.needs();
                         if let Some(events) = events.active() {
                             events.preferred_address_connect_failed(clock.now(), address, &error);
                         }

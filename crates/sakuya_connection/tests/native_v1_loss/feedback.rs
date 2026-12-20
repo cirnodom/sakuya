@@ -65,7 +65,6 @@ impl StateMakerChoices for RecordingChoices {
     type ConnectionIdIssuer = common::TestConnectionIdIssuer;
 }
 impl MakerChoices for RecordingChoices {
-    type SocketLinkConnector = ();
     type Receiver = TestReceiver;
 }
 impl CommonHostChoices<RecordingChoices> for RecordingChoices {

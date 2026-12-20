@@ -11,7 +11,7 @@ use core::{
 use hashbrown::HashMap;
 use nitori_hetero::sum::Alternative;
 use nitori_sync::SharedState as _;
-use sakuya_link::{Link, LinkBinding};
+use sakuya_link::LinkBinding;
 
 use super::EndpointLinkId;
 use crate::{
@@ -25,9 +25,6 @@ use crate::{
 pub struct BindingShared<B: LinkBinding, M: LinkSum, Y: EndpointSynchronization> {
     binding: B,
     pub(crate) registration: BindingRegistration,
-    /// The binding's own local end ([`LinkBinding::local`]), in the sum of
-    /// the local ends of the endpoint's links.
-    local: M::Local,
     /// Puts a link of the binding into the sum of the endpoint's links.
     inject: fn(B::Link) -> M,
     /// The inbox, the dispatched set and the driver's waker, and what the
@@ -184,7 +181,6 @@ impl<B: LinkBinding, M: LinkSum, Y: EndpointSynchronization> BindingShared<B, M,
     pub(crate) fn new<I>(binding: B) -> Self
     where
         M: Alternative<B::Link, I>,
-        M::Local: Alternative<<B::Link as Link>::Local, I>,
     {
         let registration = BindingRegistration {
             id: binding.id().clone(),
@@ -202,33 +198,24 @@ impl<B: LinkBinding, M: LinkSum, Y: EndpointSynchronization> BindingShared<B, M,
     ) -> Self
     where
         M: Alternative<B::Link, I>,
-        M::Local: Alternative<<B::Link as Link>::Local, I>,
     {
-        let local = M::Local::inject(binding.local().clone());
         Self {
             binding,
             registry: LinkRegistry::new(registration.generation, closed),
             registration,
-            local,
             inject: M::inject,
         }
-    }
-
-    /// The binding's own local end, in the sum of the local ends of the
-    /// endpoint's links: a link from the local end `x` is taken on the
-    /// binding only when this is `x`.
-    pub(crate) fn local(&self) -> &M::Local {
-        &self.local
-    }
-
-    /// Whether the driver has stopped accepting new links.
-    pub(crate) fn ended(&self) -> bool {
-        self.registry.driver_ended()
     }
 
     /// The link binding.
     pub(crate) fn binding(&self) -> &B {
         &self.binding
+    }
+
+    /// Whether the driver has stopped accepting new links.
+    #[cfg(test)]
+    pub(crate) fn ended(&self) -> bool {
+        self.registry.driver_ended()
     }
 
     /// Admits `member`, a link the binding gave by accepting, which is not

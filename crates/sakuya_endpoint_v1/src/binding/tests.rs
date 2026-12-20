@@ -509,10 +509,6 @@ fn an_always_ready_accept_binding_yields_after_quota_and_wakes_itself() {
             &self.id
         }
 
-        fn local(&self) -> &u16 {
-            &0
-        }
-
         fn ended(&self) -> BindingEnded {
             self.ending.ended()
         }

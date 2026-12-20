@@ -396,7 +396,6 @@ nitori_driver::part! { pub
             One<EarlyKeys>,
             One<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
             One<AeadUsage>,
-            One<ConnectionSocketLinkConnector<<T as MakerChoices>::SocketLinkConnector>>,
             One<LocalHandshakeConnectionId>,
             One<PeerHandshakeConnectionId>,
             One<RecoveryThresholds>,

@@ -188,7 +188,6 @@ macro_rules! send_choices {
         }
 
         impl MakerChoices for $name {
-            type SocketLinkConnector = ();
             type Receiver = SendReceiver;
         }
 

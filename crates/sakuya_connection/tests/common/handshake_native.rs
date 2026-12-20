@@ -212,7 +212,7 @@ impl<R> Routing<R> {
 
 impl<R: sakuya_wire_v1::header::VersionRecognizer> Routing<R> {
     /// Route `payload`, arrived over `link` now, lent as a link lends it.
-    pub(crate) fn deliver(&self, payload: Bytes, link: &LinkId<(), ()>) {
+    pub(crate) fn deliver(&self, payload: Bytes, link: &common::TestLinkId) {
         self.router.route(ReceivedDatagram::new(
             &payload[..],
             ArrivalFacts::new(TestLink(link.clone()), now(), None),
@@ -220,15 +220,20 @@ impl<R: sakuya_wire_v1::header::VersionRecognizer> Routing<R> {
     }
 }
 
-pub(crate) fn arrived(payload: Bytes, link: &LinkId<(), ()>) -> Datagram {
+pub(crate) fn arrived(payload: Bytes, link: &common::TestLinkId) -> Datagram {
     ReceivedDatagram::new(
         BytesMut::from(&payload[..]),
         ArrivalFacts::new(TestLink(link.clone()), now(), None),
     )
 }
 
-pub(crate) fn link() -> LinkId<(), ()> {
-    LinkId::new::<()>((), (), &BindingId::new())
+pub(crate) fn link() -> common::TestLinkId {
+    LinkId::new::<()>((), common::no_address(), &BindingId::new())
+}
+
+/// A new link identity whose peer is the socket address `address`.
+pub(crate) fn link_to(address: std::net::SocketAddr) -> common::TestLinkId {
+    LinkId::new::<()>((), common::address(address), &BindingId::new())
 }
 
 /// The capacities of the CRYPTO data a server receives: the least the
@@ -275,7 +280,6 @@ where
             Crypto = AwsLcBackend,
             Link = TestLink,
             Receiver = TestReceiver,
-            SocketLinkConnector: Default,
             ResetTokenRegistry = common::TestResetTokenRegistry,
             ConnectionIdIssuer = common::TestConnectionIdIssuer,
             Host: v1::HostChoices<
@@ -335,7 +339,6 @@ where
         },
         handshake,
         side,
-        socket_link_connector: Default::default(),
         first_flight,
         initial_receiver: InitialPathReceiver::new(receiver),
         max_datagrams_per_poll: NonZeroUsize::new(16).expect("not zero"),

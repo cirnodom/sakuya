@@ -368,12 +368,11 @@ fn a_binding_on_a_specific_address_is_the_local_end_of_its_links() {
     run(async {
         let binding = bind(v4());
         let peer = bind(v4());
-        assert_eq!(*binding.local(), binding.local_address());
         let link = within(binding.connect(peer.local_address())).await.unwrap();
-        assert_eq!(&link.id().local, binding.local());
+        assert_eq!(&link.id().local, &binding.local_address());
         send_all(&link, &[datagram(b"hello", EcnMarking::NotEct)]).await;
         let accepted = within(peer.accept()).await.unwrap();
-        assert_eq!(&accepted.id().local, peer.local());
+        assert_eq!(&accepted.id().local, &peer.local_address());
     });
 }
 
@@ -381,18 +380,18 @@ fn a_binding_on_a_specific_address_is_the_local_end_of_its_links() {
 fn a_binding_on_the_unspecified_address_is_the_local_end_of_none_of_its_links() {
     run(async {
         let unspecified = bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)));
-        assert!(unspecified.local().ip().is_unspecified());
+        assert!(unspecified.local_address().ip().is_unspecified());
         let peer = bind(v4());
         let link = within(unspecified.connect(peer.local_address()))
             .await
             .unwrap();
-        assert_ne!(&link.id().local, unspecified.local());
+        assert_ne!(&link.id().local, &unspecified.local_address());
         send_all(&link, &[datagram(b"hello", EcnMarking::NotEct)]).await;
         let back = within(peer.accept()).await.unwrap();
         assert_eq!(receive(&back).await.0, b"hello");
         send_all(&back, &[datagram(b"reply", EcnMarking::NotEct)]).await;
         assert_eq!(receive(&link).await.0, b"reply");
-        assert_ne!(&link.id().local, unspecified.local());
+        assert_ne!(&link.id().local, &unspecified.local_address());
 
         // A link of a new peer has the address its datagrams arrive at.
         let other = bind(v4());
@@ -404,7 +403,7 @@ fn a_binding_on_the_unspecified_address_is_the_local_end_of_none_of_its_links() 
         .unwrap();
         send_all(&to_unspecified, &[datagram(b"new", EcnMarking::NotEct)]).await;
         let accepted = within(unspecified.accept()).await.unwrap();
-        assert_ne!(&accepted.id().local, unspecified.local());
+        assert_ne!(&accepted.id().local, &unspecified.local_address());
         assert!(!accepted.id().local.ip().is_unspecified());
     });
 }

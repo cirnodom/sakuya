@@ -174,24 +174,22 @@ fn a_driver_accepts_routes_and_lets_unused_links_go() {
             get::<SocketAddr, _, _>(&datagram.link().id().peer),
             Some(&client_address)
         );
+        let link = datagram.link().clone();
         drop(datagram);
 
-        // The connector can outlive its binding driver. A link request
-        // made before the driver stopped but first polled afterwards
-        // must not connect on that socket.
-        use crate::socket_link_connector::{
-            EndpointSocketLinkConnectError, sum::ConnectingBindingSum,
-        };
-        let binding = nitori_hetero::sum::Sum1::<_>::V0(Arc::clone(&shared));
-        let connect = binding.connect_beside(&first.local, client_address);
+        // A link can outlive its binding driver. A request for a link
+        // beside it made before the driver stopped but first polled
+        // afterwards must not connect on that socket.
+        let connect = link
+            .connect_beside(Sum1::V0(client_address))
+            .expect("a live UDP link gives one");
         stop.raise();
         within("the driver ends", driver)
             .await
             .expect("the driver does not panic");
-        assert_eq!(shared.dispatched_count(), 0);
         assert!(matches!(
             within("a stopped binding cannot give a new link", connect).await,
-            Err(EndpointSocketLinkConnectError::NoBinding)
+            Err(crate::link::EndpointLinkConnectBesideError::BindingStopped)
         ));
     });
 }

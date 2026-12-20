@@ -1,6 +1,6 @@
 //! Shared trait bounds for reusable generic `[v1::Part]` test compositions.
 
-use core::fmt::Debug;
+use core::fmt::{Debug, Display};
 
 use bytes::Bytes;
 use kasen_handshake::{
@@ -13,7 +13,7 @@ use kasen_handshake::{
     },
 };
 use nitori_crypto::Random;
-use nitori_hetero::List;
+use nitori_hetero::{List, sum::Sum};
 use sakuya_connection::{
     clock::{ConnectionChoices, InstantOf},
     protocol::StreamResetsOfParts,
@@ -39,7 +39,6 @@ use sakuya_connection::{
         retry::ClientRetryPolicy,
         send::SendTypes,
         send_planning::{ComponentIntake, ComponentPublishing, StrategyPublisherFor},
-        socket_link_connector::SocketLinkConnector,
         state_choices::{StateHostChoices, StateMakerChoices, StateSide},
         streams::{StreamSet, StreamSetFamily, native_set::StreamSetPositions, send::StreamIntent},
     },
@@ -267,7 +266,7 @@ where
 /// Bounds for ordinary `[v1::Part]` client choices.
 pub trait ClientFamily:
     V1Family
-    + v1::MakerChoices<SocketLinkConnector: SocketLinkConnector<Self::Link>>
+    + ConnectionChoices<Link: Link<Peer: Sum + 'static, ConnectBesideError: Display>>
     + V1Choices<Side = Client<Self::Tls, Self::TokenSink, Self::RetryPolicy>>
     + V1Choices<
         Side: CommonSide<
@@ -306,7 +305,8 @@ where
     Tk: AddressTokenSink + 'static,
     Rp: ClientRetryPolicy + 'static,
     T: V1Family + V1Choices<Side = Client<Tls, Tk, Rp>>,
-    T::SocketLinkConnector: SocketLinkConnector<T::Link>,
+    <T::Link as Link>::Peer: Sum + 'static,
+    <T::Link as Link>::ConnectBesideError: Display,
     Client<Tls, Tk, Rp>: CommonSide<
             Exporter = Exporter<<Tls as ClientHandshakeSteps>::Crypto>,
             HandshakeFacts = ClientHandshakeFacts,

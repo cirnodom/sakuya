@@ -28,9 +28,7 @@ use sakuya_wire_v1::connection_id::ConnectionId;
 use snafu::Snafu;
 
 use crate::{
-    choices::{
-        ConnectionDatagramReceiver, EndpointChoices, LinkOf, SharedBindingOf, ZeroLengthOccupancyOf,
-    },
+    choices::{ConnectionDatagramReceiver, EndpointChoices, LinkOf, ZeroLengthOccupancyOf},
     client_token::{AddressTokenStore as _, KeyedAddressTokenSink},
     config::thresholds_against_clock,
     connection::{make_connection, register_first_local},
@@ -39,7 +37,6 @@ use crate::{
     handshake::ClientHandshakeConfig,
     part::{CoreFacts, EndpointRootConfig},
     role::ConnectingClientRole,
-    socket_link_connector::EndpointSocketLinkConnector,
     zero_length::{ZeroLengthLocalCidInUseError, ZeroLengthLocals as _},
 };
 
@@ -52,9 +49,6 @@ const INITIAL_DCID_LEN: usize = 8;
 pub struct Outgoing<E: EndpointChoices, C: ConnectingClientRole<E>> {
     domain: Arc<Domain<E>>,
     config: C::Config,
-    /// The binding the link is of, on which the connection takes the links
-    /// it migrates to.
-    binding: Arc<SharedBindingOf<E>>,
     link: LinkOf<E>,
     server_name: <C::Handshake as ClientHandshakeConfig>::ServerName,
     zero_length: Option<ZeroLengthOccupancyOf<E>>,
@@ -65,14 +59,12 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
     pub(crate) fn new(
         domain: Arc<Domain<E>>,
         config: C::Config,
-        binding: Arc<SharedBindingOf<E>>,
         link: LinkOf<E>,
         server_name: <C::Handshake as ClientHandshakeConfig>::ServerName,
     ) -> Self {
         Self {
             domain,
             config,
-            binding,
             link,
             server_name,
             zero_length: None,
@@ -199,7 +191,6 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
         let Self {
             domain,
             config,
-            binding,
             link,
             server_name,
             zero_length: _,
@@ -219,10 +210,6 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
             crypto: domain.crypto.clone(),
             handshake,
             side: ClientOnlyStart::new(token, sink, config.retry_policy.clone()),
-            socket_link_connector: EndpointSocketLinkConnector::new(
-                Some(binding),
-                domain.closed_flag(),
-            ),
             client_dcid,
             original_destination_connection_id: None,
             original_version: None,

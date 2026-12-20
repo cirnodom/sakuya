@@ -69,12 +69,11 @@
 //!   path validation of that address succeeds (§9.6.1, §9.6.2), with a new
 //!   recovery layer, the peer's address having changed; a failed one leaves
 //!   it on the server's original address (MUST). Until then the candidate
-//!   only probes (§21.5.3). It takes the link with its
-//!   [`SocketLinkConnector`](super::socket_link_connector::SocketLinkConnector),
-//!   from the local end of the active link path: only a binding whose own
-//!   local end is that one gives it, so an address of the other family,
-//!   which no specific local address reaches, is never taken, and asking
-//!   again after a failure lands on the family of the same.
+//!   only probes (§21.5.3). It gets the link from the link of
+//!   the active link path ([`Link::connect_beside`](sakuya_link::Link::connect_beside)),
+//!   which goes from that link's own local end: an address that link
+//!   cannot reach, such as one of the other family, gives no link, and
+//!   asking again after a failure lands on the family of the same.
 //! - A link path whose local end differs from the active one's, which only
 //!   a server's preferred address makes, waits for validation whatever the
 //!   policy would say of the peer's move: the active link path switches to

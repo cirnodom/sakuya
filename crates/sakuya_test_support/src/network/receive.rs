@@ -12,8 +12,9 @@ use sakuya_link::{ArrivalFacts, ReceivedDatagram};
 
 use super::{BindingEndedError, MemoryLink, lock};
 
-/// The future of [`MemoryLink::recv`]: ready with the first datagram due,
-/// sleeping on the network's clock until the first one on its way is.
+/// The future of a [`MemoryLink`]'s [`recv`](sakuya_link::Link::recv): ready
+/// with the first datagram due, sleeping on the network's clock until the
+/// first one on its way is.
 pub struct MemoryRecv<'a, C: MonotonicClock + 'static> {
     pub(super) link: &'a MemoryLink<C>,
     pub(super) sleep: Option<DueSleep<C>>,
