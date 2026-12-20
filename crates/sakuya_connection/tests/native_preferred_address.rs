@@ -114,6 +114,15 @@ pub type MigrationChoices = sakuya_v1_test_client::Composition<UnobservedMigrati
 // The address of the server the client connects to, before it migrates.
 const SERVER_ADDRESS: &str = "192.0.2.100:4433";
 
+// A successful request keeps the original binding and its local end.
+// TestLink has a single local end per binding.
+fn link_for_last_request() -> TestLinkId {
+    let (active, peer) = common::beside::attempts()
+        .pop()
+        .expect("a link beside the active link was requested");
+    TestLinkId::new::<()>((), peer, &active.binding)
+}
+
 // A client whose active link goes to the server's address, which gives a link
 // beside it as the test answers.
 fn client(
@@ -310,7 +319,7 @@ fn a_component_can_get_a_link_beside_the_clone_it_borrows() {
         common::beside::attempts(),
         [(original, common::address(address))]
     );
-    let candidate = link_to(address);
+    let candidate = link_for_last_request();
     common::beside::push_result(Ok(TestLink(candidate.clone())));
     assert!(matches!(
         Outer::new().poll(&mut connect),
@@ -323,7 +332,6 @@ fn a_component_can_get_a_link_beside_the_clone_it_borrows() {
 fn confirmation_starts_connect_and_failure_retries_before_starting_a_candidate() {
     let v4: SocketAddrV4 = "192.0.2.1:4433".parse().unwrap();
     let v6: SocketAddrV6 = "[2001:db8::1]:4433".parse().unwrap();
-    let candidate = link_to(v6.into());
     let (mut driver, original) = client(PreferredAddressFamilies::Both(v4, v6), None);
     common::beside::push_result(Err("binding unavailable"));
     let outer = Outer::new();
@@ -343,6 +351,7 @@ fn confirmation_starts_connect_and_failure_retries_before_starting_a_candidate()
             (original.clone(), common::address(v6.into()))
         ]
     );
+    let candidate = link_for_last_request();
     assert!(link_path(&mut driver, &candidate).is_none());
     assert_eq!(
         connect_failures(),
@@ -410,7 +419,7 @@ fn close_drops_a_pending_connect_without_polling_it_again() {
     assert!(polls > 0);
     assert_eq!(common::beside::drops(), 0);
 
-    let candidate = link_to(v4.into());
+    let candidate = link_for_last_request();
     common::beside::push_result(Ok(TestLink(candidate.clone())));
     let wakes = outer.wakes();
     close(&mut driver);
@@ -559,7 +568,7 @@ fn a_connect_completing_after_the_abandonment_builds_no_candidate() {
     abandon(&mut driver, &original, until, Some(until));
     assert!(outer.poll(&mut driver).is_pending());
 
-    let candidate = link_to(v4.into());
+    let candidate = link_for_last_request();
     common::beside::push_result(Ok(TestLink(candidate.clone())));
     let waker = common::beside::take_waker().expect("the connect is pending");
     waker.wake();

@@ -35,10 +35,69 @@
 //! The call does nothing else, and ends once it asked for the candidate or
 //! the policy chose no address.
 
+use core::net::SocketAddr;
+
+use sakuya_wire_v1::transport_parameters::preferred_address::PreferredAddressFamilies;
+
+use super::migration::PreferredAddressContext;
+
 pub(super) mod driver;
+
+fn offered_addresses(offered: PreferredAddressFamilies) -> impl Iterator<Item = SocketAddr> {
+    let addresses = match offered {
+        PreferredAddressFamilies::Ipv4(ipv4) => [Some(ipv4.into()), None],
+        PreferredAddressFamilies::Ipv6(ipv6) => [Some(ipv6.into()), None],
+        PreferredAddressFamilies::Both(ipv4, ipv6) => [Some(ipv4.into()), Some(ipv6.into())],
+    };
+    addresses.into_iter().flatten()
+}
+
+pub(super) fn untried(cx: &PreferredAddressContext<'_>) -> impl Iterator<Item = SocketAddr> {
+    offered_addresses(*cx.offered).filter(move |address| !cx.failed.contains(address))
+}
+
+// The policy chooses only among this server's addresses, each at most
+// once. A link can decline synchronously, so the bound must hold even
+// when every choice and every refusal happens in the same poll.
+fn checked_choice(
+    cx: &PreferredAddressContext<'_>,
+    chosen: Option<SocketAddr>,
+) -> Option<SocketAddr> {
+    chosen.filter(|chosen| untried(cx).any(|address| address == *chosen))
+}
 
 /// The kind of the call that migrates a client to its server's preferred
 /// address. It subscribes to the handshake confirmed, which it waits for;
 /// a server's is not needed.
 #[derive(Debug)]
 pub struct PreferredAddressMigratingKind;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_fresh_address_and_port_advertised_on_this_connection_may_be_tried() {
+        let ipv4 = "192.0.2.1:443".parse().unwrap();
+        let ipv6 = "[2001:db8::1]:443".parse().unwrap();
+        let offered = PreferredAddressFamilies::Both(ipv4, ipv6);
+        let choose = |failed: &[SocketAddr], chosen| {
+            let cx = PreferredAddressContext {
+                offered: &offered,
+                failed,
+            };
+            checked_choice(&cx, chosen)
+        };
+
+        assert_eq!(choose(&[], None), None);
+        assert_eq!(choose(&[], Some("192.0.2.1:444".parse().unwrap())), None);
+        assert_eq!(
+            choose(&[], Some("[2001:db8::2]:443".parse().unwrap())),
+            None
+        );
+        assert_eq!(choose(&[], Some(ipv6.into())), Some(ipv6.into()));
+        assert_eq!(choose(&[ipv6.into()], Some(ipv6.into())), None);
+        assert_eq!(choose(&[ipv6.into()], Some(ipv4.into())), Some(ipv4.into()));
+        assert_eq!(choose(&[ipv6.into(), ipv4.into()], Some(ipv4.into())), None);
+    }
+}

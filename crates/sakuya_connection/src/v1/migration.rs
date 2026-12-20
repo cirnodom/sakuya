@@ -131,8 +131,8 @@ pub trait MigrationPolicy<Lo, P, I> {
     /// A client: the handshake is confirmed and the server gave a preferred
     /// address (RFC 9000 §9.6.1). The address whose path to validate and
     /// migrate to, or `None` to stay. Asked again, with the address added
-    /// to `cx.failed`, when no link to it could be taken; an address in
-    /// `cx.failed` is not tried again.
+    /// to `cx.failed`, when no link to it could be taken. An answer outside
+    /// `cx.offered` or already in `cx.failed` ends the search.
     fn choose_preferred_address(&mut self, cx: &PreferredAddressContext<'_>) -> Option<SocketAddr>;
 
     /// A packet opened, and is no duplicate, on a link path whose local end
@@ -474,15 +474,7 @@ impl<Lo: Clone + Eq, P: PeerAddress + Clone + Eq, I: Copy + Ord> MigrationPolicy
     }
 
     fn choose_preferred_address(&mut self, cx: &PreferredAddressContext<'_>) -> Option<SocketAddr> {
-        let in_order = match *cx.offered {
-            PreferredAddressFamilies::Ipv4(ipv4) => [Some(ipv4.into()), None],
-            PreferredAddressFamilies::Ipv6(ipv6) => [Some(ipv6.into()), None],
-            PreferredAddressFamilies::Both(ipv4, ipv6) => [Some(ipv4.into()), Some(ipv6.into())],
-        };
-        in_order
-            .into_iter()
-            .flatten()
-            .find(|address| !cx.failed.contains(address))
+        super::preferred_address::untried(cx).next()
     }
 
     fn on_old_local_address(

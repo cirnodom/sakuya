@@ -293,16 +293,12 @@ where
         }
         // An abandoned path no longer migrates.
         let (_, list_pat![migration, _, active]) = sides.iter_mut().next()?;
-        let address =
-            migration
-                .policy_mut()
-                .choose_preferred_address(&PreferredAddressContext {
-                    offered: &offered,
-                    failed: &failed,
-                })?;
-        if failed.contains(&address) {
-            return None;
-        }
+        let cx = PreferredAddressContext {
+            offered: &offered,
+            failed: &failed,
+        };
+        let chosen = migration.policy_mut().choose_preferred_address(&cx);
+        let address = super::checked_choice(&cx, chosen)?;
         let active = active.link()?;
         let beside = entries
             .iter()
