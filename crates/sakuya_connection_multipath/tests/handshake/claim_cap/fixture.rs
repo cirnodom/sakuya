@@ -23,15 +23,15 @@ use super::super::{
     CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, TestClock, TestLink, TestLinkId, advance_to,
     arrived, cid, common, first_local,
     fixtures::{
-        ClientEngine, ServerEngine, client_capacities, client_engine, link, server_capacities,
-        server_engine, tls_clock,
+        ClientEngine, client_capacities, client_engine, link, server_capacities, server_engine,
+        tls_clock,
     },
     ms, native_link,
 };
 
 pub type ExtClientChoices =
     ExtChoices<v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>>;
-pub type ExtServerChoices = ExtChoices<v1::Server<ServerEngine, common::TestNewTokenIssuer>>;
+pub type ExtServerChoices = ExtChoices<crate::ext_fixture::ServerRole>;
 
 pub type ExtParts = sakuya_wire::parts::List![v1::Part, multipath::Part, mock_ext::Part];
 

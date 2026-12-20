@@ -28,8 +28,8 @@ use self::{
 };
 use crate::{
     Routing, TestReceiver, common,
-    ext_fixture::{ExtChoices, mock_ext},
-    fixtures::{ClientEngine, ServerEngine},
+    ext_fixture::{ExtChoices, ServerRole, mock_ext},
+    fixtures::ClientEngine,
 };
 
 #[allow(
@@ -41,7 +41,7 @@ mod version_paths;
 
 type ClientChoices =
     ExtChoices<v1::Client<ClientEngine, common::TestTokenSink, v1::retry::ContinueOnRetry>>;
-type ServerChoices = ExtChoices<v1::Server<ServerEngine, common::TestNewTokenIssuer>>;
+type ServerChoices = ExtChoices<ServerRole>;
 
 type Parts = List![CompatibleV1V2Part, multipath::Part, mock_ext::Part];
 

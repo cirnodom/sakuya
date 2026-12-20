@@ -374,9 +374,19 @@ impl PathDelivery<TestReceiver, RoutedIssuer> for RoutedDelivery {
     }
 }
 
-/// The choices of one side `S`, whose receiver of the connection's events
-/// is `Ev`.
+/// Choices for a side or its marker `S`, with event receiver `Ev`.
 pub struct ExtChoices<S, Ev = common::events::RecordingEvents>(PhantomData<fn() -> (S, Ev)>);
+
+/// Keep the full server handshake engine type out of the choices repeated
+/// throughout the generated drivers. Only the associated side needs it.
+pub struct ServerRole;
+
+impl<Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static> v1::common_choices::V1Choices
+    for ExtChoices<ServerRole, Ev>
+{
+    type Side = v1::Server<crate::fixtures::ServerEngine, common::TestNewTokenIssuer>;
+    type Host = Self;
+}
 
 impl<S: 'static, Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static> ConnectionChoices
     for ExtChoices<S, Ev>

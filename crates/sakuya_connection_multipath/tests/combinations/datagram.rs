@@ -41,8 +41,8 @@ use self::fixture::{Flight, PATH_ONE, Wire};
 use crate::v1_edition::{Recognizer, Version, client_head, routing, server_head};
 use crate::{
     common::{self, events::RecordingEvents},
-    ext_fixture::{ExtChoices, mock_ext},
-    fixtures::{ClientEngine, ServerEngine, poll_now, ready},
+    ext_fixture::{ExtChoices, ServerRole, mock_ext},
+    fixtures::{ClientEngine, poll_now, ready},
 };
 
 /// The argument list: those of the version and of multipath, those of the
@@ -63,7 +63,7 @@ mod fixture;
 type Events = RecordingEvents<Sum![datagram::DatagramEvent]>;
 type ClientChoices =
     ExtChoices<v1::Client<ClientEngine, common::TestTokenSink, v1::retry::ContinueOnRetry>, Events>;
-type ServerChoices = ExtChoices<v1::Server<ServerEngine, common::TestNewTokenIssuer>, Events>;
+type ServerChoices = ExtChoices<ServerRole, Events>;
 impl<S: 'static> DatagramChoices for ExtChoices<S, Events> {}
 
 type Parts = List![v1::Part, multipath::Part, datagram::Part, mock_ext::Part];
