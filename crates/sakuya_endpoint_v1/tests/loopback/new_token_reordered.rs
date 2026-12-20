@@ -60,6 +60,16 @@ type ObservedServer = ServerWithTokens<AeadAddressTokens<AwsLcBackend, AddressCh
 
 #[test]
 fn waiting_for_the_initial_validates_the_address_with_a_new_token_before_handshake() {
+    resume(false);
+}
+
+#[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
+#[test]
+fn queued_zero_rtt_and_initial_resume_through_one_registration_after_preread() {
+    resume(true);
+}
+
+fn resume(queued: bool) {
     run(async {
         let checks = AddressChecks::default();
         let tokens = AeadAddressTokens::new(
@@ -72,7 +82,10 @@ fn waiting_for_the_initial_validates_the_address_with_a_new_token_before_handsha
         let config = resuming_server_config(ServerStarts::new(true), tokens, 16 << 20);
         let (server, reflow) =
             Endpoint::<Udp, ObservedServer, NoClient>::new(endpoint_config(config, ())).unwrap();
-        let server_reflow = tokio::task::spawn_local(reflow);
+        // Let the first connection use normal reflow. Return the same
+        // driver, including its token history, before the next attempt.
+        let (pause, paused) = tokio::sync::oneshot::channel();
+        let accepting = tokio::task::spawn_local(select(paused, reflow));
         let socket = bind();
         let server_addr = socket.local_address();
         let (_binding, driver) = server
@@ -133,6 +146,12 @@ fn waiting_for_the_initial_validates_the_address_with_a_new_token_before_handsha
         })
         .await;
 
+        pause.send(()).unwrap();
+        let Either::Left((Ok(()), server_reflow)) =
+            within("pause server reflow", accepting).await.unwrap()
+        else {
+            panic!("reflow ended during the first connection");
+        };
         let local = SocketAddr::from(([127, 0, 0, 1], 0));
         let front = UdpSocket::bind(local).await.unwrap();
         let back = UdpSocket::bind(local).await.unwrap();
@@ -168,18 +187,65 @@ fn waiting_for_the_initial_validates_the_address_with_a_new_token_before_handsha
         assert_eq!(packet.packet_type(), LongPacketType::ZeroRtt);
         assert_eq!(packet.dcid(), initial.dcid());
         assert_eq!(packet.scid(), initial.scid());
-        assert_eq!(back.send(&data).await.unwrap(), data.len());
+        let send = async |packet: &[u8]| {
+            let sent = within("send a datagram to the server", back.send(packet))
+                .await
+                .unwrap();
+            assert_eq!(sent, packet.len());
+        };
+        #[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
+        if queued {
+            assert_eq!(server.registration_count(), 0);
+            assert_eq!(server.quota_used_bytes().unclaimed, 0);
+            assert_eq!(server.quota_used_bytes().incoming, 0);
+        }
+        send(&data).await;
+        #[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
+        if queued {
+            let wait_for_bytes = async |expected: usize| {
+                within("bytes awaiting reflow", async {
+                    while server.quota_used_bytes().unclaimed < expected {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await;
+                let bytes = server.quota_used_bytes();
+                assert_eq!(bytes.unclaimed, expected);
+                assert_eq!(bytes.incoming, 0);
+                assert_eq!(server.registration_count(), 0);
+            };
+            wait_for_bytes(data.len()).await;
+            send(&held).await;
+            wait_for_bytes(data.len() + held.len()).await;
+            assert!(checks.0.lock().unwrap().is_empty());
+        }
+
+        let server_reflow = tokio::task::spawn_local(server_reflow);
         let half = next_incoming!(incoming);
         assert!(half.facts().born_from_zero_rtt);
         assert_eq!(half.facts().token, ReturnedToken::Absent);
-        let mut waiting = pin!(half.initial_arrived());
-        let first_poll =
-            core::future::poll_fn(|cx| core::task::Poll::Ready(waiting.as_mut().poll(cx))).await;
-        assert!(first_poll.is_pending());
         assert!(checks.0.lock().unwrap().is_empty());
-
-        assert_eq!(back.send(&held).await.unwrap(), held.len());
-        let checked = within("check the late Initial", waiting).await.unwrap();
+        let mut waiting = pin!(half.initial_arrived());
+        let checked = if queued {
+            #[cfg(feature = "passthrough_experiment")]
+            assert_eq!(server.registration_count(), 1);
+            // Reflow handled the whole batch before yielding. The second
+            // datagram should already be waiting in the first receiver.
+            use futures_util::FutureExt as _;
+            waiting
+                .as_mut()
+                .now_or_never()
+                .expect("Initial already forwarded on recheck")
+                .unwrap()
+        } else {
+            let first_poll =
+                core::future::poll_fn(|cx| core::task::Poll::Ready(waiting.as_mut().poll(cx)))
+                    .await;
+            assert!(first_poll.is_pending());
+            assert!(checks.0.lock().unwrap().is_empty());
+            send(&held).await;
+            within("check the late Initial", waiting).await.unwrap()
+        };
         assert!(checked.facts().born_from_zero_rtt);
         assert_eq!(checked.facts().version, VERSION);
         assert_eq!(checks.0.lock().unwrap().as_slice(), &[TokenKind::NewToken]);
@@ -187,6 +253,28 @@ fn waiting_for_the_initial_validates_the_address_with_a_new_token_before_handsha
             checked.facts().token,
             ReturnedToken::NewToken(NewTokenAddress::Validated)
         );
+        #[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
+        let checked = if queued {
+            let bytes = server.quota_used_bytes();
+            assert_eq!(bytes.unclaimed, 0);
+            assert_eq!(bytes.incoming, data.len() + held.len());
+            let (hello, read) = within("read the whole ClientHello", checked.read_client_hello())
+                .await
+                .unwrap();
+            assert_eq!(
+                hello
+                    .client_hello()
+                    .server_name()
+                    .map(|name| name.host_name().as_ref()),
+                Some(&b"example.com"[..])
+            );
+            assert_eq!(server.registration_count(), 1);
+            assert_eq!(server.quota_used_bytes().incoming, 0);
+            assert_eq!(checks.0.lock().unwrap().as_slice(), &[TokenKind::NewToken]);
+            read
+        } else {
+            checked
+        };
         let shared = Rc::new(RefCell::new(checked.accept().unwrap()));
         let server_conn = ConnectionHandle::new(shared.clone());
         let server_task = tokio::task::spawn_local(SharedConnectionDriver::new(shared.clone()));
@@ -221,11 +309,29 @@ fn waiting_for_the_initial_validates_the_address_with_a_new_token_before_handsha
                 .unwrap();
             assert_eq!(validation, AddressValidation::Validated);
         }
+        let (_answer, mut request) = within("the original early stream", layer.accept_bi())
+            .await
+            .unwrap();
+        let mut bytes = Vec::new();
+        if queued {
+            // No retransmission can supply the request body. The FIN may
+            // travel separately, so check EOF as the relay runs below.
+            within("request body before relaying later packets", async {
+                while bytes.len() < EARLY_REQUEST.len() {
+                    let segment = request
+                        .read_chunk_unpin(NonZeroUsize::new(1024).unwrap())
+                        .await
+                        .unwrap()
+                        .expect("request ended before its body");
+                    bytes.extend_from_slice(&segment.chunk);
+                }
+            })
+            .await;
+            assert_eq!(bytes, EARLY_REQUEST);
+        }
         let to_server = pin!(forward(&front, &back));
         let to_client = pin!(forward(&back, &front));
         let exchange = async {
-            let (_answer, mut request) = layer.accept_bi().await.unwrap();
-            let mut bytes = Vec::new();
             while let Some(segment) = request
                 .read_chunk_unpin(NonZeroUsize::new(1024).unwrap())
                 .await
@@ -257,6 +363,13 @@ fn waiting_for_the_initial_validates_the_address_with_a_new_token_before_handsha
                 extra.is_pending(),
                 "the attempt produced another connection"
             );
+        }
+        #[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
+        if queued {
+            assert_eq!(server.quota_used_bytes().incoming, 0);
+            assert_eq!(server.quota_used_bytes().unclaimed, 0);
+            assert_eq!(server.registration_count(), 0);
+            assert_eq!(server.dropped_input_counts(), Default::default());
         }
         drop(incoming);
         client.close();
