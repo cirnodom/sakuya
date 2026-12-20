@@ -1,7 +1,7 @@
 //! Finish the server's handshake in the connection driver.
 
 use kasen_handshake::{
-    schedule::Exporter,
+    schedule::{Exporter, OneRttReceiveTrafficSecret},
     server::engine::{ServerHandshakeCompleted, ServerHandshakeSteps},
 };
 use sakuya_wire_v1::{
@@ -17,7 +17,7 @@ use crate::{
     v1::{
         Choices, EventsOf, Side,
         address_token::ConnectionNewTokenIssuer,
-        application_handles::connection::ServerHandshakeFacts,
+        application_handles::connection::{ExporterOf, ServerHandshakeFacts},
         common_choices::CommonSide,
         connection_ids::PeerOf,
         events::{ConnectionEvents, ConnectionState},
@@ -60,24 +60,25 @@ pub fn complete_server<T, P, Ti, E>(
         selected,
         resumed,
     } = completed;
-    install_one_rtt_receive::<T, P>(phases, one_rtt_receive);
-    finish_server_handshake::<T, P, Ti, E>(phases, exporter, selected, resumed);
+    finish_server_handshake::<T, P, Ti, E::Target>(
+        phases,
+        one_rtt_receive,
+        exporter,
+        ServerHandshakeFacts { selected, resumed },
+    );
 }
 
-/// Record server handshake completion events, confirm the handshake, notify
-/// `HANDSHAKE_DONE`, issue a `NEW_TOKEN` if an active peer exists, and install
-/// the exporter and handshake facts.
-fn finish_server_handshake<T, P, Ti, E>(
+/// Installing the server's 1-RTT receive keys, confirming the handshake
+/// and making its result visible must happen in the same connection loan.
+fn finish_server_handshake<T, P, Ti, Target: 'static>(
     phases: &mut impl HandshakeInputs<T, P>,
-    exporter: Exporter<E::Crypto>,
-    selected: kasen_handshake::server::targets::SelectedTarget<E::Target>,
-    resumed: bool,
+    one_rtt_receive: OneRttReceiveTrafficSecret,
+    exporter: ExporterOf<T>,
+    facts: ServerHandshakeFacts<Target>,
 ) where
     T: Choices<
-        Side: CommonSide<
-            Exporter = Exporter<E::Crypto>,
-            HandshakeFacts = ServerHandshakeFacts<E::Target>,
-        > + Side<Own = HandshakeDoneSource>
+        Side: CommonSide<HandshakeFacts = ServerHandshakeFacts<Target>>
+                  + Side<Own = HandshakeDoneSource>
                   + StateSide<NewTokens = NewTokenSource<Ti>>,
     >,
     P: ProtocolList
@@ -87,14 +88,15 @@ fn finish_server_handshake<T, P, Ti, E>(
         + ParametersOf<TransportParameterSpace>
         + 'static,
     VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
-    E: ServerHandshakeSteps<Crypto: 'static, Target: 'static>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
     Ti: ConnectionNewTokenIssuer<PeerOf<T>> + 'static,
     EventsOf<T, P>: 'static,
 {
+    install_one_rtt_receive::<T, P>(phases, one_rtt_receive);
     phases.with_events(|fields| {
         if let Some(events) = fields.events.active() {
             let now = fields.clock.now();
-            let chosen = selected.application_protocol.as_ref();
+            let chosen = facts.selected.application_protocol.as_ref();
             events.alpn_information(now, chosen.map(|name| name.name().as_ref()));
             events.connection_state(now, ConnectionState::HandshakeComplete);
         }
@@ -113,9 +115,8 @@ fn finish_server_handshake<T, P, Ti, E>(
     }
     phases.with_completion(|fields| {
         fields.exporter.hold(exporter);
-        fields.handle.handshake_completed(
-            ServerHandshakeFacts { selected, resumed },
-            fields.exporter.exporter().cloned(),
-        );
+        fields
+            .handle
+            .handshake_completed(facts, fields.exporter.exporter().cloned());
     });
 }
