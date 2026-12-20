@@ -95,6 +95,9 @@ pub(super) mod sealed {
         /// What the reflow copy of a datagram carries until it is released.
         type Ticket;
 
+        /// The new receiver’s answer, when a receiver is published.
+        type Output;
+
         /// The finish policy of a first-round supported Initial.
         fn first_round(
             &self,
@@ -104,7 +107,11 @@ pub(super) mod sealed {
         ) -> DatagramFinishPolicy<Self::Handoff>;
 
         /// Runs one reflow round.
-        fn resume(&self, index: &Index, work: UnclaimedWork<Payload, Link, Self::Ticket>);
+        fn resume(
+            &self,
+            index: &Index,
+            work: UnclaimedWork<Payload, Link, Self::Ticket>,
+        ) -> Option<Self::Output>;
 
         /// Offers the work to the existing entries that had no chance at it
         /// yet, or gives it back.
@@ -149,6 +156,7 @@ impl<Payload, Link: sakuya_link::Link, Index: RouteIndex<Link::Local>>
 {
     type Handoff = ReleaseUnclaimed;
     type Ticket = ();
+    type Output = !;
 
     fn first_round(
         &self,
@@ -159,8 +167,9 @@ impl<Payload, Link: sakuya_link::Link, Index: RouteIndex<Link::Local>>
         DatagramFinishPolicy::LastTakes
     }
 
-    fn resume(&self, _index: &Index, work: UnclaimedWork<Payload, Link, ()>) {
+    fn resume(&self, _index: &Index, work: UnclaimedWork<Payload, Link, ()>) -> Option<!> {
         drop(work);
+        None
     }
 
     fn offer_to_existing_entries(
@@ -194,6 +203,7 @@ where
 {
     type Handoff = ReflowHandoff<Provider, Link::Local, Provider::Ticket>;
     type Ticket = Provider::Ticket;
+    type Output = <Factory::Receiver as InitialDatagramReceiver<Payload, Link, Index>>::Output;
 
     fn first_round(
         &self,
@@ -219,7 +229,11 @@ where
         ))
     }
 
-    fn resume(&self, index: &Index, work: UnclaimedWork<Payload, Link, Provider::Ticket>) {
+    fn resume(
+        &self,
+        index: &Index,
+        work: UnclaimedWork<Payload, Link, Provider::Ticket>,
+    ) -> Option<Self::Output> {
         let (datagram, mut offered, initial, ticket) = work.into_parts();
         // Prepared outside the index; the recheck only moves it in.
         let prepared = self.factory().prepare_for_datagram(&initial, &datagram);
@@ -235,6 +249,7 @@ where
                     DatagramFinishPolicy::OnUnclaimed(handoff),
                     fresh,
                 );
+                None
             }
             Recheck::Published {
                 registration,
@@ -243,9 +258,9 @@ where
                 // The ticket goes with the work: what receives the
                 // datagram accounts for it itself.
                 drop(ticket);
-                receiver.receive_first(registration, datagram, initial);
+                Some(receiver.receive_first(registration, datagram, initial))
             }
-            Recheck::Release => drop(datagram),
+            Recheck::Release => None,
         }
     }
 
@@ -568,8 +583,13 @@ where
     /// described in the [`acceptance`](super#accepting-new-initials) section,
     /// and delivers outside the index. A router without acceptance releases
     /// the work.
-    pub fn resume(&self, work: UnclaimedWork<Payload, Link, Acceptance::Ticket>) {
-        self.acceptance.resume(&self.index, work);
+    /// Returns the value given by the new receiver. Offering to existing
+    /// entries or releasing the work without publishing returns no value.
+    pub fn resume(
+        &self,
+        work: UnclaimedWork<Payload, Link, Acceptance::Ticket>,
+    ) -> Option<Acceptance::Output> {
+        self.acceptance.resume(&self.index, work)
     }
 
     /// Offers work a reflow provider took over to the existing entries only:

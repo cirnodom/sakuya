@@ -26,7 +26,7 @@ fn work_is_given_back_when_no_entry_exists() {
     assert_eq!(domain.index().key_counts(), (0, 0));
 
     // The work resumes as it would have.
-    domain.router.resume(work);
+    let _ = domain.router.resume(work);
     assert_eq!(domain.factory.accepted_count(), 1);
 }
 
@@ -41,7 +41,7 @@ fn second_offered_to_the_first_receiver(judging: Judging) -> (Domain, Arc<Record
     domain.route(initial(&cid(1), &cid(11)), &link(&end));
     let first = domain.next_work().unwrap();
     let second = domain.next_work().unwrap();
-    domain.router.resume(first);
+    let _ = domain.router.resume(first);
     let published = Arc::clone(&domain.factory.shared().accepted.lock().unwrap()[0].deliverer);
     assert!(domain.router.offer_to_existing_entries(second).is_none());
     assert_eq!(published.delivery_count(), 1);
@@ -70,7 +70,7 @@ fn work_every_existing_entry_leaves_comes_back_and_is_not_offered_again() {
         .offer_to_existing_entries(work)
         .expect("the receiver that left it is not offered it again");
     assert_eq!(published.delivery_count(), 0);
-    domain.router.resume(work);
+    let _ = domain.router.resume(work);
     assert_eq!(domain.factory.accepted_count(), 2);
 }
 
@@ -82,7 +82,7 @@ fn zero_length_work_goes_to_a_receiver_of_its_local_end() {
     domain.route(initial(&[], &cid(11)), &link(&end));
     let first = domain.next_work().unwrap();
     let second = domain.next_work().unwrap();
-    domain.router.resume(first);
+    let _ = domain.router.resume(first);
     let published = Arc::clone(&domain.factory.shared().accepted.lock().unwrap()[0].deliverer);
     assert!(domain.router.offer_to_existing_entries(second).is_none());
     assert_eq!(published.delivery_count(), 1);

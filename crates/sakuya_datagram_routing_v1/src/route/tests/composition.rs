@@ -104,6 +104,7 @@ struct ConnectionReceiver {
 }
 
 impl InitialDatagramReceiver<Vec<u8>, TestLink, Index> for ConnectionReceiver {
+    type Output = ();
     fn receive_first(
         self,
         registration: Registration,
@@ -176,7 +177,7 @@ fn datagrams_flow_from_the_link_to_connections_through_one_router() {
         router.route(lent(&datagram(bytes, &link)));
         let mut rounds = 0;
         while let Some(work) = reflow.try_recv() {
-            router.resume(work);
+            let _ = router.resume(work);
             rounds += 1;
         }
         rounds

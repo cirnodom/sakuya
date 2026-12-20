@@ -332,6 +332,9 @@ impl<Target: ?Sized, Receiver> fmt::Debug for PreparedReceiver<Target, Receiver>
 /// `Index`.
 pub trait InitialDatagramReceiver<Payload, Link: sakuya_link::Link, Index: RouteIndex<Link::Local>>
 {
+    /// The value returned to the caller that published this receiver.
+    type Output;
+
     /// Takes over the registration of the new entry and the first datagram.
     ///
     /// The receiver now owns the registration and is responsible for revoking
@@ -343,7 +346,7 @@ pub trait InitialDatagramReceiver<Payload, Link: sakuya_link::Link, Index: Route
         registration: Index::Registration,
         datagram: ReceivedDatagram<Payload, Link>,
         initial: RecognizedInitial<Link::Local>,
-    );
+    ) -> Self::Output;
 }
 
 /// The capability to accept new Initial receivers: a receiver factory and a

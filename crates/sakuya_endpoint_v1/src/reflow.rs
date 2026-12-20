@@ -457,8 +457,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ServerReflow<E, S> {
                     work.discard();
                     return Poll::Ready(());
                 };
-                domain.router.resume(work.take());
-                if let Some(born) = domain.births.take_born() {
+                if let Some(born) = domain.router.resume(work.take()) {
                     if let Some(new_token) = new_token {
                         let now = domain.wall_clock.now();
                         admitted.token = self

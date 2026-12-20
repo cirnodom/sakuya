@@ -137,12 +137,14 @@ impl ReflowProvider<Vec<u8>, TestLink> for Collect {
 enum NoReceiver {}
 
 impl InitialDatagramReceiver<Vec<u8>, TestLink, Index> for NoReceiver {
+    type Output = !;
+
     fn receive_first(
         self,
         _: <Index as RouteIndex<Local>>::Registration,
         _: Datagram,
         _: RecognizedInitial<Local>,
-    ) {
+    ) -> Self::Output {
         match self {}
     }
 }

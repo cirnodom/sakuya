@@ -91,6 +91,35 @@ fn a_handover_is_never_missed() {
     });
 }
 
+#[test]
+fn concurrent_distinct_keys_return_to_their_own_callers() {
+    check_dfs(
+        "concurrent_distinct_keys_return_to_their_own_callers",
+        || {
+            let domain = Domain::new(Decision::Claim);
+            let first = initial(1);
+            let second = initial(2);
+            domain.route(&first);
+            domain.route(&second);
+            let [a, b] = exactly(domain.reflow(), "both Initials reflow");
+            let other = {
+                let router = Arc::clone(&domain.router);
+                thread::spawn(move || router.resume(a))
+            };
+            let here = domain.router.resume(b).expect("second key publishes");
+            let there = other.join().unwrap().expect("first key publishes");
+            assert_eq!(here.datagram.payload(), &second);
+            assert_eq!(there.datagram.payload(), &first);
+            domain.assert_tickets(2, 2);
+            drop(there);
+            assert_eq!(domain.index().occupancy(&key(1)), 0);
+            assert_eq!(domain.index().occupancy(&key(2)), 1);
+            drop(here);
+            assert_eq!(domain.index().occupancy(&key(2)), 0);
+        },
+    );
+}
+
 /// Concurrent rechecks publish one receiver, which claims the other Initial.
 #[test]
 fn concurrent_rechecks_publish_once_and_offer_to_the_other() {
@@ -108,9 +137,10 @@ fn concurrent_rechecks_publish_once_and_offer_to_the_other() {
                 let router = Arc::clone(&domain.router);
                 thread::spawn(move || router.resume(one))
             };
-            domain.router.resume(two);
-            other.join().unwrap();
-            let [published] = exactly(domain.published(), "one receiver is published");
+            let here = domain.router.resume(two);
+            let published = here
+                .xor(other.join().unwrap())
+                .expect("one receiver is published");
             domain.assert_tickets(2, 1);
             assert_eq!(
                 published.deliverer.delivered(),
@@ -151,16 +181,19 @@ fn a_receiver_that_exits_lets_the_other_datagram_create() {
                 let router = Arc::clone(&domain.router);
                 thread::spawn(move || router.resume(one))
             };
-            domain.router.resume(two);
-            other.join().unwrap();
-            let [first] = exactly(domain.published(), "one receiver is published");
+            let here = domain.router.resume(two);
+            let first = here
+                .xor(other.join().unwrap())
+                .expect("one receiver is published");
             domain.assert_tickets(2, 1);
             assert!(first.deliverer.settle_all().is_empty());
             let [work] = exactly(domain.reflow(), "the exit hands the datagram off once");
             domain.assert_tickets(2, 1);
             let reflowed = work.datagram().payload().clone();
-            domain.router.resume(work);
-            let [second] = exactly(domain.published(), "the other Initial publishes");
+            let second = domain
+                .router
+                .resume(work)
+                .expect("the other Initial publishes");
             assert_eq!(&reflowed, second.datagram.payload());
             let mut received = [first.datagram.payload().clone(), reflowed];
             received.sort();
@@ -190,10 +223,9 @@ fn a_local_entry_races_the_recheck() {
             let local = Arc::clone(&local);
             thread::spawn(move || register(&index, MatchAssociation::LocalCid(key(4)), &local))
         };
-        domain.router.resume(work);
+        let published = domain.router.resume(work);
         let registration = registering.join().unwrap();
-        let published = domain.published();
-        assert_eq!(local.delivered() + published.len(), 1);
+        assert_eq!(local.delivered() + usize::from(published.is_some()), 1);
         let claimed = local.settle_all();
         assert_eq!(claimed.len(), local.delivered());
         for bytes in claimed
@@ -250,8 +282,10 @@ fn a_closing_receiver_races_a_new_datagram() {
         let domain = Domain::new(Decision::Exit);
         domain.route(&initial(6));
         let [work] = exactly(domain.reflow(), "the Initial reflows");
-        domain.router.resume(work);
-        let [first] = exactly(domain.published(), "the receiver is published");
+        let first = domain
+            .router
+            .resume(work)
+            .expect("the receiver is published");
         domain.assert_tickets(1, 1);
         let old = Arc::clone(&first.deliverer);
         let closing = thread::spawn(move || drop(first));
@@ -367,8 +401,10 @@ fn concurrent_exits_hand_off_once() {
         let [work] = exactly(domain.reflow(), "handed off once");
         assert_eq!(work.datagram().payload(), &packet);
         domain.assert_tickets(1, 0);
-        domain.router.resume(work);
-        let [published] = exactly(domain.published(), "both entries had their chance");
+        let published = domain
+            .router
+            .resume(work)
+            .expect("both entries had their chance");
         assert_eq!(published.datagram.payload(), &packet);
         for recorder in &recorders {
             assert_eq!(recorder.delivered(), 1);

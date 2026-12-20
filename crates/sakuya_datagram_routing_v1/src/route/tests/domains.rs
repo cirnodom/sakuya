@@ -129,6 +129,7 @@ struct LocalReceiver {
 }
 
 impl InitialDatagramReceiver<LocalPayload, LocalLink, LocalIndex> for LocalReceiver {
+    type Output = ();
     fn receive_first(
         self,
         registration: HashMapRouteEntryRegistration<LocalTarget, Local, std::hash::RandomState>,
@@ -218,7 +219,7 @@ fn local_routing_domain_accepts_new_initials_without_send() {
 
     // Resuming outside the exit publishes a local receiver.
     let work = queue.borrow_mut().pop().unwrap();
-    router.resume(work);
+    let _ = router.resume(work);
     let [first] = <[_; 1]>::try_from(accepted.take()).ok().unwrap();
     assert_eq!(
         first.registration.entry().matcher().association(),
@@ -320,7 +321,7 @@ fn the_copy_counts_in_the_providers_quota_until_the_work_is_resumed() {
     // handed off with its ticket
     let work = queue.borrow_mut().pop().unwrap();
     assert_eq!(quota.used(), bytes.len());
-    router.resume(work);
+    let _ = router.resume(work);
     // published: the receiver has the datagram, and the ticket is gone
     assert_eq!(accepted.borrow().len(), 1);
     assert_eq!(quota.used(), 0);

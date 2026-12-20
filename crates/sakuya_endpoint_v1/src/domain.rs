@@ -405,9 +405,6 @@ pub struct Births<E: EndpointChoices> {
     receive_queue_byte_capacity: usize,
     /// What every receiver of the domain accounts what arrives for it in.
     accounts: Arc<ReceiveAccounts>,
-    /// The receiver routing published in the round being resumed, with its
-    /// first datagram, in the wrapper the host chose.
-    born: SharedStateOf<E, Option<Born<E>>>,
     /// Server-level offered versions fallback.
     offered_versions: Vec<Version>,
     /// Server-level fully deployed versions fallback.
@@ -416,13 +413,18 @@ pub struct Births<E: EndpointChoices> {
     shared: SharedStateOf<E, DomainState<E>>,
 }
 
-/// A receiver routing published for a new connection, with the datagram
-/// that made it.
-pub(crate) struct Born<E: EndpointChoices> {
-    pub(crate) receiver: ConnectionDatagramReceiver<E>,
-    pub(crate) datagram: DatagramOf<E>,
-    pub(crate) initial: RecognizedInitial<LocalOf<E>>,
+mod publication {
+    use super::*;
+
+    /// A receiver with its registration and the datagram that created it.
+    pub struct Born<E: EndpointChoices> {
+        pub(crate) receiver: ConnectionDatagramReceiver<E>,
+        pub(crate) datagram: DatagramOf<E>,
+        pub(crate) initial: RecognizedInitial<LocalOf<E>>,
+    }
 }
+
+pub(crate) use publication::Born;
 
 impl<E: EndpointChoices> Births<E> {
     pub(crate) fn new(
@@ -439,7 +441,6 @@ impl<E: EndpointChoices> Births<E> {
                 incoming_byte_capacity,
                 unclaimed_byte_capacity,
             )),
-            born: SynchronizationOf::<E>::share(None),
             offered_versions,
             fully_deployed_versions,
             shared: SynchronizationOf::<E>::share(DomainState {
@@ -527,11 +528,6 @@ impl<E: EndpointChoices> Births<E> {
     pub(crate) fn is_offering(&self) -> bool {
         self.offering.load(Ordering::Acquire)
     }
-
-    /// The receiver published in the round just resumed, if one was.
-    pub(crate) fn take_born(&self) -> Option<Born<E>> {
-        self.born.with(Option::take)
-    }
 }
 
 impl<E: EndpointChoices> fmt::Debug for Births<E> {
@@ -612,16 +608,7 @@ impl<E: EndpointChoices> BirthFactory<E> {
             receiver.poster(),
             Arc::clone(&self.births.accounts),
         ));
-        Some(
-            PreparedReceiver::new(
-                deliverer,
-                PreparedBirth {
-                    receiver,
-                    births: Arc::clone(&self.births),
-                },
-            )
-            .with_versions(versions),
-        )
+        Some(PreparedReceiver::new(deliverer, PreparedBirth { receiver }).with_versions(versions))
     }
 }
 
@@ -629,27 +616,24 @@ impl<E: EndpointChoices> BirthFactory<E> {
 #[doc(hidden)]
 pub struct PreparedBirth<E: EndpointChoices> {
     receiver: ConnectionDatagramReceiver<E>,
-    births: Arc<Births<E>>,
 }
 
 impl<E: EndpointChoices> InitialDatagramReceiver<CopiedPayload, LinkOf<E>, RouteIndexOf<E>>
     for PreparedBirth<E>
 {
+    type Output = Born<E>;
+
     fn receive_first(
         self,
         registration: RegistrationOf<E>,
         datagram: DatagramOf<E>,
         initial: RecognizedInitial<LocalOf<E>>,
-    ) {
-        let born = Born {
+    ) -> Self::Output {
+        Born {
             receiver: self.receiver.with_initial(registration),
             datagram,
             initial,
-        };
-        // A receiver not taken from an earlier round, which cannot be, is
-        // dropped outside the wrapper.
-        let earlier = self.births.born.with(|slot| slot.replace(born));
-        drop(earlier);
+        }
     }
 }
 

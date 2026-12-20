@@ -397,12 +397,12 @@ impl Model {
         let lookups = datagram.lookups.clone();
         self.datagrams.get_mut(&tag).unwrap().reflowing = false;
         if fresh.is_empty() && !self.can_prepare {
-            self.domain.router.resume(work);
+            let _ = self.domain.router.resume(work);
             self.datagrams.get_mut(&tag).unwrap().finished = true;
             return;
         }
         self.offer(tag, &fresh);
-        self.domain.router.resume(work);
+        let _ = self.domain.router.resume(work);
         if !fresh.is_empty() {
             return;
         }

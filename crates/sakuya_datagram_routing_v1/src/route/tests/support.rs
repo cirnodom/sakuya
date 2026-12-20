@@ -430,12 +430,13 @@ pub(super) struct TestReceiver {
 }
 
 impl InitialDatagramReceiver<Vec<u8>, TestLink, Index> for TestReceiver {
+    type Output = Arc<Recorder>;
     fn receive_first(
         self,
         registration: Registration,
         datagram: Datagram,
         initial: RecognizedInitial<Local>,
-    ) {
+    ) -> Self::Output {
         if let Some(before) = self.before {
             before(&self.deliverer);
         }
@@ -443,8 +444,9 @@ impl InitialDatagramReceiver<Vec<u8>, TestLink, Index> for TestReceiver {
             registration,
             datagram,
             initial,
-            deliverer: self.deliverer,
+            deliverer: Arc::clone(&self.deliverer),
         });
+        self.deliverer
     }
 }
 
@@ -612,7 +614,7 @@ impl Domain {
     pub(super) fn drain(&mut self) -> usize {
         let mut rounds = 0;
         while let Some(work) = self.reflow.try_recv() {
-            self.router.resume(work);
+            let _ = self.router.resume(work);
             rounds += 1;
         }
         rounds

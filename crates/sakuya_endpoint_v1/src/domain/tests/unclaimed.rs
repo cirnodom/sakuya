@@ -103,8 +103,12 @@ impl Routing {
 /// The same attempt with different packet lengths. Routing only reads
 /// the header, so the protected bytes need no packet protection here.
 fn initial(length: u16) -> Vec<u8> {
+    initial_for(0x83, length)
+}
+
+fn initial_for(destination: u8, length: u16) -> Vec<u8> {
     let header = LongPacketHeader::initial(
-        ConnectionId::new(&[0x83; 8]).unwrap(),
+        ConnectionId::new(&[destination; 8]).unwrap(),
         ConnectionId::new(&[0xc1; 8]).unwrap(),
         VarIntWidth::One,
         Bytes::new(),
@@ -201,8 +205,7 @@ fn the_second_datagram_goes_to_the_registration_created_for_the_first() {
     routing.route(&second);
     let work = routing.current(&mut queue).take();
     assert_eq!(routing.used(), first.len() + second.len());
-    routing.domain.router.resume(work);
-    let mut born = routing.domain.births.take_born().expect("first receiver");
+    let mut born = routing.domain.router.resume(work).expect("first receiver");
     assert_eq!(born.datagram.payload().as_ref(), first.as_slice());
     assert_eq!(routing.used(), second.len());
 
@@ -215,6 +218,60 @@ fn the_second_datagram_goes_to_the_registration_created_for_the_first() {
     assert_eq!(delivered.delivery().claim(), second.as_slice());
     assert!(born.receiver.lock().is_empty());
     assert_eq!(routing.used(), 0);
-    assert!(routing.domain.births.take_born().is_none());
+    assert_eq!(routing.domain.router.index().registration_count(), 1);
     assert!(queue.poll_current(&routing.domain, &mut cx).is_pending());
+}
+
+#[test]
+fn interleaved_attempts_keep_their_own_registration_and_first_datagram() {
+    let (routing, mut queue) = Routing::new();
+    let router = &routing.domain.router;
+    let first = initial_for(0x83, 1200);
+    let other = initial_for(0x84, 1250);
+    let later = initial_for(0x83, 1300);
+    for bytes in [&first, &other, &later] {
+        routing.route(bytes);
+    }
+
+    // Take all the work before either registration exists. Leave the
+    // first answer untouched while the other rounds run.
+    let a = routing.current(&mut queue).take();
+    let b = routing.current(&mut queue).take();
+    let follow = routing.current(&mut queue).take();
+    let mut original = router.resume(a).expect("first publication");
+    let mut separate = router.resume(b).expect("independent publication");
+    assert!(router.resume(follow).is_none());
+    assert_eq!(router.index().registration_count(), 2);
+    assert_eq!(separate.datagram.payload().as_ref(), other.as_slice());
+    assert_eq!(separate.initial.dcid().as_bytes(), &[0x84; 8]);
+    assert!(separate.receiver.lock().is_empty());
+    assert_eq!(original.datagram.payload().as_ref(), first.as_slice());
+    assert_eq!(original.initial.dcid().as_bytes(), &[0x83; 8]);
+    assert_eq!(routing.used(), later.len());
+    {
+        let mut delivered = original.receiver.lock().box_front().unwrap();
+        assert_eq!(delivered.delivery().claim(), later.as_slice());
+    }
+    assert_eq!(routing.used(), 0);
+
+    drop(original);
+    assert_eq!(router.index().registration_count(), 1);
+    routing.route(&other);
+    routing.route(&first);
+    {
+        let mut delivered = separate.receiver.lock().box_front().unwrap();
+        assert_eq!(delivered.delivery().claim(), other.as_slice());
+    }
+    let again = routing.current(&mut queue).take();
+    let replacement = router
+        .resume(again)
+        .expect("the released key can publish again");
+    assert_eq!(replacement.datagram.payload().as_ref(), first.as_slice());
+    assert_eq!(router.index().registration_count(), 2);
+    drop(separate);
+    assert_eq!(router.index().registration_count(), 1);
+    drop(replacement);
+    assert_eq!(router.index().registration_count(), 0);
+    assert_eq!(routing.used(), 0);
+    assert_eq!(routing.domain.births.accounts().incoming().used(), 0);
 }

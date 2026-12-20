@@ -58,6 +58,50 @@ fn unclaimed_initial_is_published_only_after_a_separate_resume() {
 }
 
 #[test]
+fn resume_returns_only_this_publications_answer() {
+    let mut domain = Domain::new(&[8]);
+    *domain.factory.shared().judging.lock().unwrap() = Judging::Accept;
+    let end = local_end();
+    for (destination, source) in [(1, 10), (2, 20), (1, 11), (3, 30)] {
+        domain.route(initial(&cid(destination), &cid(source)), &link(&end));
+    }
+    let first = domain.next_work().unwrap();
+    let nested = domain.next_work().unwrap();
+    let next = domain.next_work().unwrap();
+    let no_room = domain.next_work().unwrap();
+    {
+        let router = Arc::clone(&domain.router);
+        *domain.factory.shared().before_receive.lock().unwrap() = Some(Box::new(move |first| {
+            let second = router.resume(nested).expect("published the other entry");
+            assert!(!Arc::ptr_eq(first, &second));
+        }));
+    }
+    let first = domain
+        .router
+        .resume(first)
+        .expect("published the first entry");
+    let [second, original] = <[_; 2]>::try_from(domain.factory.take_accepted())
+        .ok()
+        .unwrap();
+    assert!(Arc::ptr_eq(&first, &original.deliverer));
+    assert_eq!(original.initial.scid().as_bytes(), cid(10));
+    assert_eq!(second.initial.scid().as_bytes(), cid(20));
+    assert!(domain.router.resume(next).is_none());
+    let received = first.settle();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].payload(), &initial(&cid(1), &cid(11)));
+    assert_eq!(second.deliverer.delivery_count(), 0);
+    *domain.factory.shared().can_prepare.lock().unwrap() = false;
+    assert!(domain.router.resume(no_room).is_none());
+    assert_eq!(domain.index().key_counts(), (2, 0));
+    drop(original);
+    assert_eq!(domain.index().occupancy(&nonempty(&cid(1))), 0);
+    assert_eq!(domain.index().occupancy(&nonempty(&cid(2))), 1);
+    drop(second);
+    assert_eq!(domain.index().key_counts(), (0, 0));
+}
+
+#[test]
 fn zero_length_initial_is_published_under_its_local_end() {
     let mut domain = Domain::new(&[0]);
     let end = local_end();
@@ -83,10 +127,10 @@ fn two_empty_snapshots(judging: Judging) -> (Domain, Arc<Recorder>) {
     domain.route(initial(&cid(1), &cid(11)), &link(&end));
     let first = domain.next_work().unwrap();
     let second = domain.next_work().unwrap();
-    domain.router.resume(first);
+    let _ = domain.router.resume(first);
     assert_eq!(domain.factory.accepted_count(), 1);
     let published = Arc::clone(&domain.factory.shared().accepted.lock().unwrap()[0].deliverer);
-    domain.router.resume(second);
+    let _ = domain.router.resume(second);
     assert_eq!(
         domain.factory.accepted_count(),
         1,
@@ -112,7 +156,7 @@ fn second_empty_snapshot_creates_after_the_first_receiver_exits() {
     assert!(published.settle().is_empty());
     let work = domain.next_work().expect("B reflows again");
     assert_eq!(work.offered_len(), 1);
-    domain.router.resume(work);
+    let _ = domain.router.resume(work);
     assert_eq!(domain.factory.accepted_count(), 2);
     assert_eq!(
         published.delivery_count(),
@@ -135,10 +179,11 @@ fn concurrent_rechecks_publish_once_and_offer_to_the_other() {
     // first rechecks: the interleaving two threads could run.
     {
         let router = Arc::clone(&domain.router);
-        *domain.factory.shared().during_prepare.lock().unwrap() =
-            Some(Box::new(move || router.resume(second)));
+        *domain.factory.shared().during_prepare.lock().unwrap() = Some(Box::new(move || {
+            let _ = router.resume(second);
+        }));
     }
-    domain.router.resume(first);
+    let _ = domain.router.resume(first);
     assert_eq!(domain.factory.shared().prepared.load(Ordering::SeqCst), 2);
     let accepted = domain.factory.take_accepted();
     assert_eq!(accepted.len(), 1);
@@ -201,7 +246,7 @@ fn rejected_entry_is_not_offered_again_and_history_keeps_it_unalive() {
     assert_eq!(work.offered_len(), 1);
 
     // The entry is still registered: the recheck skips it and publishes.
-    domain.router.resume(work);
+    let _ = domain.router.resume(work);
     assert_eq!(rejecting.delivery_count(), 0);
     assert_eq!(domain.factory.accepted_count(), 1);
 
@@ -311,7 +356,7 @@ fn next_round_hands_off_again_instead_of_nesting() {
         MatchAssociation::InitialDcid(nonempty(&cid(10))),
         &late,
     );
-    domain.router.resume(work);
+    let _ = domain.router.resume(work);
     assert_eq!(late.delivery_count(), 1);
     // Exiting from here, inside no resume, hands the work off once more.
     assert!(late.settle().is_empty());
@@ -347,6 +392,7 @@ fn prepared_material_is_dropped_outside_the_index() {
     struct Ignored;
 
     impl InitialDatagramReceiver<Vec<u8>, TestLink, Index> for Ignored {
+        type Output = ();
         fn receive_first(self, _: Registration, _: Datagram, _: RecognizedInitial<Local>) {}
     }
 
@@ -402,7 +448,7 @@ fn prepared_material_is_dropped_outside_the_index() {
     // The recheck offers the new entry; the prepared deliverer goes unused,
     // and is dropped outside the index's access: inside it, its read would
     // find the bucket borrowed and panic.
-    router.resume(work);
+    let _ = router.resume(work);
     assert_eq!(existing.delivery_count(), 1);
     assert_eq!(dropped.load(Ordering::SeqCst), 2);
 }

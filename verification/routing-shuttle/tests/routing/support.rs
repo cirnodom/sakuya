@@ -287,25 +287,25 @@ pub(super) struct Published {
     pub(super) deliverer: Arc<Recorder>,
 }
 
-/// The receiver of a newly published Initial entry: it records what it
-/// received.
+/// The receiver returns the registration together with the first datagram.
 pub(super) struct Receiver {
     deliverer: Arc<Recorder>,
-    published: Arc<Mutex<Vec<Published>>>,
 }
 
 impl InitialDatagramReceiver<Vec<u8>, TestLink, Index> for Receiver {
+    type Output = Published;
+
     fn receive_first(
         self,
         registration: Registration,
         datagram: Datagram,
         _initial: RecognizedInitial<Local>,
-    ) {
-        self.published.lock().unwrap().push(Published {
+    ) -> Self::Output {
+        Published {
             _registration: registration,
             datagram,
             deliverer: self.deliverer,
-        });
+        }
     }
 }
 
@@ -313,7 +313,6 @@ impl InitialDatagramReceiver<Vec<u8>, TestLink, Index> for Receiver {
 /// the 1200 bytes a server requires.
 pub(super) struct Factory {
     decision: Decision,
-    published: Arc<Mutex<Vec<Published>>>,
 }
 
 impl InitialReceiverFactory<Vec<u8>, TestLink, Index> for Factory {
@@ -334,7 +333,6 @@ impl InitialReceiverFactory<Vec<u8>, TestLink, Index> for Factory {
         let deliverer = Recorder::new(self.decision);
         let receiver = Receiver {
             deliverer: Arc::clone(&deliverer),
-            published: Arc::clone(&self.published),
         };
         Some(PreparedReceiver::new(deliverer as Arc<Target>, receiver))
     }
@@ -345,25 +343,19 @@ impl InitialReceiverFactory<Vec<u8>, TestLink, Index> for Factory {
 pub(super) struct Domain {
     pub(super) router: Arc<Router>,
     reflow: Arc<Reflow>,
-    published: Arc<Mutex<Vec<Published>>>,
     link: TestLink,
 }
 
 impl Domain {
     pub(super) fn new(decision: Decision) -> Self {
         let reflow = Arc::new(Reflow::default());
-        let published = Arc::new(Mutex::new(Vec::new()));
-        let factory = Factory {
-            decision,
-            published: Arc::clone(&published),
-        };
+        let factory = Factory { decision };
         let lengths = ConnectionIdLengths::new([ConnectionIdLength::new(8).unwrap()]);
         let router = DatagramRouter::new(Index::new(), lengths)
             .with_initial_acceptance(InitialAcceptance::new(factory, Arc::clone(&reflow)));
         Self {
             router: Arc::new(router),
             reflow,
-            published,
             link: link(),
         }
     }
@@ -381,10 +373,6 @@ impl Domain {
 
     pub(super) fn reflow(&self) -> Vec<Work> {
         std::mem::take(&mut self.reflow.work.lock().unwrap())
-    }
-
-    pub(super) fn published(&self) -> Vec<Published> {
-        std::mem::take(&mut self.published.lock().unwrap())
     }
 
     /// All reflow fixtures have the minimum Initial datagram size.
