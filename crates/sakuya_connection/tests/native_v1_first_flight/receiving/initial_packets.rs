@@ -227,6 +227,66 @@ fn frames_before_one_not_permitted_are_handled_but_the_packet_is_not_recorded() 
 }
 
 #[test]
+fn the_first_ack_respects_the_accepted_range_limit_without_reopening_old_packets() {
+    advance_to(ms(0));
+    let keys = PacketKeys::new();
+    let hello = client_hello();
+    let first = padded_initial(0, &crypto(0, &hello[..20]), &keys.client_initial);
+    let last = padded_initial(2, &crypto(20, &hello[20..]), &keys.client_initial);
+    let bytes = first.len() + last.len();
+    let link = link();
+    let (routing, mut receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+    let mut read = preread::state();
+    let outer = Outer::new();
+    assert!(matches!(
+        outer.poll(&mut pin!(read_first_flight::<
+            ServerChoices,
+            Parts,
+            _,
+            _,
+            _,
+            _,
+        >(
+            &mut read,
+            [arrived(first.clone(), &link), arrived(last, &link)],
+            &mut receiver,
+            MessageLimits::default(),
+        ))),
+        Poll::Ready(Ok(()))
+    ));
+    assert!(read.first_client_hello().is_some());
+    let mut args = server_args(FirstFlight::Read(read), receiver, &routing);
+    args.state.max_ack_ranges = MaxAckRanges::new(NonZeroUsize::MIN);
+    let mut server = build_server(args, &link);
+    assert!(outer.poll(&mut server).is_pending());
+    assert_eq!(
+        received(),
+        [(EncryptionLevel::Initial, 0), (EncryptionLevel::Initial, 2)]
+    );
+    assert_initial_ack_and_credit(&mut server, &link, bytes, &keys.server_initial, 2..=2);
+
+    // The range no longer reported must not be accepted again. A late
+    // packet in the gap above it can still join the retained range.
+    poll_after(&mut server, &outer, &routing, &link, first, ms(5));
+    assert_drop(EncryptionLevel::Initial, "Duplicate");
+    assert!(common::take_sent().is_empty());
+    let gap = padded_initial(1, PING, &keys.client_initial);
+    poll_after(&mut server, &outer, &routing, &link, gap, ms(7));
+    assert_eq!(
+        received(),
+        [
+            (EncryptionLevel::Initial, 0),
+            (EncryptionLevel::Initial, 2),
+            (EncryptionLevel::Initial, 1),
+        ]
+    );
+    assert_ack_ranges(
+        &opened_initials(common::take_sent(), &keys.server_initial),
+        1..=2,
+    );
+}
+
+#[test]
 fn past_the_limit_of_ack_ranges_the_oldest_goes_and_what_lies_below_it_is_a_duplicate() {
     advance_to(ms(0));
     let link = link();

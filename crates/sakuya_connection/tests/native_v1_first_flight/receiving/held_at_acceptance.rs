@@ -23,7 +23,14 @@ fn queued(driver: &mut Server) -> usize {
         .unwrap()
 }
 
-fn check(change: impl FnOnce(usize, usize) -> Change) {
+struct Accepted {
+    driver: Server,
+    routing: Routing,
+    link: TestLinkId,
+    keys: PacketKeys,
+}
+
+fn check(change: impl FnOnce(usize, usize) -> Change) -> Accepted {
     advance_to(ms(0));
     let keys = PacketKeys::new();
     let first = padded_initial(0, &crypto(0, &client_hello()), &keys.client_initial);
@@ -89,6 +96,12 @@ fn check(change: impl FnOnce(usize, usize) -> Change) {
         .unwrap();
     assert_eq!(limits.max_held_inputs, accepted.inputs);
     assert_eq!(limits.max_held_input_bytes, accepted.bytes);
+    Accepted {
+        driver,
+        routing,
+        link,
+        keys,
+    }
 }
 
 #[test]
@@ -149,4 +162,94 @@ fn raising_bytes_gives_the_next_packet_exactly_the_remaining_space() {
         },
         new_packets: 1,
     });
+}
+
+fn refuse_early_then_hold_again(accepted: Accepted) {
+    use sakuya_connection::v1::keys::ZeroRttReceiving;
+
+    // The first two Handshake packets have already arrived and neither
+    // fitted. Only the preread 0-RTT packet remains.
+    let Accepted {
+        mut driver,
+        routing,
+        link,
+        keys,
+    } = accepted;
+    driver
+        .operate(&KeyAddress::here(), |mut view| {
+            assert!(matches!(
+                ViewField::<HandshakeKeys<AwsLcBackend>>::field(&view),
+                HandshakeKeys::NotYet
+            ));
+            let early = ViewField::<ZeroRttReceiving<AwsLcBackend, Duration>>::field_mut(&mut view);
+            assert!(early.refuse().is_some());
+        })
+        .unwrap()
+        .unwrap();
+    // As when installing keys in this fixture, a fresh outer waker
+    // makes the receive call check the changed key state.
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driver).is_pending());
+    assert_eq!(held(&mut driver), 0);
+    assert_eq!(held_bytes(&mut driver), 0);
+    assert_eq!(received(), [(EncryptionLevel::Initial, 0)]);
+
+    advance_to(ms(6));
+    let later = handshake(2, &[0x01], &keys.client_handshake);
+    let size = later.len();
+    routing.deliver(later, &link);
+    assert!(queued(&mut driver) > 0);
+    assert!(outer.poll(&mut driver).is_pending());
+    assert_eq!(queued(&mut driver), 0);
+    assert_eq!(held(&mut driver), 1);
+    assert_eq!(held_bytes(&mut driver), size);
+    assert_eq!(received(), [(EncryptionLevel::Initial, 0)]);
+
+    // Only the newly held packet can be received when its keys arrive.
+    install_handshake_keys(&mut driver, keys);
+    assert!(Outer::new().poll(&mut driver).is_pending());
+    assert_eq!(held(&mut driver), 0);
+    assert_eq!(held_bytes(&mut driver), 0);
+    assert_eq!(
+        received(),
+        [
+            (EncryptionLevel::Initial, 0),
+            (EncryptionLevel::Handshake, 2)
+        ]
+    );
+}
+
+#[test]
+fn refusing_early_data_frees_the_only_slot_allowed_at_acceptance() {
+    let accepted = check(|early, size| Change {
+        preread: Limits {
+            inputs: 3,
+            bytes: early + 2 * size,
+        },
+        accepted: Limits {
+            inputs: 1,
+            bytes: early + 2 * size,
+        },
+        new_packets: 0,
+    });
+    refuse_early_then_hold_again(accepted);
+}
+
+#[test]
+fn refusing_early_data_restores_room_after_acceptance_below_current_usage() {
+    let accepted = check(|early, size| {
+        assert!(early > size);
+        Change {
+            preread: Limits {
+                inputs: 3,
+                bytes: early + 2 * size,
+            },
+            accepted: Limits {
+                inputs: 3,
+                bytes: size,
+            },
+            new_packets: 0,
+        }
+    });
+    refuse_early_then_hold_again(accepted);
 }

@@ -105,7 +105,7 @@ where
 
     fn build<I: Pos>(
         start: &mut crate::start::InitialPathStartOf<T, P>,
-        _: &DriverConnectionArgs<T, P>,
+        args: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         ::nitori_driver::nitori_hetero::list_pat![key, initial, handshake]: View<
             '_,
@@ -119,6 +119,12 @@ where
                 .first_flight
                 .take_initial_journals()
         });
+        // The first ACK may be due before another packet arrives. Apply
+        // the accepted limit now, raising the duplicate floor with any
+        // ranges removed from the preread journal (RFC 9000 §13.2.3).
+        if let Some(journals) = &mut read {
+            journals.limit(args.state.max_ack_ranges);
+        }
         Self(live_spaces(
             is_initial_path,
             &initial.0,
