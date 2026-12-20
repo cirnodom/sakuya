@@ -47,7 +47,7 @@ use core::{
     task::Poll,
 };
 use kasen_handshake::{
-    engine::{CryptoLevel, HandshakeError},
+    engine::HandshakeError,
     message::MessageLimits,
     server::engine::{FirstClientHello, ReadFirstClientHello, ReadFirstClientHelloError},
 };
@@ -75,7 +75,7 @@ use snafu::Snafu;
 
 use super::{
     Choices, EventsOf, Server, Side,
-    crypto::{CryptoReceiveCapacities, CryptoReceiver},
+    crypto::{CryptoReceiveCapacities, CryptoReceiver, FirstFlightCrypto},
     dispatch::immediate_close,
     error::{ConnectionError, V1ConnectionErrorOf},
     events::ConnectionEvents,
@@ -119,14 +119,19 @@ pub enum FirstFlight<T: Choices, V: VersionProtection<T::Crypto> = V1> {
 }
 
 impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlight<T, V> {
-    /// The CRYPTO receiver the first flight was read into, the first time
-    /// it is asked for; `None` afterwards, and when it was not read.
+    /// Keep the Initial input the first flight was read into and open
+    /// the later levels with the connection's settings. Returns `None`
+    /// after the first take and when the first flight was not read.
     pub(super) fn take_crypto_receiver(
         &mut self,
+        capacities: &CryptoReceiveCapacities,
     ) -> Option<CryptoReceiver<CryptoReceiveBufferOf<T>>> {
         match self {
             Self::Datagrams(_) => None,
-            Self::Read(state) => state.crypto.take(),
+            Self::Read(state) => state
+                .crypto
+                .take()
+                .map(|crypto| crypto.into_receiver(capacities)),
         }
     }
 
@@ -191,7 +196,7 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> fmt::Debug for FirstFlight<T, 
 /// read.
 pub struct FirstFlightReadState<T: Choices, V: VersionProtection<T::Crypto> = V1> {
     // Split between the root, the open node and the initial path before construction.
-    crypto: Option<CryptoReceiver<CryptoReceiveBufferOf<T>>>,
+    crypto: Option<FirstFlightCrypto<CryptoReceiveBufferOf<T>>>,
     keys: Option<InitialKeys<T::Crypto, V>>,
     start: FirstFlightStart<T, V>,
     max_ack_ranges: MaxAckRanges,
@@ -213,9 +218,9 @@ where
 {
     /// Nothing read yet from a first flight sent to `client_dcid`, the
     /// Destination Connection ID of the client's first Initial packet: the
-    /// Initial keys derived from it with `crypto` (RFC 9001 §5.2), each
-    /// level of `capacities` with an empty CRYPTO buffer, nothing received
-    /// and nothing held. The receive journals keep at most
+    /// Initial keys derived from it with `crypto` (RFC 9001 §5.2), an
+    /// empty Initial CRYPTO buffer bounded by `capacities`, nothing
+    /// received and nothing held. The receive journals keep at most
     /// `max_ack_ranges`; at most `max_held_inputs` 0-RTT packets and
     /// `max_held_input_bytes` bytes of them are held, each counted as the
     /// size of its own allocation, and a later one that would pass either
@@ -247,7 +252,8 @@ where
     V: VersionProtection<T::Crypto>,
 {
     /// Nothing read yet from a first flight of QUIC version `version` sent
-    /// to `client_dcid`.
+    /// to `client_dcid`. Only the Initial capacity is used here. Later
+    /// levels take their capacities when the connection is made.
     pub fn new_for(
         version: V,
         crypto: &T::Crypto,
@@ -259,7 +265,7 @@ where
     ) -> Self {
         let keys = initial_keys_for::<T, V>(version, crypto, client_dcid);
         Self {
-            crypto: Some(CryptoReceiver::new(capacities)),
+            crypto: Some(FirstFlightCrypto::new(capacities)),
             keys: Some(keys),
             start: FirstFlightStart {
                 journals: Some(ReceiveJournals::new()),
@@ -665,8 +671,11 @@ where
                 .crypto
                 .as_mut()
                 .expect("the CRYPTO receiver is there until the connection is made");
-            let mut view = pin!(Pin::new(crypto).view());
-            if let Poll::Ready(read) = reading.as_mut().poll_return_with_views(view.as_mut(), cx) {
+            let polled = crypto.with_reader(|receiver| {
+                let mut view = pin!(Pin::new(receiver).view());
+                reading.as_mut().poll_return_with_views(view.as_mut(), cx)
+            });
+            if let Poll::Ready(read) = polled {
                 return Poll::Ready(match read {
                     Ok(first) => {
                         state.start.first = Some(first);
@@ -989,7 +998,7 @@ where
                     // limit of 2^62 (RFC 9000 §19.6)
                     crypto_ranges.push(start..start + frame.data().len() as u64);
                     crypto
-                        .receive_frame(CryptoLevel::Initial, offset, frame.into_data())
+                        .receive_frame(offset, frame.into_data())
                         .map_err(|source| connection::<L, Ie>(ConnectionError::Crypto { source }))
                 }
                 FrameRun::ConnectionClose(frame) => {

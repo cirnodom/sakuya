@@ -263,13 +263,16 @@ macro_rules! endpoint_parts {
 for_list_shapes!(endpoint_parts);
 
 /// What the endpoint knows about a connection it makes, for the parts to
-/// make their start values from.
-///
-/// They are the facts of the root part, which [`v1::Part`] or
-/// [`VersionNegotiationPart`](crate::version_negotiation_part::VersionNegotiationPart)
-/// takes; other parts make their start values from their configuration alone.
+/// make their start values from. Incoming version information remains
+/// available to every part after the root has taken its one-time inputs.
 pub struct ConnectionFacts<T: v1::Choices, V: VersionProtection<T::Crypto> = V1> {
     pub(crate) core: Option<CoreFacts<T, V>>,
+    incoming: Option<IncomingVersions>,
+}
+
+struct IncomingVersions {
+    original: Version,
+    fully_deployed: Vec<Version>,
 }
 
 /// The facts of a connection that the root part takes.
@@ -279,8 +282,6 @@ pub(crate) struct CoreFacts<T: v1::Choices, V: VersionProtection<T::Crypto> = V1
     pub(crate) side: <T::Side as Side>::Start,
     pub(crate) client_dcid: ConnectionId,
     pub(crate) original_destination_connection_id: Option<ConnectionId>,
-    pub(crate) original_version: Option<Version>,
-    pub(crate) fully_deployed_versions: Option<Vec<Version>>,
     pub(crate) first_link: LinkFacts,
     pub(crate) crypto_receive: CryptoReceiveCapacities,
     pub(crate) loss_thresholds: LossThresholds,
@@ -292,22 +293,39 @@ pub(crate) struct CoreFacts<T: v1::Choices, V: VersionProtection<T::Crypto> = V1
 }
 
 impl<T: v1::Choices, V: VersionProtection<T::Crypto>> ConnectionFacts<T, V> {
-    pub(crate) fn new(core: CoreFacts<T, V>) -> Self {
-        Self { core: Some(core) }
+    pub(crate) fn incoming(
+        core: CoreFacts<T, V>,
+        original: Version,
+        fully_deployed: Vec<Version>,
+    ) -> Self {
+        Self {
+            core: Some(core),
+            incoming: Some(IncomingVersions {
+                original,
+                fully_deployed,
+            }),
+        }
+    }
+
+    pub(crate) fn outgoing(core: CoreFacts<T, V>) -> Self {
+        Self {
+            core: Some(core),
+            incoming: None,
+        }
     }
 
     /// The wire version of the client's first Initial packet, for an incoming
     /// server connection.
     pub fn original_version(&self) -> Option<Version> {
-        self.core.as_ref().and_then(|core| core.original_version)
+        self.incoming.as_ref().map(|versions| versions.original)
     }
 
     /// The effective `fully_deployed_versions` of the binding on which an
     /// incoming server connection arrived.
     pub fn fully_deployed_versions(&self) -> Option<&[Version]> {
-        self.core
+        self.incoming
             .as_ref()
-            .and_then(|core| core.fully_deployed_versions.as_deref())
+            .map(|versions| versions.fully_deployed.as_slice())
     }
 }
 

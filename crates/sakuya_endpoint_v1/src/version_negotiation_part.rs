@@ -327,7 +327,7 @@ where
             .core
             .take()
             .expect("version negotiation takes the facts once");
-        let original_wire = core.original_version.unwrap_or(VERSION);
+        let original_wire = facts.original_version().unwrap_or(VERSION);
         // invariant: incoming server connections admit only versions
         // recognized by `E::VersionRecognizer`; `AcceptingServerRole` enforces
         // `VS::Recognizer = E::VersionRecognizer`, so `original_wire` received
@@ -336,10 +336,9 @@ where
             .recognize(original_wire)
             .expect("incoming original version is recognized by VersionSuite::Recognizer");
         let mut server_args = config.server_args;
-        if let (Some(apply), Some(deployed)) = (
-            config.apply_fully_deployed,
-            core.fully_deployed_versions.as_deref(),
-        ) {
+        if let (Some(apply), Some(deployed)) =
+            (config.apply_fully_deployed, facts.fully_deployed_versions())
+        {
             apply(&mut server_args, deployed);
         }
         let base = build_v1_connection_args(config.connection, core);

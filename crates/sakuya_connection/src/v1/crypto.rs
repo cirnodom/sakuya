@@ -503,6 +503,42 @@ pub struct CryptoReceiver<B> {
     reader: Option<Waker>,
 }
 
+/// A server prereads CRYPTO only at Initial. Keep its
+/// receive window and buffer together until the connection takes them.
+pub(super) struct FirstFlightCrypto<B>(CryptoReceiver<B>);
+
+impl<B: CryptoReceiveBuffer + Default> FirstFlightCrypto<B> {
+    pub(super) fn new(capacities: &CryptoReceiveCapacities) -> Self {
+        Self(CryptoReceiver {
+            reading: CryptoLevel::Initial,
+            initial: capacities.initial.input(),
+            handshake: LevelInput::Refused,
+            one_rtt: LevelInput::Refused,
+            reader: None,
+        })
+    }
+
+    pub(super) fn receive_frame(
+        &mut self,
+        offset: VarInt,
+        data: &[u8],
+    ) -> Result<(), CryptoFrameError> {
+        self.0.receive_frame(CryptoLevel::Initial, offset, data)
+    }
+
+    /// Only this task feeds the receiver. Between polls it waits on the
+    /// datagram queue, so the CRYPTO buffer need not retain its waker.
+    pub(super) fn with_reader<R>(&mut self, read: impl FnOnce(&mut CryptoReceiver<B>) -> R) -> R {
+        let result = read(&mut self.0);
+        self.0.reader = None;
+        result
+    }
+
+    pub(super) fn into_receiver(self, capacities: &CryptoReceiveCapacities) -> CryptoReceiver<B> {
+        CryptoReceiver::with_initial(self.0.initial, capacities)
+    }
+}
+
 impl<B: CryptoReceiveBuffer> CryptoReceiver<B> {
     /// The input with the levels of `capacities`, each open level with an
     /// empty buffer, reading Initial.
@@ -510,9 +546,16 @@ impl<B: CryptoReceiveBuffer> CryptoReceiver<B> {
     where
         B: Default,
     {
+        Self::with_initial(capacities.initial.input(), capacities)
+    }
+
+    fn with_initial(initial: LevelInput<B>, capacities: &CryptoReceiveCapacities) -> Self
+    where
+        B: Default,
+    {
         Self {
             reading: CryptoLevel::Initial,
-            initial: capacities.initial.input(),
+            initial,
             handshake: capacities.handshake.input(),
             one_rtt: capacities.one_rtt.input(),
             reader: None,

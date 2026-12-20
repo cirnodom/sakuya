@@ -31,6 +31,54 @@ fn read_all(receiver: &mut CryptoReceiver<FragmentedCryptoReceiveBuffer>) -> Vec
 }
 
 #[test]
+fn first_flight_keeps_initial_and_opens_handshake_at_acceptance() {
+    use core::task::{Context, Poll, Waker};
+
+    let before =
+        CryptoReceiveCapacities::server(MessageLimits::default(), false, 20_000, 4096).unwrap();
+    let accepted =
+        CryptoReceiveCapacities::server(MessageLimits::default(), false, 32_000, 8192).unwrap();
+    let mut first = super::FirstFlightCrypto::<FragmentedCryptoReceiveBuffer>::new(&before);
+    assert!(matches!(first.0.handshake, super::LevelInput::Refused));
+    assert!(matches!(first.0.one_rtt, super::LevelInput::Refused));
+    first.receive_frame(v(0), b"abc").unwrap();
+    first.receive_frame(v(5), b"fg").unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut out = Vec::new();
+    first.with_reader(|receiver| {
+        assert_eq!(receiver.poll_read(&mut cx, &mut out), Poll::Ready(3));
+        assert_eq!(receiver.poll_read(&mut cx, &mut out), Poll::Pending);
+    });
+    assert_eq!(out, b"abc");
+    assert!(first.0.reader.is_none());
+
+    let mut r = first.into_receiver(&accepted);
+    assert!(r.reader.is_none());
+    let level = CryptoLevel::Initial;
+    assert_eq!(r.reading(), level);
+    assert!(r.already_received(level, v(0), 3));
+    // The old window still ends 20,000 bytes past offset 3.
+    r.receive_frame(level, v(20_002), b"x").unwrap();
+    assert_eq!(
+        r.receive_frame(level, v(20_003), b"y"),
+        Err(CryptoFrameError::BufferExceeded { level })
+    );
+    r.receive_frame(level, v(3), b"de").unwrap();
+    assert_eq!(read_all(&mut r), b"defg");
+
+    let level = CryptoLevel::Handshake;
+    r.receive_frame(level, v(8191), b"x").unwrap();
+    assert_eq!(
+        r.receive_frame(level, v(8192), b"y"),
+        Err(CryptoFrameError::BufferExceeded { level })
+    );
+    assert_eq!(
+        r.receive_frame(CryptoLevel::OneRtt, v(0), b"x"),
+        Err(CryptoFrameError::Refused)
+    );
+}
+
+#[test]
 fn open_stores_and_reads_in_order() {
     let mut r = server();
     r.receive_frame(CryptoLevel::Initial, v(0), b"abc").unwrap();

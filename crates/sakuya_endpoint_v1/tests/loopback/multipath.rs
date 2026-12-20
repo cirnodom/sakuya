@@ -293,6 +293,143 @@ macro_rules! assert_disclosed_on_path_zero {
 }
 
 #[test]
+fn the_part_after_v1_can_read_the_incoming_versions() {
+    use sakuya_endpoint_v1::part::{ConnectionFacts, EndpointMarker, EndpointPart};
+    use sakuya_wire::version::Version;
+    use sakuya_wire_v1::header::VERSION;
+    use sakuya_wire_v2::VERSION as V2_VERSION;
+
+    const DEPLOYED: &[Version] = &[V2_VERSION, VERSION];
+
+    // Keep both connection compositions. Only this test's endpoint
+    // marker inspects the facts before passing the path settings through.
+    struct CheckVersions;
+
+    impl EndpointMarker for CheckVersions {
+        type Connection = mp::Part;
+    }
+
+    impl EndpointPart<ClientChoices, Parts> for CheckVersions {
+        type Config = MultipathConnectionArgs;
+
+        fn connection_args(
+            config: Self::Config,
+            facts: &mut ConnectionFacts<ClientChoices>,
+        ) -> MultipathConnectionArgs {
+            assert_eq!(facts.original_version(), None);
+            assert_eq!(facts.fully_deployed_versions(), None);
+            config
+        }
+    }
+
+    impl EndpointPart<ServerChoices, Parts> for CheckVersions {
+        type Config = MultipathConnectionArgs;
+
+        fn connection_args(
+            config: Self::Config,
+            facts: &mut ConnectionFacts<ServerChoices>,
+        ) -> MultipathConnectionArgs {
+            assert_eq!(
+                (facts.original_version(), facts.fully_deployed_versions()),
+                (Some(VERSION), Some(DEPLOYED))
+            );
+            config
+        }
+    }
+
+    type CheckedParts = List![v1::Part, CheckVersions];
+    type CheckedServer = AcceptingServer<
+        ServerComposition,
+        CheckedParts,
+        ServerStarts,
+        AeadAddressTokens<AwsLcBackend>,
+        LoadStatelessRetryPolicy,
+    >;
+    type CheckedClient = ConnectingClient<
+        ClientComposition,
+        CheckedParts,
+        ClientStarts,
+        ClientTokens,
+        ContinueOnRetry,
+    >;
+
+    run(async {
+        let config = ServerConfig::new(
+            ServerStarts::new(false),
+            ServerCryptoReceiveCapacities {
+                initial: 16 * 1024 + 4,
+                handshake: 4096,
+            },
+            thresholds(),
+            list![v1_config_flowing!(ServerChoices, 16 << 20), paths()],
+            aead_tokens(),
+            LoadStatelessRetryPolicy::default(),
+        )
+        .unwrap();
+        let (server, server_reflow) =
+            Endpoint::<Udp, CheckedServer, NoClient>::new(endpoint_config(config, ())).unwrap();
+        let server_reflow = tokio::task::spawn_local(server_reflow);
+        let socket = bind();
+        let address = socket.local_address();
+        let declarations = BindingDeclarations {
+            fully_deployed_versions: Some(DEPLOYED.to_vec()),
+            ..Default::default()
+        };
+        let (_binding, server_driver) = server.add_accepting_binding(socket, declarations).unwrap();
+        let server_driver = tokio::task::spawn_local(server_driver);
+        let mut incoming = server.incoming();
+
+        let config = ClientConfig::new(
+            ClientStarts::new(&Arc::new(RecordedLabels::default())),
+            ClientCryptoReceiveCapacities {
+                initial: 16 * 1024 + 4,
+                handshake: 64 * 1024 + 4,
+                one_rtt: 16 * 1024 + 4,
+            },
+            thresholds(),
+            list![v1_config_flowing!(ClientChoices, 16 << 20), paths()],
+            ClientTokens::new(),
+            ContinueOnRetry,
+        )
+        .unwrap();
+        let (client, client_reflow) =
+            Endpoint::<Udp, NoServer, CheckedClient>::new(endpoint_config((), config)).unwrap();
+        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let (handle, client_driver) = client
+            .add_connect_only_binding(bind(), BindingDeclarations::default())
+            .unwrap();
+        let client_driver = tokio::task::spawn_local(client_driver);
+
+        let (client_conn, client_task) = connect!(handle, address);
+        let half = next_incoming!(incoming);
+        assert_eq!(half.facts().version, VERSION);
+        assert_eq!(half.fully_deployed_versions(), DEPLOYED);
+        let (server_conn, server_task) = accept!(half);
+        within("both connections complete the handshake", async {
+            client_conn.handshake_completed().await.unwrap();
+            server_conn.handshake_completed().await.unwrap();
+        })
+        .await;
+        client_conn.close(AppClose(7));
+        within("both connections end", async {
+            client_task.await.unwrap();
+            server_task.await.unwrap();
+        })
+        .await;
+        drop(incoming);
+        server.close();
+        client.close();
+        within("both endpoints stop", async {
+            server_reflow.await.unwrap();
+            server_driver.await.unwrap();
+            client_reflow.await.unwrap();
+            client_driver.await.unwrap();
+        })
+        .await;
+    });
+}
+
+#[test]
 fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
     run(async {
         let server_config = ServerConfig::new(

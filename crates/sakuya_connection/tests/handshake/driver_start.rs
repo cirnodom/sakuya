@@ -95,7 +95,10 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
         HandshakeStart::new(server_engine(&clock), limits),
         v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
-        server_capacities(),
+        // Only Initial was in use before acceptance. The host now
+        // allows larger handshake messages, including client certificates.
+        v1::crypto::CryptoReceiveCapacities::server(limits, true, 32 * 1024, 64 * 1024 + 4)
+            .unwrap(),
         FirstFlight::Read(read),
         server_receiver,
         &server_routing,
@@ -131,6 +134,37 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
                 let mut received = Vec::new();
                 assert_eq!(crypto.read_into(&mut received), following.len());
                 assert_eq!(received.as_slice(), &following[..]);
+
+                // Initial keeps its original window at the new read
+                // offset. The Handshake window is the one just supplied.
+                let initial_end = hello_len + following.len() + 16 * 1024 + 4;
+                assert_eq!(
+                    crypto.receive_frame(
+                        CryptoLevel::Initial,
+                        VarInt::try_from(initial_end).unwrap(),
+                        b"x",
+                    ),
+                    Err(v1::crypto::CryptoFrameError::BufferExceeded {
+                        level: CryptoLevel::Initial,
+                    })
+                );
+                crypto
+                    .receive_frame(
+                        CryptoLevel::Handshake,
+                        VarInt::from_u32(64 * 1024 + 3),
+                        b"x",
+                    )
+                    .unwrap();
+                assert_eq!(
+                    crypto.receive_frame(
+                        CryptoLevel::Handshake,
+                        VarInt::from_u32(64 * 1024 + 4),
+                        b"x",
+                    ),
+                    Err(v1::crypto::CryptoFrameError::BufferExceeded {
+                        level: CryptoLevel::Handshake,
+                    })
+                );
 
                 requests.push(NodeRequest::new(
                     KeyAddress::here(),

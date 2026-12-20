@@ -35,7 +35,7 @@ use crate::{
     domain::Domain,
     endpoint::{EndpointClosedError, receive_area_capacity},
     handshake::ClientHandshakeConfig,
-    part::{CoreFacts, EndpointRootConfig},
+    part::{ConnectionFacts, CoreFacts, EndpointRootConfig},
     role::ConnectingClientRole,
     zero_length::{ZeroLengthLocalCidInUseError, ZeroLengthLocals as _},
 };
@@ -212,8 +212,6 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
             side: ClientOnlyStart::new(token, sink, config.retry_policy.clone()),
             client_dcid,
             original_destination_connection_id: None,
-            original_version: None,
-            fully_deployed_versions: None,
             first_link: LinkFacts {
                 validation: AddressValidation::Validated,
             },
@@ -228,7 +226,7 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
         Ok(make_connection::<C::Parts, C::Composition>(
             domain.clock.clone(),
             config.parts,
-            core,
+            ConnectionFacts::outgoing(core),
             link,
         ))
     }

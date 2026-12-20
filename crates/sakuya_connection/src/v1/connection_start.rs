@@ -136,7 +136,7 @@ impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> Connection
             },
             open: OpenStart {
                 local_connection_id_issuer,
-                crypto_receiver: first_flight.take_crypto_receiver(),
+                crypto_receiver: first_flight.take_crypto_receiver(&crypto_receive),
                 handshake,
                 handshake_cancellation: HandshakeCancellationStart::new(),
                 first_client_hello: first_flight.take_first_client_hello(),

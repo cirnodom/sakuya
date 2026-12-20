@@ -78,7 +78,7 @@ use crate::{
     endpoint::EndpointClosedError,
     handshake::ServerHandshakeConfig as _,
     invalid_token::encode_initial_close_for,
-    part::{ConnectionPartsOf, CoreFacts, EndpointRootConfig},
+    part::{ConnectionFacts, ConnectionPartsOf, CoreFacts, EndpointRootConfig},
     passthrough::{PassthroughHandoff, PassthroughReceiver},
     reflow,
     retry::{EncodeStatelessRetryError, encode_stateless_retry_for, generate_stateless_scid},
@@ -449,8 +449,6 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             handshake: HandshakeStart::new(handshake.start(), handshake.limits()),
             client_dcid,
             original_destination_connection_id,
-            original_version: Some(facts.version),
-            fully_deployed_versions: Some(fully_deployed_versions),
             first_link: LinkFacts { validation },
             crypto_receive: config.checked_crypto_receive(),
             loss_thresholds,
@@ -470,7 +468,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         Ok(make_connection::<S::Parts, S::Composition>(
             domain.clock.clone(),
             config.parts,
-            core,
+            ConnectionFacts::incoming(core, facts.version, fully_deployed_versions),
             link,
         ))
     }

@@ -34,7 +34,7 @@ use crate::{
         EndpointConnectionIdIssuer,
         generator::{ConnectionIdSequence, GeneratedConnectionId, IntoConnectionIdSequence},
     },
-    part::{ConnectionFacts, ConnectionPartsOf, CoreFacts, PartConfigs},
+    part::{ConnectionFacts, ConnectionPartsOf, PartConfigs},
     role::EndpointPartList,
     zero_length::ZeroLengthRegistration,
 };
@@ -159,12 +159,12 @@ pub(crate) fn register_first_local<E: EndpointChoices>(
 
 /// The connection of the composition `C` and the list of parts the endpoint's
 /// list of parts `EL` stands for, made from the configurations of its parts
-/// and the facts `core`, with its first link path over `link`: what the
+/// and the connection facts, with its first link path over `link`: what the
 /// host wraps and drives, and takes the application's handles from.
 pub(crate) fn make_connection<EL, C>(
     clock: <C::Choices as ConnectionChoices>::Clock,
     configs: <EL as PartConfigs<C::Choices, C::Protocol>>::Configs,
-    core: CoreFacts<C::Choices, VersionOf<C::Protocol>>,
+    mut facts: ConnectionFacts<C::Choices, VersionOf<C::Protocol>>,
     link: <C::Choices as ConnectionChoices>::Link,
 ) -> ConnectionDriver<C>
 where
@@ -173,7 +173,6 @@ where
     C::Protocol: ProtocolList,
     VersionOf<C::Protocol>: VersionProtection<<C::Choices as StateMakerChoices>::Crypto>,
 {
-    let mut facts = ConnectionFacts::new(core);
     let args = EL::connection_args(configs, &mut facts);
     C::connection(
         clock,
