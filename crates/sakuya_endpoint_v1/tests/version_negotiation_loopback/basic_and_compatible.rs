@@ -456,6 +456,61 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
 
 #[test]
 fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
+    use sakuya_endpoint_v1::part::{
+        ConnectionFacts, EndpointBasePart, EndpointMarker, EndpointPart, PartConnectionArgsOf,
+    };
+    use sakuya_recovery_v1::receive_journals::MaxAckRanges;
+    use smallvec::SmallVec;
+
+    // The real version-negotiating root consumes its start values first.
+    // Keep the original connection composition and inspect what remains.
+    type Root = VersionNegotiationPart<CompatibleV1V2>;
+    type Protocol = List![CompatibleV1V2Part];
+    struct CheckStart;
+
+    impl EndpointMarker for CheckStart {
+        type Connection = CompatibleV1V2Part;
+    }
+
+    impl EndpointPart<ClientChoicesCompat, Protocol> for CheckStart {
+        type Config = <Root as EndpointPart<ClientChoicesCompat, Protocol>>::Config;
+
+        fn connection_args(
+            config: Self::Config,
+            facts: &mut ConnectionFacts<ClientChoicesCompat, V1OrV2>,
+        ) -> PartConnectionArgsOf<Self, ClientChoicesCompat, Protocol> {
+            let args = <Root as EndpointPart<ClientChoicesCompat, Protocol>>::connection_args(
+                config, facts,
+            );
+            assert_eq!(facts.client_initial_version(), V2_VERSION);
+            assert_eq!(facts.original_version(), None);
+            assert_eq!(facts.fully_deployed_versions(), None);
+            args
+        }
+    }
+
+    impl EndpointBasePart<ClientChoicesCompat, Protocol> for CheckStart {
+        fn original_version(config: &Self::Config) -> Version {
+            <Root as EndpointBasePart<ClientChoicesCompat, Protocol>>::original_version(config)
+        }
+
+        fn route_versions(config: &Self::Config) -> SmallVec<[Version; 2]> {
+            <Root as EndpointBasePart<ClientChoicesCompat, Protocol>>::route_versions(config)
+        }
+
+        fn first_flight_limits(config: &Self::Config) -> (MaxAckRanges, usize, usize) {
+            <Root as EndpointBasePart<ClientChoicesCompat, Protocol>>::first_flight_limits(config)
+        }
+    }
+
+    type CheckedClient = ConnectingClient<
+        ClientCompatComp,
+        List![CheckStart],
+        ClientStarts,
+        WatchedAddressTokens,
+        ContinueOnRetry,
+    >;
+
     run(async {
         let c_log = ObservedEventsLog::new_handle();
 
@@ -492,7 +547,7 @@ fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
         )
         .unwrap();
         let (client, client_handle, client_reflow, client_driver) =
-            spawn_client::<UdpV1V2, ClientCompat>(c_cfg);
+            spawn_client::<UdpV1V2, CheckedClient>(c_cfg);
 
         let outgoing = within(
             "connect v2 -> v1",

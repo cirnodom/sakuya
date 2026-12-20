@@ -20,11 +20,14 @@ use core::{fmt, marker::PhantomData};
 use nitori_hetero::list::{At, FullList, List0, NonEmpty, for_list_shapes};
 use nitori_hetero::position::In;
 use sakuya_connection::{
+    clock::LinkIdOf,
     protocol::{ProtocolList, VersionOf},
     start::PartStart,
     v1::{
         self, Side,
         advancing::HandshakeStart,
+        amplification::AddressValidation,
+        common_choices::CommonSide,
         connection_ids::{FirstLocalConnectionId, LocalConnectionIdIssuer},
         crypto::CryptoReceiveCapacities,
         first_flight::FirstFlight,
@@ -35,7 +38,7 @@ use sakuya_connection::{
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_wire::version::Version;
-use sakuya_wire_v1::{connection_id::ConnectionId, header::V1};
+use sakuya_wire_v1::{connection_id::ConnectionId, header::V1, role::Role};
 use smallvec::SmallVec;
 
 /// A part of an endpoint: the part of a connection it stands for
@@ -263,15 +266,21 @@ macro_rules! endpoint_parts {
 for_list_shapes!(endpoint_parts);
 
 /// What the endpoint knows about a connection it makes, for the parts to
-/// make their start values from. Incoming version information remains
-/// available to every part after the root has taken its one-time inputs.
+/// make their start values from. All queries remain available to every
+/// part after the root has taken its one-time inputs.
 pub struct ConnectionFacts<T: v1::Choices, V: VersionProtection<T::Crypto> = V1> {
     pub(crate) core: Option<CoreFacts<T, V>>,
-    incoming: Option<IncomingVersions>,
+    first_link_id: LinkIdOf<T>,
+    client_initial_version: Version,
+    validation: AddressValidation,
+    client_dcid: ConnectionId,
+    first_local_connection_id: ConnectionId,
+    incoming: Option<IncomingStart>,
 }
 
-struct IncomingVersions {
-    original: Version,
+struct IncomingStart {
+    client_scid: ConnectionId,
+    original_destination_connection_id: Option<ConnectionId>,
     fully_deployed: Vec<Version>,
 }
 
@@ -295,29 +304,96 @@ pub(crate) struct CoreFacts<T: v1::Choices, V: VersionProtection<T::Crypto> = V1
 impl<T: v1::Choices, V: VersionProtection<T::Crypto>> ConnectionFacts<T, V> {
     pub(crate) fn incoming(
         core: CoreFacts<T, V>,
+        first_link_id: &LinkIdOf<T>,
+        client_scid: ConnectionId,
         original: Version,
         fully_deployed: Vec<Version>,
     ) -> Self {
+        let incoming = IncomingStart {
+            client_scid,
+            original_destination_connection_id: core.original_destination_connection_id,
+            fully_deployed,
+        };
+        Self::new(core, first_link_id, original, Some(incoming))
+    }
+
+    pub(crate) fn outgoing(
+        core: CoreFacts<T, V>,
+        first_link_id: &LinkIdOf<T>,
+        original: Version,
+    ) -> Self {
+        Self::new(core, first_link_id, original, None)
+    }
+
+    fn new(
+        core: CoreFacts<T, V>,
+        first_link_id: &LinkIdOf<T>,
+        client_initial_version: Version,
+        incoming: Option<IncomingStart>,
+    ) -> Self {
         Self {
+            first_link_id: first_link_id.clone(),
+            client_initial_version,
+            validation: core.first_link.validation,
+            client_dcid: core.client_dcid,
+            first_local_connection_id: core.first_local_connection_id.id(),
             core: Some(core),
-            incoming: Some(IncomingVersions {
-                original,
-                fully_deployed,
-            }),
+            incoming,
         }
     }
 
-    pub(crate) fn outgoing(core: CoreFacts<T, V>) -> Self {
-        Self {
-            core: Some(core),
-            incoming: None,
-        }
+    /// The role of this endpoint in the connection.
+    pub fn role(&self) -> Role {
+        T::Side::ROLE
+    }
+
+    /// The identity and ends of the link the connection starts on.
+    pub fn first_link_id(&self) -> &LinkIdOf<T> {
+        &self.first_link_id
+    }
+
+    /// Address validation on the first link for anti-amplification purposes.
+    /// A client is exempt and starts with [`AddressValidation::Validated`].
+    pub fn address_validation(&self) -> AddressValidation {
+        self.validation
+    }
+
+    /// The Destination Connection ID used for Initial protection at start.
+    /// On a server after Retry this is the Retry's Source Connection ID.
+    pub fn client_dcid(&self) -> &ConnectionId {
+        &self.client_dcid
+    }
+
+    /// The first local connection ID, possibly of zero length.
+    pub fn first_local_connection_id(&self) -> &ConnectionId {
+        &self.first_local_connection_id
+    }
+
+    /// The client's Source Connection ID observed on an incoming attempt.
+    /// For an outgoing connection see [`Self::first_local_connection_id`].
+    pub fn client_scid(&self) -> Option<&ConnectionId> {
+        self.incoming.as_ref().map(|start| &start.client_scid)
+    }
+
+    /// The client's original Destination Connection ID recovered by a server
+    /// after Retry. Otherwise [`Self::client_dcid`] already gives that ID.
+    pub fn original_destination_connection_id(&self) -> Option<&ConnectionId> {
+        self.incoming
+            .as_ref()
+            .and_then(|start| start.original_destination_connection_id.as_ref())
+    }
+
+    /// The wire version the client starts this attempt with, before any
+    /// compatible version change. The client selects it and the server
+    /// observes it on the incoming attempt.
+    pub fn client_initial_version(&self) -> Version {
+        self.client_initial_version
     }
 
     /// The wire version of the client's first Initial packet, for an incoming
     /// server connection.
     pub fn original_version(&self) -> Option<Version> {
-        self.incoming.as_ref().map(|versions| versions.original)
+        self.incoming.as_ref().map(|_| self.client_initial_version)
     }
 
     /// The effective `fully_deployed_versions` of the binding on which an

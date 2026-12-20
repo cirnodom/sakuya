@@ -294,50 +294,89 @@ macro_rules! assert_disclosed_on_path_zero {
 
 #[test]
 fn the_part_after_v1_can_read_the_incoming_versions() {
+    check_start(false);
+}
+
+#[test]
+fn the_part_after_v1_can_distinguish_the_original_dcid_after_retry() {
+    check_start(true);
+}
+
+fn check_start(retry: bool) {
+    use sakuya_connection::{clock::LinkIdOf, v1::amplification::AddressValidation};
+    use sakuya_endpoint_v1::choices::LinkOf;
     use sakuya_endpoint_v1::part::{ConnectionFacts, EndpointMarker, EndpointPart};
     use sakuya_wire::version::Version;
-    use sakuya_wire_v1::header::VERSION;
+    use sakuya_wire_v1::{header::VERSION, role::Role};
     use sakuya_wire_v2::VERSION as V2_VERSION;
+    use std::sync::OnceLock;
 
     const DEPLOYED: &[Version] = &[V2_VERSION, VERSION];
 
-    // Keep both connection compositions. Only this test's endpoint
-    // marker inspects the facts before passing the path settings through.
-    struct CheckVersions;
+    #[derive(Debug)]
+    struct Seen {
+        link: LinkIdOf<ClientChoices>,
+        local_id: ConnectionId,
+        dcid: ConnectionId,
+        scid: Option<ConnectionId>,
+        original: Option<ConnectionId>,
+        validation: AddressValidation,
+    }
 
-    impl EndpointMarker for CheckVersions {
+    impl Seen {
+        fn read<T: v1::Choices<Link = LinkOf<Udp>>>(facts: &ConnectionFacts<T>) -> Self {
+            Self {
+                link: facts.first_link_id().clone(),
+                local_id: *facts.first_local_connection_id(),
+                dcid: *facts.client_dcid(),
+                scid: facts.client_scid().copied(),
+                original: facts.original_destination_connection_id().copied(),
+                validation: facts.address_validation(),
+            }
+        }
+    }
+
+    struct CheckStart;
+
+    impl EndpointMarker for CheckStart {
         type Connection = mp::Part;
     }
 
-    impl EndpointPart<ClientChoices, Parts> for CheckVersions {
-        type Config = MultipathConnectionArgs;
+    impl EndpointPart<ClientChoices, Parts> for CheckStart {
+        type Config = Arc<OnceLock<Seen>>;
 
         fn connection_args(
             config: Self::Config,
             facts: &mut ConnectionFacts<ClientChoices>,
         ) -> MultipathConnectionArgs {
+            assert_eq!(facts.role(), Role::Client);
+            assert_eq!(facts.client_initial_version(), VERSION);
             assert_eq!(facts.original_version(), None);
             assert_eq!(facts.fully_deployed_versions(), None);
-            config
+            assert!(config.set(Seen::read(facts)).is_ok());
+            paths()
         }
     }
 
-    impl EndpointPart<ServerChoices, Parts> for CheckVersions {
-        type Config = MultipathConnectionArgs;
+    impl EndpointPart<ServerChoices, Parts> for CheckStart {
+        type Config = Arc<OnceLock<Seen>>;
 
         fn connection_args(
             config: Self::Config,
             facts: &mut ConnectionFacts<ServerChoices>,
         ) -> MultipathConnectionArgs {
+            assert_eq!(facts.role(), Role::Server);
+            assert_eq!(facts.client_initial_version(), VERSION);
             assert_eq!(
                 (facts.original_version(), facts.fully_deployed_versions()),
                 (Some(VERSION), Some(DEPLOYED))
             );
-            config
+            assert!(config.set(Seen::read(facts)).is_ok());
+            paths()
         }
     }
 
-    type CheckedParts = List![v1::Part, CheckVersions];
+    type CheckedParts = List![v1::Part, CheckStart];
     type CheckedServer = AcceptingServer<
         ServerComposition,
         CheckedParts,
@@ -354,6 +393,8 @@ fn the_part_after_v1_can_read_the_incoming_versions() {
     >;
 
     run(async {
+        let client_seen = Arc::new(OnceLock::<Seen>::new());
+        let server_seen = Arc::new(OnceLock::<Seen>::new());
         let config = ServerConfig::new(
             ServerStarts::new(false),
             ServerCryptoReceiveCapacities {
@@ -361,7 +402,10 @@ fn the_part_after_v1_can_read_the_incoming_versions() {
                 handshake: 4096,
             },
             thresholds(),
-            list![v1_config_flowing!(ServerChoices, 16 << 20), paths()],
+            list![
+                v1_config_flowing!(ServerChoices, 16 << 20),
+                Arc::clone(&server_seen)
+            ],
             aead_tokens(),
             LoadStatelessRetryPolicy::default(),
         )
@@ -387,7 +431,10 @@ fn the_part_after_v1_can_read_the_incoming_versions() {
                 one_rtt: 16 * 1024 + 4,
             },
             thresholds(),
-            list![v1_config_flowing!(ClientChoices, 16 << 20), paths()],
+            list![
+                v1_config_flowing!(ClientChoices, 16 << 20),
+                Arc::clone(&client_seen)
+            ],
             ClientTokens::new(),
             ContinueOnRetry,
         )
@@ -395,16 +442,49 @@ fn the_part_after_v1_can_read_the_incoming_versions() {
         let (client, client_reflow) =
             Endpoint::<Udp, NoServer, CheckedClient>::new(endpoint_config((), config)).unwrap();
         let client_reflow = tokio::task::spawn_local(client_reflow);
+        let socket = bind();
+        let client_address = socket.local_address();
         let (handle, client_driver) = client
-            .add_connect_only_binding(bind(), BindingDeclarations::default())
+            .add_connect_only_binding(socket, BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(client_driver);
 
         let (client_conn, client_task) = connect!(handle, address);
+        let client_facts = client_seen.get().unwrap();
+        assert_eq!(client_facts.link.local, Sum1::V0(client_address));
+        assert_eq!(client_facts.link.peer, Sum1::V0(address));
+        assert!(!client_facts.local_id.is_empty());
+        assert_eq!(client_facts.scid, None);
+        assert_eq!(client_facts.original, None);
+        assert_eq!(client_facts.validation, AddressValidation::Validated);
+
         let half = next_incoming!(incoming);
+        let (half, dcid, validation) = if retry {
+            assert!(within("the Retry is sent", half.retry()).await.is_ok());
+            let next = next_incoming!(incoming);
+            let ReturnedToken::Retry {
+                original_dcid,
+                retry_scid,
+            } = next.facts().token
+            else {
+                panic!("expected a retried Initial");
+            };
+            assert_eq!(original_dcid, client_facts.dcid);
+            (next, retry_scid, AddressValidation::Validated)
+        } else {
+            (half, client_facts.dcid, AddressValidation::NotValidated)
+        };
         assert_eq!(half.facts().version, VERSION);
         assert_eq!(half.fully_deployed_versions(), DEPLOYED);
         let (server_conn, server_task) = accept!(half);
+        let server_facts = server_seen.get().unwrap();
+        assert_eq!(server_facts.link.local, client_facts.link.peer);
+        assert_eq!(server_facts.link.peer, client_facts.link.local);
+        assert!(!server_facts.local_id.is_empty());
+        assert_eq!(server_facts.scid, Some(client_facts.local_id));
+        assert_eq!(server_facts.dcid, dcid);
+        assert_eq!(server_facts.original, retry.then_some(client_facts.dcid));
+        assert_eq!(server_facts.validation, validation);
         within("both connections complete the handshake", async {
             client_conn.handshake_completed().await.unwrap();
             server_conn.handshake_completed().await.unwrap();

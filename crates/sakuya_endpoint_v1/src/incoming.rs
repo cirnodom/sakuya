@@ -419,7 +419,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             link: _,
             facts,
             client_dcid,
-            client_scid: _,
+            client_scid,
             transport_validated,
             zero_length: _,
             flight,
@@ -468,7 +468,13 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         Ok(make_connection::<S::Parts, S::Composition>(
             domain.clock.clone(),
             config.parts,
-            ConnectionFacts::incoming(core, facts.version, fully_deployed_versions),
+            ConnectionFacts::incoming(
+                core,
+                link.id(),
+                client_scid,
+                facts.version,
+                fully_deployed_versions,
+            ),
             link,
         ))
     }

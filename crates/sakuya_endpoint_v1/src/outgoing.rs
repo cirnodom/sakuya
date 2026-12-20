@@ -226,7 +226,7 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
         Ok(make_connection::<C::Parts, C::Composition>(
             domain.clock.clone(),
             config.parts,
-            ConnectionFacts::outgoing(core),
+            ConnectionFacts::outgoing(core, link.id(), original_version),
             link,
         ))
     }
