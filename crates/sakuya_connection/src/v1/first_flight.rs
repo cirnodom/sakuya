@@ -78,7 +78,7 @@ use super::{
     error::{ConnectionError, V1ConnectionErrorOf},
     events::ConnectionEvents,
     input::{HeldInput, LogicalPathDatagramReceiver},
-    keys::{InitialKeys, initial_keys_for},
+    keys::{LevelKeys, initial_level_keys},
     receive::{
         ReceivedPacket, open, owe_ack, packet_number_offset, read_frames, record_received,
         reserved_bits_set, v1_error,
@@ -125,7 +125,7 @@ pub(super) struct FirstFlightInputs<T: Choices, V: VersionProtection<T::Crypto>>
 
 /// What accompanies the path's records when its first flight was read.
 pub(super) struct InitialInput<T: Choices, V: VersionProtection<T::Crypto>> {
-    pub(super) keys: Option<InitialKeys<T::Crypto, V>>,
+    pub(super) keys: Box<LevelKeys<T::Crypto, V>>,
     pub(super) crypto: CryptoReceiver<CryptoReceiveBufferOf<T>>,
     pub(super) first: Option<FirstClientHello>,
 }
@@ -183,7 +183,7 @@ pub struct FirstFlightReadState<T: Choices, V: VersionProtection<T::Crypto> = V1
     // Split between the root, the open node and the initial path before construction.
     crypto: FirstFlightCrypto<CryptoReceiveBufferOf<T>>,
     first: Option<FirstClientHello>,
-    keys: Option<InitialKeys<T::Crypto, V>>,
+    keys: Box<LevelKeys<T::Crypto, V>>,
     start: FirstFlightStart<T, V>,
     max_ack_ranges: MaxAckRanges,
     max_held_inputs: usize,
@@ -250,11 +250,11 @@ where
         max_held_inputs: usize,
         max_held_input_bytes: usize,
     ) -> Self {
-        let keys = initial_keys_for::<T, V>(version, crypto, client_dcid);
+        let keys = initial_level_keys::<T, V>(version, crypto, client_dcid);
         Self {
             crypto: FirstFlightCrypto::new(capacities),
             first: None,
-            keys: Some(keys),
+            keys,
             start: FirstFlightStart {
                 journals: Some(ReceiveJournals::new()),
                 // the Initial space acknowledges at once (RFC 9000 §13.2.1)
@@ -274,11 +274,6 @@ where
     /// which [`layout`](Self::layout) gives.
     pub fn keep_layout(&mut self) {
         self.layout.get_or_insert_with(FirstFlightLayout::default);
-    }
-
-    /// Take the pre-read Initial keys out of this state.
-    pub fn take_initial_keys(&mut self) -> Option<InitialKeys<T::Crypto, V>> {
-        self.keys.take()
     }
 }
 
@@ -682,10 +677,7 @@ where
     V: VersionProtection<T::Crypto>,
     R: VersionRecognizer<Version = V> + Copy,
 {
-    let expected_version = match state.keys.as_ref() {
-        Some(InitialKeys::Live(keys)) => keys.receive.version(),
-        _ => unreachable!("the Initial keys are live until the connection is made"),
-    };
+    let expected_version = state.keys.receive.version();
     if !of_attempt::<T, _>(
         &state.attempt,
         expected_version,
@@ -814,11 +806,8 @@ where
     V: VersionProtection<T::Crypto>,
 {
     let level = EncryptionLevel::Initial;
-    // invariant: the keys and the space's journals and obligation are
-    // taken only when the connection is made from the state
-    let Some(InitialKeys::Live(keys)) = state.keys.as_ref() else {
-        unreachable!("the Initial keys are live until the connection is made")
-    };
+    let keys = &state.keys;
+    // Invariant: the journals stay in this state until the connection takes it.
     let journals = state
         .start
         .journals

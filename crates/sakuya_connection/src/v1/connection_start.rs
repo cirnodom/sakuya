@@ -132,7 +132,7 @@ impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> Connection
                 keys,
                 crypto,
                 first,
-            }) => (keys, Some(crypto), first),
+            }) => (Some(InitialKeys::Live(keys)), Some(crypto), first),
             None => (None, None, None),
         };
         let start = NodeStarts {

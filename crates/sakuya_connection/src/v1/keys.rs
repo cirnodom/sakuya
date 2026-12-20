@@ -64,15 +64,24 @@ pub fn initial_keys_for<T: StateChoices, V: VersionProtection<T::Crypto>>(
     crypto: &T::Crypto,
     dcid: &ConnectionId,
 ) -> InitialKeys<T::Crypto, V> {
+    InitialKeys::Live(initial_level_keys::<T, V>(version, crypto, dcid))
+}
+
+/// A first flight always has both directions until it joins the connection.
+pub(super) fn initial_level_keys<T: StateChoices, V: VersionProtection<T::Crypto>>(
+    version: V,
+    crypto: &T::Crypto,
+    dcid: &ConnectionId,
+) -> Box<LevelKeys<T::Crypto, V>> {
     // invariant: the Initial cipher suite (SHA-256 and AES-128-GCM) is required by QUIC v1.
     let secrets = version
         .initial_secrets(crypto, dcid)
         .expect("QUIC Initial cipher suite is supported by the crypto backend");
     let (send, receive) = T::Side::split_initial_secrets(secrets);
-    InitialKeys::Live(Box::new(LevelKeys {
+    Box::new(LevelKeys {
         send: DirectionKeys::derive_for(version, crypto, INITIAL_AEAD, &send),
         receive: DirectionKeys::derive_for(version, crypto, INITIAL_AEAD, &receive),
-    }))
+    })
 }
 
 /// Derive the keys for the first Initial space of a new connection.

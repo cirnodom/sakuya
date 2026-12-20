@@ -8,9 +8,9 @@ use core::{
 use super::{
     Alternative, Choices, ConnectionErrorOf, ConnectionErrorsOf, CryptoReceiveBufferOf,
     CryptoReceiver, DatagramOf, FirstFlightReadState, FrameFieldsErrors, FrameRun, FrameSet,
-    InitialKeys, LogicalPathDatagramReceiver, PutBackOnDrop, ReadFirstFlightError, Server,
-    StreamResetsOf, TakenDatagramDeliveries, V1ConnectionErrorOf, VersionProtection,
-    VersionRecognizer, of_attempt, receive_datagram,
+    LogicalPathDatagramReceiver, PutBackOnDrop, ReadFirstFlightError, Server, StreamResetsOf,
+    TakenDatagramDeliveries, V1ConnectionErrorOf, VersionProtection, VersionRecognizer, of_attempt,
+    receive_datagram,
 };
 use crate::v1::input::short_dcid_len;
 
@@ -86,10 +86,7 @@ where
             // invariant: the records taken out are not all read, or were
             // just taken out of a ready receive area, which holds one
             let delivery = taken.front().expect("a record taken out is there");
-            let expected_version = match state.keys.as_ref() {
-                Some(InitialKeys::Live(keys)) => keys.receive.version(),
-                _ => unreachable!("the Initial keys are live until the connection is made"),
-            };
+            let expected_version = state.keys.receive.version();
             let ours = of_attempt::<T, _>(
                 &state.attempt,
                 expected_version,
