@@ -453,10 +453,7 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
     /// [`QueueByteCapacityError`] if `byte_capacity` exceeds
     /// [`MAX_QUEUE_BYTE_CAPACITY`].
     pub fn new(byte_capacity: usize) -> Result<Self, QueueByteCapacityError> {
-        ensure!(
-            byte_capacity <= MAX_QUEUE_BYTE_CAPACITY,
-            QueueByteCapacitySnafu { byte_capacity }
-        );
+        check_byte_capacity(byte_capacity)?;
         Ok(Self {
             records: BlockRecordQueue::new(byte_capacity),
             closed: false,
@@ -465,6 +462,30 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
             sponsor: None,
             taken: Arc::default(),
         })
+    }
+
+    /// Raises the receive area's byte limit to at least `byte_capacity`.
+    /// Returns whether the limit increased.
+    ///
+    /// Keeps the same posters, pending receiver, queued and taken records
+    /// and shared byte quota. No block is allocated until a post needs it.
+    /// A lower limit leaves the receive area unchanged.
+    ///
+    /// # Errors
+    ///
+    /// [`QueueByteCapacityError`] if `byte_capacity` exceeds
+    /// [`MAX_QUEUE_BYTE_CAPACITY`]. The receive area is then unchanged.
+    pub fn ensure_byte_capacity(
+        &mut self,
+        byte_capacity: usize,
+    ) -> Result<bool, QueueByteCapacityError> {
+        check_byte_capacity(byte_capacity)?;
+        if self.records.byte_capacity() >= byte_capacity {
+            return Ok(false);
+        }
+        let previous = core::mem::replace(&mut self.records, BlockRecordQueue::new(byte_capacity));
+        self.records.prepend(previous);
+        Ok(true)
     }
 
     /// Charges the memory the receive area holds, its blocks counted in
@@ -863,10 +884,15 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> fmt::Debug
     }
 }
 
+fn check_byte_capacity(byte_capacity: usize) -> Result<(), QueueByteCapacityError> {
+    ensure!(
+        byte_capacity <= MAX_QUEUE_BYTE_CAPACITY,
+        QueueByteCapacitySnafu { byte_capacity }
+    );
+    Ok(())
+}
+
 /// A queue byte capacity exceeds [`MAX_QUEUE_BYTE_CAPACITY`].
-///
-/// Only [`DatagramDeliveryQueueState::new`] constructs it, for a capacity it
-/// refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
 #[snafu(display(
     "queue byte capacity of {byte_capacity} bytes exceeds the maximum of {MAX_QUEUE_BYTE_CAPACITY} bytes"

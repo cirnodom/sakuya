@@ -204,6 +204,8 @@ fn a_posted_record_wakes_the_waiting_receiver() {
     let mut cx = Context::from_waker(&waker);
     let [(mut queue, deliverer), _] = receivers(64 * 1024);
     assert!(queue.lock().poll_ready(&mut cx).is_pending());
+    assert!(queue.lock().ensure_byte_capacity(128 * 1024).unwrap());
+    assert_eq!(count.0.load(Ordering::Relaxed), 0);
     let sink = UnclaimedSink::default();
     route(
         b"wake",
