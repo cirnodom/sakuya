@@ -105,6 +105,18 @@ For a one-off check with Bash 5 or newer, set `CARGO_INCREMENTAL=0`, set `CARGO_
 
 For development against local checkouts of nitori, kasen or SNAFU, an ignored `.cargo/config.toml` may patch their Git sources to local paths under `[patch."https://github.com/opengensokyonet/nitori"]`, `[patch."https://github.com/opengensokyonet/kasen"]` and `[patch."https://github.com/opengensokyonet/snafu"]`. Keep that configuration and the resulting lockfile changes out of commits; the committed lockfile records the public sources.
 
+### Local incremental builds
+
+For repeated edits on x86_64 Linux with glibc, try this command from the repository root with the pinned toolchain on your `PATH`.
+
+```sh
+CARGO_INCREMENTAL=1 scripts/cargo-incremental.sh check -p sakuya_var_int
+```
+
+The Bash script can tune jemalloc and glibc for one Cargo command and its child processes, including build scripts. Use `check`, `clippy` or `build` as the first argument. Results vary by machine and workload. Use plain Cargo again to opt out.
+
+Tuning requires explicit `CARGO_INCREMENTAL=1`. The script uses Python 3 and nightly Cargo to read the merged Cargo configuration. It skips tuning if the environment or Cargo configuration sets `CI`, `MALLOC_CONF`, `GLIBC_TUNABLES` or a custom compiler or wrapper. It also runs Cargo unchanged with `--config` or if the configuration check or any of the `ld.so`, `rustc` and Clippy probes fail.
+
 ### Connection ID and path tests
 
 To check your own destination connection ID strategy, add `sakuya_connection_id_strategy_checks` as a dev-dependency from the same checkout or Git source and revision as `sakuya_connection`. If migrating, remove the `connection_id_strategy_checks` feature from `sakuya_connection` and replace `use sakuya_connection::connection_id::strategy_checks;` with `use sakuya_connection_id_strategy_checks as strategy_checks;`.
