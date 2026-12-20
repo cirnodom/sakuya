@@ -13,8 +13,6 @@
 use core::{
     future::{Future, Pending},
     marker::PhantomData,
-    pin::Pin,
-    task::{Context, Poll, Waker},
     time::Duration,
 };
 use std::{
@@ -76,6 +74,7 @@ struct Wire {
     id: Arc<LinkId<u16, SocketAddr>>,
     state: Mutex<WireState>,
     receivers: Notify,
+    enders: Notify,
     conclusion: AtomicUsize,
 }
 
@@ -83,8 +82,6 @@ struct Wire {
 struct WireState {
     queue: VecDeque<Vec<u8>>,
     ended: Option<LinkEndedError>,
-    /// The futures of [`Link::ended`] that wait.
-    enders: Vec<Waker>,
     /// The binding that gave the link, once one did.
     binding: Option<Arc<BindingCore>>,
     /// If set, hold the next link requested beside this one until signalled.
@@ -100,6 +97,7 @@ impl Wire {
         Arc::new(Self {
             id: Arc::new(id),
             receivers: Notify::new(),
+            enders: Notify::new(),
             state: Mutex::default(),
             conclusion: AtomicUsize::new(MIN_DATAGRAM_SIZE),
         })
@@ -113,10 +111,9 @@ impl Wire {
             return;
         }
         state.ended = Some(reason);
-        let wakers = core::mem::take(&mut state.enders);
         drop(state);
         self.receivers.notify_waiters();
-        wakers.into_iter().for_each(Waker::wake);
+        self.enders.notify_waiters();
     }
 }
 
@@ -124,6 +121,7 @@ impl Wire {
 struct BindingCore {
     id: BindingId,
     state: Mutex<CoreState>,
+    enders: Notify,
 }
 
 #[derive(Default)]
@@ -132,14 +130,13 @@ struct CoreState {
     /// The links given, by their ends, kept weakly: a binding does not keep
     /// a link open.
     links: HashMap<(u16, SocketAddr), Weak<Wire>>,
-    /// The futures of [`LinkBinding::ended`] that wait.
-    enders: Vec<Waker>,
 }
 
 impl BindingCore {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             id: BindingId::new(),
+            enders: Notify::new(),
             state: Mutex::default(),
         })
     }
@@ -193,6 +190,16 @@ impl BindingCore {
         Some(MemoryPeer { wire })
     }
 
+    async fn wait_for_end(self: Arc<Self>) -> BindingEndedError {
+        loop {
+            let ended = self.enders.notified();
+            if let Some(reason) = self.state().end.clone() {
+                return reason;
+            }
+            ended.await;
+        }
+    }
+
     /// Ends the binding and its links with `reason`, unless it has ended.
     fn end(&self, reason: BindingEndedError) {
         let mut state = self.state();
@@ -200,10 +207,9 @@ impl BindingCore {
             return;
         }
         state.end = Some(reason.clone());
-        let enders = core::mem::take(&mut state.enders);
         let wires: Vec<Arc<Wire>> = state.links.values().filter_map(Weak::upgrade).collect();
         drop(state);
-        enders.into_iter().for_each(Waker::wake);
+        self.enders.notify_waiters();
         for wire in wires {
             wire.end(LinkEndedError::BindingEnded {
                 source: reason.clone(),
@@ -287,27 +293,6 @@ impl<T: 'static> MemoryLink<T> {
     }
 }
 
-/// The future of [`MemoryLink::ended`](Link::ended): it holds the link's
-/// shared state, not the link.
-pub(crate) struct LinkEnded(Arc<Wire>);
-
-impl Future for LinkEnded {
-    type Output = LinkEndedError;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<LinkEndedError> {
-        let mut state = self.0.state();
-        match &state.ended {
-            Some(end) => Poll::Ready(end.clone()),
-            None => {
-                if !state.enders.iter().any(|waker| waker.will_wake(cx.waker())) {
-                    state.enders.push(cx.waker().clone());
-                }
-                Poll::Pending
-            }
-        }
-    }
-}
-
 impl<T: 'static> Link for MemoryLink<T> {
     type Local = u16;
     type Peer = SocketAddr;
@@ -318,7 +303,7 @@ impl<T: 'static> Link for MemoryLink<T> {
         = impl Future<Output = Result<ReceivedDatagram<Box<[u8]>, Self>, LinkEndedError>> + 'a
     where
         Self: 'a;
-    type Ended = LinkEnded;
+    type Ended = impl Future<Output = LinkEndedError>;
     type MaxDatagramSizeError = ();
     type SendError = LinkEndedError;
     type Send<'a> = impl Future<Output = Result<SendAcceptance<Duration>, LinkEndedError>>;
@@ -360,8 +345,17 @@ impl<T: 'static> Link for MemoryLink<T> {
         }
     }
 
-    fn ended(&self) -> LinkEnded {
-        LinkEnded(Arc::clone(&self.wire))
+    fn ended(&self) -> Self::Ended {
+        let wire = Arc::clone(&self.wire);
+        async move {
+            loop {
+                let ended = wire.enders.notified();
+                if let Some(reason) = wire.state().ended.clone() {
+                    return reason;
+                }
+                ended.await;
+            }
+        }
     }
 
     fn send<'a>(&self, _batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
@@ -410,26 +404,8 @@ struct Offers {
     accepts: usize,
 }
 
-/// The future of [`MemoryBinding::ended`](LinkBinding::ended): it holds the
-/// binding's shared state, not the binding.
-pub(crate) struct BindingEnded(Arc<BindingCore>);
-
-impl Future for BindingEnded {
-    type Output = BindingEndedError;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<BindingEndedError> {
-        let mut state = self.0.state();
-        match &state.end {
-            Some(end) => Poll::Ready(end.clone()),
-            None => {
-                if !state.enders.iter().any(|waker| waker.will_wake(cx.waker())) {
-                    state.enders.push(cx.waker().clone());
-                }
-                Poll::Pending
-            }
-        }
-    }
-}
+/// The end future also used by bindings that delegate to a dialing binding.
+pub(crate) type BindingEnded = <DialingBinding as LinkBinding>::Ended;
 
 /// A binding that accepts the links it is offered, until it fails or ends;
 /// its clones share it.
@@ -484,14 +460,14 @@ impl MemoryBinding {
 impl LinkBinding for MemoryBinding {
     type Link = MemoryLink;
     type EndReason = BindingEndedError;
-    type Ended = BindingEnded;
+    type Ended = impl Future<Output = BindingEndedError>;
 
     fn id(&self) -> &BindingId {
         &self.core.id
     }
 
-    fn ended(&self) -> BindingEnded {
-        BindingEnded(Arc::clone(&self.core))
+    fn ended(&self) -> Self::Ended {
+        Arc::clone(&self.core).wait_for_end()
     }
 
     /// Ends the binding and every link offered; a pending accept gets the
@@ -557,14 +533,14 @@ impl DialingBinding {
 impl LinkBinding for DialingBinding {
     type Link = MemoryLink;
     type EndReason = BindingEndedError;
-    type Ended = BindingEnded;
+    type Ended = impl Future<Output = BindingEndedError>;
 
     fn id(&self) -> &BindingId {
         &self.core.id
     }
 
-    fn ended(&self) -> BindingEnded {
-        BindingEnded(Arc::clone(&self.core))
+    fn ended(&self) -> Self::Ended {
+        Arc::clone(&self.core).wait_for_end()
     }
 
     fn end(&self) {

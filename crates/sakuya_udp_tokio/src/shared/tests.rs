@@ -198,6 +198,82 @@ fn pending<F: Future>(future: Pin<&mut F>) -> Arc<WakeFlag> {
     flag
 }
 
+/// A woken task may immediately take the locks used to receive or end a
+/// binding. Probe them without blocking the test on a reentrant lock.
+struct CheckReceiveLocks {
+    shared: std::sync::Weak<Shared<TokioClock>>,
+    observed: AtomicBool,
+}
+
+impl Wake for CheckReceiveLocks {
+    fn wake(self: Arc<Self>) {
+        let shared = self.shared.upgrade().unwrap();
+        let available = shared.buffers.try_lock().is_ok()
+            && shared.demux.try_lock().is_ok_and(|demux| {
+                demux
+                    .links
+                    .values()
+                    .all(|entry| entry.queue.try_lock().is_ok() && entry.charge.try_lock().is_ok())
+            });
+        self.observed.store(available, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn receiving_notifies_acceptors_and_receivers_after_releasing_locks() {
+    run(async {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let shared = Arc::new(
+            Shared::new(
+                sys::open(address).unwrap(),
+                UdpBindingConfig::new(address),
+                TokioClock,
+            )
+            .unwrap(),
+        );
+        let check = Arc::new(CheckReceiveLocks {
+            shared: Arc::downgrade(&shared),
+            observed: AtomicBool::new(false),
+        });
+        let waker = Waker::from(Arc::clone(&check));
+        let client = bind();
+        let to_server = client.connect(shared.bound).await.unwrap();
+        let _permit = shared.reader.acquire().await.unwrap();
+        let mut incoming = pin!(shared.new_link.notified());
+        assert!(
+            incoming
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        send(&to_server, b"first").await;
+        within(shared.read(None)).await;
+        assert!(check.observed.swap(false, Ordering::Relaxed));
+
+        let received = shared.take_unaccepted().unwrap();
+        assert_eq!(
+            &within(received.recv()).await.unwrap().payload()[..],
+            b"first"
+        );
+        let known = bind();
+        let link = shared
+            .connect_link(shared.bound.ip(), known.local_address())
+            .unwrap();
+        let from_known = known.connect(shared.bound).await.unwrap();
+        let mut arrived = pin!(link.entry().arrived.notified());
+        assert!(
+            arrived
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        send(&from_known, b"second").await;
+        within(shared.read(Some(link.entry()))).await;
+        assert!(check.observed.load(Ordering::Relaxed));
+        assert_eq!(&within(link.recv()).await.unwrap().payload()[..], b"second");
+    });
+}
+
 #[test]
 fn ending_interrupts_the_readers_backoff_and_wakes_each_wait_queue() {
     run(async {

@@ -615,8 +615,8 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         if self.end.get().is_some() {
             return Ok(());
         }
-        let entry = match demux.live(&key) {
-            Some(entry) => entry,
+        let (entry, new_link) = match demux.live(&key) {
+            Some(entry) => (entry, false),
             // A new link is made only when its first datagram fits the
             // budget and its queue can hold it, so that its first receive
             // delivers it.
@@ -635,17 +635,17 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                 demux
                     .unaccepted
                     .push_back(UdpLink::from_entry(Arc::clone(&entry), self));
-                self.new_link.notify_one();
-                entry
+                (entry, true)
             }
             None => return Ok(()),
         };
         let mut queue = lock(&entry.queue);
+        let previous_len = queue.len();
         let mut charge = lock(&entry.charge);
         let mut offset = 0;
         loop {
             if queue.len() >= config.max_queued_datagrams {
-                return Ok(());
+                break;
             }
             let seg_len = received.stride.min(received.len - offset);
             let payload = match &mut *charge {
@@ -678,12 +678,24 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                     at,
                     ecn: received.ecn,
                 });
-                entry.arrived.notify_one();
             }
             if offset >= received.len {
-                return Ok(());
+                break;
             }
         }
+        let arrivals = queue.len() - previous_len;
+        drop(charge);
+        drop(queue);
+        drop(demux);
+        drop(buffers);
+        // A waker can immediately receive from the link or end the binding.
+        if new_link {
+            self.new_link.notify_one();
+        }
+        for _ in 0..arrivals {
+            entry.arrived.notify_one();
+        }
+        Ok(())
     }
 }
 

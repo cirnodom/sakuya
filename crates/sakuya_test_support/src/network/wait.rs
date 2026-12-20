@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use nitori_clock::MonotonicClock;
 
-use super::{LinkShared, lock};
+use super::{Observations, lock};
 
 /// The identity travels with its future even if the future moves or the
 /// executor changes its waker. Allocate only on the first pending poll.
@@ -52,7 +52,7 @@ impl Waiters {
 /// The future of [`max_datagram_size_changed`](sakuya_link::Link::max_datagram_size_changed)
 /// on a [`MemoryLink`](super::MemoryLink).
 pub struct MemoryLimitChanged<C: MonotonicClock + 'static> {
-    pub(super) link: Arc<LinkShared<C>>,
+    pub(super) observations: Arc<Observations<C>>,
     pub(super) generation: u64,
     pub(super) waiter: Waiter,
 }
@@ -63,9 +63,14 @@ impl<C: MonotonicClock + 'static> Future for MemoryLimitChanged<C> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let this = self.get_mut();
         let waker = cx.waker().clone();
-        let mut state = lock(&this.link.state);
+        let mut state = lock(&this.observations.state);
         if state.generation != this.generation {
             return Poll::Ready(());
+        }
+        // The end was already visible at construction. The limit cannot
+        // change again, so there is no need to retain a waker.
+        if this.observations.end.get().is_some() {
+            return Poll::Pending;
         }
         let old = state.limit_wakers.register(&mut this.waiter, waker);
         drop(state);
@@ -77,7 +82,9 @@ impl<C: MonotonicClock + 'static> Future for MemoryLimitChanged<C> {
 impl<C: MonotonicClock + 'static> Drop for MemoryLimitChanged<C> {
     fn drop(&mut self) {
         if self.waiter.registered() {
-            let old = lock(&self.link.state).limit_wakers.remove(&mut self.waiter);
+            let old = lock(&self.observations.state)
+                .limit_wakers
+                .remove(&mut self.waiter);
             drop(old);
         }
     }

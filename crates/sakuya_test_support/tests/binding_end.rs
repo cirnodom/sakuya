@@ -433,3 +433,44 @@ fn connecting_takes_the_queued_link_and_leaves_no_clone_for_accept() {
         }
     });
 }
+
+#[test]
+fn observing_the_old_link_does_not_keep_it_open_for_the_next_datagram() {
+    run(async {
+        let network = network();
+        let server = network.bind(address(443));
+        let peer = client_address();
+        network.inject(peer, server.local_address(), b"first");
+        let old = ready(server.accept()).unwrap();
+        let id = old.id().clone();
+        let ended = pending(old.ended());
+        let unpolled_end = old.ended();
+        let changed = pending(old.max_datagram_size_changed());
+        let unpolled_change = old.max_datagram_size_changed();
+        drop(old);
+
+        let accept = pending(server.accept());
+        network.inject(peer, server.local_address(), b"next");
+        let fresh = accept().unwrap();
+        assert_ne!(fresh.id(), &id);
+        assert_eq!(fresh.id().peer, peer);
+        assert_eq!(&ready(fresh.recv()).unwrap().payload()[..], b"next");
+
+        server.end();
+        let mut after = pin!(fresh.max_datagram_size_changed());
+        let waker = Waker::from(Arc::new(Probe));
+        let mut cx = Context::from_waker(&waker);
+        assert!(after.as_mut().poll(&mut cx).is_pending());
+        network.set_max_datagram_size(server.local_address(), 1280);
+        assert!(poll_once(after).is_pending());
+        assert_eq!(fresh.max_datagram_size(), Err(BindingEndedError::Requested));
+        drop(fresh);
+        drop(server);
+        drop(network);
+
+        assert_eq!(ended(), BindingEndedError::Requested);
+        assert_eq!(ready(unpolled_end), BindingEndedError::Requested);
+        changed();
+        ready(unpolled_change);
+    });
+}

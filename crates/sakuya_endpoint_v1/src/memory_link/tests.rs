@@ -80,6 +80,7 @@ fn binding_ended() -> LinkEndedError {
 fn a_binding_that_is_ended_is_ready_with_the_same_reason_every_time() {
     let binding = MemoryBinding::new();
     let finish_ended = pending(binding.ended());
+    check_cancellation(binding.ended());
 
     binding.end();
     assert_eq!(finish_ended(), BindingEndedError::Requested);
@@ -100,6 +101,8 @@ fn the_links_a_memory_binding_gave_end_with_it_and_say_the_binding_ended() {
         ecn: EcnMarking::NotEct,
     }];
     let finish_send = pending(link.send(&batch));
+    check_cancellation(link.ended());
+    check_cancellation(link.send(&batch));
 
     binding.end();
 
@@ -239,6 +242,7 @@ fn a_dialing_binding_ends_the_links_admitted_and_gets_links_beside_them() {
     far.send(b"over");
     assert!(ready(beside.recv()).is_ok());
     let finish_ended = pending(binding.ended());
+    check_cancellation(binding.ended());
     let finish_recv = pending(beside.recv());
     let finish_link = pending(beside.ended());
 

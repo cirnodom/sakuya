@@ -44,6 +44,7 @@ mod wait;
 
 use core::{
     future::{Future, Ready},
+    marker::PhantomData,
     net::SocketAddr,
     num::NonZeroUsize,
     pin::Pin,
@@ -163,13 +164,20 @@ impl<C: MonotonicClock + 'static> MemoryNetwork<C> {
         let shared = Arc::new(BindingShared {
             id: BindingId::new(),
             local,
-            end: Arc::default(),
+            observations: Arc::new(Observations {
+                end: OnceLock::new(),
+                state: Mutex::new(ObservationState {
+                    enders: Waiters::default(),
+                    max_datagram_size: DEFAULT_MAX_DATAGRAM_SIZE,
+                    generation: 0,
+                    limit_wakers: Waiters::default(),
+                }),
+                clock: PhantomData,
+            }),
             state: Mutex::new(BindingState {
                 links: HashMap::new(),
                 unaccepted: VecDeque::new(),
                 acceptors: Waiters::default(),
-                enders: Waiters::default(),
-                max_datagram_size: DEFAULT_MAX_DATAGRAM_SIZE,
             }),
         });
         let previous = lock(&self.shared.state)
@@ -182,27 +190,23 @@ impl<C: MonotonicClock + 'static> MemoryNetwork<C> {
         }
     }
 
-    /// The links of the binding at `local` report `size` as their limit
-    /// from now on, and each of their
+    /// Unless the binding at `local` has ended, its links report `size`
+    /// as their limit from now on, and each of their
     /// [`max_datagram_size_changed`](Link::max_datagram_size_changed) is
     /// ready.
     pub fn set_max_datagram_size(&self, local: SocketAddr, size: usize) {
         let binding = lock(&self.shared.state).bindings.get(&local).cloned();
         let Some(binding) = binding else { return };
-        let links: Vec<_> = {
-            let mut state = lock(&binding.state);
+        let wakers = {
+            let mut state = lock(&binding.observations.state);
+            if binding.observations.end.get().is_some() {
+                return;
+            }
             state.max_datagram_size = size;
-            state.links.values().filter_map(Weak::upgrade).collect()
+            state.generation += 1;
+            core::mem::take(&mut state.limit_wakers)
         };
-        for link in links {
-            let wakers = {
-                let mut state = lock(&link.state);
-                state.max_datagram_size = size;
-                state.generation += 1;
-                core::mem::take(&mut state.limit_wakers)
-            };
-            wakers.wake_all();
-        }
+        wakers.wake_all();
     }
 
     /// The path of `direction` carries datagrams up to `mtu` bytes from now
@@ -317,7 +321,7 @@ impl<C: MonotonicClock + 'static> NetworkShared<C> {
         };
         let binding = destination
             .and_then(|at| state.bindings.get(&at).cloned())
-            .filter(|binding| binding.end.get().is_none());
+            .filter(|binding| binding.observations.end.get().is_none());
         let delivery = match (verdict, binding) {
             (Verdict::Drop, _) => None,
             (Verdict::Deliver { .. }, None) => {
@@ -381,9 +385,7 @@ impl<C: MonotonicClock + 'static> MemoryBinding<C> {
 struct BindingShared<C: MonotonicClock + 'static> {
     id: BindingId,
     local: SocketAddr,
-    /// Why the binding ended, once it has. Its links read it under their own
-    /// state's lock, which is how they miss no wake of the end.
-    end: Arc<OnceLock<BindingEndedError>>,
+    observations: Arc<Observations<C>>,
     state: Mutex<BindingState<C>>,
 }
 
@@ -393,45 +395,56 @@ struct BindingState<C: MonotonicClock + 'static> {
     // Holding a MemoryLink here would keep the network that owns us alive.
     unaccepted: VecDeque<Arc<LinkShared<C>>>,
     acceptors: Waiters,
-    /// The futures of [`LinkBinding::ended`] that wait.
+}
+
+/// The binding and all its links have the same end and size limit. A
+/// future observing either can outlive every link without owning a queue
+/// or keeping a routing entry alive.
+struct Observations<C: MonotonicClock + 'static> {
+    end: OnceLock<BindingEndedError>,
+    state: Mutex<ObservationState>,
+    clock: PhantomData<fn() -> C>,
+}
+
+struct ObservationState {
     enders: Waiters,
     max_datagram_size: usize,
+    /// How many times the limit was set, including when it became an error.
+    generation: u64,
+    limit_wakers: Waiters,
 }
 
 impl<C: MonotonicClock + 'static> BindingShared<C> {
     /// Ends the binding and every link of it with `reason`, unless it has
     /// ended: the first reason is kept.
     fn end(&self, reason: BindingEndedError) {
-        let (acceptors, enders, links, unaccepted) = {
+        let (acceptors, links, unaccepted, enders, limits) = {
             let mut state = lock(&self.state);
-            if self.end.set(reason).is_err() {
+            let mut observed = lock(&self.observations.state);
+            if self.observations.end.set(reason).is_err() {
                 return;
             }
+            // Publish the final limit change before waking any observer.
+            observed.generation += 1;
             (
                 core::mem::take(&mut state.acceptors),
-                core::mem::take(&mut state.enders),
                 core::mem::take(&mut state.links),
                 core::mem::take(&mut state.unaccepted),
+                core::mem::take(&mut observed.enders),
+                core::mem::take(&mut observed.limit_wakers),
             )
         };
         drop(unaccepted);
         acceptors.wake_all();
         enders.wake_all();
+        limits.wake_all();
         for link in links.into_values().filter_map(|link| link.upgrade()) {
-            let (receivers, enders, limits) = {
+            let receivers = {
                 let mut state = lock(&link.state);
                 state.queue.clear();
-                // The limit has changed from a size to an error.
-                state.generation += 1;
-                (
-                    core::mem::take(&mut state.receivers),
-                    core::mem::take(&mut state.enders),
-                    core::mem::take(&mut state.limit_wakers),
-                )
+                core::mem::take(&mut state.receivers)
             };
             receivers.wake_all();
-            enders.wake_all();
-            limits.wake_all();
         }
     }
 
@@ -466,15 +479,11 @@ impl<C: MonotonicClock + 'static> BindingShared<C> {
             id: LinkId::new::<MemoryLink<C>>(self.local, peer, &self.id),
             local: self.local,
             binding: Arc::downgrade(self),
-            end: Arc::clone(&self.end),
+            observations: Arc::clone(&self.observations),
             conclusion: AtomicUsize::new(MIN_DATAGRAM_SIZE),
             state: Mutex::new(LinkState {
                 queue: VecDeque::new(),
                 receivers: Waiters::default(),
-                enders: Waiters::default(),
-                max_datagram_size: state.max_datagram_size,
-                generation: 0,
-                limit_wakers: Waiters::default(),
             }),
         });
         state.links.insert(peer, Arc::downgrade(&shared));
@@ -492,7 +501,7 @@ impl<C: MonotonicClock + 'static> BindingShared<C> {
         copies: usize,
     ) -> bool {
         let mut state = lock(&self.state);
-        if self.end.get().is_some() {
+        if self.observations.end.get().is_some() {
             // an ended binding takes nothing, and not for want of room
             return true;
         }
@@ -537,10 +546,7 @@ impl<C: MonotonicClock + 'static> LinkBinding for MemoryBinding<C> {
     }
 
     fn ended(&self) -> BindingEnded<C> {
-        BindingEnded {
-            waiter: Waiter::default(),
-            binding: Arc::clone(&self.shared),
-        }
+        BindingEnded::new(&self.shared.observations)
     }
 
     /// Ends the binding and all its links, the ones not yet accepted
@@ -579,7 +585,7 @@ impl<C: MonotonicClock + 'static> Future for MemoryAccept<'_, C> {
         let this = self.get_mut();
         let waker = cx.waker().clone();
         let mut state = lock(&this.binding.shared.state);
-        if let Some(end) = this.binding.shared.end.get() {
+        if let Some(end) = this.binding.shared.observations.end.get() {
             return Poll::Ready(Err(end.clone()));
         }
         match state.unaccepted.pop_front() {
@@ -621,7 +627,7 @@ impl<C: MonotonicClock + 'static> ConnectingLinkBinding for MemoryBinding<C> {
     /// none once the binding has ended.
     fn connect(&self, remote: SocketAddr) -> Self::Connect<'_> {
         let mut state = lock(&self.shared.state);
-        if let Some(end) = self.shared.end.get() {
+        if let Some(end) = self.shared.observations.end.get() {
             return core::future::ready(Err(ConnectError::Ended {
                 source: end.clone(),
             }));
@@ -663,19 +669,16 @@ struct LinkShared<C: MonotonicClock + 'static> {
     /// The binding that gave the link. The network keeps every binding, so
     /// it is there as long as the link can be used.
     binding: Weak<BindingShared<C>>,
-    /// A future waiting for the link's end can outlive both the network
-    /// and the binding. Keep just the reason available then.
-    end: Arc<OnceLock<BindingEndedError>>,
+    observations: Arc<Observations<C>>,
     conclusion: AtomicUsize,
     state: Mutex<LinkState<C>>,
 }
 
 impl<C: MonotonicClock + 'static> LinkShared<C> {
-    /// Why the link has ended, if it has: its binding ended. Called with
-    /// the link's state locked, so that registering a waker after a `None`
-    /// misses no end.
+    /// Receives read the reason under the queue lock so that an end
+    /// published after this check finds the receiver registered there.
     fn end(&self) -> Option<BindingEndedError> {
-        self.end.get().cloned()
+        self.observations.end.get().cloned()
     }
 }
 
@@ -684,12 +687,6 @@ struct LinkState<C: MonotonicClock + 'static> {
     /// due, in that order.
     queue: VecDeque<(C::Instant, BytesMut)>,
     receivers: Waiters,
-    /// The futures of [`Link::ended`] that wait.
-    enders: Waiters,
-    max_datagram_size: usize,
-    /// How many times the limit was set, including when it became an error.
-    generation: u64,
-    limit_wakers: Waiters,
 }
 
 impl<C: MonotonicClock + 'static> Link for MemoryLink<C> {
@@ -724,7 +721,7 @@ impl<C: MonotonicClock + 'static> Link for MemoryLink<C> {
     }
 
     fn max_datagram_size(&self) -> Result<usize, BindingEndedError> {
-        let state = lock(&self.shared.state);
+        let state = lock(&self.shared.observations.state);
         match self.shared.end() {
             Some(end) => Err(end),
             None => Ok(state.max_datagram_size),
@@ -741,19 +738,15 @@ impl<C: MonotonicClock + 'static> Link for MemoryLink<C> {
 
     fn ended(&self) -> Self::Ended {
         MemoryLinkEnded {
-            waiter: Waiter::default(),
-            link: Arc::clone(&self.shared),
+            ended: BindingEnded::new(&self.shared.observations),
         }
     }
 
     fn send<'a>(&self, batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
         let peer = self.shared.id.peer;
-        let limit = {
-            let state = lock(&self.shared.state);
-            if let Some(source) = self.shared.end() {
-                return core::future::ready(Err(SendDatagramError::Ended { source }));
-            }
-            state.max_datagram_size
+        let limit = match self.max_datagram_size() {
+            Ok(limit) => limit,
+            Err(source) => return core::future::ready(Err(SendDatagramError::Ended { source })),
         };
         let accepted = batch.iter().take_while(|d| d.payload.len() <= limit);
         let mut count = 0;
@@ -774,8 +767,8 @@ impl<C: MonotonicClock + 'static> Link for MemoryLink<C> {
     fn max_datagram_size_changed(&self) -> MemoryLimitChanged<C> {
         MemoryLimitChanged {
             waiter: Waiter::default(),
-            generation: lock(&self.shared.state).generation,
-            link: Arc::clone(&self.shared),
+            generation: lock(&self.shared.observations.state).generation,
+            observations: Arc::clone(&self.shared.observations),
         }
     }
 
@@ -790,7 +783,8 @@ impl<C: MonotonicClock + 'static> Link for MemoryLink<C> {
     fn connect_beside(&self, peer: SocketAddr) -> Option<Self::ConnectBeside> {
         let binding = self.shared.binding.upgrade()?;
         let mut state = lock(&binding.state);
-        if binding.end.get().is_some() || peer.is_ipv4() != self.shared.local.is_ipv4() {
+        if binding.observations.end.get().is_some() || peer.is_ipv4() != self.shared.local.is_ipv4()
+        {
             return None;
         }
         let link = binding.link_to(&self.network, &mut state, peer);
