@@ -142,6 +142,89 @@ where
 }
 
 #[test]
+fn cancelling_one_wait_leaves_the_handshake_and_the_other_waits_running() {
+    with_native_drivers(
+        ServerFirstFlight::Datagrams,
+        1,
+        |client, client_outer, client_routing, client_link, server, routing, link, outer| {
+            let shared = Shared::new(server);
+            let first = ConnectionHandle::new(shared.clone());
+            let other = ConnectionHandle::new(shared.clone());
+            let mut first_result = pin!(first.handshake_completed());
+            let mut other_result = pin!(other.handshake_completed());
+            let first_waiter = Outer::new();
+            let other_waiter = Outer::new();
+            assert!(first_waiter.poll(&mut first_result).is_pending());
+            assert!(other_waiter.poll(&mut other_result).is_pending());
+            {
+                // The same task may be waiting twice. It can cancel one
+                // wait without losing the wake for the one it keeps.
+                let mut cancelled = pin!(first.handshake_completed());
+                assert!(first_waiter.poll(&mut cancelled).is_pending());
+            }
+            let before = first_waiter.wakes();
+            let other_before = other_waiter.wakes();
+            shared.with(|driver| {
+                run_native_handshake(
+                    client,
+                    client_outer,
+                    client_routing,
+                    client_link,
+                    driver,
+                    routing,
+                    link,
+                    outer,
+                );
+            });
+            assert!(first_waiter.wakes() > before);
+            assert!(other_waiter.wakes() > other_before);
+            let Poll::Ready(Ok(facts)) = first_waiter.poll(&mut first_result) else {
+                panic!("the first observer can read the completed handshake")
+            };
+            let Poll::Ready(Ok(also)) = other_waiter.poll(&mut other_result) else {
+                panic!("the other observer can read the same result")
+            };
+            assert!(!facts.resumed);
+            assert_eq!(facts.resumed, also.resumed);
+            assert_eq!(
+                facts.selected.application_protocol,
+                also.selected.application_protocol
+            );
+            assert!(matches!(
+                poll_now(first.handshake_completed()),
+                Poll::Ready(Ok(_))
+            ));
+            assert!(poll_now(other.closed()).is_pending());
+        },
+    );
+}
+
+#[test]
+fn dropping_the_driver_before_handshake_completion_resolves_each_wait_with_the_cause() {
+    with_native_drivers(ServerFirstFlight::Read, 1, |_, _, _, _, server, _, _, _| {
+        let shared = Shared::new(server);
+        let handle = ConnectionHandle::new(shared.clone());
+        let mut completed = pin!(handle.handshake_completed());
+        let mut exporter = pin!(handle.exporter());
+        let observer = Outer::new();
+        let consumer = Outer::new();
+        assert!(observer.poll(&mut completed).is_pending());
+        assert!(consumer.poll(&mut exporter).is_pending());
+        drop(SharedConnectionDriver::new(shared.clone()));
+        assert!(observer.wakes() > 0);
+        assert!(consumer.wakes() > 0);
+        assert!(matches!(
+            observer.poll(&mut completed),
+            Poll::Ready(Err(error)) if is_aborted(error.reason(), AbortCause::DriverDropped)
+        ));
+        assert!(matches!(
+            consumer.poll(&mut exporter),
+            Poll::Ready(Err(error)) if is_aborted(error.reason(), AbortCause::DriverDropped)
+        ));
+    });
+}
+
+#[test]
 fn the_handles_read_the_handshake_and_the_layer_through_the_driver() {
     with_native_handshake(|server, _, _, _| {
         let shared = Shared::new(server);
