@@ -20,7 +20,7 @@ use super::{
     common_args::CommonConnectionArgs,
     connection_ids::LocalConnectionIdIssuer,
     crypto::CryptoReceiver,
-    first_flight::FirstFlightStart,
+    first_flight::{FirstFlightInputs, FirstFlightStart, InitialInput},
     input::InitialPathReceiver,
     keys::InitialKeys,
     link::FirstLinkStart,
@@ -104,7 +104,7 @@ impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> Connection
             state,
             handshake,
             side,
-            mut first_flight,
+            first_flight,
             initial_receiver,
             max_datagrams_per_poll,
             max_held_inputs,
@@ -125,23 +125,29 @@ impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> Connection
             local_connection_id_issuer,
         } = state;
         let dcid_len = common.client_dcid.length();
-        let mut path = first_flight.take_start(dcid_len);
+        let FirstFlightInputs { mut path, read } =
+            first_flight.into_inputs(dcid_len, &mut crypto_receive);
+        let (initial_keys, crypto_receiver, first_client_hello) = match read {
+            Some(InitialInput {
+                keys,
+                crypto,
+                first,
+            }) => (keys, Some(crypto), first),
+            None => (None, None, None),
+        };
         let start = NodeStarts {
             initial_send_side: path.take_handshake_connection_id(),
             initial_link: FirstLinkStart::from_first_flight(
                 common.first_link,
                 path.take_received_bytes(),
             ),
-            root: RootStart {
-                initial_keys: first_flight.take_initial_keys(),
-                side,
-            },
+            root: RootStart { initial_keys, side },
             open: OpenStart {
                 local_connection_id_issuer,
-                crypto_receiver: first_flight.take_crypto_receiver(&mut crypto_receive),
+                crypto_receiver,
                 handshake,
                 handshake_cancellation: HandshakeCancellationStart::new(),
-                first_client_hello: first_flight.take_first_client_hello(),
+                first_client_hello,
             },
             initial_path: InitialPathStart {
                 first_flight: path,

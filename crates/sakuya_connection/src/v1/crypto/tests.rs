@@ -31,6 +31,35 @@ fn read_all(receiver: &mut CryptoReceiver<FragmentedCryptoReceiveBuffer>) -> Vec
 }
 
 #[test]
+fn preread_consumes_only_the_ordered_bytes_requested_each_time() {
+    use core::task::{Context, Poll, Waker};
+
+    let capacities =
+        CryptoReceiveCapacities::server(MessageLimits::default(), false, 20_000, 4096).unwrap();
+    let mut first = super::FirstFlightCrypto::<FragmentedCryptoReceiveBuffer>::new(&capacities);
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut bytes = [0; 7];
+    first.receive_frame(v(5), b"fg").unwrap();
+    first.receive_frame(v(0), b"abc").unwrap();
+    let mut read = |first: &mut super::FirstFlightCrypto<FragmentedCryptoReceiveBuffer>,
+                    mut into: &mut [u8]| {
+        let result = first.with_reader(|input| input.poll_read(&mut cx, &mut into));
+        assert!(first.0.reader.is_none());
+        result
+    };
+    assert_eq!(read(&mut first, &mut bytes[..1]), Poll::Ready(1));
+    first.receive_frame(v(0), b"abc").unwrap();
+    assert_eq!(read(&mut first, &mut bytes[1..]), Poll::Ready(2));
+    assert_eq!(read(&mut first, &mut bytes[3..]), Poll::Pending);
+    first.receive_frame(v(3), b"de").unwrap();
+    assert_eq!(read(&mut first, &mut bytes[3..6]), Poll::Ready(3));
+    assert_eq!(read(&mut first, &mut bytes[6..]), Poll::Ready(1));
+    assert_eq!(&bytes, b"abcdefg");
+    first.receive_frame(v(0), b"abcdefg").unwrap();
+    assert_eq!(read(&mut first, &mut bytes), Poll::Pending);
+}
+
+#[test]
 fn first_flight_grows_initial_in_place_and_opens_handshake_at_acceptance() {
     use core::task::{Context, Poll, Waker};
 

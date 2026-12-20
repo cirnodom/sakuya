@@ -35,16 +35,14 @@
 //! what it takes to build them again, not the datagrams as they arrived.
 
 pub(in crate::v1) mod driver;
+mod receiving;
 
 use crate::protocol::StreamResetsOf;
 use bytes::Bytes;
 use core::{
-    fmt,
-    future::poll_fn,
-    mem,
+    fmt, mem,
     ops::Range,
     pin::{Pin, pin},
-    task::Poll,
 };
 use kasen_handshake::{
     engine::HandshakeError,
@@ -71,7 +69,7 @@ use sakuya_wire_v1::{
     packet_number::{PacketNumber, PacketNumberLength},
     protected_packet::{IntoPacketsError, Packet, PacketCursor, ProtectedPacket},
 };
-use snafu::Snafu;
+use snafu::{ResultExt, Snafu};
 
 use super::{
     Choices, EventsOf, Server, Side,
@@ -79,7 +77,7 @@ use super::{
     dispatch::immediate_close,
     error::{ConnectionError, V1ConnectionErrorOf},
     events::ConnectionEvents,
-    input::{HeldInput, LogicalPathDatagramReceiver, short_dcid_len},
+    input::{HeldInput, LogicalPathDatagramReceiver},
     keys::{InitialKeys, initial_keys_for},
     receive::{
         ReceivedPacket, open, owe_ack, packet_number_offset, read_frames, record_received,
@@ -118,57 +116,44 @@ pub enum FirstFlight<T: Choices, V: VersionProtection<T::Crypto> = V1> {
     Read(FirstFlightReadState<T, V>),
 }
 
+/// The initial path gets its records whether or not the host preread
+/// the flight. Only a preread flight has a running CRYPTO input.
+pub(super) struct FirstFlightInputs<T: Choices, V: VersionProtection<T::Crypto>> {
+    pub(super) path: FirstFlightStart<T, V>,
+    pub(super) read: Option<InitialInput<T, V>>,
+}
+
+/// What accompanies the path's records when its first flight was read.
+pub(super) struct InitialInput<T: Choices, V: VersionProtection<T::Crypto>> {
+    pub(super) keys: Option<InitialKeys<T::Crypto, V>>,
+    pub(super) crypto: CryptoReceiver<CryptoReceiveBufferOf<T>>,
+    pub(super) first: Option<FirstClientHello>,
+}
+
 impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlight<T, V> {
-    /// Keep the Initial input, increasing its window if requested, and
-    /// open later levels with the connection's settings. Returns `None`
-    /// after the first take and when the first flight was not read.
-    pub(super) fn take_crypto_receiver(
-        &mut self,
+    /// Consume the flight once, keeping its receive progress together until
+    /// the path, the connection root and the open node take their inputs.
+    pub(super) fn into_inputs(
+        self,
+        dcid_len: ConnectionIdLength,
         capacities: &mut CryptoReceiveCapacities,
-    ) -> Option<CryptoReceiver<CryptoReceiveBufferOf<T>>> {
+    ) -> FirstFlightInputs<T, V> {
         match self {
-            Self::Datagrams(_) => None,
-            Self::Read(state) => state
-                .crypto
-                .take()
-                .map(|crypto| crypto.into_receiver(capacities)),
-        }
-    }
-
-    /// The Initial keys the first flight was read with, the first time they
-    /// are asked for; `None` afterwards, and when it was not read.
-    pub(super) fn take_initial_keys(&mut self) -> Option<InitialKeys<T::Crypto, V>> {
-        match self {
-            Self::Datagrams(_) => None,
-            Self::Read(state) => state.keys.take(),
-        }
-    }
-
-    /// What is left for the first logical path and the first entry, the
-    /// first time it is asked for; nothing afterwards. The datagrams not
-    /// read yet are cut with `dcid_len` as the length of a short header's
-    /// Destination Connection ID. The first ClientHello stays, for the
-    /// advancing call.
-    pub(super) fn take_start(&mut self, dcid_len: ConnectionIdLength) -> FirstFlightStart<T, V> {
-        match self {
-            Self::Datagrams(datagrams) => FirstFlightStart {
-                datagrams: mem::take(datagrams),
-                ..FirstFlightStart::empty(dcid_len)
+            Self::Datagrams(datagrams) => FirstFlightInputs {
+                path: FirstFlightStart {
+                    datagrams,
+                    ..FirstFlightStart::empty(dcid_len)
+                },
+                read: None,
             },
-            Self::Read(state) => {
-                let mut start = mem::replace(&mut state.start, FirstFlightStart::empty(dcid_len));
-                state.start.first = start.first.take();
-                start
-            }
-        }
-    }
-
-    /// The first ClientHello read with the first flight, the first time it
-    /// is asked for; `None` afterwards, and when it was not read.
-    pub(super) fn take_first_client_hello(&mut self) -> Option<FirstClientHello> {
-        match self {
-            Self::Datagrams(_) => None,
-            Self::Read(state) => state.start.first.take(),
+            Self::Read(state) => FirstFlightInputs {
+                path: state.start,
+                read: Some(InitialInput {
+                    keys: state.keys,
+                    crypto: state.crypto.into_receiver(capacities),
+                    first: state.first,
+                }),
+            },
         }
     }
 }
@@ -196,7 +181,8 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> fmt::Debug for FirstFlight<T, 
 /// read.
 pub struct FirstFlightReadState<T: Choices, V: VersionProtection<T::Crypto> = V1> {
     // Split between the root, the open node and the initial path before construction.
-    crypto: Option<FirstFlightCrypto<CryptoReceiveBufferOf<T>>>,
+    crypto: FirstFlightCrypto<CryptoReceiveBufferOf<T>>,
+    first: Option<FirstClientHello>,
     keys: Option<InitialKeys<T::Crypto, V>>,
     start: FirstFlightStart<T, V>,
     max_ack_ranges: MaxAckRanges,
@@ -266,7 +252,8 @@ where
     ) -> Self {
         let keys = initial_keys_for::<T, V>(version, crypto, client_dcid);
         Self {
-            crypto: Some(FirstFlightCrypto::new(capacities)),
+            crypto: FirstFlightCrypto::new(capacities),
+            first: None,
             keys: Some(keys),
             start: FirstFlightStart {
                 journals: Some(ReceiveJournals::new()),
@@ -298,7 +285,7 @@ where
 impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlightReadState<T, V> {
     /// The first ClientHello, once it was read.
     pub fn first_client_hello(&self) -> Option<&FirstClientHello> {
-        self.start.first.as_ref()
+        self.first.as_ref()
     }
 
     /// The bytes the datagrams read so far held in all.
@@ -327,7 +314,7 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlightReadState<T, V> {
         Vec<HeldInputOf<T, V>>,
         Option<FirstFlightLayout>,
     ) {
-        (self.start.first, self.start.held, self.layout)
+        (self.first, self.start.held, self.layout)
     }
 }
 
@@ -336,7 +323,7 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> fmt::Debug for FirstFlightRead
         f.debug_struct("FirstFlightReadState")
             .field("received_bytes", &self.start.received_bytes)
             .field("held", &self.start.held.len())
-            .field("first_client_hello", &self.start.first.is_some())
+            .field("first_client_hello", &self.first.is_some())
             .field("layout", &self.layout.is_some())
             .finish_non_exhaustive()
     }
@@ -443,11 +430,11 @@ impl InitialPacketLayout {
 
 /// First-flight input accumulated while reading the first datagrams.
 ///
-/// The advancing call takes the first ClientHello, the initial send side
-/// takes the peer's handshake connection ID, and the first link entry
-/// takes the received byte count. The initial logical path receives this
-/// value with the unread datagrams, held inputs, Initial receive journals,
-/// ACK obligation and packets to report. Later paths start without it.
+/// The initial send side takes the peer's handshake connection ID,
+/// and the first link entry takes the received byte count. The initial
+/// logical path receives this value with the unread datagrams, held
+/// inputs, Initial receive journals, ACK obligation and packets to report.
+/// Later paths start without it.
 pub struct FirstFlightStart<T: Choices, V: VersionProtection<T::Crypto> = V1> {
     datagrams: Vec<DatagramOf<T::Link>>,
     dcid_len: ConnectionIdLength,
@@ -455,7 +442,6 @@ pub struct FirstFlightStart<T: Choices, V: VersionProtection<T::Crypto> = V1> {
     journals: Option<ReceiveJournals<InstantOf<T>>>,
     ack: Option<AckObligationOf<T>>,
     received_bytes: usize,
-    first: Option<FirstClientHello>,
     handshake_connection_id: Option<ConnectionId>,
     /// The Initial packets read, for the connection's events; only when
     /// its receiver records anything.
@@ -490,7 +476,6 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlightStart<T, V> {
             journals: None,
             ack: None,
             received_bytes: 0,
-            first: None,
             handshake_connection_id: None,
             received: Vec::new(),
         }
@@ -562,7 +547,6 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> fmt::Debug for FirstFlightStar
             .field("journals", &self.journals.is_some())
             .field("ack", &self.ack.is_some())
             .field("received_bytes", &self.received_bytes)
-            .field("first_client_hello", &self.first.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -642,102 +626,25 @@ where
     V: VersionProtection<T::Crypto>,
     R: VersionRecognizer<Version = V> + Copy,
 {
-    for datagram in taken {
-        let dcid_len = state.start.dcid_len;
-        let (mut payload, arrival) = datagram.into_parts();
-        receive_datagram::<T, L, Ie, Iv, Tls, Ti, V, R>(
-            state,
-            recognizer,
-            &mut payload,
-            &arrival,
-            dcid_len,
-        )?;
-    }
+    receiving::receive_taken::<T, L, Ie, Iv, Tls, Ti, V, R>(state, recognizer, taken)?;
     let mut reading = pin!(
         LentCall::<CryptoReceiver<CryptoReceiveBufferOf<T>>, _>::new(ReadFirstClientHello::new(
             limits
         ))
     );
-    // the records taken out of the receive area, read oldest first without
-    // holding it; any unread records go back on drop (including cancellation)
-    let mut records = PutBackOnDrop::<T::Link, T::Receiver> {
+    let first = receiving::receive_until::<T, L, Ie, Iv, Tls, Ti, V, R, _>(
+        state,
+        recognizer,
         receiver,
-        taken: None,
-    };
-    let read = poll_fn(|cx| {
-        loop {
-            // invariant: the CRYPTO receiver is taken only when the
-            // connection is made from the state, which ends the reading
-            let crypto = state
-                .crypto
-                .as_mut()
-                .expect("the CRYPTO receiver is there until the connection is made");
-            let polled = crypto.with_reader(|receiver| {
-                let mut view = pin!(Pin::new(receiver).view());
-                reading.as_mut().poll_return_with_views(view.as_mut(), cx)
-            });
-            if let Poll::Ready(read) = polled {
-                return Poll::Ready(match read {
-                    Ok(first) => {
-                        state.start.first = Some(first);
-                        Ok(())
-                    }
-                    Err(source) => Err(ReadFirstFlightError::ClientHello { source }),
-                });
-            }
-            let taken = match &mut records.taken {
-                Some(taken) if !TakenDatagramDeliveries::is_empty(taken) => taken,
-                _ => {
-                    let mut area = records.receiver.lock();
-                    if area.poll_ready(cx).is_pending() {
-                        return Poll::Pending;
-                    }
-                    // the area is held only while its records are taken out
-                    let taken = area.take_all();
-                    drop(area);
-                    records.taken.insert(taken)
-                }
-            };
-            // invariant: the records taken out are not all read, or were
-            // just taken out of a ready receive area, which holds one
-            let delivery = taken.front().expect("a record taken out is there");
-            let expected_version = match state.keys.as_ref() {
-                Some(InitialKeys::Live(keys)) => keys.receive.version(),
-                _ => unreachable!("the Initial keys are live until the connection is made"),
-            };
-            let ours = of_attempt::<T, _>(
-                &state.attempt,
-                expected_version,
-                delivery.bytes(),
-                delivery.arrival().link(),
-                &recognizer,
-            );
-            // a datagram of the attempt is claimed and read in its record,
-            // in place
-            let received = if ours {
-                let dcid_len = short_dcid_len(delivery.route_match());
-                let arrival = delivery.arrival().clone();
-                receive_datagram::<T, L, Ie, Iv, Tls, Ti, V, R>(
-                    state,
-                    recognizer,
-                    delivery.claim(),
-                    &arrival,
-                    dcid_len,
-                )
-            } else {
-                Ok(())
-            };
-            // a candidate not claimed says, as it drops, that the datagram is
-            // not wanted
-            drop(taken.discard_front());
-            if let Err(error) = received {
-                return Poll::Ready(Err(error));
-            }
-        }
-    })
-    .await;
-    drop(records);
-    read
+        |input, cx| {
+            let mut view = pin!(Pin::new(input).view());
+            reading.as_mut().poll_return_with_views(view.as_mut(), cx)
+        },
+    )
+    .await?
+    .context(ClientHelloSnafu)?;
+    state.first = Some(first);
+    Ok(())
 }
 
 /// Puts unread [`TakenDatagramDeliveries`] back into `receiver` when dropped,
@@ -970,10 +877,7 @@ where
         });
     }
     let payload = &bytes[opened.payload];
-    let crypto = state
-        .crypto
-        .as_mut()
-        .expect("the CRYPTO receiver is there until the connection is made");
+    let crypto = &mut state.crypto;
     let mut closed = None;
     let mut crypto_ranges = Vec::new();
     let mut ping = false;
