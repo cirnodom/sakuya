@@ -557,3 +557,115 @@ fn short_header_too_short_for_any_reading_is_released() {
     domain.route(datagram, &link(&end));
     assert!(domain.unclaimed.0.lock().unwrap().is_empty());
 }
+
+/// A readable miss can be filtered before copying or sending the
+/// datagram to a service. The lookup covers the whole datagram even
+/// when there is more than one packet.
+#[test]
+fn direct_misses_keep_the_lent_bytes_and_the_arrival() {
+    use super::support::{datagram, lent};
+    use crate::route::router::Unmatched;
+
+    let mut domain = Domain::new(&[8]);
+    let link = link(&local_end());
+    let version = Version::new(0x6b33_43cf);
+    let mut coalesced = long(LongPacketType::Handshake, &cid(1), &cid(9), 40);
+    coalesced.extend(short(&cid(2), 40));
+    for (bytes, expected) in [
+        (coalesced, Unmatched::Long),
+        (
+            long(LongPacketType::Retry, &cid(1), &cid(9), 0),
+            Unmatched::Long,
+        ),
+        (version_negotiation(&cid(1), &cid(9)), Unmatched::Long),
+        (
+            short(&cid(1), 35),
+            Unmatched::Short {
+                nonempty_dcid: true,
+            },
+        ),
+        (
+            other_version(version, &cid(1)),
+            Unmatched::UnsupportedVersion(version),
+        ),
+    ] {
+        let packet = datagram(bytes, &link);
+        let mut reason = None;
+        domain.router.route_with(lent(&packet), |miss, input| {
+            assert!(core::ptr::eq(*input.payload(), packet.payload().as_slice()));
+            assert_eq!(input.link().id(), link.id());
+            reason = Some(miss);
+        });
+        assert_eq!(reason, Some(expected));
+    }
+    assert!(domain.unclaimed.0.lock().unwrap().is_empty());
+    assert!(domain.versions.0.lock().unwrap().is_empty());
+    assert!(domain.next_work().is_none());
+}
+
+#[test]
+fn a_short_header_requires_a_readable_destination_even_if_its_length_is_zero() {
+    use super::support::{datagram, lent};
+    use crate::route::router::Unmatched;
+
+    let link = link(&local_end());
+    let bytes = short(&cid(1), 30);
+    for (lengths, expected) in [
+        (vec![8], None),
+        (vec![], None),
+        (
+            vec![0, 8],
+            Some(Unmatched::Short {
+                nonempty_dcid: false,
+            }),
+        ),
+        (
+            vec![0],
+            Some(Unmatched::Short {
+                nonempty_dcid: false,
+            }),
+        ),
+    ] {
+        let domain = Domain::new(&lengths);
+        let packet = datagram(bytes[..5].to_vec(), &link);
+        let mut reason = None;
+        domain
+            .router
+            .route_with(lent(&packet), |miss, _| reason = Some(miss));
+        assert_eq!(reason, expected);
+    }
+}
+
+#[test]
+fn rejected_candidates_and_unreadable_packets_are_not_direct_misses() {
+    use super::support::{datagram, lent};
+
+    let mut domain = Domain::new(&[8]);
+    let end = local_end();
+    let entries = entries(&domain, 1, &end);
+    let link = link(&end);
+    let mut bad_fixed_bit = short(&cid(2), 30);
+    bad_fixed_bit[0] &= !0x40;
+    let new = initial(&cid(2), &cid(9));
+    for bytes in [
+        Vec::new(),
+        vec![0x80, 1],
+        bad_fixed_bit,
+        long(LongPacketType::Handshake, &cid(1), &cid(9), 40),
+        short(&cid(1), 30),
+        initial(&cid(1), &cid(9)),
+        new.clone(),
+    ] {
+        domain
+            .router
+            .route_with(lent(&datagram(bytes, &link)), |_, _| {
+                panic!("discarded, delivered or handed off for a new connection")
+            });
+    }
+    assert_eq!(counts(&entries), [3, 1, 0]);
+    assert!(entries.local.settle().is_empty());
+    assert!(entries.initial.settle().is_empty());
+    let work = domain.next_work().expect("the Initial requires a recheck");
+    assert_eq!(work.datagram().payload(), &new);
+    assert!(domain.next_work().is_none());
+}

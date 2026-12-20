@@ -30,6 +30,16 @@ use crate::claim::route_match::DatagramRouteMatchInfo;
 use crate::claim::shared::DatagramFinishPolicy;
 use classify::{Classification, Queries, classify};
 
+/// Why a readable first packet was not delivered or handed off for a
+/// possible new connection. Only a short header with a non-empty
+/// destination is eligible for the stateless reset service.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Unmatched {
+    UnsupportedVersion(Version),
+    Short { nonempty_dcid: bool },
+    Long,
+}
+
 /// Handles datagrams of a version this side does not support.
 ///
 /// Only the version-independent fields of such a datagram can be read, so it
@@ -477,6 +487,30 @@ where
     /// join this round. The call returns once every candidate was
     /// delivered; it does not wait for any receiver to decide.
     pub fn route(&self, datagram: ReceivedDatagram<&[u8], Link>) {
+        self.route_with(datagram, |reason, datagram| match reason {
+            Unmatched::UnsupportedVersion(version) => {
+                self.versions.unsupported_version(version, owned(&datagram));
+            }
+            Unmatched::Short {
+                nonempty_dcid: true,
+            } => {
+                self.reset_service.unclaimed_short_header(owned(&datagram));
+            }
+            Unmatched::Short {
+                nonempty_dcid: false,
+            }
+            | Unmatched::Long => {}
+        });
+    }
+
+    /// A direct miss still borrows the link's bytes. A possible new
+    /// connection follows the acceptance path instead, even with no
+    /// existing receiver, so that it carries its routing history.
+    pub(super) fn route_with<'a>(
+        &self,
+        datagram: ReceivedDatagram<&'a [u8], Link>,
+        unmatched: impl FnOnce(Unmatched, ReceivedDatagram<&'a [u8], Link>),
+    ) {
         let bytes = *datagram.payload();
         let link = datagram.link().id();
         let reset = bytes
@@ -490,19 +524,26 @@ where
         match classify(bytes, link, &self.recognizer, &self.version_recognizer) {
             Classification::Release => {}
             Classification::Unsupported(version) => {
-                self.versions.unsupported_version(version, owned(&datagram));
+                unmatched(Unmatched::UnsupportedVersion(version), datagram);
             }
             Classification::Route(queries) => {
                 let frozen = self.freeze(&queries);
-                dispatch(&datagram, DatagramFinishPolicy::LastTakes, frozen);
+                if frozen.is_empty() {
+                    unmatched(Unmatched::Long, datagram);
+                } else {
+                    dispatch(&datagram, DatagramFinishPolicy::LastTakes, frozen);
+                }
             }
             Classification::RouteShort {
                 queries,
                 nonempty_dcid,
             } => {
                 let frozen = self.freeze(&queries);
-                if frozen.is_empty() && nonempty_dcid {
-                    self.reset_service.unclaimed_short_header(owned(&datagram));
+                if frozen.is_empty() {
+                    // No readable interpretation is not a lookup miss.
+                    if !queries.is_empty() {
+                        unmatched(Unmatched::Short { nonempty_dcid }, datagram);
+                    }
                 } else {
                     dispatch(&datagram, DatagramFinishPolicy::LastTakes, frozen);
                 }
@@ -510,7 +551,11 @@ where
             Classification::RouteInitial { queries, initial } => {
                 let frozen = self.freeze(&queries);
                 let finish = self.acceptance.first_round(&initial, &datagram, &frozen);
-                dispatch(&datagram, finish, frozen);
+                if frozen.is_empty() && matches!(finish, DatagramFinishPolicy::LastTakes) {
+                    unmatched(Unmatched::Long, datagram);
+                } else {
+                    dispatch(&datagram, finish, frozen);
+                }
             }
         }
     }
