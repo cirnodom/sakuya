@@ -100,6 +100,7 @@ pub mod byte_quota;
 mod link;
 mod peer_address;
 pub mod record_queue;
+mod transport_address;
 pub use binding::{AcceptingLinkBinding, ConnectingLinkBinding, LinkBinding};
 pub use link::{
     ArrivalFacts, CopiedPayload, EcnCodepoint, EcnMarking, Link, MIN_DATAGRAM_SIZE,
@@ -108,6 +109,7 @@ pub use link::{
 pub use peer_address::{
     PeerAddress, PeerAddressCodec, PeerAddressReadError, PeerAddressTailCodec, same_network_address,
 };
+pub use transport_address::PeerTransportAddress;
 
 /// The identity of a link binding: unique within the process, opaque.
 ///
