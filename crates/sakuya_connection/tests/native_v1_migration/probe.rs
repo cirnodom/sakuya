@@ -232,6 +232,13 @@ pub(super) struct WaitPair {
 }
 
 pub(super) fn setup_wait_client_and_server(disable_active_migration_on_server: bool) -> WaitPair {
+    setup_wait_pair(disable_active_migration_on_server, None)
+}
+
+pub(super) fn setup_wait_pair(
+    disable_active_migration_on_server: bool,
+    preferred: Option<std::net::SocketAddrV4>,
+) -> WaitPair {
     common::reset_links();
     common::reset_migration();
     common::set_new_token_issuing(true);
@@ -240,7 +247,11 @@ pub(super) fn setup_wait_client_and_server(disable_active_migration_on_server: b
 
     let clock = tls_clock();
     let limits = MessageLimits::default();
-    let client_link = link();
+    let client_link = if preferred.is_some() {
+        crate::fixtures::link_to("192.0.2.100:4433".parse().unwrap())
+    } else {
+        link()
+    };
     let extra_cids = [
         cid(&CLIENT_CID),
         cid(&[0xc1; 8]),
@@ -298,6 +309,14 @@ pub(super) fn setup_wait_client_and_server(disable_active_migration_on_server: b
         &server_routing,
         first_local(&SERVER_CID, 0x5e),
     );
+    if let Some(address) = preferred {
+        use sakuya_wire_v1::transport_parameters::preferred_address::PreferredAddressFamilies;
+        server_raw_args
+            .state
+            .local_connection_id_issuer
+            .prepare_preferred_address(PreferredAddressFamilies::Ipv4(address))
+            .unwrap();
+    }
     if disable_active_migration_on_server {
         let mut tp = TransportParameters::<Vec<u8>>::new();
         tp.known = server_raw_args.common.transport_parameters;

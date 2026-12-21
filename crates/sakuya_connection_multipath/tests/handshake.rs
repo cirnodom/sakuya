@@ -249,6 +249,7 @@ macro_rules! assert_paths {
         let handle = ConnectionHandle::new(Rc::new(RefCell::new($driver)));
         let layer = ready(handle.established()).expect("the handshake completed");
         let _ = layer.try_open_bi().expect("the peer grants streams");
+        handle
     }};
 }
 
@@ -280,8 +281,8 @@ fn run_handshake(client_max: Option<PathId>, server_max: Option<PathId>, expecte
         mut server,
         ..
     } = connect(multipath_args(client_max), multipath_args(server_max));
-    assert_paths!(client, ClientChoices, expected, Role::Client);
-    assert_paths!(server, ServerChoices, expected, Role::Server);
+    let _ = assert_paths!(client, ClientChoices, expected, Role::Client);
+    let _ = assert_paths!(server, ServerChoices, expected, Role::Server);
 }
 
 fn connect(
@@ -387,7 +388,7 @@ fn start_with_offer(
 }
 
 #[test]
-fn only_path_zero_asks_for_the_servers_preferred_address() {
+fn an_external_search_uses_only_the_initial_path() {
     use sakuya_wire_v1::{
         connection_id::{NonEmptyCid, StatelessResetToken},
         transport_parameters::preferred_address::PreferredAddressFamilies,
@@ -408,12 +409,34 @@ fn only_path_zero_asks_for_the_servers_preferred_address() {
         multipath_args(Some(ADDITIONAL_PATH)),
         Some(offer),
     );
-    // The test link gives no link beside it, so the policy is asked once
-    // more, with the address among those that failed. Run the newly prepared
-    // path's calls before checking which questions reached the client's
-    // migration policy: only path zero asks.
+    // Neither the initial path nor the additional one starts a search.
     assert!(client_outer.poll(&mut client).is_pending());
-    assert_paths!(client, ClientChoices, Some(ADDITIONAL_PATH), Role::Client);
+    let handle = assert_paths!(client, ClientChoices, Some(ADDITIONAL_PATH), Role::Client);
+    assert!(
+        !common::take_log()
+            .iter()
+            .any(|line| line.starts_with("preferred address "))
+    );
+
+    let outcome = ready(
+        sakuya_connection_migration::migrate_to_preferred_address_with(handle, |cx| {
+            let chosen = cx.untried().next();
+            common::log(format!(
+                "preferred address {chosen:?}, failed {:?}",
+                cx.failed
+            ));
+            chosen
+        }),
+    )
+    .unwrap();
+    // The active transport declines this address without an error. The
+    // external selector is called again with that address excluded.
+    assert!(matches!(
+        outcome.status,
+        sakuya_connection_migration::MigrationStatus::NoSelection
+    ));
+    assert_eq!(outcome.unavailable.len(), 1);
+    assert!(outcome.unavailable[0].error.is_none());
     let choices: Vec<_> = common::take_log()
         .into_iter()
         .filter(|line| line.starts_with("preferred address "))
@@ -618,8 +641,8 @@ fn request_next_path(pair: Connected, proposed_local: Option<PathId>) {
                 )
                 .unwrap()
                 .unwrap();
-            assert_paths!(client, ClientChoices, Some(ADDITIONAL_PATH), Role::Client);
-            assert_paths!(server, ServerChoices, Some(ADDITIONAL_PATH), Role::Server);
+            let _ = assert_paths!(client, ClientChoices, Some(ADDITIONAL_PATH), Role::Client);
+            let _ = assert_paths!(server, ServerChoices, Some(ADDITIONAL_PATH), Role::Server);
             return;
         }
     }

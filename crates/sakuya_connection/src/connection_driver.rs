@@ -205,7 +205,7 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
     /// dropped here, so that what its components keep is outside it before
     /// the caller reads it; this entry and the later ones report the panic
     /// until that future is dropped.
-    fn enter<R>(
+    pub(crate) fn enter<R>(
         &mut self,
         op: impl FnOnce(&mut Driver<C::Driver>) -> Result<R, OperateError>,
     ) -> Result<R, OperateError> {

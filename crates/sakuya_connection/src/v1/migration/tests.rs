@@ -4,14 +4,12 @@ use core::time::Duration;
 use std::net::SocketAddr;
 
 use sakuya_link::{BindingId, LinkId};
-use sakuya_wire_v1::transport_parameters::preferred_address::PreferredAddressFamilies;
 
 use super::{
     ConnectionMigration, LinkPathAdmission, LinkPathAdmissionContext, LinkPathFacts,
     MigrationDecision, MigrationPolicy, OldLocalAddressContext, OldLocalAddressPacketHandling,
-    PathChallengeContext, PathChallengeTiming, PeerMovedContext, PreferredAddressContext,
-    Rfc9000MigrationPolicy, SameNetworkAddressChange, SettlingContext, SwitchRecovery,
-    SwitchTiming,
+    PathChallengeContext, PathChallengeTiming, PeerMovedContext, Rfc9000MigrationPolicy,
+    SameNetworkAddressChange, SettlingContext, SwitchRecovery, SwitchTiming,
     rules::{
         FailedValidation, FormerActive, LinkPathState, MigrationStep, Switch, SwitchLayer,
         hold_fallback,
@@ -98,13 +96,6 @@ impl<Lo: Clone + Eq> MigrationPolicy<Lo, SocketAddr, Duration> for Counting {
 
     fn settling_for(&self, cx: &SettlingContext) -> Duration {
         MigrationPolicy::<(), SocketAddr, Duration>::settling_for(&Rfc9000MigrationPolicy, cx)
-    }
-
-    fn choose_preferred_address(&mut self, cx: &PreferredAddressContext<'_>) -> Option<SocketAddr> {
-        MigrationPolicy::<(), SocketAddr, Duration>::choose_preferred_address(
-            &mut Rfc9000MigrationPolicy,
-            cx,
-        )
     }
 
     fn on_old_local_address(
@@ -249,12 +240,6 @@ fn the_fixed_part_ends_neither_the_active_link_path_nor_the_fallback() {
         fn settling_for(&self, _: &SettlingContext) -> Duration {
             unreachable!("not asked")
         }
-        fn choose_preferred_address(
-            &mut self,
-            _: &PreferredAddressContext<'_>,
-        ) -> Option<SocketAddr> {
-            unreachable!("not asked")
-        }
         fn on_old_local_address(
             &mut self,
             _: &OldLocalAddressContext,
@@ -312,12 +297,6 @@ fn a_dropped_admission_builds_nothing() {
             unreachable!("not asked")
         }
         fn settling_for(&self, _: &SettlingContext) -> Duration {
-            unreachable!("not asked")
-        }
-        fn choose_preferred_address(
-            &mut self,
-            _: &PreferredAddressContext<'_>,
-        ) -> Option<SocketAddr> {
             unreachable!("not asked")
         }
         fn on_old_local_address(
@@ -571,12 +550,6 @@ fn a_move_that_names_other_link_paths_gets_a_new_layer() {
         }
         fn settling_for(&self, cx: &SettlingContext) -> Duration {
             cx.pto
-        }
-        fn choose_preferred_address(
-            &mut self,
-            _: &PreferredAddressContext<'_>,
-        ) -> Option<SocketAddr> {
-            unreachable!("not asked")
         }
         fn on_old_local_address(
             &mut self,
@@ -1018,30 +991,6 @@ fn a_packet_processed_at_the_old_local_end_without_switching_back_switches_nothi
         Some(&1),
         "the preferred local end is the one left now"
     );
-}
-
-#[test]
-fn the_recommended_policy_tries_the_addresses_of_a_preferred_address_in_order_each_once() {
-    let ipv4 = "192.0.2.50:4433".parse::<SocketAddr>().unwrap();
-    let ipv6 = "[2001:db8::50]:4433".parse::<SocketAddr>().unwrap();
-    let (SocketAddr::V4(v4), SocketAddr::V6(v6)) = (ipv4, ipv6) else {
-        unreachable!("one of each family")
-    };
-    let choose = |offered: PreferredAddressFamilies, failed: &[SocketAddr]| {
-        MigrationPolicy::<(), SocketAddr, Duration>::choose_preferred_address(
-            &mut Rfc9000MigrationPolicy,
-            &PreferredAddressContext {
-                offered: &offered,
-                failed,
-            },
-        )
-    };
-    let both = PreferredAddressFamilies::Both(v4, v6);
-    assert_eq!(choose(both, &[]), Some(ipv4));
-    assert_eq!(choose(both, &[ipv4]), Some(ipv6));
-    assert_eq!(choose(both, &[ipv4, ipv6]), None);
-    assert_eq!(choose(PreferredAddressFamilies::Ipv6(v6), &[]), Some(ipv6));
-    assert_eq!(choose(PreferredAddressFamilies::Ipv4(v4), &[ipv4]), None);
 }
 
 #[test]

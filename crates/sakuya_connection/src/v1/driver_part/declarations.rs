@@ -104,15 +104,13 @@ pub use crate::v1::confirmation::{HandshakeConfirmation, HandshakePhase};
 pub use crate::v1::connection_ids::driver::ConfigurePreferredAddress;
 #[nitori_driver::reexport_declarations(Reaction)]
 pub use crate::v1::operations::WakeLinkEntryPlanners;
-#[nitori_driver::reexport_declarations(CallKind)]
-pub use crate::v1::operations::{
-    PreferredAddressMigrationWithNeeds, WatchLinkCeilingWithNeeds, WatchLinkEndWithNeeds,
-};
 #[nitori_driver::reexport_declarations(Reaction)]
 pub use crate::v1::operations::{
-    RefreshConnectionIdTimer, UpdateLinkPathExpiry, WakeHeldInputs, WakePreferredAddressMigration,
+    NotifyMigrationObservers, RefreshConnectionIdTimer, UpdateLinkPathExpiry, WakeHeldInputs,
     WakeValidation,
 };
+#[nitori_driver::reexport_declarations(CallKind)]
+pub use crate::v1::operations::{WatchLinkCeilingWithNeeds, WatchLinkEndWithNeeds};
 #[nitori_driver::reexport_declarations(Contribute)]
 pub use crate::v1::parameters::{
     ResumePartParameters, WriteBasePartParameters, WritePartParameters,
@@ -185,7 +183,11 @@ pub use crate::v1::{
     migration::driver::NoteLinkPathStarted,
     path_availability::driver::RestorePathAvailability,
     path_validation::driver::{StartPathValidation, UpdateValidationTiming},
-    preferred_address::driver::{LearnPeerIdsOnPathStart, LearnPreferredAddressIdWithNeeds},
+    preferred_address::driver::{
+        ClosePreferredAddressProbe, EndPreferredAddressLink, EndPreferredAddressSending,
+        LearnPeerIdsOnPathStart, LearnPreferredAddressIdWithNeeds, NotePreferredAddressEpoch,
+        NotePreferredAddressSwitch, NotePreferredAddressValidation,
+    },
     pto::driver::{
         ConfirmProbeTimeout, RefreshProbeTimeout, RefreshProbeTimeoutAfterRoleChange,
         StartProbeTimeoutWithNeeds,
@@ -270,7 +272,7 @@ pub struct ManualPathCalls;
 
 // The calls are named once and reused by each formal layout's part declaration.
 macro_rules! with_declared_v1_calls {
-    ($declare:ident [$mode:ty] $(handshake $handshake:ident)? $(paths [$receiver:ident, $sender:ident $(, $migration:ident)?])?) => {
+    ($declare:ident [$mode:ty] $(handshake $handshake:ident)? $(paths [$receiver:ident, $sender:ident])?) => {
         $declare! {
             mode [$mode];
             calls [
@@ -278,7 +280,6 @@ macro_rules! with_declared_v1_calls {
                 $(
                     kind::LogicalPath<T, P>: [
                         ReceiveLogicalPathWithNeeds<T, P, BasePartIndex, BasePartIndex, $receiver>,
-                        $( $migration<T, P>, )?
                     ],
                     kind::LinkPath<T, P>: [
                         SendLinkPathWithNeeds<T, P, SentStateOf<T, P>, BasePartIndex, $sender>
@@ -370,7 +371,6 @@ nitori_driver::part! { pub
             PathResetSignal,
             PacketNumberSpaceRetirement,
             ZeroRttRejection,
-            PreferredAddressMigration<LinkIdOf<T>>,
         ],
         kind::Retention<T, P>: [RetentionDeadline<InstantOf<T>>],
         kind::LinkPath<T, P>: [
@@ -405,6 +405,7 @@ nitori_driver::part! { pub
             One<ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>>,
             One<ApplicationCloseRequest>,
             One<DatagramAcceptance>,
+            One<MigrationObservers<T, P>>,
             One<Own>,
             One<Tokens>,
             One<ConnectionEventSink<EventsOf<T, P>>>,
@@ -496,8 +497,10 @@ nitori_driver::part! { pub
             HandshakeConfirmed => RefreshLocalConnectionIds<T, P, HandshakeConfirmed>,
             HandshakeConfirmed => RefreshSendStrategyWithNeeds<T, P, HandshakeConfirmed, EarlyKeys>,
             HandshakeConfirmed => WakeLinkPlanners<T, P, HandshakeConfirmed, DatagramAcceptance>,
-            HandshakeConfirmed => WakePreferredAddressMigration<T, HandshakeConfirmed>,
-            CloseReasonWritten => WakePreferredAddressMigration<T, CloseReasonWritten>,
+            HandshakeConfirmed => NotifyMigrationObservers<T, P>,
+            CloseReasonWritten => ClosePreferredAddressProbe<T, P>,
+            NodeEnding<kind::LinkPath<T, P>> => EndPreferredAddressLink<T, P>,
+            NodeEnding<kind::SendSide<T, P>> => EndPreferredAddressSending<T, P>,
             KeysDiscarded<Initial> => RetireDiscardedInitialSpace<T, P>,
             KeysDiscarded<Handshake> => RetireDiscardedHandshakeSpace<T, P>,
             KeysInstalled<Initial> => WakeHeldInputs<T, KeysInstalled<Initial>, P>,
@@ -567,6 +570,9 @@ nitori_driver::part! { pub
             PathResponsePendingChanged => WakeLinkPlanner<T, P>,
             NodeStarted<kind::LinkPath<T, P>> => AddLinkPathToConnectionIds<T, P>,
             NodeStarted<kind::LinkPath<T, P>> => NoteLinkPathStarted<T, P>,
+            NodeStarted<kind::LinkPath<T, P>> => NotePreferredAddressEpoch<T, P>,
+            ActiveLinkPathChanged => NotePreferredAddressSwitch<T, P>,
+            ValidationOutcomeReached => NotePreferredAddressValidation<T, P>,
             NodeStarted<kind::LinkPath<T, P>> => AddPendingPrepayment<T, P>,
             NodeStarted<kind::LinkPath<T, P>> => RestorePathAvailability<T, P, NodeStarted<kind::LinkPath<T, P>>>,
             NodeStarted<kind::LinkPath<T, P>> => StartPathValidation<T, P>,
@@ -599,7 +605,7 @@ nitori_driver::part! { pub
     };
 }
 
-with_declared_v1_calls!(declare_v1_part [()] handshake H paths [R, S, PreferredAddressMigrationWithNeeds]);
+with_declared_v1_calls!(declare_v1_part [()] handshake H paths [R, S]);
 
 /// Servers receive and send on each path without initiating preferred address migration.
 #[doc(hidden)]

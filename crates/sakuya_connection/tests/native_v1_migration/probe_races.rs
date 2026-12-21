@@ -227,3 +227,120 @@ fn back_to_back_probe_and_switch_does_not_revert_to_earlier_link() {
         Some(ObservedLinkPathRole::Active)
     );
 }
+
+#[test]
+fn preferred_address_switches_only_after_the_peer_answers_its_challenge() {
+    use sakuya_connection::v1::preferred_address::{
+        ClientMigration, probe::PreferredAddressOutcome,
+    };
+    use sakuya_wire_v1::transport_parameters::preferred_address::PreferredAddressFamilies;
+
+    let address = "192.0.2.1:4433".parse().unwrap();
+    // disable_active_migration cannot prevent the server's own offer.
+    let pair = super::probe::setup_wait_pair(true, Some(address));
+    let mut client = ConnectionHandle::new(Rc::clone(&pair.client));
+    let mut observer = client.clone();
+    pair.drive_until_confirmed_with_spares();
+    assert_eq!(
+        client.peer_preferred_address().unwrap(),
+        Some(PreferredAddressFamilies::Ipv4(address))
+    );
+    let target = TestLinkId::new::<()>(
+        (),
+        common::address(address.into()),
+        &pair.client_link.binding,
+    );
+    let probe = client
+        .probe_preferred_address(TestLink(target.clone()))
+        .unwrap()
+        .unwrap();
+    let other = observer.pending_preferred_address_probe().unwrap().unwrap();
+    assert!(other.same_attempt(&probe));
+    assert_eq!(
+        client_active_link(&mut pair.client.borrow_mut()),
+        Some(pair.client_link.clone())
+    );
+    let server_link = link();
+    let mut server_largest = None;
+    let mut client_largest = None;
+    let mut challenged = false;
+    let mut answered = false;
+    for _ in 0..100 {
+        advance_to(common::now() + ms(1));
+        let (challenge, response) = drive_probe_exchange(
+            &pair,
+            &target,
+            &server_link,
+            &mut server_largest,
+            &mut client_largest,
+        );
+        challenged |= challenge;
+        if !answered {
+            assert!(probe.outcome().is_none());
+            assert_eq!(
+                client_active_link(&mut pair.client.borrow_mut()),
+                Some(pair.client_link.clone())
+            );
+        }
+        answered |= response;
+        if other.outcome().is_some() {
+            break;
+        }
+    }
+    assert!(challenged && answered);
+    assert_eq!(
+        client_active_link(&mut pair.client.borrow_mut()),
+        Some(target.clone())
+    );
+    let result = probe
+        .outcome()
+        .expect("the response validated the candidate");
+    assert!(matches!(&*result, PreferredAddressOutcome::Switched {
+        address_validated_at, switched_at, minimum_validated_at
+    } if address_validated_at <= switched_at && address_validated_at <= minimum_validated_at));
+    assert!(std::sync::Arc::ptr_eq(&result, &other.outcome().unwrap()));
+    assert!(client.pending_preferred_address_probe().unwrap().is_none());
+    let duplicate = TestLinkId::new::<()>((), target.peer, &target.binding);
+    assert!(
+        client
+            .probe_preferred_address(TestLink(duplicate))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_competing_migration_supersedes_the_pending_preferred_address_probe() {
+    use sakuya_connection::v1::preferred_address::{
+        ClientMigration, probe::PreferredAddressOutcome,
+    };
+    let address = "192.0.2.1:4433".parse().unwrap();
+    let pair = super::probe::setup_wait_pair(false, Some(address));
+    pair.drive_until_confirmed_with_spares();
+    let mut client = ConnectionHandle::new(Rc::clone(&pair.client));
+    let target = TestLinkId::new::<()>(
+        (),
+        common::address(address.into()),
+        &pair.client_link.binding,
+    );
+    let probe = client
+        .probe_preferred_address(TestLink(target))
+        .unwrap()
+        .unwrap();
+    assert!(probe.outcome().is_none());
+    let at = common::now() + ms(1);
+    advance_to(at);
+    client.lend_connection::<Cap<ProbeLinkPathCap<WaitClientChoices, Parts>>, (), _>(|loan| {
+        match loan {
+            ConnectionLoan::Live(guard) => guard
+                .probe_and_switch(SoleLogicalPath, TestLink(link()))
+                .unwrap(),
+            ConnectionLoan::Ended(_) => panic!("client must be live"),
+        }
+    });
+    let result = probe
+        .outcome()
+        .expect("the newer probe superseded this one");
+    assert!(matches!(&*result, PreferredAddressOutcome::Superseded { at: time } if *time == at));
+    assert!(client.pending_preferred_address_probe().unwrap().is_none());
+}

@@ -17,9 +17,9 @@
 //! stateless reset detection ([`v1::stateless_reset`]), the idle timeout
 //! ([`v1::idle`]) and the closing of the connection ([`v1::close`]). Its
 //! calls are the advancing call of the connection, which runs the handshake, the
-//! receiving call of each logical path and the one that migrates a client
-//! to its server's preferred address, and the sending call of each link
-//! path.
+//! receiving call of each logical path and the sending call of each link
+//! path. A client can request migration to the server's preferred address
+//! through [`v1::preferred_address`].
 //!
 //! The application's handles to a connection are the connection handle,
 //! which asks for the close and waits for the reason of the close, the

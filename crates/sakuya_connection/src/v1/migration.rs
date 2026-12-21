@@ -6,7 +6,7 @@
 //! logical path, inside its [`ConnectionMigration`]. The host picks its type
 //! ([`StateHostChoices::MigrationPolicy`](super::state_choices::StateHostChoices::MigrationPolicy)),
 //! which only has to be [`Default`] there; what it implements is asked where
-//! version 1 uses it. It answers six questions, and the fixed part does
+//! version 1 uses it. It answers five questions, and the fixed part does
 //! the rest:
 //!
 //! - [`admit`](MigrationPolicy::admit): a packet arrived over a logical link
@@ -24,9 +24,6 @@
 //!   PATH_CHALLENGE is sent again, and when path validation gives up.
 //! - [`settling_for`](MigrationPolicy::settling_for): how long a link path
 //!   that enters `Settling` keeps.
-//! - [`choose_preferred_address`](MigrationPolicy::choose_preferred_address):
-//!   a client whose server gave a preferred address: which of its addresses
-//!   to validate and migrate to, if any (RFC 9000 §9.6.1).
 //! - [`on_old_local_address`](MigrationPolicy::on_old_local_address): a
 //!   packet arrived at a local end the active link path moved away from, as
 //!   a server's does once it moved to its preferred address: drop it, or
@@ -69,11 +66,8 @@
 //!   path validation of that address succeeds (§9.6.1, §9.6.2), with a new
 //!   recovery layer, the peer's address having changed; a failed one leaves
 //!   it on the server's original address (MUST). Until then the candidate
-//!   only probes (§21.5.3). It gets the link from the link of
-//!   the active link path ([`Link::connect_beside`](sakuya_link::Link::connect_beside)),
-//!   which goes from that link's own local end: an address that link
-//!   cannot reach, such as one of the other family, gives no link, and
-//!   asking again after a failure lands on the family of the same.
+//!   only probes (§21.5.3). Choosing the address and obtaining the link
+//!   happen outside the connection ([`super::preferred_address`]).
 //! - A link path whose local end differs from the active one's, which only
 //!   a server's preferred address makes, waits for validation whatever the
 //!   policy would say of the peer's move: the active link path switches to
@@ -88,10 +82,9 @@
 //! validation, reverting and switching back, the fixed part does, and the
 //! policy sees the result in the context of its next call.
 
-use core::{fmt, net::SocketAddr, time::Duration};
+use core::{fmt, time::Duration};
 
 use sakuya_link::{LinkId, PeerAddress, same_network_address};
-use sakuya_wire_v1::transport_parameters::preferred_address::PreferredAddressFamilies;
 
 use super::amplification::AddressValidation;
 use crate::send_strategy::LinkPathRoleKind;
@@ -127,13 +120,6 @@ pub trait MigrationPolicy<Lo, P, I> {
     /// A link path enters `Settling`: how long it keeps. Asked once, as it
     /// enters.
     fn settling_for(&self, cx: &SettlingContext) -> Duration;
-
-    /// A client: the handshake is confirmed and the server gave a preferred
-    /// address (RFC 9000 §9.6.1). The address whose path to validate and
-    /// migrate to, or `None` to stay. Asked again, with the address added
-    /// to `cx.failed`, when no link to it could be taken. An answer outside
-    /// `cx.offered` or already in `cx.failed` ends the search.
-    fn choose_preferred_address(&mut self, cx: &PreferredAddressContext<'_>) -> Option<SocketAddr>;
 
     /// A packet opened, and is no duplicate, on a link path whose local end
     /// is one the active link path moved away from, as a server's original
@@ -349,17 +335,6 @@ pub struct SettlingContext {
     pub pto: Duration,
 }
 
-/// What [`MigrationPolicy::choose_preferred_address`] is told.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct PreferredAddressContext<'a> {
-    /// The addresses of the server's preferred address: of one family or of
-    /// both.
-    pub offered: &'a PreferredAddressFamilies,
-    /// The addresses chosen before, to which no link could be taken.
-    pub failed: &'a [SocketAddr],
-}
-
 /// What [`MigrationPolicy::on_old_local_address`] is told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -400,10 +375,6 @@ pub enum OldLocalAddressPacketHandling {
 ///   gives up after three times the larger of the active link path's probe
 ///   timeout and the one of a new path (§8.2.4).
 /// - A `Settling` link path keeps for three probe timeouts.
-/// - A client tries the addresses of a preferred address in the order of
-///   the parameter, IPv4 first, then IPv6, each once (RFC 9000 §9.6.1
-///   SHOULD validate one): an address of the other family than the local
-///   end, which no link reaches, fails and the next is tried.
 /// - Once the active link path left a local end, a newer packet that
 ///   arrives there is dropped (RFC 9000 §9.6.2 SHOULD), and a delayed one is
 ///   processed without switching back (MAY).
@@ -471,10 +442,6 @@ impl<Lo: Clone + Eq, P: PeerAddress + Clone + Eq, I: Copy + Ord> MigrationPolicy
 
     fn settling_for(&self, cx: &SettlingContext) -> Duration {
         cx.pto.saturating_mul(3)
-    }
-
-    fn choose_preferred_address(&mut self, cx: &PreferredAddressContext<'_>) -> Option<SocketAddr> {
-        super::preferred_address::untried(cx).next()
     }
 
     fn on_old_local_address(

@@ -43,6 +43,7 @@ use crate::{
             },
         },
         path_validation::PathValidationOf,
+        preferred_address::driver::MigrationObservers,
         pto::driver::RecoveryThresholds,
         recovery::{
             PmtuOf, RttOf, driver::RecoveryRtt, pmtu_driver::RecoveryPmtu,
@@ -120,6 +121,7 @@ where
             ]>>,
             List![
                 Mut<CloseReasonRecord<CloseCauseOf<T, P>>>,
+                Mut<MigrationObservers<T, P>>,
                 Requests<NodeRequest<RootOf<Q>, kind::LogicalPath<T, P>>>,
                 Under<DatagramAcceptance, List![
                     OwnKey<LinkIdOf<T>>,
@@ -203,6 +205,7 @@ where
         let (action, next) = next.next(
             |list_pat![
                 close_reason,
+                observers,
                 path_requests,
                 entries,
                 thresholds,
@@ -253,6 +256,12 @@ where
                     {
                         return LinkEndAction::Close;
                     }
+                }
+                // The existing end watcher owns the reason. A shared link
+                // ending affects its candidate on every path, regardless of
+                // which path the driver removes first.
+                if !close_reason.is_written() {
+                    observers.link_ended(&link, clock.now(), &reason);
                 }
                 path_requests.push(NodeRequest::new(
                     Path::<T, P>::at(key),

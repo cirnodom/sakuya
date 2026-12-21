@@ -36,6 +36,7 @@ nitori_crypto_aws_lc.workspace = true
 nitori_sync = { workspace = true, features = ["std"] }
 sakuya_connection = { workspace = true, features = ["test-util"] }
 sakuya_connection_datagram.workspace = true
+sakuya_connection_migration.workspace = true
 sakuya_connection_reset_stream_at.workspace = true
 sakuya_datagram_routing_v1.workspace = true
 sakuya_test_support = { path = "../sakuya_test_support", features = ["handshake-state"] }

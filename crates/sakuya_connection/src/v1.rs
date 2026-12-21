@@ -37,10 +37,8 @@
 //! A link path that ends hands back what it had not settled as lost. Each
 //! logical path follows the peer's connection migration with its
 //! migration policy ([`migration`]): what packets from a new logical link
-//! make, and which link path is active; a client's second call of the
-//! logical path migrates it to its server's preferred address
-//! ([`preferred_address`]), on a link it gets beside the link of its active
-//! link path.
+//! make, and which link path is active. A client can submit a link to the
+//! server's preferred address for validation ([`preferred_address`]).
 
 pub mod ack;
 pub mod address_token;

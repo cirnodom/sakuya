@@ -216,7 +216,6 @@ async fn fetch_all(
         }
     };
     crate::assert_send(&reflow);
-    let reflow = tokio::task::spawn_local(reflow);
     let socket = match bind(local) {
         Ok(socket) => socket,
         Err(error) => {
@@ -239,12 +238,13 @@ async fn fetch_all(
             }
         };
     crate::assert_send(&driver);
+    let reflow = tokio::task::spawn_local(reflow);
     let driver = tokio::task::spawn_local(async move {
         let _ = driver.await;
     });
     let mut outcome = ExitCode::SUCCESS;
-    // connections that were asked to close: their closing periods run while
-    // the next connection is made, and are waited for at the end
+    // Register every task before any early exit. Closing periods run while
+    // the next connection is made, and are waited for at the end.
     let mut closing = Vec::new();
     for (number, urls) in batches.iter().enumerate() {
         let number = number + 1;
@@ -291,7 +291,32 @@ async fn fetch_all(
         let handle = ConnectionHandle::new(connection.clone());
         let connection = SharedConnectionDriver::new(connection);
         crate::assert_send(&connection);
-        let mut connection = tokio::task::spawn_local(connection);
+        let migration = sakuya_connection_migration::migrate_to_preferred_address(handle.clone());
+        let mut connection = tokio::task::spawn_local(async move {
+            let (_, result) = futures_util::future::join(connection, migration).await;
+            result.map(drop)
+        });
+        closing.push(async move {
+            match tokio::time::timeout(STEP, &mut connection).await {
+                Ok(Ok(Ok(()))) => {
+                    eprintln!("sakuya client: connection {number} ended");
+                    return true;
+                }
+                Ok(Ok(Err(error))) => eprintln!(
+                    "sakuya client: migration on connection {number} failed: {}",
+                    crate::report(&error),
+                ),
+                Ok(Err(error)) => {
+                    eprintln!("sakuya client: task for connection {number} failed: {error}",)
+                }
+                Err(_) => {
+                    eprintln!("sakuya client: connection {number} does not end within {STEP:?}");
+                    connection.abort();
+                    let _ = connection.await;
+                }
+            }
+            false
+        });
         eprintln!("sakuya client: connection {number} to {server} started");
         // under zerortt the requests go in 0-RTT on the layer before the
         // handshake completes, when the connection has one: taking it asks
@@ -474,27 +499,27 @@ async fn fetch_all(
             eprintln!("sakuya client: connection {number} kept a ticket");
         }
         handle.close(HqClose(0));
-        closing.push(async move {
-            match tokio::time::timeout(STEP, &mut connection).await {
-                Ok(_) => eprintln!("sakuya client: connection {number} ended"),
-                Err(_) => {
-                    eprintln!("sakuya client: connection {number} does not end within {STEP:?}");
-                    connection.abort();
-                }
-            }
-        });
         if !all_fetched {
             outcome = ExitCode::FAILURE;
             break;
         }
     }
-    join_all(closing).await;
+    if !join_all(closing).await.into_iter().all(|ended| ended) {
+        outcome = ExitCode::FAILURE;
+    }
     drop(binding);
     client.close();
-    for (name, task) in [("binding driver", driver), ("reflow driver", reflow)] {
-        if tokio::time::timeout(STEP, task).await.is_err() {
-            eprintln!("sakuya client: the {name} does not end within {STEP:?}");
+    for (name, mut task) in [("binding driver", driver), ("reflow driver", reflow)] {
+        match tokio::time::timeout(STEP, &mut task).await {
+            Ok(Ok(())) => continue,
+            Ok(Err(error)) => eprintln!("sakuya client: the {name} failed: {error}"),
+            Err(_) => {
+                eprintln!("sakuya client: the {name} does not end within {STEP:?}");
+                task.abort();
+                let _ = task.await;
+            }
         }
+        outcome = ExitCode::FAILURE;
     }
     outcome
 }

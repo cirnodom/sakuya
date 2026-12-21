@@ -15,10 +15,8 @@ pub mod operations {
     #[nitori_driver::reexport_declarations(CallKind)]
     pub use crate::v1::link_end::driver::WatchLinkEndWithNeeds;
     pub use crate::v1::loss_detection::timer::{LossTimeChanged, RefreshLossTimer};
-    #[nitori_driver::reexport_declarations(CallKind)]
-    pub use crate::v1::preferred_address::driver::PreferredAddressMigrationWithNeeds;
     #[nitori_driver::reexport_declarations(Reaction)]
-    pub use crate::v1::preferred_address::driver::WakePreferredAddressMigration;
+    pub use crate::v1::preferred_address::driver::NotifyMigrationObservers;
     #[nitori_driver::reexport_declarations(Reaction)]
     pub use crate::v1::send_planning::core_driver::WakeLinkEntryPlanners;
     pub use crate::v1::send_planning::{

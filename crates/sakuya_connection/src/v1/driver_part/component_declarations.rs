@@ -13,7 +13,7 @@ pub use crate::{
         link::LinkClone,
         loss_detection::{driver::RecoveryLossDetection, timer::LossTimer},
         path_availability::driver::PathAvailabilityOf,
-        preferred_address::driver::PreferredAddressMigration,
+        preferred_address::driver::MigrationObservers,
         pto::driver::RecoveryThresholds,
         recovery::{
             LinkPathCongestionState, driver::ConnectionRecoveryFactory,

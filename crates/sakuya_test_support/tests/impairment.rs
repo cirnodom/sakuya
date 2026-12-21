@@ -662,8 +662,12 @@ impl Pair {
         let client_connection = Rc::new(RefCell::new(outgoing.start().unwrap()));
         let client_conn = ConnectionHandle::new(client_connection.clone());
         let c_drv = client_connection.clone();
+        let migration =
+            sakuya_connection_migration::migrate_to_preferred_address(client_conn.clone());
         let client_connection = spawn_local(async move {
-            let _ = SharedConnectionDriver::new(c_drv).await;
+            let (_, result) =
+                futures_util::future::join(SharedConnectionDriver::new(c_drv), migration).await;
+            result.expect("the migration task could access the client");
         });
 
         let Some(Incoming::Terminable(half)) =

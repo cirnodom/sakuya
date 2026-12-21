@@ -682,7 +682,7 @@ where
 /// of a composition with [`ConnectionAccess`]: every composition
 /// `composition!` writes.
 pub struct ConnectionHandle<S> {
-    pub(super) connection: S,
+    pub(in crate::v1) connection: S,
 }
 
 impl<S> ConnectionHandle<S> {

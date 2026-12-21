@@ -1,4 +1,4 @@
-//! Preferred-address migration through the v1 driver's logical-path call.
+//! Preferred-address migration through independent client operations.
 
 #![recursion_limit = "1024"]
 #![allow(
@@ -57,6 +57,7 @@ use sakuya_connection::{
         handshake_done::ClientOnlyStart,
         input::InitialPathReceiver,
         link::LinkFacts,
+        preferred_address::{ClientMigration, probe::PreferredAddressOutcome},
         retry::ContinueOnRetry,
     },
 };
@@ -192,6 +193,14 @@ fn client_over(
         .unwrap()
         .unwrap();
     let open = sakuya_connection::kind::Open::<MigrationClient, Parts>::at();
+    // The fixture supplies the peer parameters and the confirmation
+    // itself. A concurrently running TLS exchange would publish them twice.
+    driver
+        .lend::<_, nitori_driver::need::Ref<v1::advancing::cancel_driver::HandshakeCancellation>, _>(
+            &open, |cancel| cancel.cancel(),
+        )
+        .unwrap()
+        .unwrap();
     driver
         .run_scoped::<_, composition::LearnPeerParameters, _>(&open, |phases| {
             let mut params = TransportParameters::<Vec<u8>>::new();
@@ -329,50 +338,133 @@ fn a_component_can_get_a_link_beside_the_clone_it_borrows() {
 }
 
 #[test]
-fn confirmation_starts_connect_and_failure_retries_before_starting_a_candidate() {
+fn confirmation_wakes_each_reader_without_initiating_a_connect() {
+    let v4: SocketAddrV4 = "192.0.2.1:4433".parse().unwrap();
+    let (mut driver, original) = client(PreferredAddressFamilies::Ipv4(v4), None);
+    let first = Outer::new();
+    let second = Outer::new();
+    let cancelled = Outer::new();
+    assert!(first.poll(&mut driver).is_pending());
+    assert!(driver.peer_preferred_address().unwrap().is_none());
+    let mut a = driver.migration_changed().unwrap();
+    let mut b = driver.migration_changed().unwrap();
+    let mut c = driver.migration_changed().unwrap();
+    assert!(first.poll(&mut a).is_pending());
+    assert!(second.poll(&mut b).is_pending());
+    assert!(cancelled.poll(&mut c).is_pending());
+    drop(c);
+    let wakes = first.wakes();
+    confirm(&mut driver);
+    assert!(first.wakes() > wakes);
+    assert!(second.wakes() > 0);
+    assert_eq!(cancelled.wakes(), 0);
+    assert!(first.poll(&mut a).is_ready());
+    assert!(second.poll(&mut b).is_ready());
+    assert!(first.poll(&mut driver).is_pending());
+    assert!(common::beside::attempts().is_empty());
+    assert_eq!(
+        driver.peer_preferred_address().unwrap(),
+        Some(PreferredAddressFamilies::Ipv4(v4))
+    );
+    assert_eq!(
+        driver.with_initial_link(|link| link.id().clone()).unwrap(),
+        Some(original.clone())
+    );
+    assert!(preferred_id_is_offered(&mut driver, &original));
+}
+
+fn beside(original: &TestLinkId, peer: std::net::SocketAddr) -> TestLink {
+    TestLink(TestLinkId::new::<()>(
+        (),
+        common::address(peer),
+        &original.binding,
+    ))
+}
+
+#[test]
+fn a_client_with_a_link_can_submit_directly_only_once_and_only_after_confirmation() {
     let v4: SocketAddrV4 = "192.0.2.1:4433".parse().unwrap();
     let v6: SocketAddrV6 = "[2001:db8::1]:4433".parse().unwrap();
     let (mut driver, original) = client(PreferredAddressFamilies::Both(v4, v6), None);
-    common::beside::push_result(Err("binding unavailable"));
-    let outer = Outer::new();
-
-    assert!(outer.poll(&mut driver).is_pending());
-    assert!(common::beside::attempts().is_empty());
-    assert!(preferred_id_is_offered(&mut driver, &original));
-    let wakes = outer.wakes();
+    let candidate = beside(&original, v4.into());
+    assert!(
+        driver
+            .probe_preferred_address(candidate.clone())
+            .unwrap()
+            .is_none()
+    );
+    assert!(link_path(&mut driver, &candidate.0).is_none());
     confirm(&mut driver);
-    assert!(outer.wakes() > wakes);
-    assert!(outer.poll(&mut driver).is_pending());
-
-    assert_eq!(
-        common::beside::attempts(),
-        [
-            (original.clone(), common::address(v4.into())),
-            (original.clone(), common::address(v6.into()))
-        ]
+    let wrong = beside(&original, "192.0.2.1:4444".parse().unwrap());
+    assert!(
+        driver
+            .probe_preferred_address(wrong.clone())
+            .unwrap()
+            .is_none()
     );
-    let candidate = link_for_last_request();
-    assert!(link_path(&mut driver, &candidate).is_none());
-    assert_eq!(
-        connect_failures(),
-        [events::Recorded::PreferredAddressConnectFailed {
-            address: v4.into(),
-            reason: "binding unavailable".into(),
-        }]
+    assert!(
+        driver
+            .probe_preferred_address(TestLink(link_to(v4.into())))
+            .unwrap()
+            .is_none()
     );
-
-    common::beside::push_result(Ok(TestLink(candidate.clone())));
-    let waker = common::beside::take_waker().expect("the second connect is pending");
-    waker.wake();
-    assert!(outer.poll(&mut driver).is_pending());
+    assert!(
+        driver
+            .probe_preferred_address_if_current(Some(&wrong.0), candidate.clone())
+            .unwrap()
+            .is_none()
+    );
+    assert!(link_path(&mut driver, &wrong.0).is_none());
+    assert!(driver.can_probe_preferred_address(&original).unwrap());
+    let mut changed = driver.migration_changed().unwrap();
+    let probe = driver
+        .probe_preferred_address(candidate.clone())
+        .unwrap()
+        .unwrap();
+    assert_eq!(probe.link(), &candidate.0);
+    let other = driver.pending_preferred_address_probe().unwrap().unwrap();
+    assert!(probe.same_attempt(&other));
+    let mut first = std::pin::pin!(probe.finished());
+    let mut second = std::pin::pin!(other.finished());
+    assert!(Outer::new().poll(&mut first).is_pending());
+    assert!(Outer::new().poll(&mut second).is_pending());
+    assert!(Outer::new().poll(&mut changed).is_ready());
+    assert!(!driver.can_probe_preferred_address(&original).unwrap());
+    assert!(
+        driver
+            .probe_preferred_address(candidate.clone())
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        driver
+            .probe_preferred_address(beside(&original, v6.into()))
+            .unwrap()
+            .is_none()
+    );
+    assert!(common::beside::attempts().is_empty());
     assert_eq!(
-        link_path(&mut driver, &candidate),
+        link_path(&mut driver, &candidate.0),
         Some((LinkPathRoleKind::Candidate, true, true))
     );
     assert_eq!(
         link_path(&mut driver, &original),
         Some((LinkPathRoleKind::Active, false, false))
     );
+    advance_to(ms(7));
+    close(&mut driver);
+    assert!(driver.pending_preferred_address_probe().unwrap().is_none());
+    let std::task::Poll::Ready(a) = Outer::new().poll(&mut first) else {
+        panic!("closed")
+    };
+    let std::task::Poll::Ready(b) = Outer::new().poll(&mut second) else {
+        panic!("closed")
+    };
+    assert!(Arc::ptr_eq(&a, &b));
+    assert!(
+        matches!(&*a, PreferredAddressOutcome::Closed { at, reason: CloseReason::Local(_) } if *at == ms(7))
+    );
+    assert!(Arc::ptr_eq(&a, &probe.outcome().unwrap()));
 }
 
 #[test]
@@ -387,51 +479,39 @@ fn a_preferred_address_id_with_the_handshake_reset_token_is_ignored() {
 }
 
 #[test]
-fn close_cancels_the_wait_for_handshake_confirmation() {
-    let v4: SocketAddrV4 = "192.0.2.1:4433".parse().unwrap();
-    let (mut driver, _) = client(PreferredAddressFamilies::Ipv4(v4), None);
-    let outer = Outer::new();
-
-    assert!(outer.poll(&mut driver).is_pending());
-    let wakes = outer.wakes();
-    close(&mut driver);
-    assert!(outer.wakes() > wakes);
-    assert!(outer.poll(&mut driver).is_pending());
-    confirm(&mut driver);
-    assert!(outer.poll(&mut driver).is_pending());
-    assert!(common::beside::attempts().is_empty());
-}
-
-#[test]
-fn close_drops_a_pending_connect_without_polling_it_again() {
+fn closing_invalidates_pending_attempts_and_new_subscriptions() {
     let v4: SocketAddrV4 = "192.0.2.1:4433".parse().unwrap();
     let (mut driver, original) = client(PreferredAddressFamilies::Ipv4(v4), None);
-    let outer = Outer::new();
-
-    assert!(outer.poll(&mut driver).is_pending());
     confirm(&mut driver);
-    assert!(outer.poll(&mut driver).is_pending());
-    assert_eq!(
-        common::beside::attempts(),
-        [(original.clone(), common::address(v4.into()))]
-    );
-    let polls = common::beside::polls();
-    assert!(polls > 0);
-    assert_eq!(common::beside::drops(), 0);
-
+    let mut changed = driver.migration_changed().unwrap();
+    let outer = Outer::new();
+    assert!(outer.poll(&mut changed).is_pending());
+    let mut connect = driver
+        .with_initial_link(|link| link.connect_beside(common::address(v4.into())))
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(outer.poll(&mut connect).is_pending());
     let candidate = link_for_last_request();
-    common::beside::push_result(Ok(TestLink(candidate.clone())));
-    let wakes = outer.wakes();
     close(&mut driver);
-    assert!(outer.wakes() > wakes);
-    assert!(outer.poll(&mut driver).is_pending());
-    assert_eq!(common::beside::polls(), polls);
-    assert_eq!(common::beside::drops(), 1);
+    assert!(outer.wakes() > 0);
+    assert!(outer.poll(&mut changed).is_ready());
+    assert!(
+        outer
+            .poll(&mut driver.migration_changed().unwrap())
+            .is_ready()
+    );
+    assert!(driver.handshake_confirmation().unwrap().is_none());
+    assert!(!driver.can_probe_preferred_address(&original).unwrap());
+    assert!(
+        driver
+            .probe_preferred_address(TestLink(candidate.clone()))
+            .unwrap()
+            .is_none()
+    );
     assert!(link_path(&mut driver, &candidate).is_none());
 }
 
-// The addresses that cannot be tried take no link, and have no reason to give
-// the events: the policy is asked again among the addresses that failed.
 fn connect_failures() -> Vec<events::Recorded> {
     events::recorded(Role::Client)
         .into_iter()
@@ -445,46 +525,46 @@ fn connect_failures() -> Vec<events::Recorded> {
 }
 
 #[test]
-fn a_link_that_gives_none_beside_it_leaves_the_address_untried_and_asks_the_policy_again() {
+fn reports_only_an_actual_connection_error_for_an_advertised_target() {
     let v4: SocketAddrV4 = "192.0.2.1:4433".parse().unwrap();
-    let v6: SocketAddrV6 = "[2001:db8::1]:4433".parse().unwrap();
-    let (mut driver, original) = client(PreferredAddressFamilies::Both(v4, v6), None);
-    common::beside::refuse_next();
-    let outer = Outer::new();
-
-    assert!(outer.poll(&mut driver).is_pending());
+    let (mut driver, original) = client(PreferredAddressFamilies::Ipv4(v4), None);
     confirm(&mut driver);
-    assert!(outer.poll(&mut driver).is_pending());
-
-    // The first address got no attempt, the second got one.
-    assert_eq!(
-        common::beside::attempts(),
-        [(original.clone(), common::address(v6.into()))]
-    );
+    let mut attempt = driver
+        .with_initial_link(|link| link.connect_beside(common::address(v4.into())))
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    common::beside::push_result(Err("binding unavailable"));
+    let std::task::Poll::Ready(Err(reason)) = Outer::new().poll(&mut attempt) else {
+        panic!("the binding failed");
+    };
+    driver
+        .preferred_address_connect_failed(&original, "192.0.2.2:4433".parse().unwrap(), &reason)
+        .unwrap();
     assert!(connect_failures().is_empty());
+    driver
+        .preferred_address_connect_failed(&original, v4.into(), &reason)
+        .unwrap();
     assert_eq!(
-        link_path(&mut driver, &original),
-        Some((LinkPathRoleKind::Active, false, false))
+        connect_failures(),
+        [events::Recorded::PreferredAddressConnectFailed {
+            address: v4.into(),
+            reason: "binding unavailable".into(),
+        }]
     );
+    assert!(driver.can_probe_preferred_address(&original).unwrap());
 }
 
 #[test]
-fn an_address_of_another_type_than_the_active_links_peer_is_not_tried() {
+fn a_different_transport_alternative_is_not_a_preferred_address() {
     let v4: SocketAddrV4 = "192.0.2.1:4433".parse().unwrap();
-    let v6: SocketAddrV6 = "[2001:db8::1]:4433".parse().unwrap();
-    // A peer in the member of the sum that holds no socket address.
-    let (mut driver, original) = client_over(link(), PreferredAddressFamilies::Both(v4, v6), None);
-    let outer = Outer::new();
-
-    assert!(outer.poll(&mut driver).is_pending());
+    let (mut driver, original) = client_over(link(), PreferredAddressFamilies::Ipv4(v4), None);
     confirm(&mut driver);
-    assert!(outer.poll(&mut driver).is_pending());
-
-    assert!(common::beside::attempts().is_empty());
-    assert!(connect_failures().is_empty());
-    assert_eq!(
-        link_path(&mut driver, &original),
-        Some((LinkPathRoleKind::Active, false, false))
+    assert!(
+        driver
+            .probe_preferred_address(beside(&original, v4.into()))
+            .unwrap()
+            .is_none()
     );
 }
 
@@ -560,20 +640,24 @@ fn a_connect_completing_after_the_abandonment_builds_no_candidate() {
     assert!(outer.poll(&mut driver).is_pending());
     confirm(&mut driver);
     assert!(outer.poll(&mut driver).is_pending());
-    assert_eq!(
-        common::beside::attempts(),
-        [(original.clone(), common::address(v4.into()))]
-    );
+    let mut connect = driver
+        .with_initial_link(|link| link.connect_beside(common::address(v4.into())))
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(outer.poll(&mut connect).is_pending());
+    let mut changed = driver.migration_changed().unwrap();
+    assert!(outer.poll(&mut changed).is_pending());
     let until = common::now() + ms(50);
     abandon(&mut driver, &original, until, Some(until));
-    assert!(outer.poll(&mut driver).is_pending());
-
+    assert!(outer.poll(&mut changed).is_ready());
+    assert!(!driver.can_probe_preferred_address(&original).unwrap());
     let candidate = link_for_last_request();
     common::beside::push_result(Ok(TestLink(candidate.clone())));
-    let waker = common::beside::take_waker().expect("the connect is pending");
-    waker.wake();
-    let _ = outer.poll(&mut driver);
-    assert_eq!(common::beside::drops(), 1, "the connect completed");
+    let std::task::Poll::Ready(Ok(late)) = outer.poll(&mut connect) else {
+        panic!("the late link is ready");
+    };
+    assert!(driver.probe_preferred_address(late).unwrap().is_none());
     assert!(link_path(&mut driver, &candidate).is_none());
     assert!(has_path(&mut driver));
 
@@ -602,4 +686,67 @@ fn a_retention_past_what_the_clock_represents_passes_at_once() {
     let _ = outer.poll(&mut driver);
     assert!(link_path(&mut driver, &original).is_none());
     assert!(!has_path(&mut driver), "the retained path ended");
+}
+
+#[test]
+fn ended_link_releases_the_slot_and_old_observers_stay_with_the_first_probe() {
+    let v4 = "192.0.2.1:4433".parse().unwrap();
+    let (mut driver, original) = client(PreferredAddressFamilies::Ipv4(v4), None);
+    confirm(&mut driver);
+    let first = beside(&original, v4.into());
+    let probe = driver
+        .probe_preferred_address(first.clone())
+        .unwrap()
+        .unwrap();
+    let cancelled = Outer::new();
+    let live = Outer::new();
+    let mut waiting = std::pin::pin!(probe.finished());
+    assert!(live.poll(&mut waiting).is_pending());
+    {
+        let mut discard = std::pin::pin!(probe.finished());
+        assert!(cancelled.poll(&mut discard).is_pending());
+    }
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driver).is_pending());
+    common::end_link(&first.0);
+    assert!(outer.poll(&mut driver).is_pending());
+    assert_eq!(cancelled.wakes(), 0);
+    assert!(live.wakes() > 0);
+    let std::task::Poll::Ready(result) = live.poll(&mut waiting) else {
+        panic!("the candidate ended")
+    };
+    assert!(matches!(
+        &*result,
+        PreferredAddressOutcome::LinkEnded { reason: (), .. }
+    ));
+    assert!(driver.probe_preferred_address(first).unwrap().is_none());
+    assert!(driver.can_probe_preferred_address(&original).unwrap());
+    let replacement = beside(&original, v4.into());
+    let next = driver
+        .probe_preferred_address(replacement)
+        .unwrap()
+        .unwrap();
+    assert!(!probe.same_attempt(&next));
+    assert!(next.outcome().is_none());
+    assert!(Arc::ptr_eq(&result, &probe.outcome().unwrap()));
+    drop(driver);
+    assert!(next.outcome().is_some());
+}
+
+#[test]
+fn no_nonempty_fresh_destination_id_means_no_submission() {
+    let v4 = "192.0.2.1:4433".parse().unwrap();
+    let (mut driver, original) = client(
+        PreferredAddressFamilies::Ipv4(v4),
+        Some(StatelessResetToken::new(PREFERRED_TOKEN)),
+    );
+    confirm(&mut driver);
+    assert!(!preferred_id_is_offered(&mut driver, &original));
+    assert!(
+        driver
+            .probe_preferred_address(beside(&original, v4.into()))
+            .unwrap()
+            .is_none()
+    );
+    assert!(driver.pending_preferred_address_probe().unwrap().is_none());
 }

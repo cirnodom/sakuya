@@ -1202,23 +1202,6 @@ impl<Lo: Clone, P: Clone, I: Copy + core::fmt::Debug>
         cx.pto.saturating_mul(3)
     }
 
-    /// As version 1's default does; the answers do not depend on the ends
-    /// of the links.
-    fn choose_preferred_address(
-        &mut self,
-        cx: &sakuya_connection::v1::migration::PreferredAddressContext<'_>,
-    ) -> Option<std::net::SocketAddr> {
-        let chosen = <sakuya_connection::v1::migration::Rfc9000MigrationPolicy as sakuya_connection::v1::migration::MigrationPolicy<(), std::net::SocketAddr, Duration>>::choose_preferred_address(
-            &mut sakuya_connection::v1::migration::Rfc9000MigrationPolicy,
-            cx,
-        );
-        log(format!(
-            "preferred address {chosen:?}, failed {:?}",
-            cx.failed
-        ));
-        chosen
-    }
-
     fn on_old_local_address(
         &mut self,
         cx: &sakuya_connection::v1::migration::OldLocalAddressContext,
