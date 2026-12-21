@@ -8,6 +8,7 @@ use snafu::Snafu;
 
 pub mod admission;
 pub mod queue;
+pub mod serving;
 
 use sakuya_datagram_routing_v1::route::{
     acceptance::{BorrowedInitial, ReflowCopyRefusedError},

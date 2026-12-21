@@ -7,6 +7,9 @@ use sakuya_endpoint_v1::unmatched::{
     admission::{Admission, InitialDisposition, ServerLoad},
 };
 
+#[path = "host_admission/serving.rs"]
+mod serving;
+
 #[test]
 fn host_queue_keeps_a_reordered_attempt_across_pause() {
     resume(Kind::Host);

@@ -119,6 +119,13 @@ impl<E: EndpointChoices> QueueControl<E> {
     pub fn is_paused(&self) -> bool {
         self.shared.with(|state| state.paused)
     }
+
+    /// Version replies refused because the version queue was full.
+    /// This remains observable while its consumer runs on another task.
+    #[must_use]
+    pub fn dropped_versions(&self) -> u64 {
+        self.shared.with(|state| state.dropped)
+    }
 }
 
 /// The only consumer of unclaimed Initial and 0-RTT input. Dropping this
@@ -193,6 +200,14 @@ impl<E: EndpointChoices> VersionQueue<E> {
     /// closed and drained. Cancelling a wait does not remove a reply.
     pub async fn next(&mut self) -> Option<VersionResponse<E>> {
         self.queue.pop().await
+    }
+
+    /// Another handle to the admission control shared by both queues.
+    #[must_use]
+    pub fn control(&self) -> QueueControl<E> {
+        QueueControl {
+            shared: self.queue.shared.clone(),
+        }
     }
 
     /// Replies refused because this queue was full, saturating at `u64::MAX`.
