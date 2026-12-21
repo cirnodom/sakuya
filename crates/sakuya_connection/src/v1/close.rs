@@ -48,9 +48,9 @@ use crate::{component_event::Happened, layer::EstablishedEnd};
 /// `E` is the connection's error, `H` the error of the handshake, `A` the
 /// application's own error type for closing, `R` why a link ended (a
 /// link's `RecvError`). The close it becomes follows from the branch: a
-/// connection error and a handshake error become a transport close, an
-/// application close an application close; the end of a link and the
-/// abandonment of the last path become none.
+/// connection error, handshake error or abandoned handshake becomes a
+/// transport close, an application close an application close. The end of
+/// a link and the abandonment of the last path become none.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LocalCloseCause<E, H, A, R> {
     /// An error of the connection: of processing a packet, of a frame, of
@@ -58,6 +58,9 @@ pub enum LocalCloseCause<E, H, A, R> {
     Connection(E),
     /// The handshake failed.
     Handshake(H),
+    /// This endpoint gave up processing the handshake or the client's
+    /// remaining post-handshake messages. No engine error was reported.
+    HandshakeAbandoned,
     /// The application closed the connection.
     Application(A),
     /// A link ended, for the reason it holds, and no link path of the
@@ -84,14 +87,19 @@ impl<E: TransportClose, H: TransportClose, A: ApplicationClose, R> LocalCloseCau
         match self {
             Self::Connection(error) => Some(error.immediate_close().into()),
             Self::Handshake(error) => Some(error.immediate_close().into()),
+            Self::HandshakeAbandoned => Some(ImmediateClose::Transport(TransportImmediateClose {
+                code: TransportErrorCode::APPLICATION_ERROR,
+                frame_type: None,
+                reason_phrase: Bytes::new(),
+            })),
             Self::Application(error) => Some(error.immediate_close().into()),
             Self::LinkEnded(_) | Self::LastPathAbandoned { .. } => None,
         }
     }
 }
 
-/// It shows as the error it holds; the abandonment of the last path shows
-/// which side abandoned it and the error code.
+/// Shows the underlying error or what was abandoned. For the last path
+/// this includes which side abandoned it and the error code.
 impl<E: fmt::Display, H: fmt::Display, A: fmt::Display, R: fmt::Display> fmt::Display
     for LocalCloseCause<E, H, A, R>
 {
@@ -99,6 +107,7 @@ impl<E: fmt::Display, H: fmt::Display, A: fmt::Display, R: fmt::Display> fmt::Di
         match self {
             Self::Connection(error) => error.fmt(f),
             Self::Handshake(error) => error.fmt(f),
+            Self::HandshakeAbandoned => f.write_str("handshake processing abandoned"),
             Self::Application(error) => error.fmt(f),
             Self::LinkEnded(error) => error.fmt(f),
             Self::LastPathAbandoned {
@@ -118,8 +127,8 @@ impl<E: fmt::Display, H: fmt::Display, A: fmt::Display, R: fmt::Display> fmt::Di
     }
 }
 
-/// Its source is the source of the error it holds; the abandonment of the
-/// last path has none.
+/// Its source is the source of the error it holds. Abandoning handshake
+/// processing or the last path has no source.
 impl<E: Error, H: Error, A: Error, R: Error> Error for LocalCloseCause<E, H, A, R> {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
@@ -127,7 +136,7 @@ impl<E: Error, H: Error, A: Error, R: Error> Error for LocalCloseCause<E, H, A, 
             Self::Handshake(error) => error.source(),
             Self::Application(error) => error.source(),
             Self::LinkEnded(error) => error.source(),
-            Self::LastPathAbandoned { .. } => None,
+            Self::HandshakeAbandoned | Self::LastPathAbandoned { .. } => None,
         }
     }
 }
@@ -484,6 +493,42 @@ mod tests {
                 reason_phrase: Bytes::from_static(b"bye"),
             }))
         );
+    }
+
+    #[test]
+    fn handshake_abandonment_reports_a_local_transport_close_without_a_source() {
+        use crate::v1::events::{CloseTrigger, ConnectionClosed};
+
+        let cause = Cause::HandshakeAbandoned;
+        assert!(cause.source().is_none());
+        assert_eq!(cause.to_string(), "handshake processing abandoned");
+        let close = ImmediateClose::Transport(TransportImmediateClose {
+            code: TransportErrorCode::APPLICATION_ERROR,
+            frame_type: None,
+            reason_phrase: Bytes::new(),
+        });
+        assert_eq!(cause.immediate_close(), Some(close.clone()));
+        let reason = CloseReason::Local(Arc::new(cause));
+        assert_eq!(
+            crate::v1::connection_closed_event(&reason),
+            ConnectionClosed {
+                initiator: EventInitiator::Local,
+                close: Some(close),
+                trigger: CloseTrigger::Application,
+            }
+        );
+    }
+
+    #[test]
+    fn handshake_abandonment_and_application_close_keep_the_first_reason_written() {
+        let application = CloseReason::Local(Arc::new(Cause::Application(Done)));
+        let abandoned = CloseReason::Local(Arc::new(Cause::HandshakeAbandoned));
+        for (first, later) in [(&application, &abandoned), (&abandoned, &application)] {
+            let mut record = CloseReasonRecord::new();
+            assert!(record.record(first.clone()).is_some());
+            assert!(record.record(later.clone()).is_none());
+            assert_eq!(record.reason(), Some(first));
+        }
     }
 
     #[test]

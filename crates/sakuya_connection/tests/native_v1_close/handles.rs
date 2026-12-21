@@ -29,6 +29,52 @@ use crate::{
     handshake::{link, poll_now},
 };
 
+#[cfg(feature = "test-util")]
+#[test]
+fn handshake_abandonment_ends_only_an_unsent_client_immediately() {
+    use sakuya_connection::v1::{
+        CloseCauseOf,
+        close::{
+            CloseReasonRecord,
+            roles_driver::{CloseMode, Disposition, disposition},
+        },
+        close_request::DatagramAcceptance::{Accepted, NoneAccepted},
+    };
+    use sakuya_test_support::connection_driver::ClientChoices;
+    use std::sync::Arc;
+
+    let mut client = CloseReasonRecord::<CloseCauseOf<ClientChoices, Parts>>::new();
+    let mut server = CloseReasonRecord::<ServerCause>::new();
+    assert!(
+        client
+            .record(CloseReason::Local(Arc::new(
+                LocalCloseCause::HandshakeAbandoned
+            )))
+            .is_some()
+    );
+    assert!(
+        server
+            .record(CloseReason::Local(Arc::new(
+                LocalCloseCause::HandshakeAbandoned
+            )))
+            .is_some()
+    );
+    assert!(matches!(
+        disposition::<ClientChoices, Parts>(&client, NoneAccepted),
+        Some(Disposition::End)
+    ));
+    assert!(matches!(
+        disposition::<ClientChoices, Parts>(&client, Accepted),
+        Some(Disposition::Wait(CloseMode::Close))
+    ));
+    for acceptance in [NoneAccepted, Accepted] {
+        assert!(matches!(
+            disposition::<ServerChoices, Parts>(&server, acceptance),
+            Some(Disposition::Wait(CloseMode::Close))
+        ));
+    }
+}
+
 fn assert_application_close(reason: &CloseReason<ServerCause>, code: u32) {
     assert!(
         matches!(

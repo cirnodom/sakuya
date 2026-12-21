@@ -88,7 +88,7 @@ where
             // The abandoned path sends nothing more and no other path is
             // left: the connection drains (RFC 10069 §3.4).
             LocalCloseCause::LastPathAbandoned { .. } => Disposition::Wait(CloseMode::Drain),
-            LocalCloseCause::Application(_)
+            LocalCloseCause::Application(_) | LocalCloseCause::HandshakeAbandoned
                 if <T::Side as CommonSide>::ROLE == Role::Client
                     && acceptance == DatagramAcceptance::NoneAccepted =>
             {

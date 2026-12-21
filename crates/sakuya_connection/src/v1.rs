@@ -523,7 +523,9 @@ where
                 LocalCloseCause::Connection(_) | LocalCloseCause::Handshake(_) => {
                     CloseTrigger::Error
                 }
-                LocalCloseCause::Application(_) => CloseTrigger::Application,
+                LocalCloseCause::Application(_) | LocalCloseCause::HandshakeAbandoned => {
+                    CloseTrigger::Application
+                }
                 LocalCloseCause::LinkEnded(_) => CloseTrigger::LinkEnded,
                 LocalCloseCause::LastPathAbandoned { .. } => CloseTrigger::LastPathAbandoned,
             },
