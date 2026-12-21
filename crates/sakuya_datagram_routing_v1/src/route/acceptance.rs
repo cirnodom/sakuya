@@ -10,7 +10,8 @@
 //! [`UnclaimedWork`] to the [`ReflowProvider`], synchronously and exactly
 //! once, through the routing domain's [`ReflowHandoff`]. The provider only takes the work over: the next
 //! round runs later, outside that call stack, when the outer layer passes the
-//! work back to [`DatagramRouter::resume`](super::router::DatagramRouter::resume),
+//! work back to [`DatagramRouter::try_resume`](super::router::DatagramRouter::try_resume)
+//! or [`DatagramRouter::resume`](super::router::DatagramRouter::resume),
 //! or first to
 //! [`DatagramRouter::offer_to_existing_entries`](super::router::DatagramRouter::offer_to_existing_entries)
 //! when it checks the work before resuming it.
@@ -28,10 +29,12 @@
 //! - entries that apply and had no chance at this datagram yet, including
 //!   ones published since the last round, become the next round of
 //!   candidates, again under the on-unclaimed policy;
-//! - otherwise the prepared deliverer is published under the Initial
+//! - otherwise a prepared deliverer whose publication is allowed is
+//!   published under the Initial
 //!   association, and its registration immediately belongs to the prepared
 //!   receiver, which receives the datagram by value;
-//! - otherwise, when nothing could be prepared, the datagram is released.
+//! - otherwise `try_resume` returns the work to the caller and `resume`
+//!   releases it.
 //!
 //! Two datagrams that both found nothing therefore never both create a
 //! receiver blindly: whichever rechecks second finds the first one's new
@@ -40,6 +43,7 @@
 
 use alloc::sync::Arc;
 use core::fmt;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::index::{OfferedRouteHistory, RouteIndex};
 use super::interpretation::RecognizedInitial;
@@ -352,12 +356,28 @@ pub trait InitialReceiverFactory<Payload, Link: sakuya_link::Link, Index: RouteI
     }
 }
 
+/// What happened in a single [reflow round](super::router::DatagramRouter::try_resume).
+#[derive(Debug)]
+#[must_use = "dropping unpublished work releases its datagram and ticket"]
+pub enum ResumeOutcome<Output, Work> {
+    /// Fresh candidates received an offer. If all decline, the provider
+    /// receives the work again through the usual handoff.
+    Offered,
+    /// A new receiver took the registration and returned this value.
+    Published(Output),
+    /// No fresh candidate applied and no receiver could be published.
+    /// The caller gets the original datagram, history and ticket back
+    /// without another handoff to the provider.
+    Unpublished(Work),
+}
+
 /// A deliverer ready to be published, and the receiver that will hold its
 /// registration.
 pub struct PreparedReceiver<Target: ?Sized, Receiver> {
     deliverer: Arc<Target>,
     receiver: Receiver,
     versions: Option<SmallVec<[Version; 2]>>,
+    publication_stops: SmallVec<[Arc<AtomicBool>; 2]>,
 }
 
 impl<Target: ?Sized, Receiver> PreparedReceiver<Target, Receiver> {
@@ -371,7 +391,30 @@ impl<Target: ?Sized, Receiver> PreparedReceiver<Target, Receiver> {
             deliverer,
             receiver,
             versions: None,
+            publication_stops: SmallVec::new(),
         }
+    }
+
+    /// Prevents publication once `stopped` is set. Each call adds another
+    /// independent stop. Without any stops publication is unconditional
+    /// when there are no fresh candidates.
+    ///
+    /// Set each flag only from `false` to `true` with [`Ordering::SeqCst`].
+    /// After checking for candidates, the router reads the flags with the
+    /// same ordering under exclusive access to the key. If all read false,
+    /// all were clear at the first read and the decision to publish can be
+    /// ordered there. A concurrent stop may finish before the index counts
+    /// or inserts the entry. Keep any post-registration check required by
+    /// the shutdown protocol. Stopping never revokes an existing registration.
+    pub fn with_publication_stop(mut self, stopped: Arc<AtomicBool>) -> Self {
+        self.publication_stops.push(stopped);
+        self
+    }
+
+    pub(super) fn publication_stopped(&self) -> bool {
+        self.publication_stops
+            .iter()
+            .any(|stop| stop.load(Ordering::SeqCst))
     }
 
     /// Sets the long-header wire versions that the published Initial entry

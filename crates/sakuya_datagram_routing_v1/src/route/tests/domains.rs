@@ -6,6 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::support::{Local, TestLink, TestLinkId, arrival};
 use sakuya_link::{
@@ -20,7 +21,7 @@ use crate::claim::deliverer::DatagramDeliverer;
 use crate::claim::erased::ErasedDatagramDeliverer;
 use crate::route::acceptance::{
     BorrowedInitial, InitialAcceptance, InitialDatagramReceiver, InitialReceiverFactory,
-    PreparedReceiver, ReflowHandoff, ReflowProvider, UnclaimedWork,
+    PreparedReceiver, ReflowHandoff, ReflowProvider, ResumeOutcome, UnclaimedWork,
 };
 use crate::route::association::{MatchAssociation, PacketForms, RouteMatcher};
 use crate::route::index::{HashMapRouteEntryRegistration, HashMapRouteIndex, RouteIndex};
@@ -172,6 +173,7 @@ impl InitialDatagramReceiver<LocalPayload, LocalLink, LocalIndex> for LocalRecei
 }
 
 struct LocalFactory {
+    publication_stops: Vec<Arc<AtomicBool>>,
     accepted: Rc<RefCell<Vec<LocalAccepted>>>,
 }
 
@@ -191,10 +193,11 @@ impl InitialReceiverFactory<LocalPayload, LocalLink, LocalIndex> for LocalFactor
             deliverer: Arc::clone(&deliverer),
             accepted: Rc::clone(&self.accepted),
         };
-        Some(PreparedReceiver::new(
-            deliverer as Arc<LocalTarget>,
-            receiver,
-        ))
+        let mut prepared = PreparedReceiver::new(deliverer as Arc<LocalTarget>, receiver);
+        for stop in &self.publication_stops {
+            prepared = prepared.with_publication_stop(Arc::clone(stop));
+        }
+        Some(prepared)
     }
 }
 
@@ -210,6 +213,7 @@ fn local_routing_domain_accepts_new_initials_without_send() {
     let router = DatagramRouter::new(index.clone(), lengths(&[8])).with_initial_acceptance(
         InitialAcceptance::new(
             LocalFactory {
+                publication_stops: Vec::new(),
                 accepted: Rc::clone(&accepted),
             },
             Arc::new(LocalReflow::unlimited(&queue)),
@@ -288,11 +292,18 @@ struct QuotaDomain {
     accepted: Rc<RefCell<Vec<LocalAccepted>>>,
 }
 
+fn quota_domain(quota: &Arc<ByteQuota>) -> QuotaDomain {
+    quota_domain_with_stops(quota, Vec::new())
+}
+
 #[expect(
     clippy::arc_with_non_send_sync,
     reason = "a routing domain used on one thread is the point"
 )]
-fn quota_domain(quota: &Arc<ByteQuota>) -> QuotaDomain {
+fn quota_domain_with_stops(
+    quota: &Arc<ByteQuota>,
+    publication_stops: Vec<Arc<AtomicBool>>,
+) -> QuotaDomain {
     let queue = Rc::new(RefCell::new(Vec::new()));
     let accepted = Rc::new(RefCell::new(Vec::new()));
     let index = LocalIndex::new();
@@ -302,6 +313,7 @@ fn quota_domain(quota: &Arc<ByteQuota>) -> QuotaDomain {
     let router = DatagramRouter::new(index.clone(), lengths(&[8])).with_initial_acceptance(
         InitialAcceptance::new(
             LocalFactory {
+                publication_stops,
                 accepted: Rc::clone(&accepted),
             },
             Arc::new(provider),
@@ -507,4 +519,87 @@ fn keeping_the_loan_reserves_once_and_rechecks_later_registrations() {
     assert_eq!(domain.router.resume(again), Some(()));
     assert_eq!(domain.accepted.borrow().len(), 1);
     assert_eq!(quota.used(), 0);
+}
+
+#[test]
+fn either_stop_preserves_the_original_copy_history_and_ticket_for_a_later_offer() {
+    for stopped in 0..2 {
+        let bytes = initial(&cid(20), &cid(9));
+        let quota = ByteQuota::new(bytes.len());
+        let stops = [
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        ];
+        let domain = quota_domain_with_stops(&quota, stops.to_vec());
+        let link = link(&local_end()).into_rc();
+        domain
+            .router
+            .route(ReceivedDatagram::new(&bytes[..], arrival(&link)));
+        drop(domain.existing.deliveries.borrow_mut().pop().unwrap());
+        let work = domain.queue.borrow_mut().pop().unwrap();
+        let payload = Rc::clone(work.datagram().payload());
+        stops[stopped].store(true, Ordering::SeqCst);
+        let ResumeOutcome::Unpublished(work) = domain.router.try_resume(work) else {
+            panic!("a stopped receiver must not be published");
+        };
+        assert!(Rc::ptr_eq(work.datagram().payload(), &payload));
+        assert_eq!(work.offered_len(), 1);
+        assert_eq!(quota.used(), bytes.len());
+        assert!(domain.queue.borrow().is_empty());
+        assert!(domain.accepted.borrow().is_empty());
+
+        let late = LocalDeliverer::new();
+        let _registration = domain.router.index().register(
+            RouteMatcher::new(
+                MatchAssociation::InitialDcid(nonempty(&cid(20))),
+                PacketForms::INITIAL,
+                VERSION,
+            ),
+            Arc::clone(&late) as Arc<LocalTarget>,
+        );
+        assert!(matches!(
+            domain.router.try_resume(work),
+            ResumeOutcome::Offered
+        ));
+        assert!(domain.existing.deliveries.borrow().is_empty());
+        drop(late.deliveries.borrow_mut().pop().unwrap());
+        let again = domain.queue.borrow_mut().pop().unwrap();
+        assert_eq!(again.offered_len(), 2);
+        assert_eq!(domain.observations.requested.get(), 1);
+        assert_eq!(domain.refused.get(), 0);
+        assert_eq!(quota.used(), bytes.len());
+        assert!(domain.router.resume(again).is_none());
+        assert_eq!(quota.used(), 0);
+        assert!(domain.accepted.borrow().is_empty());
+        assert!(domain.queue.borrow().is_empty());
+    }
+}
+
+#[test]
+fn clear_stops_allow_publication_and_stopping_later_does_not_revoke_it() {
+    let bytes = initial(&cid(21), &cid(9));
+    let quota = ByteQuota::new(bytes.len());
+    let stop = Arc::new(AtomicBool::new(false));
+    let domain = quota_domain_with_stops(
+        &quota,
+        vec![Arc::clone(&stop), Arc::new(AtomicBool::new(false))],
+    );
+    let link = link(&local_end()).into_rc();
+    domain
+        .router
+        .route(ReceivedDatagram::new(&bytes[..], arrival(&link)));
+    let work = domain.queue.borrow_mut().pop().unwrap();
+    assert!(matches!(
+        domain.router.try_resume(work),
+        ResumeOutcome::Published(())
+    ));
+    assert_eq!(quota.used(), 0);
+    stop.store(true, Ordering::SeqCst);
+    domain
+        .router
+        .route(ReceivedDatagram::new(&bytes[..], arrival(&link)));
+    let accepted = domain.accepted.borrow();
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(accepted[0].deliverer.deliveries.borrow().len(), 1);
+    assert_eq!(domain.observations.borrowed.get(), 1);
 }

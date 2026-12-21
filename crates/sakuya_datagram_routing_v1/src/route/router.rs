@@ -10,10 +10,11 @@ use sakuya_wire_v1::connection_id::StatelessResetToken;
 use sakuya_wire_v1::header::{V1, VersionRecognizer};
 
 mod classify;
+pub(super) mod sealed;
 
 use super::acceptance::{
     InitialAcceptance, InitialDatagramReceiver, InitialReceiverFactory, ReflowHandoff,
-    ReflowProvider, UnclaimedWork,
+    ReflowProvider, ResumeOutcome, UnclaimedWork,
 };
 use super::association::MatchAssociation;
 use super::index::{
@@ -89,51 +90,6 @@ impl<Payload, Link: sakuya_link::Link> StatelessResetService<Payload, Link> for 
     fn unclaimed_short_header(&self, _datagram: ReceivedDatagram<Payload, Link>) {}
 }
 
-pub(super) mod sealed {
-    use super::super::acceptance::UnclaimedWork;
-    use super::super::index::{FrozenEntries, RouteIndex};
-    use super::super::interpretation::RecognizedInitial;
-    use crate::claim::finish::UnclaimedHandoff;
-    use crate::claim::shared::DatagramFinishPolicy;
-    use sakuya_link::ReceivedDatagram;
-
-    /// The routing decisions that depend on Initial acceptance.
-    pub trait AcceptanceMode<Payload, Link: sakuya_link::Link, Index: RouteIndex<Link::Local>> {
-        /// What takes over an acceptable Initial that every candidate left.
-        type Handoff: UnclaimedHandoff<ReceivedDatagram<Payload, Link>>;
-
-        /// What the reflow copy of a datagram carries until it is released.
-        type Ticket;
-
-        /// The new receiver’s answer, when a receiver is published.
-        type Output;
-
-        /// The finish policy, or None when the provider already handled
-        /// the borrowed first-round input without candidates.
-        fn first_round(
-            &self,
-            initial: &RecognizedInitial<Link::Local>,
-            datagram: &ReceivedDatagram<&[u8], Link>,
-            frozen: &FrozenEntries<Index::Target, Link::Local>,
-        ) -> Option<DatagramFinishPolicy<Self::Handoff>>;
-
-        /// Runs one reflow round.
-        fn resume(
-            &self,
-            index: &Index,
-            work: UnclaimedWork<Payload, Link, Self::Ticket>,
-        ) -> Option<Self::Output>;
-
-        /// Offers the work to the existing entries that had no chance at it
-        /// yet, or gives it back.
-        fn offer_to_existing_entries(
-            &self,
-            index: &Index,
-            work: UnclaimedWork<Payload, Link, Self::Ticket>,
-        ) -> Option<UnclaimedWork<Payload, Link, Self::Ticket>>;
-    }
-}
-
 /// Whether and how a router accepts new Initial receivers.
 ///
 /// It is implemented by `()`, which never creates a receiver and releases
@@ -178,9 +134,12 @@ impl<Payload, Link: sakuya_link::Link, Index: RouteIndex<Link::Local>>
         Some(DatagramFinishPolicy::LastTakes)
     }
 
-    fn resume(&self, _index: &Index, work: UnclaimedWork<Payload, Link, ()>) -> Option<!> {
-        drop(work);
-        None
+    fn try_resume(
+        &self,
+        _index: &Index,
+        work: UnclaimedWork<Payload, Link, ()>,
+    ) -> ResumeOutcome<!, UnclaimedWork<Payload, Link, ()>> {
+        ResumeOutcome::Unpublished(work)
     }
 
     fn offer_to_existing_entries(
@@ -244,17 +203,16 @@ where
         )))
     }
 
-    fn resume(
+    fn try_resume(
         &self,
         index: &Index,
         work: UnclaimedWork<Payload, Link, Provider::Ticket>,
-    ) -> Option<Self::Output> {
+    ) -> ResumeOutcome<Self::Output, UnclaimedWork<Payload, Link, Provider::Ticket>> {
         let (datagram, mut offered, initial, ticket) = work.into_parts();
         // Prepared outside the index; the recheck only moves it in.
         let prepared = self.factory().prepare_for_datagram(&initial, &datagram);
         match recheck_initial(index, &initial, &mut offered, prepared) {
-            Recheck::Offer { fresh, unused } => {
-                drop(unused);
+            Recheck::Offer(fresh) => {
                 // The copy this round makes takes the place of the one in
                 // hand, which is dropped when this returns, and keeps its
                 // ticket.
@@ -264,7 +222,7 @@ where
                     DatagramFinishPolicy::OnUnclaimed(handoff),
                     fresh,
                 );
-                None
+                ResumeOutcome::Offered
             }
             Recheck::Published {
                 registration,
@@ -273,9 +231,11 @@ where
                 // The ticket goes with the work: what receives the
                 // datagram accounts for it itself.
                 drop(ticket);
-                Some(receiver.receive_first(registration, datagram, initial))
+                ResumeOutcome::Published(receiver.receive_first(registration, datagram, initial))
             }
-            Recheck::Release => None,
+            Recheck::Unpublished => ResumeOutcome::Unpublished(UnclaimedWork::from_parts(
+                datagram, offered, initial, ticket,
+            )),
         }
     }
 
@@ -614,21 +574,30 @@ where
         }
     }
 
-    /// Runs the next round for work a reflow provider took over.
-    ///
-    /// Call it after the call that handed the work off has returned, never
-    /// from inside [`ReflowProvider::hand_off`]. It prepares a new receiver
-    /// first, then rechecks the Initial's key within one entry access, as
-    /// described in the [`acceptance`](super#accepting-new-initials) section,
-    /// and delivers outside the index. A router without acceptance releases
-    /// the work.
-    /// Returns the value given by the new receiver. Offering to existing
-    /// entries or releasing the work without publishing returns no value.
+    /// Runs [`try_resume`](Self::try_resume) after the handoff returns,
+    /// releasing any unpublished work. Only publication returns a value.
     pub fn resume(
         &self,
         work: UnclaimedWork<Payload, Link, Acceptance::Ticket>,
     ) -> Option<Acceptance::Output> {
-        self.acceptance.resume(&self.index, work)
+        match self.try_resume(work) {
+            ResumeOutcome::Published(output) => Some(output),
+            ResumeOutcome::Offered | ResumeOutcome::Unpublished(_) => None,
+        }
+    }
+
+    /// Runs one reflow round, returning the work if it could neither be
+    /// offered nor published. A router without acceptance returns it directly.
+    ///
+    /// Call only after [`ReflowProvider::hand_off`] has returned. Preparation
+    /// runs outside the index. Within one access to the Initial's key, fresh
+    /// candidates take priority even if preparation failed or publication
+    /// stopped. Delivery and cleanup run outside the index.
+    pub fn try_resume(
+        &self,
+        work: UnclaimedWork<Payload, Link, Acceptance::Ticket>,
+    ) -> ResumeOutcome<Acceptance::Output, UnclaimedWork<Payload, Link, Acceptance::Ticket>> {
+        self.acceptance.try_resume(&self.index, work)
     }
 
     /// Offers work a reflow provider took over to the existing entries only:

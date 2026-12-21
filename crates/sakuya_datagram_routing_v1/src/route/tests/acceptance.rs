@@ -1,7 +1,7 @@
 //! Reflow, the Initial recheck and the publication of new receivers
 
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::support::{Local, TestLink};
@@ -17,6 +17,7 @@ use crate::claim::deliverer::DatagramDeliverer;
 use crate::claim::queue::RefCellItemQueue;
 use crate::route::acceptance::{
     InitialAcceptance, InitialDatagramReceiver, InitialReceiverFactory, PreparedReceiver,
+    ResumeOutcome,
 };
 use crate::route::association::{MatchAssociation, PacketForms};
 use crate::route::index::RouteIndex;
@@ -231,6 +232,30 @@ fn nothing_prepared_releases_without_leaving_a_bucket() {
 }
 
 #[test]
+fn try_resume_gives_back_work_when_preparation_fails() {
+    let mut domain = Domain::new(&[0]);
+    let bytes = initial(&[], &cid(9));
+    domain.route(bytes.clone(), &link(&local_end()));
+    let work = domain.next_work().unwrap();
+    *domain.factory.shared().can_prepare.lock().unwrap() = false;
+    let ResumeOutcome::Unpublished(work) = domain.router.try_resume(work) else {
+        panic!("no receiver could be prepared");
+    };
+    assert_eq!(work.datagram().payload(), &bytes);
+    assert!(domain.next_work().is_none());
+    assert_eq!(domain.index().key_counts(), (0, 0));
+
+    *domain.factory.shared().can_prepare.lock().unwrap() = true;
+    let ResumeOutcome::Published(output) = domain.router.try_resume(work) else {
+        panic!("the original work should now publish");
+    };
+    let accepted = domain.factory.take_accepted();
+    assert_eq!(accepted.len(), 1);
+    assert!(Arc::ptr_eq(&accepted[0].deliverer, &output));
+    assert_eq!(accepted[0].datagram.payload(), &bytes);
+}
+
+#[test]
 fn rejected_entry_is_not_offered_again_and_history_keeps_it_unalive() {
     let mut domain = Domain::new(&[8]);
     let end = local_end();
@@ -420,7 +445,11 @@ fn prepared_material_is_dropped_outside_the_index() {
                 index: self.index.clone(),
                 dropped: Arc::clone(&self.dropped),
             });
-            Some(PreparedReceiver::new(deliverer as Arc<Target>, Ignored))
+            let stop = Arc::new(AtomicBool::new(false));
+            let prepared = PreparedReceiver::new(deliverer as Arc<Target>, Ignored)
+                .with_publication_stop(Arc::clone(&stop));
+            stop.store(true, Ordering::SeqCst);
+            Some(prepared)
         }
     }
 
@@ -451,6 +480,18 @@ fn prepared_material_is_dropped_outside_the_index() {
     let _ = router.resume(work);
     assert_eq!(existing.delivery_count(), 1);
     assert_eq!(dropped.load(Ordering::SeqCst), 2);
+
+    // This time preparation is withdrawn without another fresh entry.
+    // The same read on drop must still be outside the index access.
+    assert!(existing.settle().is_empty());
+    let work = reflow.try_recv().unwrap();
+    let ResumeOutcome::Unpublished(work) = router.try_resume(work) else {
+        panic!("the stop set during preparation must prevent publication");
+    };
+    assert_eq!(work.offered_len(), 1);
+    assert_eq!(existing.delivery_count(), 0);
+    assert_eq!(dropped.load(Ordering::SeqCst), 4);
+    assert!(reflow.try_recv().is_none());
 }
 
 #[test]

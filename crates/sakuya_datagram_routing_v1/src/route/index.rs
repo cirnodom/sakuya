@@ -412,18 +412,15 @@ pub(crate) enum Lookup<Local> {
 pub(crate) enum Recheck<Target: ?Sized, Local, Receiver, Registration> {
     /// Entries that apply and had no chance at this datagram yet; the
     /// prepared receiver, if any, was not used.
-    Offer {
-        fresh: FrozenEntries<Target, Local>,
-        unused: Option<PreparedReceiver<Target, Receiver>>,
-    },
+    Offer(FrozenEntries<Target, Local>),
     /// The prepared deliverer was published; the registration belongs to the
     /// prepared receiver.
     Published {
         registration: Registration,
         receiver: Receiver,
     },
-    /// Nothing applies and nothing was prepared.
-    Release,
+    /// No fresh entries and either no receiver or publication stopped.
+    Unpublished,
 }
 
 /// Appends to `frozen` every entry `lookup` finds in `index` that applies to
@@ -484,10 +481,9 @@ pub(crate) fn collect<Local: Clone, Index: RouteIndex<Local>>(
 /// `index`.
 ///
 /// Within the access it collects the entries that apply and have no record
-/// in `offered`, recording them there; when there are none it publishes the
-/// deliverer of `prepared`, if any, as a new Initial entry. Nothing else runs
-/// inside the access; an unused prepared receiver is returned for the caller
-/// to drop outside.
+/// in `offered`, recording them there. Only if there are none does it check
+/// the publication stops and insert the prepared entry in that same access.
+/// Unused preparation is dropped outside the access.
 pub(crate) fn recheck_initial<Local: Clone, Index: RouteIndex<Local>, Receiver>(
     index: &Index,
     initial: &RecognizedInitial<Local>,
@@ -504,6 +500,9 @@ pub(crate) fn recheck_initial<Local: Clone, Index: RouteIndex<Local>, Receiver>(
             gather_fresh(fresh, association, list, interpretation, offered);
         };
         let mut publish = |list: &mut EntryList<Index::Target, Local>| {
+            if prepared.as_ref()?.publication_stopped() {
+                return None;
+            }
             let (deliverer, receiver, versions) = prepared.take()?.into_parts();
             let forms = PacketForms::INITIAL | PacketForms::ZERO_RTT;
             let matcher = match versions {
@@ -549,17 +548,20 @@ pub(crate) fn recheck_initial<Local: Clone, Index: RouteIndex<Local>, Receiver>(
         for (entry, _, interpretation) in &fresh {
             offered.record(entry, *interpretation);
         }
-        return Recheck::Offer {
-            fresh,
-            unused: prepared,
-        };
+        // Preparation can hold a receiver that wakes host code when
+        // dropped. No index access remains at this point.
+        drop(prepared);
+        return Recheck::Offer(fresh);
     }
     match published {
         Some((entry, receiver)) => Recheck::Published {
             registration: index.hold(entry),
             receiver,
         },
-        None => Recheck::Release,
+        None => {
+            drop(prepared);
+            Recheck::Unpublished
+        }
     }
 }
 
