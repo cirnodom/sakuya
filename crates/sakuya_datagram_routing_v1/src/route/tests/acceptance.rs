@@ -477,7 +477,14 @@ fn prepared_material_is_dropped_outside_the_index() {
     // The recheck offers the new entry; the prepared deliverer goes unused,
     // and is dropped outside the index's access: inside it, its read would
     // find the bucket borrowed and panic.
-    let _ = router.resume(work);
+    assert!(matches!(
+        router.try_resume_with(work, |publication| {
+            assert!(!publication.try_publish());
+            assert_eq!(dropped.load(Ordering::SeqCst), 0);
+            assert_eq!(existing.delivery_count(), 0);
+        }),
+        ResumeOutcome::Offered
+    ));
     assert_eq!(existing.delivery_count(), 1);
     assert_eq!(dropped.load(Ordering::SeqCst), 2);
 
@@ -526,4 +533,42 @@ fn dropped_candidates_reflow_and_a_claim_does_not() {
     drop(owned);
     assert!(first.settle().is_empty());
     assert!(domain.next_work().is_none());
+}
+
+#[test]
+fn declining_publication_preserves_work_and_still_offers_fresh_entries() {
+    let mut domain = Domain::new(&[8]);
+    let end = local_end();
+    let bytes = initial(&cid(1), &cid(10));
+    domain.route(bytes.clone(), &link(&end));
+    let work = domain.next_work().unwrap();
+    let address = work.datagram().payload().as_ptr();
+    let ResumeOutcome::Unpublished(work) = domain.router.try_resume_with(work, |_| {}) else {
+        panic!("a withheld registration must give the work back");
+    };
+    assert_eq!(work.datagram().payload().as_ptr(), address);
+    assert_eq!(domain.index().key_counts(), (0, 0));
+    let receiver = Recorder::new(1, Judging::Reject);
+    let registration = register(
+        domain.index(),
+        MatchAssociation::InitialDcid(nonempty(&cid(1))),
+        &receiver,
+    );
+    assert!(matches!(
+        domain.router.try_resume_with(work, |_| {}),
+        ResumeOutcome::Offered
+    ));
+    assert_eq!(receiver.delivery_count(), 1);
+    assert!(receiver.settle().is_empty());
+    let work = domain.next_work().unwrap();
+    assert_eq!(work.offered_len(), 1);
+    let outcome = domain.router.try_resume_with(work, |publication| {
+        assert!(publication.try_publish());
+        assert_eq!(domain.index().occupancy(&nonempty(&cid(1))), 2);
+        assert_eq!(domain.factory.accepted_count(), 0);
+    });
+    assert!(matches!(outcome, ResumeOutcome::Published(_)));
+    assert_eq!(domain.factory.accepted_count(), 1);
+    assert_eq!(receiver.delivery_count(), 0);
+    drop(registration);
 }

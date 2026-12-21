@@ -10,6 +10,8 @@ use sakuya_wire_v1::connection_id::StatelessResetToken;
 use sakuya_wire_v1::header::{V1, VersionRecognizer};
 
 mod classify;
+mod publication;
+pub use publication::InitialPublication;
 pub(super) mod sealed;
 
 use super::acceptance::{
@@ -18,8 +20,7 @@ use super::acceptance::{
 };
 use super::association::MatchAssociation;
 use super::index::{
-    FrozenEntries, OfferedRouteHistory, Recheck, RouteIndex, collect, fresh_initial_entries,
-    recheck_initial,
+    FrozenEntries, OfferedRouteHistory, RouteIndex, collect, fresh_initial_entries,
 };
 use super::interpretation::RecognizedInitial;
 use super::recognizer::ConnectionIdRecognizer;
@@ -208,35 +209,9 @@ where
         index: &Index,
         work: UnclaimedWork<Payload, Link, Provider::Ticket>,
     ) -> ResumeOutcome<Self::Output, UnclaimedWork<Payload, Link, Provider::Ticket>> {
-        let (datagram, mut offered, initial, ticket) = work.into_parts();
-        // Prepared outside the index; the recheck only moves it in.
-        let prepared = self.factory().prepare_for_datagram(&initial, &datagram);
-        match recheck_initial(index, &initial, &mut offered, prepared) {
-            Recheck::Offer(fresh) => {
-                // The copy this round makes takes the place of the one in
-                // hand, which is dropped when this returns, and keeps its
-                // ticket.
-                let handoff = ReflowHandoff::new(self.provider(), offered, initial, ticket);
-                dispatch(
-                    &lent(&datagram),
-                    DatagramFinishPolicy::OnUnclaimed(handoff),
-                    fresh,
-                );
-                ResumeOutcome::Offered
-            }
-            Recheck::Published {
-                registration,
-                receiver,
-            } => {
-                // The ticket goes with the work: what receives the
-                // datagram accounts for it itself.
-                drop(ticket);
-                ResumeOutcome::Published(receiver.receive_first(registration, datagram, initial))
-            }
-            Recheck::Unpublished => ResumeOutcome::Unpublished(UnclaimedWork::from_parts(
-                datagram, offered, initial, ticket,
-            )),
-        }
+        publication::resume_with(self, index, work, |publication| {
+            publication.try_publish();
+        })
     }
 
     fn offer_to_existing_entries(

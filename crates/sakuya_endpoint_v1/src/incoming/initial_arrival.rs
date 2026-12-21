@@ -130,8 +130,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> InitialArrival<'_, E, Tk>
         );
         let CheckedDatagram { outcome, new_token } =
             check.late_initial_unrecorded(datagram.payload().as_ref(), peer, now, |valid| {
-                self.used_new_tokens
-                    .with(|used| used.was_accepted(valid, now))
+                self.used_new_tokens.with(|used| used.available(valid, now))
             });
         match outcome {
             LateInitialOutcome::Admit(mut token) => {

@@ -293,7 +293,7 @@ fn sending_a_retry_instead_of_admitting_an_initial_leaves_its_new_token_unused()
         Some(&peer()),
         LOADED,
         now(),
-        |valid| check.used_new_tokens.was_accepted(valid, now()),
+        |valid| check.used_new_tokens.available(valid, now()),
     );
     assert!(matches!(
         checked.outcome,
@@ -332,7 +332,7 @@ fn a_late_initial_can_use_a_new_token_while_another_attempt_is_still_deciding() 
         Some(&peer()),
         IDLE,
         now(),
-        |valid| check.used_new_tokens.was_accepted(valid, now()),
+        |valid| check.used_new_tokens.available(valid, now()),
     );
     assert!(matches!(pending.outcome, FirstDatagramOutcome::Admit(_)));
     assert!(check.used_new_tokens.is_empty());
@@ -365,7 +365,7 @@ fn a_late_initial_does_not_reserve_or_extend_a_new_token() {
         .token_check(&check.tokens)
         .late_initial_unrecorded(&datagram, Some(&peer()), now(), |valid| {
             expires_at = Some(valid.expires_at);
-            check.used_new_tokens.was_accepted(valid, now())
+            check.used_new_tokens.available(valid, now())
         });
     assert_eq!(
         checked.outcome,
@@ -379,6 +379,61 @@ fn a_late_initial_does_not_reserve_or_extend_a_new_token() {
             .record(&mut check.used_new_tokens, expires_at.unwrap()),
         ReturnedToken::InvalidNewToken
     );
+    assert!(check.used_new_tokens.is_empty());
+}
+
+#[test]
+fn an_older_sample_cannot_restore_address_validation_after_cleanup() {
+    let mut check = check();
+    let sampled = now();
+    let token = AddressTokens::<SocketAddr>::new_token_issuer(check.tokens())
+        .issue(&peer(), VERSION, sampled)
+        .unwrap();
+    let first = initial(client_dcid(), &token, 1200);
+    let late = initial(cid(&[0x43; 8]), &token, 1200);
+    let pending = check
+        .datagrams
+        .token_check(&check.tokens)
+        .late_initial_unrecorded(&late, Some(&peer()), sampled, |valid| {
+            check.used_new_tokens.available(valid, sampled)
+        })
+        .new_token
+        .expect("the late Initial inspected the token before it was used");
+    assert!(check.used_new_tokens.is_empty());
+
+    let FirstDatagramOutcome::Admit(winner) =
+        check.first_datagram(&first, Some(&peer()), LOADED, sampled)
+    else {
+        panic!("the first registration can use the token");
+    };
+    assert_eq!(
+        winner.token,
+        ReturnedToken::NewToken(NewTokenAddress::Validated)
+    );
+    let valid = pending.validated();
+    assert!(!check.used_new_tokens.available(valid, valid.expires_at));
+    assert!(check.used_new_tokens.is_empty());
+
+    // The delayed task still holds a pre-expiry sample. Neither committing
+    // that decision nor checking the bytes again may recover validation.
+    assert_eq!(
+        pending.record(&mut check.used_new_tokens, sampled),
+        ReturnedToken::InvalidNewToken
+    );
+    assert_eq!(
+        check.late_initial(&late, Some(&peer()), sampled),
+        LateInitialOutcome::Admit(ReturnedToken::InvalidNewToken)
+    );
+    let FirstDatagramOutcome::Admit(idle) =
+        check.first_datagram(&first, Some(&peer()), IDLE, sampled)
+    else {
+        panic!("an idle server admits the unvalidated peer");
+    };
+    assert_eq!(idle.token, ReturnedToken::InvalidNewToken);
+    assert!(matches!(
+        check.first_datagram(&first, Some(&peer()), LOADED, sampled),
+        FirstDatagramOutcome::SendRetry(_)
+    ));
     assert!(check.used_new_tokens.is_empty());
 }
 

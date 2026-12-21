@@ -10,6 +10,7 @@ use core::{
 };
 
 use hashbrown::HashMap;
+use kasen_handshake::clock::Clock as _;
 use nitori_sync::{SharedState as _, Synchronization as _};
 use sakuya_connection::v1::{
     input::LogicalPathDatagramReceiver, stateless_reset::StatelessResetSignal,
@@ -33,6 +34,7 @@ use sakuya_wire_v1::header::VersionRecognizer as _;
 use smallvec::SmallVec;
 
 use crate::{
+    address_token::{UsedNewTokens, ValidNewToken},
     binding::driving::{RouteDatagram, StopSignal},
     choices::{
         ConnectionDatagramReceiver, DatagramOf, EndpointChoices, EndpointDeliverer, HashBuilderOf,
@@ -60,6 +62,7 @@ pub(crate) enum Publication<E: EndpointChoices> {
     BindingStopped(WorkOf<E>),
     EndpointClosed(WorkOf<E>),
     PreparationFailed(WorkOf<E>),
+    NewTokenChanged(WorkOf<E>),
     /// The receiver was published but the endpoint closed before handover.
     /// Its registration has been revoked and its first datagram consumed.
     ClosedAfterRegistering,
@@ -198,15 +201,67 @@ impl<E: EndpointChoices> Domain<E> {
         match self.router.try_resume(work) {
             ResumeOutcome::Offered => Publication::Offered,
             ResumeOutcome::Published(born) => self.finish_publication(born),
+            ResumeOutcome::Unpublished(work) => self.unpublished(work, false),
+        }
+    }
+
+    /// Preparation and all delivery happen outside the token record. Only
+    /// the final index recheck and the paired close read need its exclusion.
+    pub(crate) fn publish_with_token(
+        &self,
+        work: WorkOf<E>,
+        token: &ValidNewToken,
+        used: &SharedStateOf<E, UsedNewTokens>,
+    ) -> Publication<E> {
+        enum Review {
+            Changed,
+            Current,
+            Closed,
+        }
+        let mut review = Review::Changed;
+        let outcome = self.router.try_resume_with(work, |publication| {
+            let now = self.wall_clock.now();
+            used.with(|record| {
+                record.accept_if(token, now, || {
+                    review = Review::Current;
+                    if !publication.try_publish() {
+                        return false;
+                    }
+                    // This is the same paired read as in finish_publication.
+                    // Once it succeeds, a later close cannot undo acceptance.
+                    if self.is_closed_after_registering() {
+                        review = Review::Closed;
+                        return false;
+                    }
+                    true
+                })
+            });
+        });
+        match outcome {
+            ResumeOutcome::Offered => Publication::Offered,
             ResumeOutcome::Unpublished(work) => {
-                if self.is_closed() {
-                    Publication::EndpointClosed(work)
-                } else if work.datagram().link().binding_stopped() {
-                    Publication::BindingStopped(work)
+                self.unpublished(work, matches!(review, Review::Changed))
+            }
+            ResumeOutcome::Published(born) => {
+                if matches!(review, Review::Closed) {
+                    drop(born);
+                    Publication::ClosedAfterRegistering
                 } else {
-                    Publication::PreparationFailed(work)
+                    Publication::Published(born)
                 }
             }
+        }
+    }
+
+    fn unpublished(&self, work: WorkOf<E>, token_changed: bool) -> Publication<E> {
+        if self.is_closed() {
+            Publication::EndpointClosed(work)
+        } else if work.datagram().link().binding_stopped() {
+            Publication::BindingStopped(work)
+        } else if token_changed {
+            Publication::NewTokenChanged(work)
+        } else {
+            Publication::PreparationFailed(work)
         }
     }
 

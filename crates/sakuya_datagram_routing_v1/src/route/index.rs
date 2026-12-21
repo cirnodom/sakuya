@@ -488,11 +488,10 @@ pub(crate) fn recheck_initial<Local: Clone, Index: RouteIndex<Local>, Receiver>(
     index: &Index,
     initial: &RecognizedInitial<Local>,
     offered: &mut OfferedRouteHistory,
-    prepared: Option<PreparedReceiver<Index::Target, Receiver>>,
+    prepared: &mut Option<PreparedReceiver<Index::Target, Receiver>>,
 ) -> Recheck<Index::Target, Local, Receiver, Index::Registration> {
     let interpretation = initial.interpretation();
     let mut fresh = FrozenEntries::new();
-    let mut prepared = prepared;
     let published = {
         let gather = |fresh: &mut FrozenEntries<Index::Target, Local>,
                       association: MatchAssociation<Local>,
@@ -548,9 +547,6 @@ pub(crate) fn recheck_initial<Local: Clone, Index: RouteIndex<Local>, Receiver>(
         for (entry, _, interpretation) in &fresh {
             offered.record(entry, *interpretation);
         }
-        // Preparation can hold a receiver that wakes host code when
-        // dropped. No index access remains at this point.
-        drop(prepared);
         return Recheck::Offer(fresh);
     }
     match published {
@@ -558,10 +554,7 @@ pub(crate) fn recheck_initial<Local: Clone, Index: RouteIndex<Local>, Receiver>(
             registration: index.hold(entry),
             receiver,
         },
-        None => {
-            drop(prepared);
-            Recheck::Unpublished
-        }
+        None => Recheck::Unpublished,
     }
 }
 

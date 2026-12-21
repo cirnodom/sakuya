@@ -84,6 +84,7 @@ where
                     | AdmissionError::EndpointClosed { .. }
                     | AdmissionError::ClosedAfterPublication { .. }
                     | AdmissionError::BindingStopped { .. }
+                    | AdmissionError::NewTokenChanged { .. }
                     | AdmissionError::ReceiveBudget { .. },
                 ) => {}
             }

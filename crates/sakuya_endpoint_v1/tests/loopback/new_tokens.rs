@@ -314,6 +314,110 @@ fn a_late_invalid_retry_token_returns_a_close_without_first_flight_space() {
 }
 
 #[test]
+fn process_reapplies_the_load_policy_when_registration_loses_the_new_token() {
+    use sakuya_endpoint_v1::retry::{
+        PresentedToken, StatelessRetryDecision, StatelessRetryInput, StatelessRetryPolicy,
+    };
+    use std::cell::Cell;
+
+    struct Interleaved<F> {
+        load: ServerLoad,
+        seen: RefCell<Vec<PresentedToken>>,
+        register_first: Cell<Option<F>>,
+    }
+
+    impl<F: FnOnce()> StatelessRetryPolicy<PeerOf<Udp>> for Interleaved<F> {
+        fn decide(&self, input: &StatelessRetryInput<'_, PeerOf<Udp>>) -> StatelessRetryDecision {
+            assert_eq!(input.waiting_incoming, self.load.waiting);
+            assert_eq!(input.incoming_capacity, self.load.capacity);
+            self.seen.borrow_mut().push(input.token);
+            let decision = LoadStatelessRetryPolicy::default().decide(input);
+            // Commit A after the decision for B but before B can register.
+            if let Some(register) = self.register_first.take() {
+                register();
+            }
+            decision
+        }
+    }
+
+    run(async {
+        const INITIAL: usize = 1200;
+        const SCID: &[u8] = &[0x5c; 4];
+        let (endpoint, mut inputs) = manual_input();
+        let binding = bind();
+        let address = binding.local_address();
+        let (_binding, driver) = endpoint
+            .add_accepting_binding(binding, BindingDeclarations::default())
+            .unwrap();
+        let task = tokio::task::spawn_local(driver);
+        let socket = bind();
+        let peer: PeerOf<Udp> = inject(socket.local_address());
+        let link = within("connect to the endpoint", socket.connect(address))
+            .await
+            .unwrap();
+        let tokens = aead_tokens();
+        let token = AddressTokens::<PeerOf<Udp>>::new_token_issuer(&tokens)
+            .issue(&peer, sakuya_wire_v1::header::VERSION, UtcDateTime::now())
+            .unwrap();
+        let plan = server_config_with(tokens);
+        let admission = Admission::<Udp, _>::new(plan.tokens, plan.limits.used_new_tokens_capacity);
+        let busy = ServerLoad {
+            waiting: 1,
+            capacity: NonZeroUsize::MIN,
+        };
+        send_on(&link, initial_with_token(&[1; 8], SCID, &token, INITIAL)).await;
+        let a = within("Initial A", inputs.next()).await.unwrap().take();
+        let InitialDisposition::Continue(first) = admission
+            .check(a, &LoadStatelessRetryPolicy::default(), busy)
+            .unwrap()
+        else {
+            panic!("the fresh token should exempt A from Retry");
+        };
+        let valid = ReturnedToken::NewToken(NewTokenAddress::Validated);
+        assert_eq!(first.facts().token, valid);
+
+        send_on(&link, initial_with_token(&[2; 8], SCID, &token, INITIAL)).await;
+        let b = within("Initial B", inputs.next()).await.unwrap().take();
+        let winner = Cell::new(None);
+        let policy = Interleaved {
+            load: busy,
+            seen: RefCell::new(Vec::new()),
+            register_first: Cell::new(Some(|| {
+                winner.set(Some(first.register().unwrap().expect("A registers first")));
+            })),
+        };
+        let InitialDisposition::Reply(retry) = admission.process(b, &policy, busy).unwrap() else {
+            panic!("B must lose the exemption and receive Retry under load");
+        };
+        assert_eq!(
+            policy.seen.into_inner(),
+            [
+                PresentedToken::NewToken(NewTokenAddress::Validated),
+                PresentedToken::InvalidNewToken,
+            ]
+        );
+        let (dcid, _, _) = read_retry(&retry.payload, &ConnectionId::new(&[2; 8]).unwrap());
+        assert_eq!(dcid.as_bytes(), SCID);
+        let registered = winner.take().expect("A still owns the only receiver");
+        assert_eq!(registered.facts().token, valid);
+        #[cfg(feature = "test-util")]
+        {
+            assert_eq!(endpoint.quota_used_bytes().unclaimed, 0);
+            assert_eq!(endpoint.quota_used_bytes().incoming, INITIAL);
+        }
+        #[cfg(feature = "passthrough_experiment")]
+        assert_eq!(endpoint.registration_count(), 1);
+        drop((registered, retry));
+        #[cfg(feature = "test-util")]
+        assert_eq!(endpoint.quota_used_bytes().incoming, 0);
+        #[cfg(feature = "passthrough_experiment")]
+        assert_eq!(endpoint.registration_count(), 0);
+        endpoint.close();
+        within("binding ends", task).await.unwrap();
+    });
+}
+
+#[test]
 fn a_new_token_of_an_initial_dropped_on_a_full_queue_is_accepted_later() {
     run(async {
         let tokens = aead_tokens();
@@ -415,6 +519,138 @@ fn a_new_token_of_an_initial_dropped_on_a_full_queue_is_accepted_later() {
             ReturnedToken::NewToken(NewTokenAddress::Validated)
         );
         drop((first, second, final_input));
+        endpoint.close();
+        within("binding ends", task).await.unwrap();
+    });
+}
+
+#[test]
+fn registration_rechecks_a_new_token_without_bypassing_the_receiver_or_policy() {
+    use sakuya_endpoint_v1::unmatched::admission::AdmissionError;
+
+    run(async {
+        const INITIAL: usize = 1200;
+        const SCID: &[u8] = &[0x5c; 4];
+        let tokens = aead_tokens();
+        let (endpoint, mut inputs) = manual_input();
+        let binding = bind();
+        let address = binding.local_address();
+        let (_binding, driver) = endpoint
+            .add_accepting_binding(binding, BindingDeclarations::default())
+            .unwrap();
+        let task = tokio::task::spawn_local(driver);
+        let socket = bind();
+        let peer: PeerOf<Udp> = inject(socket.local_address());
+        let link = within("connect to the endpoint", socket.connect(address))
+            .await
+            .unwrap();
+        let token = AddressTokens::<PeerOf<Udp>>::new_token_issuer(&tokens)
+            .issue(&peer, sakuya_wire_v1::header::VERSION, UtcDateTime::now())
+            .unwrap();
+        let plan = server_config_with(tokens);
+        let admission = Admission::<Udp, _>::new(plan.tokens, plan.limits.used_new_tokens_capacity);
+        let policy = LoadStatelessRetryPolicy::default();
+        let busy = ServerLoad {
+            waiting: 1,
+            capacity: NonZeroUsize::MIN,
+        };
+        let idle = ServerLoad { waiting: 0, ..busy };
+        let valid = ReturnedToken::NewToken(NewTokenAddress::Validated);
+
+        // Check all presentations before publishing anything. Even under load
+        // each one qualifies independently until the first registration.
+        let (first, second, third, fourth) = {
+            let mut check = async |id: u8| {
+                let packet = initial_with_token(&[id; 8], SCID, &token, INITIAL);
+                send_on(&link, packet.clone()).await;
+                let input = within("Initial to check", inputs.next())
+                    .await
+                    .unwrap()
+                    .take();
+                assert_eq!(input.datagram().as_ref(), packet.as_ref());
+                let InitialDisposition::Continue(checked) =
+                    admission.check(input, &policy, busy).unwrap()
+                else {
+                    panic!("checking a token must not consume it");
+                };
+                assert_eq!(checked.facts().token, valid);
+                checked
+            };
+            (
+                check(1).await,
+                check(2).await,
+                check(3).await,
+                check(4).await,
+            )
+        };
+        let winner = first.register().unwrap().expect("the first receiver");
+        assert_eq!(winner.facts().token, valid);
+        let original = second.input().datagram().payload().as_ptr();
+        let Err(AdmissionError::NewTokenChanged { input }) = second.register() else {
+            panic!("a stale decision must return the original Initial");
+        };
+        assert_eq!(input.datagram().payload().as_ptr(), original);
+        assert_eq!(
+            input.datagram().as_ref(),
+            initial_with_token(&[2; 8], SCID, &token, INITIAL).as_ref()
+        );
+        #[cfg(feature = "test-util")]
+        {
+            assert_eq!(endpoint.quota_used_bytes().unclaimed, 3 * INITIAL);
+            assert_eq!(endpoint.quota_used_bytes().incoming, INITIAL);
+        }
+        #[cfg(feature = "passthrough_experiment")]
+        assert_eq!(endpoint.registration_count(), 1);
+
+        let InitialDisposition::Reply(retry) = admission.process(input, &policy, busy).unwrap()
+        else {
+            panic!("the changed token no longer exempts this attempt from Retry");
+        };
+        within("send Retry", retry.send()).await.unwrap();
+        {
+            let received = within("receive Retry", link.recv()).await.unwrap();
+            let (dcid, _, _) = read_retry(received.payload(), &ConnectionId::new(&[2; 8]).unwrap());
+            assert_eq!(dcid.as_bytes(), SCID);
+        }
+
+        let Err(AdmissionError::NewTokenChanged { input }) = third.register() else {
+            panic!("only the host may reapply the policy at a different load");
+        };
+        let InitialDisposition::Continue(unvalidated) =
+            admission.process(input, &policy, idle).unwrap()
+        else {
+            panic!("the idle server accepts an unvalidated address");
+        };
+        assert_eq!(unvalidated.facts().token, ReturnedToken::InvalidNewToken);
+
+        // A matching 0-RTT datagram has acquired a receiver since the
+        // fourth check. That receiver must actually get the held Initial.
+        send_on(&link, long_packet(false, &[4; 8], SCID, 120)).await;
+        let early = within("0-RTT", inputs.next()).await.unwrap().take();
+        let InitialDisposition::Continue(receiver) =
+            admission.process(early, &policy, idle).unwrap()
+        else {
+            panic!("the fourth attempt should still be unregistered");
+        };
+        assert!(receiver.facts().born_from_zero_rtt);
+        assert!(matches!(fourth.register(), Ok(None)));
+        let ready = within(
+            "the original receiver takes the Initial",
+            receiver.initial_arrived(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ready.facts().token, ReturnedToken::InvalidNewToken);
+        assert_eq!(winner.facts().token, valid);
+        drop((winner, unvalidated, ready));
+        #[cfg(feature = "test-util")]
+        {
+            assert_eq!(endpoint.quota_used_bytes().unclaimed, 0);
+            assert_eq!(endpoint.quota_used_bytes().incoming, 0);
+        }
+        #[cfg(feature = "passthrough_experiment")]
+        assert_eq!(endpoint.registration_count(), 0);
+        assert_eq!(endpoint.dropped_input_counts(), Default::default());
         endpoint.close();
         within("binding ends", task).await.unwrap();
     });

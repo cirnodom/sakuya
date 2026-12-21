@@ -160,7 +160,7 @@ where
             peer,
             load,
             now,
-            |valid| self.used_new_tokens.was_accepted(valid, now),
+            |valid| self.used_new_tokens.available(valid, now),
         );
         if let (FirstDatagramOutcome::Admit(admitted), Some(token)) = (&mut outcome, new_token) {
             admitted.token = token.record(&mut self.used_new_tokens, now);
@@ -191,7 +191,7 @@ where
             .datagrams
             .token_check(&self.tokens)
             .late_initial_unrecorded(datagram, peer, now, |valid| {
-                self.used_new_tokens.was_accepted(valid, now)
+                self.used_new_tokens.available(valid, now)
             });
         if let (LateInitialOutcome::Admit(returned), Some(token)) = (&mut outcome, new_token) {
             *returned = token.record(&mut self.used_new_tokens, now);
@@ -262,7 +262,7 @@ where
         peer: Option<&Peer>,
         load: IncomingLoad,
         now: UtcDateTime,
-        was_accepted: impl FnOnce(&ValidNewToken) -> bool,
+        available: impl FnOnce(&ValidNewToken) -> bool,
     ) -> CheckedDatagram<FirstDatagramOutcome>
     where
         T: AddressTokens<Peer>,
@@ -273,7 +273,7 @@ where
                 ReleaseReason::Unreadable,
             ));
         };
-        self.check_packet(tokens, packet, peer, load, now, was_accepted)
+        self.check_packet(tokens, packet, peer, load, now, available)
     }
 
     /// The admission service keeps the version from this same parse.
@@ -284,7 +284,7 @@ where
         peer: Option<&Peer>,
         load: IncomingLoad,
         now: UtcDateTime,
-        was_accepted: impl FnOnce(&ValidNewToken) -> bool,
+        available: impl FnOnce(&ValidNewToken) -> bool,
     ) -> CheckedDatagram<FirstDatagramOutcome>
     where
         T: AddressTokens<Peer>,
@@ -301,12 +301,10 @@ where
                 ReleaseReason::TooSmall,
             ));
         }
-        let checked = match self.token_check(tokens).unrecorded_returned_token(
-            &initial,
-            peer,
-            now,
-            was_accepted,
-        ) {
+        let checked = match self
+            .token_check(tokens)
+            .unrecorded_returned_token(&initial, peer, now, available)
+        {
             Ok(token) => token,
             Err(close) => {
                 return CheckedDatagram::without_new_token(
@@ -428,7 +426,7 @@ where
         datagram: &[u8],
         peer: Option<&Peer>,
         now: UtcDateTime,
-        was_accepted: impl FnOnce(&ValidNewToken) -> bool,
+        available: impl FnOnce(&ValidNewToken) -> bool,
     ) -> CheckedDatagram<LateInitialOutcome>
     where
         T: AddressTokens<Peer>,
@@ -445,7 +443,7 @@ where
                 ReleaseReason::TooSmall,
             ));
         }
-        match self.unrecorded_returned_token(&initial, peer, now, was_accepted) {
+        match self.unrecorded_returned_token(&initial, peer, now, available) {
             Ok(checked) => checked.map(LateInitialOutcome::Admit),
             Err(close) => {
                 CheckedDatagram::without_new_token(LateInitialOutcome::SendInvalidTokenClose(close))
@@ -455,13 +453,13 @@ where
 
     /// The token the Initial returned, or the INVALID_TOKEN close to send
     /// when it is a Retry token that does not validate. A NEW_TOKEN token
-    /// not accepted before accompanies the result until admission.
+    /// still available in the shared record accompanies the result until admission.
     fn unrecorded_returned_token<Peer>(
         &self,
         initial: &FirstInitial<R::Version>,
         peer: Option<&Peer>,
         now: UtcDateTime,
-        was_accepted: impl FnOnce(&ValidNewToken) -> bool,
+        available: impl FnOnce(&ValidNewToken) -> bool,
     ) -> Result<CheckedDatagram<ReturnedToken>, Bytes>
     where
         T: AddressTokens<Peer>,
@@ -485,7 +483,7 @@ where
                 }))
             }
             TokenOutcome::NewToken(valid) => {
-                if was_accepted(&valid) {
+                if !available(&valid) {
                     return Ok(CheckedDatagram::without_new_token(
                         ReturnedToken::InvalidNewToken,
                     ));
@@ -553,6 +551,10 @@ impl<O> CheckedDatagram<O> {
 pub(crate) struct UnrecordedNewToken(ValidNewToken);
 
 impl UnrecordedNewToken {
+    pub(crate) fn validated(&self) -> &ValidNewToken {
+        &self.0
+    }
+
     /// Inspection neither reserves the token nor extends its lifetime.
     #[must_use]
     pub(crate) fn record(self, used: &mut UsedNewTokens, now: UtcDateTime) -> ReturnedToken {

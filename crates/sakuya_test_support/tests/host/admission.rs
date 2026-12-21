@@ -94,7 +94,9 @@ pub(super) fn listen(config: EndpointConfig<TestEndpoint>) -> Listening<impl Fut
                     | AdmissionError::ClosedAfterPublication { .. },
                 ) => break,
                 Err(
-                    AdmissionError::BindingStopped { .. } | AdmissionError::ReceiveBudget { .. },
+                    AdmissionError::BindingStopped { .. }
+                    | AdmissionError::NewTokenChanged { .. }
+                    | AdmissionError::ReceiveBudget { .. },
                 ) => continue,
                 Err(error) => panic!("could not register a test connection: {error}"),
             };

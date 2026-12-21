@@ -16,10 +16,16 @@ use super::{NewTokenId, ValidNewToken};
 /// could be accepted a second time. First and late Initials consult the
 /// same record. The caller synchronizes access to it at admission.
 ///
+/// Expiry uses the latest time observed by this record, even after it
+/// becomes empty. An older sample cannot revive a token after cleanup.
+/// If the wall clock moves backwards, this can temporarily reject more
+/// tokens than the current clock alone would reject.
+///
 /// [RFC 9000 §8.1.4]: https://www.rfc-editor.org/rfc/rfc9000.html#section-8.1.4
 #[derive(Debug)]
 pub struct UsedNewTokens {
     capacity: NonZeroUsize,
+    latest: UtcDateTime,
     expiry: HashMap<NewTokenId, UtcDateTime>,
     by_expiry: BTreeSet<(UtcDateTime, NewTokenId)>,
 }
@@ -30,34 +36,48 @@ impl UsedNewTokens {
     pub fn new(capacity: NonZeroUsize) -> Self {
         Self {
             capacity,
+            latest: UtcDateTime::MIN,
             expiry: HashMap::new(),
             by_expiry: BTreeSet::new(),
         }
     }
 
-    /// Records `token` as accepted at `now`. Returns `false` if it has
-    /// expired since validation or an earlier acceptance is still recorded.
+    /// Records `token` if still valid at the later of `now` and this
+    /// record's latest observation. Returns `false` for an expired token
+    /// or one whose earlier acceptance is still recorded.
     pub fn accept_once(&mut self, token: &ValidNewToken, now: UtcDateTime) -> bool {
-        self.forget_expired(now);
-        if now >= token.expires_at || self.expiry.contains_key(&token.id) {
+        self.accept_if(token, now, || true)
+    }
+
+    pub(crate) fn available(&mut self, token: &ValidNewToken, now: UtcDateTime) -> bool {
+        self.latest = self.latest.max(now);
+        self.forget_expired();
+        self.latest < token.expires_at && !self.expiry.contains_key(&token.id)
+    }
+
+    /// Run the publication step only while this token is available. A
+    /// failed publication must not evict another token from a full record.
+    pub(crate) fn accept_if(
+        &mut self,
+        token: &ValidNewToken,
+        now: UtcDateTime,
+        publish: impl FnOnce() -> bool,
+    ) -> bool {
+        if !self.available(token, now) || !publish() {
             return false;
         }
         if self.expiry.len() >= self.capacity.get()
             && let Some((expires_at, id)) = self.by_expiry.pop_first()
         {
             self.expiry.remove(&id);
-            debug_assert!(expires_at > now, "expired entries were forgotten above");
+            debug_assert!(
+                expires_at > self.latest,
+                "expired entries were forgotten above"
+            );
         }
         self.expiry.insert(token.id, token.expires_at);
         self.by_expiry.insert((token.expires_at, token.id));
         true
-    }
-
-    /// Whether `token` was accepted before and is still recorded, without
-    /// recording it.
-    pub(crate) fn was_accepted(&mut self, token: &ValidNewToken, now: UtcDateTime) -> bool {
-        self.forget_expired(now);
-        self.expiry.contains_key(&token.id)
     }
 
     /// The number of tokens recorded.
@@ -72,10 +92,9 @@ impl UsedNewTokens {
         self.expiry.is_empty()
     }
 
-    /// Forgets the tokens that expire at or before `now`.
-    fn forget_expired(&mut self, now: UtcDateTime) {
+    fn forget_expired(&mut self) {
         while let Some(&(expires_at, id)) = self.by_expiry.first()
-            && expires_at <= now
+            && expires_at <= self.latest
         {
             self.by_expiry.pop_first();
             self.expiry.remove(&id);
@@ -128,13 +147,53 @@ mod tests {
         let live = token(1, 120);
         let delayed = token(2, 60);
         assert!(used.accept_once(&live, start()));
-        assert!(!used.was_accepted(&delayed, start()));
+        assert!(used.available(&delayed, start()));
 
         let deadline = delayed.expires_at;
         assert!(!used.accept_once(&delayed, deadline));
         assert!(!used.accept_once(&delayed, deadline + Duration::from_secs(1)));
-        assert!(used.was_accepted(&live, deadline));
+        assert!(used.expiry.contains_key(&live.id));
         assert_eq!(used.len(), 1);
+    }
+
+    #[test]
+    fn only_successful_publication_uses_or_evicts_a_token() {
+        let mut used = UsedNewTokens::new(NonZeroUsize::MIN);
+        let live = token(1, 120);
+        let delayed = token(2, 60);
+        let other = token(3, 120);
+        assert!(used.accept_once(&live, start()));
+        let now = delayed.expires_at;
+        assert!(!used.accept_if(&delayed, now, || panic!("expired")));
+        assert!(!used.accept_if(&live, now, || panic!("already used")));
+        assert!(!used.accept_if(&other, now, || false));
+        assert!(used.expiry.contains_key(&live.id));
+        assert!(used.accept_if(&other, now, || true));
+        assert!(used.expiry.contains_key(&other.id));
+    }
+
+    #[test]
+    fn older_samples_cannot_publish_after_another_task_cleaned_the_record() {
+        let mut used = UsedNewTokens::new(NonZeroUsize::MIN);
+        let old = start();
+        let shared = token(1, 60);
+        let inspected = token(2, 60);
+        let later = token(3, 120);
+        assert!(used.available(&shared, old));
+        assert!(used.available(&inspected, old));
+        assert!(used.is_empty());
+
+        // Another task wins, then a lookup at the deadline clears its entry.
+        assert!(used.accept_once(&shared, old + Duration::from_secs(59)));
+        assert!(used.available(&later, shared.expires_at));
+        assert!(used.is_empty());
+        for stale in [&shared, &inspected] {
+            assert!(!used.accept_if(stale, old, || panic!("expired before publication")));
+        }
+        assert!(used.is_empty());
+        assert!(used.accept_once(&later, old));
+        assert!(used.expiry.contains_key(&later.id));
+        assert!(!used.available(&shared, old));
     }
 
     #[test]

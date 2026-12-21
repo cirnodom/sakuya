@@ -113,6 +113,12 @@ pub enum AdmissionError<E: EndpointChoices> {
         /// Can be retried when space is available.
         input: UnclaimedInitial<E>,
     },
+    /// The NEW_TOKEN used for the decision expired or has since been used.
+    #[snafu(display("the checked NEW_TOKEN is no longer available"))]
+    NewTokenChanged {
+        /// The original charged input. Check it again under the host's policy.
+        input: UnclaimedInitial<E>,
+    },
     /// No receiver could be prepared.
     #[snafu(display("failed to prepare the initial receiver"))]
     Preparation {
@@ -201,7 +207,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> Admission<E, Tk> {
                 waiting_born_from_zero_rtt: 0,
             },
             now,
-            |valid| self.used.with(|used| used.was_accepted(valid, now)),
+            |valid| self.used.with(|used| used.available(valid, now)),
         );
         Ok(match outcome {
             FirstDatagramOutcome::Release(reason) => InitialDisposition::Released(reason),
@@ -223,6 +229,9 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> Admission<E, Tk> {
     }
 
     /// Check this input and publish its receiver immediately when eligible.
+    /// If the checked NEW_TOKEN changes before registration, repeat the
+    /// check once with the same policy and load. A further change returns
+    /// [`AdmissionError::NewTokenChanged`] with the input.
     /// The caller takes the receiver directly and can give it to another task.
     ///
     /// # Errors
@@ -233,6 +242,24 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> Admission<E, Tk> {
         reason = "failed registration returns the charged datagram"
     )]
     pub fn process(
+        &self,
+        input: UnclaimedInitial<E>,
+        policy: &impl StatelessRetryPolicy<PeerOf<E>>,
+        load: ServerLoad,
+    ) -> AdmissionResult<E, RegisteredInput<E, Tk>> {
+        match self.process_once(input, policy, load) {
+            Err(AdmissionError::NewTokenChanged { input }) => {
+                self.process_once(input, policy, load)
+            }
+            result => result,
+        }
+    }
+
+    #[allow(
+        clippy::result_large_err,
+        reason = "failed registration returns the charged datagram"
+    )]
+    fn process_once(
         &self,
         input: UnclaimedInitial<E>,
         policy: &impl StatelessRetryPolicy<PeerOf<E>>,
@@ -252,8 +279,8 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> Admission<E, Tk> {
 
 impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> CheckedInitial<E, Tk> {
     /// What was seen during the check. A NEW_TOKEN may still expire or be
-    /// used elsewhere before registration. Read the receiver's facts for
-    /// the final decision.
+    /// used elsewhere before registration. In that case [`Self::register`]
+    /// still offers the input to any new recipients before returning it.
     pub fn facts(&self) -> &AdmittedDatagram {
         &self.accepted
     }
@@ -274,7 +301,9 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> CheckedInitial<E, Tk> {
     ///
     /// # Errors
     ///
-    /// See [`AdmissionError`]. Failure does not record a token.
+    /// [`AdmissionError::NewTokenChanged`] returns the original input for
+    /// a new policy decision if the NEW_TOKEN is no longer valid and no
+    /// other receiver took priority. Failure does not record a token.
     #[allow(
         clippy::result_large_err,
         reason = "failed registration returns the charged datagram"
@@ -283,7 +312,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> CheckedInitial<E, Tk> {
         let Self {
             input,
             admission,
-            mut accepted,
+            accepted,
             version,
             token,
         } = self;
@@ -292,6 +321,14 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> CheckedInitial<E, Tk> {
         };
         let quota = domain.births.accounts().incoming();
         let Some(charge) = quota.charge(input.datagram().as_ref().len()) else {
+            // Sample before the final offer: even a clock callback may
+            // allow another receiver to appear or the binding to stop.
+            let changed = token.as_ref().is_some_and(|token| {
+                let now = domain.wall_clock.now();
+                !admission
+                    .used
+                    .with(|used| used.available(token.validated(), now))
+            });
             // An existing receiver needs no new allocation for an attempt.
             let Some(input) = input.offer(&domain) else {
                 return Ok(None);
@@ -308,12 +345,24 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> CheckedInitial<E, Tk> {
                     source: BindingStoppedError,
                 });
             }
+            if changed {
+                return Err(AdmissionError::NewTokenChanged { input });
+            }
             quota.count_refused();
             return Err(AdmissionError::ReceiveBudget { input });
         };
         let UnclaimedInitial { origin, work } = input;
         let restore = |work| UnclaimedInitial { origin, work };
-        let born = match domain.publish(work) {
+        let publication = match token {
+            Some(token) => domain.publish_with_token(work, token.validated(), &admission.used),
+            None => domain.publish(work),
+        };
+        let born = match publication {
+            Publication::NewTokenChanged(work) => {
+                return Err(AdmissionError::NewTokenChanged {
+                    input: restore(work),
+                });
+            }
             Publication::Offered => return Ok(None),
             Publication::BindingStopped(work) => {
                 return Err(AdmissionError::BindingStopped {
@@ -339,10 +388,6 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> CheckedInitial<E, Tk> {
             }
             Publication::Published(born) => born,
         };
-        if let Some(token) = token {
-            let now = domain.wall_clock.now();
-            accepted.token = admission.used.with(|used| token.record(used, now));
-        }
         Ok(Some(RegisteredInput::new(
             domain,
             born,
