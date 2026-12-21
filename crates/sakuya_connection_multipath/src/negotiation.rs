@@ -10,7 +10,7 @@ use nitori_driver::{
 use sakuya_connection::{
     error::{ConnectionErrorPosition, ConnectionErrorsOf},
     kind,
-    part::FirstParameterPosition,
+    part::{BaseTransportParameterPosition, FirstParameterPosition},
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
@@ -35,10 +35,16 @@ use sakuya_wire_v1::{
     connection_id::ConnectionId,
     parameters::ParametersOf,
     role::Role,
-    transport_parameters::{TransportParameterSlots, TransportParameterSpace},
+    transport_parameters::{
+        TransportParameterSlots, TransportParameterSpace,
+        disable_active_migration::DisableActiveMigration,
+    },
 };
 
-use crate::{MultipathChoices, Part, error::ConnectionError, preparation::PathTableOf};
+use crate::{
+    MultipathChoices, Part, error::ConnectionError, paths::handshake_address::HandshakeAddressOf,
+    preparation::PathTableOf,
+};
 
 // Modify only the connection's unsent slots. The endpoint's budget may
 // still be used by the next connection, including a zero-valued limit.
@@ -93,10 +99,14 @@ where
         + ConnectionErrorsOf
         + ConnectionErrorPosition<Part>
         + FirstParameterPosition<Part>
+        + BaseTransportParameterPosition<DisableActiveMigration>
         + ParametersOf<TransportParameterSpace>
         + 'static,
-    TransportParameterSlots<P>:
-        Lookup<Option<InitialMaxPathId>, <P as FirstParameterPosition<Part>>::Index> + 'static,
+    TransportParameterSlots<P>: Lookup<Option<InitialMaxPathId>, <P as FirstParameterPosition<Part>>::Index>
+        + Lookup<
+            Option<DisableActiveMigration>,
+            <P as BaseTransportParameterPosition<DisableActiveMigration>>::Index,
+        > + 'static,
     P::ConnectionErrors: Alternative<ConnectionError, <P as ConnectionErrorPosition<Part>>::Index>,
     E: NegotiationPoint,
 {
@@ -108,6 +118,7 @@ where
             ],
             Under<DatagramAcceptance, List![
                 Mut<PathTableOf<T>>,
+                Mut<HandshakeAddressOf<T>>,
                 Mut<LocalTransportParameters<sakuya_connection_multipath::Part>>,
                 Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
             ]>,
@@ -133,7 +144,7 @@ where
             return;
         };
         let (result, after) = steps.next(|mut open| {
-            let Some((_, list_pat![table, local, peer])) = open.iter_mut().next() else {
+            let Some((_, list_pat![table, address, local, peer])) = open.iter_mut().next() else {
                 return Ok(());
             };
             let Some(peer) = peer.known() else {
@@ -151,7 +162,17 @@ where
             let Some(sent) = local.sent() else {
                 return crate::paths::check_peer_offer(received, source, destination);
             };
-            table.negotiate(sent.0, received, source, destination)
+            table.negotiate(sent.0, received, source, destination)?;
+            if table.is_negotiated()
+                && Lookup::<
+                    Option<DisableActiveMigration>,
+                    <P as BaseTransportParameterPosition<DisableActiveMigration>>::Index,
+                >::get(peer)
+                .is_some()
+            {
+                address.forbid_additional_paths();
+            }
+            Ok(())
         });
         if let Err(error) = result {
             after.next(|mut closing| {

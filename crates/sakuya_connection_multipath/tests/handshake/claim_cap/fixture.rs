@@ -94,12 +94,30 @@ pub(super) fn connect_with_receivers(
     receivers: Vec<crate::ext_fixture::RoutedReceiver>,
     before_poll: impl FnOnce(&mut v1::handshake::Started<ExtClientComp>),
 ) -> ExtConnected {
+    confirm(start_configured(
+        client_mp,
+        server_mp,
+        receivers,
+        before_poll,
+        link(),
+        false,
+    ))
+}
+
+pub(super) fn start_configured(
+    client_mp: MultipathConnectionArgs,
+    server_mp: MultipathConnectionArgs,
+    receivers: Vec<crate::ext_fixture::RoutedReceiver>,
+    before_poll: impl FnOnce(&mut v1::handshake::Started<ExtClientComp>),
+    client_link: TestLinkId,
+    disable_active_migration: bool,
+) -> ExtConnected {
     common::events::reset();
     common::reset_links();
     advance_to(ms(0));
 
     let clock = tls_clock();
-    let (client_link, server_link) = (link(), link());
+    let server_link = link();
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let client_issuer = RoutedIssuer::with_receivers(
         &client_routing,
@@ -142,45 +160,78 @@ pub(super) fn connect_with_receivers(
 
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let server_issuer = RoutedIssuer::new(&server_routing, server_receiver.poster(), 0x50);
+    let mut server_args = ext_args::<ExtServerChoices, ExtParts, _>(
+        HandshakeStart::new(server_engine(&clock), MessageLimits::default()),
+        ServerOnlyStart::new(common::TestNewTokenIssuer),
+        AddressValidation::NotValidated,
+        server_capacities(),
+        FirstFlight::Datagrams(first_flight),
+        server_receiver,
+        &server_routing,
+        server_issuer,
+        first_local(&SERVER_CID, 0x5e),
+    );
+    if disable_active_migration {
+        use sakuya_wire_v1::transport_parameters::{
+            TransportParameters, disable_active_migration::DisableActiveMigration,
+        };
+        let mut parameters = TransportParameters::<Vec<u8>>::new();
+        parameters.known = server_args.common.transport_parameters;
+        parameters.set(DisableActiveMigration);
+        server_args.common.transport_parameters = parameters.known;
+    }
     let server_start = <ExtServerComp as ConnectionComposition>::connection(
         TestClock,
-        list![
-            ext_args::<ExtServerChoices, ExtParts, _>(
-                HandshakeStart::new(server_engine(&clock), MessageLimits::default()),
-                ServerOnlyStart::new(common::TestNewTokenIssuer),
-                AddressValidation::NotValidated,
-                server_capacities(),
-                FirstFlight::Datagrams(first_flight),
-                server_receiver,
-                &server_routing,
-                server_issuer,
-                first_local(&SERVER_CID, 0x5e),
-            ),
-            server_mp,
-            (),
-        ],
+        list![server_args, server_mp, ()],
         PathId::ZERO,
         TestLink(server_link.clone()),
     );
     let SharedStart {
         connection: server,
-        driver: mut server_driver,
+        driver: server_driver,
     } = driving::share(server_start, |driver| Rc::new(RefCell::new(driver)));
     let server_outer = common::Outer::new();
 
+    ExtConnected {
+        client_driver: RefCell::new(client_driver),
+        server_driver: RefCell::new(server_driver),
+        client,
+        server,
+        client_routing,
+        server_routing,
+        client_link,
+        server_link,
+        client_outer,
+        server_outer,
+    }
+}
+
+pub(super) fn confirm(pair: ExtConnected) -> ExtConnected {
+    let ExtConnected {
+        client_driver,
+        server_driver,
+        client,
+        server,
+        client_routing,
+        server_routing,
+        client_link,
+        server_link,
+        client_outer,
+        server_outer,
+    } = &pair;
     for tick in 0..3000 {
         advance_to(ms(tick));
         native_link::poll_and_deliver(
-            &server_outer,
-            &mut server_driver,
-            &client_routing,
-            &client_link,
+            server_outer,
+            &mut *server_driver.borrow_mut(),
+            client_routing,
+            client_link,
         );
         native_link::poll_and_deliver(
-            &client_outer,
-            &mut client_driver,
-            &server_routing,
-            &server_link,
+            client_outer,
+            &mut *client_driver.borrow_mut(),
+            server_routing,
+            server_link,
         );
         let c_done = {
             let mut c = client.borrow_mut();
@@ -231,18 +282,7 @@ pub(super) fn connect_with_receivers(
         if c_done && s_done {
             common::take_sent();
             common::take_sent_markings();
-            return ExtConnected {
-                client_driver: RefCell::new(client_driver),
-                server_driver: RefCell::new(server_driver),
-                client,
-                server,
-                client_routing,
-                server_routing,
-                client_link,
-                server_link,
-                client_outer,
-                server_outer,
-            };
+            return pair;
         }
     }
     panic!("ext handshake did not confirm");

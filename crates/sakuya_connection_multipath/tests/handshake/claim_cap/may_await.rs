@@ -191,6 +191,12 @@ pub(super) fn prepare_additional_path() -> (fixture::ExtConnected, ConnectionId)
         multipath_args(Some(ADDITIONAL_PATH)),
     );
 
+    prepare_path_on(pair)
+}
+
+pub(super) fn prepare_path_on(
+    pair: fixture::ExtConnected,
+) -> (fixture::ExtConnected, ConnectionId) {
     // Wait until both sides have prepared path 1 and exchanged CIDs.
     let mut ready_to_claim = false;
     for _ in 1..=200 {

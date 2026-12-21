@@ -101,6 +101,8 @@ pub mod driver_declarations {
     #[nitori_driver::reexport_declarations(Build, Component)]
     pub use crate::feedback::targets::TargetFeedbackOf;
     pub use crate::feedback::targets::TargetFeedbackPending;
+    #[nitori_driver::reexport_declarations(Build, Component)]
+    pub use crate::paths::handshake_address::HandshakeAddressOf;
     pub use crate::preparation::ConfirmedPathPending;
     #[nitori_driver::reexport_declarations(Build, Component)]
     pub use crate::preparation::{PathSlot, PathTableOf};

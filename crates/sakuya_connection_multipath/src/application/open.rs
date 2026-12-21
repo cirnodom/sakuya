@@ -24,6 +24,7 @@ use sakuya_connection::{
         confirmation::HandshakeConfirmation,
     },
 };
+use sakuya_link::Link as _;
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, ConnectionClosedError};
 use sakuya_wire_multipath::path_id::PathId;
 use snafu::Snafu;
@@ -38,6 +39,7 @@ use crate::{
     paths::{
         PathAdmissions,
         claim::{OpenPathBlocked, OpenPathError},
+        handshake_address::HandshakeAddressOf,
     },
     preparation::PathTableOf,
 };
@@ -56,6 +58,9 @@ use crate::{
 /// the limits of anti-amplification and congestion control (RFC 10069
 /// §3.1.2); the path's validation goes on in the connection, apart from
 /// the open, and the open does not wait for it.
+///
+/// When the peer sent `disable_active_migration`, opening another path to
+/// its handshake address fails without claiming an ID (RFC 10069 §2.2).
 ///
 /// Once opened, the connection manages the path: dropping its handles
 /// does not abandon it.
@@ -83,8 +88,8 @@ pub trait OpenPaths: ConnectionCloseCause + Sized {
     /// # Errors
     ///
     /// [`OpenPathWaitError`] when no path can be opened by waiting: the
-    /// connection did not negotiate multipath, cannot issue the path a
-    /// connection ID, or is closed.
+    /// peer forbids this address, the connection did not negotiate
+    /// multipath, cannot issue the path a connection ID, or is closed.
     fn open_path(&self, link: Self::Link) -> Self::OpenPath<'_>;
 
     /// Open a path over `link` now.
@@ -122,6 +127,12 @@ pub enum TryOpenPathError<C> {
     /// and the path cannot open without one.
     #[snafu(display("the connection ID generator cannot issue an ID for the path"))]
     ConnectionIdsExhausted,
+    /// The peer forbids additional paths to its handshake address (RFC 10069 §2.2).
+    #[snafu(transparent)]
+    HandshakeAddressForbidden {
+        /// Why the address cannot be used.
+        source: crate::paths::HandshakeAddressForbiddenError,
+    },
     /// The connection is closed, or closing.
     #[snafu(transparent)]
     ConnectionClosed {
@@ -144,6 +155,12 @@ pub enum OpenPathWaitError<C> {
     /// and the path cannot open without one.
     #[snafu(display("the connection ID generator cannot issue an ID for the path"))]
     ConnectionIdsExhausted,
+    /// The peer forbids additional paths to its handshake address (RFC 10069 §2.2).
+    #[snafu(transparent)]
+    HandshakeAddressForbidden {
+        /// Why the address cannot be used.
+        source: crate::paths::HandshakeAddressForbiddenError,
+    },
     /// The connection is closed, or closing.
     #[snafu(transparent)]
     ConnectionClosed {
@@ -162,7 +179,7 @@ pub type OpenPathNeeds<T, L> = SequentialNeeds<
     List![
         Ref<CloseReasonRecord<CloseCauseOf<T, L>>>,
         Cap<HandshakeConfirmation>,
-        Under<DatagramAcceptance, List![Mut<PathTableOf<T>>, Ref<LogicalPathAdmissions<L>>]>,
+        Under<DatagramAcceptance, List![Mut<PathTableOf<T>>, Ref<LogicalPathAdmissions<L>>, Ref<HandshakeAddressOf<T>>]>,
         List![Mut<super::states::PathHandleStates>, Cap<WakeNormalCap<T, L>>],
         Cap<AddLinkPathCap<T, L>>,
     ],
@@ -197,6 +214,9 @@ where
             Poll::Ready(match open::<S>(self, &mut link, Some(waiter)) {
                 Ok(path) => Ok(path_handle(self, path)),
                 Err(TryOpenPathError::Blocked { .. }) => return Poll::Pending,
+                Err(TryOpenPathError::HandshakeAddressForbidden { source }) => {
+                    Err(OpenPathWaitError::HandshakeAddressForbidden { source })
+                }
                 Err(TryOpenPathError::NotNegotiated) => Err(OpenPathWaitError::NotNegotiated),
                 Err(TryOpenPathError::ConnectionIdsExhausted) => {
                     Err(OpenPathWaitError::ConnectionIdsExhausted)
@@ -238,7 +258,7 @@ where
         list![
             (),
             (),
-            list![MULTIPATH_AUTH, ()],
+            list![MULTIPATH_AUTH, (), ()],
             list![MULTIPATH_AUTH, ()],
             ()
         ],
@@ -257,10 +277,23 @@ where
                 let (confirmation, next) = next.next(|confirmation| confirmation);
                 let mut hinted = false;
                 let (claimed, next) = next.next(|mut tables| {
-                    let Some((_, list_pat![table, admissions])) = tables.iter_mut().next() else {
-                        return Err(OpenPathError::NotNegotiated);
+                    let Some((_, list_pat![table, admissions, address])) = tables.iter_mut().next()
+                    else {
+                        return Err(TryOpenPathError::NotNegotiated);
                     };
-                    table.claim_next(confirmation, &admissions.paths, || hinted = true)
+                    // The link is taken only on success, which ends this open.
+                    address.check(&link.as_ref().expect("the link of an open").id().peer)?;
+                    table
+                        .claim_next(confirmation, &admissions.paths, || hinted = true)
+                        .map_err(|error| match error {
+                            OpenPathError::Blocked { reason } => {
+                                TryOpenPathError::Blocked { reason }
+                            }
+                            OpenPathError::NotNegotiated => TryOpenPathError::NotNegotiated,
+                            OpenPathError::ConnectionIdsExhausted => {
+                                TryOpenPathError::ConnectionIdsExhausted
+                            }
+                        })
                 });
                 let (claimed, next) = next.next(|list_pat![states, mut wake]| {
                     // The senders write the hint the open left pending.
@@ -268,7 +301,7 @@ where
                         wake.wake::<crate::Part>(MULTIPATH_AUTH, &waker);
                     }
                     if let Some(waiter) = waiter {
-                        if matches!(claimed, Err(OpenPathError::Blocked { .. })) {
+                        if matches!(claimed, Err(TryOpenPathError::Blocked { .. })) {
                             states.keep_opener(waiter);
                         } else {
                             waiter.finish(states, None);
@@ -304,13 +337,7 @@ where
                             ) => Err(TryOpenPathError::NotNegotiated),
                         }
                     }
-                    Err(OpenPathError::Blocked { reason }) => {
-                        Err(TryOpenPathError::Blocked { reason })
-                    }
-                    Err(OpenPathError::NotNegotiated) => Err(TryOpenPathError::NotNegotiated),
-                    Err(OpenPathError::ConnectionIdsExhausted) => {
-                        Err(TryOpenPathError::ConnectionIdsExhausted)
-                    }
+                    Err(error) => Err(error),
                 }
             }
             ConnectionLoan::Ended(ConnectionEnded { reason, .. }) => {

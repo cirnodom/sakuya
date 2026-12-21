@@ -18,7 +18,7 @@ use crate::{
     dispatch::ReceiveMultipath,
     feedback::{ReturnPathControl, SettleTargetFeedback, TargetFeedbackOf, TargetFeedbackPending},
     negotiation::{ConfigurePathOffer, NegotiatePaths},
-    paths::{PathAdmissions, budget::PathBudget},
+    paths::{PathAdmissions, budget::PathBudget, handshake_address::HandshakeAddressOf},
     preparation::{
         ActivatePreparedPath, ConfirmedPathPending, NoteFirstLinkPath, PathSlot, PathTableOf,
         PrepareConfirmedPaths, PrepareNextPath, QueueConfirmedPath,
@@ -132,6 +132,7 @@ nitori_driver::part! {
             kind::Open<T, P>: [
                 One<LocalTransportParameters<sakuya_connection_multipath::Part>>,
                 One<PathTableOf<T>>,
+                One<HandshakeAddressOf<T>>,
             ],
             kind::Handshake<T, P>: [
                 One<PartResumedParametersPolicy<sakuya_connection_multipath::Part, UseConfiguredParameters>>,
@@ -145,6 +146,7 @@ nitori_driver::part! {
                 NodeStarted<kind::Connection<T, P>> => KeepPathHandleWaker<T, P>,
                 LocalTransportParametersSent => NegotiatePaths<T, P, LocalTransportParametersSent>,
                 PeerTransportParametersKnown => NegotiatePaths<T, P, PeerTransportParametersKnown>,
+                PeerTransportParametersKnown => WakePathOpeners<PeerTransportParametersKnown>,
                 HandshakeConfirmed => PrepareConfirmedPaths<T, P, HandshakeConfirmed>,
                 HandshakeConfirmed => ConfirmInitialPath,
                 ConfirmedPathPending => QueueConfirmedPath<T, P>,

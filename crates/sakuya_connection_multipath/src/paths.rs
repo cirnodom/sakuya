@@ -12,6 +12,7 @@ pub mod budget;
 pub mod claim;
 mod claim_cap;
 mod first_id;
+pub(crate) mod handshake_address;
 mod status;
 mod status_cap;
 pub mod unanswered_abandon;
@@ -22,6 +23,7 @@ pub use claim_cap::{
     ClaimAndAddError, ClaimNextAndAddError, ClaimPath, ClaimPathCap, ClaimPathCapNeeds,
     ClaimPathPosition,
 };
+pub use handshake_address::HandshakeAddressForbiddenError;
 pub(crate) use status::PeerStatusChange;
 pub use status::{PathStatus, PathStatuses};
 pub(crate) use status_cap::set_path_status;

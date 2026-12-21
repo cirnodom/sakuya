@@ -43,6 +43,7 @@ use crate::{
     paths::{
         PathAdmissions,
         claim::{ClaimPathError, OpenPathError},
+        handshake_address::HandshakeAddressOf,
     },
     preparation::PathTableOf,
 };
@@ -58,6 +59,12 @@ mod claim_cap_error {
     #[derive(Clone, Debug, PartialEq, Eq, Snafu)]
     #[snafu(module(claim_next_and_add_error), visibility(pub(crate)))]
     pub enum ClaimNextAndAddError<C> {
+        /// The peer forbids additional paths to its handshake address (RFC 10069 §2.2).
+        #[snafu(transparent)]
+        HandshakeAddressForbidden {
+            /// Why the address cannot be used.
+            source: crate::paths::HandshakeAddressForbiddenError,
+        },
         /// The connection is closed or closing.
         #[snafu(transparent)]
         ConnectionClosed {
@@ -82,6 +89,12 @@ mod claim_cap_error {
     #[derive(Clone, Debug, PartialEq, Eq, Snafu)]
     #[snafu(module(claim_and_add_error), visibility(pub(crate)))]
     pub enum ClaimAndAddError<C> {
+        /// The peer forbids additional paths to its handshake address (RFC 10069 §2.2).
+        #[snafu(transparent)]
+        HandshakeAddressForbidden {
+            /// Why the address cannot be used.
+            source: crate::paths::HandshakeAddressForbiddenError,
+        },
         /// The connection is closed or closing.
         #[snafu(transparent)]
         ConnectionClosed {
@@ -178,6 +191,7 @@ pub type ClaimPathCapNeeds<T, P> = SequentialNeeds<
             DatagramAcceptance,
             List![
                 Ref<HandshakeCancellation>,
+                Ref<HandshakeAddressOf<T>>,
                 Ref<PathTableOf<T>>,
                 Ref<LogicalPathAdmissions<P>>,
             ],
@@ -333,7 +347,8 @@ where
     /// # Errors
     ///
     /// Returns [`ClaimNextAndAddError`] if the connection is closed/closing,
-    /// no path could be claimed now, or queuing the candidate link path failed.
+    /// the peer forbids this address, no path could be claimed now, or
+    /// queuing the candidate link path failed.
     pub fn claim_next_and_add<O>(
         self,
         _part_proof: O::Authority,
@@ -352,9 +367,13 @@ where
         let (confirmation, next) = next.next(|confirmation| confirmation);
         let link_id = link.id().clone();
         let (check_path, next) = next.next(|open_nodes| {
-            let Some((_, list_pat![_, table, admissions])) = open_nodes.iter().next() else {
-                return Err(AddCandidateLinkError::NotOpen);
+            let Some((_, list_pat![_, address, table, admissions])) = open_nodes.iter().next()
+            else {
+                return Err(ClaimNextAndAddError::AddLink {
+                    source: AddCandidateLinkError::NotOpen,
+                });
             };
+            address.check(&link_id.peer)?;
             let check = (confirmation == HandshakeConfirmation::Confirmed)
                 .then(|| table.peek_next_claimable())
                 .flatten()
@@ -366,7 +385,7 @@ where
                 });
             Ok(check)
         });
-        let check_path = check_path.context(claim_next_and_add_error::AddLinkSnafu)?;
+        let check_path = check_path?;
         let (has_logical, next) =
             next.next(|logicals| check_path.is_none_or(|path| logicals.get(&path).is_some()));
         if !has_logical {
@@ -477,7 +496,8 @@ where
     /// # Errors
     ///
     /// Returns [`ClaimAndAddError`] if the connection is closed/closing,
-    /// `path` could not be claimed, or queuing the candidate link path failed.
+    /// the peer forbids this address, `path` could not be claimed, or
+    /// queuing the candidate link path failed.
     pub fn claim_and_add<O>(
         self,
         _part_proof: O::Authority,
@@ -496,12 +516,18 @@ where
         let next = next.skip();
         let link_id = link.id().clone();
         let (can_claim, next) = next.next(|open_nodes| {
-            let Some((_, list_pat![_, table, admissions])) = open_nodes.iter().next() else {
-                return Err(AddCandidateLinkError::NotOpen);
+            let Some((_, list_pat![_, address, table, admissions])) = open_nodes.iter().next()
+            else {
+                return Err(ClaimAndAddError::AddLink {
+                    source: AddCandidateLinkError::NotOpen,
+                });
             };
+            if path != PathId::ZERO {
+                address.check(&link_id.peer)?;
+            }
             Ok(table.can_claim(path, &admissions.paths))
         });
-        let can_claim = can_claim.context(claim_and_add_error::AddLinkSnafu)?;
+        let can_claim = can_claim?;
         let (has_logical, next) = next.next(|logicals| !can_claim || logicals.get(&path).is_some());
         if !has_logical {
             return Err(ClaimAndAddError::AddLink {
@@ -573,7 +599,7 @@ where
         list![
             (),
             (),
-            list![(), (), ()],
+            list![(), (), (), ()],
             (),
             list![(), ()],
             (),

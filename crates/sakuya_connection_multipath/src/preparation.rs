@@ -44,6 +44,7 @@ use crate::{
     paths::{
         MultipathConnectionIdFactory, PathAdmissions, Paths,
         budget::{PathBudget, PathLimitPolicy},
+        handshake_address::HandshakeAddressOf,
     },
     sending::PathControlPending,
 };
@@ -466,25 +467,26 @@ where
                 Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
                 Ref<PathEntryKey<P>>,
             ],
-            Under<DatagramAcceptance, Mut<PathTableOf<T>>>,
+            Under<DatagramAcceptance, List![Mut<PathTableOf<T>>, Mut<HandshakeAddressOf<T>>]>,
         ],
     >;
 
     fn run<I: Pos>(steps: View<'_, Self::Needs, I>, (): ()) {
-        let ((path, is_active), next) = steps.next(|list_pat![link, sides, key]| {
+        let ((path, is_active, link), next) = steps.next(|list_pat![link, sides, key]| {
             let is_active = sides
                 .iter()
                 .next()
                 .is_some_and(|(_, active)| active.is_active(&link));
-            (key.0, is_active)
+            (key.0, is_active, link)
         });
-        if path == PathId::ZERO {
-            return;
-        }
         next.next(|mut tables| {
-            let Some((_, table)) = tables.iter_mut().next() else {
+            let Some((_, list_pat![table, address])) = tables.iter_mut().next() else {
                 return;
             };
+            if path == PathId::ZERO {
+                address.note_initial(link.peer);
+                return;
+            }
             if is_active {
                 table.note_active(path);
             } else if let Some(paths) = table.paths_mut() {
