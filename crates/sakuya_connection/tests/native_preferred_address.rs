@@ -193,14 +193,6 @@ fn client_over(
         .unwrap()
         .unwrap();
     let open = sakuya_connection::kind::Open::<MigrationClient, Parts>::at();
-    // The fixture supplies the peer parameters and the confirmation
-    // itself. A concurrently running TLS exchange would publish them twice.
-    driver
-        .lend::<_, nitori_driver::need::Ref<v1::advancing::cancel_driver::HandshakeCancellation>, _>(
-            &open, |cancel| cancel.cancel(),
-        )
-        .unwrap()
-        .unwrap();
     driver
         .run_scoped::<_, composition::LearnPeerParameters, _>(&open, |phases| {
             let mut params = TransportParameters::<Vec<u8>>::new();

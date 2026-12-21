@@ -22,7 +22,7 @@ use sakuya_connection::{
 use sakuya_connection_multipath::application::{
     AbandonPaths as _, AwaitPathValidation as _, OpenPaths as _,
 };
-use sakuya_endpoint_v1::{choices::LinkOf, endpoint::BindingHandle, incoming::IncomingStream};
+use sakuya_endpoint_v1::{choices::LinkOf, endpoint::BindingHandle};
 use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
 use tokio::net::UdpSocket;
 
@@ -35,9 +35,7 @@ type ServerKeys = OneRttKeys<
 type ClientRole = LinkPathRoleKind;
 type ClientHandle = ConnectionHandle<Rc<RefCell<ClientDriver>>>;
 type ServerHandle = ConnectionHandle<Rc<RefCell<ServerDriver>>>;
-/// The server's endpoint is a client as well, so that its binding takes
-/// links to addresses of the client's.
-type ServerEndpoint = Endpoint<Udp, Server, Client>;
+type ServerEndpoint = Endpoint<Udp>;
 
 /// The IDs of the paths a relayed packet may be on.
 const PATHS: usize = 4;
@@ -486,8 +484,8 @@ macro_rules! claim_with_link_path {
 struct Ends {
     /// Kept for the endpoint to go on.
     _server: ServerEndpoint,
-    server_binding: BindingHandle<UdpBinding<TokioClock>, Udp, Client>,
-    client: Endpoint<Udp, NoServer, Client>,
+    server_binding: BindingHandle<UdpBinding<TokioClock>, Udp>,
+    client: Endpoint<Udp>,
     address: SocketAddr,
     client_state: Rc<RefCell<ClientDriver>>,
     server_state: Rc<RefCell<ServerDriver>>,
@@ -495,13 +493,13 @@ struct Ends {
     server_conn: ServerHandle,
     /// The relay of the client's first link.
     initial: Relay,
-    _incoming: IncomingStream<Udp, Server>,
+    _incoming: Attempts,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl Ends {
     async fn start(server_paths: MultipathConnectionArgs) -> Self {
-        let server_config = ServerConfig::new(
+        let server_config = ServerConnectionConfig::<ServerChoices, EndpointParts, _>::new(
             ServerStarts::new(false),
             ServerCryptoReceiveCapacities {
                 initial: 16 * 1024 + 4,
@@ -509,15 +507,22 @@ impl Ends {
             },
             thresholds(),
             list![v1_config_flowing!(ServerChoices, 16 << 20), server_paths],
+        )
+        .unwrap();
+        let plan = HostPlan::new(
+            server_config,
             aead_tokens(),
             LoadStatelessRetryPolicy::new(
                 CapacityFraction::new(1, NonZeroU32::new(2).unwrap()).unwrap(),
             ),
-        )
-        .unwrap();
-        let (server, server_reflow) =
-            ServerEndpoint::new(endpoint_config(server_config, client_config(paths()))).unwrap();
-        let mut tasks = vec![tokio::task::spawn_local(server_reflow)];
+        );
+        let Listening {
+            endpoint: server,
+            connection,
+            attempts: mut incoming,
+            service,
+        } = listen(endpoint_config(), plan);
+        let mut tasks = vec![tokio::task::spawn_local(service)];
         let socket = bind();
         let address = socket.local_address();
         let (server_binding, server_driver) = server
@@ -526,12 +531,7 @@ impl Ends {
         tasks.push(tokio::task::spawn_local(async move {
             let _ = server_driver.await;
         }));
-        let mut incoming = server.incoming();
-
-        let (client, client_reflow) =
-            Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_config(paths())))
-                .unwrap();
-        tasks.push(tokio::task::spawn_local(client_reflow));
+        let client = client_endpoint(endpoint_config());
         let socket = bind();
         let local = socket.local_address();
         let (handle, client_driver) = client
@@ -543,26 +543,33 @@ impl Ends {
         let initial = Relay::start(local, address).await;
         let outgoing = within(
             "the client takes its first link",
-            handle.connect(
-                initial.near,
-                ServerTarget::from_host_name("example.com").unwrap(),
-            ),
+            handle.connect_link(initial.near),
         )
         .await
-        .unwrap();
-        let client_state = Rc::new(RefCell::new(outgoing.start().unwrap()));
-        let c_drv = client_state.clone();
+        .unwrap()
+        .configure::<Client>(
+            client_config(paths()),
+            ServerTarget::from_host_name("example.com").unwrap(),
+        );
+        let started = share(outgoing.start().unwrap(), |driver| {
+            Rc::new(RefCell::new(driver))
+        });
+        let client_state = started.connection;
         tasks.push(tokio::task::spawn_local(async move {
-            let _ = SharedConnectionDriver::new(c_drv).await;
+            let _ = started.driver.await;
         }));
-        let Some(Incoming::Terminable(half)) = within("incoming connection", incoming.next()).await
-        else {
-            panic!("server stopped accepting");
-        };
-        let server_state = Rc::new(RefCell::new(half.accept().unwrap()));
-        let s_drv = server_state.clone();
+        let input = registered(&mut incoming)
+            .await
+            .initial_arrived()
+            .await
+            .unwrap()
+            .configure::<Server>(connection);
+        let started = share(input.start().unwrap(), |driver| {
+            Rc::new(RefCell::new(driver))
+        });
+        let server_state = started.connection;
         tasks.push(tokio::task::spawn_local(async move {
-            let _ = SharedConnectionDriver::new(s_drv).await;
+            let _ = started.driver.await;
         }));
         let ends = Self {
             _server: server,
@@ -593,7 +600,7 @@ impl Ends {
 
     /// A binding of the client's own, with a relay of its own between it
     /// and the server.
-    async fn relayed_binding(&self) -> (BindingHandle<UdpBinding<TokioClock>, Udp, Client>, Relay) {
+    async fn relayed_binding(&self) -> (BindingHandle<UdpBinding<TokioClock>, Udp>, Relay) {
         let socket = bind();
         let local = socket.local_address();
         let (handle, driver) = self
@@ -618,15 +625,12 @@ impl Ends {
     /// A link of the client on the binding `handle` to `to`.
     async fn client_link(
         &self,
-        handle: &BindingHandle<UdpBinding<TokioClock>, Udp, Client>,
+        handle: &BindingHandle<UdpBinding<TokioClock>, Udp>,
         to: SocketAddr,
     ) -> LinkOf<Udp> {
-        let outgoing = within(
-            "the client takes a link",
-            handle.connect(to, ServerTarget::from_host_name("example.com").unwrap()),
-        )
-        .await
-        .unwrap();
+        let outgoing = within("the client takes a link", handle.connect_link(to))
+            .await
+            .unwrap();
         outgoing.link().clone()
     }
 

@@ -33,14 +33,14 @@ pub struct PendingVersionNegotiation<L> {
     pub link: L,
 }
 
-/// The version service a server endpoint gives its routing.
+/// A standalone version service for a router that uses its own reply queue.
 ///
 /// Routing calls it on the receiving link's stack with a datagram whose
 /// first packet has a version other than 0 and the supported ones. It does
 /// three things there: it drops a datagram smaller than 1200 bytes
 /// ([RFC 9000 §5.2.2]), takes what a response needs, and puts that in the
-/// endpoint's [`VersionNegotiationQueue`], waking the reflow driver, which
-/// encodes and sends the response. When the queue is full the new response
+/// [`VersionNegotiationQueue`], waking the consumer that encodes and
+/// sends the response. When the queue is full the new response
 /// is not sent, which the protocol allows ([RFC 9000 §6.1]); the queue
 /// counts it. A flood of datagrams with made-up versions thus only crowds
 /// out Version Negotiation responses. The queued responses are in the
@@ -52,8 +52,8 @@ pub struct NegotiatingVersionService<L, Y: EndpointSynchronization> {
     shared: Arc<Shared<L, Y>>,
 }
 
-/// The responses a [`NegotiatingVersionService`] queued for the reflow
-/// driver to send.
+/// The responses a [`NegotiatingVersionService`] queued for the host
+/// to send.
 ///
 /// Each queued response holds the link it is to be sent on. Dropped, the
 /// queue releases them and the service queues nothing more, so a link is

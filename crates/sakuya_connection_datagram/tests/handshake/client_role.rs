@@ -37,10 +37,10 @@ impl ConnectionComposition for Q {
         connection: ConnectionArgsOf<Choices, Protocol>,
         path: sakuya_connection::share::PathKey<Protocol>,
         link: <Choices as ConnectionChoices>::Link,
-    ) -> ConnectionDriver<Self> {
+    ) -> sakuya_connection::v1::handshake::Started<Self> {
         use nitori_driver::nitori_hetero::list::Append as _;
         let (starts, args) = <Protocol as PartStarts<Choices, Protocol>>::split_inputs(connection);
-        ConnectionDriver::<Self>::new(clock, starts, args.append(()), path, link)
+        ConnectionDriver::<Self>::start(clock, starts, args.append(()), path, link)
     }
 
     fn drop_driver(driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Self::Driver>>) {

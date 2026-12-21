@@ -64,29 +64,17 @@
 //!
 //! [RFC 9368]: https://www.rfc-editor.org/rfc/rfc9368.html
 
-#![feature(impl_trait_in_assoc_type)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 extern crate self as sakuya_connection_version_negotiation;
 
-#[doc(hidden)]
-pub mod handshake;
+mod handshake;
 pub mod initial_keys;
 pub mod part;
 #[cfg(feature = "qlog")]
 pub mod qlog;
 pub mod suite;
-
-#[doc(hidden)]
-pub mod driver_declarations {
-    #[nitori_driver::reexport_declarations(Reaction)]
-    pub use crate::part::CancelVnHandshake;
-    #[nitori_driver::reexport_declarations(part)]
-    pub use crate::part::VnCancelDriverPart;
-    #[nitori_driver::reexport_declarations(Build, Component)]
-    pub use crate::part::VnHandshakeCancellation;
-}
 
 pub use initial_keys::NegotiatedInitialKeys;
 pub use part::{

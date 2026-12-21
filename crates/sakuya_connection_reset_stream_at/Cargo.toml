@@ -22,6 +22,7 @@ sakuya_wire_reset_stream_at.workspace = true
 snafu.workspace = true
 
 [dev-dependencies]
+sakuya_connection_handshake.workspace = true
 kasen_handshake.workspace = true
 futures-util.workspace = true
 nitori_call.workspace = true
@@ -34,6 +35,6 @@ sakuya_connection = { workspace = true, features = ["test-util"] }
 sakuya_datagram_routing_v1.workspace = true
 sakuya_link.workspace = true
 sakuya_recovery_v1.workspace = true
-sakuya_test_support = { path = "../sakuya_test_support", features = ["handshake-state"] }
+sakuya_test_support = { path = "../sakuya_test_support", features = ["driving"] }
 smallvec.workspace = true
 time.workspace = true

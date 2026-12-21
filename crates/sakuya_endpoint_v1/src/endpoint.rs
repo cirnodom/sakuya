@@ -1,62 +1,38 @@
-//! The endpoint: one routing domain, its bindings, and its two roles.
-
-mod receipt;
+//! One routing domain and its link bindings.
 
 use alloc::sync::Arc;
 use core::fmt;
 
 use nitori_hetero::sum::Alternative;
-use sakuya_datagram_routing_v1::{
-    claim::queue::MAX_QUEUE_BYTE_CAPACITY,
-    route::{
-        acceptance::InitialAcceptance, index::RouteIndex, reset::StatelessResetTokens,
-        router::DatagramRouter,
-    },
-};
+use sakuya_datagram_routing_v1::claim::queue::MAX_QUEUE_BYTE_CAPACITY;
+#[cfg(feature = "passthrough_experiment")]
+use sakuya_datagram_routing_v1::route::index::RouteIndex as _;
 use sakuya_link::{AcceptingLinkBinding, ConnectingLinkBinding, Link, LinkBinding};
 use snafu::{ResultExt as _, Snafu};
 
 use crate::{
     binding::{Accepting, BindingDriver, ConnectOnly, driving::AcceptMode, shared::BindingShared},
-    choices::{EndpointChoices, LinkOf, LocalOf, ResetTokensOf, RouteIndexOf, ZeroLengthLocalsOf},
+    choices::{EndpointChoices, LinkOf, LocalOf},
     config::{
         BindingDeclarations, EndpointConfig, FullyDeployedVersionsError,
         FullyDeployedVersionsSnafu, InvalidEndpointConfigError, OfferedVersionsError,
         OfferedVersionsSnafu, check_fully_deployed_versions, check_offered_versions,
     },
-    domain::{
-        BindingVersionService, BirthFactory, Births, Domain, DomainParts, PeerGroupedResetDetector,
-    },
+    domain::{Births, Domain},
     dropped_input::DroppedInputCounts,
-    handshake::ClientHandshakeConfig,
-    incoming::IncomingStream,
-    outgoing::{Outgoing, OutgoingLink},
-    reflow::{ReflowDriver, ReflowQueues, UnclaimedWorkQueue},
-    role::{AcceptingServerRole, ClientRole, ConnectingClientRole, ServerRole},
-    version_negotiation::NegotiatingVersionService,
-    zero_length::{ZeroLengthLocalRecognizer, ZeroLengthLocals},
+    outgoing::OutgoingLink,
+    unmatched::RoutingConfig,
 };
 
 /// The shared state of a binding `B` of an endpoint of the choices `E`.
 type BindingSharedOf<B, E> =
     BindingShared<B, <E as EndpointChoices>::Links, <E as EndpointChoices>::Synchronization>;
 
-/// An endpoint: the owner of one datagram routing domain, with the server
-/// role `S` and the client role `C`, composed with the choices `E`.
-///
-/// Each binding gives the host a [`BindingHandle`] and a [`BindingDriver`].
-/// [`Endpoint::new`] also returns a [`ReflowDriver`]. With [`Endpoint::listen`]
-/// the host receives unmatched input directly and can still open outgoing
-/// links. The host spawns the drivers. Dropping the endpoint does nothing
-/// to its drivers or connections.
-pub struct Endpoint<
-    E: EndpointChoices,
-    S: ServerRole<E> = crate::role::NoServer,
-    C: ClientRole<E> = crate::role::NoClient,
-> {
+/// The owner of one routing domain. The host supplies a receiver for
+/// unmatched input and runs a [driver](BindingDriver) per binding.
+/// Dropping the endpoint leaves those drivers and connections running.
+pub struct Endpoint<E: EndpointChoices> {
     domain: Arc<Domain<E>>,
-    server: S::Kept,
-    client: C::Kept,
 }
 
 /// The binding driver of a binding `B` of an endpoint of the choices `E`,
@@ -70,105 +46,63 @@ pub type EndpointBindingDriver<E, B, A> = BindingDriver<
     <E as EndpointChoices>::Synchronization,
 >;
 
-impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
-    /// An endpoint made with `config`, and its reflow driver, which the host
-    /// spawns.
+impl<E: EndpointChoices> Endpoint<E> {
+    /// Create a routing domain and give each miss to `receiver`. Bindings
+    /// added with [`add_accepting_binding`](Self::add_accepting_binding)
+    /// may start receiving as soon as their driver runs. No connection
+    /// composition or handshake engine is needed here.
+    ///
+    /// Use [`queued`](crate::unmatched::queue::queued) for independent
+    /// queues of new attempts and Version Negotiation replies.
     ///
     /// # Errors
     ///
-    /// [`InvalidEndpointConfigError`] when values of the configuration do
-    /// not agree: the versions the server offers, or the thresholds of loss
-    /// detection and the clock.
+    /// An invalid set of offered or fully deployed versions.
     pub fn new(
-        config: EndpointConfig<E, S, C>,
-    ) -> Result<(Self, ReflowDriver<E, S>), InvalidEndpointConfigError> {
-        let settings = S::domain_settings(&config.server);
-        let version_recognizer = E::VersionRecognizer::default();
-        check_offered_versions(&version_recognizer, &settings.offered_versions)
+        config: EndpointConfig<E>,
+        settings: RoutingConfig,
+        receiver: E::Unmatched,
+    ) -> Result<Self, InvalidEndpointConfigError> {
+        let recognizer = E::VersionRecognizer::default();
+        check_offered_versions(&recognizer, &settings.offered_versions)
             .context(OfferedVersionsSnafu)?;
-        if let Some(deployed) = &settings.fully_deployed_versions {
-            check_fully_deployed_versions(deployed).context(FullyDeployedVersionsSnafu)?;
+        if let Some(versions) = &settings.fully_deployed_versions {
+            check_fully_deployed_versions(versions).context(FullyDeployedVersionsSnafu)?;
         }
-        let (versions, version_negotiation) =
-            NegotiatingVersionService::new(settings.version_negotiation_queue_capacity);
-        let births = Arc::new(Births::new(
+        let births = Arc::new(Births::<E>::new(
             receive_area_capacity(settings.receive_queue_byte_capacity),
             settings.incoming_byte_capacity,
             settings.unclaimed_byte_capacity,
-            settings.offered_versions.clone(),
-            settings.fully_deployed_versions.clone(),
+            settings.offered_versions,
+            settings.fully_deployed_versions,
         ));
-        let unclaimed = UnclaimedWorkQueue::new(Arc::clone(births.accounts().unclaimed()));
-        let zero_length = ZeroLengthLocalsOf::<E>::new();
-        let reset_tokens = ResetTokensOf::<E>::new();
-        let router = DatagramRouter::with_recognizer(
-            RouteIndexOf::<E>::new(),
-            ZeroLengthLocalRecognizer::new(config.recognizer, zero_length.clone()),
-            version_recognizer,
-        )
-        .with_stateless_reset(PeerGroupedResetDetector::new(reset_tokens.clone()))
-        .with_version_service(BindingVersionService::Queued {
-            births: Arc::clone(&births),
-            versions,
+        Ok(Self {
+            domain: Domain::new(config, births, recognizer, receiver),
         })
-        .with_initial_acceptance(InitialAcceptance::new(
-            BirthFactory::new(Arc::clone(&births)),
-            Arc::new(unclaimed.poster()),
-        ));
-        let domain = Arc::new(Domain::new(
-            router,
-            births,
-            DomainParts {
-                reset_tokens,
-                zero_length,
-                connection_ids: config.connection_ids,
-                crypto: config.crypto,
-                random: config.random,
-                clock: config.clock,
-                wall_clock: config.wall_clock,
-            },
-        ));
-        let (server, steps) = S::start(
-            config.server,
-            &domain,
-            ReflowQueues {
-                unclaimed,
-                version_negotiation,
-            },
-        )?;
-        let client = C::start(config.client, &domain)?;
-        let reflow = ReflowDriver::new(Arc::clone(&domain), steps);
-        Ok((
-            Self {
-                domain,
-                server,
-                client,
-            },
-            reflow,
-        ))
     }
 
     /// Closes the endpoint; it does nothing more when called again.
     ///
-    /// From now on the endpoint offers no new connection: incoming streams
-    /// end and the incoming connections not taken yet are dropped,
-    /// `accept`, `start`, adding a binding and a binding handle's `connect`
-    /// fail with [`EndpointClosedError`]. Connections already made go on
-    /// and end by themselves; the drivers end once they all have.
+    /// Closes the unmatched receiver and interrupts pending Initial and
+    /// ClientHello waits. No new binding or connection can start.
+    /// Existing connections continue until they end. Binding drivers then
+    /// finish when the final registration is released.
     pub fn close(&self) {
         self.domain.close();
-        S::close(&self.server);
     }
 
-    /// How many inputs the endpoint dropped, by the bound that was reached.
+    /// Counts refusals at the routing domain's byte limits. The host's
+    /// queues and reply tasks have their own counters.
     pub fn dropped_input_counts(&self) -> DroppedInputCounts {
+        let accounts = self.domain.births.accounts();
         DroppedInputCounts {
-            connection_receive_area_full: self.domain.births.accounts().receive_area_full(),
-            ..S::dropped_input_counts(&self.server)
+            incoming_queue_bytes_full: accounts.incoming().refused(),
+            unclaimed_bytes_full: accounts.unclaimed().refused(),
+            connection_receive_area_full: accounts.receive_area_full(),
         }
     }
 
-    /// Bytes currently reserved in the endpoint's reflow and incoming quotas,
+    /// Bytes currently reserved in the endpoint's unclaimed and incoming quotas,
     /// for tests to verify that counters return to zero.
     #[cfg(any(test, feature = "test-util"))]
     #[doc(hidden)]
@@ -210,13 +144,7 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
         &self,
         binding: B,
         declarations: BindingDeclarations,
-    ) -> Result<
-        (
-            BindingHandle<B, E, C>,
-            EndpointBindingDriver<E, B, Accepting>,
-        ),
-        AddBindingError,
-    >
+    ) -> Result<(BindingHandle<B, E>, EndpointBindingDriver<E, B, Accepting>), AddBindingError>
     where
         B: AcceptingLinkBinding,
         E::Links: Alternative<B::Link, I>,
@@ -241,7 +169,7 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
         declarations: BindingDeclarations,
     ) -> Result<
         (
-            BindingHandle<B, E, C>,
+            BindingHandle<B, E>,
             EndpointBindingDriver<E, B, ConnectOnly>,
         ),
         AddBindingError,
@@ -259,7 +187,7 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
         &self,
         binding: B,
         declarations: BindingDeclarations,
-    ) -> Result<(BindingHandle<B, E, C>, EndpointBindingDriver<E, B, A>), AddBindingError>
+    ) -> Result<(BindingHandle<B, E>, EndpointBindingDriver<E, B, A>), AddBindingError>
     where
         A: AcceptMode<B, E::Links, Arc<Domain<E>>, E::Synchronization>,
         B: LinkBinding,
@@ -293,32 +221,19 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
         let handle = BindingHandle {
             shared,
             domain: Arc::clone(&self.domain),
-            client: self.client.clone(),
         };
         Ok((handle, driver))
     }
 }
 
 #[cfg(test)]
-impl<B: LinkBinding, E: EndpointChoices, C: ClientRole<E>> BindingHandle<B, E, C> {
+impl<B: LinkBinding, E: EndpointChoices> BindingHandle<B, E> {
     pub(crate) fn shared(&self) -> &BindingSharedOf<B, E> {
         &self.shared
     }
 }
 
-impl<E: EndpointChoices, S: AcceptingServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
-    /// The incoming connections, for one receiver: each call registers one
-    /// more.
-    ///
-    /// While no receiver exists, the endpoint offers no new connection, and
-    /// when the last receiver is dropped any queued incoming connections not
-    /// taken yet are dropped.
-    pub fn incoming(&self) -> IncomingStream<E, S> {
-        IncomingStream::new(Arc::clone(&self.server))
-    }
-}
-
-impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> fmt::Debug for Endpoint<E, S, C> {
+impl<E: EndpointChoices> fmt::Debug for Endpoint<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Endpoint")
             .field("domain", &self.domain)
@@ -334,75 +249,12 @@ pub(crate) fn receive_area_capacity(bytes: usize) -> usize {
 
 /// What the endpoint gives for each binding the host adds: where
 /// connections on the binding are started.
-pub struct BindingHandle<
-    B: LinkBinding,
-    E: EndpointChoices,
-    C: ClientRole<E> = crate::role::NoClient,
-> {
+pub struct BindingHandle<B: LinkBinding, E: EndpointChoices> {
     shared: Arc<BindingSharedOf<B, E>>,
     domain: Arc<Domain<E>>,
-    client: C::Kept,
 }
 
-impl<B, E, C> BindingHandle<B, E, C>
-where
-    B: LinkBinding,
-    E: EndpointChoices,
-    C: ConnectingClientRole<E, Kept = Arc<<C as ClientRole<E>>::Config>>,
-    C::Config: Clone,
-{
-    /// Takes a link to `remote` on the binding and gives the outgoing
-    /// connection over it to the server `server_name`, with a clone of the
-    /// client configuration; the connection starts with
-    /// [`Outgoing::start`].
-    ///
-    /// The link is taken here, on the caller's task. Dropping the future
-    /// cancels it.
-    ///
-    /// The connection takes the links it migrates to, to a server's
-    /// preferred address, beside the link given, as that link's
-    /// [`connect_beside`](sakuya_link::Link::connect_beside) says.
-    ///
-    /// # Errors
-    ///
-    /// Before asking the binding for a link, this checks for
-    /// [`BindingHandleConnectError::EndpointClosed`] and then for
-    /// [`BindingHandleConnectError::BindingStopped`]. If the driver stops
-    /// while the binding sets up the link, this releases the link and
-    /// returns one of the same errors, in the same order of precedence.
-    /// If only the endpoint closes during setup, [`Outgoing::start`] reports
-    /// it. A failure of setup itself is [`BindingHandleConnectError::Binding`].
-    pub async fn connect(
-        &self,
-        remote: B::Remote,
-        server_name: <C::Handshake as ClientHandshakeConfig>::ServerName,
-    ) -> Result<Outgoing<E, C>, BindingHandleConnectError<B::ConnectError>>
-    where
-        B: ConnectingLinkBinding,
-    {
-        let link = self.connect_link(remote).await?;
-        Ok(link.configure::<C>((*self.client).clone(), server_name))
-    }
-
-    /// Gives the outgoing connection to the server `server_name` over the
-    /// link `id` of this binding, which another connection uses: it takes no
-    /// new link.
-    ///
-    /// # Errors
-    ///
-    /// [`LinkNotDispatchedError`] when the link is not one the binding
-    /// receives on now: it ended, or nobody used it any more.
-    pub fn connect_on(
-        &self,
-        id: &sakuya_link::LinkId<crate::choices::LocalOf<E>, crate::choices::PeerOf<E>>,
-        server_name: <C::Handshake as ClientHandshakeConfig>::ServerName,
-    ) -> Result<Outgoing<E, C>, LinkNotDispatchedError> {
-        let link = self.dispatched_link(id)?;
-        Ok(link.configure::<C>((*self.client).clone(), server_name))
-    }
-}
-
-impl<B: LinkBinding, E: EndpointChoices, C: ClientRole<E>> BindingHandle<B, E, C> {
+impl<B: LinkBinding, E: EndpointChoices> BindingHandle<B, E> {
     /// Takes a link to `remote` without choosing a connection configuration
     /// or server name. The binding's driver receives on the link. Dropping
     /// this future cancels the request. On success, use
@@ -414,7 +266,7 @@ impl<B: LinkBinding, E: EndpointChoices, C: ClientRole<E>> BindingHandle<B, E, C
     /// driver. A setup error is returned as [`BindingHandleConnectError::Binding`].
     /// If the driver stops before the link is admitted, the link is released
     /// and the same precedence applies. If only the endpoint closes during
-    /// setup, [`Outgoing::start`] reports it.
+    /// setup, [`Outgoing::start`](crate::outgoing::Outgoing::start) reports it.
     pub async fn connect_link(
         &self,
         remote: B::Remote,
@@ -471,7 +323,7 @@ impl<B: LinkBinding, E: EndpointChoices, C: ClientRole<E>> BindingHandle<B, E, C
     }
 }
 
-impl<B: LinkBinding, E: EndpointChoices, C: ClientRole<E>> fmt::Debug for BindingHandle<B, E, C> {
+impl<B: LinkBinding, E: EndpointChoices> fmt::Debug for BindingHandle<B, E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BindingHandle")
             .field("binding", &self.shared)
@@ -479,7 +331,7 @@ impl<B: LinkBinding, E: EndpointChoices, C: ClientRole<E>> fmt::Debug for Bindin
     }
 }
 
-/// Bytes currently held in each of an endpoint's reflow and incoming quotas.
+/// Bytes currently held in each of an endpoint's unclaimed and incoming quotas.
 #[cfg(any(test, feature = "test-util"))]
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,23 +1,19 @@
 //! Parallel root protocol part [`Part<VS>`] and its `composition!` integration.
 
 use core::{fmt, marker::PhantomData};
+use std::sync::Arc;
 
 use bytes::Buf;
-use futures_util::future::{AbortHandle, AbortRegistration};
 use nitori_bytes::SplitTo;
 use nitori_driver::{
     call::Composition,
-    component::{ArgsOf, Build, Component, Part as DriverPart, PartList},
     driver::{Driver, Lend},
     id::Numbered,
-    need::{Members, Pos, Ref, Under, View},
     nitori_hetero::{
-        List, list,
+        list,
         list::Concat,
-        list_pat,
         sum::{Sum0, Sum3, Sum4, Sum7},
     },
-    react::Reaction,
 };
 use nitori_io::error::IncompleteError;
 use sakuya_connection::{
@@ -32,21 +28,20 @@ use sakuya_connection::{
     kind,
     protocol::{
         Empty, InitialKeysOf, PacketVersionSpec, Protocol, ProtocolList, ProtocolOf, ProtocolStep,
-        StreamResetsOf, VersionOf,
+        StreamResetsOf,
     },
     send_strategy::SendIntentPart,
     share::{LogicalPathKeys, SingleLogicalPath},
-    start::{FindPartStart, IntoDriverInputs, NodeStarts, OpenStartOf, PartStart, PartStarts},
+    start::{IntoDriverInputs, NodeStarts, PartStart, PartStarts},
     v1::{
-        self, BaseConnectionStart, Choices, ConnectionArgs, DriverConnectionArgs, HasBaseStart,
+        self, Choices, ConnectionArgs, DriverConnectionArgs, HasBaseStart,
         application_handles::connection::{
             ConnectionHandleRemainsOf, RetainHandleNeeds, retain_handle_records,
         },
-        close_request::DatagramAcceptance,
         common_choices::{ClientSideTypes, CommonSide, ServerSideTypes},
-        component_events::CloseReasonWritten,
         error::{ConnectionError as V1ConnectionError, V1ConnectionErrorOf},
         events::SharedEventsPart,
+        handshake::version::VersionParameters,
         keys::{InitialKeys, SingleSpaceOneRttSpec},
         parameters::{
             AcceptedZeroRttParametersPart, BaseParametersPart, PartSlots, ZeroRttLimitSlots,
@@ -75,12 +70,6 @@ mod tests;
 mod part_number {
     #[derive(nitori_driver::id::Numbered)]
     pub struct VersionNegotiationPart;
-
-    #[derive(nitori_driver::id::Numbered)]
-    pub struct VnCancelDriverPart;
-
-    #[derive(nitori_driver::id::Numbered)]
-    pub struct VnHandshakeCancellation;
 }
 
 /// Parallel root protocol part implementing RFC 9368 Compatible Version
@@ -129,14 +118,7 @@ macro_rules! __vn_part_entry {
     ([$vs:ty] [$($next:tt)+] [$($state:tt)*]) => {
         $($next)+! {
             $($state)*
-            [base {
-                use $crate::driver_declarations::*;
-            }
-                [$crate::handshake::VnServerHandshakeCall<Choices, Protocol, $vs>]
-                [$crate::handshake::VnClientHandshakeCall<Choices, Protocol, $vs, ClientZeroRttCheck>]
-                [VnCancelDriverPart<Choices, Protocol, $vs>]
-                [(|args| (args, ::nitori_hetero::list![()]))]
-            ]
+            [base {} [] [(|args| (args, ::nitori_hetero::list![]))]]
         }
     };
 }
@@ -151,6 +133,7 @@ pub struct VnVersionSpec<VS>(PhantomData<fn() -> VS>);
 impl<VS: VersionSuite> PacketVersionSpec for VnVersionSpec<VS> {
     type Version = VS::Version;
     type Recognizer = VS::Recognizer;
+    type HandshakeParameters = Negotiation<VS>;
     type InitialKeys<B: CryptoBackend + 'static>
         = NegotiatedInitialKeys<B, VS>
     where
@@ -485,12 +468,20 @@ where
     initial: InitialVersions<VS::Version>,
 }
 
-/// The open node's version 1 inputs, negotiation policy and handshake cancellation pair.
+/// The negotiation settings for one connection. Clones share the original
+/// role-specific arguments without requiring the policy to be clonable.
+pub struct Negotiation<VS: VersionSuite>(pub(crate) Arc<VnNegotiationArgs<VS>>);
+
+impl<VS: VersionSuite> Clone for Negotiation<VS> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+/// The open node's version 1 inputs and negotiation policy.
 pub struct VnOpenStart<T: Choices, VS: VersionSuite> {
     base: v1::OpenStart<T>,
-    pub(crate) negotiation: Option<VnNegotiationArgs<VS>>,
-    cancel_handle: Option<AbortHandle>,
-    pub(crate) cancel_registration: Option<AbortRegistration>,
+    negotiation: Negotiation<VS>,
 }
 
 /// One-time start state for [`Part<VS>`].
@@ -510,7 +501,6 @@ where
 {
     fn into_driver_inputs(self) -> (VnConnectionStart<T, VS>, DriverConnectionArgs<T, P>) {
         let (base_start, driver_args) = self.base.into_driver_inputs();
-        let (cancel_handle, cancel_registration) = AbortHandle::new_pair();
         (
             NodeStarts {
                 root: VnRootStart {
@@ -519,9 +509,7 @@ where
                 },
                 open: VnOpenStart {
                     base: base_start.open,
-                    negotiation: Some(self.negotiation),
-                    cancel_handle: Some(cancel_handle),
-                    cancel_registration: Some(cancel_registration),
+                    negotiation: Negotiation(Arc::new(self.negotiation)),
                 },
                 initial_path: base_start.initial_path,
                 initial_send_side: base_start.initial_send_side,
@@ -585,6 +573,10 @@ where
         &mut start.base
     }
 
+    fn handshake_parameters(start: &mut Self::OpenStart) -> VersionParameters<P> {
+        start.negotiation.clone()
+    }
+
     fn initial_path_start_mut(
         start: &mut Self::InitialPathStart,
     ) -> &mut v1::InitialPathStart<T, VS::Version> {
@@ -636,98 +628,5 @@ where
                 }
             }
         }
-    }
-}
-
-/// Cancellation handle for the version negotiation handshake on the open node, triggered on
-/// [`CloseReasonWritten`].
-#[doc(hidden)]
-pub struct VnHandshakeCancellation(AbortHandle);
-
-impl Numbered for VnHandshakeCancellation {
-    type Number = <part_number::VnHandshakeCancellation as Numbered>::Number;
-}
-
-/// Companion driver part installing [`VnHandshakeCancellation`] and cancelling
-/// the VN handshake call when the connection records a close reason.
-#[doc(hidden)]
-#[allow(clippy::type_complexity)]
-pub struct VnCancelDriverPart<T, P, VS>(PhantomData<fn() -> (T, P, VS)>);
-
-impl<T, P, VS> Numbered for VnCancelDriverPart<T, P, VS> {
-    type Number = <part_number::VnCancelDriverPart as Numbered>::Number;
-}
-
-#[nitori_driver::export_needs(export)]
-impl<T, P, VS, L> Build<VnCancelDriverPart<T, P, VS>, L, kind::Open<T, P>>
-    for VnHandshakeCancellation
-where
-    T: Choices,
-    P: LogicalPathKeys + ProtocolList + FindPartStart<Part<VS>, T, P> + 'static,
-    VS: VersionSuite,
-    VS::Version: VersionProtection<T::Crypto>,
-    L: PartList<L>,
-    VnCancelDriverPart<T, P, VS>: DriverPart<L, Args = ()>,
-{
-    fn build<I: Pos>(
-        start: &mut OpenStartOf<T, P>,
-        _: &(),
-        _: &ArgsOf<L>,
-        _: View<'_, Self::BuildNeeds, I>,
-    ) -> Self {
-        let vn_start = <P as FindPartStart<Part<VS>, T, P>>::open_start(start);
-        Self(
-            vn_start
-                .cancel_handle
-                .take()
-                .expect("the open node’s cancellation handle is built once"),
-        )
-    }
-}
-
-#[nitori_driver::export_needs(export)]
-impl<T, P, VS, L> Component<VnCancelDriverPart<T, P, VS>, L, kind::Open<T, P>>
-    for VnHandshakeCancellation
-where
-    T: Choices,
-    P: LogicalPathKeys + ProtocolList + FindPartStart<Part<VS>, T, P> + 'static,
-    VS: VersionSuite,
-    VS::Version: VersionProtection<T::Crypto>,
-    L: PartList<L>,
-    VnCancelDriverPart<T, P, VS>: DriverPart<L, Args = ()>,
-{
-}
-
-/// Reaction cancelling the VN handshake call when the connection closes.
-#[doc(hidden)]
-pub struct CancelVnHandshake;
-
-#[nitori_driver::export_needs(export)]
-impl Reaction<CloseReasonWritten> for CancelVnHandshake {
-    type Needs = List![Under<DatagramAcceptance, Ref<VnHandshakeCancellation>>];
-
-    fn run<I: Pos>(list_pat![cancellations]: View<'_, Self::Needs, I>, _: ()) {
-        if let Some((_, cancellation)) = cancellations.iter().next() {
-            cancellation.0.abort();
-        }
-    }
-}
-
-nitori_driver::part! {
-    pub impl<T, P, VS, L> DriverPart<L> for VnCancelDriverPart<T, P, VS>
-    where
-        T: Choices,
-        P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + FindPartStart<Part<VS>, T, P> + 'static,
-        VS: VersionSuite,
-        VS::Version: VersionProtection<T::Crypto>,
-        VersionOf<P>: VersionProtection<T::Crypto>,
-    {
-        type Args = ();
-        constructors [
-            kind::Open<T, P>: [One<VnHandshakeCancellation>],
-        ];
-        reactions [
-            kind::Connection<T, P>: [CloseReasonWritten => CancelVnHandshake],
-        ];
     }
 }

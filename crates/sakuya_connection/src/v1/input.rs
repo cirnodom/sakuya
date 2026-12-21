@@ -315,6 +315,39 @@ impl<R> fmt::Debug for InitialPathReceiver<R> {
     }
 }
 
+/// The receiving limits shared by the current and future paths. The
+/// receive area of an existing additional path is never resized here.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, nitori_driver::id::Numbered)]
+pub struct PathReceiveSettings {
+    pub(super) limits: LogicalPathReceivingLimits,
+    enlarged_to: Option<usize>,
+}
+
+impl PathReceiveSettings {
+    pub(super) fn new(limits: LogicalPathReceivingLimits) -> Self {
+        Self {
+            limits,
+            enlarged_to: None,
+        }
+    }
+
+    pub(super) fn remember_increase(&mut self, bytes: usize) {
+        self.enlarged_to = Some(self.enlarged_to.map_or(bytes, |old| old.max(bytes)));
+    }
+
+    pub(super) fn apply_to<Lk: Link, R: LogicalPathDatagramReceiver<Lk>>(&self, receiver: &mut R) {
+        if let Some(bytes) = self.enlarged_to {
+            // Only a size accepted by the initial queue is recorded. The
+            // upper bound is the same for every DatagramDeliveryQueueState.
+            receiver
+                .lock()
+                .ensure_byte_capacity(bytes)
+                .expect("the initial queue accepted this capacity");
+        }
+    }
+}
+
 /// The limits of the receiving call of every logical path of a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, nitori_driver::id::Numbered)]
 pub struct LogicalPathReceivingLimits {
@@ -337,6 +370,7 @@ pub struct LogicalPathReceivingLimits {
 /// `Lk` is the link datagrams arrive over, `R` the receiver.
 pub struct LogicalPathInput<Lk: Link, R: LogicalPathDatagramReceiver<Lk>, V = V1> {
     receiver: Option<R>,
+    initial: bool,
     /// The first datagrams not read yet, and the length of a short
     /// header's Destination Connection ID they are cut with.
     first: VecDeque<DatagramOf<Lk>>,
@@ -396,6 +430,7 @@ pub(super) fn initial_path_input<T: Choices, V: VersionProtection<T::Crypto>>(
     // it admitted each input. Do not admit the same inputs a second time.
     let held_bytes = held.iter().map(HeldInput::held_bytes).sum();
     LogicalPathInput {
+        initial: true,
         first: start.take_datagrams().into(),
         first_dcid_len: start.dcid_len(),
         first_read: start.take_received(),
@@ -617,11 +652,29 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>, V> LogicalPathInput<Lk, R, V>
         self.receiver.as_ref()
     }
 
+    pub(super) fn is_initial(&self) -> bool {
+        self.initial
+    }
+
+    pub(super) fn ensure_receive_queue_byte_capacity(
+        &mut self,
+        bytes: usize,
+    ) -> Result<bool, super::handshake::transport::ReceiveQueueGrowthError> {
+        use super::handshake::transport::ReceiveQueueGrowthError;
+        let receiver = self
+            .receiver
+            .as_mut()
+            .ok_or(ReceiveQueueGrowthError::NoReceiver)?;
+        let result = receiver.lock().ensure_byte_capacity(bytes)?;
+        Ok(result)
+    }
+
     /// The input of a logical path that takes datagrams from `receiver`, if
     /// any, within `limits`, and holds nothing yet.
     pub fn new(receiver: Option<R>, limits: LogicalPathReceivingLimits) -> Self {
         Self {
             receiver,
+            initial: false,
             first: VecDeque::new(),
             first_dcid_len: ConnectionIdLength::ZERO,
             first_read: Vec::new(),

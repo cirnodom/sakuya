@@ -5,7 +5,6 @@ use core::{
     fmt,
     future::poll_fn,
     net::{Ipv4Addr, SocketAddr},
-    num::NonZeroU32,
     pin::pin,
     task::Poll,
     time::Duration,
@@ -19,7 +18,6 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures_util::StreamExt as _;
 use kasen_handshake::{
     cipher_suite::CipherSuite,
     clock::SystemClock,
@@ -41,16 +39,14 @@ use nitori_crypto_aws_lc::{AwsLcBackend, Ed25519SigningKey};
 use sakuya_connection::v1;
 use sakuya_datagram_routing_v1::route::recognizer::{ConnectionIdGenerator, ConnectionIdLengths};
 use sakuya_endpoint_v1::{
-    address_token::{
-        AddressTokenKey, AddressTokenLifetimes, AeadAddressTokens, AeadNewTokenIssuer,
-    },
+    address_token::{AeadAddressTokens, AeadNewTokenIssuer},
     choices::EndpointChoices,
-    config::{BindingDeclarations, EndpointConfig, ServerConfig, ServerCryptoReceiveCapacities},
+    config::{
+        BindingDeclarations, EndpointConfig, ServerConnectionConfig, ServerCryptoReceiveCapacities,
+    },
     endpoint::Endpoint,
     handshake::ServerHandshakeConfig,
-    incoming::{Incoming, TerminableIncoming},
-    retry::{CapacityFraction, LoadStatelessRetryPolicy},
-    role::{AcceptingServer, NoClient, ServerConnectionChoices},
+    role::{AcceptingServer, ServerConnectionChoices},
     synchronization::RefCellEndpointSynchronization,
 };
 use sakuya_link::{ConnectingLinkBinding as _, EcnMarking, Link as _, OutgoingDatagram};
@@ -68,6 +64,10 @@ use sakuya_wire_v1::{
 use super::retention::within;
 
 const INITIAL_LEN: usize = 1200;
+
+#[path = "../host/admission.rs"]
+mod admission;
+type TestEndpoint = Udp;
 
 struct Udp;
 
@@ -139,13 +139,7 @@ type ServerChoices =
 type Parts = List![v1::Part];
 sakuya_connection::composition!(impl for Mine: ServerChoices => sakuya_v1_test_server);
 
-type Server = AcceptingServer<
-    Mine,
-    Parts,
-    ServerStarts,
-    AeadAddressTokens<AwsLcBackend>,
-    LoadStatelessRetryPolicy,
->;
+type Server = AcceptingServer<Mine, Parts, ServerStarts, AeadAddressTokens<AwsLcBackend>>;
 
 type ServerTickets = ZeroRttOnceTicketTable<
     &'static str,
@@ -236,15 +230,19 @@ fn bind() -> UdpBinding<TokioClock> {
     .expect("a loopback socket binds")
 }
 
-fn make_server() -> (
-    Endpoint<Udp, Server, NoClient>,
-    SocketAddr,
-    tokio::task::JoinHandle<()>,
-    tokio::task::JoinHandle<()>,
-) {
+struct RunningServer {
+    endpoint: Endpoint<Udp>,
+    config: ServerConnectionConfig<ServerChoices, Parts, ServerStarts>,
+    incoming: admission::Incoming,
+    address: SocketAddr,
+    admission_task: tokio::task::JoinHandle<()>,
+    driver_task: tokio::task::JoinHandle<()>,
+}
+
+fn make_server() -> RunningServer {
     let mut parameters = TransportParameters::<Vec<u8>>::new();
     parameters.set(MaxIdleTimeout::new(VarInt::from_u32(30_000)));
-    let server_config = ServerConfig::new(
+    let server_config = ServerConnectionConfig::new(
         ServerStarts::new(),
         ServerCryptoReceiveCapacities {
             initial: 16 * 1024 + 4,
@@ -257,21 +255,9 @@ fn make_server() -> (
                 ..Default::default()
             }
         ],
-        AeadAddressTokens::new(
-            AwsLcBackend,
-            AddressTokenKey::generate(&AwsLcBackend).unwrap(),
-            AddressTokenLifetimes::default(),
-            Default::default(),
-        )
-        .unwrap(),
-        LoadStatelessRetryPolicy::new(
-            CapacityFraction::new(1, NonZeroU32::new(2).unwrap()).unwrap(),
-        ),
     )
     .unwrap();
     let config = EndpointConfig {
-        server: server_config,
-        client: (),
         clock: TokioClock,
         crypto: AwsLcBackend,
         random: AwsLcBackend,
@@ -286,17 +272,28 @@ fn make_server() -> (
             ),
         recognizer: ConnectionIdLengths::new([ConnectionIdLength::new(8).unwrap()]),
     };
-    let (endpoint, reflow) = Endpoint::<Udp, Server, NoClient>::new(config).unwrap();
+    let admission::Listening {
+        endpoint,
+        incoming,
+        driver: admission,
+    } = admission::listen(config);
     let socket = bind();
     let address = socket.local_address();
     let (_handle, driver) = endpoint
         .add_accepting_binding(socket, BindingDeclarations::default())
         .unwrap();
-    let reflow_task = tokio::task::spawn_local(reflow);
+    let admission_task = tokio::task::spawn_local(admission);
     let driver_task = tokio::task::spawn_local(async move {
         let _ = driver.await;
     });
-    (endpoint, address, reflow_task, driver_task)
+    RunningServer {
+        endpoint,
+        config: server_config,
+        incoming,
+        address,
+        admission_task,
+        driver_task,
+    }
 }
 
 fn long_packet(initial: bool, dcid: &[u8], scid: &[u8], token: &[u8], len: usize) -> Bytes {
@@ -323,13 +320,10 @@ async fn send_on(link: &UdpLink<TokioClock>, payload: Bytes) {
     within(link.send(&batch)).await.unwrap();
 }
 
-async fn next_half(
-    incoming: &mut sakuya_endpoint_v1::incoming::IncomingStream<Udp, Server>,
-) -> TerminableIncoming<Udp, Server> {
-    let Some(Incoming::Terminable(half)) = within(incoming.next()).await else {
-        panic!("the server endpoint ended before an incoming connection arrived");
-    };
-    half
+async fn next_attempt(incoming: &mut admission::Incoming) -> admission::Attempt {
+    within(incoming.next())
+        .await
+        .expect("the server admits an attempt")
 }
 
 /// Waits up to the timeout until `predicate` holds, returning the last state
@@ -353,7 +347,7 @@ async fn wait_until<T: PartialEq + core::fmt::Debug>(
     }
 }
 
-async fn assert_quotas_zero(endpoint: &Endpoint<Udp, Server, NoClient>, context: &str) {
+async fn assert_quotas_zero(endpoint: &Endpoint<Udp>, context: &str) {
     wait_until(context, (0, 0), || {
         let used = endpoint.quota_used_bytes();
         (used.unclaimed, used.incoming)
@@ -362,48 +356,60 @@ async fn assert_quotas_zero(endpoint: &Endpoint<Udp, Server, NoClient>, context:
 }
 
 /// Checks handoff to a connection, release of unclaimed copies, and
-/// delivery of late Initials with and without a running reflow driver.
+/// delivery of late Initials with and without a running host admission task.
 pub async fn run_reflow_quota_zero_checks() {
-    let (endpoint, address, reflow_task, driver_task) = make_server();
-    let mut incoming = endpoint.incoming();
+    let RunningServer {
+        endpoint,
+        config,
+        mut incoming,
+        address,
+        admission_task,
+        driver_task,
+    } = make_server();
     let peer = bind();
     let link = within(peer.connect(address)).await.unwrap();
     let scid = [0x5c; 4];
 
-    // 1. Hand-off to connection (`accept()`) releases both `unclaimed` and `incoming`.
-    let dcid_accept = [0x11; 8];
+    // 1. Hand-off to connection (`start()`) releases both `unclaimed` and `incoming`.
+    let dcid_start = [0x11; 8];
     send_on(
         &link,
-        long_packet(true, &dcid_accept, &scid, &[], INITIAL_LEN),
+        long_packet(true, &dcid_start, &scid, &[], INITIAL_LEN),
     )
     .await;
-    let half = next_half(&mut incoming).await;
+    let input = next_attempt(&mut incoming).await;
     // A second datagram (< MIN_DATAGRAM_SIZE) still enters the incoming receiver
     // (`incoming` quota) and creates an unclaimed candidate copy (`unclaimed` quota);
     // once handed off, any unclaimed copy is released by `StatelessCheck::TooSmall`
     // without spawning another incoming connection.
-    send_on(&link, long_packet(true, &dcid_accept, &scid, &[], 600)).await;
+    send_on(&link, long_packet(true, &dcid_start, &scid, &[], 600)).await;
     wait_until("incoming quota tracks queued datagram", true, || {
         endpoint.quota_used_bytes().incoming > INITIAL_LEN
     })
     .await;
-    let driver = half.accept().expect("incoming connection accepts");
+    let started = within(input.initial_arrived())
+        .await
+        .expect("the Initial is already present")
+        .configure::<Server>(config)
+        .start()
+        .expect("incoming connection starts");
+    let driver = sakuya_test_support::driving::Direct::new(started);
     let conn_task = tokio::task::spawn_local(async move {
         let _ = driver.await;
     });
-    assert_quotas_zero(&endpoint, "after accept() hand-off").await;
+    assert_quotas_zero(&endpoint, "after start() hand-off").await;
     conn_task.abort();
     let _ = conn_task.await;
 
-    // 2. Dropping an unaccepted incoming connection releases `incoming` and any
-    //    unclaimed candidate copy once the reflow driver discards/processes it.
+    // 2. Dropping a registered input releases `incoming` and any
+    //    unclaimed candidate copy once the host admission task discards/processes it.
     let dcid_drop = [0x22; 8];
     send_on(
         &link,
         long_packet(true, &dcid_drop, &scid, &[], INITIAL_LEN),
     )
     .await;
-    let half = next_half(&mut incoming).await;
+    let input = next_attempt(&mut incoming).await;
     send_on(
         &link,
         long_packet(true, &dcid_drop, &scid, &[], INITIAL_LEN),
@@ -413,10 +419,10 @@ pub async fn run_reflow_quota_zero_checks() {
         endpoint.quota_used_bytes().incoming > INITIAL_LEN
     })
     .await;
-    drop(half);
+    drop(input);
     // The second datagram reflows into a new incoming connection (empty token);
     // consume and drop it so `incoming` and `unclaimed` both drain to zero.
-    let reflowed = next_half(&mut incoming).await;
+    let reflowed = next_attempt(&mut incoming).await;
     drop(reflowed);
     assert_quotas_zero(
         &endpoint,
@@ -433,10 +439,10 @@ pub async fn run_reflow_quota_zero_checks() {
         long_packet(false, &dcid_zero_rtt, &scid, &[], early_len),
     )
     .await;
-    let half = next_half(&mut incoming).await;
-    assert!(half.facts().born_from_zero_rtt);
+    let input = next_attempt(&mut incoming).await;
+    assert!(input.facts().born_from_zero_rtt);
     assert_eq!(endpoint.quota_used_bytes().incoming, early_len);
-    let mut arrived = pin!(half.initial_arrived());
+    let mut arrived = pin!(input.initial_arrived());
     assert!(
         poll_fn(|cx| Poll::Ready(arrived.as_mut().poll(cx)))
             .await
@@ -469,30 +475,30 @@ pub async fn run_reflow_quota_zero_checks() {
     let Poll::Ready(result) = poll_fn(|cx| Poll::Ready(arrived.as_mut().poll(cx))).await else {
         panic!("the incoming connection must check a queued Initial in place");
     };
-    let half = result.expect("late Initial completes");
+    let input = result.expect("late Initial completes");
     let delivered = endpoint.quota_used_bytes();
     assert_eq!(delivered.incoming, early_len + INITIAL_LEN);
     assert_eq!(delivered.unclaimed, 0);
-    drop(half);
+    drop(input);
     assert_eq!(endpoint.quota_used_bytes().incoming, 0);
 
     // 3b. Once the application holds the incoming connection, dropping
-    // the reflow driver does not end its wait for an Initial.
+    // the host admission task does not end its wait for an Initial.
     let dcid_close = [0x44; 8];
     send_on(
         &link,
         long_packet(false, &dcid_close, &scid, &[], early_len),
     )
     .await;
-    let half = next_half(&mut incoming).await;
-    let mut arrived = pin!(half.initial_arrived());
+    let input = next_attempt(&mut incoming).await;
+    let mut arrived = pin!(input.initial_arrived());
     assert!(
         poll_fn(|cx| Poll::Ready(arrived.as_mut().poll(cx)))
             .await
             .is_pending()
     );
-    reflow_task.abort();
-    assert!(within(reflow_task).await.unwrap_err().is_cancelled());
+    admission_task.abort();
+    assert!(within(admission_task).await.unwrap_err().is_cancelled());
     assert!(
         poll_fn(|cx| Poll::Ready(arrived.as_mut().poll(cx)))
             .await
@@ -503,17 +509,17 @@ pub async fn run_reflow_quota_zero_checks() {
         long_packet(true, &dcid_close, &scid, &[], INITIAL_LEN),
     )
     .await;
-    let half = within(arrived)
+    let input = within(arrived)
         .await
-        .expect("late Initial after reflow shutdown");
+        .expect("late Initial after admission shutdown");
     assert_eq!(
         endpoint.quota_used_bytes().incoming,
         early_len + INITIAL_LEN
     );
-    drop(half);
+    drop(input);
     assert_eq!(endpoint.quota_used_bytes().incoming, 0);
     drop(incoming);
     endpoint.close();
-    assert_quotas_zero(&endpoint, "after endpoint close and reflow shutdown").await;
+    assert_quotas_zero(&endpoint, "after endpoint close and admission shutdown").await;
     within(driver_task).await.unwrap();
 }

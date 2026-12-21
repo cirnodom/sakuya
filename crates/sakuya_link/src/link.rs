@@ -479,10 +479,8 @@ where
     }
 }
 
-/// The bytes of a received datagram as the reflow and an endpoint's
-/// incoming connections hold them for now: copied out of the payload the
-/// link lent as the reflow copy, or out of a receive area as the first
-/// datagrams of an incoming connection.
+/// Owned datagram bytes retained for a routing decision or copied from a
+/// receive area into an incoming connection's first flight.
 // Transitional: connections already process claimed datagrams in place in
 // their receive areas; what remains here goes once the reflow keeps its
 // copies in storage of its own.

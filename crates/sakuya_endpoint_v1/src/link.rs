@@ -11,8 +11,8 @@
 //! dispatched links and in the link's receive loop; those do not count as
 //! uses. Every `EndpointLink` made from it is a use: the ones connections,
 //! incoming and outgoing connections hold, the one each received datagram
-//! carries until it is taken or dropped, and the one each response of the
-//! reflow driver holds while it is queued or being sent. When no use is
+//! carries until it is taken or dropped, and the one each response
+//! holds while it is queued or being sent. When no use is
 //! left, the endpoint lets the link go: it stops receiving on it as the
 //! last clone of the member goes, so the transport closes the link at the
 //! same moment.
@@ -158,8 +158,7 @@ impl<M: LinkSum, Y: EndpointSynchronization> fmt::Debug for LinkCore<M, Y> {
 /// the sum of their link types.
 ///
 /// `M` is the sum of the bindings' link types, such as `Sum![UdpLink<C>]`
-/// for an endpoint with UDP bindings
-/// only; two bindings of the same type share one member of the sum. `Y` is
+/// for UDP alone. Multiple bindings can use the same position. `Y` is
 /// how the endpoint's state is synchronized, which the registry of the
 /// link's binding is kept with; it is
 /// [`EndpointChoices::Synchronization`](crate::choices::EndpointChoices::Synchronization).

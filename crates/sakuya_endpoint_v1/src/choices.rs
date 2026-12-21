@@ -32,12 +32,12 @@ use sakuya_wire_v1::header::{V1, VersionRecognizer};
 use crate::{
     domain::ReceiveAccounts,
     link::{EndpointLink, sum::LinkSum},
-    reflow::UnclaimedWorkPoster,
     synchronization::EndpointSynchronization,
+    unmatched::UnclaimedWorkPoster,
     zero_length::{ZeroLengthLocals, ZeroLengthRegistration},
 };
 
-/// What an endpoint is composed with, apart from its two roles.
+/// What the host chooses for the routing domain.
 ///
 /// A type the host defines implements it, as the choices of a connection
 /// are given ([`v1::Choices`](sakuya_connection::v1::Choices)); the values
@@ -49,8 +49,9 @@ pub trait EndpointChoices: 'static {
         = crate::unmatched::queue::QueuedReceiver<Self>
     where
         Self: Sized;
-    /// The links of the endpoint's bindings, as a sum such as
-    /// `Sum![UdpLink<C>]`.
+    /// Link types supported by this routing domain, for example
+    /// `Sum![UdpLink<C>]`. Supply the binding itself when adding it.
+    /// The chosen position identifies the link and its address types.
     type Links: LinkSum;
     /// The clock of the endpoint and its connections, whose instants are
     /// those its links report.
@@ -110,7 +111,7 @@ pub type PeerOf<E> = <<E as EndpointChoices>::Links as LinkSum>::Peer;
 /// A datagram an endpoint of the choices `E` receives.
 pub type DatagramOf<E> = ReceivedDatagram<CopiedPayload, LinkOf<E>>;
 /// A datagram that every candidate left unclaimed, which routing hands to
-/// the reflow driver.
+/// the host receiver.
 pub(crate) type WorkOf<E> = UnclaimedWork<CopiedPayload, LinkOf<E>, ByteCharge>;
 /// Where routing hands unclaimed datagrams over.
 pub(crate) type ReflowPosterOf<E> = UnclaimedWorkPoster<E>;

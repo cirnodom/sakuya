@@ -18,11 +18,11 @@ use crate::{
     choices::{EndpointChoices, LinkOf, PeerOf, SharedStateOf, SynchronizationOf},
     domain::Publication,
     endpoint::{BindingStoppedError, EndpointClosedError},
-    incoming::registered::RegisteredInput,
+    incoming::{AdmittedVersion, registered::RegisteredInput},
     retry::StatelessRetryPolicy,
     stateless_check::{
-        AdmittedDatagram, CheckedDatagram, DatagramCheck, FirstDatagramOutcome, IncomingLoad,
-        ReleaseReason, StatelessResponse, UnrecordedNewToken,
+        AdmittedDatagram, CheckedDatagram, DatagramCheck, FirstDatagramOutcome, FirstPacket,
+        IncomingLoad, ReleaseReason, StatelessResponse, UnrecordedNewToken,
     },
 };
 
@@ -81,6 +81,7 @@ pub struct CheckedInitial<E: EndpointChoices, Tk> {
     input: UnclaimedInitial<E>,
     admission: Admission<E, Tk>,
     accepted: AdmittedDatagram,
+    version: AdmittedVersion<E>,
     token: Option<UnrecordedNewToken>,
 }
 
@@ -176,16 +177,24 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> Admission<E, Tk> {
         let peer = &datagram.link().id().peer;
         let peer = self.tokens.binds(peer).then_some(peer);
         let now = domain.wall_clock.now();
+        let recognizer = E::VersionRecognizer::default();
+        let Some(packet) = FirstPacket::read(datagram.as_ref(), &recognizer) else {
+            return Ok(InitialDisposition::Released(ReleaseReason::Unreadable));
+        };
+        let version = AdmittedVersion::<E> {
+            tag: packet.version(),
+            recognizer,
+        };
         let check = DatagramCheck::<_, _, E::ConnectionIds, _>::for_host(
             policy,
             domain.crypto.clone(),
             domain.connection_ids.clone(),
             load.capacity,
-            E::VersionRecognizer::default(),
+            recognizer,
         );
-        let CheckedDatagram { outcome, new_token } = check.first_datagram_unrecorded(
+        let CheckedDatagram { outcome, new_token } = check.check_packet(
             self.tokens.as_ref(),
-            datagram.as_ref(),
+            packet,
             peer,
             IncomingLoad {
                 waiting: load.waiting,
@@ -207,6 +216,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> Admission<E, Tk> {
                 input,
                 admission: self.clone(),
                 accepted,
+                version,
                 token: new_token,
             }),
         })
@@ -274,6 +284,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> CheckedInitial<E, Tk> {
             input,
             admission,
             mut accepted,
+            version,
             token,
         } = self;
         let Some(domain) = input.origin.upgrade() else {
@@ -336,6 +347,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> CheckedInitial<E, Tk> {
             domain,
             born,
             accepted,
+            version,
             charge,
             admission.tokens,
             admission.used,

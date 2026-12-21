@@ -4,9 +4,9 @@
 mod outgoing_link;
 
 use super::{
-    Arc, BindingDeclarations, BindingHandleConnectError, Client, Endpoint, Future, NoServer,
-    Ordering, RecordedLabels, ServerTarget, SocketAddr, StartOutgoingError, TokioClock, Udp,
-    UdpBinding, UdpLink, bind, client_config, endpoint_config, pin, run,
+    Arc, BindingDeclarations, BindingHandleConnectError, Client, Endpoint, Future, Ordering,
+    RecordedLabels, ServerTarget, SocketAddr, StartOutgoingError, TokioClock, Udp, UdpBinding,
+    UdpLink, bind, client_config, client_endpoint, endpoint_config, pin, run,
 };
 use core::{
     pin::Pin,
@@ -77,17 +77,14 @@ impl ConnectingLinkBinding for GatedBinding {
 }
 
 struct Rig {
-    client: Endpoint<Udp, NoServer, Client>,
+    client: Endpoint<Udp>,
     binding: GatedBinding,
-    handle: BindingHandle<GatedBinding, Udp, Client>,
+    handle: BindingHandle<GatedBinding, Udp>,
     driver: EndpointBindingDriver<Udp, GatedBinding, ConnectOnly>,
 }
 
 fn setup() -> Rig {
-    let labels = Arc::new(RecordedLabels::default());
-    let (client, _reflow) =
-        Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_config(&labels)))
-            .unwrap();
+    let client = client_endpoint(endpoint_config());
     let binding = GatedBinding {
         udp: Arc::new(bind()),
         calls: Arc::default(),
@@ -113,14 +110,14 @@ fn the_first_poll_checks_the_endpoint_then_the_driver_before_taking_a_link() {
         let rig = setup();
         let peer = SocketAddr::from(([127, 0, 0, 1], 443));
         let (_resume, wait) = oneshot::channel();
-        let connect = rig.handle.connect((peer, wait), target());
+        let connect = rig.handle.connect_link((peer, wait));
         drop(rig.driver);
         assert!(matches!(
             connect.now_or_never(),
             Some(Err(BindingHandleConnectError::BindingStopped))
         ));
         let (_resume, wait) = oneshot::channel();
-        let connect = rig.handle.connect((peer, wait), target());
+        let connect = rig.handle.connect_link((peer, wait));
         rig.client.close();
         assert!(matches!(
             connect.now_or_never(),
@@ -137,7 +134,7 @@ fn a_link_returned_after_the_driver_stops_is_released() {
             let rig = setup();
             let peer = SocketAddr::from(([127, 0, 0, 1], 443));
             let (resume, wait) = oneshot::channel();
-            let mut connect = pin!(rig.handle.connect((peer, wait), target()));
+            let mut connect = pin!(rig.handle.connect_link((peer, wait)));
             assert!(connect.as_mut().now_or_never().is_none());
             assert_eq!(rig.binding.calls.load(Ordering::Relaxed), 1);
             // UDP hands out the same link while any clone is live.
@@ -175,11 +172,13 @@ fn a_live_driver_can_admit_the_link_after_close_but_start_refuses_it() {
         let rig = setup();
         let peer = SocketAddr::from(([127, 0, 0, 1], 443));
         let (resume, wait) = oneshot::channel();
-        let mut connect = pin!(rig.handle.connect((peer, wait), target()));
+        let mut connect = pin!(rig.handle.connect_link((peer, wait)));
         assert!(connect.as_mut().now_or_never().is_none());
         rig.client.close();
         resume.send(()).unwrap();
-        let outgoing = connect.now_or_never().unwrap().unwrap();
+        let link = connect.now_or_never().unwrap().unwrap();
+        let labels = Arc::new(RecordedLabels::default());
+        let outgoing = link.configure::<Client>(client_config(&labels), target());
         assert!(matches!(
             outgoing.start(),
             Err(StartOutgoingError::EndpointClosed { .. })
@@ -194,7 +193,7 @@ fn a_binding_error_during_connect_survives_the_driver_stopping() {
         // The binding is IPv4-only.
         let unreachable = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 443));
         let (resume, wait) = oneshot::channel();
-        let mut connect = pin!(rig.handle.connect((unreachable, wait), target()));
+        let mut connect = pin!(rig.handle.connect_link((unreachable, wait)));
         assert!(connect.as_mut().now_or_never().is_none());
         drop(rig.driver);
         rig.client.close();

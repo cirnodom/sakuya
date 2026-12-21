@@ -857,6 +857,7 @@ dependencies = [
  "nitori_hetero",
  "nitori_io",
  "nitori_sync",
+ "sakuya_connection_handshake",
  "sakuya_datagram_routing_v1",
  "sakuya_link",
  "sakuya_packet_protection_v1",
@@ -895,6 +896,7 @@ dependencies = [
  "sakuya_connection",
  "sakuya_connection_datagram",
  "sakuya_connection_defaults",
+ "sakuya_connection_handshake",
  "sakuya_datagram_routing_v1",
  "sakuya_link",
  "sakuya_recovery_v1",
@@ -927,6 +929,25 @@ dependencies = [
  "sakuya_wire",
  "sakuya_wire_multipath",
  "sakuya_wire_v1",
+]
+
+[[package]]
+name = "sakuya_connection_handshake"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "kasen_handshake",
+ "nitori_call",
+ "nitori_crypto",
+ "nitori_io",
+ "sakuya_connection",
+ "sakuya_link",
+ "sakuya_packet_protection_v1",
+ "sakuya_test_support",
+ "sakuya_var_int",
+ "sakuya_wire",
+ "sakuya_wire_v1",
+ "snafu",
 ]
 
 [[package]]
@@ -1010,6 +1031,7 @@ dependencies = [
  "nitori_io",
  "nitori_sync",
  "sakuya_connection",
+ "sakuya_connection_handshake",
  "sakuya_datagram_routing_v1",
  "sakuya_link",
  "sakuya_recovery_v1",
@@ -1040,6 +1062,7 @@ dependencies = [
  "nitori_sync",
  "sakuya_connection",
  "sakuya_connection_datagram",
+ "sakuya_connection_handshake",
  "sakuya_connection_version_negotiation",
  "sakuya_datagram_routing_v1",
  "sakuya_link",
@@ -1063,10 +1086,8 @@ name = "sakuya_connection_version_negotiation"
 version = "0.0.0"
 dependencies = [
  "bytes",
- "futures-util",
  "kasen_handshake",
  "nitori_bytes",
- "nitori_call",
  "nitori_crypto_aws_lc",
  "nitori_driver",
  "nitori_hetero",
@@ -1078,7 +1099,6 @@ dependencies = [
  "sakuya_qlog_v1",
  "sakuya_recovery_v1",
  "sakuya_stream_sets",
- "sakuya_stream_v1",
  "sakuya_test_support",
  "sakuya_var_int",
  "sakuya_wire",
@@ -1122,6 +1142,7 @@ dependencies = [
  "nitori_io",
  "nitori_sync",
  "sakuya_connection",
+ "sakuya_connection_handshake",
  "sakuya_connection_multipath",
  "sakuya_connection_v2",
  "sakuya_connection_version_negotiation",
@@ -1167,6 +1188,7 @@ dependencies = [
  "sakuya_connection",
  "sakuya_connection_datagram",
  "sakuya_connection_defaults",
+ "sakuya_connection_handshake",
  "sakuya_connection_migration",
  "sakuya_connection_reset_stream_at",
  "sakuya_datagram_routing_v1",
@@ -1392,6 +1414,7 @@ dependencies = [
  "sakuya_connection",
  "sakuya_connection_datagram",
  "sakuya_connection_defaults",
+ "sakuya_connection_handshake",
  "sakuya_connection_migration",
  "sakuya_connection_reset_stream_at",
  "sakuya_datagram_routing_v1",
@@ -1402,6 +1425,7 @@ dependencies = [
  "sakuya_recovery_v1",
  "sakuya_stream_sets",
  "sakuya_stream_v1",
+ "sakuya_test_support",
  "sakuya_udp_tokio",
  "sakuya_v1_test_client",
  "sakuya_v1_test_server",

@@ -1,4 +1,4 @@
-//! Checking the Initial of an incoming connection born from 0-RTT.
+//! Checking the Initial of an attempt registered from 0-RTT.
 
 use core::{fmt, future::poll_fn, task::Poll};
 use kasen_handshake::clock::Clock as _;
@@ -7,7 +7,9 @@ use sakuya_connection::v1::input::LogicalPathDatagramReceiver as _;
 use sakuya_link::{Link as _, LinkId, MIN_DATAGRAM_SIZE};
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::connection_id::ConnectionId;
-use sakuya_wire_v1::header::{LongPacketType, codec::read_long_header_identity_for};
+use sakuya_wire_v1::header::{
+    LongPacketType, VersionRecognizer, codec::read_long_header_identity_for,
+};
 use snafu::Snafu;
 
 use super::TakenDatagram;
@@ -24,7 +26,7 @@ use crate::{
     },
 };
 
-/// How many datagrams an incoming connection born from 0-RTT takes at most
+/// How many datagrams an attempt registered from 0-RTT takes at most
 /// before its Initial, the first one included; later ones of the same
 /// attempt are dropped (RFC 9000 §5.2.2 lets a server buffer a limited
 /// number of 0-RTT packets). It is the default of
@@ -32,8 +34,8 @@ use crate::{
 /// many as the connection holds until it can open them.
 const MAX_DATAGRAMS_BEFORE_INITIAL: usize = 16;
 
-/// The same input operation serves both an unconfigured registration
-/// and a connection that was configured before it got its Initial.
+/// Wait for an Initial on the published receiver before the host
+/// selects a connection configuration.
 pub(super) struct InitialArrival<'a, E: EndpointChoices, Tk> {
     pub(super) domain: &'a Domain<E>,
     pub(super) receiver: &'a mut ConnectionDatagramReceiver<E>,
@@ -41,6 +43,7 @@ pub(super) struct InitialArrival<'a, E: EndpointChoices, Tk> {
     pub(super) link_id: LinkId<LocalOf<E>, PeerOf<E>>,
     pub(super) client_scid: ConnectionId,
     pub(super) version: Version,
+    pub(super) recognizer: E::VersionRecognizer,
     pub(super) datagrams: &'a mut Vec<TakenDatagram<E>>,
     pub(super) tokens: &'a Tk,
     pub(super) used_new_tokens: &'a SharedStateOf<E, UsedNewTokens>,
@@ -66,7 +69,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> InitialArrival<'_, E, Tk>
                             // with the client's original source ID and version,
                             // belongs to this attempt.
                             let packet = (delivery.arrival().link().id() == &self.link_id)
-                                .then(|| first_packet::<E>(delivery.bytes()))
+                                .then(|| first_packet(delivery.bytes(), &self.recognizer))
                                 .flatten()
                                 .filter(|(source, version, _)| {
                                     *source == self.client_scid && *version == self.version
@@ -123,7 +126,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> InitialArrival<'_, E, Tk>
             self.tokens,
             &self.domain.crypto,
             &self.domain.connection_ids,
-            E::VersionRecognizer::default(),
+            self.recognizer,
         );
         let CheckedDatagram { outcome, new_token } =
             check.late_initial_unrecorded(datagram.payload().as_ref(), peer, now, |valid| {
@@ -168,9 +171,12 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> InitialArrival<'_, E, Tk>
 
 /// The source connection ID and wire version of the first packet of the
 /// datagram `bytes` when it is an Initial or 0-RTT packet recognized by
-/// `E::VersionRecognizer`, and whether it is an Initial.
-fn first_packet<E: EndpointChoices>(bytes: &[u8]) -> Option<(ConnectionId, Version, bool)> {
-    let identity = read_long_header_identity_for(bytes, &E::VersionRecognizer::default())?;
+/// the admitting recognizer, and whether it is an Initial.
+fn first_packet(
+    bytes: &[u8],
+    recognizer: &impl VersionRecognizer,
+) -> Option<(ConnectionId, Version, bool)> {
+    let identity = read_long_header_identity_for(bytes, recognizer)?;
     match identity.packet_type() {
         LongPacketType::Initial => Some((identity.scid(), identity.version(), true)),
         LongPacketType::ZeroRtt => Some((identity.scid(), identity.version(), false)),
@@ -197,7 +203,7 @@ pub enum InitialInputError<L> {
     },
     /// The client returned an invalid Retry token. This Initial was not
     /// admitted. The application can send the response independently of
-    /// keeping the incoming connection to wait for a different Initial.
+    /// keeping the registered input to wait for a different Initial.
     #[snafu(display("the Initial returned an invalid Retry token"))]
     InvalidRetryToken {
         /// The INVALID_TOKEN close on the arrival link.
@@ -236,12 +242,12 @@ impl<L> fmt::Debug for InitialInputError<L> {
 }
 
 /// Waiting for the Initial stopped. The application regains ownership of
-/// the incoming connection, including its registration and earlier 0-RTT.
+/// the registered input, including any earlier 0-RTT.
 #[derive(Snafu)]
 #[snafu(display("waiting for the Initial was interrupted"))]
 pub struct InitialArrivedError<H, L: 'static> {
-    /// The incoming connection, without its Initial.
-    pub half: H,
+    /// The original registered input, still waiting for an Initial.
+    pub input: H,
     /// What interrupted the wait.
     pub source: InitialInputError<L>,
 }

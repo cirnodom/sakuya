@@ -8,7 +8,7 @@ description = "What sakuya's tests and test programs share: test certificates, a
 
 [features]
 native-driver = [
-    "handshake-state",
+    "driving",
     "dep:nitori_call",
     "dep:nitori_driver",
     "sakuya_connection/test-util",
@@ -17,6 +17,7 @@ native-driver = [
     "dep:sakuya_wire",
     "dep:sakuya_v1_test_client",
 ]
+driving = ["handshake-state", "dep:sakuya_connection_handshake"]
 handshake-state = [
     "nitori_sync/std",
     "dep:sakuya_connection",
@@ -29,6 +30,7 @@ handshake-state = [
 nitori_call = { workspace = true, optional = true, features = ["std"] }
 nitori_driver = { workspace = true, optional = true }
 sakuya_connection = { workspace = true, optional = true }
+sakuya_connection_handshake = { workspace = true, optional = true }
 sakuya_datagram_routing_v1 = { workspace = true, optional = true }
 sakuya_recovery_v1 = { workspace = true, optional = true }
 sakuya_stream_v1 = { workspace = true, optional = true }
@@ -69,6 +71,7 @@ sakuya_receive_buffer_paged.workspace = true
 sakuya_recovery_v1.workspace = true
 sakuya_stream_sets.workspace = true
 sakuya_stream_v1.workspace = true
+sakuya_test_support = { path = ".", features = ["driving"] }
 sakuya_udp_tokio.workspace = true
 sakuya_v1_test_client = { workspace = true, features = ["active"] }
 sakuya_v1_test_server = { workspace = true, features = ["active"] }
@@ -88,4 +91,4 @@ required-features = ["handshake-state"]
 [[test]]
 name = "native_host_line"
 path = "../sakuya_connection/tests/native_extensions/host_line.rs"
-required-features = ["handshake-state"]
+required-features = ["driving"]

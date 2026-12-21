@@ -25,7 +25,7 @@ use core::{
     fmt,
     future::Future,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
-    num::{NonZeroU32, NonZeroUsize},
+    num::NonZeroUsize,
     time::Duration,
 };
 use std::{
@@ -40,7 +40,6 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures_util::StreamExt as _;
 use kasen_handshake::{
     cipher_suite::CipherSuite,
     client::{
@@ -69,34 +68,33 @@ use nitori_crypto::NamedGroup;
 use nitori_crypto_aws_lc::{AwsLcBackend, Ed25519SigningKey};
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use nitori_sync::MutexSynchronization;
+use sakuya_connection::connection_driver::ConnectionDriver;
 use sakuya_connection::prelude::*;
 use sakuya_connection::v1::application_handles::connection::ConnectionHandle;
 use sakuya_connection::v1::retry::ContinueOnRetry;
 use sakuya_connection::v1::{self, close::LocalCloseCause};
-use sakuya_connection::{connection_driver::ConnectionDriver, shared::SharedConnectionDriver};
 use sakuya_datagram_routing_v1::route::recognizer::{ConnectionIdGenerator, ConnectionIdLengths};
 use sakuya_endpoint_v1::role::{ClientConnectionChoices, ServerConnectionChoices};
 use sakuya_endpoint_v1::{
-    address_token::{
-        AddressTokenKey, AddressTokenLifetimes, AeadAddressTokens, AeadNewTokenIssuer,
-    },
+    address_token::{AeadAddressTokens, AeadNewTokenIssuer},
     choices::EndpointChoices,
     client_token::BoundedAddressTokenStore,
     config::{
         BindingDeclarations, ClientConfig, ClientCryptoReceiveCapacities, EndpointConfig,
-        PreferredAddressConfig, ServerConfig, ServerCryptoReceiveCapacities,
+        PreferredAddressConfig, ServerConnectionConfig, ServerCryptoReceiveCapacities,
     },
     endpoint::Endpoint,
     handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
-    incoming::{Incoming, IncomingStream},
-    retry::{CapacityFraction, LoadStatelessRetryPolicy},
-    role::{AcceptingServer, ConnectingClient, NoClient, NoServer},
+    quota::ServerQuotas,
+    role::{AcceptingServer, ConnectingClient},
+    unmatched::{RoutingConfig, queue::queued},
 };
 use sakuya_link::{ConnectingLinkBinding as _, Link as _};
 use sakuya_qlog_v1::{QUIC_EVENT_SCHEMA, QlogConfig, QlogWriter};
 use sakuya_recovery_v1::loss::LossThresholds;
 use sakuya_stream_v1::connection::{CloseReason, ImmediateClose};
 use sakuya_test_support::{
+    driving::{self, SharedStart},
     network::{
         Blackhole, DatagramFate, Direction, DirectionImpairments, DropCause, Impairments,
         MemoryLink, MemoryNetwork, Probability, RandomLoss, Reorder,
@@ -146,6 +144,10 @@ fn client_address() -> SocketAddr {
 }
 
 // ==== the composition ====
+
+#[path = "host/admission.rs"]
+mod admission;
+type TestEndpoint = InMemory;
 
 /// The endpoints of the test: the network in memory, on tokio's clock.
 struct InMemory;
@@ -228,13 +230,8 @@ type Parts = List![v1::Part];
 struct ServerComposition;
 struct ClientComposition;
 
-type Server = AcceptingServer<
-    ServerComposition,
-    Parts,
-    ServerStarts,
-    AeadAddressTokens<AwsLcBackend>,
-    LoadStatelessRetryPolicy,
->;
+type Server =
+    AcceptingServer<ServerComposition, Parts, ServerStarts, AeadAddressTokens<AwsLcBackend>>;
 type ClientTokens = BoundedAddressTokenStore<ServerTarget, InMemorySynchronization>;
 type Client =
     ConnectingClient<ClientComposition, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
@@ -396,14 +393,8 @@ fn thresholds() -> LossThresholds {
     LossThresholds::recommended(Duration::from_millis(1)).unwrap()
 }
 
-fn endpoint_config<S, C>(server: S::Config, client: C::Config) -> EndpointConfig<InMemory, S, C>
-where
-    S: sakuya_endpoint_v1::role::ServerRole<InMemory>,
-    C: sakuya_endpoint_v1::role::ClientRole<InMemory>,
-{
+fn endpoint_config() -> EndpointConfig<InMemory> {
     EndpointConfig {
-        server,
-        client,
         clock: TokioClock,
         crypto: AwsLcBackend,
         random: AwsLcBackend,
@@ -424,21 +415,8 @@ fn server_config(
     qlog: Option<PathBuf>,
     preferred: Option<PreferredAddressFamilies>,
     disable_active_migration: bool,
-) -> ServerConfig<
-    ServerChoices,
-    Parts,
-    ServerStarts,
-    AeadAddressTokens<AwsLcBackend>,
-    LoadStatelessRetryPolicy,
-> {
-    let tokens = AeadAddressTokens::new(
-        AwsLcBackend,
-        AddressTokenKey::generate(&AwsLcBackend).unwrap(),
-        AddressTokenLifetimes::default(),
-        Default::default(),
-    )
-    .unwrap();
-    let mut server = ServerConfig::new(
+) -> ServerConnectionConfig<ServerChoices, Parts, ServerStarts> {
+    let mut server = ServerConnectionConfig::new(
         ServerStarts,
         ServerCryptoReceiveCapacities {
             initial: 16 * 1024 + 4,
@@ -446,14 +424,10 @@ fn server_config(
         },
         thresholds(),
         list![v1_config!(ServerChoices, qlog, disable_active_migration)],
-        tokens,
-        LoadStatelessRetryPolicy::new(
-            CapacityFraction::new(1, NonZeroU32::new(2).unwrap()).unwrap(),
-        ),
     )
     .unwrap();
     // each connection issues the address's connection ID and reset token
-    server.connection.preferred_address = preferred.map(PreferredAddressConfig::Required);
+    server.preferred_address = preferred.map(PreferredAddressConfig::Required);
     server
 }
 
@@ -572,9 +546,9 @@ struct Pair {
     /// preferred address do not hold: a link held stays the binding's for
     /// its peer even once the endpoint stopped receiving on it.
     server_link: Option<Link>,
-    server: Endpoint<InMemory, Server, NoClient>,
-    client: Endpoint<InMemory, NoServer, Client>,
-    incoming: IncomingStream<InMemory, Server>,
+    server: Endpoint<InMemory>,
+    client: Endpoint<InMemory>,
+    incoming: admission::Incoming,
     server_conn: ConnectionHandle<Rc<RefCell<ServerConnection>>>,
     client_conn: ConnectionHandle<Rc<RefCell<ClientConnection>>>,
     server_connection: JoinHandle<()>,
@@ -601,16 +575,17 @@ impl Pair {
         let network = MemoryNetwork::new(TokioClock, seed, at.server, impairments);
         let mut drivers = Vec::new();
 
-        let (server, server_reflow) = Endpoint::<InMemory, Server, NoClient>::new(endpoint_config(
-            server_config(
-                qlog.map(Path::to_path_buf),
-                at.preferred,
-                at.disable_active_migration,
-            ),
-            (),
-        ))
-        .unwrap();
-        drivers.push(("the server's reflow driver", spawn_local(server_reflow)));
+        let config = server_config(
+            qlog.map(Path::to_path_buf),
+            at.preferred,
+            at.disable_active_migration,
+        );
+        let admission::Listening {
+            endpoint: server,
+            mut incoming,
+            driver: admission,
+        } = admission::listen(endpoint_config());
+        drivers.push(("the server's admission task", spawn_local(admission)));
         let server_binding = network.bind(at.server);
         let (_server_handle, server_driver) = server
             .add_accepting_binding(server_binding.clone(), BindingDeclarations::default())
@@ -632,14 +607,12 @@ impl Pair {
                 }),
             ));
         }
-        let mut incoming = server.incoming();
 
-        let (client, client_reflow) = Endpoint::<InMemory, NoServer, Client>::new(endpoint_config(
-            (),
-            client_config(qlog.map(Path::to_path_buf)),
-        ))
-        .unwrap();
-        drivers.push(("the client's reflow driver", spawn_local(client_reflow)));
+        let outgoing_config = client_config(qlog.map(Path::to_path_buf));
+        // This binding never accepts new connections. Drop both consumers.
+        let receiver =
+            queued::<InMemory>(ServerQuotas::default().version_negotiation_queue_capacity).receiver;
+        let client = Endpoint::new(endpoint_config(), RoutingConfig::default(), receiver).unwrap();
         let (client_handle, client_driver) = client
             .add_connect_only_binding(network.bind(at.client), BindingDeclarations::default())
             .unwrap();
@@ -652,34 +625,44 @@ impl Pair {
 
         let outgoing = within(
             "the client takes a link",
-            client_handle.connect(
-                at.server,
-                ServerTarget::from_host_name("example.com").unwrap(),
-            ),
+            client_handle.connect_link(at.server),
         )
         .await
-        .unwrap();
-        let client_connection = Rc::new(RefCell::new(outgoing.start().unwrap()));
-        let client_conn = ConnectionHandle::new(client_connection.clone());
-        let c_drv = client_connection.clone();
+        .unwrap()
+        .configure::<Client>(
+            outgoing_config,
+            ServerTarget::from_host_name("example.com").unwrap(),
+        );
+        let SharedStart {
+            connection: client_connection,
+            driver: client_task,
+        } = driving::share(outgoing.start().unwrap(), |driver| {
+            Rc::new(RefCell::new(driver))
+        });
+        let client_conn = ConnectionHandle::new(client_connection);
         let migration =
             sakuya_connection_migration::migrate_to_preferred_address(client_conn.clone());
         let client_connection = spawn_local(async move {
-            let (_, result) =
-                futures_util::future::join(SharedConnectionDriver::new(c_drv), migration).await;
+            let (_, result) = futures_util::future::join(client_task, migration).await;
             result.expect("the migration task could access the client");
         });
 
-        let Some(Incoming::Terminable(half)) =
-            within("an incoming connection", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before a connection comes");
-        };
-        let server_connection = Rc::new(RefCell::new(half.accept().unwrap()));
-        let server_conn = ConnectionHandle::new(server_connection.clone());
-        let s_drv = server_connection.clone();
+        let registered = within("an incoming connection", incoming.next())
+            .await
+            .expect("the server admits an attempt");
+        let input = within("the first Initial", registered.initial_arrived())
+            .await
+            .unwrap()
+            .configure::<Server>(config);
+        let SharedStart {
+            connection: server_connection,
+            driver: server_task,
+        } = driving::share(input.start().unwrap(), |driver| {
+            Rc::new(RefCell::new(driver))
+        });
+        let server_conn = ConnectionHandle::new(server_connection);
         let server_connection = spawn_local(async move {
-            let _ = SharedConnectionDriver::new(s_drv).await;
+            let _ = server_task.await;
         });
 
         within("the client's handshake", client_conn.handshake_completed())

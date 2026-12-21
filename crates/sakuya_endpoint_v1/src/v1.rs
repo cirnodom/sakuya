@@ -66,7 +66,7 @@ pub struct ConnectionConfig<T: connection::Choices, L: LogicalPathKeys> {
     pub max_datagrams_per_poll: NonZeroUsize,
     /// The number of inputs a logical path may retain while waiting for
     /// keys. Zero admits no new input. A server keeps inputs admitted
-    /// during prereading even when it accepts with a lower limit.
+    /// during prereading even when it starts I/O with a lower limit.
     pub max_held_inputs: usize,
     /// The byte limit for retaining inputs while waiting for keys. A
     /// packet or a datagram waiting for its first packet's 1-RTT keys

@@ -2,7 +2,7 @@
 //! 9002 §6.4).
 //!
 //! [`ZeroRttRejection`] is a component of each logical path that
-//! subscribes to [`ZeroRttRejected`](super::component_events::ZeroRttRejected), which a client's advancing call
+//! subscribes to [`ZeroRttRejected`](super::component_events::ZeroRttRejected), which the client
 //! publishes when its handshake completes and the server had rejected its
 //! 0-RTT. Its handler, once:
 //!

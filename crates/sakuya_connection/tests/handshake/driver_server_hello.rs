@@ -1,21 +1,18 @@
 //! Advance the native server from a ClientHello parsed with its first flight.
 
 use kasen_handshake::engine::CryptoLevel;
-use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
 use sakuya_connection::{
-    kind::{Connection, ConnectionPriority},
+    connection_driver::ConnectionDriver,
     share::SoleLogicalPath,
-    v1::{
-        driver_declarations as decl,
-        first_flight::{FirstFlightReadState, read_first_flight},
-    },
+    v1::{driver_declarations as decl, first_flight::FirstFlightReadState, handshake::Started},
 };
+use sakuya_connection_handshake::first_flight::read_first_flight;
+use sakuya_connection_handshake::quic::ServerHandshake;
 use sakuya_v1_test_server::Protocol as ProtocolParts;
 use sakuya_wire_v1::transport_parameters::connection_id::InitialSourceConnectionId;
 
 use super::*;
 
-type Root = Connection<ServerChoices, ProtocolParts>;
 type ServerHelloChoices = sakuya_v1_test_server::Composition<ServerChoices>;
 
 #[test]
@@ -69,31 +66,22 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
     )
     .into_driver_inputs();
     assert!(start.open.first_client_hello.is_some());
-    let sakuya_connection::kind::BeforeInitialPath {
+    // Building the first path transfers the pre-read peer CID into the
+    // root before the server validates its transport parameters.
+    let Started {
         mut driver,
-        initial,
-    } = sakuya_connection::kind::driver_before_initial_path::<ServerHelloChoices, _, _>(
+        handshake,
+    } = ConnectionDriver::<ServerHelloChoices>::start(
         TestClock,
         nitori_hetero::list![start],
         nitori_hetero::list![args, ()],
-        ConnectionPriority::Normal,
+        SoleLogicalPath,
+        TestLink(server_link),
     );
-
-    // Building the first logical path transfers the pre-read peer CID
-    // into the root before the server validates its transport parameters.
-    let root = KeyAddress::<Root, Root>::here();
-    driver
-        .operate(&root, |view| {
-            view.requests.push(NodeRequest::new(
-                KeyAddress::here(),
-                initial.path.request(SoleLogicalPath),
-            ));
-        })
-        .unwrap()
-        .unwrap();
+    let mut flow = ServerHandshake::<ServerHelloChoices>::new(handshake);
 
     let observe =
-        |driver: &mut Driver<ServerHelloChoices>| {
+        |driver: &mut ConnectionDriver<ServerHelloChoices>| {
             driver
             .operate(&sakuya_connection::kind::Open::<ServerChoices, ProtocolParts>::at(), |view| {
                 let nitori_hetero::list_pat![sender, local, peer, closed, keys, early] = view
@@ -139,8 +127,11 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
         observe(&mut driver),
         (false, None, None, false, false, false)
     );
+    // Poll only the host handshake. The transport must not take the
+    // queued CRYPTO before the test inspects both encryption levels.
     let task = Outer::new();
-    assert!(task.poll(&mut driver).is_pending());
+    let mut cx = std::task::Context::from_waker(task.waker());
+    assert!(flow.poll(&mut driver, &mut cx).is_pending());
     assert_eq!(
         observe(&mut driver),
         (true, Some(server_id), Some(client_id), true, true, true)
@@ -148,7 +139,7 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
     type Layer = sakuya_connection::kind::Established<ServerChoices, ProtocolParts>;
     let layer = Layer::at();
     assert_eq!(driver.operate(&layer, |_| ()), Ok(Some(())));
-    assert!(task.poll(&mut driver).is_pending());
+    assert!(flow.poll(&mut driver, &mut cx).is_pending());
     driver
         .operate(
             &sakuya_connection::kind::Open::<ServerChoices, ProtocolParts>::at(),

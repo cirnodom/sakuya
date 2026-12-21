@@ -37,7 +37,7 @@ where
     P: ConnectionErrorsOf + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    DatagramQueuesOf<T, P>: 'static,
+    DatagramQueuesOf<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
 {
     type Needs = Under<DatagramAcceptance, Mut<DriverDatagramQueuesOf<T, P>>>;
     type Object<'a, I: Pos> = View<'a, Self::Needs, I>;

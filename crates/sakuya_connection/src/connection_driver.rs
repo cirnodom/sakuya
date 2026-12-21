@@ -13,6 +13,7 @@
 //! wait are woken, by the next entry through the driver or as that future
 //! is dropped, whichever comes first.
 
+pub(crate) mod handshake_watch;
 mod host;
 mod kept;
 
@@ -60,7 +61,8 @@ pub trait ConnectionComposition: Sized + 'static {
     /// The choices of the connection.
     type Choices: v1::Choices;
     /// The connection's list of protocol parts.
-    type Protocol: LogicalPathKeys
+    type Protocol: crate::protocol::ProtocolList
+        + LogicalPathKeys
         + PartStarts<Self::Choices, Self::Protocol>
         + BasePartRetained<
             Self::Choices,
@@ -75,6 +77,11 @@ pub trait ConnectionComposition: Sized + 'static {
         > + Lend<
             kind::Connection<Self::Choices, Self::Protocol>,
             StartInitialPath<Self::Choices, Self::Protocol>,
+        > + Lend<
+            kind::Connection<Self::Choices, Self::Protocol>,
+            nitori_driver::need::Cap<
+                v1::application_handles::atomic_caps::RecordCloseCap<Self::Choices, Self::Protocol>,
+            >,
         >;
 
     /// The driver of a new connection: its parts made from `connection`,
@@ -85,7 +92,7 @@ pub trait ConnectionComposition: Sized + 'static {
         connection: ConnectionArgsOf<Self::Choices, Self::Protocol>,
         path: PathKey<Self::Protocol>,
         link: <Self::Choices as ConnectionChoices>::Link,
-    ) -> ConnectionDriver<Self>;
+    ) -> v1::handshake::Started<Self>;
 
     /// Drops the live driver tree without forcing generic callers to re-prove
     /// `KindFor` on the normalized root kind.
@@ -125,6 +132,7 @@ pub struct ConnectionDriver<C: ConnectionComposition> {
     outer: Option<Waker>,
     /// Whether `Future::poll` has already returned `Poll::Ready`.
     completed: bool,
+    handshake_watch: Option<handshake_watch::Watch>,
 }
 
 impl<C, T, P> ConnectionDriver<C>
@@ -138,18 +146,27 @@ where
         + ConnectionErrorsOf
         + 'static,
 {
-    /// The driver of a new connection: its root built from `start` and
+    /// Start a new connection and return its driver and handshake authority.
+    /// The root is built from `start` and
     /// the parts' arguments `args`, read on `clock`, with the logical path
     /// `path` and its active link path over `link` asked for before the
     /// first poll.
-    pub fn new(
+    pub fn start(
         clock: ClockOf<C::Driver>,
         start: P::Starts,
         args: ArgsOf<PartsOf<C::Driver>>,
         path: PathKey<P>,
         link: T::Link,
-    ) -> Self {
-        let starts = kind::split_for_root::<T, P>(start);
+    ) -> v1::handshake::Started<C>
+    where
+        P: v1::BaseConnectionStart<T, P> + crate::protocol::ProtocolList,
+        crate::protocol::VersionOf<P>:
+            sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    {
+        let mut starts = kind::split_for_root::<T, P>(start);
+        let versions = P::handshake_parameters(&mut starts.open);
+        let open = P::open_start_mut(&mut starts.open);
+        let (watch, handshake) = handshake_watch::Watch::new::<C>(open, versions);
         let mut driver = Driver::new(clock, starts.root, args, ConnectionPriority::Normal);
         let root = KeyAddress::here();
         let outside = P::retain(&mut driver);
@@ -167,12 +184,14 @@ where
             Ok(Some(())),
             "the root is there until the first poll"
         );
-        Self {
+        let driver = Self {
             tree: Tree::Running(core::mem::ManuallyDrop::new(driver)),
             outside,
             outer: None,
             completed: false,
-        }
+            handshake_watch: Some(watch),
+        };
+        v1::handshake::Started { driver, handshake }
     }
 }
 
@@ -193,6 +212,7 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
 
     /// Drops the live tree if it has not already ended or been dropped.
     pub(crate) fn abandon(&mut self) {
+        self.handshake_watch = None;
         self.outer = None;
         if matches!(self.tree, Tree::Running(_)) {
             self.tree.drop_running(OperateError::Ended);
@@ -217,6 +237,7 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
         let out = op(driver);
         notice.disarm();
         if let Err(OperateError::Panicked) = out {
+            self.handshake_watch = None;
             // No longer unwinding: the panic was an earlier entry's. Later
             // entries still report it, until the driving future is dropped.
             self.tree.drop_running(OperateError::Panicked);
@@ -310,6 +331,7 @@ impl<C: ConnectionComposition> Future for ConnectionDriver<C> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         assert!(!this.completed, "a connection is not polled after it ended");
+        this.poll_handshake_watch(cx.waker());
         let driver = match &mut this.tree {
             Tree::Running(driver) => &mut **driver,
             Tree::Dropped(_) => {
@@ -329,6 +351,7 @@ impl<C: ConnectionComposition> Future for ConnectionDriver<C> {
                 // `Panicked` and dropped its tree, so outside records are
                 // settled; keep the driver so subsequent entries continue to
                 // report `OperateError::Ended` or `OperateError::Panicked`.
+                this.handshake_watch = None;
                 this.outer = None;
                 this.completed = true;
                 Poll::Ready(this.close_reason_once_ended())
@@ -340,6 +363,7 @@ impl<C: ConnectionComposition> Future for ConnectionDriver<C> {
 impl<C: ConnectionComposition> Drop for ConnectionDriver<C> {
     fn drop(&mut self) {
         self.outer = None;
+        self.handshake_watch = None;
         self.tree.drop_running(OperateError::Ended);
     }
 }

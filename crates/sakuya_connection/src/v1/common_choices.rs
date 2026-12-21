@@ -17,6 +17,7 @@ use bytes::Bytes;
 use kasen_handshake::{
     alert::CallsForAlert,
     client::engine::ClientHandshakeSteps,
+    crypto::TlsCrypto,
     engine::HandshakeError,
     extension::alpn::ProtocolName,
     schedule::Exporter,
@@ -155,8 +156,40 @@ pub type CloseCauseOf<T, L> = LocalCloseCause<
     <<T as ConnectionChoices>::Link as Link>::RecvError,
 >;
 
-/// The server's side, with the handshake engine whose start state is
-/// `Tls` and the issuer `Ti` of the tokens of its NEW_TOKEN frames
+/// Types a client handshake supplies to the connection. An application
+/// can implement this on its own start value. The connection uses these
+/// types for the exporter and the original alert failure.
+pub trait ClientHandshakeTypes {
+    /// The backend of the handshake exporter.
+    type Crypto: TlsCrypto;
+    /// The handshake's typed failure that selects a TLS alert.
+    type AlertError: CallsForAlert;
+}
+
+impl<E: ClientHandshakeSteps> ClientHandshakeTypes for E {
+    type Crypto = <E as ClientHandshakeSteps>::Crypto;
+    type AlertError = <E as ClientHandshakeSteps>::AlertError;
+}
+
+/// Types a server handshake supplies to the connection. The selected
+/// target is also part of the established layer's application state.
+pub trait ServerHandshakeTypes {
+    /// The backend of the handshake exporter.
+    type Crypto: TlsCrypto;
+    /// The handshake's typed failure that selects a TLS alert.
+    type AlertError: CallsForAlert;
+    /// The target selected for this connection.
+    type Target;
+}
+
+impl<E: ServerHandshakeSteps> ServerHandshakeTypes for E {
+    type Crypto = <E as ServerHandshakeSteps>::Crypto;
+    type AlertError = <E as ServerHandshakeSteps>::AlertError;
+    type Target = <E as ServerHandshakeSteps>::Target;
+}
+
+/// The server's side, with its handshake start value `Tls`
+/// ([`ServerHandshakeTypes`]) and issuer `Ti` for NEW_TOKEN frames
 /// ([`ConnectionNewTokenIssuer`](super::address_token::ConnectionNewTokenIssuer)).
 pub struct Server<Tls, Ti>(Marker<(Tls, Ti)>);
 
@@ -168,7 +201,7 @@ impl<Tls, Ti> Debug for Server<Tls, Ti> {
 
 impl<Tls, Ti> CommonSide for Server<Tls, Ti>
 where
-    Tls: ServerHandshakeSteps + 'static,
+    Tls: ServerHandshakeTypes + 'static,
     Tls::AlertError: 'static,
     Tls::Target: 'static,
     Ti: 'static,
@@ -180,9 +213,9 @@ where
     type AlertError = Tls::AlertError;
 }
 
-/// The client's side, with the handshake engine whose start state is
-/// `Tls`, the sink `Tk` of the address validation tokens its server gives
-/// it, and the Retry policy `Rp`.
+/// The client's side, with its handshake start value `Tls`
+/// ([`ClientHandshakeTypes`]), the sink `Tk` for address validation
+/// tokens, and the Retry policy `Rp`.
 pub struct Client<Tls, Tk, Rp>(Marker<(Tls, Tk, Rp)>);
 
 /// What a side type holds of its parameters: nothing.
@@ -225,7 +258,7 @@ impl<Tls, Tk, Rp> Debug for Client<Tls, Tk, Rp> {
 
 impl<Tls, Tk, Rp> CommonSide for Client<Tls, Tk, Rp>
 where
-    Tls: ClientHandshakeSteps + 'static,
+    Tls: ClientHandshakeTypes + 'static,
     Tls::AlertError: 'static,
     Tk: 'static,
     Rp: 'static,

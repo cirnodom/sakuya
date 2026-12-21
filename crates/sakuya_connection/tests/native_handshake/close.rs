@@ -51,7 +51,10 @@ fn a_draining_link_path_drops_the_send_its_link_holds() {
         first_local(&SERVER_CID, 0x5e),
     )
     .into_driver_inputs();
-    let mut server = ConnectionDriver::<ServerDriver>::new(
+    let sakuya_connection::v1::handshake::Started {
+        driver: mut server,
+        handshake: _handshake,
+    } = ConnectionDriver::<ServerDriver>::start(
         TestClock,
         list![start],
         list![args, false, ()],

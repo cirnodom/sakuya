@@ -556,11 +556,13 @@ fn connected_kept_server() -> (SharedKeptServer, Outer, TestLinkId) {
         &client_routing,
         first_local(&CLIENT_CID, 0xc1),
     );
-    let mut client = <KeptClientComp as ConnectionComposition>::connection(
-        TestClock,
-        list![client_args, ()],
-        list![0],
-        TestLink(client_link.clone()),
+    let mut client = sakuya_test_support::driving::Direct::new(
+        <KeptClientComp as ConnectionComposition>::connection(
+            TestClock,
+            list![client_args, ()],
+            list![0],
+            TestLink(client_link.clone()),
+        ),
     );
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
@@ -589,7 +591,14 @@ fn connected_kept_server() -> (SharedKeptServer, Outer, TestLinkId) {
 
     let server_outer = Outer::new();
     let deadline = ms(100);
-    let server = Rc::new(RefCell::new(server));
+    // The caller takes over the original driver after authentication.
+    // Dropping a temporary SharedConnectionDriver here would end its tree.
+    let mut tls =
+        sakuya_connection_handshake::quic::ServerHandshake::<KeptServerComp>::new(server.handshake);
+    let server = Rc::new(RefCell::new(server.driver));
+    let tls_handle = sakuya_connection::v1::application_handles::connection::ConnectionHandle::new(
+        server.clone(),
+    );
     let handle = ConnectionHandle::new(Rc::clone(&server));
     let mut established = std::pin::pin!(handle.established());
     let mut at = ms(0);
@@ -600,6 +609,15 @@ fn connected_kept_server() -> (SharedKeptServer, Outer, TestLinkId) {
             server_routing.deliver(datagram, &server_link);
         }
         assert!(server_outer.poll(&mut *server.borrow_mut()).is_pending());
+        if !tls.is_complete() {
+            if let Poll::Ready(result) = tls.poll_shared(
+                &tls_handle,
+                &mut std::task::Context::from_waker(server_outer.waker()),
+            ) {
+                result.expect("server handshake");
+            }
+            assert!(server_outer.poll(&mut *server.borrow_mut()).is_pending());
+        }
         for (_, datagram) in common::take_sent() {
             client_routing.deliver(datagram, &client_link);
         }

@@ -285,6 +285,29 @@ mod stream_set {
     }
 
     #[test]
+    fn the_first_open_uses_the_limit_received_after_layer_creation() {
+        use std::sync::atomic::Ordering;
+
+        let mut driver = driver();
+        establish(&mut driver);
+        let count = driver
+            .operate(&Layer::at(), |view| {
+                ViewField::<DriverStreamSetOf<ServerChoices, ProtocolParts>>::into_field(view)
+                    .construction_count()
+            })
+            .unwrap()
+            .unwrap();
+        receive_bidirectional_limit(&mut driver, 1);
+        assert_eq!(count.load(Ordering::Relaxed), 0);
+        assert!(open_bidi(&mut driver).is_ok());
+        assert!(matches!(
+            open_bidi(&mut driver),
+            Err(TryOpenStreamError::AtLimit)
+        ));
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn the_established_stream_set_updates_the_peers_bidirectional_limit() {
         let mut driver = driver();
         establish(&mut driver);

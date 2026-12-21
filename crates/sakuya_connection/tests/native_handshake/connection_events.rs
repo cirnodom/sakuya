@@ -296,8 +296,8 @@ fn server_ticket_issue_failure_reports_event_and_keeps_connection_open() {
                 .expect("server root lives");
             assert!(!server_closed);
 
-            let client_shared = LocalShared(Rc::new(RefCell::new(client)));
-            let server_shared = LocalShared(Rc::new(RefCell::new(server)));
+            let client_shared = LocalShared(Rc::new(RefCell::new(&mut **client)));
+            let server_shared = LocalShared(Rc::new(RefCell::new(&mut **server)));
             let client_handle = ConnectionHandle::new(client_shared.clone());
             let server_handle = ConnectionHandle::new(server_shared.clone());
             let Poll::Ready(Ok(client_layer)) = poll_now(client_handle.established()) else {
@@ -501,7 +501,7 @@ fn client_discards_zero_rtt_keys_on_hello_retry_request_before_server_finished()
                 }
             }
 
-            let cell = Rc::new(RefCell::new(client));
+            let cell = Rc::new(RefCell::new(&mut **client));
             let handle = ConnectionHandle::new(ClientShared(&cell));
             let Poll::Ready(Ok(facts)) = poll_now(handle.handshake_completed()) else {
                 panic!("client handshake facts");

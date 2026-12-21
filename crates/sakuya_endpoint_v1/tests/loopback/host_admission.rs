@@ -2,10 +2,7 @@
 use super::*;
 use crate::host_queue::{self, Inputs, Kind};
 use futures_util::FutureExt as _;
-use sakuya_endpoint_v1::unmatched::{
-    RoutingConfig,
-    admission::{Admission, InitialDisposition, ServerLoad},
-};
+use sakuya_endpoint_v1::unmatched::admission::{Admission, InitialDisposition, ServerLoad};
 
 #[path = "host_admission/serving.rs"]
 mod serving;
@@ -31,27 +28,20 @@ fn resume(kind: Kind) {
         )
         .unwrap();
         let config = resuming_server_config(ServerStarts::new(true), tokens, 16 << 20);
-        let routing = RoutingConfig {
-            receive_queue_byte_capacity: config.receive_queue_byte_capacity,
-            unclaimed_byte_capacity: config.quotas.unclaimed_byte_capacity,
-            incoming_byte_capacity: config.quotas.incoming_queue_byte_capacity,
-            offered_versions: config.offered_versions,
-            fully_deployed_versions: config.fully_deployed_versions,
-        };
+        let limit_before_registration = config.routing.receive_queue_byte_capacity;
+        let routing = config.routing;
         let host_queue::Fixture {
             receiver,
             mut inputs,
             mut observed,
         } = host_queue::fixture(kind);
-        let server =
-            Endpoint::<Udp, NoServer, NoClient>::listen(endpoint_config((), ()), routing, receiver)
-                .unwrap();
+        let server = Endpoint::<Udp>::new(endpoint_config(), routing, receiver).unwrap();
         let admission =
-            Admission::<Udp, _>::new(config.tokens, config.quotas.used_new_tokens_capacity);
-        let policy = config.retry_policy;
+            Admission::<Udp, _>::new(config.tokens, config.limits.used_new_tokens_capacity);
+        let policy = config.policy;
         let load = ServerLoad {
             waiting: 0,
-            capacity: config.quotas.incoming_queue_capacity,
+            capacity: config.limits.incoming_queue_capacity,
         };
         let socket = bind();
         let server_addr = socket.local_address();
@@ -64,10 +54,7 @@ fn resume(kind: Kind) {
         let mut tickets = starts.tickets.stored.subscribe();
         let (inserted, mut issued) = watch::channel(None);
         let client_config = observed_config(starts, inserted);
-        let (client, reflow) =
-            Endpoint::<Udp, NoServer, ObservedClient>::new(endpoint_config((), client_config))
-                .unwrap();
-        let client_reflow = tokio::task::spawn_local(reflow);
+        let client = client_endpoint(endpoint_config());
         let socket = bind();
         let client_addr = socket.local_address();
         let (handle, driver) = client
@@ -76,7 +63,8 @@ fn resume(kind: Kind) {
         let client_driver = tokio::task::spawn_local(driver);
 
         // Keep the first connection open until both stores have been updated.
-        let (first_client, client_task) = connect!(handle, server_addr);
+        let (first_client, client_task) =
+            connect!(ObservedClient, client_config, handle, server_addr);
         let first_id = within("first client Initial", observed.recv())
             .await
             .unwrap();
@@ -102,8 +90,8 @@ fn resume(kind: Kind) {
         assert_eq!(ready.first_link_id(), &first_link);
         assert_eq!(ready.offered_versions(), &[VERSION]);
         assert_eq!(ready.fully_deployed_versions(), &[VERSION]);
-        let half = ready.configure::<ObservedServer>(config.connection.clone());
-        let (first_server, server_task) = accept!(half);
+        let input = ready.configure::<ObservedServer>(config.connection.clone());
+        let (first_server, server_task) = start_server!(input);
         within("first handshake, ticket and NEW_TOKEN", async {
             first_client.handshake_completed().await.unwrap();
             first_server.handshake_completed().await.unwrap();
@@ -158,7 +146,12 @@ fn resume(kind: Kind) {
         let back = UdpSocket::bind(local).await.unwrap();
         front.connect(client_addr).await.unwrap();
         back.connect(server_addr).await.unwrap();
-        let (client_conn, client_task) = connect!(handle, front.local_addr().unwrap());
+        let (client_conn, client_task) = connect!(
+            ObservedClient,
+            client_config,
+            handle,
+            front.local_addr().unwrap()
+        );
         let early = within("client offers early data", client_conn.early())
             .await
             .unwrap()
@@ -287,7 +280,7 @@ fn resume(kind: Kind) {
             checked.facts().token,
             ReturnedToken::NewToken(NewTokenAddress::Validated)
         );
-        let limit = config.receive_queue_byte_capacity;
+        let limit = limit_before_registration;
         assert!(
             checked
                 .ensure_receive_queue_byte_capacity(limit * 2)
@@ -330,7 +323,6 @@ fn resume(kind: Kind) {
         within("endpoint drivers stop", async {
             let _ = server_driver.await.unwrap();
             client_driver.await.unwrap();
-            client_reflow.await.unwrap();
         })
         .await;
     });

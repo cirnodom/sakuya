@@ -72,7 +72,7 @@ pub use crate::v1::events::ConnectionEventSink;
 pub use crate::v1::{
     amplification::AntiAmplification,
     crypto::CryptoReceiver,
-    input::{LogicalPathInput, LogicalPathReceivingLimits},
+    input::{LogicalPathInput, PathReceiveSettings},
     keys::InitialKeySlot,
     link::LinkFacts,
 };

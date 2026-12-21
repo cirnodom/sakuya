@@ -39,7 +39,7 @@ sakuya_connection_datagram.workspace = true
 sakuya_connection_migration.workspace = true
 sakuya_connection_reset_stream_at.workspace = true
 sakuya_datagram_routing_v1.workspace = true
-sakuya_test_support = { path = "../sakuya_test_support", features = ["handshake-state"] }
+sakuya_test_support = { path = "../sakuya_test_support", features = ["driving"] }
 time.workspace = true
 nitori_crypto_ring.workspace = true
 nitori_hetero.workspace = true

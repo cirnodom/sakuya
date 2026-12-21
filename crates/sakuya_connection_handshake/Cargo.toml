@@ -1,0 +1,24 @@
+[package]
+name = "sakuya_connection_handshake"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Client and server handshakes for sakuya connections using kasen"
+
+[dependencies]
+bytes.workspace = true
+kasen_handshake.workspace = true
+nitori_call.workspace = true
+nitori_crypto.workspace = true
+nitori_io.workspace = true
+sakuya_connection.workspace = true
+sakuya_link.workspace = true
+sakuya_packet_protection_v1.workspace = true
+sakuya_wire.workspace = true
+sakuya_wire_v1.workspace = true
+snafu.workspace = true
+
+[dev-dependencies]
+sakuya_test_support = { path = "../sakuya_test_support", features = ["handshake-state"] }
+sakuya_var_int.workspace = true

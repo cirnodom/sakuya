@@ -63,6 +63,7 @@ use sakuya_stream_v1::{
     connection::{CloseReason, LayerEnd},
     receive::read::ReadError,
 };
+use sakuya_test_support::driving::{self, SharedStart};
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::list;
 use sakuya_wire_reset_stream_at::ResetStreamAt;
@@ -204,12 +205,13 @@ fn constructs_server_before_receiving_a_first_flight() {
         receiver,
         &routing,
     );
-    let mut server = <Mine as ConnectionComposition>::connection(
+    let started = <Mine as ConnectionComposition>::connection(
         TestClock,
         list![args, extension_args(true)],
         SoleLogicalPath,
         TestLink(server_link.clone()),
     );
+    let mut server = sakuya_test_support::driving::Direct::new(started);
     assert_eq!(
         server.operate(&initial_recovery::<ServerChoices>(&server_link), |_| ()),
         Ok(Some(()))
@@ -228,13 +230,17 @@ fn run_announcing(
     advance_to(ms(0));
     let (client_link, server_link) = (link(), link());
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-    let client = Rc::new(RefCell::new(client::start(
+    let client_start = client::start(
         client_announces,
         clock,
         TestLink(client_link.clone()),
         client_receiver,
         &client_routing,
-    )));
+    );
+    let SharedStart {
+        connection: client,
+        driver: mut client_driver,
+    } = driving::share(client_start, |driver| Rc::new(RefCell::new(driver)));
     assert_eq!(
         client
             .borrow_mut()
@@ -242,7 +248,7 @@ fn run_announcing(
         Ok(Some(()))
     );
     let client_outer = Outer::new();
-    assert!(client_outer.poll(&mut *client.borrow_mut()).is_pending());
+    assert!(client_outer.poll(&mut client_driver).is_pending());
     let first_flight: Vec<_> = common::take_sent()
         .into_iter()
         .map(|(_, datagram)| arrived(datagram, &server_link))
@@ -250,7 +256,7 @@ fn run_announcing(
     assert!(!first_flight.is_empty(), "the client sent its first flight");
 
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    let server = Rc::new(RefCell::new(<Mine as ConnectionComposition>::connection(
+    let server_start = <Mine as ConnectionComposition>::connection(
         TestClock,
         list![
             server_args(
@@ -263,7 +269,11 @@ fn run_announcing(
         ],
         SoleLogicalPath,
         TestLink(server_link.clone()),
-    )));
+    );
+    let SharedStart {
+        connection: server,
+        driver: mut server_driver,
+    } = driving::share(server_start, |driver| Rc::new(RefCell::new(driver)));
     assert_eq!(
         server
             .borrow_mut()
@@ -281,22 +291,14 @@ fn run_announcing(
     for tick in 0..3000 {
         advance_to(ms(tick));
         loop {
-            assert!(
-                server_outer
-                    .poll(&mut *run.server.borrow_mut())
-                    .is_pending()
-            );
+            assert!(server_outer.poll(&mut server_driver).is_pending());
             let server_sent = common::take_sent();
             let server_moved = !server_sent.is_empty();
             for (_, datagram) in server_sent {
                 client_routing.deliver(datagram, &client_link);
             }
 
-            assert!(
-                client_outer
-                    .poll(&mut *run.client.borrow_mut())
-                    .is_pending()
-            );
+            assert!(client_outer.poll(&mut client_driver).is_pending());
             let client_sent = common::take_sent();
             if !server_moved && client_sent.is_empty() {
                 break;
@@ -440,7 +442,7 @@ mod locked_client {
         link: TestLink,
         receiver: TestReceiver,
         routing: &Routing,
-    ) -> ConnectionDriver<LockedClientDriver> {
+    ) -> sakuya_connection::v1::handshake::Started<LockedClientDriver> {
         <LockedMine as ConnectionComposition>::connection(
             TestClock,
             list![
@@ -475,22 +477,26 @@ fn detached_and_shared_writers_agree_on_layer_ended_after_normal_close() {
     let clock = tls_clock();
     let (client_link, server_link) = (link(), link());
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-    let client = Rc::new(RefCell::new(locked_client::start(
+    let client_start = locked_client::start(
         false,
         &clock,
         TestLink(client_link.clone()),
         client_receiver,
         &client_routing,
-    )));
+    );
+    let SharedStart {
+        connection: client,
+        driver: mut client_driver,
+    } = driving::share(client_start, |driver| Rc::new(RefCell::new(driver)));
     let client_outer = Outer::new();
-    assert!(client_outer.poll(&mut *client.borrow_mut()).is_pending());
+    assert!(client_outer.poll(&mut client_driver).is_pending());
     let first_flight: Vec<_> = common::take_sent()
         .into_iter()
         .map(|(_, datagram)| arrived(datagram, &server_link))
         .collect();
 
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    let server = Rc::new(RefCell::new(<Mine as ConnectionComposition>::connection(
+    let server_start = <Mine as ConnectionComposition>::connection(
         TestClock,
         list![
             server_args(
@@ -503,7 +509,9 @@ fn detached_and_shared_writers_agree_on_layer_ended_after_normal_close() {
         ],
         SoleLogicalPath,
         TestLink(server_link.clone()),
-    )));
+    );
+    let mut server_driver =
+        driving::share(server_start, |driver| Rc::new(RefCell::new(driver))).driver;
     let client_handle = ConnectionHandle::new(Rc::clone(&client));
     let server_outer = Outer::new();
 
@@ -513,14 +521,14 @@ fn detached_and_shared_writers_agree_on_layer_ended_after_normal_close() {
     for tick in 0..3000 {
         advance_to(ms(tick));
         loop {
-            assert!(server_outer.poll(&mut *server.borrow_mut()).is_pending());
+            assert!(server_outer.poll(&mut server_driver).is_pending());
             let server_sent = common::take_sent();
             let server_moved = !server_sent.is_empty();
             for (_, datagram) in server_sent {
                 client_routing.deliver(datagram, &client_link);
             }
 
-            assert!(client_outer.poll(&mut *client.borrow_mut()).is_pending());
+            assert!(client_outer.poll(&mut client_driver).is_pending());
             let client_sent = common::take_sent();
             if !server_moved && client_sent.is_empty() {
                 break;

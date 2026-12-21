@@ -169,7 +169,7 @@ mod active {
             connection: ConnectionArgsOf<Choices, Protocol>,
             path: sakuya_connection::share::PathKey<Protocol>,
             link: <Choices as ConnectionChoices>::Link,
-        ) -> ConnectionDriver<Self> {
+        ) -> sakuya_connection::v1::handshake::Started<Self> {
             connection_for::<Self>(clock, connection, path, link)
         }
 
@@ -187,7 +187,7 @@ mod active {
         connection: ConnectionArgsOf<C::Choices, Protocol>,
         path: sakuya_connection::share::PathKey<Protocol>,
         link: <C::Choices as ConnectionChoices>::Link,
-    ) -> ConnectionDriver<C>
+    ) -> sakuya_connection::v1::handshake::Started<C>
     where
         C: ConnectionComposition<Protocol = Protocol>,
         C::Choices: ServerFamily,
@@ -204,7 +204,7 @@ mod active {
         let (starts, args) =
             <Protocol as PartStarts<C::Choices, Protocol>>::split_inputs(connection);
         let args = args.append(());
-        ConnectionDriver::<C>::new(clock, starts, args.into(), path, link)
+        ConnectionDriver::<C>::start(clock, starts, args.into(), path, link)
     }
 
     /// Drops a driver of `Composition<Choices>`.
@@ -221,7 +221,7 @@ mod active {
         connection: ConnectionArgsOf<Choices, Protocol>,
         path: sakuya_connection::share::PathKey<Protocol>,
         link: <Choices as ConnectionChoices>::Link,
-    ) -> ConnectionDriver<Composition<Choices>> {
+    ) -> sakuya_connection::v1::handshake::Started<Composition<Choices>> {
         connection_for::<Composition<Choices>>(clock, connection, path, link)
     }
 }

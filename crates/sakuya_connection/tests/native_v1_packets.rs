@@ -80,6 +80,7 @@ const ACK_ZERO: &[u8] = &[0x02, 0, 0, 0, 0];
 
 struct Server {
     driver: ConnectionDriver<ServerDriver>,
+    _handshake: sakuya_connection::v1::handshake::Handshake<ServerDriver>,
     routing: Routing,
     link: TestLinkId,
     outer: Outer,
@@ -103,7 +104,10 @@ impl Server {
             first_local(&SERVER_CID, 0x5e),
         )
         .into_driver_inputs();
-        let mut driver = ConnectionDriver::<ServerDriver>::new(
+        let sakuya_connection::v1::handshake::Started {
+            mut driver,
+            handshake,
+        } = ConnectionDriver::<ServerDriver>::start(
             TestClock,
             list![start],
             list![args, false, ()],
@@ -128,6 +132,7 @@ impl Server {
         }
         Self {
             driver,
+            _handshake: handshake,
             routing,
             link,
             outer: Outer::new(),

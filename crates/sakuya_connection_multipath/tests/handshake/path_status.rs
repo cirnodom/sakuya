@@ -11,7 +11,6 @@ use nitori_driver::{need::Cap, nitori_hetero::sum::Sum3};
 use sakuya_connection::{
     connection_driver::ConnectionDriver,
     prelude::CloseConnection as _,
-    shared::SharedConnection as _,
     v1::{
         CloseCauseOf,
         amplification::AddressValidation,
@@ -218,12 +217,7 @@ impl Net {
     }
 
     pub(super) fn poll_client(&self) -> Vec<Sent> {
-        assert!(
-            self.pair
-                .client
-                .with(|driver| self.pair.client_outer.poll(driver))
-                .is_pending()
-        );
+        self.pair.poll_client();
         collect(|link| match &self.one {
             Some((client, server)) if link == *client => (server.clone(), true),
             _ => (self.pair.server_link.clone(), false),
@@ -231,12 +225,7 @@ impl Net {
     }
 
     pub(super) fn poll_server(&self) -> Vec<Sent> {
-        assert!(
-            self.pair
-                .server
-                .with(|driver| self.pair.server_outer.poll(driver))
-                .is_pending()
-        );
+        self.pair.poll_server();
         collect(|link| match &self.one {
             Some((client, server)) if link == *server => (client.clone(), true),
             _ => (self.pair.client_link.clone(), false),

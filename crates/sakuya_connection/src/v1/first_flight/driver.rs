@@ -23,7 +23,7 @@ use crate::{
         crypto::CryptoReceiver,
         input::{
             LogicalPathDatagramReceiver, LogicalPathInput, LogicalPathReceivingLimits,
-            initial_path_input,
+            PathReceiveSettings, initial_path_input,
         },
         keys::InitialKeySlot,
         link::LinkFacts,
@@ -129,7 +129,7 @@ where
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout>
     nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
-    for LogicalPathReceivingLimits
+    for PathReceiveSettings
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
@@ -143,17 +143,17 @@ where
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        Self {
+        Self::new(LogicalPathReceivingLimits {
             max_datagrams_per_poll: own.max_datagrams_per_poll,
             max_held_inputs: own.max_held_inputs,
             max_held_input_bytes: own.max_held_input_bytes,
-        }
+        })
     }
 }
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
-    for LogicalPathReceivingLimits
+    for PathReceiveSettings
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
@@ -179,7 +179,7 @@ where
         Ref<PathEntryKey<P>>,
         Under<DatagramAcceptance, ::nitori_driver::nitori_hetero::List![
             Ref<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
-            Ref<LogicalPathReceivingLimits>,
+            Ref<PathReceiveSettings>,
         ]>,
     ];
     fn build<I: Pos>(
@@ -189,7 +189,7 @@ where
         ::nitori_driver::nitori_hetero::list_pat![key, open]: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
         // Admission is checked in this edit, before building the path.
-        let (_, &::nitori_driver::nitori_hetero::list_pat![issuer, limits]) = open
+        let (_, &::nitori_driver::nitori_hetero::list_pat![issuer, settings]) = open
             .iter()
             .next()
             .expect("an admitted path has an open connection");
@@ -197,16 +197,19 @@ where
             let first = P::initial_path_start_mut(inputs);
             initial_path_input::<T, _>(
                 first.initial_receiver.take(),
-                *limits,
+                settings.limits,
                 &mut first.first_flight,
             )
         } else if key.0 == P::initial_key() {
             // Rebuilding the initial key cannot reclaim the receiver.
-            LogicalPathInput::new(None, *limits)
+            LogicalPathInput::new(None, settings.limits)
         } else {
             use crate::v1::connection_ids::delivery::PathDelivery;
-            let receiver = T::PathDelivery::new_receiver(issuer.issuer());
-            LogicalPathInput::new(receiver, *limits)
+            let mut receiver = T::PathDelivery::new_receiver(issuer.issuer());
+            if let Some(queue) = &mut receiver {
+                settings.apply_to::<T::Link, _>(queue);
+            }
+            LogicalPathInput::new(receiver, settings.limits)
         }
     }
 }

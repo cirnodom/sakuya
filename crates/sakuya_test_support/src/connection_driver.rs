@@ -88,11 +88,11 @@ mod server {
             connection: ConnectionArgsOf<Choices, Protocol>,
             path: PathKey<Protocol>,
             link: <Choices as ConnectionChoices>::Link,
-        ) -> ConnectionDriver<Self> {
+        ) -> sakuya_connection::v1::handshake::Started<Self> {
             let (starts, args) =
                 <Protocol as PartStarts<Choices, Protocol>>::split_inputs(connection);
             let args = args.append(false).append(());
-            ConnectionDriver::<Self>::new(clock, starts, args, path, link)
+            ConnectionDriver::<Self>::start(clock, starts, args, path, link)
         }
 
         fn drop_driver(

@@ -3,32 +3,19 @@ use sakuya_connection::v1::driver_declarations as decl;
 
 use sakuya_connection::dispatch::ReceivedProtection;
 use sakuya_connection::{
+    connection_driver::ConnectionComposition,
     kind::{Established, LinkPath},
-    part::TransportParameterPosition,
     start::PartStart,
     v1::{
-        advancing::{client_driver::RunClientHandshake, server_driver::RunServerHandshake},
         confirmation::HandshakeConfirmation,
         dispatch::core_driver::receive_crypto,
+        handshake::Started,
         keys::{HandshakeKeys, OneRttKeys},
-        parameters::NoParameters,
     },
 };
+use sakuya_connection_handshake::quic;
 use sakuya_var_int::{VarIntField, VarIntWidth};
-use sakuya_wire::parts::In;
-use sakuya_wire_v1::{
-    frame::crypto::CryptoFrame,
-    transport_parameters::{
-        connection_id::{
-            InitialSourceConnectionId, OriginalDestinationConnectionId, RetrySourceConnectionId,
-        },
-        integer::{
-            ActiveConnectionIdLimit, InitialMaxData, InitialMaxStreamDataBidiLocal,
-            InitialMaxStreamDataBidiRemote, InitialMaxStreamDataUni, InitialMaxStreamsBidi,
-            InitialMaxStreamsUni, MaxAckDelay, MaxUdpPayloadSize,
-        },
-    },
-};
+use sakuya_wire_v1::frame::crypto::CryptoFrame;
 
 use super::*;
 
@@ -75,44 +62,6 @@ impl<Q: nitori_driver::call::Composition>
         sakuya_connection::connection_driver::Retained::new()
     }
 }
-type ParamIndex<Param> = <P as TransportParameterPosition<v1::Part, Param>>::Index;
-type MaxUdp = ParamIndex<MaxUdpPayloadSize>;
-type MaxAck = ParamIndex<MaxAckDelay>;
-type InitialSource = ParamIndex<InitialSourceConnectionId>;
-type OriginalDestination = ParamIndex<OriginalDestinationConnectionId>;
-type RetrySource = ParamIndex<RetrySourceConnectionId>;
-type Check = sakuya_wire::parts::List![
-    ((
-        ParamIndex<ActiveConnectionIdLimit>,
-        ParamIndex<InitialMaxData>,
-        ParamIndex<InitialMaxStreamDataBidiLocal>,
-        ParamIndex<InitialMaxStreamDataBidiRemote>,
-        ParamIndex<InitialMaxStreamDataUni>,
-        ParamIndex<InitialMaxStreamsBidi>,
-        ParamIndex<InitialMaxStreamsUni>,
-    ),),
-    NoParameters
-];
-type ClientCall = RunClientHandshake<
-    CapturedClient,
-    P,
-    In<0>,
-    InitialSource,
-    OriginalDestination,
-    RetrySource,
-    MaxUdp,
-    MaxAck,
-    Check,
->;
-type ServerCall = RunServerHandshake<
-    CapturedServer,
-    P,
-    In<0>,
-    InitialSource,
-    common::TestNewTokenIssuer,
-    MaxUdp,
-    MaxAck,
->;
 
 pub struct ClientRun;
 pub struct ServerRun;
@@ -120,9 +69,20 @@ crate::native_composition::native_composition! {
     mod client_views for ClientRun, CapturedClient, P;
     side client;
     watch [watch::Part];
-    watch_handshake [ClientCall];
+    external [HostHandshake];
 
     operations {
+        [HostHandshake] on [kind::Open<Choices, Protocol>] needs [
+            Cap<HandshakeBatch<
+                Choices, Protocol, Q, ClientOnlyState<common::TestTokenSink, ContinueOnRetry>,
+                ZeroRttSending<
+                    <Choices as StateMakerChoices>::Crypto,
+                    sakuya_connection::protocol::VersionOf<Protocol>,
+                >,
+                NoNewTokens,
+                WriteParametersCapability, ResumeParametersCapability,
+            >>
+        ];
         learn_peer_id [LearnPeerId] on [kind::SendSide<Choices, Protocol>] needs [List![
             Mut<PeerHandshakeConnectionId>,
             Mut<PathDestinationConnectionIdsOf<Choices>>,
@@ -133,9 +93,10 @@ crate::native_composition::native_composition! {
 crate::native_composition::native_composition! {
     mod server_views for ServerRun, CapturedServer, P;
     watch [watch::Part];
-    watch_handshake [ServerCall];
+    external [HostHandshake];
 
     operations {
+        [HostHandshake] on [kind::Open<Choices, Protocol>] needs [Cap<DeclaredHandshakeBatch>];
         learn_peer_id [LearnPeerId] on [kind::SendSide<Choices, Protocol>] needs [List![
             Mut<PeerHandshakeConnectionId>,
             Mut<PathDestinationConnectionIdsOf<Choices>>,
@@ -147,18 +108,9 @@ crate::native_composition::native_composition! {
 }
 
 macro_rules! learn_initial {
-    ($driver:expr, $initial:ident, $root:ty, $path:ty, $choices:ty, $views:ident, $link:expr, $sender:expr) => {{
+    ($driver:expr, $root:ty, $path:ty, $choices:ty, $views:ident, $link:expr, $sender:expr) => {{
         let root = KeyAddress::<$root, $root>::here();
         let path = <$path>::at(SoleLogicalPath);
-        $driver
-            .operate(&root, |$views::RootView { requests, .. }| {
-                requests.push(NodeRequest::new(
-                    root.clone(),
-                    $initial.path.request(SoleLogicalPath),
-                ))
-            })
-            .unwrap()
-            .unwrap();
         let peer = $driver
             .operate(&root, |view: $views::RootView<'_>| {
                 *ViewField::<decl::PeerHandshakeConnectionId>::field(&view)
@@ -196,13 +148,15 @@ macro_rules! learn_initial {
         };
         let side = sakuya_connection::kind::SendSide::<$choices, _>::at(SoleLogicalPath);
         $driver
-            .operate_named()
-            .learn_peer_id(&side, |nitori_hetero::list_pat![peer, ids]| {
-                note_peer_connection_id::<$choices, EmptyPos, sakuya_wire_v1::header::V1>(
-                    nitori_hetero::list![peer, ids],
-                    &opened,
-                )
+            .operate_named(|mut operations| {
+                operations.learn_peer_id(&side, |nitori_hetero::list_pat![peer, ids]| {
+                    note_peer_connection_id::<$choices, EmptyPos, sakuya_wire_v1::header::V1>(
+                        nitori_hetero::list![peer, ids],
+                        &opened,
+                    )
+                })
             })
+            .unwrap()
             .unwrap()
             .unwrap();
     }};
@@ -271,8 +225,9 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
     common::reset_links();
     advance_to(ms(0));
     let clock = tls_clock();
+    let link = TestLink(link());
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&CLIENT_CID)]);
-    let (client_start, client_args) = args::<CapturedClient, P>(
+    let client_args = args::<CapturedClient, P>(
         HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
@@ -281,24 +236,24 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
         client_receiver,
         &client_routing,
         first_local(&CLIENT_CID, 0xc1),
-    )
-    .into_driver_inputs();
+    );
     let (
-        sakuya_connection::kind::BeforeInitialPath {
+        Started {
             driver: mut client,
-            initial: client_initial,
+            handshake,
         },
         client_capture,
     ) = CryptoCapture::during_build(|| {
-        sakuya_connection::kind::driver_before_initial_path::<ClientRun, _, _>(
+        ClientRun::connection(
             TestClock,
-            nitori_hetero::list![client_start, ()],
-            nitori_hetero::list![client_args, (), ()],
-            ConnectionPriority::Normal,
+            nitori_hetero::list![client_args, ()],
+            SoleLogicalPath,
+            link.clone(),
         )
     });
+    let mut client_flow = quic::ClientHandshake::<ClientRun>::new(handshake);
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    let (server_start, server_args) = args::<CapturedServer, P>(
+    let server_args = args::<CapturedServer, P>(
         HandshakeStart::new(server_engine(&clock), MessageLimits::default()),
         v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
@@ -307,27 +262,25 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
         server_receiver,
         &server_routing,
         first_local(&SERVER_CID, 0x5e),
-    )
-    .into_driver_inputs();
+    );
     let (
-        sakuya_connection::kind::BeforeInitialPath {
+        Started {
             driver: mut server,
-            initial: server_initial,
+            handshake,
         },
         server_capture,
     ) = CryptoCapture::during_build(|| {
-        sakuya_connection::kind::driver_before_initial_path::<ServerRun, _, _>(
+        ServerRun::connection(
             TestClock,
-            nitori_hetero::list![server_start, ()],
-            nitori_hetero::list![server_args, (), ()],
-            ConnectionPriority::Normal,
+            nitori_hetero::list![server_args, ()],
+            SoleLogicalPath,
+            link.clone(),
         )
     });
+    let mut server_flow = quic::ServerHandshake::<ServerRun>::new(handshake);
 
-    let link = TestLink(link());
     learn_initial!(
         server,
-        server_initial,
         Server,
         ServerPath,
         CapturedServer,
@@ -337,29 +290,12 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
     );
     let client_outer = Outer::new();
     let server_outer = Outer::new();
-    assert!(client_outer.poll(&mut client).is_pending());
-    let root = KeyAddress::<Server, Server>::here();
+    // Only the external handshakes run. Neither transport may consume
+    // a captured range or send HANDSHAKE_DONE ahead of our assertions.
+    let mut client_cx = std::task::Context::from_waker(client_outer.waker());
+    let mut server_cx = std::task::Context::from_waker(server_outer.waker());
+    assert!(client_flow.poll(&mut client, &mut client_cx).is_pending());
     let path = ServerPath::at(SoleLogicalPath);
-    server
-        .operate(&root, |server_views::RootView { requests, .. }| {
-            requests.push(NodeRequest::new(
-                root.clone(),
-                server_initial.link.request(
-                    SoleLogicalPath,
-                    link.id().clone(),
-                    LinkPathStart {
-                        link: link.clone(),
-                        role: sakuya_connection::role::LinkPathInitialRole::Active,
-                        peer_switched_local_id: false,
-                        amplification_prepayment: 0,
-                        validation: None,
-                        peer_address_may_change: false,
-                    },
-                ),
-            ));
-        })
-        .unwrap()
-        .unwrap();
     let server_link = ServerPath::below(
         SoleLogicalPath,
         KeyAddress::<ServerPath, ServerPath>::child::<LinkPath<CapturedServer, P>, _>(
@@ -387,19 +323,20 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
             )
             .unwrap();
             server
-                .operate_named()
-                .receive_test_crypto(&path, |mut loan| {
-                    receive_crypto::<CapturedServer, P>(&mut loan, frame, &packet)
+                .operate_named(|mut operations| {
+                    operations.receive_test_crypto(&path, |mut loan| {
+                        receive_crypto::<CapturedServer, P>(&mut loan, frame, &packet)
+                    })
                 })
+                .unwrap()
                 .unwrap()
                 .unwrap()
                 .unwrap();
         }
     }
-    assert!(server_outer.poll(&mut server).is_pending());
+    assert!(server_flow.poll(&mut server, &mut server_cx).is_pending());
     learn_initial!(
         client,
-        client_initial,
         Client,
         ClientPath,
         CapturedClient,
@@ -409,12 +346,17 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
     );
     assert!(transfer!(server_capture, client, client_views, CapturedClient) > 0);
 
-    assert!(client_outer.poll(&mut client).is_pending());
+    assert!(client_flow.poll(&mut client, &mut client_cx).is_pending());
     assert!(transfer!(client_capture, server, server_views, CapturedServer) > 0);
-    assert!(server_outer.poll(&mut server).is_pending());
+    assert!(matches!(
+        server_flow.poll(&mut server, &mut server_cx),
+        Poll::Ready(Ok(()))
+    ));
     transfer!(server_capture, client, client_views, CapturedClient);
-    assert!(client_outer.poll(&mut client).is_pending());
+    assert!(client_flow.poll(&mut client, &mut client_cx).is_pending());
 
+    assert!(client_flow.is_complete());
+    assert!(server_flow.is_complete());
     assert!(completed!(client, client_views, CapturedClient));
     assert!(completed!(server, server_views, CapturedServer));
     let client_layer = ClientLayer::at();

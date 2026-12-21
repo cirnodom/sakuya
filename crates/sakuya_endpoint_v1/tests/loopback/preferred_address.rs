@@ -16,7 +16,7 @@ use sakuya_connection::v1::{
     receive::DropReason,
     state_choices::{StateHostChoices, StateMakerChoices},
 };
-use sakuya_endpoint_v1::incoming::AcceptIncomingError;
+use sakuya_endpoint_v1::incoming::StartIncomingError;
 use sakuya_wire::{parts::Lookup, version::Version};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
@@ -139,13 +139,13 @@ fn observing_client_config(
 
 // ---- the server ----
 
-fn with_one_server_id() -> EndpointConfig<Udp, Server, NoClient> {
+fn with_one_server_id() -> EndpointConfig<Udp> {
     use core::num::NonZeroUsize;
     use sakuya_endpoint_v1::issuer::generator::{
         ConnectionIdLimits, DeduplicatingConnectionIdGenerator,
     };
 
-    let mut config = endpoint_config::<Server, NoClient>(server_config(), ());
+    let mut config = endpoint_config();
     config.connection_ids = DeduplicatingConnectionIdGenerator::new(
         CountingConnectionIds(Arc::new(AtomicU64::new(0x5e5e_0000_0000_0000))),
         ConnectionIdLimits {
@@ -167,25 +167,24 @@ fn required_address_failure_releases_the_handshake_id() {
     use sakuya_connection::connection_id::local::ConnectionIdGenerationError;
     use sakuya_endpoint_v1::config::PreferredAddressConfig;
     run(async {
-        let mut config = with_one_server_id();
-        config.server.connection.preferred_address =
+        let config = with_one_server_id();
+        let mut plan = server_config();
+        plan.connection.preferred_address =
             Some(PreferredAddressConfig::Required(preferred_addresses()));
-        let server = server_with_endpoint_config(config);
-        let mut incoming = server.endpoint.incoming();
+        let server = host::server_with_endpoint_config(config, plan);
+        let mut incoming = server.attempts;
         let labels = Arc::new(RecordedLabels::default());
-        let (client, reflow) =
-            Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_config(&labels)))
-                .unwrap();
-        let reflow = tokio::task::spawn_local(reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = client_config(&labels);
         let (handle, driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let driver = tokio::task::spawn_local(driver);
-        let (connection, task) = connect!(handle, server.address);
-        let half = next_incoming!(incoming);
+        let (connection, task) = connect!(Client, settings, handle, server.address);
+        let input = configured(&mut incoming, &server.connection).await;
         assert!(matches!(
-            half.accept(),
-            Err(AcceptIncomingError::PreferredAddressConnectionId {
+            input.start(),
+            Err(StartIncomingError::PreferredAddressConnectionId {
                 source: ConnectionIdGenerationError::Exhausted
             })
         ));
@@ -194,7 +193,7 @@ fn required_address_failure_releases_the_handshake_id() {
         // The incoming connection's registration went with it: the
         // client's next Initial, to the same connection ID, starts another
         // incoming connection instead of reaching the one that ended.
-        drop(next_incoming!(incoming));
+        drop(configured(&mut incoming, &server.connection).await);
         connection.close(AppClose(7));
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
@@ -204,7 +203,6 @@ fn required_address_failure_releases_the_handshake_id() {
         within("all endpoint drivers end", async {
             server.drivers.0.await.unwrap();
             server.drivers.1.await.unwrap();
-            reflow.await.unwrap();
             driver.await.unwrap();
         })
         .await;
@@ -222,37 +220,28 @@ fn best_effort_address_failure_still_allows_the_handshake() {
 // test above observes is the server's choice, not the client's view.
 #[test]
 fn a_best_effort_address_is_offered_with_its_id() {
-    handshake_with_best_effort_address(
-        endpoint_config::<Server, NoClient>(server_config(), ()),
-        true,
-    );
+    handshake_with_best_effort_address(endpoint_config(), true);
 }
 
-fn handshake_with_best_effort_address(
-    mut config: EndpointConfig<Udp, Server, NoClient>,
-    offered: bool,
-) {
+fn handshake_with_best_effort_address(config: EndpointConfig<Udp>, offered: bool) {
     use sakuya_endpoint_v1::config::PreferredAddressConfig;
     run(async {
-        config.server.connection.preferred_address =
+        let mut plan = server_config();
+        plan.connection.preferred_address =
             Some(PreferredAddressConfig::BestEffort(preferred_addresses()));
-        let server = server_with_endpoint_config(config);
-        let mut incoming = server.endpoint.incoming();
+        let server = host::server_with_endpoint_config(config, plan);
+        let mut incoming = server.attempts;
         let labels = Arc::new(RecordedLabels::default());
-        let (client, reflow) = Endpoint::<Udp, NoServer, ObservingClient>::new(endpoint_config(
-            (),
-            observing_client_config(&labels),
-        ))
-        .unwrap();
-        let reflow = tokio::task::spawn_local(reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = observing_client_config(&labels);
         let (handle, driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let driver = tokio::task::spawn_local(driver);
         PEER_OFFERS.take();
-        let (connection, task) = connect!(handle, server.address);
-        let half = next_incoming!(incoming);
-        let (peer, server_task) = accept!(half);
+        let (connection, task) = connect!(ObservingClient, settings, handle, server.address);
+        let input = configured(&mut incoming, &server.connection).await;
+        let (peer, server_task) = start_server!(input);
         within(
             "client completes handshake",
             connection.handshake_completed(),
@@ -279,7 +268,6 @@ fn handshake_with_best_effort_address(
         within("all endpoint drivers end", async {
             server.drivers.0.await.unwrap();
             server.drivers.1.await.unwrap();
-            reflow.await.unwrap();
             driver.await.unwrap();
         })
         .await;
@@ -293,28 +281,27 @@ fn handshake_with_best_effort_address(
 fn a_required_address_with_zero_length_ids_hands_the_connection_back() {
     use sakuya_endpoint_v1::config::PreferredAddressConfig;
     run(async {
-        let mut config = endpoint_config::<Server, NoClient>(server_config(), ());
-        config.server.connection.preferred_address =
+        let config = endpoint_config();
+        let mut plan = server_config();
+        plan.connection.preferred_address =
             Some(PreferredAddressConfig::Required(preferred_addresses()));
-        let server = server_with_endpoint_config(config);
-        let mut incoming = server.endpoint.incoming();
+        let server = host::server_with_endpoint_config(config, plan);
+        let mut incoming = server.attempts;
         let labels = Arc::new(RecordedLabels::default());
-        let (client, reflow) =
-            Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_config(&labels)))
-                .unwrap();
-        let reflow = tokio::task::spawn_local(reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = client_config(&labels);
         let (handle, driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let driver = tokio::task::spawn_local(driver);
-        let (connection, task) = connect!(handle, server.address);
-        let mut half = next_incoming!(incoming);
-        half.use_zero_length_local_cid().unwrap();
-        let Err(AcceptIncomingError::RequiredAddressWithZeroLength { half, .. }) = half.accept()
+        let (connection, task) = connect!(Client, settings, handle, server.address);
+        let mut input = configured(&mut incoming, &server.connection).await;
+        input.use_zero_length_local_cid().unwrap();
+        let Err(StartIncomingError::RequiredAddressWithZeroLength { input, .. }) = input.start()
         else {
-            panic!("a required address with zero-length IDs is accepted");
+            panic!("the server started with a required address and zero-length IDs");
         };
-        drop(half);
+        drop(input);
         connection.close(AppClose(7));
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
@@ -324,7 +311,6 @@ fn a_required_address_with_zero_length_ids_hands_the_connection_back() {
         within("all endpoint drivers end", async {
             server.drivers.0.await.unwrap();
             server.drivers.1.await.unwrap();
-            reflow.await.unwrap();
             driver.await.unwrap();
         })
         .await;

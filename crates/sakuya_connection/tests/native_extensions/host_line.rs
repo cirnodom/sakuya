@@ -25,7 +25,7 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::structure::KeyAddress;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::ConnectionComposition,
     kind,
     share::SoleLogicalPath,
     v1::{
@@ -78,8 +78,8 @@ mod client {
     pub(super) fn new_driver(
         args: v1::ConnectionArgs<Choices, ClientParts>,
         link: &TestLinkId,
-    ) -> ConnectionDriver<Q> {
-        let mut driver = <Client as ConnectionComposition>::connection(
+    ) -> v1::handshake::Started<Q> {
+        let mut started = <Client as ConnectionComposition>::connection(
             TestClock,
             list![
                 args,
@@ -96,8 +96,8 @@ mod client {
                 KeyAddress::child::<kind::Recovery<Choices, ClientParts>, _>(()),
             ),
         );
-        assert_eq!(driver.operate(&recovery, |_| ()), Ok(Some(())));
-        driver
+        assert_eq!(started.driver.operate(&recovery, |_| ()), Ok(Some(())));
+        started
     }
 }
 
@@ -113,8 +113,8 @@ mod server {
     pub(super) fn new_driver(
         args: v1::ConnectionArgs<ServerChoices, ServerParts>,
         link: &TestLinkId,
-    ) -> ConnectionDriver<Q> {
-        let mut driver = <Server as ConnectionComposition>::connection(
+    ) -> v1::handshake::Started<Q> {
+        let mut started = <Server as ConnectionComposition>::connection(
             TestClock,
             list![
                 args,
@@ -131,8 +131,8 @@ mod server {
                 KeyAddress::child::<kind::Recovery<ServerChoices, ServerParts>, _>(()),
             ),
         );
-        assert_eq!(driver.operate(&recovery, |_| ()), Ok(Some(())));
-        driver
+        assert_eq!(started.driver.operate(&recovery, |_| ()), Ok(Some(())));
+        started
     }
 }
 

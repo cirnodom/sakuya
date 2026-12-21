@@ -60,21 +60,54 @@ pub use receive::receive_stream_reset_fields;
 pub use refresh::RefreshStreamSetFromPeer;
 pub(in crate::v1) use send::supply_stream_frame;
 
-/// The established layer's stream set, with positions for peer limits and send intents.
-///
-/// Dropped with the tree after a panic, where no end hook runs, the set is
-/// told its end from `R`, the connection handle's records outside the tree.
-pub struct DriverStreamSet<S, Peer, Intent, R> {
-    streams: S,
-    /// What tells the set its end if it is dropped with the tree after a
-    /// panic, until its end hook ran.
-    after_panic: Option<SetAfterPanic<S, R>>,
+/// An established layer keeps the inputs to its stream set until a stream
+/// operation or an incoming stream or flow-control frame needs the set.
+/// Handshake and congestion updates alone only revise those inputs.
+pub struct DriverStreamSet<T, P, Peer, Intent>
+where
+    T: Choices,
+    P: ConnectionErrorsOf,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+{
+    streams: State<Inputs<T, P>, StreamsOf<T, P>>,
+    after_panic: Option<SetAfterPanicOf<T, P>>,
     layer: Option<LayerId>,
     positions: PhantomData<fn() -> (Peer, Intent)>,
+    #[cfg(feature = "test-util")]
+    constructions: Option<alloc::sync::Arc<core::sync::atomic::AtomicUsize>>,
 }
 
-impl<S, Peer, Intent, R> nitori_driver::driver::ExternalAuthority
-    for DriverStreamSet<S, Peer, Intent, R>
+type SetAfterPanicOf<T, P> = SetAfterPanic<StreamsOf<T, P>, RetainedHandleStateOf<T, P>>;
+
+struct Inputs<T, P>
+where
+    T: Choices,
+    P: ConnectionErrorsOf,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+{
+    facts: StreamSetFacts<<StreamResetsOfParts<P> as StreamResets>::PeerSupport>,
+    config: StreamSetConfigOf<T>,
+    events: SharedEventsOf<T, P>,
+    intake: Intake<T, P>,
+    congestion_window: Option<usize>,
+}
+
+enum State<A, S> {
+    Waiting(A),
+    // Only observable during unwinding if the constructor panics.
+    Starting,
+    Active(S),
+}
+
+impl<T, P, Peer, Intent> nitori_driver::driver::ExternalAuthority
+    for DriverStreamSet<T, P, Peer, Intent>
+where
+    T: Choices,
+    P: ConnectionErrorsOf,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
 {
     type Authority = crate::SakuyaAuth;
 }
@@ -92,10 +125,18 @@ struct SetAfterPanic<S, R> {
 /// Dropped without the end hook having run, which happens only after a
 /// panic through an entry of the driver: the set is told the layer ended,
 /// which wakes who waits to open, accept, write or read.
-impl<S, Peer, Intent, R> Drop for DriverStreamSet<S, Peer, Intent, R> {
+impl<T, P, Peer, Intent> Drop for DriverStreamSet<T, P, Peer, Intent>
+where
+    T: Choices,
+    P: ConnectionErrorsOf,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+{
     fn drop(&mut self) {
-        if let Some(after) = self.after_panic.take() {
-            (after.notify)(&mut self.streams, &after.handle, self.layer);
+        if let State::Active(streams) = &mut self.streams
+            && let Some(after) = self.after_panic.take()
+        {
+            (after.notify)(streams, &after.handle, self.layer);
         }
     }
 }
@@ -103,12 +144,8 @@ impl<S, Peer, Intent, R> Drop for DriverStreamSet<S, Peer, Intent, R> {
 /// The flow-control and intent positions of the established layer's stream set
 /// follow from its protocol parts.
 #[nitori_driver::reexport_declarations(Build, Component)]
-pub type DriverStreamSetOf<T, P> = DriverStreamSet<
-    StreamsOf<T, P>,
-    <P as StreamSetPositions>::Peer,
-    <P as StreamSetPositions>::Intent,
-    RetainedHandleStateOf<T, P>,
->;
+pub type DriverStreamSetOf<T, P> =
+    DriverStreamSet<T, P, <P as StreamSetPositions>::Peer, <P as StreamSetPositions>::Intent>;
 
 /// Tell the stream set its end when it is dropped with the tree after a panic.
 ///
@@ -133,7 +170,7 @@ fn set_panicked<T, P>(
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, O, L, Peer: 'static, Intent: 'static> Component<O, L, kind::Established<T, P>>
-    for DriverStreamSet<StreamsOf<T, P>, Peer, Intent, RetainedHandleStateOf<T, P>>
+    for DriverStreamSet<T, P, Peer, Intent>
 where
     T: Choices,
     P: LogicalPathKeys + ConnectionErrorsOf + StreamResetsOf + 'static,
@@ -166,13 +203,15 @@ where
     /// the set tells it nothing.
     fn end<I: Pos>(needs: View<'_, Self::Needs, I>, cause: EndCause<'_, EstablishedEnd>) {
         let (changed, notify) = needs.next(|list_pat![state, record, publisher]| {
+            let State::Active(streams) = &mut state.streams else {
+                state.after_panic = None;
+                return false;
+            };
             let Some(end) = record.established_end(cause) else {
                 state.after_panic = None;
                 return false;
             };
-            state
-                .streams
-                .layer_ended::<Intent, _>(publisher.publisher_mut(), end);
+            streams.layer_ended::<Intent, _>(publisher.publisher_mut(), end);
             state.after_panic = None;
             publisher.take_changed().is_some()
         });
@@ -187,14 +226,91 @@ mod number {
     pub struct DriverStreamSet;
 }
 
-impl<S, Peer, Intent, R> Numbered for DriverStreamSet<S, Peer, Intent, R> {
+impl<T, P, Peer, Intent> Numbered for DriverStreamSet<T, P, Peer, Intent>
+where
+    T: Choices,
+    P: ConnectionErrorsOf,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+{
     type Number = <number::DriverStreamSet as Numbered>::Number;
 }
 
-impl<S, Peer, Intent, R> DriverStreamSet<S, Peer, Intent, R> {
-    /// Borrow the stream set of this layer.
-    pub fn streams_mut(&mut self) -> &mut S {
-        &mut self.streams
+impl<T, P, Peer, Intent> DriverStreamSet<T, P, Peer, Intent>
+where
+    T: Choices,
+    P: ConnectionErrorsOf,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+{
+    /// Feedback and packet writers only visit streams that already exist.
+    /// In particular, stale feedback from an early layer must not start
+    /// the replacement set.
+    pub(in crate::v1) fn active_mut(&mut self) -> Option<&mut StreamsOf<T, P>> {
+        match &mut self.streams {
+            State::Active(streams) => Some(streams),
+            State::Waiting(_) | State::Starting => None,
+        }
+    }
+
+    pub(in crate::v1) fn update_congestion_window(&mut self, window: usize)
+    where
+        StreamsOf<T, P>: StreamSet<CloseCauseOf<T, P>, SendTypes<T, P>, StreamResetsOfParts<P>>,
+    {
+        match &mut self.streams {
+            State::Waiting(inputs) => inputs.congestion_window = Some(window),
+            State::Active(streams) => streams.update_congestion_window(window),
+            State::Starting => unreachable!("construction has the exclusive borrow"),
+        }
+    }
+
+    /// Observe constructions for this layer, including one that already
+    /// happened before observation. The count survives layer teardown.
+    #[cfg(feature = "test-util")]
+    pub fn construction_count(&mut self) -> alloc::sync::Arc<core::sync::atomic::AtomicUsize> {
+        let built = matches!(self.streams, State::Active(_));
+        self.constructions
+            .get_or_insert_with(|| {
+                alloc::sync::Arc::new(core::sync::atomic::AtomicUsize::new(usize::from(built)))
+            })
+            .clone()
+    }
+
+    /// Borrow the stream set of this layer, constructing it on first use.
+    pub fn streams_mut(&mut self) -> &mut StreamsOf<T, P>
+    where
+        StreamsOf<T, P>: StreamSet<
+                CloseCauseOf<T, P>,
+                SendTypes<T, P>,
+                StreamResetsOfParts<P>,
+                Config = StreamSetConfigOf<T>,
+                Events = SharedEventsOf<T, P>,
+                Intake = Intake<T, P>,
+            >,
+    {
+        if matches!(self.streams, State::Waiting(_)) {
+            let State::Waiting(inputs) = core::mem::replace(&mut self.streams, State::Starting)
+            else {
+                unreachable!("this borrow just matched the pending inputs");
+            };
+            #[cfg(feature = "test-util")]
+            if let Some(count) = &self.constructions {
+                count.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            }
+            self.streams = State::Active(StreamsOf::<T, P>::new(
+                inputs.facts,
+                inputs.config,
+                inputs.events,
+                inputs.intake,
+            ));
+            // Install the set before calling into it so the panic hook
+            // also covers applying the latest window.
+            if let Some(window) = inputs.congestion_window {
+                self.update_congestion_window(window);
+            }
+        }
+        // An unfinished construction unwinds the driver and ends this layer.
+        self.active_mut().expect("the stream set was just started")
     }
 }
 
@@ -205,7 +321,7 @@ type Intake<T, P> = <StreamSetFamilyOf<T> as ComponentPublishing<
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, O, L, Peer: 'static, Intent: 'static> Build<O, L, kind::Established<T, P>>
-    for DriverStreamSet<StreamsOf<T, P>, Peer, Intent, RetainedHandleStateOf<T, P>>
+    for DriverStreamSet<T, P, Peer, Intent>
 where
     T: Choices,
     P: LogicalPathKeys
@@ -269,7 +385,7 @@ where
     }
 }
 
-/// Constructs the established stream set from its parent's declared inputs,
+/// Keeps the parent's declared inputs for the first use of the stream set,
 /// with the connection handle's records outside the tree `handle`, which
 /// tell it its end if it is dropped with the tree after a panic.
 #[doc(hidden)]
@@ -287,7 +403,7 @@ pub fn build_stream_set<T, P, Peer, Intent>(
     read_peer: impl FnOnce(
         &TransportParameterSlots<P>,
     ) -> <StreamResetsOfParts<P> as StreamResets>::PeerSupport,
-) -> DriverStreamSet<StreamsOf<T, P>, Peer, Intent, RetainedHandleStateOf<T, P>>
+) -> DriverStreamSet<T, P, Peer, Intent>
 where
     T: Choices,
     P: LogicalPathKeys
@@ -331,7 +447,15 @@ where
         peer_reset_support,
     };
     DriverStreamSet {
-        streams: StreamsOf::<T, P>::new(facts, config.0.clone(), events.events().shared(), intake),
+        streams: State::Waiting(Inputs {
+            facts,
+            config: config.0.clone(),
+            events: events.events().shared(),
+            intake,
+            congestion_window: None,
+        }),
+        #[cfg(feature = "test-util")]
+        constructions: None,
         after_panic: Some(SetAfterPanic {
             handle,
             notify: set_panicked::<T, P>,

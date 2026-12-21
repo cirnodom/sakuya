@@ -1,6 +1,6 @@
 //! Borrow the DATAGRAM feedback contribution from a native logical path.
 
-use datagram::{DatagramQueues, send::DatagramSummary};
+use datagram::{DatagramQueues, driver::test_queue_constructions, send::DatagramSummary};
 use nitori_driver::{
     driver::{Driver, ViewField},
     nitori_hetero::list_pat,
@@ -117,6 +117,21 @@ fn a_logical_path_borrows_native_datagram_feedback_with_and_without_a_layer() {
     };
     feedback(&mut driver);
 
+    // A late loss or ACK belongs to the rejected layer. It must not
+    // construct queues in the fresh layer, nor should ending it.
+    let built = test_queue_constructions();
+    driver
+        .operate(&root, |view| {
+            view.requests.push(NodeRequest::new(
+                root.clone(),
+                ConnectionRequest::test_rebuild_established(),
+            ));
+        })
+        .unwrap()
+        .unwrap();
+    feedback(&mut driver);
+    assert_eq!(test_queue_constructions(), built);
+
     driver
         .operate(&root, |mut view| {
             let record = ViewField::<CloseReasonRecord<Cause>>::field_mut(&mut view);
@@ -130,4 +145,5 @@ fn a_logical_path_borrows_native_datagram_feedback_with_and_without_a_layer() {
         .unwrap();
     assert_eq!(driver.operate(&layer, |_| ()), Ok(None));
     feedback(&mut driver);
+    assert_eq!(test_queue_constructions(), built);
 }

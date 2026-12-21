@@ -21,7 +21,14 @@ pub(super) struct Receiver {
     destination: Destination,
     // Sent after the synchronous callback returns from queueing or declining
     // an attempt. No consumer needs to poll an empty queue to infer readiness.
-    observed: mpsc::Sender<ConnectionId>,
+    observed: Option<mpsc::Sender<ConnectionId>>,
+}
+
+pub(super) fn unobserved(receiver: QueuedReceiver<Udp>) -> Receiver {
+    Receiver {
+        destination: Destination::Library(receiver),
+        observed: None,
+    }
 }
 
 enum Destination {
@@ -49,8 +56,8 @@ impl ReceiveUnmatched<Udp> for Receiver {
             }
             Destination::Library(receiver) => receiver.receive(input),
         }
-        if let Some(dcid) = dcid {
-            self.observed
+        if let (Some(dcid), Some(observer)) = (dcid, &self.observed) {
+            observer
                 .try_send(dcid)
                 .expect("the test is still observing");
         }
@@ -115,7 +122,7 @@ pub(super) fn fixture(kind: Kind) -> Fixture {
     Fixture {
         receiver: Receiver {
             destination,
-            observed: seen,
+            observed: Some(seen),
         },
         inputs,
         observed,

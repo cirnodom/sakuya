@@ -2,10 +2,16 @@
 //!
 //! A link driver binds a local address and produces a link binding; a link
 //! binding produces links, channels that send and receive whole messages
-//! between this side and one peer. A link tells when it has ended
-//! ([`Link::ended`]). The three kinds of object have independent
-//! lifetimes, and old and new link bindings or links may coexist for the same
-//! local address. This crate provides the [`Link`] trait, the identity of a
+//! between this side and one peer. Dropping a binding handle leaves
+//! existing links alive. Ending the binding with [`LinkBinding::end`] or
+//! losing the transport ends its links. [`Link::ended`] reports that end.
+//! A new binding at the same address has its own identity.
+//!
+//! [`Link::max_datagram_size`] reports a local limit that can change.
+//! Subscribe with [`Link::max_datagram_size_changed`] before reading it.
+//! [`Link::datagram_size_conclusion`] reports the probing result separately.
+//!
+//! This crate provides the [`Link`] trait, the identity of a
 //! link, and the datagrams a link sends and receives: a received one is a
 //! [`ReceivedDatagram`], with the [`ArrivalFacts`] of its arrival, whose
 //! payload the link lends ([`Link::LentPayload`]); one to send is an

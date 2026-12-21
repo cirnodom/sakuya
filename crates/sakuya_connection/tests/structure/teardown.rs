@@ -40,6 +40,18 @@ fn handles(server: &SharedServer) -> (Handle, LayerHandle) {
     (handle, layer)
 }
 
+#[cfg(feature = "test-util")]
+fn stream_constructions(server: &SharedServer) -> Arc<std::sync::atomic::AtomicUsize> {
+    server.with(|driver| {
+        driver
+            .lend::<_, Mut<DriverStreamSetOf<ServerChoices, Parts>>, _>(&layer(), |set| {
+                set.construction_count()
+            })
+            .unwrap()
+            .unwrap()
+    })
+}
+
 fn is_application(reason: &CloseReason<Cause>, code: u32) -> bool {
     matches!(
         reason,
@@ -80,6 +92,8 @@ fn link_path(link: TestLinkId) -> KeyAddress<Root, LinkPath<ServerChoices, Parts
 fn rebuilding_ends_the_old_layer_as_rejected_and_assigns_a_fresh_identity() {
     let (server, outer, link) = connected_server();
     let (handle, first) = handles(&server);
+    #[cfg(feature = "test-util")]
+    let original_count = stream_constructions(&server);
     let id = first.reach().id();
     let waiter = Outer::new();
     let mut ended = pin!(first.ended());
@@ -93,6 +107,10 @@ fn rebuilding_ends_the_old_layer_as_rejected_and_assigns_a_fresh_identity() {
         waiter.poll(&mut ended),
         Poll::Ready(LayerEnd::ZeroRttRejected)
     ));
+    #[cfg(feature = "test-util")]
+    assert_eq!(original_count.load(std::sync::atomic::Ordering::Relaxed), 0);
+    #[cfg(feature = "test-util")]
+    let replacement_count = stream_constructions(&server);
     let replacement_waiter = Outer::new();
     let (replacement, retained) = server.with(|server| {
         let replacement = latest_layer(server).expect("the replacement was built");
@@ -117,6 +135,11 @@ fn rebuilding_ends_the_old_layer_as_rejected_and_assigns_a_fresh_identity() {
         (replacement, retained(server))
     });
 
+    #[cfg(feature = "test-util")]
+    assert_eq!(
+        replacement_count.load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
     handle.close(common::AppClose(8));
     // closing goes on in the driver's next poll
     assert!(server.with(|server| outer.poll(server)).is_pending());
@@ -154,10 +177,14 @@ fn application_close_ends_the_layer_before_the_link_path_and_root() {
     let entry = KeyAddress::<Root, Root>::child::<LinkEntry<ServerChoices, Parts>, _>(link.clone());
     let path = link_path(link);
 
+    #[cfg(feature = "test-util")]
+    let count = stream_constructions(&server);
     handle.close(common::AppClose(7));
 
     assert!(server.with(|server| outer.poll(server)).is_pending());
     assert_layer_closed(&live_layer, 7);
+    #[cfg(feature = "test-util")]
+    assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 0);
     let deadline = server.with(|server| {
         assert_eq!(server.operate(&layer(), |_| ()), Ok(None));
         assert_eq!(latest_layer(server), Some(id), "the layer was not replaced");

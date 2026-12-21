@@ -149,8 +149,11 @@ fn a_server_abandons_a_path_through_its_handle() {
         multipath_args(Some(ADDITIONAL_PATH)),
         multipath_args(Some(ADDITIONAL_PATH)),
     );
-    let server = Rc::new(RefCell::new(server));
-    let handle = ConnectionHandle::new(Rc::clone(&server));
+    let SharedStart {
+        connection,
+        mut driver,
+    } = server.into_shared();
+    let handle = ConnectionHandle::new(connection);
     let task = Task::new();
     let mut stopped = pin!(handle.path_sending_stopped(ADDITIONAL_PATH));
     assert!(
@@ -160,7 +163,7 @@ fn a_server_abandons_a_path_through_its_handle() {
 
     let from = common::events::sent_details(Role::Server).len();
     handle.abandon_path(ADDITIONAL_PATH, APPLICATION_ABANDON_PATH);
-    assert!(server_outer.poll(&mut *server.borrow_mut()).is_pending());
+    assert!(server_outer.poll(&mut driver).is_pending());
     assert!(task.woken() > 0);
     assert!(task.poll(stopped.as_mut()).is_ready());
     assert!(common::events::sent_details(Role::Server).len() > from);

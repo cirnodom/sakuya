@@ -27,6 +27,7 @@ const INITIAL_ACK_6: &str =
 
 struct Server {
     driver: ConnectionDriver<driver::Q>,
+    _handshake: sakuya_connection::v1::handshake::Handshake<driver::Q>,
     routing: Routing,
     link: TestLinkId,
     outer: Outer,
@@ -51,7 +52,10 @@ impl Server {
             first_local(&SERVER_CID, 0x5e),
         )
         .into_driver_inputs();
-        let mut driver = ConnectionDriver::<driver::Q>::new(
+        let sakuya_connection::v1::handshake::Started {
+            mut driver,
+            handshake,
+        } = ConnectionDriver::<driver::Q>::start(
             TestClock,
             list![start],
             list![args, ()],
@@ -74,6 +78,7 @@ impl Server {
         strategy::take_plans_asked(0);
         Self {
             driver,
+            _handshake: handshake,
             routing,
             link,
             outer,

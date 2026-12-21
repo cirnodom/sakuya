@@ -2,40 +2,36 @@
 //! loopback interface.
 
 use super::*;
-use sakuya_endpoint_v1::incoming::AcceptIncomingError;
+use sakuya_endpoint_v1::incoming::StartIncomingError;
 
 #[test]
-fn closing_the_endpoint_keeps_only_the_accepted_attempt_in_the_handshake() {
+fn closing_the_endpoint_keeps_only_the_started_attempt_in_the_handshake() {
     run(async {
         let server = server();
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let labels = Arc::new(RecordedLabels::default());
-        let (client, reflow) =
-            Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_config(&labels)))
-                .unwrap();
-        let client_reflow = tokio::task::spawn_local(reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = client_config(&labels);
         let (handle, driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(driver);
 
-        let (first_client, first_task) = connect!(handle, server.address);
-        let first = next_incoming!(incoming);
-        let (second_client, second_task) = connect!(handle, server.address);
-        let second = next_incoming!(incoming);
+        let (first_client, first_task) = connect!(Client, settings, handle, server.address);
+        let first = configured(&mut incoming, &server.connection).await;
+        let (second_client, second_task) = connect!(Client, settings, handle, server.address);
+        let second = configured(&mut incoming, &server.connection).await;
         assert!(!first.facts().born_from_zero_rtt);
         assert!(!second.facts().born_from_zero_rtt);
 
         // No server connection has been polled when the endpoint closes.
-        let accepted = first.accept().unwrap();
+        let started = first.start().unwrap();
         server.endpoint.close();
-        let Err(AcceptIncomingError::EndpointClosed { half, .. }) = second.accept() else {
-            panic!("taking the second attempt did not accept it");
+        let Err(StartIncomingError::EndpointClosed { input, .. }) = second.start() else {
+            panic!("taking the second attempt must not start it");
         };
-        let connection = Rc::new(RefCell::new(accepted));
-        let first_server = ConnectionHandle::new(connection.clone());
-        let server_task = tokio::task::spawn_local(SharedConnectionDriver::new(connection));
-        assert_refusable(half).await;
+        let (first_server, server_task) = spawn_connection!(started);
+        assert_refusable(input).await;
         within("the two clients see different outcomes", async {
             assert!(matches!(
                 second_client.closed().await,
@@ -55,11 +51,10 @@ fn closing_the_endpoint_keeps_only_the_accepted_attempt_in_the_handshake() {
 
         drop(incoming);
         client.close();
-        let (server_reflow, server_driver) = server.drivers;
+        let (server_service, server_driver) = server.drivers;
         within("both endpoints stop", async {
-            server_reflow.await.unwrap();
+            server_service.await.unwrap();
             server_driver.await.unwrap();
-            client_reflow.await.unwrap();
             client_driver.await.unwrap();
         })
         .await;
@@ -106,11 +101,11 @@ pub(super) fn close_and_check_waker_release<F: Future>(
         result
     };
     // The caller's waker and the completed future are gone. Keep the
-    // returned half alive: its receive area must not retain the task.
+    // returned input alive: its receive area must not retain the task.
     drop(signal);
     assert!(
         task.upgrade().is_none(),
-        "the returned half retained the waiting task"
+        "the returned input retained the waiting task"
     );
     result
 }
@@ -118,23 +113,23 @@ pub(super) fn close_and_check_waker_release<F: Future>(
 #[test]
 fn closing_returns_incoming_connections_waiting_for_their_initial() {
     use futures_util::FutureExt as _;
-    use sakuya_endpoint_v1::incoming::{InitialInputError, ReadClientHelloError};
+    use sakuya_endpoint_v1::incoming::InitialInputError;
 
     run(async {
         let server = server();
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let peer = bind();
         let link = within("a link to the server", peer.connect(server.address))
             .await
             .unwrap();
         send_on(&link, long_packet(false, &[0x17; 8], &[0x51; 4], 120)).await;
-        let waiting = next_incoming!(incoming);
+        let waiting = registered(&mut incoming).await;
         let other = bind();
         let other_link = within("a second link", other.connect(server.address))
             .await
             .unwrap();
         send_on(&other_link, long_packet(false, &[0x18; 8], &[0x52; 4], 180)).await;
-        let unpolled = next_incoming!(incoming);
+        let unpolled = registered(&mut incoming).await;
         let first = waiting.facts().clone();
         let second = unpolled.facts().clone();
         assert!(first.born_from_zero_rtt && second.born_from_zero_rtt);
@@ -149,7 +144,7 @@ fn closing_returns_incoming_connections_waiting_for_their_initial() {
             error.source,
             InitialInputError::EndpointClosed { .. }
         ));
-        assert_eq!(error.half.facts(), &first);
+        assert_eq!(error.input.facts(), &first);
         let after = unpolled
             .initial_arrived()
             .now_or_never()
@@ -159,31 +154,33 @@ fn closing_returns_incoming_connections_waiting_for_their_initial() {
             after.source,
             InitialInputError::EndpointClosed { .. }
         ));
-        assert_eq!(after.half.facts(), &second);
+        assert_eq!(after.input.facts(), &second);
         #[cfg(feature = "test-util")]
         assert_eq!(server.endpoint.quota_used_bytes().incoming, 120 + 180);
-        // Starting a preread on the returned half would also need an
-        // Initial. A closed endpoint cannot leave that wait pending.
-        let Some(Err(ReadClientHelloError::InitialInput {
-            half,
-            source: InitialInputError::EndpointClosed { .. },
-        })) = after.half.read_client_hello().now_or_never()
-        else {
-            panic!("a preread started after close must return its half immediately");
-        };
-        assert_eq!(half.facts(), &second);
-        drop(half);
+        // Only a ready input can be configured for prereading.
+        let again = after
+            .input
+            .initial_arrived()
+            .now_or_never()
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(
+            again.source,
+            InitialInputError::EndpointClosed { .. }
+        ));
+        assert_eq!(again.input.facts(), &second);
+        drop(again);
         #[cfg(feature = "test-util")]
         assert_eq!(server.endpoint.quota_used_bytes().incoming, 120);
-        assert_refusable(error.half).await;
+        drop(error.input);
         #[cfg(feature = "passthrough_experiment")]
         assert_eq!(server.endpoint.registration_count(), 0);
         #[cfg(feature = "test-util")]
         assert_eq!(server.endpoint.quota_used_bytes().incoming, 0);
         drop(incoming);
-        let (reflow, driver) = server.drivers;
+        let (service, driver) = server.drivers;
         within("the server stops", async {
-            reflow.await.unwrap();
+            service.await.unwrap();
             driver.await.unwrap();
         })
         .await;
@@ -204,7 +201,7 @@ async fn quiet<T>(what: &str, future: impl Future<Output = T>) {
 fn without_a_receiver_an_initial_from_another_link_does_not_complete_the_wait() {
     run(async {
         let server = server();
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let victim = bind();
         let victim = within("a link to the server", victim.connect(server.address))
             .await
@@ -212,17 +209,11 @@ fn without_a_receiver_an_initial_from_another_link_does_not_complete_the_wait() 
         let dcid = [0x0d; 8];
         let scid = [0x5c; 4];
         send_on(&victim, long_packet(false, &dcid, &scid, 100)).await;
-        let Some(Incoming::Terminable(half)) =
-            within("an incoming connection", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before a connection comes");
-        };
-        assert!(half.facts().born_from_zero_rtt);
-        // No receiver is left, so no datagram makes a new incoming
-        // connection, and this one is given each datagram for its
-        // destination connection ID.
+        let input = registered(&mut incoming).await;
+        assert!(input.facts().born_from_zero_rtt);
+        // This host is no longer taking new registrations.
         drop(incoming);
-        let mut arrived = pin!(half.initial_arrived());
+        let mut arrived = pin!(input.initial_arrived());
 
         // The same destination and source connection IDs from another link
         // are not this attempt's: they do not join its first flight.
@@ -239,10 +230,10 @@ fn without_a_receiver_an_initial_from_another_link_does_not_complete_the_wait() 
         .await;
 
         send_on(&victim, long_packet(true, &dcid, &scid, 1200)).await;
-        let half = within("the client's Initial arrives", arrived)
+        let input = within("the client's Initial arrives", arrived)
             .await
             .unwrap();
-        assert_eq!(half.facts().token, ReturnedToken::Absent);
+        assert_eq!(input.facts().token, ReturnedToken::Absent);
     });
 }
 
@@ -250,7 +241,7 @@ fn without_a_receiver_an_initial_from_another_link_does_not_complete_the_wait() 
 fn more_zero_rtt_of_the_attempt_makes_no_other_incoming_connection() {
     run(async {
         let server = server();
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let peer = bind();
         let link = within("a link to the server", peer.connect(server.address))
             .await
@@ -258,12 +249,8 @@ fn more_zero_rtt_of_the_attempt_makes_no_other_incoming_connection() {
         let dcid = [0x0d; 8];
         let scid = [0x5c; 4];
         send_on(&link, long_packet(false, &dcid, &scid, 100)).await;
-        let Some(Incoming::Terminable(half)) =
-            within("an incoming connection", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before a connection comes");
-        };
-        let mut arrived = pin!(half.initial_arrived());
+        let input = registered(&mut incoming).await;
+        let mut arrived = pin!(input.initial_arrived());
 
         // More 0-RTT of the same attempt than the first flight takes: each
         // is claimed by this incoming connection, and none makes another.
@@ -272,22 +259,17 @@ fn more_zero_rtt_of_the_attempt_makes_no_other_incoming_connection() {
         }
         quiet(
             "more 0-RTT makes another incoming connection",
-            futures_util::future::select(arrived.as_mut(), incoming.next()),
+            futures_util::future::select(arrived.as_mut(), pin!(incoming.recv())),
         )
         .await;
 
         send_on(&link, long_packet(true, &dcid, &scid, 1200)).await;
-        let half = within("the client's Initial arrives", arrived)
+        let input = within("the client's Initial arrives", arrived)
             .await
             .unwrap();
-        assert!(half.facts().born_from_zero_rtt);
-        assert_eq!(
-            server
-                .endpoint
-                .dropped_input_counts()
-                .zero_rtt_incoming_limit_reached,
-            0
-        );
+        assert!(input.facts().born_from_zero_rtt);
+        assert!(incoming.is_empty());
+        assert_eq!(server.endpoint.dropped_input_counts(), Default::default());
     });
 }
 
@@ -297,7 +279,7 @@ fn stopping_new_admissions_leaves_incoming_connections_waiting_for_their_own_ini
 
     run(async {
         let server = server();
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let peer = bind();
         let link = within("a link to the server", peer.connect(server.address))
             .await
@@ -306,23 +288,23 @@ fn stopping_new_admissions_leaves_incoming_connections_waiting_for_their_own_ini
         let before = [0x0a; 8];
         let after = [0x0b; 8];
         send_on(&link, long_packet(false, &before, &scid, 100)).await;
-        let mut first = pin!(next_incoming!(incoming).initial_arrived());
+        let mut first = pin!(registered(&mut incoming).await.initial_arrived());
         send_on(&link, long_packet(false, &after, &scid, 100)).await;
-        let second = next_incoming!(incoming);
+        let second = registered(&mut incoming).await;
         assert!(
             poll_fn(|cx| Poll::Ready(first.as_mut().poll(cx)))
                 .await
                 .is_pending()
         );
-        let (reflow, driver) = server.drivers;
-        reflow.abort();
+        let (service, driver) = server.drivers;
+        service.abort();
         assert!(
-            within("admissions stop", reflow)
+            within("admissions stop", service)
                 .await
                 .unwrap_err()
                 .is_cancelled()
         );
-        assert!(within("no new admissions", incoming.next()).await.is_none());
+        assert!(within("no new admissions", incoming.recv()).await.is_none());
         let mut second = pin!(second.initial_arrived());
         assert!(
             poll_fn(|cx| Poll::Ready(second.as_mut().poll(cx)))
@@ -338,7 +320,12 @@ fn stopping_new_admissions_leaves_incoming_connections_waiting_for_their_own_ini
                 .await
                 .is_pending()
         );
-        drop(checked.accept().unwrap());
+        drop(
+            checked
+                .configure::<Server>(server.connection.clone())
+                .start()
+                .unwrap(),
+        );
         send_on(&link, long_packet(true, &before, &scid, 1200)).await;
         let checked = within("Initial for a previous waiter", first)
             .await
@@ -346,8 +333,10 @@ fn stopping_new_admissions_leaves_incoming_connections_waiting_for_their_own_ini
         assert!(checked.facts().born_from_zero_rtt);
         server.endpoint.close();
         assert!(matches!(
-            checked.accept(),
-            Err(AcceptIncomingError::EndpointClosed { .. })
+            checked
+                .configure::<Server>(server.connection.clone())
+                .start(),
+            Err(StartIncomingError::EndpointClosed { .. })
         ));
         within("binding ends", driver).await.unwrap();
     });
@@ -359,52 +348,64 @@ fn the_rest_of_a_first_flight_goes_to_its_incoming_connection_without_a_retry() 
         // Any waiting incoming connection makes the policy answer a further
         // new attempt without a token with a Retry.
         let mut config = server_config();
-        config.retry_policy = LoadStatelessRetryPolicy::new(
+        config.policy = LoadStatelessRetryPolicy::new(
             CapacityFraction::new(0, std::num::NonZeroU32::MIN).unwrap(),
         );
-        let (endpoint, reflow) =
-            Endpoint::<Udp, Server, NoClient>::new(endpoint_config(config, ())).unwrap();
+        use sakuya_endpoint_v1::unmatched::admission::{Admission, InitialDisposition, ServerLoad};
+        let (endpoint, mut inputs) = new_tokens::manual_input();
+        let admission =
+            Admission::<Udp, _>::new(config.tokens, config.limits.used_new_tokens_capacity);
         let socket = bind();
         let address = socket.local_address();
         let (_handle, driver) = endpoint
             .add_accepting_binding(socket, BindingDeclarations::default())
             .unwrap();
-        let _driver = tokio::task::spawn_local(driver);
-        let mut incoming = endpoint.incoming();
+        let driver = tokio::task::spawn_local(driver);
         let peer = bind();
         let link = within("a link to the server", peer.connect(address))
             .await
             .unwrap();
         let dcid = [0x0d; 8];
         let scid = [0x5c; 4];
-        // A first flight in two datagrams. The reflow driver runs only once
-        // both were routed, so both found no incoming connection.
+        // Receive both inputs before creating either registration.
         send_on(&link, long_packet(true, &dcid, &scid, 1200)).await;
         send_on(&link, long_packet(true, &dcid, &scid, 1200)).await;
-        tokio::time::sleep(QUIET).await;
-        let _reflow = tokio::task::spawn_local(reflow);
-        let Some(Incoming::Terminable(half)) =
-            within("an incoming connection", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before a connection comes");
+        let first = within("first unclaimed input", inputs.next())
+            .await
+            .unwrap()
+            .take();
+        let second = within("second unclaimed input", inputs.next())
+            .await
+            .unwrap()
+            .take();
+        let mut load = ServerLoad {
+            waiting: 0,
+            capacity: NonZeroUsize::MIN,
         };
-        assert!(!half.facts().born_from_zero_rtt);
-
-        // The second goes to the incoming connection the first made: it is
-        // not answered with a Retry, and makes no other incoming connection.
+        let InitialDisposition::Continue(input) =
+            admission.process(first, &config.policy, load).unwrap()
+        else {
+            panic!("the first Initial needs a receiver");
+        };
+        assert!(!input.facts().born_from_zero_rtt);
+        load.waiting = 1;
+        assert!(matches!(
+            admission.process(second, &config.policy, load).unwrap(),
+            InitialDisposition::Offered
+        ));
         quiet("an answer to the second datagram", link.recv()).await;
-        quiet("another incoming connection", incoming.next()).await;
-        drop(half);
+        quiet("another incoming connection", inputs.next()).await;
+        endpoint.close();
+        drop(input);
+        within("binding ends", driver).await.unwrap();
     });
 }
 
 #[test]
-fn dropping_the_last_incoming_stream_clears_queued_halves_and_zero_rtt_count() {
+fn releasing_the_host_backlog_frees_registrations_before_the_next_attempt() {
     run(async {
-        let mut config = server_config();
-        config.quotas.zero_rtt_incoming_limit = 1;
-        let server = server_on(config);
-        let incoming = server.endpoint.incoming();
+        let server = server();
+        let mut incoming = server.attempts;
 
         let peer = bind();
         let link = within("a link to the server", peer.connect(server.address))
@@ -414,40 +415,23 @@ fn dropping_the_last_incoming_stream_clears_queued_halves_and_zero_rtt_count() {
         send_on(&link, long_packet(true, &[0x11; 8], &scid, 1200)).await;
         send_on(&link, long_packet(false, &[0x22; 8], &scid, 100)).await;
 
-        // Wait until both halves are queued without polling `incoming`.
-        #[cfg(feature = "test-util")]
-        within("both halves are queued", async {
-            while server.endpoint.quota_used_bytes().incoming < 1300 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+        within("both registrations are queued", async {
+            while incoming.len() < 2 {
+                tokio::task::yield_now().await;
             }
         })
         .await;
-        #[cfg(not(feature = "test-util"))]
-        tokio::time::sleep(QUIET).await;
-
-        drop(incoming);
+        assert!(!incoming.try_recv().unwrap().facts().born_from_zero_rtt);
+        assert!(incoming.try_recv().unwrap().facts().born_from_zero_rtt);
         #[cfg(feature = "test-util")]
         assert_eq!(server.endpoint.quota_used_bytes().incoming, 0);
-
-        // Re-subscribing must not yield the stale queued halves, and the
-        // cleared 0-RTT counter must admit a fresh 0-RTT attempt.
-        let mut incoming = server.endpoint.incoming();
-        quiet("no stale queued half is delivered", incoming.next()).await;
-
+        #[cfg(feature = "passthrough_experiment")]
+        assert_eq!(server.endpoint.registration_count(), 0);
+        quiet("no stale queued attempt is delivered", incoming.recv()).await;
         send_on(&link, long_packet(false, &[0x33; 8], &scid, 100)).await;
-        let Some(Incoming::Terminable(half)) =
-            within("fresh 0-RTT attempt arrives", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before the fresh 0-RTT attempt");
-        };
-        assert!(half.facts().born_from_zero_rtt);
-        assert_eq!(
-            server
-                .endpoint
-                .dropped_input_counts()
-                .zero_rtt_incoming_limit_reached,
-            0
-        );
-        drop(half);
+        let input = registered(&mut incoming).await;
+        assert!(input.facts().born_from_zero_rtt);
+        assert_eq!(server.endpoint.dropped_input_counts(), Default::default());
+        drop(input);
     });
 }

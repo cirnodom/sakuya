@@ -177,9 +177,9 @@ where
     ) -> WithdrawReport {
         let key = held.key();
         reach_queues::<S, Ix, _>(layer, |reach| match reach {
-            QueuesReach::Queues(queues, publish) => {
-                queues.withdraw_held::<(Ix, In<0>), _, _>(publish, held)
-            }
+            QueuesReach::Queues(queues, publish) => queues
+                .queues_mut()
+                .withdraw_held::<(Ix, In<0>), _, _>(publish, held),
             QueuesReach::Gone(Some(kept), _) => {
                 kept.take_ticket(key).unwrap_or(WithdrawReport::Withdrawn)
             }
@@ -197,7 +197,7 @@ where
         let key = credential.key();
         let held = &credential;
         reach_queues::<S, Ix, _>(&self.layer, |reach| match reach {
-            QueuesReach::Queues(queues, ..) => queues.release_held(held),
+            QueuesReach::Queues(queues, ..) => queues.queues_mut().release_held(held),
             QueuesReach::Gone(Some(kept), _) => {
                 let _ = kept.take_ticket(key);
             }
@@ -251,7 +251,9 @@ where
             return DatagramState::Withdrawn(GONE);
         };
         reach_queues::<S, Ix, _>(&self.layer, |reach| match reach {
-            QueuesReach::Queues(queues, publish) => queues.ticket_state::<_, _>(publish, held),
+            QueuesReach::Queues(queues, publish) => {
+                queues.queues_mut().ticket_state::<_, _>(publish, held)
+            }
             QueuesReach::Gone(Some(kept), _) => kept
                 .ticket_state(held.key())
                 .unwrap_or(DatagramState::Withdrawn(GONE)),
@@ -270,7 +272,7 @@ where
                 return Poll::Ready(DatagramSettlement::Withdrawn(GONE));
             };
             reach_queues::<S, Ix, _>(&self.layer, |reach| match reach {
-                QueuesReach::Queues(queues, _) => queues.poll_ticket_settled(held, cx),
+                QueuesReach::Queues(queues, _) => queues.queues_mut().poll_ticket_settled(held, cx),
                 QueuesReach::Gone(Some(kept), _) => Poll::Ready(
                     kept.ticket_settlement(held.key())
                         .unwrap_or(DatagramSettlement::Withdrawn(GONE)),

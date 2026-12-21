@@ -27,10 +27,8 @@ impl EndpointChoices for Initiator {
 }
 
 fn initiator(generated: Arc<AtomicU64>) -> Endpoint<Initiator> {
-    Endpoint::<Initiator>::listen(
+    Endpoint::<Initiator>::new(
         EndpointConfig {
-            server: (),
-            client: (),
             clock: TokioClock,
             crypto: AwsLcBackend,
             random: AwsLcBackend,
@@ -101,15 +99,15 @@ fn a_link_configured_after_its_driver_stops_keeps_the_input_and_token() {
             .insert(target(), VERSION, saved.clone());
         let outgoing = active.configure::<SelectedClient>(config, target());
         let Err(StartOutgoingError::BindingStopped {
-            half,
+            input,
             source: BindingStoppedError,
         }) = outgoing.start()
         else {
             panic!("a stopped binding cannot receive on the original link");
         };
-        assert_eq!(half.link().id(), &id);
+        assert_eq!(input.link().id(), &id);
         assert_eq!(
-            half.config().address_tokens.take(&target(), VERSION),
+            input.config().address_tokens.take(&target(), VERSION),
             Some(saved)
         );
         assert_eq!(generated.load(Ordering::Relaxed), 0);
@@ -118,10 +116,10 @@ fn a_link_configured_after_its_driver_stops_keeps_the_input_and_token() {
 
         client.close();
         let outgoing = second.configure::<SelectedClient>(selected_config(thresholds()), target());
-        let Err(StartOutgoingError::EndpointClosed { half, .. }) = outgoing.start() else {
+        let Err(StartOutgoingError::EndpointClosed { input, .. }) = outgoing.start() else {
             panic!("the closed endpoint takes precedence");
         };
-        assert_eq!(half.link().id(), &id);
+        assert_eq!(input.link().id(), &id);
         assert_eq!(generated.load(Ordering::Relaxed), 0);
     });
 }
@@ -134,7 +132,7 @@ fn a_late_configuration_is_checked_against_the_clock_before_the_first_exchange()
             aead_tokens(),
             16 << 20,
         ));
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let generated = Arc::new(AtomicU64::new(0));
         let client = initiator(Arc::clone(&generated));
         let (handle, driver) = client
@@ -156,22 +154,20 @@ fn a_late_configuration_is_checked_against_the_clock_before_the_first_exchange()
         )
         .unwrap();
         let outgoing = reuse.configure::<SelectedClient>(selected_config(loss), target());
-        let Err(StartOutgoingError::TimerGranularity { mut half, source }) = outgoing.start()
+        let Err(StartOutgoingError::TimerGranularity { mut input, source }) = outgoing.start()
         else {
             panic!("the selected clock is finer than the endpoint clock");
         };
         assert_eq!(source.clock_granularity(), Duration::from_millis(1));
-        assert_eq!(half.link().id(), &id);
+        assert_eq!(input.link().id(), &id);
         assert_eq!(generated.load(Ordering::Relaxed), 0);
         #[cfg(feature = "passthrough_experiment")]
         assert_eq!(client.registration_count(), 0);
-        *half.config_mut() = selected_config(thresholds());
+        *input.config_mut() = selected_config(thresholds());
 
-        let shared = Rc::new(RefCell::new(half.start().unwrap()));
-        let client_conn = ConnectionHandle::new(Rc::clone(&shared));
-        let client_task = tokio::task::spawn_local(SharedConnectionDriver::new(shared));
-        let incoming_half = next_incoming!(incoming);
-        let (server_conn, server_task) = accept!(incoming_half);
+        let (client_conn, client_task) = spawn_connection!(input.start().unwrap());
+        let server_input = configured(&mut incoming, &server.connection).await;
+        let (server_conn, server_task) = start_server!(server_input);
         let client_layer = within("client handshake", client_conn.established())
             .await
             .unwrap();

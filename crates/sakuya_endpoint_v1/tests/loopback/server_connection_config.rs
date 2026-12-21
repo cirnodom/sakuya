@@ -1,5 +1,4 @@
-//! Splitting `ServerConnectionConfig` out of `ServerConfig` and modifying it
-//! per incoming connection.
+//! Per-connection server settings chosen by the host.
 
 use std::sync::atomic::AtomicUsize;
 
@@ -7,7 +6,7 @@ use nitori_hetero::list::Lookup;
 use sakuya_endpoint_v1::config::{
     EndpointRole, InvalidEndpointConfigError, ServerConnectionConfig,
 };
-use sakuya_endpoint_v1::incoming::{AcceptIncomingError, PassthroughHandoffError};
+use sakuya_endpoint_v1::incoming::{PassthroughHandoffError, StartIncomingError};
 use sakuya_endpoint_v1::retry::{
     StatelessRetryDecision, StatelessRetryInput, StatelessRetryPolicy,
 };
@@ -33,7 +32,7 @@ impl ServerHandshakeConfig for ClientCertServerStarts {
     }
 }
 
-/// Wrapper with an explicit `Clone` counter to prove `TerminableIncoming`
+/// Wrapper with an explicit `Clone` counter to prove `IncomingStart`
 /// does not clone endpoint-level `RetryPolicy` per incoming connection.
 struct TrackedRetryPolicy {
     inner: LoadStatelessRetryPolicy,
@@ -108,8 +107,7 @@ impl AddressTokens<PeerOf<Udp>> for TrackedTokens {
     }
 }
 
-type TrackedServer =
-    AcceptingServer<ServerComposition, Parts, ServerStarts, TrackedTokens, TrackedRetryPolicy>;
+type TrackedServer = AcceptingServer<ServerComposition, Parts, ServerStarts, TrackedTokens>;
 
 #[test]
 fn server_connection_config_constructs_validates_and_updates_fields() {
@@ -147,7 +145,7 @@ fn server_connection_config_constructs_validates_and_updates_fields() {
             list![v1_config!(ServerChoices)],
         )
         .unwrap();
-    assert_eq!(connection.crypto_receive(), larger_capacities);
+    assert_eq!(connection.crypto_receive(), Some(larger_capacities));
     assert!(!connection.keep_first_flight_layout);
 
     assert!(matches!(
@@ -157,7 +155,7 @@ fn server_connection_config_constructs_validates_and_updates_fields() {
             ..
         })
     ));
-    assert_eq!(connection.crypto_receive(), larger_capacities);
+    assert_eq!(connection.crypto_receive(), Some(larger_capacities));
 
     // ClientCertServerStarts requires >= 65540 bytes at Handshake level, so
     // lowering to handshake: 4096 fails and leaves capacities unchanged.
@@ -168,14 +166,14 @@ fn server_connection_config_constructs_validates_and_updates_fields() {
             ..
         })
     ));
-    assert_eq!(connection.crypto_receive(), larger_capacities);
+    assert_eq!(connection.crypto_receive(), Some(larger_capacities));
 
     let custom_capacities = ServerCryptoReceiveCapacities {
         initial: 24 * 1024,
         handshake: 96 * 1024,
     };
     connection.set_crypto_receive(custom_capacities).unwrap();
-    assert_eq!(connection.crypto_receive(), custom_capacities);
+    assert_eq!(connection.crypto_receive(), Some(custom_capacities));
 
     // Changing handshake to require larger CRYPTO receive limits fails and
     // leaves the handshake configuration unchanged.
@@ -262,7 +260,7 @@ fn server_connection_config_constructs_validates_and_updates_fields() {
     );
     connection.keep_first_flight_layout = true;
 
-    let server_config = ServerConfig::from_parts(
+    let server_config = HostPlan::new(
         connection,
         aead_tokens(),
         LoadStatelessRetryPolicy::new(
@@ -271,10 +269,13 @@ fn server_connection_config_constructs_validates_and_updates_fields() {
     );
     assert!(server_config.connection.keep_first_flight_layout);
     assert_eq!(
-        server_config.offered_versions,
+        server_config.routing.offered_versions,
         vec![sakuya_wire_v1::header::VERSION]
     );
-    assert_eq!(server_config.receive_queue_byte_capacity, 256 * 1024);
+    assert_eq!(
+        server_config.routing.receive_queue_byte_capacity,
+        256 * 1024
+    );
 }
 
 #[test]
@@ -328,7 +329,6 @@ fn replacing_the_config_after_preread_can_raise_the_initial_budget() {
         Parts,
         CountedHandshake,
         AeadAddressTokens<AwsLcBackend>,
-        LoadStatelessRetryPolicy,
     >;
 
     run(async {
@@ -351,40 +351,45 @@ fn replacing_the_config_after_preread_can_raise_the_initial_budget() {
             )
             .unwrap()
         };
-        let config = ServerConfig::from_parts(
+        let config = HostPlan::new(
             config_for(16 * 1024, 16 * 1024 + 4),
             aead_tokens(),
             LoadStatelessRetryPolicy::default(),
         );
-        let (server, reflow) =
-            Endpoint::<Udp, CountedServer, NoClient>::new(endpoint_config(config, ())).unwrap();
-        let server_reflow = tokio::task::spawn_local(reflow);
+        let Listening {
+            endpoint: server,
+            connection: initial_config,
+            attempts: mut incoming,
+            service,
+        } = listen(endpoint_config(), config);
+        let server_service = tokio::task::spawn_local(service);
         let socket = bind();
         let address = socket.local_address();
         let (_binding, driver) = server
             .add_accepting_binding(socket, BindingDeclarations::default())
             .unwrap();
         let server_driver = tokio::task::spawn_local(driver);
-        let mut incoming = server.incoming();
 
         let labels = Arc::new(RecordedLabels::default());
-        let (client, reflow) =
-            Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_config(&labels)))
-                .unwrap();
-        let client_reflow = tokio::task::spawn_local(reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = client_config(&labels);
         let (handle, driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(driver);
-        let (connection, task) = connect!(handle, address);
-        let half = next_incoming!(incoming);
-        let (hello, mut half) = within("read the complete ClientHello", half.read_client_hello())
+        let (connection, task) = connect!(Client, settings, handle, address);
+        let input = registered(&mut incoming).await;
+        let input = within("the Initial arrives", input.initial_arrived())
+            .await
+            .unwrap()
+            .configure::<CountedServer>(initial_config);
+        let (hello, mut input) = within("read the complete ClientHello", input.read_client_hello())
             .await
             .unwrap();
         assert!(!hello.encoded().encoded().is_empty());
-        let original = half.config().crypto_receive();
-        let original_limit = half.config().handshake().limits().client_hello;
-        let original_calls = Arc::clone(&half.config().handshake().calls);
+        let original = input.config().crypto_receive().unwrap();
+        let original_limit = input.config().handshake().limits().client_hello;
+        let original_calls = Arc::clone(&input.config().handshake().calls);
         assert_eq!(original.initial, 16 * 1024 + 4);
         assert_eq!(original_calls.load(Ordering::Relaxed), 0);
 
@@ -392,38 +397,39 @@ fn replacing_the_config_after_preread_can_raise_the_initial_budget() {
         let replacement = config_for(32 * 1024, 32 * 1024 + 4);
         let replacement_calls = Arc::clone(&replacement.handshake().calls);
         assert!(matches!(
-            half.config_mut()
+            input
+                .config_mut()
                 .set_handshake(replacement.handshake().clone()),
             Err(InvalidEndpointConfigError::CryptoReceiveCapacity {
                 role: EndpointRole::Server,
                 ..
             })
         ));
-        assert_eq!(half.config().crypto_receive(), original);
+        assert_eq!(input.config().crypto_receive(), Some(original));
         assert_eq!(
-            half.config().handshake().limits().client_hello,
+            input.config().handshake().limits().client_hello,
             original_limit
         );
         assert!(Arc::ptr_eq(
-            &half.config().handshake().calls,
+            &input.config().handshake().calls,
             &original_calls
         ));
 
         // The complete replacement explicitly budgets the larger Initial
         // window and starts only its own engine, with the preread ClientHello.
-        *half.config_mut() = replacement;
+        *input.config_mut() = replacement;
         assert_eq!(replacement_calls.load(Ordering::Relaxed), 0);
-        let (accepted, server_task) = accept!(half);
+        let (server_conn, server_task) = start_server!(input);
         assert_eq!(replacement_calls.load(Ordering::Relaxed), 1);
         within("both handshakes complete", async {
             connection.handshake_completed().await.unwrap();
-            accepted.handshake_completed().await.unwrap();
+            server_conn.handshake_completed().await.unwrap();
         })
         .await;
         connection.close(AppClose(0));
         within("both connections end", async {
             connection.closed().await;
-            accepted.closed().await;
+            server_conn.closed().await;
             task.await.unwrap();
             server_task.await.unwrap();
         })
@@ -432,9 +438,8 @@ fn replacing_the_config_after_preread_can_raise_the_initial_budget() {
         server.close();
         client.close();
         within("both endpoints stop", async {
-            server_reflow.await.unwrap();
+            server_service.await.unwrap();
             server_driver.await.unwrap();
-            client_reflow.await.unwrap();
             client_driver.await.unwrap();
         })
         .await;
@@ -447,25 +452,17 @@ fn replacing_the_config_after_preread_can_raise_the_initial_budget() {
 fn incoming_config_mut_updates_loss_thresholds_and_rejects_too_fine_granularity() {
     run(async {
         let server = server();
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let labels = Arc::new(RecordedLabels::default());
-        let (client, client_reflow) = Endpoint::<Udp, NoServer, Client>::new(endpoint_config(
-            (),
-            resuming_client_config(ClientStarts::new(&labels)),
-        ))
-        .unwrap();
-        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = resuming_client_config(ClientStarts::new(&labels));
         let (client_handle, client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(client_driver);
 
-        let (client_conn, client_task) = connect!(client_handle, server.address);
-        let Some(Incoming::Terminable(mut half)) =
-            within("an incoming connection", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before a connection comes");
-        };
+        let (client_conn, client_task) = connect!(Client, settings, client_handle, server.address);
+        let mut input = configured(&mut incoming, &server.connection).await;
 
         let fine = Duration::from_micros(100);
         let fine = LossThresholds::new(
@@ -475,14 +472,14 @@ fn incoming_config_mut_updates_loss_thresholds_and_rejects_too_fine_granularity(
             fine,
         )
         .unwrap();
-        half.config_mut().set_loss_thresholds(fine);
-        let Err(AcceptIncomingError::TimerGranularity { mut half, source }) = half.accept() else {
-            panic!("thresholds finer than the clock accept no connection");
+        input.config_mut().set_loss_thresholds(fine);
+        let Err(StartIncomingError::TimerGranularity { mut input, source }) = input.start() else {
+            panic!("the server started with thresholds finer than its clock");
         };
         assert_eq!(source.clock_granularity(), Duration::from_millis(1));
 
-        half.config_mut().set_loss_thresholds(thresholds());
-        let (server_conn, server_task) = accept!(half);
+        input.config_mut().set_loss_thresholds(thresholds());
+        let (server_conn, server_task) = start_server!(input);
 
         within(
             "the client's handshake completes",
@@ -510,16 +507,13 @@ fn incoming_config_mut_updates_loss_thresholds_and_rejects_too_fine_granularity(
         drop(incoming);
         server.endpoint.close();
         client.close();
-        let (reflow, driver) = server.drivers;
+        let (service, driver) = server.drivers;
         within("the server's drivers end", async {
-            reflow.await.unwrap();
+            service.await.unwrap();
             driver.await.unwrap();
         })
         .await;
         within("the client's binding driver ends", client_driver)
-            .await
-            .unwrap();
-        within("the client's reflow driver ends", client_reflow)
             .await
             .unwrap();
     });
@@ -529,48 +523,39 @@ fn incoming_config_mut_updates_loss_thresholds_and_rejects_too_fine_granularity(
 fn incoming_config_mut_updates_keep_first_flight_layout() {
     run(async {
         let server = server();
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let labels = Arc::new(RecordedLabels::default());
-        let (client, client_reflow) = Endpoint::<Udp, NoServer, Client>::new(endpoint_config(
-            (),
-            resuming_client_config(ClientStarts::new(&labels)),
-        ))
-        .unwrap();
-        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = resuming_client_config(ClientStarts::new(&labels));
         let (client_handle, client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(client_driver);
 
-        let (client1_conn, client1_task) = connect!(client_handle, server.address);
+        let (client1_conn, client1_task) =
+            connect!(Client, settings, client_handle, server.address);
 
-        let Some(Incoming::Terminable(mut half)) =
-            within("an incoming connection", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before a connection comes");
-        };
-        assert!(!half.config().keep_first_flight_layout);
-        half.config_mut().keep_first_flight_layout = true;
-        let (_hello, half) = within("the ClientHello is read", half.read_client_hello())
+        let mut input = configured(&mut incoming, &server.connection).await;
+        assert!(!input.config().keep_first_flight_layout);
+        input.config_mut().keep_first_flight_layout = true;
+        let (_hello, input) = within("the ClientHello is read", input.read_client_hello())
             .await
             .unwrap();
-        let handoff = half
+        let handoff = input
             .into_passthrough_handoff()
-            .expect("enabling keep_first_flight_layout on TerminableIncoming produces a layout");
+            .expect("enabling keep_first_flight_layout on IncomingStart produces a layout");
         drop(handoff);
         // Contrast: without enabling it, PassthroughHandoffError::NoLayout is produced.
-        let (client2_conn, client2_task) = connect!(client_handle, server.address);
-        let Some(Incoming::Terminable(half2)) =
-            within("the second incoming connection", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before the second connection comes");
-        };
-        assert!(!half2.config().keep_first_flight_layout);
-        let (_hello2, half2) = within("the second ClientHello is read", half2.read_client_hello())
-            .await
-            .unwrap();
+        let (client2_conn, client2_task) =
+            connect!(Client, settings, client_handle, server.address);
+        let input2 = configured(&mut incoming, &server.connection).await;
+        assert!(!input2.config().keep_first_flight_layout);
+        let (_hello2, input2) =
+            within("the second ClientHello is read", input2.read_client_hello())
+                .await
+                .unwrap();
         assert!(matches!(
-            half2.into_passthrough_handoff(),
+            input2.into_passthrough_handoff(),
             Err(PassthroughHandoffError::NoLayout(_))
         ));
 
@@ -586,16 +571,13 @@ fn incoming_config_mut_updates_keep_first_flight_layout() {
         drop(incoming);
         server.endpoint.close();
         client.close();
-        let (reflow, driver) = server.drivers;
+        let (service, driver) = server.drivers;
         within("the server's drivers end", async {
-            reflow.await.unwrap();
+            service.await.unwrap();
             driver.await.unwrap();
         })
         .await;
         within("the client's binding driver ends", client_driver)
-            .await
-            .unwrap();
-        within("the client's reflow driver ends", client_reflow)
             .await
             .unwrap();
     });
@@ -606,27 +588,19 @@ fn incoming_config_mut_updates_parts() {
     run(async {
         // Default server_config uses v1_config! with 0 bidi streams allowed.
         let server = server();
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let labels = Arc::new(RecordedLabels::default());
-        let (client, client_reflow) = Endpoint::<Udp, NoServer, Client>::new(endpoint_config(
-            (),
-            resuming_client_config(ClientStarts::new(&labels)),
-        ))
-        .unwrap();
-        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = resuming_client_config(ClientStarts::new(&labels));
         let (client_handle, client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(client_driver);
 
-        let (client_conn, client_task) = connect!(client_handle, server.address);
-        let Some(Incoming::Terminable(mut half)) =
-            within("an incoming connection", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before a connection comes");
-        };
+        let (client_conn, client_task) = connect!(Client, settings, client_handle, server.address);
+        let mut input = configured(&mut incoming, &server.connection).await;
 
-        let v1 = half.config_mut().part_mut::<v1::Part, _>();
+        let v1 = input.config_mut().part_mut::<v1::Part, _>();
         *Lookup::<Option<InitialMaxData>, _>::get_mut(&mut v1.transport_parameters) =
             Some(InitialMaxData::new(VarInt::from_u32(1 << 20)));
         *Lookup::<Option<InitialMaxStreamDataBidiRemote>, _>::get_mut(
@@ -642,7 +616,7 @@ fn incoming_config_mut_updates_parts() {
         *Lookup::<Option<InitialMaxStreamsBidi>, _>::get_mut(&mut v1.transport_parameters) =
             Some(InitialMaxStreamsBidi::new(StreamCount::new(1).unwrap()));
 
-        let (server_conn, server_task) = accept!(half);
+        let (server_conn, server_task) = start_server!(input);
         let client_layer = within("the client's layer", client_conn.established())
             .await
             .expect("the client's handshake completed");
@@ -671,16 +645,13 @@ fn incoming_config_mut_updates_parts() {
         drop(incoming);
         server.endpoint.close();
         client.close();
-        let (reflow, driver) = server.drivers;
+        let (service, driver) = server.drivers;
         within("the server's drivers end", async {
-            reflow.await.unwrap();
+            service.await.unwrap();
             driver.await.unwrap();
         })
         .await;
         within("the client's binding driver ends", client_driver)
-            .await
-            .unwrap();
-        within("the client's reflow driver ends", client_reflow)
             .await
             .unwrap();
     });
@@ -701,14 +672,8 @@ fn incoming_connection_does_not_clone_endpoint_retry_policy() {
             validations: Arc::clone(&validations),
         };
         let issuer = tokens.new_token_issuer();
-        let config = ServerConfig::new(
-            ServerStarts::new(false),
-            ServerCryptoReceiveCapacities {
-                initial: 16 * 1024 + 4,
-                handshake: 4096,
-            },
-            thresholds(),
-            list![v1_config!(ServerChoices)],
+        let config = HostPlan::new(
+            server_config().connection,
             tokens,
             TrackedRetryPolicy {
                 inner: LoadStatelessRetryPolicy::new(
@@ -716,19 +681,21 @@ fn incoming_connection_does_not_clone_endpoint_retry_policy() {
                 ),
                 clones: Arc::clone(&clones),
             },
-        )
-        .unwrap();
+        );
 
-        let (endpoint, reflow) =
-            Endpoint::<Udp, TrackedServer, NoClient>::new(endpoint_config(config, ())).unwrap();
-        let reflow = tokio::task::spawn_local(reflow);
+        let Listening {
+            endpoint,
+            connection,
+            attempts: mut incoming,
+            service,
+        } = listen(endpoint_config(), config);
+        let service = tokio::task::spawn_local(service);
         let socket = bind();
         let address = socket.local_address();
         let (_handle, driver) = endpoint
             .add_accepting_binding(socket, BindingDeclarations::default())
             .unwrap();
         let driver = tokio::task::spawn_local(driver);
-        let mut incoming = endpoint.incoming();
 
         // Setup transfers the policy and tokens without cloning either.
         assert_eq!(clones.load(Ordering::Relaxed), 0);
@@ -751,30 +718,32 @@ fn incoming_connection_does_not_clone_endpoint_retry_policy() {
             initial_with_token(&[0x0a; 8], &[0x5c; 4], &token, 1200),
         )
         .await;
-        let Some(Incoming::Terminable(half1)) =
-            within("first incoming connection", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before first connection comes");
-        };
+        let input1 = registered(&mut incoming)
+            .await
+            .initial_arrived()
+            .await
+            .unwrap()
+            .configure::<TrackedServer>(connection.clone());
         assert_eq!(
-            half1.facts().token,
+            input1.facts().token,
             ReturnedToken::NewToken(NewTokenAddress::Validated)
         );
         assert_eq!(validations.load(Ordering::Relaxed), 1);
 
         send_on(&link, long_packet(true, &[0x0b; 8], &[0x5d; 4], 1200)).await;
-        let Some(Incoming::Terminable(half2)) =
-            within("second incoming connection", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before second connection comes");
-        };
+        let input2 = registered(&mut incoming)
+            .await
+            .initial_arrived()
+            .await
+            .unwrap()
+            .configure::<TrackedServer>(connection);
 
         // The same token arrives late on a different attempt. The same
         // component checks it and the earlier acceptance still counts.
         let dcid = [0x0c; 8];
         let scid = [0x5e; 4];
         send_on(&link, long_packet(false, &dcid, &scid, 120)).await;
-        let early = next_incoming!(incoming);
+        let early = registered(&mut incoming).await;
         assert!(early.facts().born_from_zero_rtt);
         assert_eq!(validations.load(Ordering::Relaxed), 1);
         send_on(&link, initial_with_token(&dcid, &scid, &token, 1200)).await;
@@ -787,18 +756,103 @@ fn incoming_connection_does_not_clone_endpoint_retry_policy() {
         assert_eq!(
             clones.load(Ordering::Relaxed),
             0,
-            "TerminableIncoming must not clone endpoint-level RetryPolicy"
+            "IncomingStart must not clone endpoint-level RetryPolicy"
         );
-        // Compile-time contract: TerminableIncoming::config returns &ServerConnectionConfig.
-        let _: &ServerConnectionConfig<ServerChoices, Parts, ServerStarts> = half1.config();
-        drop((half1, half2, late, incoming));
+        // Compile-time contract: IncomingStart::config returns &ServerConnectionConfig.
+        let _: &ServerConnectionConfig<ServerChoices, Parts, ServerStarts> = input1.config();
+        drop((input1, input2, late, incoming));
 
         endpoint.close();
-        within("the server's reflow driver ends", reflow)
+        within("the server's admission task ends", service)
             .await
             .unwrap();
         within("the server's binding driver ends", driver)
             .await
             .unwrap();
     });
+}
+
+#[test]
+fn custom_readers_can_defer_windows_without_engine_steps() {
+    use kasen_handshake::engine::CryptoLevel::{Handshake, OneRtt};
+    use sakuya_connection::v1::{
+        common_choices::{ClientHandshakeTypes, ServerHandshakeTypes},
+        crypto::CryptoWindowState::{Pending, Refused},
+    };
+
+    #[derive(Clone)]
+    struct Reader(usize);
+    struct Start;
+
+    impl ServerHandshakeTypes for Start {
+        type Crypto = AwsLcBackend;
+        type AlertError = !;
+        type Target = ();
+    }
+    impl ClientHandshakeTypes for Start {
+        type Crypto = AwsLcBackend;
+        type AlertError = !;
+    }
+    impl ServerHandshakeConfig for Reader {
+        type Start = Start;
+        fn start(&self) -> Start {
+            Start
+        }
+        fn crypto_requirements(&self) -> ServerCryptoReceiveCapacities {
+            ServerCryptoReceiveCapacities {
+                initial: self.0,
+                handshake: 5000,
+            }
+        }
+    }
+    impl ClientHandshakeConfig for Reader {
+        type Start = Start;
+        type ServerName = ServerTarget;
+        fn start(&self, _: &ServerTarget) -> Start {
+            Start
+        }
+        fn crypto_requirements(&self) -> ClientCryptoReceiveCapacities {
+            ClientCryptoReceiveCapacities {
+                initial: self.0,
+                handshake: 6000,
+                one_rtt: 7000,
+            }
+        }
+    }
+
+    let mut server = ServerConnectionConfig::<ServerChoices, Parts, _>::new_initial(
+        Reader(5000),
+        5000,
+        thresholds(),
+        list![v1_config!(ServerChoices)],
+    )
+    .unwrap();
+    let before = server.checked_crypto_receive();
+    assert_eq!(server.initial_capacity(), 5000);
+    assert_eq!(server.crypto_receive(), None);
+    assert_eq!(before.window_state(Handshake), Pending);
+    assert_eq!(before.window_state(OneRtt), Refused);
+    assert!(server.set_handshake(Reader(5001)).is_err());
+    assert_eq!(server.handshake().0, 5000);
+    assert_eq!(server.checked_crypto_receive(), before);
+    let mut client = ClientConfig::<ClientChoices, Parts, _, _, _>::new_initial(
+        Reader(4096),
+        4096,
+        thresholds(),
+        list![v1_config!(ClientChoices)],
+        ClientTokens::new(),
+        ContinueOnRetry,
+    )
+    .unwrap();
+    assert_eq!(
+        client.checked_crypto_receive().window_state(OneRtt),
+        Pending
+    );
+    let mut grant = ClientHandshakeConfig::crypto_requirements(client.handshake());
+    grant.one_rtt -= 1;
+    assert!(client.set_crypto_receive(grant).is_err());
+    assert_eq!(client.crypto_receive(), None);
+    grant.one_rtt += 1;
+    client.set_crypto_receive(grant).unwrap();
+    assert_eq!(client.crypto_receive(), Some(grant));
 }

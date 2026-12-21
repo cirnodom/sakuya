@@ -71,7 +71,7 @@ use sakuya_connection::{
         confirmation::HandshakeConfirmation,
         connection_ids::FirstLocalConnectionId,
         crypto::CryptoReceiveCapacities,
-        first_flight::{FirstFlight, FirstFlightReadState, read_first_flight},
+        first_flight::{FirstFlight, FirstFlightReadState},
         handshake_done::ClientOnlyStart,
         idle::IdleTimeout,
         input::InitialPathReceiver,
@@ -81,6 +81,7 @@ use sakuya_connection::{
         retry::ContinueOnRetry,
     },
 };
+use sakuya_connection_handshake::first_flight::read_first_flight;
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_test_support::connection_driver::{
@@ -129,12 +130,13 @@ macro_rules! assert_idle_timeout_closes {
 
         // Consume any final handshake datagrams before waiting for the idle timeout.
         assert!($outer.poll($driver).is_pending());
-        let (deadline, exporter, retained) = $driver
+        let (armed, deadline, exporter, retained) = $driver
             .operate(
                 &sakuya_connection::kind::Open::<$choices, Parts>::at(),
                 |view| {
-                    let idle = ViewField::<IdleTimeout<std::time::Duration>>::waker(&view);
-                    let list_pat![timers, connection_exporter, handle_state] = view.into_fields::<List![
+                    let idle_waker = ViewField::<IdleTimeout<std::time::Duration>>::waker(&view);
+                    let list_pat![idle, timers, connection_exporter, handle_state] = view.into_fields::<List![
+                        IdleTimeout<std::time::Duration>,
                         nitori_driver_timer::TimerTable<TestClock, ConnectionPriority>,
                         ConnectionExporter<ExporterOf<$choices>>,
                         ConnectionHandleStateOf<$choices, Parts>,
@@ -143,7 +145,8 @@ macro_rules! assert_idle_timeout_closes {
                     // The exporter component and the application handle each hold a reference.
                     assert_eq!(Arc::strong_count(held), 2);
                     (
-                        timers.get(&idle).expect("armed idle timer"),
+                        timers.get(&idle_waker).expect("armed idle timer"),
+                        idle.deadline(std::time::Duration::checked_add).expect("idle deadline"),
                         Arc::downgrade(held),
                         handle_state.retain_after_end(),
                     )
@@ -157,7 +160,15 @@ macro_rules! assert_idle_timeout_closes {
             // the components are still alive.
             assert_eq!(exporter.strong_count(), 0);
         });
-        advance_to(deadline + ms(1));
+        // A last handshake datagram can move the deadline without moving
+        // an already armed, earlier timer. That wake must not close the connection.
+        assert!(armed <= deadline);
+        if armed < deadline {
+            advance_to(armed);
+            assert!($outer.poll($driver).is_pending());
+            assert!(retained.closed().is_none());
+        }
+        advance_to(deadline);
         assert!($outer.poll($driver).is_ready());
         assert!(matches!(retained.closed(), Some(CloseReason::IdleTimeout)));
         assert!(events::recorded($role).contains(&events::Recorded::Closed {
@@ -303,11 +314,11 @@ fn with_native_drivers(
     server_first_flight: ServerFirstFlight,
     client_root_seed: u8,
     body: impl FnOnce(
-        &mut ConnectionDriver<ClientDriver>,
+        &mut sakuya_test_support::driving::Direct<ClientDriver>,
         &Outer,
         &Routing,
         &TestLinkId,
-        &mut ConnectionDriver<ServerDriver>,
+        &mut sakuya_test_support::driving::Direct<ServerDriver>,
         &Routing,
         &TestLinkId,
         &Outer,
@@ -321,11 +332,11 @@ fn with_native_drivers_with_idle_timeouts(
     client_root_seed: u8,
     idle_timeouts: Option<[u32; 2]>,
     body: impl FnOnce(
-        &mut ConnectionDriver<ClientDriver>,
+        &mut sakuya_test_support::driving::Direct<ClientDriver>,
         &Outer,
         &Routing,
         &TestLinkId,
-        &mut ConnectionDriver<ServerDriver>,
+        &mut sakuya_test_support::driving::Direct<ServerDriver>,
         &Routing,
         &TestLinkId,
         &Outer,
@@ -347,11 +358,11 @@ fn with_native_drivers_with_engines(
     server_tls: ServerEngine,
     idle_timeouts: Option<[u32; 2]>,
     body: impl FnOnce(
-        &mut ConnectionDriver<ClientDriver>,
+        &mut sakuya_test_support::driving::Direct<ClientDriver>,
         &Outer,
         &Routing,
         &TestLinkId,
-        &mut ConnectionDriver<ServerDriver>,
+        &mut sakuya_test_support::driving::Direct<ServerDriver>,
         &Routing,
         &TestLinkId,
         &Outer,
@@ -381,13 +392,14 @@ fn with_native_drivers_with_engines(
         ) = Some(MaxIdleTimeout::new(VarInt::from_u32(client_idle_timeout)));
     }
     let (client_start, client_args) = client_args.into_driver_inputs();
-    let mut client = ConnectionDriver::<ClientDriver>::new(
-        TestClock,
-        list![client_start],
-        list![client_args, (), ()],
-        SoleLogicalPath,
-        TestLink(client_link.clone()),
-    );
+    let mut client =
+        sakuya_test_support::driving::Direct::new(ConnectionDriver::<ClientDriver>::start(
+            TestClock,
+            list![client_start],
+            list![client_args, (), ()],
+            SoleLogicalPath,
+            TestLink(client_link.clone()),
+        ));
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
 
@@ -441,13 +453,14 @@ fn with_native_drivers_with_engines(
         server_start.open.first_client_hello.is_some(),
         matches!(server_first_flight, ServerFirstFlight::Read),
     );
-    let mut server = ConnectionDriver::<ServerDriver>::new(
-        TestClock,
-        list![server_start],
-        list![server_args, false, ()],
-        SoleLogicalPath,
-        TestLink(server_link.clone()),
-    );
+    let mut server =
+        sakuya_test_support::driving::Direct::new(ConnectionDriver::<ServerDriver>::start(
+            TestClock,
+            list![server_start],
+            list![server_args, false, ()],
+            SoleLogicalPath,
+            TestLink(server_link.clone()),
+        ));
 
     let server_outer = Outer::new();
     body(
@@ -465,11 +478,11 @@ fn with_native_drivers_with_engines(
 /// Poll both sides until their handshakes complete.
 #[allow(clippy::too_many_arguments, reason = "the fixture's eight parts")]
 fn run_native_handshake(
-    client: &mut ConnectionDriver<ClientDriver>,
+    client: &mut sakuya_test_support::driving::Direct<ClientDriver>,
     client_outer: &Outer,
     client_routing: &Routing,
     client_link: &TestLinkId,
-    server: &mut ConnectionDriver<ServerDriver>,
+    server: &mut sakuya_test_support::driving::Direct<ServerDriver>,
     server_routing: &Routing,
     server_link: &TestLinkId,
     server_outer: &Outer,

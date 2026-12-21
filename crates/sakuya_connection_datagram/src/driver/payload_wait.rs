@@ -34,7 +34,7 @@ impl Wake for Waiting {
 }
 
 /// Who is waiting, and how many times the peer updated the limit.
-/// The queues themselves own the limit.
+/// The layer keeps the limit even before the queues exist.
 #[derive(Default)]
 pub(crate) struct PayloadWaiters {
     peer_generation: u64,

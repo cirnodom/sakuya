@@ -19,6 +19,7 @@ smallvec.workspace = true
 snafu.workspace = true
 
 [dev-dependencies]
+sakuya_connection_handshake.workspace = true
 bytes.workspace = true
 kasen_handshake.workspace = true
 nitori_crypto.workspace = true

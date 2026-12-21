@@ -84,27 +84,28 @@ fn resume(queued: bool) {
         )
         .unwrap();
         let config = resuming_server_config(ServerStarts::new(true), tokens, 16 << 20);
-        let (server, reflow) =
-            Endpoint::<Udp, ObservedServer, NoClient>::new(endpoint_config(config, ())).unwrap();
-        // Let the first connection use normal reflow. Return the same
-        // driver, including its token history, before the next attempt.
+        let Listening {
+            endpoint: server,
+            connection,
+            attempts: mut incoming,
+            service,
+        } = listen(endpoint_config(), config);
+        // Pause only this host task. The binding keeps routing the next batch
+        // to the same queues and the admission record stays alive.
         let (pause, paused) = tokio::sync::oneshot::channel();
-        let accepting = tokio::task::spawn_local(select(paused, reflow));
+        let accepting = tokio::task::spawn_local(select(paused, Box::pin(service)));
         let socket = bind();
         let server_addr = socket.local_address();
         let (_binding, driver) = server
             .add_accepting_binding(socket, BindingDeclarations::default())
             .unwrap();
         let server_driver = tokio::task::spawn_local(driver);
-        let mut incoming = server.incoming();
 
         let starts = ClientStarts::new(&Arc::new(RecordedLabels::default()));
         let mut tickets = starts.tickets.stored.subscribe();
         let (inserted, mut issued) = watch::channel(None);
         let config = observed_config(starts, inserted);
-        let (client, reflow) =
-            Endpoint::<Udp, NoServer, ObservedClient>::new(endpoint_config((), config)).unwrap();
-        let client_reflow = tokio::task::spawn_local(reflow);
+        let client = client_endpoint(endpoint_config());
         let socket = bind();
         let client_addr = socket.local_address();
         let (handle, driver) = client
@@ -113,10 +114,14 @@ fn resume(queued: bool) {
         let client_driver = tokio::task::spawn_local(driver);
 
         // Keep the first connection open until both stores have been updated.
-        let (first_client, client_task) = connect!(handle, server_addr);
-        let half = next_incoming!(incoming);
-        assert_eq!(half.facts().token, ReturnedToken::Absent);
-        let (first_server, server_task) = accept!(half);
+        let (first_client, client_task) = connect!(ObservedClient, config, handle, server_addr);
+        let input = registered(&mut incoming).await;
+        let input = within("first Initial", input.initial_arrived())
+            .await
+            .unwrap()
+            .configure::<ObservedServer>(connection.clone());
+        assert_eq!(input.facts().token, ReturnedToken::Absent);
+        let (first_server, server_task) = start_server!(input);
         within("first handshake, ticket and NEW_TOKEN", async {
             first_client.handshake_completed().await.unwrap();
             first_server.handshake_completed().await.unwrap();
@@ -136,17 +141,18 @@ fn resume(queued: bool) {
         .await;
 
         pause.send(()).unwrap();
-        let Either::Left((Ok(()), server_reflow)) =
-            within("pause server reflow", accepting).await.unwrap()
+        let Either::Left((Ok(()), server_service)) =
+            within("pause server admission", accepting).await.unwrap()
         else {
-            panic!("reflow ended during the first connection");
+            panic!("admission ended during the first connection");
         };
         let local = SocketAddr::from(([127, 0, 0, 1], 0));
         let front = UdpSocket::bind(local).await.unwrap();
         let back = UdpSocket::bind(local).await.unwrap();
         front.connect(client_addr).await.unwrap();
         back.connect(server_addr).await.unwrap();
-        let (client_conn, client_task) = connect!(handle, front.local_addr().unwrap());
+        let (client_conn, client_task) =
+            connect!(ObservedClient, config, handle, front.local_addr().unwrap());
         let early = within("client offers early data", client_conn.early())
             .await
             .unwrap()
@@ -192,7 +198,7 @@ fn resume(queued: bool) {
         #[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
         if queued {
             let wait_for_bytes = async |expected: usize| {
-                within("bytes awaiting reflow", async {
+                within("bytes awaiting admission", async {
                     while server.quota_used_bytes().unclaimed < expected {
                         tokio::task::yield_now().await;
                     }
@@ -209,16 +215,16 @@ fn resume(queued: bool) {
             assert!(checks.0.lock().unwrap().is_empty());
         }
 
-        let server_reflow = tokio::task::spawn_local(server_reflow);
-        let half = next_incoming!(incoming);
-        assert!(half.facts().born_from_zero_rtt);
-        assert_eq!(half.facts().token, ReturnedToken::Absent);
+        let server_service = tokio::task::spawn_local(server_service);
+        let input = registered(&mut incoming).await;
+        assert!(input.facts().born_from_zero_rtt);
+        assert_eq!(input.facts().token, ReturnedToken::Absent);
         assert!(checks.0.lock().unwrap().is_empty());
-        let mut waiting = pin!(half.initial_arrived());
+        let mut waiting = pin!(input.initial_arrived());
         let checked = if queued {
             #[cfg(feature = "passthrough_experiment")]
             assert_eq!(server.registration_count(), 1);
-            // Reflow handled the whole batch before yielding. The second
+            // Admission handled the whole batch before yielding. The second
             // datagram should already be waiting in the first receiver.
             use futures_util::FutureExt as _;
             waiting
@@ -242,6 +248,7 @@ fn resume(queued: bool) {
             checked.facts().token,
             ReturnedToken::NewToken(NewTokenAddress::Validated)
         );
+        let checked = checked.configure::<ObservedServer>(connection);
         #[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
         let checked = if queued {
             let bytes = server.quota_used_bytes();
@@ -267,7 +274,7 @@ fn resume(queued: bool) {
         finish_resumption(checked, client_conn, client_task, front, back, queued).await;
         assert_eq!(checks.0.lock().unwrap().as_slice(), &[TokenKind::NewToken]);
         {
-            let mut next = pin!(incoming.next());
+            let mut next = pin!(incoming.recv());
             let extra =
                 core::future::poll_fn(|cx| core::task::Poll::Ready(next.as_mut().poll(cx))).await;
             assert!(
@@ -286,10 +293,9 @@ fn resume(queued: bool) {
         client.close();
         server.close();
         within("endpoint drivers stop", async {
-            server_reflow.await.unwrap();
+            server_service.await.unwrap();
             let _ = server_driver.await.unwrap();
             client_driver.await.unwrap();
-            client_reflow.await.unwrap();
         })
         .await;
     });
@@ -322,16 +328,19 @@ type ObservedHandle = ConnectionHandle<
 >;
 
 async fn finish_resumption<T>(
-    checked: TerminableIncoming<Udp, ObservedServer>,
+    checked: IncomingStart<Udp, ObservedServer>,
     client_conn: ObservedHandle,
     client_task: tokio::task::JoinHandle<T>,
     front: UdpSocket,
     back: UdpSocket,
     queued: bool,
 ) {
-    let shared = Rc::new(RefCell::new(checked.accept().unwrap()));
+    let started = share(checked.start().unwrap(), |driver| {
+        Rc::new(RefCell::new(driver))
+    });
+    let shared = started.connection;
     let server_conn = ConnectionHandle::new(shared.clone());
-    let server_task = tokio::task::spawn_local(SharedConnectionDriver::new(shared.clone()));
+    let server_task = tokio::task::spawn_local(started.driver);
     let layer = within("server early layer", server_conn.early())
         .await
         .unwrap()

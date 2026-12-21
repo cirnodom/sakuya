@@ -10,7 +10,7 @@
 //! - the record of why the connection closed: once written, the state
 //!   keeps its reason, lets the exporter go, and every wait that has not
 //!   ended ends with it;
-//! - the advancing call: a client's ClientHello written settles whether
+//! - the handshake: a client's ClientHello written settles whether
 //!   it has a layer before the handshake completes, which it has when it
 //!   sends 0-RTT, with the application protocol of the ticket; a server's
 //!   ServerHello written keeps the selected target for the layer; the

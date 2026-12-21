@@ -11,10 +11,11 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         crypto::CryptoReceiveCapacities,
-        first_flight::{FirstFlightReadState, read_first_flight_for},
+        first_flight::FirstFlightReadState,
         keys::{DirectionKeys, InitialKeySlot, InitialKeyStore as _},
     },
 };
+use sakuya_connection_handshake::first_flight::read_first_flight_for;
 use sakuya_connection_v2::{CompatibleV1V2ClientArgs, CompatibleV1V2ServerArgs};
 use sakuya_connection_version_negotiation::VnConnectionArgs;
 use sakuya_link::MIN_DATAGRAM_SIZE;
@@ -272,29 +273,43 @@ fn client_locks_negotiated_initial_keys_after_server_hello_against_forged_v2_ini
     );
     let mut server = Endpoint::new(server_driver, server_routing, server_link);
 
-    // Poll server's first flight and isolate the V1 Initial packet (ServerHello)
-    // from the coalesced Handshake packet(s) (EncryptedExtensions + Finished).
-    let mut s2c = server.poll_outbound();
-    assert!(!s2c.is_empty());
-    let first_datagram = s2c.remove(0);
+    // The first Initial can acknowledge the client before the external
+    // handshake has produced any CRYPTO. Deliver each such ACK, then the
+    // first Initial carrying CRYPTO. Hold back all Handshake packets.
+    let mut s2c = server.poll_outbound().into_iter();
+    let sent = common::test_common::events::sent_details(Role::Server);
     let short_len = ConnectionIdLength::new(8).unwrap();
-    let first_packet = into_packets_with(&first_datagram[..], short_len, V1OrV2Recognizer)
-        .next()
-        .expect("server flight contains at least one packet")
-        .expect("valid server packet");
-    let initial_len = match first_packet {
-        Packet::Protected(ProtectedPacket::Initial(long, bytes)) => {
-            assert_eq!(long.version_tag(), V1OrV2::V1);
-            bytes.len()
+    let mut flight = s2c.next().expect("server first flight");
+    let mut recorded = sent.into_iter();
+    loop {
+        let (level, _, _, payload) = recorded.next().expect("recorded server CRYPTO");
+        assert_eq!(
+            level,
+            sakuya_wire_v1::encryption_level::EncryptionLevel::Initial
+        );
+        let packet = into_packets_with(&flight[..], short_len, V1OrV2Recognizer)
+            .next()
+            .expect("server Initial")
+            .expect("valid server packet");
+        let Packet::Protected(ProtectedPacket::Initial(long, bytes)) = packet else {
+            panic!("expected an Initial before the first server CRYPTO");
+        };
+        assert_eq!(long.version_tag(), V1OrV2::V1);
+        let length = bytes.len();
+        client.deliver(flight.split_to(length));
+        let _ = client.poll_outbound();
+        if super::handshake_versions::initial_has_crypto(&payload) {
+            break;
         }
-        other => panic!("expected V1 Initial ServerHello packet first, got {other:?}"),
-    };
-    let server_hello_only = first_datagram.slice(..initial_len);
-    let handshake_tail = first_datagram.slice(initial_len..);
-
-    // Deliver only ServerHello to client -> read_server_hello completes & locks NegotiatedInitialKeys.
-    client.deliver(server_hello_only);
-    let _ = client.poll_outbound();
+        assert_eq!(
+            super::handshake_versions::client_initial_versions(&mut client),
+            [V1OrV2::V1, V1OrV2::V2]
+        );
+        if flight.is_empty() {
+            flight = s2c.next().expect("missing server CRYPTO");
+        }
+    }
+    let handshake_tail = flight;
 
     let root = KeyAddress::<
         kind::Connection<ClientChoices, CompatibleProtocol>,

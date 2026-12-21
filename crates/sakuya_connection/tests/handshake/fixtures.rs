@@ -36,7 +36,7 @@ fn first_flight_client(
     clock: &Arc<ManualClock<TlsSynchronization>>,
     routing: &Routing,
     receiver: TestReceiver,
-) -> ConnectionDriver<ClientDriver> {
+) -> sakuya_test_support::driving::Direct<ClientDriver> {
     type Protocol = sakuya_wire::parts::List![v1::Part];
     let (start, args) = args::<FirstFlightClientChoices, Protocol>(
         HandshakeStart::new(client_engine(clock, 1), MessageLimits::default()),
@@ -49,11 +49,11 @@ fn first_flight_client(
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    ConnectionDriver::<ClientDriver>::new(
+    sakuya_test_support::driving::Direct::new(ConnectionDriver::<ClientDriver>::start(
         TestClock,
         nitori_hetero::list![start],
         nitori_hetero::list![args, (), ()],
         PATH,
         TestLink(link()),
-    )
+    ))
 }

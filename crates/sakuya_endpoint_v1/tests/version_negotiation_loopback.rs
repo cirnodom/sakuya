@@ -19,7 +19,6 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures_util::StreamExt as _;
 use kasen_handshake::{
     cipher_suite::CipherSuite,
     client::{
@@ -59,7 +58,6 @@ use sakuya_connection::{
     clock::InstantOf,
     part::TransportParameterPosition,
     prelude::*,
-    shared::SharedConnectionDriver,
     v1::{
         self,
         advancing::version_resumption_scope,
@@ -92,17 +90,18 @@ use sakuya_endpoint_v1::{
     client_token::{AddressTokenStore, BoundedAddressTokenStore},
     config::{
         BindingDeclarations, ClientConfig, ClientCryptoReceiveCapacities, EndpointConfig,
-        ServerConfig, ServerCryptoReceiveCapacities,
+        ServerConnectionConfig, ServerCryptoReceiveCapacities,
     },
     endpoint::Endpoint,
     handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
-    incoming::Incoming,
+    outgoing::ClientConfigOf,
     retry::{PresentedToken, StatelessRetryDecision, StatelessRetryInput, StatelessRetryPolicy},
     role::{
-        AcceptingServer, ClientConnectionChoices, ConnectingClient, NoClient, NoServer,
-        ServerConnectionChoices, ServerRole,
+        AcceptingServer, AcceptingServerRole, ClientConnectionChoices, ConnectingClient,
+        ConnectingClientRole, ServerConnectionChoices,
     },
     stateless_check::ReturnedToken,
+    unmatched::{RoutingConfig, queue::QueuedReceiver},
     version_negotiation_part::{
         VersionNegotiationClientConfig, VersionNegotiationPart, VersionNegotiationServerConfig,
     },
@@ -275,34 +274,14 @@ type PartsOnlyV1 = List![VersionNegotiationPart<OnlyV1>];
 type PartsOnlyV2 = List![VersionNegotiationPart<OnlyV2>];
 type PartsCompat = List![VersionNegotiationPart<CompatibleV1V2>];
 
-type ServerPureV1 = AcceptingServer<
-    ServerPureV1Comp,
-    PartsPureV1,
-    ServerStarts,
-    AeadAddressTokens<AwsLcBackend>,
-    TestRetryPolicy,
->;
-type ServerOnlyV1 = AcceptingServer<
-    ServerOnlyV1Comp,
-    PartsOnlyV1,
-    ServerStarts,
-    AeadAddressTokens<AwsLcBackend>,
-    TestRetryPolicy,
->;
-type ServerOnlyV2 = AcceptingServer<
-    ServerOnlyV2Comp,
-    PartsOnlyV2,
-    ServerStarts,
-    AeadAddressTokens<AwsLcBackend>,
-    TestRetryPolicy,
->;
-type ServerCompat = AcceptingServer<
-    ServerCompatComp,
-    PartsCompat,
-    ServerStarts,
-    AeadAddressTokens<AwsLcBackend>,
-    TestRetryPolicy,
->;
+type ServerPureV1 =
+    AcceptingServer<ServerPureV1Comp, PartsPureV1, ServerStarts, AeadAddressTokens<AwsLcBackend>>;
+type ServerOnlyV1 =
+    AcceptingServer<ServerOnlyV1Comp, PartsOnlyV1, ServerStarts, AeadAddressTokens<AwsLcBackend>>;
+type ServerOnlyV2 =
+    AcceptingServer<ServerOnlyV2Comp, PartsOnlyV2, ServerStarts, AeadAddressTokens<AwsLcBackend>>;
+type ServerCompat =
+    AcceptingServer<ServerCompatComp, PartsCompat, ServerStarts, AeadAddressTokens<AwsLcBackend>>;
 
 type ClientPureV1 = ConnectingClient<
     ClientPureV1Comp,
@@ -349,7 +328,7 @@ fn aead_tokens() -> AeadAddressTokens<AwsLcBackend> {
     .unwrap()
 }
 
-fn endpoint_config<E, S, C>(server: S::Config, client: C::Config) -> EndpointConfig<E, S, C>
+fn endpoint_config<E>() -> EndpointConfig<E>
 where
     E: EndpointChoices<
             Clock = TokioClock,
@@ -359,12 +338,8 @@ where
             ConnectionIds = TestConnectionIds,
             Recognizer = ConnectionIdLengths,
         >,
-    S: ServerRole<E>,
-    C: sakuya_endpoint_v1::role::ClientRole<E>,
 {
     EndpointConfig {
-        server,
-        client,
         clock: TokioClock,
         crypto: AwsLcBackend,
         random: AwsLcBackend,
@@ -445,21 +420,53 @@ fn bind() -> UdpBinding<TokioClock> {
     .expect("loopback socket binds")
 }
 
-struct RunningServer<E, S>
+#[path = "version_negotiation_loopback/host.rs"]
+mod host;
+
+struct ServerPlan<C> {
+    connection: C,
+    routing: RoutingConfig,
+    tokens: host::Tokens,
+    policy: TestRetryPolicy,
+}
+
+macro_rules! server_plan {
+    ($starts:expr, $capacities:expr, $loss:expr, $parts:expr, $tokens:expr, $policy:expr $(,)?) => {
+        ServerPlan {
+            connection: ServerConnectionConfig::new($starts, $capacities, $loss, $parts).unwrap(),
+            routing: RoutingConfig::default(),
+            tokens: $tokens,
+            policy: $policy,
+        }
+    };
+}
+
+type ServerSettings<E, S> = ServerConnectionConfig<
+    <S as AcceptingServerRole<E>>::Choices,
+    <S as AcceptingServerRole<E>>::Parts,
+    <S as AcceptingServerRole<E>>::Handshake,
+>;
+
+struct RunningServer<E: EndpointChoices, C>
 where
-    E: EndpointChoices,
-    S: ServerRole<E>,
+    host::Tokens: AddressTokens<PeerOf<E>>,
 {
-    endpoint: Endpoint<E, S, NoClient>,
+    endpoint: Endpoint<E>,
+    attempts: host::Attempts<E>,
+    connection: C,
     address: SocketAddr,
-    reflow: tokio::task::JoinHandle<()>,
+    service: tokio::task::JoinHandle<()>,
     driver: tokio::task::JoinHandle<()>,
 }
 
-fn spawn_server<E, S>(config: S::Config, declarations: BindingDeclarations) -> RunningServer<E, S>
+fn spawn_server<E, S>(
+    plan: ServerPlan<ServerSettings<E, S>>,
+    declarations: BindingDeclarations,
+) -> RunningServer<E, ServerSettings<E, S>>
 where
     E: EndpointChoices<
             Links = Links,
+            Unmatched = QueuedReceiver<E>,
             Clock = TokioClock,
             Crypto = AwsLcBackend,
             Random = AwsLcBackend,
@@ -468,11 +475,19 @@ where
             Recognizer = ConnectionIdLengths,
             Synchronization = UdpSynchronization,
         >,
-    S: ServerRole<E> + 'static,
+    S: AcceptingServerRole<E, Tokens = host::Tokens>,
 {
-    let (endpoint, reflow) =
-        Endpoint::<E, S, NoClient>::new(endpoint_config::<E, S, NoClient>(config, ())).unwrap();
-    let reflow = tokio::task::spawn_local(reflow);
+    let host::Listening {
+        endpoint,
+        attempts,
+        service,
+    } = host::listen(
+        endpoint_config::<E>(),
+        plan.routing,
+        plan.tokens,
+        plan.policy,
+    );
+    let service = tokio::task::spawn_local(service);
     let socket = bind();
     let address = socket.local_address();
     let (_handle, driver) = endpoint
@@ -484,22 +499,25 @@ where
     RunningServer {
         endpoint,
         address,
-        reflow,
+        attempts,
+        connection: plan.connection,
+        service,
         driver,
     }
 }
 
 type SpawnedClient<E, C> = (
-    Endpoint<E, NoServer, C>,
-    sakuya_endpoint_v1::endpoint::BindingHandle<UdpBinding<TokioClock>, E, C>,
-    tokio::task::JoinHandle<()>,
+    Endpoint<E>,
+    sakuya_endpoint_v1::endpoint::BindingHandle<UdpBinding<TokioClock>, E>,
+    ClientConfigOf<C, E>,
     tokio::task::JoinHandle<()>,
 );
 
-fn spawn_client<E, C>(config: C::Config) -> SpawnedClient<E, C>
+fn spawn_client<E, C>(config: ClientConfigOf<C, E>) -> SpawnedClient<E, C>
 where
     E: EndpointChoices<
             Links = Links,
+            Unmatched = QueuedReceiver<E>,
             Clock = TokioClock,
             Crypto = AwsLcBackend,
             Random = AwsLcBackend,
@@ -508,18 +526,26 @@ where
             Recognizer = ConnectionIdLengths,
             Synchronization = UdpSynchronization,
         >,
-    C: sakuya_endpoint_v1::role::ConnectingClientRole<E> + 'static,
+    C: ConnectingClientRole<E>,
 {
-    let (endpoint, reflow) =
-        Endpoint::<E, NoServer, C>::new(endpoint_config::<E, NoServer, C>((), config)).unwrap();
-    let reflow = tokio::task::spawn_local(reflow);
+    let endpoint = host::client(endpoint_config::<E>());
     let (handle, driver) = endpoint
         .add_connect_only_binding(bind(), BindingDeclarations::default())
         .unwrap();
     let driver = tokio::task::spawn_local(async move {
         let _ = driver.await;
     });
-    (endpoint, handle, reflow, driver)
+    (endpoint, handle, config, driver)
+}
+
+macro_rules! drive_connection {
+    ($started:expr) => {{
+        let shared =
+            sakuya_test_support::driving::share($started, |driver| Rc::new(RefCell::new(driver)));
+        let handle = ConnectionHandle::new(shared.connection);
+        let driver = tokio::task::spawn_local(shared.driver);
+        (handle, driver)
+    }};
 }
 
 macro_rules! exchange_bidi_streams {

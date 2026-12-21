@@ -70,17 +70,14 @@ use sakuya_endpoint_v1::{
     choices::EndpointChoices,
     client_token::BoundedAddressTokenStore,
     config::{
-        ClientConfig, ClientCryptoReceiveCapacities, EndpointConfig, ServerConfig,
+        ClientConfig, ClientCryptoReceiveCapacities, EndpointConfig, ServerConnectionConfig,
         ServerCryptoReceiveCapacities,
     },
     handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
     retry::{
         LoadStatelessRetryPolicy, StatelessRetryDecision, StatelessRetryInput, StatelessRetryPolicy,
     },
-    role::{
-        AcceptingServer, ClientConnectionChoices, ClientRole, ConnectingClient,
-        ServerConnectionChoices, ServerRole,
-    },
+    role::{AcceptingServer, ClientConnectionChoices, ConnectingClient, ServerConnectionChoices},
 };
 use sakuya_qlog_v1::{QlogConfig, QlogWriter};
 use sakuya_recovery_v1::loss::LossThresholds;
@@ -219,13 +216,9 @@ pub(crate) struct ClientComposition;
 sakuya_connection::composition!(impl Send for ServerComposition: server ServerChoices, [v1::Part, datagram::Part, reset_stream_at::Part]);
 sakuya_connection::composition!(impl Send for ClientComposition: client ClientChoices, [v1::Part, datagram::Part, reset_stream_at::Part]);
 
-pub(crate) type Server = AcceptingServer<
-    ServerComposition,
-    EndpointParts,
-    ServerStarts,
-    AeadAddressTokens<AwsLcBackend>,
-    RetryPolicy,
->;
+pub(crate) type Server =
+    AcceptingServer<ServerComposition, EndpointParts, ServerStarts, ServerTokens>;
+pub(crate) type ServerTokens = AeadAddressTokens<AwsLcBackend>;
 /// Where the client keeps the address validation tokens servers give it.
 pub(crate) type ClientTokens = BoundedAddressTokenStore<ServerTarget, UdpSynchronization>;
 pub(crate) type Client =
@@ -647,18 +640,9 @@ fn thresholds() -> LossThresholds {
     LossThresholds::recommended(Duration::from_millis(1)).expect("thresholds")
 }
 
-/// The endpoint's configuration with the configurations of its two roles.
-pub(crate) fn endpoint_config<S, C>(
-    server: S::Config,
-    client: C::Config,
-) -> EndpointConfig<Udp, S, C>
-where
-    S: ServerRole<Udp>,
-    C: ClientRole<Udp>,
-{
+/// Routing and identity settings shared by both programs.
+pub(crate) fn endpoint_config() -> EndpointConfig<Udp> {
     EndpointConfig {
-        server,
-        client,
         clock: TokioClock,
         crypto: AwsLcBackend,
         random: AwsLcBackend,
@@ -678,7 +662,14 @@ where
     }
 }
 
-/// The server role's configuration.
+/// The host keeps the admission policy apart from the connection settings.
+pub(crate) struct ServerSettings {
+    pub(crate) connection: ServerConnectionConfig<ServerChoices, EndpointParts, ServerStarts>,
+    pub(crate) tokens: ServerTokens,
+    pub(crate) retry_policy: RetryPolicy,
+}
+
+/// The server's configuration.
 ///
 /// With `preferred`, the server gives that preferred address; the server
 /// binds it as well.
@@ -688,13 +679,7 @@ pub(crate) fn server_config(
     extensions: Extensions,
     preferred: Option<PreferredAddressFamilies>,
     qlog_dir: Option<PathBuf>,
-) -> ServerConfig<
-    ServerChoices,
-    EndpointParts,
-    ServerStarts,
-    AeadAddressTokens<AwsLcBackend>,
-    RetryPolicy,
-> {
+) -> ServerSettings {
     // invariant: the system's generator gives a key, and the defaults are
     // consistent
     let tokens = AeadAddressTokens::new(
@@ -708,7 +693,7 @@ pub(crate) fn server_config(
         sakuya_endpoint_v1::retry::CapacityFraction::new(1, NonZeroU32::new(2).expect("two"))
             .expect("a half"),
     );
-    let mut server = ServerConfig::new(
+    let mut connection = ServerConnectionConfig::<ServerChoices, EndpointParts, ServerStarts>::new(
         starts,
         ServerCryptoReceiveCapacities {
             initial: 16 * 1024 + 4,
@@ -716,16 +701,18 @@ pub(crate) fn server_config(
         },
         thresholds(),
         part_configs!(v1_config!(ServerChoices, qlog_dir), extensions),
+    )
+    .expect("a consistent server configuration");
+    connection.preferred_address =
+        preferred.map(sakuya_endpoint_v1::config::PreferredAddressConfig::Required);
+    ServerSettings {
+        connection,
         tokens,
-        RetryPolicy {
+        retry_policy: RetryPolicy {
             always: always_retry,
             load,
         },
-    )
-    .expect("a consistent server configuration");
-    server.connection.preferred_address =
-        preferred.map(sakuya_endpoint_v1::config::PreferredAddressConfig::Required);
-    server
+    }
 }
 
 /// How many packets sealed with one generation of 1-RTT keys make the

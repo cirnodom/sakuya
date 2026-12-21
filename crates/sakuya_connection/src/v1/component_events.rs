@@ -76,9 +76,8 @@ macro_rules! level_events {
 }
 
 level_events! {
-    /// The keys of the level `Lv` were installed: the advancing call
-    /// installed them, or a client that received a Retry derived its
-    /// Initial keys anew.
+    /// The handshake installed keys for level `Lv`, or a client derived
+    /// new Initial keys after receiving a Retry.
     KeysInstalled: Connection;
     /// The keys of the level `Lv` were discarded, or kept only their
     /// receiving half: the Handshake keys when the handshake is confirmed,
@@ -95,12 +94,11 @@ component_events! {
     /// The 1-RTT keys moved to their next key phase: a packet of the next
     /// phase was received, or this side updated its keys.
     KeyPhaseChanged: Connection;
-    /// The handshake was confirmed: the advancing call confirmed it, or a
-    /// client received HANDSHAKE_DONE.
+    /// The server completed its handshake or the client received HANDSHAKE_DONE.
     HandshakeConfirmed: Connection;
-    /// The advancing call read the peer's transport parameters.
+    /// The handshake read the peer's transport parameters.
     PeerTransportParametersKnown: Connection;
-    /// The advancing call wrote this side's transport parameters.
+    /// The handshake wrote this side's transport parameters.
     LocalTransportParametersSent: Connection;
     /// What was published through the send strategy's publisher, resized
     /// or withdrawn there may change the plan of a link path: the

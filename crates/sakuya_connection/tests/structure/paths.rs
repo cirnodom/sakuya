@@ -137,11 +137,13 @@ fn probe_for_part_covers_errors_and_prepayment_with_not_validated() {
         &client_routing,
         first_local(&CLIENT_CID, 0xc1),
     );
-    let mut client = <KeptClientComp as ConnectionComposition>::connection(
-        TestClock,
-        list![client_args, ()],
-        list![0],
-        TestLink(client_link.clone()),
+    let mut client = sakuya_test_support::driving::Direct::new(
+        <KeptClientComp as ConnectionComposition>::connection(
+            TestClock,
+            list![client_args, ()],
+            list![0],
+            TestLink(client_link.clone()),
+        ),
     );
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
@@ -160,14 +162,20 @@ fn probe_for_part_covers_errors_and_prepayment_with_not_validated() {
         &server_routing,
         first_local(&SERVER_CID, 0x5e),
     );
-    let server = Rc::new(RefCell::new(
-        <KeptServerComp as ConnectionComposition>::connection(
-            TestClock,
-            list![server_args, ()],
-            list![0],
-            TestLink(server_link.clone()),
-        ),
-    ));
+    let server = <KeptServerComp as ConnectionComposition>::connection(
+        TestClock,
+        list![server_args, ()],
+        list![0],
+        TestLink(server_link.clone()),
+    );
+    // The caller takes over the original driver after authentication.
+    // Dropping a temporary SharedConnectionDriver here would end its tree.
+    let mut tls =
+        sakuya_connection_handshake::quic::ServerHandshake::<KeptServerComp>::new(server.handshake);
+    let server = Rc::new(RefCell::new(server.driver));
+    let tls_handle = sakuya_connection::v1::application_handles::connection::ConnectionHandle::new(
+        server.clone(),
+    );
     let outer = Outer::new();
     let probe_target = link();
     let side = sakuya_connection::kind::SendSide::<ServerChoices, KeptParts>::at(list![0]);
@@ -179,6 +187,15 @@ fn probe_for_part_covers_errors_and_prepayment_with_not_validated() {
             server_routing.deliver(datagram, &server_link);
         }
         assert!(server.with(|d| outer.poll(d)).is_pending());
+        if !tls.is_complete() {
+            if let Poll::Ready(result) = tls.poll_shared(
+                &tls_handle,
+                &mut std::task::Context::from_waker(outer.waker()),
+            ) {
+                result.expect("server handshake");
+            }
+            assert!(server.with(|d| outer.poll(d)).is_pending());
+        }
         for (_, datagram) in common::take_sent() {
             client_routing.deliver(datagram, &client_link);
         }

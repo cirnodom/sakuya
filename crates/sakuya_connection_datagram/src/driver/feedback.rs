@@ -44,7 +44,7 @@ where
     P: ConnectionErrorsOf + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>: 'static,
+    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
 {
     type Needs = Under<DatagramAcceptance, Mut<DriverDatagramQueuesOf<T, P>>>;
 }
@@ -85,12 +85,12 @@ where
         queues: Option<&mut DriverDatagramQueuesOf<T, P>>,
         feedback: SummaryFeedback<'_, Sum1<DatagramSummary>>,
     ) {
-        let Some(queues) = queues else {
+        let Some(queues) = queues.and_then(|queues| queues.initialized_mut()) else {
             return;
         };
         match feedback {
-            SummaryFeedback::Delivered(summary) => queues.0.on_frame_delivered(summary.extract()),
-            SummaryFeedback::Lost(Sum1::V0(summary)) => queues.0.on_frame_lost(*summary),
+            SummaryFeedback::Delivered(summary) => queues.on_frame_delivered(summary.extract()),
+            SummaryFeedback::Lost(Sum1::V0(summary)) => queues.on_frame_lost(*summary),
             SummaryFeedback::Lost(Sum1::Next(none)) => match *none {},
         }
     }
@@ -107,7 +107,7 @@ where
     P: ConnectionErrorsOf + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>: 'static,
+    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
     PublisherOf<T, P>: 'static,
 {
     type Needs = SequentialNeeds<
@@ -156,7 +156,10 @@ where
             let Some((_, queue)) = queues.iter_mut().next() else {
                 return false;
             };
-            queue.0.on_intent_unfulfilled::<DatagramIntentSlot<P>, _>(
+            let Some(queue) = queue.initialized_mut() else {
+                return false;
+            };
+            queue.on_intent_unfulfilled::<DatagramIntentSlot<P>, _>(
                 publisher.publisher_mut(),
                 datagram.key(),
                 Unfulfilled::Ended,

@@ -1,4 +1,4 @@
-//! Acceptance tests for 0-RTT half-connection attempt isolation in
+//! Isolation of attempts registered from 0-RTT in
 //! `initial_arrived` (audit #55), including sole-candidate delivery.
 
 use super::*;
@@ -144,40 +144,36 @@ async fn spawn_initial_hold_relay(
 }
 
 #[test]
-fn zero_rtt_half_rejects_foreign_scid_and_link_then_completes_with_real_initial() {
+fn an_attempt_registered_from_zero_rtt_rejects_foreign_scid_and_link_then_completes_with_real_initial()
+ {
     run(async {
         for keep_open in [true, false] {
             let server = server();
-            let mut incoming = server.endpoint.incoming();
+            let mut incoming = server.attempts;
             let (relay, first_initial_rx) = spawn_initial_hold_relay(server.address).await;
 
             let labels = Arc::new(RecordedLabels::default());
-            let (client, client_reflow) =
-                Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_config(&labels)))
-                    .unwrap();
-            let client_reflow = tokio::task::spawn_local(client_reflow);
+            let client = client_endpoint(endpoint_config());
+            let settings = client_config(&labels);
             let (client_handle, client_driver) = client
                 .add_connect_only_binding(bind(), BindingDeclarations::default())
                 .unwrap();
             let client_driver = tokio::task::spawn_local(client_driver);
 
-            let (client_conn, client_task) = connect!(client_handle, relay.relay_addr);
+            let (client_conn, client_task) =
+                connect!(Client, settings, client_handle, relay.relay_addr);
             let (dcid, scid) = within("captured client Initial CIDs", first_initial_rx)
                 .await
                 .unwrap();
 
-            // Birth the 0-RTT half-connection on the exact relay->server link with
+            // Register the 0-RTT attempt on the exact relay->server link with
             // the client's real DCID and SCID.
             relay
                 .inject_tx
                 .send(long_packet(false, &dcid, &scid, 100))
                 .unwrap();
-            let Some(Incoming::Terminable(half)) =
-                within("0-RTT half connection", incoming.next()).await
-            else {
-                panic!("server ended before 0-RTT half connection arrived");
-            };
-            assert!(half.facts().born_from_zero_rtt);
+            let input = registered(&mut incoming).await;
+            assert!(input.facts().born_from_zero_rtt);
 
             let mut foreign_scid = scid.clone();
             foreign_scid[0] ^= 0xff;
@@ -190,7 +186,7 @@ fn zero_rtt_half_rejects_foreign_scid_and_link_then_completes_with_real_initial(
                 // Close `incoming` so the router switches to sole-candidate (`LastTakes`)
                 // delivery with no reflow fallback.
                 drop(incoming);
-                let mut arrived = pin!(half.initial_arrived());
+                let mut arrived = pin!(input.initial_arrived());
 
                 // Same link, foreign SCID (0-RTT and Initial).
                 relay
@@ -212,11 +208,12 @@ fn zero_rtt_half_rejects_foreign_scid_and_link_then_completes_with_real_initial(
                 .await;
 
                 relay.release_initial.notify_one();
-                let half = within("real Initial completes wait", arrived)
+                let input = within("real Initial completes wait", arrived)
                     .await
                     .unwrap();
-                assert!(half.facts().born_from_zero_rtt);
-                let (server_conn, server_task) = accept!(half);
+                assert!(input.facts().born_from_zero_rtt);
+                let (server_conn, server_task) =
+                    start_server!(input.configure::<Server>(server.connection.clone()));
                 within(
                     "client handshake completes",
                     client_conn.handshake_completed(),
@@ -236,10 +233,10 @@ fn zero_rtt_half_rejects_foreign_scid_and_link_then_completes_with_real_initial(
                 within("client task ends", client_task).await.unwrap();
                 within("server task ends", server_task).await.unwrap();
             } else {
-                // Open-accepting (`OnUnclaimed`) with this 0-RTT half as the sole candidate
-                // for `dcid`: foreign packets must not be claimed by `half`, so they reflow
+                // With new admissions enabled, this 0-RTT attempt is the only candidate
+                // for `dcid`: foreign packets must not be claimed by `input`, so they reflow
                 // into their own incoming connections while `arrived` keeps waiting.
-                let mut arrived = pin!(half.initial_arrived());
+                let mut arrived = pin!(input.initial_arrived());
 
                 let cases = [
                     (true, false, true, "same-link foreign-SCID 0-RTT"),
@@ -256,12 +253,11 @@ fn zero_rtt_half_rejects_foreign_scid_and_link_then_completes_with_real_initial(
                     } else {
                         send_on(&other_link, pkt).await;
                     }
-                    let futures_util::future::Either::Right((Some(Incoming::Terminable(other)), _)) =
-                        within(
-                            label,
-                            futures_util::future::select(arrived.as_mut(), incoming.next()),
-                        )
-                        .await
+                    let futures_util::future::Either::Right((Some(other), _)) = within(
+                        label,
+                        futures_util::future::select(arrived.as_mut(), Box::pin(incoming.recv())),
+                    )
+                    .await
                     else {
                         panic!("{label} completed initial_arrived or ended incoming");
                     };
@@ -272,11 +268,12 @@ fn zero_rtt_half_rejects_foreign_scid_and_link_then_completes_with_real_initial(
                 quiet("initial_arrived must still wait", arrived.as_mut()).await;
 
                 relay.release_initial.notify_one();
-                let half = within("real Initial completes wait", arrived)
+                let input = within("real Initial completes wait", arrived)
                     .await
                     .unwrap();
-                assert!(half.facts().born_from_zero_rtt);
-                let (server_conn, server_task) = accept!(half);
+                assert!(input.facts().born_from_zero_rtt);
+                let (server_conn, server_task) =
+                    start_server!(input.configure::<Server>(server.connection.clone()));
                 within(
                     "client handshake completes",
                     client_conn.handshake_completed(),
@@ -301,56 +298,61 @@ fn zero_rtt_half_rejects_foreign_scid_and_link_then_completes_with_real_initial(
             relay.abort();
             server.endpoint.close();
             client.close();
-            let (server_reflow, server_driver) = server.drivers;
-            within("server reflow ends", server_reflow).await.unwrap();
+            let (server_service, server_driver) = server.drivers;
+            within("server admission ends", server_service)
+                .await
+                .unwrap();
             within("server driver ends", server_driver).await.unwrap();
             within("client driver ends", client_driver).await.unwrap();
-            within("client reflow ends", client_reflow).await.unwrap();
         }
     });
 }
 
 #[test]
-fn a_server_can_read_the_client_hello_and_accept_after_it_stops_new_admissions() {
+fn a_server_can_read_the_client_hello_and_start_after_it_stops_new_admissions() {
     use core::{future::poll_fn, task::Poll};
 
     run(async {
         let server = server();
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let (relay, first_initial) = spawn_initial_hold_relay(server.address).await;
         let labels = Arc::new(RecordedLabels::default());
-        let (client, reflow) =
-            Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_config(&labels)))
-                .unwrap();
-        let client_reflow = tokio::task::spawn_local(reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = client_config(&labels);
         let (handle, driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(driver);
-        let (client_conn, client_task) = connect!(handle, relay.relay_addr);
+        let (client_conn, client_task) = connect!(Client, settings, handle, relay.relay_addr);
         let (dcid, scid) = within("held Initial", first_initial).await.unwrap();
         relay
             .inject_tx
             .send(long_packet(false, &dcid, &scid, 100))
             .unwrap();
-        let half = next_incoming!(incoming);
-        assert!(half.facts().born_from_zero_rtt);
-        let mut reading = pin!(half.read_client_hello());
+        let input = registered(&mut incoming).await;
+        assert!(input.facts().born_from_zero_rtt);
+        let mut reading = pin!(async {
+            let ready = input.initial_arrived().await.unwrap();
+            ready
+                .configure::<Server>(server.connection.clone())
+                .read_client_hello()
+                .await
+        });
         assert!(
             poll_fn(|cx| Poll::Ready(reading.as_mut().poll(cx)))
                 .await
                 .is_pending()
         );
-        let (reflow, server_driver) = server.drivers;
-        reflow.abort();
+        let (service, server_driver) = server.drivers;
+        service.abort();
         assert!(
-            within("the server stops new admissions", reflow)
+            within("the server stops new admissions", service)
                 .await
                 .unwrap_err()
                 .is_cancelled()
         );
         assert!(
-            within("the admission stream ends", incoming.next())
+            within("the admission stream ends", incoming.recv())
                 .await
                 .is_none()
         );
@@ -361,7 +363,7 @@ fn a_server_can_read_the_client_hello_and_accept_after_it_stops_new_admissions()
         );
 
         relay.release_initial.notify_one();
-        let (hello, half) = within("ClientHello after stopping admissions", reading)
+        let (hello, input) = within("ClientHello after stopping admissions", reading)
             .await
             .unwrap();
         assert_eq!(
@@ -371,7 +373,7 @@ fn a_server_can_read_the_client_hello_and_accept_after_it_stops_new_admissions()
                 .map(|name| name.host_name().as_ref()),
             Some(&b"example.com"[..])
         );
-        let (server_conn, server_task) = accept!(half);
+        let (server_conn, server_task) = start_server!(input);
         within("the connection handshakes and closes", async {
             client_conn.handshake_completed().await.unwrap();
             server_conn.handshake_completed().await.unwrap();
@@ -388,7 +390,6 @@ fn a_server_can_read_the_client_hello_and_accept_after_it_stops_new_admissions()
         within("both endpoints stop", async {
             server_driver.await.unwrap();
             client_driver.await.unwrap();
-            client_reflow.await.unwrap();
         })
         .await;
     });
@@ -398,7 +399,7 @@ fn a_server_can_read_the_client_hello_and_accept_after_it_stops_new_admissions()
 fn draining_server_claims_same_scid_initial_and_reflows_foreign_scid() {
     run(async {
         let server = server();
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let (relay, first_initial_rx) = spawn_initial_hold_relay(server.address).await;
 
         let labels = Arc::new(RecordedLabels::default());
@@ -420,22 +421,22 @@ fn draining_server_claims_same_scid_initial_and_reflows_foreign_scid() {
                 }
             ],
         );
-        let (client, client_reflow) =
-            Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_cfg)).unwrap();
-        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = client_cfg;
         let (client_handle, client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(client_driver);
 
-        let (client_conn, client_task) = connect!(client_handle, relay.relay_addr);
+        let (client_conn, client_task) =
+            connect!(Client, settings, client_handle, relay.relay_addr);
         let (dcid, scid) = within("captured client Initial CIDs", first_initial_rx)
             .await
             .unwrap();
         relay.release_initial.notify_one();
 
-        let half = next_incoming!(incoming);
-        let (server_conn, server_task) = accept!(half);
+        let input = configured(&mut incoming, &server.connection).await;
+        let (server_conn, server_task) = start_server!(input);
         within(
             "client handshake completes",
             client_conn.handshake_completed(),
@@ -461,7 +462,7 @@ fn draining_server_claims_same_scid_initial_and_reflows_foreign_scid() {
             .unwrap();
         quiet(
             "late same-SCID Initial reflowed during draining",
-            incoming.next(),
+            incoming.recv(),
         )
         .await;
 
@@ -472,9 +473,9 @@ fn draining_server_claims_same_scid_initial_and_reflows_foreign_scid() {
             .inject_tx
             .send(long_packet(true, &dcid, &foreign_scid, 1200))
             .unwrap();
-        let Some(Incoming::Terminable(other)) = within(
+        let Some(other) = within(
             "foreign-SCID Initial reflows during draining",
-            incoming.next(),
+            incoming.recv(),
         )
         .await
         else {
@@ -491,10 +492,11 @@ fn draining_server_claims_same_scid_initial_and_reflows_foreign_scid() {
         let _ = server_task.await;
         server.endpoint.close();
         client.close();
-        let (server_reflow, server_driver) = server.drivers;
-        within("server reflow ends", server_reflow).await.unwrap();
+        let (server_service, server_driver) = server.drivers;
+        within("server admission ends", server_service)
+            .await
+            .unwrap();
         within("server driver ends", server_driver).await.unwrap();
         within("client driver ends", client_driver).await.unwrap();
-        within("client reflow ends", client_reflow).await.unwrap();
     });
 }

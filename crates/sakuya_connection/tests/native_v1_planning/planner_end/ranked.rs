@@ -49,10 +49,10 @@ mod ranked_driver {
             connection: ConnectionArgsOf<Choices, Protocol>,
             path: sakuya_connection::share::PathKey<Protocol>,
             link: <Choices as ConnectionChoices>::Link,
-        ) -> ConnectionDriver<Self> {
+        ) -> v1::handshake::Started<Self> {
             let (starts, args) =
                 <Protocol as PartStarts<Choices, Protocol>>::split_inputs(connection);
-            ConnectionDriver::<Self>::new(clock, starts, args.append(()), path, link)
+            ConnectionDriver::<Self>::start(clock, starts, args.append(()), path, link)
         }
 
         fn drop_driver(
@@ -96,6 +96,7 @@ impl Wake for TrackedWake {
 
 struct RankedServer {
     driver: ConnectionDriver<ranked_driver::Q>,
+    _handshake: sakuya_connection::v1::handshake::Handshake<ranked_driver::Q>,
     routing: Routing,
     link: TestLinkId,
     outer: Outer,
@@ -124,7 +125,10 @@ impl RankedServer {
         let (starts, driver_args) =
             <RankedParts as PartStarts<RankedChoices, RankedParts>>::split_inputs(list![inputs]);
         let driver_args = driver_args.append(());
-        let mut driver = ConnectionDriver::<ranked_driver::Q>::new(
+        let sakuya_connection::v1::handshake::Started {
+            mut driver,
+            handshake,
+        } = ConnectionDriver::<ranked_driver::Q>::start(
             TestClock,
             starts,
             driver_args,
@@ -140,6 +144,7 @@ impl RankedServer {
             .unwrap();
         Self {
             driver,
+            _handshake: handshake,
             routing,
             link,
             outer: Outer::new(),

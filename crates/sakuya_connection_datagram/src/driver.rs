@@ -87,40 +87,99 @@ impl<B: 'static> Contribute<DatagramQueueBinding> for DatagramQueueContribution<
     type Needs = List0;
 }
 
-/// The DATAGRAM queues `X` owned by an established layer in the driver
-/// (`DriverDatagramQueues`).
-///
-/// Dropped with the tree after a panic, where no end hook runs, the
-/// queues are told how their layer ended, and what they
-/// leave goes into the part's cell outside the tree: `R` is the
-/// connection handle's records outside the tree, and `Y` what one layer's
-/// queues leave.
-pub struct DriverDatagramQueues<X, R, Y>(
-    pub(crate) X,
+/// The inputs kept until the first received frame or application operation
+/// needs queues. The peer's current limit is kept separately, so a layer
+/// using remembered parameters can replace it before that first use.
+#[doc(hidden)]
+pub struct QueueInputs<X, Lc, I>
+where
+    I: HostSendStrategyTypes,
+    X: DatagramQueues<Lc, I>,
+{
+    /// The configuration for this layer.
+    pub config: X::Config,
+    /// The event sink with this part's position already bound.
+    pub events: DatagramEventSink<X::Events>,
+    /// The send strategy's intake for this part.
+    pub intake: X::Intake,
+}
+
+enum QueueState<X, D> {
+    Waiting {
+        peer: MaxDatagramFrameSize,
+        // Taken only while constructing X. On panic the tree is discarded.
+        inputs: Option<D>,
+    },
+    Ready(X),
+}
+
+#[cfg(feature = "test-util")]
+std::thread_local! {
+    static CONSTRUCTIONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// Count actual driver queue constructions on this test thread.
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub fn test_queue_constructions() -> usize {
+    CONSTRUCTIONS.get()
+}
+
+/// The DATAGRAM queues `X` of an established layer, or their inputs `D`
+/// until the first use. If the tree is dropped after a panic, only queues
+/// already built are told how their layer ended. What they leave goes into
+/// the part's cell outside the tree: `R` is the connection handle's records
+/// outside the tree, and `Y` what one layer's queues leave.
+pub struct DriverDatagramQueues<X, R, Y, D = ()>(
+    QueueState<X, D>,
     Option<QueuesAfterPanic<X, R, Y>>,
     pub(crate) PayloadWaiters,
 );
 
-impl<X, R, Y> nitori_driver::driver::ExternalAuthority for DriverDatagramQueues<X, R, Y> {
+impl<X, R, Y, D> nitori_driver::driver::ExternalAuthority for DriverDatagramQueues<X, R, Y, D> {
     type Authority = crate::DatagramAuth;
 }
 
-impl<X, R, Y> DriverDatagramQueues<X, R, Y> {
-    /// Read-only access to the queues inside this crate.
-    pub(crate) fn queues(&self) -> &X {
-        &self.0
-    }
-
-    /// Mutable access to the queues inside this crate.
+impl<X, R, Y, Lc, I> DriverDatagramQueues<X, R, Y, QueueInputs<X, Lc, I>>
+where
+    I: HostSendStrategyTypes,
+    X: DatagramQueues<Lc, I>,
+{
+    /// The layer is lent exclusively. Only application operations and
+    /// validated incoming frames can create its queues.
     pub(crate) fn queues_mut(&mut self) -> &mut X {
-        &mut self.0
+        if let QueueState::Waiting { peer, inputs } = &mut self.0 {
+            let inputs = inputs.take().expect("the layer owns its queue inputs");
+            #[cfg(feature = "test-util")]
+            CONSTRUCTIONS.set(CONSTRUCTIONS.get() + 1);
+            self.0 = QueueState::Ready(X::new(
+                DatagramQueuesFacts { peer: *peer },
+                inputs.config,
+                inputs.events,
+                inputs.intake,
+            ));
+        }
+        let QueueState::Ready(queues) = &mut self.0 else {
+            unreachable!("constructed above")
+        };
+        queues
     }
 
     /// Mutable access to the queues for integration tests with `test-util`.
     #[cfg(feature = "test-util")]
     #[doc(hidden)]
     pub fn test_queues_mut(&mut self) -> &mut X {
-        &mut self.0
+        self.queues_mut()
+    }
+}
+
+impl<X, R, Y, D> DriverDatagramQueues<X, R, Y, D> {
+    /// Feedback, sending and teardown may only refer to existing queues.
+    fn initialized_mut(&mut self) -> Option<&mut X> {
+        match &mut self.0 {
+            QueueState::Ready(queues) => Some(queues),
+            QueueState::Waiting { .. } => None,
+        }
     }
 
     /// What a datagram may hold: what fits any link path in use, and the
@@ -129,7 +188,16 @@ impl<X, R, Y> DriverDatagramQueues<X, R, Y> {
     where
         X: DatagramQueues<Lc, I>,
     {
-        self.0.limits()
+        match &self.0 {
+            QueueState::Ready(queues) => queues.limits(),
+            QueueState::Waiting { peer, .. } => {
+                let peer = super::peer_limits(*peer).0.unwrap_or(0);
+                super::application::DatagramFrameLimits {
+                    guaranteed: peer.min(super::GUARANTEED_PAYLOAD),
+                    peer,
+                }
+            }
+        }
     }
 
     /// How many datagrams received were dropped because the receive queue
@@ -138,7 +206,10 @@ impl<X, R, Y> DriverDatagramQueues<X, R, Y> {
     where
         X: DatagramQueues<Lc, I>,
     {
-        self.0.dropped_datagrams()
+        match &self.0 {
+            QueueState::Ready(queues) => queues.dropped_datagrams(),
+            QueueState::Waiting { .. } => 0,
+        }
     }
 }
 
@@ -149,6 +220,7 @@ pub type DriverDatagramQueuesOf<T, P> = DriverDatagramQueues<
     DatagramQueuesOf<T, P>,
     RetainedHandleStateOf<T, P>,
     DatagramLayerRemainsOf<T>,
+    QueueInputs<DatagramQueuesOf<T, P>, CloseCauseOf<T, P>, SendTypes<T, P>>,
 >;
 
 /// What the queues `X` are told with when they are dropped with the tree
@@ -168,10 +240,10 @@ struct QueuesAfterPanic<X, R, Y> {
 /// Dropped without the end hook having run, which happens only after a
 /// panic through an entry of the driver: the queues are told the layer
 /// ended, and what they leave goes into the part's cell.
-impl<X, R, Y> Drop for DriverDatagramQueues<X, R, Y> {
+impl<X, R, Y, D> Drop for DriverDatagramQueues<X, R, Y, D> {
     fn drop(&mut self) {
-        if let Some(after) = self.1.take() {
-            (after.notify)(&mut self.0, &after);
+        if let (Some(after), QueueState::Ready(queues)) = (self.1.take(), &mut self.0) {
+            (after.notify)(queues, &after);
         }
     }
 }
@@ -181,7 +253,7 @@ mod number {
     pub struct DriverDatagramQueues;
 }
 
-impl<X, R, Y> Numbered for DriverDatagramQueues<X, R, Y> {
+impl<X, R, Y, D> Numbered for DriverDatagramQueues<X, R, Y, D> {
     type Number = <number::DriverDatagramQueues as Numbered>::Number;
 }
 
@@ -228,11 +300,14 @@ fn keep_datagram_remains<T, P>(
     Queues<T, P>:
         DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>, Remains = DatagramLayerRemainsOf<T>>,
 {
+    let Some(queues) = queues.initialized_mut() else {
+        return;
+    };
     let Some(id) = handle.latest_layer() else {
         debug_assert!(false, "the queues ended before their layer was built");
         return;
     };
-    let remains = queues.0.remains();
+    let remains = queues.remains();
     store.keep(id, remains);
 }
 
@@ -244,17 +319,17 @@ where
     P: ConnectionErrorsOf + ParametersOf<TransportParameterSpace>,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
+    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>>,
 {
     /// Read the peer's limit from the parameters the layer currently uses.
     fn peer(slots: &TransportParameterSlots<P>) -> MaxDatagramFrameSize;
 
-    /// Construct the queues from the peer's limit and the connection's components.
-    fn build(
-        peer: MaxDatagramFrameSize,
+    /// Take the inputs available while building the layer.
+    fn prepare(
         config: &ConfiguredQueues<T>,
         events: &mut ConnectionEventSink<EventsOf<T, P>>,
         core: &mut StrategyCore<T, P>,
-    ) -> Queues<T, P>;
+    ) -> QueueInputs<Queues<T, P>, CloseCauseOf<T, P>, SendTypes<T, P>>;
 
     /// End the queues through the publisher.
     fn end(
@@ -316,12 +391,11 @@ where
         Lookup::<Option<MaxDatagramFrameSize>, Ip>::get(slots).unwrap_or_default()
     }
 
-    fn build(
-        peer: MaxDatagramFrameSize,
+    fn prepare(
         config: &ConfiguredQueues<T>,
         events: &mut ConnectionEventSink<EventsOf<T, P>>,
         core: &mut StrategyCore<T, P>,
-    ) -> Queues<T, P> {
+    ) -> QueueInputs<Queues<T, P>, CloseCauseOf<T, P>, SendTypes<T, P>> {
         let events = DatagramEventSink::new::<Ie>(events.events_mut().shared());
         let strategy = core.strategy_mut();
         let intake = <DatagramQueuesFamilyOf<T> as ComponentIntake<
@@ -329,12 +403,11 @@ where
             DatagramIntent<Urgency>,
             Ii,
         >>::intake(strategy);
-        Queues::<T, P>::new(
-            DatagramQueuesFacts { peer },
-            config.0.clone(),
+        QueueInputs {
+            config: config.0.clone(),
             events,
             intake,
-        )
+        }
     }
 
     fn end(
@@ -374,7 +447,7 @@ for_list_shapes!(queue_bindings);
 
 type Bound<Q> = <ContributionsOf<Q, DatagramQueueBinding> as QueueBindings>::Bound;
 
-/// Build the extension's queues in the established layer.
+/// Prepare the inputs for the queues of an established layer.
 #[doc(hidden)]
 pub struct BuildDatagramQueues<T, P>(PhantomData<fn() -> (T, P)>);
 
@@ -416,7 +489,7 @@ where
     ];
     type Output = List![DriverDatagramQueuesOf<T, P>];
 
-    /// The queues are built with what tells them their end if they are
+    /// Keep what tells the queues their end if they are
     /// dropped with the tree after a panic: the connection handle's
     /// records outside the tree, the part's cell, and the layer's
     /// identity.
@@ -438,7 +511,10 @@ where
             notify: queues_panicked::<T, P>,
         };
         list![DriverDatagramQueues(
-            Bound::<Q<L>>::build(peer, config, events, core),
+            QueueState::Waiting {
+                peer,
+                inputs: Some(Bound::<Q<L>>::prepare(config, events, core)),
+            },
             Some(after),
             PayloadWaiters::default(),
         )]
@@ -498,7 +574,10 @@ where
             let Some(end) = record.established_end(cause) else {
                 return false;
             };
-            Bound::<Q<L>>::end(&mut queues.0, publish.publisher_mut(), end);
+            let Some(queues) = queues.initialized_mut() else {
+                return false;
+            };
+            Bound::<Q<L>>::end(queues, publish.publisher_mut(), end);
             publish.take_changed().is_some()
         });
         let next = if changed {
@@ -545,7 +624,10 @@ where
         {
             let peer = Bound::<Q<L>>::peer(slots);
             if let Some((_, queues)) = queues.iter_mut().next() {
-                queues.0.peer_transport_parameters_known(peer);
+                match &mut queues.0 {
+                    QueueState::Waiting { peer: current, .. } => *current = peer,
+                    QueueState::Ready(queues) => queues.peer_transport_parameters_known(peer),
+                }
                 queues.2.peer_updated();
             }
         }

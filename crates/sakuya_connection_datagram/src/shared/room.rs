@@ -1,5 +1,5 @@
 //! What the writer can send now, through one loan of the established
-//! layer. The queues give the peer's limit and the strategy answers for
+//! layer. The layer keeps the peer's limit and the strategy answers for
 //! the destination. A change to either can end the same wait.
 
 use core::{
@@ -136,7 +136,10 @@ where
         WatchDatagramRoom<SendTypes<ChoicesOf<S>, ProtocolOf<S>>> + 'static,
     DatagramQueuesFamilyOf<ChoicesOf<S>>:
         ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
-    DatagramQueuesOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
+    DatagramQueuesOf<ChoicesOf<S>, ProtocolOf<S>>: DatagramQueues<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+        > + 'static,
 {
     type PayloadSizeChanged<'a>
         = impl Future<Output = ()> + 'a

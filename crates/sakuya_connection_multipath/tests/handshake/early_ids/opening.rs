@@ -24,7 +24,8 @@ type Handle = ConnectionHandle<Rc<RefCell<ConnectionDriver<client::ClientDriver>
 // that seals the packets delivered to it on path zero.
 struct Opening {
     client: Rc<RefCell<ConnectionDriver<client::ClientDriver>>>,
-    server: ConnectionDriver<ServerDriver>,
+    client_driver: DriverTask<client::ClientDriver>,
+    server: Direct<ServerDriver>,
     routing: Routing,
     path_zero: TestLinkId,
     outer: Outer,
@@ -43,8 +44,10 @@ impl Opening {
             ..
         } = pair;
         let woken = Arc::new(Woken::default());
+        let SharedStart { connection, driver } = client.into_shared();
         Self {
-            client: Rc::new(RefCell::new(client)),
+            client: connection,
+            client_driver: RefCell::new(driver),
             server,
             routing: client_routing,
             path_zero: client_link,
@@ -59,7 +62,11 @@ impl Opening {
     }
 
     fn poll(&self) {
-        assert!(self.outer.poll(&mut *self.client.borrow_mut()).is_pending());
+        assert!(
+            self.outer
+                .poll(&mut *self.client_driver.borrow_mut())
+                .is_pending()
+        );
     }
 
     // Deliver one server packet on path zero.
@@ -185,7 +192,8 @@ fn an_unconfirmed_handshake_blocks_an_open() {
         receiver,
         &routing,
     );
-    let handle = ConnectionHandle::new(Rc::new(RefCell::new(client)));
+    let shared = driving::share(client, |driver| Rc::new(RefCell::new(driver)));
+    let handle = ConnectionHandle::new(shared.connection);
     assert!(
         Task::new()
             .poll(pin!(handle.path_validated(PathId::ZERO)))

@@ -1,29 +1,29 @@
-//! The configuration of an endpoint and of its two roles, and the checks it
-//! passes.
+//! Configuration shared by the routing domain and settings chosen per connection.
 //!
-//! A constraint on one value is checked when the value's type is made, as
-//! [`AntiAmplificationFactor`](sakuya_connection::v1::amplification::AntiAmplificationFactor)
-//! or [`ServerQuotas`] are; a constraint between two values is checked
-//! where both are known, and fails with an [`InvalidEndpointConfigError`]:
-//! the capacities of the CRYPTO data a connection receives against the
-//! handshake's limits, when a role's configuration is made or either of
-//! them is replaced; the versions a server offers and the loss detection
-//! thresholds against the clock, when the endpoint is made.
+//! The endpoint checks its version declarations at construction. Each
+//! connection configuration checks its CRYPTO capacities against the
+//! reader's byte requirements when either is supplied or replaced. Starting the
+//! connection checks loss detection thresholds against the endpoint clock.
 
 use core::fmt;
+
+use kasen_handshake::engine::CryptoLevel;
 
 use nitori_hetero::list::Lookup;
 use sakuya_connection::{
     protocol::{ProtocolList, VersionOf},
     v1::{
         self as connection,
-        crypto::{CryptoCapacityError, CryptoReceiveCapacities},
+        crypto::{
+            CryptoCapacityError, CryptoReceiveCapacities, HandshakeWindow, InitialWindow,
+            OneRttWindow,
+        },
     },
 };
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::loss::{GranularityBelowClockError, LossThresholds};
 use sakuya_wire::version::Version;
-use sakuya_wire_v1::header::{VERSION, VersionRecognizer, is_reserved_version};
+use sakuya_wire_v1::header::{VersionRecognizer, is_reserved_version};
 use sakuya_wire_v1::transport_parameters::preferred_address::PreferredAddressFamilies;
 use snafu::{ResultExt as _, Snafu, ensure};
 
@@ -31,17 +31,10 @@ use crate::{
     choices::EndpointChoices,
     handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
     part::{ConnectionPartsOf, EndpointMarkers, EndpointPart, PartConfigs},
-    quota::ServerQuotas,
-    role::{ClientRole, ServerRole},
 };
 
-/// Everything an endpoint is made with: the configuration of its two roles
-/// and its capabilities.
-pub struct EndpointConfig<E: EndpointChoices, S: ServerRole<E> = crate::role::NoServer, C: ClientRole<E> = crate::role::NoClient> {
-    /// The configuration of the server role; `()` for [`NoServer`](crate::role::NoServer).
-    pub server: S::Config,
-    /// The configuration of the client role; `()` for [`NoClient`](crate::role::NoClient).
-    pub client: C::Config,
+/// The clocks, packet protection and connection ID machinery of one domain.
+pub struct EndpointConfig<E: EndpointChoices> {
     /// The clock of the endpoint and its connections.
     pub clock: E::Clock,
     /// The backend that protects packets.
@@ -59,9 +52,7 @@ pub struct EndpointConfig<E: EndpointChoices, S: ServerRole<E> = crate::role::No
     pub recognizer: E::Recognizer,
 }
 
-impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> fmt::Debug
-    for EndpointConfig<E, S, C>
-{
+impl<E: EndpointChoices> fmt::Debug for EndpointConfig<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EndpointConfig").finish_non_exhaustive()
     }
@@ -90,14 +81,14 @@ pub struct ClientCryptoReceiveCapacities {
     pub one_rtt: usize,
 }
 
-/// Whether a server can accept a connection without advertising an address.
+/// Whether a server can start a connection without advertising an address.
 /// The host binds the address on the endpoint. Advertising it does not
 /// guarantee that the client will validate or use it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreferredAddressConfig {
     /// Omit the parameter if no separate ID can be issued.
     BestEffort(PreferredAddressFamilies),
-    /// Fail acceptance if the address cannot be advertised.
+    /// Fail startup if the address cannot be advertised.
     Required(PreferredAddressFamilies),
 }
 
@@ -105,8 +96,8 @@ pub enum PreferredAddressConfig {
 /// choices `T` and the endpoint's list of parts `L`, whose handshakes `H`
 /// starts.
 ///
-/// Each incoming connection gets a clone from the endpoint's
-/// [`ServerConfig`], which the application may change before it accepts.
+/// The host attaches it to a [ready input](crate::incoming::registered::ReadyInput)
+/// and can still change it before starting ordinary I/O.
 pub struct ServerConnectionConfig<T, L, H>
 where
     T: connection::Choices,
@@ -115,16 +106,15 @@ where
     VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
 {
     handshake: H,
-    crypto_receive: ServerCryptoReceiveCapacities,
     checked_crypto_receive: CryptoReceiveCapacities,
     loss_thresholds: LossThresholds,
     /// The configuration of each part, in the order of the list of parts.
     pub parts: L::Configs,
     /// Whether reading an incoming connection's first ClientHello
-    /// ([`read_client_hello`](crate::incoming::TerminableIncoming::read_client_hello))
+    /// ([`read_client_hello`](crate::incoming::IncomingStart::read_client_hello))
     /// keeps a layout of the first flight, which an endpoint that hands
     /// connections off for passthrough forwarding
-    /// ([`into_passthrough_handoff`](crate::incoming::TerminableIncoming::into_passthrough_handoff))
+    /// ([`into_passthrough_handoff`](crate::incoming::IncomingStart::into_passthrough_handoff))
     /// needs; off by default.
     pub keep_first_flight_layout: bool,
     /// The preferred address to advertise. The connection supplies the ID and token.
@@ -146,23 +136,58 @@ where
     /// # Errors
     ///
     /// [`InvalidEndpointConfigError::CryptoReceiveCapacity`] when a capacity
-    /// is below what the handshake's limits need.
+    /// is below what the handshake's reader needs.
     pub fn new(
         handshake: H,
         crypto_receive: ServerCryptoReceiveCapacities,
         loss_thresholds: LossThresholds,
         parts: L::Configs,
     ) -> Result<Self, InvalidEndpointConfigError> {
-        let checked_crypto_receive = check_server_capacities(&handshake, crypto_receive)?;
-        Ok(Self {
+        let windows = check_server_capacities(&handshake, Grant::All(crypto_receive))?;
+        Ok(Self::with_windows(
             handshake,
-            crypto_receive,
+            windows,
+            loss_thresholds,
+            parts,
+        ))
+    }
+
+    /// Start with only the Initial receive budget, in bytes. Supply the
+    /// checked later windows when enabling reception at their levels.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidEndpointConfigError::CryptoReceiveCapacity`] if Initial is
+    /// smaller than the reader's requirement or QUIC's minimum.
+    pub fn new_initial(
+        handshake: H,
+        initial: usize,
+        loss_thresholds: LossThresholds,
+        parts: L::Configs,
+    ) -> Result<Self, InvalidEndpointConfigError> {
+        let windows = check_server_capacities(&handshake, Grant::Initial(initial))?;
+        Ok(Self::with_windows(
+            handshake,
+            windows,
+            loss_thresholds,
+            parts,
+        ))
+    }
+
+    fn with_windows(
+        handshake: H,
+        checked_crypto_receive: CryptoReceiveCapacities,
+        loss_thresholds: LossThresholds,
+        parts: L::Configs,
+    ) -> Self {
+        Self {
+            handshake,
             checked_crypto_receive,
             loss_thresholds,
             parts,
             keep_first_flight_layout: false,
             preferred_address: None,
-        })
+        }
     }
 
     /// What starts each connection's handshake.
@@ -170,22 +195,35 @@ where
         &self.handshake
     }
 
-    /// Replaces what starts each connection's handshake.
+    /// Replace the handshake, checking the grants already supplied and
+    /// retaining the new reader's requirements for any pending windows.
     ///
     /// # Errors
     ///
-    /// [`InvalidEndpointConfigError::CryptoReceiveCapacity`] when the CRYPTO
-    /// capacities are below what the new handshake's limits need; the
-    /// configuration is then unchanged.
+    /// [`InvalidEndpointConfigError::CryptoReceiveCapacity`] if the new
+    /// reader needs more than a supplied grant. No setting changes on error.
     pub fn set_handshake(&mut self, handshake: H) -> Result<(), InvalidEndpointConfigError> {
-        self.checked_crypto_receive = check_server_capacities(&handshake, self.crypto_receive)?;
+        let grant = self
+            .crypto_receive()
+            .map_or(Grant::Initial(self.initial_capacity()), Grant::All);
+        self.checked_crypto_receive = check_server_capacities(&handshake, grant)?;
         self.handshake = handshake;
         Ok(())
     }
 
-    /// The capacities of the CRYPTO data a connection receives.
-    pub fn crypto_receive(&self) -> ServerCryptoReceiveCapacities {
-        self.crypto_receive
+    /// The number of bytes granted for Initial, including in a staged start.
+    pub fn initial_capacity(&self) -> usize {
+        self.checked_crypto_receive.initial_window().capacity()
+    }
+
+    /// All configured budgets, or `None` while later windows are pending.
+    pub fn crypto_receive(&self) -> Option<ServerCryptoReceiveCapacities> {
+        Some(ServerCryptoReceiveCapacities {
+            initial: self.initial_capacity(),
+            handshake: self
+                .checked_crypto_receive
+                .capacity(CryptoLevel::Handshake)?,
+        })
     }
 
     /// Replaces the capacities of the CRYPTO data a connection receives.
@@ -193,14 +231,14 @@ where
     /// # Errors
     ///
     /// [`InvalidEndpointConfigError::CryptoReceiveCapacity`] when a capacity
-    /// is below what the handshake's limits need; the configuration is then
+    /// is below what the handshake's reader needs; the configuration is then
     /// unchanged.
     pub fn set_crypto_receive(
         &mut self,
         crypto_receive: ServerCryptoReceiveCapacities,
     ) -> Result<(), InvalidEndpointConfigError> {
-        self.checked_crypto_receive = check_server_capacities(&self.handshake, crypto_receive)?;
-        self.crypto_receive = crypto_receive;
+        self.checked_crypto_receive =
+            check_server_capacities(&self.handshake, Grant::All(crypto_receive))?;
         Ok(())
     }
 }
@@ -219,8 +257,8 @@ where
 
     /// Replaces the thresholds of loss detection.
     ///
-    /// When the endpoint is made or an incoming connection is accepted, its
-    /// timer granularity is checked against the endpoint's clock.
+    /// The endpoint checks the timer granularity against its clock when
+    /// the server starts ordinary I/O.
     pub fn set_loss_thresholds(&mut self, loss_thresholds: LossThresholds) {
         self.loss_thresholds = loss_thresholds;
     }
@@ -241,12 +279,11 @@ where
         self.parts.get_mut()
     }
 
-    pub(crate) fn checked_crypto_receive(&self) -> CryptoReceiveCapacities {
+    /// The checked start windows. Inspect each level with
+    /// [`CryptoReceiveCapacities::window_state`] to distinguish a pending
+    /// budget from a level this side does not receive.
+    pub fn checked_crypto_receive(&self) -> CryptoReceiveCapacities {
         self.checked_crypto_receive
-    }
-
-    pub(crate) fn set_checked_loss_thresholds(&mut self, thresholds: LossThresholds) {
-        self.loss_thresholds = thresholds;
     }
 }
 
@@ -260,7 +297,6 @@ where
     fn clone(&self) -> Self {
         Self {
             handshake: self.handshake.clone(),
-            crypto_receive: self.crypto_receive,
             checked_crypto_receive: self.checked_crypto_receive,
             loss_thresholds: self.loss_thresholds,
             parts: self.parts.clone(),
@@ -279,155 +315,10 @@ where
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerConnectionConfig")
-            .field("crypto_receive", &self.crypto_receive)
+            .field("crypto_receive", &self.checked_crypto_receive)
             .field("loss_thresholds", &self.loss_thresholds)
             .field("preferred_address", &self.preferred_address)
             .field("keep_first_flight_layout", &self.keep_first_flight_layout)
-            .finish_non_exhaustive()
-    }
-}
-
-/// The configuration of the server role, for connections of the choices
-/// `T` and the endpoint's list of parts `L`, whose handshakes `H` starts, with the
-/// address validation tokens `Tk` and the stateless Retry policy `Rp`.
-///
-/// Each incoming connection gets a clone of [`connection`](Self::connection),
-/// which the application may change before it accepts; the remaining fields
-/// take effect when the endpoint is made.
-pub struct ServerConfig<T, L, H, Tk, Rp>
-where
-    T: connection::Choices,
-    L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
-    ConnectionPartsOf<L>: ProtocolList,
-    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
-{
-    /// The configuration each incoming connection starts with.
-    pub connection: ServerConnectionConfig<T, L, H>,
-    /// The bounds of the endpoint's own queues. They take effect when the
-    /// endpoint is made and are not a connection's.
-    pub quotas: ServerQuotas,
-    /// The address validation tokens. They take effect when the endpoint is
-    /// made: the endpoint validates the tokens clients return with them,
-    /// and an incoming connection's Retry issues its token with them.
-    pub tokens: Tk,
-    /// When the endpoint answers a new Initial with a stateless Retry. Takes
-    /// effect when the endpoint is made.
-    pub retry_policy: Rp,
-    /// The versions a Version Negotiation packet lists, unless the binding
-    /// it is sent on declares its own. Takes effect when the endpoint is
-    /// made.
-    pub offered_versions: Vec<Version>,
-    /// All QUIC versions known to be fully deployed by this server
-    /// ([RFC 9368 §4]), unless the binding declares its own. When `None`,
-    /// falls back to `offered_versions`.
-    pub fully_deployed_versions: Option<Vec<Version>>,
-    /// Maximum receive area bytes per logical path. Each path allocates
-    /// blocks on demand, up to this limit, independently of other paths.
-    /// A full area drops new datagrams. Zero admits none.
-    ///
-    /// Unlike [`ClientConfig::receive_queue_byte_capacity`], this takes
-    /// effect when the endpoint is made: the receive area is made when an
-    /// incoming connection is born in routing, before the application
-    /// takes it, so it cannot be replaced per incoming connection.
-    pub receive_queue_byte_capacity: usize,
-}
-
-impl<T, L, H, Tk, Rp> ServerConfig<T, L, H, Tk, Rp>
-where
-    T: connection::Choices,
-    L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
-    ConnectionPartsOf<L>: ProtocolList,
-    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
-    H: ServerHandshakeConfig,
-{
-    /// The configuration with the given handshake, CRYPTO capacities, loss
-    /// detection thresholds, configurations of the parts, tokens and Retry
-    /// policy; the default quotas, the versions the endpoint supports to
-    /// offer, a receive queue of 256 KiB, and no layout of the first
-    /// flight kept.
-    ///
-    /// # Errors
-    ///
-    /// [`InvalidEndpointConfigError::CryptoReceiveCapacity`] when a capacity
-    /// is below what the handshake's limits need.
-    pub fn new(
-        handshake: H,
-        crypto_receive: ServerCryptoReceiveCapacities,
-        loss_thresholds: LossThresholds,
-        parts: L::Configs,
-        tokens: Tk,
-        retry_policy: Rp,
-    ) -> Result<Self, InvalidEndpointConfigError> {
-        let connection =
-            ServerConnectionConfig::new(handshake, crypto_receive, loss_thresholds, parts)?;
-        Ok(Self::from_parts(connection, tokens, retry_policy))
-    }
-}
-
-impl<T, L, H, Tk, Rp> ServerConfig<T, L, H, Tk, Rp>
-where
-    T: connection::Choices,
-    L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
-    ConnectionPartsOf<L>: ProtocolList,
-    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
-{
-    /// The configuration from an already checked [`ServerConnectionConfig`],
-    /// tokens and Retry policy; the default quotas, the versions the endpoint
-    /// supports to offer, and a receive queue of 256 KiB.
-    pub fn from_parts(
-        connection: ServerConnectionConfig<T, L, H>,
-        tokens: Tk,
-        retry_policy: Rp,
-    ) -> Self {
-        Self {
-            connection,
-            quotas: ServerQuotas::default(),
-            tokens,
-            retry_policy,
-            offered_versions: vec![VERSION],
-            fully_deployed_versions: None,
-            receive_queue_byte_capacity: DEFAULT_RECEIVE_QUEUE_BYTE_CAPACITY,
-        }
-    }
-}
-
-impl<T, L, H: Clone, Tk: Clone, Rp: Clone> Clone for ServerConfig<T, L, H, Tk, Rp>
-where
-    T: connection::Choices,
-    L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
-    ConnectionPartsOf<L>: ProtocolList,
-    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
-{
-    fn clone(&self) -> Self {
-        Self {
-            connection: self.connection.clone(),
-            quotas: self.quotas,
-            tokens: self.tokens.clone(),
-            retry_policy: self.retry_policy.clone(),
-            offered_versions: self.offered_versions.clone(),
-            fully_deployed_versions: self.fully_deployed_versions.clone(),
-            receive_queue_byte_capacity: self.receive_queue_byte_capacity,
-        }
-    }
-}
-
-impl<T, L, H, Tk, Rp> fmt::Debug for ServerConfig<T, L, H, Tk, Rp>
-where
-    T: connection::Choices,
-    L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
-    ConnectionPartsOf<L>: ProtocolList,
-    VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
-{
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ServerConfig")
-            .field("connection", &self.connection)
-            .field("quotas", &self.quotas)
-            .field("offered_versions", &self.offered_versions)
-            .field("fully_deployed_versions", &self.fully_deployed_versions)
-            .field(
-                "receive_queue_byte_capacity",
-                &self.receive_queue_byte_capacity,
-            )
             .finish_non_exhaustive()
     }
 }
@@ -436,8 +327,7 @@ where
 /// `T` and the endpoint's list of parts `L`, whose handshakes `H` starts, with the
 /// store `St` of address validation tokens and the Retry policy `Rp`.
 ///
-/// Each outgoing connection gets a clone, which the application may change
-/// before it starts.
+/// The host supplies this when configuring an outgoing link.
 pub struct ClientConfig<T, L, H, St, Rp>
 where
     T: connection::Choices,
@@ -446,7 +336,6 @@ where
     VersionOf<ConnectionPartsOf<L>>: VersionProtection<T::Crypto>,
 {
     handshake: H,
-    crypto_receive: ClientCryptoReceiveCapacities,
     checked_crypto_receive: CryptoReceiveCapacities,
     loss_thresholds: LossThresholds,
     /// The configuration of each part, in the order of the list of parts.
@@ -459,9 +348,11 @@ where
     pub address_tokens: St,
     /// What decides whether a connection goes on after a valid Retry.
     pub retry_policy: Rp,
-    /// Maximum receive area bytes per logical path. Each path allocates
-    /// blocks on demand, up to this limit, independently of other paths.
-    /// A full area drops new datagrams. Zero admits none.
+    /// Initial byte capacity of each logical path's datagram receive area.
+    /// A full area drops new datagrams. Zero admits none. Before handshake
+    /// completion the handshake owner can raise the initial path's limit.
+    /// Future paths inherit the increase. Existing additional paths keep
+    /// their own limits.
     pub receive_queue_byte_capacity: usize,
 }
 
@@ -480,7 +371,7 @@ where
     /// # Errors
     ///
     /// [`InvalidEndpointConfigError::CryptoReceiveCapacity`] when a capacity
-    /// is below what the handshake's limits need.
+    /// is below what the handshake's reader needs.
     pub fn new(
         handshake: H,
         crypto_receive: ClientCryptoReceiveCapacities,
@@ -489,17 +380,60 @@ where
         address_tokens: St,
         retry_policy: Rp,
     ) -> Result<Self, InvalidEndpointConfigError> {
-        let checked_crypto_receive = check_client_capacities(&handshake, crypto_receive)?;
-        Ok(Self {
+        let windows = check_client_capacities(&handshake, Grant::All(crypto_receive))?;
+        Ok(Self::with_windows(
             handshake,
-            crypto_receive,
+            windows,
+            loss_thresholds,
+            parts,
+            address_tokens,
+            retry_policy,
+        ))
+    }
+
+    /// Start with only the Initial receive budget, in bytes. Supply the
+    /// checked later windows when enabling reception at their levels.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidEndpointConfigError::CryptoReceiveCapacity`] if Initial is
+    /// smaller than the reader's requirement or QUIC's minimum.
+    pub fn new_initial(
+        handshake: H,
+        initial: usize,
+        loss_thresholds: LossThresholds,
+        parts: L::Configs,
+        address_tokens: St,
+        retry_policy: Rp,
+    ) -> Result<Self, InvalidEndpointConfigError> {
+        let windows = check_client_capacities(&handshake, Grant::Initial(initial))?;
+        Ok(Self::with_windows(
+            handshake,
+            windows,
+            loss_thresholds,
+            parts,
+            address_tokens,
+            retry_policy,
+        ))
+    }
+
+    fn with_windows(
+        handshake: H,
+        checked_crypto_receive: CryptoReceiveCapacities,
+        loss_thresholds: LossThresholds,
+        parts: L::Configs,
+        address_tokens: St,
+        retry_policy: Rp,
+    ) -> Self {
+        Self {
+            handshake,
             checked_crypto_receive,
             loss_thresholds,
             parts,
             address_tokens,
             retry_policy,
             receive_queue_byte_capacity: DEFAULT_RECEIVE_QUEUE_BYTE_CAPACITY,
-        })
+        }
     }
 
     /// What starts each connection's handshake.
@@ -507,22 +441,36 @@ where
         &self.handshake
     }
 
-    /// Replaces what starts each connection's handshake.
+    /// Replace the handshake, checking the grants already supplied and
+    /// retaining the new reader's requirements for any pending windows.
     ///
     /// # Errors
     ///
-    /// [`InvalidEndpointConfigError::CryptoReceiveCapacity`] when the CRYPTO
-    /// capacities are below what the new handshake's limits need; the
-    /// configuration is then unchanged.
+    /// [`InvalidEndpointConfigError::CryptoReceiveCapacity`] if the new
+    /// reader needs more than a supplied grant. No setting changes on error.
     pub fn set_handshake(&mut self, handshake: H) -> Result<(), InvalidEndpointConfigError> {
-        self.checked_crypto_receive = check_client_capacities(&handshake, self.crypto_receive)?;
+        let grant = self
+            .crypto_receive()
+            .map_or(Grant::Initial(self.initial_capacity()), Grant::All);
+        self.checked_crypto_receive = check_client_capacities(&handshake, grant)?;
         self.handshake = handshake;
         Ok(())
     }
 
-    /// The capacities of the CRYPTO data a connection receives.
-    pub fn crypto_receive(&self) -> ClientCryptoReceiveCapacities {
-        self.crypto_receive
+    /// The number of bytes granted for Initial, including in a staged start.
+    pub fn initial_capacity(&self) -> usize {
+        self.checked_crypto_receive.initial_window().capacity()
+    }
+
+    /// All configured budgets, or `None` while later windows are pending.
+    pub fn crypto_receive(&self) -> Option<ClientCryptoReceiveCapacities> {
+        Some(ClientCryptoReceiveCapacities {
+            initial: self.initial_capacity(),
+            handshake: self
+                .checked_crypto_receive
+                .capacity(CryptoLevel::Handshake)?,
+            one_rtt: self.checked_crypto_receive.capacity(CryptoLevel::OneRtt)?,
+        })
     }
 
     /// Replaces the capacities of the CRYPTO data a connection receives.
@@ -530,14 +478,14 @@ where
     /// # Errors
     ///
     /// [`InvalidEndpointConfigError::CryptoReceiveCapacity`] when a capacity
-    /// is below what the handshake's limits need; the configuration is then
+    /// is below what the handshake's reader needs; the configuration is then
     /// unchanged.
     pub fn set_crypto_receive(
         &mut self,
         crypto_receive: ClientCryptoReceiveCapacities,
     ) -> Result<(), InvalidEndpointConfigError> {
-        self.checked_crypto_receive = check_client_capacities(&self.handshake, crypto_receive)?;
-        self.crypto_receive = crypto_receive;
+        self.checked_crypto_receive =
+            check_client_capacities(&self.handshake, Grant::All(crypto_receive))?;
         Ok(())
     }
 }
@@ -570,12 +518,11 @@ where
         self.parts.get_mut()
     }
 
-    pub(crate) fn checked_crypto_receive(&self) -> CryptoReceiveCapacities {
+    /// The checked start windows. Inspect each level with
+    /// [`CryptoReceiveCapacities::window_state`] to distinguish a pending
+    /// budget from a level this side does not receive.
+    pub fn checked_crypto_receive(&self) -> CryptoReceiveCapacities {
         self.checked_crypto_receive
-    }
-
-    pub(crate) fn set_checked_loss_thresholds(&mut self, thresholds: LossThresholds) {
-        self.loss_thresholds = thresholds;
     }
 }
 
@@ -589,7 +536,6 @@ where
     fn clone(&self) -> Self {
         Self {
             handshake: self.handshake.clone(),
-            crypto_receive: self.crypto_receive,
             checked_crypto_receive: self.checked_crypto_receive,
             loss_thresholds: self.loss_thresholds,
             parts: self.parts.clone(),
@@ -609,7 +555,7 @@ where
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClientConfig")
-            .field("crypto_receive", &self.crypto_receive)
+            .field("crypto_receive", &self.checked_crypto_receive)
             .field("loss_thresholds", &self.loss_thresholds)
             .field(
                 "receive_queue_byte_capacity",
@@ -623,57 +569,64 @@ where
 /// receiver unless one is given: 256 KiB (for now, until measured).
 pub(crate) const DEFAULT_RECEIVE_QUEUE_BYTE_CAPACITY: usize = 256 * 1024;
 
+enum Grant<T> {
+    Initial(usize),
+    All(T),
+}
+
 fn check_server_capacities(
     handshake: &impl ServerHandshakeConfig,
-    capacities: ServerCryptoReceiveCapacities,
+    grant: Grant<ServerCryptoReceiveCapacities>,
 ) -> Result<CryptoReceiveCapacities, InvalidEndpointConfigError> {
-    CryptoReceiveCapacities::server(
-        handshake.limits(),
-        handshake.requests_client_certificate(),
-        capacities.initial,
-        capacities.handshake,
-    )
-    .context(CryptoReceiveCapacitySnafu {
+    let required = handshake.crypto_requirements();
+    let context = || CryptoReceiveCapacitySnafu {
         role: EndpointRole::Server,
-    })
+    };
+    match grant {
+        Grant::Initial(bytes) => Ok(CryptoReceiveCapacities::server_initial_for(
+            InitialWindow::check(bytes, required.initial).context(context())?,
+            required.handshake,
+        )),
+        Grant::All(all) => Ok(CryptoReceiveCapacities::server_windows(
+            InitialWindow::check(all.initial, required.initial).context(context())?,
+            HandshakeWindow::check(all.handshake, required.handshake).context(context())?,
+        )),
+    }
 }
 
 fn check_client_capacities(
     handshake: &impl ClientHandshakeConfig,
-    capacities: ClientCryptoReceiveCapacities,
+    grant: Grant<ClientCryptoReceiveCapacities>,
 ) -> Result<CryptoReceiveCapacities, InvalidEndpointConfigError> {
-    CryptoReceiveCapacities::client(
-        handshake.limits(),
-        capacities.initial,
-        capacities.handshake,
-        capacities.one_rtt,
-    )
-    .context(CryptoReceiveCapacitySnafu {
+    let required = handshake.crypto_requirements();
+    let context = || CryptoReceiveCapacitySnafu {
         role: EndpointRole::Client,
-    })
+    };
+    match grant {
+        Grant::Initial(bytes) => Ok(CryptoReceiveCapacities::client_initial_for(
+            InitialWindow::check(bytes, required.initial).context(context())?,
+            required.handshake,
+            required.one_rtt,
+        )),
+        Grant::All(all) => Ok(CryptoReceiveCapacities::client_windows(
+            InitialWindow::check(all.initial, required.initial).context(context())?,
+            HandshakeWindow::check(all.handshake, required.handshake).context(context())?,
+            OneRttWindow::check(all.one_rtt, required.one_rtt).context(context())?,
+        )),
+    }
 }
 
-/// The loss detection thresholds `thresholds`, checked against the
-/// precision `clock_granularity` of the endpoint's clock, for `role`.
-pub(crate) fn check_loss_thresholds(
-    thresholds: &LossThresholds,
-    clock_granularity: core::time::Duration,
-    role: EndpointRole,
-) -> Result<LossThresholds, InvalidEndpointConfigError> {
-    thresholds_against_clock(thresholds, clock_granularity).context(TimerGranularitySnafu { role })
-}
-
-/// `thresholds` checked against the precision `clock_granularity` of the
+/// `thresholds` checked against the precision of the
 /// endpoint's clock: they may have been made against another.
 pub(crate) fn thresholds_against_clock(
     thresholds: &LossThresholds,
-    clock_granularity: core::time::Duration,
+    clock: &impl nitori_clock::MonotonicClock,
 ) -> Result<LossThresholds, GranularityBelowClockError> {
     LossThresholds::new(
         thresholds.packet_threshold(),
         thresholds.time_threshold(),
         thresholds.granularity(),
-        clock_granularity,
+        clock.timer_granularity(),
     )
 }
 
@@ -736,22 +689,13 @@ pub enum InvalidEndpointConfigError {
         source: FullyDeployedVersionsError,
     },
     /// The capacity of a level of CRYPTO data is below what the handshake's
-    /// limits need.
+    /// reader requires.
     #[snafu(display("CRYPTO receive capacity of the {role:?} role"))]
     CryptoReceiveCapacity {
         /// The role whose configuration it is.
         role: EndpointRole,
         /// The level, its capacity, and what it needs.
         source: CryptoCapacityError,
-    },
-    /// The timer granularity of loss detection is below the precision of
-    /// the endpoint's clock (RFC 9002 §6.1.2).
-    #[snafu(display("loss detection thresholds of the {role:?} role"))]
-    TimerGranularity {
-        /// The role whose configuration it is.
-        role: EndpointRole,
-        /// The granularity and the clock's precision.
-        source: GranularityBelowClockError,
     },
 }
 
@@ -800,10 +744,10 @@ pub struct BindingDeclarations {
     /// connection on it starts validated; `false` for UDP.
     pub transport_validated: bool,
     /// The versions a Version Negotiation packet sent on the binding lists;
-    /// `None` takes the server configuration's.
+    /// `None` uses the routing domain's offer.
     pub offered_versions: Option<Vec<Version>>,
     /// All QUIC versions known to be fully deployed on this binding
-    /// ([RFC 9368 §4]); `None` falls back to the server's
+    /// ([RFC 9368 §4]); `None` falls back to the domain's
     /// `fully_deployed_versions`, then to `offered_versions`.
     pub fully_deployed_versions: Option<Vec<Version>>,
 }

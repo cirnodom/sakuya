@@ -104,6 +104,11 @@ sakuya_connection::__native_composition! {
                 SendTypes<T, P>,
                 StreamResetsOfParts<P>,
                 SendParameters = SendParametersOf<T>,
+            Config = sakuya_connection::v1::StreamSetConfigOf<T>,
+            Events = sakuya_connection::v1::SharedEventsOf<T, P>,
+            Intake = <StreamSetFamilyOf<T> as ComponentPublishing<
+                SendTypes<T, P>, StreamIntent<SendParametersOf<T>>,
+            >>::Intake,
             > + 'static,
     ]
     |needs, frame, _, closing| {

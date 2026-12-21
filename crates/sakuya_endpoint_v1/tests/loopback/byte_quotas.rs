@@ -24,69 +24,54 @@ async fn quiet<T>(what: &str, future: impl Future<Output = T>) {
 
 /// Waits until the endpoint's `count` of what it dropped is `expected`.
 async fn counted(
-    server: &Running<(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>)>,
+    server: &Endpoint<Udp>,
     count: impl Fn(&DroppedInputCounts) -> u64,
     expected: u64,
 ) {
     within("the drop is counted", async {
-        while count(&server.endpoint.dropped_input_counts()) != expected {
+        while count(&server.dropped_input_counts()) != expected {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await;
     // and it is not counted twice
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(count(&server.endpoint.dropped_input_counts()), expected);
+    assert_eq!(count(&server.dropped_input_counts()), expected);
 }
-
-async fn next_half(
-    incoming: &mut sakuya_endpoint_v1::incoming::IncomingStream<Udp, Server>,
-) -> TerminableIncomingOf {
-    let Some(Incoming::Terminable(half)) = within("an incoming connection", incoming.next()).await
-    else {
-        panic!("the server endpoint ends before a connection comes");
-    };
-    half
-}
-
-type TerminableIncomingOf = sakuya_endpoint_v1::incoming::TerminableIncoming<Udp, Server>;
 
 #[test]
 fn incoming_connections_hold_no_more_bytes_than_their_quota_allows() {
     run(async {
         let mut config = server_config();
         // exactly two first datagrams
-        config.quotas.incoming_queue_byte_capacity = 2 * INITIAL;
+        config.routing.incoming_byte_capacity = 2 * INITIAL;
         let server = server_on(config);
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let peer = bind();
         let link = within("a link to the server", peer.connect(server.address))
             .await
             .unwrap();
         let scid = [0x5c; 4];
         send_on(&link, long_packet(true, &[0x01; 8], &scid, INITIAL)).await;
-        let first = next_half(&mut incoming).await;
+        let first = registered(&mut incoming).await;
         send_on(&link, long_packet(true, &[0x02; 8], &scid, INITIAL)).await;
-        let second = next_half(&mut incoming).await;
-        counted(&server, |c| c.incoming_queue_bytes_full, 0).await;
+        let second = registered(&mut incoming).await;
+        counted(&server.endpoint, |c| c.incoming_queue_bytes_full, 0).await;
 
         // one more does not fit: it is dropped, and counted apart from the
         // number of incoming connections
         send_on(&link, long_packet(true, &[0x03; 8], &scid, INITIAL)).await;
-        quiet("a third incoming connection", incoming.next()).await;
-        counted(&server, |c| c.incoming_queue_bytes_full, 1).await;
-        assert_eq!(
-            server.endpoint.dropped_input_counts().incoming_queue_full,
-            0
-        );
+        quiet("a third incoming connection", incoming.recv()).await;
+        counted(&server.endpoint, |c| c.incoming_queue_bytes_full, 1).await;
+        assert!(incoming.capacity() > 0, "the host queue still has room");
 
         // what an incoming connection held is given back when it goes
         drop((first, second));
         send_on(&link, long_packet(true, &[0x03; 8], &scid, INITIAL)).await;
-        let third = next_half(&mut incoming).await;
+        let third = registered(&mut incoming).await;
         send_on(&link, long_packet(true, &[0x04; 8], &scid, INITIAL)).await;
-        let fourth = next_half(&mut incoming).await;
-        counted(&server, |c| c.incoming_queue_bytes_full, 1).await;
+        let fourth = registered(&mut incoming).await;
+        counted(&server.endpoint, |c| c.incoming_queue_bytes_full, 1).await;
         drop((third, fourth));
     });
 }
@@ -96,28 +81,28 @@ fn the_datagrams_queued_for_an_incoming_connection_count_in_the_same_quota() {
     run(async {
         let mut config = server_config();
         // the first datagram, and a receive area's first block
-        config.quotas.incoming_queue_byte_capacity = INITIAL + BLOCK;
+        config.routing.incoming_byte_capacity = INITIAL + BLOCK;
         let server = server_on(config);
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let peer = bind();
         let link = within("a link to the server", peer.connect(server.address))
             .await
             .unwrap();
         let scid = [0x5c; 4];
         send_on(&link, long_packet(true, &[0x01; 8], &scid, INITIAL)).await;
-        let first = next_half(&mut incoming).await;
+        let first = registered(&mut incoming).await;
         // a later datagram of the attempt queues in the receiver
         send_on(&link, long_packet(true, &[0x01; 8], &scid, INITIAL)).await;
         // another attempt no longer fits
         send_on(&link, long_packet(true, &[0x02; 8], &scid, INITIAL)).await;
-        quiet("a second incoming connection", incoming.next()).await;
-        counted(&server, |c| c.incoming_queue_bytes_full, 1).await;
+        quiet("a second incoming connection", incoming.recv()).await;
+        counted(&server.endpoint, |c| c.incoming_queue_bytes_full, 1).await;
 
         // once the first goes, the room is back
         drop(first);
         send_on(&link, long_packet(true, &[0x02; 8], &scid, INITIAL)).await;
-        let second = next_half(&mut incoming).await;
-        counted(&server, |c| c.incoming_queue_bytes_full, 1).await;
+        let second = registered(&mut incoming).await;
+        counted(&server.endpoint, |c| c.incoming_queue_bytes_full, 1).await;
         drop(second);
     });
 }
@@ -128,9 +113,9 @@ fn the_same_incoming_quota_bounds_late_initials_at_the_receiver() {
         const EARLY: usize = 100;
         for (byte_capacity, fits) in [(EARLY + BLOCK, true), (EARLY + BLOCK - 1, false)] {
             let mut config = server_config();
-            config.quotas.incoming_queue_byte_capacity = byte_capacity;
+            config.routing.incoming_byte_capacity = byte_capacity;
             let server = server_on(config);
-            let mut incoming = server.endpoint.incoming();
+            let mut incoming = server.attempts;
             let peer = bind();
             let link = within("a link to the server", peer.connect(server.address))
                 .await
@@ -138,18 +123,22 @@ fn the_same_incoming_quota_bounds_late_initials_at_the_receiver() {
             let dcid = [0x0d; 8];
             let scid = [0x5c; 4];
             send_on(&link, long_packet(false, &dcid, &scid, EARLY)).await;
-            let half = next_half(&mut incoming).await;
+            let input = registered(&mut incoming).await;
             // With new admissions stopped, refusal at this receiver
             // cannot start a second attempt.
             drop(incoming);
-            let mut arrived = pin!(half.initial_arrived());
+            let mut arrived = pin!(input.initial_arrived());
             send_on(&link, long_packet(true, &dcid, &scid, INITIAL)).await;
             if fits {
-                let half = within("the Initial arrives", arrived).await.unwrap();
+                let input = within("the Initial arrives", arrived).await.unwrap();
                 assert_eq!(server.endpoint.dropped_input_counts(), Default::default());
-                drop(half);
+                drop(input);
             } else {
-                let dropped = pin!(counted(&server, |c| c.incoming_queue_bytes_full, 1));
+                let dropped = pin!(counted(
+                    &server.endpoint,
+                    |c| c.incoming_queue_bytes_full,
+                    1
+                ));
                 let Either::Right(_) = select(arrived.as_mut(), dropped).await else {
                     panic!("the Initial that does not fit completed the wait");
                 };
@@ -159,13 +148,13 @@ fn the_same_incoming_quota_bounds_late_initials_at_the_receiver() {
 }
 
 #[test]
-fn copies_for_the_reflow_driver_hold_no_more_bytes_than_their_quota_allows() {
+fn copies_for_the_service_driver_hold_no_more_bytes_than_their_quota_allows() {
     run(async {
         for (byte_capacity, fits) in [(INITIAL, true), (INITIAL - 1, false)] {
             let mut config = server_config();
-            config.quotas.unclaimed_byte_capacity = byte_capacity;
+            config.routing.unclaimed_byte_capacity = byte_capacity;
             let server = server_on(config);
-            let mut incoming = server.endpoint.incoming();
+            let mut incoming = server.attempts;
             let peer = bind();
             let link = within("a link to the server", peer.connect(server.address))
                 .await
@@ -173,17 +162,17 @@ fn copies_for_the_reflow_driver_hold_no_more_bytes_than_their_quota_allows() {
             let scid = [0x5c; 4];
             send_on(&link, long_packet(true, &[0x01; 8], &scid, INITIAL)).await;
             if fits {
-                let first = next_half(&mut incoming).await;
+                let first = registered(&mut incoming).await;
                 // the copy is released as the datagram moves into the
                 // incoming connection: another attempt fits the same room
                 send_on(&link, long_packet(true, &[0x02; 8], &scid, INITIAL)).await;
-                let second = next_half(&mut incoming).await;
-                counted(&server, |c| c.unclaimed_bytes_full, 0).await;
+                let second = registered(&mut incoming).await;
+                counted(&server.endpoint, |c| c.unclaimed_bytes_full, 0).await;
                 drop((first, second));
             } else {
                 // no copy is made, and nothing claims the datagram
-                quiet("an incoming connection", incoming.next()).await;
-                counted(&server, |c| c.unclaimed_bytes_full, 1).await;
+                quiet("an incoming connection", incoming.recv()).await;
+                counted(&server.endpoint, |c| c.unclaimed_bytes_full, 1).await;
                 assert_eq!(
                     server
                         .endpoint
@@ -201,9 +190,9 @@ fn a_copy_declined_while_another_waits_for_its_claim_is_counted_when_nothing_cla
     run(async {
         let mut config = server_config();
         // room for one copy
-        config.quotas.unclaimed_byte_capacity = INITIAL;
+        config.routing.unclaimed_byte_capacity = INITIAL;
         let server = server_on(config);
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let peer = bind();
         let link = within("a link to the server", peer.connect(server.address))
             .await
@@ -211,22 +200,22 @@ fn a_copy_declined_while_another_waits_for_its_claim_is_counted_when_nothing_cla
         let scid = [0x5c; 4];
         let dcid = [0x01; 8];
         send_on(&link, long_packet(true, &dcid, &scid, INITIAL)).await;
-        let first = next_half(&mut incoming).await;
+        let first = registered(&mut incoming).await;
         // The attempt's two later datagrams wait in its receiver, each with
         // a candidate that decides when the incoming connection reads: the
         // first has its copy, the second finds the room taken.
         send_on(&link, long_packet(true, &dcid, &scid, INITIAL)).await;
         send_on(&link, long_packet(true, &dcid, &scid, INITIAL)).await;
-        quiet("another incoming connection", incoming.next()).await;
-        counted(&server, |c| c.unclaimed_bytes_full, 0).await;
+        quiet("another incoming connection", incoming.recv()).await;
+        counted(&server.endpoint, |c| c.unclaimed_bytes_full, 0).await;
 
         // Dropping the incoming connection drops what waited: the second
         // datagram has no copy and nobody claimed it.
         drop(first);
-        counted(&server, |c| c.unclaimed_bytes_full, 1).await;
-        // the first one's copy went to the reflow driver, which makes a new
+        counted(&server.endpoint, |c| c.unclaimed_bytes_full, 1).await;
+        // the first one's copy went to the service driver, which makes a new
         // incoming connection of it
-        let again = next_half(&mut incoming).await;
+        let again = registered(&mut incoming).await;
         drop(again);
     });
 }
@@ -237,9 +226,9 @@ fn a_receive_area_that_cannot_hold_a_datagram_counts_it() {
         let mut config = server_config();
         // one block: 13 datagrams of 1200 bytes fit in it, a 14th would
         // need a second
-        config.receive_queue_byte_capacity = BLOCK;
+        config.routing.receive_queue_byte_capacity = BLOCK;
         let server = server_on(config);
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let peer = bind();
         let link = within("a link to the server", peer.connect(server.address))
             .await
@@ -247,17 +236,17 @@ fn a_receive_area_that_cannot_hold_a_datagram_counts_it() {
         let scid = [0x5c; 4];
         let dcid = [0x01; 8];
         send_on(&link, long_packet(true, &dcid, &scid, INITIAL)).await;
-        let half = next_half(&mut incoming).await;
+        let input = registered(&mut incoming).await;
         for _ in 0..13 {
             send_on(&link, long_packet(true, &dcid, &scid, INITIAL)).await;
         }
-        quiet("another incoming connection", incoming.next()).await;
-        counted(&server, |c| c.connection_receive_area_full, 0).await;
+        quiet("another incoming connection", incoming.recv()).await;
+        counted(&server.endpoint, |c| c.connection_receive_area_full, 0).await;
         for _ in 0..2 {
             send_on(&link, long_packet(true, &dcid, &scid, INITIAL)).await;
         }
-        counted(&server, |c| c.connection_receive_area_full, 2).await;
-        drop(half);
+        counted(&server.endpoint, |c| c.connection_receive_area_full, 2).await;
+        drop(input);
     });
 }
 
@@ -265,18 +254,21 @@ fn a_receive_area_that_cannot_hold_a_datagram_counts_it() {
 fn unclaimed_datagrams_are_bounded_by_their_byte_quota_not_incoming_queue_capacity() {
     run(async {
         let mut config = server_config();
-        // Smaller than the 5-datagram burst queued before ReflowDriver runs.
-        config.quotas.incoming_queue_capacity = NonZeroUsize::new(2).unwrap();
-        config.quotas.unclaimed_byte_capacity = 5 * INITIAL;
-        let (server, server_reflow) =
-            Endpoint::<Udp, Server, NoClient>::new(endpoint_config(config, ())).unwrap();
+        // Smaller than the batch queued before the host starts admitting.
+        config.limits.incoming_queue_capacity = NonZeroUsize::new(2).unwrap();
+        config.routing.unclaimed_byte_capacity = 5 * INITIAL;
+        let Listening {
+            endpoint: server,
+            attempts: mut incoming,
+            service: server_service,
+            ..
+        } = listen(endpoint_config(), config);
         let socket = bind();
         let address = socket.local_address();
         let (_handle, server_driver) = server
             .add_accepting_binding(socket, BindingDeclarations::default())
             .unwrap();
         let server_driver = tokio::task::spawn_local(server_driver);
-        let mut incoming = server.incoming();
 
         let peer = bind();
         let link = within("a link to the server", peer.connect(address))
@@ -288,15 +280,20 @@ fn unclaimed_datagrams_are_bounded_by_their_byte_quota_not_incoming_queue_capaci
         }
         // A 6th datagram exceeds `unclaimed_byte_capacity` and is counted there.
         send_on(&link, long_packet(true, &[0x06; 8], &scid, INITIAL)).await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        within("the sixth copy was refused", async {
+            while server.dropped_input_counts().unclaimed_bytes_full == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
 
-        let server_reflow = tokio::task::spawn_local(server_reflow);
+        let server_service = tokio::task::spawn_local(server_service);
         // The first two Initials enter `incoming`; once `incoming` exceeds half
         // of `incoming_queue_capacity = 2`, the load-based Retry policy answers
         // the remaining three queued Initials with stateless Retry packets
-        // instead of dropping them in `UnclaimedWorkQueue`.
-        let first = next_half(&mut incoming).await;
-        let second = next_half(&mut incoming).await;
+        // instead of dropping them before admission.
+        let first = registered(&mut incoming).await;
+        let second = registered(&mut incoming).await;
         for _ in 0..3 {
             let reply = within("a stateless Retry reply", link.recv())
                 .await
@@ -305,12 +302,12 @@ fn unclaimed_datagrams_are_bounded_by_their_byte_quota_not_incoming_queue_capaci
         }
         quiet("a fourth stateless Retry", link.recv()).await;
         assert_eq!(server.dropped_input_counts().unclaimed_bytes_full, 1);
-        assert_eq!(server.dropped_input_counts().incoming_queue_full, 0);
+        assert!(incoming.is_empty());
 
         drop((first, second));
         drop(incoming);
         server.close();
-        within("server reflow ends", server_reflow).await.unwrap();
+        within("server service ends", server_service).await.unwrap();
         within("server driver ends", server_driver).await.unwrap();
     });
 }
@@ -321,9 +318,9 @@ fn zero_rtt_past_the_limit_before_initial_does_not_count_incoming_quota_refusals
         const ZERO_RTT: usize = 100;
         let mut config = server_config();
         // Holds 16 0-RTT datagrams in `flight` plus one 16 KiB receive block.
-        config.quotas.incoming_queue_byte_capacity = 16 * ZERO_RTT + BLOCK;
+        config.routing.incoming_byte_capacity = 16 * ZERO_RTT + BLOCK;
         let server = server_on(config);
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let peer = bind();
         let link = within("a link to the server", peer.connect(server.address))
             .await
@@ -333,7 +330,7 @@ fn zero_rtt_past_the_limit_before_initial_does_not_count_incoming_quota_refusals
 
         // The first 0-RTT creates the incoming connection (1 of 16).
         send_on(&link, long_packet(false, &dcid, &scid, ZERO_RTT)).await;
-        let half = next_half(&mut incoming).await;
+        let input = registered(&mut incoming).await;
 
         // Queue 17 more 0-RTTs (2..=18) into the receiver's single block before
         // polling `initial_arrived`. When the 17th is read, the 18th still pins
@@ -343,7 +340,7 @@ fn zero_rtt_past_the_limit_before_initial_does_not_count_incoming_quota_refusals
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
 
-        let mut arrived = pin!(half.initial_arrived());
+        let mut arrived = pin!(input.initial_arrived());
         quiet(
             "waiting for Initial after 18 0-RTT datagrams",
             arrived.as_mut(),
@@ -359,7 +356,7 @@ fn zero_rtt_past_the_limit_before_initial_does_not_count_incoming_quota_refusals
 
         // Once the block freed, the real Initial still fits and completes.
         send_on(&link, long_packet(true, &dcid, &scid, INITIAL)).await;
-        let half = within("the Initial arrives", arrived).await.unwrap();
+        let input = within("the Initial arrives", arrived).await.unwrap();
         assert_eq!(
             server
                 .endpoint
@@ -367,6 +364,6 @@ fn zero_rtt_past_the_limit_before_initial_does_not_count_incoming_quota_refusals
                 .incoming_queue_bytes_full,
             0
         );
-        drop(half);
+        drop(input);
     });
 }

@@ -3,6 +3,11 @@
 //! The client chooses among the addresses advertised on this connection
 //! and asks for a link. The connection validates the chosen address before
 //! switching to it.
+//!
+//! Poll [`migrate_to_preferred_address`] alongside the client driver for
+//! the default search, or [`migrate_to_preferred_address_with`] to choose
+//! the next address yourself. [`MigrationStatus::Submitted`] gives the
+//! caller a probe to observe while the connection validates the path.
 
 #![no_std]
 #![forbid(unsafe_code)]

@@ -75,6 +75,15 @@ impl<C: ConnectionComposition> SharedConnection for Shared<'_, ConnectionDriver<
     }
 }
 
+impl SharedConnection for Shared<'_, sakuya_test_support::driving::Direct<ServerDriver>> {
+    type Composition = ServerDriver;
+
+    fn with<R>(&self, op: impl FnOnce(&mut ServerConnection) -> R) -> R {
+        self.borrows.set(self.borrows.get() + 1);
+        op(&mut self.driver.borrow_mut())
+    }
+}
+
 type Handle<'a> = ConnectionHandle<Shared<'a, ServerConnection>>;
 type Layer<'a> = EstablishedLayerHandle<Shared<'a, ServerConnection>>;
 
@@ -164,18 +173,19 @@ fn cancelling_one_wait_leaves_the_handshake_and_the_other_waits_running() {
             }
             let before = first_waiter.wakes();
             let other_before = other_waiter.wakes();
-            shared.with(|driver| {
+            {
+                let mut driver = shared.driver.borrow_mut();
                 run_native_handshake(
                     client,
                     client_outer,
                     client_routing,
                     client_link,
-                    driver,
+                    &mut driver,
                     routing,
                     link,
                     outer,
                 );
-            });
+            }
             assert!(first_waiter.wakes() > before);
             assert!(other_waiter.wakes() > other_before);
             let Poll::Ready(Ok(facts)) = first_waiter.poll(&mut first_result) else {
@@ -202,7 +212,7 @@ fn cancelling_one_wait_leaves_the_handshake_and_the_other_waits_running() {
 #[test]
 fn dropping_the_driver_before_handshake_completion_resolves_each_wait_with_the_cause() {
     with_native_drivers(ServerFirstFlight::Read, 1, |_, _, _, _, server, _, _, _| {
-        let shared = Shared::new(server);
+        let shared = Shared::new(&mut **server);
         let handle = ConnectionHandle::new(shared.clone());
         let mut completed = pin!(handle.handshake_completed());
         let mut exporter = pin!(handle.exporter());

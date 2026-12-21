@@ -62,11 +62,33 @@ fn compatible_v1_to_v2_upgrades_without_extra_rtt_and_exchanges_streams() {
             .iter()
             .any(|h| h.kind == WirePacketKind::Handshake && h.version == Some(V2_VERSION))
     );
+    // The transport can acknowledge the first flight before the external
+    // handshake has selected a version. Only ACK and padding can precede
+    // the change, and the change is final (RFC 9369 section 4.1).
+    let sent = events::sent_details(Role::Server);
+    let mut initials = sent
+        .iter()
+        .filter(|(level, ..)| *level == sakuya_wire_v1::encryption_level::EncryptionLevel::Initial);
+    let mut selected = false;
+    let mut crypto = false;
     for h in &s_headers {
+        if h.kind == WirePacketKind::Initial {
+            let (_, _, _, payload) = initials.next().expect("recorded server Initial");
+            let carries_crypto = initial_has_crypto(payload);
+            if h.version == Some(V1_VERSION) {
+                assert!(!selected, "server switched back to v1");
+                assert!(!carries_crypto, "server sent CRYPTO before the switch");
+                continue;
+            }
+            crypto |= carries_crypto;
+        }
         if matches!(h.kind, WirePacketKind::Initial | WirePacketKind::Handshake) {
             assert_eq!(h.version, Some(V2_VERSION));
+            selected = true;
         }
     }
+    assert!(initials.next().is_none());
+    assert!(crypto, "the selected version must carry the ServerHello");
 
     // After the client's first flight (index 0), client Initial/Handshake must be V2.
     let later_c_headers: Vec<_> = c2s[1..]
@@ -96,6 +118,27 @@ fn compatible_v1_to_v2_upgrades_without_extra_rtt_and_exchanges_streams() {
     );
 }
 
+// Match the server's recorded Initial payloads in wire order. Treat
+// padding alone, parse failures and unrelated frames as test failures.
+pub(super) fn initial_has_crypto(payload: &[u8]) -> bool {
+    use core::marker::PhantomData;
+    use sakuya_wire::parts::get;
+    use sakuya_wire_v1::frame::{FrameRun, set::Frames};
+
+    let mut crypto = false;
+    let mut ack = false;
+    for frame in Frames::new(payload, PhantomData::<CompatibleProtocol>) {
+        match get::<FrameRun<&[u8]>, _, _>(&frame.unwrap()) {
+            Some(FrameRun::Crypto(_)) => crypto = true,
+            Some(FrameRun::Ack(_)) => ack = true,
+            Some(FrameRun::Padding(_)) => {}
+            _ => panic!("unexpected frame in server Initial"),
+        }
+    }
+    assert!(crypto || ack);
+    crypto
+}
+
 fn assert_received_initial(expected: u64) {
     use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
@@ -111,7 +154,7 @@ fn assert_received_initial(expected: u64) {
 
 /// The active version alone cannot distinguish an undecided client from
 /// one that has learned the server selected the original version.
-fn client_initial_versions(client: &mut Endpoint<CompatibleClientHost>) -> Vec<V1OrV2> {
+pub(super) fn client_initial_versions(client: &mut Endpoint<CompatibleClientHost>) -> Vec<V1OrV2> {
     use nitori_crypto_aws_lc::AwsLcBackend;
     use nitori_driver::structure::KeyAddress;
     use sakuya_connection::{
@@ -171,12 +214,7 @@ fn the_first_v1_crypto_fragment_locks_v1_before_server_hello_is_complete() {
 
 #[test]
 fn compatible_v1_to_v2_client_handles_server_v1_initial_ack_before_v2_initial() {
-    use core::marker::PhantomData;
-    use sakuya_wire::parts::get;
-    use sakuya_wire_v1::{
-        encryption_level::EncryptionLevel,
-        frame::{FrameRun, set::Frames},
-    };
+    use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
     let client_args =
         CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V1, V1OrV2::V2]).unwrap();
@@ -203,15 +241,7 @@ fn compatible_v1_to_v2_client_handles_server_v1_initial_ack_before_v2_initial() 
     let [(EncryptionLevel::Initial, number, _, payload)] = sent.as_slice() else {
         panic!("expected one server Initial before the rest of ClientHello");
     };
-    let mut saw_ack = false;
-    for frame in Frames::new(payload.as_slice(), PhantomData::<CompatibleProtocol>) {
-        match get::<FrameRun<&[u8]>, _, _>(&frame.unwrap()) {
-            Some(FrameRun::Ack(_)) => saw_ack = true,
-            Some(FrameRun::Padding(_)) => {}
-            _ => panic!("expected only ACK and optional padding"),
-        }
-    }
-    assert!(saw_ack);
+    assert!(!initial_has_crypto(payload));
     assert!(
         s2c.iter()
             .flat_map(|d| inspect_datagram(d, V1OrV2Recognizer))

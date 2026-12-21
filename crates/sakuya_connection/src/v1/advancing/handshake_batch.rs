@@ -24,7 +24,7 @@ use crate::{
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
-        Choices, CloseCauseOf, EventsOf, Part, Side,
+        Choices, CloseCauseOf, EventsOf, MakerChoices, Part, Side,
         application_handles::connection::{ConnectionHandleStateOf, ExporterOf},
         close::{
             CloseReasonRecord,
@@ -45,6 +45,7 @@ use crate::{
         },
         crypto::{CryptoReceiver, send::CryptoSender},
         events::{ConnectionEventSink, ConnectionEvents, ConnectionState},
+        input::{LogicalPathInput, PathReceiveSettings},
         keys::{HandshakeKeys, InitialKeySlot, OneRttKeys, PacketProtectionBackend},
         parameters::{
             LocalParameterWriters, LocalTransportParameters, ParameterParts,
@@ -239,6 +240,11 @@ handshake_branches! {
     side_state => [Mut<Own>];
     new_tokens => [Mut<Tokens>];
     active_links => [Under<DatagramAcceptance, Ref<ActiveLinkPath<LinkIdOf<T>>>>];
+    path_receivers => [Under<DatagramAcceptance,
+        Mut<LogicalPathInput<<T as ConnectionChoices>::Link,
+            <T as MakerChoices>::Receiver, VersionOf<P>>>
+    >];
+    receive_settings => [Mut<PathReceiveSettings>];
     requests => [Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>];
     close_record => [Mut<CloseReasonRecord<CloseCauseOf<T, P>>>];
     confirmed => [Fire<HandshakeConfirmed>];
@@ -454,6 +460,25 @@ where
     );
     field_method!(with_side_state, &mut Own, side_state);
     field_method!(with_new_tokens, &mut Tokens, new_tokens);
+
+    fn ensure_receive_queue_byte_capacity(
+        &mut self,
+        bytes: usize,
+    ) -> Result<bool, crate::v1::handshake::transport::ReceiveQueueGrowthError> {
+        use crate::v1::handshake::transport::ReceiveQueueGrowthError;
+        let changed = self.path_receivers(|mut receivers| {
+            for (_, input) in receivers.iter_mut() {
+                if input.is_initial() {
+                    return input.ensure_receive_queue_byte_capacity(bytes);
+                }
+            }
+            Err(ReceiveQueueGrowthError::NoReceiver)
+        })?;
+        if changed {
+            self.receive_settings(|settings| settings.remember_increase(bytes));
+        }
+        Ok(changed)
+    }
 
     fn active_peer(&mut self) -> Option<PeerOf<T>> {
         self.active_links(|sides| {

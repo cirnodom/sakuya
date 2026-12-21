@@ -506,8 +506,11 @@ where
             ($kind:ty, $frame:ty, $item:expr) => {{
                 match streams.iter_mut().next().zip(publishers.iter_mut().next()) {
                     Some(((_, set), (_, publisher))) => {
+                        let Some(streams) = set.active_mut() else {
+                            return packet.unchanged();
+                        };
                         supply_stream_frame::<T, P, $kind, _, _, Slot<$frame>>(
-                            set.streams_mut(),
+                            streams,
                             publisher.publisher_mut(),
                             $item,
                             packet,

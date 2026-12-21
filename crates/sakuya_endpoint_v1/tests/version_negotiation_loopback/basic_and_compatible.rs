@@ -1,10 +1,43 @@
 //! Scenarios 1 & 2:
 //! - Pure v2 (`OnlyV2`) and `OnlyV1` <-> `v1::Part` UDP loopback handshakes + streams.
 //! - Zero-RTT compatible `v1 -> v2` and `v2 -> v1` negotiation over UDP loopback,
-//!   including distinct `offered_versions`, `ServerConfig::fully_deployed_versions`,
+//!   including distinct `offered_versions`, `RoutingConfig::fully_deployed_versions`,
 //!   `BindingDeclarations::fully_deployed_versions`, and `with_apply_fully_deployed`.
 
 use super::*;
+
+// The packet task can acknowledge the client's Initial before the host
+// gets to process its parameters. RFC 9369 §4.1 allows these responses in
+// the original version. Every CRYPTO frame must use the negotiated version.
+fn check_first_flight(log: &ObservedEventsLog, original: Version, chosen: Version) {
+    use super::support::Content;
+
+    let replies = &log.received_long_packets;
+    let first = replies.first().expect("server replied");
+    let first_chosen = replies
+        .iter()
+        .position(|p| p.version == chosen)
+        .expect("server selected the negotiated version");
+    for packet in &replies[..first_chosen] {
+        assert_eq!(packet.version, original, "{replies:?}");
+        assert_eq!(packet.level, EncryptionLevel::Initial, "{replies:?}");
+        assert_eq!(packet.content, Content::AckOnly, "{replies:?}");
+    }
+    assert!(
+        replies[first_chosen..]
+            .iter()
+            .all(|packet| packet.version == chosen),
+        "server switched back after negotiating {chosen:?}: {replies:?}"
+    );
+    let hello = replies[first_chosen..]
+        .iter()
+        .find(|packet| packet.content == Content::Crypto)
+        .expect("server sent CRYPTO at Initial");
+    assert_eq!(
+        hello.sent_before_receipt, first.sent_before_receipt,
+        "the server's first CRYPTO required another flight: {replies:?}"
+    );
+}
 
 fn apply_deployed(args: &mut CompatibleV1V2ServerArgs, deployed: &[Version]) {
     *args = CompatibleV1V2ServerArgs::with_fully_deployed(
@@ -20,7 +53,7 @@ fn only_v2_server_and_client_handshake_and_exchange_streams_over_udp() {
         let s_log = ObservedEventsLog::new_handle();
         let c_log = ObservedEventsLog::new_handle();
 
-        let mut s_cfg = ServerConfig::new(
+        let mut s_cfg = server_plan!(
             ServerStarts::new(false),
             server_conn_capacities(),
             thresholds(),
@@ -33,13 +66,12 @@ fn only_v2_server_and_client_handshake_and_exchange_streams_over_udp() {
             ],
             aead_tokens(),
             TestRetryPolicy::Never,
-        )
-        .unwrap();
-        s_cfg.offered_versions = vec![V2_VERSION];
-        assert_eq!(s_cfg.offered_versions, vec![V2_VERSION]);
+        );
+        s_cfg.routing.offered_versions = vec![V2_VERSION];
+        assert_eq!(s_cfg.routing.offered_versions, vec![V2_VERSION]);
 
         let server = spawn_server::<UdpV2, ServerOnlyV2>(s_cfg, BindingDeclarations::default());
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
 
         let c_cfg = ClientConfig::new(
             ClientStarts::new(),
@@ -53,30 +85,31 @@ fn only_v2_server_and_client_handshake_and_exchange_streams_over_udp() {
             ContinueOnRetry,
         )
         .unwrap();
-        let (client, client_handle, client_reflow, client_driver) =
+        let (client, client_handle, client_config, client_driver) =
             spawn_client::<UdpV2, ClientOnlyV2>(c_cfg);
 
         let outgoing = within(
             "client takes link",
-            client_handle.connect(
-                server.address,
-                ServerTarget::from_host_name("example.com").unwrap(),
-            ),
+            client_handle.connect_link(server.address),
         )
         .await
-        .unwrap();
-        let client_drv = Rc::new(RefCell::new(outgoing.start().unwrap()));
-        let client_conn = ConnectionHandle::new(client_drv.clone());
-        let client_task = tokio::task::spawn_local(SharedConnectionDriver::new(client_drv));
+        .unwrap()
+        .configure::<ClientOnlyV2>(
+            client_config.clone(),
+            ServerTarget::from_host_name("example.com").unwrap(),
+        );
+        let (client_conn, client_task) = drive_connection!(outgoing.start().unwrap());
 
-        let Some(Incoming::Terminable(half)) = within("incoming", incoming.next()).await else {
-            panic!("server ended before incoming arrived");
-        };
-        assert_eq!(half.facts().version, V2_VERSION);
+        let input = within("incoming", incoming.recv())
+            .await
+            .expect("server ended before incoming arrived");
+        let input = within("the first Initial", input.initial_arrived())
+            .await
+            .unwrap()
+            .configure::<ServerOnlyV2>(server.connection.clone());
+        assert_eq!(input.facts().version, V2_VERSION);
 
-        let server_drv = Rc::new(RefCell::new(half.accept().unwrap()));
-        let server_conn = ConnectionHandle::new(server_drv.clone());
-        let server_task = tokio::task::spawn_local(SharedConnectionDriver::new(server_drv));
+        let (server_conn, server_task) = drive_connection!(input.start().unwrap());
 
         within("client handshake", client_conn.handshake_completed())
             .await
@@ -117,9 +150,8 @@ fn only_v2_server_and_client_handshake_and_exchange_streams_over_udp() {
         drop(incoming);
         server.endpoint.close();
         client.close();
-        within("server reflow", server.reflow).await.unwrap();
+        within("server service", server.service).await.unwrap();
         within("server driver", server.driver).await.unwrap();
-        within("client reflow", client_reflow).await.unwrap();
         within("client driver", client_driver).await.unwrap();
     });
 }
@@ -128,7 +160,7 @@ fn only_v2_server_and_client_handshake_and_exchange_streams_over_udp() {
 fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
     run(async {
         // Direction A: Pure v1::Part client -> OnlyV1 server.
-        let s_cfg = ServerConfig::new(
+        let s_cfg = server_plan!(
             ServerStarts::new(false),
             server_conn_capacities(),
             thresholds(),
@@ -138,10 +170,9 @@ fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
             )],
             aead_tokens(),
             TestRetryPolicy::Never,
-        )
-        .unwrap();
+        );
         let server = spawn_server::<UdpV1, ServerOnlyV1>(s_cfg, BindingDeclarations::default());
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
 
         let c_cfg = ClientConfig::new(
             ClientStarts::new(),
@@ -152,29 +183,30 @@ fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
             ContinueOnRetry,
         )
         .unwrap();
-        let (client, client_handle, client_reflow, client_driver) =
+        let (client, client_handle, client_config, client_driver) =
             spawn_client::<UdpV1, ClientPureV1>(c_cfg);
 
         let outgoing = within(
             "connect pure v1 -> OnlyV1",
-            client_handle.connect(
-                server.address,
-                ServerTarget::from_host_name("example.com").unwrap(),
-            ),
+            client_handle.connect_link(server.address),
         )
         .await
-        .unwrap();
-        let c_drv = Rc::new(RefCell::new(outgoing.start().unwrap()));
-        let c_conn = ConnectionHandle::new(c_drv.clone());
-        let c_task = tokio::task::spawn_local(SharedConnectionDriver::new(c_drv));
+        .unwrap()
+        .configure::<ClientPureV1>(
+            client_config.clone(),
+            ServerTarget::from_host_name("example.com").unwrap(),
+        );
+        let (c_conn, c_task) = drive_connection!(outgoing.start().unwrap());
 
-        let Some(Incoming::Terminable(half)) = within("incoming", incoming.next()).await else {
-            panic!("server ended");
-        };
-        assert_eq!(half.facts().version, V1_VERSION);
-        let s_drv = Rc::new(RefCell::new(half.accept().unwrap()));
-        let s_conn = ConnectionHandle::new(s_drv.clone());
-        let s_task = tokio::task::spawn_local(SharedConnectionDriver::new(s_drv));
+        let input = within("incoming", incoming.recv())
+            .await
+            .expect("server ended before incoming arrived");
+        let input = within("the first Initial", input.initial_arrived())
+            .await
+            .unwrap()
+            .configure::<ServerOnlyV1>(server.connection.clone());
+        assert_eq!(input.facts().version, V1_VERSION);
+        let (s_conn, s_task) = drive_connection!(input.start().unwrap());
 
         exchange_bidi_streams!(&c_conn, &s_conn);
 
@@ -186,23 +218,21 @@ fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
         drop(incoming);
         server.endpoint.close();
         client.close();
-        within("s reflow", server.reflow).await.unwrap();
+        within("s service", server.service).await.unwrap();
         within("s driver", server.driver).await.unwrap();
-        within("c reflow", client_reflow).await.unwrap();
         within("c driver", client_driver).await.unwrap();
 
         // Direction B: OnlyV1 client -> Pure v1::Part server.
-        let s2_cfg = ServerConfig::new(
+        let s2_cfg = server_plan!(
             ServerStarts::new(false),
             server_conn_capacities(),
             thresholds(),
             list![base_v1_config!(None)],
             aead_tokens(),
             TestRetryPolicy::Never,
-        )
-        .unwrap();
+        );
         let server2 = spawn_server::<UdpV1, ServerPureV1>(s2_cfg, BindingDeclarations::default());
-        let mut incoming2 = server2.endpoint.incoming();
+        let mut incoming2 = server2.attempts;
 
         let c2_cfg = ClientConfig::new(
             ClientStarts::new(),
@@ -216,29 +246,30 @@ fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
             ContinueOnRetry,
         )
         .unwrap();
-        let (client2, client2_handle, client2_reflow, client2_driver) =
+        let (client2, client2_handle, client2_config, client2_driver) =
             spawn_client::<UdpV1, ClientOnlyV1>(c2_cfg);
 
         let outgoing2 = within(
             "connect OnlyV1 -> pure v1",
-            client2_handle.connect(
-                server2.address,
-                ServerTarget::from_host_name("example.com").unwrap(),
-            ),
+            client2_handle.connect_link(server2.address),
         )
         .await
-        .unwrap();
-        let c2_drv = Rc::new(RefCell::new(outgoing2.start().unwrap()));
-        let c2_conn = ConnectionHandle::new(c2_drv.clone());
-        let c2_task = tokio::task::spawn_local(SharedConnectionDriver::new(c2_drv));
+        .unwrap()
+        .configure::<ClientOnlyV1>(
+            client2_config.clone(),
+            ServerTarget::from_host_name("example.com").unwrap(),
+        );
+        let (c2_conn, c2_task) = drive_connection!(outgoing2.start().unwrap());
 
-        let Some(Incoming::Terminable(half2)) = within("incoming2", incoming2.next()).await else {
-            panic!("server2 ended");
-        };
-        assert_eq!(half2.facts().version, V1_VERSION);
-        let s2_drv = Rc::new(RefCell::new(half2.accept().unwrap()));
-        let s2_conn = ConnectionHandle::new(s2_drv.clone());
-        let s2_task = tokio::task::spawn_local(SharedConnectionDriver::new(s2_drv));
+        let input2 = within("incoming2", incoming2.recv())
+            .await
+            .expect("server ended before incoming arrived");
+        let input2 = within("the first Initial", input2.initial_arrived())
+            .await
+            .unwrap()
+            .configure::<ServerPureV1>(server2.connection.clone());
+        assert_eq!(input2.facts().version, V1_VERSION);
+        let (s2_conn, s2_task) = drive_connection!(input2.start().unwrap());
 
         exchange_bidi_streams!(&c2_conn, &s2_conn);
 
@@ -250,9 +281,8 @@ fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
         drop(incoming2);
         server2.endpoint.close();
         client2.close();
-        within("s2 reflow", server2.reflow).await.unwrap();
+        within("s2 service", server2.service).await.unwrap();
         within("s2 driver", server2.driver).await.unwrap();
-        within("c2 reflow", client2_reflow).await.unwrap();
         within("c2 driver", client2_driver).await.unwrap();
     });
 }
@@ -264,7 +294,7 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
         let server_deployed = vec![V1_VERSION];
         let binding_override_deployed = vec![V2_VERSION, V1_VERSION, extra_deployed];
 
-        let mut s_cfg = ServerConfig::new(
+        let mut s_cfg: ServerPlan<ServerSettings<UdpV1V2, ServerCompat>> = server_plan!(
             ServerStarts::new(false),
             server_conn_capacities(),
             thresholds(),
@@ -278,19 +308,21 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
             ],
             aead_tokens(),
             TestRetryPolicy::Never,
-        )
-        .unwrap();
-        s_cfg.offered_versions = vec![V2_VERSION, V1_VERSION];
-        s_cfg.fully_deployed_versions = Some(server_deployed.clone());
+        );
+        s_cfg.routing.offered_versions = vec![V2_VERSION, V1_VERSION];
+        s_cfg.routing.fully_deployed_versions = Some(server_deployed.clone());
 
-        let (server, server_reflow) =
-            Endpoint::<UdpV1V2, ServerCompat, NoClient>::new(endpoint_config::<
-                UdpV1V2,
-                ServerCompat,
-                NoClient,
-            >(s_cfg, ()))
-            .unwrap();
-        let server_reflow = tokio::task::spawn_local(server_reflow);
+        let host::Listening {
+            endpoint: server,
+            attempts: mut incoming,
+            service,
+        } = host::listen(
+            endpoint_config::<UdpV1V2>(),
+            s_cfg.routing,
+            s_cfg.tokens,
+            s_cfg.policy,
+        );
+        let server_service = tokio::task::spawn_local(service);
 
         // Binding 1: declares custom `fully_deployed_versions`.
         let sock1 = bind();
@@ -307,15 +339,13 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
             .unwrap();
         let drv1 = tokio::task::spawn_local(drv1);
 
-        // Binding 2: no override -> inherits ServerConfig::fully_deployed_versions.
+        // Binding 2: no override -> inherits RoutingConfig::fully_deployed_versions.
         let sock2 = bind();
         let addr2 = sock2.local_address();
         let (_h2, drv2) = server
             .add_accepting_binding(sock2, BindingDeclarations::default())
             .unwrap();
         let drv2 = tokio::task::spawn_local(drv2);
-
-        let mut incoming = server.incoming();
 
         let c_cfg = ClientConfig::new(
             ClientStarts::new(),
@@ -329,37 +359,38 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
             ContinueOnRetry,
         )
         .unwrap();
-        let (client, client_handle, client_reflow, client_driver) =
+        let (client, client_handle, client_config, client_driver) =
             spawn_client::<UdpV1V2, ClientCompat>(c_cfg);
 
         // Connection 1 -> Binding 1 (override).
         let c1_log = ObservedEventsLog::new_handle();
-        let mut out1 = within(
-            "connect to binding 1",
-            client_handle.connect(addr1, ServerTarget::from_host_name("example.com").unwrap()),
-        )
-        .await
-        .unwrap();
+        let mut out1 = within("connect to binding 1", client_handle.connect_link(addr1))
+            .await
+            .unwrap()
+            .configure::<ClientCompat>(
+                client_config.clone(),
+                ServerTarget::from_host_name("example.com").unwrap(),
+            );
         out1.config_mut()
             .part_mut::<VersionNegotiationPart<CompatibleV1V2>, _>()
             .connection
             .events = ObservedEventsConfig(Some(Arc::clone(&c1_log)));
-        let c1_drv = Rc::new(RefCell::new(out1.start().unwrap()));
-        let c1_conn = ConnectionHandle::new(c1_drv.clone());
-        let c1_task = tokio::task::spawn_local(SharedConnectionDriver::new(c1_drv));
+        let (c1_conn, c1_task) = drive_connection!(out1.start().unwrap());
 
-        let Some(Incoming::Terminable(half1)) = within("incoming1", incoming.next()).await else {
-            panic!("server ended");
-        };
-        assert_eq!(half1.facts().version, V1_VERSION);
+        let input1 = within("incoming1", incoming.recv())
+            .await
+            .expect("server ended before incoming arrived");
+        let input1 = within("the first Initial", input1.initial_arrived())
+            .await
+            .unwrap()
+            .configure::<ServerCompat>(s_cfg.connection.clone());
+        assert_eq!(input1.facts().version, V1_VERSION);
         assert_eq!(
-            half1.fully_deployed_versions(),
+            input1.fully_deployed_versions(),
             binding_override_deployed.as_slice()
         );
 
-        let s1_drv = Rc::new(RefCell::new(half1.accept().unwrap()));
-        let s1_conn = ConnectionHandle::new(s1_drv.clone());
-        let s1_task = tokio::task::spawn_local(SharedConnectionDriver::new(s1_drv));
+        let (s1_conn, s1_task) = drive_connection!(input1.start().unwrap());
 
         exchange_bidi_streams!(&c1_conn, &s1_conn);
 
@@ -373,13 +404,7 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
                 Some(V1_VERSION),
                 "first Initial must be V1"
             );
-            assert!(
-                log.received_long_packets
-                    .iter()
-                    .all(|(_, v)| *v == V2_VERSION),
-                "server must immediately reply in V2 without extra RTT: {:?}",
-                log.received_long_packets
-            );
+            check_first_flight(&log, V1_VERSION, V2_VERSION);
             assert!(
                 log.sent_long_packets
                     .iter()
@@ -395,29 +420,30 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
             );
         }
 
-        // Connection 2 -> Binding 2 (inherits ServerConfig::fully_deployed_versions).
+        // Connection 2 -> Binding 2 (inherits RoutingConfig::fully_deployed_versions).
         let c2_log = ObservedEventsLog::new_handle();
-        let mut out2 = within(
-            "connect to binding 2",
-            client_handle.connect(addr2, ServerTarget::from_host_name("example.com").unwrap()),
-        )
-        .await
-        .unwrap();
+        let mut out2 = within("connect to binding 2", client_handle.connect_link(addr2))
+            .await
+            .unwrap()
+            .configure::<ClientCompat>(
+                client_config.clone(),
+                ServerTarget::from_host_name("example.com").unwrap(),
+            );
         out2.config_mut()
             .part_mut::<VersionNegotiationPart<CompatibleV1V2>, _>()
             .connection
             .events = ObservedEventsConfig(Some(Arc::clone(&c2_log)));
-        let c2_drv = Rc::new(RefCell::new(out2.start().unwrap()));
-        let c2_conn = ConnectionHandle::new(c2_drv.clone());
-        let c2_task = tokio::task::spawn_local(SharedConnectionDriver::new(c2_drv));
+        let (c2_conn, c2_task) = drive_connection!(out2.start().unwrap());
 
-        let Some(Incoming::Terminable(half2)) = within("incoming2", incoming.next()).await else {
-            panic!("server ended");
-        };
-        assert_eq!(half2.fully_deployed_versions(), server_deployed.as_slice());
-        let s2_drv = Rc::new(RefCell::new(half2.accept().unwrap()));
-        let s2_conn = ConnectionHandle::new(s2_drv.clone());
-        let s2_task = tokio::task::spawn_local(SharedConnectionDriver::new(s2_drv));
+        let input2 = within("incoming2", incoming.recv())
+            .await
+            .expect("server ended before incoming arrived");
+        let input2 = within("the first Initial", input2.initial_arrived())
+            .await
+            .unwrap()
+            .configure::<ServerCompat>(s_cfg.connection.clone());
+        assert_eq!(input2.fully_deployed_versions(), server_deployed.as_slice());
+        let (s2_conn, s2_task) = drive_connection!(input2.start().unwrap());
 
         within("c2 handshake", c2_conn.handshake_completed())
             .await
@@ -446,10 +472,9 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
         drop(incoming);
         server.close();
         client.close();
-        within("server reflow", server_reflow).await.unwrap();
+        within("server service", server_service).await.unwrap();
         within("drv1", drv1).await.unwrap();
         within("drv2", drv2).await.unwrap();
-        within("client reflow", client_reflow).await.unwrap();
         within("client driver", client_driver).await.unwrap();
     });
 }
@@ -514,7 +539,7 @@ fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
     run(async {
         let c_log = ObservedEventsLog::new_handle();
 
-        let mut s_cfg = ServerConfig::new(
+        let mut s_cfg = server_plan!(
             ServerStarts::new(false),
             server_conn_capacities(),
             thresholds(),
@@ -527,12 +552,11 @@ fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
             ],
             aead_tokens(),
             TestRetryPolicy::Never,
-        )
-        .unwrap();
-        s_cfg.offered_versions = vec![V2_VERSION, V1_VERSION];
+        );
+        s_cfg.routing.offered_versions = vec![V2_VERSION, V1_VERSION];
 
         let server = spawn_server::<UdpV1V2, ServerCompat>(s_cfg, BindingDeclarations::default());
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
 
         let c_cfg = ClientConfig::new(
             ClientStarts::new(),
@@ -546,29 +570,30 @@ fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
             ContinueOnRetry,
         )
         .unwrap();
-        let (client, client_handle, client_reflow, client_driver) =
+        let (client, client_handle, client_config, client_driver) =
             spawn_client::<UdpV1V2, CheckedClient>(c_cfg);
 
         let outgoing = within(
             "connect v2 -> v1",
-            client_handle.connect(
-                server.address,
-                ServerTarget::from_host_name("example.com").unwrap(),
-            ),
+            client_handle.connect_link(server.address),
         )
         .await
-        .unwrap();
-        let c_drv = Rc::new(RefCell::new(outgoing.start().unwrap()));
-        let c_conn = ConnectionHandle::new(c_drv.clone());
-        let c_task = tokio::task::spawn_local(SharedConnectionDriver::new(c_drv));
+        .unwrap()
+        .configure::<CheckedClient>(
+            client_config.clone(),
+            ServerTarget::from_host_name("example.com").unwrap(),
+        );
+        let (c_conn, c_task) = drive_connection!(outgoing.start().unwrap());
 
-        let Some(Incoming::Terminable(half)) = within("incoming", incoming.next()).await else {
-            panic!("server ended");
-        };
-        assert_eq!(half.facts().version, V2_VERSION);
-        let s_drv = Rc::new(RefCell::new(half.accept().unwrap()));
-        let s_conn = ConnectionHandle::new(s_drv.clone());
-        let s_task = tokio::task::spawn_local(SharedConnectionDriver::new(s_drv));
+        let input = within("incoming", incoming.recv())
+            .await
+            .expect("server ended before incoming arrived");
+        let input = within("the first Initial", input.initial_arrived())
+            .await
+            .unwrap()
+            .configure::<ServerCompat>(server.connection.clone());
+        assert_eq!(input.facts().version, V2_VERSION);
+        let (s_conn, s_task) = drive_connection!(input.start().unwrap());
 
         exchange_bidi_streams!(&c_conn, &s_conn);
 
@@ -582,13 +607,7 @@ fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
                 Some(V2_VERSION),
                 "client first Initial must be V2"
             );
-            assert!(
-                log.received_long_packets
-                    .iter()
-                    .all(|(_, v)| *v == V1_VERSION),
-                "server must immediately reply in V1: {:?}",
-                log.received_long_packets
-            );
+            check_first_flight(&log, V2_VERSION, V1_VERSION);
             assert!(
                 log.sent_long_packets
                     .iter()
@@ -608,9 +627,8 @@ fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
         drop(incoming);
         server.endpoint.close();
         client.close();
-        within("s reflow", server.reflow).await.unwrap();
+        within("s service", server.service).await.unwrap();
         within("s driver", server.driver).await.unwrap();
-        within("c reflow", client_reflow).await.unwrap();
         within("c driver", client_driver).await.unwrap();
     });
 }
@@ -619,7 +637,6 @@ fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
 fn a_queued_version_reply_keeps_the_offer_after_the_binding_driver_stops() {
     use core::{
         future::poll_fn,
-        pin::Pin,
         sync::atomic::AtomicBool,
         task::{Context, Poll, Waker},
     };
@@ -637,29 +654,25 @@ fn a_queued_version_reply_keeps_the_offer_after_the_binding_driver_stops() {
     }
 
     run(async {
-        let mut config = ServerConfig::new(
-            ServerStarts::new(false),
-            server_conn_capacities(),
-            thresholds(),
-            list![
-                VersionNegotiationServerConfig::new(
-                    base_v1_config!(None),
-                    CompatibleV1V2ServerArgs::new(vec![V1OrV2::V2, V1OrV2::V1]).unwrap(),
-                )
-                .with_route_versions([V2_VERSION, V1_VERSION])
-            ],
-            aead_tokens(),
-            TestRetryPolicy::Never,
-        )
-        .unwrap();
-        config.offered_versions = vec![V1_VERSION];
-        let (endpoint, mut reflow) =
-            Endpoint::<UdpV1V2, ServerCompat, NoClient>::new(endpoint_config::<
-                UdpV1V2,
-                ServerCompat,
-                NoClient,
-            >(config, ()))
-            .unwrap();
+        use sakuya_endpoint_v1::{
+            quota::ServerQuotas,
+            unmatched::{queue::queued, serving::serve_versions},
+        };
+
+        let limits = ServerQuotas::default();
+        let queues = queued::<UdpV1V2>(limits.version_negotiation_queue_capacity);
+        let routing = RoutingConfig {
+            offered_versions: vec![V1_VERSION],
+            ..Default::default()
+        };
+        let endpoint =
+            Endpoint::new(endpoint_config::<UdpV1V2>(), routing, queues.receiver).unwrap();
+        let versions = serve_versions(
+            queues.versions,
+            AwsLcBackend,
+            limits.version_negotiation_send_set_capacity,
+        );
+        let mut replies = Box::pin(versions.replies.run());
         let binding = bind();
         let address = binding.local_address();
         let (_handle, driver) = endpoint
@@ -673,11 +686,12 @@ fn a_queued_version_reply_keeps_the_offer_after_the_binding_driver_stops() {
             .unwrap();
 
         // Arm the response queue. The only input is a datagram of an
-        // unsupported version. Keep reflow suspended until the driver drops.
+        // unsupported version. Keep replies suspended until the driver drops.
         let posted = Arc::new(Posted(AtomicBool::new(false)));
         let waker = Waker::from(Arc::clone(&posted));
         assert!(
-            Pin::new(&mut reflow)
+            replies
+                .as_mut()
                 .poll(&mut Context::from_waker(&waker))
                 .is_pending()
         );
@@ -709,7 +723,7 @@ fn a_queued_version_reply_keeps_the_offer_after_the_binding_driver_stops() {
         .await;
         drop(driver);
 
-        let reflow = tokio::task::spawn_local(reflow);
+        let replies = tokio::task::spawn_local(replies);
         let mut bytes = [0; 1500];
         let (len, source) = within("the queued reply", peer.recv_from(&mut bytes))
             .await
@@ -724,6 +738,9 @@ fn a_queued_version_reply_keeps_the_offer_after_the_binding_driver_stops() {
         assert!(is_reserved_version(versions.next().unwrap()));
         assert_eq!(versions.next(), None);
         endpoint.close();
-        within("reflow stops", reflow).await.unwrap();
+        let report = within("version replies stop", replies).await.unwrap();
+        assert_eq!(report.sends.sent, 1);
+        assert_eq!(report.sends.failed, 0);
+        assert_eq!(report.queue_full, 0);
     });
 }

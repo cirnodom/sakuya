@@ -1,10 +1,7 @@
-//! What the reflow driver decides about a datagram that may start a new
-//! connection, before any state for the connection exists.
+//! Stateless checks of a datagram that may start a connection.
 //!
-//! A datagram that no connection claims and that may start one arrives at
-//! the reflow driver. Before an incoming connection exists for it, the
-//! driver does only what needs no state and no waiting
-//! ([`StatelessCheck::first_datagram`]):
+//! Before registering an attempt, a host can use
+//! [`StatelessCheck::first_datagram`] to make the following checks:
 //!
 //! - It drops an Initial in a datagram smaller than 1200 bytes
 //!   ([RFC 9000 §14.1]).
@@ -56,8 +53,7 @@ use crate::{
 /// [RFC 9000 §7.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-7.2
 const MIN_CLIENT_DCID_LEN: usize = 8;
 
-/// The stateless steps the reflow driver takes for datagrams that may start
-/// a connection.
+/// Stateless checks for datagrams that may start a connection.
 ///
 /// It holds the server's token component `T`, its stateless Retry policy
 /// `P`, the packet protection backend `B` for Retry and Initial packets, the
@@ -277,13 +273,30 @@ where
                 ReleaseReason::Unreadable,
             ));
         };
+        self.check_packet(tokens, packet, peer, load, now, was_accepted)
+    }
+
+    /// The admission service keeps the version from this same parse.
+    pub(crate) fn check_packet<Peer, T>(
+        &self,
+        tokens: &T,
+        packet: FirstPacket<R::Version>,
+        peer: Option<&Peer>,
+        load: IncomingLoad,
+        now: UtcDateTime,
+        was_accepted: impl FnOnce(&ValidNewToken) -> bool,
+    ) -> CheckedDatagram<FirstDatagramOutcome>
+    where
+        T: AddressTokens<Peer>,
+        P: StatelessRetryPolicy<Peer>,
+    {
         let initial = match packet {
-            FirstPacket::ZeroRtt { dcid } => {
+            FirstPacket::ZeroRtt { dcid, .. } => {
                 return CheckedDatagram::without_new_token(self.zero_rtt(&dcid, load));
             }
             FirstPacket::Initial(initial) => initial,
         };
-        if datagram.len() < MIN_DATAGRAM_SIZE {
+        if initial.datagram_len < MIN_DATAGRAM_SIZE {
             return CheckedDatagram::without_new_token(FirstDatagramOutcome::Release(
                 ReleaseReason::TooSmall,
             ));
@@ -427,7 +440,7 @@ where
                 ReleaseReason::Unreadable,
             ));
         };
-        if datagram.len() < MIN_DATAGRAM_SIZE {
+        if initial.datagram_len < MIN_DATAGRAM_SIZE {
             return CheckedDatagram::without_new_token(LateInitialOutcome::Release(
                 ReleaseReason::TooSmall,
             ));
@@ -701,12 +714,13 @@ pub enum ReleaseReason {
 }
 
 /// The first packet of a datagram, as far as the stateless steps read it.
-enum FirstPacket<V> {
+pub(crate) enum FirstPacket<V> {
     Initial(FirstInitial<V>),
-    ZeroRtt { dcid: ConnectionId },
+    ZeroRtt { version: V, dcid: ConnectionId },
 }
 
-struct FirstInitial<V> {
+pub(crate) struct FirstInitial<V> {
+    datagram_len: usize,
     version: V,
     dcid: ConnectionId,
     scid: ConnectionId,
@@ -714,7 +728,17 @@ struct FirstInitial<V> {
 }
 
 impl<V: LongHeaderVersion> FirstPacket<V> {
-    fn read<R: VersionRecognizer<Version = V>>(datagram: &[u8], recognizer: &R) -> Option<Self> {
+    pub(crate) fn version(&self) -> V {
+        match self {
+            Self::Initial(initial) => initial.version,
+            Self::ZeroRtt { version, .. } => *version,
+        }
+    }
+
+    pub(crate) fn read<R: VersionRecognizer<Version = V>>(
+        datagram: &[u8],
+        recognizer: &R,
+    ) -> Option<Self> {
         let mut input = datagram;
         let header = read_long_header(&mut input).ok()?;
         let packet = read_long_packet_for(&mut input, header, recognizer).ok()?;
@@ -722,12 +746,13 @@ impl<V: LongHeaderVersion> FirstPacket<V> {
         let (dcid, scid) = (*packet.dcid(), *packet.scid());
         match packet.into_fields() {
             TypeFields::Initial { token, .. } => Some(Self::Initial(FirstInitial {
+                datagram_len: datagram.len(),
                 version,
                 dcid,
                 scid,
                 token: Bytes::copy_from_slice(token),
             })),
-            TypeFields::ZeroRtt { .. } => Some(Self::ZeroRtt { dcid }),
+            TypeFields::ZeroRtt { .. } => Some(Self::ZeroRtt { version, dcid }),
             _ => None,
         }
     }

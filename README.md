@@ -35,19 +35,21 @@ Each package has its own documentation in its `src/lib.rs`; `cargo doc --workspa
 
 ### Connections
 
-- `crates/sakuya_connection`: the structure a QUIC connection is composed in, a tree of nodes driven as one future, with QUIC version 1 as its first part; it depends on `sakuya_stream_sets`, `sakuya_receive_buffer_paged`, `sakuya_stream_receive_buffer_fragmented`, `sakuya_stream_v1`, `sakuya_recovery_v1`, `sakuya_packet_protection_v1`, `sakuya_datagram_routing_v1`, `sakuya_link`, `nitori_clock`, `sakuya_wire`, `sakuya_wire_v1` and `sakuya_var_int`.
+- `crates/sakuya_connection` provides the QUIC connection tree, its transport driver and the operations an external handshake or migration policy uses. The host drives the handshake alongside the transport. Core dependencies include `nitori_driver`, `nitori_clock`, `kasen_handshake`, `sakuya_stream_sets`, `sakuya_receive_buffer_paged`, `sakuya_stream_receive_buffer_fragmented`, `sakuya_stream_v1`, `sakuya_recovery_v1`, `sakuya_packet_protection_v1`, `sakuya_datagram_routing_v1`, `sakuya_link`, `sakuya_wire`, `sakuya_wire_v1` and `sakuya_var_int`.
+- `crates/sakuya_connection_handshake` runs the default client and server handshakes with kasen. Its `quic` module adapts them to `sakuya_connection`, and its `first_flight` module can read a ClientHello while the server connection only receives packets.
+- `crates/sakuya_connection_migration` runs a client's optional search for a server's preferred address after handshake confirmation. It obtains a link and submits it to `sakuya_connection` for validation. The connection decides when to switch.
 - `crates/sakuya_connection_defaults` supplies the host’s one-stop connection choices and extension defaults macros (`host_choices!`, `extension_choices!`). Its `datagram`, `reset_stream_at` and `multipath` features enable defaults for those extensions. The connection’s protocol list selects which extensions take part.
 - `crates/sakuya_connection_version_negotiation`: Compatible Version Negotiation (RFC 9368) as a root part of a connection composition in place of the version 1 part; it depends on `sakuya_connection`, `sakuya_wire_version_negotiation`, `sakuya_packet_protection_v1`, `sakuya_stream_sets`, `sakuya_stream_v1`, `sakuya_wire`, `sakuya_wire_v1`, `sakuya_var_int`, `kasen_handshake`, `nitori_bytes`, `nitori_call`, `nitori_driver`, `nitori_hetero` and `nitori_io`.
 - `crates/sakuya_connection_v2`: the version suites for that part, QUIC version 2 only or compatible negotiation between versions 1 and 2 (RFC 9369, RFC 9368); it depends on `sakuya_connection_version_negotiation`, `sakuya_packet_protection_v2`, `sakuya_wire_version_negotiation`, `sakuya_wire` and `sakuya_wire_v1`.
 
 ### Endpoints
 
-- `crates/sakuya_endpoint_v1`: QUIC endpoints with a server role, a client role or both, their reflow driver, binding drivers, address validation, and incoming and outgoing connections; it depends on `sakuya_connection`, `sakuya_datagram_routing_v1` and `nitori_sync`.
+- `crates/sakuya_endpoint_v1` shares a routing domain across bindings. Give `Endpoint::new` a receiver for unmatched datagrams and run one driver per binding. Choose the role and configuration for each outgoing link or registered incoming attempt. It uses `sakuya_datagram_routing_v1` for routing, `nitori_sync` for shared state, `sakuya_connection_handshake` for optional ClientHello reading and `sakuya_connection` for transport.
 - `crates/sakuya_datagram_routing_v1`: the routing of received UDP datagrams to registered deliverers, and the claim mechanism by which several candidates compete for one datagram; it depends on `sakuya_link`, `sakuya_wire`, `sakuya_wire_v1` and `sakuya_var_int`.
 
 ### Host adapters
 
-- `crates/sakuya_link`: the `Link` trait, a channel for whole datagrams between this side and one peer, the link binding traits and the identity of a link; it depends on `nitori_id` and `nitori_io`.
+- `crates/sakuya_link` defines links, binding identities and the operations for accepting and connecting links. A link reports its local datagram size limit separately from the size that probing has shown to work. It uses `nitori_id`, `nitori_hetero`, `nitori_bytes` and `bytes`.
 - `crates/sakuya_udp_tokio`: UDP link bindings and links over a tokio runtime, on Linux, with ECN, GSO and GRO; it depends on `sakuya_link` and `nitori_clock`, and makes its socket calls through `nix` and `rustix`.
 - `crates/sakuya_sync_std`: the wrappers and tables for an endpoint's shared state that synchronize with the locks of std, for hosts whose handles, drivers and connections are on several threads; it depends on `sakuya_connection`, `sakuya_datagram_routing_v1`, `sakuya_endpoint_v1` and `nitori_sync`.
 
@@ -71,7 +73,7 @@ An extension has a package named `sakuya_<layer>_<extension>` in each protocol l
 | RESET_STREAM_AT (reliable stream reset draft) | `sakuya_wire_reset_stream_at` | `sakuya_stream_reset_stream_at` | `sakuya_connection_reset_stream_at` | `sakuya_qlog_reset_stream_at` |
 | Multipath QUIC (RFC 10069) | `sakuya_wire_multipath` | — | `sakuya_connection_multipath` | `sakuya_connection_multipath` with `qlog` |
 
-Multipath QUIC uses `sakuya_packet_protection_multipath` for path-scoped 1-RTT protection. The connection package provides path ID limits and lifetimes, path-specific ACK and connection ID frames, and qlog output. Endpoints do not yet open additional paths through the connection driver.
+Multipath QUIC uses `sakuya_packet_protection_multipath` for path-scoped 1-RTT protection. The connection package provides path ID limits and lifetimes, path-specific ACK and connection ID frames, and qlog output. A host can claim an additional path through the connection handle and add a link for validation.
 
 The package of an extension in the `stream` layer defines the extension's reset targets, reset facts and frames. `sakuya_stream_sets` adds the extension to its stream sender and stream receiver behind the feature named after the extension.
 
@@ -131,7 +133,7 @@ cargo test -p sakuya_endpoint_v1 --test loopback --all-features address_failure
 cargo test -p sakuya_connection_multipath --lib --all-features
 ```
 
-The loopback tests give a server only enough IDs for the handshake. A required preferred address fails acceptance and releases the registration. A best-effort address can be omitted and both peers complete the handshake. The multipath tests cover path limits, retention, per-path frame feedback and packet protection across v1, v2 and compatible negotiation.
+The loopback tests give a server only enough IDs for the handshake. A required preferred address makes server startup fail and releases the registration. A best-effort address can be omitted and both peers complete the handshake. The multipath tests cover path limits, retention, per-path frame feedback and packet protection across v1, v2 and compatible negotiation.
 
 ## License
 

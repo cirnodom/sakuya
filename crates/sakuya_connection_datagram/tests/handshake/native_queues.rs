@@ -4,7 +4,7 @@ use std::{
     task::{Context, Waker},
 };
 
-use datagram::DatagramQueues;
+use datagram::{DatagramQueues, driver::test_queue_constructions};
 use nitori_driver::{
     driver::{Driver, ViewField},
     request::NodeRequest,
@@ -45,6 +45,7 @@ fn slots_with_datagram_limit(size: u32) -> Slots {
 
 #[test]
 fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
+    let before = test_queue_constructions();
     let (start, v1) = empty_server_args!(ProtocolParts).into_driver_inputs();
     let mut driver = sakuya_connection::kind::driver_with_phases::<NativeChoices, _, _>(
         TestClock,
@@ -110,6 +111,7 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
         .expect("peer reactions run");
     assert_eq!(peer_limit(&mut driver), Some(1197));
 
+    assert_eq!(test_queue_constructions(), before);
     let receiver = Outer::new();
     let mut wait = poll_fn(|cx| {
         driver
@@ -121,6 +123,9 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
             .expect("the original queues exist")
     });
     assert!(receiver.poll(&mut wait).is_pending());
+    assert!(receiver.poll(&mut wait).is_pending());
+    assert_eq!(test_queue_constructions(), before + 1);
+    assert_eq!(peer_limit(&mut driver), Some(1197));
 
     request_layer(&mut driver, ConnectionRequest::test_rebuild_established());
     assert!(
@@ -128,6 +133,7 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
         "the old queue woke its waiting receiver"
     );
     assert_eq!(peer_limit(&mut driver), Some(1197));
+    assert_eq!(test_queue_constructions(), before + 1);
     let fresh = driver
         .operate(&layer, |view| {
             let queues = ViewField::<NativeQueues>::into_field(view);
@@ -139,6 +145,7 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
         .unwrap()
         .expect("the replacement queues exist");
     assert!(fresh.is_pending());
+    assert_eq!(test_queue_constructions(), before + 2);
 }
 
 #[test]
@@ -186,20 +193,17 @@ fn the_native_driver_writes_each_parts_local_parameters_once() {
 
 #[test]
 fn the_formal_datagram_handshake_writes_its_local_limit() {
-    let (start, v1) = preread_server_args().into_driver_inputs();
     let maximum = MaxDatagramFrameSize::new(VarInt::from_u32(4096));
     let mut datagram = datagram_args();
     datagram.transport_parameters = list![Some(maximum)];
-    let sakuya_connection::kind::BeforeInitialPath {
-        mut driver,
-        initial,
-    } = sakuya_connection::kind::driver_before_initial_path::<NativeChoices, _, _>(
-        TestClock,
-        list![start, ()],
-        list![v1, datagram, ()],
-        ConnectionPriority::Normal,
+    let server_link = link();
+    let started = new_server(
+        preread_server_args(&server_link),
+        datagram,
+        TestLink(server_link),
     );
-    super::assert_datagram_handshake_limit!(driver, initial, Root, ProtocolParts, maximum);
+    let mut driver = sakuya_test_support::driving::Direct::new(started);
+    super::assert_datagram_handshake_limit!(driver, ProtocolParts, maximum);
 }
 
 #[test]

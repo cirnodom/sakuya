@@ -1,5 +1,5 @@
 //! A server endpoint and a client endpoint on UDP sockets of the loopback
-//! interface: the client connects, the server accepts, the handshake
+//! interface: the client and server start I/O, the handshake
 //! completes, the client closes, and both endpoints shut down.
 //!
 //! The server presents an Ed25519 certificate for example.com, issued by an
@@ -28,7 +28,6 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures_util::StreamExt as _;
 use kasen_handshake::{
     cipher_suite::CipherSuite,
     client::{
@@ -73,7 +72,6 @@ use sakuya_connection::connection_id::local::{
 use sakuya_connection::feedback::InjectSummary;
 use sakuya_connection::frame_source::FrameSource;
 use sakuya_connection::prelude::*;
-use sakuya_connection::shared::SharedConnectionDriver;
 use sakuya_connection::v1::application_handles::connection::ConnectionHandle;
 use sakuya_connection::v1::retry::ContinueOnRetry;
 use sakuya_connection::v1::{self, close::LocalCloseCause};
@@ -89,14 +87,14 @@ use sakuya_endpoint_v1::{
     client_token::BoundedAddressTokenStore,
     config::{
         BindingDeclarations, ClientConfig, ClientCryptoReceiveCapacities, EndpointConfig,
-        ServerConfig, ServerCryptoReceiveCapacities,
+        ServerConnectionConfig, ServerCryptoReceiveCapacities,
     },
     endpoint::{AddBindingError, BindingHandleConnectError, Endpoint},
     handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
-    incoming::{Incoming, RetryError, TerminableIncoming},
+    incoming::{IncomingStart, RetryError, registered::RegisteredInput},
     outgoing::StartOutgoingError,
     retry::{CapacityFraction, EncodeStatelessRetryError, LoadStatelessRetryPolicy},
-    role::{AcceptingServer, ConnectingClient, NoClient, NoServer},
+    role::{AcceptingServer, ConnectingClient},
     stateless_check::ReturnedToken,
 };
 use sakuya_link::{
@@ -109,6 +107,7 @@ use sakuya_stream_v1::connection::{
     CloseReason, ImmediateClose, LayerEnd, TransportImmediateClose,
 };
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
+use sakuya_test_support::driving::{Direct, share};
 use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::connection_id::{
@@ -139,6 +138,10 @@ struct Udp;
 
 type Links = Sum![UdpLink<TokioClock>];
 type UdpSynchronization = sakuya_sync_std::endpoint::LockingEndpointSynchronization;
+
+#[path = "loopback/host.rs"]
+mod host;
+use host::{Attempts, HostPlan, Listening, client_endpoint, listen, server, server_on};
 
 #[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
 #[path = "loopback/host_queue.rs"]
@@ -239,13 +242,8 @@ struct ClientComposition;
 sakuya_connection::composition!(impl Send for ServerComposition: ServerChoices => sakuya_v1_test_server);
 sakuya_connection::composition!(impl Send for ClientComposition: ClientChoices => sakuya_v1_test_client);
 
-type Server = AcceptingServer<
-    ServerComposition,
-    Parts,
-    ServerStarts,
-    AeadAddressTokens<AwsLcBackend>,
-    LoadStatelessRetryPolicy,
->;
+type Server =
+    AcceptingServer<ServerComposition, Parts, ServerStarts, AeadAddressTokens<AwsLcBackend>>;
 /// Where the client keeps the address validation tokens servers give it.
 type ClientTokens = BoundedAddressTokenStore<ServerTarget, UdpSynchronization>;
 type Client =
@@ -699,14 +697,8 @@ fn thresholds() -> LossThresholds {
     LossThresholds::recommended(Duration::from_millis(1)).unwrap()
 }
 
-fn endpoint_config<S, C>(server: S::Config, client: C::Config) -> EndpointConfig<Udp, S, C>
-where
-    S: sakuya_endpoint_v1::role::ServerRole<Udp>,
-    C: sakuya_endpoint_v1::role::ClientRole<Udp>,
-{
+fn endpoint_config() -> EndpointConfig<Udp> {
     EndpointConfig {
-        server,
-        client,
         clock: TokioClock,
         crypto: AwsLcBackend,
         random: AwsLcBackend,
@@ -726,19 +718,13 @@ fn aead_tokens() -> AeadAddressTokens<AwsLcBackend> {
     .unwrap()
 }
 
-fn server_config() -> ServerConfig<
-    ServerChoices,
-    Parts,
-    ServerStarts,
-    AeadAddressTokens<AwsLcBackend>,
-    LoadStatelessRetryPolicy,
-> {
+type StandardPlan<Tk> = HostPlan<ServerConnectionConfig<ServerChoices, Parts, ServerStarts>, Tk>;
+
+fn server_config() -> HostPlan {
     server_config_with(aead_tokens())
 }
 
-fn server_config_with<Tk>(
-    tokens: Tk,
-) -> ServerConfig<ServerChoices, Parts, ServerStarts, Tk, LoadStatelessRetryPolicy> {
+fn server_config_with<Tk>(tokens: Tk) -> StandardPlan<Tk> {
     server_config_on(
         ServerStarts::new(false),
         tokens,
@@ -748,11 +734,7 @@ fn server_config_with<Tk>(
 
 /// A server that moves data and lets clients resume with 0-RTT, with
 /// `max_data` as its initial maximum data.
-fn resuming_server_config<Tk>(
-    starts: ServerStarts,
-    tokens: Tk,
-    max_data: u32,
-) -> ServerConfig<ServerChoices, Parts, ServerStarts, Tk, LoadStatelessRetryPolicy> {
+fn resuming_server_config<Tk>(starts: ServerStarts, tokens: Tk, max_data: u32) -> StandardPlan<Tk> {
     server_config_on(
         starts,
         tokens,
@@ -767,7 +749,7 @@ fn resuming_server_config_with_limit<Tk>(
     tokens: Tk,
     max_data: u32,
     connection_id_limit: u32,
-) -> ServerConfig<ServerChoices, Parts, ServerStarts, Tk, LoadStatelessRetryPolicy> {
+) -> StandardPlan<Tk> {
     server_config_on(
         starts,
         tokens,
@@ -783,8 +765,8 @@ fn server_config_on<Tk>(
     starts: ServerStarts,
     tokens: Tk,
     versions: List![sakuya_endpoint_v1::v1::ConnectionConfig<ServerChoices, Parts>],
-) -> ServerConfig<ServerChoices, Parts, ServerStarts, Tk, LoadStatelessRetryPolicy> {
-    ServerConfig::new(
+) -> StandardPlan<Tk> {
+    let connection = ServerConnectionConfig::new(
         starts,
         ServerCryptoReceiveCapacities {
             initial: 16 * 1024 + 4,
@@ -792,12 +774,15 @@ fn server_config_on<Tk>(
         },
         thresholds(),
         versions,
+    )
+    .unwrap();
+    HostPlan::new(
+        connection,
         tokens,
         LoadStatelessRetryPolicy::new(
             CapacityFraction::new(1, NonZeroU32::new(2).unwrap()).unwrap(),
         ),
     )
-    .unwrap()
 }
 
 fn client_config(
@@ -892,25 +877,54 @@ fn bind() -> UdpBinding<TokioClock> {
     .expect("a loopback socket binds")
 }
 
+/// Run the transport and the matching external handshake on the same task.
+macro_rules! spawn_connection {
+    ($started:expr) => {{
+        let started = share($started, |driver| Rc::new(RefCell::new(driver)));
+        let handle = ConnectionHandle::new(started.connection);
+        (handle, tokio::task::spawn_local(started.driver))
+    }};
+}
+
+async fn registered<Tk: AddressTokens<PeerOf<Udp>>>(
+    attempts: &mut Attempts<Tk>,
+) -> RegisteredInput<Udp, Tk> {
+    within("a registered attempt", attempts.recv())
+        .await
+        .expect("the server is running")
+}
+
+async fn configured(
+    attempts: &mut Attempts,
+    connection: &ServerConnectionConfig<ServerChoices, Parts, ServerStarts>,
+) -> IncomingStart<Udp, Server> {
+    let input = registered(attempts).await;
+    within("the Initial arrives", input.initial_arrived())
+        .await
+        .unwrap()
+        .configure::<Server>(connection.clone())
+}
+
 #[test]
 fn a_client_and_a_server_endpoint_handshake_on_the_loopback_interface() {
     run(async {
-        let (server, server_reflow) =
-            Endpoint::<Udp, Server, NoClient>::new(endpoint_config(server_config(), ())).unwrap();
-        let server_reflow = tokio::task::spawn_local(server_reflow);
+        let Listening {
+            endpoint: server,
+            connection,
+            attempts: mut incoming,
+            service,
+        } = listen(endpoint_config(), server_config());
+        let server_service = tokio::task::spawn_local(service);
         let server_socket = bind();
         let server_address = server_socket.local_address();
         let (_server_handle, server_driver) = server
             .add_accepting_binding(server_socket, BindingDeclarations::default())
             .unwrap();
         let server_driver = tokio::task::spawn_local(server_driver);
-        let mut incoming = server.incoming();
 
         let labels = Arc::new(RecordedLabels::default());
-        let (client, client_reflow) =
-            Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_config(&labels)))
-                .unwrap();
-        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = client_config(&labels);
         let (client_handle, client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
@@ -918,28 +932,19 @@ fn a_client_and_a_server_endpoint_handshake_on_the_loopback_interface() {
 
         let outgoing = within(
             "the client takes a link",
-            client_handle.connect(
-                server_address,
-                ServerTarget::from_host_name("example.com").unwrap(),
-            ),
+            client_handle.connect_link(server_address),
         )
         .await
-        .unwrap();
-        let client_connection = Rc::new(RefCell::new(outgoing.start().unwrap()));
-        let client_conn = ConnectionHandle::new(client_connection.clone());
-        let client_connection =
-            tokio::task::spawn_local(SharedConnectionDriver::new(client_connection));
+        .unwrap()
+        .configure::<Client>(
+            settings,
+            ServerTarget::from_host_name("example.com").unwrap(),
+        );
+        let (client_conn, client_connection) = spawn_connection!(outgoing.start().unwrap());
 
-        let Some(Incoming::Terminable(half)) =
-            within("an incoming connection", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before a connection comes");
-        };
-        assert!(!half.facts().born_from_zero_rtt);
-        let server_connection = Rc::new(RefCell::new(half.accept().unwrap()));
-        let server_conn = ConnectionHandle::new(server_connection.clone());
-        let server_connection =
-            tokio::task::spawn_local(SharedConnectionDriver::new(server_connection));
+        let input = configured(&mut incoming, &connection).await;
+        assert!(!input.facts().born_from_zero_rtt);
+        let (server_conn, server_connection) = spawn_connection!(input.start().unwrap());
 
         // The connection handles the endpoint gave see the handshake
         // complete on both sides.
@@ -960,7 +965,7 @@ fn a_client_and_a_server_endpoint_handshake_on_the_loopback_interface() {
         // connection ID belong to the connection: none of them makes
         // another incoming connection.
         assert!(
-            tokio::time::timeout(Duration::from_millis(100), incoming.next())
+            tokio::time::timeout(Duration::from_millis(100), incoming.recv())
                 .await
                 .is_err(),
             "the client's later packets make no other incoming connection"
@@ -994,93 +999,41 @@ fn a_client_and_a_server_endpoint_handshake_on_the_loopback_interface() {
         within("the server's binding driver ends", server_driver)
             .await
             .unwrap();
-        within("the server's reflow driver ends", server_reflow)
+        within("the server's admission and reply tasks end", server_service)
             .await
             .unwrap();
         within("the client's binding driver ends", client_driver)
             .await
             .unwrap();
-        within("the client's reflow driver ends", client_reflow)
-            .await
-            .unwrap();
     });
-}
-
-/// A server endpoint, its incoming stream, and the address of its socket,
-/// with its drivers spawned.
-struct Running<D> {
-    endpoint: Endpoint<Udp, Server, NoClient>,
-    address: SocketAddr,
-    drivers: D,
-}
-
-fn server() -> Running<(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>)> {
-    server_on(server_config())
-}
-
-fn server_on(
-    config: ServerConfig<
-        ServerChoices,
-        Parts,
-        ServerStarts,
-        AeadAddressTokens<AwsLcBackend>,
-        LoadStatelessRetryPolicy,
-    >,
-) -> Running<(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>)> {
-    server_with_endpoint_config(endpoint_config(config, ()))
-}
-
-fn server_with_endpoint_config(
-    config: EndpointConfig<Udp, Server, NoClient>,
-) -> Running<(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>)> {
-    let (endpoint, reflow) = Endpoint::<Udp, Server, NoClient>::new(config).unwrap();
-    let reflow = tokio::task::spawn_local(reflow);
-    let socket = bind();
-    let address = socket.local_address();
-    let (_handle, driver) = endpoint
-        .add_accepting_binding(socket, BindingDeclarations::default())
-        .unwrap();
-    let driver = tokio::task::spawn_local(async move {
-        let _ = driver.await;
-    });
-    Running {
-        endpoint,
-        address,
-        drivers: (reflow, driver),
-    }
 }
 
 #[test]
 fn a_refused_connection_ends_on_the_client_without_a_handshake() {
     run(async {
         let server = server();
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let labels = Arc::new(RecordedLabels::default());
-        let (client, client_reflow) =
-            Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_config(&labels)))
-                .unwrap();
-        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = client_config(&labels);
         let (handle, client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(client_driver);
         let outgoing = within(
             "the client takes a link",
-            handle.connect(
-                server.address,
-                ServerTarget::from_host_name("example.com").unwrap(),
-            ),
+            handle.connect_link(server.address),
         )
         .await
-        .unwrap();
-        let connection = tokio::task::spawn_local(outgoing.start().unwrap());
+        .unwrap()
+        .configure::<Client>(
+            settings,
+            ServerTarget::from_host_name("example.com").unwrap(),
+        );
+        let connection = tokio::task::spawn_local(Direct::new(outgoing.start().unwrap()));
 
-        let Some(Incoming::Terminable(half)) =
-            within("an incoming connection", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before a connection comes");
-        };
-        let refused = half.refuse(TransportImmediateClose {
+        let input = configured(&mut incoming, &server.connection).await;
+        let refused = input.refuse(TransportImmediateClose {
             code: TransportErrorCode::CONNECTION_REFUSED,
             frame_type: None,
             reason_phrase: Bytes::from_static(b"not now"),
@@ -1096,18 +1049,15 @@ fn a_refused_connection_ends_on_the_client_without_a_handshake() {
         client.close();
         server.endpoint.close();
         assert!(
-            within("the incoming stream ends", incoming.next())
+            within("the registration channel closes", incoming.recv())
                 .await
                 .is_none()
         );
-        let (server_reflow, server_driver) = server.drivers;
-        within("the server's reflow driver ends", server_reflow)
+        let (server_service, server_driver) = server.drivers;
+        within("the server's admission and reply tasks end", server_service)
             .await
             .unwrap();
         within("the server's binding driver ends", server_driver)
-            .await
-            .unwrap();
-        within("the client's reflow driver ends", client_reflow)
             .await
             .unwrap();
         within("the client's binding driver ends", client_driver)
@@ -1121,17 +1071,16 @@ fn a_closed_endpoint_makes_no_connection() {
     run(async {
         let server = server();
         let labels = Arc::new(RecordedLabels::default());
-        let (client, _client_reflow) =
-            Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_config(&labels)))
-                .unwrap();
+        let client = client_endpoint(endpoint_config());
+        let settings = client_config(&labels);
         let (handle, _client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
 
         server.endpoint.close();
         server.endpoint.close();
-        let mut incoming = server.endpoint.incoming();
-        assert!(incoming.next().await.is_none());
+        let mut incoming = server.attempts;
+        assert!(incoming.recv().await.is_none());
         assert!(matches!(
             server
                 .endpoint
@@ -1141,32 +1090,28 @@ fn a_closed_endpoint_makes_no_connection() {
 
         let outgoing = within(
             "the client takes a link",
-            handle.connect(
-                server.address,
-                ServerTarget::from_host_name("example.com").unwrap(),
-            ),
+            handle.connect_link(server.address),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .configure::<Client>(
+            settings,
+            ServerTarget::from_host_name("example.com").unwrap(),
+        );
         client.close();
-        let Err(StartOutgoingError::EndpointClosed { half, .. }) = outgoing.start() else {
+        let Err(StartOutgoingError::EndpointClosed { input, .. }) = outgoing.start() else {
             panic!("a closed endpoint starts no connection");
         };
         assert!(matches!(
-            half.start(),
+            input.start(),
             Err(StartOutgoingError::EndpointClosed { .. })
         ));
         assert!(matches!(
-            handle
-                .connect(
-                    server.address,
-                    ServerTarget::from_host_name("example.com").unwrap()
-                )
-                .await,
+            handle.connect_link(server.address).await,
             Err(BindingHandleConnectError::EndpointClosed(_))
         ));
-        let (server_reflow, server_driver) = server.drivers;
-        within("the server's reflow driver ends", server_reflow)
+        let (server_service, server_driver) = server.drivers;
+        within("the server's admission and reply tasks end", server_service)
             .await
             .unwrap();
         within("the server's binding driver ends", server_driver)
@@ -1180,21 +1125,21 @@ fn thresholds_finer_than_the_clock_give_the_outgoing_connection_back() {
     run(async {
         let server = server();
         let labels = Arc::new(RecordedLabels::default());
-        let (client, _client_reflow) =
-            Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_config(&labels)))
-                .unwrap();
+        let client = client_endpoint(endpoint_config());
+        let settings = client_config(&labels);
         let (handle, _client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let mut outgoing = within(
             "the client takes a link",
-            handle.connect(
-                server.address,
-                ServerTarget::from_host_name("example.com").unwrap(),
-            ),
+            handle.connect_link(server.address),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .configure::<Client>(
+            settings,
+            ServerTarget::from_host_name("example.com").unwrap(),
+        );
 
         // Made against a clock finer than the endpoint's, of 1 ms.
         let fine = Duration::from_micros(100);
@@ -1206,14 +1151,14 @@ fn thresholds_finer_than_the_clock_give_the_outgoing_connection_back() {
         )
         .unwrap();
         *outgoing.config_mut() = client_config_with(&labels, fine);
-        let Err(StartOutgoingError::TimerGranularity { mut half, source }) = outgoing.start()
+        let Err(StartOutgoingError::TimerGranularity { mut input, source }) = outgoing.start()
         else {
             panic!("thresholds finer than the clock start no connection");
         };
         assert_eq!(source.clock_granularity(), Duration::from_millis(1));
 
-        *half.config_mut() = client_config(&labels);
-        assert!(half.start().is_ok());
+        *input.config_mut() = client_config(&labels);
+        assert!(input.start().is_ok());
     });
 }
 
@@ -1221,7 +1166,6 @@ fn thresholds_finer_than_the_clock_give_the_outgoing_connection_back() {
 fn a_datagram_of_an_unknown_version_gets_a_version_negotiation_packet() {
     run(async {
         let server = server();
-        let _incoming = server.endpoint.incoming();
         let peer = bind();
         let link = within("a link to the server", peer.connect(server.address))
             .await
@@ -1299,31 +1243,26 @@ async fn send_on(link: &UdpLink<TokioClock>, payload: Bytes) {
 fn an_incoming_connection_born_from_zero_rtt_waits_for_its_initial() {
     run(async {
         let server = server();
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let peer = bind();
         let link = within("a link to the server", peer.connect(server.address))
             .await
             .unwrap();
         let dcid = [0x0d; 8];
         send_on(&link, long_packet(false, &dcid, &[0x5c; 4], 100)).await;
-        let Some(Incoming::Terminable(half)) =
-            within("an incoming connection", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before a connection comes");
-        };
-        assert!(half.facts().born_from_zero_rtt);
-        let mut arrived = pin!(half.initial_arrived());
+        let input = registered(&mut incoming).await;
+        assert!(input.facts().born_from_zero_rtt);
+        let mut arrived = pin!(input.initial_arrived());
 
         // An Initial with another source connection ID belongs to another
         // attempt: it makes an incoming connection of its own.
         send_on(&link, long_packet(true, &dcid, &[0x77; 4], 1200)).await;
         let other = within(
             "another incoming connection",
-            futures_util::future::select(arrived.as_mut(), incoming.next()),
+            futures_util::future::select(arrived.as_mut(), Box::pin(incoming.recv())),
         )
         .await;
-        let futures_util::future::Either::Right((Some(Incoming::Terminable(other)), _)) = other
-        else {
+        let futures_util::future::Either::Right((Some(other), _)) = other else {
             panic!("the Initial of another attempt completed the wait");
         };
         assert!(!other.facts().born_from_zero_rtt);
@@ -1332,13 +1271,13 @@ fn an_incoming_connection_born_from_zero_rtt_waits_for_its_initial() {
         // arrives.
         send_on(&link, long_packet(true, &dcid, &[0x5c; 4], 600)).await;
         send_on(&link, long_packet(true, &dcid, &[0x5c; 4], 1200)).await;
-        let half = within("the Initial arrives", arrived).await.unwrap();
+        let input = within("the Initial arrives", arrived).await.unwrap();
         assert_eq!(
-            half.facts().token,
+            input.facts().token,
             sakuya_endpoint_v1::stateless_check::ReturnedToken::Absent
         );
         assert_eq!(server.endpoint.dropped_input_counts(), Default::default());
-        drop((half, other));
+        drop((input, other));
     });
 }
 
@@ -1380,7 +1319,7 @@ fn read_retry(packet: &[u8], original_dcid: &ConnectionId) -> (ConnectionId, Con
 fn a_retried_connection_comes_back_with_its_token() {
     run(async {
         let server = server();
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let peer = bind();
         let link = within("a link to the server", peer.connect(server.address))
             .await
@@ -1388,13 +1327,9 @@ fn a_retried_connection_comes_back_with_its_token() {
         let dcid = [0x0d; 8];
         let original_dcid = ConnectionId::new(&dcid).unwrap();
         send_on(&link, long_packet(true, &dcid, &[0x5c; 4], 1200)).await;
-        let Some(Incoming::Terminable(half)) =
-            within("an incoming connection", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before a connection comes");
-        };
-        assert_eq!(half.facts().token, ReturnedToken::Absent);
-        assert!(within("the Retry is sent", half.retry()).await.is_ok());
+        let input = configured(&mut incoming, &server.connection).await;
+        assert_eq!(input.facts().token, ReturnedToken::Absent);
+        assert!(within("the Retry is sent", input.retry()).await.is_ok());
 
         let answer = within("the Retry arrives", link.recv()).await.unwrap();
         let (retry_dcid, retry_scid, token) = read_retry(answer.payload(), &original_dcid);
@@ -1409,11 +1344,7 @@ fn a_retried_connection_comes_back_with_its_token() {
             initial_with_token(retry_scid.as_bytes(), &[0x5c; 4], &token, 1200),
         )
         .await;
-        let Some(Incoming::Terminable(retried)) =
-            within("the retried connection", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before the retried connection comes");
-        };
+        let retried = configured(&mut incoming, &server.connection).await;
         assert_eq!(
             retried.facts().token,
             ReturnedToken::Retry {
@@ -1434,49 +1365,34 @@ fn a_retried_connection_comes_back_with_its_token() {
 fn a_client_goes_on_after_a_retry_and_completes_its_handshake() {
     run(async {
         let server = server();
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
 
         let labels = Arc::new(RecordedLabels::default());
-        let (client, client_reflow) =
-            Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_config(&labels)))
-                .unwrap();
-        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = client_config(&labels);
         let (client_handle, client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(client_driver);
         let outgoing = within(
             "the client takes a link",
-            client_handle.connect(
-                server.address,
-                ServerTarget::from_host_name("example.com").unwrap(),
-            ),
+            client_handle.connect_link(server.address),
         )
         .await
-        .unwrap();
-        let client_connection = Rc::new(RefCell::new(outgoing.start().unwrap()));
-        let client_conn = ConnectionHandle::new(client_connection.clone());
-        let client_connection =
-            tokio::task::spawn_local(SharedConnectionDriver::new(client_connection));
+        .unwrap()
+        .configure::<Client>(
+            settings,
+            ServerTarget::from_host_name("example.com").unwrap(),
+        );
+        let (client_conn, client_connection) = spawn_connection!(outgoing.start().unwrap());
 
-        let Some(Incoming::Terminable(half)) =
-            within("an incoming connection", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before a connection comes");
-        };
-        assert!(within("the Retry is sent", half.retry()).await.is_ok());
+        let input = configured(&mut incoming, &server.connection).await;
+        assert!(within("the Retry is sent", input.retry()).await.is_ok());
         // The client sends its ClientHello again, to the Retry's source
         // connection ID and with its token.
-        let Some(Incoming::Terminable(retried)) =
-            within("the retried connection", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before the retried connection comes");
-        };
+        let retried = configured(&mut incoming, &server.connection).await;
         assert!(matches!(retried.facts().token, ReturnedToken::Retry { .. }));
-        let server_connection = Rc::new(RefCell::new(retried.accept().unwrap()));
-        let server_conn = ConnectionHandle::new(server_connection.clone());
-        let server_connection =
-            tokio::task::spawn_local(SharedConnectionDriver::new(server_connection));
+        let (server_conn, server_connection) = spawn_connection!(retried.start().unwrap());
 
         // The server's transport parameters state the Retry, which the
         // client checks.
@@ -1505,16 +1421,13 @@ fn a_client_goes_on_after_a_retry_and_completes_its_handshake() {
         drop(incoming);
         server.endpoint.close();
         client.close();
-        let (reflow, driver) = server.drivers;
+        let (service, driver) = server.drivers;
         within("the server's drivers end", async {
-            reflow.await.unwrap();
+            service.await.unwrap();
             driver.await.unwrap();
         })
         .await;
         within("the client's binding driver ends", client_driver)
-            .await
-            .unwrap();
-        within("the client's reflow driver ends", client_reflow)
             .await
             .unwrap();
     });
@@ -1529,27 +1442,23 @@ fn a_client_answered_by_version_negotiation_ends_with_the_versions_listed() {
         let address = socket.local_addr().unwrap();
 
         let labels = Arc::new(RecordedLabels::default());
-        let (client, client_reflow) =
-            Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_config(&labels)))
-                .unwrap();
-        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = client_config(&labels);
         let (client_handle, client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(client_driver);
         let outgoing = within(
             "the client takes a link",
-            client_handle.connect(
-                address,
-                ServerTarget::from_host_name("example.com").unwrap(),
-            ),
+            client_handle.connect_link(address),
         )
         .await
-        .unwrap();
-        let client_connection = Rc::new(RefCell::new(outgoing.start().unwrap()));
-        let client_conn = ConnectionHandle::new(client_connection.clone());
-        let client_connection =
-            tokio::task::spawn_local(SharedConnectionDriver::new(client_connection));
+        .unwrap()
+        .configure::<Client>(
+            settings,
+            ServerTarget::from_host_name("example.com").unwrap(),
+        );
+        let (client_conn, client_connection) = spawn_connection!(outgoing.start().unwrap());
 
         let mut buffer = [0; 2048];
         let (_, from) = within("the client's Initial", async {
@@ -1596,9 +1505,6 @@ fn a_client_answered_by_version_negotiation_ends_with_the_versions_listed() {
         within("the client's binding driver ends", client_driver)
             .await
             .unwrap();
-        within("the client's reflow driver ends", client_reflow)
-            .await
-            .unwrap();
     });
 }
 
@@ -1606,7 +1512,7 @@ fn a_client_answered_by_version_negotiation_ends_with_the_versions_listed() {
 fn a_connection_born_from_zero_rtt_is_retried_once_its_initial_arrived() {
     run(async {
         let server = server();
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let peer = bind();
         let link = within("a link to the server", peer.connect(server.address))
             .await
@@ -1614,22 +1520,19 @@ fn a_connection_born_from_zero_rtt_is_retried_once_its_initial_arrived() {
         let dcid = [0x0d; 8];
         // Three times this datagram is less than a Retry.
         send_on(&link, long_packet(false, &dcid, &[0x5c; 4], 30)).await;
-        let Some(Incoming::Terminable(half)) =
-            within("an incoming connection", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before a connection comes");
-        };
-        assert!(half.facts().born_from_zero_rtt);
-        let Err(RetryError::AmplificationLimited(half)) =
-            within("the Retry is refused", half.retry()).await
-        else {
-            panic!("a Retry beyond three times the bytes received is sent");
-        };
-
-        let arrived = half.initial_arrived();
+        let input = registered(&mut incoming).await;
+        assert!(input.facts().born_from_zero_rtt);
+        // Before an Initial there is no configured connection to retry.
+        let mut arrived = pin!(input.initial_arrived());
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(arrived.as_mut().poll(&mut cx).is_pending());
+        assert!(pin!(link.recv()).poll(&mut cx).is_pending());
         send_on(&link, long_packet(true, &dcid, &[0x5c; 4], 1200)).await;
-        let half = within("the Initial arrives", arrived).await.unwrap();
-        assert!(within("the Retry is sent", half.retry()).await.is_ok());
+        let input = within("the Initial arrives", arrived)
+            .await
+            .unwrap()
+            .configure::<Server>(server.connection.clone());
+        assert!(within("the Retry is sent", input.retry()).await.is_ok());
         let answer = within("the Retry arrives", link.recv()).await.unwrap();
         read_retry(answer.payload(), &ConnectionId::new(&dcid).unwrap());
     });
@@ -1639,20 +1542,16 @@ fn a_connection_born_from_zero_rtt_is_retried_once_its_initial_arrived() {
 fn a_closed_endpoint_sends_no_retry() {
     run(async {
         let server = server();
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let peer = bind();
         let link = within("a link to the server", peer.connect(server.address))
             .await
             .unwrap();
         send_on(&link, long_packet(true, &[0x0d; 8], &[0x5c; 4], 1200)).await;
-        let Some(Incoming::Terminable(half)) =
-            within("an incoming connection", incoming.next()).await
-        else {
-            panic!("the server endpoint ends before a connection comes");
-        };
+        let input = configured(&mut incoming, &server.connection).await;
         server.endpoint.close();
         assert!(matches!(
-            within("the Retry is refused", half.retry()).await,
+            within("the Retry is refused", input.retry()).await,
             Err(RetryError::EndpointClosed { .. })
         ));
     });
@@ -1695,8 +1594,7 @@ impl<Peer: PeerAddressCodec + Eq> AddressTokens<Peer> for UnbindingTokens {
     }
 }
 
-type ServerWithTokens<Tk> =
-    AcceptingServer<ServerComposition, Parts, ServerStarts, Tk, LoadStatelessRetryPolicy>;
+type ServerWithTokens<Tk> = AcceptingServer<ServerComposition, Parts, ServerStarts, Tk>;
 
 /// A server endpoint on `tokens`, and the incoming connection that a client's
 /// Initial makes on it; the endpoint and the client's link are kept alive
@@ -1704,48 +1602,49 @@ type ServerWithTokens<Tk> =
 async fn incoming_on<Tk>(
     tokens: Tk,
 ) -> (
-    Endpoint<Udp, ServerWithTokens<Tk>, NoClient>,
+    Endpoint<Udp>,
     UdpLink<TokioClock>,
-    TerminableIncoming<Udp, ServerWithTokens<Tk>>,
+    IncomingStart<Udp, ServerWithTokens<Tk>>,
 )
 where
     Tk: AddressTokens<PeerOf<Udp>, NewTokenIssuer = AeadNewTokenIssuer<AwsLcBackend>>
         + Clone
         + 'static,
 {
-    let (endpoint, reflow) = Endpoint::<Udp, ServerWithTokens<Tk>, NoClient>::new(endpoint_config(
-        server_config_with(tokens),
-        (),
-    ))
-    .unwrap();
-    let _reflow = tokio::task::spawn_local(reflow);
+    let Listening {
+        endpoint,
+        connection,
+        mut attempts,
+        service,
+    } = listen(endpoint_config(), server_config_with(tokens));
+    let _service = tokio::task::spawn_local(service);
     let socket = bind();
     let address = socket.local_address();
     let (_handle, driver) = endpoint
         .add_accepting_binding(socket, BindingDeclarations::default())
         .unwrap();
     let _driver = tokio::task::spawn_local(driver);
-    let mut incoming = endpoint.incoming();
     let peer = bind();
     let link = within("a link to the server", peer.connect(address))
         .await
         .unwrap();
     send_on(&link, long_packet(true, &[0x0d; 8], &[0x5c; 4], 1200)).await;
-    let Some(Incoming::Terminable(half)) = within("an incoming connection", incoming.next()).await
-    else {
-        panic!("the server endpoint ends before a connection comes");
-    };
-    (endpoint, link, half)
+    let input = registered(&mut attempts).await;
+    let input = within("the Initial arrives", input.initial_arrived())
+        .await
+        .unwrap()
+        .configure::<ServerWithTokens<Tk>>(connection);
+    (endpoint, link, input)
 }
 
-/// Refuses `half`, which shows that its registration is still there.
-async fn assert_refusable<Tk>(half: TerminableIncoming<Udp, ServerWithTokens<Tk>>)
+/// Refuses `input`, which shows that its registration is still there.
+async fn assert_refusable<Tk>(input: IncomingStart<Udp, ServerWithTokens<Tk>>)
 where
     Tk: AddressTokens<PeerOf<Udp>, NewTokenIssuer = AeadNewTokenIssuer<AwsLcBackend>>
         + Clone
         + 'static,
 {
-    let refused = half.refuse(TransportImmediateClose {
+    let refused = input.refuse(TransportImmediateClose {
         code: TransportErrorCode::CONNECTION_REFUSED,
         frame_type: None,
         reason_phrase: Bytes::from_static(b"not now"),
@@ -1756,9 +1655,9 @@ where
 #[test]
 fn a_peer_a_token_cannot_be_bound_to_gets_no_retry() {
     run(async {
-        let (_endpoint, _link, half) = incoming_on(UnbindingTokens(aead_tokens())).await;
+        let (_endpoint, _link, input) = incoming_on(UnbindingTokens(aead_tokens())).await;
         assert!(matches!(
-            within("the Retry is refused", half.retry()).await,
+            within("the Retry is refused", input.retry()).await,
             Err(RetryError::UnbindablePeer(_))
         ));
     });
@@ -1826,13 +1725,13 @@ fn a_failing_random_source_gets_no_retry() {
             inner: aead_tokens(),
             fault: Fault::Random,
         };
-        let (_endpoint, _link, half) = incoming_on(tokens).await;
-        let Err(RetryError::Random { half, .. }) =
-            within("the Retry is refused", half.retry()).await
+        let (_endpoint, _link, input) = incoming_on(tokens).await;
+        let Err(RetryError::Random { input, .. }) =
+            within("the Retry is refused", input.retry()).await
         else {
             panic!("a failing random source sends a Retry");
         };
-        assert_refusable(half).await;
+        assert_refusable(input).await;
     });
 }
 
@@ -1845,14 +1744,14 @@ fn an_empty_retry_token_gets_no_retry() {
             inner: aead_tokens(),
             fault: Fault::Empty,
         };
-        let (_endpoint, _link, half) = incoming_on(tokens).await;
-        let Err(RetryError::Encode { half, source }) =
-            within("the Retry is refused", half.retry()).await
+        let (_endpoint, _link, input) = incoming_on(tokens).await;
+        let Err(RetryError::Encode { input, source }) =
+            within("the Retry is refused", input.retry()).await
         else {
             panic!("an empty token is encoded into a Retry");
         };
         assert!(matches!(source, EncodeStatelessRetryError::EmptyToken));
-        assert_refusable(half).await;
+        assert_refusable(input).await;
     });
 }
 
@@ -1863,54 +1762,34 @@ const EARLY_REQUEST: &[u8] = b"a request in 0-RTT";
 /// What the server answers.
 const EARLY_ANSWER: &[u8] = b"an answer to 0-RTT";
 
-/// Starts the client's connection to `address` on `handle`, and gives the
-/// handle of the connection and its driver.
+/// Take the link before selecting the client's role and configuration.
 macro_rules! connect {
-    ($handle:expr, $address:expr) => {{
-        let outgoing = within(
-            "the client takes a link",
-            $handle.connect(
-                $address,
-                ServerTarget::from_host_name("example.com").unwrap(),
-            ),
-        )
-        .await
-        .unwrap();
-        let connection = Rc::new(RefCell::new(outgoing.start().unwrap()));
-        let handle = ConnectionHandle::new(connection.clone());
-        let driver = tokio::task::spawn_local(SharedConnectionDriver::new(connection));
-        (handle, driver)
+    ($role:ty, $config:expr, $handle:expr, $address:expr) => {{
+        let link = within("the client takes a link", $handle.connect_link($address))
+            .await
+            .unwrap();
+        let outgoing = link.configure::<$role>(
+            $config.clone(),
+            ServerTarget::from_host_name("example.com").unwrap(),
+        );
+        spawn_connection!(outgoing.start().unwrap())
     }};
 }
 
-/// Accepts a terminable incoming connection, and gives the handle of the
-/// connection and its driver.
-macro_rules! accept {
-    ($half:expr) => {{
-        let connection = Rc::new(RefCell::new($half.accept().unwrap()));
-        let handle = ConnectionHandle::new(connection.clone());
-        let driver = tokio::task::spawn_local(SharedConnectionDriver::new(connection));
-        (handle, driver)
-    }};
-}
-
-/// The next incoming connection, terminable.
-macro_rules! next_incoming {
-    ($incoming:expr) => {
-        match within("an incoming connection", $incoming.next()).await {
-            Some(Incoming::Terminable(half)) => half,
-            _ => panic!("the server endpoint ends before a connection comes"),
-        }
+macro_rules! start_server {
+    ($input:expr) => {
+        spawn_connection!($input.start().unwrap())
     };
 }
 
 /// A first connection from `client_handle` to `address`, which ends after
 /// the client stored a ticket: what the second connection resumes.
 macro_rules! first_connection {
-    ($client_handle:expr, $address:expr, $incoming:expr, $stored:expr) => {{
-        let (client_conn, client_driver) = connect!($client_handle, $address);
-        let half = next_incoming!($incoming);
-        let (server_conn, server_driver) = accept!(half);
+    ($client:ty, $config:expr, $client_handle:expr, $server:ident, $incoming:expr, $stored:expr) => {{
+        let (client_conn, client_driver) =
+            connect!($client, $config, $client_handle, $server.address);
+        let input = configured(&mut $incoming, &$server.connection).await;
+        let (server_conn, server_driver) = start_server!(input);
         within(
             "the client's handshake completes",
             client_conn.handshake_completed(),
@@ -2009,25 +1888,21 @@ fn a_resuming_client_sends_a_request_in_0rtt_that_the_server_accepts() {
     run(async {
         let tickets = ServerStarts::new(true);
         let server = server_on(resuming_server_config(tickets, aead_tokens(), 16 << 20));
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let labels = Arc::new(RecordedLabels::default());
         let starts = ClientStarts::new(&labels);
         let mut stored = starts.tickets.stored.subscribe();
-        let (client, client_reflow) = Endpoint::<Udp, NoServer, Client>::new(endpoint_config(
-            (),
-            resuming_client_config(starts),
-        ))
-        .unwrap();
-        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = resuming_client_config(starts);
         let (client_handle, client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(client_driver);
 
-        first_connection!(client_handle, server.address, incoming, stored);
+        first_connection!(Client, settings, client_handle, server, incoming, stored);
 
         // the second connection resumes
-        let (client_conn, client_task) = connect!(client_handle, server.address);
+        let (client_conn, client_task) = connect!(Client, settings, client_handle, server.address);
         let early = within("the client's early layer", client_conn.early())
             .await
             .expect("the connection is open")
@@ -2035,10 +1910,10 @@ fn a_resuming_client_sends_a_request_in_0rtt_that_the_server_accepts() {
         let client_exchange =
             tokio::task::spawn_local(async move { request_and_read_answer!(early) });
 
-        let half = next_incoming!(incoming);
+        let input = configured(&mut incoming, &server.connection).await;
         // the client's Initial came first, with its 0-RTT behind it
-        assert!(!half.facts().born_from_zero_rtt);
-        let (server_conn, server_task) = accept!(half);
+        assert!(!input.facts().born_from_zero_rtt);
+        let (server_conn, server_task) = start_server!(input);
         let server_early = within("the server's early layer", server_conn.early())
             .await
             .expect("the connection is open")
@@ -2078,16 +1953,13 @@ fn a_resuming_client_sends_a_request_in_0rtt_that_the_server_accepts() {
         drop(incoming);
         server.endpoint.close();
         client.close();
-        let (reflow, driver) = server.drivers;
+        let (service, driver) = server.drivers;
         within("the server's drivers end", async {
-            reflow.await.unwrap();
+            service.await.unwrap();
             driver.await.unwrap();
         })
         .await;
         within("the client's binding driver ends", client_driver)
-            .await
-            .unwrap();
-        within("the client's reflow driver ends", client_reflow)
             .await
             .unwrap();
     });
@@ -2098,24 +1970,20 @@ fn a_resuming_client_goes_on_with_its_0rtt_after_a_retry() {
     run(async {
         let tickets = ServerStarts::new(true);
         let server = server_on(resuming_server_config(tickets, aead_tokens(), 16 << 20));
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let labels = Arc::new(RecordedLabels::default());
         let starts = ClientStarts::new(&labels);
         let mut stored = starts.tickets.stored.subscribe();
-        let (client, client_reflow) = Endpoint::<Udp, NoServer, Client>::new(endpoint_config(
-            (),
-            resuming_client_config(starts),
-        ))
-        .unwrap();
-        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = resuming_client_config(starts);
         let (client_handle, client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(client_driver);
 
-        first_connection!(client_handle, server.address, incoming, stored);
+        first_connection!(Client, settings, client_handle, server, incoming, stored);
 
-        let (client_conn, client_task) = connect!(client_handle, server.address);
+        let (client_conn, client_task) = connect!(Client, settings, client_handle, server.address);
         let early = within("the client's early layer", client_conn.early())
             .await
             .expect("the connection is open")
@@ -2124,19 +1992,22 @@ fn a_resuming_client_goes_on_with_its_0rtt_after_a_retry() {
             tokio::task::spawn_local(async move { request_and_read_answer!(early) });
 
         // the server retries the second connection
-        let half = next_incoming!(incoming);
-        assert!(within("the Retry is sent", half.retry()).await.is_ok());
+        let input = configured(&mut incoming, &server.connection).await;
+        assert!(within("the Retry is sent", input.retry()).await.is_ok());
         // The client's 0-RTT packets to the connection ID it first used
         // may arrive after the Retry: each makes an incoming connection of
         // its own, which is dropped.
         let retried = loop {
-            let next = next_incoming!(incoming);
+            let next = registered(&mut incoming).await;
             if matches!(next.facts().token, ReturnedToken::Retry { .. }) {
-                break next;
+                break within("the retried Initial arrives", next.initial_arrived())
+                    .await
+                    .unwrap()
+                    .configure::<Server>(server.connection.clone());
             }
             assert!(next.facts().born_from_zero_rtt, "{:?}", next.facts());
         };
-        let (server_conn, server_task) = accept!(retried);
+        let (server_conn, server_task) = start_server!(retried);
         let server_early = within("the server's early layer", server_conn.early())
             .await
             .expect("the connection is open")
@@ -2175,16 +2046,13 @@ fn a_resuming_client_goes_on_with_its_0rtt_after_a_retry() {
         drop(incoming);
         server.endpoint.close();
         client.close();
-        let (reflow, driver) = server.drivers;
+        let (service, driver) = server.drivers;
         within("the server's drivers end", async {
-            reflow.await.unwrap();
+            service.await.unwrap();
             driver.await.unwrap();
         })
         .await;
         within("the client's binding driver ends", client_driver)
-            .await
-            .unwrap();
-        within("the client's reflow driver ends", client_reflow)
             .await
             .unwrap();
     });
@@ -2201,26 +2069,29 @@ fn a_server_that_lowered_a_limit_rejects_0rtt_and_the_client_asks_again_on_a_new
             tokens.clone(),
             16 << 20,
         ));
-        let mut first_incoming = first.endpoint.incoming();
+        let mut first_incoming = first.attempts;
         let lowered = server_on(resuming_server_config(tickets, tokens, 8 << 20));
-        let mut incoming = lowered.endpoint.incoming();
+        let mut incoming = lowered.attempts;
         let labels = Arc::new(RecordedLabels::default());
         let starts = ClientStarts::new(&labels);
         let mut stored = starts.tickets.stored.subscribe();
-        let (client, client_reflow) = Endpoint::<Udp, NoServer, Client>::new(endpoint_config(
-            (),
-            resuming_client_config(starts),
-        ))
-        .unwrap();
-        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = resuming_client_config(starts);
         let (client_handle, client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(client_driver);
 
-        first_connection!(client_handle, first.address, first_incoming, stored);
+        first_connection!(
+            Client,
+            settings,
+            client_handle,
+            first,
+            first_incoming,
+            stored
+        );
 
-        let (client_conn, client_task) = connect!(client_handle, lowered.address);
+        let (client_conn, client_task) = connect!(Client, settings, client_handle, lowered.address);
         let early = within("the client's early layer", client_conn.early())
             .await
             .expect("the connection is open")
@@ -2237,8 +2108,8 @@ fn a_server_that_lowered_a_limit_rejects_0rtt_and_the_client_asks_again_on_a_new
             let _ = writer.close();
         });
 
-        let half = next_incoming!(incoming);
-        let (server_conn, server_task) = accept!(half);
+        let input = configured(&mut incoming, &lowered.connection).await;
+        let (server_conn, server_task) = start_server!(input);
 
         let end = within("the client's early layer ends", ended.ended()).await;
         assert!(
@@ -2286,18 +2157,14 @@ fn a_server_that_lowered_a_limit_rejects_0rtt_and_the_client_asks_again_on_a_new
         first.endpoint.close();
         lowered.endpoint.close();
         client.close();
-        for server in [first, lowered] {
-            let (reflow, driver) = server.drivers;
+        for (service, driver) in [first.drivers, lowered.drivers] {
             within("the server's drivers end", async {
-                reflow.await.unwrap();
+                service.await.unwrap();
                 driver.await.unwrap();
             })
             .await;
         }
         within("the client's binding driver ends", client_driver)
-            .await
-            .unwrap();
-        within("the client's reflow driver ends", client_reflow)
             .await
             .unwrap();
     });
@@ -2320,26 +2187,29 @@ fn a_server_that_raised_a_limit_accepts_0rtt_and_the_client_sends_to_the_new_lim
             tokens.clone(),
             1000,
         ));
-        let mut first_incoming = first.endpoint.incoming();
+        let mut first_incoming = first.attempts;
         let raised = server_on(resuming_server_config(tickets, tokens, 16 << 20));
-        let mut incoming = raised.endpoint.incoming();
+        let mut incoming = raised.attempts;
         let labels = Arc::new(RecordedLabels::default());
         let starts = ClientStarts::new(&labels);
         let mut stored = starts.tickets.stored.subscribe();
-        let (client, client_reflow) = Endpoint::<Udp, NoServer, Client>::new(endpoint_config(
-            (),
-            resuming_client_config(starts),
-        ))
-        .unwrap();
-        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = resuming_client_config(starts);
         let (client_handle, client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(client_driver);
 
-        first_connection!(client_handle, first.address, first_incoming, stored);
+        first_connection!(
+            Client,
+            settings,
+            client_handle,
+            first,
+            first_incoming,
+            stored
+        );
 
-        let (client_conn, client_task) = connect!(client_handle, raised.address);
+        let (client_conn, client_task) = connect!(Client, settings, client_handle, raised.address);
         let early = within("the client's early layer", client_conn.early())
             .await
             .expect("the connection is open")
@@ -2361,8 +2231,8 @@ fn a_server_that_raised_a_limit_accepts_0rtt_and_the_client_sends_to_the_new_lim
             (writer, reader)
         });
 
-        let half = next_incoming!(incoming);
-        let (server_conn, server_task) = accept!(half);
+        let input = configured(&mut incoming, &raised.connection).await;
+        let (server_conn, server_task) = start_server!(input);
         let server_early = within("the server's early layer", server_conn.early())
             .await
             .expect("the connection is open")
@@ -2408,18 +2278,14 @@ fn a_server_that_raised_a_limit_accepts_0rtt_and_the_client_sends_to_the_new_lim
         first.endpoint.close();
         raised.endpoint.close();
         client.close();
-        for server in [first, raised] {
-            let (reflow, driver) = server.drivers;
+        for (service, driver) in [first.drivers, raised.drivers] {
             within("the server's drivers end", async {
-                reflow.await.unwrap();
+                service.await.unwrap();
                 driver.await.unwrap();
             })
             .await;
         }
         within("the client's binding driver ends", client_driver)
-            .await
-            .unwrap();
-        within("the client's reflow driver ends", client_reflow)
             .await
             .unwrap();
     });
@@ -2464,33 +2330,37 @@ fn a_client_sends_new_connection_id_in_0rtt_that_the_server_accepts() {
             16 << 20,
             4,
         ));
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let labels = Arc::new(RecordedLabels::default());
         let starts = ClientStarts::new(&labels);
         let mut stored = starts.tickets.stored.subscribe();
-        let (client, client_reflow) = Endpoint::<Udp, NoServer, EagerClient>::new(endpoint_config(
-            (),
-            eager_resuming_client_config(starts),
-        ))
-        .unwrap();
-        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = eager_resuming_client_config(starts);
         let (client_handle, client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(client_driver);
 
-        first_connection!(client_handle, server.address, incoming, stored);
+        first_connection!(
+            EagerClient,
+            settings,
+            client_handle,
+            server,
+            incoming,
+            stored
+        );
         take_disclosed();
 
-        let (client_conn, client_task) = connect!(client_handle, server.address);
+        let (client_conn, client_task) =
+            connect!(EagerClient, settings, client_handle, server.address);
         let early = within("the client's early layer", client_conn.early())
             .await
             .expect("the connection is open")
             .expect("the client offers 0-RTT");
         let client_exchange =
             tokio::task::spawn_local(async move { request_and_read_answer!(early) });
-        let half = next_incoming!(incoming);
-        let (server_conn, server_task) = accept!(half);
+        let input = configured(&mut incoming, &server.connection).await;
+        let (server_conn, server_task) = start_server!(input);
         let server_early = within("the server's early layer", server_conn.early())
             .await
             .expect("the connection is open")
@@ -2547,16 +2417,13 @@ fn a_client_sends_new_connection_id_in_0rtt_that_the_server_accepts() {
         drop(incoming);
         server.endpoint.close();
         client.close();
-        let (reflow, driver) = server.drivers;
+        let (service, driver) = server.drivers;
         within("the server's drivers end", async {
-            reflow.await.unwrap();
+            service.await.unwrap();
             driver.await.unwrap();
         })
         .await;
         within("the client's binding driver ends", client_driver)
-            .await
-            .unwrap();
-        within("the client's reflow driver ends", client_reflow)
             .await
             .unwrap();
     });
@@ -2577,32 +2444,36 @@ fn a_rejected_client_sends_new_connection_id_again_within_the_new_limit() {
             16 << 20,
             4,
         ));
-        let mut first_incoming = first.endpoint.incoming();
+        let mut first_incoming = first.attempts;
         let lowered = server_on(resuming_server_config_with_limit(
             tickets,
             tokens,
             16 << 20,
             2,
         ));
-        let mut incoming = lowered.endpoint.incoming();
+        let mut incoming = lowered.attempts;
         let labels = Arc::new(RecordedLabels::default());
         let starts = ClientStarts::new(&labels);
         let mut stored = starts.tickets.stored.subscribe();
-        let (client, client_reflow) = Endpoint::<Udp, NoServer, EagerClient>::new(endpoint_config(
-            (),
-            eager_resuming_client_config(starts),
-        ))
-        .unwrap();
-        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = eager_resuming_client_config(starts);
         let (client_handle, client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(client_driver);
 
-        first_connection!(client_handle, first.address, first_incoming, stored);
+        first_connection!(
+            EagerClient,
+            settings,
+            client_handle,
+            first,
+            first_incoming,
+            stored
+        );
         take_disclosed();
 
-        let (client_conn, client_task) = connect!(client_handle, lowered.address);
+        let (client_conn, client_task) =
+            connect!(EagerClient, settings, client_handle, lowered.address);
         let early = within("the client's early layer", client_conn.early())
             .await
             .expect("the connection is open")
@@ -2617,8 +2488,8 @@ fn a_rejected_client_sends_new_connection_id_again_within_the_new_limit() {
                 .await;
             let _ = writer.close();
         });
-        let half = next_incoming!(incoming);
-        let (server_conn, server_task) = accept!(half);
+        let input = configured(&mut incoming, &lowered.connection).await;
+        let (server_conn, server_task) = start_server!(input);
         let end = within("the client's early layer ends", ended.ended()).await;
         assert!(matches!(end, LayerEnd::ZeroRttRejected), "{end:?}");
         within("the client's request in 0-RTT", client_early)
@@ -2685,18 +2556,14 @@ fn a_rejected_client_sends_new_connection_id_again_within_the_new_limit() {
         first.endpoint.close();
         lowered.endpoint.close();
         client.close();
-        for server in [first, lowered] {
-            let (reflow, driver) = server.drivers;
+        for (service, driver) in [first.drivers, lowered.drivers] {
             within("the server's drivers end", async {
-                reflow.await.unwrap();
+                service.await.unwrap();
                 driver.await.unwrap();
             })
             .await;
         }
         within("the client's binding driver ends", client_driver)
-            .await
-            .unwrap();
-        within("the client's reflow driver ends", client_reflow)
             .await
             .unwrap();
     });
@@ -2767,3 +2634,6 @@ mod multipath;
 
 #[path = "loopback/binding_connect.rs"]
 mod binding_connect;
+
+#[path = "loopback/staged_windows.rs"]
+mod staged_windows;

@@ -14,82 +14,62 @@
 //! Initial space of the first logical path, the bytes received for the
 //! anti-amplification limit of the first logical link, and the inputs held
 //! for the first logical path. The first ClientHello read with it waits for
-//! the advancing call.
+//! the server handshake.
 //!
 //! Before the root is built, each node gets its own start. The initial
 //! send side gets the peer's handshake connection ID, the first link
 //! entry gets the received byte count, and the initial logical path
 //! gets the remaining [`FirstFlightStart`].
 //!
-//! [`read_first_flight`] is the reading outside the connection. It takes
-//! the datagrams of the half connection's receiver one by one and receives
+//! [`read_initial_with_for`] is the reading outside the connection. It takes
+//! datagrams from the registered receiver one by one and receives
 //! what a first flight carries with the same functions as the receiving
 //! call of a logical path: an Initial packet is opened, checked, read frame
 //! by frame and recorded; a 0-RTT packet is held until the handshake
-//! decides on it. Between datagrams the handshake engine reads the first
-//! ClientHello from the CRYPTO receiver, which is all it is lent.
+//! decides on it. Between datagrams the caller can read the ordered
+//! Initial bytes and keep its own parser state outside the connection.
 //!
-//! A server that may hand the connection off for passthrough forwarding
-//! instead of accepting it asks the reading to keep a [`FirstFlightLayout`]
+//! A server considering passthrough forwarding asks the reader to keep
+//! a [`FirstFlightLayout`]
 //! as well: the Initial packets are opened in place, so what was read is
 //! what it takes to build them again, not the datagrams as they arrived.
 
 pub(in crate::v1) mod driver;
 mod receiving;
 
-use crate::protocol::StreamResetsOf;
+pub use receiving::{InitialReader, read_initial_with_for};
+
 use bytes::Bytes;
-use core::{
-    fmt, mem,
-    ops::Range,
-    pin::{Pin, pin},
-};
+use core::{fmt, mem, ops::Range};
 use kasen_handshake::{
     engine::HandshakeError,
-    message::MessageLimits,
-    server::engine::{FirstClientHello, ReadFirstClientHello, ReadFirstClientHelloError},
+    server::engine::{FirstClientHello, ReadFirstClientHelloError},
 };
-use nitori_call::{LentCall, Receiver};
 use sakuya_datagram_routing_v1::claim::queue::TakenDatagramDeliveries;
-use sakuya_link::{ArrivalFacts, CopiedPayload, Link, MIN_DATAGRAM_SIZE, ReceivedDatagram};
+use sakuya_link::{CopiedPayload, Link, ReceivedDatagram};
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::{
     ack_obligation::AckObligation,
     receive_journals::{MaxAckRanges, ReceiveJournals},
 };
 use sakuya_stream_v1::connection::ImmediateClose;
-use sakuya_wire::parts::Alternative;
 use sakuya_wire_v1::connection_id::{ConnectionId, ConnectionIdLength};
 use sakuya_wire_v1::{
-    encryption_level::EncryptionLevel,
-    frame::{FrameRun, set::FrameSet},
-    header::{
-        LongPacketType, TypeFields, V1, VersionRecognizer, codec::read_long_header_identity_for,
-    },
+    header::V1,
     packet_number::{PacketNumber, PacketNumberLength},
-    protected_packet::{IntoPacketsError, Packet, PacketCursor, ProtectedPacket},
 };
-use snafu::{ResultExt, Snafu};
+use snafu::Snafu;
 
 use super::{
-    Choices, EventsOf, Server, Side,
-    crypto::{CryptoReceiveCapacities, CryptoReceiver, FirstFlightCrypto},
-    dispatch::immediate_close,
-    error::{ConnectionError, V1ConnectionErrorOf},
-    events::ConnectionEvents,
+    AckObligationOf, Choices, CryptoReceiveBufferOf, Server, Side,
+    crypto::{
+        CryptoReceiveCapacities, CryptoReceiver, CryptoWindowError, FirstFlightCrypto,
+        InitialWindow,
+    },
     input::{HeldInput, LogicalPathDatagramReceiver},
     keys::{LevelKeys, initial_level_keys},
-    receive::{
-        ReceivedPacket, open, owe_ack, packet_number_offset, read_frames, record_received,
-        reserved_bits_set, v1_error,
-    },
 };
-use crate::v1::{AckObligationOf, CryptoReceiveBufferOf};
-use crate::{
-    clock::{ConnectionChoices, InstantOf, LinkIdOf},
-    dispatch::FrameFieldsErrors,
-    error::{ConnectionErrorOf, ConnectionErrorsOf},
-};
+use crate::clock::{ConnectionChoices, InstantOf, LinkIdOf};
 
 /// A datagram as it arrived over the link `Lk`.
 type DatagramOf<Lk> = ReceivedDatagram<CopiedPayload, Lk>;
@@ -171,8 +151,8 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> fmt::Debug for FirstFlight<T, 
 }
 
 /// What a server read from the first datagrams of a connection before
-/// deciding whether to accept it, made as [`FirstFlight::Read`] when it
-/// accepts.
+/// starting ordinary I/O. The server supplies it as [`FirstFlight::Read`]
+/// at startup.
 ///
 /// It is read at Initial: the CRYPTO data received at Initial, the Initial
 /// keys, the receive journals and the ACK obligation of the Initial space,
@@ -239,7 +219,7 @@ where
 {
     /// Nothing read yet from a first flight of QUIC version `version` sent
     /// to `client_dcid`. Only the Initial capacity is used here. The host
-    /// can enlarge it at acceptance, when the later levels also take
+    /// can enlarge it at startup, when the later levels also take
     /// their capacities.
     pub fn new_for(
         version: V,
@@ -278,9 +258,34 @@ where
 }
 
 impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlightReadState<T, V> {
+    /// Raise the Initial CRYPTO receive window in place. Returns whether
+    /// the window grew. Read offsets, buffered fragments, datagram layout,
+    /// receive journals and held input accounting stay with this flight.
+    ///
+    /// # Errors
+    ///
+    /// [`CryptoWindowError`] if the Initial level is no longer open.
+    pub fn ensure_initial_window(
+        &mut self,
+        window: InitialWindow,
+    ) -> Result<bool, CryptoWindowError> {
+        self.crypto.ensure_initial_window(window)
+    }
+
     /// The first ClientHello, once it was read.
     pub fn first_client_hello(&self) -> Option<&FirstClientHello> {
         self.first.as_ref()
+    }
+
+    /// Keep the first ClientHello read from this flight for the server
+    /// handshake. The caller supplies the result of parsing this attempt's
+    /// ordered Initial bytes. Once recorded, a later call leaves it intact
+    /// and returns the original value by reference.
+    ///
+    /// Moving the state into [`FirstFlight::Read`] transfers the message and
+    /// the receive progress together. No bytes are consumed here.
+    pub fn record_first_client_hello(&mut self, first: FirstClientHello) -> &FirstClientHello {
+        self.first.get_or_insert(first)
     }
 
     /// The bytes the datagrams read so far held in all.
@@ -546,104 +551,8 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> fmt::Debug for FirstFlightStar
     }
 }
 
-/// Read the datagrams `taken` from the half connection's receiver already,
-/// then the datagrams that `receiver` delivers, into `state` until the
-/// handshake engine has read the first ClientHello within `limits`; it goes
-/// into `state` too. Nothing is sent. The datagrams of `taken` are cut as
-/// routing delivered them, under the client's first Destination Connection
-/// ID.
-///
-/// Each datagram counts toward the anti-amplification limit as a whole and
-/// is cut into packets. An Initial packet is received as the receiving
-/// call of a logical path receives it: dropped when it does not open, is a
-/// duplicate or is in a datagram shorter than [`MIN_DATAGRAM_SIZE`] (RFC
-/// 9000 §14.1); otherwise its frames are read and checked against the
-/// packet type, its CRYPTO data goes into the CRYPTO receiver at Initial,
-/// and it is recorded in the receive journals and the ACK obligation of the
-/// Initial space. A 0-RTT packet is held. A Handshake or 1-RTT packet is
-/// dropped: no keys for it can come before the connection is made. A
-/// datagram delivered is judged in the receiver's receive area before it is
-/// read: it is claimed when its first packet is an Initial or 0-RTT packet
-/// of the attempt, as below, or of the first datagram read, and removed
-/// unclaimed otherwise. Failures to open do not count toward the integrity
-/// limit here. When `state` [keeps a layout](FirstFlightReadState::keep_layout),
-/// each datagram read and the packets kept of it go into the layout.
-///
-/// Only the datagrams of the attempt the first datagram read belongs to
-/// are read and counted: over the same link, with a first packet that is
-/// an Initial or 0-RTT packet from the same Source Connection ID. Any
-/// other is dropped and counts toward nothing, as the anti-amplification
-/// limit is of what came from the client's address (RFC 9000 §8.1).
-///
-/// The composition `L` determines the two positions: `Ie` is the position
-/// of version 1's error in the connection's error, and `Iv` is the position
-/// of version 1's run in the frame set.
-///
-/// # Errors
-///
-/// [`ReadFirstFlightError`], as its variants document. The rest of the
-/// datagram is not read; `state` holds what was read before.
-pub async fn read_first_flight<T, L, Ie, Iv, Tls, Ti>(
-    state: &mut FirstFlightReadState<T, V1>,
-    taken: impl IntoIterator<Item = DatagramOf<T::Link>>,
-    receiver: &mut T::Receiver,
-    limits: MessageLimits,
-) -> Result<(), ReadFirstFlightError<ConnectionErrorOf<L>>>
-where
-    T: Choices<Side = Server<Tls, Ti>>,
-    CryptoReceiveBufferOf<T>: Unpin,
-    L: FrameFieldsErrors<L> + StreamResetsOf,
-    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
-    for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
-{
-    read_first_flight_for::<T, L, Ie, Iv, Tls, Ti, V1, V1>(state, V1, taken, receiver, limits).await
-}
-
-/// Read the first flight using `recognizer` for long headers and `V` for
-/// Initial packet protection.
-///
-/// # Errors
-///
-/// [`ReadFirstFlightError`], as documented on [`read_first_flight`].
-pub async fn read_first_flight_for<T, L, Ie, Iv, Tls, Ti, V, R>(
-    state: &mut FirstFlightReadState<T, V>,
-    recognizer: R,
-    taken: impl IntoIterator<Item = DatagramOf<T::Link>>,
-    receiver: &mut T::Receiver,
-    limits: MessageLimits,
-) -> Result<(), ReadFirstFlightError<ConnectionErrorOf<L>>>
-where
-    T: Choices<Side = Server<Tls, Ti>>,
-    CryptoReceiveBufferOf<T>: Unpin,
-    L: FrameFieldsErrors<L> + StreamResetsOf,
-    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
-    for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
-    V: VersionProtection<T::Crypto>,
-    R: VersionRecognizer<Version = V> + Copy,
-{
-    receiving::receive_taken::<T, L, Ie, Iv, Tls, Ti, V, R>(state, recognizer, taken)?;
-    let mut reading = pin!(
-        LentCall::<CryptoReceiver<CryptoReceiveBufferOf<T>>, _>::new(ReadFirstClientHello::new(
-            limits
-        ))
-    );
-    let first = receiving::receive_until::<T, L, Ie, Iv, Tls, Ti, V, R, _>(
-        state,
-        recognizer,
-        receiver,
-        |input, cx| {
-            let mut view = pin!(Pin::new(input).view());
-            reading.as_mut().poll_return_with_views(view.as_mut(), cx)
-        },
-    )
-    .await?
-    .context(ClientHelloSnafu)?;
-    state.first = Some(first);
-    Ok(())
-}
-
 /// Puts unread [`TakenDatagramDeliveries`] back into `receiver` when dropped,
-/// whether [`read_first_flight`] finishes or is cancelled mid-flight.
+/// whether [`read_initial_with_for`] finishes or is cancelled mid-flight.
 struct PutBackOnDrop<'a, Lk: Link, R: LogicalPathDatagramReceiver<Lk>> {
     receiver: &'a mut R,
     taken: Option<TakenDatagramDeliveries<DatagramOf<Lk>, Lk, R::Handoff>>,
@@ -659,305 +568,10 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> Drop for PutBackOnDrop<'_, Lk
     }
 }
 
-/// Receive the datagram `bytes`, which arrived as `arrival` says, into
-/// `state`, as [`read_first_flight`] says, in place, cutting it with
-/// `dcid_len` as the length of a short header's Destination Connection ID.
-fn receive_datagram<T, L, Ie, Iv, Tls, Ti, V, R>(
-    state: &mut FirstFlightReadState<T, V>,
-    recognizer: R,
-    bytes: &mut [u8],
-    arrival: &ArrivalFacts<T::Link>,
-    dcid_len: ConnectionIdLength,
-) -> Result<(), ReadFirstFlightError<ConnectionErrorOf<L>>>
-where
-    T: Choices<Side = Server<Tls, Ti>>,
-    L: FrameFieldsErrors<L> + StreamResetsOf,
-    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
-    for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
-    V: VersionProtection<T::Crypto>,
-    R: VersionRecognizer<Version = V> + Copy,
-{
-    let expected_version = state.keys.receive.version();
-    if !of_attempt::<T, _>(
-        &state.attempt,
-        expected_version,
-        bytes,
-        arrival.link(),
-        &recognizer,
-    ) {
-        return Ok(());
-    }
-    if state.attempt.is_none() {
-        // invariant: `of_attempt` holds only for a first packet with a
-        // Source Connection ID to read
-        let scid = first_packet_scid(bytes, &recognizer, expected_version)
-            .expect("a datagram of the attempt has a Source Connection ID");
-        state.attempt = Some((arrival.link().id().clone(), scid));
-    }
-    let size = bytes.len();
-    state.start.received_bytes = state.start.received_bytes.saturating_add(size);
-    if let Some(layout) = state.layout.as_mut() {
-        layout.datagrams.push(DatagramLayout {
-            size,
-            packets: Vec::new(),
-        });
-    }
-    // a server takes no Initial packet from a datagram too short to have
-    // carried a client's first flight (RFC 9000 §14.1)
-    let initial_allowed = size >= MIN_DATAGRAM_SIZE;
-    let mut cursor = PacketCursor::with_versions(dcid_len, recognizer);
-    while let Some(packet) = cursor.next_packet(bytes) {
-        let packet = match packet {
-            Ok(Packet::Protected(packet)) => packet,
-            Ok(Packet::Retry(..) | Packet::VersionNegotiation(..)) => continue,
-            Err(IntoPacketsError::DcidDiffersFromFirst | IntoPacketsError::FixedBitClear) => {
-                continue;
-            }
-            Err(IntoPacketsError::UnreadableBoundary { .. }) => break,
-        };
-        match packet.level() {
-            EncryptionLevel::Initial if initial_allowed => {
-                receive_initial::<T, L, Ie, Iv, _, Tls, Ti, V>(
-                    state,
-                    packet,
-                    arrival.at(),
-                    arrival.ecn(),
-                )?;
-            }
-            EncryptionLevel::ZeroRtt => {
-                let size = packet.bytes().as_ref().len();
-                // invariant: what is held never passes the limit of bytes
-                if state.start.held.len() < state.max_held_inputs
-                    && size <= state.max_held_input_bytes - state.held_bytes
-                {
-                    state.held_bytes += size;
-                    if let Some(datagram) = state
-                        .layout
-                        .as_mut()
-                        .and_then(|layout| layout.datagrams.last_mut())
-                    {
-                        datagram
-                            .packets
-                            .push(PacketLayout::ZeroRtt(state.start.held.len()));
-                    }
-                    // the packet leaves the datagram's buffer for an
-                    // allocation of its own size
-                    state.start.held.push(HeldInput::Packet(
-                        ReceivedPacket::new(packet, arrival.clone()).copied(),
-                    ));
-                }
-            }
-            EncryptionLevel::Initial | EncryptionLevel::Handshake | EncryptionLevel::OneRtt => {}
-        }
-    }
-    Ok(())
-}
-
-/// Whether the datagram `bytes`, arrived over `link`, belongs to `attempt`:
-/// its first packet is a recognized Initial or 0-RTT packet of `expected_version`,
-/// over the attempt's link and from its Source Connection ID, or of any link and
-/// Source Connection ID before the first datagram was read.
-fn of_attempt<T: Choices, R: VersionRecognizer>(
-    attempt: &Option<(LinkIdOf<T>, ConnectionId)>,
-    expected_version: R::Version,
-    bytes: &[u8],
-    link: &T::Link,
-    recognizer: &R,
-) -> bool {
-    let Some(scid) = first_packet_scid(bytes, recognizer, expected_version) else {
-        return false;
-    };
-    match attempt {
-        Some((first_link, first_scid)) => first_link == link.id() && *first_scid == scid,
-        None => true,
-    }
-}
-
-/// The Source Connection ID of the first packet of a datagram, `bytes`,
-/// when that is a recognized Initial or 0-RTT packet of `expected_version`.
-fn first_packet_scid<R: VersionRecognizer>(
-    bytes: &[u8],
-    recognizer: &R,
-    expected_version: R::Version,
-) -> Option<ConnectionId> {
-    let identity = read_long_header_identity_for(bytes, recognizer)?;
-    (identity.version_tag() == expected_version
-        && matches!(
-            identity.packet_type(),
-            LongPacketType::Initial | LongPacketType::ZeroRtt
-        ))
-    .then_some(identity.scid())
-}
-
-/// Receive the Initial packet `packet`, arrived at `at` with `ecn`, into
-/// `state`, as [`read_first_flight`] says.
-fn receive_initial<T, L, Ie, Iv, P, Tls, Ti, V>(
-    state: &mut FirstFlightReadState<T, V>,
-    packet: ProtectedPacket<P, V>,
-    at: InstantOf<T>,
-    ecn: Option<sakuya_link::EcnCodepoint>,
-) -> Result<(), ReadFirstFlightError<ConnectionErrorOf<L>>>
-where
-    T: Choices<Side = Server<Tls, Ti>>,
-    P: AsMut<[u8]>,
-    L: FrameFieldsErrors<L> + StreamResetsOf,
-    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
-    for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
-    V: VersionProtection<T::Crypto>,
-{
-    let level = EncryptionLevel::Initial;
-    let keys = &state.keys;
-    // Invariant: the journals stay in this state until the connection takes it.
-    let journals = state
-        .start
-        .journals
-        .as_mut()
-        .expect("the journals are there until the connection is made");
-    let largest = journals.largest().map(|(number, _)| number);
-    let Some(pn_offset) = packet_number_offset(&packet) else {
-        return Ok(());
-    };
-    let ProtectedPacket::Initial(long, _) = &packet else {
-        unreachable!("only Initial packets are received here")
-    };
-    if long.version_tag() != keys.receive.version() {
-        return Ok(());
-    }
-    let scid = *long.scid();
-    let token = match long.fields() {
-        TypeFields::Initial { token, .. } => token.clone(),
-        TypeFields::ZeroRtt { .. } | TypeFields::Handshake { .. } | TypeFields::Retry { .. } => {
-            unreachable!("an Initial packet's fields are an Initial's")
-        }
-    };
-    let mut bytes = packet.into_bytes();
-    let length = bytes.as_mut().len();
-    // kept once, for the layout; the token is not protected, so it reads
-    // the same before and after opening
-    let token = state
-        .layout
-        .as_ref()
-        .is_some_and(|layout| layout.token.is_none())
-        .then(|| Bytes::copy_from_slice(&bytes.as_mut()[token]));
-    let Ok(opened) = open(&keys.receive, bytes.as_mut(), pn_offset, largest) else {
-        return Ok(());
-    };
-    // the first Initial packet that opens sets the connection ID the
-    // server sends with (RFC 9000 §7.2)
-    state.start.handshake_connection_id.get_or_insert(scid);
-    if reserved_bits_set(level, opened.first_byte) {
-        return Err(connection::<L, Ie>(ConnectionError::ReservedBitsSet {
-            level,
-        }));
-    }
-    let Some(admission) = journals.admit(opened.number) else {
-        return Ok(());
-    };
-    let bytes = bytes.as_mut();
-    // kept as the receiving call of a logical path gives it, before its
-    // frames are read
-    if <EventsOf<T, L> as ConnectionEvents<InstantOf<T>>>::ENABLED {
-        state.start.received.push(FirstFlightPacket {
-            at,
-            number: admission.number().get(),
-            bytes: Bytes::copy_from_slice(&bytes[..opened.payload.end]),
-            header_len: opened.payload.start,
-            wire_len: length,
-        });
-    }
-    let payload = &bytes[opened.payload];
-    let crypto = &mut state.crypto;
-    let mut closed = None;
-    let mut crypto_ranges = Vec::new();
-    let mut ping = false;
-    let packet_facts = read_frames::<L, Ie, _>(
-        payload,
-        level,
-        sakuya_wire_v1::role::Role::Server,
-        |source| ReadFirstFlightError::Connection { source },
-        |_, run| {
-            let Some(run) = run.take() else {
-                return Err(ReadFirstFlightError::ExtensionFrame);
-            };
-            match run {
-                FrameRun::Padding(_) => Ok(()),
-                FrameRun::Ping(_) => {
-                    ping = true;
-                    Ok(())
-                }
-                FrameRun::Crypto(frame) => {
-                    let offset = frame.offset().into_inner();
-                    let start = u64::from(offset);
-                    // the frame read, its end is within the stream's
-                    // limit of 2^62 (RFC 9000 §19.6)
-                    crypto_ranges.push(start..start + frame.data().len() as u64);
-                    crypto
-                        .receive_frame(offset, frame.into_data())
-                        .map_err(|source| connection::<L, Ie>(ConnectionError::Crypto { source }))
-                }
-                FrameRun::ConnectionClose(frame) => {
-                    closed.get_or_insert(immediate_close(frame));
-                    Ok(())
-                }
-                other => Err(connection::<L, Ie>(ConnectionError::UnhandledFrame {
-                    kind: other.frame_type(),
-                })),
-            }
-        },
-    )?;
-    if let Some(close) = closed {
-        return Err(ReadFirstFlightError::PeerClosed { close });
-    }
-    if let Some(layout) = state.layout.as_mut() {
-        if let Some(token) = token {
-            layout.token.get_or_insert(token);
-        }
-        if let Some(datagram) = layout.datagrams.last_mut() {
-            datagram
-                .packets
-                .push(PacketLayout::Initial(InitialPacketLayout {
-                    packet_number: opened.number,
-                    packet_number_length: PacketNumberLength::from_first_byte(opened.first_byte),
-                    length,
-                    crypto: crypto_ranges,
-                    ping,
-                }));
-        }
-    }
-    let number = admission.number();
-    // invariant: as the journals
-    let journals = state
-        .start
-        .journals
-        .as_mut()
-        .expect("the journals are there until the connection is made");
-    let (_, run_below) = record_received(journals, admission, at, ecn, state.max_ack_ranges);
-    let obligation = state
-        .start
-        .ack
-        .as_mut()
-        .expect("the ACK obligation is there until the connection is made");
-    owe_ack(obligation, number, at, ecn, &packet_facts, run_below);
-    Ok(())
-}
-
-/// Version 1's `error` as a failure of reading the first flight of the
-/// composition `L`.
-fn connection<L, Ie>(error: V1ConnectionErrorOf<L>) -> ReadFirstFlightError<ConnectionErrorOf<L>>
-where
-    L: ConnectionErrorsOf,
-    L::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
-{
-    ReadFirstFlightError::Connection {
-        source: v1_error::<L, Ie>(error),
-    }
-}
-
 /// A failure of reading the first flight before deciding; `E` is the
 /// connection's error.
 ///
-/// None of them is sent: the half connection the reading belongs to
-/// answers or stays silent as its owner decides.
+/// Reading sends nothing. The host decides whether to reply.
 #[derive(Debug, Snafu)]
 pub enum ReadFirstFlightError<E> {
     /// A packet causes a connection error, as it would in the connection:

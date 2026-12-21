@@ -15,6 +15,7 @@ use sakuya_connection::{
 };
 use sakuya_connection_multipath::{self as multipath, MultipathConnectionArgs};
 use sakuya_datagram_routing_v1::claim::queue::DatagramDeliveryQueue as _;
+use sakuya_test_support::driving::{self, SharedStart};
 use sakuya_wire_multipath::path_id::PathId;
 
 pub use crate::ext_fixture::{ExtChoices, RoutedIssuer, ext_args, mock_ext};
@@ -45,7 +46,11 @@ sakuya_connection::composition!(
     impl for ExtServerComp: server ExtServerChoices, [v1::Part, multipath::Part, mock_ext::Part]
 );
 
+type DriverTask<C> = RefCell<driving::Shared<Rc<RefCell<ConnectionDriver<C>>>>>;
+
 pub struct ExtConnected {
+    pub client_driver: DriverTask<ExtClientComp>,
+    pub server_driver: DriverTask<ExtServerComp>,
     pub client: Rc<RefCell<ConnectionDriver<ExtClientComp>>>,
     pub server: Rc<RefCell<ConnectionDriver<ExtServerComp>>>,
     pub client_routing: Routing,
@@ -56,9 +61,38 @@ pub struct ExtConnected {
     pub server_outer: common::Outer,
 }
 
+impl ExtConnected {
+    #[track_caller]
+    pub fn poll_client(&self) {
+        assert!(
+            self.client_outer
+                .poll(&mut *self.client_driver.borrow_mut())
+                .is_pending()
+        );
+    }
+
+    #[track_caller]
+    pub fn poll_server(&self) {
+        assert!(
+            self.server_outer
+                .poll(&mut *self.server_driver.borrow_mut())
+                .is_pending()
+        );
+    }
+}
+
 pub fn connect_with_ext(
     client_mp: MultipathConnectionArgs,
     server_mp: MultipathConnectionArgs,
+) -> ExtConnected {
+    connect_with_receivers(client_mp, server_mp, Vec::new(), |_| {})
+}
+
+pub(super) fn connect_with_receivers(
+    client_mp: MultipathConnectionArgs,
+    server_mp: MultipathConnectionArgs,
+    receivers: Vec<crate::ext_fixture::RoutedReceiver>,
+    before_poll: impl FnOnce(&mut v1::handshake::Started<ExtClientComp>),
 ) -> ExtConnected {
     common::events::reset();
     common::reset_links();
@@ -67,8 +101,14 @@ pub fn connect_with_ext(
     let clock = tls_clock();
     let (client_link, server_link) = (link(), link());
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-    let client_issuer = RoutedIssuer::new(&client_routing, client_receiver.poster(), 0xc0);
-    let mut client = <ExtClientComp as ConnectionComposition>::connection(
+    let client_issuer = RoutedIssuer::with_receivers(
+        &client_routing,
+        client_receiver.poster(),
+        0xc0,
+        8,
+        receivers,
+    );
+    let mut client_start = <ExtClientComp as ConnectionComposition>::connection(
         TestClock,
         list![
             ext_args::<ExtClientChoices, ExtParts, _>(
@@ -88,8 +128,13 @@ pub fn connect_with_ext(
         PathId::ZERO,
         TestLink(client_link.clone()),
     );
+    before_poll(&mut client_start);
+    let SharedStart {
+        connection: client,
+        driver: mut client_driver,
+    } = driving::share(client_start, |driver| Rc::new(RefCell::new(driver)));
     let client_outer = common::Outer::new();
-    assert!(client_outer.poll(&mut client).is_pending());
+    assert!(client_outer.poll(&mut client_driver).is_pending());
     let first_flight: Vec<_> = common::take_sent()
         .into_iter()
         .map(|(_, datagram)| arrived(datagram, &server_link))
@@ -97,7 +142,7 @@ pub fn connect_with_ext(
 
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let server_issuer = RoutedIssuer::new(&server_routing, server_receiver.poster(), 0x50);
-    let server = <ExtServerComp as ConnectionComposition>::connection(
+    let server_start = <ExtServerComp as ConnectionComposition>::connection(
         TestClock,
         list![
             ext_args::<ExtServerChoices, ExtParts, _>(
@@ -117,21 +162,26 @@ pub fn connect_with_ext(
         PathId::ZERO,
         TestLink(server_link.clone()),
     );
+    let SharedStart {
+        connection: server,
+        driver: mut server_driver,
+    } = driving::share(server_start, |driver| Rc::new(RefCell::new(driver)));
     let server_outer = common::Outer::new();
-
-    let client = Rc::new(RefCell::new(client));
-    let server = Rc::new(RefCell::new(server));
 
     for tick in 0..3000 {
         advance_to(ms(tick));
-        {
-            let mut s = server.borrow_mut();
-            native_link::poll_and_deliver(&server_outer, &mut *s, &client_routing, &client_link);
-        }
-        {
-            let mut c = client.borrow_mut();
-            native_link::poll_and_deliver(&client_outer, &mut *c, &server_routing, &server_link);
-        }
+        native_link::poll_and_deliver(
+            &server_outer,
+            &mut server_driver,
+            &client_routing,
+            &client_link,
+        );
+        native_link::poll_and_deliver(
+            &client_outer,
+            &mut client_driver,
+            &server_routing,
+            &server_link,
+        );
         let c_done = {
             let mut c = client.borrow_mut();
             c.operate(
@@ -182,6 +232,8 @@ pub fn connect_with_ext(
             common::take_sent();
             common::take_sent_markings();
             return ExtConnected {
+                client_driver: RefCell::new(client_driver),
+                server_driver: RefCell::new(server_driver),
                 client,
                 server,
                 client_routing,

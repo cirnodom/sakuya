@@ -45,6 +45,7 @@ use sakuya_connection_multipath::{
     },
     preparation::PathTableOf,
 };
+use sakuya_test_support::driving::{self, Direct, SharedStart};
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{List, list};
 use sakuya_wire_multipath::path_id::PathId;
@@ -246,10 +247,11 @@ macro_rules! assert_paths {
             );
         }
 
-        let handle = ConnectionHandle::new(Rc::new(RefCell::new($driver)));
+        let SharedStart { connection, driver } = $driver.into_shared();
+        let handle = ConnectionHandle::new(connection);
         let layer = ready(handle.established()).expect("the handshake completed");
         let _ = layer.try_open_bi().expect("the peer grants streams");
-        handle
+        (handle, driver)
     }};
 }
 
@@ -262,11 +264,13 @@ mod early_ids;
 #[path = "handshake/path_status.rs"]
 mod path_status;
 
+type DriverTask<C> = RefCell<driving::Shared<Rc<RefCell<ConnectionDriver<C>>>>>;
+
 type ServerDriver = Mine;
 
 struct Connected {
-    client: ConnectionDriver<client::ClientDriver>,
-    server: ConnectionDriver<ServerDriver>,
+    client: Direct<client::ClientDriver>,
+    server: Direct<ServerDriver>,
     client_routing: Routing,
     server_routing: Routing,
     client_link: TestLinkId,
@@ -338,13 +342,14 @@ fn start_with_offer(
     let clock = tls_clock();
     let (client_link, server_link) = (link(), link());
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-    let mut client = client::start(
+    let started = client::start(
         client_args,
         &clock,
         TestLink(client_link.clone()),
         client_receiver,
         &client_routing,
     );
+    let mut client = Direct::new(started);
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
     let first_flight: Vec<_> = common::take_sent()
@@ -367,13 +372,14 @@ fn start_with_offer(
     *sakuya_wire::parts::Lookup::<Option<PreferredAddress>, _>::get_mut(
         &mut transport.common.transport_parameters,
     ) = offer;
-    let server = <Mine as ConnectionComposition>::connection(
+    let started = <Mine as ConnectionComposition>::connection(
         TestClock,
         list![transport, server_args],
         PathId::ZERO,
         TestLink(server_link.clone()),
     );
 
+    let server = Direct::new(started);
     let server_outer = Outer::new();
     Connected {
         client,
@@ -411,30 +417,33 @@ fn an_external_search_uses_only_the_initial_path() {
     );
     // Neither the initial path nor the additional one starts a search.
     assert!(client_outer.poll(&mut client).is_pending());
-    let handle = assert_paths!(client, ClientChoices, Some(ADDITIONAL_PATH), Role::Client);
+    let (handle, mut driver) =
+        assert_paths!(client, ClientChoices, Some(ADDITIONAL_PATH), Role::Client);
     assert!(
         !common::take_log()
             .iter()
             .any(|line| line.starts_with("preferred address "))
     );
 
-    let outcome = ready(
-        sakuya_connection_migration::migrate_to_preferred_address_with(handle, |cx| {
-            let chosen = cx.untried().next();
-            common::log(format!(
-                "preferred address {chosen:?}, failed {:?}",
-                cx.failed
-            ));
-            chosen
-        }),
-    )
+    use sakuya_connection_migration::{MigrationStatus, migrate_to_preferred_address_with};
+
+    let mut migration = core::pin::pin!(migrate_to_preferred_address_with(handle, |cx| {
+        let chosen = cx.untried().next();
+        common::log(format!(
+            "preferred address {chosen:?}, failed {:?}",
+            cx.failed
+        ));
+        chosen
+    },));
+    let outcome = ready(core::future::poll_fn(|cx| {
+        use core::future::Future;
+        assert!(core::pin::Pin::new(&mut driver).poll(cx).is_pending());
+        migration.as_mut().poll(cx)
+    }))
     .unwrap();
     // The active transport declines this address without an error. The
     // external selector is called again with that address excluded.
-    assert!(matches!(
-        outcome.status,
-        sakuya_connection_migration::MigrationStatus::NoSelection
-    ));
+    assert!(matches!(outcome.status, MigrationStatus::NoSelection));
     assert_eq!(outcome.unavailable.len(), 1);
     assert!(outcome.unavailable[0].error.is_none());
     let choices: Vec<_> = common::take_log()
@@ -495,7 +504,7 @@ fn zero_length_local_id_suppresses_the_offer_before_the_first_flight() {
     common::reset_links();
     advance_to(ms(0));
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
-    let mut server = <Mine as ConnectionComposition>::connection(
+    let started = <Mine as ConnectionComposition>::connection(
         TestClock,
         list![
             args(
@@ -513,6 +522,7 @@ fn zero_length_local_id_suppresses_the_offer_before_the_first_flight() {
         PathId::ZERO,
         TestLink(link()),
     );
+    let mut server = Direct::new(started);
     let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
     server
         .operate(&open, |view| {

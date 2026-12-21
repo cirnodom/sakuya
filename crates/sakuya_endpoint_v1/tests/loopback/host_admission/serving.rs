@@ -30,9 +30,12 @@ fn retry_and_version_replies_progress_without_another_registration_request() {
         else {
             panic!("the fixture requested the library queues");
         };
-        let endpoint =
-            Endpoint::<Udp>::listen(endpoint_config((), ()), RoutingConfig::default(), receiver)
-                .unwrap();
+        let endpoint = Endpoint::<Udp>::new(
+            endpoint_config(),
+            sakuya_endpoint_v1::unmatched::RoutingConfig::default(),
+            receiver,
+        )
+        .unwrap();
         let socket = bind();
         let address = socket.local_address();
         let (_handle, binding) = endpoint

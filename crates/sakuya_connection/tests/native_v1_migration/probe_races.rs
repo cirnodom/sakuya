@@ -33,8 +33,11 @@ fn drive_probe_exchange(
     let mut saw_challenge = false;
     let mut saw_response = false;
     {
-        let mut c = pair.client.borrow_mut();
-        assert!(pair.client_outer.poll(&mut *c).is_pending());
+        assert!(
+            pair.client_outer
+                .poll(&mut *pair.client_driver.borrow_mut())
+                .is_pending()
+        );
         let sent = common::take_sent();
         let markings = common::take_sent_markings();
         let mut s = pair.server.borrow_mut();
@@ -49,8 +52,11 @@ fn drive_probe_exchange(
         }
     }
     {
-        let mut s = pair.server.borrow_mut();
-        assert!(pair.server_outer.poll(&mut *s).is_pending());
+        assert!(
+            pair.server_outer
+                .poll(&mut *pair.server_driver.borrow_mut())
+                .is_pending()
+        );
         let sent = common::take_sent();
         let markings = common::take_sent_markings();
         let mut c = pair.client.borrow_mut();
@@ -138,7 +144,7 @@ fn back_to_back_probe_and_switch_does_not_revert_to_earlier_link() {
     assert_eq!(r1, Ok(()));
     assert!(
         pair.client_outer
-            .poll(&mut *pair.client.borrow_mut())
+            .poll(&mut *pair.client_driver.borrow_mut())
             .is_pending()
     );
 
@@ -160,7 +166,7 @@ fn back_to_back_probe_and_switch_does_not_revert_to_earlier_link() {
     }
     assert!(
         pair.server_outer
-            .poll(&mut *pair.server.borrow_mut())
+            .poll(&mut *pair.server_driver.borrow_mut())
             .is_pending()
     );
     let delayed_responses: Vec<_> = common::take_sent()
@@ -213,7 +219,7 @@ fn back_to_back_probe_and_switch_does_not_revert_to_earlier_link() {
     }
     assert!(
         pair.client_outer
-            .poll(&mut *pair.client.borrow_mut())
+            .poll(&mut *pair.client_driver.borrow_mut())
             .is_pending()
     );
     let mut c = pair.client.borrow_mut();

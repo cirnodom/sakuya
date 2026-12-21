@@ -110,7 +110,10 @@ fn constructs_both_v1_drivers_before_polling() {
         first_local(&CLIENT_CID, 0xc1),
     );
     let (start, client_args) = client_args.into_driver_inputs();
-    let mut client = ConnectionDriver::<client::Q>::new(
+    let sakuya_connection::v1::handshake::Started {
+        driver: mut client,
+        handshake: _client_handshake,
+    } = ConnectionDriver::<client::Q>::start(
         TestClock,
         list![start],
         list![client_args, (), ()],
@@ -135,7 +138,10 @@ fn constructs_both_v1_drivers_before_polling() {
         first_local(&SERVER_CID, 0x5e),
     )
     .into_driver_inputs();
-    let mut server = ConnectionDriver::<server::Q>::new(
+    let sakuya_connection::v1::handshake::Started {
+        driver: mut server,
+        handshake: _server_handshake,
+    } = ConnectionDriver::<server::Q>::start(
         TestClock,
         list![start],
         list![args, ()],

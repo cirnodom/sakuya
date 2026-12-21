@@ -1,4 +1,4 @@
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
 
 use sakuya_connection::{
     prelude::CloseConnection,
@@ -151,10 +151,13 @@ fn entering_closing_cleans_up_active_path_validation_node() {
     assert!(has_validation(&mut peer, &original));
 
     let outer = std::mem::replace(&mut peer.outer, crate::common::Outer::new());
-    let server = Rc::new(RefCell::new(peer.server));
+    let sakuya_test_support::driving::SharedStart {
+        connection: server,
+        mut driver,
+    } = peer.server.into_shared();
     let handle = ConnectionHandle::new(Rc::clone(&server));
     handle.close(common::AppClose(1));
-    assert!(outer.poll(&mut *server.borrow_mut()).is_pending());
+    assert!(outer.poll(&mut driver).is_pending());
 
     let new_has_validation = server
         .borrow_mut()

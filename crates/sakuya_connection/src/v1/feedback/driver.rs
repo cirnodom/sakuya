@@ -479,7 +479,9 @@ where
             SendParameters = SendParametersOf<T>,
         > + 'static,
 {
-    let set = set.streams_mut();
+    let Some(set) = set.active_mut() else {
+        return false;
+    };
     if lost {
         set.on_frame_lost::<P::Intent, _>(publish.publisher_mut(), summary);
     } else {

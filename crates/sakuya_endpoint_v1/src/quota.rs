@@ -1,45 +1,42 @@
-//! The bounds an endpoint applies to work that arrives without a connection.
+//! Default budgets for new attempts and stateless checks.
 //!
 //! Anyone can send an endpoint datagrams from forged addresses, and each one
 //! that arrives without a connection can make the endpoint queue work or
-//! send a response. The endpoint bounds each kind of such work separately,
-//! so that a flood of one kind only crowds out that kind: past a bound it
-//! drops the new input and counts the drop.
+//! send a response. The routing domain applies shared byte limits. The
+//! host chooses the limits of the individual queues and reply tasks.
 
 use core::num::NonZeroUsize;
 
-/// The endpoint's bounds for its server role.
-///
-/// The bounds apply to the endpoint's own queues, not to each connection.
-/// Connections the application has accepted are the application's to count;
-/// the endpoint does not bound them. The defaults are estimates from the
-/// structure, not measurements.
+/// Suggested limits for server tasks. [`RoutingConfig`](crate::unmatched::RoutingConfig)
+/// uses the byte defaults. [`StatelessCheck`](crate::stateless_check::StatelessCheck)
+/// takes the incoming and 0-RTT limits and the NEW_TOKEN record capacity.
+/// Other limits are for the host to apply when constructing its queues
+/// and tasks. The defaults are estimates, not measurements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ServerQuotas {
-    /// How many incoming connections can wait for the application to take
-    /// them. When the queue is full, a new one is treated as if no one were
-    /// taking incoming connections.
+    /// Reference capacity for the Retry policy in
+    /// [`StatelessCheck`](crate::stateless_check::StatelessCheck). The host
+    /// limits its own outstanding registrations and waiting tasks.
     pub incoming_queue_capacity: NonZeroUsize,
     /// How many bytes of datagrams the incoming connections waiting for the
     /// application can hold together: the first datagrams the endpoint took
     /// for them, and the later ones queued in their receivers, until they
-    /// are accepted or handed off. It is counted apart from the number of
-    /// incoming connections, so that a flood of large datagrams cannot take
+    /// start ordinary I/O or are handed off. This limit is separate from
+    /// the number of registered attempts, so that a flood of large datagrams cannot take
     /// more memory than this, whatever their number. A datagram that would
     /// pass it is dropped.
     pub incoming_queue_byte_capacity: usize,
-    /// How many of the waiting incoming connections can be ones born from a
-    /// datagram whose first packet is 0-RTT. Past it, the endpoint drops such
-    /// a datagram; zero drops all of them. The count only covers the queue:
-    /// once the application takes one, it is the application's to count.
+    /// Maximum waiting attempts born from 0-RTT for the standalone
+    /// stateless check, using the caller's count. Zero rejects all such
+    /// attempts. Hosts using [`Admission`](crate::unmatched::admission::Admission)
+    /// choose and enforce their own limit.
     pub zero_rtt_incoming_limit: usize,
     /// How many bytes the copies of datagrams that may start a connection
-    /// can hold together while no connection has claimed them or the reflow
-    /// driver has not dealt with them: the copy routing makes for a datagram
-    /// that may start a connection, from when it is delivered to when a
+    /// can hold together while awaiting a decision: the copy routing makes
+    /// for a datagram that may start a connection, from delivery until a
     /// connection claims the datagram, or the endpoint has dealt with it. Past
     /// it routing makes no copy, so a datagram nothing claims is dropped
-    /// instead of reaching the reflow driver, and counted.
+    /// and the refusal is counted.
     pub unclaimed_byte_capacity: usize,
     /// How many Version Negotiation responses can wait to be sent.
     pub version_negotiation_queue_capacity: NonZeroUsize,
@@ -49,14 +46,13 @@ pub struct ServerQuotas {
     /// How many stateless Retry packets and Initial packets that close an
     /// attempt with INVALID_TOKEN can be in the course of sending at a time.
     pub retry_send_set_capacity: NonZeroUsize,
-    /// How many accepted NEW_TOKEN tokens the endpoint records so that it
-    /// accepts each only once.
+    /// Number of accepted NEW_TOKEN tokens to remember for replay checks.
     pub used_new_tokens_capacity: NonZeroUsize,
 }
 
 impl Default for ServerQuotas {
-    /// An incoming queue of 1024 connections and 4 MiB of datagrams, at most
-    /// 64 incoming connections born from 0-RTT, 1 MiB of unclaimed copies,
+    /// A reference load of 1024 attempts, 4 MiB of incoming datagrams,
+    /// a 0-RTT limit of 64 attempts, 1 MiB of unclaimed copies,
     /// a Version Negotiation queue of
     /// 64 with 16 sends in progress, 64 Retry and INVALID_TOKEN sends in
     /// progress, and a record of 65536 accepted NEW_TOKEN tokens.

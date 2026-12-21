@@ -13,6 +13,8 @@
 //!   rebinding) that follow from a seed, on tokio's paused time.
 //! - `tls`, with the `handshake-state` feature, supplies the handshake
 //!   engines, manual clocks and ticket stores used in connection tests.
+//! - `driving`, with the `driving` feature, runs the connection and the
+//!   external handshake in the same test task.
 //! - `common` and `connection_driver`, with the `native-driver`
 //!   feature: the fixtures of `sakuya_connection`'s integration tests and the
 //!   native client and server driver compositions they share, so that each
@@ -42,6 +44,8 @@ extern crate self as sakuya_test_support;
 pub mod common;
 #[cfg(all(feature = "native-driver", not(test)))]
 pub mod connection_driver;
+#[cfg(feature = "driving")]
+pub mod driving;
 pub mod measure;
 pub mod network;
 pub mod pki;

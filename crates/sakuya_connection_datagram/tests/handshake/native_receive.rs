@@ -7,7 +7,10 @@ use core::{
     task::{Context, Waker},
 };
 
-use datagram::{DatagramQueues, driver::infer_datagram_receiver};
+use datagram::{
+    DatagramQueues,
+    driver::{infer_datagram_receiver, test_queue_constructions},
+};
 use nitori_driver::{
     capability::ContributionOf,
     driver::{Driver, ViewField},
@@ -45,6 +48,7 @@ const _: ContributionOf<DatagramOwner, FrameReceivers, NativeChoices> =
 
 #[test]
 fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logical_path() {
+    let before = test_queue_constructions();
     let (start, v1) = empty_server_args!(ProtocolParts).into_driver_inputs();
     let sakuya_connection::kind::BeforeInitialPath {
         mut driver,
@@ -74,24 +78,26 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
         ms(0),
         link(),
     );
-    let dispatch = |driver: &mut Driver<NativeChoices>, bytes: &[u8], closing: bool| {
-        driver
-            .run_scoped::<Path, ReceiveFrameDispatch, _>(&path, |mut receivers| {
-                let mut frames = Frames::new(bytes, PhantomData::<ProtocolParts>);
-                let frame = frames
-                    .next()
-                    .expect("one encoded frame")
-                    .expect("legal encoding");
-                assert!(frames.next().is_none());
-                receivers.dispatch(frame, (&packet, closing))
-            })
-            .unwrap()
-            .expect("the logical path was added")
-    };
+    let early = Packet::new(ReceivedProtection::ZeroRtt, cid(&SERVER_CID), ms(0), link());
+    let dispatch =
+        |driver: &mut Driver<NativeChoices>, packet: &Packet, bytes: &[u8], closing: bool| {
+            driver
+                .run_scoped::<Path, ReceiveFrameDispatch, _>(&path, |mut receivers| {
+                    let mut frames = Frames::new(bytes, PhantomData::<ProtocolParts>);
+                    let frame = frames
+                        .next()
+                        .expect("one encoded frame")
+                        .expect("legal encoding");
+                    assert!(frames.next().is_none());
+                    receivers.dispatch(frame, (packet, closing))
+                })
+                .unwrap()
+                .expect("the logical path was added")
+        };
 
     let encoded = b"\x31\x04data";
     assert!(matches!(
-        dispatch(&mut driver, encoded, false),
+        dispatch(&mut driver, &packet, encoded, false),
         Err(PartsError(Sum2::V1(
             datagram::ConnectionError::NotAnnounced { has_length: true }
         )))
@@ -114,13 +120,12 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
         })
         .unwrap()
         .unwrap();
-    dispatch(&mut driver, encoded, true).unwrap();
+    dispatch(&mut driver, &packet, encoded, true).unwrap();
     request(&mut driver, ConnectionRequest::test_add_established());
-    dispatch(&mut driver, encoded, false).unwrap();
 
     // The eight payload bytes plus the type and length exceed the limit.
     assert!(matches!(
-        dispatch(&mut driver, b"\x31\x0812345678", false),
+        dispatch(&mut driver, &packet, b"\x31\x0812345678", false),
         Err(PartsError(Sum2::V1(
             datagram::ConnectionError::FrameTooLarge {
                 has_length: true,
@@ -130,15 +135,24 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
         ))) if observed == limit
     ));
 
+    assert_eq!(test_queue_constructions(), before);
+    dispatch(&mut driver, &early, encoded, false).unwrap();
+    assert_eq!(test_queue_constructions(), before + 1);
+    dispatch(&mut driver, &packet, encoded, false).unwrap();
+    assert_eq!(test_queue_constructions(), before + 1);
+
     driver
         .operate(&layer, |view| {
             let queues = ViewField::<NativeQueues>::into_field(view).test_queues_mut();
             let mut cx = Context::from_waker(Waker::noop());
-            let received = DatagramQueues::<Cause, QueueTypes>::poll_receive(queues, &mut cx);
-            let Poll::Ready(Ok(received)) = received else {
-                panic!("the legal DATAGRAM was not delivered: {received:?}");
-            };
-            assert_eq!(received.into_bytes(), Bytes::from_static(b"data"));
+            for early in [true, false] {
+                let received = DatagramQueues::<Cause, QueueTypes>::poll_receive(queues, &mut cx);
+                let Poll::Ready(Ok(received)) = received else {
+                    panic!("the legal DATAGRAM was not delivered: {received:?}");
+                };
+                assert_eq!(received.received_zero_rtt(), early);
+                assert_eq!(received.into_bytes(), Bytes::from_static(b"data"));
+            }
             assert!(
                 DatagramQueues::<Cause, QueueTypes>::poll_receive(queues, &mut cx).is_pending()
             );

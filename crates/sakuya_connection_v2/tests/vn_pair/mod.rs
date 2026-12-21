@@ -3,7 +3,6 @@
 use bytes::Bytes;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::{
-    connection_driver::ConnectionComposition,
     share::{LogicalPathKeys, SoleLogicalPath},
     v1,
 };
@@ -36,8 +35,9 @@ where
     VS: VersionSuite,
     VS::Version: sakuya_packet_protection_v1::version::VersionProtection<AwsLcBackend>,
     List![vn::Part<VS>]: LogicalPathKeys<Key = SoleLogicalPath>,
-    CH: ConnectionComposition<Choices = ClientChoices, Protocol = List![vn::Part<VS>]>,
-    SH: ConnectionComposition<Choices = ServerChoices, Protocol = List![vn::Part<VS>]>,
+    CH: crate::common::TestComposition<Choices = ClientChoices, Protocol = List![vn::Part<VS>]>,
+    SH: crate::common::TestComposition<Choices = ServerChoices, Protocol = List![vn::Part<VS>]>,
+    sakuya_test_support::driving::Direct<CH>: core::future::Future,
     v1::recovery::RecoveryConfigOf<ClientChoices, List![vn::Part<VS>]>: Default,
     v1::recovery::RecoveryConfigOf<ServerChoices, List![vn::Part<VS>]>: Default,
 {
@@ -63,8 +63,9 @@ where
     VS: VersionSuite,
     VS::Version: sakuya_packet_protection_v1::version::VersionProtection<AwsLcBackend>,
     List![vn::Part<VS>]: LogicalPathKeys<Key = SoleLogicalPath>,
-    CH: ConnectionComposition<Choices = ClientChoices, Protocol = List![vn::Part<VS>]>,
-    SH: ConnectionComposition<Choices = ServerChoices, Protocol = List![vn::Part<VS>]>,
+    CH: crate::common::TestComposition<Choices = ClientChoices, Protocol = List![vn::Part<VS>]>,
+    SH: crate::common::TestComposition<Choices = ServerChoices, Protocol = List![vn::Part<VS>]>,
+    sakuya_test_support::driving::Direct<CH>: core::future::Future,
     v1::recovery::RecoveryConfigOf<ClientChoices, List![vn::Part<VS>]>: Default,
     v1::recovery::RecoveryConfigOf<ServerChoices, List![vn::Part<VS>]>: Default,
 {

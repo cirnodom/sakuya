@@ -16,7 +16,7 @@ use super::*;
 fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_section8() {
     run(async {
         // Setup Server A: OnlyV2 (VersionRecognizer = V2).
-        let mut s_v2_cfg = ServerConfig::new(
+        let mut s_v2_cfg = server_plan!(
             ServerStarts::new(false),
             server_conn_capacities(),
             thresholds(),
@@ -26,12 +26,11 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
             ],
             aead_tokens(),
             TestRetryPolicy::Never,
-        )
-        .unwrap();
-        s_v2_cfg.offered_versions = vec![V2_VERSION];
+        );
+        s_v2_cfg.routing.offered_versions = vec![V2_VERSION];
         let server_v2 =
             spawn_server::<UdpV2, ServerOnlyV2>(s_v2_cfg, BindingDeclarations::default());
-        let mut incoming_v2 = server_v2.endpoint.incoming();
+        let mut incoming_v2 = server_v2.attempts;
 
         let c_cfg = ClientConfig::new(
             ClientStarts::new(),
@@ -45,20 +44,16 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
             ContinueOnRetry,
         )
         .unwrap();
-        let (client, client_handle, client_reflow, client_driver) =
+        let (client, client_handle, client_config, client_driver) =
             spawn_client::<UdpV1V2, ClientCompat>(c_cfg);
         let target = ServerTarget::from_host_name("example.com").unwrap();
 
         // 1) Client sends V1 Initial to OnlyV2 server -> VN response -> CloseReason::VersionNegotiation.
-        let out1 = within(
-            "connect 1",
-            client_handle.connect(server_v2.address, target.clone()),
-        )
-        .await
-        .unwrap();
-        let c1_drv = Rc::new(RefCell::new(out1.start().unwrap()));
-        let c1_conn = ConnectionHandle::new(c1_drv.clone());
-        let c1_task = tokio::task::spawn_local(SharedConnectionDriver::new(c1_drv));
+        let out1 = within("connect 1", client_handle.connect_link(server_v2.address))
+            .await
+            .unwrap()
+            .configure::<ClientCompat>(client_config.clone(), target.clone());
+        let (c1_conn, c1_task) = drive_connection!(out1.start().unwrap());
 
         let CloseReason::VersionNegotiation { versions } =
             within("client closes on VN", c1_conn.closed()).await
@@ -77,36 +72,33 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
 
         // 2a) Second `connect` via `Outgoing::with_version_negotiation_args` -> succeeds to OnlyV2.
         let vn_vec = versions.to_vec();
-        let out2 = within(
-            "connect 2a",
-            client_handle.connect(server_v2.address, target.clone()),
-        )
-        .await
-        .unwrap()
-        .with_version_negotiation_args(
-            CompatibleV1V2ClientArgs::new(selected, vec![V1OrV2::V2, V1OrV2::V1])
-                .unwrap()
-                .with_reacted_to_vn(true)
-                .with_previous_vn_versions(vn_vec.clone()),
-        );
+        let out2 = within("connect 2a", client_handle.connect_link(server_v2.address))
+            .await
+            .unwrap()
+            .configure::<ClientCompat>(client_config.clone(), target.clone())
+            .with_version_negotiation_args(
+                CompatibleV1V2ClientArgs::new(selected, vec![V1OrV2::V2, V1OrV2::V1])
+                    .unwrap()
+                    .with_reacted_to_vn(true)
+                    .with_previous_vn_versions(vn_vec.clone()),
+            );
         assert!(out2.version_negotiation_args().reacted_to_vn());
         assert_eq!(
             out2.version_negotiation_args().previous_vn_versions(),
             Some(vn_vec.as_slice())
         );
 
-        let c2_drv = Rc::new(RefCell::new(out2.start().unwrap()));
-        let c2_conn = ConnectionHandle::new(c2_drv.clone());
-        let c2_task = tokio::task::spawn_local(SharedConnectionDriver::new(c2_drv));
+        let (c2_conn, c2_task) = drive_connection!(out2.start().unwrap());
 
-        let Some(Incoming::Terminable(half_v2)) = within("incoming v2", incoming_v2.next()).await
-        else {
-            panic!("server_v2 ended");
-        };
-        assert_eq!(half_v2.facts().version, V2_VERSION);
-        let s2_drv = Rc::new(RefCell::new(half_v2.accept().unwrap()));
-        let s2_conn = ConnectionHandle::new(s2_drv.clone());
-        let s2_task = tokio::task::spawn_local(SharedConnectionDriver::new(s2_drv));
+        let input_v2 = within("incoming v2", incoming_v2.recv())
+            .await
+            .expect("server ended before incoming arrived");
+        let input_v2 = within("the first Initial", input_v2.initial_arrived())
+            .await
+            .unwrap()
+            .configure::<ServerOnlyV2>(server_v2.connection.clone());
+        assert_eq!(input_v2.facts().version, V2_VERSION);
+        let (s2_conn, s2_task) = drive_connection!(input_v2.start().unwrap());
 
         exchange_bidi_streams!(&c2_conn, &s2_conn);
 
@@ -117,14 +109,14 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
         within("s2 task", s2_task).await.unwrap();
         drop(incoming_v2);
         server_v2.endpoint.close();
-        within("s_v2 reflow", server_v2.reflow).await.unwrap();
+        within("s_v2 service", server_v2.service).await.unwrap();
         within("s_v2 driver", server_v2.driver).await.unwrap();
 
         // 2b) Downgrade detection (RFC 9368 §4):
         //     Client with `reacted_to_vn = true, original = V1, acceptable = [V2, V1]`
         //     connects to a server that advertises `fully_deployed = [V2, V1]` in
         //     `version_information`, but selects/negotiates only `V1`!
-        let mut s_dg_cfg = ServerConfig::new(
+        let mut s_dg_cfg = server_plan!(
             ServerStarts::new(false),
             server_conn_capacities(),
             thresholds(),
@@ -141,37 +133,36 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
             ],
             aead_tokens(),
             TestRetryPolicy::Never,
-        )
-        .unwrap();
-        s_dg_cfg.offered_versions = vec![V2_VERSION, V1_VERSION];
-        s_dg_cfg.fully_deployed_versions = Some(vec![V2_VERSION, V1_VERSION]);
+        );
+        s_dg_cfg.routing.offered_versions = vec![V2_VERSION, V1_VERSION];
+        s_dg_cfg.routing.fully_deployed_versions = Some(vec![V2_VERSION, V1_VERSION]);
         let server_dg =
             spawn_server::<UdpV1V2, ServerCompat>(s_dg_cfg, BindingDeclarations::default());
-        let mut incoming_dg = server_dg.endpoint.incoming();
+        let mut incoming_dg = server_dg.attempts;
 
         let out_dg = within(
             "connect 2b downgrade",
-            client_handle.connect(server_dg.address, target.clone()),
+            client_handle.connect_link(server_dg.address),
         )
         .await
         .unwrap()
+        .configure::<ClientCompat>(client_config.clone(), target.clone())
         .with_version_negotiation_args(
             CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V2, V1OrV2::V1])
                 .unwrap()
                 .with_reacted_to_vn(true)
                 .with_previous_vn_versions(vec![V1_VERSION]),
         );
-        let c_dg_drv = Rc::new(RefCell::new(out_dg.start().unwrap()));
-        let c_dg_conn = ConnectionHandle::new(c_dg_drv.clone());
-        let c_dg_task = tokio::task::spawn_local(SharedConnectionDriver::new(c_dg_drv));
+        let (c_dg_conn, c_dg_task) = drive_connection!(out_dg.start().unwrap());
 
-        let Some(Incoming::Terminable(half_dg)) = within("incoming dg", incoming_dg.next()).await
-        else {
-            panic!("server_dg ended");
-        };
-        let s_dg_drv = Rc::new(RefCell::new(half_dg.accept().unwrap()));
-        let s_dg_conn = ConnectionHandle::new(s_dg_drv.clone());
-        let s_dg_task = tokio::task::spawn_local(SharedConnectionDriver::new(s_dg_drv));
+        let input_dg = within("incoming dg", incoming_dg.recv())
+            .await
+            .expect("server ended before incoming arrived");
+        let input_dg = within("the first Initial", input_dg.initial_arrived())
+            .await
+            .unwrap()
+            .configure::<ServerCompat>(server_dg.connection.clone());
+        let (s_dg_conn, s_dg_task) = drive_connection!(input_dg.start().unwrap());
 
         let dg_reason = within("client closes on downgrade", c_dg_conn.closed()).await;
         match dg_reason {
@@ -189,49 +180,48 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
         within("s_dg task", s_dg_task).await.unwrap();
         drop(incoming_dg);
         server_dg.endpoint.close();
-        within("s_dg reflow", server_dg.reflow).await.unwrap();
+        within("s_dg service", server_dg.service).await.unwrap();
         within("s_dg driver", server_dg.driver).await.unwrap();
 
         // 2c) RFC 9368 §8 exemption:
         //     Client with `reacted_to_vn = true, original = V1, acceptable = [V2, V1]`
         //     connects to a pure RFC 9000 `v1::Part` server (which omits `version_information`)
         //     -> handshake and stream exchange succeed!
-        let s_v1_cfg = ServerConfig::new(
+        let s_v1_cfg = server_plan!(
             ServerStarts::new(false),
             server_conn_capacities(),
             thresholds(),
             list![base_v1_config!(None)],
             aead_tokens(),
             TestRetryPolicy::Never,
-        )
-        .unwrap();
+        );
         let server_v1 =
             spawn_server::<UdpV1, ServerPureV1>(s_v1_cfg, BindingDeclarations::default());
-        let mut incoming_v1 = server_v1.endpoint.incoming();
+        let mut incoming_v1 = server_v1.attempts;
 
         let out_v1 = within(
             "connect 2c pure v1",
-            client_handle.connect(server_v1.address, target),
+            client_handle.connect_link(server_v1.address),
         )
         .await
         .unwrap()
+        .configure::<ClientCompat>(client_config.clone(), target)
         .with_version_negotiation_args(
             CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V2, V1OrV2::V1])
                 .unwrap()
                 .with_reacted_to_vn(true)
                 .with_previous_vn_versions(vec![V1_VERSION]),
         );
-        let c_v1_drv = Rc::new(RefCell::new(out_v1.start().unwrap()));
-        let c_v1_conn = ConnectionHandle::new(c_v1_drv.clone());
-        let c_v1_task = tokio::task::spawn_local(SharedConnectionDriver::new(c_v1_drv));
+        let (c_v1_conn, c_v1_task) = drive_connection!(out_v1.start().unwrap());
 
-        let Some(Incoming::Terminable(half_v1)) = within("incoming v1", incoming_v1.next()).await
-        else {
-            panic!("server_v1 ended");
-        };
-        let s_v1_drv = Rc::new(RefCell::new(half_v1.accept().unwrap()));
-        let s_v1_conn = ConnectionHandle::new(s_v1_drv.clone());
-        let s_v1_task = tokio::task::spawn_local(SharedConnectionDriver::new(s_v1_drv));
+        let input_v1 = within("incoming v1", incoming_v1.recv())
+            .await
+            .expect("server ended before incoming arrived");
+        let input_v1 = within("the first Initial", input_v1.initial_arrived())
+            .await
+            .unwrap()
+            .configure::<ServerPureV1>(server_v1.connection.clone());
+        let (s_v1_conn, s_v1_task) = drive_connection!(input_v1.start().unwrap());
 
         exchange_bidi_streams!(&c_v1_conn, &s_v1_conn);
 
@@ -243,9 +233,8 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
         drop(incoming_v1);
         server_v1.endpoint.close();
         client.close();
-        within("s_v1 reflow", server_v1.reflow).await.unwrap();
+        within("s_v1 service", server_v1.service).await.unwrap();
         within("s_v1 driver", server_v1.driver).await.unwrap();
-        within("c reflow", client_reflow).await.unwrap();
         within("c driver", client_driver).await.unwrap();
     });
 }

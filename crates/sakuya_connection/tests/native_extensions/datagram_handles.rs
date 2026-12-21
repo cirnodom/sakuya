@@ -57,6 +57,12 @@ impl SharedConnection for SharedServer<'_> {
 }
 
 impl SharedServer<'_> {
+    fn poll_ended(&self) -> bool {
+        common::Outer::new()
+            .poll(&mut self.0.borrow_mut().server)
+            .is_ready()
+    }
+
     fn step(&self) {
         self.0.borrow_mut().step();
     }
@@ -150,10 +156,7 @@ fn what_the_queues_left_is_read_after_the_connection_closed() {
         let mut ended = false;
         for _ in 0..100 {
             common::advance_to(common::now() + common::ms(10));
-            if server
-                .with(|driver| common::Outer::new().poll(driver))
-                .is_ready()
-            {
+            if server.poll_ended() {
                 ended = true;
                 break;
             }
@@ -192,11 +195,7 @@ fn what_the_queues_left_is_read_after_a_panic() {
             .expect("the client accepts DATAGRAM");
         // The server writes it into a packet the client never gets.
         common::advance_to(common::now() + common::ms(1));
-        assert!(
-            server
-                .with(|driver| common::Outer::new().poll(driver))
-                .is_pending()
-        );
+        assert!(!server.poll_ended());
         common::take_sent();
         assert_eq!(unsettled.state(), DatagramState::Sent);
 
@@ -207,11 +206,7 @@ fn what_the_queues_left_is_read_after_a_panic() {
             });
         }));
         assert!(unwound.is_err());
-        assert!(
-            server
-                .with(|driver| common::Outer::new().poll(driver))
-                .is_ready()
-        );
+        assert!(server.poll_ended());
 
         for expected in [b"first".as_slice(), b"second"] {
             let Poll::Ready(Ok(datagram)) = poll_now(layer.recv_datagram()) else {
@@ -301,11 +296,7 @@ fn panic_in_server_operation(server: &Server<'_>, first_reason: Option<CloseReas
     if !payload.is::<OperationPanic>() {
         resume_unwind(payload);
     }
-    assert!(
-        server
-            .with(|driver| common::Outer::new().poll(driver))
-            .is_ready()
-    );
+    assert!(server.poll_ended());
 }
 
 #[test]
@@ -345,10 +336,7 @@ fn the_closing_period_ends_the_connection() {
         let mut ended = false;
         for _ in 0..100 {
             common::advance_to(common::now() + common::ms(10));
-            if server
-                .with(|driver| common::Outer::new().poll(driver))
-                .is_ready()
-            {
+            if server.poll_ended() {
                 ended = true;
                 break;
             }

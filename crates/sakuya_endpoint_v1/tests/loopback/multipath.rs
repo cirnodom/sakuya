@@ -101,7 +101,6 @@ type Server = AcceptingServer<
     EndpointParts,
     ServerStarts,
     AeadAddressTokens<AwsLcBackend>,
-    LoadStatelessRetryPolicy,
 >;
 type Client =
     ConnectingClient<ClientComposition, EndpointParts, ClientStarts, ClientTokens, ContinueOnRetry>;
@@ -382,7 +381,6 @@ fn check_start(retry: bool) {
         CheckedParts,
         ServerStarts,
         AeadAddressTokens<AwsLcBackend>,
-        LoadStatelessRetryPolicy,
     >;
     type CheckedClient = ConnectingClient<
         ClientComposition,
@@ -395,7 +393,7 @@ fn check_start(retry: bool) {
     run(async {
         let client_seen = Arc::new(OnceLock::<Seen>::new());
         let server_seen = Arc::new(OnceLock::<Seen>::new());
-        let config = ServerConfig::new(
+        let config = ServerConnectionConfig::<ServerChoices, CheckedParts, _>::new(
             ServerStarts::new(false),
             ServerCryptoReceiveCapacities {
                 initial: 16 * 1024 + 4,
@@ -406,13 +404,16 @@ fn check_start(retry: bool) {
                 v1_config_flowing!(ServerChoices, 16 << 20),
                 Arc::clone(&server_seen)
             ],
-            aead_tokens(),
-            LoadStatelessRetryPolicy::default(),
         )
         .unwrap();
-        let (server, server_reflow) =
-            Endpoint::<Udp, CheckedServer, NoClient>::new(endpoint_config(config, ())).unwrap();
-        let server_reflow = tokio::task::spawn_local(server_reflow);
+        let plan = HostPlan::new(config, aead_tokens(), LoadStatelessRetryPolicy::default());
+        let Listening {
+            endpoint: server,
+            connection,
+            attempts: mut incoming,
+            service,
+        } = listen(endpoint_config(), plan);
+        let server_service = tokio::task::spawn_local(service);
         let socket = bind();
         let address = socket.local_address();
         let declarations = BindingDeclarations {
@@ -421,9 +422,8 @@ fn check_start(retry: bool) {
         };
         let (_binding, server_driver) = server.add_accepting_binding(socket, declarations).unwrap();
         let server_driver = tokio::task::spawn_local(server_driver);
-        let mut incoming = server.incoming();
 
-        let config = ClientConfig::new(
+        let config = ClientConfig::<ClientChoices, CheckedParts, _, _, _>::new(
             ClientStarts::new(&Arc::new(RecordedLabels::default())),
             ClientCryptoReceiveCapacities {
                 initial: 16 * 1024 + 4,
@@ -439,9 +439,7 @@ fn check_start(retry: bool) {
             ContinueOnRetry,
         )
         .unwrap();
-        let (client, client_reflow) =
-            Endpoint::<Udp, NoServer, CheckedClient>::new(endpoint_config((), config)).unwrap();
-        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let client = client_endpoint(endpoint_config());
         let socket = bind();
         let client_address = socket.local_address();
         let (handle, client_driver) = client
@@ -449,7 +447,7 @@ fn check_start(retry: bool) {
             .unwrap();
         let client_driver = tokio::task::spawn_local(client_driver);
 
-        let (client_conn, client_task) = connect!(handle, address);
+        let (client_conn, client_task) = connect!(CheckedClient, config, handle, address);
         let client_facts = client_seen.get().unwrap();
         assert_eq!(client_facts.link.local, Sum1::V0(client_address));
         assert_eq!(client_facts.link.peer, Sum1::V0(address));
@@ -458,10 +456,20 @@ fn check_start(retry: bool) {
         assert_eq!(client_facts.original, None);
         assert_eq!(client_facts.validation, AddressValidation::Validated);
 
-        let half = next_incoming!(incoming);
-        let (half, dcid, validation) = if retry {
-            assert!(within("the Retry is sent", half.retry()).await.is_ok());
-            let next = next_incoming!(incoming);
+        let input = registered(&mut incoming)
+            .await
+            .initial_arrived()
+            .await
+            .unwrap()
+            .configure::<CheckedServer>(connection.clone());
+        let (input, dcid, validation) = if retry {
+            assert!(within("the Retry is sent", input.retry()).await.is_ok());
+            let next = registered(&mut incoming)
+                .await
+                .initial_arrived()
+                .await
+                .unwrap()
+                .configure::<CheckedServer>(connection);
             let ReturnedToken::Retry {
                 original_dcid,
                 retry_scid,
@@ -472,11 +480,11 @@ fn check_start(retry: bool) {
             assert_eq!(original_dcid, client_facts.dcid);
             (next, retry_scid, AddressValidation::Validated)
         } else {
-            (half, client_facts.dcid, AddressValidation::NotValidated)
+            (input, client_facts.dcid, AddressValidation::NotValidated)
         };
-        assert_eq!(half.facts().version, VERSION);
-        assert_eq!(half.fully_deployed_versions(), DEPLOYED);
-        let (server_conn, server_task) = accept!(half);
+        assert_eq!(input.facts().version, VERSION);
+        assert_eq!(input.fully_deployed_versions(), DEPLOYED);
+        let (server_conn, server_task) = start_server!(input);
         let server_facts = server_seen.get().unwrap();
         assert_eq!(server_facts.link.local, client_facts.link.peer);
         assert_eq!(server_facts.link.peer, client_facts.link.local);
@@ -500,9 +508,8 @@ fn check_start(retry: bool) {
         server.close();
         client.close();
         within("both endpoints stop", async {
-            server_reflow.await.unwrap();
+            server_service.await.unwrap();
             server_driver.await.unwrap();
-            client_reflow.await.unwrap();
             client_driver.await.unwrap();
         })
         .await;
@@ -512,7 +519,7 @@ fn check_start(retry: bool) {
 #[test]
 fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
     run(async {
-        let server_config = ServerConfig::new(
+        let server_config = ServerConnectionConfig::<ServerChoices, EndpointParts, _>::new(
             ServerStarts::new(false),
             ServerCryptoReceiveCapacities {
                 initial: 16 * 1024 + 4,
@@ -520,41 +527,31 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
             },
             thresholds(),
             list![v1_config_flowing!(ServerChoices, 16 << 20), paths()],
+        )
+        .unwrap();
+        let plan = HostPlan::new(
+            server_config,
             aead_tokens(),
             LoadStatelessRetryPolicy::new(
                 CapacityFraction::new(1, NonZeroU32::new(2).unwrap()).unwrap(),
             ),
-        )
-        .unwrap();
+        );
         let labels = Arc::new(RecordedLabels::default());
-        let server_client_config = ClientConfig::new(
-            ClientStarts::new(&labels),
-            ClientCryptoReceiveCapacities {
-                initial: 16 * 1024 + 4,
-                handshake: 64 * 1024 + 4,
-                one_rtt: 16 * 1024 + 4,
-            },
-            thresholds(),
-            list![v1_config_flowing!(ClientChoices, 16 << 20), paths()],
-            ClientTokens::new(),
-            ContinueOnRetry,
-        )
-        .unwrap();
-        let (server, server_reflow) = Endpoint::<Udp, Server, Client>::new(endpoint_config(
-            server_config,
-            server_client_config,
-        ))
-        .unwrap();
-        let server_reflow = tokio::task::spawn_local(server_reflow);
+        let Listening {
+            endpoint: server,
+            connection,
+            attempts: mut incoming,
+            service,
+        } = listen(endpoint_config(), plan);
+        let server_service = tokio::task::spawn_local(service);
         let socket = bind();
         let address = socket.local_address();
         let (server_binding, server_driver) = server
             .add_accepting_binding(socket, BindingDeclarations::default())
             .unwrap();
         let server_driver = tokio::task::spawn_local(server_driver);
-        let mut incoming = server.incoming();
 
-        let client_config = ClientConfig::new(
+        let client_config = ClientConfig::<ClientChoices, EndpointParts, _, _, _>::new(
             ClientStarts::new(&labels),
             ClientCryptoReceiveCapacities {
                 initial: 16 * 1024 + 4,
@@ -567,36 +564,38 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
             ContinueOnRetry,
         )
         .unwrap();
-        let (client, client_reflow) =
-            Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_config)).unwrap();
-        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let client = client_endpoint(endpoint_config());
         let (handle, client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(client_driver);
-        let outgoing = within(
-            "client takes a link",
-            handle.connect(
-                address,
+        let outgoing = within("client takes a link", handle.connect_link(address))
+            .await
+            .unwrap()
+            .configure::<Client>(
+                client_config,
                 ServerTarget::from_host_name("example.com").unwrap(),
-            ),
-        )
-        .await
-        .unwrap();
+            );
         let client_link = outgoing.link().clone();
-        let client_state = Rc::new(RefCell::new(outgoing.start().unwrap()));
+        let started = share(outgoing.start().unwrap(), |driver| {
+            Rc::new(RefCell::new(driver))
+        });
+        let client_state = started.connection;
         let client_conn = ConnectionHandle::new(client_state.clone());
-        let client_task =
-            tokio::task::spawn_local(SharedConnectionDriver::new(client_state.clone()));
+        let client_task = tokio::task::spawn_local(started.driver);
 
-        let Some(Incoming::Terminable(half)) = within("incoming connection", incoming.next()).await
-        else {
-            panic!("server stopped accepting");
-        };
-        let server_state = Rc::new(RefCell::new(half.accept().unwrap()));
+        let input = registered(&mut incoming)
+            .await
+            .initial_arrived()
+            .await
+            .unwrap()
+            .configure::<Server>(connection);
+        let started = share(input.start().unwrap(), |driver| {
+            Rc::new(RefCell::new(driver))
+        });
+        let server_state = started.connection;
         let server_conn = ConnectionHandle::new(server_state.clone());
-        let server_task =
-            tokio::task::spawn_local(SharedConnectionDriver::new(server_state.clone()));
+        let server_task = tokio::task::spawn_local(started.driver);
 
         let exchange = async || {
             let layer = within("client established", client_conn.established())
@@ -640,10 +639,7 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
                 .unwrap()
                 .unwrap();
             let original = server_binding
-                .connect_on(
-                    &original_id,
-                    ServerTarget::from_host_name("example.com").unwrap(),
-                )
+                .dispatched_link(&original_id)
                 .unwrap()
                 .link()
                 .clone();
@@ -758,7 +754,8 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
         client.close();
         within("server binding ended", server_driver).await.unwrap();
         within("client binding ended", client_driver).await.unwrap();
-        within("server reflow ended", server_reflow).await.unwrap();
-        within("client reflow ended", client_reflow).await.unwrap();
+        within("server admission ended", server_service)
+            .await
+            .unwrap();
     });
 }

@@ -67,9 +67,9 @@ pub enum ObservedLinkPathRole {
 }
 
 pub(super) struct Peer {
-    pub server: ConnectionDriver<ServerDriver>,
+    pub server: sakuya_test_support::driving::Direct<ServerDriver>,
     routing: Routing,
-    client: ConnectionDriver<ClientDriver>,
+    client: sakuya_test_support::driving::Direct<ClientDriver>,
     client_link: TestLinkId,
     client_routing: Routing,
     client_outer: Outer,
@@ -111,13 +111,14 @@ impl Peer {
             first_local(&CLIENT_CID, 0xc1),
         )
         .into_driver_inputs();
-        let mut client = ConnectionDriver::<ClientDriver>::new(
-            TestClock,
-            list![client_start],
-            list![client_args, (), ()],
-            SoleLogicalPath,
-            TestLink(client_link.clone()),
-        );
+        let mut client =
+            sakuya_test_support::driving::Direct::new(ConnectionDriver::<ClientDriver>::start(
+                TestClock,
+                list![client_start],
+                list![client_args, (), ()],
+                SoleLogicalPath,
+                TestLink(client_link.clone()),
+            ));
         let client_outer = Outer::new();
         assert!(client_outer.poll(&mut client).is_pending());
 
@@ -138,13 +139,14 @@ impl Peer {
             first_local(&SERVER_CID, 0x5e),
         )
         .into_driver_inputs();
-        let mut server = ConnectionDriver::<ServerDriver>::new(
-            TestClock,
-            list![server_start],
-            list![server_args, false, ()],
-            SoleLogicalPath,
-            TestLink(original.clone()),
-        );
+        let mut server =
+            sakuya_test_support::driving::Direct::new(ConnectionDriver::<ServerDriver>::start(
+                TestClock,
+                list![server_start],
+                list![server_args, false, ()],
+                SoleLogicalPath,
+                TestLink(original.clone()),
+            ));
         let outer = Outer::new();
         let spare_for = link();
         let side = sakuya_connection::kind::SendSide::<ServerChoices, Parts>::at(SoleLogicalPath);

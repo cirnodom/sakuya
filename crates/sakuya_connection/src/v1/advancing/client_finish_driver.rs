@@ -2,11 +2,7 @@
 
 use bytes::Bytes;
 use kasen_handshake::{
-    client::engine::{
-        ClientHandshakeSteps, EarlyDataOutcome, EncryptedExtensionsRead, ServerFinishedRead,
-    },
-    extension::alpn::ProtocolName,
-    schedule::{Exporter, OneRttTrafficSecrets},
+    client::engine::EarlyDataOutcome, extension::alpn::ProtocolName, schedule::OneRttTrafficSecrets,
 };
 use nitori_crypto::AeadAlgorithm;
 use nitori_driver::{request::NodeRequest, structure::KeyAddress};
@@ -67,70 +63,9 @@ where
     }
 }
 
-/// Complete the client's handshake, settling 0-RTT keys, peer parameters,
-/// events, exporter, and established-layer requests.
-///
-/// # Errors
-///
-/// Returns `P`'s error if accepted 0-RTT parameters violate any part's
-/// 0-RTT check.
-pub fn complete_client<T, P, E, Check, Iu, Ia>(
-    phases: &mut impl HandshakeInputs<T, P>,
-    aead: AeadAlgorithm,
-    ee: EncryptedExtensionsRead,
-    finished: ServerFinishedRead<E::Crypto>,
-) -> Result<bool, ConnectionErrorOf<P>>
-where
-    T: Choices<
-        Side: CommonSide<
-            HandshakeFacts = ClientHandshakeFacts,
-            LayerSelection = Option<ProtocolName<Bytes>>,
-            Exporter = Exporter<E::Crypto>,
-        >,
-    >,
-    T::Side: StateSide<
-        OwnZeroRttKeys<T::Crypto, InstantOf<T>, VersionOf<P>> = ZeroRttSending<
-            T::Crypto,
-            VersionOf<P>,
-        >,
-    >,
-    P: ProtocolList
-        + LogicalPathKeys
-        + PartStarts<T, P>
-        + AcceptedZeroRttParameters<Check>
-        + 'static,
-    VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
-    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
-    E: ClientHandshakeSteps<Crypto: 'static>,
-    TransportParameterSlots<P>:
-        Lookup<Option<MaxUdpPayloadSize>, Iu> + Lookup<Option<MaxAckDelay>, Ia> + 'static,
-    EventsOf<T, P>: 'static,
-{
-    let EncryptedExtensionsRead {
-        application_protocol,
-        early_data,
-    } = ee;
-    let ServerFinishedRead {
-        secrets,
-        exporter,
-        identity,
-    } = finished;
-    apply_client_completion::<T, P, Check, Iu, Ia>(
-        phases,
-        aead,
-        secrets,
-        exporter,
-        ClientHandshakeFacts {
-            identity,
-            application_protocol,
-            early_data,
-        },
-    )
-}
-
 /// Check the resumed limits before installing 1-RTT keys or publishing a
 /// result. All effects of completion belong to this one connection loan.
-fn apply_client_completion<T, P, Check, Iu, Ia>(
+pub(crate) fn apply_client_completion<T, P, Check, Iu, Ia>(
     phases: &mut impl HandshakeInputs<T, P>,
     aead: AeadAlgorithm,
     secrets: OneRttTrafficSecrets,

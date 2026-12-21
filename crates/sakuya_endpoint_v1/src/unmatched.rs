@@ -11,11 +11,14 @@ pub mod queue;
 pub mod serving;
 
 use sakuya_datagram_routing_v1::route::{
-    acceptance::{BorrowedInitial, ReflowCopyRefusedError},
+    acceptance::{BorrowedInitial, ReflowCopyRefusedError, ReflowProvider},
     interpretation::RecognizedInitial,
     router::Unmatched,
 };
-use sakuya_link::{ArrivalFacts, CopiedPayload, ReceivedDatagram};
+use sakuya_link::{
+    ArrivalFacts, CopiedPayload, ReceivedDatagram,
+    byte_quota::{ByteCharge, ByteQuota},
+};
 
 use crate::{
     choices::{DatagramOf, EndpointChoices, LinkOf, LocalOf, ReflowPosterOf, WorkOf},
@@ -28,7 +31,9 @@ use crate::{
 /// composition and handshake engine can be chosen after inspecting input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoutingConfig {
-    /// Initial receive area, in bytes, of each logical path.
+    /// Initial byte capacity of a receiver registered for an incoming
+    /// attempt. The host can increase it before startup or through the
+    /// handshake. Outgoing links use the client configuration instead.
     pub receive_queue_byte_capacity: usize,
     /// Total bytes of retained datagrams awaiting a decision.
     pub unclaimed_byte_capacity: usize,
@@ -222,6 +227,11 @@ impl<E: EndpointChoices> UnmatchedDatagram<'_, E> {
 }
 
 impl<E: EndpointChoices> UnclaimedInitial<E> {
+    #[cfg(test)]
+    pub(crate) fn into_work(self) -> WorkOf<E> {
+        self.work
+    }
+
     /// The retained datagram.
     pub fn datagram(&self) -> &DatagramOf<E> {
         self.work.datagram()
@@ -343,14 +353,25 @@ impl<E: EndpointChoices> VersionResponse<E> {
     }
 }
 
-pub(crate) struct Inlet<E: EndpointChoices> {
+/// Routes an unclaimed input to the receiver of the original domain.
+#[doc(hidden)]
+pub struct UnclaimedWorkPoster<E: EndpointChoices> {
+    quota: Arc<ByteQuota>,
     origin: Weak<Domain<E>>,
     receiver: E::Unmatched,
 }
 
-impl<E: EndpointChoices> Inlet<E> {
-    pub(crate) fn new(origin: Weak<Domain<E>>, receiver: E::Unmatched) -> Self {
-        Self { origin, receiver }
+impl<E: EndpointChoices> UnclaimedWorkPoster<E> {
+    pub(crate) fn new(
+        origin: Weak<Domain<E>>,
+        receiver: E::Unmatched,
+        quota: Arc<ByteQuota>,
+    ) -> Self {
+        Self {
+            origin,
+            receiver,
+            quota,
+        }
     }
 
     pub(crate) fn close(&self) {
@@ -369,14 +390,36 @@ impl<E: EndpointChoices> Inlet<E> {
         }
     }
 
-    pub(crate) fn loan(&self, loan: Loan<'_, E>) {
-        self.receive(Input::Initial(loan));
-    }
-    pub(crate) fn returned(&self, work: WorkOf<E>) {
-        self.receive(Input::Returned(Returned(&mut Some(work))));
-    }
     pub(crate) fn direct(&self, reason: Unmatched, datagram: ReceivedDatagram<&[u8], LinkOf<E>>) {
         self.receive(Input::Direct { reason, datagram });
+    }
+}
+
+impl<E: EndpointChoices> ReflowProvider<CopiedPayload, LinkOf<E>> for UnclaimedWorkPoster<E> {
+    type Ticket = ByteCharge;
+
+    fn admit_copy(&self, len: usize) -> Option<ByteCharge> {
+        self.quota.charge(len)
+    }
+
+    fn borrow_initial(&self, input: Loan<'_, E>) {
+        self.receive(Input::Initial(input));
+    }
+
+    fn hand_off(&self, work: WorkOf<E>) {
+        self.receive(Input::Returned(Returned(&mut Some(work))));
+    }
+
+    fn copy_refused(&self) {
+        self.quota.count_refused();
+    }
+}
+
+impl<E: EndpointChoices> fmt::Debug for UnclaimedWorkPoster<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UnclaimedWorkPoster")
+            .field("used", &self.quota.used())
+            .finish_non_exhaustive()
     }
 }
 

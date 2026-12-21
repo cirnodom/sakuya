@@ -20,7 +20,6 @@ use sakuya_connection::{
     connection_driver::{ConnectionComposition, ConnectionDriver},
     prelude::*,
     share::SoleLogicalPath,
-    shared::SharedConnectionDriver,
     v1::{
         self, MakerChoices,
         advancing::HandshakeStart,
@@ -284,10 +283,10 @@ type ServerShared = Rc<RefCell<ConnectionDriver<ServerDriver>>>;
 /// A client and a server over routed in-memory links, each datagram handed
 /// over only as a test says.
 struct Pair {
-    client: ConnectionDriver<ClientDriver>,
+    client: sakuya_test_support::driving::Direct<ClientDriver>,
     client_routing: Routing,
     client_link: TestLinkId,
-    server: SharedConnectionDriver<ServerShared>,
+    server: sakuya_test_support::driving::Shared<ServerShared>,
     server_handle: ConnectionHandle<ServerShared>,
     server_routing: Routing,
     server_link: TestLinkId,
@@ -315,13 +314,14 @@ impl Pair {
             first_local(&CLIENT_CID, 0xc1),
         );
         let (start, client_args) = client_args.into_driver_inputs();
-        let mut client = ConnectionDriver::<ClientDriver>::new(
-            TestClock,
-            list![start],
-            list![client_args, (), ()],
-            SoleLogicalPath,
-            TestLink(client_link.clone()),
-        );
+        let mut client =
+            sakuya_test_support::driving::Direct::new(ConnectionDriver::<ClientDriver>::start(
+                TestClock,
+                list![start],
+                list![client_args, (), ()],
+                SoleLogicalPath,
+                TestLink(client_link.clone()),
+            ));
         let outer = Outer::new();
         assert!(outer.poll(&mut client).is_pending());
         let flight = common::take_sent()
@@ -340,18 +340,22 @@ impl Pair {
             &server_routing,
             first_local(&SERVER_CID, 0x5e),
         );
-        let server = Rc::new(RefCell::new(<Host as ConnectionComposition>::connection(
+        let started = <Host as ConnectionComposition>::connection(
             TestClock,
             list![server_args],
             SoleLogicalPath,
             TestLink(server_link.clone()),
-        )));
+        );
+        let sakuya_test_support::driving::SharedStart {
+            connection: server,
+            driver,
+        } = sakuya_test_support::driving::share(started, |driver| Rc::new(RefCell::new(driver)));
         let mut pair = Self {
             client,
             client_routing,
             client_link,
             server_handle: ConnectionHandle::new(server.clone()),
-            server: SharedConnectionDriver::new(server),
+            server: driver,
             server_routing,
             server_link,
             outer,

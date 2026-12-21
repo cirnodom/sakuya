@@ -1396,7 +1396,9 @@ where
                 (),
                 |loan| match loan {
                     LayerLoan::Live(list_pat![set]) => {
-                        let shared = set.streams_mut().handle().shared;
+                        let shared = <S::Composition as StreamAccess>::streams_mut(set)
+                            .handle()
+                            .shared;
                         Ok(op(&shared))
                     }
                     LayerLoan::Ended(ended) => Err(ended.end),

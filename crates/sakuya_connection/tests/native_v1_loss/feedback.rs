@@ -91,6 +91,7 @@ type Composition = Host;
 
 struct Server {
     driver: ConnectionDriver<Composition>,
+    _handshake: sakuya_connection::v1::handshake::Handshake<Composition>,
     routing: Routing,
     link: TestLinkId,
     outer: Outer,
@@ -133,7 +134,10 @@ impl Server {
             first_local(&SERVER_CID, 0x5e),
         );
         inputs.common.anti_amplification = AntiAmplificationFactor::new(2).unwrap();
-        let mut driver = <Host as ConnectionComposition>::connection(
+        let sakuya_connection::v1::handshake::Started {
+            mut driver,
+            handshake,
+        } = <Host as ConnectionComposition>::connection(
             TestClock,
             list![inputs],
             SoleLogicalPath,
@@ -154,6 +158,7 @@ impl Server {
         }
         let mut server = Self {
             driver,
+            _handshake: handshake,
             routing,
             link,
             outer: Outer::new(),

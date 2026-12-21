@@ -12,15 +12,17 @@ use kasen_handshake::{
 };
 use nitori_call::LentAccess;
 use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
-use nitori_driver::{driver::Lend, structure::KeyAddress};
+use nitori_driver::structure::KeyAddress;
 use sakuya_connection::{
-    kind::{Connection, ConnectionPriority, StartInitialPath, start_initial_path},
+    connection_driver::ConnectionDriver,
+    kind::Connection,
     share::SoleLogicalPath,
     v1::{
         events::ConnectionState,
         keys::{OneRttKeys, ZeroRttSending},
     },
 };
+use sakuya_test_support::driving::Direct;
 use sakuya_v1_test_client::Protocol as ProtocolParts;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
@@ -34,8 +36,6 @@ use super::*;
 
 type Root = Connection<RejectClientChoices, ProtocolParts>;
 type RejectEarlyChoices = sakuya_v1_test_client::Composition<RejectClientChoices>;
-type StartPath = StartInitialPath<RejectClientChoices, ProtocolParts>;
-type StartPosition = <RejectEarlyChoices as Lend<Root, StartPath>>::Position;
 
 pub struct RejectingEarlyClientEngine {
     remembered_parameters: Bytes,
@@ -182,27 +182,15 @@ fn client_discards_zero_rtt_keys_on_encrypted_extensions_rejection_before_server
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    let sakuya_connection::kind::BeforeInitialPath {
-        mut driver,
-        initial,
-    } = sakuya_connection::kind::driver_before_initial_path::<RejectEarlyChoices, _, _>(
+    let started = ConnectionDriver::<RejectEarlyChoices>::start(
         TestClock,
         nitori_hetero::list![start],
         nitori_hetero::list![args, (), ()],
-        ConnectionPriority::Normal,
+        SoleLogicalPath,
+        TestLink(over),
     );
+    let mut driver = Direct::new(started);
     let root = KeyAddress::<Root, Root>::here();
-    driver
-        .lend::<Root, StartPath, _>(&root, |needs| {
-            start_initial_path::<RejectClientChoices, ProtocolParts, StartPosition>(
-                needs,
-                initial,
-                SoleLogicalPath,
-                TestLink(over.clone()),
-            );
-        })
-        .unwrap()
-        .unwrap();
 
     // Poll until `read_encrypted_extensions` returns `EarlyDataOutcome::Rejected`
     // and `read_server_finished` pends forever.

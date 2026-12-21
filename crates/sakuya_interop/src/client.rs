@@ -30,13 +30,17 @@ use sakuya_connection::{
     shared::SharedConnectionDriver, v1::application_handles::connection::ConnectionHandle,
 };
 use sakuya_connection_datagram::application::Datagrams as _;
-use sakuya_endpoint_v1::{config::BindingDeclarations, endpoint::Endpoint, role::NoServer};
+use sakuya_endpoint_v1::{
+    config::BindingDeclarations,
+    endpoint::Endpoint,
+    unmatched::{RoutingConfig, queue::queued},
+};
 use sakuya_stream_v1::connection::LayerEnd;
 use sakuya_stream_v1::receive::read::ReadError;
 
 use crate::{
     composition::{
-        Client, ClientStarts, Extensions, HqClose, OptionalKeyLog, bind, cipher_suites,
+        Client, ClientStarts, Extensions, HqClose, OptionalKeyLog, Udp, bind, cipher_suites,
         client_config, endpoint_config,
     },
     environment::{ClientTestCase, Environment, UNSUPPORTED},
@@ -197,25 +201,26 @@ async fn fetch_all(
             return ExitCode::FAILURE;
         }
     };
-    let (client, reflow) = match Endpoint::<_, NoServer, Client>::new(endpoint_config(
-        (),
-        client_config(
-            starts,
-            extensions,
-            test_case == ClientTestCase::KeyUpdate,
-            qlog_dir,
-        ),
-    )) {
-        Ok(made) => made,
-        Err(error) => {
-            eprintln!(
-                "sakuya client: the endpoint cannot be made: {}",
-                crate::report(&error)
-            );
-            return ExitCode::FAILURE;
-        }
-    };
-    crate::assert_send(&reflow);
+    let config = client_config(
+        starts,
+        extensions,
+        test_case == ClientTestCase::KeyUpdate,
+        qlog_dir,
+    );
+    // The client only originates connections. Never retain unsolicited input.
+    let queues = queued::<Udp>(NonZeroUsize::MIN);
+    queues.control.pause();
+    let client =
+        match Endpoint::<Udp>::new(endpoint_config(), RoutingConfig::default(), queues.receiver) {
+            Ok(made) => made,
+            Err(error) => {
+                eprintln!(
+                    "sakuya client: the endpoint cannot be made: {}",
+                    crate::report(&error)
+                );
+                return ExitCode::FAILURE;
+            }
+        };
     let socket = match bind(local) {
         Ok(socket) => socket,
         Err(error) => {
@@ -238,7 +243,6 @@ async fn fetch_all(
             }
         };
     crate::assert_send(&driver);
-    let reflow = tokio::task::spawn_local(reflow);
     let driver = tokio::task::spawn_local(async move {
         let _ = driver.await;
     });
@@ -260,8 +264,8 @@ async fn fetch_all(
                 break;
             }
         };
-        let outgoing = match tokio::time::timeout(STEP, binding.connect(server, target)).await {
-            Ok(Ok(outgoing)) => outgoing,
+        let outgoing = match tokio::time::timeout(STEP, binding.connect_link(server)).await {
+            Ok(Ok(link)) => link.configure::<Client>(config.clone(), target),
             Ok(Err(error)) => {
                 eprintln!(
                     "sakuya client: connection {number} cannot get a link: {}",
@@ -276,7 +280,7 @@ async fn fetch_all(
                 break;
             }
         };
-        let connection = match outgoing.start() {
+        let started = match outgoing.start() {
             Ok(started) => started,
             Err(error) => {
                 eprintln!(
@@ -287,25 +291,44 @@ async fn fetch_all(
                 break;
             }
         };
-        let connection = Arc::new(Mutex::new(connection));
+        let connection = Arc::new(Mutex::new(started.driver));
         let handle = ConnectionHandle::new(connection.clone());
         let connection = SharedConnectionDriver::new(connection);
         crate::assert_send(&connection);
         let migration = sakuya_connection_migration::migrate_to_preferred_address(handle.clone());
+        let tls_handle = handle.clone();
+        let handshake = async move {
+            let mut tls =
+                sakuya_connection_handshake::quic::ClientHandshake::new(started.handshake);
+            tls.run_shared(&tls_handle).await
+        };
+        crate::assert_send(&handshake);
         let mut connection = tokio::task::spawn_local(async move {
-            let (_, result) = futures_util::future::join(connection, migration).await;
-            result.map(drop)
+            let (_, tls, migration) =
+                futures_util::future::join3(connection, handshake, migration).await;
+            let mut success = true;
+            if let Err(error) = tls {
+                eprintln!(
+                    "sakuya client: handshake on connection {number} failed: {}",
+                    crate::report(&error)
+                );
+                success = false;
+            }
+            if let Err(error) = migration {
+                eprintln!(
+                    "sakuya client: migration on connection {number} failed: {}",
+                    crate::report(&error)
+                );
+                success = false;
+            }
+            success
         });
         closing.push(async move {
             match tokio::time::timeout(STEP, &mut connection).await {
-                Ok(Ok(Ok(()))) => {
+                Ok(Ok(success)) => {
                     eprintln!("sakuya client: connection {number} ended");
-                    return true;
+                    return success;
                 }
-                Ok(Ok(Err(error))) => eprintln!(
-                    "sakuya client: migration on connection {number} failed: {}",
-                    crate::report(&error),
-                ),
                 Ok(Err(error)) => {
                     eprintln!("sakuya client: task for connection {number} failed: {error}",)
                 }
@@ -509,17 +532,19 @@ async fn fetch_all(
     }
     drop(binding);
     client.close();
-    for (name, mut task) in [("binding driver", driver), ("reflow driver", reflow)] {
-        match tokio::time::timeout(STEP, &mut task).await {
-            Ok(Ok(())) => continue,
-            Ok(Err(error)) => eprintln!("sakuya client: the {name} failed: {error}"),
-            Err(_) => {
-                eprintln!("sakuya client: the {name} does not end within {STEP:?}");
-                task.abort();
-                let _ = task.await;
-            }
+    let mut driver = driver;
+    match tokio::time::timeout(STEP, &mut driver).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            eprintln!("sakuya client: the binding driver failed: {error}");
+            outcome = ExitCode::FAILURE;
         }
-        outcome = ExitCode::FAILURE;
+        Err(_) => {
+            eprintln!("sakuya client: the binding driver does not end within {STEP:?}");
+            driver.abort();
+            let _ = driver.await;
+            outcome = ExitCode::FAILURE;
+        }
     }
     outcome
 }

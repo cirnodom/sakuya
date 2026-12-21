@@ -29,7 +29,6 @@ use sakuya_connection::v1::aead_usage::KeyUpdateThreshold;
 use sakuya_connection::{
     connection_driver::{ConnectionComposition, ConnectionDriver},
     kind::Connection,
-    shared::SharedConnection as _,
     v1::{
         self,
         advancing::HandshakeStart,
@@ -54,6 +53,7 @@ use sakuya_connection_multipath::{
     },
 };
 use sakuya_datagram_routing_v1::claim::queue::DatagramDeliveryQueue as _;
+use sakuya_test_support::driving::{self, SharedStart};
 use sakuya_wire_multipath::path_id::PathId;
 use sakuya_wire_v1::{encryption_level::EncryptionLevel, role::Role};
 
@@ -89,8 +89,12 @@ fn multipath_args() -> MultipathConnectionArgs {
     }
 }
 
+type DriverTask<C> = RefCell<driving::Shared<Rc<RefCell<ConnectionDriver<C>>>>>;
+
 /// The two ends once the handshake is confirmed, with their first links.
 pub(super) struct Connected {
+    pub(super) client_driver: DriverTask<ClientComp>,
+    pub(super) server_driver: DriverTask<ServerComp>,
     pub(super) client: Rc<RefCell<ConnectionDriver<ClientComp>>>,
     pub(super) server: Rc<RefCell<ConnectionDriver<ServerComp>>>,
     pub(super) client_routing: Routing<Recognizer>,
@@ -142,7 +146,7 @@ pub(super) fn connect(path_cid_length: usize, key_update: KeyUpdateThreshold) ->
     let (client_link, server_link) = (link(), link());
     let (client_routing, client_receiver) = routing(&[cid(&CLIENT_CID)], &[8]);
     let client_issuer = RoutedIssuer::new(&client_routing, client_receiver.poster(), 0xc0);
-    let mut client = <ClientComp as ConnectionComposition>::connection(
+    let client_start = <ClientComp as ConnectionComposition>::connection(
         TestClock,
         arguments!(
             client_head({
@@ -166,8 +170,12 @@ pub(super) fn connect(path_cid_length: usize, key_update: KeyUpdateThreshold) ->
         PathId::ZERO,
         TestLink(client_link.clone()),
     );
+    let SharedStart {
+        connection: client,
+        driver: mut client_driver,
+    } = driving::share(client_start, |driver| Rc::new(RefCell::new(driver)));
     let client_outer = common::Outer::new();
-    assert!(client_outer.poll(&mut client).is_pending());
+    assert!(client_outer.poll(&mut client_driver).is_pending());
     let first_flight: Vec<_> = common::take_sent()
         .into_iter()
         .map(|(_, datagram)| arrived(datagram, &server_link))
@@ -183,7 +191,7 @@ pub(super) fn connect(path_cid_length: usize, key_update: KeyUpdateThreshold) ->
         0x50,
         path_cid_length,
     );
-    let server = <ServerComp as ConnectionComposition>::connection(
+    let server_start = <ServerComp as ConnectionComposition>::connection(
         TestClock,
         arguments!(
             server_head({
@@ -207,21 +215,23 @@ pub(super) fn connect(path_cid_length: usize, key_update: KeyUpdateThreshold) ->
         PathId::ZERO,
         TestLink(server_link.clone()),
     );
+    let SharedStart {
+        connection: server,
+        driver: mut server_driver,
+    } = driving::share(server_start, |driver| Rc::new(RefCell::new(driver)));
     let server_outer = common::Outer::new();
-    let client = Rc::new(RefCell::new(client));
-    let server = Rc::new(RefCell::new(server));
 
     for tick in 0..3000 {
         advance_to(ms(tick));
         native_link::poll_and_deliver(
             &server_outer,
-            &mut *server.borrow_mut(),
+            &mut server_driver,
             &client_routing,
             &client_link,
         );
         native_link::poll_and_deliver(
             &client_outer,
-            &mut *client.borrow_mut(),
+            &mut client_driver,
             &server_routing,
             &server_link,
         );
@@ -229,6 +239,8 @@ pub(super) fn connect(path_cid_length: usize, key_update: KeyUpdateThreshold) ->
             common::take_sent();
             common::take_sent_markings();
             return Connected {
+                client_driver: RefCell::new(client_driver),
+                server_driver: RefCell::new(server_driver),
                 client,
                 server,
                 client_routing,
@@ -341,8 +353,8 @@ impl Net {
     pub(super) fn poll_client(&self) -> Vec<Sent> {
         assert!(
             self.pair
-                .client
-                .with(|driver| self.pair.client_outer.poll(driver))
+                .client_outer
+                .poll(&mut *self.pair.client_driver.borrow_mut())
                 .is_pending()
         );
         collect(|link| {
@@ -358,8 +370,8 @@ impl Net {
     pub(super) fn poll_server(&self) -> Vec<Sent> {
         assert!(
             self.pair
-                .server
-                .with(|driver| self.pair.server_outer.poll(driver))
+                .server_outer
+                .poll(&mut *self.pair.server_driver.borrow_mut())
                 .is_pending()
         );
         collect(|link| {

@@ -22,7 +22,7 @@ use crate::{
     },
 };
 
-pub(in crate::v1) struct HandshakeCancellationStart {
+pub(crate) struct HandshakeCancellationStart {
     handle: Option<AbortHandle>,
     registration: Option<AbortRegistration>,
 }
@@ -36,20 +36,25 @@ impl HandshakeCancellationStart {
         }
     }
 
-    pub(super) fn take_registration(&mut self) -> AbortRegistration {
+    pub(crate) fn handle(&self) -> &AbortHandle {
+        // The driver is constructed before the Open node can run.
+        self.handle.as_ref().expect("Open has not been built yet")
+    }
+
+    pub(crate) fn take_registration(&mut self) -> AbortRegistration {
         self.registration
             .take()
-            .expect("the handshake advances in one call")
+            .expect("the constructor takes this connection’s unique cancellation registration")
     }
 }
 
-/// The connection's handle for cancelling its one advancing call.
+/// The connection's handle for notifying the external handshake of closure.
 #[derive(nitori_driver::id::Numbered)]
 pub struct HandshakeCancellation(AbortHandle);
 
 impl HandshakeCancellation {
     test_util_pub! {
-        /// Request cancellation of the handshake call.
+        /// Notify the external handshake driver that the connection is closing.
         pub fn cancel(&self) {
             self.0.abort();
         }

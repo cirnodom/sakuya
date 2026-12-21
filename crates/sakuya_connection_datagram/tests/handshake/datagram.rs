@@ -16,6 +16,7 @@ use sakuya_connection_datagram::{
     self as datagram, DatagramConnectionArgs, DatagramOverflow, DatagramQueueBounds,
     ServerReceivedDatagram,
     application::SendDatagramError,
+    driver::test_queue_constructions,
     owned::OwnedDatagramQueuesConfig,
     send::{DatagramSettlement, DatagramState, DatagramTicketCredential},
 };
@@ -64,6 +65,8 @@ fn run_announcing(server: u32, client: u32, done: impl FnMut(&Run) -> bool) -> R
 /// capabilities find their shares wherever the parts are.
 #[test]
 fn one_layer_handle_opens_streams_and_exchanges_datagrams() {
+    let before = test_queue_constructions();
+    let mut sent = false;
     let mut client_stream = None;
     let mut server_stream = None;
     let mut read = Vec::new();
@@ -77,11 +80,6 @@ fn one_layer_handle_opens_streams_and_exchanges_datagrams() {
             ready(writer.write_all_unpin(Bytes::from_static(b"hello"), ()))
                 .expect("the data is written");
             writer.close().expect("the stream ends");
-            client
-                .datagram_writer()
-                .send(Bytes::from_static(b"ping"))
-                .expect("the server announced support")
-                .release();
             client_stream = Some((writer, reader));
         }
         let Poll::Ready(Ok(server)) = poll_now(run.server_handle.established()) else {
@@ -102,13 +100,28 @@ fn one_layer_handle_opens_streams_and_exchanges_datagrams() {
                 read.extend_from_slice(&chunk);
             }
         }
+        // Let both drivers process the stream before either endpoint
+        // needs DATAGRAM queues.
+        if read != b"hello" {
+            return false;
+        }
+        if !sent {
+            assert_eq!(test_queue_constructions(), before);
+            client
+                .datagram_writer()
+                .send(Bytes::from_static(b"ping"))
+                .expect("the server announced support")
+                .release();
+            assert_eq!(test_queue_constructions(), before + 1);
+            sent = true;
+        }
         if received.is_none()
             && let Poll::Ready(datagram) = poll_now(server.recv_datagram())
         {
             let datagram: ServerReceivedDatagram = datagram.expect("the layer goes on");
             received = Some(datagram.into_bytes());
         }
-        if read == b"hello" && received.is_some() {
+        if received.is_some() {
             assert!(
                 poll_now(run.server_handle.closed()).is_pending(),
                 "the server stays open"
@@ -121,6 +134,7 @@ fn one_layer_handle_opens_streams_and_exchanges_datagrams() {
         }
         false
     });
+    assert_eq!(test_queue_constructions(), before + 2);
     assert_eq!(read, b"hello");
     assert_eq!(received, Some(Bytes::from_static(b"ping")));
 }
@@ -514,6 +528,7 @@ fn a_datagram_over_the_servers_limit_is_too_large() {
 /// both a waiting task and a future that has yet to be polled.
 #[test]
 fn a_link_ceiling_change_wakes_an_idle_datagram_writer() {
+    let before = test_queue_constructions();
     run_announcing(65535, 65535, |run| {
         let Poll::Ready(Ok(client)) = poll_now(run.client_handle.established()) else {
             return false;
@@ -531,11 +546,7 @@ fn a_link_ceiling_change_wakes_an_idle_datagram_writer() {
 
         common::set_link_ceiling(&run.client_link, 1400);
         common::report_link_ceiling_changed(&run.client_link);
-        assert!(
-            common::Outer::new()
-                .poll(&mut *run.client.borrow_mut())
-                .is_pending()
-        );
+        run.poll_client();
         assert!(waiting.wakes() > 0, "the ceiling report wakes the writer");
         assert_eq!(waiting.poll(), Poll::Ready(()));
         assert_eq!(poll_now(before_first_poll), Poll::Ready(()));
@@ -553,20 +564,18 @@ fn a_link_ceiling_change_wakes_an_idle_datagram_writer() {
         // the old ceiling, although the application saw the lower one.
         common::set_link_ceiling(&run.client_link, 1400);
         common::report_link_ceiling_changed(&run.client_link);
-        assert!(
-            common::Outer::new()
-                .poll(&mut *run.client.borrow_mut())
-                .is_pending()
-        );
+        run.poll_client();
         assert_eq!(borrowed.max_datagram_payload(), Some(1170));
         assert!(recovery.wakes() > 0, "the link recovered before planning");
         assert_eq!(recovery.poll(), Poll::Ready(()));
         true
     });
+    assert_eq!(test_queue_constructions(), before);
 }
 
 #[test]
 fn ending_the_layer_wakes_a_datagram_writer_with_send_options() {
+    let before = test_queue_constructions();
     run_announcing(100, 65535, |run| {
         let Poll::Ready(Ok(client)) = poll_now(run.client_handle.established()) else {
             return false;
@@ -576,19 +585,23 @@ fn ending_the_layer_wakes_a_datagram_writer_with_send_options() {
             .with_send_options(Default::default(), AnyActiveLinkPath);
         let mut waiting = Waiting::new(writer.max_datagram_payload_changed());
         assert_eq!(writer.max_datagram_payload(), Some(97));
+        assert_eq!(writer.datagram_limits().peer, 97);
+        assert_eq!(client.dropped_datagrams(), 0);
         assert!(waiting.poll().is_pending());
         assert_eq!(waiting.wakes(), 0);
+        assert_eq!(test_queue_constructions(), before);
 
         run.client_handle.close(common::AppClose(7));
-        assert!(
-            common::Outer::new()
-                .poll(&mut *run.client.borrow_mut())
-                .is_pending()
-        );
+        run.poll_client();
         assert!(poll_now(client.ended()).is_ready());
         assert!(waiting.wakes() > 0, "the layer's end wakes the writer");
         assert_eq!(waiting.poll(), Poll::Ready(()));
         assert_eq!(writer.max_datagram_payload(), None);
+        assert!(matches!(
+            poll_now(client.recv_datagram()),
+            Poll::Ready(Err(_))
+        ));
         true
     });
+    assert_eq!(test_queue_constructions(), before);
 }

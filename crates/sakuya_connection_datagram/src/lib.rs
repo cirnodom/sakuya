@@ -13,7 +13,9 @@
 //!   connection settles it by the composition's policy
 //!   ([`DatagramChoices::ResumedParametersPolicy`]); accepting 0-RTT, it
 //!   sends no value lower than the one it remembers (§3).
-//! - **The queues.** The established layer holds the queues of the
+//! - **The queues.** The established layer builds queues on the first
+//!   application operation that needs them or the first valid incoming
+//!   DATAGRAM frame. The queues are of the
 //!   composition's choice ([`DatagramChoices::DatagramQueues`]): what the
 //!   connection gives them is fixed ([`DatagramQueues`]): the frames
 //!   received with the encryption level of their packet, the frames to
@@ -415,7 +417,7 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     /// ([`DatagramSide::Received`]).
     type Received;
 
-    /// The queues of a layer just built, of the facts `facts`, configured by
+    /// The queues at first use, of the current facts `facts`, configured by
     /// `config`, with the handle for the events of the datagrams, placed in
     /// the sum of the parts' events, and what they publish through apart
     /// from the publisher.
@@ -650,8 +652,8 @@ pub trait DatagramLayerRemains {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DatagramQueuesFacts {
     /// The peer's `max_datagram_frame_size` as received; 0 when the peer
-    /// did not send it, or its parameters are not known when the layer is
-    /// built: it takes no DATAGRAM frames then.
+    /// did not send it, or its parameters are not known at first use.
+    /// It takes no DATAGRAM frames then.
     pub peer: MaxDatagramFrameSize,
 }
 

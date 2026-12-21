@@ -8,11 +8,9 @@ use sakuya_connection::{
         Connection, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPathStart, LogicalPath,
     },
     share::SoleLogicalPath,
-    v1::{
-        first_flight::{FirstFlightReadState, read_first_flight},
-        key_phase::KeyPhaseNumbers,
-    },
+    v1::{first_flight::FirstFlightReadState, key_phase::KeyPhaseNumbers},
 };
+use sakuya_connection_handshake::first_flight::read_first_flight;
 use sakuya_datagram_routing_v1::claim::queue::{DatagramDeliveryPoster, DatagramDeliveryQueue};
 
 #[test]

@@ -222,10 +222,15 @@ pub(super) fn client_link_role(
 
 pub(super) struct WaitPair {
     pub(super) client: Rc<RefCell<ConnectionDriver<WaitClientDriver>>>,
+    pub(super) client_driver: RefCell<
+        sakuya_test_support::driving::Shared<Rc<RefCell<ConnectionDriver<WaitClientDriver>>>>,
+    >,
     pub(super) client_outer: Outer,
     pub(super) client_link: TestLinkId,
     pub(super) client_routing: Routing,
     pub(super) server: Rc<RefCell<ConnectionDriver<ServerDriver>>>,
+    pub(super) server_driver:
+        RefCell<sakuya_test_support::driving::Shared<Rc<RefCell<ConnectionDriver<ServerDriver>>>>>,
     pub(super) server_outer: Outer,
     pub(super) server_link: TestLinkId,
     pub(super) server_routing: Routing,
@@ -273,15 +278,19 @@ pub(super) fn setup_wait_pair(
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    let mut client = ConnectionDriver::<WaitClientDriver>::new(
+    let started = ConnectionDriver::<WaitClientDriver>::start(
         TestClock,
         list![client_start],
         list![client_args, (), ()],
         SoleLogicalPath,
         TestLink(client_link.clone()),
     );
+    let sakuya_test_support::driving::SharedStart {
+        connection: client,
+        driver: mut client_driver,
+    } = sakuya_test_support::driving::share(started, |driver| Rc::new(RefCell::new(driver)));
     let client_outer = Outer::new();
-    assert!(client_outer.poll(&mut client).is_pending());
+    assert!(client_outer.poll(&mut client_driver).is_pending());
 
     let server_link = link();
     let server_cids = [
@@ -324,21 +333,27 @@ pub(super) fn setup_wait_pair(
         server_raw_args.common.transport_parameters = tp.known;
     }
     let (server_start, server_args) = server_raw_args.into_driver_inputs();
-    let server = ConnectionDriver::<ServerDriver>::new(
+    let started = ConnectionDriver::<ServerDriver>::start(
         TestClock,
         list![server_start],
         list![server_args, false, ()],
         SoleLogicalPath,
         TestLink(server_link.clone()),
     );
+    let sakuya_test_support::driving::SharedStart {
+        connection: server,
+        driver: server_driver,
+    } = sakuya_test_support::driving::share(started, |driver| Rc::new(RefCell::new(driver)));
     let server_outer = Outer::new();
 
     WaitPair {
-        client: Rc::new(RefCell::new(client)),
+        client,
+        client_driver: RefCell::new(client_driver),
         client_outer,
         client_link,
         client_routing,
-        server: Rc::new(RefCell::new(server)),
+        server,
+        server_driver: RefCell::new(server_driver),
         server_outer,
         server_link,
         server_routing,
@@ -352,16 +367,22 @@ impl WaitPair {
         for tick in 0..=100 {
             advance_to(ms(tick));
             {
-                let mut s = self.server.borrow_mut();
-                assert!(self.server_outer.poll(&mut *s).is_pending());
+                assert!(
+                    self.server_outer
+                        .poll(&mut *self.server_driver.borrow_mut())
+                        .is_pending()
+                );
                 for (_, datagram) in common::take_sent() {
                     self.client_routing.deliver(datagram, &self.client_link);
                 }
                 common::take_sent_markings();
             }
             {
-                let mut c = self.client.borrow_mut();
-                assert!(self.client_outer.poll(&mut *c).is_pending());
+                assert!(
+                    self.client_outer
+                        .poll(&mut *self.client_driver.borrow_mut())
+                        .is_pending()
+                );
                 for (_, datagram) in common::take_sent() {
                     self.server_routing.deliver(datagram, &self.server_link);
                 }
@@ -499,10 +520,12 @@ pub(super) fn decrypt_client_1rtt_frames(
 fn wait_until_window_recovers_via_external_probe_and_switch_and_transfers_data() {
     let WaitPair {
         client,
+        client_driver,
         client_outer,
         client_link,
         client_routing,
         server,
+        server_driver,
         server_outer,
         server_link: _,
         server_routing,
@@ -522,8 +545,12 @@ fn wait_until_window_recovers_via_external_probe_and_switch_and_transfers_data()
     advance_to(loss_at);
     common::end_link(&client_link);
     {
+        assert!(
+            client_outer
+                .poll(&mut *client_driver.borrow_mut())
+                .is_pending()
+        );
         let mut c = client.borrow_mut();
-        assert!(client_outer.poll(&mut *c).is_pending());
         assert_eq!(client_active_link(&mut c), None);
         assert_eq!(client_link_role(&mut c, &client_link), None);
         assert_eq!(
@@ -557,8 +584,11 @@ fn wait_until_window_recovers_via_external_probe_and_switch_and_transfers_data()
     for tick in 1..=50 {
         advance_to(loss_at + ms(20 + tick));
         {
-            let mut c = client.borrow_mut();
-            assert!(client_outer.poll(&mut *c).is_pending());
+            assert!(
+                client_outer
+                    .poll(&mut *client_driver.borrow_mut())
+                    .is_pending()
+            );
             let sent = common::take_sent();
             let markings = common::take_sent_markings();
             let mut s = server.borrow_mut();
@@ -573,8 +603,11 @@ fn wait_until_window_recovers_via_external_probe_and_switch_and_transfers_data()
             }
         }
         {
-            let mut s = server.borrow_mut();
-            assert!(server_outer.poll(&mut *s).is_pending());
+            assert!(
+                server_outer
+                    .poll(&mut *server_driver.borrow_mut())
+                    .is_pending()
+            );
             let sent = common::take_sent();
             let markings = common::take_sent_markings();
             let mut c = client.borrow_mut();
@@ -607,8 +640,16 @@ fn wait_until_window_recovers_via_external_probe_and_switch_and_transfers_data()
 
     // Advance past the original WaitUntil deadline and confirm connection survives.
     advance_to(wait_deadline + ms(100));
-    assert!(client_outer.poll(&mut *client.borrow_mut()).is_pending());
-    assert!(server_outer.poll(&mut *server.borrow_mut()).is_pending());
+    assert!(
+        client_outer
+            .poll(&mut *client_driver.borrow_mut())
+            .is_pending()
+    );
+    assert!(
+        server_outer
+            .poll(&mut *server_driver.borrow_mut())
+            .is_pending()
+    );
     {
         let mut c = client.borrow_mut();
         assert_eq!(
@@ -631,8 +672,11 @@ fn wait_until_window_recovers_via_external_probe_and_switch_and_transfers_data()
     for tick in 1..=50 {
         advance_to(wait_deadline + ms(100 + tick));
         {
-            let mut c = client.borrow_mut();
-            assert!(client_outer.poll(&mut *c).is_pending());
+            assert!(
+                client_outer
+                    .poll(&mut *client_driver.borrow_mut())
+                    .is_pending()
+            );
             let sent = common::take_sent();
             let markings = common::take_sent_markings();
             for ((_, datagram), (tx_link, _)) in sent.into_iter().zip(markings) {
@@ -642,8 +686,11 @@ fn wait_until_window_recovers_via_external_probe_and_switch_and_transfers_data()
             }
         }
         {
-            let mut s = server.borrow_mut();
-            assert!(server_outer.poll(&mut *s).is_pending());
+            assert!(
+                server_outer
+                    .poll(&mut *server_driver.borrow_mut())
+                    .is_pending()
+            );
             let sent = common::take_sent();
             let markings = common::take_sent_markings();
             for ((_, datagram), (tx_link, _)) in sent.into_iter().zip(markings) {
@@ -747,7 +794,7 @@ fn probe_and_switch_reports_unconfirmed_disabled_occupied_closing_and_not_open()
 
     assert!(
         pair.client_outer
-            .poll(&mut *pair.client.borrow_mut())
+            .poll(&mut *pair.client_driver.borrow_mut())
             .is_pending()
     );
     let not_open = client_handle

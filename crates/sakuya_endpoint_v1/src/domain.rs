@@ -1,5 +1,4 @@
-//! The routing domain of an endpoint: its router, and what its bindings,
-//! its reflow driver and its incoming and outgoing connections share.
+//! The routing domain shared by the bindings and connections of one endpoint.
 
 mod closing;
 
@@ -25,7 +24,7 @@ use sakuya_datagram_routing_v1::route::{
     interpretation::RecognizedInitial,
     recognizer::ConnectionIdGenerator,
     reset::{StatelessResetDetector, StatelessResetTokens},
-    router::{DatagramRouter, VersionService},
+    router::DatagramRouter,
 };
 use sakuya_link::{BindingId, CopiedPayload, LinkId, ReceivedDatagram, byte_quota::ByteQuota};
 use sakuya_wire::version::Version;
@@ -40,9 +39,9 @@ use crate::{
         LinkOf, LocalOf, PeerOf, ReceivePosterOf, ReflowPosterOf, RegistrationOf, ResetTokensOf,
         RouteIndexOf, SharedStateOf, SynchronizationOf, WorkOf, ZeroLengthLocalsOf,
     },
-    config::BindingDeclarations,
-    version_negotiation::NegotiatingVersionService,
-    zero_length::ZeroLengthLocalRecognizer,
+    config::{BindingDeclarations, EndpointConfig},
+    unmatched::UnclaimedWorkPoster,
+    zero_length::{ZeroLengthLocalRecognizer, ZeroLengthLocals},
 };
 
 /// What remained possible with the input already delivered.
@@ -73,38 +72,11 @@ pub(crate) type RouterOf<E> = DatagramRouter<
     RouteIndexOf<E>,
     ZeroLengthLocalRecognizer<<E as EndpointChoices>::Recognizer, ZeroLengthLocalsOf<E>>,
     PeerGroupedResetDetector<E>,
-    BindingVersionService<E>,
+    (),
     InitialAcceptance<BirthFactory<E>, ReflowPosterOf<E>>,
     (),
     <E as EndpointChoices>::VersionRecognizer,
 >;
-
-/// The information needed to send one deferred version reply. The
-/// declaration is a property of this work, not of the link.
-pub(crate) struct ReplyDestination<E: EndpointChoices> {
-    pub(crate) link: LinkOf<E>,
-    pub(crate) declarations: Option<Arc<BindingDeclarations>>,
-}
-
-pub(crate) enum BindingVersionService<E: EndpointChoices> {
-    // Ordinary misses go through the domain's route_with callback.
-    Direct,
-    Queued {
-        births: Arc<Births<E>>,
-        versions: NegotiatingVersionService<ReplyDestination<E>, SynchronizationOf<E>>,
-    },
-}
-
-impl<E: EndpointChoices> VersionService<CopiedPayload, LinkOf<E>> for BindingVersionService<E> {
-    fn unsupported_version(&self, version: Version, datagram: DatagramOf<E>) {
-        if let Self::Queued { births, versions } = self {
-            versions.enqueue_for(version, datagram, |link| ReplyDestination {
-                declarations: births.declarations(&link.registration()),
-                link: link.clone(),
-            });
-        }
-    }
-}
 
 /// Detects the stateless resets of an endpoint of the choices `E` in its
 /// table of the peers' tokens, by the peer of the arriving link.
@@ -140,11 +112,10 @@ impl<E: EndpointChoices> fmt::Debug for PeerGroupedResetDetector<E> {
     }
 }
 
-/// What the bindings, the reflow driver and the incoming and outgoing
-/// connections of one endpoint share.
+/// The bindings and connections share their router and resources.
 #[doc(hidden)]
 pub struct Domain<E: EndpointChoices> {
-    pub(crate) inlet: Option<Arc<crate::unmatched::Inlet<E>>>,
+    inlet: Arc<UnclaimedWorkPoster<E>>,
     pub(crate) router: RouterOf<E>,
     pub(crate) reset_tokens: ResetTokensOf<E>,
     pub(crate) zero_length: ZeroLengthLocalsOf<E>,
@@ -156,9 +127,6 @@ pub struct Domain<E: EndpointChoices> {
     /// The calendar clock, shared with the issuers of the NEW_TOKEN tokens
     /// of the server's connections.
     pub(crate) wall_clock: Arc<E::WallClock>,
-    /// Whether the endpoint has been closed, shared with the registries
-    /// of the bindings' links.
-    closed: Arc<AtomicBool>,
     /// What the drivers waiting for the close and the bindings' declarations
     /// share, in the wrapper the host chose.
     shared: SharedStateOf<E, DomainState<E>>,
@@ -183,34 +151,45 @@ pub(crate) struct BindingRegistration {
     pub(crate) generation: BindingGeneration,
 }
 
-/// The parts of a domain other than its router and its births.
-pub(crate) struct DomainParts<E: EndpointChoices> {
-    pub(crate) reset_tokens: ResetTokensOf<E>,
-    pub(crate) zero_length: ZeroLengthLocalsOf<E>,
-    pub(crate) connection_ids: <E::ConnectionIds as ConnectionIdGenerator>::Config,
-    pub(crate) crypto: E::Crypto,
-    pub(crate) random: E::Random,
-    pub(crate) clock: E::Clock,
-    pub(crate) wall_clock: E::WallClock,
-}
-
 impl<E: EndpointChoices> Domain<E> {
-    pub(crate) fn new(router: RouterOf<E>, births: Arc<Births<E>>, parts: DomainParts<E>) -> Self {
-        let shared = births.shared().clone();
-        Self {
-            inlet: None,
-            router,
-            reset_tokens: parts.reset_tokens,
-            zero_length: parts.zero_length,
-            births,
-            connection_ids: parts.connection_ids,
-            crypto: parts.crypto,
-            random: parts.random,
-            clock: parts.clock,
-            wall_clock: Arc::new(parts.wall_clock),
-            closed: Arc::new(AtomicBool::new(false)),
-            shared,
-        }
+    pub(crate) fn new(
+        config: EndpointConfig<E>,
+        births: Arc<Births<E>>,
+        recognizer: E::VersionRecognizer,
+        receiver: E::Unmatched,
+    ) -> Arc<Self> {
+        Arc::new_cyclic(|origin| {
+            let inlet = Arc::new(UnclaimedWorkPoster::<E>::new(
+                origin.clone(),
+                receiver,
+                Arc::clone(births.accounts().unclaimed()),
+            ));
+            let zero_length = ZeroLengthLocalsOf::<E>::new();
+            let reset_tokens = ResetTokensOf::<E>::new();
+            let router = DatagramRouter::with_recognizer(
+                RouteIndexOf::<E>::new(),
+                ZeroLengthLocalRecognizer::new(config.recognizer, zero_length.clone()),
+                recognizer,
+            )
+            .with_stateless_reset(PeerGroupedResetDetector::new(reset_tokens.clone()))
+            .with_initial_acceptance(InitialAcceptance::new(
+                BirthFactory::new(Arc::clone(&births)),
+                Arc::clone(&inlet),
+            ));
+            Self {
+                inlet,
+                router,
+                reset_tokens,
+                zero_length,
+                shared: births.shared().clone(),
+                births,
+                connection_ids: config.connection_ids,
+                crypto: config.crypto,
+                random: config.random,
+                clock: config.clock,
+                wall_clock: Arc::new(config.wall_clock),
+            }
+        })
     }
 
     /// Always give new candidates priority, even when the driver that
@@ -248,7 +227,7 @@ impl<E: EndpointChoices> Domain<E> {
 
     /// Whether the endpoint has been closed.
     pub(crate) fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Acquire)
+        self.births.closed.load(Ordering::Acquire)
     }
 
     /// Whether the endpoint has been closed, read after registering an
@@ -259,25 +238,22 @@ impl<E: EndpointChoices> Domain<E> {
     /// endpoint closed then sees the registration, and does not end, or this
     /// read sees the close.
     pub(crate) fn is_closed_after_registering(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
+        self.births.closed.load(Ordering::SeqCst)
     }
 
     /// Whether the endpoint has been closed, as a flag a binding's link
     /// registry keeps.
     pub(crate) fn closed_flag(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.closed)
+        Arc::clone(&self.births.closed)
     }
 
     /// Closes the endpoint: the domain offers no new connection, and every
     /// driver waiting for the close is woken.
     pub(crate) fn close(&self) {
-        if self.closed.swap(true, Ordering::SeqCst) {
+        if self.births.closed.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.births.stop_offering();
-        if let Some(inlet) = &self.inlet {
-            inlet.close();
-        }
+        self.inlet.close();
         let (wakers, incoming) = self.shared.with(|state| {
             (
                 core::mem::take(&mut state.close_wakers),
@@ -400,12 +376,8 @@ impl<E: EndpointChoices> fmt::Debug for Domain<E> {
 /// A binding driver hands each datagram to the domain's router.
 impl<E: EndpointChoices> RouteDatagram<LinkOf<E>> for Arc<Domain<E>> {
     fn route(&self, datagram: ReceivedDatagram<&[u8], LinkOf<E>>) {
-        if let Some(inlet) = &self.inlet {
-            self.router
-                .route_with(datagram, |reason, input| inlet.direct(reason, input));
-        } else {
-            self.router.route(datagram);
-        }
+        self.router
+            .route_with(datagram, |reason, input| self.inlet.direct(reason, input));
     }
 }
 
@@ -423,13 +395,12 @@ impl<E: EndpointChoices> StopSignal for Arc<Domain<E>> {
 /// What the receivers of an endpoint's route entries account for what
 /// arrives for them.
 pub(crate) struct ReceiveAccounts {
-    /// The quota of the datagrams that incoming connections not accepted yet
-    /// hold, in all: the first ones the endpoint took, and those queued in
-    /// their receivers.
+    /// The shared byte quota for registered attempts before ordinary I/O.
+    /// It covers the initial datagrams and later ones queued in their receivers.
     incoming: Arc<ByteQuota>,
     /// The quota of the copies routing makes of the datagrams that may start
     /// a connection, from when it delivers them until a connection claims
-    /// them or the reflow driver has dealt with them.
+    /// them or the host has dealt with them.
     unclaimed: Arc<ByteQuota>,
     /// How many datagrams a receive area could not hold.
     receive_area_full: AtomicU64,
@@ -461,12 +432,11 @@ impl ReceiveAccounts {
     }
 }
 
-/// The receivers routing publishes for new connections, as the reflow
-/// driver resumes unclaimed work.
+/// The receiver factory inputs shared across a routing domain.
 #[doc(hidden)]
 pub struct Births<E: EndpointChoices> {
-    /// Whether the domain offers to create connections.
-    offering: AtomicBool,
+    /// The same stop flag checked when publishing and when admitting links.
+    closed: Arc<AtomicBool>,
     /// The byte capacity of a new receiver's receive area.
     receive_queue_byte_capacity: usize,
     /// What every receiver of the domain accounts what arrives for it in.
@@ -502,7 +472,7 @@ impl<E: EndpointChoices> Births<E> {
         fully_deployed_versions: Option<Vec<Version>>,
     ) -> Self {
         Self {
-            offering: AtomicBool::new(false),
+            closed: Arc::new(AtomicBool::new(false)),
             receive_queue_byte_capacity,
             accounts: Arc::new(ReceiveAccounts::new(
                 incoming_byte_capacity,
@@ -579,25 +549,12 @@ impl<E: EndpointChoices> Births<E> {
     pub(crate) fn accounts(&self) -> &Arc<ReceiveAccounts> {
         &self.accounts
     }
-
-    /// Whether the domain offers to create connections now.
-    pub(crate) fn set_offering(&self, offering: bool) {
-        self.offering.store(offering, Ordering::Release);
-    }
-
-    pub(crate) fn stop_offering(&self) {
-        self.set_offering(false);
-    }
-
-    pub(crate) fn is_offering(&self) -> bool {
-        self.offering.load(Ordering::Acquire)
-    }
 }
 
 impl<E: EndpointChoices> fmt::Debug for Births<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Births")
-            .field("offering", &self.is_offering())
+            .field("closed", &self.closed.load(Ordering::Acquire))
             .finish_non_exhaustive()
     }
 }
@@ -625,14 +582,13 @@ impl<E: EndpointChoices> InitialReceiverFactory<CopiedPayload, LinkOf<E>, RouteI
 {
     type Receiver = PreparedBirth<E>;
 
-    /// The checks of the datagram itself are the reflow driver's, which
-    /// answers with a Retry or a close where the protocol asks it to.
+    /// The host handles admission checks after routing.
     fn admits(
         &self,
         _: &RecognizedInitial<LocalOf<E>>,
         _: &ReceivedDatagram<&[u8], LinkOf<E>>,
     ) -> bool {
-        self.births.is_offering()
+        !self.births.closed.load(Ordering::Acquire)
     }
 
     fn prepare(
@@ -655,8 +611,8 @@ impl<E: EndpointChoices> InitialReceiverFactory<CopiedPayload, LinkOf<E>, RouteI
             .initial_route_versions(Some(&declarations), initial.version());
         let mut receiver =
             ConnectionDatagramReceiver::<E>::new(self.births.receive_queue_byte_capacity).ok()?;
-        // What queues in the receiver of an incoming connection counts in
-        // the quota of those, until the connection is accepted.
+        // Charge queued datagrams to the shared quota until ordinary I/O
+        // starts or the host takes the receiver for forwarding.
         receiver
             .lock()
             .charge_to(Arc::clone(self.births.accounts.incoming()))

@@ -348,6 +348,11 @@ where
     StreamsOf<Self::Choices, Self::Protocol>: 'static,
     PublisherOf<Self::Choices, Self::Protocol>: 'static,
 {
+    /// Obtain the concrete set for an operation on a live established layer.
+    /// The composition supplies the proof that the saved inputs match it.
+    fn streams_mut(
+        layer: &mut DriverStreamSetOf<Self::Choices, Self::Protocol>,
+    ) -> &mut StreamsOf<Self::Choices, Self::Protocol>;
 }
 
 impl<C> StreamAccess for C
@@ -364,9 +369,24 @@ where
             SendTypes<Self::Choices, Self::Protocol>,
             StreamIntent<SendParametersOf<Self::Choices>>,
         >,
-    StreamsOf<Self::Choices, Self::Protocol>: 'static,
+    StreamsOf<Self::Choices, Self::Protocol>: StreamSet<
+            CloseCauseOf<Self::Choices, Self::Protocol>,
+            SendTypes<Self::Choices, Self::Protocol>,
+            StreamResetsOfParts<Self::Protocol>,
+            Config = crate::v1::StreamSetConfigOf<Self::Choices>,
+            Events = crate::v1::SharedEventsOf<Self::Choices, Self::Protocol>,
+            Intake = <StreamSetFamilyOf<Self::Choices> as ComponentPublishing<
+                SendTypes<Self::Choices, Self::Protocol>,
+                StreamIntent<SendParametersOf<Self::Choices>>,
+            >>::Intake,
+        > + 'static,
     PublisherOf<Self::Choices, Self::Protocol>: 'static,
 {
+    fn streams_mut(
+        layer: &mut DriverStreamSetOf<Self::Choices, Self::Protocol>,
+    ) -> &mut StreamsOf<Self::Choices, Self::Protocol> {
+        layer.streams_mut()
+    }
 }
 
 /// The sending capability the handle of an established layer opens and
@@ -427,7 +447,10 @@ where
         |loan| match loan {
             LayerLoan::Live(needs) => {
                 let ((result, changed), notify) = needs.next(|list_pat![set, publisher]| {
-                    let result = op(set.streams_mut(), publisher.publisher_mut());
+                    let result = op(
+                        <S::Composition as StreamAccess>::streams_mut(set),
+                        publisher.publisher_mut(),
+                    );
                     (result, publisher.take_changed().is_some())
                 });
                 if changed {

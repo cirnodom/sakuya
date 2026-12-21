@@ -15,7 +15,6 @@ use sakuya_connection::{
     connection_driver::ConnectionDriver,
     kind::{Connection, LinkPath, LogicalPath, Recovery},
     share::SoleLogicalPath,
-    shared::SharedConnectionDriver,
     start::PartStarts,
     v1::{
         advancing::HandshakeStart, amplification::AddressValidation,
@@ -23,6 +22,7 @@ use sakuya_connection::{
         handshake_done::ClientOnlyStart, new_token::ServerOnlyStart, retry::ContinueOnRetry,
     },
 };
+use sakuya_test_support::driving::{self, SharedStart};
 use sakuya_wire_v1::role::Role;
 
 use crate::{
@@ -44,6 +44,7 @@ pub(super) struct InjectedPanic;
 
 pub(super) struct Run {
     pub(super) client_handle: ClientHandle,
+    client_driver: RefCell<Option<driving::Shared<Client>>>,
     #[allow(
         dead_code,
         reason = "the locked-queue cases change the client link role"
@@ -62,6 +63,16 @@ pub(super) struct Run {
 }
 
 impl Run {
+    #[allow(
+        dead_code,
+        reason = "only the owned queues test link ceilings and close"
+    )]
+    pub(super) fn poll_client(&self) {
+        let mut driver = self.client_driver.borrow_mut();
+        let client = driver.as_mut().expect("the client is running");
+        assert!(Outer::new().poll(client).is_pending());
+    }
+
     /// Stop delivering server datagrams to the client over the test link.
     #[allow(
         dead_code,
@@ -91,7 +102,7 @@ where
 fn constructs_server_before_receiving_a_first_flight() {
     let server_link = link();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    let mut server = new_server(
+    let started = new_server(
         fixtures::args::<ServerChoices, Parts>(
             HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
             ServerOnlyStart::new(common::TestNewTokenIssuer),
@@ -105,6 +116,7 @@ fn constructs_server_before_receiving_a_first_flight() {
         Default::default(),
         TestLink(server_link.clone()),
     );
+    let mut server = sakuya_test_support::driving::Direct::new(started);
     assert_eq!(
         server.operate(&initial_recovery::<ServerChoices>(&server_link), |_| ()),
         Ok(Some(()))
@@ -123,7 +135,7 @@ pub(super) fn handshake(
     let limits = MessageLimits::default();
     let (client_link, server_link) = (link(), link());
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-    let client = Rc::new(RefCell::new(new_client(
+    let client_start = new_client(
         fixtures::args::<ClientChoices, Parts>(
             HandshakeStart::new(client_engine(&clock, 1), limits),
             ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
@@ -136,7 +148,11 @@ pub(super) fn handshake(
         ),
         extension(Role::Client),
         TestLink(client_link.clone()),
-    )));
+    );
+    let SharedStart {
+        connection: client,
+        driver: mut client_driver,
+    } = driving::share(client_start, |driver| Rc::new(RefCell::new(driver)));
     assert_eq!(
         client
             .borrow_mut()
@@ -144,8 +160,7 @@ pub(super) fn handshake(
         Ok(Some(()))
     );
     let outer = Outer::new();
-    let mut client_driver = Some(SharedConnectionDriver::new(client.clone()));
-    assert!(outer.poll(client_driver.as_mut().unwrap()).is_pending());
+    assert!(outer.poll(&mut client_driver).is_pending());
     let first_flight = common::take_sent();
     assert!(
         !first_flight.is_empty(),
@@ -153,7 +168,7 @@ pub(super) fn handshake(
     );
 
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    let server = Rc::new(RefCell::new(new_server(
+    let server_start = new_server(
         fixtures::args::<ServerChoices, Parts>(
             HandshakeStart::new(server_engine(&clock), limits),
             ServerOnlyStart::new(common::TestNewTokenIssuer),
@@ -171,16 +186,20 @@ pub(super) fn handshake(
         ),
         extension(Role::Server),
         TestLink(server_link.clone()),
-    )));
+    );
+    let SharedStart {
+        connection: server,
+        driver: mut server_driver,
+    } = driving::share(server_start, |driver| Rc::new(RefCell::new(driver)));
     assert_eq!(
         server
             .borrow_mut()
             .operate(&initial_recovery::<ServerChoices>(&server_link), |_| ()),
         Ok(Some(()))
     );
-    let mut server_driver = SharedConnectionDriver::new(server.clone());
     let mut run = Run {
         client_handle: ConnectionHandle::new(client.clone()),
+        client_driver: RefCell::new(Some(client_driver)),
         client,
         client_link,
         server_handle: ConnectionHandle::new(server),
@@ -202,7 +221,8 @@ pub(super) fn handshake(
                     client_routing.deliver(payload, &run.client_link);
                 }
             }
-            if !client_ended && let Some(driver) = &mut client_driver {
+            let client_driver = run.client_driver.get_mut();
+            if !client_ended && let Some(driver) = client_driver.as_mut() {
                 match catch_unwind(AssertUnwindSafe(|| outer.poll(driver))) {
                     Ok(Poll::Ready(_)) => client_ended = true,
                     Ok(Poll::Pending) => {}
@@ -223,6 +243,7 @@ pub(super) fn handshake(
             }
         }
         if done(&run) {
+            drop(run.client_driver.get_mut().take());
             return run;
         }
     }

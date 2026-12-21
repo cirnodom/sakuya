@@ -68,7 +68,10 @@ fn first_flight_grows_initial_in_place_and_opens_handshake_at_acceptance() {
     let mut accepted =
         CryptoReceiveCapacities::server(MessageLimits::default(), false, 32_000, 8192).unwrap();
     let mut first = super::FirstFlightCrypto::<FragmentedCryptoReceiveBuffer>::new(&before);
-    assert!(matches!(first.0.handshake, super::LevelInput::Refused));
+    assert!(matches!(
+        first.0.handshake,
+        super::LevelInput::Pending { .. }
+    ));
     assert!(matches!(first.0.one_rtt, super::LevelInput::Refused));
     first.receive_frame(v(0), b"abc").unwrap();
     first.receive_frame(v(5), b"fg").unwrap();
@@ -459,7 +462,9 @@ fn paged_receiver_refuses_to_leave_unread_bytes() {
 
 mod windows {
     use super::*;
-    use crate::v1::crypto::{FirstFlightCrypto, HandshakeWindow, InitialWindow, OneRttWindow};
+    use crate::v1::crypto::{
+        CryptoWindowError, CryptoWindowState, HandshakeWindow, InitialWindow, OneRttWindow,
+    };
     use core::cell::Cell;
 
     std::thread_local! {
@@ -529,11 +534,22 @@ mod windows {
         let initial = InitialWindow::check(4096, 0).unwrap();
         let tickets = OneRttWindow::check(6000, 5000).unwrap();
         assert_eq!(BUILT.with(Cell::get), 0);
-        let mut first = FirstFlightCrypto::<Counted>::start(initial);
-        first.receive_frame(v(0), b"ab").unwrap();
-        first.receive_frame(v(3), b"d").unwrap();
+        let capacities = CryptoReceiveCapacities::client_initial(initial);
+        let mut active = CryptoReceiver::<Counted>::new(&capacities);
+        assert_eq!(
+            capacities.window_state(Handshake),
+            CryptoWindowState::Pending
+        );
+        assert_eq!(capacities.capacity(OneRtt), None);
+        assert_eq!(active.window_state(OneRtt), CryptoWindowState::Pending);
+        assert!(matches!(
+            active.enable_one_rtt(tickets),
+            Err(CryptoWindowError::NotEnabled { source }) if source.level() == Handshake
+        ));
+        active.receive_frame(Initial, v(0), b"ab").unwrap();
+        active.receive_frame(Initial, v(3), b"d").unwrap();
         let mut bytes = Vec::new();
-        assert_eq!(first.with_reader(|input| input.read_into(&mut bytes)), 2);
+        assert_eq!(active.read_into(&mut bytes), 2);
         assert_eq!(
             HandshakeWindow::check(4999, 5000).unwrap_err(),
             CryptoCapacityError {
@@ -544,14 +560,23 @@ mod windows {
         );
         assert_eq!(BUILT.with(Cell::get), 1);
 
-        let mut next = first.enable_handshake(HandshakeWindow::check(5000, 5000).unwrap());
+        let handshake = HandshakeWindow::check(5000, 5000).unwrap();
+        active.enable_handshake(handshake).unwrap();
         assert_eq!(BUILT.with(Cell::get), 2);
-        next.0.receive_frame(Handshake, v(1), b"f").unwrap();
-        next.0.receive_frame(Initial, v(2), b"c").unwrap();
-        assert_eq!(next.0.read_into(&mut bytes), 2);
+        active.receive_frame(Handshake, v(1), b"f").unwrap();
+        active.receive_frame(Initial, v(2), b"c").unwrap();
+        assert_eq!(active.read_into(&mut bytes), 2);
         assert_eq!(bytes, b"abcd");
-        next.0.move_input_to(Handshake).unwrap();
-        let mut active = next.finish(Some(tickets));
+        active.move_input_to(Handshake).unwrap();
+        assert!(matches!(
+            active.move_input_to(OneRtt),
+            Err(CryptoLevelMoveError::NotEnabled { source }) if source.level() == OneRtt
+        ));
+        assert!(matches!(
+            active.receive_frame(OneRtt, v(0), b"x"),
+            Err(CryptoFrameError::NotEnabled { source }) if source.level() == OneRtt
+        ));
+        active.enable_one_rtt(tickets).unwrap();
         assert_eq!(BUILT.with(Cell::get), 3);
         assert_eq!(active.reading(), Handshake);
         assert_eq!(
@@ -569,6 +594,8 @@ mod windows {
             );
         }
     }
+
+    mod staged;
 
     #[test]
     fn a_server_never_builds_the_ticket_input() {

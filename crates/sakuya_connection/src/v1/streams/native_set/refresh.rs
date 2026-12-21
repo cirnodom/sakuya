@@ -32,7 +32,7 @@ use crate::{
 };
 
 use super::{
-    DriverStreamSetOf, StreamSetPositions,
+    DriverStreamSetOf, State, StreamSetPositions,
     peer_reset_support::{PeerResetReaderLoan, ReadersOf, ReadingOf, read_peer_reset_support},
 };
 
@@ -94,12 +94,20 @@ where
                 return false;
             };
             if let Some((_, set)) = layers.iter_mut().next() {
-                set.streams_mut()
-                    .peer_transport_parameters_known::<P::Intent, _>(
-                        publisher.publisher_mut(),
-                        granted,
-                        support,
-                    );
+                match &mut set.streams {
+                    State::Waiting(inputs) => {
+                        inputs.facts.granted_by_peer = granted;
+                        inputs.facts.peer_reset_support = support;
+                    }
+                    State::Active(streams) => {
+                        streams.peer_transport_parameters_known::<P::Intent, _>(
+                            publisher.publisher_mut(),
+                            granted,
+                            support,
+                        );
+                    }
+                    State::Starting => unreachable!("construction has the exclusive borrow"),
+                }
             }
             publisher.take_changed().is_some()
         });

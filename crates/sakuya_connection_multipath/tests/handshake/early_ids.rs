@@ -467,8 +467,9 @@ fn path_ack(client: &mut ConnectionDriver<client::ClientDriver>, path: PathId) -
 // stream writer.
 struct TwoLinks {
     client: Rc<RefCell<ConnectionDriver<client::ClientDriver>>>,
+    client_driver: DriverTask<client::ClientDriver>,
     outer: Outer,
-    server: ConnectionDriver<ServerDriver>,
+    server: Direct<ServerDriver>,
     routing: Routing,
     path_zero: TestLinkId,
     extra: TestLinkId,
@@ -519,8 +520,10 @@ impl TwoLinks {
             client_outer,
             ..
         } = pair;
+        let SharedStart { connection, driver } = client.into_shared();
         Self {
-            client: Rc::new(RefCell::new(client)),
+            client: connection,
+            client_driver: RefCell::new(driver),
             outer: client_outer,
             server,
             routing: client_routing,
@@ -592,7 +595,11 @@ impl TwoLinks {
     }
 
     fn poll(&self) {
-        assert!(self.outer.poll(&mut *self.client.borrow_mut()).is_pending());
+        assert!(
+            self.outer
+                .poll(&mut *self.client_driver.borrow_mut())
+                .is_pending()
+        );
     }
 
     // Let path one send what path zero left of the first stream.

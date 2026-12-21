@@ -20,10 +20,7 @@ fn a_prepaid_candidate_of_the_server_challenges_within_its_prepayment() {
         let (_client_link, relay) = ends.relayed_link().await;
         let outgoing = within(
             "the server takes a link to the relay",
-            ends.server_binding.connect(
-                relay.far,
-                ServerTarget::from_host_name("example.com").unwrap(),
-            ),
+            ends.server_binding.connect_link(relay.far),
         )
         .await
         .unwrap();

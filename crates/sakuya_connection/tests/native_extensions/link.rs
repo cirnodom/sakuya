@@ -76,8 +76,8 @@ type ServerRoot = Connection<ServerChoices, ServerParts>;
 pub(super) const DEADLINE_MILLIS: u64 = 100;
 
 pub(super) struct Pair {
-    pub(super) client: ConnectionDriver<client::Q>,
-    pub(super) server: ConnectionDriver<server::Q>,
+    pub(super) client: sakuya_test_support::driving::Direct<client::Q>,
+    pub(super) server: sakuya_test_support::driving::Direct<server::Q>,
     client_outer: common::Outer,
     server_outer: common::Outer,
     client_routing: Routing,
@@ -121,7 +121,7 @@ macro_rules! endpoint {
         pub(super) fn $send(&mut self, payload: &'static [u8]) {
             use datagram::application::Datagrams as _;
 
-            let layer = layer_for(&mut self.$driver);
+            let layer = layer_for(&mut *self.$driver);
             layer
                 .datagram_writer()
                 .send(Bytes::from_static(payload))
@@ -132,7 +132,7 @@ macro_rules! endpoint {
         pub(super) fn $receive(&mut self) -> Option<$received> {
             use datagram::application::Datagrams as _;
 
-            let layer = layer_for(&mut self.$driver);
+            let layer = layer_for(&mut *self.$driver);
             match fixtures::poll_now(layer.recv_datagram()) {
                 Poll::Ready(datagram) => Some(datagram.expect("DATAGRAM queues are open")),
                 Poll::Pending => None,
@@ -153,7 +153,10 @@ impl Pair {
         let (server_routing, server_receiver) =
             Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
         let client_args = client_args(client_tls, client_receiver, &client_routing);
-        let mut client = client::new_driver(client_args, &client_link);
+        let mut client = sakuya_test_support::driving::Direct::new(client::new_driver(
+            client_args,
+            &client_link,
+        ));
         let client_outer = common::Outer::new();
         assert!(client_outer.poll(&mut client).is_pending());
 
@@ -171,7 +174,10 @@ impl Pair {
                 .collect(),
         );
         let server_args = server_args(server_tls, first_flight, server_receiver, &server_routing);
-        let server = server::new_driver(server_args, &server_link);
+        let server = sakuya_test_support::driving::Direct::new(server::new_driver(
+            server_args,
+            &server_link,
+        ));
         Self {
             client,
             server,

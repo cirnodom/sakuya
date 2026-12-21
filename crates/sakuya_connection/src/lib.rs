@@ -1,6 +1,11 @@
 //! QUIC connections for sakuya.
 //!
-//! A connection is one future, [`connection_driver::ConnectionDriver`].
+//! Starting a connection returns [`v1::handshake::Started`]. Poll its
+//! [transport driver](connection_driver::ConnectionDriver) alongside the
+//! handshake. The host can use the client or server flow in
+//! `sakuya_connection_handshake::quic` or drive [`v1::handshake`] directly.
+//! The client handshake owner must keep reading post-handshake messages
+//! while the connection is open.
 //! The nitori driver runs the connection, link entry, logical path, link
 //! path, established, and recovery nodes. The host declares its choices
 //! and protocol parts with [`composition!`](crate::composition!).
@@ -8,7 +13,7 @@
 //! QUIC version 1 is the part [`v1::Part`]. Its shares hold the keys of each
 //! encryption level, the transport parameters, the entries of the logical
 //! links and the roles of the link paths, and its modules hold the
-//! handshake, the receiving and sending of packets with the frames of
+//! QUIC side of the handshake, packet reception and transmission for
 //! version 1, loss detection and recovery through `sakuya_recovery_v1`
 //! ([`v1::loss_detection`], [`v1::recovery`]), the streams ([`v1::streams`]),
 //! connection ID management ([`v1::connection_ids`]), key updates
@@ -16,10 +21,9 @@
 //! Version Negotiation handling ([`v1::retry`], [`v1::version_negotiation`]),
 //! stateless reset detection ([`v1::stateless_reset`]), the idle timeout
 //! ([`v1::idle`]) and the closing of the connection ([`v1::close`]). Its
-//! calls are the advancing call of the connection, which runs the handshake, the
-//! receiving call of each logical path and the sending call of each link
-//! path. A client can request migration to the server's preferred address
-//! through [`v1::preferred_address`].
+//! calls receive datagrams on logical paths and send them on link paths.
+//! A client may run `sakuya_connection_migration` to select a preferred
+//! address or submit its own link through [`v1::preferred_address`].
 //!
 //! The application's handles to a connection are the connection handle,
 //! which asks for the close and waits for the reason of the close, the

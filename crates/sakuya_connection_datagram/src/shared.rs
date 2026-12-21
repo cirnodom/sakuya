@@ -143,7 +143,10 @@ where
     PublisherOf<Self::Choices, Self::Protocol>: 'static,
     DatagramQueuesFamilyOf<Self::Choices>:
         ComponentPublishing<SendTypes<Self::Choices, Self::Protocol>, DatagramIntent<Urgency>>,
-    DatagramQueuesOf<Self::Choices, Self::Protocol>: 'static,
+    DatagramQueuesOf<Self::Choices, Self::Protocol>: DatagramQueues<
+            CloseCauseOf<Self::Choices, Self::Protocol>,
+            SendTypes<Self::Choices, Self::Protocol>,
+        > + 'static,
 {
 }
 
@@ -167,7 +170,10 @@ where
     PublisherOf<Self::Choices, Self::Protocol>: 'static,
     DatagramQueuesFamilyOf<Self::Choices>:
         ComponentPublishing<SendTypes<Self::Choices, Self::Protocol>, DatagramIntent<Urgency>>,
-    DatagramQueuesOf<Self::Choices, Self::Protocol>: 'static,
+    DatagramQueuesOf<Self::Choices, Self::Protocol>: DatagramQueues<
+            CloseCauseOf<Self::Choices, Self::Protocol>,
+            SendTypes<Self::Choices, Self::Protocol>,
+        > + 'static,
 {
 }
 
@@ -192,9 +198,10 @@ enum QueuesReach<
 > where
     SendTypes<T, L>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
+    DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>>,
 {
     Queues(
-        &'a mut DatagramQueuesOf<T, L>,
+        &'a mut DriverDatagramQueuesOf<T, L>,
         &'a mut ScopedDatagramPublisher<'p, T, L, Ix>,
     ),
     Gone(
@@ -225,7 +232,10 @@ where
         > + 'static,
     DatagramQueuesFamilyOf<ChoicesOf<S>>:
         ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
-    DatagramQueuesOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
+    DatagramQueuesOf<ChoicesOf<S>, ProtocolOf<S>>: DatagramQueues<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+        > + 'static,
 {
     layer.lend_layer_with::<QueuesNeeds<ChoicesOf<S>, ProtocolOf<S>>, DatagramQueuesRemainsOf<ChoicesOf<S>>, _>(
         list![list![DATAGRAM_AUTH, ()], ()],
@@ -234,7 +244,7 @@ where
             LayerLoan::Live(needs) => {
                 let ((result, changed), notify) = needs.next(|list_pat![queues, mut publisher]| {
                     let mut scoped = publisher.scoped::<DatagramIntent<Urgency>, (Ix, In<0>)>(DATAGRAM_AUTH);
-                    let result = op(QueuesReach::Queues(queues.queues_mut(), &mut scoped));
+                    let result = op(QueuesReach::Queues(queues, &mut scoped));
                     (result, scoped.take_changed())
                 });
                 if let Some(changed) = changed {
@@ -277,9 +287,14 @@ where
     DatagramLayerRemainsOf<ChoicesOf<S>>: DatagramLayerRemains,
 {
     fn dropped_datagrams(&self) -> u64 {
-        reach_queues::<S, Ix, _>(self.reach(), |reach| match reach {
-            QueuesReach::Queues(queues, ..) => queues.dropped_datagrams(),
+        reach_queues::<S, Ix, _>(self.reach(), |reach| {
+            match reach {
+            QueuesReach::Queues(queues, ..) => queues.dropped_datagrams::<
+                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+                SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            >(),
             QueuesReach::Gone(kept, _) => kept.map_or(0, |kept| kept.dropped()),
+        }
         })
     }
 }
@@ -344,7 +359,7 @@ where
     fn recv_datagram(&self) -> Self::RecvDatagram<'_> {
         poll_fn(move |cx| {
             reach_queues::<S, Ix, _>(self.reach(), |reach| match reach {
-                QueuesReach::Queues(queues, _) => queues.poll_receive(cx),
+                QueuesReach::Queues(queues, _) => queues.queues_mut().poll_receive(cx),
                 QueuesReach::Gone(kept, end) => Poll::Ready(
                     kept.and_then(|kept| kept.pop_received())
                         .ok_or_else(|| LayerEndedError::new(end)),
@@ -420,9 +435,9 @@ where
         destination: &SendDestinationOf<ChoicesOf<S>, ProtocolOf<S>>,
     ) -> Result<Self::Ticket, SendDatagramError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>> {
         let key = reach_queues::<S, Ix, _>(&self.layer, |reach| match reach {
-            QueuesReach::Queues(queues, publish) => {
-                queues.send_held::<(Ix, In<0>), _, _>(publish, payload, parameters, destination)
-            }
+            QueuesReach::Queues(queues, publish) => queues
+                .queues_mut()
+                .send_held::<(Ix, In<0>), _, _>(publish, payload, parameters, destination),
             QueuesReach::Gone(_, end) => Err(LayerEndedError::new(end).into()),
         })?;
         Ok(SharedDatagramTicket {
@@ -435,12 +450,17 @@ where
 
     /// Nothing fits once the layer ended.
     fn datagram_limits(&self) -> DatagramFrameLimits {
-        reach_queues::<S, Ix, _>(&self.layer, |reach| match reach {
-            QueuesReach::Queues(queues, ..) => queues.limits(),
+        reach_queues::<S, Ix, _>(&self.layer, |reach| {
+            match reach {
+            QueuesReach::Queues(queues, ..) => queues.limits::<
+                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+                SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            >(),
             QueuesReach::Gone(..) => DatagramFrameLimits {
                 guaranteed: 0,
                 peer: 0,
             },
+        }
         })
     }
 }

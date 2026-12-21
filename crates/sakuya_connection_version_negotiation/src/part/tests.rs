@@ -2,6 +2,7 @@ use core::num::NonZeroUsize;
 
 use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
+use nitori_hetero::{List, list_pat};
 use sakuya_connection::{
     connection_id::sequence_map::SequenceMapDestinationConnectionIdStrategyConfig,
     v1::{
@@ -10,6 +11,7 @@ use sakuya_connection::{
         connection_ids::FirstLocalConnectionId,
         crypto::CryptoReceiveCapacities,
         first_flight::FirstFlight,
+        handshake::version::{VersionExchange, VersionExchangeError},
         input::InitialPathReceiver,
         link::LinkFacts,
         new_token::ServerOnlyStart,
@@ -112,16 +114,36 @@ fn server_splits_initial_versions_from_handshake_and_path_receiver() {
     drop(nodes.initial_path);
     assert!(poster.is_closed());
 
+    let settings = <Part<OnlyV1> as HasBaseStart<Mine, Parts>>::handshake_parameters(&mut open);
+    assert!(Arc::ptr_eq(&settings.0, &open.negotiation.0));
     assert!(matches!(
-        open.negotiation,
-        Some(VnNegotiationArgs::Server {
+        settings.0.as_ref(),
+        VnNegotiationArgs::Server {
             original: V1,
             args: OnlyV1ServerArgs,
-        })
+        }
     ));
     assert!(open.base.handshake.take().is_some());
-    let cancellation = open.cancel_registration.unwrap().handle();
-    assert!(!cancellation.is_aborted());
-    open.cancel_handle.unwrap().abort();
-    assert!(cancellation.is_aborted());
+    drop(open);
+    let mut parameters = TransportParameters::<Vec<u8>, Parts>::new();
+    assert!(matches!(
+        <Negotiation<OnlyV1> as VersionExchange<Mine, Parts>>::client_local(
+            &settings,
+            &mut parameters.known,
+        ),
+        Err(VersionExchangeError::WrongRole)
+    ));
+    let reply = OnlyV1::negotiate_server(&OnlyV1ServerArgs, V1, None)
+        .unwrap()
+        .local_info;
+    <Negotiation<OnlyV1> as VersionExchange<Mine, Parts>>::server_local(
+        reply.clone(),
+        &mut parameters.known,
+    );
+    assert_eq!(parameters.get::<VersionInformation, _>(), reply.as_ref());
+    <Negotiation<OnlyV1> as VersionExchange<Mine, Parts>>::server_local(
+        None,
+        &mut parameters.known,
+    );
+    assert!(parameters.get::<VersionInformation, _>().is_none());
 }

@@ -1,6 +1,7 @@
 //! Send 1-RTT stream data again after the original datagram was lost.
 
 use std::{
+    sync::atomic::Ordering,
     task::{Context, Waker},
     time::Duration,
 };
@@ -56,6 +57,22 @@ fn a_lost_one_rtt_stream_is_retransmitted_after_pto_and_acknowledged() {
 
         let client_layer = ClientLayer::at();
         let server_layer = ServerLayer::at();
+        let client_count = client
+            .operate(&client_layer, |view| {
+                ViewField::<DriverStreamSetOf<ClientChoices, Parts>>::into_field(view)
+                    .construction_count()
+            })
+            .unwrap()
+            .unwrap();
+        let server_count = server
+            .operate(&server_layer, |view| {
+                ViewField::<DriverStreamSetOf<ServerChoices, Parts>>::into_field(view)
+                    .construction_count()
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(client_count.load(Ordering::Relaxed), 0);
+        assert_eq!(server_count.load(Ordering::Relaxed), 0);
         let client_link = ClientPath::below(
             SoleLogicalPath,
             KeyAddress::child::<ClientLink, _>(cl.clone()),
@@ -98,6 +115,8 @@ fn a_lost_one_rtt_stream_is_retransmitted_after_pto_and_acknowledged() {
             })
             .unwrap()
             .expect("the client has an established layer");
+        assert_eq!(client_count.load(Ordering::Relaxed), 1);
+        assert_eq!(server_count.load(Ordering::Relaxed), 0);
         client
             .operate(&client_link, |view| {
                 let planner =
@@ -154,7 +173,9 @@ fn a_lost_one_rtt_stream_is_retransmitted_after_pto_and_acknowledged() {
                 sr.deliver(datagram, sl);
             }
             poll_and_deliver(so, server, cr, cl);
-            if received.is_none() {
+            // Wait for the incoming frame to construct the receiving set.
+            // Calling accept before that would construct it ourselves.
+            if received.is_none() && server_count.load(Ordering::Relaxed) != 0 {
                 received = server
                     .operate(&server_layer, |view| {
                         let list_pat![set, publisher] = view.into_fields::<
@@ -193,6 +214,8 @@ fn a_lost_one_rtt_stream_is_retransmitted_after_pto_and_acknowledged() {
         }
         let data = received.expect("the server received the stream after PTO");
         assert_eq!(bytes::Buf::chunk(&data), DATA);
+        assert_eq!(client_count.load(Ordering::Relaxed), 1);
+        assert_eq!(server_count.load(Ordering::Relaxed), 1);
         assert!(matches!(acknowledged(client, &mut cx), Poll::Ready(Ok(()))));
         assert_eq!(backoff(client), 0, "the ACK reset the sending path's PTO");
     });

@@ -5,7 +5,7 @@ use kasen_handshake::{clock::ManualClock, message::MessageLimits};
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::ConnectionComposition,
     share::SoleLogicalPath,
     v1::{
         self, advancing::HandshakeStart, amplification::AddressValidation,
@@ -44,7 +44,7 @@ pub(super) fn start(
     link: TestLink,
     receiver: TestReceiver,
     routing: &Routing,
-) -> ConnectionDriver<ClientDriver> {
+) -> sakuya_connection::v1::handshake::Started<ClientDriver> {
     <Mine as ConnectionComposition>::connection(
         TestClock,
         list![

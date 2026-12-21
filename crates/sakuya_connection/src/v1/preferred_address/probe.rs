@@ -143,19 +143,23 @@ impl<Id, I, C, R> PreferredAddressProbe<Id, I, C, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::sync::atomic::{AtomicUsize, Ordering};
     use core::task::{Context, Poll, Waker};
     use std::task::Wake;
 
-    struct Task;
+    struct Task(Arc<AtomicUsize>);
     impl Wake for Task {
-        fn wake(self: Arc<Self>) {}
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     #[test]
     fn cancelling_releases_only_that_waiter_and_the_first_result_survives() {
         let probe = PreferredAddressProbe::<_, _, (), ()>::new(7);
         let other = probe.clone();
-        let task = Arc::new(Task);
+        let cancelled = Arc::new(AtomicUsize::new(0));
+        let task = Arc::new(Task(Arc::clone(&cancelled)));
         let weak = Arc::downgrade(&task);
         {
             let mut waiting = core::pin::pin!(other.finished());
@@ -171,10 +175,14 @@ mod tests {
         }
         assert!(weak.upgrade().is_none());
         let mut waiting = core::pin::pin!(probe.finished());
-        let mut cx = Context::from_waker(Waker::noop());
+        let active = Arc::new(AtomicUsize::new(0));
+        let waker = Waker::from(Arc::new(Task(Arc::clone(&active))));
+        let mut cx = Context::from_waker(&waker);
         assert!(waiting.as_mut().poll(&mut cx).is_pending());
         probe.finish(PreferredAddressOutcome::AddressFailed { at: 42 });
         probe.finish(PreferredAddressOutcome::Dropped);
+        assert_eq!(cancelled.load(Ordering::Relaxed), 0);
+        assert_eq!(active.load(Ordering::Relaxed), 1);
         let Poll::Ready(result) = waiting.as_mut().poll(&mut cx) else {
             panic!("finished")
         };

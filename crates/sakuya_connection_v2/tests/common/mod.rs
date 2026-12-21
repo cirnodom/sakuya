@@ -34,7 +34,7 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::v1::close::LocalCloseCause;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::ConnectionDriver,
     connection_id::sequence_map::SequenceMapDestinationConnectionIdStrategyConfig,
     send_strategy::{SendStrategyTypes, ranked::RankedSendStrategy},
     share::LogicalPathKeys,
@@ -452,25 +452,40 @@ where
 }
 
 use kasen_handshake::message::MessageLimits;
+use sakuya_connection::v1::handshake::{HandshakeConnection, Started};
+use sakuya_test_support::driving::{Direct, HandshakeRole};
 
-pub struct Endpoint<Q: ConnectionComposition> {
-    pub driver: ConnectionDriver<Q>,
+pub trait TestComposition:
+    HandshakeConnection<Choices: V1Choices<Side: HandshakeRole<Self>>>
+{
+}
+
+impl<Q> TestComposition for Q where
+    Q: HandshakeConnection<Choices: V1Choices<Side: HandshakeRole<Self>>>
+{
+}
+
+pub struct Endpoint<Q: TestComposition> {
+    pub driver: Direct<Q>,
     pub outer: test_common::Outer,
     pub routing: Routing,
     pub link: TestLinkId,
 }
 
-impl<Q: ConnectionComposition> Endpoint<Q> {
-    pub fn new(driver: ConnectionDriver<Q>, routing: Routing, link: TestLinkId) -> Self {
+impl<Q: TestComposition> Endpoint<Q> {
+    pub fn new(started: Started<Q>, routing: Routing, link: TestLinkId) -> Self {
         Self {
-            driver,
+            driver: Direct::new(started),
             outer: test_common::Outer::new(),
             routing,
             link,
         }
     }
 
-    pub fn poll_outbound(&mut self) -> Vec<Bytes> {
+    pub fn poll_outbound(&mut self) -> Vec<Bytes>
+    where
+        Direct<Q>: core::future::Future,
+    {
         let _ = self.outer.poll(&mut self.driver);
         test_common::take_sent()
             .into_iter()
@@ -606,8 +621,10 @@ pub fn step_pair<CQ, SQ>(
     c2s_log: &mut Vec<Bytes>,
     s2c_log: &mut Vec<Bytes>,
 ) where
-    CQ: ConnectionComposition,
-    SQ: ConnectionComposition,
+    CQ: TestComposition,
+    SQ: TestComposition,
+    Direct<CQ>: core::future::Future,
+    Direct<SQ>: core::future::Future,
 {
     test_common::advance_to(now() + ms(1));
     for d in server.poll_outbound() {
@@ -620,15 +637,15 @@ pub fn step_pair<CQ, SQ>(
     }
 }
 
-pub struct SharedEndpoint<Q: ConnectionComposition>(pub Rc<RefCell<Endpoint<Q>>>);
+pub struct SharedEndpoint<Q: TestComposition>(pub Rc<RefCell<Endpoint<Q>>>);
 
-impl<Q: ConnectionComposition> Clone for SharedEndpoint<Q> {
+impl<Q: TestComposition> Clone for SharedEndpoint<Q> {
     fn clone(&self) -> Self {
         Self(Rc::clone(&self.0))
     }
 }
 
-impl<Q: ConnectionComposition> nitori_sync::SharedState for SharedEndpoint<Q> {
+impl<Q: TestComposition> nitori_sync::SharedState for SharedEndpoint<Q> {
     type State = ConnectionDriver<Q>;
 
     fn with<R>(&self, op: impl FnOnce(&mut Self::State) -> R) -> R {
@@ -642,8 +659,10 @@ pub fn step_rc_pair<CQ, SQ>(
     c2s_log: &mut Vec<Bytes>,
     s2c_log: &mut Vec<Bytes>,
 ) where
-    CQ: ConnectionComposition,
-    SQ: ConnectionComposition,
+    CQ: TestComposition,
+    SQ: TestComposition,
+    Direct<CQ>: core::future::Future,
+    Direct<SQ>: core::future::Future,
 {
     test_common::advance_to(now() + ms(1));
     let s_out = server.borrow_mut().poll_outbound();
@@ -678,7 +697,7 @@ pub fn assert_transport_close<E, H, A, R>(
 
 pub fn handle_for<Q>(endpoint: &Rc<RefCell<Endpoint<Q>>>) -> ConnectionHandle<SharedEndpoint<Q>>
 where
-    Q: ConnectionComposition,
+    Q: TestComposition,
 {
     ConnectionHandle::new(SharedEndpoint(Rc::clone(endpoint)))
 }

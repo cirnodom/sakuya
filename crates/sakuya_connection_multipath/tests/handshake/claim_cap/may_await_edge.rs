@@ -166,7 +166,7 @@ fn switch_during_progress_address_keeps_active_path_validated_after_minimum_supp
     );
     pair.client_routing.deliver(pkt1, &b_link);
     advance_to(common::now() + ms(1));
-    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    pair.poll_client();
 
     let mut c_largest = None;
     let b_addr_challenge = take_challenge_on_link(&pair, &b_link, &mut c_largest)
@@ -190,7 +190,7 @@ fn switch_during_progress_address_keeps_active_path_validated_after_minimum_supp
     let pkt_switch = seal_server_packet(&mut pair, client_path1_cid, 1002, &ping_payload);
     pair.client_routing.deliver(pkt_switch, &b_link);
     advance_to(common::now() + ms(1));
-    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    pair.poll_client();
     assert_eq!(active_link_of_additional_path(&pair), Some(b_link.clone()));
     assert_eq!(path_validation_is_validating(&pair, &b_link), Some(true));
 
@@ -200,7 +200,7 @@ fn switch_during_progress_address_keeps_active_path_validated_after_minimum_supp
     let pkt_y = seal_server_packet(&mut pair, client_path1_cid, 1003, &probe_payload);
     pair.client_routing.deliver(pkt_y, &y_link);
     advance_to(common::now() + ms(1));
-    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    pair.poll_client();
     let y_challenge = take_challenge_on_link(&pair, &y_link, &mut c_largest)
         .expect("client challenged unknown y_link during Progress::Address");
     assert_eq!(
@@ -234,7 +234,7 @@ fn switch_during_progress_address_keeps_active_path_validated_after_minimum_supp
     let pkt_x = seal_server_packet(&mut pair, client_path1_cid, 1006, &probe_payload);
     pair.client_routing.deliver(pkt_x, &x_link);
     advance_to(common::now() + ms(1));
-    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    pair.poll_client();
 
     let x_challenge = take_challenge_on_link(&pair, &x_link, &mut c_largest)
         .expect("client challenged unknown x_link");
@@ -289,7 +289,7 @@ fn inbound_auto_activate_without_validated_active_does_not_supersede_probe_and_s
         .unwrap()
         .unwrap();
     advance_to(common::now() + ms(1));
-    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    pair.poll_client();
     assert_eq!(
         active_link_of_additional_path(&pair),
         Some(initial_client_link.clone())
@@ -315,7 +315,7 @@ fn inbound_auto_activate_without_validated_active_does_not_supersede_probe_and_s
         Ok(())
     );
     advance_to(common::now() + ms(1));
-    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    pair.poll_client();
     let mut c_largest = None;
     let challenge1 = take_challenge_on_link(&pair, &link1, &mut c_largest)
         .expect("client sent PATH_CHALLENGE on link1");
@@ -328,7 +328,7 @@ fn inbound_auto_activate_without_validated_active_does_not_supersede_probe_and_s
     let pkt_x = seal_server_packet(&mut pair, client_path1_cid, 1000, &probe_payload);
     pair.client_routing.deliver(pkt_x, &x_link);
     advance_to(common::now() + ms(1));
-    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    pair.poll_client();
     let x_challenge = take_challenge_on_link(&pair, &x_link, &mut c_largest)
         .expect("client challenged inbound x_link");
     assert_eq!(awaits_validation(&pair, &x_link), Some(true));
@@ -408,7 +408,7 @@ fn expired_auto_activate_candidate_does_not_strand_failed_active_on_validation_f
         .unwrap()
         .unwrap();
     advance_to(common::now() + ms(1));
-    assert!(pair.server.with(|d| pair.server_outer.poll(d)).is_pending());
+    pair.poll_server();
     common::take_sent();
     common::take_sent_markings();
 
@@ -433,7 +433,7 @@ fn expired_auto_activate_candidate_does_not_strand_failed_active_on_validation_f
         Ok(())
     );
     advance_to(common::now() + ms(1));
-    assert!(pair.server.with(|d| pair.server_outer.poll(d)).is_pending());
+    pair.poll_server();
     let c_deadline = server_path_validation_abandon_at(&pair, &c_link)
         .expect("c_link started PATH_CHALLENGE with abandon deadline");
 
@@ -461,7 +461,7 @@ fn expired_auto_activate_candidate_does_not_strand_failed_active_on_validation_f
         Ok(())
     );
     advance_to(common::now() + ms(1));
-    assert!(pair.server.with(|d| pair.server_outer.poll(d)).is_pending());
+    pair.poll_server();
     let stale_deadline = server_path_validation_abandon_at(&pair, &stale_link)
         .expect("stale_link started PATH_CHALLENGE with abandon deadline");
     assert!(
@@ -476,7 +476,7 @@ fn expired_auto_activate_candidate_does_not_strand_failed_active_on_validation_f
     let pkt_switch = seal_client_packet(&mut pair, server_path1_cid, 1000, &ping_payload);
     pair.server_routing.deliver(pkt_switch, &c_link);
     advance_to(common::now() + ms(1));
-    assert!(pair.server.with(|d| pair.server_outer.poll(d)).is_pending());
+    pair.poll_server();
     assert_eq!(
         server_active_link_of_additional_path(&pair),
         Some(c_link.clone())
@@ -490,7 +490,7 @@ fn expired_auto_activate_candidate_does_not_strand_failed_active_on_validation_f
     assert!(validated.as_mut().poll(&mut cx).is_pending());
 
     advance_to(c_deadline);
-    assert!(pair.server.with(|d| pair.server_outer.poll(d)).is_pending());
+    pair.poll_server();
     assert!(matches!(
         validated.as_mut().poll(&mut cx),
         Poll::Ready(Err(PathValidationError::AddressNotValidated))
@@ -534,7 +534,7 @@ fn expired_auto_activate_candidate_converts_to_peer_packet_on_non_probing_packet
         ),
         Ok(())
     );
-    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    pair.poll_client();
     let stale_challenge = take_challenge_on_link(&pair, &stale_link, &mut c_largest)
         .expect("client sent PATH_CHALLENGE on stale_link");
 
@@ -549,7 +549,7 @@ fn expired_auto_activate_candidate_converts_to_peer_packet_on_non_probing_packet
         ),
         Ok(())
     );
-    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    pair.poll_client();
     let _challenge2 = take_challenge_on_link(&pair, &link2, &mut c_largest)
         .expect("client sent PATH_CHALLENGE on link2");
     assert_eq!(
@@ -565,7 +565,7 @@ fn expired_auto_activate_candidate_converts_to_peer_packet_on_non_probing_packet
     let pkt_move = seal_server_packet(&mut pair, client_path1_cid, 1000, &ping_payload);
     pair.client_routing.deliver(pkt_move, &stale_link);
     advance_to(common::now() + ms(1));
-    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    pair.poll_client();
     assert_eq!(awaits_validation(&pair, &stale_link), Some(true));
 
     // 3) Validate `stale_link`: because its wait converted to `PeerPacket`, it must switch to `stale_link`.

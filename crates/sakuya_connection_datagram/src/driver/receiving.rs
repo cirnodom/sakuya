@@ -57,7 +57,7 @@ sakuya_connection::__native_composition! {
         P: ConnectionErrorsOf + 'static,
         SendTypes<T, P>: HostSendStrategyTypes,
         DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-        Queues<T, P>: 'static,
+        Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
     ]
     needs {
         List![
@@ -69,7 +69,6 @@ sakuya_connection::__native_composition! {
     receive<'f> (DatagramFrame<&'f [u8]>)
     where [
         P: LogicalPathKeys + ConnectionErrorsOf<ConnectionErrors: Alternative<ConnectionError, I>>,
-        Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>>,
     ]
     |list_pat![announced, mut queues], frame, packet, closing| {
         let put_error = |error| PartsError(P::ConnectionErrors::inject(error));
@@ -81,7 +80,7 @@ sakuya_connection::__native_composition! {
             ).map_err(put_error);
         };
         check_announced(announced, &frame).map_err(put_error)?;
-        let queues = queues.iter_mut().next().map(|(_, queues)| &mut queues.0);
+        let queues = queues.iter_mut().next().map(|(_, queues)| queues.queues_mut());
         deliver_received_datagram::<_, SendTypes<T, P>, _>(queues, closing, packet.level(), frame)
             .map_err(put_error)
     }

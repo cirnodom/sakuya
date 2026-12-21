@@ -27,7 +27,6 @@ use sakuya_connection::{
     prelude::*,
     send_strategy::SendStrategy,
     share::SoleLogicalPath,
-    shared::SharedConnectionDriver,
     v1::{
         self,
         advancing::HandshakeStart,
@@ -47,6 +46,7 @@ use sakuya_connection_datagram::{
     self as datagram, DatagramChoices, DatagramConnectionArgs, application::Datagrams,
     owned::OwnedDatagramQueuesConfig, send::DatagramState,
 };
+use sakuya_test_support::driving::{self, SharedStart};
 use sakuya_wire::parts::{In, List, Sum, list};
 use sakuya_wire_v1::{encryption_level::EncryptionLevel, role::Role};
 
@@ -105,7 +105,7 @@ fn new_client(
     v1: v1::ConnectionArgs<ClientChoices, ClientParts>,
     datagram: DatagramConnectionArgs<OwnedDatagramQueuesConfig>,
     link: TestLink,
-) -> ConnectionDriver<ClientComp> {
+) -> sakuya_connection::v1::handshake::Started<ClientComp> {
     <ClientHost as ConnectionComposition>::connection(
         TestClock,
         list![v1, datagram, (), ()],
@@ -149,7 +149,7 @@ fn new_server(
     v1: v1::ConnectionArgs<ServerChoices, ServerParts>,
     datagram: DatagramConnectionArgs<OwnedDatagramQueuesConfig>,
     link: TestLink,
-) -> ConnectionDriver<ServerComp> {
+) -> sakuya_connection::v1::handshake::Started<ServerComp> {
     <ServerHost as ConnectionComposition>::connection(
         TestClock,
         list![v1, (), datagram],
@@ -259,7 +259,7 @@ fn exchange_with_loss(sender: Role) {
     let limits = MessageLimits::default();
     let (client_link, server_link) = (link(), link());
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-    let client = Rc::new(RefCell::new(new_client(
+    let client_start = new_client(
         fixtures::args::<ClientChoices, ClientParts>(
             HandshakeStart::new(client_engine(&clock, 1), limits),
             ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
@@ -272,15 +272,18 @@ fn exchange_with_loss(sender: Role) {
         ),
         DatagramConnectionArgs::default(),
         TestLink(client_link.clone()),
-    )));
+    );
+    let SharedStart {
+        connection: client,
+        driver: mut client_driver,
+    } = driving::share(client_start, |driver| Rc::new(RefCell::new(driver)));
     let outer = Outer::new();
-    let mut client_driver = SharedConnectionDriver::new(client.clone());
     assert!(outer.poll(&mut client_driver).is_pending());
     let first_flight = common::take_sent();
     assert!(!first_flight.is_empty());
 
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    let server = Rc::new(RefCell::new(new_server(
+    let server_start = new_server(
         fixtures::args::<ServerChoices, ServerParts>(
             HandshakeStart::new(server_engine(&clock), limits),
             ServerOnlyStart::new(common::TestNewTokenIssuer),
@@ -298,8 +301,11 @@ fn exchange_with_loss(sender: Role) {
         ),
         DatagramConnectionArgs::default(),
         TestLink(server_link.clone()),
-    )));
-    let mut server_driver = SharedConnectionDriver::new(server.clone());
+    );
+    let SharedStart {
+        connection: server,
+        driver: mut server_driver,
+    } = driving::share(server_start, |driver| Rc::new(RefCell::new(driver)));
     let client_handle = ConnectionHandle::new(client.clone());
     let server_handle = ConnectionHandle::new(server.clone());
 
@@ -444,7 +450,7 @@ fn writes_custom_frame_when_optional_datagram_queue_is_absent_and_returns_loans(
     let limits = MessageLimits::default();
     let client_link = link();
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-    let mut driver = new_client(
+    let started = new_client(
         fixtures::args::<ClientChoices, ClientParts>(
             HandshakeStart::new(client_engine(&clock, 1), limits),
             ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
@@ -458,6 +464,7 @@ fn writes_custom_frame_when_optional_datagram_queue_is_absent_and_returns_loans(
         DatagramConnectionArgs::default(),
         TestLink(client_link),
     );
+    let mut driver = sakuya_test_support::driving::Direct::new(started);
 
     let _ = poll_now(&mut driver);
 

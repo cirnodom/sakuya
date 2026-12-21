@@ -19,8 +19,8 @@
 /// `LocalParameterResumers`, and `DriverContents` in the caller's module.
 ///
 /// The watch fixtures supply a `WatchDriver` and a `RunLinkPathSend` scope.
-/// The `manual_paths` server fixtures run the handshake on the open node and
-/// use `RunLinkPathSend` and a receive scope to drive their paths explicitly.
+/// The `manual_paths` server fixtures use `RunLinkPathSend` and a receive
+/// scope to drive their paths explicitly.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_native_calls {
@@ -195,7 +195,13 @@ macro_rules! __v1_native_calls {
         scoped $scoped:tt
         $(@host $host:tt)?
     ) => {
+        // Only the ordinary layouts pass through @paths. Watch fixtures
+        // supply their own calls and go straight to @owner.
         $crate::__v1_native_calls! {
+            @access $side [$q, $choices, $protocol] [$($g_args)*]
+            own [$($own)+]; keys [$($early)+];
+            scoped $scoped
+            [$(@host $host)?]
             @owner @gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]];
             wire []; before $before; after $after;
             for [$q, $choices, $protocol, $clock, $link_key];
@@ -221,8 +227,54 @@ macro_rules! __v1_native_calls {
             own [$($own)+]; tokens [$($tokens)+]; keys [$($early)+];
             extra_parts $extra; empty_writers [];
             contributions $contributions; retained [$($retained)+];
-            scoped $scoped
-            $(@host $host)?
+        }
+        impl<$($g_decl_trail)*> $crate::v1::handshake::HandshakeAccess<$choices, $protocol> for $q {
+            type Plan = HandshakeAccessPlan;
+            type Check = $crate::__v1_native_calls!(@check $side);
+        }
+    };
+    (@check client) => { ClientZeroRttCheck };
+    (@check server) => { () };
+
+    // The layout macro must see the complete needs, including the generated
+    // contribution capabilities, before the composition is expanded.
+    (
+        @access client [$q:ty, $choices:ident, $protocol:ident] [$($args:tt)*]
+        own [$($own:tt)+]; keys [$($early:tt)+];
+        scoped { $($scoped:tt)* }
+        [$($host:tt)*]
+        $($owner:tt)*
+    ) => {
+        $crate::__v1_native_calls! {
+            $($owner)*
+            scoped {
+                [HandshakeAccessPlan] on [kind::Open<$choices, $protocol>] needs [
+                    Cap<HandshakeBatch<
+                        $choices, $protocol, $q, $($own)+, $($early)+, NoNewTokens,
+                        WriteParametersCapability $($args)*, ResumeParametersCapability $($args)*,
+                    >>
+                ];
+                $($scoped)*
+            }
+            $($host)*
+        }
+    };
+    (
+        @access server [$q:ty, $choices:ident, $protocol:ident] [$($args:tt)*]
+        own $own:tt; keys $early:tt;
+        scoped { $($scoped:tt)* }
+        [$($host:tt)*]
+        $($owner:tt)*
+    ) => {
+        $crate::__v1_native_calls! {
+            $($owner)*
+            scoped {
+                [HandshakeAccessPlan] on [kind::Open<$choices, $protocol>] needs [
+                    Cap<DeclaredHandshakeBatch $($args)*>
+                ];
+                $($scoped)*
+            }
+            $($host)*
         }
     };
     (

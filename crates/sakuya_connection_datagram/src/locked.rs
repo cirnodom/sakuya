@@ -999,7 +999,7 @@ where
                 (),
                 |loan| match loan {
                     LayerLoan::Live(list_pat![queues]) => {
-                        SendQueueReach::Queues(queues.queues().handle().shared)
+                        SendQueueReach::Queues(queues.queues_mut().handle().shared)
                     }
                     LayerLoan::Ended(ended) => SendQueueReach::Ended(ended.end),
                 },

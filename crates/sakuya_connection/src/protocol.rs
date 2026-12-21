@@ -182,6 +182,10 @@ pub type ProtocolOf<L> = <L as ProtocolFold<Empty>>::Output;
 /// Version-dependent long-header recognition and packet protection types for a
 /// [`Protocol`].
 pub trait PacketVersionSpec: 'static {
+    /// Version policy retained by the external handshake. Fixed versions
+    /// need no per-connection negotiation settings.
+    type HandshakeParameters: 'static = ();
+
     /// Recognized QUIC version tag type.
     type Version: LongHeaderVersion + Copy + Eq + fmt::Debug + 'static;
 

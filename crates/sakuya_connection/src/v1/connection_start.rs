@@ -45,15 +45,15 @@ pub struct RootStart<T: Choices, V: VersionProtection<T::Crypto> = V1> {
     pub side: <T::Side as Side>::Start,
 }
 
-/// Inputs for the open node and its handshake call.
+/// Inputs for the open node and the external handshake.
 pub struct OpenStart<T: Choices> {
     /// The issuer with the first local connection ID's routing registration.
     pub local_connection_id_issuer: LocalConnectionIdIssuer<T::ConnectionIdIssuer>,
     /// The CRYPTO receiver with what was read before accepting.
     pub crypto_receiver: Option<CryptoReceiver<CryptoReceiveBufferOf<T>>>,
-    /// What the advancing call starts its handshake with.
+    /// The start state for the handshake owner.
     pub handshake: HandshakeStart<<T::Side as Side>::Tls>,
-    pub(super) handshake_cancellation: HandshakeCancellationStart,
+    pub(crate) handshake_cancellation: HandshakeCancellationStart,
     /// The first ClientHello if it was read before the connection was made.
     pub first_client_hello: Option<FirstClientHello>,
 }
@@ -198,6 +198,11 @@ where
     /// Version 1's open node inputs.
     fn open_start_mut(start: &mut Self::OpenStart) -> &mut OpenStart<T>;
 
+    /// The version settings used by the external handshake.
+    fn handshake_parameters(
+        start: &mut Self::OpenStart,
+    ) -> super::handshake::version::VersionParameters<P>;
+
     /// Version 1's initial path inputs.
     fn initial_path_start_mut(
         start: &mut Self::InitialPathStart,
@@ -229,6 +234,11 @@ where
     /// Version 1's open node inputs.
     fn open_start_mut(start: &mut Self::OpenStarts) -> &mut OpenStart<T>;
 
+    /// The version settings used by the external handshake.
+    fn handshake_parameters(
+        start: &mut Self::OpenStarts,
+    ) -> super::handshake::version::VersionParameters<P>;
+
     /// Version 1's initial path inputs.
     fn initial_path_start_mut(
         start: &mut Self::InitialPathStarts,
@@ -258,6 +268,8 @@ where
     fn root_start_mut(start: &mut RootStart<T>) -> &mut RootStart<T> {
         start
     }
+
+    fn handshake_parameters(_: &mut OpenStart<T>) {}
 
     fn open_start_mut(start: &mut OpenStart<T>) -> &mut OpenStart<T> {
         start
@@ -312,6 +324,10 @@ macro_rules! base_connection_start {
         {
             fn root_start_mut(start: &mut Self::RootStarts) -> &mut RootStart<T, VersionOf<P>> {
                 <<Self as NonEmpty>::Head as HasBaseStart<T, P>>::root_start_mut(start.at_mut())
+            }
+
+            fn handshake_parameters(start: &mut Self::OpenStarts) -> super::handshake::version::VersionParameters<P> {
+                <<Self as NonEmpty>::Head as HasBaseStart<T, P>>::handshake_parameters(start.at_mut())
             }
 
             fn open_start_mut(start: &mut Self::OpenStarts) -> &mut OpenStart<T> {

@@ -82,7 +82,10 @@ fn a_client_sends_the_initial_packets_it_sealed_before_its_first_handshake_packe
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    let mut client = ConnectionDriver::<ClientDriver>::new(
+    let sakuya_connection::v1::handshake::Started {
+        driver: mut client,
+        handshake: _handshake,
+    } = ConnectionDriver::<ClientDriver>::start(
         TestClock,
         list![start],
         list![inputs, (), ()],

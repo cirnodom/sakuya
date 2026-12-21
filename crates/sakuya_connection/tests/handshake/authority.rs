@@ -1,0 +1,355 @@
+//! Responsibility for the handshake is independent of polling the transport.
+
+use std::{
+    cell::{Cell, RefCell},
+    pin::pin,
+    rc::Rc,
+    task::{Context, Poll},
+};
+
+use bytes::Bytes;
+use kasen_handshake::client::{ServerTarget, ticket::ClientTicketStore as _};
+use sakuya_connection::{
+    prelude::*,
+    v1::{
+        application_handles::connection::ConnectionHandle,
+        close::LocalCloseCause,
+        handshake::{
+            HandshakeAccessError, Started,
+            transport::{ReceiveQueueGrowthError, Transport as _},
+        },
+        handshake_done::ClientOnlyStart,
+        new_token::ServerOnlyStart,
+        retry::ContinueOnRetry,
+    },
+};
+use sakuya_connection_handshake::quic::{ClientHandshake, ResizeError, ServerHandshake};
+use sakuya_stream_v1::connection::CloseReason;
+
+use super::{
+    AddressValidation, CLIENT_DCID, ClientChoices, ClientDriver, FirstFlight, HandshakeStart,
+    MessageLimits, Outer, Parts, Routing, SERVER_CID, ServerChoices, ServerDriver, TestLink,
+    advance_to, args, cid, common, first_local,
+    fixtures::{
+        CLIENT_CID, RECEIVE_AREA_BYTES, arrived, client_capacities, client_engine_with_tickets,
+        client_tickets, poll_now,
+    },
+    link,
+    loopback::make_client,
+    ms, new_client, new_server, server_capacities, server_engine, tls_clock,
+};
+
+fn reset() {
+    common::reset_links();
+    common::reset_close_policy();
+    common::events::reset();
+    advance_to(ms(0));
+}
+
+struct Client {
+    _routing: Routing,
+    started: Started<ClientDriver>,
+}
+
+fn client() -> Client {
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
+    let started = make_client(1, Bytes::new(), &routing, receiver, &link());
+    Client {
+        _routing: routing,
+        started,
+    }
+}
+
+#[test]
+fn transport_alone_leaves_tls_input_to_the_matching_owner() {
+    reset();
+    let first = client();
+    let Started {
+        mut driver,
+        mut handshake,
+    } = first.started;
+    let other = client();
+    let other_driver = Rc::new(RefCell::new(other.started.driver));
+    let other_handle = ConnectionHandle::new(other_driver.clone());
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driver).is_pending());
+    assert!(common::take_sent().is_empty());
+    let entered = Cell::new(false);
+    assert_eq!(
+        handshake.interact(&mut other_driver.borrow_mut(), |_| entered.set(true)),
+        Err(HandshakeAccessError::DifferentConnection)
+    );
+    assert_eq!(
+        handshake.interact_shared(&other_handle, |_| entered.set(true)),
+        Err(HandshakeAccessError::DifferentConnection)
+    );
+    assert!(!entered.get());
+    assert!(!handshake.is_complete());
+    assert!(handshake.take_input().is_some());
+    assert!(handshake.take_input().is_none());
+    assert!(poll_now(other_handle.closed()).is_pending());
+}
+
+#[test]
+fn abandoning_before_the_first_poll_ends_the_unsent_client() {
+    reset();
+    let fixture = client();
+    let Started {
+        mut driver,
+        handshake,
+    } = fixture.started;
+    drop(handshake);
+    let Poll::Ready(CloseReason::Local(reason)) = Outer::new().poll(&mut driver) else {
+        panic!("an unsent client needs no closing period");
+    };
+    assert!(matches!(&*reason, LocalCloseCause::HandshakeAbandoned));
+    assert!(common::take_sent().is_empty());
+}
+
+#[test]
+fn dropping_inside_a_borrow_only_notifies_the_latest_driver_task() {
+    reset();
+    let fixture = client();
+    let started = fixture.started;
+    let driver = Rc::new(RefCell::new(started.driver));
+    let handle = ConnectionHandle::new(driver.clone());
+    let first = Outer::new();
+    let last = Outer::new();
+    assert!(first.poll(&mut *driver.borrow_mut()).is_pending());
+    assert!(last.poll(&mut *driver.borrow_mut()).is_pending());
+    let previous = first.wakes();
+    let current = last.wakes();
+    {
+        let _loan = driver.borrow_mut();
+        drop(started.handshake);
+    }
+    assert_eq!(first.wakes(), previous);
+    assert!(last.wakes() > current);
+    assert!(poll_now(handle.closed()).is_pending());
+    // The application can still win after notification but before poll.
+    handle.close(common::AppClose(7));
+    let Poll::Ready(CloseReason::Local(reason)) = last.poll(&mut *driver.borrow_mut()) else {
+        panic!("application close ends the unsent client");
+    };
+    assert!(matches!(
+        &*reason,
+        LocalCloseCause::Application(common::AppClose(7))
+    ));
+    assert!(common::take_sent().is_empty());
+}
+
+#[test]
+fn an_already_recorded_close_stops_access_and_wins_over_abandonment() {
+    reset();
+    let fixture = client();
+    let Started {
+        driver,
+        mut handshake,
+    } = fixture.started;
+    let shared = Rc::new(RefCell::new(driver));
+    let handle = ConnectionHandle::new(shared.clone());
+    handle.close(common::AppClose(17));
+    assert_eq!(
+        handshake.interact_shared(&handle, |_| ()),
+        Err(HandshakeAccessError::Closed)
+    );
+    drop(handshake);
+    let Poll::Ready(CloseReason::Local(reason)) = Outer::new().poll(&mut *shared.borrow_mut())
+    else {
+        panic!("an unsent client ends without sending a close packet");
+    };
+    assert!(matches!(
+        &*reason,
+        LocalCloseCause::Application(common::AppClose(17))
+    ));
+    assert!(common::take_sent().is_empty());
+}
+
+#[test]
+fn a_stopped_wait_follows_the_driver_and_survives_task_replacement() {
+    reset();
+    let fixture = client();
+    let Started {
+        driver,
+        mut handshake,
+    } = fixture.started;
+    let first = Outer::new();
+    let last = Outer::new();
+    assert!(
+        handshake
+            .poll_stopped(&mut Context::from_waker(first.waker()))
+            .is_pending()
+    );
+    assert!(
+        handshake
+            .poll_stopped(&mut Context::from_waker(last.waker()))
+            .is_pending()
+    );
+    let previous = first.wakes();
+    let current = last.wakes();
+    drop(driver);
+    assert_eq!(first.wakes(), previous);
+    assert!(last.wakes() > current);
+    assert!(
+        handshake
+            .poll_stopped(&mut Context::from_waker(last.waker()))
+            .is_ready()
+    );
+}
+
+#[test]
+fn the_initial_receiver_can_grow_but_never_shrinks() {
+    reset();
+    let fixture = client();
+    let Started {
+        mut driver,
+        mut handshake,
+    } = fixture.started;
+    let larger = RECEIVE_AREA_BYTES * 2;
+    let mut grow = |bytes| {
+        handshake
+            .interact(&mut driver, |transport| {
+                transport.ensure_receive_queue_byte_capacity(bytes)
+            })
+            .unwrap()
+    };
+    assert!(!grow(RECEIVE_AREA_BYTES).unwrap());
+    assert!(grow(larger).unwrap());
+    assert!(!grow(RECEIVE_AREA_BYTES).unwrap());
+    assert!(matches!(
+        grow(usize::MAX),
+        Err(ReceiveQueueGrowthError::Capacity { source }) if source.byte_capacity() == usize::MAX
+    ));
+    assert!(!grow(larger).unwrap());
+    assert!(grow(larger + 1).unwrap());
+}
+
+#[test]
+fn cancelling_a_borrow_preserves_tls_and_only_the_client_keeps_reading_after_completion() {
+    reset();
+    let clock = tls_clock();
+    let store = client_tickets(&clock);
+    let target = ServerTarget::from_host_name("example.com").unwrap();
+    let client_link = link();
+    let (client_routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
+    let Started {
+        mut driver,
+        mut handshake,
+    } = new_client(
+        args::<ClientChoices, Parts>(
+            HandshakeStart::new(
+                client_engine_with_tickets(&clock, 1, store.clone()),
+                MessageLimits::default(),
+            ),
+            ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
+            AddressValidation::Validated,
+            client_capacities(),
+            FirstFlight::Datagrams(Vec::new()),
+            receiver,
+            &client_routing,
+            first_local(&CLIENT_CID, 0xc1),
+        ),
+        TestLink(client_link.clone()),
+    );
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driver).is_pending());
+    assert!(common::take_sent().is_empty());
+    let scope = handshake
+        .interact(&mut driver, |transport| transport.resumption_scope())
+        .unwrap();
+    let shared = Rc::new(RefCell::new(driver));
+    let handle = ConnectionHandle::new(shared.clone());
+    let mut client = ClientHandshake::<ClientDriver>::new(handshake);
+    assert!(
+        client
+            .ensure_receive_queue_byte_capacity_shared(&handle, RECEIVE_AREA_BYTES * 2)
+            .unwrap()
+    );
+    {
+        let mut borrowed = pin!(client.run_shared(&handle));
+        assert!(Outer::new().poll(&mut borrowed).is_pending());
+    }
+    assert!(poll_now(handle.closed()).is_pending());
+    assert!(outer.poll(&mut *shared.borrow_mut()).is_pending());
+    let first = common::take_sent();
+    assert!(!first.is_empty());
+
+    let server_link = link();
+    let (server_routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+    let started = new_server(
+        args::<ServerChoices, Parts>(
+            HandshakeStart::new(server_engine(&clock), MessageLimits::default()),
+            ServerOnlyStart::new(common::TestNewTokenIssuer),
+            AddressValidation::NotValidated,
+            server_capacities(),
+            FirstFlight::Datagrams(
+                first
+                    .into_iter()
+                    .map(|(_, bytes)| arrived(bytes, &server_link))
+                    .collect(),
+            ),
+            receiver,
+            &server_routing,
+            first_local(&SERVER_CID, 0x5e),
+        ),
+        TestLink(server_link.clone()),
+    );
+    let mut server = started.driver;
+    let mut issuing = Some(ServerHandshake::<ServerDriver>::new(started.handshake));
+    let tls = Outer::new();
+    let mut cx = Context::from_waker(tls.waker());
+    let mut received = false;
+    for tick in 0..100 {
+        advance_to(ms(tick));
+        assert!(outer.poll(&mut server).is_pending());
+        if let Some(flow) = &mut issuing
+            && let Poll::Ready(result) = flow.poll(&mut server, &mut cx)
+        {
+            result.unwrap();
+            assert!(flow.is_complete());
+            assert!(matches!(
+                flow.ensure_receive_queue_byte_capacity(&mut server, RECEIVE_AREA_BYTES * 2),
+                Err(ResizeError::Growth {
+                    source: ReceiveQueueGrowthError::HandshakeEnded
+                })
+            ));
+            drop(issuing.take());
+        }
+        assert!(outer.poll(&mut server).is_pending());
+        for (_, bytes) in common::take_sent() {
+            client_routing.deliver(bytes, &client_link);
+        }
+        assert!(outer.poll(&mut *shared.borrow_mut()).is_pending());
+        assert!(client.poll_shared(&handle, &mut cx).is_pending());
+        assert!(outer.poll(&mut *shared.borrow_mut()).is_pending());
+        for (_, bytes) in common::take_sent() {
+            server_routing.deliver(bytes, &server_link);
+        }
+        if issuing.is_none() && store.take(&target, &scope).is_some() {
+            received = true;
+            break;
+        }
+    }
+    assert!(received, "the resumed reader must receive a real ticket");
+    assert!(client.is_complete());
+    assert!(matches!(
+        client.ensure_receive_queue_byte_capacity_shared(&handle, RECEIVE_AREA_BYTES * 3),
+        Err(ResizeError::Growth {
+            source: ReceiveQueueGrowthError::HandshakeEnded
+        })
+    ));
+    let server = Rc::new(RefCell::new(server));
+    let peer = ConnectionHandle::new(server.clone());
+    assert!(outer.poll(&mut *server.borrow_mut()).is_pending());
+    assert!(poll_now(peer.closed()).is_pending());
+    let before = outer.wakes();
+    drop(client);
+    assert!(outer.wakes() > before);
+    assert!(poll_now(handle.closed()).is_pending());
+    assert!(outer.poll(&mut *shared.borrow_mut()).is_pending());
+    assert!(matches!(
+        poll_now(handle.closed()),
+        Poll::Ready(CloseReason::Local(reason)) if matches!(&*reason, LocalCloseCause::HandshakeAbandoned)
+    ));
+    assert!(poll_now(peer.closed()).is_pending());
+}

@@ -3,7 +3,7 @@
 //! server, forwards the datagrams of others to another server.
 //!
 //! The Relay endpoint reads each first ClientHello before it answers
-//! anything. For the name it serves, a.example, it accepts the connection.
+//! anything. For the name it serves, a.example, it starts local I/O.
 //! For b.example it hands the connection off: it opens a UDP socket of its
 //! own to the backend for the connection, builds the first flight it read
 //! again from the layout, and from then on forwards the datagrams as they
@@ -13,10 +13,10 @@
 //!
 //! The client sends to the backend's connection IDs once it knows them, and
 //! those come to the Relay's socket too. The backend gives the Relay each
-//! connection ID before it may issue it: before accepting a connection it
+//! connection ID before it may issue it: before starting a connection it
 //! offers the Relay a batch over a TCP connection, the Relay registers them
 //! for the connection that arrived from the socket the offer names and
-//! acknowledges, and only then does the backend accept, with a generator
+//! acknowledges, and only then does the backend start, with a generator
 //! that issues from that batch alone.
 //!
 //! It is an experiment: the designed passthrough forwarding goes with the
@@ -49,7 +49,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures_util::{Stream as _, StreamExt as _};
+use futures_util::Stream as _;
 use kasen_handshake::{
     cipher_suite::CipherSuite,
     client::{
@@ -85,9 +85,8 @@ use nitori_hetero::{
 };
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use nitori_sync::MutexSynchronization;
-use sakuya_connection::connection_driver::{ConnectionComposition, ConnectionDriver};
+use sakuya_connection::connection_driver::ConnectionDriver;
 use sakuya_connection::prelude::*;
-use sakuya_connection::shared::SharedConnectionDriver;
 use sakuya_connection::v1::{
     self,
     application_handles::connection::ConnectionHandle,
@@ -103,15 +102,14 @@ use sakuya_endpoint_v1::{
     client_token::BoundedAddressTokenStore,
     config::{
         BindingDeclarations, ClientConfig, ClientCryptoReceiveCapacities, EndpointConfig,
-        ServerConfig, ServerCryptoReceiveCapacities,
+        ServerConnectionConfig, ServerCryptoReceiveCapacities,
     },
-    endpoint::Endpoint,
     handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
-    incoming::{Incoming, IncomingStream},
     passthrough::PassthroughHandoff,
     retry::{CapacityFraction, LoadStatelessRetryPolicy},
     role::ServerConnectionChoices,
-    role::{AcceptingServer, ClientConnectionChoices, ConnectingClient, NoClient, NoServer},
+    role::{AcceptingServer, ClientConnectionChoices, ConnectingClient},
+    unmatched::RoutingConfig,
 };
 use sakuya_link::{EcnMarking, Link as _, OutgoingDatagram};
 use sakuya_packet_protection_v1::{
@@ -122,6 +120,7 @@ use sakuya_packet_protection_v1::{
     packet_number::TruncatedPacketNumber,
 };
 use sakuya_recovery_v1::loss::LossThresholds;
+use sakuya_test_support::driving;
 use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
 use sakuya_wire_v1::connection_id::{
@@ -140,7 +139,11 @@ use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _, ReadBuf},
     net::{TcpListener, TcpStream, UdpSocket},
     sync::{mpsc, oneshot},
+    task::JoinSet,
 };
+
+#[path = "version_negotiation_loopback/host.rs"]
+mod host;
 
 /// How long any step may take.
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -253,13 +256,8 @@ struct ClientComposition;
 sakuya_connection::composition!(impl for ServerComposition: ServerChoices => sakuya_v1_test_server);
 sakuya_connection::composition!(impl for ClientComposition: ClientChoices => sakuya_v1_test_client);
 
-type Server = AcceptingServer<
-    ServerComposition,
-    Parts,
-    ServerStarts,
-    AeadAddressTokens<AwsLcBackend>,
-    LoadStatelessRetryPolicy,
->;
+type Server =
+    AcceptingServer<ServerComposition, Parts, ServerStarts, AeadAddressTokens<AwsLcBackend>>;
 type ClientTokens = BoundedAddressTokenStore<ServerTarget, UdpSynchronization>;
 type Client =
     ConnectingClient<ClientComposition, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
@@ -269,14 +267,7 @@ type ServerConnection = ConnectionDriver<ServerComposition>;
 /// A client's connection of the tests.
 type ClientConnection = ConnectionDriver<ClientComposition>;
 
-/// Spawn `connection` in a wrapper of one thread and give its handle.
-fn spawned<C: ConnectionComposition + 'static>(
-    connection: ConnectionDriver<C>,
-) -> ConnectionHandle<Rc<RefCell<ConnectionDriver<C>>>> {
-    let shared = Rc::new(RefCell::new(connection));
-    tokio::task::spawn_local(SharedConnectionDriver::new(shared.clone()));
-    ConnectionHandle::new(shared)
-}
+type Settings = ServerConnectionConfig<ServerChoices, Parts, ServerStarts>;
 
 type ServerHandle = ConnectionHandle<Rc<RefCell<ServerConnection>>>;
 type ClientHandle = ConnectionHandle<Rc<RefCell<ClientConnection>>>;
@@ -429,18 +420,8 @@ fn thresholds() -> LossThresholds {
 }
 
 /// An endpoint's configuration, its connection IDs counted from `first`.
-fn endpoint_config<S, C>(
-    server: S::Config,
-    client: C::Config,
-    first: u64,
-) -> EndpointConfig<Udp, S, C>
-where
-    S: sakuya_endpoint_v1::role::ServerRole<Udp>,
-    C: sakuya_endpoint_v1::role::ClientRole<Udp>,
-{
+fn endpoint_config(first: u64) -> EndpointConfig<Udp> {
     EndpointConfig {
-        server,
-        client,
         clock: TokioClock,
         crypto: AwsLcBackend,
         random: AwsLcBackend,
@@ -457,16 +438,8 @@ where
     }
 }
 
-fn server_config(
-    starts: ServerStarts,
-) -> ServerConfig<
-    ServerChoices,
-    Parts,
-    ServerStarts,
-    AeadAddressTokens<AwsLcBackend>,
-    LoadStatelessRetryPolicy,
-> {
-    ServerConfig::new(
+fn server_config(starts: ServerStarts) -> Settings {
+    ServerConnectionConfig::new(
         starts,
         ServerCryptoReceiveCapacities {
             initial: 16 * 1024 + 4,
@@ -474,6 +447,14 @@ fn server_config(
         },
         thresholds(),
         list![v1_config!(ServerChoices)],
+    )
+    .unwrap()
+}
+
+fn listen(first: u64) -> host::Listening<Udp, impl Future<Output = ()>> {
+    host::listen(
+        endpoint_config(first),
+        RoutingConfig::default(),
         AeadAddressTokens::new(
             AwsLcBackend,
             AddressTokenKey::generate(&AwsLcBackend).unwrap(),
@@ -485,7 +466,6 @@ fn server_config(
             CapacityFraction::new(1, NonZeroU32::new(2).unwrap()).unwrap(),
         ),
     )
-    .unwrap()
 }
 
 fn client_config() -> ClientConfig<ClientChoices, Parts, ClientStarts, ClientTokens, ContinueOnRetry>
@@ -527,6 +507,12 @@ async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
         .unwrap_or_else(|_| panic!("{what} within {DEADLINE:?}"))
 }
 
+async fn drain(mut tasks: JoinSet<()>) {
+    while let Some(result) = tasks.join_next().await {
+        result.expect("a loopback task panicked");
+    }
+}
+
 /// Waits until `done` holds.
 async fn until(what: &str, done: impl Fn() -> bool) {
     within(what, async {
@@ -552,8 +538,8 @@ fn bind() -> UdpBinding<TokioClock> {
 struct RelayState {
     /// How many incoming connections the Relay endpoint gave.
     incomings: Cell<usize>,
-    /// The connections the Relay accepted.
-    accepted: RefCell<Vec<ServerHandle>>,
+    /// The connections the Relay started.
+    started: RefCell<Vec<ServerHandle>>,
     /// The connections being forwarded, by the Relay's socket to the
     /// backend for each: where the offers of the backend's connection IDs
     /// for it go.
@@ -572,20 +558,26 @@ struct Offer {
     registered: oneshot::Sender<()>,
 }
 
-/// The Relay's application: it reads each first ClientHello, accepts the
+/// The Relay's application: it reads each first ClientHello, starts the
 /// connections for a.example, hands those for b.example off and forwards
 /// them to `backend`, and answers nothing else.
 async fn relay(
-    mut incoming: IncomingStream<Udp, Server>,
+    mut incoming: host::Attempts<Udp>,
+    config: Settings,
     backend: SocketAddr,
     state: Rc<RelayState>,
 ) {
-    while let Some(item) = incoming.next().await {
-        let Incoming::Terminable(half) = item;
+    let mut tasks = JoinSet::new();
+    while let Some(input) = incoming.recv().await {
+        let config = config.clone();
         state.incomings.set(state.incomings.get() + 1);
         let state = Rc::clone(&state);
-        tokio::task::spawn_local(async move {
-            let Ok((hello, half)) = half.read_client_hello().await else {
+        tasks.spawn_local(async move {
+            let Ok(ready) = input.initial_arrived().await else {
+                return;
+            };
+            let input = ready.configure::<Server>(config);
+            let Ok((hello, input)) = input.read_client_hello().await else {
                 return;
             };
             let name = hello
@@ -594,19 +586,24 @@ async fn relay(
                 .map(|name| name.host_name().clone());
             match name.as_deref() {
                 Some(b"a.example") => {
+                    let shared = driving::share(input.start().unwrap(), |driver| {
+                        Rc::new(RefCell::new(driver))
+                    });
                     state
-                        .accepted
+                        .started
                         .borrow_mut()
-                        .push(spawned(half.accept().unwrap()));
+                        .push(ConnectionHandle::new(shared.connection));
+                    let _ = shared.driver.await;
                 }
                 Some(b"b.example") => {
-                    let handoff = half.into_passthrough_handoff().unwrap();
+                    let handoff = input.into_passthrough_handoff().unwrap();
                     forward(handoff, backend, state).await;
                 }
                 _ => {}
             }
         });
     }
+    drain(tasks).await;
 }
 
 /// What the forwarding of one connection waits for next.
@@ -827,30 +824,36 @@ fn rebuild_initial(
 
 // ---- the backend ----
 
-/// A connection the backend accepted, with the connection IDs it was given
+/// A connection the backend started, with the connection IDs it was given
 /// and how many of them it generated.
 type BackendConnection = (ServerHandle, Vec<NonEmptyCid>, Arc<AtomicUsize>);
 
 /// What the backend's task shares with the test.
 #[derive(Default)]
 struct BackendState {
-    /// The connections the backend accepted, each with the connection IDs
+    /// The connections the backend started, each with the connection IDs
     /// it was given and how many of them it generated.
-    accepted: RefCell<Vec<BackendConnection>>,
+    started: RefCell<Vec<BackendConnection>>,
 }
 
-/// The backend's application: before accepting each connection, it offers
-/// the Relay [`BATCH`] connection IDs for it, and accepts only once the
+/// The backend's application: before starting each connection, it offers
+/// the Relay [`BATCH`] connection IDs for it, and starts only once the
 /// Relay registered them, with a generator that issues from them alone.
 async fn backend(
-    mut incoming: IncomingStream<Udp, Server>,
+    mut incoming: host::Attempts<Udp>,
+    config: Settings,
     mut control: TcpStream,
     state: Rc<BackendState>,
 ) {
     let mut next = 0xbbbb_0000_0000_0000_u64;
-    while let Some(item) = incoming.next().await {
-        let Incoming::Terminable(mut half) = item;
-        let Sum1::V0(SocketAddr::V4(relay_side)) = half.facts().peer else {
+    let mut tasks = JoinSet::new();
+    while let Some(input) = incoming.recv().await {
+        let mut input = input
+            .initial_arrived()
+            .await
+            .expect("the backend receives the forwarded Initial")
+            .configure::<Server>(config.clone());
+        let Sum1::V0(SocketAddr::V4(relay_side)) = input.facts().peer else {
             panic!("the Relay forwards from an IPv4 socket");
         };
         let ids: Vec<NonEmptyCid> = (0..BATCH as u64).map(|n| counted(next + n)).collect();
@@ -869,7 +872,7 @@ async fn backend(
             continue;
         }
         let given = Arc::new(AtomicUsize::new(0));
-        half.use_connection_ids(
+        input.use_connection_ids(
             sakuya_endpoint_v1::issuer::generator::DeduplicatingConnectionIdGenerator::new(
                 Ids::Prepared(ids.iter().copied().collect(), Arc::clone(&given)),
                 sakuya_endpoint_v1::issuer::generator::ConnectionIdLimits {
@@ -878,11 +881,19 @@ async fn backend(
                 },
             ),
         );
+        let shared = driving::share(input.start().unwrap(), |driver| {
+            Rc::new(RefCell::new(driver))
+        });
         state
-            .accepted
+            .started
             .borrow_mut()
-            .push((spawned(half.accept().unwrap()), ids, given));
+            .push((ConnectionHandle::new(shared.connection), ids, given));
+        tasks.spawn_local(async move {
+            let _ = shared.driver.await;
+        });
     }
+    drop(control);
+    drain(tasks).await;
 }
 
 // ---- the streams ----
@@ -945,45 +956,51 @@ fn short_header(dcid: &ConnectionId) -> Vec<u8> {
 #[test]
 fn a_relay_serves_one_connection_and_forwards_another_on_the_same_socket() {
     run(async {
+        let mut tasks = JoinSet::new();
         // the backend, for b.example
-        let (backend_endpoint, backend_reflow) =
-            Endpoint::<Udp, Server, NoClient>::new(endpoint_config(
-                server_config(ServerStarts {
-                    name: "b.example",
-                    seed: 3,
-                }),
-                (),
-                0xb000_0000_0000_0000,
-            ))
-            .unwrap();
-        tokio::task::spawn_local(backend_reflow);
+        let backend_config = server_config(ServerStarts {
+            name: "b.example",
+            seed: 3,
+        });
+        let host::Listening {
+            endpoint: backend_endpoint,
+            attempts: backend_attempts,
+            service: backend_service,
+        } = listen(0xb000_0000_0000_0000);
+        tasks.spawn_local(backend_service);
         let backend_socket = bind();
         let backend_address = backend_socket.local_address();
         let (_backend_binding, backend_driver) = backend_endpoint
             .add_accepting_binding(backend_socket, BindingDeclarations::default())
             .unwrap();
-        tokio::task::spawn_local(backend_driver);
+        tasks.spawn_local(async move {
+            let _ = backend_driver.await;
+        });
 
         // the Relay, which serves a.example and forwards the rest
         let mut relay_config = server_config(ServerStarts {
             name: "a.example",
             seed: 2,
         });
-        relay_config.connection.keep_first_flight_layout = true;
-        let (relay_endpoint, relay_reflow) = Endpoint::<Udp, Server, NoClient>::new(
-            endpoint_config(relay_config, (), 0xa000_0000_0000_0000),
-        )
-        .unwrap();
-        tokio::task::spawn_local(relay_reflow);
+        relay_config.keep_first_flight_layout = true;
+        let host::Listening {
+            endpoint: relay_endpoint,
+            attempts: relay_attempts,
+            service: relay_service,
+        } = listen(0xa000_0000_0000_0000);
+        tasks.spawn_local(relay_service);
         let relay_socket = bind();
         let relay_address = relay_socket.local_address();
         let (_relay_binding, relay_driver) = relay_endpoint
             .add_accepting_binding(relay_socket, BindingDeclarations::default())
             .unwrap();
-        tokio::task::spawn_local(relay_driver);
+        tasks.spawn_local(async move {
+            let _ = relay_driver.await;
+        });
         let relay_state = Rc::new(RelayState::default());
-        tokio::task::spawn_local(relay(
-            relay_endpoint.incoming(),
+        tasks.spawn_local(relay(
+            relay_attempts,
+            relay_config,
             backend_address,
             Rc::clone(&relay_state),
         ));
@@ -994,35 +1011,40 @@ fn a_relay_serves_one_connection_and_forwards_another_on_the_same_socket() {
             .await
             .unwrap();
         let control_address = listener.local_addr().unwrap();
-        tokio::task::spawn_local(control(listener, Rc::clone(&relay_state)));
+        tasks.spawn_local(control(listener, Rc::clone(&relay_state)));
         let backend_state = Rc::new(BackendState::default());
-        tokio::task::spawn_local(backend(
-            backend_endpoint.incoming(),
+        tasks.spawn_local(backend(
+            backend_attempts,
+            backend_config,
             TcpStream::connect(control_address).await.unwrap(),
             Rc::clone(&backend_state),
         ));
 
         // two clients connect to the Relay's one socket at once
-        let (client, client_reflow) = Endpoint::<Udp, NoServer, Client>::new(endpoint_config(
-            (),
-            client_config(),
-            0xc000_0000_0000_0000,
-        ))
-        .unwrap();
-        tokio::task::spawn_local(client_reflow);
+        let config = client_config();
+        let client = host::client(endpoint_config(0xc000_0000_0000_0000));
         let (client_binding, client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
-        tokio::task::spawn_local(client_driver);
+        tasks.spawn_local(async move {
+            let _ = client_driver.await;
+        });
         let mut clients = Vec::new();
         for name in ["a.example", "b.example"] {
             let outgoing = within(
                 "the client takes a link",
-                client_binding.connect(relay_address, ServerTarget::from_host_name(name).unwrap()),
+                client_binding.connect_link(relay_address),
             )
             .await
-            .unwrap();
-            clients.push(spawned(outgoing.start().unwrap()));
+            .unwrap()
+            .configure::<Client>(config.clone(), ServerTarget::from_host_name(name).unwrap());
+            let shared = driving::share(outgoing.start().unwrap(), |driver| {
+                Rc::new(RefCell::new(driver))
+            });
+            clients.push(ConnectionHandle::new(shared.connection));
+            tasks.spawn_local(async move {
+                let _ = shared.driver.await;
+            });
         }
         let [served, forwarded]: [ClientHandle; 2] = clients.try_into().ok().unwrap();
 
@@ -1044,14 +1066,14 @@ fn a_relay_serves_one_connection_and_forwards_another_on_the_same_socket() {
         )
         .await
         .unwrap();
-        assert_eq!(relay_state.accepted.borrow().len(), 1);
-        assert_eq!(backend_state.accepted.borrow().len(), 1);
+        assert_eq!(relay_state.started.borrow().len(), 1);
+        assert_eq!(backend_state.started.borrow().len(), 1);
         assert_eq!(relay_state.handed_off.borrow().len(), 1);
         assert_eq!(relay_state.incomings.get(), 2);
 
         // each carries a stream both ways
-        let relay_side = relay_state.accepted.borrow()[0].clone();
-        let backend_side = backend_state.accepted.borrow()[0].0.clone();
+        let relay_side = relay_state.started.borrow()[0].clone();
+        let backend_side = backend_state.started.borrow()[0].0.clone();
         let (answer_a, ()) = within("the served stream", async {
             futures_util::future::join(ask(&served, b"to a.example"), echo(&relay_side)).await
         })
@@ -1064,12 +1086,12 @@ fn a_relay_serves_one_connection_and_forwards_another_on_the_same_socket() {
         assert_eq!(answer_b, b"to b.example");
 
         // The backend issued connection IDs after its first, each from the
-        // batch the Relay registered before the backend accepted; a
+        // batch the Relay registered before the backend started; a
         // datagram to one of them comes to the Relay's socket and is
         // forwarded.
         let (ids, given) = {
-            let accepted = backend_state.accepted.borrow();
-            (accepted[0].1.clone(), Arc::clone(&accepted[0].2))
+            let started = backend_state.started.borrow();
+            (started[0].1.clone(), Arc::clone(&started[0].2))
         };
         until("the backend issues a later connection ID", || {
             given.load(Ordering::Relaxed) >= 2
@@ -1108,6 +1130,7 @@ fn a_relay_serves_one_connection_and_forwards_another_on_the_same_socket() {
         relay_endpoint.close();
         backend_endpoint.close();
         client.close();
+        within("the relay, backend and clients stop", drain(tasks)).await;
     });
 }
 

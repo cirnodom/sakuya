@@ -23,8 +23,8 @@ use crate::{
     config::{BindingDeclarations, EndpointConfig},
     endpoint::{BindingHandle, Endpoint},
     memory_link::{MemoryBinding, MemoryLink},
-    role::{NoClient, NoServer},
     synchronization::RefCellEndpointSynchronization,
+    unmatched::RoutingConfig,
 };
 
 use super::*;
@@ -88,6 +88,7 @@ struct TestChoices<G = DeduplicatingConnectionIdGenerator<CountingGenerator>>(
 
 impl<G: IntoConnectionIdSequence<Sequence: 'static> + 'static> EndpointChoices for TestChoices<G> {
     type Links = Sum![MemoryLink];
+    type Unmatched = ();
     type Clock = ZeroClock;
     type Crypto = AwsLcBackend;
     type Random = AwsLcBackend;
@@ -99,24 +100,7 @@ impl<G: IntoConnectionIdSequence<Sequence: 'static> + 'static> EndpointChoices f
 
 #[test]
 fn releasing_bindings_removes_declarations_and_shrinks_capacity() {
-    let (endpoint, _reflow) = Endpoint::<TestChoices, NoServer, NoClient>::new(EndpointConfig {
-        server: (),
-        client: (),
-        clock: ZeroClock,
-        crypto: AwsLcBackend,
-        random: AwsLcBackend,
-        wall_clock: SystemClock,
-        connection_ids: crate::issuer::generator::DeduplicatingConnectionIdGenerator::new(
-            CountingGenerator::default(),
-            crate::issuer::generator::ConnectionIdLimits {
-                total: core::num::NonZeroUsize::new(128).unwrap(),
-                attempts: core::num::NonZeroUsize::new(1).unwrap(),
-            },
-        ),
-        recognizer: ConnectionIdLengths::new([ConnectionIdLength::try_from(8).unwrap()]),
-    })
-    .unwrap();
-
+    let endpoint = bare_endpoint();
     let mut peak_capacity = 0;
     for _round in 0..3 {
         let mut active = Vec::new();
@@ -309,16 +293,18 @@ impl ConnectionIdSequence for EmptySequence {
 #[test]
 fn first_generation_failure_never_registers_a_route() {
     type Empty = TestChoices<CountingGenerator>;
-    let (endpoint, _reflow) = Endpoint::<Empty, NoServer, NoClient>::new(EndpointConfig {
-        server: (),
-        client: (),
-        clock: ZeroClock,
-        crypto: AwsLcBackend,
-        random: AwsLcBackend,
-        wall_clock: SystemClock,
-        connection_ids: CountingGenerator::default(),
-        recognizer: ConnectionIdLengths::new([ConnectionIdLength::try_from(8).unwrap()]),
-    })
+    let endpoint = Endpoint::<Empty>::new(
+        EndpointConfig {
+            clock: ZeroClock,
+            crypto: AwsLcBackend,
+            random: AwsLcBackend,
+            wall_clock: SystemClock,
+            connection_ids: CountingGenerator::default(),
+            recognizer: ConnectionIdLengths::new([ConnectionIdLength::try_from(8).unwrap()]),
+        },
+        RoutingConfig::default(),
+        (),
+    )
     .unwrap();
     let mut receiver = ConnectionDatagramReceiver::<Empty>::new(64 * 1024).unwrap();
     let binding = MemoryBinding::new();
@@ -357,16 +343,18 @@ fn connection_ids_share_a_generator_and_route_to_the_selected_receivers() {
             attempts: core::num::NonZeroUsize::new(1).unwrap(),
         },
     );
-    let (endpoint, _reflow) = Endpoint::<TestChoices, NoServer, NoClient>::new(EndpointConfig {
-        server: (),
-        client: (),
-        clock: ZeroClock,
-        crypto: AwsLcBackend,
-        random: AwsLcBackend,
-        wall_clock: SystemClock,
-        connection_ids: generator,
-        recognizer: ConnectionIdLengths::new([ConnectionIdLength::try_from(8).unwrap()]),
-    })
+    let endpoint = Endpoint::<TestChoices>::new(
+        EndpointConfig {
+            clock: ZeroClock,
+            crypto: AwsLcBackend,
+            random: AwsLcBackend,
+            wall_clock: SystemClock,
+            connection_ids: generator,
+            recognizer: ConnectionIdLengths::new([ConnectionIdLength::try_from(8).unwrap()]),
+        },
+        RoutingConfig::default(),
+        (),
+    )
     .unwrap();
     let domain = endpoint.domain();
     const CAPACITY: usize = 16 * 1024;
@@ -457,25 +445,26 @@ fn connection_ids_share_a_generator_and_route_to_the_selected_receivers() {
 }
 
 /// An endpoint without roles, for the tests of its bindings.
-fn bare_endpoint() -> Endpoint<TestChoices, NoServer, NoClient> {
-    let (endpoint, _reflow) = Endpoint::<TestChoices, NoServer, NoClient>::new(EndpointConfig {
-        server: (),
-        client: (),
-        clock: ZeroClock,
-        crypto: AwsLcBackend,
-        random: AwsLcBackend,
-        wall_clock: SystemClock,
-        connection_ids: crate::issuer::generator::DeduplicatingConnectionIdGenerator::new(
-            CountingGenerator::default(),
-            crate::issuer::generator::ConnectionIdLimits {
-                total: core::num::NonZeroUsize::new(128).unwrap(),
-                attempts: core::num::NonZeroUsize::new(1).unwrap(),
-            },
-        ),
-        recognizer: ConnectionIdLengths::new([ConnectionIdLength::try_from(8).unwrap()]),
-    })
-    .unwrap();
-    endpoint
+fn bare_endpoint() -> Endpoint<TestChoices> {
+    Endpoint::<TestChoices>::new(
+        EndpointConfig {
+            clock: ZeroClock,
+            crypto: AwsLcBackend,
+            random: AwsLcBackend,
+            wall_clock: SystemClock,
+            connection_ids: crate::issuer::generator::DeduplicatingConnectionIdGenerator::new(
+                CountingGenerator::default(),
+                crate::issuer::generator::ConnectionIdLimits {
+                    total: core::num::NonZeroUsize::new(128).unwrap(),
+                    attempts: core::num::NonZeroUsize::new(1).unwrap(),
+                },
+            ),
+            recognizer: ConnectionIdLengths::new([ConnectionIdLength::try_from(8).unwrap()]),
+        },
+        RoutingConfig::default(),
+        (),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -488,7 +477,7 @@ fn incoming_waits_follow_endpoint_close() {
 
 /// Admit a link through the handle as a connect does.
 fn link_on_handle(
-    handle: &BindingHandle<MemoryBinding, TestChoices, NoClient>,
+    handle: &BindingHandle<MemoryBinding, TestChoices>,
     binding: &MemoryBinding,
 ) -> (LinkOf<TestChoices>, crate::memory_link::MemoryPeer) {
     let (member, far) = MemoryLink::new(4433, ([192, 0, 2, 10], 50003).into(), binding.id());

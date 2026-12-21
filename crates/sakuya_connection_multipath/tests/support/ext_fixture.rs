@@ -5,7 +5,11 @@
 //! pair, and the arguments of version 1.
 
 use core::{fmt, marker::PhantomData};
-use std::sync::Arc;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 use crate::{
     CLIENT_DCID, Routing, TestClock, TestLink, TestReceiver, cid, common,
@@ -268,6 +272,7 @@ pub mod mock_ext {
 pub type RouteRegistration = HashMapRouteEntryRegistration<Target, (), std::hash::RandomState>;
 
 pub struct RoutedIssuer {
+    supplied: RefCell<std::vec::IntoIter<RoutedReceiver>>,
     index: HashMapRouteIndex<Target, (), std::hash::RandomState>,
     initial_poster: RefCellDatagramDeliveryPoster<Datagram, TestLink, ReleaseUnclaimed>,
     regs: Vec<RouteRegistration>,
@@ -297,8 +302,25 @@ impl RoutedIssuer {
         prefix: u8,
         delivered_length: usize,
     ) -> LocalConnectionIdIssuer<Self> {
+        Self::with_receivers(
+            routing,
+            initial_poster,
+            prefix,
+            delivered_length,
+            Vec::new(),
+        )
+    }
+
+    pub(crate) fn with_receivers<R>(
+        routing: &Routing<R>,
+        initial_poster: RefCellDatagramDeliveryPoster<Datagram, TestLink, ReleaseUnclaimed>,
+        prefix: u8,
+        delivered_length: usize,
+        supplied: Vec<RoutedReceiver>,
+    ) -> LocalConnectionIdIssuer<Self> {
         LocalConnectionIdIssuer::new(
             Self {
+                supplied: RefCell::new(supplied.into_iter()),
                 index: routing.router.index().clone(),
                 initial_poster,
                 regs: Vec::new(),
@@ -355,22 +377,78 @@ impl ConnectionIdIssuer for RoutedIssuer {
     }
 }
 
-pub struct RoutedDelivery(RefCellDatagramDeliveryPoster<Datagram, TestLink, ReleaseUnclaimed>);
+pub struct RoutedReceiver {
+    pub queue: RefCell<TestReceiver>,
+    pub probe: Option<RegistrationProbe>,
+}
 
-impl PathDelivery<TestReceiver, RoutedIssuer> for RoutedDelivery {
-    fn new_receiver(_: &RoutedIssuer) -> Option<TestReceiver> {
-        Some(RefCellDatagramDeliveryQueue::new(RECEIVE_AREA_BYTES).expect("valid queue capacity"))
+pub struct RegistrationProbe {
+    pub minimum: usize,
+    pub cached: bytes::Bytes,
+    pub first_id: Rc<Cell<Option<NonEmptyCid>>>,
+}
+
+impl RoutedReceiver {
+    fn plain(queue: TestReceiver) -> Self {
+        Self {
+            queue: RefCell::new(queue),
+            probe: None,
+        }
+    }
+}
+
+impl v1::input::LogicalPathDatagramReceiver<TestLink> for RoutedReceiver {
+    type Handoff = ReleaseUnclaimed;
+    type Locked<'a> =
+        <TestReceiver as v1::input::LogicalPathDatagramReceiver<TestLink>>::Locked<'a>;
+
+    fn lock(&mut self) -> Self::Locked<'_> {
+        sakuya_datagram_routing_v1::claim::queue::DatagramDeliveryQueue::lock(self.queue.get_mut())
+    }
+}
+
+pub struct RoutedDelivery {
+    poster: RefCellDatagramDeliveryPoster<Datagram, TestLink, ReleaseUnclaimed>,
+    first_id: Option<Rc<Cell<Option<NonEmptyCid>>>>,
+}
+
+impl PathDelivery<RoutedReceiver, RoutedIssuer> for RoutedDelivery {
+    fn new_receiver(issuer: &RoutedIssuer) -> Option<RoutedReceiver> {
+        Some(issuer.supplied.borrow_mut().next().unwrap_or_else(|| {
+            RoutedReceiver::plain(
+                RefCellDatagramDeliveryQueue::new(RECEIVE_AREA_BYTES)
+                    .expect("valid queue capacity"),
+            )
+        }))
     }
 
-    fn for_receiver(receiver: &TestReceiver) -> Self {
-        Self(receiver.poster())
+    fn for_receiver(receiver: &RoutedReceiver) -> Self {
+        let mut queue = receiver.queue.borrow_mut();
+        let first_id = receiver.probe.as_ref().map(|probe| {
+            // This is the last point before the path can register a CID.
+            // A successful check leaves the live queue unchanged.
+            let mut area = queue.lock();
+            assert!(!area.ensure_byte_capacity(probe.minimum).unwrap());
+            assert_eq!(area.front().unwrap().bytes(), probe.cached.as_ref());
+            probe.first_id.clone()
+        });
+        Self {
+            poster: queue.poster(),
+            first_id,
+        }
     }
 
     fn issue(
         &self,
         issuer: &mut RoutedIssuer,
     ) -> Result<IssuedConnectionId<()>, ConnectionIdGenerationError> {
-        issuer.issue_to(self.0.clone(), issuer.delivered_length)
+        let issued = issuer.issue_to(self.poster.clone(), issuer.delivered_length)?;
+        if let Some(first) = &self.first_id
+            && first.get().is_none()
+        {
+            first.set(Some(issued.id));
+        }
+        Ok(issued)
     }
 }
 
@@ -413,7 +491,7 @@ impl<S: 'static, Ev: v1::events::ConnectionEvents<core::time::Duration> + 'stati
 impl<S: 'static, Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static> v1::MakerChoices
     for ExtChoices<S, Ev>
 {
-    type Receiver = TestReceiver;
+    type Receiver = RoutedReceiver;
     type PathDelivery = RoutedDelivery;
 }
 
@@ -459,7 +537,7 @@ where
     T: Choices<
             Crypto = AwsLcBackend,
             Link = TestLink,
-            Receiver = TestReceiver,
+            Receiver = RoutedReceiver,
             ResetTokenRegistry = common::TestResetTokenRegistry,
             ConnectionIdIssuer = RoutedIssuer,
             Host: v1::HostChoices<
@@ -511,7 +589,7 @@ where
         handshake,
         side,
         first_flight,
-        initial_receiver: InitialPathReceiver::new(receiver),
+        initial_receiver: InitialPathReceiver::new(RoutedReceiver::plain(receiver)),
         max_datagrams_per_poll: core::num::NonZeroUsize::new(16).expect("not zero"),
         max_held_inputs: 16,
         max_held_input_bytes: 64 << 10,

@@ -93,7 +93,13 @@ pub use crate::v1::{
     zero_rtt_rejection::driver::{EarlyPacketContentsLost, RejectPathEarlyData},
 };
 
-pub use super::calls::{DisableActiveMigrationIndex, HandshakeCall};
+/// The disable_active_migration slot within version 1’s transport parameters.
+#[doc(hidden)]
+pub type DisableActiveMigrationIndex = sakuya_wire_v1::parameters::ParameterLocalIndexOf<
+    Part,
+    sakuya_wire_v1::transport_parameters::TransportParameterSpace,
+    sakuya_wire_v1::transport_parameters::disable_active_migration::DisableActiveMigration,
+>;
 pub use super::component_declarations::*;
 pub use crate::kind::{self, ConnectionPriority};
 #[nitori_driver::reexport_declarations(HandleRequest)]
@@ -265,7 +271,7 @@ pub struct FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode, E
 #[cfg(feature = "test-util")]
 pub struct ManualCalls;
 
-/// Run the handshake while the fixture supplies and sends packets explicitly.
+/// The fixture supplies and sends packets explicitly.
 #[doc(hidden)]
 #[cfg(feature = "test-util")]
 pub struct ManualPathCalls;
@@ -421,7 +427,7 @@ nitori_driver::part! { pub
             One<LocalTransportParameters<Part>>,
             One<PeerTransportParameters<TransportParameterSlots<P>>>,
             One<AntiAmplificationFactor>,
-            One<LogicalPathReceivingLimits>,
+            One<PathReceiveSettings>,
             One<ConnectionResetTokenRegistry<<T as StateMakerChoices>::ResetTokenRegistry>>,
             One<ConnectionIdFactoryStateOf<T, P>>,
             One<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
@@ -605,7 +611,7 @@ nitori_driver::part! { pub
     };
 }
 
-with_declared_v1_calls!(declare_v1_part [()] handshake H paths [R, S]);
+with_declared_v1_calls!(declare_v1_part [()] paths [R, S]);
 
 /// Servers receive and send on each path without initiating preferred address migration.
 #[doc(hidden)]
@@ -616,10 +622,10 @@ pub mod server_calls {
 
     pub struct ServerCalls;
 
-    with_declared_v1_calls!(declare_v1_part [ServerCalls] handshake H paths [R, S]);
+    with_declared_v1_calls!(declare_v1_part [ServerCalls] paths [R, S]);
 }
 
-/// The v1 part with a handshake on the open node and fixture-controlled paths.
+/// The v1 part with fixture-controlled paths.
 #[doc(hidden)]
 #[cfg(feature = "test-util")]
 pub mod manual_path_calls {
@@ -627,7 +633,7 @@ pub mod manual_path_calls {
 
     pub use super::DriverPart;
 
-    with_declared_v1_calls!(declare_v1_part [ManualPathCalls] handshake H);
+    with_declared_v1_calls!(declare_v1_part[ManualPathCalls]);
 }
 
 /// The watch fixtures drive the handshake, receive and send through their own calls or loans.

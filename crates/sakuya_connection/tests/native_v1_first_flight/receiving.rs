@@ -28,7 +28,7 @@ use sakuya_connection::{
         crypto::CryptoReceiver,
         dispatch::FrameNotPermittedError,
         error::{ConnectionError, V1ConnectionErrorOf},
-        first_flight::{FirstFlight, read_first_flight},
+        first_flight::FirstFlight,
         idle::IdleTimeout,
         input::driver::{
             NextInput, NextOwnedInput, PathInput, ReceivePathPhases, ReceiveQueuePhases,
@@ -38,6 +38,7 @@ use sakuya_connection::{
         new_token::ServerOnlyStart,
     },
 };
+use sakuya_connection_handshake::first_flight::read_first_flight;
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_test_support::connection_driver::{
@@ -82,7 +83,30 @@ mod link_roles;
 
 type Root = Connection<ServerChoices, Parts>;
 type Path = LogicalPath<ServerChoices, Parts>;
-type Server = ConnectionDriver<ServerDriver>;
+// Keep the handshake responsibility while tests inspect unread CRYPTO.
+struct Server(sakuya_connection::v1::handshake::Started<ServerDriver>);
+
+impl std::ops::Deref for Server {
+    type Target = ConnectionDriver<ServerDriver>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0.driver
+    }
+}
+
+impl std::ops::DerefMut for Server {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0.driver
+    }
+}
+
+impl std::future::Future for Server {
+    type Output = <ConnectionDriver<ServerDriver> as std::future::Future>::Output;
+
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        std::pin::Pin::new(&mut self.get_mut().0.driver).poll(cx)
+    }
+}
 
 fn server_args(
     flight: FirstFlight<ServerChoices>,
@@ -132,13 +156,13 @@ fn build_server(args: v1::ConnectionArgs<ServerChoices, Parts>, link: &TestLinkI
     common::reset_links();
     events::reset();
     let (start, args) = args.into_driver_inputs();
-    let mut driver = ConnectionDriver::<ServerDriver>::new(
+    let mut driver = Server(ConnectionDriver::<ServerDriver>::start(
         TestClock,
         list![start],
         list![args, false, ()],
         SoleLogicalPath,
         TestLink(link.clone()),
-    );
+    ));
     let send_side = KeyAddress::<Root, Root>::below::<
         sakuya_connection::kind::PathEntry<ServerChoices, Parts>,
         _,

@@ -26,7 +26,7 @@ use sakuya_connection::{
         amplification::AddressValidation,
         application_handles::established_layer::TryOpenStreamError,
         close::CloseReasonRecord,
-        first_flight::{FirstFlight, FirstFlightReadState, read_first_flight},
+        first_flight::{FirstFlight, FirstFlightReadState},
         new_token::ServerOnlyStart,
         parameters::{LocalTransportParameters, PeerTransportParameters, ResumingParameters},
         send::SendTypes,
@@ -37,6 +37,7 @@ use sakuya_connection::{
         },
     },
 };
+use sakuya_connection_handshake::first_flight::read_first_flight;
 use sakuya_connection_reset_stream_at::{
     self as reset_stream_at, ReliableStreamResets, ResetAtError, ResetStreamAtChoices,
     ResetStreamAtRequest,
@@ -89,6 +90,11 @@ choices!(
 
 impl ResetStreamAtChoices for ServerChoices {}
 
+struct HandshakeServer;
+sakuya_connection::composition!(
+    impl for HandshakeServer: server ServerChoices, [v1::Part, reset_stream_at::Part]
+);
+
 macro_rules! native_stream_set {
     ($name:ident, [$first:ty, $second:ty], $start_var:ident,
         [$($start:expr),*], [$($args:expr),*], $v1:ident, $extension:ident) => {
@@ -109,26 +115,28 @@ macro_rules! native_stream_set {
             pub struct DriverChoices;
             native_reset_composition!(ServerChoices, Parts, $name);
 
-            fn server_arguments(preread: bool) -> v1::ConnectionArgs<ServerChoices, Parts> {
+            fn server_arguments(
+                preread: Option<&common::TestLinkId>,
+            ) -> v1::ConnectionArgs<ServerChoices, Parts> {
                 let clock = tls_clock();
                 let client_dcid = cid(&CLIENT_DCID);
                 let (routing, mut receiver) = Routing::new(&[client_dcid, cid(&SERVER_CID)]);
                 let limits = MessageLimits::default();
-                let first_flight = if preread {
+                let first_flight = if let Some(server_link) = preread {
                     common::reset_links();
                     advance_to(ms(0));
                     let (client_routing, client_receiver) = Routing::new(&[client_dcid]);
-                    let mut client = client::start(
+                    let started = client::start(
                         true,
                         &clock,
                         TestLink(link()),
                         client_receiver,
                         &client_routing,
                     );
+                    let mut client = sakuya_test_support::driving::Direct::new(started);
                     assert!(Outer::new().poll(&mut client).is_pending());
                     let sent = common::take_sent();
                     assert!(!sent.is_empty(), "the client sends its first flight");
-                    let server_link = link();
                     let mut read = FirstFlightReadState::<ServerChoices>::new(
                         &AwsLcBackend,
                         &client_dcid,
@@ -139,7 +147,7 @@ macro_rules! native_stream_set {
                     );
                     let datagrams = sent
                         .into_iter()
-                        .map(|(_, payload)| arrived(payload, &server_link));
+                        .map(|(_, payload)| arrived(payload, server_link));
                     assert!(matches!(
                         poll_now(read_first_flight::<ServerChoices, Parts, _, _, _, _>(
                             &mut read,
@@ -166,7 +174,7 @@ macro_rules! native_stream_set {
             }
 
             fn driver(announce_reset: bool) -> Driver<DriverChoices> {
-                driver_with_args(announce_reset, server_arguments(false)).driver
+                driver_with_args(announce_reset, server_arguments(None)).driver
             }
 
             fn driver_with_args(
@@ -318,14 +326,14 @@ macro_rules! native_stream_set {
 
             #[test]
             fn the_formal_handshake_writes_the_reset_stream_at_parameter() {
-                let sakuya_connection::kind::BeforeInitialPath { mut driver, initial } =
-                    driver_with_args(true, server_arguments(true));
-                let root = KeyAddress::<Root, Root>::here();
-                driver.operate(&root, |view| {
-                    view.requests.push(NodeRequest::new(
-                        root.clone(), initial.path.request(SoleLogicalPath),
-                    ));
-                }).unwrap().unwrap();
+                use sakuya_connection::connection_driver::ConnectionComposition;
+                let server_link = link();
+                let $v1 = server_arguments(Some(&server_link));
+                let $extension = extension_args(true);
+                let started = HandshakeServer::connection(
+                    TestClock, list![$($args),*], SoleLogicalPath, TestLink(server_link),
+                );
+                let mut driver = sakuya_test_support::driving::Direct::new(started);
                 let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
                 driver.operate(&open, |view| {
                     assert!(ViewField::<
@@ -370,7 +378,7 @@ macro_rules! native_stream_set {
                 let root = KeyAddress::<Root, Root>::here();
                 let path = Path::at(SoleLogicalPath);
                 let sakuya_connection::kind::BeforeInitialPath { driver, initial } =
-                    driver_with_args(true, server_arguments(false));
+                    driver_with_args(true, server_arguments(None));
                 let mut fixture = Fixture { driver };
                 fixture.driver
                     .operate(

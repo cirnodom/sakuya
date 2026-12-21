@@ -182,7 +182,7 @@ pub(super) fn deliver_path_response(
     let pkt = seal_server_packet(pair, cid, pn, &response_payload);
     pair.client_routing.deliver(pkt, link_id);
     advance_to(common::now() + ms(1));
-    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    pair.poll_client();
 }
 
 pub(super) fn prepare_additional_path() -> (fixture::ExtConnected, ConnectionId) {
@@ -196,7 +196,7 @@ pub(super) fn prepare_additional_path() -> (fixture::ExtConnected, ConnectionId)
     for _ in 1..=200 {
         advance_to(common::now() + ms(1));
         {
-            let mut s = pair.server.borrow_mut();
+            let mut s = pair.server_driver.borrow_mut();
             native_link::poll_and_deliver(
                 &pair.server_outer,
                 &mut *s,
@@ -205,7 +205,7 @@ pub(super) fn prepare_additional_path() -> (fixture::ExtConnected, ConnectionId)
             );
         }
         {
-            let mut c = pair.client.borrow_mut();
+            let mut c = pair.client_driver.borrow_mut();
             native_link::poll_and_deliver(
                 &pair.client_outer,
                 &mut *c,
@@ -341,7 +341,7 @@ pub(super) fn open_following_additional_path() -> (fixture::ExtConnected, TestLi
     for _ in 1..=100 {
         advance_to(common::now() + ms(1));
         {
-            assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+            pair.poll_client();
             let sent = common::take_sent();
             let markings = common::take_sent_markings();
             for ((_, datagram), (tx_link, _)) in sent.into_iter().zip(markings) {
@@ -354,7 +354,7 @@ pub(super) fn open_following_additional_path() -> (fixture::ExtConnected, TestLi
             }
         }
         {
-            assert!(pair.server.with(|d| pair.server_outer.poll(d)).is_pending());
+            pair.poll_server();
             let sent = common::take_sent();
             let markings = common::take_sent_markings();
             for ((_, datagram), (tx_link, _)) in sent.into_iter().zip(markings) {
@@ -428,7 +428,7 @@ fn may_await_clears_peer_packet_wait_without_clearing_probe_and_switch_auto_acti
         ),
         Ok(())
     );
-    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    pair.poll_client();
     let mut c_largest = None;
     let challenge = take_challenge_on_link(&pair, &auto_link, &mut c_largest)
         .expect("client sent PATH_CHALLENGE on auto_link");
@@ -441,7 +441,7 @@ fn may_await_clears_peer_packet_wait_without_clearing_probe_and_switch_auto_acti
     let pkt1 = seal_server_packet(&mut pair, client_path1_cid, 1000, &ping_payload);
     pair.client_routing.deliver(pkt1, &probe_only_link);
     advance_to(common::now() + ms(1));
-    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    pair.poll_client();
     assert_eq!(
         awaits_validation(&pair, &probe_only_link),
         Some(true),
@@ -454,7 +454,7 @@ fn may_await_clears_peer_packet_wait_without_clearing_probe_and_switch_auto_acti
     let pkt2 = seal_server_packet(&mut pair, client_path1_cid, 1001, &ping_payload);
     pair.client_routing.deliver(pkt2, &initial_client_link);
     advance_to(common::now() + ms(1));
-    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    pair.poll_client();
     assert_eq!(
         awaits_validation(&pair, &probe_only_link),
         Some(false),
@@ -500,7 +500,7 @@ fn consecutive_probe_and_switch_on_open_following_path_supersedes_earlier_probe(
         ),
         Ok(())
     );
-    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    pair.poll_client();
     let challenge1 = take_challenge_on_link(&pair, &link1, &mut c_largest)
         .expect("client sent PATH_CHALLENGE on link1");
 
@@ -515,7 +515,7 @@ fn consecutive_probe_and_switch_on_open_following_path_supersedes_earlier_probe(
         ),
         Ok(())
     );
-    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    pair.poll_client();
     let challenge2 = take_challenge_on_link(&pair, &link2, &mut c_largest)
         .expect("client sent PATH_CHALLENGE on link2");
 
@@ -561,7 +561,7 @@ fn inbound_probe_on_open_validated_following_path_does_not_auto_activate() {
     let pkt = seal_server_packet(&mut pair, client_path1_cid, 1000, &probe_payload);
     pair.client_routing.deliver(pkt, &unknown_link);
     advance_to(common::now() + ms(1));
-    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    pair.poll_client();
 
     let mut c_largest = None;
     let challenge = take_challenge_on_link(&pair, &unknown_link, &mut c_largest)

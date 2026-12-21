@@ -121,6 +121,7 @@ pub(super) enum ObservedLinkPathRole {
 
 pub(super) struct Server {
     pub(super) driver: ConnectionDriver<driver::Q>,
+    _handshake: sakuya_connection::v1::handshake::Handshake<driver::Q>,
     routing: Routing,
     pub(super) link: TestLinkId,
     outer: Outer,
@@ -157,7 +158,10 @@ impl Server {
         );
         inputs.common.anti_amplification = AntiAmplificationFactor::new(2).unwrap();
         let (start, args) = inputs.into_driver_inputs();
-        let mut driver = ConnectionDriver::<driver::Q>::new(
+        let sakuya_connection::v1::handshake::Started {
+            mut driver,
+            handshake,
+        } = ConnectionDriver::<driver::Q>::start(
             TestClock,
             list![start],
             list![args, ()],
@@ -173,6 +177,7 @@ impl Server {
             .unwrap();
         Self {
             driver,
+            _handshake: handshake,
             routing,
             link,
             outer: Outer::new(),

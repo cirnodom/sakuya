@@ -9,7 +9,39 @@ pub struct ObservedEventsLog {
     pub local_vi: Vec<Option<VersionInformation>>,
     pub remote_vi: Vec<Option<VersionInformation>>,
     pub sent_long_packets: Vec<(EncryptionLevel, Version)>,
-    pub received_long_packets: Vec<(EncryptionLevel, Version)>,
+    pub received_long_packets: Vec<LongPacket>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Content {
+    AckOnly,
+    Crypto,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LongPacket {
+    pub level: EncryptionLevel,
+    pub version: Version,
+    pub content: Content,
+    pub sent_before_receipt: usize,
+}
+
+fn initial_content(packet: &PlainPacket<'_>) -> Content {
+    use sakuya_wire_v1::frame::{FrameRun, set::Frames};
+    if packet.level != EncryptionLevel::Initial {
+        return Content::Other;
+    }
+    let mut result = Content::Other;
+    for run in Frames::new(packet.payload(), PhantomData::<PartsPureV1>) {
+        match run.expect("valid Initial frames").extract() {
+            FrameRun::Padding(_) => {}
+            FrameRun::Ack(_) => result = Content::AckOnly,
+            FrameRun::Crypto(_) => return Content::Crypto,
+            _ => return Content::Other,
+        }
+    }
+    result
 }
 
 impl ObservedEventsLog {
@@ -145,10 +177,14 @@ impl<I, L: ExtractVersionInfo> PacketEvents<I, L> for ObservedEvents<L> {
 
     fn packet_received(&mut self, _: I, packet: &PlainPacket<'_>) {
         if let (Some(log), Some(version)) = (&self.log, long_header_version(packet.bytes)) {
-            log.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .received_long_packets
-                .push((packet.level, version));
+            let mut log = log.lock().unwrap_or_else(PoisonError::into_inner);
+            let sent_before_receipt = log.sent_long_packets.len();
+            log.received_long_packets.push(LongPacket {
+                level: packet.level,
+                version,
+                content: initial_content(packet),
+                sent_before_receipt,
+            });
         }
     }
 }

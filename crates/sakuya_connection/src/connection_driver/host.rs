@@ -140,10 +140,10 @@ macro_rules! __native_composition {
     };
     (
         @got $h:tt [[] $after:tt] $path:tt $rest:tt
-        [base { $($bdecl:tt)* } [$($server_call:tt)+] [$($client_call:tt)+] [$($extra_parts:tt)*] [$($split_fn:tt)+]]
+        [base { $($bdecl:tt)* } [$($extra_parts:tt)*] [$($split_fn:tt)+]]
     ) => {
         $crate::__native_composition! {
-            @next $h [[$path [base { $($bdecl)* } [$($server_call)+] [$($client_call)+] [$($extra_parts)*] [$($split_fn)+]]] $after] $rest
+            @next $h [[$path [base { $($bdecl)* } [$($extra_parts)*] [$($split_fn)+]]] $after] $rest
         }
     };
     (@got $h:tt [[$($base:tt)+] $after:tt] $path:tt $rest:tt [v1]) => {
@@ -287,7 +287,7 @@ macro_rules! __native_composition {
                         connection: $crate::start::ConnectionArgsOf<Choices, Protocol>,
                         path: $crate::share::PathKey<Protocol>,
                         link: <Choices as $crate::clock::ConnectionChoices>::Link,
-                    ) -> $crate::connection_driver::ConnectionDriver<Target> {
+                    ) -> $crate::v1::handshake::Started<Target> {
                         $crate::__native_composition! {
                             @build_connection $base_kind, clock, connection, path, link
                         }
@@ -310,7 +310,7 @@ macro_rules! __native_composition {
                     >,
                     path: $crate::share::PathKey<composition::Protocol>,
                     link: <composition::Choices as $crate::clock::ConnectionChoices>::Link,
-                ) -> $crate::connection_driver::ConnectionDriver<Self> {
+                ) -> $crate::v1::handshake::Started<Self> {
                     composition::connection(clock, connection, path, link)
                 }
 
@@ -330,7 +330,7 @@ macro_rules! __native_composition {
     };
 
     (@base_decls [v1]) => {};
-    (@base_decls [base { $($bdecl:tt)* } $server:tt $client:tt $extra:tt $split:tt]) => {
+    (@base_decls [base { $($bdecl:tt)* } $extra:tt $split:tt]) => {
         $($bdecl)*
     };
 
@@ -344,13 +344,13 @@ macro_rules! __native_composition {
                 $connection,
             );
         let args = args.append(());
-        $crate::connection_driver::ConnectionDriver::<Target>::new(
+        $crate::connection_driver::ConnectionDriver::<Target>::start(
             $clock, starts, args, $path, $link,
         )
     }};
     (
         @build_connection
-        [base $bdecl:tt $server:tt $client:tt $extra:tt [$($split_fn:tt)+]],
+        [base $bdecl:tt $extra:tt [$($split_fn:tt)+]],
         $clock:ident, $connection:ident, $path:ident, $link:ident
     ) => {{
         use $crate::composition::__private::nitori_driver::nitori_hetero::list::{
@@ -366,7 +366,7 @@ macro_rules! __native_composition {
         } = args.pop_head();
         let (v1_args, extra_args) = ($($split_fn)+)(root_args);
         let args = ext_args.concat(extra_args).prepend(v1_args).append(());
-        $crate::connection_driver::ConnectionDriver::<Target>::new(
+        $crate::connection_driver::ConnectionDriver::<Target>::start(
             $clock, starts, args, $path, $link,
         )
     }};
@@ -389,7 +389,7 @@ macro_rules! __native_composition {
     };
     (
         @role server;
-        base [base $bdecl:tt [$($server_call:tt)+] $client:tt [$($extra_parts:tt)*] $split:tt];
+        base [base $bdecl:tt [$($extra_parts:tt)*] $split:tt];
         $($rest:tt)*
     ) => {
         $crate::__v1_native_calls! {
@@ -398,7 +398,6 @@ macro_rules! __native_composition {
                 <<Choices as $crate::v1::common_choices::V1Choices>::Side
                     as $crate::v1::common_choices::ServerSideTypes>::Issuer
             >];
-            handshake_op [$($server_call)+];
             $($rest)*
             contributions [];
             extra_parts [$($extra_parts)*];
@@ -424,7 +423,7 @@ macro_rules! __native_composition {
     };
     (
         @role client;
-        base [base $bdecl:tt $server:tt [$($client_call:tt)+] [$($extra_parts:tt)*] $split:tt];
+        base [base $bdecl:tt [$($extra_parts:tt)*] $split:tt];
         $($rest:tt)*
     ) => {
         $crate::__v1_native_calls! {
@@ -435,7 +434,6 @@ macro_rules! __native_composition {
                 <<Choices as $crate::v1::common_choices::V1Choices>::Side
                     as $crate::v1::common_choices::ClientSideTypes>::RetryPolicy,
             >];
-            handshake_op [$($client_call)+];
             $($rest)*
             contributions [];
             extra_parts [$($extra_parts)*];
@@ -459,7 +457,7 @@ macro_rules! __native_composition {
                 connection: $crate::start::ConnectionArgsOf<$t, $($family)+::Protocol>,
                 path: $crate::share::PathKey<$($family)+::Protocol>,
                 link: <$t as $crate::clock::ConnectionChoices>::Link,
-            ) -> $crate::connection_driver::ConnectionDriver<Self> {
+            ) -> $crate::v1::handshake::Started<Self> {
                 $($family)+::connection_for::<$c>(clock, connection, path, link)
             }
 

@@ -143,7 +143,7 @@ fn open_v2_initial_close(
 fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
     run(async {
         // 1) Pure V2 stateless Retry.
-        let mut s_v2_cfg = ServerConfig::new(
+        let mut s_v2_cfg = server_plan!(
             ServerStarts::new(false),
             server_conn_capacities(),
             thresholds(),
@@ -153,12 +153,11 @@ fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
             ],
             aead_tokens(),
             TestRetryPolicy::ForceUnlessValidated,
-        )
-        .unwrap();
-        s_v2_cfg.offered_versions = vec![V2_VERSION];
+        );
+        s_v2_cfg.routing.offered_versions = vec![V2_VERSION];
         let server_v2 =
             spawn_server::<UdpV2, ServerOnlyV2>(s_v2_cfg, BindingDeclarations::default());
-        let mut incoming_v2 = server_v2.endpoint.incoming();
+        let mut incoming_v2 = server_v2.attempts;
 
         let c_v2_cfg = ClientConfig::new(
             ClientStarts::new(),
@@ -172,33 +171,32 @@ fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
             ContinueOnRetry,
         )
         .unwrap();
-        let (client_v2, h_v2, c_v2_reflow, c_v2_drv) =
+        let (client_v2, h_v2, c_v2_config, c_v2_drv) =
             spawn_client::<UdpV2, ClientOnlyV2>(c_v2_cfg);
-        let out_v2 = within(
-            "v2 connect",
-            h_v2.connect(
-                server_v2.address,
+        let out_v2 = within("v2 connect", h_v2.connect_link(server_v2.address))
+            .await
+            .unwrap()
+            .configure::<ClientOnlyV2>(
+                c_v2_config.clone(),
                 ServerTarget::from_host_name("example.com").unwrap(),
-            ),
-        )
-        .await
-        .unwrap();
-        let c_v2_conn_drv = Rc::new(RefCell::new(out_v2.start().unwrap()));
-        let c_v2_conn = ConnectionHandle::new(c_v2_conn_drv.clone());
-        let c_v2_task = tokio::task::spawn_local(SharedConnectionDriver::new(c_v2_conn_drv));
+            );
+        let (c_v2_conn, c_v2_task) = drive_connection!(out_v2.start().unwrap());
 
-        // Stateless Retry handled by ReflowDriver before any TerminableIncoming is emitted:
-        // the first TerminableIncoming already carries `ReturnedToken::Retry`.
-        let Some(Incoming::Terminable(half_v2)) =
-            within("v2 retried incoming", incoming_v2.next()).await
-        else {
-            panic!("v2 server ended");
-        };
-        assert_eq!(half_v2.facts().version, V2_VERSION);
-        assert!(matches!(half_v2.facts().token, ReturnedToken::Retry { .. }));
-        let s_v2_conn_drv = Rc::new(RefCell::new(half_v2.accept().unwrap()));
-        let s_v2_conn = ConnectionHandle::new(s_v2_conn_drv.clone());
-        let s_v2_task = tokio::task::spawn_local(SharedConnectionDriver::new(s_v2_conn_drv));
+        // The admission service answers Retry before publishing a receiver.
+        // The first registration already carries `ReturnedToken::Retry`.
+        let input_v2 = within("v2 retried incoming", incoming_v2.recv())
+            .await
+            .expect("server ended before incoming arrived");
+        let input_v2 = within("the first Initial", input_v2.initial_arrived())
+            .await
+            .unwrap()
+            .configure::<ServerOnlyV2>(server_v2.connection.clone());
+        assert_eq!(input_v2.facts().version, V2_VERSION);
+        assert!(matches!(
+            input_v2.facts().token,
+            ReturnedToken::Retry { .. }
+        ));
+        let (s_v2_conn, s_v2_task) = drive_connection!(input_v2.start().unwrap());
 
         exchange_bidi_streams!(&c_v2_conn, &s_v2_conn);
 
@@ -210,13 +208,12 @@ fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
         drop(incoming_v2);
         server_v2.endpoint.close();
         client_v2.close();
-        within("s_v2 reflow", server_v2.reflow).await.unwrap();
+        within("s_v2 service", server_v2.service).await.unwrap();
         within("s_v2 drv", server_v2.driver).await.unwrap();
-        within("c_v2 reflow", c_v2_reflow).await.unwrap();
         within("c_v2 drv", c_v2_drv).await.unwrap();
 
         // 2) Compatible v1 -> v2 stateless Retry (Retry signed with V1, then upgraded to V2).
-        let mut s_cmp_cfg = ServerConfig::new(
+        let mut s_cmp_cfg = server_plan!(
             ServerStarts::new(false),
             server_conn_capacities(),
             thresholds(),
@@ -229,12 +226,11 @@ fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
             ],
             aead_tokens(),
             TestRetryPolicy::ForceUnlessValidated,
-        )
-        .unwrap();
-        s_cmp_cfg.offered_versions = vec![V2_VERSION, V1_VERSION];
+        );
+        s_cmp_cfg.routing.offered_versions = vec![V2_VERSION, V1_VERSION];
         let server_cmp =
             spawn_server::<UdpV1V2, ServerCompat>(s_cmp_cfg, BindingDeclarations::default());
-        let mut incoming_cmp = server_cmp.endpoint.incoming();
+        let mut incoming_cmp = server_cmp.attempts;
 
         let c_cmp_log = ObservedEventsLog::new_handle();
         let c_cmp_cfg = ClientConfig::new(
@@ -249,34 +245,30 @@ fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
             ContinueOnRetry,
         )
         .unwrap();
-        let (client_cmp, h_cmp, c_cmp_reflow, c_cmp_drv) =
+        let (client_cmp, h_cmp, c_cmp_config, c_cmp_drv) =
             spawn_client::<UdpV1V2, ClientCompat>(c_cmp_cfg);
-        let out_cmp = within(
-            "compat connect",
-            h_cmp.connect(
-                server_cmp.address,
+        let out_cmp = within("compat connect", h_cmp.connect_link(server_cmp.address))
+            .await
+            .unwrap()
+            .configure::<ClientCompat>(
+                c_cmp_config.clone(),
                 ServerTarget::from_host_name("example.com").unwrap(),
-            ),
-        )
-        .await
-        .unwrap();
-        let c_cmp_conn_drv = Rc::new(RefCell::new(out_cmp.start().unwrap()));
-        let c_cmp_conn = ConnectionHandle::new(c_cmp_conn_drv.clone());
-        let c_cmp_task = tokio::task::spawn_local(SharedConnectionDriver::new(c_cmp_conn_drv));
+            );
+        let (c_cmp_conn, c_cmp_task) = drive_connection!(out_cmp.start().unwrap());
 
-        let Some(Incoming::Terminable(half_cmp)) =
-            within("compat retried incoming", incoming_cmp.next()).await
-        else {
-            panic!("compat server ended");
-        };
-        assert_eq!(half_cmp.facts().version, V1_VERSION);
+        let input_cmp = within("compat retried incoming", incoming_cmp.recv())
+            .await
+            .expect("server ended before incoming arrived");
+        let input_cmp = within("the first Initial", input_cmp.initial_arrived())
+            .await
+            .unwrap()
+            .configure::<ServerCompat>(server_cmp.connection.clone());
+        assert_eq!(input_cmp.facts().version, V1_VERSION);
         assert!(matches!(
-            half_cmp.facts().token,
+            input_cmp.facts().token,
             ReturnedToken::Retry { .. }
         ));
-        let s_cmp_conn_drv = Rc::new(RefCell::new(half_cmp.accept().unwrap()));
-        let s_cmp_conn = ConnectionHandle::new(s_cmp_conn_drv.clone());
-        let s_cmp_task = tokio::task::spawn_local(SharedConnectionDriver::new(s_cmp_conn_drv));
+        let (s_cmp_conn, s_cmp_task) = drive_connection!(input_cmp.start().unwrap());
 
         exchange_bidi_streams!(&c_cmp_conn, &s_cmp_conn);
         {
@@ -293,9 +285,8 @@ fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
         drop(incoming_cmp);
         server_cmp.endpoint.close();
         client_cmp.close();
-        within("s_cmp reflow", server_cmp.reflow).await.unwrap();
+        within("s_cmp service", server_cmp.service).await.unwrap();
         within("s_cmp drv", server_cmp.driver).await.unwrap();
-        within("c_cmp reflow", c_cmp_reflow).await.unwrap();
         within("c_cmp drv", c_cmp_drv).await.unwrap();
     });
 }
@@ -311,24 +302,22 @@ fn tampered_v2_retry_token_gets_v2_initial_invalid_token_close() {
 }
 
 #[test]
-fn a_late_v2_initial_returns_the_waiting_half_and_an_invalid_token_close() {
+fn a_late_v2_initial_returns_the_waiting_input_and_an_invalid_token_close() {
     check_v2_invalid_token_close(Some(LateWait::Initial));
 }
 
 #[test]
-fn a_late_v2_initial_returns_the_prereading_half_and_an_invalid_token_close() {
+fn a_late_v2_initial_returns_the_prereading_input_and_an_invalid_token_close() {
     check_v2_invalid_token_close(Some(LateWait::ClientHello));
 }
 
 fn check_v2_invalid_token_close(late: Option<LateWait>) {
     use super::security_regressions::build_unencrypted_long_packet;
     use futures_util::FutureExt as _;
-    use sakuya_endpoint_v1::incoming::{
-        InitialArrivedError, InitialInputError, ReadClientHelloError,
-    };
+    use sakuya_endpoint_v1::incoming::{InitialArrivedError, InitialInputError};
 
     run(async {
-        let mut s_cfg = ServerConfig::new(
+        let mut s_cfg = server_plan!(
             ServerStarts::new(false),
             server_conn_capacities(),
             thresholds(),
@@ -338,11 +327,10 @@ fn check_v2_invalid_token_close(late: Option<LateWait>) {
             ],
             aead_tokens(),
             TestRetryPolicy::ForceUnlessValidated,
-        )
-        .unwrap();
-        s_cfg.offered_versions = vec![V2_VERSION];
+        );
+        s_cfg.routing.offered_versions = vec![V2_VERSION];
         let server = spawn_server::<UdpV2, ServerOnlyV2>(s_cfg, BindingDeclarations::default());
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
 
         let peer_sock = bind();
         let peer_link = within("peer link", peer_sock.connect(server.address))
@@ -391,14 +379,12 @@ fn check_v2_invalid_token_close(late: Option<LateWait>) {
             within("send v2 0-RTT", sakuya_link::Link::send(&peer_link, &batch))
                 .await
                 .unwrap();
-            let Some(Incoming::Terminable(half)) =
-                within("v2 0-RTT incoming", incoming.next()).await
-            else {
-                panic!("server ended before the incoming connection arrived");
-            };
-            assert!(half.facts().born_from_zero_rtt);
-            assert_eq!(half.facts().version, V2_VERSION);
-            Some((wait, half))
+            let input = within("v2 0-RTT incoming", incoming.recv())
+                .await
+                .expect("server ended before incoming arrived");
+            assert!(input.facts().born_from_zero_rtt);
+            assert_eq!(input.facts().version, V2_VERSION);
+            Some((wait, input))
         } else {
             None
         };
@@ -419,31 +405,43 @@ fn check_v2_invalid_token_close(late: Option<LateWait>) {
         .await
         .unwrap();
 
-        if let Some((wait, half)) = waiting {
-            let facts = half.facts().clone();
-            let (half, response) = match wait {
+        if let Some((wait, input)) = waiting {
+            let facts = input.facts().clone();
+            let (input, response) = match wait {
                 LateWait::Initial => {
                     let Err(InitialArrivedError {
-                        half,
+                        input,
                         source: InitialInputError::InvalidRetryToken { response },
-                    }) = within("late v2 Initial", half.initial_arrived()).await
+                    }) = within("late v2 Initial", input.initial_arrived()).await
                     else {
-                        panic!("waiting for Initial must return the half and its response");
+                        panic!(
+                            "waiting for Initial must return the registered input and its response"
+                        );
                     };
-                    (half, response)
+                    (input, response)
                 }
                 LateWait::ClientHello => {
-                    let Err(ReadClientHelloError::InitialInput {
-                        half,
-                        source: InitialInputError::InvalidRetryToken { response },
-                    }) = within("v2 preread", half.read_client_hello()).await
-                    else {
-                        panic!("waiting for ClientHello must return the half and its response");
+                    // A bad late Initial must fail before TLS sees any bytes.
+                    let preread = async {
+                        match input.initial_arrived().await {
+                            Ok(ready) => Ok(ready
+                                .configure::<ServerOnlyV2>(server.connection.clone())
+                                .read_client_hello()
+                                .await),
+                            Err(error) => Err(error),
+                        }
                     };
-                    (half, response)
+                    let Err(InitialArrivedError {
+                        input,
+                        source: InitialInputError::InvalidRetryToken { response },
+                    }) = within("v2 preread", preread).await
+                    else {
+                        panic!("waiting for ClientHello must return the registration and response");
+                    };
+                    (input, response)
                 }
             };
-            assert_eq!(half.facts(), &facts);
+            assert_eq!(input.facts(), &facts);
 
             // The response can outlive the incoming connection. First
             // receive the matching Initial with the original Retry token.
@@ -458,22 +456,22 @@ fn check_v2_invalid_token_close(late: Option<LateWait>) {
             )
             .await
             .unwrap();
-            let half = within(
-                "the same half takes the corrected Initial",
-                half.initial_arrived(),
+            let input = within(
+                "the same registration takes the corrected Initial",
+                input.initial_arrived(),
             )
             .await
             .unwrap();
-            assert!(half.facts().born_from_zero_rtt);
-            assert_eq!(half.facts().version, V2_VERSION);
+            assert!(input.facts().born_from_zero_rtt);
+            assert_eq!(input.facts().version, V2_VERSION);
             assert_eq!(
-                half.facts().token,
+                input.facts().token,
                 ReturnedToken::Retry {
                     original_dcid: orig_dcid,
                     retry_scid
                 }
             );
-            drop(half);
+            drop(input);
             assert!(
                 sakuya_link::Link::recv(&peer_link).now_or_never().is_none(),
                 "the application has not sent the returned close yet"
@@ -496,7 +494,7 @@ fn check_v2_invalid_token_close(late: Option<LateWait>) {
 
         drop(incoming);
         server.endpoint.close();
-        within("server reflow", server.reflow).await.unwrap();
+        within("server service", server.service).await.unwrap();
         within("server driver", server.driver).await.unwrap();
     });
 }
@@ -504,7 +502,7 @@ fn check_v2_invalid_token_close(late: Option<LateWait>) {
 #[test]
 fn pure_v2_read_client_hello_and_refuse_returns_v2_connection_refused() {
     run(async {
-        let mut s_cfg = ServerConfig::new(
+        let mut s_cfg = server_plan!(
             ServerStarts::new(false),
             server_conn_capacities(),
             thresholds(),
@@ -514,12 +512,10 @@ fn pure_v2_read_client_hello_and_refuse_returns_v2_connection_refused() {
             ],
             aead_tokens(),
             TestRetryPolicy::Never,
-        )
-        .unwrap();
-        s_cfg.offered_versions = vec![V2_VERSION];
+        );
+        s_cfg.routing.offered_versions = vec![V2_VERSION];
         let server = spawn_server::<UdpV2, ServerOnlyV2>(s_cfg, BindingDeclarations::default());
-        let _incoming = server.endpoint.incoming();
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
 
         let c_log = ObservedEventsLog::new_handle();
         let c_cfg = ClientConfig::new(
@@ -534,26 +530,26 @@ fn pure_v2_read_client_hello_and_refuse_returns_v2_connection_refused() {
             ContinueOnRetry,
         )
         .unwrap();
-        let (client, h_client, client_reflow, client_driver) =
+        let (client, h_client, client_config, client_driver) =
             spawn_client::<UdpV2, ClientOnlyV2>(c_cfg);
-        let outgoing = within(
-            "v2 connect",
-            h_client.connect(
-                server.address,
+        let outgoing = within("v2 connect", h_client.connect_link(server.address))
+            .await
+            .unwrap()
+            .configure::<ClientOnlyV2>(
+                client_config.clone(),
                 ServerTarget::from_host_name("example.com").unwrap(),
-            ),
-        )
-        .await
-        .unwrap();
-        let c_drv = Rc::new(RefCell::new(outgoing.start().unwrap()));
-        let c_conn = ConnectionHandle::new(c_drv.clone());
-        let c_task = tokio::task::spawn_local(SharedConnectionDriver::new(c_drv));
+            );
+        let (c_conn, c_task) = drive_connection!(outgoing.start().unwrap());
 
-        let Some(Incoming::Terminable(half)) = within("incoming", incoming.next()).await else {
-            panic!("server ended");
-        };
-        assert_eq!(half.facts().version, V2_VERSION);
-        let (hello, half) = within("read_client_hello", half.read_client_hello())
+        let input = within("incoming", incoming.recv())
+            .await
+            .expect("server ended before incoming arrived");
+        let input = within("the first Initial", input.initial_arrived())
+            .await
+            .unwrap()
+            .configure::<ServerOnlyV2>(server.connection.clone());
+        assert_eq!(input.facts().version, V2_VERSION);
+        let (hello, input) = within("read_client_hello", input.read_client_hello())
             .await
             .expect("read_client_hello succeeds on v2 Initial");
         assert_eq!(
@@ -571,7 +567,7 @@ fn pure_v2_read_client_hello_and_refuse_returns_v2_connection_refused() {
 
         within(
             "refuse v2",
-            half.refuse(TransportImmediateClose {
+            input.refuse(TransportImmediateClose {
                 code: TransportErrorCode::CONNECTION_REFUSED,
                 frame_type: None,
                 reason_phrase: Bytes::from_static(b"v2 refused"),
@@ -594,7 +590,8 @@ fn pure_v2_read_client_hello_and_refuse_returns_v2_connection_refused() {
             assert!(
                 log.received_long_packets
                     .iter()
-                    .any(|(lvl, v)| *lvl == EncryptionLevel::Initial && *v == V2_VERSION),
+                    .any(|packet| packet.level == EncryptionLevel::Initial
+                        && packet.version == V2_VERSION),
                 "refusal must arrive as V2 Initial: {:?}",
                 log.received_long_packets
             );
@@ -602,12 +599,10 @@ fn pure_v2_read_client_hello_and_refuse_returns_v2_connection_refused() {
 
         within("client task", c_task).await.unwrap();
         drop(incoming);
-        drop(_incoming);
         server.endpoint.close();
         client.close();
-        within("server reflow", server.reflow).await.unwrap();
+        within("server service", server.service).await.unwrap();
         within("server driver", server.driver).await.unwrap();
-        within("client reflow", client_reflow).await.unwrap();
         within("client driver", client_driver).await.unwrap();
     });
 }

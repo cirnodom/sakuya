@@ -3,10 +3,11 @@
 //! the frames it takes, and how version 1 builds and ends it.
 //!
 //! The established layer of version 1 holds one stream set, of the kind the
-//! host chooses ([`CommonHostChoices::Streams`](super::common_choices::CommonHostChoices::Streams)). It is made when the layer is
-//! built, from the transport parameters of both sides and this side's role
-//! ([`StreamSetFacts`]) and from the configuration the connection was made
-//! with ([`StreamSetConfig`]); when the layer ends, every stream hears of it
+//! host chooses ([`CommonHostChoices::Streams`](super::common_choices::CommonHostChoices::Streams)). The layer saves the
+//! [`StreamSetFacts`], configuration, event handle and publishing intake.
+//! The first stream operation or incoming stream or flow-control frame
+//! constructs the set using the peer's current limits and reset support.
+//! When the layer ends, every stream hears of it
 //! ([`StreamSet::layer_ended`]). The dispatch of a packet's frames hands the
 //! nine frames of streams and flow control to it (see
 //! [`dispatch`](super::dispatch)).
@@ -23,7 +24,7 @@
 //! The set also writes the nine frames, through one kind of frame source
 //! for each, and keeps the tickets of their intents, which it publishes
 //! through the send strategy's publisher, or through an intake of its own
-//! that it asks the strategy's core for when it is built ([`send`]).
+//! that the layer takes from the strategy's core when built ([`send`]).
 
 pub(in crate::v1) mod driver;
 mod feedback;
@@ -186,7 +187,7 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
     type Events;
 
     /// What the set publishes through apart from the publisher it is lent,
-    /// got from the strategy's core when the set is built
+    /// got from the strategy's core when the established layer is built
     /// ([`ComponentIntake`](super::send_planning::ComponentIntake)): `()` for a set that publishes through the
     /// publisher.
     type Intake;

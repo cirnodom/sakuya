@@ -6,72 +6,45 @@
 use core::{fmt, marker::PhantomData};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use bytes::{Buf, Bytes, BytesMut};
-use kasen_handshake::{
-    client::engine::{ClientHandshakeSteps, EarlyDataOutcome},
-    extension::alpn::ProtocolName,
-    schedule::Exporter,
-    server::{engine::ServerHandshakeSteps, targets::SelectedTarget},
-};
+use bytes::{Buf, BytesMut};
 use nitori_bytes::SplitTo;
-use nitori_call::{LentAccess, call};
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{
-    call::{CallFamily, Composition, LoanNeeds},
+    call::Composition,
     driver::{Driver, Lend},
     id::Numbered,
 };
 use nitori_hetero::sum::Sum;
 use sakuya_connection::{
-    clock::{ConnectionChoices, InstantOf},
+    clock::ConnectionChoices,
     connection_driver::{ConnectionComposition, PartKeeps, RetainPart, Retained},
     dispatch::FrameFieldsErrorPart,
     error::{
         ConnectionErrorOf, ConnectionErrorPart, ConnectionErrorsOf, ErrorPrependMode,
         ShiftErrorWithinSegment, SumErrorSlotShift, TransportParameterValueErrorPart,
-        TransportParameterValueErrorsOf,
     },
     frame_source::{FrameSourceItemsOf, FrameSourcePart, PacketKind},
     kind,
     part::{BasePartIndex, BaseTransportParameterPosition},
-    protocol::{
-        Empty, InitialKeysOf, OneRttKeyOf, ProtocolList, ProtocolStep, StreamResetsOf, VersionOf,
-    },
+    protocol::{Empty, InitialKeysOf, ProtocolList, ProtocolStep, StreamResetsOf, VersionOf},
     send_strategy::{SendIntentPart, SendStrategyTypes, ranked::RankedSendStrategy},
-    share::{LogicalPathKeys, PathKey},
-    start::{OpenStartOf, PartStart, PartStarts},
+    share::LogicalPathKeys,
+    start::{PartStart, PartStarts},
     v1::{
-        self, BaseConnectionStart, Choices, ConnectionArgs, ConnectionStart, DriverConnectionArgs,
-        EventsOf, HasBaseStart, MakerChoices,
-        advancing::{
-            HandshakeCallView, HandshakeInputs, InitialKeyFields, ParameterInputs,
-            ResumptionInputs, accept_peer_parameters, check_client_initial_source,
-            check_resumed_early_data, check_server_connection_ids,
-            client_driver::discard_zero_rtt_send_keys,
-            client_finish_driver::decide_early_layer_fate,
-            encode_transport_parameters,
-            parameters::{
-                InitialSourceConnectionIdIndex, MaxAckDelayIndex, MaxUdpPayloadSizeIndex,
-                OriginalDestinationConnectionIdIndex, RetrySourceConnectionIdIndex,
-            },
-            read_peer_transport_parameters, version_resumption_scope,
-        },
+        self, Choices, ConnectionArgs, ConnectionStart, DriverConnectionArgs, HasBaseStart,
+        MakerChoices,
         application_handles::connection::{
-            ClientHandshakeFacts, ConnectionHandleRemainsOf, RetainHandleNeeds,
-            ServerHandshakeFacts, retain_handle_records,
+            ConnectionHandleRemainsOf, RetainHandleNeeds, retain_handle_records,
         },
         close::TransportClose,
-        common_choices::{CommonHostChoices, CommonSide, ServerSideTypes, V1Choices},
+        common_choices::{CommonHostChoices, CommonSide, V1Choices},
         crypto::send::OffsetMapCryptoSendBuffer,
-        events::{PacketEvents, SharedEventsPart},
+        events::SharedEventsPart,
         input::LogicalPathDatagramReceiver,
-        keys::{OneRttProtection, ZeroRttReceiving, ZeroRttSending},
-        new_token::NewTokenSource,
         parameters::{
-            AcceptedZeroRttParameters, AcceptedZeroRttParametersPart, BaseParametersPart,
-            PartSlots, ZeroRttLimitSlots,
+            AcceptedZeroRttParametersPart, BaseParametersPart, PartSlots, ZeroRttLimitSlots,
         },
-        state_choices::{StateHostChoices, StateMakerChoices, StateSide},
+        state_choices::{StateHostChoices, StateMakerChoices},
         streams::owned::OwnedStreamSetFamily,
     },
 };
@@ -86,22 +59,15 @@ use sakuya_test_support::{
     connection_driver::{ClientChoices, ServerChoices},
 };
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{Alternative, In, List, Lookup, PartsError};
+use sakuya_wire::parts::{Alternative, In, List, PartsError};
 use sakuya_wire_v1::{
-    connection_id::ConnectionId,
     frame::set::FrameSetPart,
     header::V1,
     parameters::ParametersPart,
-    role::Role,
     transport_error::TransportErrorCode,
     transport_parameters::{
-        TransportParameterSlots, TransportParameterSpace,
-        connection_id::{
-            InitialSourceConnectionId, OriginalDestinationConnectionId, RetrySourceConnectionId,
-        },
-        integer::{
-            AckDelayExponent, InitialMaxData, MaxAckDelay, MaxIdleTimeout, MaxUdpPayloadSize,
-        },
+        TransportParameterSpace,
+        integer::{AckDelayExponent, InitialMaxData, MaxIdleTimeout},
         preferred_address::PreferredAddress,
     },
 };
@@ -255,8 +221,6 @@ macro_rules! dummy_root_entry {
         $($next)+! {
             $($state)*
             [base {}
-                [crate::DummyServerHandshake<Choices, Protocol>]
-                [crate::DummyClientHandshake<Choices, Protocol, ClientZeroRttCheck>]
                 []
                 [(|args| (args, nitori_hetero::list![]))]
             ]
@@ -266,8 +230,6 @@ macro_rules! dummy_root_entry {
         $($next)+! {
             $($state)*
             [base {}
-                [crate::DummyServerHandshake<Choices, Protocol>]
-                [crate::DummyClientHandshake<Choices, Protocol, ClientZeroRttCheck>]
                 []
                 [(|args| (args, nitori_hetero::list![]))]
             ]
@@ -433,6 +395,8 @@ where
     sakuya_connection::protocol::ProtocolOf<P>:
         sakuya_connection::protocol::Protocol<Version = v1::V1VersionSpec>,
 {
+    fn handshake_parameters(_: &mut v1::OpenStart<T>) {}
+
     fn root_start_mut(start: &mut v1::RootStart<T>) -> &mut v1::RootStart<T> {
         start
     }
@@ -472,241 +436,6 @@ where
     }
 }
 
-#[call]
-pub async fn dummy_server_handshake<W, T, P>(host: &mut impl LentAccess<Family = W>)
-where
-    W: CallFamily<K = kind::Open<T, P>>,
-    for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P> + ParameterInputs<P> + ResumptionInputs,
-    T: Choices,
-    <T as V1Choices>::Side: ServerSideTypes
-        + CommonSide<
-            LayerSelection = SelectedTarget<
-                <<<T as V1Choices>::Side as v1::Side>::Tls as ServerHandshakeSteps>::Target,
-            >,
-            HandshakeFacts = ServerHandshakeFacts<
-                <<<T as V1Choices>::Side as v1::Side>::Tls as ServerHandshakeSteps>::Target,
-            >,
-            Exporter = Exporter<
-                <<<T as V1Choices>::Side as v1::Side>::Tls as ServerHandshakeSteps>::Crypto,
-            >,
-        > + v1::Side<Own = v1::handshake_done::HandshakeDoneSource>
-        + StateSide<
-            NewTokens = NewTokenSource<<<T as V1Choices>::Side as ServerSideTypes>::Issuer>,
-            OwnZeroRttKeys<T::Crypto, InstantOf<T>, VersionOf<P>> = ZeroRttReceiving<
-                T::Crypto,
-                InstantOf<T>,
-                VersionOf<P>,
-            >,
-        >,
-    <<T as V1Choices>::Side as v1::Side>::Tls:
-        ServerHandshakeSteps<Crypto: 'static, Target: 'static> + 'static,
-    P: ProtocolList
-        + LogicalPathKeys
-        + ConnectionErrorsOf
-        + BaseConnectionStart<T, P>
-        + TransportParameterValueErrorsOf
-        + BaseTransportParameterPosition<InitialSourceConnectionId>
-        + BaseTransportParameterPosition<MaxUdpPayloadSize>
-        + BaseTransportParameterPosition<MaxAckDelay>
-        + 'static,
-    VersionOf<P>: VersionProtection<T::Crypto>,
-    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
-    <P as ConnectionErrorsOf>::ConnectionErrors:
-        Alternative<v1::error::V1ConnectionErrorOf<P>, BasePartIndex>,
-    TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, InitialSourceConnectionIdIndex<P>>
-        + Lookup<Option<MaxUdpPayloadSize>, MaxUdpPayloadSizeIndex<P>>
-        + Lookup<Option<MaxAckDelay>, MaxAckDelayIndex<P>>
-        + 'static,
-    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
-{
-    host.with(|mut driver| {
-        let phases = driver.needs();
-        let _dcid: Option<ConnectionId> = phases.with_initial_keys_mut(
-            |InitialKeyFields {
-                 backend: _,
-                 keys,
-                 initial_dcid,
-             }| {
-                let _ = keys.original_version();
-                *initial_dcid
-            },
-        );
-        let written = phases.write_parameters();
-        let _ = check_resumed_early_data(phases, &Bytes::new(), None::<&ProtocolName<Bytes>>);
-        let _ = check_client_initial_source::<P, InitialSourceConnectionIdIndex<P>, BasePartIndex>(
-            &written.slots,
-            None,
-        );
-        let _ = read_peer_transport_parameters::<P, BasePartIndex>(&[], Role::Server);
-        let _ = version_resumption_scope(sakuya_wire_v1::header::VERSION);
-        accept_peer_parameters::<T, P, MaxUdpPayloadSizeIndex<P>, MaxAckDelayIndex<P>>(
-            phases,
-            written.slots,
-        );
-        let encoded = phases.write_parameters();
-        let _ = encode_transport_parameters::<P>(encoded.slots, Role::Server);
-    });
-    core::future::pending::<()>().await
-}
-
-impl<T, P> DummyServerHandshake<T, P>
-where
-    T: Choices,
-    <T as V1Choices>::Side: ServerSideTypes
-        + CommonSide<
-            LayerSelection = SelectedTarget<
-                <<<T as V1Choices>::Side as v1::Side>::Tls as ServerHandshakeSteps>::Target,
-            >,
-            HandshakeFacts = ServerHandshakeFacts<
-                <<<T as V1Choices>::Side as v1::Side>::Tls as ServerHandshakeSteps>::Target,
-            >,
-            Exporter = Exporter<
-                <<<T as V1Choices>::Side as v1::Side>::Tls as ServerHandshakeSteps>::Crypto,
-            >,
-        > + v1::Side<Own = v1::handshake_done::HandshakeDoneSource>
-        + StateSide<
-            NewTokens = NewTokenSource<<<T as V1Choices>::Side as ServerSideTypes>::Issuer>,
-            OwnZeroRttKeys<T::Crypto, InstantOf<T>, VersionOf<P>> = ZeroRttReceiving<
-                T::Crypto,
-                InstantOf<T>,
-                VersionOf<P>,
-            >,
-        >,
-    <<T as V1Choices>::Side as v1::Side>::Tls:
-        ServerHandshakeSteps<Crypto: 'static, Target: 'static> + 'static,
-    P: ProtocolList
-        + LogicalPathKeys
-        + ConnectionErrorsOf
-        + BaseConnectionStart<T, P>
-        + TransportParameterValueErrorsOf
-        + BaseTransportParameterPosition<InitialSourceConnectionId>
-        + BaseTransportParameterPosition<MaxUdpPayloadSize>
-        + BaseTransportParameterPosition<MaxAckDelay>
-        + 'static,
-    VersionOf<P>: VersionProtection<T::Crypto>,
-    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
-    <P as ConnectionErrorsOf>::ConnectionErrors:
-        Alternative<v1::error::V1ConnectionErrorOf<P>, BasePartIndex>,
-    TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, InitialSourceConnectionIdIndex<P>>
-        + Lookup<Option<MaxUdpPayloadSize>, MaxUdpPayloadSizeIndex<P>>
-        + Lookup<Option<MaxAckDelay>, MaxAckDelayIndex<P>>
-        + 'static,
-    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
-{
-    pub fn from_start(_start: &mut OpenStartOf<T, P>) -> Self {
-        Self::new()
-    }
-}
-
-#[call]
-pub async fn dummy_client_handshake<W, T, P, Check>(host: &mut impl LentAccess<Family = W>)
-where
-    W: CallFamily<K = kind::Open<T, P>>,
-    for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P> + ParameterInputs<P>,
-    T: Choices,
-    <T as V1Choices>::Side: CommonSide<
-            LayerSelection = Option<ProtocolName<Bytes>>,
-            HandshakeFacts = ClientHandshakeFacts,
-            Exporter = Exporter<
-                <<<T as V1Choices>::Side as v1::Side>::Tls as ClientHandshakeSteps>::Crypto,
-            >,
-        > + StateSide<
-            OwnZeroRttKeys<T::Crypto, InstantOf<T>, VersionOf<P>> = ZeroRttSending<
-                T::Crypto,
-                VersionOf<P>,
-            >,
-        >,
-    <<T as V1Choices>::Side as v1::Side>::Tls: ClientHandshakeSteps<Crypto: 'static> + 'static,
-    P: ProtocolList
-        + LogicalPathKeys
-        + ConnectionErrorsOf
-        + BaseConnectionStart<T, P>
-        + TransportParameterValueErrorsOf
-        + BaseTransportParameterPosition<InitialSourceConnectionId>
-        + BaseTransportParameterPosition<OriginalDestinationConnectionId>
-        + BaseTransportParameterPosition<RetrySourceConnectionId>
-        + BaseTransportParameterPosition<MaxUdpPayloadSize>
-        + BaseTransportParameterPosition<MaxAckDelay>
-        + 'static,
-    P: AcceptedZeroRttParameters<Check>,
-    VersionOf<P>: VersionProtection<T::Crypto>,
-    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
-    Check: 'static,
-    <P as ConnectionErrorsOf>::ConnectionErrors:
-        Alternative<v1::error::V1ConnectionErrorOf<P>, BasePartIndex>,
-    TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, InitialSourceConnectionIdIndex<P>>
-        + Lookup<Option<OriginalDestinationConnectionId>, OriginalDestinationConnectionIdIndex<P>>
-        + Lookup<Option<RetrySourceConnectionId>, RetrySourceConnectionIdIndex<P>>
-        + Lookup<Option<MaxUdpPayloadSize>, MaxUdpPayloadSizeIndex<P>>
-        + Lookup<Option<MaxAckDelay>, MaxAckDelayIndex<P>>
-        + 'static,
-    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
-{
-    host.with(|mut driver| {
-        let phases = driver.needs();
-        let _ = phases.with_initial_keys_mut(|fields| fields.keys.original_version());
-        let written = phases.write_parameters();
-        let _ = check_server_connection_ids::<
-            P,
-            InitialSourceConnectionIdIndex<P>,
-            OriginalDestinationConnectionIdIndex<P>,
-            RetrySourceConnectionIdIndex<P>,
-            BasePartIndex,
-        >(&written.slots, ConnectionId::EMPTY, None, None);
-        let _ = phases.with_peer_parameters(|fields| {
-            decide_early_layer_fate::<P, Check>(fields.parameters, EarlyDataOutcome::Accepted)
-        });
-        discard_zero_rtt_send_keys::<T, P>(phases);
-    });
-    core::future::pending::<()>().await
-}
-
-impl<T, P, Check> DummyClientHandshake<T, P, Check>
-where
-    T: Choices,
-    <T as V1Choices>::Side: CommonSide<
-            LayerSelection = Option<ProtocolName<Bytes>>,
-            HandshakeFacts = ClientHandshakeFacts,
-            Exporter = Exporter<
-                <<<T as V1Choices>::Side as v1::Side>::Tls as ClientHandshakeSteps>::Crypto,
-            >,
-        > + StateSide<
-            OwnZeroRttKeys<T::Crypto, InstantOf<T>, VersionOf<P>> = ZeroRttSending<
-                T::Crypto,
-                VersionOf<P>,
-            >,
-        >,
-    <<T as V1Choices>::Side as v1::Side>::Tls: ClientHandshakeSteps<Crypto: 'static> + 'static,
-    P: ProtocolList
-        + LogicalPathKeys
-        + ConnectionErrorsOf
-        + BaseConnectionStart<T, P>
-        + TransportParameterValueErrorsOf
-        + BaseTransportParameterPosition<InitialSourceConnectionId>
-        + BaseTransportParameterPosition<OriginalDestinationConnectionId>
-        + BaseTransportParameterPosition<RetrySourceConnectionId>
-        + BaseTransportParameterPosition<MaxUdpPayloadSize>
-        + BaseTransportParameterPosition<MaxAckDelay>
-        + 'static,
-    P: AcceptedZeroRttParameters<Check>,
-    VersionOf<P>: VersionProtection<T::Crypto>,
-    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
-    Check: 'static,
-    <P as ConnectionErrorsOf>::ConnectionErrors:
-        Alternative<v1::error::V1ConnectionErrorOf<P>, BasePartIndex>,
-    TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, InitialSourceConnectionIdIndex<P>>
-        + Lookup<Option<OriginalDestinationConnectionId>, OriginalDestinationConnectionIdIndex<P>>
-        + Lookup<Option<RetrySourceConnectionId>, RetrySourceConnectionIdIndex<P>>
-        + Lookup<Option<MaxUdpPayloadSize>, MaxUdpPayloadSizeIndex<P>>
-        + Lookup<Option<MaxAckDelay>, MaxAckDelayIndex<P>>
-        + 'static,
-    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
-{
-    pub fn from_start(_start: &mut OpenStartOf<T, P>) -> Self {
-        Self::new()
-    }
-}
-
 pub struct DummyServer;
 pub struct DummyGenericClient;
 
@@ -716,7 +445,7 @@ sakuya_connection::composition!(impl Send for DummyGenericClient: client SendCli
 #[test]
 fn parallel_root_compositions_wire_base_indices_and_two_slot_errors() {
     fn assert_composition<
-        C: ConnectionComposition<Choices = T, Protocol = P>,
+        C: ConnectionComposition<Choices = T, Protocol = P> + v1::handshake::HandshakeConnection,
         T: Choices,
         P: LogicalPathKeys + PartStarts<T, P>,
     >() {

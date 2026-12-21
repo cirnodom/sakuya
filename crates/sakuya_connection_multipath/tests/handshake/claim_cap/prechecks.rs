@@ -57,7 +57,7 @@ fn claim_cap_precheck_failures_never_leak_claimed_state_and_support_probe_only()
     for _ in 1..=200 {
         advance_to(common::now() + ms(1));
         {
-            let mut s = pair.server.borrow_mut();
+            let mut s = pair.server_driver.borrow_mut();
             native_link::poll_and_deliver(
                 &pair.server_outer,
                 &mut *s,
@@ -66,7 +66,7 @@ fn claim_cap_precheck_failures_never_leak_claimed_state_and_support_probe_only()
             );
         }
         {
-            let mut c = pair.client.borrow_mut();
+            let mut c = pair.client_driver.borrow_mut();
             native_link::poll_and_deliver(
                 &pair.client_outer,
                 &mut *c,
@@ -234,7 +234,7 @@ fn claim_cap_precheck_failures_never_leak_claimed_state_and_support_probe_only()
     for _ in 1..=200 {
         advance_to(common::now() + ms(1));
         {
-            let mut s = pair2.server.borrow_mut();
+            let mut s = pair2.server_driver.borrow_mut();
             native_link::poll_and_deliver(
                 &pair2.server_outer,
                 &mut *s,
@@ -243,7 +243,7 @@ fn claim_cap_precheck_failures_never_leak_claimed_state_and_support_probe_only()
             );
         }
         {
-            let mut c = pair2.client.borrow_mut();
+            let mut c = pair2.client_driver.borrow_mut();
             native_link::poll_and_deliver(
                 &pair2.client_outer,
                 &mut *c,
@@ -290,12 +290,7 @@ fn claim_cap_precheck_failures_never_leak_claimed_state_and_support_probe_only()
             },
         );
     assert!(matches!(res, Ok(ADDITIONAL_PATH)));
-    assert!(
-        pair2
-            .client
-            .with(|d| pair2.client_outer.poll(d))
-            .is_pending()
-    );
+    pair2.poll_client();
     let active = pair2
         .client
         .borrow_mut()

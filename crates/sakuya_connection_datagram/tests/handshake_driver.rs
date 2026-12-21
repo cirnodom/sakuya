@@ -23,10 +23,11 @@ use kasen_handshake::message::MessageLimits;
 use sakuya_connection::v1::{
     advancing::HandshakeStart,
     amplification::AddressValidation,
-    first_flight::{FirstFlight, FirstFlightReadState, read_first_flight},
+    first_flight::{FirstFlight, FirstFlightReadState},
     handshake_done::ClientOnlyStart,
     new_token::ServerOnlyStart,
 };
+use sakuya_connection_handshake::first_flight::read_first_flight;
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::List;
@@ -54,7 +55,9 @@ macro_rules! empty_server_args {
 
 // Only the first flight is needed. No intent is marked and the client
 // does not change roles before the server reads it.
-fn preread_server_args() -> v1::ConnectionArgs<ServerChoices, Parts> {
+fn preread_server_args(
+    server_link: &common::TestLinkId,
+) -> v1::ConnectionArgs<ServerChoices, Parts> {
     common::reset_links();
     advance_to(ms(0));
     let clock = tls_clock();
@@ -70,12 +73,12 @@ fn preread_server_args() -> v1::ConnectionArgs<ServerChoices, Parts> {
         &client_routing,
         first_local(&CLIENT_CID, 0xc1),
     );
-    let mut client = new_client(client_args, datagram_args(), TestLink(link()));
+    let started = new_client(client_args, datagram_args(), TestLink(link()));
+    let mut client = sakuya_test_support::driving::Direct::new(started);
     assert!(Outer::new().poll(&mut client).is_pending());
     let sent = common::take_sent();
     assert!(!sent.is_empty(), "the client sends its first flight");
 
-    let server_link = link();
     let (routing, mut receiver) = Routing::new(&[dcid, cid(&SERVER_CID)]);
     let mut read = FirstFlightReadState::<ServerChoices>::new(
         &AwsLcBackend,
@@ -87,7 +90,7 @@ fn preread_server_args() -> v1::ConnectionArgs<ServerChoices, Parts> {
     );
     let datagrams = sent
         .into_iter()
-        .map(|(_, payload)| arrived(payload, &server_link));
+        .map(|(_, payload)| arrived(payload, server_link));
     assert!(matches!(
         poll_now(read_first_flight::<ServerChoices, Parts, _, _, _, _>(
             &mut read,
@@ -136,25 +139,13 @@ fn datagram_args() -> DatagramConnectionArgs<LockedDatagramQueuesConfig> {
 }
 
 macro_rules! assert_datagram_handshake_limit {
-    ($driver:expr, $initial:ident, $root:ty, $parts:ty, $maximum:expr) => {{
-        use nitori_driver::{driver::ViewField, request::NodeRequest, structure::KeyAddress};
+    ($driver:expr, $parts:ty, $maximum:expr) => {{
+        use nitori_driver::driver::ViewField;
         use sakuya_connection::v1::{
             close::CloseReasonRecord, parameters::LocalTransportParameters,
         };
 
-        let root = KeyAddress::<$root, $root>::here();
         let open = sakuya_connection::kind::Open::<ServerChoices, $parts>::at();
-        $driver
-            .operate(&root, |view| {
-                view.requests.push(NodeRequest::new(
-                    root.clone(),
-                    $initial
-                        .path
-                        .request(sakuya_connection::share::SoleLogicalPath),
-                ));
-            })
-            .unwrap()
-            .unwrap();
         $driver
             .operate(&open, |view| {
                 assert!(

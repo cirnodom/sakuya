@@ -16,7 +16,6 @@ use sakuya_connection::{
     connection_driver::ConnectionDriver,
     kind::Connection,
     prelude::*,
-    shared::SharedConnectionDriver,
     v1::{
         advancing::HandshakeStart,
         amplification::AddressValidation,
@@ -24,12 +23,13 @@ use sakuya_connection::{
             connection::ConnectionHandle, established_layer::EstablishedLayerHandle,
         },
         confirmation::HandshakeConfirmation,
-        first_flight::{FirstFlight, FirstFlightReadState, read_first_flight},
+        first_flight::{FirstFlight, FirstFlightReadState},
         handshake_done::ClientOnlyStart,
         new_token::ServerOnlyStart,
         retry::ContinueOnRetry,
     },
 };
+use sakuya_connection_handshake::first_flight::read_first_flight;
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 use sakuya_wire_v1::role::Role;
 
@@ -171,7 +171,7 @@ pub(super) fn make_client(
     routing: &Routing,
     receiver: common::TestReceiver,
     link: &TestLinkId,
-) -> ConnectionDriver<ClientDriver> {
+) -> sakuya_connection::v1::handshake::Started<ClientDriver> {
     let clock = tls_clock();
     let args = fixtures::args::<ClientChoices, Parts>(
         HandshakeStart::new(client_engine(&clock, seed), MessageLimits::default()),
@@ -193,18 +193,21 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
 
     let (client_link, server_link) = (link(), link());
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-    let client = Rc::new(RefCell::new(make_client(
+    let started = make_client(
         options.root_seed,
         options.initial_token,
         &client_routing,
         client_receiver,
         &client_link,
-    )));
+    );
     let (server_routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let mut server_receiver = Some(receiver);
 
     let outer = Outer::new();
-    let mut driving_client = SharedConnectionDriver::new(client.clone());
+    let sakuya_test_support::driving::SharedStart {
+        connection: client,
+        driver: mut driving_client,
+    } = sakuya_test_support::driving::share(started, |driver| Rc::new(RefCell::new(driver)));
     assert!(outer.poll(&mut driving_client).is_pending());
     let client_sent: Vec<_> = common::take_sent()
         .into_iter()
@@ -277,11 +280,14 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
                     &server_routing,
                     first_local(&SERVER_CID, 0x5e),
                 );
-                let server = Rc::new(RefCell::new(new_server(
-                    args,
-                    TestLink(run.server_link.clone()),
-                )));
-                server_driver = Some(SharedConnectionDriver::new(server.clone()));
+                let started = new_server(args, TestLink(run.server_link.clone()));
+                let sakuya_test_support::driving::SharedStart {
+                    connection: server,
+                    driver,
+                } = sakuya_test_support::driving::share(started, |driver| {
+                    Rc::new(RefCell::new(driver))
+                });
+                server_driver = Some(driver);
                 run.server = Some(ServerEndpoint {
                     handle: ConnectionHandle::new(server.clone()),
                     shared: server,

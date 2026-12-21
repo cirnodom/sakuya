@@ -10,7 +10,11 @@
 //!
 //! [`CryptoReceiver`] spans the three levels, Initial, Handshake and 1-RTT,
 //! because a level is left in a step of its own, after the keys of the
-//! level may already be gone. Each level is in one of three states:
+//! level may already be gone. Each level has one of the following states:
+//!
+//! - pending: this endpoint receives at the level but the host has yet
+//!   to supply a checked window. Do so before enabling packet reception
+//!   at the level. Passing a frame too soon is a local configuration error.
 //!
 //! - open: the handshake engine has not left the level. Frames are stored in
 //!   the level's buffer, as long as they end within its capacity past the
@@ -28,13 +32,11 @@
 //! §4.1.3). Frames of the level after the one being read are stored and wait
 //! until the engine moves there.
 //!
-//! The capacity of each open level is checked when its
-//! [`CryptoReceiveCapacities`] are made, so that making the component cannot
-//! fail: it is at least 4096 bytes, which RFC 9000 §7.5 requires an endpoint
-//! to buffer, and at least the largest single handshake message the endpoint
-//! can receive at the level, so that a message that arrives in order can
-//! always be stored whole. A frame that does not fit is an error, as RFC 9000
-//! §7.5 requires during the handshake.
+//! Each window must cover at least 4096 bytes (RFC 9000 §7.5) and the
+//! reader's declared requirement. Supply all [`CryptoReceiveCapacities`]
+//! together or start with [`InitialWindow`] and give the later windows to
+//! [`CryptoReceiver::enable_handshake`] and [`CryptoReceiver::enable_one_rtt`].
+//! A peer cannot enlarge a window by sending a frame that exceeds it.
 //!
 //! The component keeps no packet protection state and does not decide when
 //! the engine moves to a level.
@@ -65,6 +67,12 @@ use sakuya_wire_v1::transport_error::TransportErrorCode;
 use snafu::{Snafu, ensure};
 
 pub mod send;
+mod windows;
+
+pub use windows::{
+    CryptoCapacityError, CryptoReceiveCapacities, CryptoWindowError, CryptoWindowNotEnabledError,
+    CryptoWindowState, HandshakeWindow, InitialWindow, OneRttWindow,
+};
 
 family_receiver!(impl [B: CryptoReceiveBuffer + Unpin + 'static] for CryptoReceiver<B>);
 
@@ -113,10 +121,6 @@ impl<B: CryptoReceiveBuffer + Unpin + 'static> CryptoInput for CryptoReceiver<B>
 
 #[cfg(test)]
 mod tests;
-
-/// The least capacity of an open level, in bytes: the out-of-order CRYPTO
-/// data an endpoint has to buffer (RFC 9000 §7.5).
-const MIN_CAPACITY: usize = 4096;
 
 /// The size of the header of a handshake message, in bytes: a one-byte type
 /// and a three-byte length (RFC 9846 §4).
@@ -270,52 +274,54 @@ impl<R: ReassemblyBuffer<VarInt>> CryptoReceiveBuffer for ReassemblyReceiveBuffe
     }
 }
 
-/// A level whose capacity is below what the level needs.
-///
-/// The capacity must be at least 4096 bytes (RFC 9000 §7.5) and at least the
-/// largest single handshake message, with its four-byte header, that the
-/// endpoint can receive at the level.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
-#[snafu(display(
-    "capacity of {capacity} bytes at the {level:?} level is below the {minimum} bytes it needs"
-))]
-pub struct CryptoCapacityError {
-    /// The level.
-    pub level: CryptoLevel,
-    /// The capacity given.
-    pub capacity: usize,
-    /// The least capacity the level needs.
-    pub minimum: usize,
+impl InitialWindow {
+    /// Bytes a kasen client may need for a ServerHello or HelloRetryRequest.
+    pub fn client_message_requirement(limits: &MessageLimits) -> usize {
+        message_requirement(limits, &[ReceivedMessageType::ServerHello])
+    }
+
+    /// Bytes a kasen server may need for a ClientHello.
+    pub fn server_message_requirement(limits: &MessageLimits) -> usize {
+        message_requirement(limits, &[ReceivedMessageType::ClientHello])
+    }
 }
 
-/// How much each encryption level of an endpoint accepts past its read
-/// position, checked against the handshake messages the endpoint receives
-/// there; none at a level where its role receives no handshake messages.
-///
-/// A [`CryptoReceiver`] is made from it and cannot fail.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct CryptoReceiveCapacities {
-    initial: InitialWindow,
-    handshake: HandshakeWindow,
-    one_rtt: Option<OneRttWindow>,
+impl HandshakeWindow {
+    /// Largest framed Handshake message a kasen client may receive.
+    pub fn client_message_requirement(limits: &MessageLimits) -> usize {
+        use ReceivedMessageType::*;
+        message_requirement(
+            limits,
+            &[
+                EncryptedExtensions,
+                CertificateRequest,
+                Certificate,
+                CertificateVerify,
+                Finished,
+            ],
+        )
+    }
+
+    /// Largest framed Handshake message a kasen server may receive.
+    /// Requesting even an optional certificate permits a client certificate chain.
+    pub fn server_message_requirement(
+        limits: &MessageLimits,
+        requests_client_certificate: bool,
+    ) -> usize {
+        use ReceivedMessageType::*;
+        let messages: &[ReceivedMessageType] = if requests_client_certificate {
+            &[Certificate, CertificateVerify, Finished]
+        } else {
+            &[Finished]
+        };
+        message_requirement(limits, messages)
+    }
 }
 
-impl core::fmt::Debug for CryptoReceiveCapacities {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        struct Level(Option<usize>);
-        impl core::fmt::Debug for Level {
-            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                match self.0 {
-                    Some(bytes) => f.debug_tuple("Open").field(&bytes).finish(),
-                    None => f.write_str("Refused"),
-                }
-            }
-        }
-        f.debug_struct("CryptoReceiveCapacities")
-            .field("initial", &Level(self.capacity(CryptoLevel::Initial)))
-            .field("handshake", &Level(self.capacity(CryptoLevel::Handshake)))
-            .field("one_rtt", &Level(self.capacity(CryptoLevel::OneRtt)))
-            .finish()
+impl OneRttWindow {
+    /// Bytes a kasen client may need for a NewSessionTicket.
+    pub fn client_message_requirement(limits: &MessageLimits) -> usize {
+        message_requirement(limits, &[ReceivedMessageType::NewSessionTicket])
     }
 }
 
@@ -335,20 +341,13 @@ impl CryptoReceiveCapacities {
         initial: usize,
         handshake: usize,
     ) -> Result<Self, CryptoCapacityError> {
-        use ReceivedMessageType::*;
-        let handshake_messages: &[ReceivedMessageType] = if requires_client_certificate {
-            &[Certificate, CertificateVerify, Finished]
-        } else {
-            &[Finished]
-        };
-        Ok(Self {
-            initial: InitialWindow::check(initial, message_requirement(&limits, &[ClientHello]))?,
-            handshake: HandshakeWindow::check(
+        Ok(Self::server_windows(
+            InitialWindow::check(initial, InitialWindow::server_message_requirement(&limits))?,
+            HandshakeWindow::check(
                 handshake,
-                message_requirement(&limits, handshake_messages),
+                HandshakeWindow::server_message_requirement(&limits, requires_client_certificate),
             )?,
-            one_rtt: None,
-        })
+        ))
     }
 
     /// The capacities of a client: Initial receives the ServerHello (or
@@ -366,73 +365,29 @@ impl CryptoReceiveCapacities {
         handshake: usize,
         one_rtt: usize,
     ) -> Result<Self, CryptoCapacityError> {
-        use ReceivedMessageType::*;
-        Ok(Self {
-            initial: InitialWindow::check(initial, message_requirement(&limits, &[ServerHello]))?,
-            handshake: HandshakeWindow::check(
+        Ok(Self::client_windows(
+            InitialWindow::check(initial, InitialWindow::client_message_requirement(&limits))?,
+            HandshakeWindow::check(
                 handshake,
-                message_requirement(
-                    &limits,
-                    &[
-                        EncryptedExtensions,
-                        CertificateRequest,
-                        Certificate,
-                        CertificateVerify,
-                        Finished,
-                    ],
-                ),
+                HandshakeWindow::client_message_requirement(&limits),
             )?,
-            one_rtt: Some(OneRttWindow::check(
-                one_rtt,
-                message_requirement(&limits, &[NewSessionTicket]),
-            )?),
-        })
-    }
-
-    /// How many bytes past its read position `level` accepts; `None` if
-    /// the endpoint's role receives no handshake messages there.
-    pub fn capacity(&self, level: CryptoLevel) -> Option<usize> {
-        match level {
-            CryptoLevel::Initial => Some(self.initial.0.get()),
-            CryptoLevel::Handshake => Some(self.handshake.0.get()),
-            CryptoLevel::OneRtt => self.one_rtt.map(|window| window.0.get()),
-        }
+            OneRttWindow::check(one_rtt, OneRttWindow::client_message_requirement(&limits))?,
+        ))
     }
 }
-
-// The level is fixed by the type, including on the error path. Checking a
-// grant does not construct the buffer or keep the reader's requirements.
-macro_rules! window {
-    ($name:ident, $level:ident) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        struct $name(NonZeroUsize);
-
-        impl $name {
-            fn check(capacity: usize, required: usize) -> Result<Self, CryptoCapacityError> {
-                let minimum = MIN_CAPACITY.max(required);
-                let Some(bytes) = NonZeroUsize::new(capacity).filter(|n| n.get() >= minimum) else {
-                    return CryptoCapacitySnafu {
-                        level: CryptoLevel::$level,
-                        capacity,
-                        minimum,
-                    }
-                    .fail();
-                };
-                Ok(Self(bytes))
-            }
-        }
-    };
-}
-
-window!(InitialWindow, Initial);
-window!(HandshakeWindow, Handshake);
-window!(OneRttWindow, OneRtt);
 
 /// A CRYPTO frame that cannot be taken.
 ///
 /// Each variant says which transport error code ends the connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
 pub enum CryptoFrameError {
+    /// The host has not enabled reception at a required level.
+    /// This is a local setup error, not a violation by the peer.
+    #[snafu(transparent)]
+    NotEnabled {
+        /// The missing receive window.
+        source: CryptoWindowNotEnabledError,
+    },
     /// The frame ends beyond what the level can hold past its read
     /// position: CRYPTO_BUFFER_EXCEEDED (0x0d), RFC 9000 §7.5.
     #[snafu(display("CRYPTO data at the {level:?} level exceeds the buffer"))]
@@ -454,12 +409,13 @@ pub enum CryptoFrameError {
 }
 
 impl CryptoFrameError {
-    /// The QUIC transport error code for this violation.
+    /// The QUIC transport error code for this failure.
     pub fn transport_error_code(&self) -> TransportErrorCode {
         /// The TLS alert unexpected_message (RFC 9846 §6.2).
         const UNEXPECTED_MESSAGE: u8 = 10;
 
         match self {
+            Self::NotEnabled { .. } => TransportErrorCode::INTERNAL_ERROR,
             Self::BufferExceeded { .. } => TransportErrorCode::CRYPTO_BUFFER_EXCEEDED,
             Self::BeyondReceivedEnd { .. } => TransportErrorCode::PROTOCOL_VIOLATION,
             Self::Refused => TransportErrorCode::crypto_error(UNEXPECTED_MESSAGE),
@@ -472,6 +428,13 @@ impl CryptoFrameError {
 /// Each variant says which transport error code ends the connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
 pub enum CryptoLevelMoveError {
+    /// The host has not enabled reception at a required level.
+    /// This is a local setup error, not a violation by the peer.
+    #[snafu(transparent)]
+    NotEnabled {
+        /// The missing receive window.
+        source: CryptoWindowNotEnabledError,
+    },
     /// The level being left has bytes the engine has not read, also bytes
     /// stored ahead of a gap: PROTOCOL_VIOLATION (0x0a), RFC 9001 §4.1.3.
     #[snafu(display("the {level:?} level has CRYPTO bytes that were not read"))]
@@ -495,7 +458,7 @@ impl CryptoLevelMoveError {
     pub const fn transport_error_code(&self) -> TransportErrorCode {
         match self {
             Self::UnreadBytes { .. } => TransportErrorCode::PROTOCOL_VIOLATION,
-            Self::NotForward { .. } => TransportErrorCode::INTERNAL_ERROR,
+            Self::NotEnabled { .. } | Self::NotForward { .. } => TransportErrorCode::INTERNAL_ERROR,
         }
     }
 }
@@ -503,6 +466,8 @@ impl CryptoLevelMoveError {
 /// The state of the input at one encryption level.
 #[derive(Debug)]
 enum LevelInput<B> {
+    /// No local budget has been installed yet. No buffer exists.
+    Pending { minimum: usize },
     /// The engine has not left the level: frames are stored in `buffer`, up
     /// to `capacity` bytes past its read position.
     Open { buffer: B, capacity: NonZeroUsize },
@@ -528,45 +493,22 @@ pub struct CryptoReceiver<B> {
 /// Only Initial is enabled. A server can stay here while prereading.
 pub(super) struct FirstFlightCrypto<B>(CryptoReceiver<B>);
 
-/// Handshake reception is enabled. No 1-RTT buffer exists yet.
-struct HandshakeCrypto<B>(CryptoReceiver<B>);
-
-impl<B: Default> HandshakeCrypto<B> {
-    fn finish(mut self, window: Option<OneRttWindow>) -> CryptoReceiver<B> {
-        if let Some(window) = window {
-            self.0.one_rtt = LevelInput::Open {
-                buffer: B::default(),
-                capacity: window.0,
-            };
-        }
-        self.0
-    }
-}
-
 impl<B: CryptoReceiveBuffer + Default> FirstFlightCrypto<B> {
     pub(super) fn new(capacities: &CryptoReceiveCapacities) -> Self {
         Self::start(capacities.initial)
     }
 
-    fn start(window: InitialWindow) -> Self {
-        Self(CryptoReceiver {
-            reading: CryptoLevel::Initial,
-            initial: LevelInput::Open {
-                buffer: B::default(),
-                capacity: window.0,
-            },
-            handshake: LevelInput::Refused,
-            one_rtt: LevelInput::Refused,
-            reader: None,
-        })
+    fn start(initial: InitialWindow) -> Self {
+        Self(CryptoReceiver::new(
+            &CryptoReceiveCapacities::server_initial(initial),
+        ))
     }
 
-    fn enable_handshake(mut self, window: HandshakeWindow) -> HandshakeCrypto<B> {
-        self.0.handshake = LevelInput::Open {
-            buffer: B::default(),
-            capacity: window.0,
-        };
-        HandshakeCrypto(self.0)
+    pub(super) fn ensure_initial_window(
+        &mut self,
+        window: InitialWindow,
+    ) -> Result<bool, CryptoWindowError> {
+        self.0.ensure_initial_window(window)
     }
 
     pub(super) fn receive_frame(
@@ -589,32 +531,21 @@ impl<B: CryptoReceiveBuffer + Default> FirstFlightCrypto<B> {
     /// bound. Keep the same read position and out-of-order data. The
     /// driver's settings must describe the bound actually in force.
     pub(super) fn into_receiver(
-        mut self,
+        self,
         capacities: &mut CryptoReceiveCapacities,
     ) -> CryptoReceiver<B> {
-        // Invariant: all configurations open Initial, and prereading
-        // cannot advance the reader to a later encryption level.
-        let LevelInput::Open { capacity, .. } = &mut self.0.initial else {
-            unreachable!("the first flight reads only at Initial");
-        };
-        let requested = &mut capacities.initial;
-        *capacity = (*capacity).max(requested.0);
-        requested.0 = *capacity;
-        self.enable_handshake(capacities.handshake)
-            .finish(capacities.one_rtt)
+        capacities.resume_server(self.0.initial)
     }
 }
 
 impl<B: CryptoReceiveBuffer> CryptoReceiver<B> {
-    /// The input with the levels of `capacities`, each open level with an
-    /// empty buffer, reading Initial.
+    /// Start at Initial with an empty buffer for each configured level.
+    /// Pending and refused levels allocate no receive buffer.
     pub fn new(capacities: &CryptoReceiveCapacities) -> Self
     where
         B: Default,
     {
-        FirstFlightCrypto::start(capacities.initial)
-            .enable_handshake(capacities.handshake)
-            .finish(capacities.one_rtt)
+        capacities.with_initial(LevelInput::open(capacities.initial.0))
     }
 
     /// The level the engine reads.
@@ -641,6 +572,7 @@ impl<B: CryptoReceiveBuffer> CryptoReceiver<B> {
             .ok()
             .and_then(|len| offset.checked_add(len));
         match input {
+            LevelInput::Pending { .. } => Err(CryptoWindowNotEnabledError { level }.into()),
             LevelInput::Open { buffer, capacity } => {
                 let window_end = VarInt::try_from(capacity.get()).map_or(VarInt::MAX, |capacity| {
                     buffer.read_end().saturating_add(capacity)
@@ -699,13 +631,14 @@ impl<B: CryptoReceiveBuffer> CryptoReceiver<B> {
     pub fn read_into<T: BufMut + ?Sized>(&mut self, target: &mut T) -> usize {
         match self.input_mut(self.reading) {
             LevelInput::Open { buffer, .. } => buffer.read_into(VarInt::MAX, target),
-            LevelInput::Left { .. } | LevelInput::Refused => 0,
+            LevelInput::Pending { .. } | LevelInput::Left { .. } | LevelInput::Refused => 0,
         }
     }
 
     /// Moves the engine's reading to `level`, leaving the level being read.
     ///
-    /// Only the level being left is checked and changed. A level skipped
+    /// Supply any pending windows through the destination first. Only
+    /// the level being left is checked for unread bytes. A level skipped
     /// over keeps its state: the engine never read it, and frames for it
     /// are still stored or checked as before.
     ///
@@ -716,6 +649,15 @@ impl<B: CryptoReceiveBuffer> CryptoReceiver<B> {
     pub fn move_input_to(&mut self, level: CryptoLevel) -> Result<(), CryptoLevelMoveError> {
         let from = self.reading;
         ensure!(level > from, NotForwardSnafu { from, to: level });
+        if matches!(self.handshake, LevelInput::Pending { .. }) {
+            return Err(CryptoWindowNotEnabledError {
+                level: CryptoLevel::Handshake,
+            }
+            .into());
+        }
+        if matches!(self.input(level), LevelInput::Pending { .. }) {
+            return Err(CryptoWindowNotEnabledError { level }.into());
+        }
         let input = self.input_mut(from);
         if let LevelInput::Open { buffer, .. } = input {
             let received_end = buffer.received_end();
@@ -741,15 +683,18 @@ impl<B: CryptoReceiveBuffer> CryptoReceiver<B> {
         else {
             return false;
         };
-        let input = match level {
+        match self.input(level) {
+            LevelInput::Open { buffer, .. } => end <= buffer.read_end(),
+            LevelInput::Left { received_end } => end <= *received_end,
+            LevelInput::Pending { .. } | LevelInput::Refused => false,
+        }
+    }
+
+    fn input(&self, level: CryptoLevel) -> &LevelInput<B> {
+        match level {
             CryptoLevel::Initial => &self.initial,
             CryptoLevel::Handshake => &self.handshake,
             CryptoLevel::OneRtt => &self.one_rtt,
-        };
-        match input {
-            LevelInput::Open { buffer, .. } => end <= buffer.read_end(),
-            LevelInput::Left { received_end } => end <= *received_end,
-            LevelInput::Refused => false,
         }
     }
 

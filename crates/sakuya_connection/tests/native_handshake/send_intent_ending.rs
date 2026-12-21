@@ -147,13 +147,17 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    let mut client = ConnectionDriver::<client::Q>::new(
+    let started = ConnectionDriver::<client::Q>::start(
         TestClock,
         list![start],
         list![client_args, (), ()],
         SoleLogicalPath,
         TestLink(client_link.clone()),
     );
+    let sakuya_test_support::driving::SharedStart {
+        connection: shared,
+        driver: mut client,
+    } = sakuya_test_support::driving::share(started, |driver| Rc::new(RefCell::new(driver)));
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
     let client_first = common::take_sent();
@@ -176,20 +180,26 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
         first_local(&SERVER_CID, 0x5e),
     )
     .into_driver_inputs();
-    let mut server = ConnectionDriver::<ServerDriver>::new(
-        TestClock,
-        list![start],
-        list![server_args, false, ()],
-        SoleLogicalPath,
-        TestLink(server_link.clone()),
-    );
+    let mut server =
+        sakuya_test_support::driving::Direct::new(ConnectionDriver::<ServerDriver>::start(
+            TestClock,
+            list![start],
+            list![server_args, false, ()],
+            SoleLogicalPath,
+            TestLink(server_link.clone()),
+        ));
     let server_outer = Outer::new();
     let deadline = ms(100);
     loop {
         poll_and_deliver(&server_outer, &mut server, &client_routing, &client_link);
         poll_and_deliver(&client_outer, &mut client, &server_routing, &server_link);
-        if handshake_complete!(client, ClientRoot, ClientChoices, Parts, Role::Client)
-            && handshake_complete!(server, ServerRoot, ServerChoices, Parts, Role::Server)
+        if handshake_complete!(
+            *shared.borrow_mut(),
+            ClientRoot,
+            ClientChoices,
+            Parts,
+            Role::Client
+        ) && handshake_complete!(server, ServerRoot, ServerChoices, Parts, Role::Server)
         {
             break;
         }
@@ -197,8 +207,7 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
         advance_to(common::now() + ms(1));
     }
 
-    set_role(&mut client, &client_link, Some(common::now() + ms(1_000)));
-    let shared = Rc::new(RefCell::new(client));
+    shared.with(|client| set_role(client, &client_link, Some(common::now() + ms(1_000))));
     let handle = ConnectionHandle::new(Rc::clone(&shared));
     let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
         panic!("the client has an established layer");

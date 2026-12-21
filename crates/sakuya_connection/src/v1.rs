@@ -10,8 +10,8 @@
 //! layer ([`application_handles`]).
 //!
 //! The first flight ([`first_flight`]) is split before construction.
-//! The advancing call runs the handshake on the open node ([`advancing`]),
-//! which also receives the CRYPTO input ([`crypto`]). The clone of the
+//! The host uses [`handshake`] to exchange CRYPTO data with the open
+//! node ([`crypto`]) and apply handshake results ([`advancing`]). The clone of the
 //! link, its facts and anti-amplification limit live in the entry of
 //! each logical link, whose call follows the link's datagram size limit
 //! ([`link_ceiling`]). Each link path has a role and a recovery layer
@@ -70,6 +70,7 @@ pub mod error;
 pub mod events;
 pub mod feedback;
 pub mod first_flight;
+pub mod handshake;
 pub mod handshake_done;
 pub mod idle;
 pub mod input;
@@ -151,7 +152,7 @@ use crate::{
 
 use self::{
     address_token::AddressTokenSink,
-    advancing::{ClientAdvancingKind, HandshakeStart, ServerAdvancingKind},
+    advancing::HandshakeStart,
     close::{ApplicationClose, LocalCloseCause},
     connection_ids::LocalConnectionIdRegistrationOf,
     feedback::HandshakeDoneSummary,
@@ -164,7 +165,6 @@ use self::{
     spaces::AckObligationsOf,
 };
 use bytes::Bytes;
-use kasen_handshake::{client::engine::ClientHandshakeSteps, server::engine::ServerHandshakeSteps};
 use sakuya_stream_v1::connection::CloseReason;
 
 /// Recognizes only QUIC version 1 long headers.
@@ -314,18 +314,14 @@ impl<T: StateMakerChoices + ?Sized, H: CommonHostChoices<T> + StateHostChoices<T
 /// The host's choices of the choices `T`.
 pub type HostOf<T> = <T as V1Choices>::Host;
 
-/// What differs between the two sides of a connection in its receiving and
-/// its handshake: the handshake engine and the call that advances it, the
-/// data only this side has, and one method for each difference in
-/// behavior. What every part reads of the side is [`CommonSide`], what the
-/// connection's state reads [`StateSide`].
+/// The role-specific inputs and packet handling of a connection.
+/// [`CommonSide`] describes the facts available to all parts and
+/// [`StateSide`] the data used by the connection's state.
 pub trait Side: CommonSide + StateSide {
-    /// The start state of this side's handshake engine.
+    /// The handshake start value. The role requires only the types in
+    /// [`common_choices::ClientHandshakeTypes`] or
+    /// [`common_choices::ServerHandshakeTypes`].
     type Tls;
-
-    /// The kind of advancing call that runs the handshake on the open node
-    /// ([`advancing`]).
-    type Advancing;
 
     /// What only this side's connection starts with, besides its handshake
     /// engine, which [`ConnectionArgs::side`] gives: for a server, what its
@@ -387,13 +383,12 @@ pub trait Side: CommonSide + StateSide {
 
 impl<Tls, Ti> Side for Server<Tls, Ti>
 where
-    Tls: ServerHandshakeSteps + 'static,
+    Tls: common_choices::ServerHandshakeTypes + 'static,
     Tls::AlertError: 'static,
     Tls::Target: 'static,
     Ti: 'static,
 {
     type Tls = Tls;
-    type Advancing = ServerAdvancingKind<Tls>;
     type Start = ServerOnlyStart<Ti>;
     type Own = HandshakeDoneSource;
     fn handshake_done_waiting(own: &HandshakeDoneSource) -> bool {
@@ -413,13 +408,12 @@ where
 
 impl<Tls, Tk, Rp> Side for Client<Tls, Tk, Rp>
 where
-    Tls: ClientHandshakeSteps + 'static,
+    Tls: common_choices::ClientHandshakeTypes + 'static,
     Tls::AlertError: 'static,
     Tk: AddressTokenSink + 'static,
     Rp: ClientRetryPolicy + 'static,
 {
     type Tls = Tls;
-    type Advancing = ClientAdvancingKind<Tls>;
     type Start = ClientOnlyStart<Tk, Rp>;
     type Own = ClientOnlyState<Tk, Rp>;
     fn handshake_done_waiting(_: &ClientOnlyState<Tk, Rp>) -> bool {
@@ -462,7 +456,7 @@ pub struct ConnectionArgs<
     /// What the state of the connection needs.
     pub state: StateConnectionArgs<T, L>,
     /// What the connection's handshake starts from: the start state of the
-    /// side's handshake engine, which the advancing call takes.
+    /// side's handshake engine, passed to the external handshake owner.
     pub handshake: HandshakeStart<<T::Side as Side>::Tls>,
     /// What only this side's connection starts with besides: a
     /// [`ServerOnlyStart`] for a server, a [`ClientOnlyStart`] for a

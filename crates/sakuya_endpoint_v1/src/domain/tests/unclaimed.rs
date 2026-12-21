@@ -7,11 +7,11 @@ use crate::{
     binding::{Accepting, BindingDriver, shared::BindingShared},
     endpoint::EndpointBindingDriver,
     issuer::generator::ConnectionIdLimits,
-    reflow::{UnclaimedDatagram, UnclaimedWorkQueue},
-    zero_length::ZeroLengthLocals as _,
+    stateless_check::StatelessResponse,
+    unmatched::queue::{InitialQueue, PendingInitial, queued},
 };
 use bytes::Bytes;
-use core::num::NonZeroUsize;
+use core::{num::NonZeroUsize, pin::pin};
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
 use sakuya_wire_v1::{
     connection_id::ConnectionId,
@@ -19,7 +19,7 @@ use sakuya_wire_v1::{
     packet_number::PacketNumberLength,
 };
 
-type Queue = UnclaimedWorkQueue<RoutingChoices>;
+type Queue = InitialQueue<RoutingChoices>;
 type Driver = EndpointBindingDriver<RoutingChoices, MemoryBinding, Accepting>;
 
 struct RoutingChoices;
@@ -41,10 +41,21 @@ impl EndpointChoices for RoutingChoices {
 std::thread_local! {
     static ON_RECOGNIZE: core::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { core::cell::Cell::new(None) };
+    static SUPPORT_V1: core::cell::Cell<bool> = const { core::cell::Cell::new(true) };
 }
 
-#[derive(Clone, Copy, Default)]
-struct Recognizer;
+#[derive(Clone, Copy)]
+struct Recognizer {
+    v1: bool,
+}
+
+impl Default for Recognizer {
+    fn default() -> Self {
+        Self {
+            v1: SUPPORT_V1.get(),
+        }
+    }
+}
 
 impl VersionRecognizer for Recognizer {
     type Version = V1;
@@ -53,7 +64,7 @@ impl VersionRecognizer for Recognizer {
         if let Some(action) = ON_RECOGNIZE.take() {
             action();
         }
-        V1.recognize(version)
+        if self.v1 { V1.recognize(version) } else { None }
     }
 }
 
@@ -88,36 +99,10 @@ impl Routing {
             vec![VERSION],
             None,
         ));
-        births.set_offering(true);
-        let queue = Queue::new(Arc::clone(births.accounts().unclaimed()));
-        let zero_length = ZeroLengthLocalsOf::<RoutingChoices>::new();
-        let reset_tokens = ResetTokensOf::<RoutingChoices>::new();
-        let (versions, _) = NegotiatingVersionService::new(NonZeroUsize::MIN);
-        let router = DatagramRouter::with_recognizer(
-            RouteIndexOf::<RoutingChoices>::new(),
-            ZeroLengthLocalRecognizer::new(
-                ConnectionIdLengths::new([ConnectionIdLength::new(8).unwrap()]),
-                zero_length.clone(),
-            ),
-            Recognizer,
-        )
-        .with_stateless_reset(PeerGroupedResetDetector::<RoutingChoices>::new(
-            reset_tokens.clone(),
-        ))
-        .with_version_service(BindingVersionService::Queued {
-            births: Arc::clone(&births),
-            versions,
-        })
-        .with_initial_acceptance(InitialAcceptance::new(
-            BirthFactory::new(Arc::clone(&births)),
-            Arc::new(queue.poster()),
-        ));
+        let queues = queued::<RoutingChoices>(NonZeroUsize::MIN);
         let domain = Domain::new(
-            router,
-            births,
-            DomainParts {
-                reset_tokens,
-                zero_length,
+            EndpointConfig {
+                recognizer: ConnectionIdLengths::new([ConnectionIdLength::new(8).unwrap()]),
                 connection_ids: DeduplicatingConnectionIdGenerator::new(
                     CountingGenerator::default(),
                     ConnectionIdLimits {
@@ -130,8 +115,11 @@ impl Routing {
                 clock: ZeroClock,
                 wall_clock: SystemClock,
             },
+            births,
+            Recognizer::default(),
+            queues.receiver,
         );
-        (Self::attach(Arc::new(domain), binding, declarations), queue)
+        (Self::attach(domain, binding, declarations), queues.initials)
     }
 
     #[allow(
@@ -162,7 +150,7 @@ impl Routing {
     }
 
     fn route(&self, bytes: &[u8]) {
-        self.domain.router.route(ReceivedDatagram::new(
+        self.domain.route(ReceivedDatagram::new(
             bytes,
             ArrivalFacts::new(self.link.clone(), Duration::ZERO, None),
         ));
@@ -172,11 +160,12 @@ impl Routing {
         self.domain.births.accounts().unclaimed().used()
     }
 
-    fn current<'a>(&self, queue: &'a mut Queue) -> UnclaimedDatagram<'a, RoutingChoices> {
+    fn current<'a>(&self, queue: &'a mut Queue) -> PendingInitial<'a, RoutingChoices> {
         let mut cx = Context::from_waker(Waker::noop());
-        let Poll::Ready(Some(current)) = queue.poll_current(&self.domain, &mut cx) else {
+        let Poll::Ready(Some(current)) = pin!(queue.next()).poll(&mut cx) else {
             panic!("expected a datagram for the consumer");
         };
+        assert!(current.datagram().link().registration() == self.link.registration());
         current
     }
 }
@@ -229,7 +218,7 @@ fn ending_a_loan_keeps_the_datagram_and_its_charge_until_discard() {
     current.discard();
     assert_eq!(routing.used(), 0);
     let mut cx = Context::from_waker(Waker::noop());
-    assert!(queue.poll_current(&routing.domain, &mut cx).is_pending());
+    assert!(pin!(queue.next()).poll(&mut cx).is_pending());
 }
 
 #[test]
@@ -258,9 +247,13 @@ fn cancelling_an_unpolled_response_does_not_return_the_original_datagram() {
     let second = initial(1300);
     routing.route(&first);
     routing.route(&second);
-    let response = routing
-        .current(&mut queue)
-        .respond(Bytes::from_static(b"reply"));
+    let current = routing.current(&mut queue);
+    let response = StatelessResponse {
+        link: current.datagram().link().clone(),
+        payload: Bytes::from_static(b"reply"),
+    };
+    current.discard();
+    let response = response.send();
     assert_eq!(routing.used(), second.len());
     {
         let current = routing.current(&mut queue);
@@ -274,7 +267,7 @@ fn cancelling_an_unpolled_response_does_not_return_the_original_datagram() {
     drop(response);
     assert_eq!(routing.link.uses(), 1);
     let mut cx = Context::from_waker(Waker::noop());
-    assert!(queue.poll_current(&routing.domain, &mut cx).is_pending());
+    assert!(pin!(queue.next()).poll(&mut cx).is_pending());
 }
 
 #[test]
@@ -284,7 +277,7 @@ fn the_second_datagram_goes_to_the_registration_created_for_the_first() {
     let second = initial(1300);
     routing.route(&first);
     routing.route(&second);
-    let work = routing.current(&mut queue).take();
+    let work = routing.current(&mut queue).take().into_work();
     assert_eq!(routing.used(), first.len() + second.len());
     let Publication::Published(mut born) = routing.domain.publish(work) else {
         panic!("the first datagram should have made a receiver");
@@ -293,16 +286,14 @@ fn the_second_datagram_goes_to_the_registration_created_for_the_first() {
     assert_eq!(routing.used(), second.len());
 
     let mut cx = Context::from_waker(Waker::noop());
-    assert!(matches!(
-        queue.poll_current(&routing.domain, &mut cx),
-        Poll::Ready(None)
-    ));
+    let second_input = routing.current(&mut queue).take();
+    assert!(second_input.recheck().unwrap().is_none());
     let mut delivered = born.receiver.lock().box_front().expect("second datagram");
     assert_eq!(delivered.delivery().claim(), second.as_slice());
     assert!(born.receiver.lock().is_empty());
     assert_eq!(routing.used(), 0);
     assert_eq!(routing.domain.router.index().registration_count(), 1);
-    assert!(queue.poll_current(&routing.domain, &mut cx).is_pending());
+    assert!(pin!(queue.next()).poll(&mut cx).is_pending());
 }
 
 #[test]
@@ -318,9 +309,9 @@ fn interleaved_attempts_keep_their_own_registration_and_first_datagram() {
 
     // Take all the work before either registration exists. Leave the
     // first answer untouched while the other rounds run.
-    let a = routing.current(&mut queue).take();
-    let b = routing.current(&mut queue).take();
-    let follow = routing.current(&mut queue).take();
+    let a = routing.current(&mut queue).take().into_work();
+    let b = routing.current(&mut queue).take().into_work();
+    let follow = routing.current(&mut queue).take().into_work();
     let Publication::Published(mut original) = routing.domain.publish(a) else {
         panic!("first publication");
     };
@@ -352,7 +343,7 @@ fn interleaved_attempts_keep_their_own_registration_and_first_datagram() {
         let mut delivered = separate.receiver.lock().box_front().unwrap();
         assert_eq!(delivered.delivery().claim(), other.as_slice());
     }
-    let again = routing.current(&mut queue).take();
+    let again = routing.current(&mut queue).take().into_work();
     let Publication::Published(replacement) = routing.domain.publish(again) else {
         panic!("the released key can publish again");
     };
@@ -380,7 +371,7 @@ fn a_birth_keeps_its_declaration_and_a_late_decline_still_rechecks_existing_entr
     let saved = Arc::downgrade(&domain.births.declarations(&registration).unwrap());
 
     routing.route(&initial(1200));
-    let first = routing.current(&mut queue).take();
+    let first = routing.current(&mut queue).take().into_work();
     let Publication::Published(mut born) = domain.publish(first) else {
         panic!("the original binding is active");
     };
@@ -407,11 +398,8 @@ fn a_birth_keeps_its_declaration_and_a_late_decline_still_rechecks_existing_entr
     );
     drop(declined);
     assert_eq!(routing.used(), follow.len());
-    let mut cx = Context::from_waker(Waker::noop());
-    assert!(matches!(
-        queue.poll_current(domain, &mut cx),
-        Poll::Ready(None)
-    ));
+    let returned = routing.current(&mut queue).take();
+    assert!(returned.recheck().unwrap().is_none());
     let mut delivered = later.lock().box_front().expect("new candidate");
     assert_eq!(delivered.delivery().claim(), follow.as_slice());
     assert!(born.receiver.lock().is_empty());
@@ -444,7 +432,7 @@ fn a_replacement_driver_cannot_publish_for_the_previous_generation() {
     );
     assert!(old != replacement.link.registration());
 
-    let work = routing.current(&mut queue).take();
+    let work = routing.current(&mut queue).take().into_work();
     let payload = work.datagram().payload().as_ptr();
     let Publication::BindingStopped(work) = domain.publish(work) else {
         panic!("a new generation cannot publish for the previous one");
@@ -458,7 +446,8 @@ fn a_replacement_driver_cannot_publish_for_the_previous_generation() {
     assert_eq!(routing.used(), 0);
 
     replacement.route(&bytes);
-    let Publication::Published(born) = domain.publish(replacement.current(&mut queue).take())
+    let Publication::Published(born) =
+        domain.publish(replacement.current(&mut queue).take().into_work())
     else {
         panic!("the replacement can publish its own datagram");
     };
@@ -484,13 +473,13 @@ fn a_stopped_driver_still_offers_to_a_new_candidate_but_never_twice() {
         [VERSION],
     );
     assert!(matches!(
-        domain.publish(current.take()),
+        domain.publish(current.take().into_work()),
         Publication::Offered
     ));
     let declined = later.lock().box_front().expect("late candidate");
     assert_eq!(declined.bytes(), bytes.as_slice());
     drop(declined);
-    let work = routing.current(&mut queue).take();
+    let work = routing.current(&mut queue).take().into_work();
     let Publication::BindingStopped(work) = domain.publish(work) else {
         panic!("the entry that declined has had its chance");
     };
@@ -515,7 +504,7 @@ fn either_stop_during_receiver_preparation_prevents_publication() {
         let domain = &routing.domain;
         let bytes = initial(1200);
         routing.route(&bytes);
-        let work = routing.current(&mut queue).take();
+        let work = routing.current(&mut queue).take().into_work();
         let old = routing.link.registration();
         let saved = Arc::downgrade(&domain.births.declarations(&old).unwrap());
         if close {
@@ -554,7 +543,7 @@ fn a_failed_queue_allocation_returns_work_without_reporting_a_stop() {
     );
     let bytes = initial(1200);
     routing.route(&bytes);
-    let work = routing.current(&mut queue).take();
+    let work = routing.current(&mut queue).take().into_work();
     let Publication::PreparationFailed(work) = routing.domain.publish(work) else {
         panic!("the receiver capacity exceeds the supported limit");
     };
@@ -570,7 +559,7 @@ fn closing_before_handover_revokes_the_birth_without_returning_consumed_work() {
     let (routing, mut queue) = Routing::new();
     let domain = &routing.domain;
     routing.route(&initial(1200));
-    let work = routing.current(&mut queue).take();
+    let work = routing.current(&mut queue).take().into_work();
     // Split publish precisely between the index and its close recheck.
     let ResumeOutcome::Published(born) = domain.router.try_resume(work) else {
         panic!("the new registration should be live");
@@ -585,4 +574,92 @@ fn closing_before_handover_revokes_the_birth_without_returning_consumed_work() {
     assert_eq!(domain.router.index().registration_count(), 0);
     assert_eq!(routing.link.uses(), 1);
     assert_eq!(domain.births.accounts().incoming().used(), 0);
+}
+
+#[test]
+fn an_admitted_version_survives_changes_to_the_default_recognizer() {
+    use crate::{
+        address_token::{
+            AddressTokenKey, AddressTokenLifetimes, AeadAddressTokens, ExactTokenAddressPolicy,
+        },
+        retry::LoadStatelessRetryPolicy,
+        unmatched::admission::{Admission, InitialDisposition, ServerLoad},
+    };
+    use sakuya_stream_v1::connection::TransportImmediateClose;
+    use sakuya_wire_v1::transport_error::TransportErrorCode;
+
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SUPPORT_V1.set(true);
+            ON_RECOGNIZE.set(None);
+        }
+    }
+
+    let mut cx = Context::from_waker(Waker::noop());
+    for early in [false, true] {
+        let _restore = Restore;
+        let (routing, mut queue) = Routing::new();
+        let tokens = AeadAddressTokens::new(
+            AwsLcBackend,
+            AddressTokenKey::from_bytes(&[3; AddressTokenKey::LEN]),
+            AddressTokenLifetimes::default(),
+            ExactTokenAddressPolicy,
+        )
+        .unwrap();
+        let admission = Admission::<RoutingChoices, _>::new(tokens, NonZeroUsize::MIN);
+        if early {
+            let header = LongPacketHeader::zero_rtt(
+                ConnectionId::new(&[0x83; 8]).unwrap(),
+                ConnectionId::new(&[0xc1; 8]).unwrap(),
+                PacketNumberLength::One,
+                VarIntField::shortest(VarInt::from(1200u16)),
+            );
+            let mut bytes = Vec::new();
+            write_long_packet_header(&mut bytes, header);
+            bytes.resize(bytes.len() + 1200, 0);
+            routing.route(&bytes);
+        } else {
+            routing.route(&initial(1200));
+        }
+        let InitialDisposition::Continue(checked) = admission
+            .check(
+                routing.current(&mut queue).take(),
+                &LoadStatelessRetryPolicy::default(),
+                ServerLoad {
+                    waiting: 0,
+                    capacity: NonZeroUsize::MIN,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("the first datagram must pass admission");
+        };
+        assert_eq!(checked.facts().born_from_zero_rtt, early);
+        SUPPORT_V1.set(false);
+        assert_eq!(Recognizer::default().recognize(VERSION), None);
+        let registered = checked.register().unwrap().expect("the attempt is new");
+        assert_eq!(registered.facts().version, VERSION);
+        if early {
+            routing.route(&initial(1200));
+        }
+        let Poll::Ready(Ok(ready)) = pin!(registered.initial_arrived()).poll(&mut cx) else {
+            panic!("the original recognizer must accept the matching Initial");
+        };
+        // The reply must use the admitted tag even if the old recognizer
+        // itself can no longer be consulted. MemoryLink waits at send.
+        ON_RECOGNIZE.set(Some(Box::new(|| {
+            panic!("reply looked up an admitted version")
+        })));
+        if early {
+            assert!(pin!(ready.retry()).poll(&mut cx).is_pending());
+        } else {
+            let close = TransportImmediateClose {
+                code: TransportErrorCode::CONNECTION_REFUSED,
+                frame_type: None,
+                reason_phrase: Bytes::new(),
+            };
+            assert!(pin!(ready.refuse(close)).poll(&mut cx).is_pending());
+        }
+    }
 }

@@ -39,9 +39,9 @@ pub struct StatelessRetryInput<'a, Peer> {
     pub token: PresentedToken,
     /// The address the packet came from.
     pub peer: &'a Peer,
-    /// How many incoming connections wait for the application to take them.
+    /// The current load reported by the host.
     pub waiting_incoming: usize,
-    /// How many incoming connections can wait at most.
+    /// The reference capacity for this load.
     pub incoming_capacity: NonZeroUsize,
 }
 
@@ -75,9 +75,8 @@ pub enum StatelessRetryDecision {
     Continue,
 }
 
-/// Sends a Retry when the queue of incoming connections is loaded: when more
-/// of them wait than a fraction of the queue's capacity, an Initial packet
-/// without a validated address gets a Retry.
+/// Sends a Retry for an unvalidated address when the reported load
+/// exceeds a fraction of the reference capacity.
 ///
 /// A packet whose NEW_TOKEN token validated the client's address
 /// ([`NewTokenAddress::Validated`]) never gets one. A packet with no token,
@@ -91,15 +90,13 @@ pub struct LoadStatelessRetryPolicy {
 }
 
 impl LoadStatelessRetryPolicy {
-    /// A policy that sends a Retry when more incoming connections wait than
-    /// `threshold` of the queue's capacity.
+    /// Sends a Retry above `threshold` of the reference capacity.
     #[must_use]
     pub fn new(threshold: CapacityFraction) -> Self {
         Self { threshold }
     }
 
-    /// The fraction of the queue's capacity past which the policy sends a
-    /// Retry.
+    /// The fraction of the reference capacity above which the policy sends a Retry.
     #[must_use]
     pub fn threshold(&self) -> CapacityFraction {
         self.threshold
@@ -107,8 +104,7 @@ impl LoadStatelessRetryPolicy {
 }
 
 impl Default for LoadStatelessRetryPolicy {
-    /// A policy that sends a Retry when more than half of the queue's
-    /// capacity is waiting.
+    /// Sends a Retry when the reported load exceeds half the reference capacity.
     fn default() -> Self {
         Self::new(CapacityFraction::HALF)
     }

@@ -20,7 +20,6 @@ use super::{
     sending::LinkPathSendingLimits,
 };
 
-mod calls;
 #[doc(hidden)]
 mod component_declarations;
 #[doc(hidden)]

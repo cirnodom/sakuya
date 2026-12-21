@@ -1,4 +1,4 @@
-//! Acceptance tests for pre-accept fragmented ClientHello reading (audit #17).
+//! Reading a fragmented ClientHello before starting server I/O (audit #17).
 
 use super::*;
 use core::{cell::Cell, future::poll_fn, pin::Pin, task::Poll};
@@ -25,15 +25,16 @@ use tokio::sync::Notify;
 #[path = "client_hello_preread/stopped.rs"]
 mod stopped;
 
+#[path = "client_hello_preread/continuation.rs"]
+mod continuation;
+
 const QUIET: Duration = Duration::from_millis(250);
 const BLOCK: usize = 16 * 1024;
 const NUMBER_LEN: PacketNumberLength = PacketNumberLength::Four;
 const TAG_LEN: usize = 16;
 
-type CountingServer = AcceptingServer<
-    ServerComposition,
-    Parts,
-    ServerStarts,
+type CountingPlan = HostPlan<
+    ServerConnectionConfig<ServerChoices, Parts, ServerStarts>,
     AeadAddressTokens<AwsLcBackend>,
     CountingRetryPolicy,
 >;
@@ -60,50 +61,34 @@ impl<Peer> StatelessRetryPolicy<Peer> for CountingRetryPolicy {
     }
 }
 
-fn counting_server_config(
-    calls: Arc<AtomicUsize>,
-    quotas: ServerQuotas,
-) -> ServerConfig<
-    ServerChoices,
-    Parts,
-    ServerStarts,
-    AeadAddressTokens<AwsLcBackend>,
-    CountingRetryPolicy,
-> {
-    let mut config = ServerConfig::new(
-        ServerStarts::new(false),
-        ServerCryptoReceiveCapacities {
-            initial: 16 * 1024 + 4,
-            handshake: 4096,
-        },
-        thresholds(),
-        list![v1_config!(ServerChoices)],
+fn counting_server_config(calls: Arc<AtomicUsize>, quotas: ServerQuotas) -> CountingPlan {
+    let mut plan = HostPlan::new(
+        server_config().connection,
         aead_tokens(),
         CountingRetryPolicy::new(calls),
-    )
-    .unwrap();
-    config.quotas = quotas;
-    config
+    );
+    plan.routing.incoming_byte_capacity = quotas.incoming_queue_byte_capacity;
+    plan.routing.unclaimed_byte_capacity = quotas.unclaimed_byte_capacity;
+    plan.limits = quotas;
+    plan
 }
 
 struct CountingServerRunning {
-    endpoint: Endpoint<Udp, CountingServer, NoClient>,
+    endpoint: Endpoint<Udp>,
+    connection: ServerConnectionConfig<ServerChoices, Parts, ServerStarts>,
+    attempts: Attempts,
     address: SocketAddr,
     drivers: (tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>),
 }
 
-fn spawn_counting_server(
-    config: ServerConfig<
-        ServerChoices,
-        Parts,
-        ServerStarts,
-        AeadAddressTokens<AwsLcBackend>,
-        CountingRetryPolicy,
-    >,
-) -> CountingServerRunning {
-    let (endpoint, reflow) =
-        Endpoint::<Udp, CountingServer, NoClient>::new(endpoint_config(config, ())).unwrap();
-    let reflow = tokio::task::spawn_local(reflow);
+fn spawn_counting_server(config: CountingPlan) -> CountingServerRunning {
+    let Listening {
+        endpoint,
+        connection,
+        attempts,
+        service,
+    } = listen(endpoint_config(), config);
+    let service = tokio::task::spawn_local(service);
     let socket = bind();
     let address = socket.local_address();
     let (_handle, driver) = endpoint
@@ -115,7 +100,9 @@ fn spawn_counting_server(
     CountingServerRunning {
         endpoint,
         address,
-        drivers: (reflow, driver),
+        connection,
+        attempts,
+        drivers: (service, driver),
     }
 }
 
@@ -230,6 +217,7 @@ fn large_client_config(
 struct HoldContinuationsRelay {
     relay_addr: SocketAddr,
     client_datagrams: Arc<AtomicUsize>,
+    server_datagrams: Arc<AtomicUsize>,
     release: Arc<Notify>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
@@ -257,6 +245,7 @@ async fn spawn_hold_continuations_relay(server_addr: SocketAddr) -> HoldContinua
     server_facing.connect(server_addr).await.unwrap();
 
     let client_datagrams = Arc::new(AtomicUsize::new(0));
+    let server_datagrams = Arc::new(AtomicUsize::new(0));
     let release = Arc::new(Notify::new());
     let client_addr = Rc::new(Cell::new(None::<SocketAddr>));
     let buffered = Rc::new(RefCell::new(Some(VecDeque::<Vec<u8>>::new())));
@@ -307,12 +296,14 @@ async fn spawn_hold_continuations_relay(server_addr: SocketAddr) -> HoldContinua
     };
 
     let s2c = {
+        let count = Arc::clone(&server_datagrams);
         let cf = Arc::clone(&client_facing);
         let sf = Arc::clone(&server_facing);
         let addr = Rc::clone(&client_addr);
         tokio::task::spawn_local(async move {
             let mut sbuf = vec![0u8; 4096];
             while let Ok(n) = sf.recv(&mut sbuf).await {
+                count.fetch_add(1, Ordering::Relaxed);
                 if let Some(peer) = addr.get() {
                     let _ = cf.send_to(&sbuf[..n], peer).await;
                 }
@@ -323,6 +314,7 @@ async fn spawn_hold_continuations_relay(server_addr: SocketAddr) -> HoldContinua
     HoldContinuationsRelay {
         relay_addr,
         client_datagrams,
+        server_datagrams,
         release,
         tasks: vec![c2s, flusher, s2c],
     }
@@ -405,55 +397,38 @@ fn sealed_initial_datagram(
 }
 
 #[test]
-fn fragmented_client_hello_preread_claims_continuations_once_and_accepts() {
+fn fragmented_client_hello_preread_claims_continuations_once_and_starts_io() {
     run(async {
         let retry_calls = Arc::new(AtomicUsize::new(0));
         let CountingServerRunning {
             endpoint: server,
             address: server_addr,
             drivers: server_drivers,
+            connection,
+            attempts: mut incoming,
         } = spawn_counting_server(counting_server_config(
             Arc::clone(&retry_calls),
             ServerQuotas::default(),
         ));
-        let mut incoming = server.incoming();
         let relay = spawn_hold_continuations_relay(server_addr).await;
 
         let labels = Arc::new(RecordedLabels::default());
-        let (client, client_reflow) = Endpoint::<Udp, NoServer, LargeClient>::new(endpoint_config(
-            (),
-            large_client_config(&labels),
-        ))
-        .unwrap();
-        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = large_client_config(&labels);
         let (client_handle, client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(client_driver);
 
-        let outgoing = within(
-            "client connects through relay",
-            client_handle.connect(
-                relay.relay_addr,
-                ServerTarget::from_host_name("example.com").unwrap(),
-            ),
-        )
-        .await
-        .unwrap();
-        let client_conn_driver = Rc::new(RefCell::new(outgoing.start().unwrap()));
-        let client_conn = ConnectionHandle::new(client_conn_driver.clone());
-        let client_task = tokio::task::spawn_local(SharedConnectionDriver::new(client_conn_driver));
+        let (client_conn, client_task) =
+            connect!(LargeClient, settings, client_handle, relay.relay_addr);
 
-        let Some(Incoming::Terminable(half)) =
-            within("first half connection", incoming.next()).await
-        else {
-            panic!("server ended before incoming connection arrived");
-        };
-        assert!(!half.facts().born_from_zero_rtt);
+        let input = configured(&mut incoming, &connection).await;
+        assert!(!input.facts().born_from_zero_rtt);
         assert_eq!(retry_calls.load(Ordering::Relaxed), 1);
 
         // Start read_client_hello before continuations arrive: it must stay Pending.
-        let mut reading = pin!(half.read_client_hello());
+        let mut reading = pin!(input.read_client_hello());
         assert!(
             poll_once(reading.as_mut()).await.is_pending(),
             "first Initial datagram alone cannot complete ClientHello"
@@ -462,7 +437,7 @@ fn fragmented_client_hello_preread_claims_continuations_once_and_accepts() {
 
         // Release continuation Initial datagrams while read_client_hello is waiting.
         relay.release.notify_one();
-        let (hello, half) = within("read_client_hello completes", reading)
+        let (hello, input) = within("read_client_hello completes", reading)
             .await
             .expect("fragmented ClientHello reads cleanly");
         assert!(
@@ -477,18 +452,16 @@ fn fragmented_client_hello_preread_claims_continuations_once_and_accepts() {
                 .map(|name| name.host_name().as_ref()),
             Some(&b"example.com"[..])
         );
-        // Continuations are claimed by the existing half-connection without reflowing
+        // Continuations are claimed by the existing registration without reflowing
         // back through stateless check or spawning another incoming connection.
         assert_eq!(retry_calls.load(Ordering::Relaxed), 1);
         quiet(
             "second incoming connection from continuations",
-            incoming.next(),
+            incoming.recv(),
         )
         .await;
 
-        let server_conn_driver = Rc::new(RefCell::new(half.accept().unwrap()));
-        let server_conn = ConnectionHandle::new(server_conn_driver.clone());
-        let server_task = tokio::task::spawn_local(SharedConnectionDriver::new(server_conn_driver));
+        let (server_conn, server_task) = start_server!(input);
 
         within(
             "client handshake completes",
@@ -514,11 +487,12 @@ fn fragmented_client_hello_preread_claims_continuations_once_and_accepts() {
         drop(incoming);
         server.close();
         client.close();
-        let (server_reflow, server_driver) = server_drivers;
-        within("server reflow ends", server_reflow).await.unwrap();
+        let (server_service, server_driver) = server_drivers;
+        within("server admission ends", server_service)
+            .await
+            .unwrap();
         within("server driver ends", server_driver).await.unwrap();
         within("client driver ends", client_driver).await.unwrap();
-        within("client reflow ends", client_reflow).await.unwrap();
     });
 }
 
@@ -529,22 +503,18 @@ fn closing_returns_an_incoming_connection_with_a_partial_client_hello() {
 
     run(async {
         let server = server();
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let relay = spawn_hold_continuations_relay(server.address).await;
         let labels = Arc::new(RecordedLabels::default());
-        let (client, client_reflow) = Endpoint::<Udp, NoServer, LargeClient>::new(endpoint_config(
-            (),
-            large_client_config(&labels),
-        ))
-        .unwrap();
-        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = large_client_config(&labels);
         let (handle, driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(driver);
-        let (connection, task) = connect!(handle, relay.relay_addr);
-        let half = next_incoming!(incoming);
-        let facts = half.facts().clone();
+        let (connection, task) = connect!(LargeClient, settings, handle, relay.relay_addr);
+        let input = configured(&mut incoming, &server.connection).await;
+        let facts = input.facts().clone();
         assert!(!facts.born_from_zero_rtt);
         // Only the first datagram can reach the server. Keep the rest
         // at the relay until both the pending read and the refusal finish.
@@ -559,14 +529,14 @@ fn closing_returns_an_incoming_connection_with_a_partial_client_hello() {
         #[cfg(feature = "test-util")]
         assert!(server.endpoint.quota_used_bytes().incoming >= MIN_DATAGRAM_SIZE);
         let Err(ReadClientHelloError::InitialInput {
-            half,
+            input,
             source: InitialInputError::EndpointClosed { .. },
-        }) = close_and_check_waker_release(half.read_client_hello(), || server.endpoint.close())
+        }) = close_and_check_waker_release(input.read_client_hello(), || server.endpoint.close())
         else {
             panic!("close must return the incoming connection while reading ClientHello");
         };
-        assert_eq!(half.facts(), &facts);
-        assert_refusable(half).await;
+        assert_eq!(input.facts(), &facts);
+        assert_refusable(input).await;
         #[cfg(feature = "passthrough_experiment")]
         assert_eq!(server.endpoint.registration_count(), 0);
         #[cfg(feature = "test-util")]
@@ -580,11 +550,10 @@ fn closing_returns_an_incoming_connection_with_a_partial_client_hello() {
         relay.abort();
         client.close();
         drop(incoming);
-        let (server_reflow, server_driver) = server.drivers;
+        let (server_service, server_driver) = server.drivers;
         within("both endpoints stop", async {
-            server_reflow.await.unwrap();
+            server_service.await.unwrap();
             server_driver.await.unwrap();
-            client_reflow.await.unwrap();
             client_driver.await.unwrap();
         })
         .await;
@@ -595,19 +564,16 @@ fn closing_returns_an_incoming_connection_with_a_partial_client_hello() {
 fn pre_birth_queued_fragmented_client_hello_triggers_stateless_check_once() {
     run(async {
         let retry_calls = Arc::new(AtomicUsize::new(0));
-        let (server, server_reflow) =
-            Endpoint::<Udp, CountingServer, NoClient>::new(endpoint_config(
-                counting_server_config(Arc::clone(&retry_calls), ServerQuotas::default()),
-                (),
-            ))
-            .unwrap();
+        let plan = counting_server_config(Arc::clone(&retry_calls), ServerQuotas::default());
+        use sakuya_endpoint_v1::unmatched::admission::{Admission, InitialDisposition, ServerLoad};
+        let (server, mut inputs) = new_tokens::manual_input();
+        let admission = Admission::<Udp, _>::new(plan.tokens, plan.limits.used_new_tokens_capacity);
         let socket = bind();
         let server_addr = socket.local_address();
         let (_handle, server_driver) = server
             .add_accepting_binding(socket, BindingDeclarations::default())
             .unwrap();
         let server_driver = tokio::task::spawn_local(server_driver);
-        let mut incoming = server.incoming();
 
         let peer = bind();
         let link = within("peer link", peer.connect(server_addr))
@@ -618,7 +584,7 @@ fn pre_birth_queued_fragmented_client_hello_triggers_stateless_check_once() {
         let dcid = [0x17; 8];
         let scid = [0x42; 4];
 
-        // Queue both fragments before ReflowDriver runs so the second goes through
+        // Queue both fragments before the admission task runs so the second goes through
         // `offer_to_existing_entries` after the first publishes the entry.
         send_on(
             &link,
@@ -630,24 +596,42 @@ fn pre_birth_queued_fragmented_client_hello_triggers_stateless_check_once() {
             sealed_initial_datagram(&dcid, &scid, 1, split as u64, &hello[split..]),
         )
         .await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let server_reflow = tokio::task::spawn_local(server_reflow);
-
-        let Some(Incoming::Terminable(half)) = within("incoming connection", incoming.next()).await
-        else {
-            panic!("server ended before incoming connection arrived");
+        let first = within("first unclaimed fragment", inputs.next())
+            .await
+            .unwrap()
+            .take();
+        let second = within("second unclaimed fragment", inputs.next())
+            .await
+            .unwrap()
+            .take();
+        let load = ServerLoad {
+            waiting: 0,
+            capacity: plan.limits.incoming_queue_capacity,
         };
-        let (parsed, half) = within("read_client_hello", half.read_client_hello())
+        let InitialDisposition::Continue(input) =
+            admission.process(first, &plan.policy, load).unwrap()
+        else {
+            panic!("expected the first registration");
+        };
+        assert!(matches!(
+            admission.process(second, &plan.policy, load).unwrap(),
+            InitialDisposition::Offered
+        ));
+        let input = input
+            .initial_arrived()
+            .await
+            .unwrap()
+            .configure::<Server>(plan.connection);
+        let (parsed, input) = within("read_client_hello", input.read_client_hello())
             .await
             .expect("pre-birth continuation is delivered and claimed");
         assert_eq!(parsed.encoded().encoded(), hello.as_slice());
         assert_eq!(retry_calls.load(Ordering::Relaxed), 1);
-        quiet("duplicate incoming from continuation", incoming.next()).await;
+        quiet("duplicate incoming from continuation", inputs.next()).await;
 
-        drop(half);
-        drop(incoming);
+        drop(input);
+        drop(inputs);
         server.close();
-        within("server reflow ends", server_reflow).await.unwrap();
         within("server driver ends", server_driver).await.unwrap();
     });
 }
@@ -657,7 +641,7 @@ fn cancelling_fragmented_client_hello_preread_releases_initial_registration_and_
     run(async {
         let retry_calls = Arc::new(AtomicUsize::new(0));
         let quotas = ServerQuotas {
-            // Tight budget: enough for one waiting half-connection + one queued receive block.
+            // Tight budget: enough for one registered attempt + one queued receive block.
             incoming_queue_byte_capacity: MIN_DATAGRAM_SIZE + BLOCK,
             unclaimed_byte_capacity: MIN_DATAGRAM_SIZE * 2,
             ..ServerQuotas::default()
@@ -666,8 +650,9 @@ fn cancelling_fragmented_client_hello_preread_releases_initial_registration_and_
             endpoint: server,
             address: server_addr,
             drivers: server_drivers,
+            connection,
+            attempts: mut incoming,
         } = spawn_counting_server(counting_server_config(Arc::clone(&retry_calls), quotas));
-        let mut incoming = server.incoming();
 
         let peer = bind();
         let link = within("peer link", peer.connect(server_addr))
@@ -683,20 +668,16 @@ fn cancelling_fragmented_client_hello_preread_releases_initial_registration_and_
             sealed_initial_datagram(&dcid, &scid_first, 0, 0, &hello[..20]),
         )
         .await;
-        let Some(Incoming::Terminable(half)) =
-            within("first half connection", incoming.next()).await
-        else {
-            panic!("server ended before incoming connection arrived");
-        };
+        let input = configured(&mut incoming, &connection).await;
         assert_eq!(retry_calls.load(Ordering::Relaxed), 1);
 
         {
-            let mut reading = pin!(half.read_client_hello());
+            let mut reading = pin!(input.read_client_hello());
             assert!(
                 poll_once(reading.as_mut()).await.is_pending(),
                 "partial ClientHello must wait for continuation"
             );
-            // Exiting this block cancels the future and drops the half-connection it owns.
+            // Exiting this block cancels the future and drops the receive-only connection it owns.
         }
 
         // Sending a new complete Initial to the *same* DCID must succeed with clean
@@ -707,13 +688,9 @@ fn cancelling_fragmented_client_hello_preread_releases_initial_registration_and_
             sealed_initial_datagram(&dcid, &scid_second, 0, 0, &hello),
         )
         .await;
-        let Some(Incoming::Terminable(second_half)) =
-            within("fresh half connection on same DCID", incoming.next()).await
-        else {
-            panic!("server ended before second incoming connection arrived");
-        };
-        let (parsed, second_half) =
-            within("second read_client_hello", second_half.read_client_hello())
+        let second_input = configured(&mut incoming, &connection).await;
+        let (parsed, second_input) =
+            within("second read_client_hello", second_input.read_client_hello())
                 .await
                 .expect("new connection on same DCID reads cleanly");
         assert_eq!(parsed.encoded().encoded(), hello.as_slice());
@@ -721,30 +698,24 @@ fn cancelling_fragmented_client_hello_preread_releases_initial_registration_and_
         let counts = server.dropped_input_counts();
         assert_eq!(counts.incoming_queue_bytes_full, 0);
         assert_eq!(counts.unclaimed_bytes_full, 0);
-        drop(second_half);
+        drop(second_input);
 
         // Verify a full real client/server handshake still works cleanly afterwards.
         let labels = Arc::new(RecordedLabels::default());
-        let (client, client_reflow) =
-            Endpoint::<Udp, NoServer, Client>::new(endpoint_config((), client_config(&labels)))
-                .unwrap();
-        let client_reflow = tokio::task::spawn_local(client_reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = client_config(&labels);
         let (client_handle, client_driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(client_driver);
 
-        let (client_conn, client_task) = connect!(client_handle, server_addr);
-        let Some(Incoming::Terminable(third_half)) =
-            within("third incoming connection", incoming.next()).await
-        else {
-            panic!("server ended before third incoming connection arrived");
-        };
-        let (_hello, third_half) =
-            within("third read_client_hello", third_half.read_client_hello())
+        let (client_conn, client_task) = connect!(Client, settings, client_handle, server_addr);
+        let third_input = configured(&mut incoming, &connection).await;
+        let (_hello, third_input) =
+            within("third read_client_hello", third_input.read_client_hello())
                 .await
                 .unwrap();
-        let (server_conn, server_task) = accept!(third_half);
+        let (server_conn, server_task) = start_server!(third_input);
         within(
             "client handshake completes",
             client_conn.handshake_completed(),
@@ -767,10 +738,11 @@ fn cancelling_fragmented_client_hello_preread_releases_initial_registration_and_
         drop(incoming);
         server.close();
         client.close();
-        let (server_reflow, server_driver) = server_drivers;
-        within("server reflow ends", server_reflow).await.unwrap();
+        let (server_service, server_driver) = server_drivers;
+        within("server admission ends", server_service)
+            .await
+            .unwrap();
         within("server driver ends", server_driver).await.unwrap();
         within("client driver ends", client_driver).await.unwrap();
-        within("client reflow ends", client_reflow).await.unwrap();
     });
 }

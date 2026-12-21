@@ -73,11 +73,24 @@ impl<T: Choices, P: ConnectionErrorsOf> RecordClose<'_, T, P> {
     /// Records `error` if no close reason has been recorded yet, notifies the
     /// handle state, and schedules closing at `StartOrClose` priority.
     pub fn close(&mut self, error: ApplicationErrorOf<T>) {
-        if self
-            .record
-            .record(application_reason::<T, P>(error))
-            .is_some()
-        {
+        self.record_first(application_reason::<T, P>(error));
+    }
+
+    pub(crate) fn handshake_abandoned(&mut self) {
+        use crate::v1::close::LocalCloseCause;
+        use alloc::sync::Arc;
+        use sakuya_stream_v1::connection::CloseReason;
+
+        self.record_first(CloseReason::Local(Arc::new(
+            LocalCloseCause::HandshakeAbandoned,
+        )));
+    }
+
+    fn record_first(
+        &mut self,
+        reason: sakuya_stream_v1::connection::CloseReason<CloseCauseOf<T, P>>,
+    ) {
+        if self.record.record(reason).is_some() {
             if let Some(reason) = self.record.reason() {
                 note_close_reason::<T, P>(self.state, reason);
             }

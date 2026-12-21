@@ -25,6 +25,8 @@ use fixtures::{
     server_capacities, server_engine, tls_clock,
 };
 
+#[path = "handshake/authority.rs"]
+mod authority;
 #[path = "handshake/driver_ack_timer.rs"]
 mod driver_ack_timer;
 #[path = "handshake/driver_link_ceiling.rs"]
@@ -53,9 +55,9 @@ type Parts = sakuya_wire::parts::List![v1::Part];
 fn new_client(
     args: v1::ConnectionArgs<ClientChoices, Parts>,
     link: TestLink,
-) -> ConnectionDriver<ClientDriver> {
+) -> sakuya_connection::v1::handshake::Started<ClientDriver> {
     let (start, args) = args.into_driver_inputs();
-    ConnectionDriver::new(
+    ConnectionDriver::start(
         TestClock,
         list![start],
         list![args, (), ()],
@@ -67,9 +69,9 @@ fn new_client(
 fn new_server(
     args: v1::ConnectionArgs<ServerChoices, Parts>,
     link: TestLink,
-) -> ConnectionDriver<ServerDriver> {
+) -> sakuya_connection::v1::handshake::Started<ServerDriver> {
     let (start, args) = args.into_driver_inputs();
-    ConnectionDriver::new(
+    ConnectionDriver::start(
         TestClock,
         list![start],
         list![args, false, ()],

@@ -546,7 +546,7 @@ where
     fn update_congestion_window(&mut self, window: usize) {
         self.streams(|mut layers| {
             if let Some((_, set)) = layers.iter_mut().next() {
-                set.streams_mut().update_congestion_window(window);
+                set.update_congestion_window(window);
             }
         });
     }

@@ -391,7 +391,7 @@ fn last_path_fails(answer: PathLossAnswer) {
 
     advance_to(deadline);
     let from = sent_count();
-    let poll = links.outer.poll(&mut *links.client.borrow_mut());
+    let poll = links.outer.poll(&mut *links.client_driver.borrow_mut());
     assert_eq!(poll.is_ready(), answer == PathLossAnswer::CloseSilently);
     assert_eq!(sent_count(), from, "a failed address carries no close");
     let handle: Handle = ConnectionHandle::new(Rc::clone(&links.client));

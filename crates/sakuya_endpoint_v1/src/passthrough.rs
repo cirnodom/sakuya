@@ -1,6 +1,6 @@
 //! What an incoming connection hands off for passthrough forwarding: the
-//! server neither accepts it nor answers it, and forwards the client's
-//! datagrams to another server as they are.
+//! server sends no reply and forwards the client's datagrams to another
+//! server as they are.
 //!
 //! A server that may hand connections off reads each first ClientHello
 //! before deciding, with a layout of the first flight kept
@@ -37,7 +37,7 @@ use crate::{
 type LinkIdOf<E> = LinkId<LocalOf<E>, PeerOf<E>>;
 
 /// What an incoming connection hands off for passthrough forwarding, from
-/// [`TerminableIncoming::into_passthrough_handoff`](crate::incoming::TerminableIncoming::into_passthrough_handoff).
+/// [`IncomingStart::into_passthrough_handoff`](crate::incoming::IncomingStart::into_passthrough_handoff).
 ///
 /// The first flight was read: its Initial packets are given as the
 /// [`layout`](Self::layout), with the first ClientHello their CRYPTO data

@@ -128,7 +128,10 @@ where
             let Some((_, set)) = sets.iter_mut().next() else {
                 return false;
             };
-            set.streams_mut().on_intent_unfulfilled::<P::Intent, _>(
+            let Some(streams) = set.active_mut() else {
+                return false;
+            };
+            streams.on_intent_unfulfilled::<P::Intent, _>(
                 publisher.publisher_mut(),
                 stream.key(),
                 Unfulfilled::Ended,

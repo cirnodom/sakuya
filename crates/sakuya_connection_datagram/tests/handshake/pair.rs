@@ -8,7 +8,7 @@ use fixtures::{ClientEngine, ServerEngine};
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::ConnectionComposition,
     share::SoleLogicalPath,
     v1::{self, retry::ContinueOnRetry},
 };
@@ -46,7 +46,7 @@ macro_rules! pair {
             $v1: v1::ConnectionArgs<ClientChoices, Parts>,
             $datagram: DatagramConnectionArgs<QueueConfig>,
             link: TestLink,
-        ) -> ConnectionDriver<ClientDriver> {
+        ) -> sakuya_connection::v1::handshake::Started<ClientDriver> {
             pair!(@new $client $v1, $datagram, link; $args)
         }
 
@@ -54,7 +54,7 @@ macro_rules! pair {
             $v1: v1::ConnectionArgs<ServerChoices, Parts>,
             $datagram: DatagramConnectionArgs<QueueConfig>,
             link: TestLink,
-        ) -> ConnectionDriver<ServerDriver> {
+        ) -> sakuya_connection::v1::handshake::Started<ServerDriver> {
             <ServerHost as ConnectionComposition>::connection(
                 TestClock, $args, SoleLogicalPath, link,
             )
@@ -75,7 +75,7 @@ macro_rules! pair {
     };
     (@new role_change $v1:ident, $datagram:ident, $link:ident; $args:expr) => {{
         let (start, args) = $v1.into_driver_inputs();
-        ConnectionDriver::<ClientDriver>::new(
+        sakuya_connection::connection_driver::ConnectionDriver::<ClientDriver>::start(
             TestClock,
             nitori_driver::nitori_hetero::list![start, ()],
             nitori_driver::nitori_hetero::list![args, $datagram, ()],

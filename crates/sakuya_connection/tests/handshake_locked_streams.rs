@@ -58,9 +58,9 @@ type ServerDriver = Mine;
 fn new_client(
     args: v1::ConnectionArgs<ClientChoices, Parts>,
     link: TestLink,
-) -> ConnectionDriver<ClientDriver> {
+) -> sakuya_connection::v1::handshake::Started<ClientDriver> {
     let (start, args) = args.into_driver_inputs();
-    ConnectionDriver::new(
+    ConnectionDriver::start(
         TestClock,
         list![start],
         list![args, (), ()],
@@ -72,7 +72,7 @@ fn new_client(
 fn new_server(
     args: v1::ConnectionArgs<ServerChoices, Parts>,
     link: TestLink,
-) -> ConnectionDriver<ServerDriver> {
+) -> sakuya_connection::v1::handshake::Started<ServerDriver> {
     <Mine as ConnectionComposition>::connection(TestClock, list![args], SoleLogicalPath, link)
 }
 

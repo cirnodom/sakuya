@@ -505,10 +505,10 @@ mod custom_driver {
             connection: ConnectionArgsOf<Choices, Protocol>,
             path: sakuya_connection::share::PathKey<Protocol>,
             link: <Choices as ConnectionChoices>::Link,
-        ) -> ConnectionDriver<Self> {
+        ) -> v1::handshake::Started<Self> {
             let (starts, args) =
                 <Protocol as PartStarts<Choices, Protocol>>::split_inputs(connection);
-            ConnectionDriver::<Self>::new(clock, starts, args.append(()), path, link)
+            ConnectionDriver::<Self>::start(clock, starts, args.append(()), path, link)
         }
 
         fn drop_driver(
@@ -546,6 +546,7 @@ enum ObservedLinkPathRole {
 
 struct EndServer {
     driver: ConnectionDriver<custom_driver::Q>,
+    _handshake: sakuya_connection::v1::handshake::Handshake<custom_driver::Q>,
     routing: Routing,
     link: TestLinkId,
     outer: Outer,
@@ -575,7 +576,10 @@ impl EndServer {
         let (starts, driver_args) =
             <EndParts as PartStarts<EndChoices, EndParts>>::split_inputs(list![inputs, ()]);
         let driver_args = driver_args.append(());
-        let mut driver = ConnectionDriver::<custom_driver::Q>::new(
+        let sakuya_connection::v1::handshake::Started {
+            mut driver,
+            handshake,
+        } = ConnectionDriver::<custom_driver::Q>::start(
             TestClock,
             starts,
             driver_args,
@@ -591,6 +595,7 @@ impl EndServer {
             .unwrap();
         Self {
             driver,
+            _handshake: handshake,
             routing,
             link,
             outer: Outer::new(),

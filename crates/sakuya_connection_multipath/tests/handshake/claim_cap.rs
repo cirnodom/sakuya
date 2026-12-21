@@ -8,7 +8,6 @@ use sakuya_connection::{
     kind::LinkEntry,
     prelude::*,
     role::ActiveLinkPath,
-    shared::SharedConnection as _,
     v1::{
         amplification::{AddressValidation, AntiAmplification},
         application_handles::{
@@ -43,6 +42,8 @@ mod may_await;
 mod may_await_edge;
 #[path = "claim_cap/prechecks.rs"]
 mod prechecks;
+#[path = "claim_cap/receive_capacity.rs"]
+mod receive_capacity;
 pub use fixture::mock_ext;
 use fixture::{
     ExtClientChoices as ClientChoices, ExtParts, ExtServerChoices as ServerChoices,
@@ -78,7 +79,7 @@ fn claim_next_and_add_blocked_triggers_paths_blocked_via_path_control_pending() 
 
     // Woken via PathControlPending -> sender writes PATHS_BLOCKED(0).
     advance_to(common::now() + ms(1));
-    assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+    pair.poll_client();
     let saw_paths_blocked = common::events::sent_details(Role::Client)
         .into_iter()
         .skip(sent_before)
@@ -113,7 +114,7 @@ fn claim_next_and_add_and_claim_and_add_validate_and_activate_new_path() {
     for _tick in 1..=200 {
         advance_to(common::now() + ms(1));
         {
-            let mut s = pair.server.borrow_mut();
+            let mut s = pair.server_driver.borrow_mut();
             native_link::poll_and_deliver(
                 &pair.server_outer,
                 &mut *s,
@@ -122,7 +123,7 @@ fn claim_next_and_add_and_claim_and_add_validate_and_activate_new_path() {
             );
         }
         {
-            let mut c = pair.client.borrow_mut();
+            let mut c = pair.client_driver.borrow_mut();
             native_link::poll_and_deliver(
                 &pair.client_outer,
                 &mut *c,
@@ -305,7 +306,7 @@ fn claim_next_and_add_and_claim_and_add_validate_and_activate_new_path() {
     for _tick in 1..=100 {
         advance_to(common::now() + ms(1));
         {
-            assert!(pair.client.with(|d| pair.client_outer.poll(d)).is_pending());
+            pair.poll_client();
             let sent = common::take_sent();
             let markings = common::take_sent_markings();
             for ((_, datagram), (tx_link, _)) in sent.into_iter().zip(markings) {
@@ -318,7 +319,7 @@ fn claim_next_and_add_and_claim_and_add_validate_and_activate_new_path() {
             }
         }
         {
-            assert!(pair.server.with(|d| pair.server_outer.poll(d)).is_pending());
+            pair.poll_server();
             let sent = common::take_sent();
             let markings = common::take_sent_markings();
             for ((_, datagram), (tx_link, _)) in sent.into_iter().zip(markings) {
@@ -432,7 +433,7 @@ fn unprivileged_probe_and_switch_rejects_prepared_path_without_claiming_it() {
     for _ in 1..=200 {
         advance_to(common::now() + ms(1));
         {
-            let mut s = pair.server.borrow_mut();
+            let mut s = pair.server_driver.borrow_mut();
             native_link::poll_and_deliver(
                 &pair.server_outer,
                 &mut *s,
@@ -441,7 +442,7 @@ fn unprivileged_probe_and_switch_rejects_prepared_path_without_claiming_it() {
             );
         }
         {
-            let mut c = pair.client.borrow_mut();
+            let mut c = pair.client_driver.borrow_mut();
             native_link::poll_and_deliver(
                 &pair.client_outer,
                 &mut *c,

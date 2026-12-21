@@ -64,7 +64,7 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
 {
-    queues: Option<&'t mut LayerQueues<T, P>>,
+    queues: Option<&'t mut Queues<T, P>>,
     publisher: &'t mut Publisher<T, P>,
     positions: PhantomData<fn() -> (I, S)>,
 }
@@ -76,7 +76,7 @@ where
     P: ConnectionErrorsOf + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    LayerQueues<T, P>: 'static,
+    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
     PublisherOf<T, P>: 'static,
 {
     // Both writers use the publisher from the v1 contribution. Nitori accepts
@@ -109,7 +109,7 @@ where
         SummaryOf<W>: InjectSummary<DatagramSummary, J>,
     {
         match self.queues.as_deref_mut() {
-            Some(queues) => queues.0.supply_datagram::<I, _, W, Position, J>(
+            Some(queues) => queues.supply_datagram::<I, _, W, Position, J>(
                 self.publisher.publisher_mut(),
                 intent.key(),
                 packet,
@@ -120,19 +120,19 @@ where
 
     fn delivered(&mut self, _: PacketNumberSpaceKind, summary: DatagramSummary) {
         if let Some(queues) = self.queues.as_deref_mut() {
-            queues.0.on_frame_delivered(summary);
+            queues.on_frame_delivered(summary);
         }
     }
 
     fn lost(&mut self, _: PacketNumberSpaceKind, summary: &DatagramSummary) {
         if let Some(queues) = self.queues.as_deref_mut() {
-            queues.0.on_frame_lost(*summary);
+            queues.on_frame_lost(*summary);
         }
     }
 
     fn unfulfilled(&mut self, intent: &DatagramIntent<Urgency>, cause: Unfulfilled) {
         if let Some(queues) = self.queues.as_deref_mut() {
-            queues.0.on_intent_unfulfilled::<I, _>(
+            queues.on_intent_unfulfilled::<I, _>(
                 self.publisher.publisher_mut(),
                 intent.key(),
                 cause,
@@ -185,7 +185,10 @@ where
             Sum1::V0(intent) => packet.supply::<_, S>(
                 &mut DatagramWriter::<T, P, I, S> {
                     // Established is optional and has at most one queue.
-                    queues: loan.slot.as_deref_mut(),
+                    queues: loan
+                        .slot
+                        .as_deref_mut()
+                        .and_then(|queues| queues.initialized_mut()),
                     publisher: loan.publisher,
                     positions: PhantomData,
                 },

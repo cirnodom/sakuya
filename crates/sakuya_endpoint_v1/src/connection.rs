@@ -1,13 +1,14 @@
-//! What `accept` and `start` share: registering the first local
+//! Shared client and server startup, registering the first local
 //! connection ID, making the issuer of the later ones and making the
 //! connection.
 
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::ConnectionComposition,
     connection_id::local::ConnectionIdGenerationError,
     protocol::{ProtocolList, VersionOf},
     share::InitialLogicalPathKey,
+    v1::handshake::Started,
     v1::{
         connection_ids::{FirstLocalConnectionId, LocalConnectionIdIssuer},
         state_choices::StateMakerChoices,
@@ -171,7 +172,7 @@ pub(crate) fn make_connection<EL, C>(
     configs: <EL as PartConfigs<C::Choices, C::Protocol>>::Configs,
     mut facts: ConnectionFacts<C::Choices, VersionOf<C::Protocol>>,
     link: <C::Choices as ConnectionChoices>::Link,
-) -> ConnectionDriver<C>
+) -> Started<C>
 where
     C: ConnectionComposition<Protocol = ConnectionPartsOf<EL>>,
     EL: EndpointPartList<C::Choices>,

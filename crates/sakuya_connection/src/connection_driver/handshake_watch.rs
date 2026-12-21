@@ -1,0 +1,123 @@
+//! Lifetime of the responsibility to make progress on this handshake.
+//!
+//! The owner can be dropped while another entry borrows the connection.
+//! Only the driver's next poll competes to write the first close reason.
+
+use core::task::Waker;
+use futures_util::{future::AbortHandle, task::AtomicWaker};
+use nitori_driver::{need::Cap, structure::KeyAddress};
+use std::sync::{Arc, OnceLock, Weak};
+
+use super::{ConnectionComposition, ConnectionDriver};
+use crate::v1::{
+    OpenStart, application_handles::atomic_caps::RecordCloseCap, handshake::Handshake,
+};
+
+enum End {
+    ServerComplete,
+    Abandoned,
+}
+
+#[derive(Default)]
+struct Signal {
+    end: OnceLock<End>,
+    task: AtomicWaker,
+}
+
+/// The handshake can neither keep the driver alive nor be used on a
+/// different connection with the same composition.
+pub(crate) struct Owner {
+    signal: Weak<Signal>,
+}
+
+impl Owner {
+    pub(crate) fn driver_gone(&self) -> bool {
+        self.signal.strong_count() == 0
+    }
+
+    pub(crate) fn finish(&self) {
+        if let Some(signal) = self.signal.upgrade()
+            && signal.end.set(End::ServerComplete).is_ok()
+        {
+            // Ticket issuance still uses the instance identity, but the
+            // server need no longer keep a wake registration for abandonment.
+            drop(signal.task.take());
+        }
+    }
+
+    pub(crate) fn matches<C: ConnectionComposition>(&self, driver: &ConnectionDriver<C>) -> bool {
+        driver
+            .handshake_watch
+            .as_ref()
+            .is_some_and(|watch| Weak::ptr_eq(&self.signal, &Arc::downgrade(&watch.signal)))
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        if let Some(signal) = self.signal.upgrade()
+            && signal.end.set(End::Abandoned).is_ok()
+        {
+            signal.task.wake();
+        }
+    }
+}
+
+pub(super) struct Watch {
+    signal: Arc<Signal>,
+    cancellation: AbortHandle,
+}
+
+impl Watch {
+    pub(super) fn new<C: ConnectionComposition>(
+        open: &mut OpenStart<C::Choices>,
+        versions: crate::v1::handshake::version::VersionParameters<C::Protocol>,
+    ) -> (Self, Handshake<C>) {
+        let signal = Arc::new(Signal::default());
+        let owner = Owner {
+            signal: Arc::downgrade(&signal),
+        };
+        let cancellation = open.handshake_cancellation.handle().clone();
+        (
+            Self {
+                signal,
+                cancellation,
+            },
+            Handshake::new(owner, open, versions),
+        )
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        // The driver can also end without a normal closing transition.
+        self.cancellation.abort();
+    }
+}
+
+impl<C: ConnectionComposition> ConnectionDriver<C> {
+    pub(super) fn poll_handshake_watch(&mut self, waker: &Waker) {
+        let Some(watch) = self.handshake_watch.as_ref() else {
+            return;
+        };
+        let signal = &watch.signal;
+        if matches!(signal.end.get(), Some(End::ServerComplete)) {
+            return;
+        }
+        signal.task.register(waker);
+        match signal.end.get() {
+            None => return,
+            Some(End::ServerComplete) => {
+                drop(signal.task.take());
+                return;
+            }
+            Some(End::Abandoned) => {}
+        }
+        self.handshake_watch = None;
+        // If an earlier panic ended the tree, its retained reason wins.
+        let _ = self.lend_public::<_, Cap<RecordCloseCap<C::Choices, C::Protocol>>, _>(
+            &KeyAddress::here(),
+            |mut close| close.handshake_abandoned(),
+        );
+    }
+}

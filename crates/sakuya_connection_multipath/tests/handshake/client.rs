@@ -69,13 +69,13 @@ impl ConnectionComposition for Mine {
         connection: sakuya_connection::start::ConnectionArgsOf<ClientChoices, crate::Parts>,
         path: sakuya_connection::share::PathKey<crate::Parts>,
         link: <ClientChoices as ConnectionChoices>::Link,
-    ) -> ConnectionDriver<Self> {
+    ) -> sakuya_connection::v1::handshake::Started<Self> {
         use nitori_driver::nitori_hetero::list::Append as _;
         let (starts, args) = <crate::Parts as sakuya_connection::start::PartStarts<
             ClientChoices,
             crate::Parts,
         >>::split_inputs(connection);
-        ConnectionDriver::<Self>::new(clock, starts, args.append(()), path, link)
+        ConnectionDriver::<Self>::start(clock, starts, args.append(()), path, link)
     }
 
     fn drop_driver(driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Self::Driver>>) {
@@ -300,7 +300,7 @@ pub(super) fn start(
     link: TestLink,
     receiver: TestReceiver,
     routing: &Routing,
-) -> ConnectionDriver<ClientDriver> {
+) -> sakuya_connection::v1::handshake::Started<ClientDriver> {
     <Mine as ConnectionComposition>::connection(
         TestClock,
         list![

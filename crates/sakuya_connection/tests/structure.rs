@@ -75,17 +75,17 @@ fn latest_layer(server: &mut Server) -> Option<LayerId> {
         .expect("the root exists")
 }
 
-fn server() -> Server {
+fn server() -> sakuya_test_support::driving::Direct<ServerDriver> {
     common::reset_links();
     events::reset();
     advance_to(ms(0));
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    make_server(
+    sakuya_test_support::driving::Direct::new(make_server(
         FirstFlight::Datagrams(Vec::new()),
         receiver,
         &routing,
         link(),
-    )
+    ))
 }
 
 fn make_server(
@@ -93,7 +93,7 @@ fn make_server(
     receiver: TestReceiver,
     routing: &Routing,
     link: TestLinkId,
-) -> Server {
+) -> v1::handshake::Started<ServerDriver> {
     let (start, args) = args::<ServerChoices, Parts>(
         HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
         v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
@@ -105,7 +105,7 @@ fn make_server(
         first_local(&SERVER_CID, 0x5e),
     )
     .into_driver_inputs();
-    Server::new(
+    Server::start(
         TestClock,
         list![start],
         list![args, false, ()],
@@ -137,13 +137,14 @@ fn connected_server() -> (SharedServer, Outer, TestLinkId) {
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    let mut client = ConnectionDriver::<ClientDriver>::new(
-        TestClock,
-        list![client_start],
-        list![client_args, (), ()],
-        SoleLogicalPath,
-        TestLink(client_link.clone()),
-    );
+    let mut client =
+        sakuya_test_support::driving::Direct::new(ConnectionDriver::<ClientDriver>::start(
+            TestClock,
+            list![client_start],
+            list![client_args, (), ()],
+            SoleLogicalPath,
+            TestLink(client_link.clone()),
+        ));
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
     let first_flight: Vec<_> = common::take_sent()
@@ -160,7 +161,14 @@ fn connected_server() -> (SharedServer, Outer, TestLinkId) {
 
     let server_outer = Outer::new();
     let deadline = ms(100);
-    let server = Rc::new(RefCell::new(server));
+    // The caller takes over the original driver after authentication.
+    // Dropping a temporary SharedConnectionDriver here would end its tree.
+    let mut tls =
+        sakuya_connection_handshake::quic::ServerHandshake::<ServerDriver>::new(server.handshake);
+    let server = Rc::new(RefCell::new(server.driver));
+    let tls_handle = sakuya_connection::v1::application_handles::connection::ConnectionHandle::new(
+        server.clone(),
+    );
     let handle = v1::application_handles::connection::ConnectionHandle::new(Rc::clone(&server));
     let mut established = std::pin::pin!(handle.established());
     let mut at = ms(0);
@@ -171,6 +179,15 @@ fn connected_server() -> (SharedServer, Outer, TestLinkId) {
             server_routing.deliver(datagram, &server_link);
         }
         assert!(server_outer.poll(&mut *server.borrow_mut()).is_pending());
+        if !tls.is_complete() {
+            if let Poll::Ready(result) = tls.poll_shared(
+                &tls_handle,
+                &mut std::task::Context::from_waker(server_outer.waker()),
+            ) {
+                result.expect("server handshake");
+            }
+            assert!(server_outer.poll(&mut *server.borrow_mut()).is_pending());
+        }
         for (_, datagram) in common::take_sent() {
             client_routing.deliver(datagram, &client_link);
         }

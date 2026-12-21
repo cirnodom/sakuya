@@ -13,7 +13,6 @@ use sakuya_connection::{
     role::{ActiveLinkPath, LinkPathInitialRole, derive_link_path_role, driver::LinkPathExpiry},
     send_strategy::LinkPathRoleKind,
     share::SoleLogicalPath,
-    shared::SharedConnectionDriver,
     v1::{
         self,
         advancing::HandshakeStart,
@@ -60,7 +59,7 @@ pub(super) enum ObservedLinkPathRole {
 pub(super) struct Server {
     pub(super) connection: SharedServer,
     pub(super) handle: ConnectionHandle<SharedServer>,
-    pub(super) driver: SharedConnectionDriver<SharedServer>,
+    pub(super) driver: sakuya_test_support::driving::Shared<SharedServer>,
     pub(super) outer: Outer,
     pub(super) link: TestLinkId,
     pub(super) routing: Routing,
@@ -108,16 +107,18 @@ impl Server {
         );
         server_args.common.anti_amplification = AntiAmplificationFactor::new(2).unwrap();
         let (start, args) = server_args.into_driver_inputs();
-        let connection = Rc::new(RefCell::new(ConnectionDriver::<ServerDriver>::new(
+        let started = ConnectionDriver::<ServerDriver>::start(
             TestClock,
             list![start],
             list![args, false, ()],
             SoleLogicalPath,
             TestLink(link.clone()),
-        )));
+        );
+        let sakuya_test_support::driving::SharedStart { connection, driver } =
+            sakuya_test_support::driving::share(started, |driver| Rc::new(RefCell::new(driver)));
         Self {
             handle: ConnectionHandle::new(Rc::clone(&connection)),
-            driver: SharedConnectionDriver::new(Rc::clone(&connection)),
+            driver,
             connection,
             outer: Outer::new(),
             link,
@@ -278,7 +279,7 @@ pub(super) fn link_path(link: &TestLinkId) -> KeyAddress<ServerRoot, ServerLink>
 
 pub(super) struct Client {
     pub(super) handle: ConnectionHandle<SharedClient>,
-    pub(super) driver: SharedConnectionDriver<SharedClient>,
+    pub(super) driver: sakuya_test_support::driving::Shared<SharedClient>,
     pub(super) link: TestLinkId,
     pub(super) routing: Routing,
 }
@@ -302,16 +303,18 @@ impl Client {
             &mut client_args.common.transport_parameters,
         ) = Some(MaxIdleTimeout::new(VarInt::from_u32(10_000)));
         let (start, args) = client_args.into_driver_inputs();
-        let connection = Rc::new(RefCell::new(ConnectionDriver::<ClientDriver>::new(
+        let started = ConnectionDriver::<ClientDriver>::start(
             TestClock,
             list![start],
             list![args, (), ()],
             SoleLogicalPath,
             TestLink(link.clone()),
-        )));
+        );
+        let sakuya_test_support::driving::SharedStart { connection, driver } =
+            sakuya_test_support::driving::share(started, |driver| Rc::new(RefCell::new(driver)));
         Self {
             handle: ConnectionHandle::new(Rc::clone(&connection)),
-            driver: SharedConnectionDriver::new(connection),
+            driver,
             link,
             routing,
         }

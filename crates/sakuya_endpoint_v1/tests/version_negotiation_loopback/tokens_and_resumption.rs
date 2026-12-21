@@ -20,7 +20,7 @@ const ZERO_RTT_RSP: &[u8] = b"v2-0rtt-early-rsp";
 fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v2_upgrade() {
     run(async {
         let server_tokens = aead_tokens();
-        let mut s_cfg = ServerConfig::new(
+        let mut s_cfg = server_plan!(
             ServerStarts::new(true),
             server_conn_capacities(),
             thresholds(),
@@ -33,11 +33,10 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
             ],
             server_tokens.clone(),
             TestRetryPolicy::ForceUnlessValidated,
-        )
-        .unwrap();
-        s_cfg.offered_versions = vec![V2_VERSION, V1_VERSION];
+        );
+        s_cfg.routing.offered_versions = vec![V2_VERSION, V1_VERSION];
         let server = spawn_server::<UdpV1V2, ServerCompat>(s_cfg, BindingDeclarations::default());
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
 
         let shared_client_starts = ClientStarts::new();
         let shared_client_tokens = WatchedAddressTokens::new();
@@ -56,31 +55,28 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
             ContinueOnRetry,
         )
         .unwrap();
-        let (client, client_handle, client_reflow, client_driver) =
+        let (client, client_handle, client_config, client_driver) =
             spawn_client::<UdpV1V2, ClientCompat>(c_cfg);
         let target = ServerTarget::from_host_name("example.com").unwrap();
 
         // 1) Pure V1 connection -> stores V1 NEW_TOKEN + V1 TLS ticket.
         {
-            let out = within(
-                "v1 connect",
-                client_handle.connect(server.address, target.clone()),
-            )
-            .await
-            .unwrap();
-            let c_drv = Rc::new(RefCell::new(out.start().unwrap()));
-            let c_conn = ConnectionHandle::new(c_drv.clone());
-            let c_task = tokio::task::spawn_local(SharedConnectionDriver::new(c_drv));
+            let out = within("v1 connect", client_handle.connect_link(server.address))
+                .await
+                .unwrap()
+                .configure::<ClientCompat>(client_config.clone(), target.clone());
+            let (c_conn, c_task) = drive_connection!(out.start().unwrap());
 
-            let Some(Incoming::Terminable(half)) = within("v1 incoming", incoming.next()).await
-            else {
-                panic!("server ended");
-            };
-            assert_eq!(half.facts().version, V1_VERSION);
-            assert!(matches!(half.facts().token, ReturnedToken::Retry { .. }));
-            let s_drv = Rc::new(RefCell::new(half.accept().unwrap()));
-            let s_conn = ConnectionHandle::new(s_drv.clone());
-            let s_task = tokio::task::spawn_local(SharedConnectionDriver::new(s_drv));
+            let input = within("v1 incoming", incoming.recv())
+                .await
+                .expect("server ended before incoming arrived");
+            let input = within("the first Initial", input.initial_arrived())
+                .await
+                .unwrap()
+                .configure::<ServerCompat>(server.connection.clone());
+            assert_eq!(input.facts().version, V1_VERSION);
+            assert!(matches!(input.facts().token, ReturnedToken::Retry { .. }));
+            let (s_conn, s_task) = drive_connection!(input.start().unwrap());
 
             within("v1 c handshake", c_conn.handshake_completed())
                 .await
@@ -115,18 +111,14 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
 
         // 2) Same client connects with original = V2 -> must NOT take V1 NEW_TOKEN or V1 TLS ticket.
         {
-            let mut out = within(
-                "v2 connect",
-                client_handle.connect(server.address, target.clone()),
-            )
-            .await
-            .unwrap();
+            let mut out = within("v2 connect", client_handle.connect_link(server.address))
+                .await
+                .unwrap()
+                .configure::<ClientCompat>(client_config.clone(), target.clone());
             out.set_client_version_args(
                 CompatibleV1V2ClientArgs::new(V1OrV2::V2, vec![V1OrV2::V2]).unwrap(),
             );
-            let c_drv = Rc::new(RefCell::new(out.start().unwrap()));
-            let c_conn = ConnectionHandle::new(c_drv.clone());
-            let c_task = tokio::task::spawn_local(SharedConnectionDriver::new(c_drv));
+            let (c_conn, c_task) = drive_connection!(out.start().unwrap());
 
             assert!(
                 within("v2 early", c_conn.early()).await.unwrap().is_none(),
@@ -134,20 +126,21 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
             );
 
             // Since V1 NEW_TOKEN was NOT taken for V2, ForceUnlessValidated sends a Retry.
-            let Some(Incoming::Terminable(half)) = within("v2 incoming", incoming.next()).await
-            else {
-                panic!("server ended");
-            };
-            assert_eq!(half.facts().version, V2_VERSION);
+            let input = within("v2 incoming", incoming.recv())
+                .await
+                .expect("server ended before incoming arrived");
+            let input = within("the first Initial", input.initial_arrived())
+                .await
+                .unwrap()
+                .configure::<ServerCompat>(server.connection.clone());
+            assert_eq!(input.facts().version, V2_VERSION);
             assert!(
-                matches!(half.facts().token, ReturnedToken::Retry { .. }),
+                matches!(input.facts().token, ReturnedToken::Retry { .. }),
                 "expected Retry when no V2 NEW_TOKEN exists, got {:?}",
-                half.facts().token
+                input.facts().token
             );
 
-            let s_drv = Rc::new(RefCell::new(half.accept().unwrap()));
-            let s_conn = ConnectionHandle::new(s_drv.clone());
-            let s_task = tokio::task::spawn_local(SharedConnectionDriver::new(s_drv));
+            let (s_conn, s_task) = drive_connection!(input.start().unwrap());
 
             let facts = within("v2 c handshake", c_conn.handshake_completed())
                 .await
@@ -212,26 +205,23 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
 
         // 3) Connect with v1 -> v2 upgrade: server issues NEW_TOKEN and TLS ticket under V2 scope.
         {
-            let mut out = within(
-                "v1->v2 connect",
-                client_handle.connect(server.address, target.clone()),
-            )
-            .await
-            .unwrap();
+            let mut out = within("v1->v2 connect", client_handle.connect_link(server.address))
+                .await
+                .unwrap()
+                .configure::<ClientCompat>(client_config.clone(), target.clone());
             out.set_client_version_args(
                 CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V1, V1OrV2::V2]).unwrap(),
             );
-            let c_drv = Rc::new(RefCell::new(out.start().unwrap()));
-            let c_conn = ConnectionHandle::new(c_drv.clone());
-            let c_task = tokio::task::spawn_local(SharedConnectionDriver::new(c_drv));
+            let (c_conn, c_task) = drive_connection!(out.start().unwrap());
 
-            let Some(Incoming::Terminable(half)) = within("v1->v2 incoming", incoming.next()).await
-            else {
-                panic!("server ended");
-            };
-            let s_drv = Rc::new(RefCell::new(half.accept().unwrap()));
-            let s_conn = ConnectionHandle::new(s_drv.clone());
-            let s_task = tokio::task::spawn_local(SharedConnectionDriver::new(s_drv));
+            let input = within("v1->v2 incoming", incoming.recv())
+                .await
+                .expect("server ended before incoming arrived");
+            let input = within("the first Initial", input.initial_arrived())
+                .await
+                .unwrap()
+                .configure::<ServerCompat>(server.connection.clone());
+            let (s_conn, s_task) = drive_connection!(input.start().unwrap());
 
             within("v1->v2 c handshake", c_conn.handshake_completed())
                 .await
@@ -276,16 +266,15 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
         {
             let mut out = within(
                 "v2 0-RTT reconnect",
-                client_handle.connect(server.address, target.clone()),
+                client_handle.connect_link(server.address),
             )
             .await
-            .unwrap();
+            .unwrap()
+            .configure::<ClientCompat>(client_config.clone(), target.clone());
             out.set_client_version_args(
                 CompatibleV1V2ClientArgs::new(V1OrV2::V2, vec![V1OrV2::V2]).unwrap(),
             );
-            let c_drv = Rc::new(RefCell::new(out.start().unwrap()));
-            let c_conn = ConnectionHandle::new(c_drv.clone());
-            let c_task = tokio::task::spawn_local(SharedConnectionDriver::new(c_drv));
+            let (c_conn, c_task) = drive_connection!(out.start().unwrap());
 
             let early = within("v2 client early", c_conn.early())
                 .await
@@ -313,24 +302,21 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
                 rsp
             });
 
-            let Some(Incoming::Terminable(half)) =
-                within("v2 0-RTT incoming", incoming.next()).await
-            else {
-                panic!("server ended");
-            };
-            let half = within("late initial if 0rtt first", half.initial_arrived())
+            let input = within("v2 0-RTT incoming", incoming.recv())
                 .await
-                .unwrap();
-            assert_eq!(half.facts().version, V2_VERSION);
+                .expect("server ended before incoming arrived");
+            let input = within("late initial if 0rtt first", input.initial_arrived())
+                .await
+                .unwrap()
+                .configure::<ServerCompat>(server.connection.clone());
+            assert_eq!(input.facts().version, V2_VERSION);
             assert_eq!(
-                half.facts().token,
+                input.facts().token,
                 ReturnedToken::NewToken(NewTokenAddress::Validated),
                 "V2 NEW_TOKEN must validate address directly and bypass Retry"
             );
 
-            let s_drv = Rc::new(RefCell::new(half.accept().unwrap()));
-            let s_conn = ConnectionHandle::new(s_drv.clone());
-            let s_task = tokio::task::spawn_local(SharedConnectionDriver::new(s_drv));
+            let (s_conn, s_task) = drive_connection!(input.start().unwrap());
 
             let s_early = within("server early", s_conn.early())
                 .await
@@ -381,9 +367,8 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
         drop(incoming);
         server.endpoint.close();
         client.close();
-        within("s reflow", server.reflow).await.unwrap();
+        within("s service", server.service).await.unwrap();
         within("s drv", server.driver).await.unwrap();
-        within("c reflow", client_reflow).await.unwrap();
         within("c drv", client_driver).await.unwrap();
     });
 }
@@ -394,7 +379,7 @@ fn cross_version_injected_v1_new_token_is_rejected_as_invalid_new_token() {
         let server_tokens = aead_tokens();
 
         // Server 1 (NoRetry): observes `ReturnedToken::InvalidNewToken` directly.
-        let mut s_noretry_cfg = ServerConfig::new(
+        let mut s_noretry_cfg = server_plan!(
             ServerStarts::new(false),
             server_conn_capacities(),
             thresholds(),
@@ -407,15 +392,14 @@ fn cross_version_injected_v1_new_token_is_rejected_as_invalid_new_token() {
             ],
             server_tokens.clone(),
             TestRetryPolicy::Never,
-        )
-        .unwrap();
-        s_noretry_cfg.offered_versions = vec![V2_VERSION, V1_VERSION];
+        );
+        s_noretry_cfg.routing.offered_versions = vec![V2_VERSION, V1_VERSION];
         let server_noretry =
             spawn_server::<UdpV1V2, ServerCompat>(s_noretry_cfg, BindingDeclarations::default());
-        let mut incoming_noretry = server_noretry.endpoint.incoming();
+        let mut incoming_noretry = server_noretry.attempts;
 
         // Server 2 (ForceUnlessValidated): triggers Retry when V1 token is injected into V2.
-        let mut s_retry_cfg = ServerConfig::new(
+        let mut s_retry_cfg = server_plan!(
             ServerStarts::new(false),
             server_conn_capacities(),
             thresholds(),
@@ -428,12 +412,11 @@ fn cross_version_injected_v1_new_token_is_rejected_as_invalid_new_token() {
             ],
             server_tokens.clone(),
             TestRetryPolicy::ForceUnlessValidated,
-        )
-        .unwrap();
-        s_retry_cfg.offered_versions = vec![V2_VERSION, V1_VERSION];
+        );
+        s_retry_cfg.routing.offered_versions = vec![V2_VERSION, V1_VERSION];
         let server_retry =
             spawn_server::<UdpV1V2, ServerCompat>(s_retry_cfg, BindingDeclarations::default());
-        let mut incoming_retry = server_retry.endpoint.incoming();
+        let mut incoming_retry = server_retry.attempts;
 
         let client_tokens = WatchedAddressTokens::new();
         let c_cfg = ClientConfig::new(
@@ -448,7 +431,7 @@ fn cross_version_injected_v1_new_token_is_rejected_as_invalid_new_token() {
             ContinueOnRetry,
         )
         .unwrap();
-        let (client, client_handle, client_reflow, client_driver) =
+        let (client, client_handle, client_config, client_driver) =
             spawn_client::<UdpV1V2, ClientCompat>(c_cfg);
         let target = ServerTarget::from_host_name("example.com").unwrap();
 
@@ -462,28 +445,27 @@ fn cross_version_injected_v1_new_token_is_rejected_as_invalid_new_token() {
         client_tokens.insert(target.clone(), V2_VERSION, v1_token.clone());
         let out_a = within(
             "connect a with injected v1 token",
-            client_handle.connect(server_noretry.address, target.clone()),
+            client_handle.connect_link(server_noretry.address),
         )
         .await
-        .unwrap();
-        let c_a_drv = Rc::new(RefCell::new(out_a.start().unwrap()));
-        let c_a_conn = ConnectionHandle::new(c_a_drv.clone());
-        let c_a_task = tokio::task::spawn_local(SharedConnectionDriver::new(c_a_drv));
+        .unwrap()
+        .configure::<ClientCompat>(client_config.clone(), target.clone());
+        let (c_a_conn, c_a_task) = drive_connection!(out_a.start().unwrap());
 
-        let Some(Incoming::Terminable(half_a)) =
-            within("incoming a", incoming_noretry.next()).await
-        else {
-            panic!("server_noretry ended");
-        };
-        assert_eq!(half_a.facts().version, V2_VERSION);
+        let input_a = within("incoming a", incoming_noretry.recv())
+            .await
+            .expect("server ended before incoming arrived");
+        let input_a = within("the first Initial", input_a.initial_arrived())
+            .await
+            .unwrap()
+            .configure::<ServerCompat>(server_noretry.connection.clone());
+        assert_eq!(input_a.facts().version, V2_VERSION);
         assert_eq!(
-            half_a.facts().token,
+            input_a.facts().token,
             ReturnedToken::InvalidNewToken,
             "V1 NEW_TOKEN must be rejected as InvalidNewToken on V2 Initial"
         );
-        let s_a_drv = Rc::new(RefCell::new(half_a.accept().unwrap()));
-        let s_a_conn = ConnectionHandle::new(s_a_drv.clone());
-        let s_a_task = tokio::task::spawn_local(SharedConnectionDriver::new(s_a_drv));
+        let (s_a_conn, s_a_task) = drive_connection!(input_a.start().unwrap());
         within("a c handshake", c_a_conn.handshake_completed())
             .await
             .unwrap();
@@ -503,27 +485,27 @@ fn cross_version_injected_v1_new_token_is_rejected_as_invalid_new_token() {
         client_tokens.insert(target.clone(), V2_VERSION, v1_token);
         let out_b = within(
             "connect b with injected v1 token",
-            client_handle.connect(server_retry.address, target),
+            client_handle.connect_link(server_retry.address),
         )
         .await
-        .unwrap();
-        let c_b_drv = Rc::new(RefCell::new(out_b.start().unwrap()));
-        let c_b_conn = ConnectionHandle::new(c_b_drv.clone());
-        let c_b_task = tokio::task::spawn_local(SharedConnectionDriver::new(c_b_drv));
+        .unwrap()
+        .configure::<ClientCompat>(client_config.clone(), target);
+        let (c_b_conn, c_b_task) = drive_connection!(out_b.start().unwrap());
 
-        let Some(Incoming::Terminable(half_b)) = within("incoming b", incoming_retry.next()).await
-        else {
-            panic!("server_retry ended");
-        };
-        assert_eq!(half_b.facts().version, V2_VERSION);
+        let input_b = within("incoming b", incoming_retry.recv())
+            .await
+            .expect("server ended before incoming arrived");
+        let input_b = within("the first Initial", input_b.initial_arrived())
+            .await
+            .unwrap()
+            .configure::<ServerCompat>(server_retry.connection.clone());
+        assert_eq!(input_b.facts().version, V2_VERSION);
         assert!(
-            matches!(half_b.facts().token, ReturnedToken::Retry { .. }),
+            matches!(input_b.facts().token, ReturnedToken::Retry { .. }),
             "InvalidNewToken must fall back to Retry, got {:?}",
-            half_b.facts().token
+            input_b.facts().token
         );
-        let s_b_drv = Rc::new(RefCell::new(half_b.accept().unwrap()));
-        let s_b_conn = ConnectionHandle::new(s_b_drv.clone());
-        let s_b_task = tokio::task::spawn_local(SharedConnectionDriver::new(s_b_drv));
+        let (s_b_conn, s_b_task) = drive_connection!(input_b.start().unwrap());
         within("b c handshake", c_b_conn.handshake_completed())
             .await
             .unwrap();
@@ -541,13 +523,12 @@ fn cross_version_injected_v1_new_token_is_rejected_as_invalid_new_token() {
         server_noretry.endpoint.close();
         server_retry.endpoint.close();
         client.close();
-        within("noretry reflow", server_noretry.reflow)
+        within("noretry service", server_noretry.service)
             .await
             .unwrap();
         within("noretry drv", server_noretry.driver).await.unwrap();
-        within("retry reflow", server_retry.reflow).await.unwrap();
+        within("retry service", server_retry.service).await.unwrap();
         within("retry drv", server_retry.driver).await.unwrap();
-        within("c reflow", client_reflow).await.unwrap();
         within("c drv", client_driver).await.unwrap();
     });
 }

@@ -44,24 +44,29 @@ fn an_outgoing_keeps_its_input_when_the_binding_driver_stops_before_start() {
         let address = peer.local_addr().unwrap();
         let target = || ServerTarget::from_host_name("example.com").unwrap();
         let labels = Arc::new(RecordedLabels::default());
-        let mut config = endpoint_config::<NoServer, Client>((), client_config(&labels));
+        let mut config = endpoint_config();
         let initial = 0x5e5e_0000_0000_0000u64;
         let generated = Arc::new(AtomicU64::new(initial));
         config.connection_ids = counted_ids(Arc::clone(&generated));
-        let (client, reflow) = Endpoint::<Udp, NoServer, Client>::new(config).unwrap();
+        let client = client_endpoint(config);
         let (handle, mut driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
-        let outgoing = within("take the link", handle.connect(address, target()))
+        let link = within("take the link", handle.connect_link(address))
             .await
             .unwrap();
+        let settings = client_config(&labels);
+        let outgoing = link.configure::<Client>(settings.clone(), target());
         let id = outgoing.link().id().clone();
-        let mut zero = handle.connect_on(&id, target()).unwrap();
+        let mut zero = handle
+            .dispatched_link(&id)
+            .unwrap()
+            .configure::<Client>(settings, target());
         zero.use_zero_length_local_cid().unwrap();
         assert!((&mut driver).now_or_never().is_none());
         drop(driver);
         assert!(matches!(
-            handle.connect(address, target()).now_or_never(),
+            handle.connect_link(address).now_or_never(),
             Some(Err(BindingHandleConnectError::BindingStopped))
         ));
 
@@ -69,33 +74,35 @@ fn an_outgoing_keeps_its_input_when_the_binding_driver_stops_before_start() {
         let tokens = outgoing.config().address_tokens.clone();
         tokens.insert(target(), VERSION, saved.clone());
         let Err(StartOutgoingError::BindingStopped {
-            mut half,
+            mut input,
             source: BindingStoppedError,
         }) = outgoing.start()
         else {
             panic!("the stopped driver cannot start a connection");
         };
-        assert_eq!(half.link().id(), &id);
-        let Err(StartOutgoingError::BindingStopped { half: reserved, .. }) = zero.start() else {
+        assert_eq!(input.link().id(), &id);
+        let Err(StartOutgoingError::BindingStopped {
+            input: reserved, ..
+        }) = zero.start()
+        else {
             panic!("zero-length IDs also need a receiving driver");
         };
         assert!(matches!(
-            half.use_zero_length_local_cid(),
+            input.use_zero_length_local_cid(),
             Err(ZeroLengthLocalCidInUseError)
         ));
         drop(reserved);
-        half.use_zero_length_local_cid().unwrap();
+        input.use_zero_length_local_cid().unwrap();
         assert_eq!(generated.load(Ordering::Relaxed), initial);
         #[cfg(feature = "passthrough_experiment")]
         assert_eq!(client.registration_count(), 0);
         client.close();
-        let Err(StartOutgoingError::EndpointClosed { half, .. }) = half.start() else {
+        let Err(StartOutgoingError::EndpointClosed { input, .. }) = input.start() else {
             panic!("endpoint closure takes precedence");
         };
-        assert_eq!(half.link().id(), &id);
+        assert_eq!(input.link().id(), &id);
         assert_eq!(tokens.take(&target(), VERSION), Some(saved));
-        drop(half);
-        within("client reflow stops", reflow).await;
+        drop(input);
     });
 }
 
@@ -116,23 +123,19 @@ fn retried_initial(preread: bool) {
             aead_tokens(),
             16 << 20,
         ));
-        let mut incoming = server.endpoint.incoming();
+        let mut incoming = server.attempts;
         let labels = Arc::new(RecordedLabels::default());
         let starts = ClientStarts::new(&labels);
         let mut stored = starts.tickets.stored.subscribe();
-        let (client, reflow) = Endpoint::<Udp, NoServer, Client>::new(endpoint_config(
-            (),
-            resuming_client_config(starts),
-        ))
-        .unwrap();
-        let client_reflow = tokio::task::spawn_local(reflow);
+        let client = client_endpoint(endpoint_config());
+        let settings = resuming_client_config(starts);
         let socket = bind();
         let client_addr = socket.local_address();
         let (handle, driver) = client
             .add_connect_only_binding(socket, BindingDeclarations::default())
             .unwrap();
         let client_driver = tokio::task::spawn_local(driver);
-        first_connection!(handle, server.address, incoming, stored);
+        first_connection!(Client, settings, handle, server, incoming, stored);
 
         // Both sockets are private to this test and connected only to its endpoints.
         let local = SocketAddr::from(([127, 0, 0, 1], 0));
@@ -140,7 +143,8 @@ fn retried_initial(preread: bool) {
         let back = UdpSocket::bind(local).await.unwrap();
         front.connect(client_addr).await.unwrap();
         back.connect(server.address).await.unwrap();
-        let (client_conn, client_task) = connect!(handle, front.local_addr().unwrap());
+        let (client_conn, client_task) =
+            connect!(Client, settings, handle, front.local_addr().unwrap());
         let early = within("client offers early data", client_conn.early())
             .await
             .unwrap()
@@ -152,9 +156,9 @@ fn retried_initial(preread: bool) {
         let original_dcid = *initial.dcid();
         let client_scid = *initial.scid();
         assert_eq!(back.send(&first).await.unwrap(), first.len());
-        let half = next_incoming!(incoming);
-        assert!(!half.facts().born_from_zero_rtt);
-        assert!(within("server sends Retry", half.retry()).await.is_ok());
+        let input = configured(&mut incoming, &server.connection).await;
+        assert!(!input.facts().born_from_zero_rtt);
+        assert!(within("server sends Retry", input.retry()).await.is_ok());
         let retry = within("server Retry", receive(&back)).await;
         let (destination, retry_scid, token) = read_retry(&retry, &original_dcid);
         assert_eq!(destination, client_scid);
@@ -188,11 +192,11 @@ fn retried_initial(preread: bool) {
         assert_eq!(packet.dcid(), &retry_scid);
         assert_eq!(packet.scid(), &client_scid);
         assert_eq!(back.send(&data).await.unwrap(), data.len());
-        let half = next_incoming!(incoming);
-        assert!(half.facts().born_from_zero_rtt);
-        assert_eq!(half.facts().token, ReturnedToken::Absent);
+        let input = registered(&mut incoming).await;
+        assert!(input.facts().born_from_zero_rtt);
+        assert_eq!(input.facts().token, ReturnedToken::Absent);
 
-        let mut waiting = pin!(half.initial_arrived());
+        let mut waiting = pin!(input.initial_arrived());
         let first_poll =
             core::future::poll_fn(|cx| core::task::Poll::Ready(waiting.as_mut().poll(cx))).await;
         assert!(first_poll.is_pending());
@@ -205,6 +209,7 @@ fn retried_initial(preread: bool) {
                 retry_scid,
             }
         );
+        let checked = checked.configure::<Server>(server.connection.clone());
         let ready = if preread {
             let (_, mut read) =
                 within("read the complete ClientHello", checked.read_client_hello())
@@ -219,7 +224,7 @@ fn retried_initial(preread: bool) {
         } else {
             checked
         };
-        let (server_conn, server_task) = accept!(ready);
+        let (server_conn, server_task) = start_server!(ready);
         // No later client packet can account for the first stream. In
         // particular a retransmission must not hide a missing held input.
         let layer = within("server early layer", server_conn.early())
@@ -258,7 +263,7 @@ fn retried_initial(preread: bool) {
             Either::Left(((), _))
         ));
         {
-            let mut next = pin!(incoming.next());
+            let mut next = pin!(incoming.recv());
             let extra =
                 core::future::poll_fn(|cx| core::task::Poll::Ready(next.as_mut().poll(cx))).await;
             assert!(
@@ -269,12 +274,11 @@ fn retried_initial(preread: bool) {
         drop(incoming);
         client.close();
         server.endpoint.close();
-        let (server_reflow, server_driver) = server.drivers;
+        let (server_service, server_driver) = server.drivers;
         within("endpoint drivers stop", async {
-            server_reflow.await.unwrap();
+            server_service.await.unwrap();
             server_driver.await.unwrap();
             client_driver.await.unwrap();
-            client_reflow.await.unwrap();
         })
         .await;
     });

@@ -4,11 +4,15 @@ use bytes::Bytes;
 use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::v1::{
+    crypto::InitialWindow,
     dispatch::FrameNotPermittedError,
     error::{ConnectionError, V1ConnectionErrorOf},
-    first_flight::{FirstFlightReadState, PacketLayout, ReadFirstFlightError, read_first_flight},
+    first_flight::{
+        FirstFlightReadState, PacketLayout, ReadFirstFlightError, read_initial_with_for,
+    },
     input::HeldInput,
 };
+use sakuya_connection_handshake::first_flight::read_first_flight;
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 use sakuya_stream_v1::connection::{ImmediateClose, TransportImmediateClose};
@@ -23,6 +27,7 @@ use sakuya_wire_v1::{
         },
         stream::{StreamFrame, codec::write_stream_frame},
     },
+    header::V1,
     stream_id::StreamId,
     transport_error::TransportErrorCode,
 };
@@ -380,6 +385,30 @@ fn completing_read_first_flight_puts_unread_batched_datagrams_back() {
     assert_eq!(receiver.lock().len(), 1);
     assert_eq!(receiver.lock().taken_bytes(), 0);
     assert_eq!(receiver.lock().front().unwrap().bytes(), extra.as_ref());
+
+    // A second call has the message already. It must not wait for a new
+    // one or take the next queued packet while looking for one.
+    let bytes = state.received_bytes();
+    let repeated = Outer::new().poll(&mut pin!(read_first_flight::<
+        ServerChoices,
+        Parts,
+        _,
+        _,
+        _,
+        _,
+    >(
+        &mut state,
+        [],
+        &mut receiver,
+        MessageLimits::default(),
+    )));
+    assert!(matches!(repeated, Poll::Ready(Ok(()))));
+    assert_eq!(state.received_bytes(), bytes);
+    assert_eq!(
+        state.first_client_hello().unwrap().encoded().encoded(),
+        hello.as_slice()
+    );
+    assert_eq!(receiver.lock().front().unwrap().bytes(), extra.as_ref());
 }
 
 #[test]
@@ -436,4 +465,140 @@ fn forged_long_headers_with_clear_fixed_bit_are_ignored_and_not_counted() {
     );
     // Neither forged packet locked the attempt or counted toward received_bytes.
     assert_eq!(state.received_bytes(), expected_bytes);
+}
+
+#[test]
+fn an_ordered_reader_keeps_its_prefix_and_buffered_tail_across_cancellation() {
+    use sakuya_connection::v1::input::LogicalPathDatagramReceiver as _;
+
+    let keys = PacketKeys::new();
+    let hello = client_hello();
+    let source = link();
+    let (routing, mut receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
+    let mut state = state();
+    let packet = |number, offset, bytes: &[u8]| {
+        padded_initial(number, &crypto(offset, bytes), &keys.client_initial)
+    };
+    advance_to(ms(1));
+    let prefix = packet(0, 0, &hello[..3]);
+    let tail = packet(1, 11, &hello[11..]);
+    let taken_bytes = prefix.len() + tail.len();
+    let mut read = Vec::new();
+    let outer = Outer::new();
+    {
+        // The caller owns the progress. It can drain several short reads
+        // before it needs a new datagram to fill a gap.
+        let mut waiting = pin!(read_initial_with_for::<
+            ServerChoices,
+            Parts,
+            _,
+            _,
+            _,
+            _,
+            _,
+            _,
+            (),
+        >(
+            &mut state,
+            V1,
+            [arrived(prefix, &source), arrived(tail, &source)],
+            &mut receiver,
+            |mut input, cx| loop {
+                let mut chunk = [0; 2];
+                let Poll::Ready(n) = input.poll_read(cx, &mut &mut chunk[..]) else {
+                    return Poll::Pending;
+                };
+                assert!(n > 0);
+                read.extend_from_slice(&chunk[..n]);
+            },
+        ));
+        assert!(outer.poll(&mut waiting).is_pending());
+    }
+    assert_eq!(state.received_bytes(), taken_bytes);
+    assert_eq!(read.as_slice(), &hello[..3]);
+    assert!(state.first_client_hello().is_none());
+    let larger = InitialWindow::check(32 * 1024, hello.len()).unwrap();
+    assert!(state.ensure_initial_window(larger).unwrap());
+
+    // The first retransmission overlaps the consumed bytes. Once the gap
+    // is filled, the tail from the original flight is still available.
+    advance_to(ms(2));
+    routing.deliver(packet(2, 0, &hello[..11]), &source);
+    let extra = padded_initial(3, &[0x01], &keys.client_initial);
+    routing.deliver(extra.clone(), &source);
+    let result = outer.poll(&mut pin!(read_initial_with_for::<
+        ServerChoices,
+        Parts,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+    >(
+        &mut state,
+        V1,
+        [],
+        &mut receiver,
+        |mut input, cx| loop {
+            let mut chunk = [0; 7];
+            let Poll::Ready(n) = input.poll_read(cx, &mut &mut chunk[..]) else {
+                return Poll::Pending;
+            };
+            assert!(n > 0);
+            read.extend_from_slice(&chunk[..n]);
+            if read.len() >= hello.len() {
+                return Poll::Ready(read.len());
+            }
+        },
+    )));
+    assert!(matches!(result, Poll::Ready(Ok(n)) if n == hello.len()));
+    assert_eq!(read, hello);
+    assert!(state.first_client_hello().is_none());
+    assert_eq!(receiver.lock().taken_bytes(), 0);
+    assert_eq!(receiver.lock().front().unwrap().bytes(), extra.as_ref());
+}
+
+#[test]
+fn the_default_reader_preserves_the_client_hello_error_source() {
+    use kasen_handshake::{
+        engine::HandshakeError, message::MessageLimit, server::engine::ReadFirstClientHelloError,
+    };
+
+    let keys = PacketKeys::new();
+    let hello = client_hello();
+    let first = padded_initial(0, &crypto(0, &hello), &keys.client_initial);
+    let size = first.len();
+    let source = link();
+    let (_routing, mut receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
+    let mut state = state();
+    advance_to(ms(1));
+    let limits = MessageLimits {
+        client_hello: MessageLimit::new(1).unwrap(),
+        ..MessageLimits::default()
+    };
+    let result = Outer::new().poll(&mut pin!(read_first_flight::<
+        ServerChoices,
+        Parts,
+        _,
+        _,
+        _,
+        _,
+    >(
+        &mut state,
+        [arrived(first, &source)],
+        &mut receiver,
+        limits,
+    )));
+    assert!(matches!(
+        result,
+        Poll::Ready(Err(ReadFirstFlightError::ClientHello {
+            source: HandshakeError::Alert {
+                source: ReadFirstClientHelloError::Message { .. },
+            },
+        }))
+    ));
+    assert_eq!(state.received_bytes(), size);
+    assert!(state.first_client_hello().is_none());
 }

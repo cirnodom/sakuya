@@ -1,16 +1,12 @@
-//! The two roles of an endpoint.
+//! Each connection chooses a role independently of its routing domain.
 //!
-//! An endpoint is a server, a client or both. Each role is a type parameter
-//! of the [`Endpoint`](crate::endpoint::Endpoint): [`AcceptingServer`] and
-//! [`ConnectingClient`] take the role, [`NoServer`] and [`NoClient`] leave
-//! it, with `()` as their configuration. What a role alone can do is only
-//! there when the endpoint takes it: [`incoming`](crate::endpoint::Endpoint::incoming)
-//! needs an [`AcceptingServerRole`], and a binding handle's
-//! [`connect`](crate::endpoint::BindingHandle::connect) a
-//! [`ConnectingClientRole`].
+//! [Ready inputs](crate::incoming::registered::ReadyInput) use an
+//! [accepting server](AcceptingServer) and
+//! [outgoing links](crate::outgoing::OutgoingLink) a
+//! [connecting client](ConnectingClient).
 
 use alloc::sync::Arc;
-use core::{fmt, marker::PhantomData, num::NonZeroUsize};
+use core::{fmt, marker::PhantomData};
 
 use sakuya_connection::{
     clock::ConnectionChoices,
@@ -21,104 +17,19 @@ use sakuya_connection::{
     v1,
 };
 use sakuya_packet_protection_v1::version::VersionProtection;
-use sakuya_recovery_v1::loss::LossThresholds;
-use sakuya_wire::version::Version;
 use sakuya_wire_v1::header::VersionRecognizer;
 
 use crate::{
     address_token::{AddressTokens, DatedNewTokenIssuer},
     choices::{ConnectionDatagramReceiver, EndpointChoices, LinkOf, PeerOf, ResetTokensOf},
     client_token::{AddressTokenStore, KeyedAddressTokenSink},
-    config::{ClientConfig, InvalidEndpointConfigError, ServerConfig},
-    domain::Domain,
-    dropped_input::DroppedInputCounts,
     handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
-    incoming::IncomingShared,
     issuer::EndpointConnectionIdIssuer,
     part::{ConnectionPartsOf, EndpointMarkers, EndpointRootConfig, PartConfigs},
-    reflow::{NoServerReflow, ReflowQueues, ReflowSteps, ServerReflow},
-    retry::StatelessRetryPolicy,
 };
 
-/// What keeps the role traits to the role types of this crate: their hidden
-/// items are the endpoint's own workings, which another implementation
-/// could not give, and new ones may be added.
 mod sealed {
     pub trait Sealed {}
-}
-
-/// The server role of an endpoint of the choices `E`.
-///
-/// Only the role types of this crate implement it: [`NoServer`] and
-/// [`AcceptingServer`].
-pub trait ServerRole<E: EndpointChoices>: Sized + sealed::Sealed {
-    /// The role's configuration.
-    type Config;
-    /// What the endpoint keeps for the role.
-    #[doc(hidden)]
-    type Kept: Clone;
-    /// What the reflow driver does for the role.
-    #[doc(hidden)]
-    type Reflow: ReflowSteps<E>;
-
-    /// What the routing domain needs of the role's configuration before the
-    /// domain exists.
-    #[doc(hidden)]
-    fn domain_settings(config: &Self::Config) -> ServerDomainSettings;
-
-    /// Starts the role in `domain`.
-    #[doc(hidden)]
-    fn start(
-        config: Self::Config,
-        domain: &Arc<Domain<E>>,
-        queues: ReflowQueues<E>,
-    ) -> Result<(Self::Kept, Self::Reflow), InvalidEndpointConfigError>;
-
-    /// Ends the role's incoming connections, as the endpoint closes.
-    #[doc(hidden)]
-    fn close(kept: &Self::Kept);
-
-    /// How many inputs the role dropped.
-    #[doc(hidden)]
-    fn dropped_input_counts(kept: &Self::Kept) -> DroppedInputCounts;
-}
-
-/// The client role of an endpoint of the choices `E`.
-///
-/// Only the role types of this crate implement it: [`NoClient`] and
-/// [`ConnectingClient`].
-pub trait ClientRole<E: EndpointChoices>: Sized + sealed::Sealed {
-    /// The role's configuration.
-    type Config;
-    /// What the endpoint keeps for the role.
-    #[doc(hidden)]
-    type Kept: Clone;
-
-    /// Starts the role in `domain`.
-    #[doc(hidden)]
-    fn start(
-        config: Self::Config,
-        domain: &Arc<Domain<E>>,
-    ) -> Result<Self::Kept, InvalidEndpointConfigError>;
-}
-
-/// What the routing domain needs of the server role's configuration.
-#[doc(hidden)]
-#[derive(Clone, Debug)]
-pub struct ServerDomainSettings {
-    /// The byte capacity of a new connection's receive area.
-    pub(crate) receive_queue_byte_capacity: usize,
-    /// How many bytes the copies of unclaimed datagrams can hold.
-    pub(crate) unclaimed_byte_capacity: usize,
-    /// How many bytes of datagrams the incoming connections not accepted
-    /// yet can hold.
-    pub(crate) incoming_byte_capacity: usize,
-    /// How many Version Negotiation responses can wait.
-    pub(crate) version_negotiation_queue_capacity: NonZeroUsize,
-    /// The versions to offer on bindings that declare none.
-    pub(crate) offered_versions: Vec<Version>,
-    /// The versions declared as fully deployed on bindings that declare none.
-    pub(crate) fully_deployed_versions: Option<Vec<Version>>,
 }
 
 /// Supertrait chain asserting that a [`PacketVersionSpec`] uses recognizer `R`
@@ -161,21 +72,8 @@ where
 {
 }
 
-/// The role of an endpoint that is a server: it takes new connections and
-/// gives them to the application.
-pub trait AcceptingServerRole<E: EndpointChoices>:
-    ServerRole<
-        E,
-        Kept = Arc<IncomingShared<E, Self>>,
-        Config = ServerConfig<
-            Self::Choices,
-            Self::Parts,
-            Self::Handshake,
-            Self::Tokens,
-            Self::RetryPolicy,
-        >,
-    >
-{
+/// The server composition and token issuer for one admitted attempt.
+pub trait AcceptingServerRole<E: EndpointChoices>: Sized + sealed::Sealed {
     /// The choices of the role's connections:
     /// [`ServerConnectionChoices`] of the host's choices.
     type Choices: EndpointConnectionChoices<
@@ -194,9 +92,7 @@ pub trait AcceptingServerRole<E: EndpointChoices>:
     /// What starts the handshake of each connection.
     type Handshake: ServerHandshakeConfig;
     /// The address validation tokens.
-    type Tokens: AddressTokens<PeerOf<E>> + Clone;
-    /// When to answer a new Initial with a stateless Retry.
-    type RetryPolicy: StatelessRetryPolicy<PeerOf<E>> + Clone;
+    type Tokens: AddressTokens<PeerOf<E>>;
     /// The composition that makes and drives the role's connections.
     type Composition: ConnectionComposition<Choices = Self::Choices, Protocol = ConnectionPartsOf<Self::Parts>>;
 }
@@ -223,19 +119,8 @@ pub type ConnectingClientSide<H, St, Rp> = v1::Client<
     Rp,
 >;
 
-/// The role of an endpoint that is a client: it starts connections.
-pub trait ConnectingClientRole<E: EndpointChoices>:
-    ClientRole<
-        E,
-        Config = ClientConfig<
-            Self::Choices,
-            Self::Parts,
-            Self::Handshake,
-            Self::AddressTokens,
-            Self::RetryPolicy,
-        >,
-    >
-{
+/// The client composition, token store and Retry policy for one outgoing link.
+pub trait ConnectingClientRole<E: EndpointChoices>: Sized + sealed::Sealed {
     /// The choices of the role's connections:
     /// [`ClientConnectionChoices`] of the host's choices.
     type Choices: EndpointConnectionChoices<
@@ -454,64 +339,10 @@ where
     type PathDelivery = crate::issuer::PosterPathDelivery<E>;
 }
 
-/// No server role: the endpoint takes no new connections and answers no
-/// datagram of an unsupported version.
-#[derive(Debug)]
-pub enum NoServer {}
-
-impl sealed::Sealed for NoServer {}
-
-impl<E: EndpointChoices> ServerRole<E> for NoServer {
-    type Config = ();
-    type Kept = ();
-    type Reflow = NoServerReflow<E>;
-
-    fn domain_settings((): &()) -> ServerDomainSettings {
-        ServerDomainSettings {
-            receive_queue_byte_capacity: 0,
-            unclaimed_byte_capacity: 0,
-            incoming_byte_capacity: 0,
-            version_negotiation_queue_capacity: NonZeroUsize::MIN,
-            offered_versions: Vec::new(),
-            fully_deployed_versions: None,
-        }
-    }
-
-    fn start(
-        (): (),
-        _: &Arc<Domain<E>>,
-        queues: ReflowQueues<E>,
-    ) -> Result<((), NoServerReflow<E>), InvalidEndpointConfigError> {
-        Ok(((), NoServerReflow::new(queues)))
-    }
-
-    fn close((): &()) {}
-
-    fn dropped_input_counts((): &()) -> DroppedInputCounts {
-        DroppedInputCounts::default()
-    }
-}
-
-/// No client role: the endpoint starts no connections.
-#[derive(Debug)]
-pub enum NoClient {}
-
-impl sealed::Sealed for NoClient {}
-
-impl<E: EndpointChoices> ClientRole<E> for NoClient {
-    type Config = ();
-    type Kept = ();
-
-    fn start((): (), _: &Arc<Domain<E>>) -> Result<(), InvalidEndpointConfigError> {
-        Ok(())
-    }
-}
-
 /// The server role for connections of the composition `C`, of the
 /// endpoint's list of parts `L`, whose handshakes `H` starts, with the address validation
-/// tokens `Tk` and the stateless Retry policy `Rp`. Its connections' choices
-/// are `C::Choices`.
-pub struct AcceptingServer<C, L, H, Tk, Rp>(Marker<(C, L, H, Tk, Rp)>);
+/// tokens `Tk`. Its connections' choices are `C::Choices`.
+pub struct AcceptingServer<C, L, H, Tk>(Marker<(C, L, H, Tk)>);
 
 /// The issuer of the NEW_TOKEN tokens that the address validation tokens
 /// `Tk` of an endpoint of the choices `E` give its server connections.
@@ -520,15 +351,15 @@ type IssuerOf<E, Tk> = <Tk as AddressTokens<PeerOf<E>>>::NewTokenIssuer;
 /// What a role type holds of its parameters: nothing.
 type Marker<T> = PhantomData<fn() -> T>;
 
-impl<C, L, H, Tk, Rp> fmt::Debug for AcceptingServer<C, L, H, Tk, Rp> {
+impl<C, L, H, Tk> fmt::Debug for AcceptingServer<C, L, H, Tk> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("AcceptingServer")
     }
 }
 
-impl<C, L, H, Tk, Rp> sealed::Sealed for AcceptingServer<C, L, H, Tk, Rp> {}
+impl<C, L, H, Tk> sealed::Sealed for AcceptingServer<C, L, H, Tk> {}
 
-impl<E, C, L, H, Tk, Rp> ServerRole<E> for AcceptingServer<C, L, H, Tk, Rp>
+impl<E, C, L, H, Tk> AcceptingServerRole<E> for AcceptingServer<C, L, H, Tk>
 where
     E: EndpointChoices,
     C: ConnectionComposition<Protocol = ConnectionPartsOf<L>>,
@@ -536,76 +367,12 @@ where
     L: EndpointPartList<C::Choices>
         + EndpointMarkers<Connection: ConnectionPartsVersionIs<E::VersionRecognizer>>,
     H: ServerHandshakeConfig + 'static,
-    Tk: AddressTokens<PeerOf<E>> + Clone + 'static,
-    Rp: StatelessRetryPolicy<PeerOf<E>> + Clone + 'static,
-{
-    type Config = ServerConfig<C::Choices, L, H, Tk, Rp>;
-    type Kept = Arc<IncomingShared<E, Self>>;
-    type Reflow = ServerReflow<E, Self>;
-
-    fn domain_settings(config: &Self::Config) -> ServerDomainSettings {
-        ServerDomainSettings {
-            receive_queue_byte_capacity: config.receive_queue_byte_capacity,
-            unclaimed_byte_capacity: config.quotas.unclaimed_byte_capacity,
-            incoming_byte_capacity: config.quotas.incoming_queue_byte_capacity,
-            version_negotiation_queue_capacity: config.quotas.version_negotiation_queue_capacity,
-            offered_versions: config.offered_versions.clone(),
-            fully_deployed_versions: config.fully_deployed_versions.clone(),
-        }
-    }
-
-    fn start(
-        mut config: Self::Config,
-        domain: &Arc<Domain<E>>,
-        queues: ReflowQueues<E>,
-    ) -> Result<(Self::Kept, Self::Reflow), InvalidEndpointConfigError> {
-        let thresholds = checked_thresholds(
-            config.connection.loss_thresholds(),
-            domain,
-            crate::config::EndpointRole::Server,
-        )?;
-        config.connection.set_checked_loss_thresholds(thresholds);
-        let shared = Arc::new(IncomingShared::<E, Self>::new(
-            config.connection,
-            config.tokens,
-            &config.quotas,
-            domain,
-        ));
-        let reflow = ServerReflow::new(
-            Arc::clone(&shared),
-            domain,
-            queues,
-            config.retry_policy,
-            &config.quotas,
-        );
-        Ok((shared, reflow))
-    }
-
-    fn close(kept: &Self::Kept) {
-        kept.end();
-    }
-
-    fn dropped_input_counts(kept: &Self::Kept) -> DroppedInputCounts {
-        kept.dropped_input_counts()
-    }
-}
-
-impl<E, C, L, H, Tk, Rp> AcceptingServerRole<E> for AcceptingServer<C, L, H, Tk, Rp>
-where
-    E: EndpointChoices,
-    C: ConnectionComposition<Protocol = ConnectionPartsOf<L>>,
-    C::Choices: EndpointConnectionChoices<E, Side = AcceptingServerSide<E, H, IssuerOf<E, Tk>>>,
-    L: EndpointPartList<C::Choices>
-        + EndpointMarkers<Connection: ConnectionPartsVersionIs<E::VersionRecognizer>>,
-    H: ServerHandshakeConfig + 'static,
-    Tk: AddressTokens<PeerOf<E>> + Clone + 'static,
-    Rp: StatelessRetryPolicy<PeerOf<E>> + Clone + 'static,
+    Tk: AddressTokens<PeerOf<E>> + 'static,
 {
     type Choices = C::Choices;
     type Parts = L;
     type Handshake = H;
     type Tokens = Tk;
-    type RetryPolicy = Rp;
     type Composition = C;
 }
 
@@ -622,34 +389,6 @@ impl<C, L, H, St, Rp> fmt::Debug for ConnectingClient<C, L, H, St, Rp> {
 }
 
 impl<C, L, H, St, Rp> sealed::Sealed for ConnectingClient<C, L, H, St, Rp> {}
-
-impl<E, C, L, H, St, Rp> ClientRole<E> for ConnectingClient<C, L, H, St, Rp>
-where
-    E: EndpointChoices,
-    C: ConnectionComposition<Protocol = ConnectionPartsOf<L>>,
-    C::Choices: EndpointConnectionChoices<E, Side = ConnectingClientSide<H, St, Rp>>,
-    L: EndpointPartList<C::Choices>
-        + EndpointMarkers<Connection: ConnectionPartsVersionIs<E::VersionRecognizer>>,
-    H: ClientHandshakeConfig + 'static,
-    St: AddressTokenStore<H::ServerName> + Clone + 'static,
-    Rp: v1::retry::ClientRetryPolicy + Clone + 'static,
-{
-    type Config = ClientConfig<C::Choices, L, H, St, Rp>;
-    type Kept = Arc<ClientConfig<C::Choices, L, H, St, Rp>>;
-
-    fn start(
-        mut config: Self::Config,
-        domain: &Arc<Domain<E>>,
-    ) -> Result<Self::Kept, InvalidEndpointConfigError> {
-        let thresholds = checked_thresholds(
-            config.loss_thresholds(),
-            domain,
-            crate::config::EndpointRole::Client,
-        )?;
-        config.set_checked_loss_thresholds(thresholds);
-        Ok(Arc::new(config))
-    }
-}
 
 impl<E, C, L, H, St, Rp> ConnectingClientRole<E> for ConnectingClient<C, L, H, St, Rp>
 where
@@ -668,14 +407,4 @@ where
     type AddressTokens = St;
     type RetryPolicy = Rp;
     type Composition = C;
-}
-
-/// `thresholds` checked against the endpoint's clock.
-fn checked_thresholds<E: EndpointChoices>(
-    thresholds: &LossThresholds,
-    domain: &Domain<E>,
-    role: crate::config::EndpointRole,
-) -> Result<LossThresholds, InvalidEndpointConfigError> {
-    use nitori_clock::MonotonicClock as _;
-    crate::config::check_loss_thresholds(thresholds, domain.clock.timer_granularity(), role)
 }

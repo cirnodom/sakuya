@@ -3,8 +3,7 @@
 //! [`BindingHandle::connect_link`](crate::endpoint::BindingHandle::connect_link)
 //! and [`BindingHandle::dispatched_link`](crate::endpoint::BindingHandle::dispatched_link)
 //! return an [`OutgoingLink`]. The application can choose the client
-//! configuration and server name after obtaining the link. A binding with
-//! a client role can also supply its configured defaults directly.
+//! configuration and server name after obtaining the link.
 //!
 //! [`Outgoing::start`] registers the first local connection ID, takes an
 //! address validation token from the selected store and makes the connection.
@@ -12,11 +11,10 @@
 use crate::connection::RegisterFirstLocalError;
 use alloc::sync::Arc;
 use core::fmt;
-use nitori_clock::MonotonicClock as _;
 use nitori_crypto::{Random as _, RandomError};
 use sakuya_connection::connection_id::local::ConnectionIdGenerationError;
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
+    v1::handshake::Started,
     v1::{
         address_token::fits_initial_packet, advancing::HandshakeStart,
         amplification::AddressValidation, first_flight::FirstFlight,
@@ -41,6 +39,15 @@ use crate::{
     role::ConnectingClientRole,
     zero_length::{ZeroLengthLocalCidInUseError, ZeroLengthLocals as _},
 };
+
+/// The configuration for client role `C` on an endpoint of choices `E`.
+pub type ClientConfigOf<C, E> = crate::config::ClientConfig<
+    <C as ConnectingClientRole<E>>::Choices,
+    <C as ConnectingClientRole<E>>::Parts,
+    <C as ConnectingClientRole<E>>::Handshake,
+    <C as ConnectingClientRole<E>>::AddressTokens,
+    <C as ConnectingClientRole<E>>::RetryPolicy,
+>;
 
 /// The length of the destination connection ID a client chooses for its
 /// first Initial: the shortest QUIC version 1 allows (RFC 9000 §7.2).
@@ -69,7 +76,7 @@ impl<E: EndpointChoices> OutgoingLink<E> {
     /// original binding, endpoint and timer granularity before registering.
     pub fn configure<C: ConnectingClientRole<E>>(
         self,
-        config: C::Config,
+        config: ClientConfigOf<C, E>,
         server_name: <C::Handshake as ClientHandshakeConfig>::ServerName,
     ) -> Outgoing<E, C> {
         Outgoing {
@@ -95,7 +102,7 @@ impl<E: EndpointChoices> fmt::Debug for OutgoingLink<E> {
 /// the application starts it or drops it.
 pub struct Outgoing<E: EndpointChoices, C: ConnectingClientRole<E>> {
     domain: Arc<Domain<E>>,
-    config: C::Config,
+    config: ClientConfigOf<C, E>,
     link: LinkOf<E>,
     server_name: <C::Handshake as ClientHandshakeConfig>::ServerName,
     zero_length: Option<ZeroLengthOccupancyOf<E>>,
@@ -109,12 +116,12 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
     }
 
     /// The configuration the connection will be made with.
-    pub fn config(&self) -> &C::Config {
+    pub fn config(&self) -> &ClientConfigOf<C, E> {
         &self.config
     }
 
     /// The configuration the connection will be made with, to change.
-    pub fn config_mut(&mut self) -> &mut C::Config {
+    pub fn config_mut(&mut self) -> &mut ClientConfigOf<C, E> {
         &mut self.config
     }
 
@@ -156,11 +163,11 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
     /// Starts the connection: chooses the destination connection ID of its
     /// first Initial, generates and registers its first local connection
     /// ID, takes a token for the server name from the configuration's store
-    /// of address validation tokens, then returns the [`ConnectionDriver`] of
-    /// the role's composition. The host can wrap it to drive it and
-    /// take the application's handles from it
-    /// ([`SharedConnection`](sakuya_connection::shared::SharedConnection)).
-    /// The connection sends its first Initial when first polled.
+    /// of address validation tokens, then returns [`Started`]. Drive the
+    /// handshake alongside the transport. The client handshake supplies
+    /// the ClientHello before the driver can send the first Initial.
+    /// A [shared driver](sakuya_connection::shared::SharedConnection)
+    /// also gives the application access through handles.
     ///
     /// The token, which every Initial packet of the connection carries, is
     /// not put back into the store whatever becomes of the connection
@@ -175,32 +182,44 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
     /// a timer granularity finer than its
     /// clock, or failure to draw the initial destination ID returns the
     /// outgoing connection with nothing registered.
-    pub fn start(mut self) -> Result<ConnectionDriver<C::Composition>, StartOutgoingError<Self>> {
+    #[expect(
+        clippy::result_large_err,
+        reason = "return the configured attempt to its owner without allocating"
+    )]
+    pub fn start(mut self) -> Result<Started<C::Composition>, StartOutgoingError<Self>> {
         let stopped = self.link.binding_stopped();
         if self.domain.is_closed() {
             return Err(StartOutgoingError::EndpointClosed {
-                half: self,
+                input: self,
                 source: EndpointClosedError,
             });
         }
         if stopped {
             return Err(StartOutgoingError::BindingStopped {
-                half: self,
+                input: self,
                 source: BindingStoppedError,
             });
         }
-        let loss_thresholds = match thresholds_against_clock(
-            self.config.loss_thresholds(),
-            self.domain.clock.timer_granularity(),
-        ) {
-            Ok(thresholds) => thresholds,
-            Err(source) => return Err(StartOutgoingError::TimerGranularity { half: self, source }),
-        };
+        let loss_thresholds =
+            match thresholds_against_clock(self.config.loss_thresholds(), &self.domain.clock) {
+                Ok(thresholds) => thresholds,
+                Err(source) => {
+                    return Err(StartOutgoingError::TimerGranularity {
+                        input: self,
+                        source,
+                    });
+                }
+            };
         let client_dcid = match self.initial_dcid {
             Some(dcid) => dcid,
             None => match random_initial_dcid(&self.domain) {
                 Ok(dcid) => dcid,
-                Err(source) => return Err(StartOutgoingError::Random { half: self, source }),
+                Err(source) => {
+                    return Err(StartOutgoingError::Random {
+                        input: self,
+                        source,
+                    });
+                }
             },
         };
         let receiver = ConnectionDatagramReceiver::<E>::new(receive_area_capacity(
@@ -220,10 +239,16 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
         ) {
             Ok(first_local) => first_local,
             Err(RegisterFirstLocalError::Closed { source }) => {
-                return Err(StartOutgoingError::EndpointClosed { half: self, source });
+                return Err(StartOutgoingError::EndpointClosed {
+                    input: self,
+                    source,
+                });
             }
             Err(RegisterFirstLocalError::BindingStopped { source }) => {
-                return Err(StartOutgoingError::BindingStopped { half: self, source });
+                return Err(StartOutgoingError::BindingStopped {
+                    input: self,
+                    source,
+                });
             }
             Err(RegisterFirstLocalError::Generation { source }) => {
                 return Err(StartOutgoingError::FirstLocalConnectionId { source });
@@ -293,31 +318,31 @@ pub enum StartOutgoingError<H> {
     },
     /// The endpoint has been closed.
     EndpointClosed {
-        /// The outgoing connection, as it was.
-        half: H,
+        /// The original client startup input.
+        input: H,
         /// The endpoint's closing.
         source: EndpointClosedError,
     },
     /// The original binding driver stopped before the connection started.
     BindingStopped {
-        /// The outgoing connection with its original link.
-        half: H,
+        /// The client startup input with its original link.
+        input: H,
         /// Why the link no longer receives.
         source: BindingStoppedError,
     },
     /// The timer granularity of the loss detection thresholds in the
     /// configuration is finer than the endpoint's clock (RFC 9002 §6.1.2).
     TimerGranularity {
-        /// The outgoing connection, as it was.
-        half: H,
+        /// The original client startup input.
+        input: H,
         /// The granularity and the clock's.
         source: GranularityBelowClockError,
     },
     /// The endpoint's random source gave no destination connection ID for
     /// the first Initial.
     Random {
-        /// The outgoing connection, as it was.
-        half: H,
+        /// The original client startup input.
+        input: H,
         /// The random source's failure.
         source: RandomError,
     },

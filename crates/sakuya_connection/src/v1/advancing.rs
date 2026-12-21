@@ -1,21 +1,20 @@
-//! The advancing call runs the version 1 handshake on the open node.
+//! How QUIC applies the results of an external handshake.
 //!
-//! Each side's call takes its handshake engine from [`HandshakeStart`],
-//! runs the engine's steps in order and installs the results.
+//! The host takes the engine start state and any pre-read ClientHello
+//! through [`Handshake::take_input`](super::handshake::Handshake::take_input).
+//! As the engine progresses, the host borrows the open node for individual
+//! [transport operations](super::handshake::transport). The connection
+//! can keep receiving and sending while the engine waits for a signature.
 //!
-//! - A server first takes the first ClientHello: the one read with the
-//!   first flight before the connection was made, or one it reads in the
-//!   tree. Once its ServerHello is written it installs the Handshake keys,
-//!   and the peer's transport parameters are known, so it yields
-//!   the established layer; once its Finished is written, the 1-RTT
-//!   keys to send with; once the client's Finished is verified, the 1-RTT
-//!   keys to receive with, and the handshake is complete and confirmed
-//!   (RFC 9001 §4.1.1, §4.1.2): the HANDSHAKE_DONE frame is due. It then
-//!   writes its session tickets and ends.
-//! - A client installs the Handshake keys once the ServerHello is read;
-//!   once the server's Finished is verified and its own written, the 1-RTT
-//!   keys, and yields the established layer. It then reads
-//!   session tickets until the connection closes.
+//! - A server installs the Handshake keys after writing ServerHello.
+//!   It can then open the early application layer or defer it if no early
+//!   data was accepted. It installs 1-RTT send keys after writing Finished
+//!   and receive keys after verifying the client's Finished. Confirmation
+//!   makes HANDSHAKE_DONE due. The server can then issue session tickets.
+//! - A client installs the Handshake keys after reading ServerHello.
+//!   It installs 1-RTT keys after verifying the server's Finished and
+//!   writing its own. Its owner continues reading post-handshake messages
+//!   until the connection closes.
 //!
 //! The engine reads and writes CRYPTO data through the open node's
 //! [`CryptoReceiver`](super::crypto::CryptoReceiver) and
@@ -40,13 +39,12 @@
 //! parameters, and yields the established layer at once. When
 //! the handshake completes, a server that accepted 0-RTT keeps that
 //! layer, once its new parameters are checked against the remembered
-//! ones. If the server rejected 0-RTT, the call requests a replacement
+//! ones. If the server rejected 0-RTT, the client requests a replacement
 //! layer with the new parameters unless closing has begun. The
 //! 0-RTT keys close either way.
 //!
-//! A step that fails writes its error into the record of why the
-//! connection closed, and the call ends. Once the record is written the
-//! call is not needed any more: it is dropped with the secrets it holds.
+//! A reported handshake failure records the reason for closing unless
+//! another reason has already been recorded.
 
 use core::{fmt, marker::PhantomData};
 use std::sync::Arc;
@@ -99,7 +97,7 @@ use crate::{
 };
 
 #[cfg(not(feature = "test-util"))]
-pub(in crate::v1) mod cancel_driver;
+pub(crate) mod cancel_driver;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod cancel_driver;
@@ -109,8 +107,6 @@ pub mod client_driver;
 pub mod client_early_driver;
 #[doc(hidden)]
 pub mod client_finish_driver;
-#[doc(hidden)]
-pub mod crypto_driver;
 mod handshake_batch;
 #[doc(hidden)]
 #[nitori_driver::reexport_declarations(Capability)]
@@ -134,14 +130,12 @@ pub mod server_finish_driver;
 #[doc(hidden)]
 pub use client_driver::{check_server_connection_ids, discard_zero_rtt_send_keys};
 pub use client_finish_driver::decide_early_layer_fate;
-#[doc(hidden)]
-pub use crypto_driver::HandshakeCallView;
 pub use parameters::read_transport_parameters_error;
 #[doc(hidden)]
 pub use phases::{HandshakeInputs, InitialKeyFields, ParameterInputs, ResumptionInputs};
 pub use server_driver::check_client_initial_source;
 #[doc(hidden)]
-pub use server_driver::{check_resumed_early_data, install_server_hello_and_establish};
+pub use server_driver::check_resumed_early_data;
 
 /// Returns the [`ResumptionScope`] for QUIC `version`, encoded as its 4-byte
 /// big-endian wire identifier.
@@ -158,9 +152,8 @@ pub fn version_resumption_scope(version: Version) -> ResumptionScope {
 
 /// What a connection's handshake starts from, given once when the
 /// connection is made: the start state `E` of the side's handshake engine,
-/// and the limits on the first ClientHello a server reads in the tree,
-/// which a client does not use. The advancing call takes it when it
-/// starts.
+/// and the limits for reading a server's first ClientHello when the host
+/// has not already read it. A client ignores those limits.
 pub struct HandshakeStart<E> {
     start: Option<(E, MessageLimits)>,
 }
@@ -447,30 +440,6 @@ pub fn level_keys<C: CryptoBackend>(
     secrets: &HandshakeTrafficSecrets,
 ) -> LevelKeys<C> {
     level_keys_for(V1, backend, aead, secrets)
-}
-
-/// The kind of a server's advancing call, whose engine starts as `Tls`. It
-/// subscribes to the reason for closing written: once it is, the call is
-/// not needed any more.
-pub struct ServerAdvancingKind<Tls>(PhantomData<fn() -> Tls>);
-
-impl<Tls> fmt::Debug for ServerAdvancingKind<Tls> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ServerAdvancingKind")
-    }
-}
-
-// ---- the client ----
-
-/// The kind of a client's advancing call, whose engine starts as `Tls`. It
-/// subscribes to the reason for closing written: once it is, the call is
-/// not needed any more.
-pub struct ClientAdvancingKind<Tls>(PhantomData<fn() -> Tls>);
-
-impl<Tls> fmt::Debug for ClientAdvancingKind<Tls> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ClientAdvancingKind")
-    }
 }
 
 /// What becomes of a client's early established layer as its handshake

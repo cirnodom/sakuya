@@ -215,6 +215,11 @@ where
         &mut self,
         f: impl FnOnce(&mut CloseReasonRecord<CloseCauseOf<T, P>>) -> R,
     ) -> R;
+    /// Enlarge the initial datagram queue and remember the capacity for new paths.
+    fn ensure_receive_queue_byte_capacity(
+        &mut self,
+        bytes: usize,
+    ) -> Result<bool, crate::v1::handshake::transport::ReceiveQueueGrowthError>;
     fn active_peer(&mut self) -> Option<PeerOf<T>>;
     fn notify_peer_parameters(&mut self);
     fn notify_handshake_keys(&mut self);

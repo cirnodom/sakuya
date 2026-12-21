@@ -255,6 +255,12 @@ where
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
             SendParameters = SendParametersOf<T>,
+            Config = crate::v1::StreamSetConfigOf<T>,
+            Events = crate::v1::SharedEventsOf<T, P>,
+            Intake = <StreamSetFamilyOf<T> as ComponentPublishing<
+                SendTypes<T, P>,
+                StreamIntent<SendParametersOf<T>>,
+            >>::Intake,
         > + 'static,
     RecoveryFactoryOf<T, P>:
         for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,

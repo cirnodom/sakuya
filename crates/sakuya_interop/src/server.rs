@@ -20,7 +20,11 @@ use std::{
 
 use bytes::Buf as _;
 use bytes::Bytes;
-use futures_util::StreamExt as _;
+use futures_util::future::join;
+use nitori_crypto_aws_lc::AwsLcBackend;
+use tokio::{sync::mpsc, task::JoinSet};
+
+mod admission;
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use sakuya_connection::prelude::*;
 use sakuya_connection::{
@@ -29,7 +33,10 @@ use sakuya_connection::{
 use sakuya_connection_datagram::application::Datagrams as _;
 use sakuya_connection_reset_stream_at::StreamResetAt as _;
 use sakuya_endpoint_v1::{
-    config::BindingDeclarations, endpoint::Endpoint, incoming::Incoming, role::NoClient,
+    config::BindingDeclarations,
+    endpoint::Endpoint,
+    quota::ServerQuotas,
+    unmatched::{RoutingConfig, queue::queued, serving::serve_versions},
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{
@@ -40,8 +47,8 @@ use sakuya_wire_v1::{
 use crate::environment::RESET_AT_CODE;
 use crate::{
     composition::{
-        Extensions, OptionalKeyLog, Server, ServerStarts, bind, cipher_suites, endpoint_config,
-        server_config,
+        Extensions, OptionalKeyLog, Server, ServerStarts, Udp, bind, cipher_suites,
+        endpoint_config, server_config,
     },
     environment::{Environment, PREFERRED_PORT, ServerTestCase, UNSUPPORTED},
     hq,
@@ -121,27 +128,27 @@ async fn serve(
         reset_stream_at: test_case == ServerTestCase::ResetStreamAt,
     };
     let reset_at = extensions.reset_stream_at;
-    let (server, reflow) = match Endpoint::<_, Server, NoClient>::new(endpoint_config(
-        server_config(
-            starts,
-            test_case == ServerTestCase::Retry,
-            extensions,
-            (test_case == ServerTestCase::ConnectionMigration).then_some(PREFERRED_ADDRESS),
-            qlog_dir,
-        ),
-        (),
-    )) {
-        Ok(made) => made,
-        Err(error) => {
-            eprintln!(
-                "sakuya server: the endpoint cannot be made: {}",
-                crate::report(&error)
-            );
-            return ExitCode::FAILURE;
-        }
-    };
-    crate::assert_send(&reflow);
-    tokio::task::spawn_local(reflow);
+    let settings = server_config(
+        starts,
+        test_case == ServerTestCase::Retry,
+        extensions,
+        (test_case == ServerTestCase::ConnectionMigration).then_some(PREFERRED_ADDRESS),
+        qlog_dir,
+    );
+    let quotas = ServerQuotas::default();
+    let queues = queued::<Udp>(quotas.version_negotiation_queue_capacity);
+    let server =
+        match Endpoint::<Udp>::new(endpoint_config(), RoutingConfig::default(), queues.receiver) {
+            Ok(made) => made,
+            Err(error) => {
+                eprintln!(
+                    "sakuya server: the endpoint cannot be made: {}",
+                    crate::report(&error)
+                );
+                return ExitCode::FAILURE;
+            }
+        };
+    let mut services = JoinSet::new();
     let address = SocketAddr::from((Ipv6Addr::UNSPECIFIED, PORT));
     let socket = match bind(address) {
         Ok(socket) => socket,
@@ -165,7 +172,9 @@ async fn serve(
             }
         };
     crate::assert_send(&driver);
-    tokio::task::spawn_local(driver);
+    services.spawn_local(async move {
+        let _ = driver.await;
+    });
     eprintln!("sakuya server: listening on {address}");
     if test_case == ServerTestCase::ConnectionMigration {
         // the preferred address needs a binding of its own; what arrives
@@ -192,46 +201,98 @@ async fn serve(
                     return ExitCode::FAILURE;
                 }
             };
-        tokio::task::spawn_local(driver);
+        crate::assert_send(&driver);
+        services.spawn_local(async move {
+            let _ = driver.await;
+        });
         eprintln!("sakuya server: preferred address on {preferred}");
     }
     let www: Rc<Path> = Path::new(WWW).into();
-    let mut incoming = server.incoming();
+    let versions = serve_versions(
+        queues.versions,
+        AwsLcBackend,
+        quotas.version_negotiation_send_set_capacity,
+    );
+    let version_task = versions.replies.run();
+    crate::assert_send(&version_task);
+    services.spawn_local(async move {
+        let report = version_task.await;
+        eprintln!("sakuya server: version replies ended: {report:?}");
+    });
+    let (ready, mut incoming) = mpsc::channel(quotas.incoming_queue_capacity.get());
+    let receive = admission::receive(
+        queues.initials,
+        settings.tokens,
+        settings.retry_policy,
+        quotas,
+        ready,
+    );
+    crate::assert_send(&receive);
+    services.spawn_local(receive);
+
     let mut count = 0_u64;
-    while let Some(Incoming::Terminable(half)) = incoming.next().await {
+    let mut sessions = JoinSet::new();
+    while let Some(attempt) = std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(Some(result)) = services.poll_join_next(cx) {
+            eprintln!("sakuya server: an endpoint service stopped: {result:?}");
+            return std::task::Poll::Ready(None);
+        }
+        while let std::task::Poll::Ready(Some(result)) = sessions.poll_join_next(cx) {
+            if let Err(error) = result {
+                eprintln!("sakuya server: connection task failed: {error}");
+            }
+        }
+        incoming.poll_recv(cx)
+    })
+    .await
+    {
         count += 1;
         let number = count;
-        let facts = half.facts().clone();
+        let input = attempt
+            .input
+            .configure::<Server>(settings.connection.clone());
+        let facts = input.facts().clone();
         let peer = facts.peer;
-        let connection = match half.accept() {
-            Ok(accepted) => accepted,
+        let started = match input.start() {
+            Ok(started) => started,
             Err(error) => {
                 eprintln!(
-                    "sakuya server: connection {number} from {peer:?} cannot be accepted: {}",
+                    "sakuya server: connection {number} from {peer:?} cannot start: {}",
                     crate::report(&error)
                 );
                 continue;
             }
         };
         eprintln!("sakuya server: connection {number}: {facts:?}");
-        let connection = Arc::new(Mutex::new(connection));
+        let connection = Arc::new(Mutex::new(started.driver));
         let handle = ConnectionHandle::new(connection.clone());
         let connection = SharedConnectionDriver::new(connection);
         crate::assert_send(&connection);
-        let ended = tokio::task::spawn_local(connection);
         let watched = handle.clone();
-        tokio::task::spawn_local(async move {
-            match ended.await {
-                Ok(reason) => eprintln!("sakuya server: connection {number} ended: {reason:?}"),
-                Err(error) => eprintln!("sakuya server: connection {number} panicked: {error}"),
+        let tls_handle = handle.clone();
+        let handshake = async move {
+            let mut tls =
+                sakuya_connection_handshake::quic::ServerHandshake::new(started.handshake);
+            tls.run_shared(&tls_handle).await
+        };
+        crate::assert_send(&handshake);
+        let transport = async move {
+            let (reason, result) = join(connection, handshake).await;
+            if let Err(error) = result {
+                eprintln!(
+                    "sakuya server: handshake on connection {number} failed: {}",
+                    crate::report(&error)
+                );
             }
+            eprintln!("sakuya server: connection {number} ended: {reason:?}");
             match tokio::time::timeout(REASON_WAIT, watched.closed()).await {
                 Ok(reason) => eprintln!("sakuya server: connection {number} closed: {reason:?}"),
                 Err(_) => eprintln!("sakuya server: connection {number}: no close reason"),
             }
-        });
+        };
         let www = Rc::clone(&www);
-        tokio::task::spawn_local(async move {
+        let application = async move {
+            let mut requests = JoinSet::new();
             let layer = match handle.established().await {
                 Ok(layer) => layer,
                 Err(error) => {
@@ -245,7 +306,7 @@ async fn serve(
             eprintln!("sakuya server: connection {number} is established");
             if extensions.datagram {
                 let layer = layer.clone();
-                tokio::task::spawn_local(async move {
+                requests.spawn_local(async move {
                     let writer = layer.datagram_writer();
                     let mut echoed = 0_u64;
                     let end = loop {
@@ -272,11 +333,16 @@ async fn serve(
                 });
             }
             let reason = loop {
+                while let Some(result) = requests.try_join_next() {
+                    if let Err(error) = result {
+                        eprintln!("sakuya server: connection {number} request failed: {error}");
+                    }
+                }
                 match layer.accept_bi().await {
                     Ok((writer, reader)) => {
                         let www = Rc::clone(&www);
                         let (mut writer, mut reader) = (writer, reader);
-                        tokio::task::spawn_local(async move {
+                        requests.spawn_local(async move {
                             let mut request = Vec::new();
                             loop {
                                 match reader
@@ -377,10 +443,22 @@ async fn serve(
                 }
             };
             eprintln!("sakuya server: connection {number} takes no more streams: {reason:?}");
+            while let Some(result) = requests.join_next().await {
+                if let Err(error) = result {
+                    eprintln!("sakuya server: connection {number} request failed: {error}");
+                }
+            }
+        };
+        sessions.spawn_local(async move {
+            join(transport, application).await;
         });
     }
+    server.close();
+    drop(incoming);
+    services.shutdown().await;
+    sessions.shutdown().await;
     eprintln!("sakuya server: the endpoint takes no more connections");
-    ExitCode::SUCCESS
+    ExitCode::FAILURE
 }
 
 fn code(code: u32) -> ApplicationErrorCode {
