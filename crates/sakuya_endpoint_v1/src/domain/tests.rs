@@ -22,7 +22,6 @@ use crate::{
     choices::EndpointChoices,
     config::{BindingDeclarations, EndpointConfig},
     endpoint::{BindingHandle, Endpoint},
-    link::LinkCore,
     memory_link::{MemoryBinding, MemoryLink},
     role::{NoClient, NoServer},
     synchronization::RefCellEndpointSynchronization,

@@ -18,6 +18,7 @@ use sakuya_connection::v1::{
 use sakuya_datagram_routing_v1::route::{
     acceptance::{
         InitialAcceptance, InitialDatagramReceiver, InitialReceiverFactory, PreparedReceiver,
+        ResumeOutcome,
     },
     association::{MatchAssociation, PacketForms, RouteMatcher},
     index::RouteIndex,
@@ -37,7 +38,7 @@ use crate::{
     choices::{
         ConnectionDatagramReceiver, DatagramOf, EndpointChoices, EndpointDeliverer, HashBuilderOf,
         LinkOf, LocalOf, PeerOf, ReceivePosterOf, ReflowPosterOf, RegistrationOf, ResetTokensOf,
-        RouteIndexOf, SharedStateOf, SynchronizationOf, ZeroLengthLocalsOf,
+        RouteIndexOf, SharedStateOf, SynchronizationOf, WorkOf, ZeroLengthLocalsOf,
     },
     config::BindingDeclarations,
     version_negotiation::NegotiatingVersionService,
@@ -49,6 +50,20 @@ use crate::{
 pub(crate) enum InputProgress<T> {
     Ready(T),
     BindingStopped,
+}
+
+/// The result of one publication attempt. Only unpublished work retains
+/// the original datagram, offer history and unclaimed byte charge.
+#[must_use]
+pub(crate) enum Publication<E: EndpointChoices> {
+    Published(Born<E>),
+    Offered,
+    BindingStopped(WorkOf<E>),
+    EndpointClosed(WorkOf<E>),
+    PreparationFailed(WorkOf<E>),
+    /// The receiver was published but the endpoint closed before handover.
+    /// Its registration has been revoked and its first datagram consumed.
+    ClosedAfterRegistering,
 }
 
 /// The router of an endpoint of the choices `E`.
@@ -189,6 +204,39 @@ impl<E: EndpointChoices> Domain<E> {
             closed: Arc::new(AtomicBool::new(false)),
             shared,
         }
+    }
+
+    /// Always give new candidates priority, even when the driver that
+    /// supplied this datagram has already stopped.
+    pub(crate) fn publish(&self, work: WorkOf<E>) -> Publication<E> {
+        match self.router.try_resume(work) {
+            ResumeOutcome::Offered => Publication::Offered,
+            ResumeOutcome::Published(born) => self.finish_publication(born),
+            ResumeOutcome::Unpublished(work) => {
+                if self.is_closed() {
+                    Publication::EndpointClosed(work)
+                } else if work.datagram().link().binding_stopped() {
+                    Publication::BindingStopped(work)
+                } else {
+                    Publication::PreparationFailed(work)
+                }
+            }
+        }
+    }
+
+    fn finish_publication(&self, born: Born<E>) -> Publication<E> {
+        // The router checked both stops under the key's lock, before
+        // counting the entry. Close could have observed an empty index in
+        // between. Pair this read with that observation and revoke before
+        // returning. The work is already consumed, but no incoming connection
+        // takes it over, so its NEW_TOKEN must remain unused.
+        if self.is_closed_after_registering() {
+            drop(born);
+            return Publication::ClosedAfterRegistering;
+        }
+        // A later binding stop does not undo publication. Starting I/O
+        // still checks that same generation.
+        Publication::Published(born)
     }
 
     /// Whether the endpoint has been closed.
@@ -571,9 +619,10 @@ impl<E: EndpointChoices> InitialReceiverFactory<CopiedPayload, LinkOf<E>, RouteI
 
     fn prepare(
         &self,
-        initial: &RecognizedInitial<LocalOf<E>>,
+        _: &RecognizedInitial<LocalOf<E>>,
     ) -> Option<PreparedReceiver<EndpointDeliverer<E>, PreparedBirth<E>>> {
-        self.prepare_for_binding(None, initial.version())
+        // Without the arrival link there is no binding generation to check.
+        None
     }
 
     fn prepare_for_datagram(
@@ -581,20 +630,11 @@ impl<E: EndpointChoices> InitialReceiverFactory<CopiedPayload, LinkOf<E>, RouteI
         initial: &RecognizedInitial<LocalOf<E>>,
         datagram: &ReceivedDatagram<CopiedPayload, LinkOf<E>>,
     ) -> Option<PreparedReceiver<EndpointDeliverer<E>, PreparedBirth<E>>> {
-        let declarations = self.births.declarations(&datagram.link().registration());
-        self.prepare_for_binding(declarations, initial.version())
-    }
-}
-
-impl<E: EndpointChoices> BirthFactory<E> {
-    fn prepare_for_binding(
-        &self,
-        declarations: Option<Arc<BindingDeclarations>>,
-        initial_version: Version,
-    ) -> Option<PreparedReceiver<EndpointDeliverer<E>, PreparedBirth<E>>> {
+        let link = datagram.link();
+        let declarations = self.births.declarations(&link.registration())?;
         let versions = self
             .births
-            .initial_route_versions(declarations.as_deref(), initial_version);
+            .initial_route_versions(Some(&declarations), initial.version());
         let mut receiver =
             ConnectionDatagramReceiver::<E>::new(self.births.receive_queue_byte_capacity).ok()?;
         // What queues in the receiver of an incoming connection counts in
@@ -607,16 +647,18 @@ impl<E: EndpointChoices> BirthFactory<E> {
             receiver.poster(),
             Arc::clone(&self.births.accounts),
         ));
-        Some(
-            PreparedReceiver::new(
-                deliverer,
-                PreparedBirth {
-                    receiver,
-                    declarations,
-                },
-            )
-            .with_versions(versions),
+        let mut prepared = PreparedReceiver::new(
+            deliverer,
+            PreparedBirth {
+                receiver,
+                declarations,
+            },
         )
+        .with_versions(versions);
+        for stop in link.publication_stops() {
+            prepared = prepared.with_publication_stop(Arc::clone(stop));
+        }
+        Some(prepared)
     }
 }
 
@@ -624,7 +666,7 @@ impl<E: EndpointChoices> BirthFactory<E> {
 #[doc(hidden)]
 pub struct PreparedBirth<E: EndpointChoices> {
     receiver: ConnectionDatagramReceiver<E>,
-    declarations: Option<Arc<BindingDeclarations>>,
+    declarations: Arc<BindingDeclarations>,
 }
 
 impl<E: EndpointChoices> InitialDatagramReceiver<CopiedPayload, LinkOf<E>, RouteIndexOf<E>>
@@ -640,7 +682,7 @@ impl<E: EndpointChoices> InitialDatagramReceiver<CopiedPayload, LinkOf<E>, Route
     ) -> Self::Output {
         Born {
             receiver: self.receiver.with_initial(registration),
-            declarations: self.declarations,
+            declarations: Some(self.declarations),
             datagram,
             initial,
         }

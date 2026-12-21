@@ -22,7 +22,7 @@ use sakuya_link::{
 use crate::{
     address_token::AddressTokens as _,
     choices::{DatagramOf, EndpointChoices, LinkOf, SharedStateOf, SynchronizationOf, WorkOf},
-    domain::{Domain, ReplyDestination},
+    domain::{Domain, Publication, ReplyDestination},
     incoming::{IncomingShared, TerminableIncoming},
     role::{AcceptingServerRole, ServerRole},
     send_set::BoundedSendSet,
@@ -458,18 +458,29 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ServerReflow<E, S> {
                     work.discard();
                     return Poll::Ready(());
                 };
-                if let Some(born) = domain.router.resume(work.take()) {
-                    if let Some(new_token) = new_token {
-                        let now = domain.wall_clock.now();
-                        admitted.token = self
-                            .shared
-                            .used_new_tokens
-                            .with(|used| new_token.record(used, now));
+                let born = match domain.publish(work.take()) {
+                    Publication::Published(born) => born,
+                    Publication::Offered | Publication::ClosedAfterRegistering => {
+                        return Poll::Ready(());
                     }
-                    let half =
-                        TerminableIncoming::born(domain, &self.shared, born, admitted, charge);
-                    self.shared.push(half);
+                    Publication::BindingStopped(work)
+                    | Publication::EndpointClosed(work)
+                    | Publication::PreparationFailed(work) => {
+                        // The default driver has no other destination for
+                        // the original work. Release its ticket here.
+                        drop(work);
+                        return Poll::Ready(());
+                    }
+                };
+                if let Some(new_token) = new_token {
+                    let now = domain.wall_clock.now();
+                    admitted.token = self
+                        .shared
+                        .used_new_tokens
+                        .with(|used| new_token.record(used, now));
                 }
+                let half = TerminableIncoming::born(domain, &self.shared, born, admitted, charge);
+                self.shared.push(half);
             }
             FirstDatagramOutcome::SendRetry(packet)
             | FirstDatagramOutcome::SendInvalidTokenClose(packet) => {

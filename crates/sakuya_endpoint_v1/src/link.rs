@@ -25,7 +25,7 @@ use core::{
 };
 use std::sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use futures_util::task::AtomicWaker;
@@ -210,6 +210,11 @@ impl<M: LinkSum, Y: EndpointSynchronization> EndpointLink<M, Y> {
     /// Only the registry that admitted this link can receive on its behalf.
     pub(crate) fn binding_stopped(&self) -> bool {
         self.core.shared.registry.driver_ended()
+    }
+
+    /// Publication follows this link's original driver and endpoint.
+    pub(crate) fn publication_stops(&self) -> [&Arc<AtomicBool>; 2] {
+        self.core.shared.registry.publication_stops()
     }
 
     /// How many uses of this link exist, this one included.

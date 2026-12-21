@@ -45,6 +45,8 @@ pub struct BindingShared<B: LinkBinding, M: LinkSum, Y: EndpointSynchronization>
 pub(crate) struct LinkRegistry<M: LinkSum, Y: EndpointSynchronization> {
     links: Y::SharedState<BindingLinks<M, Y>>,
     generation: BindingGeneration,
+    /// Set once under the admission lock, before releasing this generation's links.
+    stopped: Arc<AtomicBool>,
     /// Whether the endpoint has been closed.
     closed: Arc<AtomicBool>,
 }
@@ -54,6 +56,7 @@ impl<M: LinkSum, Y: EndpointSynchronization> Clone for LinkRegistry<M, Y> {
         Self {
             links: self.links.clone(),
             generation: self.generation,
+            stopped: Arc::clone(&self.stopped),
             closed: Arc::clone(&self.closed),
         }
     }
@@ -70,9 +73,6 @@ pub(crate) struct BindingLinks<M: LinkSum, Y: EndpointSynchronization> {
     dispatched: HashMap<EndpointLinkId<M>, LinkCore<M, Y>, Y::HashBuilder>,
     /// The driver's waker, woken when a link is put in the inbox.
     driver_waker: Option<Waker>,
-    /// Whether the driver let go of every link: it starts no receive loop
-    /// any more, so no link is admitted.
-    ended: bool,
 }
 
 /// The driver of the binding let go of every link, so no link is admitted
@@ -89,8 +89,8 @@ impl<M: LinkSum, Y: EndpointSynchronization> LinkRegistry<M, Y> {
                 inbox: Vec::new(),
                 dispatched: HashMap::with_hasher(Y::HashBuilder::default()),
                 driver_waker: None,
-                ended: false,
             }),
+            stopped: Arc::new(AtomicBool::new(false)),
             generation,
             closed,
         }
@@ -117,7 +117,12 @@ impl<M: LinkSum, Y: EndpointSynchronization> LinkRegistry<M, Y> {
 
     /// Whether the driver has stopped accepting new links.
     pub(crate) fn driver_ended(&self) -> bool {
-        self.links.with(|links| links.ended)
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    /// The two one-way stops checked when publishing a new receiver.
+    pub(crate) fn publication_stops(&self) -> [&Arc<AtomicBool>; 2] {
+        [&self.stopped, &self.closed]
     }
 
     /// Admits `member`, a link of the binding, and returns a use of it,
@@ -141,7 +146,7 @@ impl<M: LinkSum, Y: EndpointSynchronization> LinkRegistry<M, Y> {
         let id = member.injected_id();
         // The member is dropped, and the driver woken, outside the borrow.
         let (link, unused, waker) = self.links.with(|links| {
-            if links.ended {
+            if self.driver_ended() {
                 return (Err(DriverEnded), Some(member), None);
             }
             if let Some(core) = links.dispatched.get(&id) {
@@ -164,11 +169,14 @@ impl<M: LinkSum, Y: EndpointSynchronization> LinkRegistry<M, Y> {
     /// and no link is admitted after.
     pub(crate) fn release_all(&self) {
         let released = self.links.with(|links| {
-            links.ended = true;
-            (
+            if self.driver_ended() {
+                return None;
+            }
+            self.stopped.store(true, Ordering::SeqCst);
+            Some((
                 core::mem::take(&mut links.inbox),
                 core::mem::take(&mut links.dispatched),
-            )
+            ))
         });
         drop(released);
     }
