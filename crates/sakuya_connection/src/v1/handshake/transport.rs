@@ -91,6 +91,21 @@ pub trait Transport {
     fn resumption_scope(&mut self) -> ResumptionScope;
     /// Whether the host has supplied a receive window for this level.
     fn window_state(&mut self, level: CryptoLevel) -> CryptoWindowState;
+    /// Check a Handshake grant without installing it or changing the reader.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoWindowError`] if Handshake was left, the grant falls
+    /// short of the declared requirement or the open window is too small.
+    fn check_handshake_window(&mut self, window: HandshakeWindow) -> Result<(), CryptoWindowError>;
+    /// Check a client's 1-RTT grant even before Handshake is enabled.
+    /// This neither installs a window nor changes the activation order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoWindowError`] for a server, a grant below the declared
+    /// requirement or an open window too small for the grant.
+    fn check_one_rtt_window(&mut self, window: OneRttWindow) -> Result<(), CryptoWindowError>;
     /// Grow the initial path's datagram queue before handshake completion.
     /// New paths inherit the increased limit. Existing additional paths are
     /// unaffected. A smaller limit leaves all queues unchanged.
@@ -133,6 +148,7 @@ pub trait ClientTransport: Transport {
     /// Stop 0-RTT output immediately upon rejection or a TLS retry.
     fn stop_early_data(&mut self) -> Result<(), HandshakeOperationError<Self::Error>>;
     /// Enable Handshake packet protection and its receive window together.
+    /// Check the grant first with [`Transport::check_handshake_window`].
     fn enable_handshake(
         &mut self,
         window: HandshakeWindow,
@@ -141,6 +157,9 @@ pub trait ClientTransport: Transport {
     ) -> Result<(), HandshakeOperationError<Self::Error>>;
     /// Finish after authenticating the server and sending the client's
     /// Finished. The client continues reading post-handshake messages.
+    /// Use [`Transport::check_one_rtt_window`] on this connection before
+    /// passing the one-use secrets and exporter. This call consumes them
+    /// even if the grant is rejected.
     fn complete_client(
         &mut self,
         window: OneRttWindow,
@@ -175,6 +194,9 @@ pub trait ServerTransport: Transport {
         remembered: Option<&Bytes>,
     ) -> Result<Negotiated, HandshakeOperationError<Self::Error>>;
     /// Enable the server's Handshake keys, and 0-RTT reception if accepted.
+    /// Use [`Transport::check_handshake_window`] on this connection before
+    /// passing the selection and any early receive material. This call
+    /// consumes them even if the grant is rejected.
     fn enable_handshake(
         &mut self,
         window: HandshakeWindow,

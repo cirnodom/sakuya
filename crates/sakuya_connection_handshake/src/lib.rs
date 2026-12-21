@@ -10,6 +10,10 @@
 //! the receiver already has all required CRYPTO windows. Use `with_windows`
 //! to supply checked windows when only Initial is open. Poll with the
 //! driver directly or use `run_shared` with a matching connection handle.
+//! Before advancing the engine the flow checks the grants against this
+//! connection. To correct a local window preparation error, call
+//! [`quic::ClientHandshake::set_windows`] or [`quic::ServerHandshake::set_windows`]
+//! and resume the same flow. Each buffer opens only when its level is enabled.
 //!
 //! For a custom transport, each side has two
 //! operations. Start with [`client::Handshake`] or

@@ -5,7 +5,9 @@ use crate::{
     part::BasePartIndex,
     v1::{
         advancing::version_resumption_scope,
-        crypto::{CryptoWindowError, CryptoWindowState, InitialWindow},
+        crypto::{
+            CryptoWindowError, CryptoWindowState, HandshakeWindow, InitialWindow, OneRttWindow,
+        },
         error::{ConnectionError, V1ConnectionErrorOf},
         receive::v1_error,
     },
@@ -87,6 +89,14 @@ where
     fn window_state(&mut self, level: CryptoLevel) -> CryptoWindowState {
         self.fields
             .with_crypto_input(|receiver| receiver.window_state(level))
+    }
+    fn check_handshake_window(&mut self, window: HandshakeWindow) -> Result<(), CryptoWindowError> {
+        self.fields
+            .with_crypto_input(|receiver| receiver.check_handshake_window(window))
+    }
+    fn check_one_rtt_window(&mut self, window: OneRttWindow) -> Result<(), CryptoWindowError> {
+        self.fields
+            .with_crypto_input(|receiver| receiver.check_one_rtt_window(window))
     }
     fn ensure_receive_queue_byte_capacity(
         &mut self,

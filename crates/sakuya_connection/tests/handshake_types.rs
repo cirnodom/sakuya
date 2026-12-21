@@ -1,5 +1,12 @@
+#![recursion_limit = "1024"]
 //! A handshake start value can supply its role's types independently of
 //! how the application advances the handshake.
+
+use sakuya_test_support::common;
+#[path = "handshake_types/external.rs"]
+mod external;
+#[path = "common/handshake_native.rs"]
+mod fixtures;
 
 use kasen_handshake::{schedule::Exporter, server::targets::SelectedTarget};
 use nitori_crypto_aws_lc::AwsLcBackend;

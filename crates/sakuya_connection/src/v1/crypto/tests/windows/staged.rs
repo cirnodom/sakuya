@@ -311,3 +311,50 @@ fn preread_uses_the_final_servers_handshake_requirement() {
     r.move_input_to(Handshake).unwrap();
     assert_eq!(BUILT.with(Cell::get), 2);
 }
+
+#[test]
+fn checking_later_grants_does_not_open_buffers_or_waive_activation_order() {
+    use CryptoLevel::{Handshake, OneRtt};
+    BUILT.with(|count| count.set(0));
+    let limits = CryptoReceiveCapacities::client_initial_for(
+        InitialWindow::check(4096, 0).unwrap(),
+        6000,
+        8000,
+    );
+    let mut r = CryptoReceiver::<Counted>::new(&limits);
+    let handshake = HandshakeWindow::check(6000, 0).unwrap();
+    let tickets = OneRttWindow::check(8000, 0).unwrap();
+    let short = HandshakeWindow::check(5999, 0).unwrap();
+    assert_eq!(r.check_handshake_window(short), r.enable_handshake(short));
+    assert!(matches!(
+        r.check_one_rtt_window(OneRttWindow::check(7999, 0).unwrap()),
+        Err(CryptoWindowError::Insufficient { source }) if source.level == OneRtt
+            && source.minimum == 8000 && source.capacity == 7999
+    ));
+    r.check_handshake_window(handshake).unwrap();
+    r.check_one_rtt_window(tickets).unwrap();
+    assert_eq!(r.window_state(Handshake), CryptoWindowState::Pending);
+    assert_eq!(r.window_state(OneRtt), CryptoWindowState::Pending);
+    assert_eq!(BUILT.with(Cell::get), 1);
+    assert!(matches!(
+        r.enable_one_rtt(tickets),
+        Err(CryptoWindowError::NotEnabled { .. })
+    ));
+    r.enable_handshake(handshake).unwrap();
+    r.enable_one_rtt(tickets).unwrap();
+    let larger = OneRttWindow::check(8001, 0).unwrap();
+    assert_eq!(
+        r.check_one_rtt_window(larger),
+        Err(CryptoWindowError::Insufficient {
+            source: CryptoCapacityError {
+                level: OneRtt,
+                capacity: 8000,
+                minimum: 8001,
+            },
+        })
+    );
+    assert_eq!(
+        r.window_state(OneRtt),
+        CryptoWindowState::Open { capacity: 8000 }
+    );
+}

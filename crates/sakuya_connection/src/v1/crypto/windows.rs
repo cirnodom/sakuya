@@ -335,19 +335,28 @@ impl<B: Default> LevelInput<B> {
         level: CryptoLevel,
         requested: NonZeroUsize,
     ) -> Result<(), CryptoWindowError> {
+        self.check_window(level, requested)?;
+        if matches!(self, Self::Pending { .. }) {
+            *self = Self::open(requested);
+        }
+        Ok(())
+    }
+}
+
+impl<B> LevelInput<B> {
+    fn check_window(
+        &self,
+        level: CryptoLevel,
+        requested: NonZeroUsize,
+    ) -> Result<(), CryptoWindowError> {
         match self {
-            Self::Pending { minimum } => {
-                if requested.get() < *minimum {
-                    return Err(CryptoCapacityError {
-                        level,
-                        capacity: requested.get(),
-                        minimum: *minimum,
-                    }
-                    .into());
-                }
-                *self = Self::open(requested);
-                Ok(())
+            Self::Pending { minimum } if requested.get() < *minimum => Err(CryptoCapacityError {
+                level,
+                capacity: requested.get(),
+                minimum: *minimum,
             }
+            .into()),
+            Self::Pending { .. } => Ok(()),
             Self::Open { capacity, .. } if *capacity >= requested => Ok(()),
             Self::Open { capacity, .. } => Err(CryptoCapacityError {
                 level,
@@ -393,6 +402,27 @@ impl<B: CryptoReceiveBuffer> CryptoReceiver<B> {
         let increased = window.0 > *capacity;
         *capacity = (*capacity).max(window.0);
         Ok(increased)
+    }
+
+    /// Check a Handshake grant without enabling the level or allocating a buffer.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::enable_handshake`].
+    pub fn check_handshake_window(&self, window: HandshakeWindow) -> Result<(), CryptoWindowError> {
+        self.handshake
+            .check_window(CryptoLevel::Handshake, window.0)
+    }
+
+    /// Check the client's ticket budget without installing either later window.
+    /// Only [`Self::enable_one_rtt`] requires Handshake to be enabled first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoWindowError`] for a server, a grant below the declared
+    /// requirement or a grant larger than the open window.
+    pub fn check_one_rtt_window(&self, window: OneRttWindow) -> Result<(), CryptoWindowError> {
+        self.one_rtt.check_window(CryptoLevel::OneRtt, window.0)
     }
 
     /// Install a Handshake window or reuse one at least as large. Do this

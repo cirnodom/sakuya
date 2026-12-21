@@ -27,7 +27,8 @@ use sakuya_connection::{
         application_handles::connection::ConnectionHandle,
         common_choices::{CommonSide, V1Choices},
         crypto::{
-            CryptoCapacityError, CryptoWindowState, HandshakeWindow, InitialWindow, OneRttWindow,
+            CryptoCapacityError, CryptoWindowError, CryptoWindowState, HandshakeWindow,
+            InitialWindow, OneRttWindow,
         },
         handshake::{
             Handshake, HandshakeAccessError, HandshakeConnection, HandshakeInput,
@@ -64,6 +65,11 @@ pub enum ResizeError {
         source: ReceiveQueueGrowthError,
     },
 }
+
+/// The flow no longer holds an unused handshake input.
+#[derive(Debug, Snafu)]
+#[snafu(display("the handshake has already started or its input is unavailable"))]
+pub struct HandshakeAlreadyStartedError;
 
 /// Why the host could not continue the handshake.
 #[derive(Debug, Snafu)]
@@ -114,6 +120,12 @@ fn capacity<E>(
     }
 }
 
+fn window_error<E>(source: CryptoWindowError) -> HandshakeRunError<E> {
+    HandshakeRunError::Operation {
+        source: HandshakeOperationError::Window { source },
+    }
+}
+
 fn initial<E>(
     transport: &mut impl Transport,
     grant: Option<InitialWindow>,
@@ -121,9 +133,7 @@ fn initial<E>(
     if let Some(window) = grant {
         transport
             .ensure_initial_window(window)
-            .map_err(|source| HandshakeRunError::Operation {
-                source: HandshakeOperationError::Window { source },
-            })?;
+            .map_err(window_error)?;
     } else {
         capacity::<E>(transport, CryptoLevel::Initial)?;
     }
@@ -251,7 +261,9 @@ macro_rules! drive {
         }
 
         /// Advance alongside a directly held driver until stopped, or until
-        /// the server has issued its tickets. Stop polling on readiness.
+        /// the server has issued its tickets. After a window preparation
+        /// error, call [`Self::set_windows`] before retrying this flow.
+        /// Otherwise stop polling on readiness.
         ///
         /// # Errors
         ///
@@ -264,7 +276,8 @@ macro_rules! drive {
             self.advance(Target::Direct(driver), cx)
         }
 
-        /// Use a shared handle for this poll only. Stop polling on readiness.
+        /// Use a shared handle for this poll only. The same retry rules
+        /// apply as for [`Self::poll`].
         ///
         /// # Errors
         ///
@@ -311,6 +324,15 @@ macro_rules! drive {
                         return Poll::Ready(Ok(()));
                     }
                     Err(source) => return Poll::Ready(Err(HandshakeRunError::Access { source })),
+                    // Window preparation precedes parameter publication and
+                    // engine work. Keep the same input for a corrected grant.
+                    Ok(Err(
+                        source @ (HandshakeRunError::MissingWindow { .. }
+                        | HandshakeRunError::Capacity { .. }
+                        | HandshakeRunError::Operation {
+                            source: HandshakeOperationError::Window { .. },
+                        }),
+                    )) => return Poll::Ready(Err(source)),
                     Ok(Err(source)) => {
                         self.phase = Phase::Ended;
                         return Poll::Ready(

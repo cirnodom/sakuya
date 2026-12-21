@@ -65,6 +65,10 @@ where
 
     /// Provide checked budgets for this engine. Extend Initial on the
     /// first poll and enable later windows with the corresponding keys.
+    ///
+    /// The first poll checks the later grants against the live connection
+    /// before growing Initial or advancing TLS. Correct a preparation error
+    /// with [`Self::set_windows`] and retry on the same connection.
     pub fn with_windows(
         handshake: Handshake<C>,
         initial: InitialWindow,
@@ -81,6 +85,35 @@ where
         )
     }
 
+    /// Replace the settings before the first successful preparation.
+    /// This also works if a flow built by [`Self::new`] lacks a window. The next
+    /// poll checks the replacement against the same connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HandshakeAlreadyStartedError`] if the original input is
+    /// unavailable, the engine has begun work or this flow has ended.
+    pub fn set_windows(
+        &mut self,
+        initial: InitialWindow,
+        handshake_window: HandshakeWindow,
+        tickets: OneRttWindow,
+    ) -> Result<(), HandshakeAlreadyStartedError> {
+        let Phase::Start {
+            settings,
+            input: Some(_),
+        } = &mut self.phase
+        else {
+            return Err(HandshakeAlreadyStartedError);
+        };
+        *settings = Some(Windows {
+            initial,
+            handshake: handshake_window,
+            tickets,
+        });
+        Ok(())
+    }
+
     fn start(mut handshake: Handshake<C>, settings: Option<Windows>) -> Self {
         let input = handshake.take_input();
         Self {
@@ -93,7 +126,6 @@ where
         transport: &mut C::Interaction<'_, '_>,
         settings: &Option<Windows>,
     ) -> Result<ClientData, Failure<C>> {
-        initial(transport, settings.as_ref().map(|w| w.initial))?;
         let (handshake, tickets) = match settings {
             Some(w) => (w.handshake, w.tickets),
             None => (
@@ -103,6 +135,13 @@ where
                     .context(run_error::CapacitySnafu)?,
             ),
         };
+        transport
+            .check_handshake_window(handshake)
+            .map_err(window_error)?;
+        transport
+            .check_one_rtt_window(tickets)
+            .map_err(window_error)?;
+        initial(transport, settings.as_ref().map(|w| w.initial))?;
         Ok(ClientData {
             handshake,
             tickets,

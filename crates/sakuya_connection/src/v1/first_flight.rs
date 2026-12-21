@@ -251,7 +251,9 @@ where
     }
 
     /// Makes the reading keep a layout of the first flight from now on,
-    /// which [`layout`](Self::layout) gives.
+    /// which [`layout`](Self::layout) gives. This retains a record per
+    /// processed datagram until handoff or disposal. It is independent of
+    /// the limits on packets held for later decryption.
     pub fn keep_layout(&mut self) {
         self.layout.get_or_insert_with(FirstFlightLayout::default);
     }

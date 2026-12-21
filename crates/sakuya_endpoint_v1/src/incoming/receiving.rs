@@ -20,6 +20,12 @@ use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 
 /// Everything needed to receive Initial packets before choosing a server
 /// configuration. The held packet limits apply until ordinary I/O starts.
+///
+/// The receive queue limits the datagrams waiting for processing. Neither
+/// that limit nor the held packet limits bound the entire first flight.
+/// Keeping its layout accumulates a record per processed datagram. Enabling
+/// connection events also retains the opened Initial packets for reporting
+/// at startup. A host using these features should bound the pre-read phase.
 #[derive(Clone, Copy, Debug)]
 pub struct InitialReceiveSettings {
     /// The checked space for the first message, in bytes beyond the read position.
