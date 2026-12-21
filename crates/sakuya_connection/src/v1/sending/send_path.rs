@@ -4,15 +4,19 @@ use core::{
     cell::Cell,
     future::poll_fn,
     num::NonZeroUsize,
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
 };
 use std::sync::Arc;
 
+use crate::v1::packet_service::PacketMode;
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
-    call::{CallFamily, CallKind, CallView, Composition, Declared, LoanHost, LoanNeeds},
+    call::{
+        CallFamily, CallKind, CallService, CallView, CallWork, Composition, Declared, LoanExchange,
+        LoanHost, LoanNeeds, NoService, ServiceWork,
+    },
     capability::Capability,
-    need::Cap,
+    need::{Cap, Pos, View},
 };
 use sakuya_link::SendAcceptance;
 use sakuya_stream_v1::connection::CloseReason;
@@ -41,6 +45,9 @@ use super::{
     handover_driver::{HandoverBatchExt as _, WakePendingHandover},
 };
 
+mod attached;
+#[doc(hidden)]
+pub use attached::ApplicationFrameWriter;
 mod declared;
 #[nitori_driver::reexport_declarations(Capability)]
 pub use declared::V1SendPathCapability;
@@ -123,12 +130,45 @@ where
     );
 }
 
-fn poll_datagrams<T, P, S, Ie>(
-    needs: &mut impl SendPathPhases<T, P, S>,
-    batch: &mut DatagramBatchOf<T, P, S>,
-    sealed_after_retry: &mut bool,
-    closing: &mut bool,
-    ended: &mut bool,
+/// Supply application state only while synchronously filling a batch.
+#[doc(hidden)]
+pub trait FillWith<T, P, S, A>: SendPathPhases<T, P, S>
+where
+    T: Choices,
+    P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf,
+    FeedbackSummaryOf<T, P>: 'static,
+{
+    fn fill_with(
+        &mut self,
+        application: &mut A,
+        batch: &mut DatagramBatchOf<T, P, S>,
+        ended: &Cell<bool>,
+        cx: &mut Context<'_>,
+    ) -> Result<Poll<()>, V1ConnectionErrorOf<P>>;
+}
+
+impl<T, P, S, R> FillWith<T, P, S, ()> for R
+where
+    T: Choices,
+    P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf,
+    FeedbackSummaryOf<T, P>: 'static,
+    R: SendPathPhases<T, P, S>,
+{
+    fn fill_with(
+        &mut self,
+        _: &mut (),
+        batch: &mut DatagramBatchOf<T, P, S>,
+        ended: &Cell<bool>,
+        cx: &mut Context<'_>,
+    ) -> Result<Poll<()>, V1ConnectionErrorOf<P>> {
+        self.fill_batch(batch, ended, cx)
+    }
+}
+
+fn poll_datagrams<T, P, S, Ie, A>(
+    needs: &mut impl FillWith<T, P, S, A>,
+    application: &mut A,
+    fill: &mut FillState<T, P, S>,
     cx: &mut Context<'_>,
 ) -> Poll<bool>
 where
@@ -137,6 +177,12 @@ where
     FeedbackSummaryOf<T, P>: 'static,
     P::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
+    let FillState {
+        batch,
+        sealed_after_retry,
+        closing,
+        ended,
+    } = fill;
     let Some(SendPathState {
         retried,
         role,
@@ -189,8 +235,8 @@ where
             let key_update = needs
                 .prepare_keys(now)
                 .map_err(|source| ConnectionError::AeadLimitReached { source });
-            let filled =
-                key_update.and_then(|()| needs.fill_batch(batch, Cell::from_mut(ended), cx));
+            let filled = key_update
+                .and_then(|()| needs.fill_with(application, batch, Cell::from_mut(ended), cx));
             let error = match filled {
                 Ok(filled) => return filled.map(|()| true),
                 Err(ConnectionError::NoViablePath) => {
@@ -205,7 +251,7 @@ where
                         // link path fills only what a PMTU probe sends,
                         // and the policy sees the limit's changes.
                         NoViablePathDecision::WaitUntil(_) => {
-                            match needs.fill_batch(batch, Cell::from_mut(ended), cx) {
+                            match needs.fill_with(application, batch, Cell::from_mut(ended), cx) {
                                 Ok(filled) => return filled.map(|()| true),
                                 // Not reached while the connection waits;
                                 // stop the poll as the wait does.
@@ -256,12 +302,128 @@ where
     }
 }
 
+/// The composition can expose one synchronous batch fill to the current
+/// driver owner. A service that does not expose it uses the local fill.
+#[doc(hidden)]
+pub trait SendService<Q, T, P, S, C, I: Pos>: CallService<Q>
+where
+    Q: Composition,
+    T: Choices,
+    P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf,
+    FeedbackSummaryOf<T, P>: 'static,
+    C: Capability,
+{
+    fn send<'s, 'v: 's>(
+        view: &'s mut View<'v, Cap<C>, I>,
+        exchange: &'s mut SendExchange<T, P, S>,
+    ) -> Option<ServiceWork<'s, 'v, Q>>;
+}
+
+impl<Q, T, P, S, C, I: Pos> SendService<Q, T, P, S, C, I> for NoService
+where
+    Q: Composition,
+    T: Choices,
+    P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf,
+    FeedbackSummaryOf<T, P>: 'static,
+    C: Capability,
+{
+    fn send<'s, 'v: 's>(
+        _: &'s mut View<'v, Cap<C>, I>,
+        _: &'s mut SendExchange<T, P, S>,
+    ) -> Option<ServiceWork<'s, 'v, Q>> {
+        None
+    }
+}
+
+// Moves only between fills, never while the link borrows its outgoing bytes.
+struct FillState<T, P, S>
+where
+    T: Choices,
+    P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf,
+    FeedbackSummaryOf<T, P>: 'static,
+{
+    batch: DatagramBatchOf<T, P, S>,
+    sealed_after_retry: bool,
+    closing: bool,
+    // Whether a written frame ended the path's sending.
+    ended: bool,
+}
+
+impl<T, P, S> FillState<T, P, S>
+where
+    T: Choices,
+    P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf,
+    FeedbackSummaryOf<T, P>: 'static,
+{
+    fn new(maximum: NonZeroUsize) -> Self {
+        Self {
+            batch: DatagramBatchOf::<T, P, S>::new(maximum),
+            sealed_after_retry: false,
+            closing: false,
+            ended: false,
+        }
+    }
+}
+
+/// A single fill request. The call takes it back in the same loan, even if
+/// the service declines it. No packet writer or link send is lent out.
+#[doc(hidden)]
+pub struct SendExchange<T, P, S>
+where
+    T: Choices,
+    P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf,
+    FeedbackSummaryOf<T, P>: 'static,
+{
+    fill: FillState<T, P, S>,
+    waker: Waker,
+    // None asks for a fill. Some(Pending) records a real wait for a wake.
+    answer: Option<Poll<bool>>,
+}
+
+impl<T, P, S> SendExchange<T, P, S>
+where
+    T: Choices,
+    P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf,
+    FeedbackSummaryOf<T, P>: 'static,
+{
+    /// Fill at most once with the call's waker, recording even a pending result.
+    pub fn process<Ie>(&mut self, phases: &mut impl SendPathPhases<T, P, S>)
+    where
+        P::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
+    {
+        self.process_with::<Ie, ()>(phases, &mut ());
+    }
+
+    /// Lend the selected components to the whole fill, including a second
+    /// attempt below the minimum path capacity. The answer owns no borrow.
+    pub fn process_with<Ie, A>(
+        &mut self,
+        phases: &mut impl FillWith<T, P, S, A>,
+        application: &mut A,
+    ) where
+        P::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
+    {
+        if self.answer.is_none() {
+            let mut cx = Context::from_waker(&self.waker);
+            self.answer = Some(poll_datagrams::<T, P, S, Ie, A>(
+                phases,
+                application,
+                &mut self.fill,
+                &mut cx,
+            ));
+        }
+    }
+}
+
+type ServiceOf<W> = <<W as CallFamily>::Q as Composition>::Service;
+
 #[doc(hidden)]
 #[call]
 pub async fn send_path_with_needs<W, T, P, S, Ie, Needs>(host: &mut impl LentAccess<Family = W>)
 where
     W: CallFamily<K = LinkPath<T, P>, C = SendLinkPathWithNeeds<T, P, S, Ie, Needs>>,
     <W as CallFamily>::Q: Composition<Priority = ConnectionPriority>,
+    ServiceOf<W>: PacketMode,
     for<'a> CallView<
         'a,
         <W as CallFamily>::Q,
@@ -283,22 +445,29 @@ where
     }) else {
         return;
     };
-    let mut batch = DatagramBatchOf::<T, P, S>::new(maximum);
-    let mut sealed_after_retry = false;
-    let mut closing = false;
-    // Whether a written frame ended the path's sending.
-    let mut ended = false;
+    let mut fill = FillState::<T, P, S>::new(maximum);
     loop {
         let ready = poll_fn(|cx| {
             host.with(|mut driver| {
-                poll_datagrams::<T, P, S, Ie>(
-                    driver.needs(),
-                    &mut batch,
-                    &mut sealed_after_retry,
-                    &mut closing,
-                    &mut ended,
-                    cx,
-                )
+                if <ServiceOf<W> as PacketMode>::EXTERNAL {
+                    let slot = driver.exchange();
+                    let Some(exchange) = slot.take() else {
+                        // The empty placeholder owns no storage. The driver
+                        // polls us again before releasing this very loan.
+                        *slot = Some(SendExchange {
+                            fill: core::mem::replace(&mut fill, FillState::new(maximum)),
+                            waker: cx.waker().clone(),
+                            answer: None,
+                        });
+                        return Poll::Pending;
+                    };
+                    fill = exchange.fill;
+                    if let Some(answer) = exchange.answer {
+                        return answer;
+                    }
+                    // No service work, or no answer: fill locally once.
+                }
+                poll_datagrams::<T, P, S, Ie, ()>(driver.needs(), &mut (), &mut fill, cx)
             })
         })
         .await;
@@ -306,7 +475,7 @@ where
             return;
         }
 
-        host.handover_batch::<S>(&mut batch, sealed_after_retry)
+        host.handover_batch::<S>(&mut fill.batch, fill.sealed_after_retry)
             .await;
     }
 }
@@ -322,6 +491,7 @@ pub struct SendLinkPathWithNeeds<T, P, S, Ie, Needs>(
 impl<Q, T, P, S, Ie, A> CallKind<Q, LinkPath<T, P>> for SendLinkPathWithNeeds<T, P, S, Ie, A>
 where
     Q: Composition<Priority = ConnectionPriority>,
+    Q::Service: PacketMode,
     T: Choices,
     P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + 'static,
     FeedbackSummaryOf<T, P>: 'static,
@@ -333,8 +503,33 @@ where
     type Needs = Cap<A>;
     type Plan = Declared<Self>;
     type Op = SendPathWithNeeds<T, P, S, Ie, A>;
+    type Exchange = SendExchange<T, P, S>;
+    type Work = Self;
 
     fn start(_: &mut crate::kind::LinkPathBuildStartOf<T, P>) -> Self::Op {
         SendPathWithNeeds::new()
+    }
+}
+
+// Select the service only at the position actually lent by this call's plan.
+impl<Q, T, P, S, Ie, A, I: Pos> CallWork<Q, LinkPath<T, P>, Self, I>
+    for SendLinkPathWithNeeds<T, P, S, Ie, A>
+where
+    Q: Composition<Priority = ConnectionPriority>,
+    Q::Service: PacketMode + SendService<Q, T, P, S, A, I>,
+    T: Choices,
+    P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + 'static,
+    FeedbackSummaryOf<T, P>: 'static,
+    P::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
+    S: 'static,
+    Ie: 'static,
+    A: Capability,
+{
+    fn work<'s, 'v: 's>(
+        view: &'s mut CallView<'v, Q, LinkPath<T, P>, Self, I>,
+        exchange: &'s mut Option<<Self as CallKind<Q, LinkPath<T, P>>>::Exchange>,
+    ) -> Option<ServiceWork<'s, 'v, Q>> {
+        let exchange = exchange.as_mut()?;
+        <Q::Service as SendService<Q, T, P, S, A, I>>::send(view, exchange)
     }
 }

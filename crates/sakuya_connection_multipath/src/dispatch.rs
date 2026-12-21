@@ -42,6 +42,7 @@ use sakuya_connection::{
                 native::{abandoned_settling, settle_abandoned_links},
             },
         },
+        packet_service::{Application, frame::ReceiveWith},
         path_availability::driver::AbandonedPaths,
         state_choices::MigrationPolicyOf,
     },
@@ -141,6 +142,23 @@ where
             Under<DatagramAcceptance, Mut<PathDestinationConnectionIdsOf<T>>>,
         ],
     >;
+}
+
+// Path control uses only the original receive view, independently of
+// the stream set and datagram queues selected by the driver owner.
+impl<T, P, A, S, D, Item, Arg, Output> ReceiveWith<Application<S, D>, Item, Arg, Output>
+    for ReceiveMultipath<T, P, A>
+where
+    Self: DispatchRun<FrameReceivers, Item, Arg, Output>,
+{
+    fn receive_with<I: Pos>(
+        view: View<'_, Self::Needs, I>,
+        _: &mut Application<S, D>,
+        item: Item,
+        arg: Arg,
+    ) -> Output {
+        <Self as DispatchRun<FrameReceivers, Item, Arg, Output>>::dispatch_run::<I>(view, item, arg)
+    }
 }
 
 impl<T, P, A>

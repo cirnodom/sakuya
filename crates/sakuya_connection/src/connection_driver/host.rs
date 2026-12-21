@@ -249,6 +249,9 @@ macro_rules! __native_composition {
                         structure::KeyAddress,
                     };
                     use $crate::composition::__private::nitori_driver;
+                    // The caller may import the public handshake authority
+                    // with the same name as the key level used by reactions.
+                    use $crate::v1::component_events::level::Handshake;
                     use $crate::v1::driver_declarations::*;
                     $crate::__native_composition! { @base_decls $base_kind }
                     $($($adecl)*)*

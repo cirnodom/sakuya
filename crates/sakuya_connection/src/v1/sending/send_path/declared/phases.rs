@@ -6,7 +6,7 @@ use core::{
     task::{Context, Poll, Waker},
 };
 
-use crate::protocol::{OneRttKeyOf, ProtocolList, StreamResetsOf, StreamResetsOfParts, VersionOf};
+use crate::protocol::{OneRttKeyOf, ProtocolList, StreamResetsOf, VersionOf};
 use nitori_driver::{
     capability::EachByPart,
     driver::child_key_step,
@@ -97,16 +97,21 @@ use crate::{
             send_path::{SendPathPhases, SendPathState},
         },
         state_choices::{MigrationPolicyOf, StateMakerChoices, StateSide},
-        streams::{StreamSet, StreamsOf, native_set::StreamSetPositions, send::StreamIntent},
+        streams::{StreamsOf, native_set::StreamSetPositions, send::StreamIntent},
     },
     write::PaddingSummary,
 };
 
+use super::super::{
+    FillWith,
+    attached::{Attach, Plans},
+};
 use super::{
     DeclaredSendPathLoan, SendExtraWriter, V1DriverContentLoan, V1FrameWriteLoan,
     paths::{OwnPath, sibling_marks_outstanding, split_paths, take_recoveries},
     with_send_path_pos,
 };
+use crate::v1::{packet_service::Attached, sending::planned_batch::poll_planned_batch_with};
 
 type Instant<T> = InstantOf<T>;
 type Transport<T> = <T as ConnectionChoices>::Link;
@@ -156,12 +161,9 @@ with_send_path_pos! {
         PublisherOf<T, P>:
             StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
         StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-        StreamsOf<T, P>: StreamSet<
-                CloseCauseOf<T, P>,
-                SendTypes<T, P>,
-                StreamResetsOfParts<P>,
-                SendParameters = SendParametersOf<T>,
-            > + 'static,
+        StreamsOf<T, P>: 'static + crate::v1::streams::control::Control<
+    crate::v1::CloseCauseOf<T,P>,SendTypes<T,P>,crate::protocol::StreamResetsOfParts<P>,
+    crate::v1::streams::PlacementOf<T>,SendParameters=SendParametersOf<T>>,
         RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
                 InstantOf<T>,
                 OthersOf<'a, T, P>,
@@ -532,12 +534,14 @@ where
     DriverLinkPathPlannerOf<T, P>: 'static,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, P>: StreamSet<
-            CloseCauseOf<T, P>,
+    StreamsOf<T, P>: 'static
+        + crate::v1::streams::control::Control<
+            crate::v1::CloseCauseOf<T, P>,
             SendTypes<T, P>,
-            StreamResetsOfParts<P>,
+            crate::protocol::StreamResetsOfParts<P>,
+            crate::v1::streams::PlacementOf<T>,
             SendParameters = SendParametersOf<T>,
-        > + 'static,
+        >,
     RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
             InstantOf<T>,
             OthersOf<'a, T, P>,
@@ -606,12 +610,9 @@ with_send_path_pos! {
         PublisherOf<T, P>:
             StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
         StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-        StreamsOf<T, P>: StreamSet<
-                CloseCauseOf<T, P>,
-                SendTypes<T, P>,
-                StreamResetsOfParts<P>,
-                SendParameters = SendParametersOf<T>,
-            > + 'static,
+        StreamsOf<T, P>: 'static + crate::v1::streams::control::Control<
+    crate::v1::CloseCauseOf<T,P>,SendTypes<T,P>,crate::protocol::StreamResetsOfParts<P>,
+    crate::v1::streams::PlacementOf<T>,SendParameters=SendParametersOf<T>>,
         for<'a> PartsFrameSources<InitialPacket, P>:
             FrameSourceSet<Intents = P::SendIntents, Item<'a>: Sum>,
         for<'a> PartsFrameSources<HandshakePacket, P>:
@@ -817,11 +818,16 @@ with_send_path_pos! {
     }
 }
 
-with_send_path_pos! {
-    for [I, T, P, Extra];
-    impl [I, T, P, Q, Own, Tokens, Early, Retained, Extra, S, Ls] [FillBatchNeeds<T, P, S>
-        for DeclaredSendPathLoan<'_, I, T, P, Q, Own, Tokens, Early, Retained, Extra, S, Ls>]
-    where [
+// These implementations borrow exactly the same capability. The only
+// additional obligation is that the attached plans can write the packets.
+macro_rules! batch_impl {
+    ([$($params:ident),*] [$($head:tt)*] [$($extra:tt)*] $body:tt) => {
+        with_send_path_pos! {
+            for [I, T, P, Extra];
+            impl [I, T, P, Q, Own, Tokens, Early, Retained, Extra, S, Ls $(, $params)*]
+                [$($head)*]
+            where [
+                $($extra)*
         T: Choices<Clock: 'static>,
         T::Side: Side<Own = Own>
             + StateSide<
@@ -865,12 +871,9 @@ with_send_path_pos! {
         PublisherOf<T, P>:
             StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
         StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-        StreamsOf<T, P>: StreamSet<
-                CloseCauseOf<T, P>,
-                SendTypes<T, P>,
-                StreamResetsOfParts<P>,
-                SendParameters = SendParametersOf<T>,
-            > + 'static,
+        StreamsOf<T, P>: 'static + crate::v1::streams::control::Control<
+    crate::v1::CloseCauseOf<T,P>,SendTypes<T,P>,crate::protocol::StreamResetsOfParts<P>,
+    crate::v1::streams::PlacementOf<T>,SendParameters=SendParametersOf<T>>,
         for<'a> PartsFrameSources<InitialPacket, P>:
             FrameSourceSet<Intents = P::SendIntents, Item<'a>: Sum>,
         for<'a> PartsFrameSources<HandshakePacket, P>:
@@ -890,7 +893,37 @@ with_send_path_pos! {
                 SentState = S,
                 LossState = Ls,
             >,
+            ]
+            $body
+        }
+    };
+}
+
+batch_impl! {
+    [X] [FillWith<T, P, S, Attached<X>> for DeclaredSendPathLoan<'_, I, T, P, Q, Own, Tokens, Early, Retained, Extra, S, Ls>]
+    [
+        Self: SendPathPhases<T, P, S>,
+        X: 'static,
+        Plans<Q, X>: for<'e> WriteDatagram<T, P, crate::v1::sending::PacketSent<'e, EventsOf<T, P>, InstantOf<T>, P>>,
     ]
+    {
+    fn fill_with(
+        &mut self,
+        application: &mut Attached<X>,
+        batch: &mut DatagramBatchOf<T, P, S>,
+        ended: &Cell<bool>,
+        cx: &mut Context<'_>,
+    ) -> Result<Poll<()>, V1ConnectionErrorOf<P>> {
+        poll_planned_batch_with::<T, P, S, _>(
+            self, batch, ended, cx,
+            |loan, batch, room, cx, fill| loan.plan_with(application, batch, room, cx, fill),
+        )
+    }
+    }
+}
+
+batch_impl! {
+    [] [FillBatchNeeds<T, P, S> for DeclaredSendPathLoan<'_, I, T, P, Q, Own, Tokens, Early, Retained, Extra, S, Ls>] []
     {
     fn now(&mut self) -> Instant<T> {
         self.handover_fields(|steps| steps.skip().skip().skip().next(|clock| clock.now()).0)
@@ -942,8 +975,28 @@ with_send_path_pos! {
         self.pending_pmtu(|pending| evaluate_datagram(path, Some(measured), pending))
     }
 
-    /// Plan and fill datagrams under one fill loan, reporting each as far as
-    /// the loan allows, for as long as nothing needs another loan.
+    #[inline(always)]
+    fn report(&mut self, remainder: ReportRemainder<T>) -> bool {
+        crate::__v1_report_datagram_remainder!(self, remainder, T, P)
+    }
+
+    fn congestion_deadline_changed(&mut self) {
+        self.notify_datagram_congestion_deadline();
+    }
+
+    fn take_published_change(&mut self) -> bool {
+        self.publisher(|mut publishers| {
+            publishers.iter_mut().next().is_some_and(|(_, publisher)| publisher.take_changed().is_some())
+        })
+    }
+
+    fn send_intents_changed(&mut self) {
+        self.notify_send_intents(|mut firing| firing.fire(()));
+    }
+
+    fn filling_ended(&mut self, blocked: bool, waits: bool, cx: &mut Context<'_>) -> bool {
+        self.planner(|planner| filling_ended::<T, P>(planner, blocked, waits, cx))
+    }
     fn plan_and_fill(
         &mut self,
         batch: &mut DatagramBatchOf<T, P, S>,
@@ -951,6 +1004,27 @@ with_send_path_pos! {
         cx: &mut Context<'_>,
         fill: InPlace<'_, T>,
     ) -> Poll<PlannedDatagram<Option<ReportRemainder<T>>>> {
+        self.plan_with(&mut (), batch, room, cx, fill)
+    }
+    }
+}
+
+batch_impl! {
+    [] [DeclaredSendPathLoan<'_, I, T, P, Q, Own, Tokens, Early, Retained, Extra, S, Ls>] []
+    {
+    /// Plan and fill datagrams under one fill loan, reporting each as far as
+    /// the loan allows, for as long as nothing needs another loan.
+    fn plan_with<A: Attach<Q, P>>(
+        &mut self,
+        application: &mut A,
+        batch: &mut DatagramBatchOf<T, P, S>,
+        room: DatagramRoom<'_, Transport<T>>,
+        cx: &mut Context<'_>,
+        fill: InPlace<'_, T>,
+    ) -> Poll<PlannedDatagram<Option<ReportRemainder<T>>>>
+    where
+        A::Plans: for<'e> WriteDatagram<T, P, crate::v1::sending::PacketSent<'e, EventsOf<T, P>, InstantOf<T>, P>>,
+    {
         let InPlace {
             previous,
             carry,
@@ -1148,7 +1222,7 @@ with_send_path_pos! {
                             &room,
                         )?;
                         let repeating = repeat_crypto::<T>(writer.probe_pings, writer.crypto);
-                        let mut sources = Q::into_write_loan(writer);
+                        let mut sources = application.attach(Q::into_write_loan(writer));
                         let entry = entries
                             .get_mut(&over)
                             .map(|list_pat![_, facts, credit]| (*facts, &mut **credit));
@@ -1156,7 +1230,7 @@ with_send_path_pos! {
                             fill_datagram::<
                                 T,
                                 P,
-                                Q,
+                                A::Plans,
                                 _,
                                 S,
                                 (BasePartIndex, In<0>),
@@ -1191,7 +1265,7 @@ with_send_path_pos! {
                             )
                         });
                         if repeating {
-                            Q::clear_writer_repeats(&mut sources);
+                            Q::clear_writer_repeats(A::writer(&mut sources));
                         }
                         filled
                     })(),
@@ -1280,29 +1354,6 @@ with_send_path_pos! {
             });
         }
         result
-    }
-
-    #[inline(always)]
-    fn report(&mut self, remainder: ReportRemainder<T>) -> bool {
-        crate::__v1_report_datagram_remainder!(self, remainder, T, P)
-    }
-
-    fn congestion_deadline_changed(&mut self) {
-        self.notify_datagram_congestion_deadline();
-    }
-
-    fn take_published_change(&mut self) -> bool {
-        self.publisher(|mut publishers| {
-            publishers.iter_mut().next().is_some_and(|(_, publisher)| publisher.take_changed().is_some())
-        })
-    }
-
-    fn send_intents_changed(&mut self) {
-        self.notify_send_intents(|mut firing| firing.fire(()));
-    }
-
-    fn filling_ended(&mut self, blocked: bool, waits: bool, cx: &mut Context<'_>) -> bool {
-        self.planner(|planner| filling_ended::<T, P>(planner, blocked, waits, cx))
     }
     }
 }

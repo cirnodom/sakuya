@@ -6,6 +6,7 @@
 //! `sakuya_connection_handshake::quic` or drive [`v1::handshake`] directly.
 //! The client handshake owner must keep reading post-handshake messages
 //! while the connection is open.
+//!
 //! The nitori driver runs the connection, link entry, logical path, link
 //! path, established, and recovery nodes. The host declares its choices
 //! and protocol parts with [`composition!`](crate::composition!).
@@ -25,12 +26,17 @@
 //! A client may run `sakuya_connection_migration` to select a preferred
 //! address or submit its own link through [`v1::preferred_address`].
 //!
-//! The application's handles to a connection are the connection handle,
-//! which asks for the close and waits for the reason of the close, the
-//! handshake's result and the handles of the established layers, the handle
-//! of an established layer, which opens and accepts streams, and
-//! asynchronous stream writers and readers over `nitori_io`
-//! ([`v1::application_handles`]).
+//! The application can wait for the handshake result, request closure and
+//! read the close reason through a [connection handle](v1::application_handles).
+//! When the composition specifies the stream implementation, the established
+//! layer's handle opens and accepts streams with asynchronous readers and
+//! writers over `nitori_io`.
+//!
+//! To choose a stream set or DATAGRAM queues during the handshake, use
+//! [`v1::continuation`]. The owner chooses each implementation before
+//! the driver can process frames that need it. The first such frame or
+//! application operation builds the component. The connection handle,
+//! queued input, outstanding sends and timers survive the handoff.
 //!
 //! The host may choose a receiver of the connection's events, for qlog or
 //! for tests ([`v1::events`]): packets sent, received, dropped and declared

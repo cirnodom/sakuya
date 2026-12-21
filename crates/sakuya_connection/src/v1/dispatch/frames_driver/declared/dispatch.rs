@@ -1,8 +1,6 @@
 //! Dispatch the v1 alternatives from their own short loans.
 
-use crate::protocol::{
-    InitialKeysOf, ProtocolList, StreamResetsOf, StreamResetsOfParts, VersionOf,
-};
+use crate::protocol::{InitialKeysOf, ProtocolList, StreamResetsOf, VersionOf};
 use crate::v1::connection_ids::PathLocalConnectionIdsOf;
 use core::marker::PhantomData;
 use nitori_driver::{
@@ -42,7 +40,7 @@ use crate::{
     share::{InitialLogicalPathKey, LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
-        Choices, CloseCauseOf, EventsOf, SendParametersOf, Side, StreamSetFamilyOf,
+        Choices, EventsOf, SendParametersOf, Side, StreamSetFamilyOf,
         ack::AckError,
         close::roles_driver::CloseFromAnyNode,
         close_request::DatagramAcceptance,
@@ -62,6 +60,7 @@ use crate::{
         events::{ConnectionEventSink, ConnectionEvents, ConnectionState},
         idle::IdleTimeout,
         keys::InitialKeySlot,
+        packet_service::{Application, frame::ReceiveWith},
         pto::driver::RecoveryThresholds,
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf, RttOf, driver::RecoveryRtt,
@@ -75,7 +74,8 @@ use crate::{
         spaces::driver::PacketNumbers,
         state_choices::StateMakerChoices,
         streams::{
-            StreamSet, StreamsOf,
+            PlacementOf,
+            access::{Access, InDriver},
             native_set::{DriverStreamSetOf, StreamSetPositions},
             send::StreamIntent,
         },
@@ -250,18 +250,7 @@ where
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     EventsOf<T, P>: 'static,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    StreamsOf<T, P>: StreamSet<
-            CloseCauseOf<T, P>,
-            SendTypes<T, P>,
-            StreamResetsOfParts<P>,
-            SendParameters = SendParametersOf<T>,
-            Config = crate::v1::StreamSetConfigOf<T>,
-            Events = crate::v1::SharedEventsOf<T, P>,
-            Intake = <StreamSetFamilyOf<T> as ComponentPublishing<
-                SendTypes<T, P>,
-                StreamIntent<SendParametersOf<T>>,
-            >>::Intake,
-        > + 'static,
+    InDriver: Access<T, P, PlacementOf<T>>,
     RecoveryFactoryOf<T, P>:
         for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
 {
@@ -270,8 +259,53 @@ where
         frame: FrameRun<&'f [u8]>,
         (facts, closing): (&Facts<T, P>, bool),
     ) -> Result<(), ConnectionErrorOf<P>> {
-        dispatch_frame::<T, P>(
+        dispatch_frame::<T, P, _>(
             &mut FrameLoan::<T, P, <T::Side as Side>::Own, Ack, I> { steps },
+            &mut InDriver,
+            frame,
+            facts,
+            closing,
+        )
+    }
+}
+
+impl<'f, T, P, Ack, A, D>
+    ReceiveWith<
+        Application<A, D>,
+        FrameRun<&'f [u8]>,
+        (&Facts<T, P>, bool),
+        Result<(), ConnectionErrorOf<P>>,
+    > for ReceiveFrames<T, P, <T::Side as Side>::Own, Ack>
+where
+    T: Choices<Clock: 'static>,
+    P: ProtocolList
+        + LogicalPathKeys
+        + PartStarts<T, P>
+        + StreamResetsOf
+        + StreamSetPositions
+        + ConnectionErrorsOf
+        + 'static,
+    VersionOf<P>: VersionProtection<<T as StateMakerChoices>::Crypto>,
+    P::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, BasePartIndex>,
+    <T::Side as Side>::Own: 'static,
+    Ack: ReceiveAck<T, P>,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    EventsOf<T, P>: 'static,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    A: Access<T, P, PlacementOf<T>>,
+    RecoveryFactoryOf<T, P>:
+        for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    fn receive_with<I: Pos>(
+        steps: View<'_, Self::Needs, I>,
+        application: &mut Application<A, D>,
+        frame: FrameRun<&'f [u8]>,
+        (facts, closing): (&Facts<T, P>, bool),
+    ) -> Result<(), ConnectionErrorOf<P>> {
+        dispatch_frame::<T, P, _>(
+            &mut FrameLoan::<T, P, <T::Side as Side>::Own, Ack, I> { steps },
+            application.streams_mut(),
             frame,
             facts,
             closing,

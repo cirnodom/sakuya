@@ -193,6 +193,13 @@ where
             .with_crypto_input(|input| input.enable_handshake(window))
             .map_err(|source| OperationError::Window { source })?;
         let early_layer = zero_rtt.is_some() || early == ServerEarlyLayer::Enable;
+        if early_layer {
+            self.change = Some(if zero_rtt.is_some() {
+                crate::v1::continuation::Change::EarlyReceive
+            } else {
+                crate::v1::continuation::Change::EarlyWrite
+            });
+        }
         phases.with_handle(|handle| {
             if !early_layer {
                 handle.no_early_layer();
@@ -243,6 +250,7 @@ where
                 ))
             });
         }
+        self.change = Some(crate::v1::continuation::Change::Establish);
         self.progress = Progress::Complete;
         Ok(())
     }

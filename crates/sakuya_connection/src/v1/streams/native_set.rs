@@ -43,10 +43,11 @@ use crate::{
 };
 
 use super::{
-    FlowControlParameterSlots, StreamSet, StreamSetConfig, StreamSetFacts, StreamsOf,
-    send::StreamIntent,
+    FlowControlParameterSlots, PlacementOf, StreamSet, StreamSetConfig, StreamSetFacts, StreamsOf,
+    control::Control, send::StreamIntent,
 };
 
+mod owner;
 pub mod peer_reset_support;
 pub(in crate::v1) mod position;
 mod receive;
@@ -55,7 +56,7 @@ mod send;
 
 use peer_reset_support::{PeerResetReaderLoan, ReadersOf, ReadingOf, read_peer_reset_support};
 pub use position::StreamSetPositions;
-pub use receive::receive_stream_reset_fields;
+pub use receive::{Receive, receive_stream_reset_fields};
 #[nitori_driver::reexport_declarations(Reaction)]
 pub use refresh::RefreshStreamSetFromPeer;
 pub(in crate::v1) use send::supply_stream_frame;
@@ -161,7 +162,13 @@ fn set_panicked<T, P>(
     P: ConnectionErrorsOf + StreamResetsOf,
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, P>: StreamSet<CloseCauseOf<T, P>, SendTypes<T, P>, StreamResetsOfParts<P>>,
+    StreamsOf<T, P>: Control<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            PlacementOf<T>,
+            SendParameters = SendParametersOf<T>,
+        >,
 {
     // Both the layer end and the first close reason are retained as they
     // are recorded, before the tree is dropped.
@@ -180,10 +187,11 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, Intent> + 'static,
     StreamsOf<T, P>: 'static
-        + StreamSet<
+        + Control<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
+            PlacementOf<T>,
             SendParameters = SendParametersOf<T>,
         >,
 {
@@ -255,7 +263,13 @@ where
 
     pub(in crate::v1) fn update_congestion_window(&mut self, window: usize)
     where
-        StreamsOf<T, P>: StreamSet<CloseCauseOf<T, P>, SendTypes<T, P>, StreamResetsOfParts<P>>,
+        StreamsOf<T, P>: Control<
+                CloseCauseOf<T, P>,
+                SendTypes<T, P>,
+                StreamResetsOfParts<P>,
+                PlacementOf<T>,
+                SendParameters = SendParametersOf<T>,
+            >,
     {
         match &mut self.streams {
             State::Waiting(inputs) => inputs.congestion_window = Some(window),
@@ -288,7 +302,7 @@ where
                 Intake = Intake<T, P>,
             >,
     {
-        if matches!(self.streams, State::Waiting(_)) {
+        let window = if matches!(self.streams, State::Waiting(_)) {
             let State::Waiting(inputs) = core::mem::replace(&mut self.streams, State::Starting)
             else {
                 unreachable!("this borrow just matched the pending inputs");
@@ -303,14 +317,21 @@ where
                 inputs.events,
                 inputs.intake,
             ));
-            // Install the set before calling into it so the panic hook
-            // also covers applying the latest window.
-            if let Some(window) = inputs.congestion_window {
-                self.update_congestion_window(window);
-            }
+            inputs.congestion_window
+        } else {
+            None
+        };
+        // Install the set before calling into it so the panic hook also
+        // covers applying the latest window.
+        let streams = self.active_mut().expect("the stream set was just started");
+        if let Some(window) = window {
+            <StreamsOf<T, P> as StreamSet<
+                CloseCauseOf<T, P>,
+                SendTypes<T, P>,
+                StreamResetsOfParts<P>,
+            >>::update_congestion_window(streams, window);
         }
-        // An unfinished construction unwinds the driver and ends this layer.
-        self.active_mut().expect("the stream set was just started")
+        streams
     }
 }
 
@@ -341,14 +362,12 @@ where
     SendStrategyOf<T, P>: 'static,
     EventsOf<T, P>: 'static,
     StreamsOf<T, P>: 'static
-        + StreamSet<
+        + Control<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
-            Config = StreamSetConfigOf<T>,
+            PlacementOf<T>,
             SendParameters = SendParametersOf<T>,
-            Events = SharedEventsOf<T, P>,
-            Intake = Intake<T, P>,
         >,
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
@@ -418,14 +437,12 @@ where
     SendStrategyOf<T, P>: 'static,
     EventsOf<T, P>: 'static,
     StreamsOf<T, P>: 'static
-        + StreamSet<
+        + Control<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
-            Config = StreamSetConfigOf<T>,
+            PlacementOf<T>,
             SendParameters = SendParametersOf<T>,
-            Events = SharedEventsOf<T, P>,
-            Intake = Intake<T, P>,
         >,
 {
     let granted_to_peer = match local {

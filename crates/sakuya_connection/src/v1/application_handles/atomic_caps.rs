@@ -76,6 +76,18 @@ impl<T: Choices, P: ConnectionErrorsOf> RecordClose<'_, T, P> {
         self.record_first(application_reason::<T, P>(error));
     }
 
+    pub(crate) fn closing(&self) -> bool {
+        self.record.is_written()
+    }
+
+    pub(crate) fn wait_at_selection(&mut self, waker: &core::task::Waker) -> bool {
+        if self.record.is_written() {
+            return false;
+        }
+        self.state.keep_waker(waker);
+        true
+    }
+
     pub(crate) fn handshake_abandoned(&mut self) {
         use crate::v1::close::LocalCloseCause;
         use alloc::sync::Arc;

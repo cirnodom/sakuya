@@ -125,19 +125,33 @@ fn constructs_server_before_receiving_a_first_flight() {
 
 pub(super) fn handshake(
     extension: impl Fn(Role) -> sakuya_connection_datagram::DatagramConnectionArgs<QueueConfig>,
+    done: impl FnMut(&Run) -> bool,
+) -> Run {
+    let clock = tls_clock();
+    handshake_with_engines(
+        client_engine(&clock, 1),
+        server_engine(&clock),
+        extension,
+        done,
+    )
+}
+
+pub(super) fn handshake_with_engines(
+    client_tls: fixtures::ClientEngine,
+    server_tls: fixtures::ServerEngine,
+    extension: impl Fn(Role) -> sakuya_connection_datagram::DatagramConnectionArgs<QueueConfig>,
     mut done: impl FnMut(&Run) -> bool,
 ) -> Run {
     common::events::reset();
     common::reset_links();
     advance_to(ms(0));
 
-    let clock = tls_clock();
     let limits = MessageLimits::default();
     let (client_link, server_link) = (link(), link());
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let client_start = new_client(
         fixtures::args::<ClientChoices, Parts>(
-            HandshakeStart::new(client_engine(&clock, 1), limits),
+            HandshakeStart::new(client_tls, limits),
             ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
             AddressValidation::Validated,
             client_capacities(),
@@ -170,7 +184,7 @@ pub(super) fn handshake(
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let server_start = new_server(
         fixtures::args::<ServerChoices, Parts>(
-            HandshakeStart::new(server_engine(&clock), limits),
+            HandshakeStart::new(server_tls, limits),
             ServerOnlyStart::new(common::TestNewTokenIssuer),
             AddressValidation::NotValidated,
             server_capacities(),

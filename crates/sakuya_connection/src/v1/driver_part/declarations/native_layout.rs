@@ -62,7 +62,7 @@ macro_rules! __v1_native_layout {
         }
 
         $crate::__v1_native_layout! {
-            @compose [$($host)?];
+            @compose [$($host)?] [$choices, $protocol] [$($g_args)*];
             impl<$($g_decl_trail)*> for $q: kind::Connection<$choices, $protocol>, $clock, kind::ConnectionPriority $(, List![$($contributions)*])?;
             parts [$($parts)*];
             views {
@@ -128,14 +128,15 @@ macro_rules! __v1_native_layout {
             scoped { $($scoped)* }
         }
     };
-    (@compose []; $($layout:tt)*) => {
+    (@compose [] $_choices:tt $_args:tt; $($layout:tt)*) => {
         $crate::composition::__private::nitori_driver::composition! { $($layout)* }
     };
-    (@compose [[host]]; $($layout:tt)*) => {
+    (@compose [[host]] [$choices:ident, $protocol:ident] [$($g_args:tt)*]; $($layout:tt)*) => {
         use $crate::composition::__private::nitori_driver as __sakuya_nitori_driver;
 
         $crate::composition::__private::nitori_driver::__composition_with_driver! {
             [__sakuya_nitori_driver] $($layout)*
+            service [$crate::v1::packet_service::ServiceOf<$choices,$protocol,PacketOperations $($g_args)*>]
         }
     };
 }

@@ -16,6 +16,7 @@ use sakuya_connection::{
     v1::{
         Choices, CloseCauseOf,
         close_request::DatagramAcceptance,
+        packet_service::{Application, frame::WriteWith},
         send::{ExtensionWriterLoan, SendTypes},
         send_planning::{
             ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendDestinationOf,
@@ -31,7 +32,10 @@ use sakuya_wire_v1::frame::write::InFlightClass;
 
 use crate::{
     DatagramChoices, DatagramIntent, DatagramQueues, DatagramQueuesFamilyOf, DatagramSide, Part,
-    Urgency, send::DatagramSummary,
+    Urgency,
+    access::{Access, InDriver},
+    control::PlacementOf,
+    send::DatagramSummary,
 };
 
 use super::{DriverDatagramQueuesOf, Queues};
@@ -57,16 +61,16 @@ where
 }
 
 /// The current queues and planner publisher lent to write a DATAGRAM.
-pub struct DatagramWriter<'t, T, P, I, S>
+pub struct DatagramWriter<'t, T, P, I, S, Q = crate::DatagramQueuesOf<T, P>>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
     P: ConnectionErrorsOf,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
 {
-    queues: Option<&'t mut Queues<T, P>>,
-    publisher: &'t mut Publisher<T, P>,
-    positions: PhantomData<fn() -> (I, S)>,
+    pub(crate) queues: Option<&'t mut Q>,
+    pub(crate) publisher: &'t mut Publisher<T, P>,
+    pub(crate) positions: PhantomData<fn() -> (I, S)>,
 }
 
 #[nitori_driver::export_needs(export)]
@@ -76,7 +80,8 @@ where
     P: ConnectionErrorsOf + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
+    Queues<T, P>:
+        crate::control::Control<CloseCauseOf<T, P>, SendTypes<T, P>, PlacementOf<T>> + 'static,
     PublisherOf<T, P>: 'static,
 {
     // Both writers use the publisher from the v1 contribution. Nitori accepts
@@ -85,13 +90,13 @@ where
     type Needs = Under<DatagramAcceptance, Mut<DriverDatagramQueuesOf<T, P>>>;
 }
 
-impl<T, P, I, S> FrameSource for DatagramWriter<'_, T, P, I, S>
+impl<T, P, I, S, Q> FrameSource for DatagramWriter<'_, T, P, I, S, Q>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
     P: ConnectionErrorsOf,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>>,
+    Q: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>>,
     PublisherOf<T, P>: StrategyPublisherFor<DatagramIntent<Urgency>, I, SendDestinationOf<T, P>>,
 {
     type Summary = DatagramSummary;
@@ -145,15 +150,45 @@ impl<T, P, I, S> BranchOwner for WriteDatagram<T, P, I, S> {
     type Part = Part;
 }
 
+type Loan<'loan, 'slot, T, P, Paths, K> =
+    ExtensionWriterLoan<'loan, PublisherOf<T, P>, Option<&'slot mut LayerQueues<T, P>>, Paths, K>;
+
+impl<T, P, I, S> WriteDatagram<T, P, I, S>
+where
+    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
+    P: ConnectionErrorsOf + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
+    Queues<T, P>:
+        crate::control::Control<CloseCauseOf<T, P>, SendTypes<T, P>, PlacementOf<T>> + 'static,
+    PublisherOf<T, P>:
+        StrategyPublisherFor<DatagramIntent<Urgency>, I, SendDestinationOf<T, P>> + 'static,
+{
+    fn supply<W, Position, Paths, K>(
+        loan: &mut Loan<'_, '_, T, P, Paths, K>,
+        access: &mut impl Access<T, P, PlacementOf<T>>,
+        item: FrameSourceItemsOf<'_, Part>,
+        packet: PacketForFrameSource<'_, W, Position>,
+    ) -> Supplied<W, ClassOfSource, Position>
+    where
+        W: PacketWriting,
+        SummaryOf<W>: InjectSummary<DatagramSummary, S>,
+        Position: PacketPosition,
+    {
+        let intent = match item {
+            Sum1::V0(intent) => intent,
+            Sum1::Next(never) => match never {},
+        };
+        let Some(layer) = loan.slot.as_deref_mut() else {
+            return packet.unchanged();
+        };
+        access.write::<I, S, W, Position>(layer, loan.publisher, intent, packet)
+    }
+}
+
 impl<'loan, 'slot, 'item, 'packet, T, P, I, S, W, Position, Paths, K>
     DispatchBranch<
-        ExtensionWriterLoan<
-            'loan,
-            PublisherOf<T, P>,
-            Option<&'slot mut LayerQueues<T, P>>,
-            Paths,
-            K,
-        >,
+        Loan<'loan, 'slot, T, P, Paths, K>,
         FrameSourceItemsOf<'item, Part>,
         PacketForFrameSource<'packet, W, Position>,
         Supplied<W, ClassOfSource, Position>,
@@ -163,38 +198,52 @@ where
     P: ConnectionErrorsOf + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
+    Queues<T, P>:
+        crate::control::Control<CloseCauseOf<T, P>, SendTypes<T, P>, PlacementOf<T>> + 'static,
     PublisherOf<T, P>:
         StrategyPublisherFor<DatagramIntent<Urgency>, I, SendDestinationOf<T, P>> + 'static,
+    InDriver: Access<T, P, PlacementOf<T>>,
     W: PacketWriting,
     SummaryOf<W>: InjectSummary<DatagramSummary, S>,
     Position: PacketPosition,
 {
     fn run(
-        loan: &mut ExtensionWriterLoan<
-            'loan,
-            PublisherOf<T, P>,
-            Option<&'slot mut LayerQueues<T, P>>,
-            Paths,
-            K,
-        >,
+        loan: &mut Loan<'loan, 'slot, T, P, Paths, K>,
         item: FrameSourceItemsOf<'item, Part>,
         packet: PacketForFrameSource<'packet, W, Position>,
     ) -> Supplied<W, ClassOfSource, Position> {
-        match item {
-            Sum1::V0(intent) => packet.supply::<_, S>(
-                &mut DatagramWriter::<T, P, I, S> {
-                    // Established is optional and has at most one queue.
-                    queues: loan
-                        .slot
-                        .as_deref_mut()
-                        .and_then(|queues| queues.initialized_mut()),
-                    publisher: loan.publisher,
-                    positions: PhantomData,
-                },
-                intent,
-            ),
-            Sum1::Next(never) => match never {},
-        }
+        Self::supply(loan, &mut InDriver, item, packet)
+    }
+}
+
+impl<'loan, 'slot, 'item, 'packet, T, P, I, S, W, Position, Paths, K, A, D>
+    WriteWith<
+        Application<A, D>,
+        Loan<'loan, 'slot, T, P, Paths, K>,
+        FrameSourceItemsOf<'item, Part>,
+        PacketForFrameSource<'packet, W, Position>,
+        Supplied<W, ClassOfSource, Position>,
+    > for WriteDatagram<T, P, I, S>
+where
+    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
+    P: ConnectionErrorsOf + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
+    Queues<T, P>:
+        crate::control::Control<CloseCauseOf<T, P>, SendTypes<T, P>, PlacementOf<T>> + 'static,
+    PublisherOf<T, P>:
+        StrategyPublisherFor<DatagramIntent<Urgency>, I, SendDestinationOf<T, P>> + 'static,
+    D: Access<T, P, PlacementOf<T>>,
+    W: PacketWriting,
+    SummaryOf<W>: InjectSummary<DatagramSummary, S>,
+    Position: PacketPosition,
+{
+    fn write_with(
+        loan: &mut Loan<'loan, 'slot, T, P, Paths, K>,
+        application: &mut Application<A, D>,
+        item: FrameSourceItemsOf<'item, Part>,
+        packet: PacketForFrameSource<'packet, W, Position>,
+    ) -> Supplied<W, ClassOfSource, Position> {
+        Self::supply(loan, application.datagrams_mut(), item, packet)
     }
 }

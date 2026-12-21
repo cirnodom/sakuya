@@ -111,6 +111,33 @@ where
     T: Choices,
     P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf,
 {
+    poll_planned_batch_with::<T, P, S, _>(
+        needs,
+        batch,
+        ended,
+        cx,
+        |needs, batch, room, cx, fill| needs.plan_and_fill(batch, room, cx, fill),
+    )
+}
+
+pub(super) fn poll_planned_batch_with<T, P, S, N>(
+    needs: &mut N,
+    batch: &mut DatagramBatchOf<T, P, S>,
+    ended: &Cell<bool>,
+    cx: &mut Context<'_>,
+    mut plan: impl FnMut(
+        &mut N,
+        &mut DatagramBatchOf<T, P, S>,
+        DatagramRoom<'_, T::Link>,
+        &mut Context<'_>,
+        InPlace<'_, T>,
+    ) -> Poll<PlannedDatagram<Option<ReportRemainder<T>>>>,
+) -> Result<Poll<()>, V1ConnectionErrorOf<P>>
+where
+    T: Choices,
+    P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf,
+    N: FillBatchNeeds<T, P, S>,
+{
     let at = needs.now();
     let mut empty = 0;
     let mut blocked = false;
@@ -154,7 +181,7 @@ where
             congestion_deadline: &mut congestion_deadline,
             ended,
         };
-        let planned = needs.plan_and_fill(batch, room, cx, fill);
+        let planned = plan(needs, batch, room, cx, fill);
         if core::mem::take(&mut congestion_deadline) {
             needs.congestion_deadline_changed();
         }

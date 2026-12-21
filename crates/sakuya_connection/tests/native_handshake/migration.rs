@@ -12,20 +12,20 @@ use sakuya_connection::{
     },
 };
 use sakuya_var_int::codec::read_var_int;
-use sakuya_wire_v1::{
-    frame::{
-        Frame, FrameTypeValue, PATH_DATA_LEN,
-        codec::read_fields,
-        path_response::{PathResponseFrame, codec::write_path_response_frame},
-        ping::{PingFrame, codec::write_ping_frame},
-    },
-    packet_number::PacketNumber,
+use sakuya_wire_v1::frame::{
+    Frame, FrameTypeValue, PATH_DATA_LEN,
+    codec::read_fields,
+    path_response::{PathResponseFrame, codec::write_path_response_frame},
+    ping::{PingFrame, codec::write_ping_frame},
 };
 
 use super::*;
 
 type Path = LogicalPath<ServerChoices, Parts>;
 type LinkNode = LinkPath<ServerChoices, Parts>;
+
+#[path = "../common/protected_one_rtt.rs"]
+mod protected_one_rtt;
 
 pub(super) fn seal(
     driver: &mut ConnectionDriver<ServerDriver>,
@@ -36,25 +36,7 @@ pub(super) fn seal(
         .operate(&KeyAddress::here(), |view| {
             let keys =
                 ViewField::<v1::keys::OneRttKeys<AwsLcBackend, std::time::Duration>>::field(&view);
-            let keys = keys.receive().expect("the server has 1-RTT receive keys");
-            let mut wire = vec![0x43]; // short header and four packet-number bytes
-            wire.extend_from_slice(&SERVER_CID);
-            let pn_offset = wire.len();
-            wire.extend_from_slice(&number.to_be_bytes());
-            let payload_at = wire.len();
-            wire.extend_from_slice(payload);
-            wire.resize(wire.len() + 16, 0);
-            keys.current()
-                .packet()
-                .seal(
-                    &SoleLogicalPath,
-                    PacketNumber::new(u64::from(number)).unwrap(),
-                    &mut wire,
-                    payload_at,
-                )
-                .unwrap();
-            keys.header().apply(&mut wire, pn_offset).unwrap();
-            Bytes::from(wire)
+            protected_one_rtt::seal(keys, &SERVER_CID, number, payload)
         })
         .unwrap()
         .unwrap()

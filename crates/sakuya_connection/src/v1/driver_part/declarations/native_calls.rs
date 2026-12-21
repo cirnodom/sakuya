@@ -505,6 +505,12 @@ macro_rules! __v1_native_calls {
             for [$q, $protocol]; family [DriverContents from $crate::v1::driver_declarations::DriverContents];
             parts [$([$($before)+],)* [$($owner)+], $([$($after)+],)* $([$extra],)* [$crate::composition::__private::nitori_driver_timer::Part<$q>]];
         }
+        $crate::__v1_packet_operations! {
+            @packet_operations [$($host)?]; [$q] [[$($g_decl_trail)*] [$($g_args)*]];
+            [$choices, $protocol];
+            parts [$([$($before)+] [$before_part],)* [$($owner)+] [$crate::v1::Part], $([$($after)+] [$after_part],)*];
+            own [$($own)+]; tokens [$($tokens)+]; early [$($early)+];
+        }
         $crate::__v1_native_layout! {
             @gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]];
             impl for $q, $choices, $protocol, $clock, $link_key;

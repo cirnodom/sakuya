@@ -957,8 +957,8 @@ where
     Ix: 'static,
     SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
     PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
-    DatagramQueuesFamilyOf<ChoicesOf<S>>:
-        ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
+    DatagramQueuesFamilyOf<ChoicesOf<S>>: crate::DatagramQueuesFamily<Placement = crate::control::InTree>
+        + ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
     K: IntentTicketWithdraw + IntentTicketState,
     D: DatagramSide,
     E: SharedEvents,

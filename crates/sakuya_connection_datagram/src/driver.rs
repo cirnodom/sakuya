@@ -20,6 +20,7 @@ pub use retained_feedback::DatagramRetainedFeedback;
 pub use sending::WriteDatagram;
 pub use sending::{DatagramWriter, infer_datagram_writer};
 
+use crate::control::{Control, InTree, PlacementOf};
 use core::marker::PhantomData;
 use payload_wait::PayloadWaiters;
 
@@ -91,10 +92,10 @@ impl<B: 'static> Contribute<DatagramQueueBinding> for DatagramQueueContribution<
 /// needs queues. The peer's current limit is kept separately, so a layer
 /// using remembered parameters can replace it before that first use.
 #[doc(hidden)]
-pub struct QueueInputs<X, Lc, I>
+pub struct QueueInputs<X, Lc, I, Placement = InTree>
 where
     I: HostSendStrategyTypes,
-    X: DatagramQueues<Lc, I>,
+    X: Control<Lc, I, Placement>,
 {
     /// The configuration for this layer.
     pub config: X::Config,
@@ -174,8 +175,26 @@ where
 }
 
 impl<X, R, Y, D> DriverDatagramQueues<X, R, Y, D> {
+    /// Claim this layer once. The real queues stay with the owner while
+    /// the tree keeps only the destination for control notifications.
+    pub(crate) fn attach_owner<Q>(
+        &mut self,
+        control: X,
+        build: impl FnOnce(DatagramQueuesFacts, D) -> Q,
+    ) -> Option<Q> {
+        let QueueState::Waiting { peer, inputs } = &mut self.0 else {
+            return None;
+        };
+        let facts = DatagramQueuesFacts { peer: *peer };
+        let inputs = inputs.take()?;
+        self.0 = QueueState::Ready(control);
+        #[cfg(feature = "test-util")]
+        CONSTRUCTIONS.set(CONSTRUCTIONS.get() + 1);
+        Some(build(facts, inputs))
+    }
+
     /// Feedback, sending and teardown may only refer to existing queues.
-    fn initialized_mut(&mut self) -> Option<&mut X> {
+    pub(crate) fn initialized_mut(&mut self) -> Option<&mut X> {
         match &mut self.0 {
             QueueState::Ready(queues) => Some(queues),
             QueueState::Waiting { .. } => None,
@@ -220,7 +239,7 @@ pub type DriverDatagramQueuesOf<T, P> = DriverDatagramQueues<
     DatagramQueuesOf<T, P>,
     RetainedHandleStateOf<T, P>,
     DatagramLayerRemainsOf<T>,
-    QueueInputs<DatagramQueuesOf<T, P>, CloseCauseOf<T, P>, SendTypes<T, P>>,
+    QueueInputsOf<T, P>,
 >;
 
 /// What the queues `X` are told with when they are dropped with the tree
@@ -260,6 +279,8 @@ impl<X, R, Y, D> Numbered for DriverDatagramQueues<X, R, Y, D> {
 type StrategyCore<T, P> = SendStrategyCore<SendStrategyOf<T, P>>;
 type ConfiguredQueues<T> = DatagramQueuesConfig<DatagramQueuesConfigOf<T>>;
 type Queues<T, P> = DatagramQueuesOf<T, P>;
+type QueueInputsOf<T, P> =
+    QueueInputs<Queues<T, P>, CloseCauseOf<T, P>, SendTypes<T, P>, PlacementOf<T>>;
 
 /// The queues are dropped with the tree after a panic: they are told the
 /// layer's end, and what they leave goes into the part's cell.
@@ -275,8 +296,12 @@ fn queues_panicked<T, P>(
     P: ConnectionErrorsOf + ParametersOf<TransportParameterSpace>,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>:
-        DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>, Remains = DatagramLayerRemainsOf<T>>,
+    Queues<T, P>: Control<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            PlacementOf<T>,
+            Remains = DatagramLayerRemainsOf<T>,
+        >,
 {
     // Both the layer end and the first close reason are retained as they
     // are recorded, before the tree is dropped.
@@ -297,8 +322,12 @@ fn keep_datagram_remains<T, P>(
     P: ConnectionErrorsOf + ParametersOf<TransportParameterSpace>,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>:
-        DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>, Remains = DatagramLayerRemainsOf<T>>,
+    Queues<T, P>: Control<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            PlacementOf<T>,
+            Remains = DatagramLayerRemainsOf<T>,
+        >,
 {
     let Some(queues) = queues.initialized_mut() else {
         return;
@@ -319,7 +348,7 @@ where
     P: ConnectionErrorsOf + ParametersOf<TransportParameterSpace>,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>>,
+    Queues<T, P>: Control<CloseCauseOf<T, P>, SendTypes<T, P>, PlacementOf<T>>,
 {
     /// Read the peer's limit from the parameters the layer currently uses.
     fn peer(slots: &TransportParameterSlots<P>) -> MaxDatagramFrameSize;
@@ -329,7 +358,7 @@ where
         config: &ConfiguredQueues<T>,
         events: &mut ConnectionEventSink<EventsOf<T, P>>,
         core: &mut StrategyCore<T, P>,
-    ) -> QueueInputs<Queues<T, P>, CloseCauseOf<T, P>, SendTypes<T, P>>;
+    ) -> QueueInputsOf<T, P>;
 
     /// End the queues through the publisher.
     fn end(
@@ -350,9 +379,10 @@ where
     P: ConnectionErrorsOf + ParametersOf<TransportParameterSpace>,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentIntake<SendTypes<T, P>, DatagramIntent<Urgency>, Ii>,
-    Queues<T, P>: DatagramQueues<
+    Queues<T, P>: Control<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
+            PlacementOf<T>,
             Config = DatagramQueuesConfigOf<T>,
             Events = SharedEventsOf<T, P>,
             Intake = <DatagramQueuesFamilyOf<T> as ComponentPublishing<
@@ -373,9 +403,10 @@ where
     P: ConnectionErrorsOf + ParametersOf<TransportParameterSpace>,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentIntake<SendTypes<T, P>, DatagramIntent<Urgency>, Ii>,
-    Queues<T, P>: DatagramQueues<
+    Queues<T, P>: Control<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
+            PlacementOf<T>,
             Config = DatagramQueuesConfigOf<T>,
             Events = SharedEventsOf<T, P>,
             Intake = <DatagramQueuesFamilyOf<T> as ComponentPublishing<
@@ -395,7 +426,7 @@ where
         config: &ConfiguredQueues<T>,
         events: &mut ConnectionEventSink<EventsOf<T, P>>,
         core: &mut StrategyCore<T, P>,
-    ) -> QueueInputs<Queues<T, P>, CloseCauseOf<T, P>, SendTypes<T, P>> {
+    ) -> QueueInputsOf<T, P> {
         let events = DatagramEventSink::new::<Ie>(events.events_mut().shared());
         let strategy = core.strategy_mut();
         let intake = <DatagramQueuesFamilyOf<T> as ComponentIntake<
@@ -462,8 +493,12 @@ where
         + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>, Remains = DatagramLayerRemainsOf<T>>
-        + 'static,
+    Queues<T, P>: Control<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            PlacementOf<T>,
+            Remains = DatagramLayerRemainsOf<T>,
+        > + 'static,
     EventsOf<T, P>: 'static,
     SendStrategyOf<T, P>: 'static,
     Owner: nitori_driver::component::Part<
@@ -532,8 +567,12 @@ where
         + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>, Remains = DatagramLayerRemainsOf<T>>
-        + 'static,
+    Queues<T, P>: Control<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            PlacementOf<T>,
+            Remains = DatagramLayerRemainsOf<T>,
+        > + 'static,
     PublisherOf<T, P>: 'static,
     Owner: nitori_driver::component::Part<
             L,
@@ -603,7 +642,7 @@ where
     P: LogicalPathKeys + ConnectionErrorsOf + ParametersOf<TransportParameterSpace> + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
+    Queues<T, P>: Control<CloseCauseOf<T, P>, SendTypes<T, P>, PlacementOf<T>> + 'static,
     L: DriverComposition + 'static,
     L::Composition: CompositionContributions<
             DatagramQueueBinding,

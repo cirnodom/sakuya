@@ -67,7 +67,8 @@ use crate::{
         spaces::{driver::PacketNumbers, send_journals_driver::PathSendJournalsOf},
         state_choices::{StateMakerChoices, StateSide},
         streams::{
-            StreamSet, StreamsOf,
+            PlacementOf, StreamsOf,
+            control::Control,
             native_set::{DriverStreamSetOf, StreamSetPositions},
             send::StreamIntent,
         },
@@ -124,10 +125,11 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    StreamsOf<T, P>: StreamSet<
+    StreamsOf<T, P>: Control<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
+            PlacementOf<T>,
             SendParameters = SendParametersOf<T>,
         > + 'static,
     DriverLinkPathPlannerOf<T, P>: 'static,
@@ -174,10 +176,11 @@ crate::v1::input::driver::__v1_branch_tree! {
         StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
         PublisherOf<T, P>:
             StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-        StreamsOf<T, P>: StreamSet<
+        StreamsOf<T, P>: Control<
                 CloseCauseOf<T, P>,
                 SendTypes<T, P>,
                 StreamResetsOfParts<P>,
+                PlacementOf<T>,
                 SendParameters = SendParametersOf<T>,
             > + 'static,
         DriverLinkPathPlannerOf<T, P>: 'static,
@@ -278,10 +281,11 @@ where
         HostSendStrategyTypes + SendStrategyTypes<LinkPathIdentifier = LinkPathIdentifierOf<T, P>>,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    StreamsOf<T, P>: StreamSet<
+    StreamsOf<T, P>: Control<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
+            PlacementOf<T>,
             SendParameters = SendParametersOf<T>,
         > + 'static,
     DriverLinkPathPlannerOf<T, P>: 'static,
@@ -331,10 +335,11 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    StreamsOf<T, P>: StreamSet<
+    StreamsOf<T, P>: Control<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
+            PlacementOf<T>,
             SendParameters = SendParametersOf<T>,
         > + 'static,
     DriverLinkPathPlannerOf<T, P>: 'static,
@@ -385,10 +390,11 @@ where
         HostSendStrategyTypes + SendStrategyTypes<LinkPathIdentifier = LinkPathIdentifierOf<T, P>>,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    StreamsOf<T, P>: StreamSet<
+    StreamsOf<T, P>: Control<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
+            PlacementOf<T>,
             SendParameters = SendParametersOf<T>,
         > + 'static,
     DriverLinkPathPlannerOf<T, P>: 'static,

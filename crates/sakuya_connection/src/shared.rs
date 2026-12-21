@@ -63,6 +63,10 @@ pub struct SharedConnectionDriver<S: SharedConnection> {
 }
 
 impl<S: SharedConnection> SharedConnectionDriver<S> {
+    pub(crate) fn connection(&self) -> &S {
+        &self.connection
+    }
+
     /// The future that drives `connection`.
     pub const fn new(connection: S) -> Self {
         Self { connection }

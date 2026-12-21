@@ -206,6 +206,7 @@ where
 {
     versions: &'v VersionParameters<P>,
     fields: Loan<'a, T, P, Q>,
+    change: Option<super::continuation::Change>,
     progress: Progress,
 }
 
@@ -241,7 +242,8 @@ where
                 HandshakeAccessError::DifferentConnection
             });
         }
-        driver
+        let mut change = None;
+        let result = driver
             .enter(|tree| {
                 tree.run_scoped::<_, Q::Plan, _>(&kind::Open::<T, P>::at(), |mut fields| {
                     if self.progress == Progress::Failed
@@ -250,12 +252,14 @@ where
                         return Err(HandshakeAccessError::Closed);
                     }
                     let mut interaction = Interaction {
+                        change: None,
                         fields,
                         versions: &self.versions,
                         progress: self.progress,
                     };
                     let result = op(&mut interaction);
                     self.progress = interaction.progress;
+                    change = interaction.change;
                     if self.is_complete() && T::Side::ROLE == sakuya_wire_v1::role::Role::Server {
                         self.owner.finish();
                     }
@@ -263,7 +267,11 @@ where
                 })
             })
             .context(handshake_access_error::DriverSnafu)?
-            .ok_or(HandshakeAccessError::Closed)?
+            .ok_or(HandshakeAccessError::Closed)?;
+        if let Some(change) = change {
+            driver.request_components(change);
+        }
+        result
     }
 
     /// Run the same operation via the shared connection's ordinary handle.

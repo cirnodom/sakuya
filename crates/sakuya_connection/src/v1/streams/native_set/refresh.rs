@@ -27,7 +27,9 @@ use crate::{
             ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendStrategyPublisher,
             StrategyPublisherFor,
         },
-        streams::{FlowControlParameterSlots, StreamSet, StreamsOf, send::StreamIntent},
+        streams::{
+            FlowControlParameterSlots, PlacementOf, StreamsOf, control::Control, send::StreamIntent,
+        },
     },
 };
 
@@ -60,10 +62,11 @@ where
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
     StreamsOf<T, P>: 'static
-        + StreamSet<
+        + Control<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
+            PlacementOf<T>,
             SendParameters = SendParametersOf<T>,
         >,
 {

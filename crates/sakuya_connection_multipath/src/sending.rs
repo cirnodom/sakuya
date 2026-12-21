@@ -41,6 +41,7 @@ use sakuya_connection::{
         close_request::DatagramAcceptance,
         confirmation::HandshakeConfirmation,
         feedback::AckSummary,
+        packet_service::{Application, frame::WriteWith},
         send::{
             ExtensionWriterLoan, GatherPaths, RetireConnectionIdSummary, SendIntents, SendPaths,
             pending_driver::{DriverContents, GatherWriterContent},
@@ -257,6 +258,22 @@ where
 }
 
 type Index<P> = <P as PartPosition<Part>>::Index;
+
+// Keep the original extension slot, path columns and packet recorder.
+impl<T, P, S, D, Loan, Item, Packet, Output>
+    WriteWith<Application<S, D>, Loan, Item, Packet, Output> for WritePathControl<T, P>
+where
+    Self: DispatchBranch<Loan, Item, Packet, Output>,
+{
+    fn write_with(
+        loan: &mut Loan,
+        _: &mut Application<S, D>,
+        item: Item,
+        packet: Packet,
+    ) -> Output {
+        <Self as DispatchBranch<Loan, Item, Packet, Output>>::run(loan, item, packet)
+    }
+}
 
 impl<'slot, 'loan, T, P, W, Position, Pub>
     DispatchBranch<

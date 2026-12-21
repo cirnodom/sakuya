@@ -54,6 +54,7 @@ thread_local! {
     static MARKS_ECN: Cell<bool> = const { Cell::new(false) };
     static GIVEN_UP: RefCell<Vec<Bytes>> = const { RefCell::new(Vec::new()) };
     static HELD: RefCell<Option<Waker>> = const { RefCell::new(None) };
+    static WATCHED_BATCH: RefCell<Option<Vec<Bytes>>> = const { RefCell::new(None) };
     static RELEASED: Cell<bool> = const { Cell::new(false) };
     static BATCHES: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     static CEILINGS: RefCell<Vec<(TestLinkId, LinkCeiling)>> = const { RefCell::new(Vec::new()) };
@@ -172,6 +173,16 @@ pub fn take_given_up() -> Vec<Bytes> {
     GIVEN_UP.with(|g| std::mem::take(&mut *g.borrow_mut()))
 }
 
+/// Copy the next held batch only on its first pending poll.
+pub fn watch_next_held_batch() {
+    WATCHED_BATCH.with(|slot| *slot.borrow_mut() = Some(Vec::new()));
+}
+
+/// Take the bytes observed before the link received permission to accept.
+pub fn take_held_batch() -> Vec<Bytes> {
+    WATCHED_BATCH.with(|slot| slot.borrow_mut().take().expect("observation was requested"))
+}
+
 /// Let the batch a test link keeps the sender waiting on be accepted.
 pub fn release_held_send() {
     RELEASED.with(|r| r.set(true));
@@ -197,6 +208,7 @@ pub fn reset_links() {
     MARKS_ECN.with(|m| m.set(false));
     GIVEN_UP.with(|g| g.borrow_mut().clear());
     HELD.with(|h| h.borrow_mut().take());
+    WATCHED_BATCH.with(|slot| *slot.borrow_mut() = None);
     RELEASED.with(|r| r.set(false));
     BATCHES.with(|b| b.borrow_mut().clear());
     NEW_TOKENS_ISSUED.with(|i| i.borrow_mut().clear());
@@ -278,6 +290,15 @@ impl Future for TestSend<'_> {
             }
             SendOutcome::Hold(count) => {
                 if !RELEASED.with(|r| r.replace(false)) {
+                    WATCHED_BATCH.with(|slot| {
+                        if let Some(bytes) = slot.borrow_mut().as_mut()
+                            && bytes.is_empty()
+                        {
+                            bytes.extend(
+                                self.batch.iter().map(|d| Bytes::copy_from_slice(d.payload)),
+                            );
+                        }
+                    });
                     HELD.with(|h| *h.borrow_mut() = Some(cx.waker().clone()));
                     return Poll::Pending;
                 }

@@ -26,7 +26,8 @@ use crate::{
         component_events::SendIntentsChanged,
         send::{SendIntents, SendTypes},
         streams::{
-            StreamSet, StreamsOf,
+            PlacementOf, StreamsOf,
+            control::Control,
             native_set::{DriverStreamSetOf, StreamSetPositions},
             send::StreamIntent,
         },
@@ -108,10 +109,11 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    StreamsOf<T, P>: StreamSet<
+    StreamsOf<T, P>: Control<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
+            PlacementOf<T>,
             SendParameters = SendParametersOf<T>,
         > + 'static,
 {

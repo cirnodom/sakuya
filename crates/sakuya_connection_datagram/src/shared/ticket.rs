@@ -145,8 +145,8 @@ where
     <SendTypes<ChoicesOf<S>, ProtocolOf<S>> as SendStrategyTypes>::SendIntents:
         KnownSendIntent<DatagramIntent<Urgency>, (Ix, In<0>)>,
     PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
-    DatagramQueuesFamilyOf<ChoicesOf<S>>:
-        ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
+    DatagramQueuesFamilyOf<ChoicesOf<S>>: crate::DatagramQueuesFamily<Placement = crate::control::InTree>
+        + ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
     DatagramQueuesOf<ChoicesOf<S>, ProtocolOf<S>>: DatagramQueues<
             CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
             SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
@@ -221,8 +221,8 @@ where
     <SendTypes<ChoicesOf<S>, ProtocolOf<S>> as SendStrategyTypes>::SendIntents:
         KnownSendIntent<DatagramIntent<Urgency>, (Ix, In<0>)>,
     PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
-    DatagramQueuesFamilyOf<ChoicesOf<S>>:
-        ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
+    DatagramQueuesFamilyOf<ChoicesOf<S>>: crate::DatagramQueuesFamily<Placement = crate::control::InTree>
+        + ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
     DatagramQueuesOf<ChoicesOf<S>, ProtocolOf<S>>: DatagramQueues<
             CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
             SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
@@ -297,8 +297,8 @@ where
     <SendTypes<ChoicesOf<S>, ProtocolOf<S>> as SendStrategyTypes>::SendIntents:
         KnownSendIntent<DatagramIntent<Urgency>, (Ix, In<0>)>,
     PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
-    DatagramQueuesFamilyOf<ChoicesOf<S>>:
-        ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
+    DatagramQueuesFamilyOf<ChoicesOf<S>>: crate::DatagramQueuesFamily<Placement = crate::control::InTree>
+        + ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
     DatagramQueuesOf<ChoicesOf<S>, ProtocolOf<S>>: DatagramQueues<
             CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
             SendTypes<ChoicesOf<S>, ProtocolOf<S>>,

@@ -85,6 +85,7 @@ use sakuya_endpoint_v1::{
     },
     endpoint::Endpoint,
     handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
+    outgoing::OutgoingLink,
     quota::ServerQuotas,
     role::{AcceptingServer, ConnectingClient},
     unmatched::{RoutingConfig, queue::queued},
@@ -431,29 +432,32 @@ fn server_config(
     server
 }
 
-fn client_config(
-    qlog: Option<PathBuf>,
-) -> ClientConfig<ClientChoices, Parts, ClientStarts, ClientTokens, ContinueOnRetry> {
-    ClientConfig::new(
-        ClientStarts {
-            tickets: Arc::new(TakeOnceTicketMap::new(
-                SystemClock,
-                Duration::from_secs(86_400),
-                4,
-            )),
-        },
-        ClientCryptoReceiveCapacities {
-            initial: 16 * 1024 + 4,
-            handshake: 64 * 1024 + 4,
-            one_rtt: 16 * 1024 + 4,
-        },
-        thresholds(),
-        list![v1_config!(ClientChoices, qlog)],
-        ClientTokens::new(),
-        ContinueOnRetry,
-    )
-    .unwrap()
+macro_rules! client_config {
+    ($choices:ty, $qlog:expr) => {
+        ClientConfig::new(
+            ClientStarts {
+                tickets: Arc::new(TakeOnceTicketMap::new(
+                    SystemClock,
+                    Duration::from_secs(86_400),
+                    4,
+                )),
+            },
+            ClientCryptoReceiveCapacities {
+                initial: 16 * 1024 + 4,
+                handshake: 64 * 1024 + 4,
+                one_rtt: 16 * 1024 + 4,
+            },
+            thresholds(),
+            list![v1_config!($choices, $qlog)],
+            ClientTokens::new(),
+            ContinueOnRetry,
+        )
+        .unwrap()
+    };
 }
+
+#[path = "impairment/continued.rs"]
+mod continued;
 
 // ==== the run ====
 
@@ -540,7 +544,7 @@ type ClientConnection = ConnectionDriver<ClientComposition>;
 
 /// Two endpoints on a network in memory, with a connection between them
 /// whose handshake has completed on both sides.
-struct Pair {
+struct Pair<H = ConnectionHandle<Rc<RefCell<ClientConnection>>>> {
     network: MemoryNetwork<TokioClock>,
     /// The server's link to the client, which the scenarios with a
     /// preferred address do not hold: a link held stays the binding's for
@@ -550,7 +554,7 @@ struct Pair {
     client: Endpoint<InMemory>,
     incoming: admission::Incoming,
     server_conn: ConnectionHandle<Rc<RefCell<ServerConnection>>>,
-    client_conn: ConnectionHandle<Rc<RefCell<ClientConnection>>>,
+    client_conn: H,
     server_connection: JoinHandle<()>,
     client_connection: JoinHandle<()>,
     drivers: Vec<(&'static str, JoinHandle<()>)>,
@@ -571,6 +575,52 @@ impl Pair {
         impairments: Impairments,
         qlog: Option<&Path>,
         at: &Addresses,
+    ) -> Self {
+        Self::connect_with(seed, impairments, qlog, at, |link| {
+            let outgoing = link.configure::<Client>(
+                client_config!(ClientChoices, qlog.map(Path::to_path_buf)),
+                ServerTarget::from_host_name("example.com").unwrap(),
+            );
+            let SharedStart {
+                connection: client_connection,
+                driver: client_task,
+            } = driving::share(outgoing.start().unwrap(), |driver| {
+                Rc::new(RefCell::new(driver))
+            });
+            let client_conn = ConnectionHandle::new(client_connection);
+            let migration =
+                sakuya_connection_migration::migrate_to_preferred_address(client_conn.clone());
+            let driver = spawn_local(async move {
+                let (_, result) = futures_util::future::join(client_task, migration).await;
+                result.expect("the migration task could access the client");
+            });
+            ClientTask {
+                driver,
+                ready: async move {
+                    client_conn
+                        .handshake_completed()
+                        .await
+                        .expect("the client's handshake completes");
+                    client_conn
+                },
+            }
+        })
+        .await
+    }
+}
+
+struct ClientTask<F> {
+    driver: JoinHandle<()>,
+    ready: F,
+}
+
+impl<H> Pair<H> {
+    async fn connect_with<F: Future<Output = H>>(
+        seed: u64,
+        impairments: Impairments,
+        qlog: Option<&Path>,
+        at: &Addresses,
+        start: impl FnOnce(OutgoingLink<InMemory>) -> ClientTask<F>,
     ) -> Self {
         let network = MemoryNetwork::new(TokioClock, seed, at.server, impairments);
         let mut drivers = Vec::new();
@@ -608,7 +658,6 @@ impl Pair {
             ));
         }
 
-        let outgoing_config = client_config(qlog.map(Path::to_path_buf));
         // This binding never accepts new connections. Drop both consumers.
         let receiver =
             queued::<InMemory>(ServerQuotas::default().version_negotiation_queue_capacity).receiver;
@@ -623,29 +672,16 @@ impl Pair {
             }),
         ));
 
-        let outgoing = within(
+        let link = within(
             "the client takes a link",
             client_handle.connect_link(at.server),
         )
         .await
-        .unwrap()
-        .configure::<Client>(
-            outgoing_config,
-            ServerTarget::from_host_name("example.com").unwrap(),
-        );
-        let SharedStart {
-            connection: client_connection,
-            driver: client_task,
-        } = driving::share(outgoing.start().unwrap(), |driver| {
-            Rc::new(RefCell::new(driver))
-        });
-        let client_conn = ConnectionHandle::new(client_connection);
-        let migration =
-            sakuya_connection_migration::migrate_to_preferred_address(client_conn.clone());
-        let client_connection = spawn_local(async move {
-            let (_, result) = futures_util::future::join(client_task, migration).await;
-            result.expect("the migration task could access the client");
-        });
+        .unwrap();
+        let ClientTask {
+            ready,
+            driver: client_connection,
+        } = start(link);
 
         let registered = within("an incoming connection", incoming.next())
             .await
@@ -665,9 +701,7 @@ impl Pair {
             let _ = server_task.await;
         });
 
-        within("the client's handshake", client_conn.handshake_completed())
-            .await
-            .expect("the client's handshake completes");
+        let client_conn = within("the client's handshake", ready).await;
         within("the server's handshake", server_conn.handshake_completed())
             .await
             .expect("the server's handshake completes");

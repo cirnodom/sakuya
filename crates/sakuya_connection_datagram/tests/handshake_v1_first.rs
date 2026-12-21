@@ -1,5 +1,5 @@
 //! DATAGRAM and bidirectional streams over an in-memory connection pair.
-#![recursion_limit = "512"]
+#![recursion_limit = "1024"]
 
 include!("handshake/pair.rs");
 
@@ -12,6 +12,8 @@ pair!([v1::Part, datagram::Part]; |v1, datagram| list![v1, datagram]; ordinary);
 
 #[path = "handshake/datagram.rs"]
 mod cases;
+#[path = "handshake/continued.rs"]
+mod continued;
 #[path = "handshake/panic_planner.rs"]
 mod panic_planner;
 

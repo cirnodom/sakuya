@@ -79,6 +79,10 @@ where
     DatagramQueuesOf<ChoicesOf<S>, ProtocolOf<S>>: DatagramQueues<
             CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
             SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+        > + crate::control::Control<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            crate::control::PlacementOf<ChoicesOf<S>>,
         > + 'static,
 {
     fn max_payload_for(&self, destination: &Self::Destination) -> Option<usize> {
@@ -139,6 +143,10 @@ where
     DatagramQueuesOf<ChoicesOf<S>, ProtocolOf<S>>: DatagramQueues<
             CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
             SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+        > + crate::control::Control<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            crate::control::PlacementOf<ChoicesOf<S>>,
         > + 'static,
 {
     type PayloadSizeChanged<'a>

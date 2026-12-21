@@ -21,11 +21,17 @@
 //! [`LockedStreamSet`](locked::LockedStreamSet) also gives capabilities
 //! held apart from the connection.
 //!
+//! [`DeferredStreams`](owner::DeferredStreams) leaves the choice of set to
+//! the [driver's owner](super::continuation). A stream or flow-control
+//! frame can start that set even when the application has not opened a stream.
+//!
 //! The set also writes the nine frames, through one kind of frame source
 //! for each, and keeps the tickets of their intents, which it publishes
 //! through the send strategy's publisher, or through an intake of its own
 //! that the layer takes from the strategy's core when built ([`send`]).
 
+pub mod access;
+pub mod control;
 pub(in crate::v1) mod driver;
 mod feedback;
 #[cfg(test)]
@@ -35,6 +41,7 @@ pub mod locked;
 pub mod native_set;
 mod open_waiters;
 pub mod owned;
+pub mod owner;
 pub mod send;
 mod send_buffer_limit;
 mod set_state;
@@ -122,6 +129,8 @@ use sakuya_stream_sets::resets::StreamResets;
 /// ([`CommonHostChoices::Streams`](super::common_choices::CommonHostChoices::Streams)); the connection
 /// gives the four types, which follow from the list of parts.
 pub trait StreamSetFamily: 'static {
+    /// Where the set receives the established layer's control notifications.
+    type Placement: super::packet_service::Placement = control::InTree;
     /// What the composition configures the stream set with; the connection
     /// node keeps it from the connection's making until the established
     /// layer is built.
@@ -1102,6 +1111,9 @@ impl<R: ResetStreamViolation> StreamSetFrameError<R> {
         }
     }
 }
+
+/// Where the stream set chosen by `T` receives control notifications.
+pub type PlacementOf<T> = <StreamSetFamilyOf<T> as StreamSetFamily>::Placement;
 
 /// The stream set of the choices `T` and the list of parts `L`, which
 /// publishes its intents to the send strategy of their send strategy types.

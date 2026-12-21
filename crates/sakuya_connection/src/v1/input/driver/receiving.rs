@@ -17,11 +17,15 @@ mod recovery;
 pub use recovery::{ReceiveEarlyRetirement, ReceiveRetryRecovery};
 
 use crate::protocol::StreamResetsOf;
+use crate::v1::packet_service::PacketMode;
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
-    call::{CallFamily, CallKind, CallView, Composition, Declared, LoanHost, LoanNeeds},
+    call::{
+        CallFamily, CallKind, CallService, CallView, CallWork, Composition, Declared, LoanExchange,
+        LoanHost, LoanNeeds, NoService, ServiceWork,
+    },
     capability::Capability,
-    need::Cap,
+    need::{Cap, Pos, View},
 };
 use nitori_hetero::sum::Alternative;
 use sakuya_link::Link;
@@ -51,7 +55,8 @@ use crate::{
         receive::{
             DropReason, OpenedPacket, PacketOutcome, ReceivedPacket,
             process_driver::{
-                ReceivePacketPhases, process_opened, receive_packet, receive_packet_in_role,
+                DispatchWith, ReceivePacketPhases, process_opened_with,
+                receive_packet_in_role_with, receive_packet_with,
             },
             v1_error,
         },
@@ -60,8 +65,9 @@ use crate::{
 
 use super::super::{DatagramCut, StoppedDatagram, destination_of};
 use super::{
-    HandoffOf, NextOwnedInput, PathInput, ReceiveProgress, ReceiveQueuePhases, ReceiveRetryPhases,
-    finish_receive, outcome::close_for_receive, queued::ReceiveOwnedWithExt, receive_unprotected,
+    HandoffOf, NextOwnedInput, PathInput, ReceiveOwnedInput, ReceiveProgress, ReceiveQueuePhases,
+    ReceiveRetryPhases, finish_receive, outcome::close_for_receive, queued::ReceiveOwnedWithExt,
+    receive_unprotected,
 };
 
 type LinkOf<T> = <T as ConnectionChoices>::Link;
@@ -126,12 +132,163 @@ enum Next {
     Stop,
 }
 
+/// A composition's synchronous receive work. With no service, run the
+/// same operation directly on the current call's view.
+#[doc(hidden)]
+pub trait ReceiveService<Q, T, P, C, I: Pos>: CallService<Q>
+where
+    Q: Composition,
+    T: Choices,
+    P: ProtocolList,
+    C: Capability,
+{
+    /// Lend one request for the remainder of this synchronous operation.
+    /// Returning no work leaves the request for the receiving call.
+    fn receive<'s, 'v: 's>(
+        view: &'s mut View<'v, Cap<C>, I>,
+        exchange: &'s mut ReceiveExchange<T, P>,
+    ) -> Option<ServiceWork<'s, 'v, Q>>;
+}
+
+impl<Q, T, P, C, I: Pos> ReceiveService<Q, T, P, C, I> for NoService
+where
+    Q: Composition,
+    T: Choices,
+    P: ProtocolList,
+    C: Capability,
+{
+    fn receive<'s, 'v: 's>(
+        _: &'s mut View<'v, Cap<C>, I>,
+        _: &'s mut ReceiveExchange<T, P>,
+    ) -> Option<ServiceWork<'s, 'v, Q>> {
+        None
+    }
+}
+
+/// The input and its eventual disposition belong to this loan. Only the
+/// call can take the reply or carry a stopped datagram across a settle.
+#[doc(hidden)]
+pub struct ReceiveExchange<T: Choices, P: ProtocolList> {
+    at: InstantOf<T>,
+    step: ReceiveStep<T, P>,
+}
+
+enum ReceiveStep<T: Choices, P: ProtocolList> {
+    Submitted(ReceiveOwnedInput<T, P>),
+    // Only present while process owns the input with exclusive access.
+    Processing,
+    Answered {
+        next: Next,
+        datagram: Option<DatagramOf<T, P>>,
+    },
+}
+
+impl<T: Choices, P: ProtocolList> ReceiveExchange<T, P> {
+    fn request(at: InstantOf<T>, input: ReceiveOwnedInput<T, P>) -> Self {
+        Self {
+            at,
+            step: ReceiveStep::Submitted(input),
+        }
+    }
+
+    fn pending(&self) -> bool {
+        matches!(self.step, ReceiveStep::Submitted(_))
+    }
+}
+
+impl<T, P> ReceiveExchange<T, P>
+where
+    T: Choices<Clock: 'static>,
+    P: ProtocolList
+        + LogicalPathKeys
+        + PartStarts<T, P>
+        + FrameFieldsErrors<P>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    VersionRecognizerOf<P>: VersionRecognizer<Version = VersionOf<P>> + Copy,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
+    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
+{
+    /// Answer at most once. A datagram is processed up to its next real
+    /// scheduling boundary, including every immediately available packet.
+    pub fn process<Ie, Ik>(&mut self, phases: &mut impl ReceivePathPhases<T, P>)
+    where
+        P::Kind: Alternative<FrameType, Ik>,
+        <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
+    {
+        self.process_with::<Ie, Ik, ()>(phases, &mut ());
+    }
+
+    /// Dispatch frames using the application supplied for this loan. Neither
+    /// its state nor a borrow of it is carried over a structural change.
+    pub fn process_with<Ie, Ik, A>(
+        &mut self,
+        phases: &mut (impl ReceivePathPhases<T, P> + DispatchWith<T, P, A>),
+        application: &mut A,
+    ) where
+        P::Kind: Alternative<FrameType, Ik>,
+        <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
+    {
+        if !self.pending() {
+            return;
+        }
+        let ReceiveStep::Submitted(input) =
+            core::mem::replace(&mut self.step, ReceiveStep::Processing)
+        else {
+            unreachable!("pending checked under this exclusive borrow")
+        };
+        let mut stopped = None;
+        let next = match input {
+            NextOwnedInput::Validation => {
+                apply_current_validation::<T, P, Ie>(phases, self.at, true)
+            }
+            NextOwnedInput::Packet(packet) => {
+                let arrival = arrival_of_packet::<T, VersionOf<P>>(&packet);
+                let outcome =
+                    receive_packet_with::<T, P, Ie, Ik, _, A>(phases, application, packet, |_| {
+                        true
+                    });
+                apply_packet::<T, P, Ie>(phases, outcome, &arrival, None)
+            }
+            NextOwnedInput::Datagram(mut datagram) => {
+                let next = receive_datagram::<T, P, Ie, Ik, A>(phases, application, &mut datagram);
+                stopped = Some(datagram);
+                next
+            }
+        };
+        self.step = ReceiveStep::Answered {
+            next,
+            datagram: stopped,
+        };
+    }
+}
+
+// No wake or settle. An occupied exchange slot resumes the same pinned
+// call in this loan even if the responder did not answer.
+async fn wait_for_response() {
+    let mut first = true;
+    core::future::poll_fn(|_| {
+        if core::mem::take(&mut first) {
+            core::task::Poll::Pending
+        } else {
+            core::task::Poll::Ready(())
+        }
+    })
+    .await;
+}
+
 /// Receive until the logical path ends. A datagram waiting for structural
 /// changes stays owned by this call across the scheduler boundary.
 #[call]
-pub async fn receive_path<W, T, P, Ie, Ik>(host: &mut impl LentAccess<Family = W>)
+pub async fn receive_path<W, T, P, Ie, Ik, C>(host: &mut impl LentAccess<Family = W>)
 where
-    W: CallFamily<K = LogicalPath<T, P>>,
+    W: CallFamily<K = LogicalPath<T, P>, C = ReceiveLogicalPathWithNeeds<T, P, Ie, Ik, C>>,
+    Ie: 'static,
+    Ik: 'static,
+    C: Capability,
+    <<W as CallFamily>::Q as Composition>::Service: PacketMode,
     <W as CallFamily>::Q: Composition<Priority = ConnectionPriority>,
     for<'a> CallView<
         'a,
@@ -145,6 +302,7 @@ where
         + LogicalPathKeys
         + PartStarts<T, P>
         + FrameFieldsErrors<P>
+        + ConnectionErrorsOf
         + StreamResetsOf
         + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
@@ -156,32 +314,47 @@ where
 {
     loop {
         let mut datagram: Option<DatagramOf<T, P>> = None;
-        let Some((at, mut next)) = host
+        let mut request = host
             .receive_owned_with(|phases, input| {
-                let incoming = match input {
-                    NextOwnedInput::Validation => {
-                        let at = phases.receive_now();
-                        return Some((at, apply_current_validation::<T, P, Ie>(phases, at, true)));
-                    }
-                    NextOwnedInput::Packet(packet) => {
-                        let arrival = arrival_of_packet::<T, VersionOf<P>>(&packet);
-                        let outcome = receive_packet::<T, P, Ie, Ik, _>(phases, packet, |_| true);
-                        return Some((
-                            arrival.3,
-                            apply_packet::<T, P, Ie>(phases, outcome, &arrival, None),
-                        ));
-                    }
-                    NextOwnedInput::Datagram(datagram) => datagram,
+                let at = match &input {
+                    NextOwnedInput::Validation => phases.receive_now(),
+                    NextOwnedInput::Packet(packet) => packet.arrival().at(),
+                    NextOwnedInput::Datagram(datagram) => datagram.arrival.at(),
                 };
-                let at = incoming.arrival.at();
-                let next = receive_datagram::<T, P, Ie, Ik>(phases, datagram.insert(incoming));
-                Some((at, next))
+                ReceiveExchange::<T, P>::request(at, input)
             })
-            .await
-        else {
-            continue;
-        };
+            .await;
         loop {
+            let mut reply =
+                if <<<W as CallFamily>::Q as Composition>::Service as PacketMode>::EXTERNAL {
+                    host.with(|mut driver| *driver.exchange() = Some(request));
+                    wait_for_response().await;
+                    // The service only borrows the entry, never the slot.
+                    host.with(|mut driver| {
+                        driver
+                            .exchange()
+                            .take()
+                            .expect("the call owns its exchange")
+                    })
+                } else {
+                    request
+                };
+            if reply.pending() {
+                // Also handles a declined request or a responder that returned
+                // without processing the input. Never ask twice for it.
+                host.with(|mut driver| reply.process::<Ie, Ik>(driver.needs()));
+            }
+            let at = reply.at;
+            let ReceiveStep::Answered {
+                next,
+                datagram: stopped,
+            } = reply.step
+            else {
+                unreachable!("the call completed any work left by the responder")
+            };
+            if let Some(stopped) = stopped {
+                datagram = Some(stopped);
+            }
             if matches!(next, Next::SettleThenValidate | Next::Settle | Next::Stop) {
                 host.with(|mut driver| driver.settle(ConnectionPriority::Receive))
                     .await;
@@ -189,20 +362,17 @@ where
                     datagram.seen_open = false;
                 }
             }
-            next = match next {
-                Next::SettleThenValidate => host.with(|mut driver| {
-                    apply_current_validation::<T, P, Ie>(driver.needs(), at, true)
-                }),
+            let input = match next {
+                Next::SettleThenValidate => NextOwnedInput::Validation,
                 Next::Wire | Next::Settle => {
-                    let Some(datagram) = datagram.as_mut() else {
+                    let Some(stopped) = datagram.take() else {
                         break;
                     };
-                    host.with(|mut driver| {
-                        receive_datagram::<T, P, Ie, Ik>(driver.needs(), datagram)
-                    })
+                    NextOwnedInput::Datagram(stopped)
                 }
                 Next::Done | Next::Stop => break,
             };
+            request = ReceiveExchange::request(at, input);
         }
         // A datagram left before its end, for a close the validation
         // conclusions wrote, lets its record go here.
@@ -226,8 +396,9 @@ where
 /// out of its receive area, which this call holds meanwhile; once it is
 /// done with, or its last packet waits for a link path, copied, its record
 /// is removed and its block freed once the block's last record is gone.
-fn receive_datagram<T, P, Ie, Ik>(
-    phases: &mut impl ReceivePathPhases<T, P>,
+fn receive_datagram<T, P, Ie, Ik, A>(
+    phases: &mut (impl ReceivePathPhases<T, P> + DispatchWith<T, P, A>),
+    application: &mut A,
     datagram: &mut DatagramOf<T, P>,
 ) -> Next
 where
@@ -236,6 +407,7 @@ where
         + LogicalPathKeys
         + PartStarts<T, P>
         + FrameFieldsErrors<P>
+        + ConnectionErrorsOf
         + StreamResetsOf
         + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
@@ -248,7 +420,12 @@ where
     // nothing else reads the records taken out while a datagram is received
     let mut taken = phases.receive_queue(|queue| queue.taken.take());
     let next = loop {
-        let next = receive_datagram_packet::<T, P, Ie, Ik>(phases, datagram, taken.as_mut());
+        let next = receive_datagram_packet::<T, P, Ie, Ik, A>(
+            phases,
+            application,
+            datagram,
+            taken.as_mut(),
+        );
         if !matches!(next, Next::Wire) {
             break next;
         }
@@ -268,8 +445,9 @@ where
     next
 }
 
-fn receive_datagram_packet<T, P, Ie, Ik>(
-    phases: &mut impl ReceivePathPhases<T, P>,
+fn receive_datagram_packet<T, P, Ie, Ik, A>(
+    phases: &mut (impl ReceivePathPhases<T, P> + DispatchWith<T, P, A>),
+    application: &mut A,
     datagram: &mut DatagramOf<T, P>,
     taken: Option<&mut TakenOf<T>>,
 ) -> Next
@@ -279,6 +457,7 @@ where
         + LogicalPathKeys
         + PartStarts<T, P>
         + FrameFieldsErrors<P>
+        + ConnectionErrorsOf
         + StreamResetsOf
         + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
@@ -303,8 +482,9 @@ where
             None if phases.close_written() => Ok(PacketOutcome::Dropped(DropReason::NoLinkPath)),
             role => {
                 let path = phases.path_key();
-                process_opened::<T, P, Ie, Ik, _>(
+                process_opened_with::<T, P, Ie, Ik, _, A>(
                     phases,
+                    application,
                     &opened,
                     &path,
                     matches!(role, Some(LinkPathRoleKind::Closing)),
@@ -320,7 +500,13 @@ where
             let arrival = arrival_of_packet::<T, VersionOf<P>>(&packet);
             let role = phases.link_role(&over);
             let seen_open = role.is_some_and(|role| !matches!(role, LinkPathRoleKind::Closing));
-            let outcome = receive_packet_in_role::<T, P, Ie, Ik, _>(phases, packet, role, |_| true);
+            let outcome = receive_packet_in_role_with::<T, P, Ie, Ik, _, A>(
+                phases,
+                application,
+                packet,
+                role,
+                |_| true,
+            );
             datagram.seen_open = seen_open;
             apply_packet::<T, P, Ie>(phases, outcome, &arrival, Some(datagram))
         }
@@ -378,6 +564,7 @@ where
         + LogicalPathKeys
         + PartStarts<T, P>
         + FrameFieldsErrors<P>
+        + ConnectionErrorsOf
         + StreamResetsOf
         + 'static,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
@@ -435,6 +622,7 @@ where
         + LogicalPathKeys
         + PartStarts<T, P>
         + FrameFieldsErrors<P>
+        + ConnectionErrorsOf
         + StreamResetsOf
         + 'static,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
@@ -512,11 +700,13 @@ impl<T, P, Q, Ie: 'static, Ik: 'static, C> CallKind<Q, LogicalPath<T, P>>
     for ReceiveLogicalPathWithNeeds<T, P, Ie, Ik, C>
 where
     Q: Composition<Priority = ConnectionPriority>,
+    Q::Service: PacketMode,
     T: Choices<Clock: 'static>,
     P: ProtocolList
         + LogicalPathKeys
         + PartStarts<T, P>
         + FrameFieldsErrors<P>
+        + ConnectionErrorsOf
         + StreamResetsOf
         + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,
@@ -529,10 +719,46 @@ where
 {
     type Needs = Cap<C>;
     type Plan = Declared<Self>;
-    type Op = ReceivePath<T, P, Ie, Ik>;
+    type Op = ReceivePath<T, P, Ie, Ik, C>;
+    type Exchange = ReceiveExchange<T, P>;
+    type Work = Self;
 
     fn start(_: &mut crate::start::InitialPathStartOf<T, P>) -> Self::Op {
         ReceivePath::new()
+    }
+}
+
+// Select the service only at the position actually lent by this call's plan.
+impl<T, P, Q, Ie: 'static, Ik: 'static, C, I: Pos> CallWork<Q, LogicalPath<T, P>, Self, I>
+    for ReceiveLogicalPathWithNeeds<T, P, Ie, Ik, C>
+where
+    Q: Composition<Priority = ConnectionPriority>,
+    Q::Service: PacketMode + ReceiveService<Q, T, P, C, I>,
+    T: Choices<Clock: 'static>,
+    P: ProtocolList
+        + LogicalPathKeys
+        + PartStarts<T, P>
+        + FrameFieldsErrors<P>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    VersionRecognizerOf<P>: VersionRecognizer<Version = VersionOf<P>> + Copy,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
+    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
+    P::Kind: Alternative<FrameType, Ik>,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
+    C: Capability,
+{
+    fn work<'s, 'v: 's>(
+        view: &'s mut CallView<'v, Q, LogicalPath<T, P>, Self, I>,
+        exchange: &'s mut Option<<Self as CallKind<Q, LogicalPath<T, P>>>::Exchange>,
+    ) -> Option<ServiceWork<'s, 'v, Q>> {
+        let request = exchange.as_mut()?;
+        if !request.pending() {
+            return None;
+        }
+        <Q::Service as ReceiveService<Q, T, P, C, I>>::receive(view, request)
     }
 }
 

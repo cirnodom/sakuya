@@ -162,6 +162,9 @@ where
         } else {
             ClientEarly::Absent
         };
+        if offered.is_some() {
+            self.change = Some(crate::v1::continuation::Change::EarlyWrite);
+        }
         start_client_early::<T, P>(&mut self.fields, offered);
         self.progress = Progress::ClientHello(offer);
         Ok(())
@@ -260,6 +263,7 @@ where
         self.fields
             .with_crypto_input(|input| input.enable_one_rtt(window))
             .map_err(|source| OperationError::Window { source })?;
+        let rejected = facts.early_data == EarlyDataOutcome::Rejected;
         apply_client_completion::<T, P, Q::Check, MaxUdpPayloadSizeIndex<P>, MaxAckDelayIndex<P>>(
             &mut self.fields,
             aead,
@@ -268,6 +272,11 @@ where
             facts,
         )
         .map_err(|source| OperationError::Protocol { source })?;
+        self.change = Some(if rejected {
+            crate::v1::continuation::Change::Rejected
+        } else {
+            crate::v1::continuation::Change::Establish
+        });
         self.progress = Progress::Complete;
         Ok(())
     }

@@ -12,6 +12,11 @@
 //! that its next poll ends it. The tree is dropped, and the handles that
 //! wait are woken, by the next entry through the driver or as that future
 //! is dropped, whichever comes first.
+//!
+//! Compositions that [select application components later](crate::v1::continuation)
+//! use [`Running`](crate::v1::continuation::Running) to drive the same
+//! transport through those choices. Polling the bare driver alone cannot
+//! complete a pending selection.
 
 pub(crate) mod handshake_watch;
 mod host;
@@ -29,6 +34,7 @@ use core::{
     task::{Context, Poll, Waker},
 };
 
+use crate::v1::continuation::Attachment;
 use nitori_driver::{
     call::{ClockOf, Composition, PartsOf, RootOf},
     component::ArgsOf,
@@ -133,6 +139,7 @@ pub struct ConnectionDriver<C: ConnectionComposition> {
     /// Whether `Future::poll` has already returned `Poll::Ready`.
     completed: bool,
     handshake_watch: Option<handshake_watch::Watch>,
+    pub(crate) attachment: Attachment,
 }
 
 impl<C, T, P> ConnectionDriver<C>
@@ -190,6 +197,7 @@ where
             outer: None,
             completed: false,
             handshake_watch: Some(watch),
+            attachment: Attachment::Transport,
         };
         v1::handshake::Started { driver, handshake }
     }
@@ -329,9 +337,55 @@ impl<C: ConnectionComposition> Future for ConnectionDriver<C> {
     ///
     /// When polled again after it completed.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.get_mut();
+        self.get_mut()
+            .poll_entry(cx, false, |driver, cx| Pin::new(driver).poll(cx))
+    }
+}
+
+impl<C: ConnectionComposition> ConnectionDriver<C> {
+    pub(crate) fn wake_driver(&self) {
+        if let Some(waker) = &self.outer {
+            waker.wake_by_ref();
+        }
+    }
+
+    pub(crate) fn poll_attached<X>(
+        &mut self,
+        cx: &mut Context<'_>,
+        application: &mut v1::packet_service::Attached<X>,
+    ) -> Poll<<Self as Future>::Output>
+    where
+        v1::packet_service::Attached<X>: nitori_driver::call::Respond<C::Driver>,
+    {
+        self.poll_entry(cx, true, |driver, cx| driver.poll_with(cx, application))
+    }
+
+    fn poll_entry(
+        &mut self,
+        cx: &mut Context<'_>,
+        attached: bool,
+        poll: impl FnOnce(&mut Driver<C::Driver>, &mut Context<'_>) -> Poll<()>,
+    ) -> Poll<<Self as Future>::Output> {
+        let this = self;
         assert!(!this.completed, "a connection is not polled after it ended");
         this.poll_handshake_watch(cx.waker());
+        // Do not admit another packet until this owner has selected a
+        // representation. A close or an abandoned handshake still runs.
+        if matches!(this.attachment, Attachment::Choosing(_))
+            || matches!(this.attachment, Attachment::Selected) && !attached
+        {
+            use crate::v1::application_handles::atomic_caps::RecordCloseCap;
+            use nitori_driver::need::Cap;
+            let waiting = this.lend_public::<_, Cap<RecordCloseCap<C::Choices, C::Protocol>>, _>(
+                &KeyAddress::here(),
+                |mut close| close.wait_at_selection(cx.waker()),
+            );
+            if matches!(waiting, Ok(Some(true))) {
+                this.outer = Some(cx.waker().clone());
+                return Poll::Pending;
+            }
+            this.attachment = Attachment::Transport;
+        }
         let driver = match &mut this.tree {
             Tree::Running(driver) => &mut **driver,
             Tree::Dropped(_) => {
@@ -344,7 +398,7 @@ impl<C: ConnectionComposition> Future for ConnectionDriver<C> {
             Some(outer) => outer.clone_from(cx.waker()),
             outer @ None => *outer = Some(cx.waker().clone()),
         }
-        match Pin::new(driver).poll(cx) {
+        match poll(driver, cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(()) => {
                 // `Driver::poll` has already transitioned to `Ended` or

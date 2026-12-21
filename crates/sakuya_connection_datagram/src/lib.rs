@@ -4,6 +4,10 @@
 //! application hands over whole, which is not retransmitted (§5.1) and not
 //! flow controlled, and which may be dropped (§5).
 //!
+//! A host can specify a queue family when composing the connection, or
+//! choose it later through [`owner`]. Both use the same negotiated maximum
+//! and the same DATAGRAM wire format.
+//!
 //! - **Transport parameter.** The part sends `max_datagram_frame_size`
 //!   (§3) as it is configured: its share of the connection node is its own
 //!   [`LocalTransportParameters`], made from the part's `Args`
@@ -24,7 +28,8 @@
 //!   is [`owned::OwnedDatagramQueues`], which the connection holds and only
 //!   the capability through the shared connection reaches
 //!   ([`shared`]); [`locked::LockedDatagramQueues`] also gives a share of
-//!   its send queue held apart from the connection.
+//!   its send queue held apart from the connection. To choose an
+//!   implementation at a layer boundary, see [`owner`].
 //! - **Receiving.** A DATAGRAM frame that arrives when this side did not
 //!   announce a `max_datagram_frame_size` other than 0, or that is larger
 //!   than the one it announced, closes the connection with
@@ -57,7 +62,9 @@
 
 extern crate alloc;
 
+pub mod access;
 pub mod application;
+pub mod control;
 pub mod driver;
 mod driver_part;
 mod entry;
@@ -86,6 +93,7 @@ pub mod driver_declarations {
 
 pub mod locked;
 pub mod owned;
+pub mod owner;
 pub mod send;
 pub mod shared;
 
@@ -235,6 +243,8 @@ pub type DatagramResumedParametersPolicyOf<T> =
 /// ([`ConnectionEvents::Shared`](sakuya_connection::v1::events::ConnectionEvents::Shared));
 /// all take the same configuration.
 pub trait DatagramQueuesFamily: 'static {
+    /// Where control notifications go. Existing queues receive them directly.
+    type Placement: sakuya_connection::v1::packet_service::Placement = control::InTree;
     /// What the composition configures the queues with; the connection
     /// node keeps it from the connection's making until the established
     /// layer is built.
@@ -244,8 +254,8 @@ pub trait DatagramQueuesFamily: 'static {
     /// connection node keeps it for each layer that ended.
     type Remains<S: DatagramSide>: 'static;
     /// The queues for `Lc`, `I`, `S` and `E`; queues that give no events
-    /// may drop the handle. Version 1 asks for them to be
-    /// [`DatagramQueues`] where it uses them.
+    /// may drop the handle. Control notifications require [`control::Control`].
+    /// Direct frame and application operations require [`DatagramQueues`].
     type Queues<Lc, I: HostSendStrategyTypes, S: DatagramSide, E: SharedEvents + Clone + 'static>
     where
         Self: ComponentPublishing<I, DatagramIntent<Urgency>>;
@@ -823,9 +833,8 @@ pub enum ConnectionError {
         /// The failure.
         source: codec::ReadDatagramFrameError,
     },
-    /// A DATAGRAM frame arrived while the connection has no established
-    /// layer and is not closing; the connection closes with INTERNAL_ERROR.
-    /// It does not happen, as for version 1's frames of streams.
+    /// A DATAGRAM frame arrived without an available established layer
+    /// or queue owner while the connection was open (INTERNAL_ERROR).
     #[snafu(display("DATAGRAM frame without an established layer"))]
     NoEstablishedLayer {
         /// Whether the frame had a Length field (type `0x31`).
@@ -1002,6 +1011,7 @@ pub struct DatagramQueuesConfig<C>(pub C);
 /// The DATAGRAM extension takes [`DatagramConnectionArgs`] when a
 /// connection is constructed.
 impl<T: Choices<Side: DatagramSide, Host: DatagramChoices>, P> PartStart<T, P> for Part {
+    type ApplicationPlacement = control::PlacementOf<T>;
     type Input =
         DatagramConnectionArgs<DatagramQueuesConfigOf<T>, DatagramResumedParametersPolicyOf<T>>;
 }
@@ -1280,33 +1290,6 @@ fn check_announced<D: Buf>(
             limit,
         }
     );
-    Ok(())
-}
-
-fn deliver_received_datagram<Lc, I, Q>(
-    queues: Option<&mut Q>,
-    closing: bool,
-    level: EncryptionLevel,
-    frame: DatagramFrame<&[u8]>,
-) -> Result<(), ConnectionError>
-where
-    I: HostSendStrategyTypes,
-    Q: DatagramQueues<Lc, I>,
-{
-    let Some(queues) = queues else {
-        if closing {
-            return Ok(());
-        }
-        debug_assert!(
-            false,
-            "a DATAGRAM frame arrived without an established layer"
-        );
-        return NoEstablishedLayerSnafu {
-            has_length: frame.length().is_right(),
-        }
-        .fail();
-    };
-    queues.on_datagram_frame(level, frame);
     Ok(())
 }
 

@@ -1,6 +1,6 @@
 //! Version 1's contribution to frame receiving.
 
-use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
+use crate::protocol::StreamResetsOf;
 use nitori_hetero::sum::Alternative;
 use sakuya_wire_v1::frame::{
     FrameRun, ack::AckFrame, connection_close::ConnectionCloseFrame, crypto::CryptoFrame,
@@ -19,7 +19,7 @@ use crate::{
     part::BasePartIndex,
     share::{LinkPathIdentifierOf, LogicalPathKeys},
     v1::{
-        Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
+        Choices, SendParametersOf, StreamSetFamilyOf,
         ack::AckError,
         error::{self, V1ConnectionErrorOf},
         receive::v1_error,
@@ -29,7 +29,8 @@ use crate::{
             StrategyPublisherFor,
         },
         streams::{
-            StreamSet, StreamsOf,
+            PlacementOf,
+            access::{Access, Receive},
             native_set::{DriverStreamSetOf, StreamSetPositions},
             send::StreamIntent,
         },
@@ -82,8 +83,9 @@ where
     fn send_intents_changed(&mut self);
 }
 
-fn dispatch_frame<T, P>(
+fn dispatch_frame<T, P, A>(
     needs: &mut impl V1FramePhases<T, P>,
+    access: &mut A,
     frame: FrameRun<&[u8]>,
     packet: &Facts<T, P>,
     closing: bool,
@@ -95,28 +97,21 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    StreamsOf<T, P>: StreamSet<
-            CloseCauseOf<T, P>,
-            SendTypes<T, P>,
-            StreamResetsOfParts<P>,
-            SendParameters = SendParametersOf<T>,
-            Config = crate::v1::StreamSetConfigOf<T>,
-            Events = crate::v1::SharedEventsOf<T, P>,
-            Intake = <StreamSetFamilyOf<T> as ComponentPublishing<
-                SendTypes<T, P>,
-                StreamIntent<SendParametersOf<T>>,
-            >>::Intake,
-        > + 'static,
+    A: Access<T, P, PlacementOf<T>>,
 {
     macro_rules! receive_stream {
-        ($frame:ident, $method:ident $(, $level:expr)?) => {{
+        ($frame:ident, $kind:ident $(, $level:expr)?) => {{
             let frame_type = frame_type_value($frame.type_value());
-            let received = needs.streams(|set, publish| {
-                let received = set.streams_mut().$method::<P::Intent, _>(
-                    publish.publisher_mut(), $($level,)? $frame,
-                );
-                (received, publish.take_changed().is_some())
-            });
+            let received = needs
+                .streams(|set, publish| {
+                    let received = access.receive(
+                        set,
+                        publish.publisher_mut(),
+                        Receive::$kind($($level,)? $frame),
+                    )?;
+                    Some((received, publish.take_changed().is_some()))
+                })
+                .flatten();
             let Some((received, changed)) = received else {
                 return if closing {
                     Ok(())
@@ -162,15 +157,15 @@ where
             needs.path_response(frame, packet);
             Ok(())
         }
-        FrameRun::Stream(frame) => receive_stream!(frame, on_stream_frame, packet.level()),
-        FrameRun::ResetStream(frame) => receive_stream!(frame, on_reset_stream),
-        FrameRun::StopSending(frame) => receive_stream!(frame, on_stop_sending),
-        FrameRun::MaxData(frame) => receive_stream!(frame, on_max_data),
-        FrameRun::MaxStreamData(frame) => receive_stream!(frame, on_max_stream_data),
-        FrameRun::MaxStreams(frame) => receive_stream!(frame, on_max_streams),
-        FrameRun::DataBlocked(frame) => receive_stream!(frame, on_data_blocked),
-        FrameRun::StreamDataBlocked(frame) => receive_stream!(frame, on_stream_data_blocked),
-        FrameRun::StreamsBlocked(frame) => receive_stream!(frame, on_streams_blocked),
+        FrameRun::Stream(frame) => receive_stream!(frame, Stream, packet.level()),
+        FrameRun::ResetStream(frame) => receive_stream!(frame, ResetStream),
+        FrameRun::StopSending(frame) => receive_stream!(frame, StopSending),
+        FrameRun::MaxData(frame) => receive_stream!(frame, MaxData),
+        FrameRun::MaxStreamData(frame) => receive_stream!(frame, MaxStreamData),
+        FrameRun::MaxStreams(frame) => receive_stream!(frame, MaxStreams),
+        FrameRun::DataBlocked(frame) => receive_stream!(frame, DataBlocked),
+        FrameRun::StreamDataBlocked(frame) => receive_stream!(frame, StreamDataBlocked),
+        FrameRun::StreamsBlocked(frame) => receive_stream!(frame, StreamsBlocked),
     };
     received.map_err(v1_error::<P, BasePartIndex>)
 }

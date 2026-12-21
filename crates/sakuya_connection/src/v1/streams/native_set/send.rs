@@ -18,7 +18,7 @@ use crate::{
             ComponentPublishing, HostSendStrategyTypes, PublisherOf, StrategyPublisherFor,
         },
         streams::{
-            StreamSet, StreamsOf,
+            StreamSet,
             send::{StreamFrameKind, StreamIntent},
         },
     },
@@ -27,30 +27,30 @@ use crate::{
 
 use super::StreamSetPositions;
 
-struct StreamFrameSource<'a, T: Choices, P, F>
+struct StreamFrameSource<'a, T: Choices, P, F, Set>
 where
     P: ConnectionErrorsOf + StreamResetsOf,
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
 {
-    streams: &'a mut StreamsOf<T, P>,
+    streams: &'a mut Set,
     publisher: &'a mut PublisherOf<T, P>,
     frame: PhantomData<fn() -> F>,
 }
 
-impl<T, P, F> FrameSource for StreamFrameSource<'_, T, P, F>
+impl<T, P, F, Set> FrameSource for StreamFrameSource<'_, T, P, F, Set>
 where
     T: Choices,
     P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions,
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    StreamsOf<T, P>: StreamSet<
+    Set: StreamSet<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
             SendParameters = SendParametersOf<T>,
-        >,
+        > + 'static,
     F: StreamFrameKind,
 {
     type Class = InFlightClass;
@@ -67,12 +67,16 @@ where
         Position: PacketPosition,
         SummaryOf<W>: InjectSummary<Self::Summary, S>,
     {
-        F::supply::<_, _, SendTypes<T, P>, StreamResetsOfParts<P>, P::Intent, W, Position, S>(
-            self.streams,
-            self.publisher,
-            item,
-            packet,
-        )
+        F::supply::<
+            Set,
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            P::Intent,
+            W,
+            Position,
+            S,
+        >(self.streams, self.publisher, item, packet)
     }
 
     fn delivered(&mut self, _: PacketNumberSpaceKind, summary: Self::Summary) {
@@ -91,8 +95,8 @@ where
     }
 }
 
-pub(in crate::v1) fn supply_stream_frame<T, P, F, W, Position, S>(
-    streams: &mut StreamsOf<T, P>,
+pub(in crate::v1) fn supply_stream_frame<T, P, F, W, Position, S, Set>(
+    streams: &mut Set,
     publisher: &mut PublisherOf<T, P>,
     item: F::Item<'_>,
     packet: PacketForFrameSource<'_, W, Position>,
@@ -103,7 +107,7 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    StreamsOf<T, P>: StreamSet<
+    Set: StreamSet<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
@@ -115,7 +119,7 @@ where
     SummaryOf<W>: InjectSummary<F::FrameSummary, S>,
 {
     packet.supply::<_, S>(
-        &mut StreamFrameSource::<T, P, F> {
+        &mut StreamFrameSource::<T, P, F, Set> {
             streams,
             publisher,
             frame: PhantomData,

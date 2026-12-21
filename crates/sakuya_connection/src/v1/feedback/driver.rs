@@ -43,7 +43,8 @@ use crate::{
         spaces::{ack_driver::PathAckObligationsOf, receive_journals_driver::PathReceiveJournals},
         state_choices::{CryptoSendBufferOf, StateSide},
         streams::{
-            StreamSet, StreamsOf,
+            PlacementOf, StreamsOf,
+            control::Control,
             native_set::{DriverStreamSetOf, StreamSetPositions},
             send::{StreamIntent, StreamSetFrameSummary},
         },
@@ -129,10 +130,11 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    StreamsOf<T, P>: StreamSet<
+    StreamsOf<T, P>: Control<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
+            PlacementOf<T>,
             SendParameters = SendParametersOf<T>,
         > + 'static,
 {
@@ -443,10 +445,11 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    StreamsOf<T, P>: StreamSet<
+    StreamsOf<T, P>: Control<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
+            PlacementOf<T>,
             SendParameters = SendParametersOf<T>,
         > + 'static,
 {
@@ -472,10 +475,11 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    StreamsOf<T, P>: StreamSet<
+    StreamsOf<T, P>: Control<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
+            PlacementOf<T>,
             SendParameters = SendParametersOf<T>,
         > + 'static,
 {

@@ -1,6 +1,6 @@
 //! Seal a link path’s close packet from the declared send batch.
 
-use crate::protocol::{OneRttKeyOf, ProtocolList, StreamResetsOf, StreamResetsOfParts, VersionOf};
+use crate::protocol::{OneRttKeyOf, ProtocolList, StreamResetsOf, VersionOf};
 use nitori_driver::{
     call::Composition,
     need::{EmptyPos, Members as _, OwnSplit},
@@ -18,7 +18,7 @@ use crate::{
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
-        Choices, CloseCauseOf, EventsOf, SendParametersOf, Side, StreamSetFamilyOf,
+        Choices, EventsOf, SendParametersOf, Side, StreamSetFamilyOf,
         close_packet::seal_driver::{
             CloseSealFacts, CloseSealState, CloseSealStore, SealClosePhases,
         },
@@ -35,7 +35,7 @@ use crate::{
             StrategyPublisherFor,
         },
         state_choices::StateSide,
-        streams::{StreamSet, StreamsOf, native_set::StreamSetPositions, send::StreamIntent},
+        streams::{StreamsOf, native_set::StreamSetPositions, send::StreamIntent},
     },
 };
 
@@ -80,12 +80,9 @@ with_send_path_pos! {
         PublisherOf<T, P>:
             StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
         StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-        StreamsOf<T, P>: StreamSet<
-                CloseCauseOf<T, P>,
-                SendTypes<T, P>,
-                StreamResetsOfParts<P>,
-                SendParameters = SendParametersOf<T>,
-            > + 'static,
+        StreamsOf<T, P>: 'static + crate::v1::streams::control::Control<
+    crate::v1::CloseCauseOf<T,P>,SendTypes<T,P>,crate::protocol::StreamResetsOfParts<P>,
+    crate::v1::streams::PlacementOf<T>,SendParameters=SendParametersOf<T>>,
         RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
                 InstantOf<T>,
                 OthersOf<'a, T, P>,

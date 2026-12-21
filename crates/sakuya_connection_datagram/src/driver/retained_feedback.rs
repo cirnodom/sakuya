@@ -19,9 +19,10 @@ use sakuya_connection::{
 };
 use sakuya_wire::parts::{Alternative, Sum1};
 
+use crate::control::{Control, PlacementOf};
 use crate::{
-    DatagramChoices, DatagramIntent, DatagramQueues, DatagramQueuesFamilyOf, DatagramQueuesOf,
-    DatagramSide, DatagramSummary, Part, Urgency,
+    DatagramChoices, DatagramIntent, DatagramQueuesFamilyOf, DatagramQueuesOf, DatagramSide,
+    DatagramSummary, Part, Urgency,
 };
 
 use super::{DatagramFrameFeedback, DriverDatagramQueuesOf};
@@ -37,7 +38,7 @@ where
     P: ConnectionErrorsOf + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    DatagramQueuesOf<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
+    DatagramQueuesOf<T, P>: Control<CloseCauseOf<T, P>, SendTypes<T, P>, PlacementOf<T>> + 'static,
 {
     type Needs = Under<DatagramAcceptance, Mut<DriverDatagramQueuesOf<T, P>>>;
     type Object<'a, I: Pos> = View<'a, Self::Needs, I>;
@@ -60,7 +61,7 @@ where
         > + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    DatagramQueuesOf<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
+    DatagramQueuesOf<T, P>: Control<CloseCauseOf<T, P>, SendTypes<T, P>, PlacementOf<T>> + 'static,
 {
     fn report<I: Pos>(queues: &mut Self::Object<'_, I>, summary: &FeedbackSummaryOf<T, P>) {
         if let Some(summary) = Alternative::<_, <P as PartPosition<Part>>::Index>::get(summary) {

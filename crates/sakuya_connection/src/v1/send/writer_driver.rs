@@ -3,7 +3,7 @@
 use crate::v1::connection_ids::PathLocalConnectionIdsOf;
 use core::{cell::Cell, marker::PhantomData};
 
-use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
+use crate::protocol::StreamResetsOf;
 use nitori_crypto::Random;
 use nitori_driver::{
     capability::{BranchOwner, Contribute, DispatchBranch, DispatchRun},
@@ -35,7 +35,7 @@ use crate::{
     send_strategy::LinkPathRoleKind,
     share::PathKey,
     v1::{
-        Choices, CloseCauseOf, Part, SendParametersOf, Side, StreamSetFamilyOf,
+        Choices, Part, SendParametersOf, Side, StreamSetFamilyOf,
         close_request::DatagramAcceptance,
         connection_ids::PathDestinationConnectionIdsOf,
         crypto::send::CryptoSender,
@@ -43,6 +43,7 @@ use crate::{
         key_phase::KeyPhaseNumbers,
         keys::PacketProtectionBackend,
         new_token::NewTokenSummary,
+        packet_service::Application,
         path_response::{PathResponseSource, PathResponseSummary, PendingPathResponse},
         path_validation::{PathChallengeSource, PathChallengeSummary, PathValidationOf},
         pmtu_probe::{PendingPmtuProbe, PmtuProbeSummary},
@@ -50,6 +51,7 @@ use crate::{
             ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendStrategyPublisher,
             StrategyPublisherFor,
         },
+        sending::send_path::ApplicationFrameWriter,
         spaces::{
             ack_driver::{PathAckObligationsOf, WriteAckNeeds, supply_ack},
             receive_journals_driver::PathReceiveJournals,
@@ -57,8 +59,9 @@ use crate::{
         state_choices::StateMakerChoices,
         state_choices::{CryptoSendBufferOf, StateSide},
         streams::{
-            StreamSet, StreamsOf,
-            native_set::{DriverStreamSetOf, StreamSetPositions, supply_stream_frame},
+            PlacementOf, StreamsOf,
+            access::{Access, InDriver},
+            native_set::{DriverStreamSetOf, StreamSetPositions},
             send::{
                 DataBlockedFrames, DataBlockedSummary, MaxDataFrames, MaxDataSummary,
                 MaxStreamDataFrames, MaxStreamDataSummary, MaxStreamsFrames, MaxStreamsSummary,
@@ -403,8 +406,8 @@ where
     W: PacketWriting,
     Position: PacketPosition,
     WriteV1Frames<T, P>: Contribute<FrameWriters, Needs = Self::Needs>
-        + DispatchRun<
-            FrameWriters,
+        + WriteWith<
+            InDriver,
             FrameSourceItemsOf<'a, Part>,
             PacketForFrameSource<'packet, W, Position>,
             Supplied<W, ClassOfSource, Position>,
@@ -415,7 +418,7 @@ where
         item: FrameSourceItemsOf<'a, Part>,
         packet: PacketForFrameSource<'packet, W, Position>,
     ) -> Supplied<W, ClassOfSource, Position> {
-        WriteV1Frames::<T, P>::dispatch_run::<I>(view, item, packet)
+        WriteV1Frames::<T, P>::write_with::<I>(&mut InDriver, view, item, packet)
     }
 }
 
@@ -442,9 +445,20 @@ type NewToken = Next<Next<In<6>>>;
 
 type Slot<F> = (BasePartIndex, F);
 
-impl<'a, T, P, W, Position>
-    DispatchRun<
-        FrameWriters,
+// Both the original contribution and the owner's short loan dispatch
+// the same items. Only the stream branches need the selected access.
+trait WriteWith<A, Item, Packet, Output>: Contribute<FrameWriters> {
+    fn write_with<I: Pos>(
+        access: &mut A,
+        view: View<'_, Self::Needs, I>,
+        item: Item,
+        packet: Packet,
+    ) -> Output;
+}
+
+impl<'a, T, P, W, Position, A>
+    WriteWith<
+        A,
         FrameSourceItemsOf<'a, Part>,
         PacketForFrameSource<'_, W, Position>,
         Supplied<W, ClassOfSource, Position>,
@@ -455,12 +469,8 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    StreamsOf<T, P>: StreamSet<
-            CloseCauseOf<T, P>,
-            SendTypes<T, P>,
-            StreamResetsOfParts<P>,
-            SendParameters = SendParametersOf<T>,
-        > + 'static,
+    StreamsOf<T, P>: 'static,
+    A: Access<T, P, PlacementOf<T>>,
     W: PacketWriting,
     Position: PacketPosition,
     SummaryOf<W>: InjectSummary<AckSummary<InstantOf<T>>, Slot<Ack>>
@@ -483,7 +493,8 @@ where
         + InjectSummary<PathChallengeSummary, Slot<Challenge>>
         + InjectSummary<NewTokenSummary, Slot<NewToken>>,
 {
-    fn dispatch_run<I: Pos>(
+    fn write_with<I: Pos>(
+        access: &mut A,
         list_pat![
             mut streams,
             mut publishers,
@@ -505,17 +516,13 @@ where
         macro_rules! stream {
             ($kind:ty, $frame:ty, $item:expr) => {{
                 match streams.iter_mut().next().zip(publishers.iter_mut().next()) {
-                    Some(((_, set), (_, publisher))) => {
-                        let Some(streams) = set.active_mut() else {
-                            return packet.unchanged();
-                        };
-                        supply_stream_frame::<T, P, $kind, _, _, Slot<$frame>>(
-                            streams,
+                    Some(((_, set), (_, publisher))) => access
+                        .supply::<$kind, W, Position, Slot<$frame>>(
+                            set,
                             publisher.publisher_mut(),
                             $item,
                             packet,
-                        )
-                    }
+                        ),
                     None => packet.unchanged(),
                 }
             }};
@@ -639,5 +646,54 @@ where
         packet: PacketForFrameSource<'packet, W, Position>,
     ) -> Supplied<W, ClassOfSource, Position> {
         Self::dispatch_run::<V1WriterPosition>(loan.reborrow(), item, packet)
+    }
+}
+
+impl<'loan, 'item, 'packet, T, P, W, Position, O, N, E, A, D>
+    ApplicationFrameWriter<
+        FormalWriteV1Frames<T, P, O, N>,
+        V1FrameWriterLoan<'loan, T, P, E>,
+        FrameSourceItemsOf<'item, Part>,
+        PacketForFrameSource<'packet, W, Position>,
+        Supplied<W, ClassOfSource, Position>,
+    > for Application<A, D>
+where
+    T: Choices<Clock: 'static>,
+    T::Side: Side<Own = O> + StateSide<NewTokens = N>,
+    O: 'static,
+    N: 'static,
+    P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    StreamsOf<T, P>: 'static,
+    A: Access<T, P, PlacementOf<T>>,
+    W: PacketWriting,
+    Position: PacketPosition,
+    FormalWriteV1Frames<T, P, O, N>: DispatchBranch<
+            V1FrameWriterLoan<'loan, T, P, E>,
+            FrameSourceItemsOf<'item, Part>,
+            PacketForFrameSource<'packet, W, Position>,
+            Supplied<W, ClassOfSource, Position>,
+        >,
+    WriteV1Frames<T, P>: WriteWith<
+            A,
+            FrameSourceItemsOf<'item, Part>,
+            PacketForFrameSource<'packet, W, Position>,
+            Supplied<W, ClassOfSource, Position>,
+        >,
+{
+    fn write(
+        &mut self,
+        loan: &mut V1FrameWriterLoan<'loan, T, P, E>,
+        item: FrameSourceItemsOf<'item, Part>,
+        packet: PacketForFrameSource<'packet, W, Position>,
+    ) -> Supplied<W, ClassOfSource, Position> {
+        WriteV1Frames::<T, P>::write_with::<V1WriterPosition>(
+            self.streams_mut(),
+            loan.reborrow(),
+            item,
+            packet,
+        )
     }
 }

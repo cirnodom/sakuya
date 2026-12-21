@@ -141,6 +141,7 @@ pub trait V1Family:
         >;
     /// The stream set family for this choices family.
     type FamilyStreams: StreamSetFamily<
+            Placement=sakuya_connection::v1::streams::control::InTree,
             Set<
                 CloseCauseOf<Self, Protocol>,
                 SendTypes<Self, Protocol>,
@@ -195,6 +196,7 @@ where
         + Sized
         + 'static,
     St: StreamSetFamily<
+            Placement=sakuya_connection::v1::streams::control::InTree,
             Set<
                 CloseCauseOf<T, Protocol>,
                 SendTypes<T, Protocol>,

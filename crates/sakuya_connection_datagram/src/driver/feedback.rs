@@ -27,9 +27,10 @@ use sakuya_connection::{
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire::parts::{Alternative, In, Sum1, get};
 
+use crate::control::{Control, PlacementOf};
 use crate::{
-    DatagramChoices, DatagramIntent, DatagramQueues, DatagramQueuesFamilyOf, DatagramSide,
-    DatagramSummary, Part, Urgency,
+    DatagramChoices, DatagramIntent, DatagramQueuesFamilyOf, DatagramSide, DatagramSummary, Part,
+    Urgency,
 };
 
 use super::{DriverDatagramQueuesOf, Queues};
@@ -44,7 +45,7 @@ where
     P: ConnectionErrorsOf + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
+    Queues<T, P>: Control<CloseCauseOf<T, P>, SendTypes<T, P>, PlacementOf<T>> + 'static,
 {
     type Needs = Under<DatagramAcceptance, Mut<DriverDatagramQueuesOf<T, P>>>;
 }
@@ -56,7 +57,7 @@ where
     P: ConnectionErrorsOf + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
+    Queues<T, P>: Control<CloseCauseOf<T, P>, SendTypes<T, P>, PlacementOf<T>> + 'static,
 {
     fn dispatch_run<J: Pos>(
         mut queues: View<'_, Self::Needs, J>,
@@ -77,7 +78,7 @@ where
     P: ConnectionErrorsOf + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
+    Queues<T, P>: Control<CloseCauseOf<T, P>, SendTypes<T, P>, PlacementOf<T>> + 'static,
 {
     /// Return a summary to the queue held by a combined journal and feedback loan.
     #[doc(hidden)]
@@ -107,7 +108,7 @@ where
     P: ConnectionErrorsOf + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
+    Queues<T, P>: Control<CloseCauseOf<T, P>, SendTypes<T, P>, PlacementOf<T>> + 'static,
     PublisherOf<T, P>: 'static,
 {
     type Needs = SequentialNeeds<
@@ -136,7 +137,7 @@ where
         > + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
+    Queues<T, P>: Control<CloseCauseOf<T, P>, SendTypes<T, P>, PlacementOf<T>> + 'static,
     PublisherOf<T, P>: StrategyPublisherFor<
             DatagramIntent<Urgency>,
             DatagramIntentSlot<P>,

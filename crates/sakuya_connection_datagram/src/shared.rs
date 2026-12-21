@@ -146,6 +146,10 @@ where
     DatagramQueuesOf<Self::Choices, Self::Protocol>: DatagramQueues<
             CloseCauseOf<Self::Choices, Self::Protocol>,
             SendTypes<Self::Choices, Self::Protocol>,
+        > + crate::control::Control<
+            CloseCauseOf<Self::Choices, Self::Protocol>,
+            SendTypes<Self::Choices, Self::Protocol>,
+            crate::control::PlacementOf<Self::Choices>,
         > + 'static,
 {
 }
@@ -173,6 +177,10 @@ where
     DatagramQueuesOf<Self::Choices, Self::Protocol>: DatagramQueues<
             CloseCauseOf<Self::Choices, Self::Protocol>,
             SendTypes<Self::Choices, Self::Protocol>,
+        > + crate::control::Control<
+            CloseCauseOf<Self::Choices, Self::Protocol>,
+            SendTypes<Self::Choices, Self::Protocol>,
+            crate::control::PlacementOf<Self::Choices>,
         > + 'static,
 {
 }
@@ -198,7 +206,7 @@ enum QueuesReach<
 > where
     SendTypes<T, L>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
-    DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>>,
+    DatagramQueuesOf<T, L>: crate::control::Control<CloseCauseOf<T, L>, SendTypes<T, L>, crate::control::PlacementOf<T>>,
 {
     Queues(
         &'a mut DriverDatagramQueuesOf<T, L>,
@@ -235,6 +243,10 @@ where
     DatagramQueuesOf<ChoicesOf<S>, ProtocolOf<S>>: DatagramQueues<
             CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
             SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+        > + crate::control::Control<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            crate::control::PlacementOf<ChoicesOf<S>>,
         > + 'static,
 {
     layer.lend_layer_with::<QueuesNeeds<ChoicesOf<S>, ProtocolOf<S>>, DatagramQueuesRemainsOf<ChoicesOf<S>>, _>(
@@ -283,6 +295,10 @@ where
     DatagramQueuesOf<ChoicesOf<S>, ProtocolOf<S>>: DatagramQueues<
             CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
             SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+        > + crate::control::Control<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            crate::control::PlacementOf<ChoicesOf<S>>,
         > + 'static,
     DatagramLayerRemainsOf<ChoicesOf<S>>: DatagramLayerRemains,
 {
@@ -322,8 +338,8 @@ where
     <SendTypes<ChoicesOf<S>, ProtocolOf<S>> as SendStrategyTypes>::SendIntents:
         KnownSendIntent<DatagramIntent<Urgency>, (Ix, In<0>)>,
     PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
-    DatagramQueuesFamilyOf<ChoicesOf<S>>:
-        ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
+    DatagramQueuesFamilyOf<ChoicesOf<S>>: crate::DatagramQueuesFamily<Placement = crate::control::InTree>
+        + ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
     DatagramQueuesOf<ChoicesOf<S>, ProtocolOf<S>>: DatagramQueues<
             CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
             SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
@@ -410,8 +426,8 @@ where
     <SendTypes<ChoicesOf<S>, ProtocolOf<S>> as SendStrategyTypes>::SendIntents:
         KnownSendIntent<DatagramIntent<Urgency>, (Ix, In<0>)>,
     PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
-    DatagramQueuesFamilyOf<ChoicesOf<S>>:
-        ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
+    DatagramQueuesFamilyOf<ChoicesOf<S>>: crate::DatagramQueuesFamily<Placement = crate::control::InTree>
+        + ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
     DatagramQueuesOf<ChoicesOf<S>, ProtocolOf<S>>: DatagramQueues<
             CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
             SendTypes<ChoicesOf<S>, ProtocolOf<S>>,

@@ -1,6 +1,7 @@
 //! Apply an opened packet on a logical path, in wire order.
 
 use crate::protocol::{OneRttKeyOf, ProtocolList, StreamResetsOf, VersionOf};
+use nitori_driver::need::Pos;
 use nitori_hetero::sum::Alternative;
 use sakuya_link::Link as _;
 use sakuya_packet_protection_v1::version::VersionProtection;
@@ -21,6 +22,7 @@ use crate::{
         Choices, EventsOf,
         aead_usage::AeadLimitReachedError,
         common_choices::CommonSide,
+        driver_declarations::DispatchFrameCapability,
         error::{ConnectionError, V1ConnectionErrorOf},
         events::{ConnectionEvents, PacketEvents},
         keys::OneRttProtection,
@@ -80,6 +82,58 @@ where
     fn discard_initial_after_handshake(&mut self, at: InstantOf<T>);
 }
 
+/// The composition's frame capability with a synchronous application borrow.
+#[doc(hidden)]
+pub trait DispatchFramesWith<T: Choices, P, X>: DispatchFrameCapability<T, P>
+where
+    P: FrameSet + FrameFieldsErrors<P> + LogicalPathKeys + ConnectionErrorsOf,
+{
+    fn dispatch_with<I: Pos>(
+        loan: &mut Self::Object<'_, I>,
+        application: &mut X,
+        frame: <P as FrameSet>::Run<&[u8]>,
+        facts: (
+            &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
+            bool,
+        ),
+    ) -> Result<(), ConnectionErrorOf<P>>;
+}
+
+/// Borrow application state only while dispatching the current decoded frame.
+#[doc(hidden)]
+pub trait DispatchWith<T, P, A>: ReceivePacketPhases<T, P>
+where
+    T: Choices,
+    P: ProtocolList + LogicalPathKeys + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+{
+    fn dispatch_with(
+        &mut self,
+        application: &mut A,
+        over: &LinkIdOf<T>,
+        frame: <P as FrameSet>::Run<&[u8]>,
+        facts: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
+        closing: bool,
+    ) -> Result<(), ConnectionErrorOf<P>>;
+}
+
+impl<T, P, R> DispatchWith<T, P, ()> for R
+where
+    T: Choices,
+    P: ProtocolList + LogicalPathKeys + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+    R: ReceivePacketPhases<T, P> + ?Sized,
+{
+    fn dispatch_with(
+        &mut self,
+        _: &mut (),
+        over: &LinkIdOf<T>,
+        frame: <P as FrameSet>::Run<&[u8]>,
+        facts: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
+        closing: bool,
+    ) -> Result<(), ConnectionErrorOf<P>> {
+        self.dispatch_frame(over, frame, facts, closing)
+    }
+}
+
 type PacketResult<T, P> = Result<
     PacketOutcome<<T as crate::clock::ConnectionChoices>::Link, VersionOf<P>>,
     ConnectionErrorOf<P>,
@@ -103,13 +157,64 @@ where
     P::Kind: Alternative<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
+    receive_packet_with::<T, P, Ie, Ik, B, ()>(phases, &mut (), packet, permits_address)
+}
+
+pub(crate) fn receive_packet_with<T, P, Ie, Ik, B, A>(
+    phases: &mut impl DispatchWith<T, P, A>,
+    application: &mut A,
+    packet: ReceivedPacket<B, T::Link, VersionOf<P>>,
+    permits_address: impl FnOnce(&OpenedPacket<B, T::Link, VersionOf<P>>) -> bool,
+) -> PacketResult<T, P>
+where
+    T: Choices<Clock: 'static>,
+    B: AsMut<[u8]> + AsRef<[u8]>,
+    P: ProtocolList + LogicalPathKeys + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
+    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
+    P::Kind: Alternative<FrameType, Ik>,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
+{
     let role = phases.link_role(packet.arrival().link().id());
-    receive_packet_in_role::<T, P, Ie, Ik, B>(phases, packet, role, permits_address)
+    receive_packet_in_role_with::<T, P, Ie, Ik, B, A>(
+        phases,
+        application,
+        packet,
+        role,
+        permits_address,
+    )
 }
 
 /// [`receive_packet`] with the link role the caller has just read.
 pub fn receive_packet_in_role<T, P, Ie, Ik, B>(
     phases: &mut impl ReceivePacketPhases<T, P>,
+    packet: ReceivedPacket<B, T::Link, VersionOf<P>>,
+    role: Option<LinkPathRoleKind>,
+    permits_address: impl FnOnce(&OpenedPacket<B, T::Link, VersionOf<P>>) -> bool,
+) -> PacketResult<T, P>
+where
+    T: Choices<Clock: 'static>,
+    B: AsMut<[u8]> + AsRef<[u8]>,
+    P: ProtocolList + LogicalPathKeys + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
+    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
+    P::Kind: Alternative<FrameType, Ik>,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
+{
+    receive_packet_in_role_with::<T, P, Ie, Ik, B, ()>(
+        phases,
+        &mut (),
+        packet,
+        role,
+        permits_address,
+    )
+}
+
+pub(crate) fn receive_packet_in_role_with<T, P, Ie, Ik, B, A>(
+    phases: &mut impl DispatchWith<T, P, A>,
+    application: &mut A,
     packet: ReceivedPacket<B, T::Link, VersionOf<P>>,
     role: Option<LinkPathRoleKind>,
     permits_address: impl FnOnce(&OpenedPacket<B, T::Link, VersionOf<P>>) -> bool,
@@ -140,8 +245,9 @@ where
         });
     };
     let path = phases.path_key();
-    process_opened::<T, P, Ie, Ik, B>(
+    process_opened_with::<T, P, Ie, Ik, B, A>(
         phases,
+        application,
         &opened,
         &path,
         matches!(role, LinkPathRoleKind::Closing),
@@ -153,6 +259,34 @@ where
 /// migration still permits its source after packet-number admission.
 pub fn process_opened<T, P, Ie, Ik, B>(
     phases: &mut impl ReceivePacketPhases<T, P>,
+    opened: &OpenedPacket<B, T::Link, VersionOf<P>>,
+    path: &PathKey<P>,
+    closing_link: bool,
+    permits_address: impl FnOnce(&OpenedPacket<B, T::Link, VersionOf<P>>) -> bool,
+) -> PacketResult<T, P>
+where
+    T: Choices<Clock: 'static>,
+    B: AsRef<[u8]>,
+    P: ProtocolList + LogicalPathKeys + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
+    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
+    P::Kind: Alternative<FrameType, Ik>,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
+{
+    process_opened_with::<T, P, Ie, Ik, B, ()>(
+        phases,
+        &mut (),
+        opened,
+        path,
+        closing_link,
+        permits_address,
+    )
+}
+
+pub(crate) fn process_opened_with<T, P, Ie, Ik, B, A>(
+    phases: &mut impl DispatchWith<T, P, A>,
+    application: &mut A,
     opened: &OpenedPacket<B, T::Link, VersionOf<P>>,
     path: &PathKey<P>,
     closing_link: bool,
@@ -183,7 +317,7 @@ where
         }
         dispatch_frames::<T, P, Ie, Ik, VersionOf<P>>(opened, path, true, |frame, facts| {
             let closing = phases.close_written();
-            phases.dispatch_frame(over, frame, facts, closing)
+            phases.dispatch_with(application, over, frame, facts, closing)
         })?;
         return Ok(PacketOutcome::Closing);
     }
@@ -207,7 +341,7 @@ where
     let facts =
         dispatch_frames::<T, P, Ie, Ik, VersionOf<P>>(opened, path, false, |frame, facts| {
             let closing = phases.close_written();
-            phases.dispatch_frame(over, frame, facts, closing)
+            phases.dispatch_with(application, over, frame, facts, closing)
         })?
         .expect("a packet on a live path has frame facts");
 

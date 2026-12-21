@@ -17,8 +17,9 @@
 //! ([`link_ceiling`]). Each link path has a role and a recovery layer
 //! with its recovery algorithms, ECN state ([`ecn`]),
 //! its loss detection state for each packet number space and its probe
-//! timeout; the established layer holds the streams ([`streams`]). Each
-//! logical path keeps, for each packet number space, its
+//! timeout. An established layer uses the stream set provided by the
+//! composition ([`streams`]) or chosen by its owner ([`continuation`]).
+//! Each logical path keeps, for each packet number space, its
 //! packet number state, its receive journals, its ACK obligation and its
 //! send journals, which keep the feedback summaries of the frames sent
 //! ([`feedback`]); the packet numbers the current 1-RTT key generation
@@ -55,12 +56,15 @@ pub mod component_events;
 pub mod confirmation;
 pub mod connection_ids;
 mod connection_start;
+pub mod continuation;
 pub mod crypto;
 pub mod datagram_batch;
 #[doc(hidden)]
 pub mod datagram_room;
 pub mod dispatch;
 mod driver_part;
+#[doc(hidden)]
+pub mod packet_service;
 #[doc(hidden)]
 pub use driver_part::declarations as driver_declarations;
 #[doc(hidden)]

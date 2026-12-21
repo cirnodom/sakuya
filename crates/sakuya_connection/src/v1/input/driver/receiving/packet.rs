@@ -29,11 +29,12 @@ use crate::{
             MigrationPolicy,
             rules::native::{check_current_address, check_old_address, note_address_arrival},
         },
+        packet_service::Attached,
         receive::{
             DropReason, OpenedPacket, Opening, ReceivedPacket,
             opened_driver::{ReceiveKeyPhases, ReceiveKeys, report_packet},
             packet_driver::{note_peer_connection_id, open_packet_for},
-            process_driver::ReceivePacketPhases,
+            process_driver::{DispatchFramesWith, DispatchWith, ReceivePacketPhases},
             record_driver::{RecordedPacket, admit_packet, record_packet},
         },
         recovery::{CongestionPartOf, OthersOf, RecoveryFactoryOf},
@@ -358,5 +359,50 @@ where
                 self.crypto_output_changed(|mut firing| firing.fire(()));
             }
         }
+    }
+}
+
+impl<I: Pos, T, P, Own, Tokens, Early, Frames, Feedback, X> DispatchWith<T, P, Attached<X>>
+    for DeclaredReceive<'_, I, T, P, Own, Tokens, Early, Frames, Feedback>
+where
+    T: Choices<Clock: 'static>,
+    T::Side: Side<Own = Own>
+        + StateSide<
+            NewTokens = Tokens,
+            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>> = Early,
+        >,
+    P: ProtocolList
+        + LogicalPathKeys
+        + PartStarts<T, P>
+        + FrameFieldsErrors<P>
+        + ConnectionErrorsOf
+        + FeedbackSummariesOf
+        + StreamResetsOf
+        + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,
+    FeedbackSummaryOf<T, P>: 'static,
+    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
+    RecoveryFactoryOf<T, P>:
+        for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
+    MigrationPolicyOf<T>:
+        MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
+    Own: 'static,
+    Tokens: 'static,
+    Early: RetireEarlyKeys<InstantOf<T>> + 'static,
+    Frames: DispatchFramesWith<T, P, X>,
+    Feedback: DispatchFeedbackCapability<T, P>,
+{
+    fn dispatch_with(
+        &mut self,
+        application: &mut Attached<X>,
+        _: &LinkIdOf<T>,
+        frame: <P as FrameSet>::Run<&[u8]>,
+        facts: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
+        closing: bool,
+    ) -> Result<(), ConnectionErrorOf<P>> {
+        self.frames(|mut loan| {
+            Frames::dispatch_with(&mut loan, &mut application.0, frame, (facts, closing))
+        })
     }
 }

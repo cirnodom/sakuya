@@ -49,6 +49,10 @@ impl<R> From<R> for NodeStarts<R, (), ()> {
 /// What a protocol part takes when a connection is constructed and how it
 /// splits between the part's one-time start and the driver part's arguments.
 pub trait PartStart<T, P> {
+    /// Where this part's application state is selected. A protocol part
+    /// without such a choice needs no external participation.
+    type ApplicationPlacement: crate::v1::packet_service::Placement =
+        crate::v1::streams::control::InTree;
     /// What the host gives this part when constructing a connection, or
     /// `()` when it takes none.
     type Input = ();
@@ -94,6 +98,9 @@ pub type ConnectionDriverArgsOf<T, P> = <P as PartStarts<T, P>>::DriverArgs;
 /// The starts and construction inputs of the parts `Self` in the full
 /// protocol list `P`.
 pub trait PartStarts<T, P> {
+    /// Whether any extension needs the owner to select application state.
+    type ApplicationPlacement: crate::v1::packet_service::Placement =
+        crate::v1::streams::control::InTree;
     /// The connection inputs in protocol order.
     type Inputs: List;
     /// The starts in protocol order.
@@ -217,6 +224,9 @@ macro_rules! part_starts {
             WithFirstInitialSendSideStart<T, P, Self>: 'static,
             WithFirstInitialLinkStart<T, P, Self>: 'static,
         {
+            type ApplicationPlacement = <<First<Self> as PartStart<T,P>>::ApplicationPlacement
+                as crate::v1::packet_service::Placement>::Combine<
+                    <Rest<Self> as PartStarts<T,P>>::ApplicationPlacement>;
             type Inputs = WithFirstInput<T, P, Self>;
             type Starts = WithFirstStart<T, P, Self>;
             type RootStarts = WithFirstRootStart<T, P, Self>;

@@ -59,7 +59,8 @@ use crate::{
         },
         state_choices::{CryptoSendBufferOf, StateSide},
         streams::{
-            StreamSet, StreamsOf,
+            PlacementOf, StreamsOf,
+            control::Control,
             native_set::{DriverStreamSetOf, StreamSetPositions},
             send::StreamIntent,
         },
@@ -575,10 +576,11 @@ recovery_feedback! {
             ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
         PublisherOf<T, P>:
             StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-        StreamsOf<T, P>: StreamSet<
+        StreamsOf<T, P>: Control<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
+            PlacementOf<T>,
             SendParameters = SendParametersOf<T>,
         > + 'static,
         DriverLinkPathPlannerOf<T, P>: 'static,

@@ -4,9 +4,7 @@ use crate::kind::PathEntryKey;
 use crate::v1::connection_ids::PathLocalConnectionIdsOf;
 use core::marker::PhantomData;
 
-use crate::protocol::{
-    InitialKeysOf, OneRttKeyOf, ProtocolList, StreamResetsOf, StreamResetsOfParts, VersionOf,
-};
+use crate::protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, StreamResetsOf, VersionOf};
 use nitori_driver::{
     call::Composition,
     capability::Capability,
@@ -100,7 +98,7 @@ use crate::{
         },
         state_choices::{CryptoSendBufferOf, StateMakerChoices, StateSide},
         streams::{
-            StreamSet, StreamsOf,
+            StreamsOf,
             native_set::{DriverStreamSetOf, StreamSetPositions},
             send::StreamIntent,
         },
@@ -136,7 +134,14 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: 'static,
-    StreamsOf<T, P>: 'static,
+    StreamsOf<T, P>: 'static
+        + crate::v1::streams::control::Control<
+            crate::v1::CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            crate::protocol::StreamResetsOfParts<P>,
+            crate::v1::streams::PlacementOf<T>,
+            SendParameters = SendParametersOf<T>,
+        >,
 {
     fn into_write_loan<'a>(writer: V1FrameWriterLoan<'a, T, P, Extra::Loan<'a>>) -> Self::Loan<'a>;
 
@@ -195,12 +200,9 @@ where
     PublisherOf<T, P>:
         StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, P>: StreamSet<
-            CloseCauseOf<T, P>,
-            SendTypes<T, P>,
-            StreamResetsOfParts<P>,
-            SendParameters = SendParametersOf<T>,
-        > + 'static,
+    StreamsOf<T, P>: 'static + crate::v1::streams::control::Control<
+    crate::v1::CloseCauseOf<T,P>,SendTypes<T,P>,crate::protocol::StreamResetsOfParts<P>,
+    crate::v1::streams::PlacementOf<T>,SendParameters=SendParametersOf<T>>,
     RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
             InstantOf<T>,
             OthersOf<'a, T, P>,
@@ -255,12 +257,9 @@ crate::v1::input::driver::__v1_branch_tree! {
         PublisherOf<T, P>:
             StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
         StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-        StreamsOf<T, P>: StreamSet<
-                CloseCauseOf<T, P>,
-                SendTypes<T, P>,
-                StreamResetsOfParts<P>,
-                SendParameters = SendParametersOf<T>,
-            > + 'static,
+        StreamsOf<T, P>: 'static + crate::v1::streams::control::Control<
+    crate::v1::CloseCauseOf<T,P>,SendTypes<T,P>,crate::protocol::StreamResetsOfParts<P>,
+    crate::v1::streams::PlacementOf<T>,SendParameters=SendParametersOf<T>>,
         RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
                 InstantOf<T>,
                 OthersOf<'a, T, P>,
