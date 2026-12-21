@@ -275,10 +275,11 @@ pub struct ConnectionFacts<T: v1::Choices, V: VersionProtection<T::Crypto> = V1>
     validation: AddressValidation,
     client_dcid: ConnectionId,
     first_local_connection_id: ConnectionId,
-    incoming: Option<IncomingStart>,
+    incoming: Option<IncomingStart<V>>,
 }
 
-struct IncomingStart {
+struct IncomingStart<V> {
+    original: V,
     client_scid: ConnectionId,
     original_destination_connection_id: Option<ConnectionId>,
     fully_deployed: Vec<Version>,
@@ -306,15 +307,16 @@ impl<T: v1::Choices, V: VersionProtection<T::Crypto>> ConnectionFacts<T, V> {
         core: CoreFacts<T, V>,
         first_link_id: &LinkIdOf<T>,
         client_scid: ConnectionId,
-        original: Version,
+        original: V,
         fully_deployed: Vec<Version>,
     ) -> Self {
         let incoming = IncomingStart {
+            original,
             client_scid,
             original_destination_connection_id: core.original_destination_connection_id,
             fully_deployed,
         };
-        Self::new(core, first_link_id, original, Some(incoming))
+        Self::new(core, first_link_id, original.version(), Some(incoming))
     }
 
     pub(crate) fn outgoing(
@@ -329,7 +331,7 @@ impl<T: v1::Choices, V: VersionProtection<T::Crypto>> ConnectionFacts<T, V> {
         core: CoreFacts<T, V>,
         first_link_id: &LinkIdOf<T>,
         client_initial_version: Version,
-        incoming: Option<IncomingStart>,
+        incoming: Option<IncomingStart<V>>,
     ) -> Self {
         Self {
             first_link_id: first_link_id.clone(),
@@ -394,6 +396,12 @@ impl<T: v1::Choices, V: VersionProtection<T::Crypto>> ConnectionFacts<T, V> {
     /// server connection.
     pub fn original_version(&self) -> Option<Version> {
         self.incoming.as_ref().map(|_| self.client_initial_version)
+    }
+
+    /// The tag retained from admission, even if the set of versions a new
+    /// recognizer accepts has changed in the meantime.
+    pub(crate) fn incoming_version(&self) -> Option<V> {
+        self.incoming.as_ref().map(|start| start.original)
     }
 
     /// The effective `fully_deployed_versions` of the binding on which an

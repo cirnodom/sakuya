@@ -602,3 +602,102 @@ fn the_default_reader_preserves_the_client_hello_error_source() {
     assert_eq!(state.received_bytes(), size);
     assert!(state.first_client_hello().is_none());
 }
+
+#[test]
+fn a_recognizer_can_decline_packet_decoding_after_the_identity_check() {
+    use core::cell::Cell;
+    use sakuya_connection::v1::input::LogicalPathDatagramReceiver as _;
+    use sakuya_wire::version::Version;
+    use sakuya_wire_v1::header::VersionRecognizer;
+
+    #[derive(Clone, Copy)]
+    struct Once<'a>(&'a Cell<usize>);
+
+    impl VersionRecognizer for Once<'_> {
+        type Version = V1;
+
+        fn recognize(&self, version: Version) -> Option<V1> {
+            let calls = self.0.get();
+            self.0.set(calls + 1);
+            if calls == 0 {
+                V1.recognize(version)
+            } else {
+                None
+            }
+        }
+    }
+
+    let keys = PacketKeys::new();
+    let hello = client_hello();
+    let first = padded_initial(0, &crypto(0, &hello), &keys.client_initial);
+    for queued in [false, true] {
+        advance_to(ms(1));
+        let source = link();
+        let (routing, mut receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
+        let mut state = state();
+        state.keep_layout();
+        let taken = if queued {
+            routing.deliver(first.clone(), &source);
+            None
+        } else {
+            Some(arrived(first.clone(), &source))
+        };
+        let calls = Cell::new(0);
+        let result = Outer::new().poll(&mut pin!(read_initial_with_for::<
+            ServerChoices,
+            Parts,
+            _,
+            _,
+            _,
+            _,
+            _,
+            _,
+            (),
+        >(
+            &mut state,
+            Once(&calls),
+            taken,
+            &mut receiver,
+            |_, _| Poll::Pending,
+        )));
+        assert!(result.is_pending());
+        assert_eq!(calls.get(), 2, "one identity check and one packet decode");
+        assert!(receiver.lock().is_empty());
+        assert_eq!(receiver.lock().taken_bytes(), 0);
+        assert_eq!(state.received_bytes(), first.len());
+        let [datagram] = state.layout().unwrap().datagrams() else {
+            panic!("the matching datagram is counted exactly once");
+        };
+        assert_eq!(datagram.size(), first.len());
+        assert!(datagram.packets().is_empty());
+
+        // The identity still binds the attempt. Decoding failed before
+        // packet-number admission, so the same Initial can now open.
+        let other = initial(
+            cid(&[0xaa; CLIENT_CID.len()]),
+            0,
+            &[0x01],
+            MIN_DATAGRAM_SIZE,
+            &keys.client_initial,
+        );
+        let result = Outer::new().poll(&mut pin!(read_first_flight::<
+            ServerChoices,
+            Parts,
+            _,
+            _,
+            _,
+            _,
+        >(
+            &mut state,
+            [arrived(other, &source), arrived(first.clone(), &source)],
+            &mut receiver,
+            MessageLimits::default(),
+        )));
+        assert!(matches!(result, Poll::Ready(Ok(()))));
+        assert_eq!(state.received_bytes(), first.len() * 2);
+        assert_eq!(
+            state.first_client_hello().unwrap().encoded().encoded(),
+            hello.as_slice()
+        );
+    }
+}

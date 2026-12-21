@@ -347,6 +347,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingStart<E, S> {
                     domain,
                     receiver,
                     facts,
+                    version,
                     client_dcid,
                     client_scid,
                     declarations,
@@ -401,7 +402,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingStart<E, S> {
                 core,
                 link.id(),
                 client_scid,
-                facts.version,
+                version.tag,
                 domain
                     .births
                     .fully_deployed_versions(declarations.as_deref())

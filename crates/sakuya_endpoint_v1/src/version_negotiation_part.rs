@@ -25,7 +25,7 @@ use sakuya_connection_version_negotiation::{
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 use sakuya_wire::version::Version;
-use sakuya_wire_v1::header::{LongHeaderVersion as _, VERSION, VersionRecognizer as _};
+use sakuya_wire_v1::header::{LongHeaderVersion as _, VERSION};
 use smallvec::SmallVec;
 
 use crate::{
@@ -327,14 +327,11 @@ where
             .core
             .take()
             .expect("version negotiation takes the facts once");
-        let original_wire = facts.original_version().unwrap_or(VERSION);
-        // invariant: incoming server connections admit only versions
-        // recognized by `E::VersionRecognizer`; `AcceptingServerRole` enforces
-        // `VS::Recognizer = E::VersionRecognizer`, so `original_wire` received
-        // from the router is guaranteed to be recognized by `VS::Recognizer`.
-        let original = VS::Recognizer::default()
-            .recognize(original_wire)
-            .expect("incoming original version is recognized by VersionSuite::Recognizer");
+        // Invariant: the sealed server role only constructs incoming facts.
+        // Admission already established the version for this connection.
+        let original = facts
+            .incoming_version()
+            .expect("server connections start from admitted input");
         let mut server_args = config.server_args;
         if let (Some(apply), Some(deployed)) =
             (config.apply_fully_deployed, facts.fully_deployed_versions())

@@ -611,6 +611,8 @@ macro_rules! exchange_bidi_streams {
     }};
 }
 
+#[path = "version_negotiation_loopback/admitted_version.rs"]
+mod admitted_version;
 #[path = "version_negotiation_loopback/basic_and_compatible.rs"]
 mod basic_and_compatible;
 #[path = "version_negotiation_loopback/incompatible_vn.rs"]

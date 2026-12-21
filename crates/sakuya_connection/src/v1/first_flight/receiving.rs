@@ -122,12 +122,22 @@ where
     for datagram in taken {
         let dcid_len = state.start.dcid_len;
         let (mut payload, arrival) = datagram.into_parts();
+        let Some(scid) = of_attempt::<T, _>(
+            &state.attempt,
+            state.keys.receive.version(),
+            &payload,
+            arrival.link(),
+            &recognizer,
+        ) else {
+            continue;
+        };
         receive_datagram::<T, L, Ie, Iv, Tls, Ti, V, R>(
             state,
             recognizer,
             &mut payload,
             &arrival,
             dcid_len,
+            scid,
         )?;
     }
 
@@ -161,17 +171,16 @@ where
             // invariant: the records taken out are not all read, or were
             // just taken out of a ready receive area, which holds one
             let delivery = taken.front().expect("a record taken out is there");
-            let expected_version = state.keys.receive.version();
-            let ours = of_attempt::<T, _>(
+            let scid = of_attempt::<T, _>(
                 &state.attempt,
-                expected_version,
+                state.keys.receive.version(),
                 delivery.bytes(),
                 delivery.arrival().link(),
                 &recognizer,
             );
             // a datagram of the attempt is claimed and read in its record,
             // in place
-            let received = if ours {
+            let received = if let Some(scid) = scid {
                 let dcid_len = short_dcid_len(delivery.route_match());
                 let arrival = delivery.arrival().clone();
                 receive_datagram::<T, L, Ie, Iv, Tls, Ti, V, R>(
@@ -180,6 +189,7 @@ where
                     delivery.claim(),
                     &arrival,
                     dcid_len,
+                    scid,
                 )
             } else {
                 Ok(())
@@ -200,12 +210,14 @@ where
 /// Receive the datagram `bytes`, which arrived as `arrival` says, into
 /// `state`, as [`read_initial_with_for`] says, in place, cutting it with
 /// `dcid_len` as the length of a short header's Destination Connection ID.
+/// The caller checked the first packet's `scid` before claiming the datagram.
 fn receive_datagram<T, L, Ie, Iv, Tls, Ti, V, R>(
     state: &mut FirstFlightReadState<T, V>,
     recognizer: R,
     bytes: &mut [u8],
     arrival: &ArrivalFacts<T::Link>,
     dcid_len: ConnectionIdLength,
+    scid: ConnectionId,
 ) -> Result<(), ReadFirstFlightError<ConnectionErrorOf<L>>>
 where
     T: Choices<Side = Server<Tls, Ti>>,
@@ -215,21 +227,7 @@ where
     V: VersionProtection<T::Crypto>,
     R: VersionRecognizer<Version = V> + Copy,
 {
-    let expected_version = state.keys.receive.version();
-    if !of_attempt::<T, _>(
-        &state.attempt,
-        expected_version,
-        bytes,
-        arrival.link(),
-        &recognizer,
-    ) {
-        return Ok(());
-    }
     if state.attempt.is_none() {
-        // invariant: `of_attempt` holds only for a first packet with a
-        // Source Connection ID to read
-        let scid = first_packet_scid(bytes, &recognizer, expected_version)
-            .expect("a datagram of the attempt has a Source Connection ID");
         state.attempt = Some((arrival.link().id().clone(), scid));
     }
     let size = bytes.len();
@@ -291,40 +289,30 @@ where
     Ok(())
 }
 
-/// Whether the datagram `bytes`, arrived over `link`, belongs to `attempt`:
-/// its first packet is a recognized Initial or 0-RTT packet of `expected_version`,
-/// over the attempt's link and from its Source Connection ID, or of any link and
-/// Source Connection ID before the first datagram was read.
+/// Return the first packet's Source Connection ID if it is an Initial
+/// or 0-RTT packet of the expected version. Once the attempt is known,
+/// both its link and its Source Connection ID must match.
 fn of_attempt<T: Choices, R: VersionRecognizer>(
     attempt: &Option<(LinkIdOf<T>, ConnectionId)>,
     expected_version: R::Version,
     bytes: &[u8],
     link: &T::Link,
     recognizer: &R,
-) -> bool {
-    let Some(scid) = first_packet_scid(bytes, recognizer, expected_version) else {
-        return false;
-    };
-    match attempt {
-        Some((first_link, first_scid)) => first_link == link.id() && *first_scid == scid,
-        None => true,
-    }
-}
-
-/// The Source Connection ID of the first packet of a datagram, `bytes`,
-/// when that is a recognized Initial or 0-RTT packet of `expected_version`.
-fn first_packet_scid<R: VersionRecognizer>(
-    bytes: &[u8],
-    recognizer: &R,
-    expected_version: R::Version,
 ) -> Option<ConnectionId> {
     let identity = read_long_header_identity_for(bytes, recognizer)?;
-    (identity.version_tag() == expected_version
-        && matches!(
+    if identity.version_tag() != expected_version
+        || !matches!(
             identity.packet_type(),
             LongPacketType::Initial | LongPacketType::ZeroRtt
-        ))
-    .then_some(identity.scid())
+        )
+    {
+        return None;
+    }
+    let scid = identity.scid();
+    match attempt {
+        Some((first_link, first_scid)) if first_link != link.id() || *first_scid != scid => None,
+        _ => Some(scid),
+    }
 }
 
 /// Receive the Initial packet `packet`, arrived at `at` with `ecn`, into
