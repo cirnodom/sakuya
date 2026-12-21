@@ -22,7 +22,9 @@ use crate::{
         FullyDeployedVersionsSnafu, InvalidEndpointConfigError, OfferedVersionsError,
         OfferedVersionsSnafu, check_fully_deployed_versions, check_offered_versions,
     },
-    domain::{BirthFactory, Births, Domain, DomainParts, PeerGroupedResetDetector},
+    domain::{
+        BindingVersionService, BirthFactory, Births, Domain, DomainParts, PeerGroupedResetDetector,
+    },
     dropped_input::DroppedInputCounts,
     handshake::ClientHandshakeConfig,
     incoming::IncomingStream,
@@ -98,7 +100,10 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
             version_recognizer,
         )
         .with_stateless_reset(PeerGroupedResetDetector::new(reset_tokens.clone()))
-        .with_version_service(versions)
+        .with_version_service(BindingVersionService {
+            births: Arc::clone(&births),
+            versions,
+        })
         .with_initial_acceptance(InitialAcceptance::new(
             BirthFactory::new(Arc::clone(&births)),
             Arc::new(unclaimed.poster()),

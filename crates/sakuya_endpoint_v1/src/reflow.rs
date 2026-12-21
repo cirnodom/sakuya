@@ -22,7 +22,7 @@ use sakuya_link::{
 use crate::{
     address_token::AddressTokens as _,
     choices::{DatagramOf, EndpointChoices, LinkOf, SharedStateOf, SynchronizationOf, WorkOf},
-    domain::Domain,
+    domain::{Domain, ReplyDestination},
     incoming::{IncomingShared, TerminableIncoming},
     role::{AcceptingServerRole, ServerRole},
     send_set::BoundedSendSet,
@@ -92,7 +92,8 @@ pub struct ReflowQueues<E: EndpointChoices> {
     /// The datagrams no connection claimed that may start one.
     pub(crate) unclaimed: UnclaimedWorkQueue<E>,
     /// The Version Negotiation responses to send.
-    pub(crate) version_negotiation: VersionNegotiationQueue<LinkOf<E>, SynchronizationOf<E>>,
+    pub(crate) version_negotiation:
+        VersionNegotiationQueue<ReplyDestination<E>, SynchronizationOf<E>>,
 }
 
 /// The datagrams no connection claimed that may start one, as the reflow
@@ -490,14 +491,15 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ServerReflow<E, S> {
     fn version_negotiation(
         &mut self,
         domain: &Arc<Domain<E>>,
-        pending: PendingVersionNegotiation<LinkOf<E>>,
+        pending: PendingVersionNegotiation<ReplyDestination<E>>,
     ) {
-        let offered = domain.offered_versions(&pending.link.registration());
+        let ReplyDestination { link, declarations } = pending.link;
+        let offered = domain.births.offered_versions(declarations.as_deref());
         let Ok(packet) = encode_version_negotiation(
             &pending.client_dcid,
             &pending.client_scid,
             pending.client_version,
-            &offered,
+            offered,
             &domain.random,
         ) else {
             // The random source failed: this response is not sent, as if
@@ -506,7 +508,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ServerReflow<E, S> {
         };
         if self
             .version_negotiation_sends
-            .try_push(Responses::respond(pending.link, packet))
+            .try_push(Responses::respond(link, packet))
             .is_err()
         {
             self.shared.count_version_negotiation_send_set_full();

@@ -24,7 +24,7 @@ use sakuya_datagram_routing_v1::route::{
     interpretation::RecognizedInitial,
     recognizer::ConnectionIdGenerator,
     reset::{StatelessResetDetector, StatelessResetTokens},
-    router::DatagramRouter,
+    router::{DatagramRouter, VersionService},
 };
 use sakuya_link::{BindingId, CopiedPayload, LinkId, ReceivedDatagram, byte_quota::ByteQuota};
 use sakuya_wire::version::Version;
@@ -58,11 +58,33 @@ pub(crate) type RouterOf<E> = DatagramRouter<
     RouteIndexOf<E>,
     ZeroLengthLocalRecognizer<<E as EndpointChoices>::Recognizer, ZeroLengthLocalsOf<E>>,
     PeerGroupedResetDetector<E>,
-    NegotiatingVersionService<LinkOf<E>, SynchronizationOf<E>>,
+    BindingVersionService<E>,
     InitialAcceptance<BirthFactory<E>, ReflowPosterOf<E>>,
     (),
     <E as EndpointChoices>::VersionRecognizer,
 >;
+
+/// The information needed to send one deferred version reply. The
+/// declaration is a property of this work, not of the link.
+pub(crate) struct ReplyDestination<E: EndpointChoices> {
+    pub(crate) link: LinkOf<E>,
+    pub(crate) declarations: Option<Arc<BindingDeclarations>>,
+}
+
+pub(crate) struct BindingVersionService<E: EndpointChoices> {
+    pub(crate) births: Arc<Births<E>>,
+    pub(crate) versions: NegotiatingVersionService<ReplyDestination<E>, SynchronizationOf<E>>,
+}
+
+impl<E: EndpointChoices> VersionService<CopiedPayload, LinkOf<E>> for BindingVersionService<E> {
+    fn unsupported_version(&self, version: Version, datagram: DatagramOf<E>) {
+        self.versions
+            .enqueue_for(version, datagram, |link| ReplyDestination {
+                declarations: self.births.declarations(&link.registration()),
+                link: link.clone(),
+            });
+    }
+}
 
 /// Detects the stateless resets of an endpoint of the choices `E` in its
 /// table of the peers' tokens, by the peer of the arriving link.
@@ -126,7 +148,7 @@ struct DomainState<E: EndpointChoices> {
     close_wakers: Vec<Waker>,
     incoming_waiters: Vec<Arc<closing::IncomingWaiter>>,
     next_declaration_generation: BindingGeneration,
-    declarations: HashMap<BindingRegistration, BindingDeclarations, HashBuilderOf<E>>,
+    declarations: HashMap<BindingRegistration, Arc<BindingDeclarations>, HashBuilderOf<E>>,
 }
 
 /// A distinct generation for each driver, even when the host adds a
@@ -247,6 +269,7 @@ impl<E: EndpointChoices> Domain<E> {
         registration: BindingRegistration,
         declarations: BindingDeclarations,
     ) {
+        let declarations = Arc::new(declarations);
         self.shared.with(|state| {
             state.declarations.insert(registration, declarations);
         });
@@ -276,41 +299,6 @@ impl<E: EndpointChoices> Domain<E> {
     pub(crate) fn declarations_len_and_capacity(&self) -> (usize, usize) {
         self.shared
             .with(|state| (state.declarations.len(), state.declarations.capacity()))
-    }
-
-    /// Whether the binding `id` declared that its transport validates the
-    /// peer's address.
-    pub(crate) fn transport_validated(&self, id: &BindingRegistration) -> bool {
-        self.shared.with(|state| {
-            state
-                .declarations
-                .get(id)
-                .is_some_and(|entry| entry.transport_validated)
-        })
-    }
-
-    /// The versions a Version Negotiation packet sent on the binding `id`
-    /// lists.
-    pub(crate) fn offered_versions(&self, id: &BindingRegistration) -> Vec<Version> {
-        self.births.offered_versions(id)
-    }
-
-    /// The effective `fully_deployed_versions` for the binding `id`, falling
-    /// back from binding override -> server config -> binding `offered_versions`
-    /// -> server `offered_versions`.
-    pub(crate) fn fully_deployed_versions(&self, id: &BindingRegistration) -> Vec<Version> {
-        self.births.fully_deployed_versions(id)
-    }
-
-    /// The recognized route versions for a connection accepted or handed off
-    /// on binding `id` starting with `initial_version`.
-    pub(crate) fn initial_route_versions(
-        &self,
-        id: &BindingRegistration,
-        initial_version: Version,
-    ) -> SmallVec<[Version; 2]> {
-        self.births
-            .initial_route_versions(Some(id), initial_version)
     }
 
     /// Registers a route entry matching `versions` under `association`,
@@ -436,6 +424,7 @@ mod publication {
         pub(crate) receiver: ConnectionDatagramReceiver<E>,
         pub(crate) datagram: DatagramOf<E>,
         pub(crate) initial: RecognizedInitial<LocalOf<E>>,
+        pub(crate) declarations: Option<Arc<BindingDeclarations>>,
     }
 }
 
@@ -471,34 +460,36 @@ impl<E: EndpointChoices> Births<E> {
         &self.shared
     }
 
-    pub(crate) fn offered_versions(&self, id: &BindingRegistration) -> Vec<Version> {
+    /// Snapshot exactly this live generation before preparing a receiver
+    /// or queuing a reply. Never hold the domain borrow across either.
+    fn declarations(&self, id: &BindingRegistration) -> Option<Arc<BindingDeclarations>> {
         self.shared
-            .with(|state| {
-                state
-                    .declarations
-                    .get(id)
-                    .and_then(|entry| entry.offered_versions.clone())
-            })
-            .unwrap_or_else(|| self.offered_versions.clone())
+            .with(|state| state.declarations.get(id).cloned())
     }
 
-    pub(crate) fn fully_deployed_versions(&self, id: &BindingRegistration) -> Vec<Version> {
-        let from_binding = self.shared.with(|state| {
-            let decl = state.declarations.get(id);
-            if let Some(deployed) = decl.and_then(|d| d.fully_deployed_versions.as_ref()) {
-                return Some(deployed.clone());
-            }
-            if let Some(server_deployed) = &self.fully_deployed_versions {
-                return Some(server_deployed.clone());
-            }
-            decl.and_then(|d| d.offered_versions.clone())
-        });
-        from_binding.unwrap_or_else(|| self.offered_versions.clone())
+    pub(crate) fn offered_versions<'a>(
+        &'a self,
+        binding: Option<&'a BindingDeclarations>,
+    ) -> &'a [Version] {
+        binding
+            .and_then(|d| d.offered_versions.as_deref())
+            .unwrap_or(&self.offered_versions)
     }
 
-    fn initial_route_versions(
+    /// Binding deployment, server deployment, binding offer, server offer.
+    pub(crate) fn fully_deployed_versions<'a>(
+        &'a self,
+        binding: Option<&'a BindingDeclarations>,
+    ) -> &'a [Version] {
+        binding
+            .and_then(|d| d.fully_deployed_versions.as_deref())
+            .or(self.fully_deployed_versions.as_deref())
+            .unwrap_or_else(|| self.offered_versions(binding))
+    }
+
+    pub(crate) fn initial_route_versions(
         &self,
-        binding: Option<&BindingRegistration>,
+        binding: Option<&BindingDeclarations>,
         initial_version: Version,
     ) -> SmallVec<[Version; 2]> {
         let recognizer = E::VersionRecognizer::default();
@@ -509,19 +500,11 @@ impl<E: EndpointChoices> Births<E> {
                 versions.push(version);
             }
         };
-        let (offered, deployed) = match binding {
-            Some(id) => (self.offered_versions(id), self.fully_deployed_versions(id)),
-            None => (
-                self.offered_versions.clone(),
-                self.fully_deployed_versions
-                    .clone()
-                    .unwrap_or_else(|| self.offered_versions.clone()),
-            ),
-        };
-        for version in offered {
-            push_recognized(version);
-        }
-        for version in deployed {
+        for &version in self
+            .offered_versions(binding)
+            .iter()
+            .chain(self.fully_deployed_versions(binding))
+        {
             push_recognized(version);
         }
         versions
@@ -590,8 +573,7 @@ impl<E: EndpointChoices> InitialReceiverFactory<CopiedPayload, LinkOf<E>, RouteI
         &self,
         initial: &RecognizedInitial<LocalOf<E>>,
     ) -> Option<PreparedReceiver<EndpointDeliverer<E>, PreparedBirth<E>>> {
-        let versions = self.births.initial_route_versions(None, initial.version());
-        self.prepare_with_versions(versions)
+        self.prepare_for_binding(None, initial.version())
     }
 
     fn prepare_for_datagram(
@@ -599,18 +581,20 @@ impl<E: EndpointChoices> InitialReceiverFactory<CopiedPayload, LinkOf<E>, RouteI
         initial: &RecognizedInitial<LocalOf<E>>,
         datagram: &ReceivedDatagram<CopiedPayload, LinkOf<E>>,
     ) -> Option<PreparedReceiver<EndpointDeliverer<E>, PreparedBirth<E>>> {
-        let versions = self
-            .births
-            .initial_route_versions(Some(&datagram.link().registration()), initial.version());
-        self.prepare_with_versions(versions)
+        let declarations = self.births.declarations(&datagram.link().registration());
+        self.prepare_for_binding(declarations, initial.version())
     }
 }
 
 impl<E: EndpointChoices> BirthFactory<E> {
-    fn prepare_with_versions(
+    fn prepare_for_binding(
         &self,
-        versions: SmallVec<[Version; 2]>,
+        declarations: Option<Arc<BindingDeclarations>>,
+        initial_version: Version,
     ) -> Option<PreparedReceiver<EndpointDeliverer<E>, PreparedBirth<E>>> {
+        let versions = self
+            .births
+            .initial_route_versions(declarations.as_deref(), initial_version);
         let mut receiver =
             ConnectionDatagramReceiver::<E>::new(self.births.receive_queue_byte_capacity).ok()?;
         // What queues in the receiver of an incoming connection counts in
@@ -623,7 +607,16 @@ impl<E: EndpointChoices> BirthFactory<E> {
             receiver.poster(),
             Arc::clone(&self.births.accounts),
         ));
-        Some(PreparedReceiver::new(deliverer, PreparedBirth { receiver }).with_versions(versions))
+        Some(
+            PreparedReceiver::new(
+                deliverer,
+                PreparedBirth {
+                    receiver,
+                    declarations,
+                },
+            )
+            .with_versions(versions),
+        )
     }
 }
 
@@ -631,6 +624,7 @@ impl<E: EndpointChoices> BirthFactory<E> {
 #[doc(hidden)]
 pub struct PreparedBirth<E: EndpointChoices> {
     receiver: ConnectionDatagramReceiver<E>,
+    declarations: Option<Arc<BindingDeclarations>>,
 }
 
 impl<E: EndpointChoices> InitialDatagramReceiver<CopiedPayload, LinkOf<E>, RouteIndexOf<E>>
@@ -646,6 +640,7 @@ impl<E: EndpointChoices> InitialDatagramReceiver<CopiedPayload, LinkOf<E>, Route
     ) -> Self::Output {
         Born {
             receiver: self.receiver.with_initial(registration),
+            declarations: self.declarations,
             datagram,
             initial,
         }

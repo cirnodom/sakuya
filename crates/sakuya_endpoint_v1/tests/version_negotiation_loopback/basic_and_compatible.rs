@@ -614,3 +614,116 @@ fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
         within("c driver", client_driver).await.unwrap();
     });
 }
+
+#[test]
+fn a_queued_version_reply_keeps_the_offer_after_the_binding_driver_stops() {
+    use core::{
+        future::poll_fn,
+        pin::Pin,
+        sync::atomic::AtomicBool,
+        task::{Context, Poll, Waker},
+    };
+    use sakuya_wire::header::codec::{read_long_header, read_version_negotiation};
+    use sakuya_wire_v1::{connection_id::ConnectionId, header::is_reserved_version};
+    use std::task::Wake;
+    use tokio::net::UdpSocket;
+
+    struct Posted(AtomicBool);
+
+    impl Wake for Posted {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    run(async {
+        let mut config = ServerConfig::new(
+            ServerStarts::new(false),
+            server_conn_capacities(),
+            thresholds(),
+            list![
+                VersionNegotiationServerConfig::new(
+                    base_v1_config!(None),
+                    CompatibleV1V2ServerArgs::new(vec![V1OrV2::V2, V1OrV2::V1]).unwrap(),
+                )
+                .with_route_versions([V2_VERSION, V1_VERSION])
+            ],
+            aead_tokens(),
+            TestRetryPolicy::Never,
+        )
+        .unwrap();
+        config.offered_versions = vec![V1_VERSION];
+        let (endpoint, mut reflow) =
+            Endpoint::<UdpV1V2, ServerCompat, NoClient>::new(endpoint_config::<
+                UdpV1V2,
+                ServerCompat,
+                NoClient,
+            >(config, ()))
+            .unwrap();
+        let binding = bind();
+        let address = binding.local_address();
+        let (_handle, driver) = endpoint
+            .add_accepting_binding(
+                binding,
+                BindingDeclarations {
+                    offered_versions: Some(vec![V2_VERSION, V1_VERSION]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        // Arm the response queue. The only input is a datagram of an
+        // unsupported version. Keep reflow suspended until the driver drops.
+        let posted = Arc::new(Posted(AtomicBool::new(false)));
+        let waker = Waker::from(Arc::clone(&posted));
+        assert!(
+            Pin::new(&mut reflow)
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        assert!(!posted.0.load(Ordering::Acquire));
+        let peer = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .unwrap();
+        let mut packet = super::security_regressions::build_unencrypted_long_packet(
+            V1,
+            true,
+            ConnectionId::new(&[0x71; 8]).unwrap(),
+            ConnectionId::new(&[0x72; 8]).unwrap(),
+            1200,
+        );
+        packet[1..5].copy_from_slice(&Version::new(0x1a2a_3a4a).to_be_bytes());
+        assert_eq!(peer.send_to(&packet, address).await.unwrap(), packet.len());
+        let mut driver = Box::pin(driver);
+        within(
+            "the binding posts the response",
+            poll_fn(|cx| {
+                assert!(driver.as_mut().poll(cx).is_pending());
+                if posted.0.load(Ordering::Acquire) {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            }),
+        )
+        .await;
+        drop(driver);
+
+        let reflow = tokio::task::spawn_local(reflow);
+        let mut bytes = [0; 1500];
+        let (len, source) = within("the queued reply", peer.recv_from(&mut bytes))
+            .await
+            .unwrap();
+        assert_eq!(source, address);
+        let mut input = &bytes[..len];
+        let header = read_long_header(&mut input).unwrap();
+        let reply = read_version_negotiation(&mut input, header).unwrap();
+        let mut versions = reply.supported_versions();
+        assert_eq!(versions.next(), Some(V2_VERSION));
+        assert_eq!(versions.next(), Some(V1_VERSION));
+        assert!(is_reserved_version(versions.next().unwrap()));
+        assert_eq!(versions.next(), None);
+        endpoint.close();
+        within("reflow stops", reflow).await.unwrap();
+    });
+}

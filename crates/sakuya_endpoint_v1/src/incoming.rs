@@ -71,7 +71,10 @@ use crate::{
         ConnectionDatagramReceiver, DatagramOf, EndpointChoices, LinkOf, PeerOf, SharedStateOf,
         SynchronizationOf, ZeroLengthOccupancyOf, claim_copied,
     },
-    config::{PreferredAddressConfig, ServerConnectionConfig, thresholds_against_clock},
+    config::{
+        BindingDeclarations, PreferredAddressConfig, ServerConnectionConfig,
+        thresholds_against_clock,
+    },
     connection::{make_connection, register_first_local},
     domain::{Born, Domain},
     dropped_input::DroppedInputCounts,
@@ -135,7 +138,6 @@ pub struct TerminableIncoming<E: EndpointChoices, S: AcceptingServerRole<E>> {
     facts: IncomingFacts<PeerOf<E>>,
     client_dcid: ConnectionId,
     client_scid: ConnectionId,
-    transport_validated: bool,
     zero_length: Option<ZeroLengthOccupancyOf<E>>,
     /// The first flight so far.
     flight: IncomingFlight<E, S>,
@@ -150,9 +152,8 @@ pub struct TerminableIncoming<E: EndpointChoices, S: AcceptingServerRole<E>> {
     /// sent for this connection; the endpoint validates the token the
     /// client returns with the same component.
     tokens: Arc<S::Tokens>,
-    /// Effective `fully_deployed_versions` of the binding on which this
-    /// incoming connection arrived.
-    fully_deployed_versions: Vec<Version>,
+    /// The declaration used when preparing this receiver.
+    declarations: Option<Arc<BindingDeclarations>>,
 }
 
 /// The first flight of an incoming connection: the datagrams taken from its
@@ -242,10 +243,8 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             token: admitted.token,
             born_from_zero_rtt: admitted.born_from_zero_rtt,
         };
-        let registration = born.datagram.link().registration();
-        let fully_deployed_versions = domain.fully_deployed_versions(&registration);
         Self {
-            transport_validated: domain.transport_validated(&registration),
+            declarations: born.declarations,
             domain: Arc::clone(domain),
             config: shared.connection.clone(),
             receiver: born.receiver,
@@ -262,7 +261,6 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             zero_length: None,
             used_new_tokens: shared.used_new_tokens.clone(),
             tokens: Arc::clone(&shared.tokens),
-            fully_deployed_versions,
         }
     }
 
@@ -274,7 +272,9 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
     /// Returns the effective `fully_deployed_versions` of the binding on which
     /// this incoming connection arrived.
     pub fn fully_deployed_versions(&self) -> &[Version] {
-        &self.fully_deployed_versions
+        self.domain
+            .births
+            .fully_deployed_versions(self.declarations.as_deref())
     }
 
     /// The configuration the connection will be made with: a clone of the
@@ -368,12 +368,16 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             }
         };
         push_version(self.facts.version);
-        for version in self.domain.offered_versions(&link.registration()) {
+        for &version in self
+            .domain
+            .births
+            .offered_versions(self.declarations.as_deref())
+        {
             if recognizer.recognize(version).is_some() {
                 push_version(version);
             }
         }
-        for version in &self.fully_deployed_versions {
+        for version in self.fully_deployed_versions() {
             if recognizer.recognize(*version).is_some() {
                 push_version(*version);
             }
@@ -431,14 +435,13 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             facts,
             client_dcid,
             client_scid,
-            transport_validated,
+            declarations,
             zero_length: _,
             flight,
             connection_ids: _,
             has_initial: _,
             used_new_tokens: _,
             tokens,
-            fully_deployed_versions,
         } = self;
         let (validation, original_destination_connection_id) = match facts.token {
             ReturnedToken::Retry { original_dcid, .. } => {
@@ -447,7 +450,9 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             ReturnedToken::NewToken(NewTokenAddress::Validated) => {
                 (AddressValidation::Validated, None)
             }
-            _ if transport_validated => (AddressValidation::Validated, None),
+            _ if declarations.as_ref().is_some_and(|d| d.transport_validated) => {
+                (AddressValidation::Validated, None)
+            }
             _ => (AddressValidation::NotValidated, None),
         };
         let handshake = config.handshake();
@@ -484,7 +489,10 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
                 link.id(),
                 client_scid,
                 facts.version,
-                fully_deployed_versions,
+                domain
+                    .births
+                    .fully_deployed_versions(declarations.as_deref())
+                    .to_vec(),
             ),
             link,
         ))
@@ -755,6 +763,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             client_dcid,
             client_scid,
             flight,
+            declarations,
             ..
         } = self;
         // invariant: as matched above
@@ -778,7 +787,9 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
                 }
             })
             .collect();
-        let versions = domain.initial_route_versions(&link.registration(), facts.version);
+        let versions = domain
+            .births
+            .initial_route_versions(declarations.as_deref(), facts.version);
         Ok(PassthroughHandoff {
             link,
             version: facts.version,

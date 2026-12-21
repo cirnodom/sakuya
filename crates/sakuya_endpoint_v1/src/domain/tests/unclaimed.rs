@@ -20,7 +20,7 @@ use sakuya_wire_v1::{
 type Queue = UnclaimedWorkQueue<TestChoices>;
 
 struct Routing {
-    domain: Domain<TestChoices>,
+    domain: Arc<Domain<TestChoices>>,
     link: LinkOf<TestChoices>,
 }
 
@@ -52,7 +52,10 @@ impl Routing {
         .with_stateless_reset(PeerGroupedResetDetector::<TestChoices>::new(
             reset_tokens.clone(),
         ))
-        .with_version_service(versions)
+        .with_version_service(BindingVersionService {
+            births: Arc::clone(&births),
+            versions,
+        })
         .with_initial_acceptance(InitialAcceptance::new(
             BirthFactory::new(Arc::clone(&births)),
             Arc::new(queue.poster()),
@@ -79,7 +82,13 @@ impl Routing {
         let (member, _) =
             MemoryLink::<()>::new(4433, ([192, 0, 2, 7], 50000).into(), &BindingId::new());
         let link = LinkCore::from_member(Sum1::V0(member)).endpoint_link();
-        (Self { domain, link }, queue)
+        (
+            Self {
+                domain: Arc::new(domain),
+                link,
+            },
+            queue,
+        )
     }
 
     fn route(&self, bytes: &[u8]) {
@@ -276,4 +285,80 @@ fn interleaved_attempts_keep_their_own_registration_and_first_datagram() {
     assert_eq!(router.index().registration_count(), 0);
     assert_eq!(routing.used(), 0);
     assert_eq!(routing.domain.births.accounts().incoming().used(), 0);
+}
+
+#[test]
+#[allow(
+    clippy::arc_with_non_send_sync,
+    reason = "the test driver shares the single-threaded routing domain"
+)]
+fn a_birth_keeps_its_declaration_and_a_late_decline_still_rechecks_existing_entries() {
+    use crate::{
+        binding::{Accepting, BindingDriver, shared::BindingShared},
+        endpoint::EndpointBindingDriver,
+    };
+
+    let (mut routing, mut queue) = Routing::new();
+    let domain = &routing.domain;
+    let binding = MemoryBinding::new();
+    let registration = domain.next_registration(binding.id().clone());
+    let (member, _far) = MemoryLink::new(4433, ([192, 0, 2, 7], 50000).into(), binding.id());
+    let shared = Arc::new(BindingShared::registered(
+        binding,
+        registration.clone(),
+        domain.closed_flag(),
+    ));
+    routing.link = shared.admit_connected(member).unwrap();
+    let driver: EndpointBindingDriver<TestChoices, MemoryBinding, Accepting> =
+        BindingDriver::new(shared, Arc::clone(domain), Arc::clone(domain))
+            .registered(|domain, registration| domain.release_binding(registration));
+    let original = BindingDeclarations {
+        transport_validated: true,
+        offered_versions: Some(vec![VERSION]),
+        fully_deployed_versions: Some(vec![sakuya_wire_v2::VERSION, VERSION]),
+    };
+    domain.declare(registration.clone(), original.clone());
+    let saved = Arc::downgrade(&domain.births.declarations(&registration).unwrap());
+
+    routing.route(&initial(1200));
+    let first = routing.current(&mut queue).take();
+    let mut born = domain.router.resume(first).expect("registered receiver");
+    let follow = initial(1300);
+    routing.route(&follow);
+    let declined = born.receiver.lock().box_front().expect("first offer");
+    drop(driver);
+    assert!(domain.births.declarations(&registration).is_none());
+    assert_eq!(born.declarations.as_deref(), Some(&original));
+    assert_eq!(
+        domain
+            .births
+            .fully_deployed_versions(born.declarations.as_deref()),
+        &[sakuya_wire_v2::VERSION, VERSION]
+    );
+
+    // This entry was not in the frozen round. The last candidate gives
+    // up after its originating binding has already been removed.
+    let mut later = ConnectionDatagramReceiver::<TestChoices>::new(64 << 10).unwrap();
+    let _entry = domain.register(
+        MatchAssociation::InitialDcid(NonEmptyCid::try_from(&[0x83; 8][..]).unwrap()),
+        &later,
+        [VERSION],
+    );
+    drop(declined);
+    assert_eq!(routing.used(), follow.len());
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(matches!(
+        queue.poll_current(domain, &mut cx),
+        Poll::Ready(None)
+    ));
+    let mut delivered = later.lock().box_front().expect("new candidate");
+    assert_eq!(delivered.delivery().claim(), follow.as_slice());
+    assert!(born.receiver.lock().is_empty());
+    assert_eq!(routing.used(), 0);
+    drop(born);
+    assert!(
+        saved.upgrade().is_none(),
+        "the link retained the declaration"
+    );
+    assert!(routing.link.binding_stopped());
 }

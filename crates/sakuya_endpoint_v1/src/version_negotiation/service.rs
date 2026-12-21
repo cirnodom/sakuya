@@ -89,6 +89,19 @@ impl<P: AsRef<[u8]>, L: Link, Y: EndpointSynchronization> VersionService<P, L>
     for NegotiatingVersionService<L, Y>
 {
     fn unsupported_version(&self, version: Version, datagram: ReceivedDatagram<P, L>) {
+        self.enqueue_for(version, datagram, L::clone);
+    }
+}
+
+impl<D, Y: EndpointSynchronization> NegotiatingVersionService<D, Y> {
+    /// Capture the destination only for a packet we may answer, before
+    /// borrowing the response queue.
+    pub(crate) fn enqueue_for<P: AsRef<[u8]>, L: Link>(
+        &self,
+        version: Version,
+        datagram: ReceivedDatagram<P, L>,
+        destination: impl FnOnce(&L) -> D,
+    ) {
         let mut bytes = datagram.payload().as_ref();
         if bytes.len() < MIN_DATAGRAM_SIZE {
             return;
@@ -103,7 +116,7 @@ impl<P: AsRef<[u8]>, L: Link, Y: EndpointSynchronization> VersionService<P, L>
             client_dcid: *header.dcid(),
             client_scid: *header.scid(),
             client_version: version,
-            link: datagram.link().clone(),
+            link: destination(datagram.link()),
         };
         drop(datagram);
         self.shared.push(pending);

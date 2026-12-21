@@ -184,8 +184,20 @@ fn an_old_link_cannot_take_the_replacement_binding_or_unregister_it() {
     assert_eq!(domain.declarations_len_and_capacity().0, 2);
     assert!(link.registration() == first.shared().registration);
     assert!(link.registration() != *replacement);
-    assert!(!domain.transport_validated(&link.registration()));
-    assert!(domain.transport_validated(replacement));
+    assert!(
+        !domain
+            .births
+            .declarations(&link.registration())
+            .unwrap()
+            .transport_validated
+    );
+    assert!(
+        domain
+            .births
+            .declarations(replacement)
+            .unwrap()
+            .transport_validated
+    );
 
     // Both drivers still exist. A new request on the first link is
     // dispatched only by its original driver.
@@ -201,7 +213,13 @@ fn an_old_link_cannot_take_the_replacement_binding_or_unregister_it() {
 
     drop(first_driver);
     assert_eq!(domain.declarations_len_and_capacity().0, 1);
-    assert!(domain.transport_validated(replacement));
+    assert!(
+        domain
+            .births
+            .declarations(replacement)
+            .unwrap()
+            .transport_validated
+    );
     assert!(
         !domain
             .shared
@@ -239,9 +257,38 @@ fn an_old_link_cannot_take_the_replacement_binding_or_unregister_it() {
         .unwrap()
         .unwrap();
     assert!(new_beside.registration() == *replacement);
-    assert!(domain.transport_validated(&new_beside.registration()));
+    assert!(
+        domain
+            .births
+            .declarations(&new_beside.registration())
+            .unwrap()
+            .transport_validated
+    );
     drop(second_driver);
     assert_eq!(domain.declarations_len_and_capacity().0, 0);
+}
+
+#[test]
+fn deployed_versions_fall_back_to_server_deployment_then_the_effective_offer() {
+    let binding = BindingDeclarations {
+        offered_versions: Some(vec![VERSION]),
+        ..Default::default()
+    };
+    let v2 = sakuya_wire_v2::VERSION;
+    let births = Births::<TestChoices>::new(0, 0, 0, vec![v2, VERSION], None);
+    assert_eq!(births.fully_deployed_versions(Some(&binding)), &[VERSION]);
+    assert_eq!(births.fully_deployed_versions(None), &[v2, VERSION]);
+
+    let births = Births::<TestChoices>::new(0, 0, 0, vec![VERSION], Some(vec![v2]));
+    assert_eq!(births.fully_deployed_versions(Some(&binding)), &[v2]);
+    let explicit = BindingDeclarations {
+        fully_deployed_versions: Some(vec![VERSION, v2]),
+        ..binding
+    };
+    assert_eq!(
+        births.fully_deployed_versions(Some(&explicit)),
+        &[VERSION, v2]
+    );
 }
 
 // No candidates were allocated for this connection. The routing generator
