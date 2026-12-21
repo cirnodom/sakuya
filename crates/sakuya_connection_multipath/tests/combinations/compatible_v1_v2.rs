@@ -7,6 +7,7 @@
 //! The parts end with the external part the claims of paths need; see
 //! [`fixture`].
 
+use nitori_driver::nitori_hetero::sum::Sum3;
 use sakuya_connection::v1;
 use sakuya_connection_multipath as multipath;
 use sakuya_connection_multipath::application::ReadPathStatuses as _;
@@ -17,7 +18,10 @@ use sakuya_connection_version_negotiation::VnConnectionArgs;
 use sakuya_packet_protection_v2::{V1OrV2, V1OrV2Recognizer};
 use sakuya_wire::parts::List;
 use sakuya_wire_v1::{
-    connection_id::ConnectionId, encryption_level::EncryptionLevel, header::VERSION as V1_VERSION,
+    connection_id::ConnectionId,
+    encryption_level::EncryptionLevel,
+    frame::{FrameRun, set::Frames},
+    header::VERSION as V1_VERSION,
     role::Role,
 };
 use sakuya_wire_v2::VERSION as V2_VERSION;
@@ -105,10 +109,10 @@ macro_rules! arguments {
 mod fixture;
 
 /// The client began in version 1 and both ends went to version 2 within the
-/// handshake: the client's first packet is a version 1 Initial, the packets
-/// with a long header it sent after that and all that the server sent are of
-/// version 2, each end sent such packets of the Initial and of the Handshake
-/// level, and path one is open, so that multipath was negotiated.
+/// handshake. The server may acknowledge the client's first flight in
+/// version 1 before processing its transport parameters. Its handshake
+/// bytes and every subsequent long header must use version 2. Opening
+/// path one also checks that both sides negotiated multipath.
 #[test]
 fn the_client_begins_in_version_one_and_both_ends_go_to_version_two_and_negotiate_multipath() {
     let wire = Wire::open(8);
@@ -130,9 +134,58 @@ fn the_client_begins_in_version_one_and_both_ends_go_to_version_two_and_negotiat
                 .all(|(level, _)| *level == EncryptionLevel::Initial),
         "the client did not begin with version 1 Initial packets: {client:?}"
     );
+    // The connection can acknowledge packets before the external
+    // handshake processes the transport parameters. Inspect the frames
+    // recorded for each Initial in send order (RFC 9369 section 4.1).
+    let mut initials = common::events::sent_details(Role::Server)
+        .into_iter()
+        .filter(|(level, ..)| *level == EncryptionLevel::Initial);
+    let mut server_hello = false;
+    for &(level, version) in &server {
+        if level != EncryptionLevel::Initial {
+            continue;
+        }
+        let (_, number, _, payload) = initials.next().expect("recorded server Initial");
+        let mut ack = false;
+        let mut crypto = false;
+        for frame in Frames::new(&payload[..], core::marker::PhantomData::<Parts>) {
+            match frame.expect("well-formed Initial frames") {
+                Sum3::V0(FrameRun::Ack(_)) => ack = true,
+                Sum3::V0(FrameRun::Padding(_)) => {}
+                Sum3::V0(FrameRun::Crypto(frame)) => {
+                    assert_eq!(
+                        version,
+                        V2_VERSION.get(),
+                        "server sent CRYPTO before switching"
+                    );
+                    crypto = true;
+                    server_hello |= frame.offset().get() == sakuya_var_int::VarInt::ZERO
+                        && !frame.data().is_empty();
+                }
+                _ => panic!("unexpected frame in server Initial {number}"),
+            }
+        }
+        assert!(
+            ack || crypto,
+            "server Initial {number} carried only padding"
+        );
+        eprintln!("server Initial {number} version={version:#010x} ACK={ack} CRYPTO={crypto}");
+    }
+    assert!(initials.next().is_none());
+    assert!(
+        server_hello,
+        "no version 2 Initial began the server handshake"
+    );
+    let early_acks = server
+        .iter()
+        .take_while(|&&(level, version)| {
+            level == EncryptionLevel::Initial && version == V1_VERSION.get()
+        })
+        .count();
+
     for (role, packets) in [
         (Role::Client, &client[first_flight..]),
-        (Role::Server, &server[..]),
+        (Role::Server, &server[early_acks..]),
     ] {
         for level in [EncryptionLevel::Initial, EncryptionLevel::Handshake] {
             assert!(
