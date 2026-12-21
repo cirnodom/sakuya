@@ -1,5 +1,9 @@
 //! The incoming connections a server endpoint gives the application.
 //!
+//! [`registered::RegisteredInput`] keeps the published receiver without a
+//! connection configuration. Once an Initial has been admitted,
+//! [`registered::ReadyInput`] can take the application's configuration.
+//!
 //! When a datagram that may start a connection passes the reflow driver's
 //! stateless checks, routing publishes a receiver for it and the endpoint
 //! puts an incoming connection in a queue: the datagram, its link, the
@@ -27,7 +31,6 @@ use std::{
     },
 };
 
-use core::future::poll_fn;
 use futures_util::Stream;
 use kasen_handshake::{clock::Clock as _, server::engine::FirstClientHello};
 use nitori_clock::MonotonicClock as _;
@@ -51,25 +54,20 @@ use sakuya_connection::{
         new_token::ServerOnlyStart,
     },
 };
+use sakuya_link::byte_quota::{ByteCharge, ByteQuota};
 use sakuya_link::{EcnMarking, Link, OutgoingDatagram};
-use sakuya_link::{
-    MIN_DATAGRAM_SIZE,
-    byte_quota::{ByteCharge, ByteQuota},
-};
 use sakuya_recovery_v1::loss::GranularityBelowClockError;
 use sakuya_stream_v1::connection::TransportImmediateClose;
 use sakuya_wire::{parts::Alternative, version::Version};
 use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::frame::{FrameRun, set::FrameSet};
-use sakuya_wire_v1::header::{
-    LongPacketType, VersionRecognizer as _, codec::read_long_header_identity_for,
-};
+use sakuya_wire_v1::header::VersionRecognizer as _;
 
 use crate::{
     address_token::{AddressTokens as _, DatedNewTokenIssuer, NewTokenAddress, UsedNewTokens},
     choices::{
         ConnectionDatagramReceiver, DatagramOf, EndpointChoices, LinkOf, PeerOf, SharedStateOf,
-        SynchronizationOf, ZeroLengthOccupancyOf, claim_copied,
+        SynchronizationOf, ZeroLengthOccupancyOf,
     },
     config::{
         BindingDeclarations, PreferredAddressConfig, ServerConnectionConfig,
@@ -91,6 +89,7 @@ use crate::{
 };
 
 mod initial_arrival;
+pub mod registered;
 
 pub use initial_arrival::{InitialArrivedError, InitialInputError};
 
@@ -184,49 +183,6 @@ struct TakenDatagram<E: EndpointChoices> {
     _charge: ByteCharge,
 }
 
-/// How many datagrams an incoming connection born from 0-RTT takes at most
-/// before its Initial, the first one included; later ones of the same
-/// attempt are dropped (RFC 9000 §5.2.2 lets a server buffer a limited
-/// number of 0-RTT packets). It is the default of
-/// [`max_held_inputs`](crate::v1::ConnectionConfig::max_held_inputs), as
-/// many as the connection holds until it can open them.
-const MAX_DATAGRAMS_BEFORE_INITIAL: usize = 16;
-
-impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingFlight<E, S> {
-    /// Takes `datagram`, counted by `charge`, into the first flight, after
-    /// those taken before.
-    fn take(&mut self, datagram: DatagramOf<E>, charge: ByteCharge) {
-        match self {
-            Self::Taken(datagrams) => datagrams.push(TakenDatagram {
-                datagram,
-                _charge: charge,
-            }),
-            // invariant: the first flight is read only once a datagram with
-            // an Initial was taken, and only those before it are taken here
-            Self::Read(_) => unreachable!("nothing is taken once the first flight was read"),
-        }
-    }
-
-    /// Whether another 0-RTT datagram before the Initial still fits within
-    /// [`MAX_DATAGRAMS_BEFORE_INITIAL`].
-    fn can_take_before_initial(&self) -> bool {
-        matches!(
-            self,
-            Self::Taken(datagrams) if datagrams.len() < MAX_DATAGRAMS_BEFORE_INITIAL
-        )
-    }
-
-    /// Takes `datagram`, a datagram of 0-RTT before the Initial, into the
-    /// first flight unless [`MAX_DATAGRAMS_BEFORE_INITIAL`] were taken;
-    /// drops it otherwise.
-    fn take_before_initial(&mut self, datagram: DatagramOf<E>, charge: ByteCharge) {
-        if !self.can_take_before_initial() {
-            return;
-        }
-        self.take(datagram, charge);
-    }
-}
-
 impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
     /// The receiver routing published and the flight that started it.
     pub(crate) fn born(
@@ -236,32 +192,15 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         admitted: AdmittedDatagram,
         charge: ByteCharge,
     ) -> Self {
-        let link = born.datagram.link().id();
-        let facts = IncomingFacts {
-            peer: link.peer.clone(),
-            version: born.initial.version(),
-            token: admitted.token,
-            born_from_zero_rtt: admitted.born_from_zero_rtt,
-        };
-        Self {
-            declarations: born.declarations,
-            domain: Arc::clone(domain),
-            config: shared.connection.clone(),
-            receiver: born.receiver,
-            client_dcid: *born.initial.dcid(),
-            client_scid: *born.initial.scid(),
-            link: born.datagram.link().clone(),
-            flight: IncomingFlight::Taken(vec![TakenDatagram {
-                datagram: born.datagram,
-                _charge: charge,
-            }]),
-            connection_ids: None,
-            has_initial: !admitted.born_from_zero_rtt,
-            facts,
-            zero_length: None,
-            used_new_tokens: shared.used_new_tokens.clone(),
-            tokens: Arc::clone(&shared.tokens),
-        }
+        registered::RegisteredInput::<E, S::Tokens>::new(
+            Arc::clone(domain),
+            born,
+            admitted,
+            charge,
+            Arc::clone(&shared.tokens),
+            shared.used_new_tokens.clone(),
+        )
+        .into_incoming::<S>(shared.connection.clone())
     }
 
     /// What the incoming connection is known by.
@@ -523,73 +462,28 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         reason = "the error gives the incoming connection back by value"
     )]
     pub async fn initial_arrived(mut self) -> Result<Self, InitialArrivedError<Self, LinkOf<E>>> {
-        while !self.has_initial {
-            let link = self.link.id().clone();
-            let scid = self.client_scid;
-            let expected_version = self.facts.version;
-            let delivery = self
-                .domain
-                .wait_for_input(
-                    Some(self.link.registration()),
-                    poll_fn(|cx| {
-                        loop {
-                            let mut area = self.receiver.lock();
-                            let Some(delivery) = area.front() else {
-                                match area.poll_ready(cx) {
-                                    Poll::Ready(()) => continue,
-                                    Poll::Pending => return Poll::Pending,
-                                }
-                            };
-                            // the same attempt: the link, the client's source
-                            // connection ID, and the version of the first 0-RTT
-                            // packet, on an Initial or more 0-RTT; any other datagram
-                            // is another attempt's, and is not wanted
-                            let packet = (delivery.arrival().link().id() == &link)
-                                .then(|| first_packet::<E>(delivery.bytes()))
-                                .flatten()
-                                .filter(|(source, version, _)| {
-                                    *source == scid && *version == expected_version
-                                });
-                            let datagram = packet
-                                .map(|(_, _, initial)| (claim_copied::<E>(delivery), initial));
-                            let candidate = area.discard_front();
-                            // the candidate goes outside the receive area: dropping
-                            // one not claimed may hand the datagram off
-                            drop(area);
-                            drop(candidate);
-                            if let Some(datagram) = datagram {
-                                return Poll::Ready(datagram);
-                            }
-                        }
-                    }),
-                )
-                .await;
-            let (datagram, initial) = match InitialInputError::resolve_wait(delivery) {
-                Ok(ready) => ready,
-                Err(source) => {
-                    return Err(InitialArrivedError { half: self, source });
-                }
+        if !self.has_initial {
+            let IncomingFlight::Taken(datagrams) = &mut self.flight else {
+                // Reading the flight starts only after admitting an Initial.
+                unreachable!("a read flight already has its Initial");
             };
-            let quota = self.domain.births.accounts().incoming();
-            if !initial {
-                // More of the client's 0-RTT, before its Initial.
-                if self.flight.can_take_before_initial() {
-                    if let Some(charge) = quota.charge(datagram.payload().len()) {
-                        self.flight.take_before_initial(datagram, charge);
-                    } else {
-                        quota.count_refused();
-                    }
+            let arrival = initial_arrival::InitialArrival::<E, S::Tokens> {
+                domain: &self.domain,
+                receiver: &mut self.receiver,
+                binding: self.link.registration(),
+                link_id: self.link.id().clone(),
+                client_scid: self.client_scid,
+                version: self.facts.version,
+                datagrams,
+                tokens: self.tokens.as_ref(),
+                used_new_tokens: &self.used_new_tokens,
+            };
+            match arrival.wait().await {
+                Ok(token) => {
+                    self.facts.token = token;
+                    self.has_initial = true;
                 }
-                continue;
-            }
-            if datagram.payload().as_ref().len() < MIN_DATAGRAM_SIZE {
-                continue;
-            }
-            if let Some(response) = self.check_initial(datagram) {
-                return Err(InitialArrivedError {
-                    half: self,
-                    source: InitialInputError::InvalidRetryToken { response },
-                });
+                Err(source) => return Err(InitialArrivedError { half: self, source }),
             }
         }
         Ok(self)
@@ -1569,17 +1463,5 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> fmt::Debug for IncomingStrea
         f.debug_struct("IncomingStream")
             .field("shared", &self.shared)
             .finish()
-    }
-}
-
-/// The source connection ID and wire version of the first packet of the
-/// datagram `bytes` when it is an Initial or 0-RTT packet recognized by
-/// `E::VersionRecognizer`, and whether it is an Initial.
-fn first_packet<E: EndpointChoices>(bytes: &[u8]) -> Option<(ConnectionId, Version, bool)> {
-    let identity = read_long_header_identity_for(bytes, &E::VersionRecognizer::default())?;
-    match identity.packet_type() {
-        LongPacketType::Initial => Some((identity.scid(), identity.version(), true)),
-        LongPacketType::ZeroRtt => Some((identity.scid(), identity.version(), false)),
-        LongPacketType::Handshake | LongPacketType::Retry => None,
     }
 }

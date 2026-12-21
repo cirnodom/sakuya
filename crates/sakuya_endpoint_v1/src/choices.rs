@@ -43,6 +43,12 @@ use crate::{
 /// are given ([`v1::Choices`](sakuya_connection::v1::Choices)); the values
 /// come with the [`EndpointConfig`](crate::config::EndpointConfig).
 pub trait EndpointChoices: 'static {
+    /// The receiver registered for complete datagrams with no destination.
+    /// Use a custom receiver to filter or queue before copying a payload.
+    type Unmatched: crate::unmatched::ReceiveUnmatched<Self> + 'static
+        = crate::unmatched::queue::QueuedReceiver<Self>
+    where
+        Self: Sized;
     /// The links of the endpoint's bindings, as a sum such as
     /// `Sum![UdpLink<C>]`.
     type Links: LinkSum;
@@ -232,6 +238,19 @@ impl<E: EndpointChoices> ConnectionDatagramReceiver<E> {
     /// The configured limit, independent of the bytes currently held.
     pub(crate) fn byte_capacity(&self) -> usize {
         self.byte_capacity
+    }
+
+    /// Keep the limit used by the connection ID issuer for further paths
+    /// in sync with this receiver. The queue keeps its posters and quota.
+    pub(crate) fn ensure_byte_capacity(
+        &mut self,
+        byte_capacity: usize,
+    ) -> Result<bool, QueueByteCapacityError> {
+        let increased = self.queue.lock().ensure_byte_capacity(byte_capacity)?;
+        if increased {
+            self.byte_capacity = byte_capacity;
+        }
+        Ok(increased)
     }
 
     /// The original destination ID belongs only to the server's initial path.

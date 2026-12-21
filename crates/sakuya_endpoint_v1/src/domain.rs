@@ -86,18 +86,23 @@ pub(crate) struct ReplyDestination<E: EndpointChoices> {
     pub(crate) declarations: Option<Arc<BindingDeclarations>>,
 }
 
-pub(crate) struct BindingVersionService<E: EndpointChoices> {
-    pub(crate) births: Arc<Births<E>>,
-    pub(crate) versions: NegotiatingVersionService<ReplyDestination<E>, SynchronizationOf<E>>,
+pub(crate) enum BindingVersionService<E: EndpointChoices> {
+    // Ordinary misses go through the domain's route_with callback.
+    Direct,
+    Queued {
+        births: Arc<Births<E>>,
+        versions: NegotiatingVersionService<ReplyDestination<E>, SynchronizationOf<E>>,
+    },
 }
 
 impl<E: EndpointChoices> VersionService<CopiedPayload, LinkOf<E>> for BindingVersionService<E> {
     fn unsupported_version(&self, version: Version, datagram: DatagramOf<E>) {
-        self.versions
-            .enqueue_for(version, datagram, |link| ReplyDestination {
-                declarations: self.births.declarations(&link.registration()),
+        if let Self::Queued { births, versions } = self {
+            versions.enqueue_for(version, datagram, |link| ReplyDestination {
+                declarations: births.declarations(&link.registration()),
                 link: link.clone(),
             });
+        }
     }
 }
 
@@ -139,6 +144,7 @@ impl<E: EndpointChoices> fmt::Debug for PeerGroupedResetDetector<E> {
 /// connections of one endpoint share.
 #[doc(hidden)]
 pub struct Domain<E: EndpointChoices> {
+    pub(crate) inlet: Option<Arc<crate::unmatched::Inlet<E>>>,
     pub(crate) router: RouterOf<E>,
     pub(crate) reset_tokens: ResetTokensOf<E>,
     pub(crate) zero_length: ZeroLengthLocalsOf<E>,
@@ -192,6 +198,7 @@ impl<E: EndpointChoices> Domain<E> {
     pub(crate) fn new(router: RouterOf<E>, births: Arc<Births<E>>, parts: DomainParts<E>) -> Self {
         let shared = births.shared().clone();
         Self {
+            inlet: None,
             router,
             reset_tokens: parts.reset_tokens,
             zero_length: parts.zero_length,
@@ -268,6 +275,9 @@ impl<E: EndpointChoices> Domain<E> {
             return;
         }
         self.births.stop_offering();
+        if let Some(inlet) = &self.inlet {
+            inlet.close();
+        }
         let (wakers, incoming) = self.shared.with(|state| {
             (
                 core::mem::take(&mut state.close_wakers),
@@ -390,7 +400,12 @@ impl<E: EndpointChoices> fmt::Debug for Domain<E> {
 /// A binding driver hands each datagram to the domain's router.
 impl<E: EndpointChoices> RouteDatagram<LinkOf<E>> for Arc<Domain<E>> {
     fn route(&self, datagram: ReceivedDatagram<&[u8], LinkOf<E>>) {
-        self.router.route(datagram);
+        if let Some(inlet) = &self.inlet {
+            self.router
+                .route_with(datagram, |reason, input| inlet.direct(reason, input));
+        } else {
+            self.router.route(datagram);
+        }
     }
 }
 
@@ -510,7 +525,10 @@ impl<E: EndpointChoices> Births<E> {
 
     /// Snapshot exactly this live generation before preparing a receiver
     /// or queuing a reply. Never hold the domain borrow across either.
-    fn declarations(&self, id: &BindingRegistration) -> Option<Arc<BindingDeclarations>> {
+    pub(crate) fn declarations(
+        &self,
+        id: &BindingRegistration,
+    ) -> Option<Arc<BindingDeclarations>> {
         self.shared
             .with(|state| state.declarations.get(id).cloned())
     }

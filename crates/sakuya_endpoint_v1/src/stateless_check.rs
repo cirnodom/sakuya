@@ -76,7 +76,7 @@ pub(crate) struct DatagramCheck<P, B, G: ConnectionIdGenerator, R> {
     backend: B,
     generator: G::Config,
     incoming_capacity: NonZeroUsize,
-    zero_rtt_incoming_limit: usize,
+    zero_rtt_incoming_limit: Option<usize>,
     version_recognizer: R,
     generator_type: PhantomData<fn() -> G>,
 }
@@ -224,7 +224,25 @@ where
             backend,
             generator,
             incoming_capacity: quotas.incoming_queue_capacity,
-            zero_rtt_incoming_limit: quotas.zero_rtt_incoming_limit,
+            zero_rtt_incoming_limit: Some(quotas.zero_rtt_incoming_limit),
+            version_recognizer,
+            generator_type: PhantomData,
+        }
+    }
+
+    pub(crate) fn for_host(
+        retry_policy: P,
+        backend: B,
+        generator: G::Config,
+        incoming_capacity: NonZeroUsize,
+        version_recognizer: R,
+    ) -> Self {
+        Self {
+            retry_policy,
+            backend,
+            generator,
+            incoming_capacity,
+            zero_rtt_incoming_limit: None,
             version_recognizer,
             generator_type: PhantomData,
         }
@@ -321,7 +339,10 @@ where
         if dcid.as_bytes().len() < MIN_CLIENT_DCID_LEN {
             return FirstDatagramOutcome::Release(ReleaseReason::ZeroRttDcidTooShort);
         }
-        if load.waiting_born_from_zero_rtt >= self.zero_rtt_incoming_limit {
+        if self
+            .zero_rtt_incoming_limit
+            .is_some_and(|limit| load.waiting_born_from_zero_rtt >= limit)
+        {
             return FirstDatagramOutcome::Release(ReleaseReason::ZeroRttIncomingLimitReached);
         }
         FirstDatagramOutcome::Admit(AdmittedDatagram {

@@ -37,7 +37,7 @@ use crate::{
 
 /// Everything an endpoint is made with: the configuration of its two roles
 /// and its capabilities.
-pub struct EndpointConfig<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> {
+pub struct EndpointConfig<E: EndpointChoices, S: ServerRole<E> = crate::role::NoServer, C: ClientRole<E> = crate::role::NoClient> {
     /// The configuration of the server role; `()` for [`NoServer`](crate::role::NoServer).
     pub server: S::Config,
     /// The configuration of the client role; `()` for [`NoClient`](crate::role::NoClient).
@@ -621,7 +621,7 @@ where
 
 /// The byte capacity of the receive area of a connection's datagram
 /// receiver unless one is given: 256 KiB (for now, until measured).
-const DEFAULT_RECEIVE_QUEUE_BYTE_CAPACITY: usize = 256 * 1024;
+pub(crate) const DEFAULT_RECEIVE_QUEUE_BYTE_CAPACITY: usize = 256 * 1024;
 
 fn check_server_capacities(
     handshake: &impl ServerHandshakeConfig,

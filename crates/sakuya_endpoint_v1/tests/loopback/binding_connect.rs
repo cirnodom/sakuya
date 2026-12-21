@@ -1,5 +1,8 @@
 //! Closing an endpoint and stopping one binding driver while a handle connects.
 
+#[path = "binding_connect/outgoing_link.rs"]
+mod outgoing_link;
+
 use super::{
     Arc, BindingDeclarations, BindingHandleConnectError, Client, Endpoint, Future, NoServer,
     Ordering, RecordedLabels, ServerTarget, SocketAddr, StartOutgoingError, TokioClock, Udp,

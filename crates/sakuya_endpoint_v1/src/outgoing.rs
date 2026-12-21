@@ -1,11 +1,13 @@
-//! The outgoing connections a client endpoint gives the application.
+//! Outgoing links and connections.
 //!
-//! A binding handle's `connect` takes a link and gives an [`Outgoing`]: the
-//! link, the name of the server, and a clone of the client configuration,
-//! which the application may change. [`Outgoing::start`] then registers the
-//! connection's first local connection ID, takes the address validation
-//! token the connection starts with from the store in the configuration,
-//! and makes the connection.
+//! [`BindingHandle::connect_link`](crate::endpoint::BindingHandle::connect_link)
+//! and [`BindingHandle::dispatched_link`](crate::endpoint::BindingHandle::dispatched_link)
+//! return an [`OutgoingLink`]. The application can choose the client
+//! configuration and server name after obtaining the link. A binding with
+//! a client role can also supply its configured defaults directly.
+//!
+//! [`Outgoing::start`] registers the first local connection ID, takes an
+//! address validation token from the selected store and makes the connection.
 
 use crate::connection::RegisterFirstLocalError;
 use alloc::sync::Arc;
@@ -44,6 +46,51 @@ use crate::{
 /// first Initial: the shortest QUIC version 1 allows (RFC 9000 §7.2).
 const INITIAL_DCID_LEN: usize = 8;
 
+/// A link held for an outgoing connection, before the host chooses the
+/// client's configuration. Holding it keeps the link in use. It does not
+/// register a connection ID or take a token.
+pub struct OutgoingLink<E: EndpointChoices> {
+    domain: Arc<Domain<E>>,
+    link: LinkOf<E>,
+}
+
+impl<E: EndpointChoices> OutgoingLink<E> {
+    pub(crate) fn new(domain: Arc<Domain<E>>, link: LinkOf<E>) -> Self {
+        Self { domain, link }
+    }
+
+    /// The link supplied by the original binding.
+    pub fn link(&self) -> &LinkOf<E> {
+        &self.link
+    }
+
+    /// Chooses the client role and moves the given configuration into an
+    /// outgoing connection on this link. [`Outgoing::start`] checks the
+    /// original binding, endpoint and timer granularity before registering.
+    pub fn configure<C: ConnectingClientRole<E>>(
+        self,
+        config: C::Config,
+        server_name: <C::Handshake as ClientHandshakeConfig>::ServerName,
+    ) -> Outgoing<E, C> {
+        Outgoing {
+            domain: self.domain,
+            config,
+            link: self.link,
+            server_name,
+            zero_length: None,
+            initial_dcid: None,
+        }
+    }
+}
+
+impl<E: EndpointChoices> fmt::Debug for OutgoingLink<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OutgoingLink")
+            .field("link", &self.link)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A connection a client is about to start, over a link it took, before
 /// the application starts it or drops it.
 pub struct Outgoing<E: EndpointChoices, C: ConnectingClientRole<E>> {
@@ -56,29 +103,12 @@ pub struct Outgoing<E: EndpointChoices, C: ConnectingClientRole<E>> {
 }
 
 impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
-    pub(crate) fn new(
-        domain: Arc<Domain<E>>,
-        config: C::Config,
-        link: LinkOf<E>,
-        server_name: <C::Handshake as ClientHandshakeConfig>::ServerName,
-    ) -> Self {
-        Self {
-            domain,
-            config,
-            link,
-            server_name,
-            zero_length: None,
-            initial_dcid: None,
-        }
-    }
-
     /// The link the connection will start over.
     pub fn link(&self) -> &LinkOf<E> {
         &self.link
     }
 
-    /// The configuration the connection will be made with: a clone of the
-    /// client configuration, which the application may change.
+    /// The configuration the connection will be made with.
     pub fn config(&self) -> &C::Config {
         &self.config
     }

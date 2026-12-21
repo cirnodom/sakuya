@@ -104,7 +104,7 @@ impl Routing {
         .with_stateless_reset(PeerGroupedResetDetector::<RoutingChoices>::new(
             reset_tokens.clone(),
         ))
-        .with_version_service(BindingVersionService {
+        .with_version_service(BindingVersionService::Queued {
             births: Arc::clone(&births),
             versions,
         })

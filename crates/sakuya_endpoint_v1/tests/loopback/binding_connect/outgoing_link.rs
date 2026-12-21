@@ -1,0 +1,204 @@
+//! Pick a connection configuration only after taking the outgoing link.
+
+use super::target;
+use crate::*;
+use futures_util::FutureExt as _;
+use sakuya_endpoint_v1::{
+    client_token::AddressTokenStore as _,
+    endpoint::{BindingStoppedError, LinkNotDispatchedError},
+    unmatched::RoutingConfig,
+};
+use sakuya_wire_v1::header::VERSION;
+
+// This endpoint only initiates connections. It has no provision for
+// unclaimed input and no configured client or server role.
+struct Initiator;
+
+impl EndpointChoices for Initiator {
+    type Unmatched = ();
+    type Links = Links;
+    type Clock = TokioClock;
+    type Crypto = AwsLcBackend;
+    type Random = AwsLcBackend;
+    type WallClock = SystemClock;
+    type ConnectionIds = <Udp as EndpointChoices>::ConnectionIds;
+    type Recognizer = ConnectionIdLengths;
+    type Synchronization = UdpSynchronization;
+}
+
+fn initiator(generated: Arc<AtomicU64>) -> Endpoint<Initiator> {
+    Endpoint::<Initiator>::listen(
+        EndpointConfig {
+            server: (),
+            client: (),
+            clock: TokioClock,
+            crypto: AwsLcBackend,
+            random: AwsLcBackend,
+            wall_clock: SystemClock,
+            connection_ids: counted_ids(generated),
+            recognizer: ConnectionIdLengths::new([ConnectionIdLength::new(8).unwrap()]),
+        },
+        RoutingConfig::default(),
+        (),
+    )
+    .unwrap()
+}
+
+type SelectedChoices =
+    ClientConnectionChoices<Initiator, Mine, ClientStarts, ClientTokens, ContinueOnRetry>;
+struct SelectedComposition;
+sakuya_connection::composition!(impl Send for SelectedComposition: SelectedChoices => sakuya_v1_test_client);
+type SelectedClient =
+    ConnectingClient<SelectedComposition, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
+
+fn selected_config(
+    loss: LossThresholds,
+) -> ClientConfig<SelectedChoices, Parts, ClientStarts, ClientTokens, ContinueOnRetry> {
+    ClientConfig::new(
+        ClientStarts::new(&Arc::new(RecordedLabels::default())),
+        ClientCryptoReceiveCapacities {
+            initial: 16 * 1024 + 4,
+            handshake: 64 * 1024 + 4,
+            one_rtt: 16 * 1024 + 4,
+        },
+        loss,
+        list![v1_config_flowing!(SelectedChoices, 16 << 20)],
+        ClientTokens::new(),
+        ContinueOnRetry,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_link_configured_after_its_driver_stops_keeps_the_input_and_token() {
+    run(async {
+        let generated = Arc::new(AtomicU64::new(0));
+        let client = initiator(Arc::clone(&generated));
+        let (handle, driver) = client
+            .add_connect_only_binding(bind(), BindingDeclarations::default())
+            .unwrap();
+        let peer = bind();
+        let active = within("take the link", handle.connect_link(peer.local_address()))
+            .await
+            .unwrap();
+        let id = active.link().id().clone();
+        let second = handle.dispatched_link(&id).unwrap();
+        assert_eq!(second.link().id(), &id);
+        drop(driver);
+        assert!(matches!(
+            handle.dispatched_link(&id),
+            Err(LinkNotDispatchedError)
+        ));
+        assert!(matches!(
+            handle.connect_link(peer.local_address()).now_or_never(),
+            Some(Err(BindingHandleConnectError::BindingStopped))
+        ));
+
+        let config = selected_config(thresholds());
+        let saved = Bytes::from_static(b"saved NEW_TOKEN");
+        config
+            .address_tokens
+            .insert(target(), VERSION, saved.clone());
+        let outgoing = active.configure::<SelectedClient>(config, target());
+        let Err(StartOutgoingError::BindingStopped {
+            half,
+            source: BindingStoppedError,
+        }) = outgoing.start()
+        else {
+            panic!("a stopped binding cannot receive on the original link");
+        };
+        assert_eq!(half.link().id(), &id);
+        assert_eq!(
+            half.config().address_tokens.take(&target(), VERSION),
+            Some(saved)
+        );
+        assert_eq!(generated.load(Ordering::Relaxed), 0);
+        #[cfg(feature = "passthrough_experiment")]
+        assert_eq!(client.registration_count(), 0);
+
+        client.close();
+        let outgoing = second.configure::<SelectedClient>(selected_config(thresholds()), target());
+        let Err(StartOutgoingError::EndpointClosed { half, .. }) = outgoing.start() else {
+            panic!("the closed endpoint takes precedence");
+        };
+        assert_eq!(half.link().id(), &id);
+        assert_eq!(generated.load(Ordering::Relaxed), 0);
+    });
+}
+
+#[test]
+fn a_late_configuration_is_checked_against_the_clock_before_the_first_exchange() {
+    run(async {
+        let server = server_on(resuming_server_config(
+            ServerStarts::new(false),
+            aead_tokens(),
+            16 << 20,
+        ));
+        let mut incoming = server.endpoint.incoming();
+        let generated = Arc::new(AtomicU64::new(0));
+        let client = initiator(Arc::clone(&generated));
+        let (handle, driver) = client
+            .add_connect_only_binding(bind(), BindingDeclarations::default())
+            .unwrap();
+        let driver = tokio::task::spawn_local(driver);
+        let first = within("take the link", handle.connect_link(server.address))
+            .await
+            .unwrap();
+        let id = first.link().id().clone();
+        let reuse = handle.dispatched_link(&id).unwrap();
+        drop(first);
+        let fine = Duration::from_micros(100);
+        let loss = LossThresholds::new(
+            PacketThreshold::RECOMMENDED,
+            RECOMMENDED_TIME_THRESHOLD,
+            fine,
+            fine,
+        )
+        .unwrap();
+        let outgoing = reuse.configure::<SelectedClient>(selected_config(loss), target());
+        let Err(StartOutgoingError::TimerGranularity { mut half, source }) = outgoing.start()
+        else {
+            panic!("the selected clock is finer than the endpoint clock");
+        };
+        assert_eq!(source.clock_granularity(), Duration::from_millis(1));
+        assert_eq!(half.link().id(), &id);
+        assert_eq!(generated.load(Ordering::Relaxed), 0);
+        #[cfg(feature = "passthrough_experiment")]
+        assert_eq!(client.registration_count(), 0);
+        *half.config_mut() = selected_config(thresholds());
+
+        let shared = Rc::new(RefCell::new(half.start().unwrap()));
+        let client_conn = ConnectionHandle::new(Rc::clone(&shared));
+        let client_task = tokio::task::spawn_local(SharedConnectionDriver::new(shared));
+        let incoming_half = next_incoming!(incoming);
+        let (server_conn, server_task) = accept!(incoming_half);
+        let client_layer = within("client handshake", client_conn.established())
+            .await
+            .unwrap();
+        let server_layer = within("server handshake", server_conn.established())
+            .await
+            .unwrap();
+        let exchange =
+            futures_util::future::join(async { request_and_read_answer!(client_layer) }, async {
+                read_request_and_answer!(server_layer)
+            });
+        let (answer, request) = within("exchange over the selected link", exchange).await;
+        assert_eq!(request, EARLY_REQUEST);
+        assert_eq!(answer, EARLY_ANSWER);
+
+        client_conn.close(AppClose(7));
+        within("connections and bindings stop", async {
+            client_conn.closed().await;
+            server_conn.closed().await;
+            client_task.await.unwrap();
+            server_task.await.unwrap();
+            drop(incoming);
+            client.close();
+            server.endpoint.close();
+            let _ = driver.await.unwrap();
+            server.drivers.0.await.unwrap();
+            server.drivers.1.await.unwrap();
+        })
+        .await;
+    });
+}

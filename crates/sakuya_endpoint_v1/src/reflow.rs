@@ -142,7 +142,7 @@ impl<E: EndpointChoices> UnclaimedWorkQueue<E> {
     /// What routing's handoffs post to this queue with.
     pub(crate) fn poster(&self) -> UnclaimedWorkPoster<E> {
         UnclaimedWorkPoster {
-            shared: self.shared.clone(),
+            target: Destination::Queue(self.shared.clone()),
             quota: Arc::clone(&self.quota),
         }
     }
@@ -242,8 +242,20 @@ impl<E: EndpointChoices> Drop for UnclaimedWorkQueue<E> {
 /// own task; a closed queue drops the work, which releases the datagram.
 #[doc(hidden)]
 pub struct UnclaimedWorkPoster<E: EndpointChoices> {
-    shared: SharedStateOf<E, WorkQueueState<E>>,
+    target: Destination<E>,
     quota: Arc<ByteQuota>,
+}
+enum Destination<E: EndpointChoices> {
+    Queue(SharedStateOf<E, WorkQueueState<E>>),
+    Host(Arc<crate::unmatched::Inlet<E>>),
+}
+impl<E: EndpointChoices> UnclaimedWorkPoster<E> {
+    pub(crate) fn to_host(inlet: Arc<crate::unmatched::Inlet<E>>, quota: Arc<ByteQuota>) -> Self {
+        Self {
+            target: Destination::Host(inlet),
+            quota,
+        }
+    }
 }
 
 impl<E: EndpointChoices> ReflowProvider<CopiedPayload, LinkOf<E>> for UnclaimedWorkPoster<E> {
@@ -256,6 +268,17 @@ impl<E: EndpointChoices> ReflowProvider<CopiedPayload, LinkOf<E>> for UnclaimedW
         self.quota.charge(len)
     }
 
+    fn borrow_initial(&self, input: crate::unmatched::Loan<'_, E>) {
+        match &self.target {
+            Destination::Host(inlet) => inlet.loan(input),
+            Destination::Queue(_) => {
+                if let Ok(work) = input.try_keep() {
+                    self.hand_off(work);
+                }
+            }
+        }
+    }
+
     fn hand_off(&self, work: WorkOf<E>) {
         /// What posting did.
         enum Posted<W> {
@@ -265,7 +288,11 @@ impl<E: EndpointChoices> ReflowProvider<CopiedPayload, LinkOf<E>> for UnclaimedW
             Refused(W),
         }
 
-        let posted = self.shared.with(|state| {
+        let shared = match &self.target {
+            Destination::Host(inlet) => return inlet.returned(work),
+            Destination::Queue(shared) => shared,
+        };
+        let posted = shared.with(|state| {
             if state.closed {
                 return Posted::Refused(work);
             }

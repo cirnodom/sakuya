@@ -140,7 +140,13 @@ struct Udp;
 type Links = Sum![UdpLink<TokioClock>];
 type UdpSynchronization = sakuya_sync_std::endpoint::LockingEndpointSynchronization;
 
+#[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
+#[path = "loopback/host_queue.rs"]
+mod host_queue;
+
 impl EndpointChoices for Udp {
+    #[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
+    type Unmatched = host_queue::Receiver;
     type Links = Links;
     type Clock = TokioClock;
     type Crypto = AwsLcBackend;

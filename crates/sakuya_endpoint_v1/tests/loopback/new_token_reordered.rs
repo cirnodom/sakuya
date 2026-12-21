@@ -56,6 +56,10 @@ impl TokenAddressPolicy<PeerOf<Udp>> for AddressChecks {
     }
 }
 
+#[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
+#[path = "host_admission.rs"]
+mod host_admission;
+
 type ObservedServer = ServerWithTokens<AeadAddressTokens<AwsLcBackend, AddressChecks>>;
 
 #[test]
@@ -97,22 +101,7 @@ fn resume(queued: bool) {
         let starts = ClientStarts::new(&Arc::new(RecordedLabels::default()));
         let mut tickets = starts.tickets.stored.subscribe();
         let (inserted, mut issued) = watch::channel(None);
-        let config = ClientConfig::new(
-            starts,
-            ClientCryptoReceiveCapacities {
-                initial: 16 * 1024 + 4,
-                handshake: 64 * 1024 + 4,
-                one_rtt: 16 * 1024 + 4,
-            },
-            thresholds(),
-            list![v1_config_flowing!(ObservedChoices, 16 << 20)],
-            WatchedStore {
-                tokens: ClientTokens::new(),
-                inserted,
-            },
-            ContinueOnRetry,
-        )
-        .unwrap();
+        let config = observed_config(starts, inserted);
         let (client, reflow) =
             Endpoint::<Udp, NoServer, ObservedClient>::new(endpoint_config((), config)).unwrap();
         let client_reflow = tokio::task::spawn_local(reflow);
@@ -275,85 +264,7 @@ fn resume(queued: bool) {
         } else {
             checked
         };
-        let shared = Rc::new(RefCell::new(checked.accept().unwrap()));
-        let server_conn = ConnectionHandle::new(shared.clone());
-        let server_task = tokio::task::spawn_local(SharedConnectionDriver::new(shared.clone()));
-        let layer = within("server early layer", server_conn.early())
-            .await
-            .unwrap()
-            .unwrap();
-
-        // No server datagram of this attempt has reached the client. A Handshake packet
-        // from the client cannot yet have validated the first link.
-        {
-            type Root = Connection<ServerChoices, Parts>;
-            let mut driver = shared.borrow_mut();
-            let link = driver
-                .operate(
-                    &SendSide::<ServerChoices, Parts>::at(SoleLogicalPath),
-                    |view| {
-                        ViewField::<ActiveLinkPath<LinkIdOf<ServerChoices>>>::field(&view)
-                            .link()
-                            .cloned()
-                    },
-                )
-                .unwrap()
-                .flatten()
-                .expect("the first link is active");
-            let entry = KeyAddress::<Root, _>::child::<LinkEntry<ServerChoices, Parts>, _>(link);
-            let validation = driver
-                .operate(&entry, |view| {
-                    ViewField::<LinkFacts>::field(&view).validation
-                })
-                .unwrap()
-                .unwrap();
-            assert_eq!(validation, AddressValidation::Validated);
-        }
-        let (_answer, mut request) = within("the original early stream", layer.accept_bi())
-            .await
-            .unwrap();
-        let mut bytes = Vec::new();
-        if queued {
-            // No retransmission can supply the request body. The FIN may
-            // travel separately, so check EOF as the relay runs below.
-            within("request body before relaying later packets", async {
-                while bytes.len() < EARLY_REQUEST.len() {
-                    let segment = request
-                        .read_chunk_unpin(NonZeroUsize::new(1024).unwrap())
-                        .await
-                        .unwrap()
-                        .expect("request ended before its body");
-                    bytes.extend_from_slice(&segment.chunk);
-                }
-            })
-            .await;
-            assert_eq!(bytes, EARLY_REQUEST);
-        }
-        let to_server = pin!(forward(&front, &back));
-        let to_client = pin!(forward(&back, &front));
-        let exchange = async {
-            while let Some(segment) = request
-                .read_chunk_unpin(NonZeroUsize::new(1024).unwrap())
-                .await
-                .unwrap()
-            {
-                bytes.extend_from_slice(&segment.chunk);
-            }
-            assert_eq!(bytes, EARLY_REQUEST);
-            let facts = client_conn.handshake_completed().await.unwrap();
-            assert_eq!(facts.early_data, EarlyDataOutcome::Accepted);
-            assert!(server_conn.handshake_completed().await.unwrap().resumed);
-            client_conn.close(AppClose(7));
-            client_conn.closed().await;
-            server_conn.closed().await;
-            client_task.await.unwrap();
-            server_task.await.unwrap();
-        };
-        let relay = select(to_server, to_client);
-        assert!(matches!(
-            within("exchange and shutdown", select(pin!(exchange), relay)).await,
-            Either::Left(((), _))
-        ));
+        finish_resumption(checked, client_conn, client_task, front, back, queued).await;
         assert_eq!(checks.0.lock().unwrap().as_slice(), &[TokenKind::NewToken]);
         {
             let mut next = pin!(incoming.next());
@@ -382,4 +293,119 @@ fn resume(queued: bool) {
         })
         .await;
     });
+}
+
+fn observed_config(
+    starts: ClientStarts,
+    inserted: watch::Sender<Option<Bytes>>,
+) -> ClientConfig<ObservedChoices, Parts, ClientStarts, WatchedStore, ContinueOnRetry> {
+    ClientConfig::new(
+        starts,
+        ClientCryptoReceiveCapacities {
+            initial: 16 * 1024 + 4,
+            handshake: 64 * 1024 + 4,
+            one_rtt: 16 * 1024 + 4,
+        },
+        thresholds(),
+        list![v1_config_flowing!(ObservedChoices, 16 << 20)],
+        WatchedStore {
+            tokens: ClientTokens::new(),
+            inserted,
+        },
+        ContinueOnRetry,
+    )
+    .unwrap()
+}
+
+type ObservedHandle = ConnectionHandle<
+    Rc<RefCell<sakuya_connection::connection_driver::ConnectionDriver<ObservedComposition>>>,
+>;
+
+async fn finish_resumption<T>(
+    checked: TerminableIncoming<Udp, ObservedServer>,
+    client_conn: ObservedHandle,
+    client_task: tokio::task::JoinHandle<T>,
+    front: UdpSocket,
+    back: UdpSocket,
+    queued: bool,
+) {
+    let shared = Rc::new(RefCell::new(checked.accept().unwrap()));
+    let server_conn = ConnectionHandle::new(shared.clone());
+    let server_task = tokio::task::spawn_local(SharedConnectionDriver::new(shared.clone()));
+    let layer = within("server early layer", server_conn.early())
+        .await
+        .unwrap()
+        .unwrap();
+
+    // No server datagram of this attempt has reached the client. A Handshake packet
+    // from the client cannot yet have validated the first link.
+    {
+        type Root = Connection<ServerChoices, Parts>;
+        let mut driver = shared.borrow_mut();
+        let link = driver
+            .operate(
+                &SendSide::<ServerChoices, Parts>::at(SoleLogicalPath),
+                |view| {
+                    ViewField::<ActiveLinkPath<LinkIdOf<ServerChoices>>>::field(&view)
+                        .link()
+                        .cloned()
+                },
+            )
+            .unwrap()
+            .flatten()
+            .expect("the first link is active");
+        let entry = KeyAddress::<Root, _>::child::<LinkEntry<ServerChoices, Parts>, _>(link);
+        let validation = driver
+            .operate(&entry, |view| {
+                ViewField::<LinkFacts>::field(&view).validation
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(validation, AddressValidation::Validated);
+    }
+    let (_answer, mut request) = within("the original early stream", layer.accept_bi())
+        .await
+        .unwrap();
+    let mut bytes = Vec::new();
+    if queued {
+        // No retransmission can supply the request body. The FIN may
+        // travel separately, so check EOF as the relay runs below.
+        within("request body before relaying later packets", async {
+            while bytes.len() < EARLY_REQUEST.len() {
+                let segment = request
+                    .read_chunk_unpin(NonZeroUsize::new(1024).unwrap())
+                    .await
+                    .unwrap()
+                    .expect("request ended before its body");
+                bytes.extend_from_slice(&segment.chunk);
+            }
+        })
+        .await;
+        assert_eq!(bytes, EARLY_REQUEST);
+    }
+    let to_server = pin!(forward(&front, &back));
+    let to_client = pin!(forward(&back, &front));
+    let exchange = async {
+        while let Some(segment) = request
+            .read_chunk_unpin(NonZeroUsize::new(1024).unwrap())
+            .await
+            .unwrap()
+        {
+            bytes.extend_from_slice(&segment.chunk);
+        }
+        assert_eq!(bytes, EARLY_REQUEST);
+        let facts = client_conn.handshake_completed().await.unwrap();
+        assert_eq!(facts.early_data, EarlyDataOutcome::Accepted);
+        assert!(server_conn.handshake_completed().await.unwrap().resumed);
+        client_conn.close(AppClose(7));
+        client_conn.closed().await;
+        server_conn.closed().await;
+        client_task.await.unwrap();
+        server_task.await.unwrap();
+    };
+    let relay = select(to_server, to_client);
+    assert!(matches!(
+        within("exchange and shutdown", select(pin!(exchange), relay)).await,
+        Either::Left(((), _))
+    ));
 }

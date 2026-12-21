@@ -102,24 +102,32 @@ impl<D, Y: EndpointSynchronization> NegotiatingVersionService<D, Y> {
         datagram: ReceivedDatagram<P, L>,
         destination: impl FnOnce(&L) -> D,
     ) {
+        if let Some(pending) =
+            PendingVersionNegotiation::from_datagram(version, &datagram, destination)
+        {
+            drop(datagram);
+            self.shared.push(pending);
+        }
+    }
+}
+
+impl<D> PendingVersionNegotiation<D> {
+    pub(crate) fn from_datagram<P: AsRef<[u8]>, L: Link>(
+        version: Version,
+        datagram: &ReceivedDatagram<P, L>,
+        destination: impl FnOnce(&L) -> D,
+    ) -> Option<Self> {
         let mut bytes = datagram.payload().as_ref();
         if bytes.len() < MIN_DATAGRAM_SIZE {
-            return;
+            return None;
         }
-        // The longest version-independent long header is 517 bytes, so a
-        // datagram of at least 1200 bytes always holds one; the arm that
-        // releases the datagram is not reached.
-        let Ok(header) = read_long_header(&mut bytes) else {
-            return;
-        };
-        let pending = PendingVersionNegotiation {
+        let header = read_long_header(&mut bytes).ok()?;
+        Some(Self {
             client_dcid: *header.dcid(),
             client_scid: *header.scid(),
             client_version: version,
             link: destination(datagram.link()),
-        };
-        drop(datagram);
-        self.shared.push(pending);
+        })
     }
 }
 

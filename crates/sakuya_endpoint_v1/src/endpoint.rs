@@ -1,5 +1,7 @@
 //! The endpoint: one routing domain, its bindings, and its two roles.
 
+mod receipt;
+
 use alloc::sync::Arc;
 use core::fmt;
 
@@ -28,7 +30,7 @@ use crate::{
     dropped_input::DroppedInputCounts,
     handshake::ClientHandshakeConfig,
     incoming::IncomingStream,
-    outgoing::Outgoing,
+    outgoing::{Outgoing, OutgoingLink},
     reflow::{ReflowDriver, ReflowQueues, UnclaimedWorkQueue},
     role::{AcceptingServerRole, ClientRole, ConnectingClientRole, ServerRole},
     version_negotiation::NegotiatingVersionService,
@@ -42,11 +44,16 @@ type BindingSharedOf<B, E> =
 /// An endpoint: the owner of one datagram routing domain, with the server
 /// role `S` and the client role `C`, composed with the choices `E`.
 ///
-/// It is made together with its [`ReflowDriver`]; each binding the host adds
-/// gives a [`BindingHandle`] and a [`BindingDriver`]. The host spawns the
-/// drivers; the endpoint spawns nothing. Dropping the endpoint does nothing
+/// Each binding gives the host a [`BindingHandle`] and a [`BindingDriver`].
+/// [`Endpoint::new`] also returns a [`ReflowDriver`]. With [`Endpoint::listen`]
+/// the host receives unmatched input directly and can still open outgoing
+/// links. The host spawns the drivers. Dropping the endpoint does nothing
 /// to its drivers or connections.
-pub struct Endpoint<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> {
+pub struct Endpoint<
+    E: EndpointChoices,
+    S: ServerRole<E> = crate::role::NoServer,
+    C: ClientRole<E> = crate::role::NoClient,
+> {
     domain: Arc<Domain<E>>,
     server: S::Kept,
     client: C::Kept,
@@ -100,7 +107,7 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
             version_recognizer,
         )
         .with_stateless_reset(PeerGroupedResetDetector::new(reset_tokens.clone()))
-        .with_version_service(BindingVersionService {
+        .with_version_service(BindingVersionService::Queued {
             births: Arc::clone(&births),
             versions,
         })
@@ -327,7 +334,11 @@ pub(crate) fn receive_area_capacity(bytes: usize) -> usize {
 
 /// What the endpoint gives for each binding the host adds: where
 /// connections on the binding are started.
-pub struct BindingHandle<B: LinkBinding, E: EndpointChoices, C: ClientRole<E>> {
+pub struct BindingHandle<
+    B: LinkBinding,
+    E: EndpointChoices,
+    C: ClientRole<E> = crate::role::NoClient,
+> {
     shared: Arc<BindingSharedOf<B, E>>,
     domain: Arc<Domain<E>>,
     client: C::Kept,
@@ -369,6 +380,48 @@ where
     where
         B: ConnectingLinkBinding,
     {
+        let link = self.connect_link(remote).await?;
+        Ok(link.configure::<C>((*self.client).clone(), server_name))
+    }
+
+    /// Gives the outgoing connection to the server `server_name` over the
+    /// link `id` of this binding, which another connection uses: it takes no
+    /// new link.
+    ///
+    /// # Errors
+    ///
+    /// [`LinkNotDispatchedError`] when the link is not one the binding
+    /// receives on now: it ended, or nobody used it any more.
+    pub fn connect_on(
+        &self,
+        id: &sakuya_link::LinkId<crate::choices::LocalOf<E>, crate::choices::PeerOf<E>>,
+        server_name: <C::Handshake as ClientHandshakeConfig>::ServerName,
+    ) -> Result<Outgoing<E, C>, LinkNotDispatchedError> {
+        let link = self.dispatched_link(id)?;
+        Ok(link.configure::<C>((*self.client).clone(), server_name))
+    }
+}
+
+impl<B: LinkBinding, E: EndpointChoices, C: ClientRole<E>> BindingHandle<B, E, C> {
+    /// Takes a link to `remote` without choosing a connection configuration
+    /// or server name. The binding's driver receives on the link. Dropping
+    /// this future cancels the request. On success, use
+    /// [`OutgoingLink::configure`] to choose the client role and configuration.
+    ///
+    /// # Errors
+    ///
+    /// Before setup, endpoint closure takes precedence over a stopped
+    /// driver. A setup error is returned as [`BindingHandleConnectError::Binding`].
+    /// If the driver stops before the link is admitted, the link is released
+    /// and the same precedence applies. If only the endpoint closes during
+    /// setup, [`Outgoing::start`] reports it.
+    pub async fn connect_link(
+        &self,
+        remote: B::Remote,
+    ) -> Result<OutgoingLink<E>, BindingHandleConnectError<B::ConnectError>>
+    where
+        B: ConnectingLinkBinding,
+    {
         let refusal = || {
             if self.domain.is_closed() {
                 BindingHandleConnectError::EndpointClosed(EndpointClosedError)
@@ -386,41 +439,26 @@ where
             .await
             .map_err(BindingHandleConnectError::Binding)?;
         let link = self.shared.admit_connected(member).map_err(|_| refusal())?;
-        Ok(Outgoing::new(
-            Arc::clone(&self.domain),
-            (*self.client).clone(),
-            link,
-            server_name,
-        ))
+        Ok(OutgoingLink::new(Arc::clone(&self.domain), link))
     }
 
-    /// Gives the outgoing connection to the server `server_name` over the
-    /// link `id` of this binding, which another connection uses: it takes no
-    /// new link.
+    /// Takes another use of a link this binding already dispatches,
+    /// without asking the transport to connect or choosing a client role.
     ///
     /// # Errors
     ///
-    /// [`LinkNotDispatchedError`] when the link is not one the binding
-    /// receives on now: it ended, or nobody used it any more.
-    pub fn connect_on(
+    /// [`LinkNotDispatchedError`] if this binding has no such link now.
+    pub fn dispatched_link(
         &self,
-        id: &sakuya_link::LinkId<crate::choices::LocalOf<E>, crate::choices::PeerOf<E>>,
-        server_name: <C::Handshake as ClientHandshakeConfig>::ServerName,
-    ) -> Result<Outgoing<E, C>, LinkNotDispatchedError> {
+        id: &sakuya_link::LinkId<LocalOf<E>, crate::choices::PeerOf<E>>,
+    ) -> Result<OutgoingLink<E>, LinkNotDispatchedError> {
         let link: LinkOf<E> = self
             .shared
             .dispatched_link(id)
             .ok_or(LinkNotDispatchedError)?;
-        Ok(Outgoing::new(
-            Arc::clone(&self.domain),
-            (*self.client).clone(),
-            link,
-            server_name,
-        ))
+        Ok(OutgoingLink::new(Arc::clone(&self.domain), link))
     }
-}
 
-impl<B: LinkBinding, E: EndpointChoices, C: ClientRole<E>> BindingHandle<B, E, C> {
     /// Ends the binding ([`LinkBinding::end`]): every link it gave ends,
     /// and the binding's driver ends with the binding as its output says
     /// ([`BindingStopReason::BindingEnded`](crate::binding::BindingStopReason::BindingEnded)).
@@ -491,7 +529,7 @@ pub enum AddBindingError {
     },
 }
 
-/// A binding handle could not give an outgoing connection.
+/// A binding handle could not obtain an outgoing link.
 #[derive(Debug)]
 pub enum BindingHandleConnectError<B> {
     /// The endpoint has been closed.
