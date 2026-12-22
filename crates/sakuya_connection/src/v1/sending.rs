@@ -60,7 +60,10 @@
 //!    timeout (RFC 9000 §10.1). The first datagram a link accepts is noted
 //!    in the connection's [`DatagramAcceptance`]. When the link gives the
 //!    first datagram up, its packets are given up; the rest wait for the
-//!    next round.
+//!    next round. When the link has given up every datagram of one filling
+//!    and accepted none, the call sends nothing for 25 ms, ACK frames
+//!    included: what was given up is owed again at once, so a link that
+//!    refuses everything would otherwise keep the call from ever returning.
 //!
 //! A packet given up counts as declared lost: it leaves the bytes in
 //! flight without a congestion signal, its record is kept as long as one of

@@ -2,6 +2,8 @@
 
 #[path = "handover/owner.rs"]
 mod owner;
+#[path = "handover/refused.rs"]
+mod refused;
 
 use kasen_handshake::engine::CryptoLevel;
 use sakuya_connection::{
@@ -374,9 +376,12 @@ fn a_datagram_given_up_owes_its_ack_again_and_keeps_its_record() {
 }
 
 #[test]
-fn an_ack_frame_the_link_gives_up_at_once_is_planned_again() {
+fn an_ack_frame_the_link_gives_up_is_planned_again_after_the_pause() {
     let mut server = Server::new(&[], initial(0, PING), ms(5));
     common::plan_sends([common::SendOutcome::GiveUp]);
+    server.poll();
+    assert!(common::take_sent().is_empty());
+    advance_to(ms(30));
     server.poll();
 
     let dropped = common::take_given_up();
@@ -392,10 +397,11 @@ fn an_ack_frame_the_link_gives_up_at_once_is_planned_again() {
     let [(at, accepted)] = sent.as_slice() else {
         panic!("one accepted ACK");
     };
-    assert_eq!(*at, ms(5));
+    assert_eq!(*at, ms(30));
+    let payload = server_initial_payload(accepted, PacketNumber::new(1).unwrap());
     assert_eq!(
-        server_initial_payload(accepted, PacketNumber::new(1).unwrap()).as_ref(),
-        ACK
+        read_ack(&payload).largest_acknowledged().get(),
+        PacketNumber::ZERO
     );
 }
 

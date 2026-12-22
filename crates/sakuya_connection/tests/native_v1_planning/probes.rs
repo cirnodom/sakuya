@@ -289,10 +289,15 @@ fn giving_up_a_size_probe_three_times_retries_its_size() {
     let mut server = before_confirmation();
     common::plan_sends([Accept(1), GiveUp, GiveUp, GiveUp]);
     server.confirm(ms(14));
-    assert!(server.poll(ms(14)).is_pending());
-    assert!(server.poll(ms(100)).is_pending());
-    let given_up: Vec<_> = common::take_given_up().iter().map(Bytes::len).collect();
-    assert_eq!(given_up, [1326; 3]);
+    // The probe is the only datagram left, so each refusal pauses the sending
+    // for 25 milliseconds.
+    for at in [14, 39, 64] {
+        assert!(server.poll(ms(at)).is_pending());
+        let given_up: Vec<_> = common::take_given_up().iter().map(Bytes::len).collect();
+        assert_eq!(given_up, [1326], "the refusal at {at} ms");
+    }
+    assert!(server.poll(ms(89)).is_pending());
+    assert!(common::take_given_up().is_empty());
     let sent = common::take_sent();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1].1.len(), 1326);

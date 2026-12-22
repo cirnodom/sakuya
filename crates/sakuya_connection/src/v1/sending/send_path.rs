@@ -5,6 +5,7 @@ use core::{
     future::poll_fn,
     num::NonZeroUsize,
     task::{Context, Poll, Waker},
+    time::Duration,
 };
 use std::sync::Arc;
 
@@ -23,7 +24,7 @@ use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire::parts::Alternative;
 
 use crate::{
-    clock::InstantOf,
+    clock::{ConnectionChoices, InstantOf, MonotonicClock},
     error::ConnectionErrorsOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     kind::{ConnectionPriority, LinkPath},
@@ -42,7 +43,9 @@ use crate::{
 use super::{
     DatagramBatchOf,
     give_up_driver::PendingDatagram,
-    handover_driver::{HandoverBatchExt as _, WakePendingHandover},
+    handover_driver::{
+        Handover, HandoverBatchExt as _, PauseAfterRefusalExt as _, WakePendingHandover,
+    },
 };
 
 mod attached;
@@ -128,6 +131,11 @@ where
         link: &T::Link,
         acceptance: Option<SendAcceptance<InstantOf<T>>>,
     );
+    /// A timer of the connection's clock that ends `wait` from now.
+    fn sleep_for(
+        &mut self,
+        wait: Duration,
+    ) -> <<T as ConnectionChoices>::Clock as MonotonicClock>::Sleep;
 }
 
 /// Supply application state only while synchronously filling a batch.
@@ -446,6 +454,10 @@ where
         return;
     };
     let mut fill = FillState::<T, P, S>::new(maximum);
+    // How many datagrams of one filling the link has yet to answer for. Each
+    // refusal makes room that the next filling uses, so the batch may never
+    // empty: a link that refuses everything shows only in this count.
+    let mut unanswered = 0;
     loop {
         let ready = poll_fn(|cx| {
             host.with(|mut driver| {
@@ -475,8 +487,21 @@ where
             return;
         }
 
-        host.handover_batch::<S>(&mut fill.batch, fill.sealed_after_retry)
+        if unanswered == 0 {
+            unanswered = fill.batch.len();
+        }
+        let handover = host
+            .handover_batch::<S>(&mut fill.batch, fill.sealed_after_retry)
             .await;
+        // Datagrams taken out before the handover are not answered for.
+        unanswered = match handover {
+            Handover::Skipped => unanswered.min(fill.batch.len()),
+            Handover::Accepted => 0,
+            Handover::Refused => (unanswered - 1).min(fill.batch.len()),
+        };
+        if handover == Handover::Refused && unanswered == 0 {
+            host.pause_after_refusal::<S>().await;
+        }
     }
 }
 

@@ -4,6 +4,7 @@ use core::{
     cell::Cell,
     num::NonZeroUsize,
     task::{Context, Poll, Waker},
+    time::Duration,
 };
 
 use crate::protocol::{OneRttKeyOf, ProtocolList, StreamResetsOf, VersionOf};
@@ -814,6 +815,12 @@ with_send_path_pos! {
         receipt: Option<SendAcceptance<Instant<T>>>,
     ) {
         crate::__v1_settle_handover!(self, batch, retry, link, receipt);
+    }
+
+    fn sleep_for(&mut self, wait: Duration) -> <T::Clock as crate::clock::MonotonicClock>::Sleep {
+        self.handover_fields(|steps| {
+            steps.skip().skip().skip().next(|clock| clock.sleep_until(clock.now() + wait)).0
+        })
     }
     }
 }

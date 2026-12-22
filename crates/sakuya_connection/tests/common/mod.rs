@@ -48,6 +48,8 @@ thread_local! {
     static SLEEPERS: RefCell<Vec<(Duration, Waker)>> = const { RefCell::new(Vec::new()) };
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static LINK_CEILING: Cell<usize> = const { Cell::new(MIN_DATAGRAM_SIZE) };
+    static REFUSED: Cell<Option<usize>> = const { Cell::new(None) };
+    static ENDS_ON_REFUSAL: Cell<bool> = const { Cell::new(false) };
     static SEND_OUTCOMES: RefCell<VecDeque<SendOutcome>> = const { RefCell::new(VecDeque::new()) };
     static SENT: RefCell<Vec<(Duration, Bytes)>> = const { RefCell::new(Vec::new()) };
     static SENT_MARKINGS: RefCell<Vec<(TestLinkId, EcnMarking)>> = const { RefCell::new(Vec::new()) };
@@ -138,6 +140,33 @@ pub enum SendOutcome {
     Hold(usize),
 }
 
+/// How many sends a test link refuses under [`refuse_every_send`] before it
+/// leaves the sender waiting, so that one that never stops trying returns.
+const REFUSALS: usize = 1000;
+
+/// Refuse every send at once from now on, whatever [`plan_sends`] planned.
+pub fn refuse_every_send() {
+    REFUSED.with(|r| r.set(Some(0)));
+}
+
+/// End the link in the next send it refuses, as a fatal error does.
+pub fn end_link_on_next_refusal() {
+    ENDS_ON_REFUSAL.with(|e| e.set(true));
+}
+
+/// How many sends were refused under [`refuse_every_send`] since the last
+/// call.
+pub fn take_refused() -> usize {
+    REFUSED
+        .with(|r| r.replace(Some(0)))
+        .expect("the links refuse every send")
+}
+
+/// Take sends again after [`refuse_every_send`].
+pub fn stop_refusing() {
+    REFUSED.with(|r| r.set(None));
+}
+
 /// What the test links do with the next batches, in order; past these
 /// they accept every datagram.
 pub fn plan_sends(outcomes: impl IntoIterator<Item = SendOutcome>) {
@@ -202,6 +231,8 @@ pub fn reset_links() {
     LINK_CEILING.with(|c| c.set(MIN_DATAGRAM_SIZE));
     CEILINGS.with(|ceilings| ceilings.borrow_mut().clear());
     ENDS.with(|ends| ends.borrow_mut().clear());
+    REFUSED.with(|r| r.set(None));
+    ENDS_ON_REFUSAL.with(|e| e.set(false));
     SEND_OUTCOMES.with(|o| o.borrow_mut().clear());
     SENT.with(|s| s.borrow_mut().clear());
     SENT_MARKINGS.with(|s| s.borrow_mut().clear());
@@ -274,6 +305,16 @@ pub struct TestSend<'a> {
 impl Future for TestSend<'_> {
     type Output = Result<SendAcceptance<Duration>, ()>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if let Some(refused) = REFUSED.with(Cell::get) {
+            if refused == REFUSALS {
+                return Poll::Pending;
+            }
+            REFUSED.with(|r| r.set(Some(refused + 1)));
+            if ENDS_ON_REFUSAL.with(|e| e.replace(false)) {
+                end_link(&self.link);
+            }
+            return Poll::Ready(Err(()));
+        }
         let outcome = *self.outcome.get_or_insert_with(|| {
             SEND_OUTCOMES
                 .with(|o| o.borrow_mut().pop_front())

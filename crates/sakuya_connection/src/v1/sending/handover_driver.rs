@@ -4,6 +4,7 @@ use core::{
     future::{Future, poll_fn},
     pin::pin,
     task::{Poll, Waker},
+    time::Duration,
 };
 
 use nitori_call::{LentAccess, call};
@@ -17,13 +18,25 @@ use crate::{
     kind::{ConnectionPriority, LinkPath},
     send_strategy::LinkPathRoleKind,
     share::LogicalPathKeys,
-    v1::Choices,
+    v1::{Choices, spaces::DEFAULT_MAX_ACK_DELAY},
 };
 
 /// Register the sender for role changes while its link is holding a batch.
 #[doc(hidden)]
 pub trait WakePendingHandover {
     fn wake_handover_on_role_change(&mut self, waker: &Waker);
+}
+
+/// What the link did with a batch handed to it.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handover {
+    /// Nothing went to the link, or its answer no longer counts.
+    Skipped,
+    /// The link accepted datagrams from the front of the batch.
+    Accepted,
+    /// The link refused the first datagram, which was given up.
+    Refused,
 }
 
 /// Prepare the link and batch in one operation, await its receipt, and
@@ -33,7 +46,8 @@ pub async fn handover_batch<W, T, P, S>(
     host: &mut impl LentAccess<Family = W>,
     batch: &mut DatagramBatchOf<T, P, S>,
     sealed_after_retry: bool,
-) where
+) -> Handover
+where
     W: CallFamily<K = LinkPath<T, P>>,
     <W as CallFamily>::Q: Composition<Priority = ConnectionPriority>,
     for<'a> CallView<
@@ -52,7 +66,7 @@ pub async fn handover_batch<W, T, P, S>(
         driver.set_wake_priority(ConnectionPriority::Normal);
         driver.needs().prepare_handover(batch, sealed_after_retry)
     }) else {
-        return;
+        return Handover::Skipped;
     };
     let result = {
         // the link borrows the batch's bytes until the send is done with them
@@ -80,13 +94,61 @@ pub async fn handover_batch<W, T, P, S>(
     };
     // Cancellation drops the future and leaves the batch to the ending sender.
     let Some(result) = result else {
-        return;
+        return Handover::Skipped;
+    };
+    let handover = match &result {
+        Ok(_) => Handover::Accepted,
+        Err(_) => Handover::Refused,
     };
     host.with(|mut driver| {
         driver
             .needs()
             .settle_handover(batch, sealed_after_retry, &link, result.ok());
     });
+    handover
+}
+
+/// How long a link path sends nothing once its link has refused every
+/// datagram of a filling.
+const REFUSED_FILLING_PAUSE: Duration = DEFAULT_MAX_ACK_DELAY;
+
+/// Wait out the pause after a refused filling. Everything the link path
+/// sends waits, ACK frames included; draining ends the wait early.
+#[call]
+pub async fn pause_after_refusal<W, T, P, S>(host: &mut impl LentAccess<Family = W>)
+where
+    W: CallFamily<K = LinkPath<T, P>>,
+    <W as CallFamily>::Q: Composition<Priority = ConnectionPriority>,
+    for<'a> CallView<
+        'a,
+        <W as CallFamily>::Q,
+        <W as CallFamily>::K,
+        <W as CallFamily>::C,
+        <W as CallFamily>::KP,
+    >: SendPathPhases<T, P, S> + WakePendingHandover,
+    T: Choices,
+    P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + 'static,
+    FeedbackSummaryOf<T, P>: 'static,
+    S: 'static,
+{
+    let mut sleep = pin!(host.with(|mut driver| {
+        driver.set_wake_priority(ConnectionPriority::Normal);
+        driver.needs().sleep_for(REFUSED_FILLING_PAUSE)
+    }));
+    poll_fn(|cx| {
+        let draining = host.with(|mut driver| {
+            let needs = driver.needs();
+            needs.wake_handover_on_role_change(cx.waker());
+            needs
+                .send_state()
+                .is_none_or(|state| matches!(state.role, LinkPathRoleKind::Draining))
+        });
+        if draining {
+            return Poll::Ready(());
+        }
+        sleep.as_mut().poll(cx)
+    })
+    .await;
 }
 
 /// Implement the sender's prepare phase using its declared short loans.
