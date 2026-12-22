@@ -198,6 +198,10 @@ pub struct DequeSendJournals<I, S, P> {
     /// and a drop that panics during cleanup may leave it earlier than
     /// that, or set while no record is Lost, never later.
     expiry_lower_bound: Option<I>,
+    /// No record below this number has content that can go back ahead of its
+    /// fate, so that handing back every packet's content walks the records
+    /// once. A sealed record below it lowers it once its packet is sent.
+    hand_back_from: PacketNumber,
 }
 
 /// Lowers `bound` to `until` if `until` is earlier, or sets it if unset.
@@ -213,6 +217,7 @@ impl<I, S, P> Default for DequeSendJournals<I, S, P> {
             records: VecDeque::new(),
             next: PacketNumber::ZERO,
             expiry_lower_bound: None,
+            hand_back_from: PacketNumber::ZERO,
         }
     }
 }
@@ -344,6 +349,7 @@ impl<I: Ord + Copy, S, P: PartialEq> SendJournals<S, I, P> for DequeSendJournals
         let index = self
             .index(packet.number)
             .expect("a sealed packet's record is kept until it is handed back");
+        self.hand_back_from = self.hand_back_from.min(packet.number);
         let record = &mut self.records[index];
         record.state = SentPacketState::Sent(at);
         record
@@ -406,11 +412,20 @@ impl<I: Ord + Copy, S, P: PartialEq> SendJournals<S, I, P> for DequeSendJournals
     }
 
     fn hand_back_oldest_ack_eliciting_content(&mut self) -> Option<&SentPacketRecord<I, S, P>> {
-        let record = self.records.iter_mut().find(|record| {
+        let from = self
+            .records
+            .partition_point(|record| record.number < self.hand_back_from);
+        let found = self.records.range_mut(from..).find(|record| {
             matches!(record.state, SentPacketState::Sent(_))
                 && record.ack_eliciting
                 && !record.content_handed_back
-        })?;
+        });
+        let Some(record) = found else {
+            self.hand_back_from = self.next;
+            return None;
+        };
+        // The record itself is passed over next time by its mark.
+        self.hand_back_from = record.number;
         record.content_handed_back = true;
         Some(record)
     }

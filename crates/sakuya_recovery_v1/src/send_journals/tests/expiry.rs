@@ -1,4 +1,5 @@
-//! Tests for the lower bound that lets `discard_expired` skip its pass.
+//! Tests for the lower bounds that let `discard_expired` skip its pass and
+//! `hand_back_oldest_ack_eliciting_content` start where it left off.
 //!
 //! `DequeSendJournals` keeps `expiry_lower_bound`, a time no later than the
 //! `retain_until` of every `Lost` record, so `discard_expired` can return
@@ -11,8 +12,9 @@
 use super::*;
 
 /// Differential tests: one sequence of operations is applied to two journals,
-/// one cleaned by the old way (a full `retain` on every `discard_expired`) and
-/// one using `discard_expired` with its lower bound. After each step the
+/// one cleaned by the old way (a full `retain` on every `discard_expired`, a
+/// walk from the oldest record on every hand-back) and one using the lower
+/// bounds. After each step the
 /// results, the remaining records and the next packet number must agree, and
 /// the lower bound must not be later than the earliest `Lost` deadline.
 mod differential {
@@ -55,7 +57,12 @@ mod differential {
     }
 
     impl Run {
-        fn apply(&mut self, step: Step, discard: fn(&mut Journals, Duration)) -> Outcome {
+        fn apply(
+            &mut self,
+            step: Step,
+            discard: fn(&mut Journals, Duration),
+            hand_back: fn(&mut Journals) -> Option<&Record>,
+        ) -> Outcome {
             match step {
                 Step::Seal(link, summary) => {
                     let sealed = seal(&mut self.journals, link, summary);
@@ -84,11 +91,7 @@ mod differential {
                     }
                     Outcome::EndedLink(taken)
                 }
-                Step::HandBack => Outcome::HandedBack(
-                    self.journals
-                        .hand_back_oldest_ack_eliciting_content()
-                        .cloned(),
-                ),
+                Step::HandBack => Outcome::HandedBack(hand_back(&mut self.journals).cloned()),
                 Step::Discard(now) => {
                     discard(&mut self.journals, now);
                     Outcome::Discarded
@@ -105,6 +108,17 @@ mod differential {
         });
     }
 
+    /// The old hand-back: a walk from the oldest record.
+    fn hand_back_from_the_front(journals: &mut Journals) -> Option<&Record> {
+        let record = journals.records.iter_mut().find(|record| {
+            matches!(record.state, SentPacketState::Sent(_))
+                && record.ack_eliciting
+                && !record.content_handed_back
+        })?;
+        record.content_handed_back = true;
+        Some(record)
+    }
+
     /// Two runs fed the same steps: `actual` with the lower bound, `baseline`
     /// with the full pass.
     #[derive(Default)]
@@ -117,8 +131,14 @@ mod differential {
         /// Applies `step` to both runs and asserts that they still agree.
         #[track_caller]
         fn apply(&mut self, step: Step, scenario: &str, index: u64) -> Outcome {
-            let actual = self.actual.apply(step, Journals::discard_expired);
-            let expected = self.baseline.apply(step, discard_by_retaining);
+            let actual = self.actual.apply(
+                step,
+                Journals::discard_expired,
+                Journals::hand_back_oldest_ack_eliciting_content,
+            );
+            let expected =
+                self.baseline
+                    .apply(step, discard_by_retaining, hand_back_from_the_front);
             let journals = &self.actual.journals;
             let baseline = &self.baseline.journals;
             assert_eq!(
@@ -392,6 +412,36 @@ mod cost {
         COMPARISONS.set(0);
         j.discard_expired(Mark(u32::MAX));
         assert_eq!(COMPARISONS.get(), 0);
+    }
+
+    /// Handing back every packet's content passes the records in front of
+    /// them once: each call starts where the last one stopped.
+    #[test]
+    fn handing_back_starts_where_it_left_off() {
+        let mut j = DequeSendJournals::<Duration, (), u8>::new();
+        let mut late = None;
+        for i in 0..100 {
+            let mut a = j.start_attempt(0);
+            // the first ninety only acknowledge
+            a.record_frame((), i >= 90, i >= 90);
+            let packet = a.seal(1200, false, EcnMarking::NotEct).unwrap();
+            if i == 95 {
+                late = Some(packet);
+            } else {
+                j.sent(packet, ms(0));
+            }
+        }
+        for number in (90..100).filter(|number| *number != 95) {
+            let record = j.hand_back_oldest_ack_eliciting_content().unwrap();
+            assert_eq!(record.number, pn(number));
+            assert_eq!(j.hand_back_from, pn(number));
+        }
+        assert!(j.hand_back_oldest_ack_eliciting_content().is_none());
+        assert_eq!(j.hand_back_from, pn(100));
+        // a packet the link accepts only now is found all the same
+        j.sent(late.unwrap(), ms(1));
+        let record = j.hand_back_oldest_ack_eliciting_content().unwrap();
+        assert_eq!(record.number, pn(95));
     }
 
     /// A panic while dropping a removed record must leave the bound no later
