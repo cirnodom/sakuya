@@ -684,10 +684,15 @@ where
         .handshake
         .as_ref()
         .is_none_or(|handshake| handshake.largest_acked().is_none());
+    // 0-RTT packets in flight set no timeout before the handshake is
+    // confirmed, so they do not count here.
+    let handshake_in_flight = in_flight_spaces
+        .iter()
+        .any(|space| space != PacketNumberSpaceKind::ApplicationData);
     let anti_deadlock = !<T::Side as StateSide>::peer_validates_address_implicitly()
         && confirmation != HandshakeConfirmation::Confirmed
         && unacknowledged_handshake
-        && in_flight_spaces.iter().next().is_none();
+        && !handshake_in_flight;
     let since = anti_deadlock.then(|| timeout.anti_deadlock_since().unwrap_or(now));
     timeout.set_anti_deadlock_since(since);
 

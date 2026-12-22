@@ -119,6 +119,9 @@ use views::LogicalPathView;
 use views::RecoveryView;
 
 #[cfg(feature = "test-util")]
+#[path = "probe_timeout/zero_rtt_in_flight.rs"]
+mod zero_rtt_in_flight;
+#[cfg(feature = "test-util")]
 #[path = "probe_timeout/zero_rtt_rejection.rs"]
 mod zero_rtt_rejection;
 

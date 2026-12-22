@@ -516,10 +516,33 @@ fn with_one_active_link_path_each_probe_timeout_hands_back_only_the_oldest_packe
     );
 }
 
+const ACK_ZERO: &[u8] = &[0x02, 0, 0, 0, 0];
+
+/// The server acknowledges the client's first Handshake packet at `at`.
+fn acknowledge_handshake_packet(client: &mut Client, at: Duration) {
+    advance_to(at);
+    client.routing.deliver(
+        protected_long(
+            0xe3,
+            &CLIENT_CID,
+            &SERVER_CID,
+            &handshake_receive_keys(),
+            0,
+            ACK_ZERO,
+            80,
+        ),
+        &client.link,
+    );
+    client.poll_at(at);
+}
+
 #[test]
 fn the_probe_timeout_leaves_out_application_data_until_the_handshake_is_confirmed() {
     let mut client = Client::new(ms(10));
     client.poll_at(ms(0));
+    // Without this acknowledgment the client probes for the handshake.
+    client.record(Handshake, ms(0));
+    acknowledge_handshake_packet(&mut client, ms(10));
     let first = client.record(ApplicationData, ms(10));
     let last = client.record(ApplicationData, ms(10));
     client.poll_at(ms(30));
@@ -552,7 +575,6 @@ fn the_probe_timeout_leaves_out_application_data_until_the_handshake_is_confirme
 
 #[test]
 fn the_client_probes_until_the_server_acknowledges_a_handshake_packet() {
-    const ACK_ZERO: &[u8] = &[0x02, 0, 0, 0, 0];
     let mut client = Client::new(ms(10));
     client.poll_at(ms(0));
     assert_eq!(client.record(Initial, ms(12)), PacketNumber::ZERO);
@@ -606,20 +628,7 @@ fn the_client_probes_until_the_server_acknowledges_a_handshake_packet() {
     assert_eq!(second.permits, 4);
 
     assert_eq!(client.record(Handshake, ms(735)), PacketNumber::ZERO);
-    advance_to(ms(745));
-    client.routing.deliver(
-        protected_long(
-            0xe3,
-            &CLIENT_CID,
-            &SERVER_CID,
-            &handshake_receive_keys(),
-            0,
-            ACK_ZERO,
-            80,
-        ),
-        &client.link,
-    );
-    client.poll_at(ms(745));
+    acknowledge_handshake_packet(&mut client, ms(745));
     let validated = Flight {
         bytes: 0,
         handshake: Some(0),

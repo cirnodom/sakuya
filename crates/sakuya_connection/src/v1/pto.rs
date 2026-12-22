@@ -21,7 +21,7 @@ use super::confirmation::HandshakeConfirmation;
 /// The probe timeout of a link path (RFC 9002 §6.2): how many times it
 /// expired since the last acknowledgment that acknowledged something new,
 /// when it last expired, and since when a client probes with nothing
-/// ack-eliciting outstanding.
+/// ack-eliciting outstanding in the handshake.
 ///
 /// The deadline is computed from it when it is read. Only an `Active` link
 /// path sets one; a link path whose loss detection waits on the time
@@ -36,8 +36,9 @@ use super::confirmation::HandshakeConfirmation;
 ///
 /// A client whose peer has not acknowledged any of its Handshake packets,
 /// before the handshake is confirmed, keeps a probe timeout even with
-/// nothing ack-eliciting outstanding (§6.2.2.1, MUST): it counts from when
-/// that started, in the Handshake space once there are Handshake keys and
+/// nothing ack-eliciting outstanding in the Initial and Handshake spaces
+/// (§6.2.2.1, MUST), as 0-RTT packets set none: it counts from when that
+/// started, in the Handshake space once there are Handshake keys and
 /// in the Initial space before (Appendix A.8).
 ///
 /// `I` is the instant of the connection's clock.
@@ -75,8 +76,8 @@ impl<I: Ord + Copy + Add<Duration, Output = I>> ProbeTimeout<I> {
         self.expired_at
     }
 
-    /// Since when a client probes with nothing ack-eliciting outstanding,
-    /// `None` while it does not.
+    /// Since when a client probes with nothing ack-eliciting outstanding in
+    /// the Initial and Handshake spaces, `None` while it does not.
     pub const fn anti_deadlock_since(&self) -> Option<I> {
         self.anti_deadlock_since
     }
@@ -97,8 +98,9 @@ impl<I: Ord + Copy + Add<Duration, Output = I>> ProbeTimeout<I> {
         self.expired_at = None;
     }
 
-    /// The client probes with nothing ack-eliciting outstanding since
-    /// `since`, or, with `None`, no longer does.
+    /// The client probes with nothing ack-eliciting outstanding in the
+    /// Initial and Handshake spaces since `since`, or, with `None`, no
+    /// longer does.
     pub fn set_anti_deadlock_since(&mut self, since: Option<I>) {
         self.anti_deadlock_since = since;
     }
