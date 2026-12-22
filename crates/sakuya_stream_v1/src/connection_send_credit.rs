@@ -35,6 +35,7 @@
 //! When to send `DATA_BLOCKED` is [`data_blocked`]'s.
 //!
 //! [RFC 9000 §4.1]: https://www.rfc-editor.org/rfc/rfc9000.html#section-4.1
+use crate::waker_registration::{WakerRegistration, WakerRegistry};
 use core::fmt;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::task::Waker;
@@ -42,7 +43,7 @@ use nitori_bytes::{SplitTo, SplitToError};
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::stream_id::StreamId;
 use snafu::{Snafu, ensure};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 pub mod data_blocked;
 
@@ -57,6 +58,11 @@ pub trait ConnectionSendFlowController {
     /// against this controller.
     type Reservation: ConnectionCreditReservation;
 
+    /// The registration of a waker waiting for credit
+    /// ([`register_credit_waker`](Self::register_credit_waker)); dropping it
+    /// withdraws the waker.
+    type WaitRegistration;
+
     /// The cumulative limit `L` the peer has granted.
     fn limit(&self) -> VarInt;
 
@@ -69,7 +75,12 @@ pub trait ConnectionSendFlowController {
     /// A write that found no credit registers before it looks at
     /// [`available`](Self::available) again, so that credit given back in
     /// between is not missed. Each registration wakes once.
-    fn register_credit_waker(&self, waker: &Waker);
+    ///
+    /// The waker is kept until then, or until the returned registration is
+    /// dropped. Whoever stops waiting drops it: the peer decides when credit
+    /// comes, so a waker left behind may stay for as long as the connection.
+    #[must_use = "dropping the registration withdraws the waker"]
+    fn register_credit_waker(&self, waker: &Waker) -> Self::WaitRegistration;
 
     /// Reserves as much connection credit for `stream_id` as is available, up
     /// to `amount`.
@@ -147,15 +158,13 @@ pub trait ConnectionCreditReservation: SplitTo {
 /// and a racing reservation took credit already committed.) Every access is
 /// sequentially consistent; `R` is read as `C` first, then `used`, so a
 /// racing reader may see too much reserved but never a negative amount.
-///
-/// The wakers of the writes waiting for credit are under a lock of their
-/// own, which takes no other lock; they are woken after it is let go.
 struct Ledger {
     limit: AtomicU64,
     /// `R + C`.
     used: AtomicU64,
     committed: AtomicU64,
-    credit_wakers: Mutex<Vec<Waker>>,
+    /// The wakers of the writes waiting for credit.
+    credit_wakers: WakerRegistry,
 }
 
 impl Ledger {
@@ -248,32 +257,7 @@ impl Ledger {
     fn give_back(&self, amount: VarInt) {
         self.remove_reserved(amount);
         if amount > VarInt::ZERO {
-            self.wake_credit_waiters();
-        }
-    }
-
-    /// Keeps `waker` until credit may have become available; a waker that
-    /// wakes the same task as one kept already is not kept twice.
-    fn register_credit_waker(&self, waker: &Waker) {
-        let mut wakers = self
-            .credit_wakers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if !wakers.iter().any(|kept| kept.will_wake(waker)) {
-            wakers.push(waker.clone());
-        }
-    }
-
-    /// Wakes every write waiting for credit; they look again.
-    fn wake_credit_waiters(&self) {
-        let wakers = core::mem::take(
-            &mut *self
-                .credit_wakers
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        for waker in wakers {
-            waker.wake();
+            self.credit_wakers.wake_all();
         }
     }
 }
@@ -296,7 +280,7 @@ impl AtomicConnectionSendFlowController {
                 limit: AtomicU64::new(initial_limit.get()),
                 used: AtomicU64::new(0),
                 committed: AtomicU64::new(0),
-                credit_wakers: Mutex::new(Vec::new()),
+                credit_wakers: WakerRegistry::default(),
             }),
         }
     }
@@ -356,6 +340,7 @@ impl AtomicConnectionSendFlowController {
 
 impl ConnectionSendFlowController for AtomicConnectionSendFlowController {
     type Reservation = AtomicConnectionCreditReservation;
+    type WaitRegistration = WakerRegistration;
 
     fn limit(&self) -> VarInt {
         self.ledger.limit()
@@ -365,8 +350,8 @@ impl ConnectionSendFlowController for AtomicConnectionSendFlowController {
         self.ledger.available()
     }
 
-    fn register_credit_waker(&self, waker: &Waker) {
-        self.ledger.register_credit_waker(waker);
+    fn register_credit_waker(&self, waker: &Waker) -> WakerRegistration {
+        self.ledger.credit_wakers.register(waker)
     }
 
     fn reserve_up_to(&self, stream_id: StreamId, amount: VarInt) -> Option<Self::Reservation> {
@@ -377,7 +362,7 @@ impl ConnectionSendFlowController for AtomicConnectionSendFlowController {
     fn on_max_data(&self, maximum: VarInt) {
         let previous = self.ledger.limit.fetch_max(maximum.get(), Ordering::SeqCst);
         if maximum.get() > previous {
-            self.ledger.wake_credit_waiters();
+            self.ledger.credit_wakers.wake_all();
         }
     }
 }

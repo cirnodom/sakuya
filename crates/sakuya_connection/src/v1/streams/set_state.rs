@@ -15,10 +15,12 @@
 use alloc::{
     collections::{BTreeMap, VecDeque},
     sync::Arc,
+    task::Wake,
     vec::Vec,
 };
 use core::{
     num::NonZeroUsize,
+    sync::atomic::{AtomicBool, Ordering},
     task::{Poll, Waker},
 };
 use sakuya_stream_sets::resets::StreamResets;
@@ -33,7 +35,7 @@ use sakuya_stream_v1::{
     connection_receive_flow::ConnectionReceiveFlowController,
     connection_send_credit::{
         AtomicConnectionCreditReservation, AtomicConnectionSendFlowController,
-        data_blocked::DataBlockedSignal,
+        ConnectionSendFlowController, data_blocked::DataBlockedSignal,
     },
     receive::{
         ReceiveStreamState,
@@ -50,7 +52,7 @@ use sakuya_stream_v1::{
         flow_control::{BudgetedSendAdmission, SharedSendBufferBudget},
         local_reset::LocalResetTarget,
         termination::SendTerminationPolicy,
-        write::{FlushError, WriteError, WriteOutcome},
+        write::{FlushError, WriteError, WriteOutcome, WriteWait},
     },
     send_buffer::offset_map::OffsetMapStreamSendBuffer,
     send_options::{
@@ -59,6 +61,7 @@ use sakuya_stream_v1::{
         urgency::{SendUrgency, Urgency},
     },
     stream_id_ledger::{InitialMaxStreams, StreamIdLedger},
+    waker_registration::WakerRegistration,
 };
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
 use sakuya_wire_v1::frame::NoLength;
@@ -316,6 +319,69 @@ pub(super) fn wake_part_waiters(waiters: PartWaiters) {
     }
 }
 
+/// The registration of a write that waits for what the streams of the
+/// connection share (`SharedWait`).
+struct SharedWait {
+    writer: Arc<SharedWaitWaker>,
+    wait: WriteWait,
+    registration: WakerRegistration,
+}
+
+impl SharedWait {
+    /// Drop the registration, and wake the writer unless the registration
+    /// did. Several writers of one task may wait with one waker, and the
+    /// result of one ends the registration of all: the others would miss
+    /// what came in between.
+    fn end(self) {
+        let Self {
+            writer,
+            registration,
+            ..
+        } = self;
+        drop(registration);
+        if !writer.was_woken() {
+            writer.task.wake_by_ref();
+        }
+    }
+}
+
+/// What a [`SharedWait`] registers: the waker of the writer's task, and
+/// whether the registration woke it.
+struct SharedWaitWaker {
+    task: Waker,
+    woken: AtomicBool,
+}
+
+impl SharedWaitWaker {
+    fn new(task: &Waker) -> Arc<Self> {
+        Arc::new(Self {
+            task: task.clone(),
+            woken: AtomicBool::new(false),
+        })
+    }
+
+    fn waker(self: &Arc<Self>) -> Waker {
+        Waker::from(Arc::clone(self))
+    }
+
+    /// Whether the registration woke the task, or is about to.
+    fn was_woken(&self) -> bool {
+        self.woken.load(Ordering::SeqCst)
+    }
+}
+
+impl Wake for SharedWaitWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        // told before it wakes: who sees it told relies on the wake
+        self.woken.store(true, Ordering::SeqCst);
+        self.task.wake_by_ref();
+    }
+}
+
 // ---- the sending part ----
 
 #[cfg(test)]
@@ -343,7 +409,15 @@ impl DataIntentSync {
 impl<Lc, K, Rs: StreamResets, P> SendingEnd<Lc, K, Rs, P> {
     /// Wake the writers that wait: what they wait for may have come.
     pub(super) fn wake_writer(&mut self) {
-        wake_part_waiters(core::mem::take(&mut self.writer));
+        wake_part_waiters(self.take_writers());
+    }
+
+    /// The wakers of the writers that wait, to be woken by the caller; they
+    /// wait for nothing any more.
+    pub(super) fn take_writers(&mut self) -> PartWaiters {
+        // each has its waker among the writer's too
+        self.shared_waits.clear();
+        core::mem::take(&mut self.writer)
     }
 }
 
@@ -395,8 +469,11 @@ impl EndFrameDelivery {
 ///
 /// The waker of the writer is woken when what it waits for may have come:
 /// room for its writes, or the end of the stream's sending. A write held
-/// back by the connection's credit keeps it too, for the layer's end, and
-/// is woken for credit by the send flow controller.
+/// back by what the streams share, the connection's credit or the send
+/// buffer budget, keeps it too, and is woken for those by the registration
+/// in `shared_waits`. The registrations live here and not with the write, so
+/// that they go with the stream's sending: a peer that never grants credit
+/// but ends stream after stream leaves none behind.
 pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     pub(super) sender: SenderOf<Lc, Rs, P>,
     pub(super) data: Option<Ticketed<K, P>>,
@@ -406,6 +483,7 @@ pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     pub(super) reset_written: Option<Rs::Local>,
     pub(super) reset_frame: EndFrameDelivery,
     pub(super) writer: PartWaiters,
+    shared_waits: Vec<SharedWait>,
     pub(super) budget_wake_pending: bool,
 }
 
@@ -423,6 +501,7 @@ where
             reset_written: None,
             reset_frame: EndFrameDelivery::NotSent,
             writer: PartWaiters::new(),
+            shared_waits: Vec::new(),
             budget_wake_pending: false,
         }
     }
@@ -523,6 +602,11 @@ where
         publish: &mut H,
         data_sync: DataIntentSync,
     ) {
+        // the writes waiting for what the streams share get nothing any more,
+        // and are to hear of it
+        if self.writing_ended() && !self.shared_waits.is_empty() {
+            self.wake_writer();
+        }
         let stream_id = self.sender.stream_id();
         let keep_data = self
             .data
@@ -1483,10 +1567,64 @@ where
                 },
             );
         }
-        if let Ok(WriteOutcome::Wait(_)) = &outcome {
-            keep_part_waiter(&mut self.writer, waker);
+        match &outcome {
+            Ok(WriteOutcome::Wait(_)) => keep_part_waiter(&mut self.writer, waker),
+            // took nothing, and says nothing of a write that waits
+            Ok(WriteOutcome::Written(report)) if report.new_bytes == VarInt::ZERO => {}
+            Ok(WriteOutcome::Written(_)) | Err(_) => self.end_shared_waits_of(waker),
         }
         outcome
+    }
+
+    /// The write that keeps `waker` waits for `wait`, which the streams of
+    /// the connection share: register it with `connection` or `budget`, and
+    /// keep the registration until the write has a result, or the stream's
+    /// sending ends. Returns `false`, registering nothing, once writing
+    /// ended: the write is to be tried again, and fails.
+    pub(super) fn wait_for_shared(
+        &mut self,
+        wait: WriteWait,
+        waker: &Waker,
+        connection: &AtomicConnectionSendFlowController,
+        budget: &SharedSendBufferBudget,
+    ) -> bool {
+        if self.writing_ended() {
+            return false;
+        }
+        let writer = SharedWaitWaker::new(waker);
+        let registration = match wait {
+            WriteWait::ConnectionCredit => connection.register_credit_waker(&writer.waker()),
+            WriteWait::Admission => budget.register_waker(&writer.waker()),
+            _ => return true,
+        };
+        keep_part_waiter(&mut self.writer, waker);
+        // registered again before the last registration is dropped, so that
+        // the writer is registered throughout
+        self.shared_waits.retain(|kept| {
+            !kept.writer.was_woken() && !(kept.wait == wait && kept.writer.task.will_wake(waker))
+        });
+        self.shared_waits.push(SharedWait {
+            writer,
+            wait,
+            registration,
+        });
+        true
+    }
+
+    /// Whether no write can take data any more, whatever the peer grants.
+    fn writing_ended(&self) -> bool {
+        self.sender.is_connection_closed() || !matches!(self.sender.end_state(), SendEndState::Open)
+    }
+
+    /// Drop the registrations of the writes that wait with `waker`: one of
+    /// them has a result.
+    fn end_shared_waits_of(&mut self, waker: &Waker) {
+        for wait in self
+            .shared_waits
+            .extract_if(.., |kept| kept.writer.task.will_wake(waker))
+        {
+            wait.end();
+        }
     }
 
     /// Close the stream: its end moves to the transport, given through
@@ -1543,7 +1681,7 @@ where
     pub(super) fn give_up(&mut self) {
         self.sender.on_writer_abandoned();
         self.sync_budget();
-        self.writer.clear();
+        drop(self.take_writers());
     }
 }
 

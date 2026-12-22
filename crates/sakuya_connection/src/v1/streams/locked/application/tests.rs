@@ -1563,3 +1563,99 @@ fn none_send_buffer_budget_imposes_no_local_cap() {
         Poll::Ready(nine_mib)
     );
 }
+
+/// Two sets whose first stream took all that the streams share: the
+/// connection's credit in one, the send buffer budget in the other.
+fn exhausted_sets() -> [(Set, Layer, Publish, Writer); 2] {
+    [
+        client_with_budget(10_000, 100, SendBufferLimit::Unbounded),
+        client_with_budget(10_000, 10_000, fixed(100)),
+    ]
+    .map(|(set, layer, _intake, publish)| {
+        let mut full = open_writer(&layer);
+        let mut input = Bytes::from(vec![1; 100]);
+        assert_eq!(
+            poll_write(&mut full, &mut input, Waker::noop()),
+            Poll::Ready(100)
+        );
+        (set, layer, publish, full)
+    })
+}
+
+fn open_writer(layer: &Layer) -> Writer {
+    let (writer, _) = layer.try_open_bi().expect("the peer allows four");
+    writer.with_send_options(Urgency::default(), AnyActiveLinkPath)
+}
+
+/// The peer stops a stream whose write waits for what the streams share: the
+/// write is woken, and its waker is let go although nothing was granted.
+#[test]
+fn a_stopped_stream_keeps_no_waker_of_its_waiting_write() {
+    for (mut set, layer, mut publish, _full) in exhausted_sets() {
+        let mut writer = open_writer(&layer);
+        let (wakes, waker) = counting();
+        let mut input = Bytes::from(vec![2; 10]);
+        assert!(poll_write(&mut writer, &mut input, &waker).is_pending());
+        drop(waker);
+        lent(&mut set)
+            .on_stop_sending(
+                &mut publish,
+                sakuya_wire_v1::frame::stop_sending::StopSendingFrame::new(
+                    VarIntField::shortest(id(4)),
+                    VarIntField::shortest(ApplicationErrorCode::new(v(2))),
+                ),
+            )
+            .expect("taken");
+        assert_eq!(wakes.count(), 1);
+        assert_eq!(Arc::strong_count(&wakes), 1, "no waker is kept");
+    }
+}
+
+/// The application resets a stream while a write of it waits, and drops the
+/// writer: the reset wakes the write, and the waker goes with the writer.
+#[test]
+fn a_reset_stream_keeps_no_waker_of_its_waiting_write() {
+    for (_set, layer, _publish, _full) in exhausted_sets() {
+        let mut writer = open_writer(&layer);
+        let (wakes, waker) = counting();
+        let mut input = Bytes::from(vec![2; 10]);
+        assert!(poll_write(&mut writer, &mut input, &waker).is_pending());
+        drop(waker);
+        writer
+            .reset(ApplicationErrorCode::new(v(3)))
+            .expect("still open");
+        assert_eq!(wakes.count(), 1);
+        drop(writer);
+        assert_eq!(Arc::strong_count(&wakes), 1, "no waker is kept");
+    }
+}
+
+/// Several holders of one writer wait at once, each with its own task: what
+/// is granted wakes each of them.
+#[test]
+fn every_writer_of_a_stream_that_waits_for_connection_credit_is_woken() {
+    let (mut set, layer, _intake, mut publish) = client(1000, 0);
+    let (writer, _reader) = layer.try_open_bi().expect("a stream");
+    let first = writer.into_shared::<Arc<StreamWriterCredential>>();
+    let second = first.clone();
+    let (first_wakes, first_waker) = counting();
+    let (second_wakes, second_waker) = counting();
+    for (writer, waker) in [(&first, &first_waker), (&second, &second_waker)] {
+        assert!(
+            writer
+                .share
+                .access()
+                .poll_write_with(
+                    &mut Context::from_waker(waker),
+                    &mut Bytes::from_static(b"data"),
+                    &Urgency::default(),
+                    &AnyActiveLinkPath,
+                )
+                .is_pending()
+        );
+    }
+    lent(&mut set)
+        .on_max_data(&mut publish, max_data(60))
+        .expect("taken");
+    assert_eq!((first_wakes.count(), second_wakes.count()), (1, 1));
+}

@@ -18,6 +18,7 @@
 //! is always the current peer stream limit.
 use super::local_reset::{LocalReset, LocalResetTarget};
 use super::{EndSource, SendEndState, SendTerminalState};
+use crate::waker_registration::{WakerRegistration, WakerRegistry};
 use core::fmt;
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -25,7 +26,7 @@ use core::task::Waker;
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::stream_id::StreamId;
 use snafu::{ResultExt, Snafu, ensure};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 /// The stream send flow-control policy (`SendFlowControlPolicy`).
 ///
@@ -400,7 +401,8 @@ struct SharedSendBufferBudgetInner {
     /// one, which stays without one.
     limit: Option<AtomicUsize>,
     used: AtomicUsize,
-    wakers: Mutex<Vec<Waker>>,
+    /// The wakers of the writes waiting for room.
+    wakers: WakerRegistry,
 }
 
 impl fmt::Debug for SharedSendBufferBudget {
@@ -420,7 +422,7 @@ impl SharedSendBufferBudget {
             inner: Arc::new(SharedSendBufferBudgetInner {
                 limit: limit.map(|cap| AtomicUsize::new(cap.get())),
                 used: AtomicUsize::new(0),
-                wakers: Mutex::new(Vec::new()),
+                wakers: WakerRegistry::default(),
             }),
         }
     }
@@ -535,33 +537,20 @@ impl SharedSendBufferBudget {
         true
     }
 
-    /// Registers `waker` to be woken when budget room is released, the
-    /// ceiling rises or the layer ends; deduplicates wakers that wake the
-    /// same task.
-    pub fn register_waker(&self, waker: &Waker) {
-        let mut wakers = self
-            .inner
-            .wakers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if !wakers.iter().any(|kept| kept.will_wake(waker)) {
-            wakers.push(waker.clone());
-        }
+    /// Registers `waker` to be woken once, when budget room is released, the
+    /// ceiling rises or the layer ends.
+    ///
+    /// The waker is kept until then, or until the returned registration is
+    /// dropped; whoever stops waiting drops it.
+    #[must_use = "dropping the registration withdraws the waker"]
+    pub fn register_waker(&self, waker: &Waker) -> WakerRegistration {
+        self.inner.wakers.register(waker)
     }
 
     /// Wakes all writers waiting on the budget, outside the internal waker
     /// lock.
     pub fn wake_all(&self) {
-        let wakers = core::mem::take(
-            &mut *self
-                .inner
-                .wakers
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        for waker in wakers {
-            waker.wake();
-        }
+        self.inner.wakers.wake_all();
     }
 }
 

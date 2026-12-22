@@ -31,7 +31,8 @@ use sakuya_connection::{
 };
 use sakuya_connection_handshake::first_flight::read_first_flight;
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
-use sakuya_wire_v1::role::Role;
+use sakuya_var_int::VarInt;
+use sakuya_wire_v1::{role::Role, transport_parameters::integer::InitialMaxData};
 
 use super::{
     ClientChoices, ClientDriver, Parts, ServerChoices, ServerDriver, common, fixtures, new_client,
@@ -59,6 +60,9 @@ pub(super) struct Options {
     pub(super) server_delay: Duration,
     pub(super) server_validation: AddressValidation,
     pub(super) preread: bool,
+    /// How much the client first lets the server send on the connection;
+    /// as the fixtures' parameters say when `None`.
+    pub(super) client_max_data: Option<VarInt>,
 }
 
 impl Default for Options {
@@ -71,6 +75,7 @@ impl Default for Options {
             server_delay: Duration::ZERO,
             server_validation: AddressValidation::NotValidated,
             preread: false,
+            client_max_data: None,
         }
     }
 }
@@ -171,9 +176,10 @@ pub(super) fn make_client(
     routing: &Routing,
     receiver: common::TestReceiver,
     link: &TestLinkId,
+    max_data: Option<VarInt>,
 ) -> sakuya_connection::v1::handshake::Started<ClientDriver> {
     let clock = tls_clock();
-    let args = fixtures::args::<ClientChoices, Parts>(
+    let mut args = fixtures::args::<ClientChoices, Parts>(
         HandshakeStart::new(client_engine(&clock, seed), MessageLimits::default()),
         ClientOnlyStart::new(token, common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
@@ -183,6 +189,11 @@ pub(super) fn make_client(
         routing,
         first_local(&CLIENT_CID, 0xc1),
     );
+    if let Some(max_data) = max_data {
+        *sakuya_wire::parts::Lookup::<Option<InitialMaxData>, _>::get_mut(
+            &mut args.common.transport_parameters,
+        ) = Some(InitialMaxData::new(max_data));
+    }
     new_client(args, TestLink(link.clone()))
 }
 
@@ -199,6 +210,7 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
         &client_routing,
         client_receiver,
         &client_link,
+        options.client_max_data,
     );
     let (server_routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let mut server_receiver = Some(receiver);

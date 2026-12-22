@@ -193,15 +193,14 @@ fn credit_wakers_are_woken_when_credit_may_be_available() {
     let waker = Waker::from(Arc::clone(&wakes));
     let count = || wakes.0.load(Ordering::SeqCst);
     let reservation = controller.reserve_up_to(stream(0), v(10)).unwrap();
-    controller.register_credit_waker(&waker);
-    controller.register_credit_waker(&waker);
+    let _registration = controller.register_credit_waker(&waker);
     controller.on_max_data(v(10));
     assert_eq!(count(), 0, "a limit that does not grow wakes nobody");
     controller.on_max_data(v(20));
-    assert_eq!(count(), 1, "woken once, kept once");
+    assert_eq!(count(), 1, "a larger limit wakes it");
     controller.on_max_data(v(30));
     assert_eq!(count(), 1, "each registration wakes once");
-    controller.register_credit_waker(&waker);
+    let _registration = controller.register_credit_waker(&waker);
     let mut reservation = reservation;
     let committed = reservation.split_to(4).unwrap();
     committed.commit();
@@ -209,4 +208,17 @@ fn credit_wakers_are_woken_when_credit_may_be_available() {
     drop(reservation);
     assert_eq!(count(), 2, "a dropped reservation gives its credit back");
     assert_eq!(controller.limit(), v(30));
+}
+
+/// Dropping the registration lets the waker go before any credit comes.
+#[test]
+fn a_dropped_credit_registration_lets_the_waker_go() {
+    let controller = AtomicConnectionSendFlowController::new(v(0));
+    let wakes = Arc::new(Wakes::default());
+    for _ in 0..100 {
+        drop(controller.register_credit_waker(&Waker::from(Arc::clone(&wakes))));
+    }
+    assert_eq!(Arc::strong_count(&wakes), 1);
+    controller.on_max_data(v(10));
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
 }

@@ -1237,3 +1237,172 @@ fn none_send_buffer_budget_imposes_no_local_cap() {
         Poll::Ready(nine_mib)
     );
 }
+
+fn stop_sending(stream: StreamId) -> sakuya_wire_v1::frame::stop_sending::StopSendingFrame {
+    sakuya_wire_v1::frame::stop_sending::StopSendingFrame::new(
+        VarIntField::shortest(stream),
+        VarIntField::shortest(code(2)),
+    )
+}
+
+/// Two sets whose first stream took all that the streams share: the
+/// connection's credit in one, the send buffer budget in the other.
+fn exhausted_sets() -> [(TestSet, Watched); 2] {
+    [
+        client_set_with_budget(100, 10_000, SendBufferLimit::Unbounded),
+        client_set_with_budget(10_000, 10_000, fixed(100)),
+    ]
+    .map(|mut set| {
+        let mut watched = Watched::new();
+        let full = open(&mut set, &mut watched);
+        assert_eq!(
+            write(&mut set, &mut watched, &full, 100, Waker::noop()),
+            Poll::Ready(100)
+        );
+        (set, watched)
+    })
+}
+
+fn open(set: &mut TestSet, watched: &mut Watched) -> StreamWriterCredential {
+    StreamWriterCredential::new(
+        lent(set)
+            .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
+            .expect("the peer allows four"),
+    )
+}
+
+/// The peer stops a stream whose write waits for what the streams share: the
+/// write is woken, and its waker is let go although nothing was granted.
+#[test]
+fn a_stopped_stream_keeps_no_waker_of_its_waiting_write() {
+    for (mut set, mut watched) in exhausted_sets() {
+        let held = open(&mut set, &mut watched);
+        let (wakes, waker) = counting();
+        assert!(write(&mut set, &mut watched, &held, 10, &waker).is_pending());
+        drop(waker);
+        lent(&mut set)
+            .on_stop_sending(&mut watched.publisher, stop_sending(held.stream_id()))
+            .expect("taken");
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+        assert_eq!(Arc::strong_count(&wakes), 1, "no waker is kept");
+    }
+}
+
+/// The application closes, resets or gives up a stream while a write of it
+/// waits: closing and resetting wake the write, and the waker is let go with
+/// the writer at the latest.
+#[test]
+fn an_ended_stream_keeps_no_waker_of_its_waiting_write() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum End {
+        Close,
+        Reset,
+        GiveUp,
+    }
+    for end in [End::Close, End::Reset, End::GiveUp] {
+        for (mut set, mut watched) in exhausted_sets() {
+            let held = open(&mut set, &mut watched);
+            let (wakes, waker) = counting();
+            assert!(write(&mut set, &mut watched, &held, 10, &waker).is_pending());
+            drop(waker);
+            match end {
+                End::Close => lent(&mut set)
+                    .close(&mut watched.publisher, &held)
+                    .expect("open"),
+                End::Reset => lent(&mut set)
+                    .reset(&mut watched.publisher, &held, code(3))
+                    .expect("open"),
+                End::GiveUp => {}
+            }
+            assert_eq!(
+                wakes.0.load(Ordering::Relaxed),
+                usize::from(end != End::GiveUp)
+            );
+            lent(&mut set).reclaim_writer(&mut watched.publisher, held);
+            assert_eq!(Arc::strong_count(&wakes), 1, "no waker is kept");
+        }
+    }
+}
+
+/// Trying a waiting write again does not register its waker once more, and
+/// its result lets the registration go.
+#[test]
+fn a_write_tried_again_waits_once() {
+    for (mut set, mut watched) in exhausted_sets() {
+        let held = open(&mut set, &mut watched);
+        let (wakes, waker) = counting();
+        assert!(write(&mut set, &mut watched, &held, 10, &waker).is_pending());
+        let kept = Arc::strong_count(&wakes);
+        for _ in 0..10 {
+            assert!(write(&mut set, &mut watched, &held, 10, &waker).is_pending());
+        }
+        assert_eq!(Arc::strong_count(&wakes), kept);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+        grant(&mut set, &mut watched);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            write(&mut set, &mut watched, &held, 10, &waker),
+            Poll::Ready(10)
+        );
+        assert_eq!(
+            wakes.0.load(Ordering::Relaxed),
+            1,
+            "the result wakes nobody again"
+        );
+    }
+}
+
+/// Make room in both of what the streams share.
+fn grant(set: &mut TestSet, watched: &mut Watched) {
+    lent(set)
+        .on_max_data(
+            &mut watched.publisher,
+            MaxDataFrame::new(VarIntField::shortest(v(20_000))),
+        )
+        .expect("taken");
+    if set.send_buffer_budget.limit().is_some() {
+        set.send_buffer_budget
+            .set_limit(NonZeroUsize::new(200).expect("not zero"));
+    }
+}
+
+/// Several writers of one stream wait at once, each with its own task: what
+/// is granted wakes each of them.
+#[test]
+fn every_writer_of_a_stream_that_waits_for_shared_credit_is_woken() {
+    for (mut set, mut watched) in exhausted_sets() {
+        let held = open(&mut set, &mut watched);
+        let (first, first_waker) = counting();
+        let (second, second_waker) = counting();
+        assert!(write(&mut set, &mut watched, &held, 10, &first_waker).is_pending());
+        assert!(write(&mut set, &mut watched, &held, 10, &second_waker).is_pending());
+        grant(&mut set, &mut watched);
+        assert_eq!(first.0.load(Ordering::Relaxed), 1);
+        assert_eq!(second.0.load(Ordering::Relaxed), 1);
+    }
+}
+
+/// Two writers of one task wait with one waker. Room comes back, and one of
+/// them takes some of it before the waiting writes are woken: its result
+/// ends the registration they share, so the task is woken for the other.
+#[test]
+fn a_result_wakes_the_other_write_of_its_task() {
+    let mut set = client_set_with_budget(10_000, 10_000, fixed(100));
+    let mut watched = Watched::new();
+    let held = open(&mut set, &mut watched);
+    assert_eq!(set.send_buffer_budget.reserve_up_to(v(100)), v(100));
+    let (wakes, waker) = counting();
+    assert!(write(&mut set, &mut watched, &held, 10, &waker).is_pending());
+    // nothing was taken: the other write waits as before
+    assert_eq!(
+        write(&mut set, &mut watched, &held, 0, &waker),
+        Poll::Ready(0)
+    );
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+    assert!(set.send_buffer_budget.release_without_wake(50));
+    assert_eq!(
+        write(&mut set, &mut watched, &held, 10, &waker),
+        Poll::Ready(10)
+    );
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+}

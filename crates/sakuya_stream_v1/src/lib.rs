@@ -44,3 +44,4 @@ pub mod send_buffer;
 pub mod send_options;
 pub mod stream_end;
 pub mod stream_id_ledger;
+pub mod waker_registration;

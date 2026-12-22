@@ -852,7 +852,7 @@ where
         self.panic_end = Some(end);
         self.set.wake_waiting();
         for part in self.set.senders.values_mut() {
-            wake_part_waiters(core::mem::take(&mut part.end.writer));
+            part.end.wake_writer();
         }
         for part in self.set.receivers.values_mut() {
             wake_part_waiters(core::mem::take(&mut part.end.reader));
@@ -989,6 +989,21 @@ where
 
     // ---- the application's operations ----
 
+    /// The write of the holder of `id` that keeps `waker` waits for `wait`,
+    /// as [`SendingEnd::wait_for_shared`].
+    fn wait_for_shared(
+        &mut self,
+        id: StreamId,
+        wait: WriteWait,
+        waker: &Waker,
+    ) -> Result<bool, LayerEndedError<Lc>> {
+        self.panicked()?;
+        let set = &mut self.set;
+        let end = found(&mut set.senders, &mut set.held_senders, id, Find::Held)
+            .ok_or_else(|| held_part_gone(Some(id)))?;
+        Ok(end.wait_for_shared(wait, waker, &self.connection_send, &self.send_buffer_budget))
+    }
+
     #[allow(clippy::too_many_arguments)] // the write's own, and the publisher
     #[allow(clippy::type_complexity)] // the write's result
     fn poll_write_through<H, B: Buf + ?Sized>(
@@ -1016,12 +1031,17 @@ where
                 Err(error) => return Poll::Ready(Err(error)),
                 Ok(WriteOutcome::Wait(WriteWait::ConnectionCredit)) => {}
                 Ok(WriteOutcome::Wait(WriteWait::Admission)) => {
-                    let budget = &self.send_buffer_budget;
-                    budget.register_waker(cx.waker());
+                    // registered before looking again, so that room made in
+                    // between wakes it
+                    match self.wait_for_shared(id, WriteWait::Admission, cx.waker()) {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(ended) => return Poll::Ready(Err(ended.into())),
+                    }
                     if let Some(marked) = self.panic_end.as_ref().or(self.set.end.as_ref()) {
                         return Poll::Ready(Err(LayerEndedError::new(marked.clone()).into()));
                     }
-                    if !budget.has_room() {
+                    if !self.send_buffer_budget.has_room() {
                         return Poll::Pending;
                     }
                     continue;
@@ -1030,8 +1050,12 @@ where
             }
             // registered before looking again, so that credit given back
             // in between wakes it
+            match self.wait_for_shared(id, WriteWait::ConnectionCredit, cx.waker()) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(ended) => return Poll::Ready(Err(ended.into())),
+            }
             let connection = &self.connection_send;
-            connection.register_credit_waker(cx.waker());
             // DATA_BLOCKED only for the limit that holds the write back, as
             // the locked set does
             if connection.available() == VarInt::ZERO {

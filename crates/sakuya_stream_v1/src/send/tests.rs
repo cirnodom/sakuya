@@ -105,7 +105,7 @@ fn shared_budget_higher_limit_wakes_waiting_writers() {
     let waker = Waker::from(Arc::clone(&waker_counter));
     assert_eq!(budget.reserve_up_to(v(10)), v(10));
     assert!(!budget.has_room());
-    budget.register_waker(&waker);
+    let _registration = budget.register_waker(&waker);
 
     budget.set_limit(NonZeroUsize::new(10).unwrap());
     assert_eq!(waker_counter.0.load(Ordering::SeqCst), 0);
@@ -125,7 +125,7 @@ fn shared_budget_lower_limit_below_used_holds_writers_until_release() {
     let waker_counter = Arc::new(CountWaker(AtomicUsize::new(0)));
     let waker = Waker::from(Arc::clone(&waker_counter));
     assert_eq!(budget.reserve_up_to(v(20)), v(20));
-    budget.register_waker(&waker);
+    let _registration = budget.register_waker(&waker);
 
     budget.set_limit(NonZeroUsize::new(12).unwrap());
     assert_eq!(waker_counter.0.load(Ordering::SeqCst), 0);
@@ -147,7 +147,7 @@ fn shared_budget_unbounded_ignores_set_limit() {
     let budget = SharedSendBufferBudget::new(None);
     let waker_counter = Arc::new(CountWaker(AtomicUsize::new(0)));
     let waker = Waker::from(Arc::clone(&waker_counter));
-    budget.register_waker(&waker);
+    let _registration = budget.register_waker(&waker);
 
     budget.set_limit(NonZeroUsize::new(5).unwrap());
     assert_eq!(waker_counter.0.load(Ordering::SeqCst), 0);
@@ -202,7 +202,7 @@ fn budgeted_send_admission_tracks_used_abandoned_sync_and_drop() {
     assert!(!policy_a.wants_stream_data_blocked(&ctx));
 
     // Register waker and sync retained bytes on Stream A -> wakes waiter and frees 25 bytes.
-    budget.register_waker(&waker);
+    let _registration = budget.register_waker(&waker);
     assert_eq!(policy_a.sync_retained_bytes(15), 25);
     assert_eq!(policy_a.charged(), 15);
     assert_eq!(budget.used(), 75);
@@ -264,7 +264,7 @@ fn budgeted_send_admission_defers_wake_on_unused_and_abandoned_releases() {
     let ctx = context(v(1000));
     let mut policy = BudgetedSendAdmission::new(budget.clone());
 
-    budget.register_waker(&waker);
+    let _registration = budget.register_waker(&waker);
 
     // Partial on_admission_used returns unused bytes without waking inside the policy.
     let attempt = WriteAttempt::new(v(0), v(60), v(1000), None, v(1000), v(60));
@@ -278,7 +278,7 @@ fn budgeted_send_admission_defers_wake_on_unused_and_abandoned_releases() {
     assert_eq!(waker_counter.0.load(Ordering::SeqCst), 1);
 
     // on_admission_abandoned returns pending bytes without waking inside the policy.
-    budget.register_waker(&waker);
+    let _registration = budget.register_waker(&waker);
     let attempt = WriteAttempt::new(v(40), v(60), v(960), None, v(0), v(60));
     let guard = policy.admit_write(&attempt, &ctx).unwrap();
     assert_eq!(budget.used(), 100);

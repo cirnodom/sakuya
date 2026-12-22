@@ -53,7 +53,7 @@ struct Client {
 
 fn client() -> Client {
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-    let started = make_client(1, Bytes::new(), &routing, receiver, &link());
+    let started = make_client(1, Bytes::new(), &routing, receiver, &link(), None);
     Client {
         _routing: routing,
         started,

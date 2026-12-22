@@ -1,4 +1,11 @@
-use std::{num::NonZeroUsize, rc::Rc, sync::Arc, task::Poll};
+use std::{
+    future::Future as _,
+    num::NonZeroUsize,
+    pin::pin,
+    rc::Rc,
+    sync::Arc,
+    task::{Context, Poll, Waker},
+};
 
 use bytes::Bytes;
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
@@ -9,13 +16,15 @@ use sakuya_connection::v1::{
     streams::{StreamReaderCredential, StreamWriterCredential},
 };
 use sakuya_stream_v1::{receive::read::ReadError, send::write::WriteError};
-use sakuya_wire_v1::role::Role;
+use sakuya_var_int::VarInt;
+use sakuya_wire_v1::{application_error::ApplicationErrorCode, role::Role};
 
 use super::stream_io::{exchange_measurement, read_now, read_what_comes};
 use super::{
     common,
     fixtures::{poll_now, ready},
     loopback::{Options, handshake},
+    open_waiters::CountingWake,
 };
 
 exchange_measurement!(measure_exchanges_on_the_default_stream_set);
@@ -518,6 +527,88 @@ fn a_client_opens_more_streams_than_first_granted_as_the_server_reclaims_finishe
         "the client finished every stream within 3 s"
     );
     assert_eq!(server_streams.len(), STREAMS);
+}
+
+/// The client lets the server send nothing on the connection, and stops each
+/// of its streams once the server's answer waits: every answer hears of it
+/// and leaves no waker with the connection, however many streams the client
+/// ends this way without ever granting credit.
+#[test]
+fn answers_waiting_for_connection_credit_leave_no_waker_once_the_client_stops_them() {
+    const STREAMS: usize = 10;
+    let code = ApplicationErrorCode::new(VarInt::from_u32(7));
+    let mut server_layer = None;
+    let mut client_stream = None;
+    let mut server_stream = None;
+    let mut wakes: Vec<Arc<CountingWake>> = Vec::new();
+    let mut stopped = 0;
+    handshake(
+        Options {
+            client_max_data: Some(VarInt::ZERO),
+            ..Options::default()
+        },
+        |run| {
+            let Poll::Ready(Ok(client)) = poll_now(run.client_handle.established()) else {
+                return false;
+            };
+            if server_layer.is_none()
+                && let Poll::Ready(layer) = run.server_established()
+            {
+                server_layer = Some(layer);
+            }
+            if client_stream.is_none() && stopped < STREAMS {
+                match client.try_open_bi() {
+                    Ok((mut writer, reader)) => {
+                        ready(writer.write_all_unpin(Bytes::from_static(b"ping"), ()))
+                            .expect("the request is written");
+                        writer.close().expect("the request ends");
+                        client_stream = Some((writer, reader));
+                    }
+                    // the server has not granted more yet
+                    Err(TryOpenStreamError::AtLimit) => {}
+                    Err(error) => panic!("the client opens a stream: {error:?}"),
+                }
+            }
+            if server_stream.is_none()
+                && let Some(layer) = &server_layer
+                && let Poll::Ready(stream) = poll_now(layer.accept_bi())
+            {
+                let (mut writer, reader) = stream.expect("the client's stream is accepted");
+                let wake = Arc::<CountingWake>::default();
+                let waker = Waker::from(Arc::clone(&wake));
+                assert!(
+                    pin!(writer.write_all_unpin(Bytes::from_static(b"pong"), ()))
+                        .poll(&mut Context::from_waker(&waker))
+                        .is_pending(),
+                    "the client granted nothing"
+                );
+                let (_, answer) = client_stream.as_mut().expect("the client opened it");
+                answer.stop(code).expect("the answer has not ended");
+                server_stream = Some((writer, reader));
+                wakes.push(wake);
+            }
+            if let Some((writer, _)) = &mut server_stream
+                && wakes.last().is_some_and(|wake| wake.count() > 0)
+            {
+                assert!(matches!(
+                    poll_now(writer.write_all_unpin(Bytes::from_static(b"pong"), ())),
+                    Poll::Ready(Err(_))
+                ));
+                server_stream = None;
+                client_stream = None;
+                stopped += 1;
+            }
+            stopped == STREAMS
+        },
+    );
+    assert_eq!(stopped, STREAMS, "every answer heard of its end within 3 s");
+    for (stream, wake) in wakes.iter().enumerate() {
+        assert_eq!(
+            Arc::strong_count(wake),
+            1,
+            "the waker of answer {stream} is still kept"
+        );
+    }
 }
 
 /// Over the tests' in-memory link, the server answers with as much as the

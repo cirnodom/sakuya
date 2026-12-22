@@ -21,8 +21,15 @@ use super::{
     loopback::{Options, handshake},
 };
 
+/// A waker that counts how often it is woken.
 #[derive(Default)]
-struct CountingWake(AtomicUsize);
+pub(super) struct CountingWake(AtomicUsize);
+
+impl CountingWake {
+    pub(super) fn count(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+}
 
 impl Wake for CountingWake {
     fn wake(self: Arc<Self>) {

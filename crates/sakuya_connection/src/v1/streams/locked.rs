@@ -315,7 +315,7 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
         };
         wake_all(&mut waiting);
         for sender in senders {
-            let writers = core::mem::take(&mut sender.lock().writer);
+            let writers = sender.lock().take_writers();
             wake_part_waiters(writers);
         }
         for receiver in receivers {

@@ -209,6 +209,17 @@ where
             .reclaim_if_done(self.part, id, &mut self.publish);
     }
 
+    /// The write that keeps `waker` waits for `wait`, under the part's lock
+    /// ([`SendingEnd::wait_for_shared`]).
+    fn wait_for_shared(&self, wait: WriteWait, waker: &Waker) -> bool {
+        self.part.lock().wait_for_shared(
+            wait,
+            waker,
+            &self.shared.connection_send,
+            &self.shared.send_buffer_budget,
+        )
+    }
+
     /// See [`StreamWrite::poll_write_with`] and the
     /// [module documentation](self).
     #[allow(clippy::type_complexity)] // the write's result
@@ -234,7 +245,11 @@ where
                 Ok(WriteOutcome::Wait(WriteWait::ConnectionCredit)) => {}
                 Ok(WriteOutcome::Wait(WriteWait::Admission)) => {
                     let budget = &self.shared.send_buffer_budget;
-                    budget.register_waker(cx.waker());
+                    // registered before looking again, so that room made in
+                    // between wakes it
+                    if !self.wait_for_shared(WriteWait::Admission, cx.waker()) {
+                        continue;
+                    }
                     if let Some(marked) = self.shared.panic_end() {
                         return Poll::Ready(Err(LayerEndedError::new(marked.clone()).into()));
                     }
@@ -252,7 +267,9 @@ where
             // in between wakes it; the part's lock is let go before the
             // set's is taken
             let connection = &self.shared.connection_send;
-            connection.register_credit_waker(cx.waker());
+            if !self.wait_for_shared(WriteWait::ConnectionCredit, cx.waker()) {
+                continue;
+            }
             // the strategy's intake is not used once the driver panicked;
             // a panic marked after this wakes the writer's waker
             if let Some(marked) = self.shared.panic_end() {
