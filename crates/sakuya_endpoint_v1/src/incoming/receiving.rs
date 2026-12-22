@@ -13,7 +13,7 @@ use core::{
 use kasen_handshake::message::MessageLimits;
 use sakuya_connection::v1::{
     crypto::{CryptoReceiveCapacities, CryptoWindowError, InitialWindow},
-    first_flight::{InitialReader, read_initial_with_for},
+    first_flight::{DEFAULT_MAX_RETAINED_BYTES, InitialReader, read_initial_with_for},
 };
 use sakuya_datagram_routing_v1::claim::queue::QueueByteCapacityError;
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
@@ -21,11 +21,10 @@ use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 /// Everything needed to receive Initial packets before choosing a server
 /// configuration. The held packet limits apply until ordinary I/O starts.
 ///
-/// The receive queue limits the datagrams waiting for processing. Neither
-/// that limit nor the held packet limits bound the entire first flight.
-/// Keeping its layout accumulates a record per processed datagram. Enabling
-/// connection events also retains the opened Initial packets for reporting
-/// at startup. A host using these features should bound the pre-read phase.
+/// The receive queue limits the datagrams waiting for processing. What
+/// processed datagrams leave behind has a limit of its own: keeping the
+/// layout accumulates a record for each, and enabling connection events
+/// retains the opened Initial packets for reporting at startup.
 #[derive(Clone, Copy, Debug)]
 pub struct InitialReceiveSettings {
     /// The checked space for the first message, in bytes beyond the read position.
@@ -38,6 +37,13 @@ pub struct InitialReceiveSettings {
     pub max_held_input_bytes: usize,
     /// Preserve the packet boundaries for a subsequent forwarding handoff.
     pub keep_layout: bool,
+    /// Maximum total bytes of the layout and of the Initial packets retained
+    /// for connection events, [`DEFAULT_MAX_RETAINED_BYTES`] unless there is
+    /// a reason for another value. Reading fails with
+    /// [`RetainedBytesExceeded`](ReadFirstFlightError::RetainedBytesExceeded)
+    /// when it passes this limit and still needs more input. It does not
+    /// apply to a reading that retains neither.
+    pub max_retained_bytes: usize,
 }
 
 impl InitialReceiveSettings {
@@ -52,6 +58,7 @@ impl InitialReceiveSettings {
             max_held_inputs,
             max_held_input_bytes,
             keep_layout: config.keep_first_flight_layout,
+            max_retained_bytes: DEFAULT_MAX_RETAINED_BYTES,
         }
     }
 }
@@ -169,6 +176,22 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>, P> ReceivingConnection<E, S,
         self.route.receiver.ensure_byte_capacity(bytes)
     }
 
+    /// Raises the limit on what reading retains of the first flight to at
+    /// least `bytes`. Returns whether the limit increased. After
+    /// [`RetainedBytesExceeded`](ReadFirstFlightError::RetainedBytesExceeded),
+    /// a reader passed to [`read_initial_with`](ReceivingConnection::read_initial_with)
+    /// that kept its progress continues where it stopped.
+    pub fn ensure_max_retained_bytes(&mut self, bytes: usize) -> bool {
+        if self.settings.max_retained_bytes >= bytes {
+            return false;
+        }
+        if let IncomingFlight::Read(state) = &mut self.flight {
+            state.set_max_retained_bytes(bytes);
+        }
+        self.settings.max_retained_bytes = bytes;
+        true
+    }
+
     /// Decline to handle this attempt.
     ///
     /// # Errors
@@ -249,6 +272,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ReceivingConnection<E, S> {
                 if settings.keep_layout {
                     state.keep_layout();
                 }
+                state.set_max_retained_bytes(settings.max_retained_bytes);
                 let IncomingFlight::Taken(taken) =
                     core::mem::replace(flight, IncomingFlight::Read(state))
                 else {

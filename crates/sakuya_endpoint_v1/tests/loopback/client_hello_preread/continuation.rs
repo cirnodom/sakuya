@@ -1,7 +1,11 @@
 //! The host can listen, receive and reply before choosing a handshake configuration.
 
 use super::*;
-use sakuya_connection::v1::crypto::InitialWindow;
+use core::task::Context;
+use sakuya_connection::v1::{
+    crypto::InitialWindow,
+    first_flight::{InitialReader, ReadFirstFlightError},
+};
 use sakuya_endpoint_v1::incoming::{
     InitialRead, InitialReceiveSettings, ReadClientHelloError, registered::ReadyInput,
 };
@@ -82,6 +86,7 @@ fn grants() -> InitialReceiveSettings {
         max_held_inputs: 1,
         max_held_input_bytes: MIN_DATAGRAM_SIZE,
         keep_layout: false,
+        max_retained_bytes: 0,
     }
 }
 
@@ -274,6 +279,78 @@ fn the_host_reads_ordered_bytes_across_datagrams_and_refuses_without_configurati
         );
         let answer = within("the close arrives", link.recv()).await.unwrap();
         assert!(!answer.payload().is_empty());
+        server.stop().await;
+    });
+}
+
+#[test]
+fn a_host_that_kept_its_progress_raises_the_retained_limit_and_reads_on() {
+    run(async {
+        let mut server = ListeningOnly::new(AREA);
+        let peer = bind();
+        let link = within("peer link", peer.connect(server.address))
+            .await
+            .unwrap();
+        let hello = minimal_client_hello();
+        let split = 20;
+        let scid = [0x42; 4];
+        for (id, keep_layout) in [(0x17, true), (0x18, false)] {
+            let dcid = [id; 8];
+            let part = |number, range: core::ops::Range<usize>| {
+                let offset = range.start.try_into().unwrap();
+                sealed_initial_datagram(&dcid, &scid, number, offset, &hello[range])
+            };
+            send_on(&link, part(0, 0..split)).await;
+            let settings = InitialReceiveSettings {
+                keep_layout,
+                ..grants()
+            };
+            let mut receiving = server.ready().await.receive::<Server>(settings);
+            let mut bytes = Vec::new();
+            let mut read = |mut input: InitialReader<'_, _>, cx: &mut Context<'_>| loop {
+                let mut chunk = [0; 7];
+                let Poll::Ready(n) = input.poll_read(cx, &mut &mut chunk[..]) else {
+                    return Poll::Pending;
+                };
+                bytes.extend_from_slice(&chunk[..n]);
+                if bytes.len() >= hello.len() {
+                    return Poll::Ready(bytes.len());
+                }
+            };
+            if keep_layout {
+                // The record of the first datagram already passes the limit.
+                let Err(ReadClientHelloError::FirstFlight {
+                    input,
+                    source:
+                        ReadFirstFlightError::RetainedBytesExceeded {
+                            retained_bytes,
+                            max_retained_bytes: 0,
+                        },
+                }) = within(
+                    "the reading stops at its limit",
+                    receiving.read_initial_with(&mut read),
+                )
+                .await
+                else {
+                    panic!("the reading has no room for what it retains")
+                };
+                receiving = input;
+                assert!(!receiving.ensure_max_retained_bytes(0));
+                assert!(receiving.ensure_max_retained_bytes(4 * retained_bytes));
+                assert!(!receiving.ensure_max_retained_bytes(retained_bytes));
+                assert_eq!(receiving.settings().max_retained_bytes, 4 * retained_bytes);
+            }
+            {
+                let mut reading = pin!(receiving.read_initial_with(&mut read));
+                assert!(poll_once(reading.as_mut()).await.is_pending());
+                // The same bytes again complete nothing.
+                send_on(&link, part(1, 0..split)).await;
+                send_on(&link, part(2, split..hello.len())).await;
+                let InitialRead { output, .. } = within("the rest arrives", reading).await.unwrap();
+                assert_eq!(output, hello.len());
+            }
+            assert_eq!(bytes, hello);
+        }
         server.stop().await;
     });
 }

@@ -33,6 +33,11 @@
 //! a [`FirstFlightLayout`]
 //! as well: the Initial packets are opened in place, so what was read is
 //! what it takes to build them again, not the datagrams as they arrived.
+//!
+//! The layout and the plaintext kept for the connection's events grow with
+//! every datagram, and a client can send Initial packets forever without
+//! completing its ClientHello. The reading stops once both hold more than
+//! [a limit](FirstFlightReadState::set_max_retained_bytes).
 
 pub(in crate::v1) mod driver;
 mod receiving;
@@ -70,6 +75,10 @@ use super::{
     keys::{LevelKeys, initial_level_keys},
 };
 use crate::clock::{ConnectionChoices, InstantOf, LinkIdOf};
+
+/// How many bytes reading a first flight keeps of it at most, unless the
+/// host [says otherwise](FirstFlightReadState::set_max_retained_bytes).
+pub const DEFAULT_MAX_RETAINED_BYTES: usize = 256 * 1024;
 
 /// A datagram as it arrived over the link `Lk`.
 type DatagramOf<Lk> = ReceivedDatagram<CopiedPayload, Lk>;
@@ -172,6 +181,10 @@ pub struct FirstFlightReadState<T: Choices, V: VersionProtection<T::Crypto> = V1
     /// own allocation.
     held_bytes: usize,
     layout: Option<FirstFlightLayout>,
+    /// What the layout and the packets kept for the connection's events
+    /// hold.
+    retained_bytes: usize,
+    max_retained_bytes: usize,
     /// The link and the client's Source Connection ID of the attempt, from
     /// the first datagram read.
     attempt: Option<(LinkIdOf<T>, ConnectionId)>,
@@ -246,14 +259,17 @@ where
             max_held_input_bytes,
             held_bytes: 0,
             layout: None,
+            retained_bytes: 0,
+            max_retained_bytes: DEFAULT_MAX_RETAINED_BYTES,
             attempt: None,
         }
     }
 
     /// Makes the reading keep a layout of the first flight from now on,
     /// which [`layout`](Self::layout) gives. This retains a record per
-    /// processed datagram until handoff or disposal. It is independent of
-    /// the limits on packets held for later decryption.
+    /// processed datagram until handoff or disposal, within
+    /// [its limit](Self::set_max_retained_bytes). It is independent of the
+    /// limits on packets held for later decryption.
     pub fn keep_layout(&mut self) {
         self.layout.get_or_insert_with(FirstFlightLayout::default);
     }
@@ -272,6 +288,27 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlightReadState<T, V> {
         window: InitialWindow,
     ) -> Result<bool, CryptoWindowError> {
         self.crypto.ensure_initial_window(window)
+    }
+
+    /// Makes the reading stop when it needs another datagram while it
+    /// retains more than `max_retained_bytes`; at first the limit is
+    /// [`DEFAULT_MAX_RETAINED_BYTES`].
+    ///
+    /// What counts is what grows with the datagrams read: the
+    /// [layout](Self::keep_layout) and the plaintext of the Initial packets
+    /// kept for the connection's events. Each datagram, packet and range of
+    /// CRYPTO data in the layout counts its fixed size, and each packet kept
+    /// for the events its bytes and a fixed size. The spare room of the lists
+    /// they are in is not counted. A reading that keeps neither retains
+    /// nothing here.
+    ///
+    /// The limit is checked between datagrams, so the last one read can pass
+    /// it. The datagrams a reading is given at its start are all read before
+    /// the first check, and together can pass it by more. Datagrams already
+    /// read stay counted; raising the limit lets the reading go on where it
+    /// stopped.
+    pub fn set_max_retained_bytes(&mut self, max_retained_bytes: usize) {
+        self.max_retained_bytes = max_retained_bytes;
     }
 
     /// The first ClientHello, once it was read.
@@ -597,6 +634,20 @@ pub enum ReadFirstFlightError<E> {
     /// says so, as none of this crate's do.
     #[snafu(display("an Initial packet carries a frame of an extension"))]
     ExtensionFrame,
+    /// The reading needs more datagrams and already retains more of the
+    /// first flight than
+    /// [its limit](FirstFlightReadState::set_max_retained_bytes). Everything
+    /// read so far is in the state, and the datagrams not read yet stay
+    /// queued.
+    #[snafu(display(
+        "the first flight retains {retained_bytes} bytes, more than {max_retained_bytes}"
+    ))]
+    RetainedBytesExceeded {
+        /// The bytes retained.
+        retained_bytes: usize,
+        /// The limit in effect.
+        max_retained_bytes: usize,
+    },
     /// The first ClientHello could not be read, or its legacy_session_id is
     /// not empty (RFC 9001 §8.4).
     #[snafu(display("the first ClientHello could not be read"))]

@@ -2,6 +2,8 @@
 
 use core::{
     future::poll_fn,
+    mem::size_of,
+    ops::Range,
     task::{Context, Poll},
 };
 
@@ -106,6 +108,8 @@ impl<B: CryptoReceiveBuffer> InitialReader<'_, B> {
 ///
 /// A packet error or peer close from [`ReadFirstFlightError`]. The rest of the
 /// datagram is not read; `state` holds what was read before.
+/// [`RetainedBytesExceeded`](ReadFirstFlightError::RetainedBytesExceeded)
+/// comes between datagrams, when `read` needs more bytes, and loses nothing.
 pub async fn read_initial_with_for<T, L, Ie, Iv, Tls, Ti, V, R, O>(
     state: &mut FirstFlightReadState<T, V>,
     recognizer: R,
@@ -156,6 +160,12 @@ where
                 .with_reader(|receiver| read(InitialReader { receiver }, cx))
             {
                 return Poll::Ready(Ok(output));
+            }
+            if state.retained_bytes > state.max_retained_bytes {
+                return Poll::Ready(Err(ReadFirstFlightError::RetainedBytesExceeded {
+                    retained_bytes: state.retained_bytes,
+                    max_retained_bytes: state.max_retained_bytes,
+                }));
             }
             let taken = match &mut records.taken {
                 Some(taken) if !TakenDatagramDeliveries::is_empty(taken) => taken,
@@ -239,6 +249,7 @@ where
             size,
             packets: Vec::new(),
         });
+        state.retained_bytes += size_of::<DatagramLayout>();
     }
     // a server takes no Initial packet from a datagram too short to have
     // carried a client's first flight (RFC 9000 §14.1)
@@ -283,6 +294,7 @@ where
                         datagram
                             .packets
                             .push(PacketLayout::ZeroRtt(state.start.held.len()));
+                        state.retained_bytes += size_of::<PacketLayout>();
                     }
                     // the packet leaves the datagram's buffer for an
                     // allocation of its own size
@@ -293,6 +305,14 @@ where
             }
             EncryptionLevel::Initial | EncryptionLevel::Handshake | EncryptionLevel::OneRtt => {}
         }
+    }
+    if let Some(datagram) = state
+        .layout
+        .as_mut()
+        .and_then(|layout| layout.datagrams.last_mut())
+    {
+        // kept for long, at the size that was counted
+        datagram.packets.shrink_to_fit();
     }
     Ok(())
 }
@@ -398,6 +418,7 @@ where
             header_len: opened.payload.start,
             wire_len: length,
         });
+        state.retained_bytes += size_of::<FirstFlightPacket<InstantOf<T>>>() + opened.payload.end;
     }
     let payload = &bytes[opened.payload];
     let crypto = &mut state.crypto;
@@ -444,8 +465,14 @@ where
     }
     if let Some(layout) = state.layout.as_mut() {
         if let Some(token) = token {
+            state.retained_bytes += token.len();
             layout.token.get_or_insert(token);
         }
+        // An empty CRYPTO frame has a range too, and hundreds fit in a
+        // packet: the ranges can be many times the packet's own size.
+        crypto_ranges.shrink_to_fit();
+        state.retained_bytes +=
+            size_of::<PacketLayout>() + crypto_ranges.len() * size_of::<Range<u64>>();
         if let Some(datagram) = layout.datagrams.last_mut() {
             datagram
                 .packets

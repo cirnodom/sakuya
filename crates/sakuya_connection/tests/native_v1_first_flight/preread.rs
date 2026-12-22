@@ -39,6 +39,9 @@ use super::{
     packets::{PacketKeys, client_hello, crypto, initial, padded_initial, zero_rtt, zero_rtt_from},
 };
 
+#[path = "preread/retained.rs"]
+mod retained;
+
 pub(super) fn state() -> FirstFlightReadState<ServerChoices> {
     state_holding(16, 64 << 10)
 }
