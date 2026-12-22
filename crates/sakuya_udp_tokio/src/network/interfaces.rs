@@ -266,6 +266,11 @@ impl Interfaces {
         }
     }
 
+    /// Every interface.
+    pub(crate) fn all(&self) -> Vec<InterfaceIndex> {
+        self.interfaces.keys().copied().collect()
+    }
+
     /// The interfaces that lead to other hosts: all but loopback ones.
     pub(crate) fn outward(&self) -> Vec<InterfaceIndex> {
         self.interfaces

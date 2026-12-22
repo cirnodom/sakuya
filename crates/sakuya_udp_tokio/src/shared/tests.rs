@@ -58,7 +58,7 @@ fn link_to(binding: &UdpBinding<TokioClock>, peer: SocketAddr) -> UdpLink<TokioC
     let shared = binding.shared();
     let interface = binding.interface().expect("it covers one address").index;
     shared
-        .connect_from(shared.bound.ip(), interface, peer)
+        .connect_from(shared.sockets.bound.ip(), interface, peer)
         .unwrap()
 }
 
@@ -296,7 +296,7 @@ fn receiving_notifies_acceptors_and_receivers_after_releasing_locks() {
         });
         let waker = Waker::from(Arc::clone(&check));
         let client = bind();
-        let to_server = client.connect(shared.bound).await.unwrap();
+        let to_server = client.connect(shared.sockets.bound).await.unwrap();
         let _permit = shared.reader.acquire().await.unwrap();
         let mut incoming = pin!(shared.new_link.notified());
         assert!(
@@ -316,7 +316,7 @@ fn receiving_notifies_acceptors_and_receivers_after_releasing_locks() {
         );
         let known = bind();
         let link = link_to(&server, known.local_address());
-        let from_known = known.connect(shared.bound).await.unwrap();
+        let from_known = known.connect(shared.sockets.bound).await.unwrap();
         let mut arrived = pin!(link.entry().arrived.notified());
         assert!(
             arrived
@@ -365,8 +365,8 @@ fn ending_discards_pooled_and_unaccepted_datagrams_even_with_live_links() {
         let known = bind();
         let stranger = bind();
         let link = link_to(&server, known.local_address());
-        let from_known = known.connect(shared.bound).await.unwrap();
-        let from_stranger = stranger.connect(shared.bound).await.unwrap();
+        let from_known = known.connect(shared.sockets.bound).await.unwrap();
+        let from_stranger = stranger.connect(shared.sockets.bound).await.unwrap();
         let _permit = shared.reader.acquire().await.unwrap();
 
         send(&from_known, b"known").await;
@@ -395,8 +395,9 @@ fn ending_discards_pooled_and_unaccepted_datagrams_even_with_live_links() {
         // A reader or a connect that passed its first end check cannot
         // recreate a link after the queues have been drained.
         send(&from_stranger, b"late").await;
-        within(shared.socket.peek_from(&mut [0; 4])).await.unwrap();
-        shared.receive_once().unwrap();
+        let socket = shared.sockets.only();
+        within(socket.io.peek_from(&mut [0; 4])).await.unwrap();
+        shared.receive_once(&socket.io).unwrap();
         assert!(matches!(
             within(server.connect(known.local_address())).await,
             Err(ConnectError::Ended {

@@ -7,15 +7,16 @@ use std::{
 };
 
 use nitori_clock::MonotonicClock;
+use nix::errno::Errno;
 use sakuya_link::BindingId;
 use snafu::{OptionExt, ResultExt, Snafu};
 
 use crate::{
     UdpBinding, UdpBindingConfig,
-    network::{Interfaces, Network, Tie},
+    network::{Change, Interfaces, Network, Tie},
     request::{InterfaceIndex, InterfaceSelector, IpVersions, UdpBindingRequest, UdpBindingScope},
     shared::{Shared, lock},
-    sys::{self, SocketRequest},
+    sockets::Sockets,
 };
 
 /// The interfaces of the host could not be read.
@@ -69,7 +70,8 @@ pub enum BindError {
         /// The port.
         port: u16,
     },
-    /// Another socket of the system has the port.
+    /// Another socket of the system has the port; for a binding of the whole
+    /// host, it may have it on one interface only.
     #[snafu(display("the port of {address} is in use"))]
     PortInUse {
         /// The address of the socket, unspecified for more than one.
@@ -87,13 +89,30 @@ pub enum BindError {
         /// The error of the system.
         source: io::Error,
     },
-    /// The socket could not be limited to the interface asked for.
-    #[snafu(display("could not bind the socket to the interface"))]
-    BindToInterface {
-        /// The error of the system. Linux before 5.7 lets only a privileged
-        /// process do this.
+    /// The process may not limit a socket to an interface, which a binding of
+    /// an interface or of the whole host does. Linux before 5.7 lets only a
+    /// process with `CAP_NET_RAW` do it.
+    #[snafu(display(
+        "the process may not bind a socket to interface number {interface}, \
+         which takes Linux 5.7 or CAP_NET_RAW"
+    ))]
+    InterfaceNotPermitted {
+        /// The interface.
+        interface: InterfaceIndex,
+        /// The error of the system.
         source: io::Error,
     },
+    /// The socket could not be limited to one interface.
+    #[snafu(display("could not bind the socket to interface number {interface}"))]
+    BindToInterface {
+        /// The interface.
+        interface: InterfaceIndex,
+        /// The error of the system.
+        source: io::Error,
+    },
+    /// The host has no interface, not even a loopback one.
+    #[snafu(display("the host has no network interface"))]
+    NoInterface,
     /// The socket could not be made to report the local IPv4 address and
     /// the interface each datagram arrived at.
     #[snafu(display("could not ask for the local IPv4 address of arrivals"))]
@@ -137,6 +156,31 @@ pub enum BindError {
         /// The error of tokio.
         source: io::Error,
     },
+}
+
+impl BindError {
+    /// The error of the system that opening a socket failed with.
+    pub(crate) fn into_system_error(self) -> io::Error {
+        match self {
+            Self::Create { source }
+            | Self::DualStack { source }
+            | Self::InterfaceNotPermitted { source, .. }
+            | Self::BindToInterface { source, .. }
+            | Self::Ipv4PacketInfo { source }
+            | Self::Ipv6PacketInfo { source }
+            | Self::Bind { source, .. }
+            | Self::LocalAddress { source }
+            | Self::OpenSender { source, .. }
+            | Self::Register { source } => source,
+            Self::PortInUse { .. } => Errno::EADDRINUSE.into(),
+            Self::AddressNotLocal { .. } => Errno::EADDRNOTAVAIL.into(),
+            other @ (Self::UnusableAddress { .. }
+            | Self::InterfaceRequired { .. }
+            | Self::InterfaceNotFound { .. }
+            | Self::Overlap { .. }
+            | Self::NoInterface) => io::Error::other(other),
+        }
+    }
 }
 
 /// Gives [`UdpBinding`]s on this host, and ends them and their links when what
@@ -197,20 +241,31 @@ impl<C: MonotonicClock + 'static> UdpLinkDriver<C> {
     /// The request names something that is not there, overlaps another
     /// binding of this driver, or the system refuses the socket.
     ///
-    /// # Sockets for IPv6
+    /// # A socket for each interface
     ///
-    /// To send IPv6 through the interface of each link, a binding of the whole
-    /// host that covers IPv6, or of an IPv6 address that is not link-local,
-    /// has one more socket on the same port for each interface of the host but
-    /// loopback ones, whether that has an IPv6 address or not. Those for the
-    /// interfaces there are open here, and the binding fails if one cannot be
-    /// opened, for example because the process has too many files open.
+    /// A binding of the whole host has a socket on each interface, loopback
+    /// ones included, all on one port, and each receives and sends for its
+    /// interface. Those for the interfaces there are open here, and the binding
+    /// fails if one cannot be opened: because another program has the port on
+    /// that interface, or because the process has too many files open. This
+    /// takes Linux 5.7 or `CAP_NET_RAW`, as a binding of one interface does.
     ///
-    /// The socket for an interface that comes later is opened by the first
-    /// send that needs it. If the process has meanwhile given up the privilege
-    /// to bind a low port, or, with a binding of the whole host, become
-    /// another user, the system refuses that socket and with it each IPv6 send
-    /// through that interface but to link-local peers.
+    /// An interface that comes later gets its socket when any wait or call on
+    /// a binding or link of this driver takes in that it is there. What arrives
+    /// there before is lost, and the system may answer it with an ICMP error.
+    /// Where the socket cannot be opened, the binding does without it: nothing
+    /// is received on that interface, and each send through it reports the
+    /// error. It is tried again whenever something changes on the network,
+    /// before each such send, and every five seconds while something waits to
+    /// receive or accept. A process that has given up the privilege to bind a
+    /// low port cannot open it again.
+    ///
+    /// A binding of an IPv6 address that is not link-local receives on one
+    /// socket, and has another one to send through each interface but loopback
+    /// ones, whether that has an IPv6 address or not. The binding fails if one
+    /// of those for the interfaces there are cannot be opened; the one for an
+    /// interface that comes later is opened by the first send that needs it,
+    /// with the same limit on low ports.
     ///
     /// # Panics
     ///
@@ -222,14 +277,14 @@ impl<C: MonotonicClock + 'static> UdpLinkDriver<C> {
     ) -> Result<UdpBinding<C>, BindError> {
         self.network.catch_up();
         let port = request.port;
-        let (coverage, interface) = {
+        let (coverage, interface, all, outward) = {
             let interfaces = self.network.interfaces();
             let coverage = cover(&interfaces, &request.scope)?;
             let interface = coverage.interface().and_then(|index| {
                 let name = interfaces.get(index)?.name.clone();
                 Some(BoundInterface { index, name })
             });
-            (coverage, interface)
+            (coverage, interface, interfaces.all(), interfaces.outward())
         };
 
         let mut bindings = lock(&self.bindings);
@@ -244,27 +299,17 @@ impl<C: MonotonicClock + 'static> UdpLinkDriver<C> {
             }
             .fail();
         }
-        let whole_interface = matches!(coverage.tie, Tie::Interface(..));
-        let opened = sys::open(&SocketRequest {
-            address: coverage.socket_address(port),
-            dual_stack: coverage.versions == IpVersions::Both,
-            device: interface
-                .as_ref()
-                .filter(|_| whole_interface)
-                .map(|interface| interface.name.as_str()),
-        })?;
-        let port = opened.local.port();
+        let sockets = Sockets::open(&coverage, port, &all)?;
+        sockets.open_senders(&outward)?;
+        let port = sockets.bound.port();
         let (tie, versions) = (coverage.tie, coverage.versions);
-        let shared = Shared::new(
-            opened,
+        let shared = Arc::new(Shared::new(
+            sockets,
             config,
             self.clock.clone(),
             Arc::clone(&self.network),
             coverage,
-        )
-        .context(RegisterSnafu)?;
-        let shared = Arc::new(shared);
-        shared.open_senders()?;
+        ));
         bindings.push(Bound {
             shared: Arc::downgrade(&shared),
             id: shared.id.clone(),
@@ -273,8 +318,8 @@ impl<C: MonotonicClock + 'static> UdpLinkDriver<C> {
         });
         drop(bindings);
         self.network.listen(Arc::downgrade(&shared));
-        // What was lost before it listened.
-        shared.end_what_was_lost();
+        // What was lost, or came, before it listened.
+        shared.follow(Change::Loss);
         Ok(UdpBinding::new(shared, interface))
     }
 }
@@ -376,7 +421,9 @@ impl Coverage {
         }
     }
 
-    fn socket_address(&self, port: u16) -> SocketAddr {
+    /// The address a socket is bound to for this, with `port`: the unspecified
+    /// one for more than one address.
+    pub(crate) fn socket_address(&self, port: u16) -> SocketAddr {
         match (self.tie, self.versions) {
             (Tie::Address(index, address, _), _) => scoped(address, port, index),
             (_, IpVersions::V4) => (Ipv4Addr::UNSPECIFIED, port).into(),

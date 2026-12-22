@@ -8,5 +8,6 @@
 
 mod changes;
 mod harness;
+mod interfaces;
 mod requests;
 mod sending;

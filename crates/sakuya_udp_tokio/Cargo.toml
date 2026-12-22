@@ -14,7 +14,7 @@ rustix.workspace = true
 nitori_clock.workspace = true
 sakuya_link.workspace = true
 snafu.workspace = true
-tokio = { workspace = true, features = ["net", "sync"] }
+tokio = { workspace = true, features = ["net", "rt", "sync"] }
 
 [dev-dependencies]
 nitori_bytes.workspace = true

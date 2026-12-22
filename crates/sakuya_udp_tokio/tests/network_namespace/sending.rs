@@ -138,7 +138,7 @@ fn sockets_on(port: u16) -> usize {
 
 #[test]
 #[ignore = "needs a network namespace of its own"]
-fn the_sockets_that_send_ipv6_are_open_from_the_start_and_follow_no_name() {
+fn the_sockets_of_the_interfaces_are_open_from_the_start_and_follow_no_name() {
     run(async {
         let physical = Interface::dummy("physical", &["2001:db8:1::5/64"]);
         let vpn = Interface::dummy("vpn", &["2001:db8:2::5/64"]);
@@ -153,8 +153,8 @@ fn the_sockets_that_send_ipv6_are_open_from_the_start_and_follow_no_name() {
         let one = bind(&driver, &address("2001:db8:1::5", 0));
         let service = bind(&driver, &address("2001:db8:4::5", 0));
         // A process that has bound a low port may not bind it again later, so
-        // each interface but the loopback one has its socket by now, beside
-        // the one that receives.
+        // each interface has its socket by now. For one address, the socket that
+        // receives stands in for that of the loopback interface.
         let table = std::fs::read_to_string("/proc/thread-self/net/dev").unwrap();
         let interfaces = table.lines().filter(|line| line.contains(':')).count();
         assert!(interfaces >= 4);

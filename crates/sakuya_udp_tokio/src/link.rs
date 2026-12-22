@@ -50,8 +50,8 @@ pub enum SendDatagramError {
     /// than the interface allows.
     #[snafu(display("the datagram was not sent"))]
     Refused {
-        /// The error of `sendmsg`, or of opening the socket that sends
-        /// through the link's interface.
+        /// The error of `sendmsg`, or of opening the socket of the link's
+        /// interface.
         source: io::Error,
     },
     /// The link has ended.
@@ -98,7 +98,7 @@ pub enum LinkEndedError {
 /// Its clones share the link; when the last one is dropped the link is
 /// closed, and later datagrams from the peer make a new link.
 ///
-/// The socket is read by whichever of its binding's receives and accepts
+/// The sockets of a binding are read by whichever of its receives and accepts
 /// holds the reader's turn, for all of them; the others wait for their own
 /// datagrams. So every task that receives on links of one binding must be
 /// polled when woken: while the reader's task is not, no link of the binding
@@ -246,10 +246,10 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
                 local_ip: entry.id.local.ip(),
                 interface: entry.attachment.interface,
                 segment,
-                ipv6_socket: shared.bound.is_ipv6(),
+                ipv6_socket: shared.sockets.bound.is_ipv6(),
             };
-            let outcome = socket.try_io(Interest::WRITABLE, || {
-                sys::send(socket.as_fd(), &send).map_err(io::Error::from)
+            let outcome = socket.io.try_io(Interest::WRITABLE, || {
+                sys::send(socket.io.as_fd(), &send).map_err(io::Error::from)
             });
             let errno = match outcome {
                 Ok(()) => {
@@ -269,8 +269,9 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     // The end of the binding stops the wait; the loop then
                     // gives it as the error.
-                    if let Some(Err(error)) =
-                        shared.unless_ended(Some(&entry), socket.writable()).await
+                    if let Some(Err(error)) = shared
+                        .unless_ended(Some(&entry), socket.io.writable())
+                        .await
                     {
                         shared.fail(error.raw_os_error().map_or(Errno::EBADF, Errno::from_raw));
                     }
@@ -503,8 +504,8 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
             return Err(end);
         }
         let (headers, largest, no_fragment) = match entry.id.peer.ip() {
-            IpAddr::V4(_) => (28, 65_507, shared.no_fragment_v4),
-            IpAddr::V6(_) => (48, 65_527, shared.no_fragment_v6),
+            IpAddr::V4(_) => (28, 65_507, shared.sockets.no_fragment_v4),
+            IpAddr::V6(_) => (48, 65_527, shared.sockets.no_fragment_v6),
         };
         if !no_fragment {
             return Ok(MIN_DATAGRAM_SIZE);

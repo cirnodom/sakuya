@@ -7,20 +7,21 @@ use core::{
 };
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 use nitori_buffer::reclaimable::block::ReclaimableSlice;
 use nitori_clock::MonotonicClock;
 use sakuya_link::{BindingId, EcnCodepoint, LinkId};
-use tokio::{net::UdpSocket, sync::Notify};
+use tokio::sync::Notify;
 
 use crate::{
     LinkEndedError, UdpBindingConfig, UdpLink,
     end::End,
     gso::LinkGsoState,
-    network::{Attachment, KnownMtu, LossListener, Network},
+    network::{Attachment, KnownMtu, Network, NetworkListener},
     shared::lock,
+    sockets::Socket,
 };
 
 /// Where a link's datagrams go: this side's end and the peer.
@@ -74,8 +75,10 @@ pub(crate) struct LinkEntry<I> {
     pub(crate) attachment: Attachment,
     /// The end of this link alone; it also ends with its binding.
     pub(crate) end: Arc<End<LinkEndedError>>,
-    /// The socket that sends for it, where that is not the binding's.
-    pub(crate) sender: OnceLock<Option<Arc<UdpSocket>>>,
+    /// The socket that sends for it, once it has sent. A link that has ended
+    /// does not keep the socket of an interface that is gone, and its port,
+    /// from being closed.
+    pub(crate) sender: OnceLock<Weak<Socket>>,
     /// How many clones of the link exist. Once it is zero under the demux
     /// lock the link is closed for good: it rises again only from a clone,
     /// or from the table under that lock.
@@ -115,7 +118,7 @@ impl<I> LinkEntry<I> {
 
     /// The MTU of the link's interface now. It is looked up only when the
     /// interfaces have changed.
-    pub(crate) fn interface_mtu<L: LossListener>(&self, network: &Network<L>) -> KnownMtu {
+    pub(crate) fn interface_mtu<L: NetworkListener>(&self, network: &Network<L>) -> KnownMtu {
         let mut known = lock(&self.mtu);
         match *known {
             Some(known) if known.generation == network.generation() => known,

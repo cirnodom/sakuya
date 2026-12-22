@@ -51,11 +51,12 @@ pub(crate) struct KnownMtu {
     pub(crate) mtu: Option<usize>,
 }
 
-/// What hears that something of the network was lost.
-pub(crate) trait LossListener {
-    /// An interface, a connection of one, or an address is gone. Called
-    /// without a lock of the network held.
-    fn network_lost(&self);
+/// What hears of the changes of the network.
+pub(crate) trait NetworkListener {
+    /// Something changed, up to `change`, which is not
+    /// [`Nothing`](Change::Nothing). Called without a lock of the network
+    /// held.
+    fn network_changed(&self, change: Change);
 }
 
 /// The interfaces of this host and the reports of their changes, with the
@@ -73,7 +74,7 @@ pub(crate) struct Network<L> {
     listeners: Mutex<Vec<Weak<L>>>,
 }
 
-impl<L: LossListener> Network<L> {
+impl<L: NetworkListener> Network<L> {
     /// Reads the interfaces, and has the system report their changes from
     /// then on.
     ///
@@ -97,7 +98,7 @@ impl<L: LossListener> Network<L> {
         Ok(network)
     }
 
-    /// Has `listener` hear of losses for as long as it lives.
+    /// Has `listener` hear of changes for as long as it lives.
     pub(crate) fn listen(&self, listener: Weak<L>) {
         let mut listeners = lock(&self.listeners);
         listeners.retain(|listener| listener.strong_count() > 0);
@@ -153,15 +154,14 @@ impl<L: LossListener> Network<L> {
             }
             change
         };
-        if change == Change::Loss {
-            let listeners = lock(&self.listeners).clone();
-            for listener in listeners.iter().filter_map(Weak::upgrade) {
-                listener.network_lost();
-            }
+        if change == Change::Nothing {
+            return;
         }
-        if change != Change::Nothing {
-            self.changed.notify_waiters();
+        let listeners = lock(&self.listeners).clone();
+        for listener in listeners.iter().filter_map(Weak::upgrade) {
+            listener.network_changed(change);
         }
+        self.changed.notify_waiters();
     }
 
     /// The interfaces as last taken in.

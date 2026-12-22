@@ -21,9 +21,12 @@ use nix::{
         socket, sockopt,
     },
 };
-use rustix::net::sockopt::{
-    Ipv4PathMtuDiscovery, Ipv6PathMtuDiscovery, set_ip_mtu_discover, set_ipv6_freebind,
-    set_ipv6_mtu_discover,
+use rustix::net::{
+    netdevice::{index_to_name, name_to_index},
+    sockopt::{
+        Ipv4PathMtuDiscovery, Ipv6PathMtuDiscovery, set_ip_mtu_discover, set_ipv6_freebind,
+        set_ipv6_mtu_discover,
+    },
 };
 use sakuya_link::EcnCodepoint;
 use snafu::ResultExt;
@@ -31,8 +34,8 @@ use snafu::ResultExt;
 pub(crate) use self::rtnetlink::NetworkWatch;
 use crate::{
     driver::{
-        BindError, BindToInterfaceSnafu, CreateSnafu, DualStackSnafu, Ipv4PacketInfoSnafu,
-        Ipv6PacketInfoSnafu, LocalAddressSnafu, link_local,
+        BindError, CreateSnafu, DualStackSnafu, Ipv4PacketInfoSnafu, Ipv6PacketInfoSnafu,
+        LocalAddressSnafu, link_local,
     },
     request::InterfaceIndex,
 };
@@ -59,15 +62,15 @@ pub(crate) const MAX_GSO_BYTES: usize = 65_507;
 /// socket in 17 of 30 runs and with this request in none.
 const RECEIVE_BUFFER_REQUEST: usize = 4 << 20;
 
-/// The socket a binding needs.
-pub(crate) struct SocketRequest<'a> {
+/// A socket a binding needs.
+pub(crate) struct SocketRequest {
     /// The address to bind; the unspecified one for a binding of more than
     /// one address.
     pub(crate) address: SocketAddr,
     /// For the unspecified IPv6 address: take IPv4 too.
     pub(crate) dual_stack: bool,
-    /// The name of the one interface it sends and receives on.
-    pub(crate) device: Option<&'a str>,
+    /// The one interface it sends and receives on.
+    pub(crate) device: Option<InterfaceIndex>,
 }
 
 /// A socket just opened, with what its options turned out to allow.
@@ -86,22 +89,20 @@ pub(crate) struct Opened {
 /// Options that only improve what the socket reports, how it batches or how
 /// much it holds are set when the kernel allows them and left otherwise: DF,
 /// reading ECN, GRO, a larger receive buffer.
-pub(crate) fn open(request: &SocketRequest<'_>) -> Result<Opened, BindError> {
+pub(crate) fn open(request: &SocketRequest) -> Result<Opened, BindError> {
     let address = request.address;
-    let fd = create(address)
-        .map_err(io::Error::from)
-        .context(CreateSnafu)?;
+    let fd = match request.device {
+        Some(interface) => create_on(address, interface)?,
+        None => create(address)
+            .map_err(io::Error::from)
+            .context(CreateSnafu)?,
+    };
     let takes_v6 = address.is_ipv6();
     let takes_v4 = !takes_v6 || request.dual_stack;
     if takes_v6 {
         setsockopt(&fd, sockopt::Ipv6V6Only, &!request.dual_stack)
             .map_err(io::Error::from)
             .context(DualStackSnafu)?;
-    }
-    if let Some(device) = request.device {
-        setsockopt(&fd, sockopt::BindToDevice, &OsString::from(device))
-            .map_err(io::Error::from)
-            .context(BindToInterfaceSnafu)?;
     }
 
     let no_fragment_v4 = takes_v4 && set_ip_mtu_discover(&fd, Ipv4PathMtuDiscovery::PROBE).is_ok();
@@ -162,8 +163,41 @@ fn create(address: SocketAddr) -> Result<OwnedFd, Errno> {
     )
 }
 
-/// Opens a socket that sends for the IPv6 socket `main`, from its port, and
-/// only through `interface`.
+/// Creates a socket for `address` that sends and receives on `interface` alone.
+///
+/// The kernel takes the interface by its name, which another one can get
+/// meanwhile: the socket is used only if the name is still that interface's
+/// afterwards. A process without privileges can give a socket an interface only
+/// once, so each attempt has a new socket.
+fn create_on(address: SocketAddr, interface: InterfaceIndex) -> Result<OwnedFd, BindError> {
+    let failed = |source: io::Error| match source.kind() {
+        io::ErrorKind::PermissionDenied => BindError::InterfaceNotPermitted { interface, source },
+        _ => BindError::BindToInterface { interface, source },
+    };
+    loop {
+        let fd = create(address)
+            .map_err(io::Error::from)
+            .context(CreateSnafu)?;
+        let name = index_to_name(&fd, interface.get()).map_err(|errno| failed(errno.into()))?;
+        match setsockopt(&fd, sockopt::BindToDevice, &OsString::from(&name)) {
+            // The name is not in use any more: look for the new one.
+            Err(Errno::ENODEV) => continue,
+            result => result.map_err(|errno| failed(errno.into()))?,
+        }
+        if name_to_index(&fd, &name) == Ok(interface.get()) {
+            return Ok(fd);
+        }
+    }
+}
+
+/// Whether `error`, of opening a socket on an interface, says that the interface
+/// is gone.
+pub(crate) fn is_gone(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(Errno::ENODEV as i32)
+}
+
+/// Opens a socket that sends for an IPv6 socket bound to the specific address
+/// `bound`, from its port, and only through `interface`.
 ///
 /// For a send with a given source address, the kernel takes an interface
 /// given with it only as a preference: where a policy rule or a better route
@@ -172,13 +206,9 @@ fn create(address: SocketAddr) -> Result<OwnedFd, Errno> {
 /// link-local address there.
 ///
 /// Nothing arrives at this socket: its address is a random one that the
-/// interface does not have. That makes it another address than a specific one
-/// of `main`. Beside a `main` on the unspecified address, the kernel lets it
-/// have the same port only while both sockets have `SO_REUSEPORT`, which they
-/// have for the length of the bind alone, so no other socket can take the
-/// port afterwards.
+/// interface does not have. It is another address than `bound`, so both can have
+/// the port.
 pub(crate) fn open_sender(
-    main: BorrowedFd<'_>,
     bound: SocketAddr,
     interface: InterfaceIndex,
 ) -> io::Result<std::net::UdpSocket> {
@@ -192,16 +222,7 @@ pub(crate) fn open_sender(
     // Whether the main socket could be kept from fragmenting is what the
     // links report, so this one must be too.
     set_ipv6_mtu_discover(&fd, Ipv6PathMtuDiscovery::PROBE)?;
-    if bound.ip().is_unspecified() {
-        setsockopt(&fd, sockopt::ReusePort, &true)?;
-        setsockopt(&main, sockopt::ReusePort, &true)?;
-        let result = bind(fd.as_raw_fd(), &address);
-        setsockopt(&main, sockopt::ReusePort, &false)?;
-        setsockopt(&fd, sockopt::ReusePort, &false)?;
-        result?;
-    } else {
-        bind(fd.as_raw_fd(), &address)?;
-    }
+    bind(fd.as_raw_fd(), &address)?;
     Ok(fd.into())
 }
 

@@ -1,4 +1,4 @@
-//! The binding: one UDP socket, with the links of its peers.
+//! The binding: UDP sockets on one port, with the links of their peers.
 
 use core::{
     future::{Future, Ready},
@@ -90,7 +90,8 @@ pub enum BindingEndedError {
     /// ([`end`](LinkBinding::end)).
     #[snafu(display("the binding was ended by its holder"))]
     Requested,
-    /// The socket failed.
+    /// A socket of the binding failed for good. The loss of an interface is no
+    /// such failure.
     #[snafu(display("the binding ended because its socket failed"), context(false))]
     SocketFailed {
         /// The failure of the socket.
@@ -144,7 +145,7 @@ pub enum ConnectError {
     },
 }
 
-/// A UDP socket as a link binding, given by a
+/// A UDP port as a link binding, given by a
 /// [`UdpLinkDriver`](crate::UdpLinkDriver): each peer it exchanges datagrams
 /// with, from each local address, is one [`UdpLink`].
 ///
@@ -154,7 +155,13 @@ pub enum ConnectError {
 /// It ends when the one address or interface it covers is gone. When an
 /// interface is disconnected, only the links on it end.
 ///
-/// The socket does not fragment: IPv4 datagrams carry DF and IPv6 ones are
+/// It has one socket that receives, except that a binding of the whole host has
+/// one on each interface
+/// ([`UdpLinkDriver::bind`](crate::UdpLinkDriver::bind)). An interface where
+/// that could not be opened neither receives nor sends, and the binding goes on
+/// without it.
+///
+/// A socket does not fragment: IPv4 datagrams carry DF and IPv6 ones are
 /// not fragmented locally, and neither follows the path MTU the kernel
 /// learns from ICMP. It reads the ECN codepoint of what arrives, marks what
 /// it sends (turning marking off for the binding if an unmarked send goes
@@ -178,7 +185,7 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
         self.interface.as_ref()
     }
 
-    /// The address the socket is bound to, with the port the system chose
+    /// The address the binding is bound to, with the port the system chose
     /// when the request asked for port 0.
     ///
     /// For a binding of an interface or the whole host, its IP address is the
@@ -186,7 +193,7 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
     /// specific address its datagrams arrive at.
     #[must_use]
     pub fn local_address(&self) -> SocketAddr {
-        self.shared.bound
+        self.shared.sockets.bound
     }
 
     #[cfg(test)]
@@ -255,7 +262,10 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
         let (interface, covered) = match shared.coverage.interface() {
             // A route can name an address of another interface.
             Some(bound) => (bound, shared.network.interfaces().has(bound, source)),
-            None => (interface, shared.network.interfaces().has_anywhere(source)),
+            None => (
+                shared.leaving(interface, peer),
+                shared.network.interfaces().has_anywhere(source),
+            ),
         };
         if !covered {
             let source = std::io::ErrorKind::AddrNotAvailable.into();
@@ -283,10 +293,10 @@ impl<C: MonotonicClock + 'static> LinkBinding for UdpBinding<C> {
         &self.shared.id
     }
 
-    /// Ready when the socket has failed, the address or interface the binding
+    /// Ready when a socket has failed, the address or interface the binding
     /// covers is gone, or [`end`](Self::end) was called: whichever came first
     /// is the reason. Keeping this wait does not keep
-    /// the socket open.
+    /// the sockets open.
     fn ended(&self) -> Self::Ended {
         let end = Arc::clone(&self.shared.end);
         let network = Arc::clone(&self.shared.network);
@@ -295,7 +305,7 @@ impl<C: MonotonicClock + 'static> LinkBinding for UdpBinding<C> {
 
     /// Ends the binding and all its links with
     /// [`BindingEndedError::Requested`], unless it has ended already. The
-    /// socket stays open until the binding and every link are dropped.
+    /// sockets stay open until the binding and every link are dropped.
     fn end(&self) {
         self.shared.end_with(BindingEndedError::Requested);
     }

@@ -1,8 +1,8 @@
-//! What a binding and its links share: the socket, the ends of what is on it,
+//! What a binding and its links share: the sockets, the ends of what is on it,
 //! and the reading of it by whichever of them holds the reader permit.
 
 use core::{
-    future::Future,
+    future::{Future, poll_fn},
     net::{IpAddr, SocketAddr},
     pin::{Pin, pin},
     sync::atomic::AtomicBool,
@@ -13,7 +13,7 @@ use std::{
     collections::{HashMap, VecDeque},
     io,
     os::fd::AsFd,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, Weak},
 };
 
 use futures_util::future::{Either, select};
@@ -25,15 +25,15 @@ use snafu::ResultExt;
 use tokio::{io::Interest, net::UdpSocket, sync::Notify, sync::Semaphore};
 
 use crate::{
-    BindError, BindingEndedError, ConnectError, LinkEndedError, SocketFailedError,
-    UdpBindingConfig, UdpLink,
+    BindingEndedError, ConnectError, LinkEndedError, SocketFailedError, UdpBindingConfig, UdpLink,
     binding::NoRouteSnafu,
     demux::{Arrived, Charge, Demux, LinkEntry, QueuedPayload, new_entry},
     driver::{Coverage, link_local, scoped},
     end::End,
-    network::{Attachment, Loss, LossListener, Network, Tie},
+    network::{Attachment, Change, Loss, Network, NetworkListener, Tie},
     receive_pool::{ReceivePool, new_receive_pool},
-    request::{InterfaceIndex, IpVersions},
+    request::InterfaceIndex,
+    sockets::{Socket, Sockets},
     sys,
 };
 
@@ -46,6 +46,11 @@ const RECEIVES_PER_TURN: usize = 32;
 const FIRST_BACKOFF: Duration = Duration::from_millis(1);
 const MAX_BACKOFF: Duration = Duration::from_millis(100);
 
+/// How long after a socket for an interface could not be opened it is tried
+/// again, while nothing changes on the network: another program may release the
+/// port, or this process other files.
+const REOPEN_AFTER: Duration = Duration::from_secs(5);
+
 /// The buffers of the reader, used only by the holder of the reader
 /// permit.
 struct ReadBuffers {
@@ -54,19 +59,16 @@ struct ReadBuffers {
 }
 
 pub(crate) struct Shared<C: MonotonicClock + 'static> {
-    pub(crate) socket: UdpSocket,
+    pub(crate) sockets: Sockets,
+    /// When the interfaces without a socket are tried again, if there are any.
+    reopen_at: Mutex<Option<C::Instant>>,
     pub(crate) clock: C,
     pub(crate) id: BindingId,
-    pub(crate) bound: SocketAddr,
     pub(crate) config: UdpBindingConfig,
     pub(crate) network: Arc<Network<Self>>,
     pub(crate) coverage: Coverage,
-    /// The sockets that send IPv6 through one interface each.
-    senders: Mutex<HashMap<InterfaceIndex, Arc<UdpSocket>>>,
-    pub(crate) no_fragment_v4: bool,
-    pub(crate) no_fragment_v6: bool,
     pub(crate) may_mark_ecn: AtomicBool,
-    /// One permit: whoever holds it reads the socket for everyone.
+    /// One permit: whoever holds it reads the sockets for everyone.
     pub(crate) reader: Semaphore,
     buffers: Mutex<ReadBuffers>,
     pub(crate) demux: Mutex<Demux<C>>,
@@ -76,25 +78,22 @@ pub(crate) struct Shared<C: MonotonicClock + 'static> {
 
 impl<C: MonotonicClock + 'static> Shared<C> {
     pub(crate) fn new(
-        opened: sys::Opened,
+        sockets: Sockets,
         config: UdpBindingConfig,
         clock: C,
         network: Arc<Network<Self>>,
         coverage: Coverage,
-    ) -> io::Result<Self> {
+    ) -> Self {
         let accepting = config.accept_new_peers;
         let id = BindingId::new();
-        Ok(Self {
-            socket: UdpSocket::from_std(opened.socket)?,
+        Self {
+            sockets,
+            reopen_at: Mutex::new(None),
             clock,
             id,
-            bound: opened.local,
             config,
             network,
             coverage,
-            senders: Mutex::new(HashMap::new()),
-            no_fragment_v4: opened.no_fragment_v4,
-            no_fragment_v6: opened.no_fragment_v6,
             may_mark_ecn: AtomicBool::new(true),
             reader: Semaphore::new(1),
             buffers: Mutex::new(ReadBuffers {
@@ -110,7 +109,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
             }),
             new_link: Notify::new(),
             end: Arc::new(End::new()),
-        })
+        }
     }
 
     /// Why `entry` has ended, alone or with the binding.
@@ -119,83 +118,68 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         own.or_else(|| self.end.get().cloned().map(LinkEndedError::from))
     }
 
-    /// The socket that sends for `entry`: the binding's own, except for IPv6
-    /// where that one is not kept to the interface ([`sys::open_sender`]).
-    pub(crate) fn sender<'a>(
-        &'a self,
-        entry: &'a LinkEntry<C::Instant>,
-    ) -> io::Result<&'a UdpSocket> {
-        let own = match entry.sender.get() {
-            Some(own) => own,
-            None => {
-                let own = self.own_sender(entry)?;
-                entry.sender.get_or_init(|| own)
-            }
-        };
-        Ok(own.as_deref().unwrap_or(&self.socket))
-    }
-
-    /// The socket that sends for `entry` where it is not the binding's own.
-    fn own_sender(&self, entry: &LinkEntry<C::Instant>) -> io::Result<Option<Arc<UdpSocket>>> {
-        let interface = entry.attachment.interface;
-        // The kernel keeps to the interface for a link-local peer.
-        if !self.needs_senders() || entry.id.peer.is_ipv4() || link_local(entry.id.peer.ip()) {
-            return Ok(None);
+    /// The socket that sends for `entry`, through its interface.
+    pub(crate) fn sender(&self, entry: &LinkEntry<C::Instant>) -> io::Result<Arc<Socket>> {
+        if let Some(socket) = entry.sender.get().and_then(Weak::upgrade) {
+            return Ok(socket);
         }
-        let loopback = {
+        let interface = entry.attachment.interface;
+        let socket = self.sockets.sender(interface, entry.id.peer, || {
             let interfaces = self.network.interfaces();
             interfaces
                 .get(interface)
                 .is_some_and(|facts| facts.loopback)
-        };
-        if loopback {
-            return Ok(None);
-        }
-        self.sender_through(interface).map(Some)
+        })?;
+        entry.sender.get_or_init(|| Arc::downgrade(&socket));
+        Ok(socket)
     }
 
-    /// Whether the socket of the binding alone does not keep IPv6 to an
-    /// interface.
-    fn needs_senders(&self) -> bool {
-        match self.coverage.tie {
-            Tie::Host => self.coverage.versions != IpVersions::V4,
-            Tie::Interface(..) => false,
-            Tie::Address(_, address, _) => address.is_ipv6() && !link_local(address),
+    /// Takes in that the network changed, up to `change`: ends what depends on
+    /// something that is gone, and opens the sockets for new interfaces.
+    pub(crate) fn follow(&self, change: Change) {
+        if change == Change::Loss {
+            self.end_what_was_lost();
+        }
+        self.open_missing();
+    }
+
+    /// Opens the sockets for the interfaces that have none, where the binding
+    /// has one for each, and sets when to try again for those that fail.
+    fn open_missing(&self) {
+        if self.end.get().is_some() {
+            return;
+        }
+        let interfaces = self.network.interfaces().all();
+        let missing = self.sockets.open_missing(&interfaces);
+        *lock(&self.reopen_at) = missing.then(|| self.clock.now() + REOPEN_AFTER);
+        if missing {
+            // It waits until then from now on.
+            self.sockets.wake_reader();
         }
     }
 
-    /// The socket that sends IPv6 through `interface`. One that could not be
-    /// opened is tried again the next time.
-    fn sender_through(&self, interface: InterfaceIndex) -> io::Result<Arc<UdpSocket>> {
-        let mut senders = lock(&self.senders);
-        if let Some(sender) = senders.get(&interface) {
-            return Ok(Arc::clone(sender));
+    /// Tries again to open the sockets that are missing, when it is time. The
+    /// reader runs it beside its wait for the sockets, which has the reader
+    /// woken when a time is set.
+    async fn reopen(&self) -> ! {
+        loop {
+            let at = poll_fn(|_| match *lock(&self.reopen_at) {
+                Some(at) => Poll::Ready(at),
+                None => Poll::Pending,
+            });
+            self.clock.sleep_until(at.await).await;
+            self.open_missing();
         }
-        let socket = sys::open_sender(self.socket.as_fd(), self.bound, interface)?;
-        let sender = Arc::new(UdpSocket::from_std(socket)?);
-        senders.insert(interface, Arc::clone(&sender));
-        Ok(sender)
     }
 
-    /// Opens the sockets that send IPv6 through the interfaces there are, now
-    /// that the process can use the port: it may give up the privilege a low
-    /// one needs. An interface may get its addresses later, and a link from
-    /// the address the binding covers may be on another interface than the
-    /// one that has it, so each interface gets a socket.
-    pub(crate) fn open_senders(&self) -> Result<(), BindError> {
-        if !self.needs_senders() {
-            return Ok(());
+    /// Waits until a socket may have something to read, and takes in the
+    /// changes of the network meanwhile.
+    async fn readable(&self) {
+        let readable = self.network.during(self.sockets.readable());
+        match select(pin!(self.reopen()), pin!(readable)).await {
+            Either::Left((never, _)) => never,
+            Either::Right(((), _)) => {}
         }
-        let interfaces = self.network.interfaces().outward();
-        for interface in interfaces {
-            match self.sender_through(interface) {
-                Ok(_) => {}
-                // It has just gone.
-                Err(error) if error.raw_os_error() == Some(Errno::ENODEV as i32) => {}
-                Err(source) => return Err(BindError::OpenSender { interface, source }),
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn demux(&self) -> MutexGuard<'_, Demux<C>> {
@@ -211,7 +195,8 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         Some(link)
     }
 
-    /// The socket failed: every link and the binding end with `errno`.
+    /// A socket failed: every link and the binding end with `errno`. An
+    /// interface that goes, or is taken down, is no such failure.
     pub(crate) fn fail(&self, errno: Errno) {
         self.end_with(BindingEndedError::SocketFailed {
             source: SocketFailedError { source: errno },
@@ -278,7 +263,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                 ended.push(Arc::clone(entry));
                 false
             });
-            lock(&self.senders).retain(|index, _| interfaces.get(*index).is_some());
+            self.sockets.keep(|index| interfaces.get(index).is_some());
             let (gone, waiting) = core::mem::take(&mut demux.unaccepted)
                 .into_iter()
                 .partition(|link| link.entry().end.get().is_some());
@@ -335,7 +320,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         interface: InterfaceIndex,
         peer: SocketAddr,
     ) -> Result<UdpLink<C>, ConnectError> {
-        let local = scoped(local_ip, self.bound.port(), interface);
+        let local = scoped(local_ip, self.sockets.bound.port(), interface);
         let key = (local, peer);
         let mut demux = self.demux();
         if let Some(end) = self.end.get() {
@@ -397,7 +382,8 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         };
         let interface = if loopback {
             let route = self.network.route(peer, Some(local_ip), None);
-            route.context(NoRouteSnafu { peer })?.interface
+            let route = route.context(NoRouteSnafu { peer })?;
+            self.leaving(route.interface, peer)
         } else {
             interface
         };
@@ -411,6 +397,24 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         if lost {
             self.end_what_was_lost();
         }
+    }
+
+    /// The interface a link to `peer` sends through when a route leads to it
+    /// through `interface`.
+    ///
+    /// Linux routes what it sends to an address of its own to the loopback
+    /// interface. A socket of that interface reaches the IPv4 ones, but an IPv6
+    /// one only a socket of the interface that has the address.
+    pub(crate) fn leaving(&self, interface: InterfaceIndex, peer: SocketAddr) -> InterfaceIndex {
+        let interfaces = self.network.interfaces();
+        let loopback = interfaces
+            .get(interface)
+            .is_some_and(|facts| facts.loopback);
+        if self.coverage.tie != Tie::Host || peer.is_ipv4() || !loopback {
+            return interface;
+        }
+        let holders = interfaces.holders(peer.ip());
+        holders.first().copied().unwrap_or(interface)
     }
 
     /// What a link of a datagram that arrived at `local_ip` on `interface`
@@ -433,9 +437,9 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         self.unless_ended(None, slept).await
     }
 
-    /// Reads the socket until `own` has a datagram queued (for a link's
+    /// Reads the sockets until `own` has a datagram queued (for a link's
     /// receive), until a link waits to be accepted (for `accept`, with
-    /// `own` `None`), or until the socket fails. The caller holds the
+    /// `own` `None`), or until a socket fails. The caller holds the
     /// reader permit.
     pub(crate) async fn read(self: &Arc<Self>, own: Option<&LinkEntry<C::Instant>>) {
         let mut backoff = FIRST_BACKOFF;
@@ -452,22 +456,28 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                 turn = 0;
                 YieldOnce(false).await;
             }
-            let readable = self.network.during(self.socket.readable());
-            match self.unless_ended(own, readable).await {
-                None => return,
-                Some(Err(error)) => {
-                    self.fail(error.raw_os_error().map_or(Errno::EBADF, Errno::from_raw));
-                    return;
-                }
-                Some(Ok(())) => {}
+            if self.unless_ended(own, self.readable()).await.is_none() {
+                return;
             }
+            let Some(socket) = self.sockets.take_ready() else {
+                continue;
+            };
             turn += 1;
-            match self.socket.try_io(Interest::READABLE, || {
-                self.receive_once().map_err(io::Error::from)
+            match socket.io.try_io(Interest::READABLE, || {
+                self.receive_once(&socket.io).map_err(io::Error::from)
             }) {
-                Ok(()) => backoff = FIRST_BACKOFF,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Ok(()) => {
+                    socket.put_back();
+                    backoff = FIRST_BACKOFF;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if let Err(error) = socket.wait_for_more() {
+                        self.fail(error.raw_os_error().map_or(Errno::EBADF, Errno::from_raw));
+                        return;
+                    }
+                }
                 Err(error) => {
+                    socket.put_back();
                     let errno = error.raw_os_error().map_or(Errno::EIO, Errno::from_raw);
                     if errno == Errno::EINTR {
                         continue;
@@ -486,15 +496,11 @@ impl<C: MonotonicClock + 'static> Shared<C> {
     }
 
     /// One receive, and the routing of its datagrams to their links.
-    fn receive_once(self: &Arc<Self>) -> Result<(), Errno> {
+    fn receive_once(self: &Arc<Self>, socket: &UdpSocket) -> Result<(), Errno> {
         let mut buffers = lock(&self.buffers);
         let ReadBuffers { pool, control } = &mut *buffers;
         let block = pool.room();
-        let received = sys::receive(
-            self.socket.as_fd(),
-            &mut block[..sys::RECEIVE_SIZE],
-            control,
-        )?;
+        let received = sys::receive(socket.as_fd(), &mut block[..sys::RECEIVE_SIZE], control)?;
         let at = self.clock.now();
         // A datagram that does not say where it arrived is dropped: a link's
         // local end is always a specific address, on a known interface.
@@ -504,7 +510,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         if !received.replyable() {
             return Ok(());
         }
-        let local = scoped(local_ip, self.bound.port(), interface);
+        let local = scoped(local_ip, self.sockets.bound.port(), interface);
         let key = (local, received.peer);
         let config = &self.config;
         // A datagram of zero bytes is a message too: it is one segment.
@@ -615,9 +621,9 @@ impl<C: MonotonicClock + 'static> Shared<C> {
     }
 }
 
-impl<C: MonotonicClock + 'static> LossListener for Shared<C> {
-    fn network_lost(&self) {
-        self.end_what_was_lost();
+impl<C: MonotonicClock + 'static> NetworkListener for Shared<C> {
+    fn network_changed(&self, change: Change) {
+        self.follow(change);
     }
 }
 
