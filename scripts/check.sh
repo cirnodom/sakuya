@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 # The checks of this repository; CI and the README both run this script.
 #
+# Usage: scripts/check.sh [GROUP]...
+#
+# Without arguments every item runs. CI runs each group in a job of its own,
+# because one hosted runner has neither the time nor the memory for all of
+# them:
+#   lint                items 1 to 8 and 12
+#   tests               items 9 and 11
+#   tests-all-features  item 10
+#
 # Every item prints "== <name>", runs, and prints "ok" or "FAILED (exit N)".
 # A failed item does not stop the others; the failed items are listed at the
 # end and make the script exit 1. Only the parallel workspace
@@ -10,14 +19,15 @@
 #   1. rustfmt                  cargo fmt --all --check
 #   2. Git dependency sources   scripts/check_git_sources.py on `cargo metadata --locked`
 #   3. README Layout            scripts/check_readme_layout.py on `cargo metadata --locked --no-deps`
-#   4. clippy per package       cargo clippy --locked -p <package> --all-targets -- -D warnings, each workspace package
-#   5. clippy workspace         cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-#   6. no_std build             cargo build --locked -p sakuya_var_int --target x86_64-unknown-none
-#   7. no_std clippy            cargo clippy --locked -p sakuya_var_int --target x86_64-unknown-none --no-default-features -- -D warnings
-#   8. tests                    cargo test --locked --workspace --all-targets
-#   9. tests, all features      cargo test --locked --workspace --all-targets --all-features
-#  10. doctests                 cargo test --locked --workspace --doc
-#  11. documentation            RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
+#   4. CI groups                .github/workflows/ci.yml runs every group of this script
+#   5. clippy per package       cargo clippy --locked -p <package> --all-targets -- -D warnings, each workspace package
+#   6. clippy workspace         cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+#   7. no_std build             cargo build --locked -p sakuya_var_int --target x86_64-unknown-none
+#   8. no_std clippy            cargo clippy --locked -p sakuya_var_int --target x86_64-unknown-none --no-default-features -- -D warnings
+#   9. tests                    cargo test --locked --workspace --all-targets
+#  10. tests, all features      cargo test --locked --workspace --all-targets --all-features
+#  11. doctests                 cargo test --locked --workspace --doc
+#  12. documentation            RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
 #
 # Environment variables such as CARGO_NET_OFFLINE, CARGO_BUILD_JOBS,
 # RUST_TEST_THREADS, CARGO_TARGET_DIR and RUSTFLAGS are read by cargo itself.
@@ -26,6 +36,22 @@
 
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+all_groups=(lint tests tests-all-features)
+groups=("$@")
+if [ "$#" -eq 0 ]; then
+  groups=("${all_groups[@]}")
+fi
+for group in "${groups[@]}"; do
+  if [[ " ${all_groups[*]} " != *" $group "* ]]; then
+    echo "unknown group: $group (the groups are: ${all_groups[*]})" >&2
+    exit 2
+  fi
+done
+
+wants() {
+  [[ " ${groups[*]} " == *" $1 "* ]]
+}
 
 failed=()
 
@@ -49,6 +75,15 @@ git_sources() {
 
 readme_layout() {
   cargo metadata --locked --no-deps --format-version 1 | python3 -I scripts/check_readme_layout.py
+}
+
+# A group that the workflow does not name would silently not run in CI.
+ci_groups() {
+  local list
+  printf -v list '%s, ' "${all_groups[@]}"
+  grep -qF "group: [${list%, }]" .github/workflows/ci.yml && return
+  echo ".github/workflows/ci.yml does not list the groups [${list%, }]"
+  return 1
 }
 
 # Test this before even rustfmt or metadata can populate the target directory.
@@ -197,17 +232,28 @@ documentation() {
   RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
 }
 
-run "rustfmt" cargo fmt --all --check
-run "Git dependency sources" git_sources
-run "README Layout" readme_layout
-run "clippy per package" clippy_per_package
-run "clippy workspace, all features" workspace_result
-run "no_std build: sakuya_var_int" cargo build --locked -p sakuya_var_int --target x86_64-unknown-none
-run "no_std clippy: sakuya_var_int" cargo clippy --locked -p sakuya_var_int --target x86_64-unknown-none --no-default-features -- -D warnings
-run "tests" cargo test --locked --workspace --all-targets
-run "tests, all features" cargo test --locked --workspace --all-targets --all-features
-run "doctests" cargo test --locked --workspace --doc
-run "documentation" documentation
+if wants lint; then
+  run "rustfmt" cargo fmt --all --check
+  run "Git dependency sources" git_sources
+  run "README Layout" readme_layout
+  run "CI groups" ci_groups
+  run "clippy per package" clippy_per_package
+  run "clippy workspace, all features" workspace_result
+  run "no_std build: sakuya_var_int" cargo build --locked -p sakuya_var_int --target x86_64-unknown-none
+  run "no_std clippy: sakuya_var_int" cargo clippy --locked -p sakuya_var_int --target x86_64-unknown-none --no-default-features -- -D warnings
+fi
+if wants tests; then
+  run "tests" cargo test --locked --workspace --all-targets
+fi
+if wants tests-all-features; then
+  run "tests, all features" cargo test --locked --workspace --all-targets --all-features
+fi
+if wants tests; then
+  run "doctests" cargo test --locked --workspace --doc
+fi
+if wants lint; then
+  run "documentation" documentation
+fi
 
 echo
 if [ "${#failed[@]}" -gt 0 ]; then
@@ -215,4 +261,4 @@ if [ "${#failed[@]}" -gt 0 ]; then
   printf '  %s\n' "${failed[@]}"
   exit 1
 fi
-echo "All items passed."
+echo "All items passed (groups: ${groups[*]})."

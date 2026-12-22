@@ -99,6 +99,9 @@ class CheckScript(unittest.TestCase):
                 path = scripts / tool
                 path.write_text(f"#!/usr/bin/env python3\nfrom test_check import fake_{tool}\nfake_{tool}()\n")
                 path.chmod(0o755)
+            workflows = root / ".github/workflows"
+            workflows.mkdir(parents=True)
+            shutil.copy(Path(__file__).parent.parent / ".github/workflows/ci.yml", workflows)
             names = [n for n in PACKAGES if n != FIRST or case != "missing"]
             (root / "Cargo.toml").write_text("[workspace.dependencies]\n")
             (root / "README.md").write_text("\n## Layout\n" + "".join(f"`crates/{n}`\n" for n in names))
@@ -116,6 +119,9 @@ class CheckScript(unittest.TestCase):
                 env["CARGO_TARGET_DIR"] = str(target)
             if case == "alias":
                 env["CARGO_TARGET_DIR"] = str(root / "missing" / ".." / target.name)
+            if case == "groups":
+                self.groups(root, env)
+                return
             if case == "cancel":
                 self.cancel(root, env)
                 self.assertTrue((target / ".seed").exists())
@@ -194,6 +200,31 @@ class CheckScript(unittest.TestCase):
                     os.killpg(group, signal.SIGCONT)
                 except ProcessLookupError:
                     pass
+
+    def groups(self, root, env):
+        def items(*groups):
+            result = subprocess.run(["bash", "scripts/check.sh", *groups], cwd=root, env=env,
+                                    timeout=30, text=True, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT)
+            lines = result.stdout.splitlines()
+            return result.returncode, [line for line in lines if line.startswith("== ")], lines
+
+        status, everything, _ = items()
+        self.assertEqual(status, 0)
+        parts = [items(group) for group in ("lint", "tests", "tests-all-features")]
+        self.assertEqual([status for status, _, _ in parts], [0, 0, 0])
+        self.assertEqual(sorted(item for _, part, _ in parts for item in part), sorted(everything))
+        self.assertEqual(items("tests", "typo")[:2], (2, []))
+
+        # A workflow that leaves a group out fails the lint group.
+        workflow = root / ".github/workflows/ci.yml"
+        workflow.write_text(workflow.read_text().replace(", tests-all-features]", "]"))
+        status, _, lines = items("lint")
+        self.assertEqual(status, 1)
+        self.assertEqual(lines[lines.index("Failed items:") + 1:], ["  CI groups"])
+
+    def test_groups(self):
+        self.check("groups", "4")
 
     def test_interrupted_workers(self):
         self.check("cancel")

@@ -10,31 +10,50 @@ permissions:
   contents: read
 
 jobs:
+  # The groups of scripts/check.sh, each on a runner of its own. In one job
+  # the Clippy checks alone took 47 minutes, and compiling the tests with four
+  # compilers at once ran the runner out of memory.
   verify:
+    name: verify (${{ matrix.group }})
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [lint, tests, tests-all-features]
     env:
       CARGO_TERM_COLOR: always
       # Incremental artifacts are never reused on a fresh runner and only
       # inflate target/.
       CARGO_INCREMENTAL: 0
-      # The runner has roughly 14 GB of free disk and a full check of this
-      # workspace produces a very large target/. Drop debug info for the dev
-      # profile; per-package profile.dev.package overrides in Cargo.toml still
-      # apply.
+      # Debug info costs memory and disk that a runner does not have. The
+      # packages with a profile of their own are handled in a step below.
       CARGO_PROFILE_DEV_DEBUG: 0
+      # The largest test executable takes about 11 GiB to compile, and with
+      # another one beside it all the 16 GiB a runner has.
+      CARGO_BUILD_JOBS: ${{ matrix.group == 'lint' && 4 || 1 }}
     steps:
       - uses: actions/checkout@v7
-      - name: Show the pinned toolchain and build tools
+      - name: Show the pinned toolchain, build tools and memory
         run: |
           rustup show
           rustc --version --verbose
           cmake --version
           python3 --version
+          nproc
+          free -m
+          cat /sys/kernel/mm/transparent_hugepage/enabled
+          df -h /
+      # CARGO_PROFILE_DEV_DEBUG does not reach the packages for which
+      # Cargo.toml has a profile of their own; Cargo's configuration does.
+      - name: Turn off debug info for the packages with their own profile
+        run: |
+          sed -n 's/^\(\[profile\.dev\.package\..*\]\)$/\1\ndebug = 0/p' Cargo.toml \
+            | tee -a "${CARGO_HOME:-$HOME/.cargo}/config.toml"
       - name: Fetch dependencies
         run: cargo fetch --locked
       - name: Check
-        run: scripts/check.sh
+        run: scripts/check.sh ${{ matrix.group }}
       - name: Report disk usage after the checks
         if: always()
         run: |
