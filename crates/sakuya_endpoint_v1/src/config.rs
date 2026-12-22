@@ -96,8 +96,10 @@ pub enum PreferredAddressConfig {
 /// choices `T` and the endpoint's list of parts `L`, whose handshakes `H`
 /// starts.
 ///
-/// The host attaches it to a [ready input](crate::incoming::registered::ReadyInput)
-/// and can still change it before starting ordinary I/O.
+/// The host gives it to the attempt as it starts
+/// ([`ReadyInput::start`](crate::incoming::registered::ReadyInput::start),
+/// [`PrereadInput::start`](crate::incoming::PrereadInput::start)), and can
+/// choose or change it until then.
 pub struct ServerConnectionConfig<T, L, H>
 where
     T: connection::Choices,
@@ -110,13 +112,6 @@ where
     loss_thresholds: LossThresholds,
     /// The configuration of each part, in the order of the list of parts.
     pub parts: L::Configs,
-    /// Whether reading an incoming connection's first ClientHello
-    /// ([`read_client_hello`](crate::incoming::IncomingStart::read_client_hello))
-    /// keeps a layout of the first flight, which an endpoint that hands
-    /// connections off for passthrough forwarding
-    /// ([`into_passthrough_handoff`](crate::incoming::IncomingStart::into_passthrough_handoff))
-    /// needs; off by default.
-    pub keep_first_flight_layout: bool,
     /// The preferred address to advertise. The connection supplies the ID and token.
     pub preferred_address: Option<PreferredAddressConfig>,
 }
@@ -185,7 +180,6 @@ where
             checked_crypto_receive,
             loss_thresholds,
             parts,
-            keep_first_flight_layout: false,
             preferred_address: None,
         }
     }
@@ -300,7 +294,6 @@ where
             checked_crypto_receive: self.checked_crypto_receive,
             loss_thresholds: self.loss_thresholds,
             parts: self.parts.clone(),
-            keep_first_flight_layout: self.keep_first_flight_layout,
             preferred_address: self.preferred_address,
         }
     }
@@ -318,7 +311,6 @@ where
             .field("crypto_receive", &self.checked_crypto_receive)
             .field("loss_thresholds", &self.loss_thresholds)
             .field("preferred_address", &self.preferred_address)
-            .field("keep_first_flight_layout", &self.keep_first_flight_layout)
             .finish_non_exhaustive()
     }
 }

@@ -68,11 +68,13 @@ use sakuya_connection::{
         advancing::version_resumption_scope,
         application_handles::connection::ConnectionHandle,
         common_choices::CommonHostChoices,
+        crypto::InitialWindow,
         events::{
             ConnectionClosed, ConnectionEvents, ConnectionState, EventInitiator, EventsStart,
             KeyChange, LostPacket, NoPartEvents, PacketEvents, PlainPacket, RecoveryMetrics,
             SharedEvents, StreamDataMoved, StreamStateChange,
         },
+        first_flight::DEFAULT_MAX_RETAINED_BYTES,
         receive::DropReason,
         retry::ContinueOnRetry,
         state_choices::{StateHostChoices, StateMakerChoices},
@@ -99,6 +101,7 @@ use sakuya_endpoint_v1::{
     },
     endpoint::Endpoint,
     handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
+    incoming::InitialReceiveSettings,
     outgoing::ClientConfigOf,
     retry::{PresentedToken, StatelessRetryDecision, StatelessRetryInput, StatelessRetryPolicy},
     role::{
@@ -112,7 +115,7 @@ use sakuya_endpoint_v1::{
     },
 };
 use sakuya_packet_protection_v2::{V1OrV2, V1OrV2Recognizer, V2};
-use sakuya_recovery_v1::loss::LossThresholds;
+use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_stream_v1::connection::{CloseReason, ImmediateClose, TransportImmediateClose};
 use sakuya_test_support::pki as shared_pki;
 use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver};
@@ -616,6 +619,20 @@ macro_rules! exchange_bidi_streams {
         }
         assert_eq!(reply, b"ack-from-server");
     }};
+}
+
+/// What the tests read a first ClientHello with: the window the default
+/// parser asks for, and otherwise what a connection has by default.
+fn receive_settings() -> InitialReceiveSettings {
+    let window = InitialWindow::server_message_requirement(&MessageLimits::default());
+    InitialReceiveSettings {
+        window: InitialWindow::check(window, window).unwrap(),
+        max_ack_ranges: MaxAckRanges::DEFAULT,
+        max_held_inputs: 16,
+        max_held_input_bytes: 256 << 10,
+        keep_first_flight_layout: false,
+        max_retained_bytes: DEFAULT_MAX_RETAINED_BYTES,
+    }
 }
 
 #[path = "version_negotiation_loopback/admitted_version.rs"]

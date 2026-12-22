@@ -24,7 +24,6 @@ use sakuya_connection_version_negotiation::{
     VnConnectionArgs,
 };
 use sakuya_packet_protection_v1::version::VersionProtection;
-use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::header::{LongHeaderVersion as _, VERSION};
 use smallvec::SmallVec;
@@ -264,12 +263,6 @@ pub trait VersionNegotiationSide<VS: VersionSuite>: Side {
         config: &Self::Config<T, L>,
     ) -> SmallVec<[Version; 2]>;
 
-    /// Returns `(max_ack_ranges, max_held_inputs, max_held_input_bytes)` from
-    /// `config`.
-    fn first_flight_limits<T: connection::Choices, L: LogicalPathKeys>(
-        config: &Self::Config<T, L>,
-    ) -> (MaxAckRanges, usize, usize);
-
     /// Builds [`VnConnectionArgs`] from `config` and `facts`.
     fn connection_args<T, L>(
         config: Self::Config<T, L>,
@@ -302,16 +295,6 @@ where
         config: &Self::Config<T, L>,
     ) -> SmallVec<[Version; 2]> {
         config.route_versions.clone()
-    }
-
-    fn first_flight_limits<T: connection::Choices, L: LogicalPathKeys>(
-        config: &Self::Config<T, L>,
-    ) -> (MaxAckRanges, usize, usize) {
-        (
-            config.connection.max_ack_ranges,
-            config.connection.max_held_inputs,
-            config.connection.max_held_input_bytes,
-        )
     }
 
     fn connection_args<T, L>(
@@ -370,16 +353,6 @@ where
             .into_iter()
             .map(|version| version.version())
             .collect()
-    }
-
-    fn first_flight_limits<T: connection::Choices, L: LogicalPathKeys>(
-        config: &Self::Config<T, L>,
-    ) -> (MaxAckRanges, usize, usize) {
-        (
-            config.connection.max_ack_ranges,
-            config.connection.max_held_inputs,
-            config.connection.max_held_input_bytes,
-        )
     }
 
     fn connection_args<T, L>(
@@ -443,10 +416,6 @@ where
 
     fn route_versions(config: &Self::Config) -> SmallVec<[Version; 2]> {
         <T::Side as VersionNegotiationSide<VS>>::route_versions::<T, L>(config)
-    }
-
-    fn first_flight_limits(config: &Self::Config) -> (MaxAckRanges, usize, usize) {
-        <T::Side as VersionNegotiationSide<VS>>::first_flight_limits::<T, L>(config)
     }
 }
 

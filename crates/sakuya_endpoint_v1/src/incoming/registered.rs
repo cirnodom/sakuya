@@ -8,15 +8,13 @@ use sakuya_link::{Link as _, LinkId, byte_quota::ByteCharge};
 use sakuya_wire::version::Version;
 
 use super::{
-    AdmittedVersion, IncomingFacts, IncomingFlight, IncomingStart, InitialArrivedError,
-    RegisteredRoute, TakenDatagram, initial_arrival::InitialArrival,
+    AdmittedVersion, IncomingFacts, InitialArrivedError, RegisteredRoute, TakenDatagram,
+    initial_arrival::InitialArrival, start::LocalIdChoices,
 };
 use crate::{
     address_token::{AddressTokens, UsedNewTokens},
     choices::{EndpointChoices, LinkOf, LocalOf, PeerOf, SharedStateOf},
-    config::ServerConnectionConfig,
     domain::{Born, Domain},
-    role::AcceptingServerRole,
     stateless_check::AdmittedDatagram,
 };
 
@@ -30,11 +28,13 @@ pub struct RegisteredInput<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> {
     used_new_tokens: SharedStateOf<E, UsedNewTokens>,
 }
 
-/// An attempt with an admitted Initial, ready for the caller to select
-/// the server connection configuration.
+/// An attempt with an admitted Initial that nothing has read. The host
+/// starts it with a connection configuration, reads its first ClientHello
+/// before deciding, or replies.
 pub struct ReadyInput<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> {
     pub(super) route: RegisteredRoute<E, Tk>,
     pub(super) datagrams: Vec<TakenDatagram<E>>,
+    pub(super) local_ids: LocalIdChoices<E>,
 }
 
 impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> RegisteredInput<E, Tk> {
@@ -135,6 +135,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> RegisteredInput<E, Tk> {
         Ok(ReadyInput {
             route: self.route,
             datagrams: self.datagrams,
+            local_ids: LocalIdChoices::new(),
         })
     }
 }
@@ -180,21 +181,6 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> ReadyInput<E, Tk> {
         byte_capacity: usize,
     ) -> Result<bool, QueueByteCapacityError> {
         self.route.receiver.ensure_byte_capacity(byte_capacity)
-    }
-
-    /// Attaches the chosen configuration to the existing receiver and flight.
-    /// This keeps the original binding declaration and does not start I/O.
-    pub fn configure<S: AcceptingServerRole<E, Tokens = Tk>>(
-        self,
-        config: ServerConnectionConfig<S::Choices, S::Parts, S::Handshake>,
-    ) -> IncomingStart<E, S> {
-        IncomingStart {
-            route: self.route,
-            config,
-            zero_length: None,
-            connection_ids: None,
-            flight: IncomingFlight::Taken(self.datagrams),
-        }
     }
 }
 

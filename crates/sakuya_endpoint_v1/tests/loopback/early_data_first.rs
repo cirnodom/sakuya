@@ -156,7 +156,7 @@ fn retried_initial(preread: bool) {
         let original_dcid = *initial.dcid();
         let client_scid = *initial.scid();
         assert_eq!(back.send(&first).await.unwrap(), first.len());
-        let input = configured(&mut incoming, &server.connection).await;
+        let input = ready(&mut incoming).await;
         assert!(!input.facts().born_from_zero_rtt);
         assert!(within("server sends Retry", input.retry()).await.is_ok());
         let retry = within("server Retry", receive(&back)).await;
@@ -209,22 +209,21 @@ fn retried_initial(preread: bool) {
                 retry_scid,
             }
         );
-        let checked = checked.configure::<Server>(server.connection.clone());
-        let ready = if preread {
-            let (_, mut read) =
-                within("read the complete ClientHello", checked.read_client_hello())
-                    .await
-                    .unwrap();
+        let mut config = server.connection.clone();
+        let started = if preread {
+            let read = within("read the complete ClientHello", read_client_hello!(checked))
+                .await
+                .unwrap();
             // The server already held the client's 0-RTT under the limits
             // used for this first flight. Acceptance cannot discard it.
-            let config = read.config_mut().part_mut::<v1::Part, _>();
-            config.max_held_inputs = 0;
-            config.max_held_input_bytes = 0;
-            read
+            let part = config.part_mut::<v1::Part, _>();
+            part.max_held_inputs = 0;
+            part.max_held_input_bytes = 0;
+            read.start(config).unwrap()
         } else {
-            checked
+            checked.start::<Server>(config).unwrap()
         };
-        let (server_conn, server_task) = start_server!(ready);
+        let (server_conn, server_task) = spawn_connection!(started);
         // No later client packet can account for the first stream. In
         // particular a retransmission must not hide a missing held input.
         let layer = within("server early layer", server_conn.early())

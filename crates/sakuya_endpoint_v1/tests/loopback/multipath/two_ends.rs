@@ -562,9 +562,8 @@ impl Ends {
             .await
             .initial_arrived()
             .await
-            .unwrap()
-            .configure::<Server>(connection);
-        let started = share(input.start().unwrap(), |driver| {
+            .unwrap();
+        let started = share(input.start::<Server>(connection).unwrap(), |driver| {
             Rc::new(RefCell::new(driver))
         });
         let server_state = started.connection;

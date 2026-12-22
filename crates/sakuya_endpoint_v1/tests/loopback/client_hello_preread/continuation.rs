@@ -6,10 +6,7 @@ use sakuya_connection::v1::{
     crypto::InitialWindow,
     first_flight::{InitialReader, ReadFirstFlightError},
 };
-use sakuya_endpoint_v1::incoming::{
-    InitialRead, InitialReceiveSettings, ReadClientHelloError, registered::ReadyInput,
-};
-use sakuya_recovery_v1::receive_journals::MaxAckRanges;
+use sakuya_endpoint_v1::incoming::{InitialRead, InitialReceiveSettings, ReadClientHelloError};
 
 const FIRST_ID: u64 = 0x5e5e_0000_0000_0000;
 
@@ -85,7 +82,7 @@ fn grants() -> InitialReceiveSettings {
         max_ack_ranges: MaxAckRanges::DEFAULT,
         max_held_inputs: 1,
         max_held_input_bytes: MIN_DATAGRAM_SIZE,
-        keep_layout: false,
+        keep_first_flight_layout: false,
         max_retained_bytes: 0,
     }
 }
@@ -140,23 +137,17 @@ fn only_choose_the_server_configuration_after_reading_a_fragmented_hello() {
         assert!(poll_once(reading.as_mut()).await.is_pending());
         assert_eq!(relay.server_datagrams.load(Ordering::Relaxed), 0);
         relay.release.notify_one();
-        let InitialRead {
-            output,
-            mut connection,
-        } = within("the remaining ClientHello fragments arrive", reading)
+        let mut input = within("the remaining ClientHello fragments arrive", reading)
             .await
             .unwrap();
-        assert!(output.encoded().encoded().len() > 2500);
-        assert_eq!(connection.facts(), &facts);
-        assert_eq!(connection.settings().window, window);
-        assert_eq!(connection.settings().max_held_inputs, 1);
-        assert!(
-            !connection
-                .ensure_receive_queue_byte_capacity(2 * BLOCK)
-                .unwrap()
-        );
+        let hello = input.first_client_hello().unwrap();
+        assert!(hello.encoded().encoded().len() > 2500);
+        assert_eq!(input.facts(), &facts);
+        assert_eq!(input.settings().window, window);
+        assert_eq!(input.settings().max_held_inputs, 1);
+        assert!(!input.ensure_receive_queue_byte_capacity(2 * BLOCK).unwrap());
         let larger = InitialWindow::check(2 * BLOCK, required).unwrap();
-        assert!(connection.ensure_initial_window(larger).unwrap());
+        assert!(input.ensure_initial_window(larger).unwrap());
         quiet(
             "a second registration for this attempt",
             server.attempts.recv(),
@@ -178,14 +169,8 @@ fn only_choose_the_server_configuration_after_reading_a_fragmented_hello() {
         let part = config.part_mut::<v1::Part, _>();
         part.max_held_inputs = 8;
         part.max_held_input_bytes = 2 * BLOCK;
-        let start = connection.configure(config);
-        let Poll::Ready(Ok((again, start))) = poll_once(pin!(start.read_client_hello())).await
-        else {
-            panic!("the configured connection should already have the first message")
-        };
-        assert_eq!(again.encoded().encoded(), output.encoded().encoded());
         assert_eq!(server.generated.load(Ordering::Relaxed), FIRST_ID);
-        let (server_conn, server_task) = spawn_connection!(start.start().unwrap());
+        let (server_conn, server_task) = spawn_connection!(input.start(config).unwrap());
         within("both handshakes complete and the connections end", async {
             client_conn.handshake_completed().await.unwrap();
             server_conn.handshake_completed().await.unwrap();
@@ -208,14 +193,6 @@ fn only_choose_the_server_configuration_after_reading_a_fragmented_hello() {
         let _ = within("the client binding stops", driver).await.unwrap();
         server.stop().await;
     });
-}
-
-fn refusal() -> TransportImmediateClose {
-    TransportImmediateClose {
-        code: TransportErrorCode::CONNECTION_REFUSED,
-        frame_type: None,
-        reason_phrase: Bytes::from_static(b"not now"),
-    }
 }
 
 #[test]
@@ -265,7 +242,7 @@ fn the_host_reads_ordered_bytes_across_datagrams_and_refuses_without_configurati
             sealed_initial_datagram(&dcid, &scid, 1, split.try_into().unwrap(), &hello[split..]),
         )
         .await;
-        let InitialRead { output, connection } =
+        let InitialRead { output, input } =
             within("the existing registration receives the rest", reading)
                 .await
                 .unwrap();
@@ -273,7 +250,7 @@ fn the_host_reads_ordered_bytes_across_datagrams_and_refuses_without_configurati
         assert!(server.attempts.is_empty());
         quiet("a server datagram before refusal", link.recv()).await;
         assert!(
-            within("the host refuses", connection.refuse(refusal()))
+            within("the host refuses", input.refuse(not_now()))
                 .await
                 .is_ok()
         );
@@ -294,7 +271,7 @@ fn a_host_that_kept_its_progress_raises_the_retained_limit_and_reads_on() {
         let hello = minimal_client_hello();
         let split = 20;
         let scid = [0x42; 4];
-        for (id, keep_layout) in [(0x17, true), (0x18, false)] {
+        for (id, keep_first_flight_layout) in [(0x17, true), (0x18, false)] {
             let dcid = [id; 8];
             let part = |number, range: core::ops::Range<usize>| {
                 let offset = range.start.try_into().unwrap();
@@ -302,7 +279,7 @@ fn a_host_that_kept_its_progress_raises_the_retained_limit_and_reads_on() {
             };
             send_on(&link, part(0, 0..split)).await;
             let settings = InitialReceiveSettings {
-                keep_layout,
+                keep_first_flight_layout,
                 ..grants()
             };
             let mut receiving = server.ready().await.receive::<Server>(settings);
@@ -317,7 +294,7 @@ fn a_host_that_kept_its_progress_raises_the_retained_limit_and_reads_on() {
                     return Poll::Ready(bytes.len());
                 }
             };
-            if keep_layout {
+            if keep_first_flight_layout {
                 // The record of the first datagram already passes the limit.
                 let Err(ReadClientHelloError::FirstFlight {
                     input,
@@ -382,7 +359,7 @@ fn retry_then_return_the_retried_input_for_refusal_without_configuration() {
         assert_eq!(retried.facts(), &facts);
         assert_eq!(retried.first_link_id(), &id);
         assert!(
-            within("refuse the retried attempt", retried.refuse(refusal()))
+            within("refuse the retried attempt", retried.refuse(not_now()))
                 .await
                 .is_ok()
         );

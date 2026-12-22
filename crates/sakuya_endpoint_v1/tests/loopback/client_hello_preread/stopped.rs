@@ -97,10 +97,9 @@ impl<F: Future<Output = ()>> Receiving<F> {
             .expect("the first datagram was registered")
     }
 
-    async fn publish(&mut self, packet: Bytes) -> IncomingStart<Udp, Server> {
+    async fn publish(&mut self, packet: Bytes) -> ReadyInput<Udp, AeadAddressTokens<AwsLcBackend>> {
         let input = self.register(packet).await;
-        let ready = input.initial_arrived().now_or_never().unwrap().unwrap();
-        let input = ready.configure::<Server>(self.connection.clone());
+        let input = input.initial_arrived().now_or_never().unwrap().unwrap();
         assert_eq!(input.fully_deployed_versions(), &[V2, VERSION]);
         input
     }
@@ -205,7 +204,7 @@ fn stopped_driver_returns_partial_reads_and_allows_a_queued_client_hello_to_fini
                 InitialInputError::BindingStopped {
                     source: BindingStoppedError,
                 },
-        }) = close_and_check_waker_release(reading.read_client_hello(), || server.stop())
+        }) = close_and_check_waker_release(read_client_hello!(reading), || server.stop())
         else {
             panic!("the reader should recover its partial flight");
         };
@@ -217,16 +216,16 @@ fn stopped_driver_returns_partial_reads_and_allows_a_queued_client_hello_to_fini
                 InitialInputError::BindingStopped {
                     source: BindingStoppedError,
                 },
-        })) = incomplete.read_client_hello().now_or_never()
+        })) = read_client_hello!(incomplete).now_or_never()
         else {
             panic!("a new read cannot wait for more input after the driver stops");
         };
         assert_eq!(short.fully_deployed_versions(), &[V2, VERSION]);
-        let (parsed, complete) = complete
-            .read_client_hello()
+        let complete = read_client_hello!(complete)
             .now_or_never()
             .unwrap()
             .unwrap();
+        let parsed = complete.first_client_hello().unwrap();
         assert_eq!(parsed.encoded().encoded(), hello.as_slice());
         assert_eq!(complete.fully_deployed_versions(), &[V2, VERSION]);
         server.endpoint.close();
@@ -234,7 +233,7 @@ fn stopped_driver_returns_partial_reads_and_allows_a_queued_client_hello_to_fini
         let Some(Err(ReadClientHelloError::InitialInput {
             input: closed,
             source: InitialInputError::EndpointClosed { .. },
-        })) = closing.read_client_hello().now_or_never()
+        })) = read_client_hello!(closing).now_or_never()
         else {
             panic!("endpoint closure takes priority even with the entire ClientHello ready");
         };
@@ -254,10 +253,11 @@ fn stopped_driver_refuses_first_local_ids_before_and_after_preread() {
         let first = |id| sealed_initial_datagram(&[id; 8], &[0x42; 4], 0, 0, &hello);
         let direct = server.publish(first(1)).await;
         let facts = direct.facts().clone();
-        let read = server.publish(first(2)).await;
-        let (parsed, read) = within("read the whole ClientHello", read.read_client_hello())
+        let preread = server.publish(first(2)).await;
+        let preread = within("read the whole ClientHello", read_client_hello!(preread))
             .await
             .unwrap();
+        let parsed = preread.first_client_hello().unwrap();
         assert_eq!(parsed.encoded().encoded(), hello.as_slice());
         let mut zero = server.publish(first(3)).await;
         zero.use_zero_length_local_cid().unwrap();
@@ -268,18 +268,29 @@ fn stopped_driver_refuses_first_local_ids_before_and_after_preread() {
         let Err(StartIncomingError::BindingStopped {
             input: mut direct,
             source: BindingStoppedError,
-        }) = direct.start()
+            config,
+        }) = direct.start::<Server>(server.connection.clone())
         else {
             panic!("a direct start still needs the original binding");
         };
         assert_eq!(direct.facts(), &facts);
-        let Err(StartIncomingError::BindingStopped { input: read, .. }) = read.start() else {
+        let Err(StartIncomingError::BindingStopped {
+            input: preread,
+            config,
+            ..
+        }) = preread.start(config)
+        else {
             panic!("prereading the ClientHello does not replace the driver");
         };
-        let (again, read) = read.read_client_hello().now_or_never().unwrap().unwrap();
+        let again = preread.first_client_hello().unwrap();
         assert_eq!(again.encoded().encoded(), hello.as_slice());
-        assert_eq!(read.fully_deployed_versions(), &[V2, VERSION]);
-        let Err(StartIncomingError::BindingStopped { input: zero, .. }) = zero.start() else {
+        assert_eq!(preread.fully_deployed_versions(), &[V2, VERSION]);
+        let Err(StartIncomingError::BindingStopped {
+            input: zero,
+            config,
+            ..
+        }) = zero.start::<Server>(config)
+        else {
             panic!("a zero-length ID still needs the original binding");
         };
         assert_eq!(server.generated.load(Ordering::Relaxed), generated);
@@ -290,11 +301,12 @@ fn stopped_driver_refuses_first_local_ids_before_and_after_preread() {
             direct.use_zero_length_local_cid(),
             Err(ZeroLengthLocalCidInUseError)
         ));
+        // The attempt that was given back still occupied the local end.
         drop(zero);
         direct.use_zero_length_local_cid().unwrap();
 
         server.endpoint.close();
-        let Err(StartIncomingError::EndpointClosed { input, .. }) = read.start() else {
+        let Err(StartIncomingError::EndpointClosed { input, .. }) = preread.start(config) else {
             panic!("endpoint closure takes precedence");
         };
         assert_eq!(input.fully_deployed_versions(), &[V2, VERSION]);

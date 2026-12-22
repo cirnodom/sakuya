@@ -391,8 +391,7 @@ pub async fn run_reflow_quota_zero_checks() {
     let started = within(input.initial_arrived())
         .await
         .expect("the Initial is already present")
-        .configure::<Server>(config)
-        .start()
+        .start::<Server>(config)
         .expect("incoming connection starts");
     let driver = sakuya_test_support::driving::Direct::new(started);
     let conn_task = tokio::task::spawn_local(async move {

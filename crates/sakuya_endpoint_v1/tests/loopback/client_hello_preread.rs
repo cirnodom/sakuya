@@ -425,12 +425,12 @@ fn fragmented_client_hello_preread_claims_continuations_once_and_starts_io() {
         let (client_conn, client_task) =
             connect!(LargeClient, settings, client_handle, relay.relay_addr);
 
-        let input = configured(&mut incoming, &connection).await;
+        let input = ready(&mut incoming).await;
         assert!(!input.facts().born_from_zero_rtt);
         assert_eq!(retry_calls.load(Ordering::Relaxed), 1);
 
         // Start read_client_hello before continuations arrive: it must stay Pending.
-        let mut reading = pin!(input.read_client_hello());
+        let mut reading = pin!(read_client_hello!(input));
         assert!(
             poll_once(reading.as_mut()).await.is_pending(),
             "first Initial datagram alone cannot complete ClientHello"
@@ -439,9 +439,10 @@ fn fragmented_client_hello_preread_claims_continuations_once_and_starts_io() {
 
         // Release continuation Initial datagrams while read_client_hello is waiting.
         relay.release.notify_one();
-        let (hello, input) = within("read_client_hello completes", reading)
+        let input = within("read_client_hello completes", reading)
             .await
             .expect("fragmented ClientHello reads cleanly");
+        let hello = input.first_client_hello().unwrap();
         assert!(
             relay.client_datagrams.load(Ordering::Relaxed) >= 2,
             "ClientHello must span at least 2 Initial datagrams"
@@ -463,7 +464,7 @@ fn fragmented_client_hello_preread_claims_continuations_once_and_starts_io() {
         )
         .await;
 
-        let (server_conn, server_task) = start_server!(input);
+        let (server_conn, server_task) = start_read_server!(input, connection);
 
         within(
             "client handshake completes",
@@ -515,7 +516,7 @@ fn closing_returns_an_incoming_connection_with_a_partial_client_hello() {
             .unwrap();
         let client_driver = tokio::task::spawn_local(driver);
         let (connection, task) = connect!(LargeClient, settings, handle, relay.relay_addr);
-        let input = configured(&mut incoming, &server.connection).await;
+        let input = ready(&mut incoming).await;
         let facts = input.facts().clone();
         assert!(!facts.born_from_zero_rtt);
         // Only the first datagram can reach the server. Keep the rest
@@ -530,15 +531,16 @@ fn closing_returns_an_incoming_connection_with_a_partial_client_hello() {
         assert_eq!(server.endpoint.registration_count(), 1);
         #[cfg(feature = "test-util")]
         assert!(server.endpoint.quota_used_bytes().incoming >= MIN_DATAGRAM_SIZE);
+        let reading = read_client_hello!(input);
         let Err(ReadClientHelloError::InitialInput {
             input,
             source: InitialInputError::EndpointClosed { .. },
-        }) = close_and_check_waker_release(input.read_client_hello(), || server.endpoint.close())
+        }) = close_and_check_waker_release(reading, || server.endpoint.close())
         else {
             panic!("close must return the incoming connection while reading ClientHello");
         };
         assert_eq!(input.facts(), &facts);
-        assert_refusable(input).await;
+        assert_refused(input.refuse(not_now())).await;
         #[cfg(feature = "passthrough_experiment")]
         assert_eq!(server.endpoint.registration_count(), 0);
         #[cfg(feature = "test-util")]
@@ -619,14 +621,11 @@ fn pre_birth_queued_fragmented_client_hello_triggers_stateless_check_once() {
             admission.process(second, &plan.policy, load).unwrap(),
             InitialDisposition::Offered
         ));
-        let input = input
-            .initial_arrived()
-            .await
-            .unwrap()
-            .configure::<Server>(plan.connection);
-        let (parsed, input) = within("read_client_hello", input.read_client_hello())
+        let reading = read_client_hello!(input.initial_arrived().await.unwrap());
+        let input = within("read_client_hello", reading)
             .await
             .expect("pre-birth continuation is delivered and claimed");
+        let parsed = input.first_client_hello().unwrap();
         assert_eq!(parsed.encoded().encoded(), hello.as_slice());
         assert_eq!(retry_calls.load(Ordering::Relaxed), 1);
         quiet("duplicate incoming from continuation", inputs.next()).await;
@@ -670,11 +669,11 @@ fn cancelling_fragmented_client_hello_preread_releases_initial_registration_and_
             sealed_initial_datagram(&dcid, &scid_first, 0, 0, &hello[..20]),
         )
         .await;
-        let input = configured(&mut incoming, &connection).await;
+        let input = ready(&mut incoming).await;
         assert_eq!(retry_calls.load(Ordering::Relaxed), 1);
 
         {
-            let mut reading = pin!(input.read_client_hello());
+            let mut reading = pin!(read_client_hello!(input));
             assert!(
                 poll_once(reading.as_mut()).await.is_pending(),
                 "partial ClientHello must wait for continuation"
@@ -690,11 +689,12 @@ fn cancelling_fragmented_client_hello_preread_releases_initial_registration_and_
             sealed_initial_datagram(&dcid, &scid_second, 0, 0, &hello),
         )
         .await;
-        let second_input = configured(&mut incoming, &connection).await;
-        let (parsed, second_input) =
-            within("second read_client_hello", second_input.read_client_hello())
-                .await
-                .expect("new connection on same DCID reads cleanly");
+        let second_input = ready(&mut incoming).await;
+        let reading = read_client_hello!(second_input);
+        let second_input = within("second read_client_hello", reading)
+            .await
+            .expect("new connection on same DCID reads cleanly");
+        let parsed = second_input.first_client_hello().unwrap();
         assert_eq!(parsed.encoded().encoded(), hello.as_slice());
         assert_eq!(retry_calls.load(Ordering::Relaxed), 2);
         let counts = server.dropped_input_counts();
@@ -712,12 +712,10 @@ fn cancelling_fragmented_client_hello_preread_releases_initial_registration_and_
         let client_driver = tokio::task::spawn_local(client_driver);
 
         let (client_conn, client_task) = connect!(Client, settings, client_handle, server_addr);
-        let third_input = configured(&mut incoming, &connection).await;
-        let (_hello, third_input) =
-            within("third read_client_hello", third_input.read_client_hello())
-                .await
-                .unwrap();
-        let (server_conn, server_task) = start_server!(third_input);
+        let third_input = ready(&mut incoming).await;
+        let reading = read_client_hello!(third_input);
+        let third_input = within("third read_client_hello", reading).await.unwrap();
+        let (server_conn, server_task) = start_read_server!(third_input, connection);
         within(
             "client handshake completes",
             client_conn.handshake_completed(),

@@ -90,7 +90,8 @@ use sakuya_connection::prelude::*;
 use sakuya_connection::v1::{
     self,
     application_handles::connection::ConnectionHandle,
-    first_flight::{InitialPacketLayout, PacketLayout},
+    crypto::InitialWindow,
+    first_flight::{DEFAULT_MAX_RETAINED_BYTES, InitialPacketLayout, PacketLayout},
     retry::ContinueOnRetry,
 };
 use sakuya_datagram_routing_v1::route::recognizer::{ConnectionIdGenerator, ConnectionIdLengths};
@@ -105,6 +106,7 @@ use sakuya_endpoint_v1::{
         ServerConnectionConfig, ServerCryptoReceiveCapacities,
     },
     handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
+    incoming::InitialReceiveSettings,
     passthrough::PassthroughHandoff,
     retry::{CapacityFraction, LoadStatelessRetryPolicy},
     role::ServerConnectionChoices,
@@ -119,7 +121,7 @@ use sakuya_packet_protection_v1::{
     packet_key::PacketKey,
     packet_number::TruncatedPacketNumber,
 };
-use sakuya_recovery_v1::loss::LossThresholds;
+use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_test_support::driving;
 use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver};
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
@@ -578,17 +580,28 @@ async fn relay(
             let Ok(ready) = input.initial_arrived().await else {
                 return;
             };
-            let input = ready.configure::<Server>(config);
-            let Ok((hello, input)) = input.read_client_hello().await else {
+            let limits = MessageLimits::default();
+            let window = InitialWindow::server_message_requirement(&limits);
+            let input = ready.receive::<Server>(InitialReceiveSettings {
+                window: InitialWindow::check(window, window).unwrap(),
+                max_ack_ranges: MaxAckRanges::DEFAULT,
+                max_held_inputs: 16,
+                max_held_input_bytes: 256 << 10,
+                keep_first_flight_layout: true,
+                max_retained_bytes: DEFAULT_MAX_RETAINED_BYTES,
+            });
+            let Ok(input) = input.read_client_hello(limits).await else {
                 return;
             };
-            let name = hello
+            let name = input
+                .first_client_hello()
+                .expect("the default parser recorded the ClientHello")
                 .client_hello()
                 .server_name()
                 .map(|name| name.host_name().clone());
             match name.as_deref() {
                 Some(b"a.example") => {
-                    let shared = driving::share(input.start().unwrap(), |driver| {
+                    let shared = driving::share(input.start(config).unwrap(), |driver| {
                         Rc::new(RefCell::new(driver))
                     });
                     state
@@ -853,8 +866,7 @@ async fn backend(
         let mut input = input
             .initial_arrived()
             .await
-            .expect("the backend receives the forwarded Initial")
-            .configure::<Server>(config.clone());
+            .expect("the backend receives the forwarded Initial");
         let Sum1::V0(SocketAddr::V4(relay_side)) = input.facts().peer else {
             panic!("the Relay forwards from an IPv4 socket");
         };
@@ -883,9 +895,8 @@ async fn backend(
                 },
             ),
         );
-        let shared = driving::share(input.start().unwrap(), |driver| {
-            Rc::new(RefCell::new(driver))
-        });
+        let started = input.start::<Server>(config.clone()).unwrap();
+        let shared = driving::share(started, |driver| Rc::new(RefCell::new(driver)));
         state
             .started
             .borrow_mut()
@@ -980,11 +991,10 @@ fn a_relay_serves_one_connection_and_forwards_another_on_the_same_socket() {
         });
 
         // the Relay, which serves a.example and forwards the rest
-        let mut relay_config = server_config(ServerStarts {
+        let relay_config = server_config(ServerStarts {
             name: "a.example",
             seed: 2,
         });
-        relay_config.keep_first_flight_layout = true;
         let host::Listening {
             endpoint: relay_endpoint,
             attempts: relay_attempts,

@@ -95,10 +95,13 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
             .expect("server ended before incoming arrived");
         let input_v2 = within("the first Initial", input_v2.initial_arrived())
             .await
-            .unwrap()
-            .configure::<ServerOnlyV2>(server_v2.connection.clone());
+            .unwrap();
         assert_eq!(input_v2.facts().version, V2_VERSION);
-        let (s2_conn, s2_task) = drive_connection!(input_v2.start().unwrap());
+        let (s2_conn, s2_task) = drive_connection!(
+            input_v2
+                .start::<ServerOnlyV2>(server_v2.connection.clone())
+                .unwrap()
+        );
 
         exchange_bidi_streams!(&c2_conn, &s2_conn);
 
@@ -160,9 +163,12 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
             .expect("server ended before incoming arrived");
         let input_dg = within("the first Initial", input_dg.initial_arrived())
             .await
-            .unwrap()
-            .configure::<ServerCompat>(server_dg.connection.clone());
-        let (s_dg_conn, s_dg_task) = drive_connection!(input_dg.start().unwrap());
+            .unwrap();
+        let (s_dg_conn, s_dg_task) = drive_connection!(
+            input_dg
+                .start::<ServerCompat>(server_dg.connection.clone())
+                .unwrap()
+        );
 
         let dg_reason = within("client closes on downgrade", c_dg_conn.closed()).await;
         match dg_reason {
@@ -219,9 +225,12 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
             .expect("server ended before incoming arrived");
         let input_v1 = within("the first Initial", input_v1.initial_arrived())
             .await
-            .unwrap()
-            .configure::<ServerPureV1>(server_v1.connection.clone());
-        let (s_v1_conn, s_v1_task) = drive_connection!(input_v1.start().unwrap());
+            .unwrap();
+        let (s_v1_conn, s_v1_task) = drive_connection!(
+            input_v1
+                .start::<ServerPureV1>(server_v1.connection.clone())
+                .unwrap()
+        );
 
         exchange_bidi_streams!(&c_v1_conn, &s_v1_conn);
 

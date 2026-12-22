@@ -18,16 +18,18 @@ fn closing_the_endpoint_keeps_only_the_started_attempt_in_the_handshake() {
         let client_driver = tokio::task::spawn_local(driver);
 
         let (first_client, first_task) = connect!(Client, settings, handle, server.address);
-        let first = configured(&mut incoming, &server.connection).await;
+        let first = ready(&mut incoming).await;
         let (second_client, second_task) = connect!(Client, settings, handle, server.address);
-        let second = configured(&mut incoming, &server.connection).await;
+        let second = ready(&mut incoming).await;
         assert!(!first.facts().born_from_zero_rtt);
         assert!(!second.facts().born_from_zero_rtt);
 
         // No server connection has been polled when the endpoint closes.
-        let started = first.start().unwrap();
+        let started = first.start::<Server>(server.connection.clone()).unwrap();
         server.endpoint.close();
-        let Err(StartIncomingError::EndpointClosed { input, .. }) = second.start() else {
+        let Err(StartIncomingError::EndpointClosed { input, .. }) =
+            second.start::<Server>(server.connection.clone())
+        else {
             panic!("taking the second attempt must not start it");
         };
         let (first_server, server_task) = spawn_connection!(started);
@@ -364,12 +366,7 @@ fn stopping_new_admissions_leaves_incoming_connections_waiting_for_their_own_ini
                 .await
                 .is_pending()
         );
-        drop(
-            checked
-                .configure::<Server>(server.connection.clone())
-                .start()
-                .unwrap(),
-        );
+        drop(checked.start::<Server>(server.connection.clone()).unwrap());
         send_on(&link, long_packet(true, &before, &scid, 1200)).await;
         let checked = within("Initial for a previous waiter", first)
             .await
@@ -377,9 +374,7 @@ fn stopping_new_admissions_leaves_incoming_connections_waiting_for_their_own_ini
         assert!(checked.facts().born_from_zero_rtt);
         server.endpoint.close();
         assert!(matches!(
-            checked
-                .configure::<Server>(server.connection.clone())
-                .start(),
+            checked.start::<Server>(server.connection.clone()),
             Err(StartIncomingError::EndpointClosed { .. })
         ));
         within("binding ends", driver).await.unwrap();

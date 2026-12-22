@@ -249,12 +249,10 @@ async fn serve(
     {
         count += 1;
         let number = count;
-        let input = attempt
-            .input
-            .configure::<Server>(settings.connection.clone());
+        let input = attempt.input;
         let facts = input.facts().clone();
         let peer = facts.peer;
-        let started = match input.start() {
+        let started = match input.start::<Server>(settings.connection.clone()) {
             Ok(started) => started,
             Err(error) => {
                 eprintln!(

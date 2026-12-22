@@ -30,16 +30,6 @@ pub(super) fn received<E: EndpointChoices>(
         })
 }
 
-impl<E: EndpointChoices, S: AcceptingServerRole<E>> ReplySource<E> for IncomingStart<E, S> {
-    type Tokens = S::Tokens;
-    fn route(&self) -> &RegisteredRoute<E, S::Tokens> {
-        &self.route
-    }
-    fn received_bytes(&self) -> usize {
-        self.flight.received_bytes(&self.route.link)
-    }
-}
-
 impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> ReplySource<E> for ReadyInput<E, Tk> {
     type Tokens = Tk;
     fn route(&self) -> &RegisteredRoute<E, Tk> {
@@ -154,37 +144,6 @@ pub(super) async fn refuse<E: EndpointChoices, H: ReplySource<E>>(
     match link.send(&batch).await {
         Ok(_) => Ok(()),
         Err(source) => Err(RefuseError::Send { source }),
-    }
-}
-
-#[expect(
-    clippy::result_large_err,
-    reason = "a failed reply returns the input and its registration by value"
-)]
-impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingStart<E, S> {
-    /// Request that the client try again with a token, using this attempt's link.
-    ///
-    /// # Errors
-    ///
-    /// [`RetryError`]. Every failure before the packet was given to the link
-    /// returns the input with its registration. A failed send
-    /// ([`Send`](RetryError::Send)) ends the attempt.
-    pub async fn retry(self) -> Result<(), RetryError<Self, <LinkOf<E> as Link>::SendError>> {
-        retry::<E, _>(self).await
-    }
-
-    /// Reject the attempt with a transport close. No connection configuration
-    /// or handshake engine is needed.
-    ///
-    /// # Errors
-    ///
-    /// [`RefuseError`] returns the input if the reply does not fit. A failed
-    /// send ([`Send`](RefuseError::Send)) ends the attempt.
-    pub async fn refuse(
-        self,
-        close: TransportImmediateClose,
-    ) -> Result<(), RefuseError<Self, <LinkOf<E> as Link>::SendError>> {
-        refuse::<E, _>(self, close).await
     }
 }
 

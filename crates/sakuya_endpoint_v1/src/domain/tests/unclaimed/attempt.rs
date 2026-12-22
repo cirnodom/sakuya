@@ -2,7 +2,9 @@
 //! delivered.
 
 use super::*;
+use crate::passthrough::PassthroughReceiver;
 use sakuya_wire_v1::header::LongPacketType;
+use smallvec::smallvec;
 
 const SCID: [u8; 8] = [0xc1; 8];
 const OTHER_SCID: [u8; 8] = [0xc2; 8];
@@ -10,7 +12,11 @@ const OTHER_SCID: [u8; 8] = [0xc2; 8];
 /// A long header packet for the attempts of these tests, which are under
 /// the destination connection ID of [`initial`].
 fn packet(packet_type: LongPacketType, scid: [u8; 8], length: u16) -> Vec<u8> {
-    let dcid = ConnectionId::new(&[0x83; 8]).unwrap();
+    packet_to(&[0x83; 8], packet_type, scid, length)
+}
+
+fn packet_to(dcid: &[u8], packet_type: LongPacketType, scid: [u8; 8], length: u16) -> Vec<u8> {
+    let dcid = ConnectionId::new(dcid).unwrap();
     let scid = ConnectionId::new(&scid).unwrap();
     let field = VarIntField::shortest(VarInt::from(length));
     let number = PacketNumberLength::One;
@@ -31,7 +37,11 @@ fn packet(packet_type: LongPacketType, scid: [u8; 8], length: u16) -> Vec<u8> {
 
 /// Registers the attempt of a first Initial from [`SCID`].
 fn registered(routing: &Routing, queue: &mut Queue) -> Born<RoutingChoices> {
-    routing.route(&packet(LongPacketType::Initial, SCID, 1200));
+    registered_with(routing, queue, &packet(LongPacketType::Initial, SCID, 1200))
+}
+
+fn registered_with(routing: &Routing, queue: &mut Queue, first: &[u8]) -> Born<RoutingChoices> {
+    routing.route(first);
     let work = routing.current(queue).take().into_work();
     let Publication::Published(born) = routing.domain.publish(work) else {
         panic!("the first datagram makes a receiver");
@@ -221,4 +231,51 @@ fn the_registration_leaves_the_receiver_when_the_attempt_starts() {
     assert_eq!(index(), 1);
     drop(registration);
     assert_eq!(index(), 0);
+}
+
+// An Initial that returns a Retry token may have an empty destination
+// connection ID, which the client was given. Every other packet without one
+// that arrives on the same local end is found by the same entry.
+#[test]
+fn a_handed_off_attempt_takes_only_the_clients_datagrams_whatever_its_destination() {
+    for dcid in [&[0x83; 8][..], &[]] {
+        let (routing, mut queue) = Routing::new();
+        let other = Routing::attach(
+            Arc::clone(&routing.domain),
+            MemoryBinding::new(),
+            BindingDeclarations::default(),
+        );
+        let first = packet_to(dcid, LongPacketType::Initial, SCID, 1200);
+        let mut born = registered_with(&routing, &mut queue, &first);
+        let registration = born.receiver.leave_incoming();
+        let mut handed_off = PassthroughReceiver::new(
+            Arc::clone(&routing.domain),
+            born.receiver,
+            registration,
+            routing.link.id().clone(),
+            ConnectionId::new(&SCID).unwrap(),
+            smallvec![VERSION],
+        );
+
+        // The same source connection ID from another address is another
+        // client's: the receiver has no connection to tell a migration by.
+        let foreign = packet_to(dcid, LongPacketType::Initial, SCID, 1300);
+        other.route(&foreign);
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(
+            pin!(handed_off.recv()).poll(&mut cx).is_pending(),
+            "took a datagram of another client, to {dcid:?}"
+        );
+        let current = other.current(&mut queue);
+        assert_eq!(current.datagram().payload().as_ref(), foreign.as_slice());
+        current.discard();
+
+        let own = packet_to(dcid, LongPacketType::ZeroRtt, SCID, 100);
+        routing.route(&own);
+        let Poll::Ready(datagram) = pin!(handed_off.recv()).poll(&mut cx) else {
+            panic!("the client's datagram is there");
+        };
+        assert_eq!(datagram.payload().as_ref(), own.as_slice());
+        assert_nothing_for_the_host(&routing, &mut queue);
+    }
 }

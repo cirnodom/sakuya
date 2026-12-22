@@ -299,12 +299,4 @@ where
     fn route_versions(_: &Self::Config) -> SmallVec<[Version; 2]> {
         smallvec![VERSION]
     }
-
-    fn first_flight_limits(config: &Self::Config) -> (MaxAckRanges, usize, usize) {
-        (
-            config.max_ack_ranges,
-            config.max_held_inputs,
-            config.max_held_input_bytes,
-        )
-    }
 }

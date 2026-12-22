@@ -32,7 +32,7 @@ impl ServerHandshakeConfig for ClientCertServerStarts {
     }
 }
 
-/// Wrapper with an explicit `Clone` counter to prove `IncomingStart`
+/// Wrapper with an explicit `Clone` counter to prove that the endpoint
 /// does not clone endpoint-level `RetryPolicy` per incoming connection.
 struct TrackedRetryPolicy {
     inner: LoadStatelessRetryPolicy,
@@ -107,8 +107,6 @@ impl AddressTokens<PeerOf<Udp>> for TrackedTokens {
     }
 }
 
-type TrackedServer = AcceptingServer<ServerComposition, Parts, ServerStarts, TrackedTokens>;
-
 #[test]
 fn server_connection_config_constructs_validates_and_updates_fields() {
     let small_capacities = ServerCryptoReceiveCapacities {
@@ -146,7 +144,6 @@ fn server_connection_config_constructs_validates_and_updates_fields() {
         )
         .unwrap();
     assert_eq!(connection.crypto_receive(), Some(larger_capacities));
-    assert!(!connection.keep_first_flight_layout);
 
     assert!(matches!(
         connection.set_crypto_receive(small_capacities),
@@ -258,7 +255,6 @@ fn server_connection_config_constructs_validates_and_updates_fields() {
         .map(|value| value.get().get()),
         Some(4)
     );
-    connection.keep_first_flight_layout = true;
 
     let server_config = HostPlan::new(
         connection,
@@ -267,7 +263,6 @@ fn server_connection_config_constructs_validates_and_updates_fields() {
             CapacityFraction::new(1, NonZeroU32::new(2).unwrap()).unwrap(),
         ),
     );
-    assert!(server_config.connection.keep_first_flight_layout);
     assert_eq!(
         server_config.routing.offered_versions,
         vec![sakuya_wire_v1::header::VERSION]
@@ -358,7 +353,7 @@ fn replacing_the_config_after_preread_can_raise_the_initial_budget() {
         );
         let Listening {
             endpoint: server,
-            connection: initial_config,
+            connection: mut initial_config,
             attempts: mut incoming,
             service,
         } = listen(endpoint_config(), config);
@@ -381,15 +376,17 @@ fn replacing_the_config_after_preread_can_raise_the_initial_budget() {
         let input = registered(&mut incoming).await;
         let input = within("the Initial arrives", input.initial_arrived())
             .await
-            .unwrap()
-            .configure::<CountedServer>(initial_config);
-        let (hello, mut input) = within("read the complete ClientHello", input.read_client_hello())
-            .await
             .unwrap();
-        assert!(!hello.encoded().encoded().is_empty());
-        let original = input.config().crypto_receive().unwrap();
-        let original_limit = input.config().handshake().limits().client_hello;
-        let original_calls = Arc::clone(&input.config().handshake().calls);
+        let input = within(
+            "read the complete ClientHello",
+            read_client_hello!(input, CountedServer),
+        )
+        .await
+        .unwrap();
+        assert!(input.first_client_hello().is_some());
+        let original = initial_config.crypto_receive().unwrap();
+        let original_limit = initial_config.handshake().limits().client_hello;
+        let original_calls = Arc::clone(&initial_config.handshake().calls);
         assert_eq!(original.initial, 16 * 1024 + 4);
         assert_eq!(original_calls.load(Ordering::Relaxed), 0);
 
@@ -397,29 +394,27 @@ fn replacing_the_config_after_preread_can_raise_the_initial_budget() {
         let replacement = config_for(32 * 1024, 32 * 1024 + 4);
         let replacement_calls = Arc::clone(&replacement.handshake().calls);
         assert!(matches!(
-            input
-                .config_mut()
-                .set_handshake(replacement.handshake().clone()),
+            initial_config.set_handshake(replacement.handshake().clone()),
             Err(InvalidEndpointConfigError::CryptoReceiveCapacity {
                 role: EndpointRole::Server,
                 ..
             })
         ));
-        assert_eq!(input.config().crypto_receive(), Some(original));
+        assert_eq!(initial_config.crypto_receive(), Some(original));
         assert_eq!(
-            input.config().handshake().limits().client_hello,
+            initial_config.handshake().limits().client_hello,
             original_limit
         );
         assert!(Arc::ptr_eq(
-            &input.config().handshake().calls,
+            &initial_config.handshake().calls,
             &original_calls
         ));
 
-        // The complete replacement explicitly budgets the larger Initial
-        // window and starts only its own engine, with the preread ClientHello.
-        *input.config_mut() = replacement;
+        // The configuration chosen after the reading explicitly budgets the
+        // larger Initial window and starts only its own engine, with the
+        // preread ClientHello.
         assert_eq!(replacement_calls.load(Ordering::Relaxed), 0);
-        let (server_conn, server_task) = start_server!(input);
+        let (server_conn, server_task) = start_read_server!(input, replacement);
         assert_eq!(replacement_calls.load(Ordering::Relaxed), 1);
         within("both handshakes complete", async {
             connection.handshake_completed().await.unwrap();
@@ -449,7 +444,7 @@ fn replacing_the_config_after_preread_can_raise_the_initial_budget() {
 }
 
 #[test]
-fn incoming_config_mut_updates_loss_thresholds_and_rejects_too_fine_granularity() {
+fn a_start_with_too_fine_granularity_gives_the_attempt_and_the_configuration_back() {
     run(async {
         let server = server();
         let mut incoming = server.attempts;
@@ -462,7 +457,8 @@ fn incoming_config_mut_updates_loss_thresholds_and_rejects_too_fine_granularity(
         let client_driver = tokio::task::spawn_local(client_driver);
 
         let (client_conn, client_task) = connect!(Client, settings, client_handle, server.address);
-        let mut input = configured(&mut incoming, &server.connection).await;
+        let mut input = ready(&mut incoming).await;
+        input.use_zero_length_local_cid().unwrap();
 
         let fine = Duration::from_micros(100);
         let fine = LossThresholds::new(
@@ -472,14 +468,20 @@ fn incoming_config_mut_updates_loss_thresholds_and_rejects_too_fine_granularity(
             fine,
         )
         .unwrap();
-        input.config_mut().set_loss_thresholds(fine);
-        let Err(StartIncomingError::TimerGranularity { mut input, source }) = input.start() else {
+        let mut config = server.connection.clone();
+        config.set_loss_thresholds(fine);
+        let Err(StartIncomingError::TimerGranularity {
+            input,
+            mut config,
+            source,
+        }) = input.start::<Server>(config)
+        else {
             panic!("the server started with thresholds finer than its clock");
         };
         assert_eq!(source.clock_granularity(), Duration::from_millis(1));
 
-        input.config_mut().set_loss_thresholds(thresholds());
-        let (server_conn, server_task) = start_server!(input);
+        config.set_loss_thresholds(thresholds());
+        let (server_conn, server_task) = start_server!(input, config);
 
         within(
             "the client's handshake completes",
@@ -520,7 +522,7 @@ fn incoming_config_mut_updates_loss_thresholds_and_rejects_too_fine_granularity(
 }
 
 #[test]
-fn incoming_config_mut_updates_keep_first_flight_layout() {
+fn only_a_read_that_keeps_the_layout_can_be_handed_off() {
     run(async {
         let server = server();
         let mut incoming = server.attempts;
@@ -535,25 +537,29 @@ fn incoming_config_mut_updates_keep_first_flight_layout() {
         let (client1_conn, client1_task) =
             connect!(Client, settings, client_handle, server.address);
 
-        let mut input = configured(&mut incoming, &server.connection).await;
-        assert!(!input.config().keep_first_flight_layout);
-        input.config_mut().keep_first_flight_layout = true;
-        let (_hello, input) = within("the ClientHello is read", input.read_client_hello())
+        let input = ready(&mut incoming)
             .await
-            .unwrap();
+            .receive::<Server>(InitialReceiveSettings {
+                keep_first_flight_layout: true,
+                ..receive_settings()
+            });
+        let input = within(
+            "the ClientHello is read",
+            input.read_client_hello(MessageLimits::default()),
+        )
+        .await
+        .unwrap();
         let handoff = input
             .into_passthrough_handoff()
-            .expect("enabling keep_first_flight_layout on IncomingStart produces a layout");
+            .expect("reading with keep_first_flight_layout produces a layout");
         drop(handoff);
         // Contrast: without enabling it, PassthroughHandoffError::NoLayout is produced.
         let (client2_conn, client2_task) =
             connect!(Client, settings, client_handle, server.address);
-        let input2 = configured(&mut incoming, &server.connection).await;
-        assert!(!input2.config().keep_first_flight_layout);
-        let (_hello2, input2) =
-            within("the second ClientHello is read", input2.read_client_hello())
-                .await
-                .unwrap();
+        let input2 = ready(&mut incoming).await;
+        let input2 = within("the second ClientHello is read", read_client_hello!(input2))
+            .await
+            .unwrap();
         assert!(matches!(
             input2.into_passthrough_handoff(),
             Err(PassthroughHandoffError::NoLayout(_))
@@ -584,7 +590,7 @@ fn incoming_config_mut_updates_keep_first_flight_layout() {
 }
 
 #[test]
-fn incoming_config_mut_updates_parts() {
+fn one_connection_starts_with_parts_of_its_own() {
     run(async {
         // Default server_config uses v1_config! with 0 bidi streams allowed.
         let server = server();
@@ -598,9 +604,10 @@ fn incoming_config_mut_updates_parts() {
         let client_driver = tokio::task::spawn_local(client_driver);
 
         let (client_conn, client_task) = connect!(Client, settings, client_handle, server.address);
-        let mut input = configured(&mut incoming, &server.connection).await;
+        let input = ready(&mut incoming).await;
 
-        let v1 = input.config_mut().part_mut::<v1::Part, _>();
+        let mut config = server.connection.clone();
+        let v1 = config.part_mut::<v1::Part, _>();
         *Lookup::<Option<InitialMaxData>, _>::get_mut(&mut v1.transport_parameters) =
             Some(InitialMaxData::new(VarInt::from_u32(1 << 20)));
         *Lookup::<Option<InitialMaxStreamDataBidiRemote>, _>::get_mut(
@@ -616,7 +623,7 @@ fn incoming_config_mut_updates_parts() {
         *Lookup::<Option<InitialMaxStreamsBidi>, _>::get_mut(&mut v1.transport_parameters) =
             Some(InitialMaxStreamsBidi::new(StreamCount::new(1).unwrap()));
 
-        let (server_conn, server_task) = start_server!(input);
+        let (server_conn, server_task) = start_server!(input, config);
         let client_layer = within("the client's layer", client_conn.established())
             .await
             .expect("the client's handshake completed");
@@ -685,7 +692,7 @@ fn incoming_connection_does_not_clone_endpoint_retry_policy() {
 
         let Listening {
             endpoint,
-            connection,
+            connection: _,
             attempts: mut incoming,
             service,
         } = listen(endpoint_config(), config);
@@ -722,8 +729,7 @@ fn incoming_connection_does_not_clone_endpoint_retry_policy() {
             .await
             .initial_arrived()
             .await
-            .unwrap()
-            .configure::<TrackedServer>(connection.clone());
+            .unwrap();
         assert_eq!(
             input1.facts().token,
             ReturnedToken::NewToken(NewTokenAddress::Validated)
@@ -735,8 +741,7 @@ fn incoming_connection_does_not_clone_endpoint_retry_policy() {
             .await
             .initial_arrived()
             .await
-            .unwrap()
-            .configure::<TrackedServer>(connection);
+            .unwrap();
 
         // The same token arrives late on a different attempt. The same
         // component checks it and the earlier acceptance still counts.
@@ -756,10 +761,8 @@ fn incoming_connection_does_not_clone_endpoint_retry_policy() {
         assert_eq!(
             clones.load(Ordering::Relaxed),
             0,
-            "IncomingStart must not clone endpoint-level RetryPolicy"
+            "an attempt must not clone the endpoint-level RetryPolicy"
         );
-        // Compile-time contract: IncomingStart::config returns &ServerConnectionConfig.
-        let _: &ServerConnectionConfig<ServerChoices, Parts, ServerStarts> = input1.config();
         drop((input1, input2, late, incoming));
 
         endpoint.close();

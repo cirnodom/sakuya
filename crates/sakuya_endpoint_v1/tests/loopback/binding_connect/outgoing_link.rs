@@ -166,8 +166,8 @@ fn a_late_configuration_is_checked_against_the_clock_before_the_first_exchange()
         *input.config_mut() = selected_config(thresholds());
 
         let (client_conn, client_task) = spawn_connection!(input.start().unwrap());
-        let server_input = configured(&mut incoming, &server.connection).await;
-        let (server_conn, server_task) = start_server!(server_input);
+        let server_input = ready(&mut incoming).await;
+        let (server_conn, server_task) = start_server!(server_input, server.connection);
         let client_layer = within("client handshake", client_conn.established())
             .await
             .unwrap();

@@ -210,13 +210,12 @@ fn initial_only(retry: Option<EndpointRole>) {
             within("server receives Initial", input.initial_arrived())
                 .await
                 .unwrap()
-                .configure::<Reserved>(config)
-                .start()
+                .start::<Reserved>(config)
                 .unwrap()
         } else {
-            configured(&mut server.attempts, &server.connection)
+            ready(&mut server.attempts)
                 .await
-                .start()
+                .start::<Server>(server.connection.clone())
                 .unwrap()
         };
         let initial = server_windows.initial_window();
@@ -351,13 +350,13 @@ fn defer_waits_for_establishment_unless_the_server_accepts_early_data() {
 
             // Pause the client after its first flight. It cannot return a
             // Finished while we inspect the server's early-layer decision.
-            let incoming = pin!(configured(&mut server.attempts, &server.connection));
+            let incoming = pin!(ready(&mut server.attempts));
             let Either::Left((input, client_driver)) =
                 within("first flight", select(incoming, shared.driver)).await
             else {
                 panic!("the client stopped before its first flight arrived");
             };
-            let started = input.start().unwrap();
+            let started = input.start::<Server>(server.connection.clone()).unwrap();
             let flow = quic::ServerHandshake::with_windows(
                 started.handshake,
                 windows.initial_window(),

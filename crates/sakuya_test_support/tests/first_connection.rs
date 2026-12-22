@@ -739,12 +739,11 @@ fn a_client_and_a_server_exchange_a_request_and_its_answer_on_the_loopback_inter
             .expect("the server admits an attempt");
         let input = within("the first Initial", registered.initial_arrived())
             .await
-            .unwrap()
-            .configure::<Server>(config);
+            .unwrap();
         let SharedStart {
             connection: server_connection,
             driver: server_task,
-        } = driving::share(input.start().unwrap(), |driver| {
+        } = driving::share(input.start::<Server>(config).unwrap(), |driver| {
             Rc::new(RefCell::new(driver))
         });
         let server_conn = ConnectionHandle::new(server_connection);

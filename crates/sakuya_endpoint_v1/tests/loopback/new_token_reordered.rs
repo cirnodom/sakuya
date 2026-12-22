@@ -7,7 +7,10 @@ use sakuya_connection::{
     kind::{Connection, LinkEntry, SendSide},
     role::ActiveLinkPath,
     share::SoleLogicalPath,
-    v1::{amplification::AddressValidation, driver_declarations::KeyAddress, link::LinkFacts},
+    v1::{
+        amplification::AddressValidation, driver_declarations::KeyAddress, handshake::Started,
+        link::LinkFacts,
+    },
 };
 use sakuya_endpoint_v1::{
     address_token::{ExactTokenAddressPolicy, NewTokenAddress, TokenAddressPolicy, TokenKind},
@@ -118,10 +121,9 @@ fn resume(queued: bool) {
         let input = registered(&mut incoming).await;
         let input = within("first Initial", input.initial_arrived())
             .await
-            .unwrap()
-            .configure::<ObservedServer>(connection.clone());
+            .unwrap();
         assert_eq!(input.facts().token, ReturnedToken::Absent);
-        let (first_server, server_task) = start_server!(input);
+        let (first_server, server_task) = start_server!(input, connection, ObservedServer);
         within("first handshake, ticket and NEW_TOKEN", async {
             first_client.handshake_completed().await.unwrap();
             first_server.handshake_completed().await.unwrap();
@@ -248,15 +250,18 @@ fn resume(queued: bool) {
             checked.facts().token,
             ReturnedToken::NewToken(NewTokenAddress::Validated)
         );
-        let checked = checked.configure::<ObservedServer>(connection);
         #[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
-        let checked = if queued {
+        let started = if queued {
             let bytes = server.quota_used_bytes();
             assert_eq!(bytes.unclaimed, 0);
             assert_eq!(bytes.incoming, data.len() + held.len());
-            let (hello, read) = within("read the whole ClientHello", checked.read_client_hello())
-                .await
-                .unwrap();
+            let read = within(
+                "read the whole ClientHello",
+                read_client_hello!(checked, ObservedServer),
+            )
+            .await
+            .unwrap();
+            let hello = read.first_client_hello().unwrap();
             assert_eq!(
                 hello
                     .client_hello()
@@ -267,11 +272,13 @@ fn resume(queued: bool) {
             assert_eq!(server.registration_count(), 1);
             assert_eq!(server.quota_used_bytes().incoming, 0);
             assert_eq!(checks.0.lock().unwrap().as_slice(), &[TokenKind::NewToken]);
-            read
+            read.start(connection).unwrap()
         } else {
-            checked
+            checked.start::<ObservedServer>(connection).unwrap()
         };
-        finish_resumption(checked, client_conn, client_task, front, back, queued).await;
+        #[cfg(not(all(feature = "test-util", feature = "passthrough_experiment")))]
+        let started = checked.start::<ObservedServer>(connection).unwrap();
+        finish_resumption(started, client_conn, client_task, front, back, queued).await;
         assert_eq!(checks.0.lock().unwrap().as_slice(), &[TokenKind::NewToken]);
         {
             let mut next = pin!(incoming.recv());
@@ -328,16 +335,14 @@ type ObservedHandle = ConnectionHandle<
 >;
 
 async fn finish_resumption<T>(
-    checked: IncomingStart<Udp, ObservedServer>,
+    started: Started<ServerComposition>,
     client_conn: ObservedHandle,
     client_task: tokio::task::JoinHandle<T>,
     front: UdpSocket,
     back: UdpSocket,
     queued: bool,
 ) {
-    let started = share(checked.start().unwrap(), |driver| {
-        Rc::new(RefCell::new(driver))
-    });
+    let started = share(started, |driver| Rc::new(RefCell::new(driver)));
     let shared = started.connection;
     let server_conn = ConnectionHandle::new(shared.clone());
     let server_task = tokio::task::spawn_local(started.driver);

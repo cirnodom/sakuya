@@ -130,14 +130,13 @@ fn server_starts_with_admitted_version_when_new_recognizers_reject_it() {
             .expect("server ended before incoming arrived");
         let input = within("the first Initial", input.initial_arrived())
             .await
-            .unwrap()
-            .configure::<ServerRole>(server.connection.clone());
+            .unwrap();
         assert_eq!(input.facts().version, V1_VERSION);
         // Only change defaults for synchronous startup. The packet driver
         // still needs to recognize newly received packets afterwards.
         ACCEPT_V1.set(false);
         assert_eq!(Recognizer::default().recognize(input.facts().version), None);
-        let started = input.start();
+        let started = input.start::<ServerRole>(server.connection.clone());
         ACCEPT_V1.set(true);
         let (s_conn, s_task) = drive_connection!(started.unwrap());
 

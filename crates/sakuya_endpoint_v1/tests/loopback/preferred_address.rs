@@ -181,9 +181,9 @@ fn required_address_failure_releases_the_handshake_id() {
             .unwrap();
         let driver = tokio::task::spawn_local(driver);
         let (connection, task) = connect!(Client, settings, handle, server.address);
-        let input = configured(&mut incoming, &server.connection).await;
+        let input = ready(&mut incoming).await;
         assert!(matches!(
-            input.start(),
+            input.start::<Server>(server.connection.clone()),
             Err(StartIncomingError::PreferredAddressConnectionId {
                 source: ConnectionIdGenerationError::Exhausted
             })
@@ -193,7 +193,7 @@ fn required_address_failure_releases_the_handshake_id() {
         // The incoming connection's registration went with it: the
         // client's next Initial, to the same connection ID, starts another
         // incoming connection instead of reaching the one that ended.
-        drop(configured(&mut incoming, &server.connection).await);
+        drop(ready(&mut incoming).await);
         connection.close(AppClose(7));
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
@@ -240,8 +240,8 @@ fn handshake_with_best_effort_address(config: EndpointConfig<Udp>, offered: bool
         let driver = tokio::task::spawn_local(driver);
         PEER_OFFERS.take();
         let (connection, task) = connect!(ObservingClient, settings, handle, server.address);
-        let input = configured(&mut incoming, &server.connection).await;
-        let (peer, server_task) = start_server!(input);
+        let input = ready(&mut incoming).await;
+        let (peer, server_task) = start_server!(input, server.connection);
         within(
             "client completes handshake",
             connection.handshake_completed(),
@@ -295,9 +295,10 @@ fn a_required_address_with_zero_length_ids_hands_the_connection_back() {
             .unwrap();
         let driver = tokio::task::spawn_local(driver);
         let (connection, task) = connect!(Client, settings, handle, server.address);
-        let mut input = configured(&mut incoming, &server.connection).await;
+        let mut input = ready(&mut incoming).await;
         input.use_zero_length_local_cid().unwrap();
-        let Err(StartIncomingError::RequiredAddressWithZeroLength { input, .. }) = input.start()
+        let Err(StartIncomingError::RequiredAddressWithZeroLength { input, .. }) =
+            input.start::<Server>(server.connection.clone())
         else {
             panic!("the server started with a required address and zero-length IDs");
         };

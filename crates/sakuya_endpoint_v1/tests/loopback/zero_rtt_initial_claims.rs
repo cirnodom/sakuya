@@ -217,8 +217,7 @@ fn an_attempt_registered_from_zero_rtt_rejects_foreign_scid_and_link_then_comple
                     .await
                     .unwrap();
                 assert!(input.facts().born_from_zero_rtt);
-                let (server_conn, server_task) =
-                    start_server!(input.configure::<Server>(server.connection.clone()));
+                let (server_conn, server_task) = start_server!(input, server.connection);
                 within(
                     "client handshake completes",
                     client_conn.handshake_completed(),
@@ -277,8 +276,7 @@ fn an_attempt_registered_from_zero_rtt_rejects_foreign_scid_and_link_then_comple
                     .await
                     .unwrap();
                 assert!(input.facts().born_from_zero_rtt);
-                let (server_conn, server_task) =
-                    start_server!(input.configure::<Server>(server.connection.clone()));
+                let (server_conn, server_task) = start_server!(input, server.connection);
                 within(
                     "client handshake completes",
                     client_conn.handshake_completed(),
@@ -338,10 +336,7 @@ fn a_server_can_read_the_client_hello_and_start_after_it_stops_new_admissions() 
         assert!(input.facts().born_from_zero_rtt);
         let mut reading = pin!(async {
             let ready = input.initial_arrived().await.unwrap();
-            ready
-                .configure::<Server>(server.connection.clone())
-                .read_client_hello()
-                .await
+            read_client_hello!(ready).await
         });
         assert!(
             poll_fn(|cx| Poll::Ready(reading.as_mut().poll(cx)))
@@ -368,9 +363,10 @@ fn a_server_can_read_the_client_hello_and_start_after_it_stops_new_admissions() 
         );
 
         relay.release_initial.notify_one();
-        let (hello, input) = within("ClientHello after stopping admissions", reading)
+        let input = within("ClientHello after stopping admissions", reading)
             .await
             .unwrap();
+        let hello = input.first_client_hello().unwrap();
         assert_eq!(
             hello
                 .client_hello()
@@ -378,7 +374,7 @@ fn a_server_can_read_the_client_hello_and_start_after_it_stops_new_admissions() 
                 .map(|name| name.host_name().as_ref()),
             Some(&b"example.com"[..])
         );
-        let (server_conn, server_task) = start_server!(input);
+        let (server_conn, server_task) = start_read_server!(input, server.connection);
         within("the connection handshakes and closes", async {
             client_conn.handshake_completed().await.unwrap();
             server_conn.handshake_completed().await.unwrap();
@@ -443,9 +439,9 @@ fn draining_server_claims_same_scid_initial_and_reflows_foreign_scid() {
         let input = registered(&mut incoming).await;
         let input = within("the Initial arrives", input.initial_arrived())
             .await
-            .unwrap()
-            .configure::<RecordingServer>(recording_server_config());
-        let (server_conn, server_task) = start_server!(input);
+            .unwrap();
+        let (server_conn, server_task) =
+            start_server!(input, recording_server_config(), RecordingServer);
         within(
             "client handshake completes",
             client_conn.handshake_completed(),

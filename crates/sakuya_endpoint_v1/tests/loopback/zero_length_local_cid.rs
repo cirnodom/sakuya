@@ -32,8 +32,9 @@ fn second_connection_on_same_local_end_is_rejected_until_first_releases() {
         first.use_zero_length_local_cid().unwrap();
         let (first_conn, first_task) = spawn_connection!(first.start().unwrap());
 
-        let input1 = configured(&mut incoming, &server.connection).await;
-        let (server_conn1, server_task1) = spawn_connection!(input1.start().unwrap());
+        let input1 = ready(&mut incoming).await;
+        let (server_conn1, server_task1) =
+            spawn_connection!(input1.start::<Server>(server.connection.clone()).unwrap());
 
         within(
             "the first client handshake completes with zero-length local CID",
@@ -93,8 +94,9 @@ fn second_connection_on_same_local_end_is_rejected_until_first_releases() {
         third.use_zero_length_local_cid().unwrap();
         let (third_conn, third_task) = spawn_connection!(third.start().unwrap());
 
-        let input3 = configured(&mut incoming, &server.connection).await;
-        let (server_conn3, server_task3) = spawn_connection!(input3.start().unwrap());
+        let input3 = ready(&mut incoming).await;
+        let (server_conn3, server_task3) =
+            spawn_connection!(input3.start::<Server>(server.connection.clone()).unwrap());
 
         within(
             "the third client handshake completes with zero-length local CID",

@@ -170,15 +170,20 @@ fn passthrough_registrar_routes_compatible_versions_for_local_cid() {
         let input = within("incoming", incoming.recv())
             .await
             .expect("server ended before incoming arrived");
-        let mut input = within("the first Initial", input.initial_arrived())
-            .await
-            .unwrap()
-            .configure::<ServerCompat>(server.connection.clone());
-        assert_eq!(input.facts().version, V1_VERSION);
-        input.config_mut().keep_first_flight_layout = true;
-        let (_hello, input) = within("read_client_hello", input.read_client_hello())
+        let input = within("the first Initial", input.initial_arrived())
             .await
             .unwrap();
+        assert_eq!(input.facts().version, V1_VERSION);
+        let input = input.receive::<ServerCompat>(InitialReceiveSettings {
+            keep_first_flight_layout: true,
+            ..receive_settings()
+        });
+        let input = within(
+            "read_client_hello",
+            input.read_client_hello(MessageLimits::default()),
+        )
+        .await
+        .unwrap();
         let mut handoff = input.into_passthrough_handoff().unwrap();
 
         // Register a backend LocalCid after V1 birth, then send a V2 Handshake packet to it.
@@ -264,10 +269,13 @@ fn only_v2_server_config_new_defaults_to_empty_route_versions_and_does_not_regis
             .expect("server ended before incoming arrived");
         let input = within("the first Initial", input.initial_arrived())
             .await
-            .unwrap()
-            .configure::<ServerOnlyV2>(server.connection.clone());
+            .unwrap();
         assert_eq!(input.facts().version, V2_VERSION);
-        let (s_conn, s_task) = drive_connection!(input.start().unwrap());
+        let (s_conn, s_task) = drive_connection!(
+            input
+                .start::<ServerOnlyV2>(server.connection.clone())
+                .unwrap()
+        );
 
         exchange_bidi_streams!(&c_conn, &s_conn);
 

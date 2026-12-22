@@ -460,16 +460,14 @@ fn check_start(retry: bool) {
             .await
             .initial_arrived()
             .await
-            .unwrap()
-            .configure::<CheckedServer>(connection.clone());
+            .unwrap();
         let (input, dcid, validation) = if retry {
             assert!(within("the Retry is sent", input.retry()).await.is_ok());
             let next = registered(&mut incoming)
                 .await
                 .initial_arrived()
                 .await
-                .unwrap()
-                .configure::<CheckedServer>(connection);
+                .unwrap();
             let ReturnedToken::Retry {
                 original_dcid,
                 retry_scid,
@@ -484,7 +482,7 @@ fn check_start(retry: bool) {
         };
         assert_eq!(input.facts().version, VERSION);
         assert_eq!(input.fully_deployed_versions(), DEPLOYED);
-        let (server_conn, server_task) = start_server!(input);
+        let (server_conn, server_task) = start_server!(input, connection, CheckedServer);
         let server_facts = server_seen.get().unwrap();
         assert_eq!(server_facts.link.local, client_facts.link.peer);
         assert_eq!(server_facts.link.peer, client_facts.link.local);
@@ -588,9 +586,8 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
             .await
             .initial_arrived()
             .await
-            .unwrap()
-            .configure::<Server>(connection);
-        let started = share(input.start().unwrap(), |driver| {
+            .unwrap();
+        let started = share(input.start::<Server>(connection).unwrap(), |driver| {
             Rc::new(RefCell::new(driver))
         });
         let server_state = started.connection;

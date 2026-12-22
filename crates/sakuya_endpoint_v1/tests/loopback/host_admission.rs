@@ -90,8 +90,8 @@ fn resume(kind: Kind) {
         assert_eq!(ready.first_link_id(), &first_link);
         assert_eq!(ready.offered_versions(), &[VERSION]);
         assert_eq!(ready.fully_deployed_versions(), &[VERSION]);
-        let input = ready.configure::<ObservedServer>(config.connection.clone());
-        let (first_server, server_task) = start_server!(input);
+        let input = ready;
+        let (first_server, server_task) = start_server!(input, config.connection, ObservedServer);
         within("first handshake, ticket and NEW_TOKEN", async {
             first_client.handshake_completed().await.unwrap();
             first_server.handshake_completed().await.unwrap();
@@ -288,13 +288,16 @@ fn resume(kind: Kind) {
         );
         assert!(!checked.ensure_receive_queue_byte_capacity(limit).unwrap());
         assert_eq!(server.registration_count(), 1);
-        let checked = checked.configure::<ObservedServer>(config.connection);
         let bytes = server.quota_used_bytes();
         assert_eq!(bytes.unclaimed, 0);
         assert_eq!(bytes.incoming, total);
-        let (hello, read) = within("read the whole ClientHello", checked.read_client_hello())
-            .await
-            .unwrap();
+        let read = within(
+            "read the whole ClientHello",
+            read_client_hello!(checked, ObservedServer),
+        )
+        .await
+        .unwrap();
+        let hello = read.first_client_hello().unwrap();
         assert_eq!(
             hello
                 .client_hello()
@@ -305,7 +308,8 @@ fn resume(kind: Kind) {
         assert_eq!(server.registration_count(), 1);
         assert_eq!(server.quota_used_bytes().incoming, 0);
         assert_eq!(checks.0.lock().unwrap().as_slice(), &[TokenKind::NewToken]);
-        finish_resumption(read, client_conn, client_task, front, back, true).await;
+        let started = read.start(config.connection).unwrap();
+        finish_resumption(started, client_conn, client_task, front, back, true).await;
         assert_eq!(checks.0.lock().unwrap().as_slice(), &[TokenKind::NewToken]);
         assert!(
             observed.is_empty(),

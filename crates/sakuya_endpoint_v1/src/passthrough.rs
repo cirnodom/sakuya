@@ -4,7 +4,7 @@
 //!
 //! A server that may hand connections off reads each first ClientHello
 //! before deciding, with a layout of the first flight kept
-//! ([`keep_first_flight_layout`](crate::config::ServerConnectionConfig::keep_first_flight_layout)).
+//! ([`keep_first_flight_layout`](crate::incoming::InitialReceiveSettings::keep_first_flight_layout)).
 //! Reading opens the Initial packets in place, so the datagrams read are not
 //! kept: [`PassthroughHandoff`] gives what it takes to build them again
 //! instead, and the receiver that takes the client's later datagrams as
@@ -37,7 +37,7 @@ use crate::{
 type LinkIdOf<E> = LinkId<LocalOf<E>, PeerOf<E>>;
 
 /// What an incoming connection hands off for passthrough forwarding, from
-/// [`IncomingStart::into_passthrough_handoff`](crate::incoming::IncomingStart::into_passthrough_handoff).
+/// [`PrereadInput::into_passthrough_handoff`](crate::incoming::PrereadInput::into_passthrough_handoff).
 ///
 /// The first flight was read: its Initial packets are given as the
 /// [`layout`](Self::layout), with the first ClientHello their CRYPTO data
@@ -129,12 +129,14 @@ impl<E: EndpointChoices> PassthroughReceiver<E> {
 
     /// The next datagram of the connection.
     ///
-    /// A datagram found by the client's first destination connection ID,
-    /// as routing finds each datagram that may start a connection, is taken
-    /// only when it came over the client's link and its first packet is a
-    /// long header with the client's source connection ID, as the client's
+    /// A datagram found by the client's first destination connection ID is
+    /// taken only when it came over the client's link and its first packet is
+    /// a long header with the client's source connection ID, as the client's
     /// later Initial and 0-RTT packets are; others are not wanted, and are
-    /// left to a new connection. Every other datagram is taken as it is.
+    /// left to a new connection. That holds for an empty one too, which a
+    /// client may have after a Retry and which any client may send to. A
+    /// datagram found by a connection ID the [`registrar`](Self::registrar)
+    /// registered is taken as it is.
     ///
     /// The receiver judges each datagram without waiting, so dropping the
     /// future loses none. Registering more connection IDs goes through the
@@ -152,11 +154,13 @@ impl<E: EndpointChoices> PassthroughReceiver<E> {
                     }
                 };
                 let wanted = match delivery.route_match().association() {
-                    MatchAssociation::InitialDcid(_) => {
+                    // Only the first registration can be without a
+                    // connection ID: the registrar takes none that is empty.
+                    MatchAssociation::InitialDcid(_) | MatchAssociation::ZeroCid(_) => {
                         delivery.arrival().link().id() == client
                             && long_header_scid::<E>(delivery.bytes()) == Some(scid)
                     }
-                    MatchAssociation::LocalCid(_) | MatchAssociation::ZeroCid(_) => true,
+                    MatchAssociation::LocalCid(_) => true,
                 };
                 let datagram = wanted.then(|| claim_copied::<E>(delivery));
                 let candidate = area.discard_front();

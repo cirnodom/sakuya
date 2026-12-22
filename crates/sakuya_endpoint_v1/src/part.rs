@@ -37,7 +37,7 @@ use sakuya_connection::{
     },
 };
 use sakuya_packet_protection_v1::version::VersionProtection;
-use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
+use sakuya_recovery_v1::loss::LossThresholds;
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::{connection_id::ConnectionId, header::V1, role::Role};
 use smallvec::SmallVec;
@@ -92,10 +92,6 @@ where
     /// The wire versions registered in `RouteMatcher::for_versions` for a
     /// connection configured with `config`.
     fn route_versions(config: &Self::Config) -> SmallVec<[Version; 2]>;
-
-    /// Returns `(max_ack_ranges, max_held_inputs, max_held_input_bytes)` used
-    /// to pre-read an incoming connection's first flight.
-    fn first_flight_limits(config: &Self::Config) -> (MaxAckRanges, usize, usize);
 }
 
 /// What the part of the connection that the endpoint's part `P` stands
@@ -175,10 +171,6 @@ where
 
     /// The route versions of a connection configured with `configs`.
     fn route_versions(configs: &Self::Configs) -> SmallVec<[Version; 2]>;
-
-    /// Returns `(max_ack_ranges, max_held_inputs, max_held_input_bytes)` from
-    /// the root part's configuration.
-    fn first_flight_limits(configs: &Self::Configs) -> (MaxAckRanges, usize, usize);
 }
 
 macro_rules! endpoint_parts {
@@ -251,12 +243,6 @@ macro_rules! endpoint_parts {
 
             fn route_versions(configs: &Self::Configs) -> SmallVec<[Version; 2]> {
                 <<Self as NonEmpty>::Head as EndpointBasePart<T, Whole>>::route_versions(
-                    configs.at(),
-                )
-            }
-
-            fn first_flight_limits(configs: &Self::Configs) -> (MaxAckRanges, usize, usize) {
-                <<Self as NonEmpty>::Head as EndpointBasePart<T, Whole>>::first_flight_limits(
                     configs.at(),
                 )
             }

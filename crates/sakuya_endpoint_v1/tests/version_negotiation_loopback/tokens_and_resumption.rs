@@ -72,11 +72,14 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
                 .expect("server ended before incoming arrived");
             let input = within("the first Initial", input.initial_arrived())
                 .await
-                .unwrap()
-                .configure::<ServerCompat>(server.connection.clone());
+                .unwrap();
             assert_eq!(input.facts().version, V1_VERSION);
             assert!(matches!(input.facts().token, ReturnedToken::Retry { .. }));
-            let (s_conn, s_task) = drive_connection!(input.start().unwrap());
+            let (s_conn, s_task) = drive_connection!(
+                input
+                    .start::<ServerCompat>(server.connection.clone())
+                    .unwrap()
+            );
 
             within("v1 c handshake", c_conn.handshake_completed())
                 .await
@@ -131,8 +134,7 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
                 .expect("server ended before incoming arrived");
             let input = within("the first Initial", input.initial_arrived())
                 .await
-                .unwrap()
-                .configure::<ServerCompat>(server.connection.clone());
+                .unwrap();
             assert_eq!(input.facts().version, V2_VERSION);
             assert!(
                 matches!(input.facts().token, ReturnedToken::Retry { .. }),
@@ -140,7 +142,11 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
                 input.facts().token
             );
 
-            let (s_conn, s_task) = drive_connection!(input.start().unwrap());
+            let (s_conn, s_task) = drive_connection!(
+                input
+                    .start::<ServerCompat>(server.connection.clone())
+                    .unwrap()
+            );
 
             let facts = within("v2 c handshake", c_conn.handshake_completed())
                 .await
@@ -219,9 +225,12 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
                 .expect("server ended before incoming arrived");
             let input = within("the first Initial", input.initial_arrived())
                 .await
-                .unwrap()
-                .configure::<ServerCompat>(server.connection.clone());
-            let (s_conn, s_task) = drive_connection!(input.start().unwrap());
+                .unwrap();
+            let (s_conn, s_task) = drive_connection!(
+                input
+                    .start::<ServerCompat>(server.connection.clone())
+                    .unwrap()
+            );
 
             within("v1->v2 c handshake", c_conn.handshake_completed())
                 .await
@@ -307,8 +316,7 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
                 .expect("server ended before incoming arrived");
             let input = within("late initial if 0rtt first", input.initial_arrived())
                 .await
-                .unwrap()
-                .configure::<ServerCompat>(server.connection.clone());
+                .unwrap();
             assert_eq!(input.facts().version, V2_VERSION);
             assert_eq!(
                 input.facts().token,
@@ -316,7 +324,11 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
                 "V2 NEW_TOKEN must validate address directly and bypass Retry"
             );
 
-            let (s_conn, s_task) = drive_connection!(input.start().unwrap());
+            let (s_conn, s_task) = drive_connection!(
+                input
+                    .start::<ServerCompat>(server.connection.clone())
+                    .unwrap()
+            );
 
             let s_early = within("server early", s_conn.early())
                 .await
@@ -457,15 +469,18 @@ fn cross_version_injected_v1_new_token_is_rejected_as_invalid_new_token() {
             .expect("server ended before incoming arrived");
         let input_a = within("the first Initial", input_a.initial_arrived())
             .await
-            .unwrap()
-            .configure::<ServerCompat>(server_noretry.connection.clone());
+            .unwrap();
         assert_eq!(input_a.facts().version, V2_VERSION);
         assert_eq!(
             input_a.facts().token,
             ReturnedToken::InvalidNewToken,
             "V1 NEW_TOKEN must be rejected as InvalidNewToken on V2 Initial"
         );
-        let (s_a_conn, s_a_task) = drive_connection!(input_a.start().unwrap());
+        let (s_a_conn, s_a_task) = drive_connection!(
+            input_a
+                .start::<ServerCompat>(server_noretry.connection.clone())
+                .unwrap()
+        );
         within("a c handshake", c_a_conn.handshake_completed())
             .await
             .unwrap();
@@ -497,15 +512,18 @@ fn cross_version_injected_v1_new_token_is_rejected_as_invalid_new_token() {
             .expect("server ended before incoming arrived");
         let input_b = within("the first Initial", input_b.initial_arrived())
             .await
-            .unwrap()
-            .configure::<ServerCompat>(server_retry.connection.clone());
+            .unwrap();
         assert_eq!(input_b.facts().version, V2_VERSION);
         assert!(
             matches!(input_b.facts().token, ReturnedToken::Retry { .. }),
             "InvalidNewToken must fall back to Retry, got {:?}",
             input_b.facts().token
         );
-        let (s_b_conn, s_b_task) = drive_connection!(input_b.start().unwrap());
+        let (s_b_conn, s_b_task) = drive_connection!(
+            input_b
+                .start::<ServerCompat>(server_retry.connection.clone())
+                .unwrap()
+        );
         within("b c handshake", c_b_conn.handshake_completed())
             .await
             .unwrap();

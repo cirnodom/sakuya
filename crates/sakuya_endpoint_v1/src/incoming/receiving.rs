@@ -3,9 +3,13 @@
 use super::{
     registered::ReadyInput,
     reply::{self, ReplySource},
+    start::LocalIdChoices,
     *,
 };
-use crate::address_token::AddressTokens;
+use crate::{
+    address_token::AddressTokens,
+    choices::{LocalOf, PeerOf},
+};
 use core::{
     marker::PhantomData,
     task::{Context, Poll},
@@ -13,9 +17,10 @@ use core::{
 use kasen_handshake::message::MessageLimits;
 use sakuya_connection::v1::{
     crypto::{CryptoReceiveCapacities, CryptoWindowError, InitialWindow},
-    first_flight::{DEFAULT_MAX_RETAINED_BYTES, InitialReader, read_initial_with_for},
+    first_flight::{InitialReader, read_initial_with_for},
 };
 use sakuya_datagram_routing_v1::claim::queue::QueueByteCapacityError;
+use sakuya_link::LinkId;
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 
 /// Everything needed to receive Initial packets before choosing a server
@@ -35,32 +40,18 @@ pub struct InitialReceiveSettings {
     pub max_held_inputs: usize,
     /// Maximum total payload bytes of these packets.
     pub max_held_input_bytes: usize,
-    /// Preserve the packet boundaries for a subsequent forwarding handoff.
-    pub keep_layout: bool,
+    /// Whether to keep the layout of the first flight, which
+    /// [`into_passthrough_handoff`](PrereadInput::into_passthrough_handoff)
+    /// gives to rebuild its packets.
+    pub keep_first_flight_layout: bool,
     /// Maximum total bytes of the layout and of the Initial packets retained
-    /// for connection events, [`DEFAULT_MAX_RETAINED_BYTES`] unless there is
-    /// a reason for another value. Reading fails with
+    /// for connection events,
+    /// [`DEFAULT_MAX_RETAINED_BYTES`](sakuya_connection::v1::first_flight::DEFAULT_MAX_RETAINED_BYTES)
+    /// unless there is a reason for another value. Reading fails with
     /// [`RetainedBytesExceeded`](ReadFirstFlightError::RetainedBytesExceeded)
     /// when it passes this limit and still needs more input. It does not
     /// apply to a reading that retains neither.
     pub max_retained_bytes: usize,
-}
-
-impl InitialReceiveSettings {
-    fn for_configured<E: EndpointChoices, S: AcceptingServerRole<E>>(
-        config: &ServerConnectionConfig<S::Choices, S::Parts, S::Handshake>,
-    ) -> Self {
-        let (max_ack_ranges, max_held_inputs, max_held_input_bytes) =
-            S::Parts::first_flight_limits(&config.parts);
-        Self {
-            window: config.checked_crypto_receive().initial_window(),
-            max_ack_ranges,
-            max_held_inputs,
-            max_held_input_bytes,
-            keep_layout: config.keep_first_flight_layout,
-            max_retained_bytes: DEFAULT_MAX_RETAINED_BYTES,
-        }
-    }
 }
 
 /// The reader has not yet reported a complete first message.
@@ -69,23 +60,30 @@ pub enum Reading {}
 /// The application or the default reader has read the first message.
 pub enum MessageRead {}
 
-/// A server connection receiving its first flight. It holds the registration,
-/// packet state and Initial CRYPTO input. It cannot send acknowledgments,
-/// publish a server connection ID or move to normal I/O during a read.
+/// An incoming attempt whose first ClientHello the host reads before it
+/// decides, for connections of the server role `S`. It holds the
+/// registration, packet state and Initial CRYPTO input. It cannot send
+/// acknowledgments, publish a server connection ID or move to normal I/O
+/// during a read.
+///
+/// `Phase` is [`Reading`], or [`MessageRead`] once the reader reported a
+/// complete message. The role is chosen here since its connections' choices
+/// give the types that receive the packets.
 #[must_use]
-pub struct ReceivingConnection<E: EndpointChoices, S: AcceptingServerRole<E>, Phase = Reading> {
-    route: RegisteredRoute<E, S::Tokens>,
-    flight: IncomingFlight<E, S>,
+pub struct PrereadInput<E: EndpointChoices, S: AcceptingServerRole<E>, Phase = Reading> {
+    pub(super) route: RegisteredRoute<E, S::Tokens>,
+    pub(super) flight: IncomingFlight<E, S>,
+    pub(super) local_ids: LocalIdChoices<E>,
     settings: InitialReceiveSettings,
     phase: PhantomData<fn() -> Phase>,
 }
 
-/// The reader's result and the same connection, ready for the host to choose
+/// The reader's result and the same attempt, ready for the host to choose
 /// its remaining configuration. Move any parser progress with the result.
 #[must_use]
-pub struct InitialRead<C, O> {
-    /// The receive-only connection that owns the admitted datagrams.
-    pub connection: C,
+pub struct InitialRead<I, O> {
+    /// The attempt, which owns the admitted datagrams.
+    pub input: I,
     /// The value produced outside QUIC.
     pub output: O,
 }
@@ -96,19 +94,20 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> ReadyInput<E, Tk> {
     pub fn receive<S: AcceptingServerRole<E, Tokens = Tk>>(
         self,
         settings: InitialReceiveSettings,
-    ) -> ReceivingConnection<E, S> {
-        ReceivingConnection {
+    ) -> PrereadInput<E, S> {
+        PrereadInput {
             route: self.route,
             flight: IncomingFlight::Taken(self.datagrams),
+            local_ids: self.local_ids,
             settings,
             phase: PhantomData,
         }
     }
 }
 
-impl<E: EndpointChoices, S: AcceptingServerRole<E>, P> fmt::Debug for ReceivingConnection<E, S, P> {
+impl<E: EndpointChoices, S: AcceptingServerRole<E>, P> fmt::Debug for PrereadInput<E, S, P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ReceivingConnection")
+        f.debug_struct("PrereadInput")
             .field("version", &self.route.facts.version)
             .field("token", &self.route.facts.token)
             .field("settings", &self.settings)
@@ -116,9 +115,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>, P> fmt::Debug for ReceivingC
     }
 }
 
-impl<E: EndpointChoices, S: AcceptingServerRole<E>, P> ReplySource<E>
-    for ReceivingConnection<E, S, P>
-{
+impl<E: EndpointChoices, S: AcceptingServerRole<E>, P> ReplySource<E> for PrereadInput<E, S, P> {
     type Tokens = S::Tokens;
     fn route(&self) -> &RegisteredRoute<E, S::Tokens> {
         &self.route
@@ -130,12 +127,26 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>, P> ReplySource<E>
 
 #[expect(
     clippy::result_large_err,
-    reason = "return the receive-only connection and its progress by value"
+    reason = "return the attempt and its progress by value"
 )]
-impl<E: EndpointChoices, S: AcceptingServerRole<E>, P> ReceivingConnection<E, S, P> {
+impl<E: EndpointChoices, S: AcceptingServerRole<E>, P> PrereadInput<E, S, P> {
     /// Facts recorded when the Initial was admitted.
     pub fn facts(&self) -> &IncomingFacts<PeerOf<E>> {
         &self.route.facts
+    }
+
+    /// The identity of the link that delivered the first datagram.
+    pub fn first_link_id(&self) -> &LinkId<LocalOf<E>, PeerOf<E>> {
+        self.route.link.id()
+    }
+
+    /// The effective `fully_deployed_versions` of the binding on which this
+    /// attempt arrived.
+    pub fn fully_deployed_versions(&self) -> &[Version] {
+        self.route
+            .domain
+            .births
+            .fully_deployed_versions(self.route.declarations.as_deref())
     }
 
     /// The current Initial window and limits used to process this flight.
@@ -176,28 +187,12 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>, P> ReceivingConnection<E, S,
         self.route.receiver.ensure_byte_capacity(bytes)
     }
 
-    /// Raises the limit on what reading retains of the first flight to at
-    /// least `bytes`. Returns whether the limit increased. After
-    /// [`RetainedBytesExceeded`](ReadFirstFlightError::RetainedBytesExceeded),
-    /// a reader passed to [`read_initial_with`](ReceivingConnection::read_initial_with)
-    /// that kept its progress continues where it stopped.
-    pub fn ensure_max_retained_bytes(&mut self, bytes: usize) -> bool {
-        if self.settings.max_retained_bytes >= bytes {
-            return false;
-        }
-        if let IncomingFlight::Read(state) = &mut self.flight {
-            state.set_max_retained_bytes(bytes);
-        }
-        self.settings.max_retained_bytes = bytes;
-        true
-    }
-
     /// Decline to handle this attempt.
     ///
     /// # Errors
     ///
-    /// An insufficient amplification allowance returns this connection. A
-    /// failed send ends the attempt.
+    /// An insufficient amplification allowance returns this attempt. A failed
+    /// send ends it.
     pub async fn refuse(
         self,
         close: sakuya_stream_v1::connection::TransportImmediateClose,
@@ -210,7 +205,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>, P> ReceivingConnection<E, S,
     /// # Errors
     ///
     /// [`RetryError`]. Every failure before the packet was given to the link
-    /// returns the original connection. A failed send ends the attempt.
+    /// returns this attempt. A failed send ends it.
     pub async fn retry(self) -> Result<(), RetryError<Self, <LinkOf<E> as Link>::SendError>> {
         reply::retry::<E, _>(self).await
     }
@@ -219,17 +214,33 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>, P> ReceivingConnection<E, S,
 type VersionFor<E> = <<E as EndpointChoices>::VersionRecognizer as sakuya_wire_v1::header::VersionRecognizer>::Version;
 type ReadState<E, S> = FirstFlightReadState<<S as AcceptingServerRole<E>>::Choices, VersionFor<E>>;
 type ReadError<E, S> = ReadClientHelloError<
-    ReceivingConnection<E, S>,
+    PrereadInput<E, S>,
     ConnectionErrorOf<ConnectionPartsOf<<S as AcceptingServerRole<E>>::Parts>>,
     LinkOf<E>,
 >;
-type Complete<E, S, O> = InitialRead<ReceivingConnection<E, S, MessageRead>, O>;
+type Complete<E, S, O> = InitialRead<PrereadInput<E, S, MessageRead>, O>;
 
 #[expect(
     clippy::result_large_err,
-    reason = "return the receive-only connection and its progress by value"
+    reason = "return the attempt and its progress by value"
 )]
-impl<E: EndpointChoices, S: AcceptingServerRole<E>> ReceivingConnection<E, S> {
+impl<E: EndpointChoices, S: AcceptingServerRole<E>> PrereadInput<E, S, Reading> {
+    /// Raises the limit on what reading retains of the first flight to at
+    /// least `bytes`. Returns whether the limit increased. After
+    /// [`RetainedBytesExceeded`](ReadFirstFlightError::RetainedBytesExceeded),
+    /// a reader passed to [`read_initial_with`](PrereadInput::read_initial_with)
+    /// that kept its progress continues where it stopped.
+    pub fn ensure_max_retained_bytes(&mut self, bytes: usize) -> bool {
+        if self.settings.max_retained_bytes >= bytes {
+            return false;
+        }
+        if let IncomingFlight::Read(state) = &mut self.flight {
+            state.set_max_retained_bytes(bytes);
+        }
+        self.settings.max_retained_bytes = bytes;
+        true
+    }
+
     async fn read<O>(
         mut self,
         read: impl AsyncFnOnce(
@@ -271,7 +282,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ReceivingConnection<E, S> {
                     settings.max_held_inputs,
                     settings.max_held_input_bytes,
                 ));
-                if settings.keep_layout {
+                if settings.keep_first_flight_layout {
                     state.keep_layout();
                 }
                 state.set_max_retained_bytes(settings.max_retained_bytes);
@@ -300,9 +311,10 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ReceivingConnection<E, S> {
                 source,
             }),
             Ok(Ok(output)) => Ok(InitialRead {
-                connection: ReceivingConnection {
+                input: PrereadInput {
                     route: self.route,
                     flight: self.flight,
+                    local_ids: self.local_ids,
                     settings,
                     phase: PhantomData,
                 },
@@ -317,10 +329,14 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ReceivingConnection<E, S> {
     /// decoder progress needed for the continuation in the return value.
     /// Reading never causes acknowledgments or normal server I/O to start.
     ///
+    /// The bytes the reader consumed are not read again. Give the handshake
+    /// what it read with
+    /// [`record_first_client_hello`](PrereadInput::record_first_client_hello).
+    ///
     /// # Errors
     ///
-    /// A receive failure or interrupted wait returns the connection. A
-    /// stopped binding allows all queued datagrams to be processed first.
+    /// A receive failure or interrupted wait returns the attempt. A stopped
+    /// binding allows all queued datagrams to be processed first.
     pub async fn read_initial_with<Ie, Iv, O>(
         self,
         read: impl FnMut(
@@ -345,17 +361,21 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ReceivingConnection<E, S> {
         .await
     }
 
-    /// Read and retain the first ClientHello using kasen. The default server
-    /// handshake continues from the same CRYPTO offset with this message.
+    /// Read and retain the first ClientHello using kasen
+    /// ([`first_client_hello`](PrereadInput::first_client_hello)). The
+    /// default server handshake continues from the same CRYPTO offset with
+    /// this message. How long to wait is the application's: dropping the
+    /// future drops the attempt.
     ///
     /// # Errors
     ///
-    /// An insufficient Initial window returns the untouched connection for
-    /// enlargement. Read and wait errors retain the work already done.
+    /// An insufficient Initial window returns the attempt as it was, for the
+    /// host to enlarge the window. Read and wait errors retain the work
+    /// already done.
     pub async fn read_client_hello<Ie, Iv>(
         self,
         limits: MessageLimits,
-    ) -> Result<Complete<E, S, FirstClientHello>, ReadError<E, S>>
+    ) -> Result<PrereadInput<E, S, MessageRead>, ReadError<E, S>>
     where
         CryptoReceiveBufferOf<S::Choices>: Unpin,
         ConnectionPartsOf<S::Parts>:
@@ -378,31 +398,20 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ReceivingConnection<E, S> {
             read_first_flight_for::<S::Choices, ConnectionPartsOf<S::Parts>, Ie, Iv, _, _, _, _>(
                 state, recognizer, taken, receiver, limits,
             )
-            .await?;
-            // The default reader returns only after recording the first message.
-            Ok(state
-                .first_client_hello()
-                .expect("the reader recorded ClientHello")
-                .clone())
+            .await
         })
         .await
+        .map(|read| read.input)
     }
 }
 
-impl<E: EndpointChoices, S: AcceptingServerRole<E>> ReceivingConnection<E, S, MessageRead> {
-    /// Supply the remaining settings and prepare the same connection for
-    /// ordinary I/O. A larger Initial window is applied at startup. Already
-    /// stored packets are preserved even if the new holding budget is lower.
-    pub fn configure(
-        self,
-        config: ServerConnectionConfig<S::Choices, S::Parts, S::Handshake>,
-    ) -> IncomingStart<E, S> {
-        IncomingStart {
-            config,
-            route: self.route,
-            flight: self.flight,
-            zero_length: None,
-            connection_ids: None,
+impl<E: EndpointChoices, S: AcceptingServerRole<E>> PrereadInput<E, S, MessageRead> {
+    /// The first ClientHello, unless a reader of the host's own read it and
+    /// did not [record](Self::record_first_client_hello) it.
+    pub fn first_client_hello(&self) -> Option<&FirstClientHello> {
+        match &self.flight {
+            IncomingFlight::Read(state) => state.first_client_hello(),
+            IncomingFlight::Taken(_) => None,
         }
     }
 
@@ -416,14 +425,21 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> ReceivingConnection<E, S, Me
     }
 
     /// Give the original packet layout and receive registration to a
-    /// forwarder. This requires a recorded ClientHello and retained layout.
+    /// forwarder. This requires a recorded ClientHello and retained layout,
+    /// and sends nothing.
+    ///
+    /// The receiver goes with it, under the client's first destination
+    /// connection ID: the client's later datagrams for the connection keep
+    /// coming to it, and create no new registration; see
+    /// [`PassthroughReceiver::recv`] for which it takes.
     ///
     /// # Errors
     ///
-    /// The original connection is returned when either item is missing.
+    /// [`PassthroughHandoffError`] returns the attempt when either item is
+    /// missing.
     #[expect(
         clippy::result_large_err,
-        reason = "return the receive-only connection and its progress by value"
+        reason = "return the attempt and its progress by value"
     )]
     pub fn into_passthrough_handoff(
         self,
@@ -446,115 +462,6 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingFlight<E, S> {
             Self::Taken(taken) => reply::received::<E>(link, taken),
             Self::Read(state) => state.received_bytes(),
         }
-    }
-}
-
-impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingStart<E, S> {
-    /// Reads the client's first ClientHello without sending anything, and
-    /// returns it with the configured input, which the application then
-    /// starts, retries, refuses, hands off or drops as it decides.
-    ///
-    /// The datagrams of the first flight are read as the connection
-    /// would receive them, under
-    /// the message limits of the handshake and the limits of the
-    /// configuration of version 1 (`Ie` and `Iv` are found as for
-    /// [`read_first_flight`](sakuya_connection_handshake::first_flight::read_first_flight)).
-    /// What was read goes into the connection when it
-    /// starts sending. The ClientHello is not read again. When the
-    /// configuration [keeps a layout](crate::config::ServerConnectionConfig::keep_first_flight_layout),
-    /// the reading keeps one for [`into_passthrough_handoff`](Self::into_passthrough_handoff).
-    /// Once the ClientHello was read, it is given again at once. How long
-    /// to wait is the application's: dropping the future drops the incoming
-    /// connection.
-    ///
-    /// # Errors
-    ///
-    /// [ReadClientHelloError] returns the configured input if the
-    /// endpoint closes, the original driver stops without enough queued
-    /// input, or reading the first flight fails. No response is sent by
-    /// this operation.
-    #[expect(
-        clippy::result_large_err,
-        reason = "the error returns the configured input by value"
-    )]
-    pub async fn read_client_hello<Ie, Iv>(
-        self,
-    ) -> Result<
-        (FirstClientHello, Self),
-        ReadClientHelloError<Self, ConnectionErrorOf<ConnectionPartsOf<S::Parts>>, LinkOf<E>>,
-    >
-    where
-        CryptoReceiveBufferOf<S::Choices>: Unpin,
-        ConnectionPartsOf<S::Parts>:
-            FrameFieldsErrors<ConnectionPartsOf<S::Parts>> + StreamResetsOf,
-        <ConnectionPartsOf<S::Parts> as ConnectionErrorsOf>::ConnectionErrors:
-            Alternative<V1ConnectionErrorOf<ConnectionPartsOf<S::Parts>>, Ie>,
-        for<'f> <ConnectionPartsOf<S::Parts> as FrameSet>::Run<&'f [u8]>:
-            Alternative<FrameRun<&'f [u8]>, Iv>,
-    {
-        let limits = self.config.handshake().limits();
-        let settings = InitialReceiveSettings::for_configured::<E, S>(&self.config);
-        let Self {
-            route,
-            config,
-            flight,
-            zero_length,
-            connection_ids,
-        } = self;
-        let receiving = ReceivingConnection::<E, S> {
-            route,
-            flight,
-            settings,
-            phase: PhantomData,
-        };
-        let prepared = |route, flight| Self {
-            route,
-            flight,
-            config,
-            zero_length,
-            connection_ids,
-        };
-        match receiving.read_client_hello::<Ie, Iv>(limits).await {
-            Ok(InitialRead { output, connection }) => {
-                Ok((output, prepared(connection.route, connection.flight)))
-            }
-            Err(error) => {
-                Err(error.map_input(|connection| prepared(connection.route, connection.flight)))
-            }
-        }
-    }
-
-    /// Hand off the registered receiver and first flight for forwarding after
-    /// [`read_client_hello`](Self::read_client_hello) read the first ClientHello
-    /// with its layout kept. This sends nothing.
-    ///
-    /// The receiver goes with it, under the client's first destination
-    /// connection ID: the client's later datagrams for the connection keep
-    /// coming to it, and create no new registration; see
-    /// [`PassthroughReceiver::recv`] for which it takes.
-    ///
-    /// # Errors
-    ///
-    /// [`PassthroughHandoffError`], which returns the configured input
-    /// as it was: [`NotRead`](PassthroughHandoffError::NotRead) before the
-    /// first ClientHello was read; [`NoLayout`](PassthroughHandoffError::NoLayout)
-    /// when the reading kept no layout.
-    #[expect(
-        clippy::result_large_err,
-        reason = "the error returns the configured input by value"
-    )]
-    pub fn into_passthrough_handoff(
-        self,
-    ) -> Result<PassthroughHandoff<E>, PassthroughHandoffError<Self>> {
-        match &self.flight {
-            IncomingFlight::Read(state) if state.first_client_hello().is_some() => {
-                if state.layout().is_none() {
-                    return Err(PassthroughHandoffError::NoLayout(self));
-                }
-            }
-            _ => return Err(PassthroughHandoffError::NotRead(self)),
-        }
-        Ok(handoff::<E, S>(self.route, self.flight))
     }
 }
 

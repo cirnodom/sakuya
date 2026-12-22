@@ -189,14 +189,17 @@ fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
             .expect("server ended before incoming arrived");
         let input_v2 = within("the first Initial", input_v2.initial_arrived())
             .await
-            .unwrap()
-            .configure::<ServerOnlyV2>(server_v2.connection.clone());
+            .unwrap();
         assert_eq!(input_v2.facts().version, V2_VERSION);
         assert!(matches!(
             input_v2.facts().token,
             ReturnedToken::Retry { .. }
         ));
-        let (s_v2_conn, s_v2_task) = drive_connection!(input_v2.start().unwrap());
+        let (s_v2_conn, s_v2_task) = drive_connection!(
+            input_v2
+                .start::<ServerOnlyV2>(server_v2.connection.clone())
+                .unwrap()
+        );
 
         exchange_bidi_streams!(&c_v2_conn, &s_v2_conn);
 
@@ -261,14 +264,17 @@ fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
             .expect("server ended before incoming arrived");
         let input_cmp = within("the first Initial", input_cmp.initial_arrived())
             .await
-            .unwrap()
-            .configure::<ServerCompat>(server_cmp.connection.clone());
+            .unwrap();
         assert_eq!(input_cmp.facts().version, V1_VERSION);
         assert!(matches!(
             input_cmp.facts().token,
             ReturnedToken::Retry { .. }
         ));
-        let (s_cmp_conn, s_cmp_task) = drive_connection!(input_cmp.start().unwrap());
+        let (s_cmp_conn, s_cmp_task) = drive_connection!(
+            input_cmp
+                .start::<ServerCompat>(server_cmp.connection.clone())
+                .unwrap()
+        );
 
         exchange_bidi_streams!(&c_cmp_conn, &s_cmp_conn);
         {
@@ -425,8 +431,8 @@ fn check_v2_invalid_token_close(late: Option<LateWait>) {
                     let preread = async {
                         match input.initial_arrived().await {
                             Ok(ready) => Ok(ready
-                                .configure::<ServerOnlyV2>(server.connection.clone())
-                                .read_client_hello()
+                                .receive::<ServerOnlyV2>(receive_settings())
+                                .read_client_hello(MessageLimits::default())
                                 .await),
                             Err(error) => Err(error),
                         }
@@ -546,12 +552,16 @@ fn pure_v2_read_client_hello_and_refuse_returns_v2_connection_refused() {
             .expect("server ended before incoming arrived");
         let input = within("the first Initial", input.initial_arrived())
             .await
-            .unwrap()
-            .configure::<ServerOnlyV2>(server.connection.clone());
+            .unwrap();
         assert_eq!(input.facts().version, V2_VERSION);
-        let (hello, input) = within("read_client_hello", input.read_client_hello())
-            .await
-            .expect("read_client_hello succeeds on v2 Initial");
+        let input = input.receive::<ServerOnlyV2>(receive_settings());
+        let input = within(
+            "read_client_hello",
+            input.read_client_hello(MessageLimits::default()),
+        )
+        .await
+        .expect("read_client_hello succeeds on v2 Initial");
+        let hello = input.first_client_hello().unwrap();
         assert_eq!(
             hello
                 .client_hello()

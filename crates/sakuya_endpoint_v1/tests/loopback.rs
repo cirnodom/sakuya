@@ -74,7 +74,9 @@ use sakuya_connection::frame_source::FrameSource;
 use sakuya_connection::prelude::*;
 use sakuya_connection::v1::application_handles::connection::ConnectionHandle;
 use sakuya_connection::v1::retry::ContinueOnRetry;
-use sakuya_connection::v1::{self, close::LocalCloseCause};
+use sakuya_connection::v1::{
+    self, close::LocalCloseCause, crypto::InitialWindow, first_flight::DEFAULT_MAX_RETAINED_BYTES,
+};
 use sakuya_connection::write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied};
 use sakuya_datagram_routing_v1::route::recognizer::{ConnectionIdGenerator, ConnectionIdLengths};
 use sakuya_endpoint_v1::role::{ClientConnectionChoices, ServerConnectionChoices};
@@ -91,7 +93,10 @@ use sakuya_endpoint_v1::{
     },
     endpoint::{AddBindingError, BindingHandleConnectError, Endpoint},
     handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
-    incoming::{IncomingStart, RetryError, registered::RegisteredInput},
+    incoming::{
+        InitialReceiveSettings, RefuseError, RetryError,
+        registered::{ReadyInput, RegisteredInput},
+    },
     outgoing::StartOutgoingError,
     retry::{CapacityFraction, EncodeStatelessRetryError, LoadStatelessRetryPolicy},
     role::{AcceptingServer, ConnectingClient},
@@ -103,6 +108,7 @@ use sakuya_link::{
 use sakuya_packet_protection_v1::retry::verify_retry_integrity_tag;
 use sakuya_recovery_v1::loss::{LossThresholds, PacketThreshold, RECOMMENDED_TIME_THRESHOLD};
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
+use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 use sakuya_stream_v1::connection::{
     CloseReason, ImmediateClose, LayerEnd, TransportImmediateClose,
 };
@@ -896,15 +902,25 @@ async fn registered<Tk: AddressTokens<PeerOf<Udp>>>(
         .expect("the server is running")
 }
 
-async fn configured(
-    attempts: &mut Attempts,
-    connection: &ServerConnectionConfig<ServerChoices, Parts, ServerStarts>,
-) -> IncomingStart<Udp, Server> {
+async fn ready<Tk: AddressTokens<PeerOf<Udp>>>(attempts: &mut Attempts<Tk>) -> ReadyInput<Udp, Tk> {
     let input = registered(attempts).await;
     within("the Initial arrives", input.initial_arrived())
         .await
         .unwrap()
-        .configure::<Server>(connection.clone())
+}
+
+/// What the tests read a first ClientHello with: the window the default
+/// parser asks for, and otherwise what a connection has by default.
+fn receive_settings() -> InitialReceiveSettings {
+    let window = InitialWindow::server_message_requirement(&MessageLimits::default());
+    InitialReceiveSettings {
+        window: InitialWindow::check(window, window).unwrap(),
+        max_ack_ranges: MaxAckRanges::DEFAULT,
+        max_held_inputs: 16,
+        max_held_input_bytes: 256 << 10,
+        keep_first_flight_layout: false,
+        max_retained_bytes: DEFAULT_MAX_RETAINED_BYTES,
+    }
 }
 
 #[test]
@@ -944,9 +960,10 @@ fn a_client_and_a_server_endpoint_handshake_on_the_loopback_interface() {
         );
         let (client_conn, client_connection) = spawn_connection!(outgoing.start().unwrap());
 
-        let input = configured(&mut incoming, &connection).await;
+        let input = ready(&mut incoming).await;
         assert!(!input.facts().born_from_zero_rtt);
-        let (server_conn, server_connection) = spawn_connection!(input.start().unwrap());
+        let (server_conn, server_connection) =
+            spawn_connection!(input.start::<Server>(connection.clone()).unwrap());
 
         // The connection handles the endpoint gave see the handshake
         // complete on both sides.
@@ -1034,7 +1051,7 @@ fn a_refused_connection_ends_on_the_client_without_a_handshake() {
         );
         let connection = tokio::task::spawn_local(Direct::new(outgoing.start().unwrap()));
 
-        let input = configured(&mut incoming, &server.connection).await;
+        let input = ready(&mut incoming).await;
         let refused = input.refuse(TransportImmediateClose {
             code: TransportErrorCode::CONNECTION_REFUSED,
             frame_type: None,
@@ -1329,7 +1346,7 @@ fn a_retried_connection_comes_back_with_its_token() {
         let dcid = [0x0d; 8];
         let original_dcid = ConnectionId::new(&dcid).unwrap();
         send_on(&link, long_packet(true, &dcid, &[0x5c; 4], 1200)).await;
-        let input = configured(&mut incoming, &server.connection).await;
+        let input = ready(&mut incoming).await;
         assert_eq!(input.facts().token, ReturnedToken::Absent);
         assert!(within("the Retry is sent", input.retry()).await.is_ok());
 
@@ -1346,7 +1363,7 @@ fn a_retried_connection_comes_back_with_its_token() {
             initial_with_token(retry_scid.as_bytes(), &[0x5c; 4], &token, 1200),
         )
         .await;
-        let retried = configured(&mut incoming, &server.connection).await;
+        let retried = ready(&mut incoming).await;
         assert_eq!(
             retried.facts().token,
             ReturnedToken::Retry {
@@ -1388,13 +1405,14 @@ fn a_client_goes_on_after_a_retry_and_completes_its_handshake() {
         );
         let (client_conn, client_connection) = spawn_connection!(outgoing.start().unwrap());
 
-        let input = configured(&mut incoming, &server.connection).await;
+        let input = ready(&mut incoming).await;
         assert!(within("the Retry is sent", input.retry()).await.is_ok());
         // The client sends its ClientHello again, to the Retry's source
         // connection ID and with its token.
-        let retried = configured(&mut incoming, &server.connection).await;
+        let retried = ready(&mut incoming).await;
         assert!(matches!(retried.facts().token, ReturnedToken::Retry { .. }));
-        let (server_conn, server_connection) = spawn_connection!(retried.start().unwrap());
+        let (server_conn, server_connection) =
+            spawn_connection!(retried.start::<Server>(server.connection.clone()).unwrap());
 
         // The server's transport parameters state the Retry, which the
         // client checks.
@@ -1524,16 +1542,13 @@ fn a_connection_born_from_zero_rtt_is_retried_once_its_initial_arrived() {
         send_on(&link, long_packet(false, &dcid, &[0x5c; 4], 30)).await;
         let input = registered(&mut incoming).await;
         assert!(input.facts().born_from_zero_rtt);
-        // Before an Initial there is no configured connection to retry.
+        // Before an Initial there is nothing to retry.
         let mut arrived = pin!(input.initial_arrived());
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(arrived.as_mut().poll(&mut cx).is_pending());
         assert!(pin!(link.recv()).poll(&mut cx).is_pending());
         send_on(&link, long_packet(true, &dcid, &[0x5c; 4], 1200)).await;
-        let input = within("the Initial arrives", arrived)
-            .await
-            .unwrap()
-            .configure::<Server>(server.connection.clone());
+        let input = within("the Initial arrives", arrived).await.unwrap();
         assert!(within("the Retry is sent", input.retry()).await.is_ok());
         let answer = within("the Retry arrives", link.recv()).await.unwrap();
         read_retry(answer.payload(), &ConnectionId::new(&dcid).unwrap());
@@ -1550,7 +1565,7 @@ fn a_closed_endpoint_sends_no_retry() {
             .await
             .unwrap();
         send_on(&link, long_packet(true, &[0x0d; 8], &[0x5c; 4], 1200)).await;
-        let input = configured(&mut incoming, &server.connection).await;
+        let input = ready(&mut incoming).await;
         server.endpoint.close();
         assert!(matches!(
             within("the Retry is refused", input.retry()).await,
@@ -1601,13 +1616,7 @@ type ServerWithTokens<Tk> = AcceptingServer<ServerComposition, Parts, ServerStar
 /// A server endpoint on `tokens`, and the incoming connection that a client's
 /// Initial makes on it; the endpoint and the client's link are kept alive
 /// with it.
-async fn incoming_on<Tk>(
-    tokens: Tk,
-) -> (
-    Endpoint<Udp>,
-    UdpLink<TokioClock>,
-    IncomingStart<Udp, ServerWithTokens<Tk>>,
-)
+async fn incoming_on<Tk>(tokens: Tk) -> (Endpoint<Udp>, UdpLink<TokioClock>, ReadyInput<Udp, Tk>)
 where
     Tk: AddressTokens<PeerOf<Udp>, NewTokenIssuer = AeadNewTokenIssuer<AwsLcBackend>>
         + Clone
@@ -1615,9 +1624,9 @@ where
 {
     let Listening {
         endpoint,
-        connection,
         mut attempts,
         service,
+        ..
     } = listen(endpoint_config(), server_config_with(tokens));
     let _service = tokio::task::spawn_local(service);
     let socket = bind();
@@ -1631,26 +1640,25 @@ where
         .await
         .unwrap();
     send_on(&link, long_packet(true, &[0x0d; 8], &[0x5c; 4], 1200)).await;
-    let input = registered(&mut attempts).await;
-    let input = within("the Initial arrives", input.initial_arrived())
-        .await
-        .unwrap()
-        .configure::<ServerWithTokens<Tk>>(connection);
+    let input = ready(&mut attempts).await;
     (endpoint, link, input)
 }
 
 /// Refuses `input`, which shows that its registration is still there.
-async fn assert_refusable<Tk>(input: IncomingStart<Udp, ServerWithTokens<Tk>>)
-where
-    Tk: AddressTokens<PeerOf<Udp>, NewTokenIssuer = AeadNewTokenIssuer<AwsLcBackend>>
-        + Clone
-        + 'static,
-{
-    let refused = input.refuse(TransportImmediateClose {
+async fn assert_refusable<Tk: AddressTokens<PeerOf<Udp>>>(input: ReadyInput<Udp, Tk>) {
+    assert_refused(input.refuse(not_now())).await;
+}
+
+/// The close the tests refuse an incoming connection with.
+fn not_now() -> TransportImmediateClose {
+    TransportImmediateClose {
         code: TransportErrorCode::CONNECTION_REFUSED,
         frame_type: None,
         reason_phrase: Bytes::from_static(b"not now"),
-    });
+    }
+}
+
+async fn assert_refused<H, L>(refused: impl Future<Output = Result<(), RefuseError<H, L>>>) {
     assert!(within("the refusal is sent", refused).await.is_ok());
 }
 
@@ -1779,8 +1787,31 @@ macro_rules! connect {
 }
 
 macro_rules! start_server {
+    ($input:expr, $config:expr) => {
+        start_server!($input, $config, Server)
+    };
+    ($input:expr, $config:expr, $role:ty) => {
+        spawn_connection!($input.start::<$role>($config.clone()).unwrap())
+    };
+}
+
+/// Read the first ClientHello of an attempt before choosing a configuration.
+macro_rules! read_client_hello {
     ($input:expr) => {
-        spawn_connection!($input.start().unwrap())
+        read_client_hello!($input, Server)
+    };
+    ($input:expr, $role:ty) => {
+        $input
+            .receive::<$role>(receive_settings())
+            .read_client_hello(MessageLimits::default())
+    };
+}
+
+/// Start an attempt whose first ClientHello was read; the reading chose the
+/// role.
+macro_rules! start_read_server {
+    ($input:expr, $config:expr) => {
+        spawn_connection!($input.start($config.clone()).unwrap())
     };
 }
 
@@ -1790,8 +1821,8 @@ macro_rules! first_connection {
     ($client:ty, $config:expr, $client_handle:expr, $server:ident, $incoming:expr, $stored:expr) => {{
         let (client_conn, client_driver) =
             connect!($client, $config, $client_handle, $server.address);
-        let input = configured(&mut $incoming, &$server.connection).await;
-        let (server_conn, server_driver) = start_server!(input);
+        let input = ready(&mut $incoming).await;
+        let (server_conn, server_driver) = start_server!(input, $server.connection);
         within(
             "the client's handshake completes",
             client_conn.handshake_completed(),
@@ -1912,10 +1943,10 @@ fn a_resuming_client_sends_a_request_in_0rtt_that_the_server_accepts() {
         let client_exchange =
             tokio::task::spawn_local(async move { request_and_read_answer!(early) });
 
-        let input = configured(&mut incoming, &server.connection).await;
+        let input = ready(&mut incoming).await;
         // the client's Initial came first, with its 0-RTT behind it
         assert!(!input.facts().born_from_zero_rtt);
-        let (server_conn, server_task) = start_server!(input);
+        let (server_conn, server_task) = start_server!(input, server.connection);
         let server_early = within("the server's early layer", server_conn.early())
             .await
             .expect("the connection is open")
@@ -1994,7 +2025,7 @@ fn a_resuming_client_goes_on_with_its_0rtt_after_a_retry() {
             tokio::task::spawn_local(async move { request_and_read_answer!(early) });
 
         // the server retries the second connection
-        let input = configured(&mut incoming, &server.connection).await;
+        let input = ready(&mut incoming).await;
         assert!(within("the Retry is sent", input.retry()).await.is_ok());
         // The client's 0-RTT packets to the connection ID it first used
         // may arrive after the Retry: each makes an incoming connection of
@@ -2004,12 +2035,11 @@ fn a_resuming_client_goes_on_with_its_0rtt_after_a_retry() {
             if matches!(next.facts().token, ReturnedToken::Retry { .. }) {
                 break within("the retried Initial arrives", next.initial_arrived())
                     .await
-                    .unwrap()
-                    .configure::<Server>(server.connection.clone());
+                    .unwrap();
             }
             assert!(next.facts().born_from_zero_rtt, "{:?}", next.facts());
         };
-        let (server_conn, server_task) = start_server!(retried);
+        let (server_conn, server_task) = start_server!(retried, server.connection);
         let server_early = within("the server's early layer", server_conn.early())
             .await
             .expect("the connection is open")
@@ -2110,8 +2140,8 @@ fn a_server_that_lowered_a_limit_rejects_0rtt_and_the_client_asks_again_on_a_new
             let _ = writer.close();
         });
 
-        let input = configured(&mut incoming, &lowered.connection).await;
-        let (server_conn, server_task) = start_server!(input);
+        let input = ready(&mut incoming).await;
+        let (server_conn, server_task) = start_server!(input, lowered.connection);
 
         let end = within("the client's early layer ends", ended.ended()).await;
         assert!(
@@ -2233,8 +2263,8 @@ fn a_server_that_raised_a_limit_accepts_0rtt_and_the_client_sends_to_the_new_lim
             (writer, reader)
         });
 
-        let input = configured(&mut incoming, &raised.connection).await;
-        let (server_conn, server_task) = start_server!(input);
+        let input = ready(&mut incoming).await;
+        let (server_conn, server_task) = start_server!(input, raised.connection);
         let server_early = within("the server's early layer", server_conn.early())
             .await
             .expect("the connection is open")
@@ -2361,8 +2391,8 @@ fn a_client_sends_new_connection_id_in_0rtt_that_the_server_accepts() {
             .expect("the client offers 0-RTT");
         let client_exchange =
             tokio::task::spawn_local(async move { request_and_read_answer!(early) });
-        let input = configured(&mut incoming, &server.connection).await;
-        let (server_conn, server_task) = start_server!(input);
+        let input = ready(&mut incoming).await;
+        let (server_conn, server_task) = start_server!(input, server.connection);
         let server_early = within("the server's early layer", server_conn.early())
             .await
             .expect("the connection is open")
@@ -2490,8 +2520,8 @@ fn a_rejected_client_sends_new_connection_id_again_within_the_new_limit() {
                 .await;
             let _ = writer.close();
         });
-        let input = configured(&mut incoming, &lowered.connection).await;
-        let (server_conn, server_task) = start_server!(input);
+        let input = ready(&mut incoming).await;
+        let (server_conn, server_task) = start_server!(input, lowered.connection);
         let end = within("the client's early layer ends", ended.ended()).await;
         assert!(matches!(end, LayerEnd::ZeroRttRejected), "{end:?}");
         within("the client's request in 0-RTT", client_early)
