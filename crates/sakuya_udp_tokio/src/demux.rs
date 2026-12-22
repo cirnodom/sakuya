@@ -12,7 +12,7 @@ use std::{
 
 use nitori_buffer::reclaimable::block::ReclaimableSlice;
 use nitori_clock::MonotonicClock;
-use sakuya_link::{BindingId, EcnCodepoint, LinkId};
+use sakuya_link::{BindingId, EcnCodepoint, LinkId, MIN_DATAGRAM_SIZE};
 use tokio::sync::Notify;
 
 use crate::{
@@ -127,7 +127,7 @@ impl<I> LinkEntry<I> {
         {
             *size = KnownSize {
                 mtu: Some(network.mtu(self.attachment.interface)),
-                refused: None,
+                lowered: None,
             };
         }
         *size
@@ -143,12 +143,13 @@ impl<I> LinkEntry<I> {
     ) {
         self.known_size(network);
         let mut known = lock(&self.size);
-        if known.mtu.is_none_or(|mtu| mtu.generation != generation)
-            || known.refused.is_some_and(|refused| refused <= size)
-        {
+        if known.mtu.is_none_or(|mtu| mtu.generation != generation) {
             return;
         }
-        known.refused = Some(size);
+        let Some(lowered) = SizeLimit::below(size, known.lowered) else {
+            return;
+        };
+        known.lowered = Some(lowered);
         drop(known);
         self.lowered.times.fetch_add(1, Ordering::Release);
         self.lowered.notification.notify_waiters();
@@ -160,10 +161,40 @@ impl<I> LinkEntry<I> {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct KnownSize {
     pub(crate) mtu: Option<KnownMtu>,
-    /// The size of the smallest datagram the system refused as too large while
-    /// the interfaces were the same: something below the link, like IPsec, needs
+    /// The limit since the system refused a datagram as too large while the
+    /// interfaces were the same: something below the link, like IPsec, needs
     /// room of its own that the MTU does not tell.
-    pub(crate) refused: Option<usize>,
+    pub(crate) lowered: Option<SizeLimit>,
+}
+
+/// A limit below a size that the system refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SizeLimit {
+    pub(crate) size: usize,
+    /// How far it was below the refused size.
+    step: usize,
+}
+
+impl SizeLimit {
+    /// The limit after a datagram of `refused` bytes was refused under
+    /// `current`; `None` if that does not lower it.
+    ///
+    /// Someone who sends as much as the limit allows gets there in steps that
+    /// double. It is never below [`MIN_DATAGRAM_SIZE`]: a path that narrows for a
+    /// while must not leave a link that is of no use to QUIC afterwards.
+    fn below(refused: usize, current: Option<Self>) -> Option<Self> {
+        let step = match current {
+            Some(Self { size, .. }) if refused > size || size == MIN_DATAGRAM_SIZE => {
+                return None;
+            }
+            Some(Self { size, step }) if refused == size => step * 2,
+            Some(_) | None => 1,
+        };
+        Some(Self {
+            size: refused.saturating_sub(step).max(MIN_DATAGRAM_SIZE),
+            step,
+        })
+    }
 }
 
 /// How often a link's size limit was lowered by a refused send. A wait for it
@@ -266,7 +297,7 @@ pub(crate) fn new_entry<C: MonotonicClock + 'static>(
         end: Arc::new(End::new()),
         sender: OnceLock::new(),
         clones: AtomicUsize::new(0),
-        conclusion: AtomicUsize::new(sakuya_link::MIN_DATAGRAM_SIZE),
+        conclusion: AtomicUsize::new(MIN_DATAGRAM_SIZE),
         gso: Mutex::new(LinkGsoState::Enabled),
         gso_paused: AtomicBool::new(false),
         size: Mutex::default(),

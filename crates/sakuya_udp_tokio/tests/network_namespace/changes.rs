@@ -13,8 +13,8 @@ use sakuya_udp_tokio::{
 };
 
 use crate::harness::{
-    Interface, address, bind, connect, disconnected, driver, ip, limit, named, poll_once, refused,
-    run, settle, takes, within,
+    Interface, Undo, address, bind, connect, disconnected, driver, ip, limit, named, poll_once,
+    refused, run, settle, takes, within,
 };
 
 #[test]
@@ -56,6 +56,7 @@ fn the_size_limit_is_below_what_the_system_refused_until_the_interfaces_change()
     run(async {
         let lan = Interface::dummy("lan", &["192.0.2.5/24", "2001:db8::5/64"]);
         let binding = bind(&driver(), &UdpBindingRequest::host(IpVersions::Both, 0));
+        let _undone = [Undo("xfrm policy flush"), Undo("xfrm state flush")];
         for (own, peer, headers) in [
             ("192.0.2.5", "192.0.2.9", 28),
             ("2001:db8::5", "2001:db8::9", 48),
@@ -80,7 +81,8 @@ fn the_size_limit_is_below_what_the_system_refused_until_the_interfaces_change()
             let mut limits = vec![largest];
             let sent = loop {
                 let now = *limits.last().unwrap();
-                let changed = link.max_datagram_size_changed();
+                let mut changed = Box::pin(link.max_datagram_size_changed());
+                assert!(poll_once(changed.as_mut()).is_pending());
                 let payload = vec![0; now];
                 let batch = [OutgoingDatagram {
                     payload: &payload,
@@ -101,6 +103,7 @@ fn the_size_limit_is_below_what_the_system_refused_until_the_interfaces_change()
                 limits.push(lowered);
             };
             assert!(sent < largest - 20 && sent > 1300, "{sent}");
+            assert!(limits.len() < 10, "{limits:?}");
             assert!(takes(&link, sent).await);
             assert_eq!(link.max_datagram_size(), Ok(sent));
 
@@ -115,6 +118,34 @@ fn the_size_limit_is_below_what_the_system_refused_until_the_interfaces_change()
             settle().await;
             assert_eq!(limit(&link).await, largest);
         }
+    });
+}
+
+#[test]
+#[ignore = "needs a network namespace of its own"]
+fn a_link_is_of_use_again_after_what_ipsec_goes_through_was_narrow() {
+    run(async {
+        let _lan = Interface::dummy("lan", &["192.0.2.5/24"]);
+        ip("route add 198.51.100.0/24 dev lan");
+        let _undone = [Undo("xfrm policy flush"), Undo("xfrm state flush")];
+        ip(&format!(
+            "xfrm state add src 192.0.2.5 dst 203.0.113.9 proto esp spi 0x100 mode tunnel \
+             auth hmac(sha256) 0x{} enc cbc(aes) 0x{}",
+            "22".repeat(32),
+            "11".repeat(16)
+        ));
+        ip("xfrm policy add src 192.0.2.5 dst 198.51.100.9 dir out \
+            tmpl src 192.0.2.5 dst 203.0.113.9 proto esp mode tunnel");
+        ip("route add 203.0.113.9 dev lan mtu 1220");
+        let binding = bind(&driver(), &UdpBindingRequest::host(IpVersions::Both, 0));
+        let link = connect(&binding, "198.51.100.9:9").await;
+        for size in [1472, 1300, 1200, 1200] {
+            assert!(!takes(&link, size).await, "{size}");
+        }
+        assert_eq!(link.max_datagram_size(), Ok(1200));
+        ip("route replace 203.0.113.9 dev lan");
+        assert_eq!(link.max_datagram_size(), Ok(1200));
+        assert!(takes(&link, 1200).await);
     });
 }
 

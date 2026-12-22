@@ -300,11 +300,8 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
             match errno {
                 Errno::EINTR => {}
                 // A kernel or driver that cannot segment refuses GSO with
-                // EIO or EINVAL: try once without it. So it is with datagrams
-                // that are too large, and only one alone tells which size is.
-                Errno::EIO | Errno::EINVAL | Errno::EMSGSIZE if segment.is_some() => {
-                    without = Without::Gso;
-                }
+                // EIO or EINVAL: try once without it.
+                Errno::EIO | Errno::EINVAL if segment.is_some() => without = Without::Gso,
                 // One that refuses the ECN control message refuses it with
                 // EINVAL: try once unmarked, and without GSO, which was
                 // ruled out or not used.
@@ -312,6 +309,7 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
                 errno if sys::is_fatal(errno) => shared.fail(errno),
                 errno => {
                     if errno == Errno::EMSGSIZE {
+                        // In a GSO batch, none is larger than the first.
                         let size = first.payload.len();
                         entry.size_refused(&shared.network, generation, size);
                     }
@@ -522,7 +520,9 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
     ///
     /// It is less where the system has refused a datagram within that as too
     /// large, as it does when IPsec adds to what the link sends: below the
-    /// smallest one refused, until an interface or address of this host changes.
+    /// smallest one refused, but for that not below [`MIN_DATAGRAM_SIZE`]. It
+    /// stays so until an interface or address of this host changes, also when
+    /// what was in the way is gone before.
     ///
     /// Each call takes in what the runtime has seen the system report, so it
     /// follows a change of the MTU without waiting for anything.
@@ -548,8 +548,8 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
         })?;
         let limit = mtu.saturating_sub(headers).min(largest);
         Ok(known
-            .refused
-            .map_or(limit, |refused| limit.min(refused.saturating_sub(1))))
+            .lowered
+            .map_or(limit, |lowered| limit.min(lowered.size)))
     }
 
     fn recv(&self) -> Self::Recv<'_> {
