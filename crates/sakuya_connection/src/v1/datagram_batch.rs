@@ -61,7 +61,7 @@ use super::{
     events::{PlainPacketSnapshot, SealObserver},
     keys::{DirectionKeys, OneRttProtection, OneRttSendKeys, SingleSpaceOneRtt},
     packet_writer::{AttemptRoom, PacketStart, PacketWriter},
-    recovery::LinkPathCongestionState,
+    recovery::{LinkPathCongestionState, driver::RecoveryLayerId},
 };
 use crate::{feedback::InjectSummary, share::SoleLogicalPath, write::PaddingSummary};
 
@@ -90,6 +90,8 @@ pub struct BatchedDatagram<Si, Sh, Sa, C> {
     initial_goes_out: bool,
     /// Whether its application data packet is a 0-RTT packet.
     zero_rtt: bool,
+    /// The recovery layer it was sealed under.
+    layer: Option<RecoveryLayerId>,
     /// The sealed Initial packet.
     pub initial: Option<BatchedPacket<Si, C>>,
     /// The sealed Handshake packet.
@@ -106,6 +108,7 @@ impl<Si, Sh, Sa, C> BatchedDatagram<Si, Sh, Sa, C> {
             len: 40,
             initial_goes_out: false,
             zero_rtt: false,
+            layer: None,
             initial: None,
             handshake: None,
             application_data: Some(packet),
@@ -134,6 +137,13 @@ impl<Si, Sh, Sa, C> BatchedDatagram<Si, Sh, Sa, C> {
     /// than a 1-RTT one.
     pub fn carries_zero_rtt(&self) -> bool {
         self.zero_rtt && self.application_data.is_some()
+    }
+
+    /// The recovery layer it was sealed under, which counts its packets in
+    /// flight; `None` when its link path had none, and for a copy of the
+    /// close packet.
+    pub(crate) fn layer(&self) -> Option<RecoveryLayerId> {
+        self.layer
     }
 }
 
@@ -336,6 +346,7 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
             len: payload.len(),
             initial_goes_out: false,
             zero_rtt: false,
+            layer: None,
             initial: None,
             handshake: None,
             application_data: None,
@@ -358,6 +369,30 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
         }
         debug_assert!(self.event_packets.len() < self.datagrams.len());
         self.event_packets.push_back(packets);
+    }
+
+    /// The datagram most recently pushed was sealed under `layer`.
+    pub(crate) fn record_last_layer(&mut self, layer: RecoveryLayerId) {
+        if let Some(datagram) = self.datagrams.back_mut() {
+            datagram.layer = Some(layer);
+        }
+    }
+
+    /// How many of the first `limit` waiting datagrams, from the first on,
+    /// were sealed under the same recovery layer as the first, and that
+    /// layer.
+    pub(crate) fn first_of_one_layer(
+        &self,
+        limit: usize,
+    ) -> Option<(Option<RecoveryLayerId>, NonZeroUsize)> {
+        let layer = self.datagrams.front()?.layer;
+        let count = self
+            .datagrams
+            .iter()
+            .take(limit)
+            .take_while(|datagram| datagram.layer == layer)
+            .count();
+        Some((layer, NonZeroUsize::new(count)?))
     }
 
     /// Take out the first `count` datagrams, or all if fewer wait: the
@@ -1180,6 +1215,7 @@ where
             len,
             initial_goes_out: self.initial_goes_out,
             zero_rtt: self.zero_rtt,
+            layer: None,
             initial,
             handshake,
             application_data,
@@ -1215,6 +1251,7 @@ where
             len,
             initial_goes_out: self.initial_goes_out,
             zero_rtt: self.zero_rtt,
+            layer: None,
             initial,
             handshake,
             application_data,

@@ -298,7 +298,7 @@ use crate::{
         recovery::{
             CongestionPartOf, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
             congestion_driver::{CongestionPeer, SelectedCongestion},
-            driver::{ConnectionRecoveryFactory, RecoveryRtt},
+            driver::{ConnectionRecoveryFactory, RecoveryLayerId, RecoveryRtt},
             pmtu_driver::RecoveryPmtu,
         },
         state_choices::MigrationPolicyOf,
@@ -468,6 +468,39 @@ pub fn with_send_recovery<T: Choices, P: LogicalPathKeys, R>(
     });
     // A candidate can send before it has a recovery child.
     run(state)
+}
+
+/// Lend the recovery layer `layer`, on whichever link path it is, with the
+/// other recoveries as its peers in tree order; `None` once it is gone.
+pub(in crate::v1) fn with_recovery_layer<T: Choices, P: LogicalPathKeys, R>(
+    factory: &mut ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>,
+    mut members: SendRecoveryMembers<'_, '_, T, P>,
+    layer: RecoveryLayerId,
+    run: impl for<'a> FnOnce(SendRecoveryFields<'a, T, P>) -> R,
+) -> Option<R> {
+    let mut own = None;
+    let mut peers = Vec::new();
+    for (list_pat![path, link], member) in members.iter_mut() {
+        let list_pat![part, rtt, pmtu, flight, ecn, pto] = member;
+        if part.1 == layer {
+            own = Some(list![
+                &mut **part,
+                *rtt,
+                &mut **pmtu,
+                &mut **flight,
+                &mut **ecn,
+                *pto
+            ]);
+        } else {
+            peers.push(CongestionPeer {
+                path: path.clone(),
+                link: link.clone(),
+                part: &**part,
+                rtt: *rtt,
+            });
+        }
+    }
+    Some(run(select_send_recovery(factory, own?, peers)))
 }
 
 /// The current recovery's fields, with the other recoveries as its peers

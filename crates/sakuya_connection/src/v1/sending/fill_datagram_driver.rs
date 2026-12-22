@@ -261,6 +261,9 @@ where
     let record =
         <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED && events.active().is_some();
     let mut recorded_packets = Vec::new();
+    let layer = recovery
+        .as_ref()
+        .map(|recovery| recovery.congestion.current.1);
     let (result, charged) = if let Some(recovery) = recovery {
         let super::conditions_driver::SendRecoveryFields {
             mut congestion,
@@ -347,8 +350,13 @@ where
     } else {
         return None;
     };
-    if result.size.is_some() && !recorded_packets.is_empty() {
-        batch.record_last_packets(recorded_packets);
+    if result.size.is_some() {
+        if let Some(layer) = layer {
+            batch.record_last_layer(layer);
+        }
+        if !recorded_packets.is_empty() {
+            batch.record_last_packets(recorded_packets);
+        }
     }
     let unvalidated = facts.validation == AddressValidation::NotValidated;
     Some(FilledDatagram {

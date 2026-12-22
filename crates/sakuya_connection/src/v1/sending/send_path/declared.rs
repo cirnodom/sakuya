@@ -9,8 +9,8 @@ use nitori_driver::{
     call::Composition,
     capability::Capability,
     need::{
-        At, Cap, Clock, Defer, Fire, Mut, OwnAddress, OwnKey, Pos, Ref, SequentialNeeds, Under,
-        View, WakerOf,
+        At, Cap, Clock, Defer, EachChild, Fire, Mut, OwnAddress, OwnKey, Pos, Ref, SequentialNeeds,
+        Under, View, WakerOf,
     },
     nitori_hetero::{List, sum::Alternative},
     structure::KeyAddress,
@@ -526,12 +526,14 @@ crate::v1::input::driver::__v1_branch_tree! {
         ]];
         accept_columns => [List![
             Ref<ZeroRttRejection>, Ref<RecoveryPeerLimits>, Mut<PathSendJournalsOf<T, P>>,
-            Under<PendingProbePings, List![
+            // The recovery layer the datagrams were sealed under can be on
+            // another link path by now.
+            Under<DatagramAcceptance, List![
+                Ref<RecoveryCongestion<CongestionPartOf<T, P>>>,
                 Mut<RecoveryLossDetection<T, P>>, Mut<LinkPathEcnState<InstantOf<T>>>,
             ]>,
             Mut<DatagramAcceptance>, Mut<PacketNumbers>,
-            Under<PendingProbePings, Mut<PathValidationOf<T>>>,
-            Under<DatagramAcceptance, Mut<IdleTimeout<InstantOf<T>>>>, Clock<<T as ConnectionChoices>::Clock>,
+            Under<DatagramAcceptance, Mut<IdleTimeout<InstantOf<T>>>>,
             Mut<ConnectionEventSink<EventsOf<T, P>>>,
         ]];
         unsent_fields => [List![
@@ -553,7 +555,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         pmtu_concluded => [At<RecoveryRtt<RttOf<T, P>>, Fire<PmtuConcluded>>];
         congestion_deadline_notice => [At<RecoveryRtt<RttOf<T, P>>, Defer<CongestionDeadlineChanged>>];
         congestion_changed => [At<RecoveryRtt<RttOf<T, P>>, Defer<CongestionChanged>>];
-        has_recovery => [Under<PendingProbePings, Ref<RecoveryRtt<RttOf<T, P>>>>];
+        own_recovery => [Under<PendingProbePings, Ref<RecoveryCongestion<CongestionPartOf<T, P>>>>];
         probe_timeout_notice => [At<RecoveryRtt<RttOf<T, P>>, Defer<ProbeTimeoutInputsChanged>>];
         idle_deadline_changed => [Defer<IdleDeadlineChanged>];
         validation_timing_changed => [Fire<ValidationTimingChanged>];
@@ -567,6 +569,20 @@ crate::v1::input::driver::__v1_branch_tree! {
             Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
             Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
         ]];
+        validation_accepted => [List![
+            Under<PendingProbePings, Mut<PathValidationOf<T>>>, Clock<<T as ConnectionChoices>::Clock>,
+        ]];
+        // The recovery layers of the logical path.
+        layers_congestion_notices => [EachChild<PacketNumbers, PendingProbePings,
+            EachChild<PendingProbePings, RecoveryRtt<RttOf<T, P>>, List![
+                Defer<CongestionDeadlineChanged>, Defer<CongestionChanged>,
+            ]>>];
+        layers_pmtu_notices => [EachChild<PacketNumbers, PendingProbePings,
+            EachChild<PendingProbePings, RecoveryRtt<RttOf<T, P>>, SequentialNeeds<List![
+                Fire<PmtuDeadlineChanged>, Fire<PmtuConcluded>,
+            ]>>>];
+        layers_probe_timeout_notices => [EachChild<PacketNumbers, PendingProbePings,
+            EachChild<PendingProbePings, RecoveryRtt<RttOf<T, P>>, Defer<ProbeTimeoutInputsChanged>>>];
     }
 }
 
@@ -602,9 +618,9 @@ pub(super) type FillLinkPathsPos<I> = Head<Tail5<Inner<FillPathsPos<I>>>>;
 pub(super) type FillRecoveryPos<I> = Head<Tail2<Tail5<Inner<FillLinkPathsPos<I>>>>>;
 pub(super) type RecoveryMembersPos<I> = Head<Tail<B3<B0<B1<Inner<I>>>>>>;
 pub(super) type AcceptRecoveryPos<I> = Head<Tail3<B0<B1<B1<Inner<I>>>>>>;
-pub(super) type AcceptValidationPos<I> = Head<Tail<Tail5<B0<B1<B1<Inner<I>>>>>>>;
+pub(super) type AcceptValidationPos<I> = Head<B0<B3<B2<Inner<I>>>>>;
 pub(super) type UnsentRttPos<I> = Head<Tail3<B1<B1<B1<Inner<I>>>>>>;
-pub(super) type HasRecoveryPos<I> = B3<B0<B2<Inner<I>>>>;
+pub(super) type OwnRecoveryPos<I> = B3<B0<B2<Inner<I>>>>;
 pub(super) type ValidationDuePos<I> = B1<B2<B2<Inner<I>>>>;
 pub(super) type ValidationMutPos<I> = B2<B2<B2<Inner<I>>>>;
 
@@ -679,21 +695,25 @@ macro_rules! with_send_path_pos {
                     ::nitori_hetero::List![$crate::share::PathKey<$p>, $crate::clock::LinkIdOf<$t>],
                 >,
             >,
-            // 20. accept_columns: link recovery & path validation
-            $crate::v1::sending::send_path::declared::AcceptRecoveryPos<$i>:
-                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
-            $crate::v1::sending::send_path::declared::AcceptValidationPos<$i>:
-                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
+            // 20. accept_columns: recovery members
+            $crate::v1::sending::send_path::declared::AcceptRecoveryPos<$i>: ::nitori_driver::need::Pos<
+                Shape = ::nitori_driver::need::Keyed<
+                    ::nitori_hetero::List![$crate::share::PathKey<$p>, $crate::clock::LinkIdOf<$t>],
+                >,
+            >,
             // 21. unsent_fields: link rtt
             $crate::v1::sending::send_path::declared::UnsentRttPos<$i>:
                 ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
-            // 35. has_recovery
-            $crate::v1::sending::send_path::declared::HasRecoveryPos<$i>:
+            // 35. own_recovery
+            $crate::v1::sending::send_path::declared::OwnRecoveryPos<$i>:
                 ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
             // 41-42. validation_due & validation_mut
             $crate::v1::sending::send_path::declared::ValidationDuePos<$i>:
                 ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
             $crate::v1::sending::send_path::declared::ValidationMutPos<$i>:
+                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
+            // 44. validation_accepted
+            $crate::v1::sending::send_path::declared::AcceptValidationPos<$i>:
                 ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
         $body
     };

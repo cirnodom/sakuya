@@ -1,6 +1,5 @@
 //! Settle an accepted datagram batch through the native link path.
 
-use nitori_driver::need::LentClock;
 use sakuya_link::SendAcceptance;
 use sakuya_recovery_v1::{congestion::RemovedPacket, factory::LendCongestion};
 
@@ -16,7 +15,6 @@ use crate::{
         events::{ConnectionEventSink, ConnectionEvents, PacketEvents},
         idle::IdleTimeout,
         loss_detection::driver::RecoveryLossDetection,
-        path_validation::PathValidationOf,
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf, timeout_driver::RecoveryPeerLimits,
         },
@@ -39,30 +37,32 @@ where
     pub rejection: &'a ZeroRttRejection,
     pub peer: RecoveryPeerLimits,
     pub journals: &'a mut PathSendJournalsOf<T, P>,
+    /// The recovery layer the datagrams were sealed under, unless they were
+    /// sealed under none or it is gone.
     pub recovery: Option<AcceptedRecovery<'a, T, P>>,
     pub first: &'a mut DatagramAcceptance,
     pub numbers: &'a mut PacketNumbers,
-    pub validation: Option<&'a mut PathValidationOf<T>>,
     /// Present while the connection is open. A receipt can outlive the idle timer.
     pub idle: Option<&'a mut IdleTimeout<InstantOf<T>>>,
-    pub clock: &'a LentClock<T::Clock>,
     pub events: &'a mut ConnectionEventSink<EventsOf<T, P>>,
 }
 
-pub struct AcceptedDatagrams<S> {
+pub struct AcceptedDatagrams<S, I> {
     /// The idle timer must be rearmed after an ack-eliciting send.
     pub idle_rearm: bool,
     pub retired: Vec<RemovedPacket<S>>,
     pub peer: RecoveryPeerLimits,
+    /// When the link accepted the datagrams.
+    pub at: I,
 }
 
-/// Consume the accepted prefix and record it before notifying the idle and
-/// validation timers. Retired charges are released before refreshing PTO.
+/// Consume the accepted prefix, sealed under one recovery layer, and record
+/// it before notifying the idle and validation timers. Retired charges are released before refreshing PTO.
 pub fn accept_datagrams<T, P, S, Ls>(
     fields: AcceptDatagrams<'_, T, P>,
     batch: &mut DatagramBatchOf<T, P, S>,
     acceptance: SendAcceptance<InstantOf<T>>,
-) -> AcceptedDatagrams<S>
+) -> AcceptedDatagrams<S, InstantOf<T>>
 where
     T: Choices,
     P: LogicalPathKeys + FeedbackSummariesOf + 'static,
@@ -94,9 +94,6 @@ where
     );
     *fields.first = DatagramAcceptance::Accepted;
     accepted.mark_numbers(&mut fields.numbers.0);
-    if let Some(validation) = fields.validation {
-        validation.accepted(acceptance.at, |at, by| fields.clock.checked_add(at, by));
-    }
     let idle_rearm = accepted.ack_eliciting
         && fields
             .idle
@@ -113,17 +110,18 @@ where
         idle_rearm,
         retired: accepted.retired,
         peer: fields.peer,
+        at: acceptance.at,
     }
 }
 
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_accept_datagrams {
-    ($phases:expr,$batch:expr,$receipt:expr,$now:expr,$ceiling:expr,$choices:ty,$parts:ty,$sent:ty,$loss:ty) => {{
+    ($phases:expr,$batch:expr,$layer:expr,$receipt:expr,$now:expr,$ceiling:expr,$choices:ty,$parts:ty,$sent:ty,$loss:ty) => {{
         let phases = &mut *$phases;
         // The call is running on the selected link path within this batch.
         let accepted =
-            phases.accept_fields(|fields| {
+            phases.accept_fields($layer, |fields| {
                 $crate::v1::sending::accepted_driver::accept_datagrams::<
                     $choices,
                     $parts,
@@ -134,24 +132,23 @@ macro_rules! __v1_accept_datagrams {
         if accepted.idle_rearm {
             phases.idle_deadline_changed(|r| r.defer());
         }
+        phases.accept_validation(accepted.at);
         phases.validation_timing_changed(|mut r| r.fire(accepted.peer.max_ack_delay));
         if !accepted.retired.is_empty()
             && phases
-                .send_recovery(|recovery| {
-                    recovery.map(|recovery| {
-                        recovery.remove_retired(
-                            accepted.retired,
-                            $now,
-                            accepted.peer.max_udp_payload,
-                            $ceiling,
-                        )
-                    })
+                .recovery_layer($layer, |recovery| {
+                    recovery.remove_retired(
+                        accepted.retired,
+                        $now,
+                        accepted.peer.max_udp_payload,
+                        $ceiling,
+                    )
                 })
                 .is_some()
         {
-            phases.notify_congestion_update();
+            phases.notify_congestion_update($layer);
         }
         // Accepting datagrams is also valid before a recovery child exists.
-        phases.notify_probe_timeout();
+        phases.notify_probe_timeout($layer);
     }};
 }

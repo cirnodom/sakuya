@@ -22,12 +22,21 @@ use crate::{
 
 use super::{CongestionPartOf, PmtuOf, RecoveryFactoryOf, RttOf, pmtu_driver::RecoveryPmtu};
 
-/// The connection's factory for creating a link's RTT, congestion, and PMTU state.
-pub struct ConnectionRecoveryFactory<F>(pub(super) F);
+/// The connection's factory for creating a link's RTT, congestion, and PMTU state,
+/// and how many recovery layers it has made parts for.
+pub struct ConnectionRecoveryFactory<F>(pub(super) F, u64);
 /// The RTT estimator belonging to one recovery layer.
 pub struct RecoveryRtt<R>(pub(in crate::v1) R);
-/// The congestion state held by one recovery layer and lent through the recovery factory.
-pub struct RecoveryCongestion<C>(pub(super) C);
+/// The congestion state held by one recovery layer and lent through the recovery
+/// factory, and the layer's identity.
+pub struct RecoveryCongestion<C>(pub(super) C, pub(in crate::v1) RecoveryLayerId);
+
+/// Tells the recovery layers of one connection apart. A layer keeps its
+/// identity when it moves to another link path, and none made later has it,
+/// so that a datagram can be settled at the layer it was sealed under,
+/// wherever that layer is by then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecoveryLayerId(u64);
 
 mod number {
     use super::Numbered;
@@ -74,7 +83,7 @@ where
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        Self(RecoveryFactoryOf::<T, P>::new(&own.state.recovery))
+        Self(RecoveryFactoryOf::<T, P>::new(&own.state.recovery), 0)
     }
 }
 
@@ -126,9 +135,11 @@ where
             .next()
             .expect("recovery starts while open");
         let (rtt, congestion, pmtu) = factory.0.create(start.link(), start.initial_rtt);
+        let layer = RecoveryLayerId(factory.1);
+        factory.1 += 1;
         list![
             RecoveryRtt(rtt),
-            RecoveryCongestion(congestion),
+            RecoveryCongestion(congestion, layer),
             RecoveryPmtu::new(pmtu)
         ]
     }

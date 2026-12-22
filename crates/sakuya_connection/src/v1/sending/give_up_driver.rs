@@ -96,7 +96,8 @@ pub struct UnsentDatagrams<S> {
     pub peer: RecoveryPeerLimits,
 }
 
-/// Retain the records of unaccepted packets and return each summary in
+/// Retain the records of unaccepted packets, sealed under one recovery
+/// layer, and return each summary in
 /// packet order through its protocol part's static feedback branch.
 pub fn give_up_datagrams<T, P, Report, S>(
     mut fields: GiveUpDatagrams<'_, T, P, Report>,
@@ -159,32 +160,30 @@ pub fn settle_unsent_probes<T: Choices, P: LogicalPathKeys>(
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_give_up_datagrams {
-    (@settle $phases:expr, $unsent:expr, $now:expr, $ceiling:expr) => {{
+    (@settle $phases:expr, $layer:expr, $unsent:expr, $now:expr, $ceiling:expr) => {{
         let phases = $phases;
         let unsent = $unsent;
         // Notify recovery only when it was present for settlement in this batch.
         if !unsent.probes.is_empty()
-            && phases.send_recovery(|recovery| {
-                recovery.map(|recovery| recovery.settle_probes(unsent.probes, $now))
+            && phases.recovery_layer($layer, |recovery| {
+                recovery.settle_probes(unsent.probes, $now)
             }) == Some(true)
         {
-            phases.notify_pmtu_update();
+            phases.notify_layer_pmtu_update($layer);
         }
         if !unsent.removed.is_empty()
             && phases
-                .send_recovery(|recovery| {
-                    recovery.map(|recovery| {
-                        recovery.remove_retired(
-                            unsent.removed,
-                            $now,
-                            unsent.peer.max_udp_payload,
-                            $ceiling,
-                        )
-                    })
+                .recovery_layer($layer, |recovery| {
+                    recovery.remove_retired(
+                        unsent.removed,
+                        $now,
+                        unsent.peer.max_udp_payload,
+                        $ceiling,
+                    )
                 })
                 .is_some()
         {
-            phases.notify_congestion_update();
+            phases.notify_congestion_update($layer);
         }
     }};
 }

@@ -60,6 +60,7 @@ use crate::{
         path_validation::{PathValidation, PathValidationOf},
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf,
+            driver::RecoveryLayerId,
             feedback_driver::{
                 AdditionalRetainedFeedback, PacketLossReport, hand_back_all_unacknowledged,
             },
@@ -81,7 +82,7 @@ use crate::{
             conditions_driver::{
                 DatagramConditions, EvaluateDatagramNeeds, MeasuredDatagram, SendRecoveryFields,
                 evaluate_datagram, has_usable_active_path, remaining_link_paths,
-                select_send_recovery, with_send_recovery,
+                select_send_recovery, with_recovery_layer, with_send_recovery,
             },
             fill_datagram_driver::{
                 DatagramMarking, DatagramRoom, FillDatagramNeeds, ReportColumns, ReportNotices,
@@ -268,6 +269,19 @@ with_send_path_pos! {
         })
     }
 
+    /// Lend the recovery layer `layer`, which may have moved to another link
+    /// path; `None` once it is gone.
+    pub fn recovery_layer<R>(
+        &mut self,
+        layer: Option<RecoveryLayerId>,
+        run: impl for<'a> FnOnce(SendRecoveryFields<'a, T, P>) -> R,
+    ) -> Option<R> {
+        self.recovery_fields(|list_pat![mut factories, members]| {
+            let (_, factory) = factories.iter_mut().next()?;
+            with_recovery_layer::<T, P, _>(factory, members, layer?, run)
+        })
+    }
+
     /// Read the live link path's datagram limits and amplification credit.
     pub fn path_facts<R>(&mut self, run: impl FnOnce(EvaluateDatagramNeeds<Transport<T>>) -> R) -> R {
         let role = self.derive_own_role();
@@ -416,26 +430,40 @@ with_send_path_pos! {
         result
     }
 
-    fn accept_fields<R>(&mut self, run: impl FnOnce(AcceptDatagrams<'_, T, P>) -> R) -> R {
+    fn accept_fields<R>(
+        &mut self,
+        layer: Option<RecoveryLayerId>,
+        run: impl FnOnce(AcceptDatagrams<'_, T, P>) -> R,
+    ) -> R {
         self.accept_columns(|list_pat![
-            rejection, peer, journals, recovery, first, numbers, validation, mut idle, clock, events
+            rejection, peer, journals, mut recoveries, first, numbers, mut idle, events
         ]| {
             run(AcceptDatagrams {
                 rejection,
                 peer: *peer,
                 journals,
-                recovery: recovery.map(|list_pat![loss, ecn]| (loss, ecn)),
+                recovery: recoveries.iter_mut().find_map(|(_, list_pat![congestion, loss, ecn])| {
+                    (Some(congestion.1) == layer).then_some((&mut **loss, &mut **ecn))
+                }),
                 first,
                 numbers,
-                validation,
                 idle: idle.iter_mut().next().map(|(_, timer)| &mut **timer),
-                clock,
                 events,
             })
         })
     }
 
-    /// Settle the accepted prefix of the handed-over datagram batch.
+    fn accept_validation(&mut self, at: Instant<T>) {
+        self.validation_accepted(|list_pat![validation, clock]| {
+            if let Some(validation) = validation {
+                validation.accepted(at, |at, by| clock.checked_add(at, by));
+            }
+        });
+    }
+
+    /// Settle the accepted prefix of the handed-over datagram batch, each
+    /// datagram at the recovery layer it was sealed under: while the link
+    /// held the batch, that layer can have moved to another link path.
     pub fn accept_datagrams(
         &mut self,
         batch: &mut DatagramBatchOf<T, P, S>,
@@ -445,7 +473,12 @@ with_send_path_pos! {
     ) where
         EventsOf<T, P>: PacketEvents<Instant<T>, P>,
     {
-        crate::__v1_accept_datagrams!(self, batch, receipt, now, ceiling, T, P, S, Ls);
+        let mut accepted = receipt.count.get();
+        while let Some((layer, count)) = batch.first_of_one_layer(accepted) {
+            let receipt = SendAcceptance { count, at: receipt.at };
+            crate::__v1_accept_datagrams!(self, batch, layer, receipt, now, ceiling, T, P, S, Ls);
+            accepted -= count.get();
+        }
         self.return_after_send_side_ended(now);
     }
 
@@ -468,9 +501,43 @@ with_send_path_pos! {
         }
     }
 
-    fn notify_congestion_update(&mut self) {
-        self.congestion_deadline_notice(|firing| firing.defer());
-        self.congestion_changed(|firing| firing.defer());
+    /// Whether `layer` is the recovery layer of this link path.
+    fn has_layer(&mut self, layer: Option<RecoveryLayerId>) -> bool {
+        self.own_recovery(|own| own.is_some_and(|own| Some(own.1) == layer))
+    }
+
+    /// The congestion state of `layer` changed. Away from this link path,
+    /// every recovery layer of the logical path reads its own again.
+    fn notify_congestion_update(&mut self, layer: Option<RecoveryLayerId>) {
+        if self.has_layer(layer) {
+            self.congestion_deadline_notice(|firing| firing.defer());
+            self.congestion_changed(|firing| firing.defer());
+        } else {
+            self.layers_congestion_notices(|mut links| {
+                links.for_each_mut(|_, mut layers| {
+                    layers.for_each_mut(|_, list_pat![deadline, congestion]| {
+                        deadline.defer();
+                        congestion.defer();
+                    });
+                });
+            });
+        }
+    }
+
+    /// The probing policy of `layer` changed, as for the congestion state.
+    fn notify_layer_pmtu_update(&mut self, layer: Option<RecoveryLayerId>) {
+        if self.has_layer(layer) {
+            self.notify_pmtu_update();
+        } else {
+            self.layers_pmtu_notices(|mut links| {
+                links.for_each_mut(|_, mut layers| {
+                    layers.for_each_mut(|_, steps| {
+                        let ((), conclusion) = steps.next(|mut notice| notice.fire(()));
+                        conclusion.next(|mut notice| notice.fire(()));
+                    });
+                });
+            });
+        }
     }
 
     fn notify_pmtu_update(&mut self) {
@@ -478,9 +545,17 @@ with_send_path_pos! {
         self.pmtu_concluded(|mut firing| firing.fire(()));
     }
 
-    fn notify_probe_timeout(&mut self) {
-        if self.has_recovery(|recovery| recovery.is_some()) {
+    /// The link accepted datagrams sealed under `layer`.
+    fn notify_probe_timeout(&mut self, layer: Option<RecoveryLayerId>) {
+        if self.own_recovery(|own| own.is_some()) {
             self.probe_timeout_notice(|firing| firing.defer());
+        }
+        if layer.is_some() && !self.has_layer(layer) {
+            self.layers_probe_timeout_notices(|mut links| {
+                links.for_each_mut(|_, mut layers| {
+                    layers.for_each_mut(|_, firing| firing.defer());
+                });
+            });
         }
     }
 
@@ -653,23 +728,29 @@ with_send_path_pos! {
         now: Instant<T>,
         link_ceiling: Option<usize>,
     ) {
-        let unsent = self.unsent_fields(
-            |list_pat![rejection, peer, thresholds, rtt, journals, feedback]| {
-                give_up_datagrams::<T, P, _, S>(
-                    GiveUpDatagrams {
-                        rejection,
-                        peer: *peer,
-                        thresholds,
-                        rtt,
-                        journals,
-                        feedback,
-                    },
-                    datagrams,
-                    now,
-                )
-            },
-        );
-        crate::__v1_give_up_datagrams!(@settle self, unsent, now, link_ceiling);
+        let mut datagrams = datagrams.into_iter().peekable();
+        while let Some(layer) = datagrams.peek().map(|datagram| datagram.layer()) {
+            let of_layer = core::iter::from_fn(|| {
+                datagrams.next_if(|datagram| datagram.layer() == layer)
+            });
+            let unsent = self.unsent_fields(
+                |list_pat![rejection, peer, thresholds, rtt, journals, feedback]| {
+                    give_up_datagrams::<T, P, _, S>(
+                        GiveUpDatagrams {
+                            rejection,
+                            peer: *peer,
+                            thresholds,
+                            rtt,
+                            journals,
+                            feedback,
+                        },
+                        of_layer,
+                        now,
+                    )
+                },
+            );
+            crate::__v1_give_up_datagrams!(@settle &mut *self, layer, unsent, now, link_ceiling);
+        }
     }
 
     fn seal_close(&mut self, now: Instant<T>) {

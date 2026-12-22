@@ -24,6 +24,8 @@ mod connection;
 mod ecn;
 #[path = "native_v1_migration/minimum.rs"]
 mod minimum;
+#[path = "native_v1_migration/moved_recovery.rs"]
+mod moved_recovery;
 #[path = "native_v1_migration/probe.rs"]
 mod probe;
 #[path = "native_v1_migration/probe_races.rs"]

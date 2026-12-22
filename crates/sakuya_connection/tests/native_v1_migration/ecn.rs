@@ -68,7 +68,7 @@ fn state(peer: &mut Peer, link: &TestLinkId) -> (EcnValidationOutcome, u64) {
         .expect("the link has recovery state")
 }
 
-fn send_marked_response(peer: &mut Peer, original: &TestLinkId) -> PacketNumber {
+pub(super) fn send_marked_response(peer: &mut Peer, original: &TestLinkId) -> PacketNumber {
     common::set_links_mark_ecn(true);
     peer.receive(original, &path_challenge());
     let sent = peer.sent();
@@ -93,7 +93,13 @@ fn send_marked_response(peer: &mut Peer, original: &TestLinkId) -> PacketNumber 
     packet.number
 }
 
-fn acknowledge(peer: &mut Peer, link: &TestLinkId, number: PacketNumber, ect0: u8, ce: u8) {
+pub(super) fn acknowledge(
+    peer: &mut Peer,
+    link: &TestLinkId,
+    number: PacketNumber,
+    ect0: u8,
+    ce: u8,
+) {
     let ack = AckFrame::from_packet_ranges(
         [number..=number],
         VarIntField::shortest(VarInt::ZERO),
@@ -206,7 +212,7 @@ fn an_increase_of_the_ce_count_is_a_congestion_event_of_the_marking_link_path() 
     );
 }
 
-fn move_recovery(peer: &mut Peer, from: &TestLinkId, to: &TestLinkId) {
+pub(super) fn move_recovery(peer: &mut Peer, from: &TestLinkId, to: &TestLinkId) {
     assert!(peer.recovery(from));
     assert!(!peer.recovery(to));
     let path = ServerPath::at(SoleLogicalPath);

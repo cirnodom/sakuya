@@ -1,0 +1,137 @@
+//! A recovery layer that moved to another link path settles what was sealed
+//! under it before.
+
+use std::time::Duration;
+
+use nitori_driver::{driver::ViewField, request::NodeRequest};
+use sakuya_connection::{
+    kind::{LinkPathRequest, RecoveryStart},
+    v1::recovery::LinkPathCongestionState,
+};
+use sakuya_var_int::{VarInt, VarIntField};
+use sakuya_wire_v1::{
+    frame::ack::{AckFrame, codec::write_ack_frame},
+    packet_number::PacketNumber,
+};
+
+use super::{
+    admission::path_challenge,
+    connection::{Peer, link_at, recovery_at},
+    ecn::move_recovery,
+};
+use crate::{
+    common::{self, SendOutcome, TestLinkId, advance_to, ms},
+    fixtures::link,
+};
+
+/// The bytes in flight at the recovery layer of `link`, and the size of the
+/// datagram size probe that awaits its result.
+fn flight(peer: &mut Peer, link: &TestLinkId) -> (usize, Option<usize>) {
+    peer.server
+        .operate(&recovery_at(link), |view| {
+            let state = ViewField::<LinkPathCongestionState<Duration>>::field(&view);
+            (state.bytes_in_flight(), state.pmtu_probe_awaited())
+        })
+        .unwrap()
+        .expect("the link path has a recovery layer")
+}
+
+/// The peer acknowledges every packet up to the largest that arrived.
+#[derive(Default)]
+struct Acknowledging(Option<PacketNumber>);
+
+impl Acknowledging {
+    /// The sizes of the datagrams that arrived since the last call.
+    fn take(&mut self, peer: &mut Peer) -> Vec<usize> {
+        let sent = peer.sent();
+        self.0 = sent.iter().map(|packet| packet.number).chain(self.0).max();
+        sent.iter().map(|packet| packet.size).collect()
+    }
+
+    fn acknowledge(&self, peer: &mut Peer, over: &TestLinkId) {
+        let largest = self.0.expect("a packet arrived");
+        let ack = AckFrame::from_packet_ranges(
+            [PacketNumber::new(0).unwrap()..=largest],
+            VarIntField::shortest(VarInt::ZERO),
+            None,
+        )
+        .unwrap();
+        let mut payload = Vec::new();
+        write_ack_frame(&mut payload, ack);
+        peer.receive(over, &payload);
+    }
+
+    /// Acknowledge until the server sends nothing more.
+    fn settle(&mut self, peer: &mut Peer, over: &TestLinkId) {
+        for _ in 0..12 {
+            advance_to(common::now() + ms(1));
+            peer.pending();
+            if self.take(peer).is_empty() {
+                return;
+            }
+            self.acknowledge(peer, over);
+        }
+        panic!("the server keeps sending");
+    }
+}
+
+/// Moves the recovery layer of the first link path to another one while the
+/// link holds a datagram sealed on the first. `replaced` gives the first a
+/// new recovery layer before the link takes the datagram.
+fn moved_while_the_link_holds_a_datagram(replaced: bool) {
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    let candidate = link();
+    let mut client = Acknowledging::default();
+    peer.receive(&candidate, &path_challenge());
+    client.take(&mut peer);
+    peer.receive(&original, &path_challenge());
+    client.settle(&mut peer, &original);
+    assert_eq!(flight(&mut peer, &original).0, 0);
+
+    common::plan_sends([SendOutcome::Hold(usize::MAX)]);
+    peer.receive(&original, &path_challenge());
+    assert!(peer.sent().is_empty(), "the link holds it");
+    let held = flight(&mut peer, &original).0;
+    assert!(held > 0);
+
+    move_recovery(&mut peer, &original, &candidate);
+    if replaced {
+        let at = link_at(&original);
+        peer.server
+            .operate(&at, |view| {
+                view.requests.push(NodeRequest::new(
+                    at.clone(),
+                    LinkPathRequest::AddRecovery(RecoveryStart { initial_rtt: None }),
+                ));
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(flight(&mut peer, &original).0, 0);
+    }
+    assert_eq!(flight(&mut peer, &candidate).0, held);
+
+    common::release_held_send();
+    peer.pending();
+    assert!(!client.take(&mut peer).is_empty());
+    assert_eq!(flight(&mut peer, &candidate).0, held);
+    advance_to(common::now() + ms(1));
+    client.acknowledge(&mut peer, &candidate);
+    // the ACK made the candidate active, which sends to validate it
+    let since: usize = client.take(&mut peer).into_iter().sum();
+    assert_eq!(
+        flight(&mut peer, &candidate).0,
+        since,
+        "every earlier packet was acknowledged"
+    );
+}
+
+#[test]
+fn a_datagram_the_link_holds_while_its_recovery_layer_moves_leaves_the_bytes_in_flight() {
+    moved_while_the_link_holds_a_datagram(false);
+}
+
+#[test]
+fn a_datagram_is_not_settled_at_the_recovery_layer_that_replaced_its_own() {
+    moved_while_the_link_holds_a_datagram(true);
+}
