@@ -1,0 +1,164 @@
+//! A key update whose first packets reach the server on both paths at once,
+//! that of path one from an address the server has no link path for yet.
+
+use core::num::NonZeroU64;
+
+use bytes::Bytes;
+use sakuya_connection::v1::aead_usage::KeyUpdateThreshold;
+use sakuya_connection_datagram::application::Datagrams as _;
+use sakuya_wire_v1::role::Role;
+
+use super::{
+    Layers,
+    fixture::{Sent, Wire},
+};
+use crate::{
+    advance_to,
+    common::{self, events::Recorded},
+    fixtures::{link, poll_now},
+    ms,
+};
+
+const LEN: usize = 1_000;
+
+/// The highest generation of the keys `sender` sends with that `at`
+/// recorded.
+fn generation(at: Role, sender: Role) -> u64 {
+    common::events::recorded(at)
+        .iter()
+        .filter_map(|event| match event {
+            Recorded::KeyUpdated(change) if change.sender == sender => change.key_phase,
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Whether the 1-RTT packet with `header` has its Key Phase bit set.
+fn key_phase(header: &[u8]) -> bool {
+    header[0] & 0x04 != 0
+}
+
+fn deliver_to_server(wire: &Wire, sent: impl IntoIterator<Item = Sent>) {
+    for sent in sent {
+        wire.net
+            .pair
+            .server_routing
+            .deliver(sent.datagram, &sent.target);
+    }
+}
+
+/// Poll the server once; the network takes what it sends over the links in
+/// use, and drops what goes to the address path one had before.
+fn poll_server(wire: &Wire) {
+    let (net, pair) = (&wire.net, &wire.net.pair);
+    assert!(
+        pair.server_outer
+            .poll(&mut *pair.server_driver.borrow_mut())
+            .is_pending()
+    );
+    let links = common::take_sent_markings();
+    for ((_, datagram), (over, _)) in common::take_sent().into_iter().zip(links) {
+        if over == net.one.1 {
+            pair.client_routing.deliver(datagram, &net.one.0);
+        } else if over == pair.server_link {
+            pair.client_routing.deliver(datagram, &pair.client_link);
+        }
+    }
+}
+
+/// Run `milliseconds`; the datagrams the server and the client received.
+fn run(wire: &Wire, layers: &Layers, milliseconds: u64) -> (usize, usize) {
+    let mut received = (0, 0);
+    for _ in 0..milliseconds {
+        advance_to(common::now() + ms(1));
+        deliver_to_server(wire, wire.net.poll_client());
+        poll_server(wire);
+        while poll_now(layers.server.recv_datagram()).is_ready() {
+            received.0 += 1;
+        }
+        while poll_now(layers.client.recv_datagram()).is_ready() {
+            received.1 += 1;
+        }
+    }
+    received
+}
+
+/// `updater` starts a key update. The client's first packets of the new
+/// generation are kept until both paths have some, path one gets a new
+/// address, and they reach the server together, those of path one first.
+fn one_update_promotes_once(updater: Role) {
+    let mut wire = Wire::open_updating(
+        8,
+        KeyUpdateThreshold {
+            after_packets: NonZeroU64::new(200),
+        },
+    );
+    let layers = Layers::of(&wire);
+    let before_update = key_phase(
+        common::events::sent_headers(Role::Client)
+            .last()
+            .expect("the client sent packets"),
+    );
+    let mut kept: Vec<Sent> = Vec::new();
+    for _ in 0..400 {
+        advance_to(common::now() + ms(1));
+        if updater == Role::Client || generation(Role::Server, Role::Server) > 0 {
+            layers.send(1..=24, LEN);
+        } else {
+            layers.server_send(1..=24, LEN);
+        }
+        let before = common::events::sent_headers(Role::Client).len();
+        let sent = wire.net.poll_client();
+        let headers = common::events::sent_headers(Role::Client);
+        assert_eq!(headers.len() - before, sent.len(), "a packet a datagram");
+        for (sent, header) in sent.into_iter().zip(&headers[before..]) {
+            if key_phase(header) == before_update {
+                deliver_to_server(&wire, [sent]);
+            } else {
+                kept.push(sent);
+            }
+        }
+        poll_server(&wire);
+        if kept.iter().any(|sent| sent.on_path_one) && kept.iter().any(|sent| !sent.on_path_one) {
+            break;
+        }
+    }
+    assert_eq!(generation(Role::Server, Role::Client), 0);
+
+    wire.net.one.1 = link();
+    let (one, zero): (Vec<_>, Vec<_>) = kept.into_iter().partition(|sent| sent.on_path_one);
+    assert!(!one.is_empty() && !zero.is_empty(), "both paths carry some");
+    let moved = one.into_iter().map(|sent| Sent {
+        target: wire.net.one.1.clone(),
+        ..sent
+    });
+    deliver_to_server(&wire, moved.chain(zero));
+    poll_server(&wire);
+    assert_eq!(
+        (
+            generation(Role::Server, Role::Client),
+            generation(Role::Server, Role::Server),
+        ),
+        (1, 1),
+        "the generations the server receives and sends with"
+    );
+
+    run(&wire, &layers, 500);
+    let mark = |mark| Bytes::from(vec![mark; LEN]);
+    let to_server = layers.client.datagram_writer().send(mark(0xc1));
+    to_server.expect("the client is live").release();
+    let to_client = layers.server.datagram_writer().send(mark(0x5e));
+    to_client.expect("the server is live").release();
+    assert_eq!(run(&wire, &layers, 200), (1, 1), "both directions go on");
+}
+
+#[test]
+fn one_update_of_the_client_that_arrives_on_both_paths_promotes_once() {
+    one_update_promotes_once(Role::Client);
+}
+
+#[test]
+fn one_update_of_the_server_answered_on_both_paths_promotes_once() {
+    one_update_promotes_once(Role::Server);
+}

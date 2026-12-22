@@ -108,6 +108,18 @@ where
             phases.phase_numbers(|phases| phases.received(current, number));
         }
         ReceiveGeneration::Next => {
+            // The packet may have waited for its link path since it opened,
+            // and a packet of another logical path made the generation it
+            // opened with current meanwhile: one update promotes once.
+            let now = phases.promote_receive_key(|keys, _| keys.current_generation());
+            if let Some(now) = now
+                && now != current
+            {
+                if now == current + 1 {
+                    phases.phase_numbers(|phases| phases.received(now, number));
+                }
+                return Ok(());
+            }
             let Some((promotion, peer_delay)) = phases.promote_receive_key(|keys, peer_delay| {
                 keys.promote_next_for::<PathKey<P>>()
                     .map(|(promotion, _)| (promotion, peer_delay))

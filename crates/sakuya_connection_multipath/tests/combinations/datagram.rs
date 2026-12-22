@@ -59,6 +59,8 @@ macro_rules! arguments {
 )]
 #[path = "fixture.rs"]
 mod fixture;
+#[path = "key_update.rs"]
+mod key_update;
 
 type Events = RecordingEvents<Sum![datagram::DatagramEvent]>;
 type ClientChoices =

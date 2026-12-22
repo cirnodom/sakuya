@@ -1154,6 +1154,11 @@ impl<B: CryptoBackend, I: Copy, V: VersionProtection<B>, K> OneRttKeys<B, I, V, 
         receive.current().generation().checked_sub(1)
     }
 
+    /// The generation of the current receiving keys, while there are any.
+    pub(crate) fn current_generation(&self) -> Option<u64> {
+        Some(self.receive()?.current().generation())
+    }
+
     /// Drop the previous receiving generation.
     pub(crate) fn discard_previous(&mut self) {
         match self {
