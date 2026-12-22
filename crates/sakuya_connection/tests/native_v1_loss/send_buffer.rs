@@ -49,7 +49,9 @@ use sakuya_recovery_v1::{
     pacing::{Pacer, PacingInput},
     pto::{PtoAction, PtoExpiry, PtoPolicy},
 };
-use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
+use sakuya_stream_v1::{
+    send::flow_control::SharedSendBufferBudget, send_options::destination::AnyActiveLinkPath,
+};
 use sakuya_test_support::connection_driver::{ClientChoices, ClientDriver};
 
 use crate::{
@@ -67,6 +69,8 @@ const FLOOR: usize = 32 * 1024;
 /// The data the client lets the server send on each of its bidirectional
 /// streams, of which it allows four.
 const STREAM_CREDIT: usize = 16_384;
+/// What each piece of data kept counts beside its bytes.
+const PIECE_OVERHEAD: usize = SharedSendBufferBudget::PIECE_OVERHEAD;
 
 thread_local! {
     /// The window the server's controller reports, if the test sets one.
@@ -471,7 +475,7 @@ fn the_send_buffer_limit_is_twice_the_window_an_ack_left() {
         [
             Some(STREAM_CREDIT),
             Some(STREAM_CREDIT),
-            Some(2 * window - 2 * STREAM_CREDIT),
+            Some(2 * window - 2 * STREAM_CREDIT - 3 * PIECE_OVERHEAD),
             None,
         ]
     );
@@ -486,7 +490,12 @@ fn the_send_buffer_limit_stays_at_the_floor_while_twice_the_window_is_below_it()
     let taken = fill(WINDOW);
     assert_eq!(
         taken,
-        [Some(STREAM_CREDIT), Some(FLOOR - STREAM_CREDIT), None, None]
+        [
+            Some(STREAM_CREDIT),
+            Some(FLOOR - STREAM_CREDIT - 2 * PIECE_OVERHEAD),
+            None,
+            None
+        ]
     );
 }
 
@@ -531,7 +540,7 @@ fn a_window_a_loss_timer_shrinks_reaches_the_send_buffer_limit_with_the_next_ack
 
     // Stream 0's lost data still holds its place: the limit is still twice
     // the window the ACK left.
-    let room = 2 * window - probe;
+    let room = 2 * window - probe - 4 * PIECE_OVERHEAD;
     let taken: Vec<_> = [2, 3, 0, 1]
         .into_iter()
         .map(|index| offer(&mut streams[index], STREAM_CREDIT).unwrap_or(0))
