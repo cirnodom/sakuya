@@ -417,11 +417,43 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         holders.first().copied().unwrap_or(interface)
     }
 
-    /// What a link of a datagram that arrived at `local_ip` on `interface`
-    /// depends on; `None` if the binding does not cover that address there.
-    fn attach_arrival(&self, local_ip: IpAddr, interface: InterfaceIndex) -> Option<Attachment> {
+    /// The interface a link sends through that a datagram from `peer` makes,
+    /// which arrived at `local_ip` on `interface`: that one, unless no route
+    /// leads to the peer through it. Then it is the one the routes say, as for a
+    /// host whose requests come in on one interface and whose replies go out on
+    /// another.
+    fn replying(
+        &self,
+        local_ip: IpAddr,
+        interface: InterfaceIndex,
+        peer: SocketAddr,
+    ) -> InterfaceIndex {
+        // A binding of one interface keeps to it, and so does a link-local end.
+        if matches!(self.coverage.tie, Tie::Interface(..))
+            || link_local(local_ip)
+            || link_local(peer.ip())
+            || self.network.leads(peer, interface)
+        {
+            return interface;
+        }
+        match self.network.route(peer, Some(local_ip), None) {
+            Ok(route) => self.leaving(route.interface, peer),
+            Err(_) => interface,
+        }
+    }
+
+    /// What a link of a datagram from `peer` that arrived at `local_ip` on
+    /// `interface` depends on; `None` if the binding does not cover that
+    /// address there.
+    fn attach_arrival(
+        &self,
+        local_ip: IpAddr,
+        interface: InterfaceIndex,
+        peer: SocketAddr,
+    ) -> Option<Attachment> {
         // An address may have come since the reports were last taken in.
         self.network.catch_up();
+        let interface = self.replying(local_ip, interface, peer);
         let interfaces = self.network.interfaces();
         let covered = match self.coverage.tie {
             Tie::Host | Tie::Address(..) => true,
@@ -541,7 +573,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                 // Looking at the network can end links, which takes the
                 // demux lock.
                 drop(demux);
-                attachment = self.attach_arrival(local_ip, interface);
+                attachment = self.attach_arrival(local_ip, interface, received.peer);
                 if attachment.is_none() {
                     return Ok(());
                 }

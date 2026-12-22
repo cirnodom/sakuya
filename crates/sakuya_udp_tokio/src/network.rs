@@ -192,6 +192,12 @@ impl<L: NetworkListener> Network<L> {
         self.watch.route(peer, source, interface)
     }
 
+    /// Whether a route leads to `peer` through `interface`; also `true` when
+    /// the system does not say.
+    pub(crate) fn leads(&self, peer: SocketAddr, interface: InterfaceIndex) -> bool {
+        self.watch.leads(peer, interface).unwrap_or(true)
+    }
+
     /// Waits until the generation is no longer `seen`.
     pub(crate) async fn changed_from(&self, seen: u64) {
         self.during(async {

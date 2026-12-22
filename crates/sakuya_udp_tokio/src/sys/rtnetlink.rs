@@ -154,6 +154,11 @@ impl NetworkWatch {
     ) -> io::Result<Route> {
         lock(&self.requests).route(peer.ip(), source, interface)
     }
+
+    /// Whether a route of the kernel leads to `peer` through `interface`.
+    pub(crate) fn leads(&self, peer: SocketAddr, interface: InterfaceIndex) -> io::Result<bool> {
+        lock(&self.requests).leads(peer.ip(), interface)
+    }
 }
 
 impl Requests {
@@ -188,21 +193,38 @@ impl Requests {
         source: Option<IpAddr>,
         interface: Option<InterfaceIndex>,
     ) -> io::Result<Route> {
-        self.ask(
-            libc::RTM_GETROUTE,
-            0,
-            &route_request(peer, source, interface),
-        )?;
+        let request = route_request(peer, source, interface);
+        let route = self.ask_route(&request, |found| found.route(source))?;
+        Ok(route?.ok_or(Errno::ENETUNREACH)?)
+    }
+
+    fn leads(&mut self, peer: IpAddr, interface: InterfaceIndex) -> io::Result<bool> {
+        let mut request = route_request(peer, None, Some(interface));
+        if peer.is_ipv4() {
+            // Without it, the kernel takes a peer that no route leads to for
+            // one directly on the interface. IPv6 says that there is none.
+            request[ROUTE_FLAGS].copy_from_slice(&ROUTE_AS_CONFIGURED.to_ne_bytes());
+        }
+        Ok(self.ask_route(&request, |_| ())?.is_ok())
+    }
+
+    /// Asks for a route and gives what `read` makes of it, or why the kernel
+    /// gives none.
+    fn ask_route<T>(
+        &mut self,
+        request: &[u8],
+        read: impl FnOnce(&Message<'_>) -> T,
+    ) -> io::Result<Result<T, Errno>> {
+        self.ask(libc::RTM_GETROUTE, 0, request)?;
         loop {
             let received = self.answer()?;
-            for message in Messages(&self.buffer[..received]) {
-                if message.sequence != self.sequence {
-                    continue;
-                }
-                if libc::c_int::from(message.kind) == libc::NLMSG_ERROR {
-                    return Err(message.refusal().into());
-                }
-                return message.route(source).ok_or(Errno::ENETUNREACH.into());
+            let mut messages = Messages(&self.buffer[..received]);
+            if let Some(message) = messages.find(|message| message.sequence == self.sequence) {
+                return Ok(if libc::c_int::from(message.kind) == libc::NLMSG_ERROR {
+                    Err(message.refusal())
+                } else {
+                    Ok(read(&message))
+                });
             }
         }
     }
@@ -226,6 +248,12 @@ impl Requests {
         }
     }
 }
+
+/// Where `rtm_flags` is in `struct rtmsg`.
+const ROUTE_FLAGS: core::ops::Range<usize> = 8..12;
+
+/// `RTM_F_FIB_MATCH`: give the route that matches, and none if none does.
+const ROUTE_AS_CONFIGURED: u32 = 0x2000;
 
 /// `NLM_F_DUMP_INTR` as the 16 bits it has in a header.
 const DUMP_INTERRUPTED: u16 = 0x10;

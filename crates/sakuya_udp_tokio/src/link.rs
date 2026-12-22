@@ -106,12 +106,22 @@ pub enum LinkEndedError {
 /// datagram goes to one of them.
 ///
 /// A link belongs to one interface, and to the connection that one had when
-/// the link was made: the interface its first datagram arrived at, or the
-/// one it was connected through. It sends everything through that interface,
-/// wherever the routes of the host lead, and ends when the interface is
-/// disconnected or the local address is gone. A peer that moves to another
-/// interface of the host while the first one stays connected still gets
-/// what this link sends through the first.
+/// the link was made. It sends everything through that interface, wherever the
+/// routes of the host lead, has its size limit from it, and ends when it is
+/// disconnected or the local address is gone. What arrives for the link may
+/// come on any interface.
+///
+/// - A link connected to belongs to the interface it was connected through:
+///   from a binding of one address, the interface that has the address, also
+///   when the routes to the peer lead through another one, and nothing the link
+///   sends arrives then.
+/// - A link that a new peer's datagram made belongs to the interface that came
+///   in on, if a route leads to the peer through it, and otherwise to the one
+///   the routes lead through. On a binding of one interface it is always that.
+///
+/// That is settled when the link is made. When the routes, or the interface the
+/// peer's datagrams come in on, change later while the first interface stays
+/// connected, the link still sends through the first.
 ///
 /// GSO fallback applies per link rather than to the whole binding: if a
 /// multi-datagram GSO send is refused (`EIO` or `EINVAL`) and a

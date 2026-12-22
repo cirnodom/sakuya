@@ -131,6 +131,17 @@ impl Host {
     }
 }
 
+impl Host {
+    /// Runs `script` with bash.
+    pub(crate) fn run(&self, script: &str) {
+        let status = Command::new("ip")
+            .args(["netns", "exec", self.0, "bash", "-ec", script])
+            .status()
+            .expect("ip runs");
+        assert!(status.success(), "{script}");
+    }
+}
+
 impl Drop for Host {
     fn drop(&mut self) {
         let _ = Command::new("ip").args(["netns", "del", self.0]).status();
