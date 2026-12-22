@@ -3,7 +3,7 @@
 
 use core::{
     net::SocketAddr,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -86,8 +86,9 @@ pub(crate) struct LinkEntry<I> {
     pub(crate) conclusion: AtomicUsize,
     pub(crate) gso: Mutex<LinkGsoState<I>>,
     pub(crate) gso_paused: AtomicBool,
-    /// The MTU of its interface, as last looked up.
-    mtu: Mutex<Option<KnownMtu>>,
+    /// What is known of the size of datagrams it sends.
+    size: Mutex<KnownSize>,
+    pub(crate) lowered: Arc<Lowered>,
     /// Locked only under the demux lock.
     pub(crate) charge: Mutex<Charge>,
 }
@@ -116,13 +117,77 @@ impl<I> LinkEntry<I> {
         !lock(&self.queue).is_empty()
     }
 
-    /// The MTU of the link's interface now. It is looked up only when the
-    /// interfaces have changed.
-    pub(crate) fn interface_mtu<L: NetworkListener>(&self, network: &Network<L>) -> KnownMtu {
-        let mut known = lock(&self.mtu);
-        match *known {
-            Some(known) if known.generation == network.generation() => known,
-            _ => *known.insert(network.mtu(self.attachment.interface)),
+    /// What is known of the size of datagrams now. The MTU is looked up only
+    /// when the interfaces have changed.
+    pub(crate) fn known_size<L: NetworkListener>(&self, network: &Network<L>) -> KnownSize {
+        let mut size = lock(&self.size);
+        if size
+            .mtu
+            .is_none_or(|mtu| mtu.generation != network.generation())
+        {
+            *size = KnownSize {
+                mtu: Some(network.mtu(self.attachment.interface)),
+                refused: None,
+            };
+        }
+        *size
+    }
+
+    /// The system refused a datagram of `size` bytes as too large while the
+    /// interfaces were those of `generation`.
+    pub(crate) fn size_refused<L: NetworkListener>(
+        &self,
+        network: &Network<L>,
+        generation: u64,
+        size: usize,
+    ) {
+        self.known_size(network);
+        let mut known = lock(&self.size);
+        if known.mtu.is_none_or(|mtu| mtu.generation != generation)
+            || known.refused.is_some_and(|refused| refused <= size)
+        {
+            return;
+        }
+        known.refused = Some(size);
+        drop(known);
+        self.lowered.times.fetch_add(1, Ordering::Release);
+        self.lowered.notification.notify_waiters();
+    }
+}
+
+/// What is known of the size of datagrams on a link, from looking at its
+/// interface and from sending.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct KnownSize {
+    pub(crate) mtu: Option<KnownMtu>,
+    /// The size of the smallest datagram the system refused as too large while
+    /// the interfaces were the same: something below the link, like IPsec, needs
+    /// room of its own that the MTU does not tell.
+    pub(crate) refused: Option<usize>,
+}
+
+/// How often a link's size limit was lowered by a refused send. A wait for it
+/// can outlive the socket and the queues.
+#[derive(Default)]
+pub(crate) struct Lowered {
+    times: AtomicU64,
+    notification: Notify,
+}
+
+impl Lowered {
+    pub(crate) fn times(&self) -> u64 {
+        self.times.load(Ordering::Acquire)
+    }
+
+    /// Waits until the number of times is no longer `seen`.
+    pub(crate) async fn changed_from(&self, seen: u64) {
+        loop {
+            // Made before looking, so that a change in between wakes it.
+            let changed = self.notification.notified();
+            if self.times() != seen {
+                return;
+            }
+            changed.await;
         }
     }
 }
@@ -204,7 +269,8 @@ pub(crate) fn new_entry<C: MonotonicClock + 'static>(
         conclusion: AtomicUsize::new(sakuya_link::MIN_DATAGRAM_SIZE),
         gso: Mutex::new(LinkGsoState::Enabled),
         gso_paused: AtomicBool::new(false),
-        mtu: Mutex::new(None),
+        size: Mutex::default(),
+        lowered: Arc::default(),
         charge: Mutex::new(charge),
     })
 }

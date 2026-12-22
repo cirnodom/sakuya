@@ -258,6 +258,7 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
                 segment,
                 ipv6_socket: shared.sockets.bound.is_ipv6(),
             };
+            let generation = shared.network.generation();
             let outcome = socket.io.try_io(Interest::WRITABLE, || {
                 sys::send(socket.io.as_fd(), &send).map_err(io::Error::from)
             });
@@ -292,14 +293,21 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
             match errno {
                 Errno::EINTR => {}
                 // A kernel or driver that cannot segment refuses GSO with
-                // EIO or EINVAL: try once without it.
-                Errno::EIO | Errno::EINVAL if segment.is_some() => without = Without::Gso,
+                // EIO or EINVAL: try once without it. So it is with datagrams
+                // that are too large, and only one alone tells which size is.
+                Errno::EIO | Errno::EINVAL | Errno::EMSGSIZE if segment.is_some() => {
+                    without = Without::Gso;
+                }
                 // One that refuses the ECN control message refuses it with
                 // EINVAL: try once unmarked, and without GSO, which was
                 // ruled out or not used.
                 Errno::EINVAL if ecn.is_some() => without = Without::Ecn,
                 errno if sys::is_fatal(errno) => shared.fail(errno),
                 errno => {
+                    if errno == Errno::EMSGSIZE {
+                        let size = first.payload.len();
+                        entry.size_refused(&shared.network, generation, size);
+                    }
                     return Err(SendDatagramError::Refused {
                         source: io::Error::from(errno),
                     });
@@ -505,6 +513,10 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
     /// socket could not be kept from fragmenting this peer's IP version.
     /// Once the link ends, it gives the reason.
     ///
+    /// It is less where the system has refused a datagram within that as too
+    /// large, as it does when IPsec adds to what the link sends: below the
+    /// smallest one refused, until an interface or address of this host changes.
+    ///
     /// Each call takes in what the runtime has seen the system report, so it
     /// follows a change of the MTU without waiting for anything.
     fn max_datagram_size(&self) -> Result<usize, LinkEndedError> {
@@ -522,11 +534,15 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
         }
         // Another call has just taken in that the interface is gone, and is
         // about to end the link.
-        let mtu = entry.interface_mtu(&shared.network).mtu;
+        let known = entry.known_size(&shared.network);
+        let mtu = known.mtu.and_then(|known| known.mtu);
         let mtu = mtu.ok_or(LinkEndedError::Disconnected {
             interface: entry.attachment.interface,
         })?;
-        Ok(mtu.saturating_sub(headers).min(largest))
+        let limit = mtu.saturating_sub(headers).min(largest);
+        Ok(known
+            .refused
+            .map_or(limit, |refused| limit.min(refused.saturating_sub(1))))
     }
 
     fn recv(&self) -> Self::Recv<'_> {
@@ -543,14 +559,16 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
         Self::send_batch(Arc::clone(&self.shared), Arc::clone(&self.entry), batch)
     }
 
-    /// Ready when an interface of this host or an address has changed, or the
-    /// link has ended. A wait made after the end never ends. It does not
-    /// keep the socket open.
+    /// Ready when an interface of this host or an address has changed, when a
+    /// refused send has lowered the limit, or when the link has ended. A wait
+    /// made after the end never ends. It does not keep the socket open.
     fn max_datagram_size_changed(&self) -> Self::MaxDatagramSizeChanged {
         // Take the snapshot now: what changes before the first poll counts.
         let network = Arc::clone(&self.shared.network);
         network.refresh();
         let seen = network.generation();
+        let lowered = Arc::clone(&self.entry.lowered);
+        let times = lowered.times();
         let ended = self
             .shared
             .link_end(&self.entry)
@@ -559,7 +577,9 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
         async move {
             match ended {
                 Some(ended) => {
-                    select(pin!(ended), pin!(network.changed_from(seen))).await;
+                    let changed = pin!(network.changed_from(seen));
+                    let lowered = pin!(lowered.changed_from(times));
+                    select(pin!(ended), select(changed, lowered)).await;
                 }
                 None => core::future::pending().await,
             }

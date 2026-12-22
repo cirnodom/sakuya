@@ -1,6 +1,10 @@
 //! What bindings and links tell of changes of interfaces and addresses.
 
-use core::{net::IpAddr, pin::pin, time::Duration};
+use core::{
+    net::{IpAddr, SocketAddr},
+    pin::pin,
+    time::Duration,
+};
 
 use sakuya_link::{ConnectingLinkBinding, EcnMarking, Link, LinkBinding, OutgoingDatagram};
 use sakuya_udp_tokio::{
@@ -43,6 +47,74 @@ fn the_size_limit_is_what_the_interface_takes_and_follows_its_mtu() {
         tunnel.set("mtu 1200");
         settle().await;
         assert_eq!(limit(&v4).await, 1200 - 28);
+    });
+}
+
+#[test]
+#[ignore = "needs a network namespace of its own"]
+fn the_size_limit_is_below_what_the_system_refused_until_the_interfaces_change() {
+    run(async {
+        let lan = Interface::dummy("lan", &["192.0.2.5/24", "2001:db8::5/64"]);
+        let binding = bind(&driver(), &UdpBindingRequest::host(IpVersions::Both, 0));
+        for (own, peer, headers) in [
+            ("192.0.2.5", "192.0.2.9", 28),
+            ("2001:db8::5", "2001:db8::9", 48),
+        ] {
+            let to = SocketAddr::new(peer.parse().unwrap(), 9).to_string();
+            let link = connect(&binding, &to).await;
+            let largest = 1500 - headers;
+            assert_eq!(limit(&link).await, largest);
+            // IPsec adds to each packet, and the MTU does not tell.
+            ip(&format!(
+                "xfrm state add src {own} dst {peer} proto esp spi 0x100 mode transport \
+                 auth hmac(sha256) 0x{} enc cbc(aes) 0x{}",
+                "22".repeat(32),
+                "11".repeat(16)
+            ));
+            ip(&format!(
+                "xfrm policy add src {own} dst {peer} dir out \
+                 tmpl src {own} dst {peer} proto esp mode transport"
+            ));
+
+            // Each refusal lowers it, and tells those who wait.
+            let mut limits = vec![largest];
+            let sent = loop {
+                let now = *limits.last().unwrap();
+                let changed = link.max_datagram_size_changed();
+                let payload = vec![0; now];
+                let batch = [OutgoingDatagram {
+                    payload: &payload,
+                    ecn: EcnMarking::NotEct,
+                }; 3];
+                match within(link.send(&batch)).await {
+                    Ok(_) => break now,
+                    Err(error) => {
+                        assert!(
+                            matches!(error, SendDatagramError::Refused { .. }),
+                            "{error}"
+                        );
+                    }
+                }
+                within(changed).await;
+                let lowered = link.max_datagram_size().unwrap();
+                assert!(lowered < now);
+                limits.push(lowered);
+            };
+            assert!(sent < largest - 20 && sent > 1300, "{sent}");
+            assert!(takes(&link, sent).await);
+            assert_eq!(link.max_datagram_size(), Ok(sent));
+
+            // Without IPsec it is known only when something changes.
+            ip("xfrm policy flush");
+            ip("xfrm state flush");
+            assert_eq!(link.max_datagram_size(), Ok(sent));
+            lan.set("mtu 1400");
+            settle().await;
+            assert_eq!(limit(&link).await, 1400 - headers);
+            lan.set("mtu 1500");
+            settle().await;
+            assert_eq!(limit(&link).await, largest);
+        }
     });
 }
 
