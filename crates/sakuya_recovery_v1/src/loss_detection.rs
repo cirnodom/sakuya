@@ -141,8 +141,8 @@ pub struct LossDetectionState<I, S, Ls> {
     ack_eliciting_outstanding: usize,
     kept: VecDeque<KeptPacket<I>>,
     batches: VecDeque<KeptBatch<I, Ls>>,
-    /// No batch's retention ends before it; `None` when that is not known,
-    /// after a batch was added.
+    /// No batch's retention ends before it; `None` only while no batch is
+    /// kept.
     expiry_lower_bound: Option<I>,
     next_batch: u64,
 }
@@ -484,7 +484,7 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
     /// Drop the kept lost packets whose batch's retention ended by `now`.
     pub fn discard_expired(&mut self, now: I) {
         // Nothing can expire before the bound: skip the walk.
-        if self.batches.is_empty() || self.expiry_lower_bound.is_some_and(|at| now < at) {
+        if self.expiry_lower_bound.is_none_or(|at| now < at) {
             return;
         }
         self.batches.retain(|b| b.retain_until > now);
@@ -523,7 +523,7 @@ pub struct LostBatch<'a, I, S, Ls> {
     finished: bool,
 }
 
-impl<I: Copy, S, Ls> LostBatch<'_, I, S, Ls> {
+impl<I: Ord + Copy, S, Ls> LostBatch<'_, I, S, Ls> {
     /// The packets of the batch not handed out yet, oldest first.
     pub fn packets(&self) -> impl ExactSizeIterator<Item = &Outstanding<I, S>> {
         self.state.outstanding.range(..self.remaining)
@@ -568,7 +568,8 @@ impl<I: Copy, S, Ls> LostBatch<'_, I, S, Ls> {
                 retain_until,
                 loss,
             });
-            self.state.expiry_lower_bound = None;
+            let bound = &mut self.state.expiry_lower_bound;
+            *bound = Some(bound.map_or(retain_until, |at| at.min(retain_until)));
         }
     }
 }

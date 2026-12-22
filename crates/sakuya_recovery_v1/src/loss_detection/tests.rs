@@ -311,8 +311,10 @@ fn kept_lost_packets_are_discarded_when_their_batchs_retention_ends() {
 fn a_later_batch_kept_for_less_time_is_discarded_first() {
     let mut state = State::new();
     lose(&mut state, &[1], 7, 100);
+    assert_eq!(state.expiry_lower_bound, Some(ms(100)));
     state.discard_expired(ms(10));
     lose(&mut state, &[2], 8, 50);
+    assert_eq!(state.expiry_lower_bound, Some(ms(50)));
     state.discard_expired(ms(50));
     assert_eq!(kept(&state), [(1, 100, 7)]);
     state.discard_expired(ms(99));
