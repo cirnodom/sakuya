@@ -35,7 +35,7 @@ impl ServerHandshakeTypes for Start {
 fn both_roles_accept_a_start_value_without_step_interfaces() {
     fn client<S>()
     where
-        S: Side<Tls = Start>
+        S: Side
             + CommonSide<
                 Exporter = Exporter<AwsLcBackend>,
                 AlertError = !,
@@ -46,7 +46,7 @@ fn both_roles_accept_a_start_value_without_step_interfaces() {
 
     fn server<S>()
     where
-        S: Side<Tls = Start>
+        S: Side
             + CommonSide<
                 Exporter = Exporter<AwsLcBackend>,
                 AlertError = !,

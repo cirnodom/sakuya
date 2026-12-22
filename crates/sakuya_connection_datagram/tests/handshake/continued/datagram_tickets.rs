@@ -52,13 +52,15 @@ fn rejected_ticket_keeps_its_result_after_the_replacement_is_shared() {
 fn follow_ticket(expected: EarlyDataOutcome) {
     let Resume {
         started,
+        client_tls,
         server_tls,
         client_link,
         server_link,
         client_route,
         ..
     } = resume_pair();
-    let mut tls = ClientHandshake::<LateClient>::new(started.handshake);
+    let mut tls: ClientHandshake<LateClient, _> =
+        ClientHandshake::new(started.handshake, client_tls, MessageLimits::default());
     let transport = Rc::new(RefCell::new(started.driver));
     let observer = ConnectionHandle::new(transport.clone());
     let mut client = Running::new(SharedConnectionDriver::new(transport));
@@ -133,11 +135,11 @@ fn follow_ticket(expected: EarlyDataOutcome) {
     let Peer {
         started,
         server_route,
-    } = start_peer(server_tls, first, &server_link, parameters);
+    } = start_peer(first, &server_link, parameters);
     for (_, packet) in packets {
         server_route.deliver(packet, &server_link);
     }
-    let mut server = driving::share(started, |driver| Rc::new(RefCell::new(driver)));
+    let mut server = driving::share(started, server_tls, |driver| Rc::new(RefCell::new(driver)));
     let handle = ConnectionHandle::new(server.connection);
     let server_outer = Outer::new();
     let mut poll_server = || {

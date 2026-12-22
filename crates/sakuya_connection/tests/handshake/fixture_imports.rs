@@ -8,7 +8,6 @@ use sakuya_connection::{
     clock::ConnectionChoices,
     v1::{
         self, CloseCauseOf, Side,
-        advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
         connection_ids::FirstLocalConnectionId,
         crypto::CryptoReceiveCapacities,

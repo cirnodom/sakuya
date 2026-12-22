@@ -20,7 +20,6 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         self, Side,
-        advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
         connection_ids::FirstLocalConnectionId,
         crypto::CryptoReceiveCapacities,
@@ -51,6 +50,10 @@ use sakuya_datagram_routing_v1::{
 use sakuya_link::{ArrivalFacts, BindingId, LinkId, ReceivedDatagram};
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
+#[allow(
+    unused_imports,
+    reason = "a test that starts connections without a handshake needs no engine"
+)]
 pub(crate) use sakuya_test_support::tls::*;
 use sakuya_var_int::VarInt;
 use sakuya_wire::version::Version;
@@ -269,7 +272,6 @@ macro_rules! handshake_args {
 /// Version 1's facts for a connection of the choices `T`.
 #[allow(clippy::too_many_arguments)]
 $($vis)* fn args<T, P: sakuya_connection::share::LogicalPathKeys>(
-    handshake: HandshakeStart<<T::Side as Side>::Tls>,
     side: <T::Side as Side>::Start,
     validation: AddressValidation,
     crypto_receive: CryptoReceiveCapacities,
@@ -340,7 +342,6 @@ where
             local_connection_id_issuer: common::local_connection_id_issuer(&first_local_connection_id),
             first_local_connection_id,
         },
-        handshake,
         side,
         first_flight,
         initial_receiver: InitialPathReceiver::new(receiver),

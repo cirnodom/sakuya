@@ -34,18 +34,20 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let (server_routing, server_receiver) = Routing::new(&[cid(&RETRY_SCID), cid(&SERVER_CID)]);
 
-    let c_base = client_base_args::<ClientChoices, OnlyV2Protocol, V2>(
-        client_engine(&clock),
-        client_receiver,
-        &client_routing,
-    );
+    let c_base =
+        client_base_args::<ClientChoices, OnlyV2Protocol, V2>(client_receiver, &client_routing);
     let client_driver = <OnlyV2ClientHost as ConnectionComposition>::connection(
         test_common::TestClock,
         nitori_hetero::list![VnConnectionArgs::client(c_base, OnlyV2ClientArgs::new())],
         SoleLogicalPath,
         test_common::TestLink(client_link.clone()),
     );
-    let mut client = Endpoint::new(client_driver, client_routing, client_link);
+    let mut client = Endpoint::new(
+        client_driver,
+        client_engine(&clock),
+        client_routing,
+        client_link,
+    );
     let first = client.poll_outbound();
     assert_eq!(first.len(), 1);
 
@@ -87,7 +89,6 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
     );
 
     let s_base = server_base_args::<ServerChoices, OnlyV2Protocol, V2>(
-        server_engine(&clock),
         retried_flight.clone(),
         server_receiver,
         &server_routing,
@@ -101,7 +102,12 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
         SoleLogicalPath,
         test_common::TestLink(server_link.clone()),
     );
-    let mut server = Endpoint::new(server_driver, server_routing, server_link);
+    let mut server = Endpoint::new(
+        server_driver,
+        server_engine(&clock),
+        server_routing,
+        server_link,
+    );
     let mut c2s = retried_flight;
     let mut s2c = Vec::new();
     complete_pair_with!(
@@ -219,7 +225,6 @@ fn only_v2_and_server_validate_version_information_errors() {
                 Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
 
             let c_base = client_base_args::<ClientChoices, List![vn::Part<$csuite>], V2>(
-                client_engine(&clock),
                 client_receiver,
                 &client_routing,
             );
@@ -229,11 +234,15 @@ fn only_v2_and_server_validate_version_information_errors() {
                 SoleLogicalPath,
                 test_common::TestLink(client_link.clone()),
             );
-            let mut client = Endpoint::new(client_driver, client_routing, client_link);
+            let mut client = Endpoint::new(
+                client_driver,
+                client_engine(&clock),
+                client_routing,
+                client_link,
+            );
             let first_flight = client.poll_outbound();
 
             let s_base = server_base_args::<ServerChoices, List![vn::Part<$ssuite>], V2>(
-                server_engine(&clock),
                 first_flight.clone(),
                 server_receiver,
                 &server_routing,
@@ -247,7 +256,12 @@ fn only_v2_and_server_validate_version_information_errors() {
                 SoleLogicalPath,
                 test_common::TestLink(server_link.clone()),
             );
-            let mut server = Endpoint::new(server_driver, server_routing, server_link);
+            let mut server = Endpoint::new(
+                server_driver,
+                server_engine(&clock),
+                server_routing,
+                server_link,
+            );
             let mut c2s = first_flight;
             let mut s2c = Vec::new();
             let mut closed = false;

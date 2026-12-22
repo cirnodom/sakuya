@@ -192,7 +192,6 @@ fn first_flight_discards_v2_initial_sealed_with_v1_keys() {
 
     // Follow with a genuine V1 ClientHello from a CompatibleV1V2 client.
     let c_base = client_base_args::<ClientChoices, CompatibleProtocol, V1OrV2>(
-        client_engine(&clock),
         client_receiver,
         &client_routing,
     );
@@ -203,7 +202,12 @@ fn first_flight_discards_v2_initial_sealed_with_v1_keys() {
         SoleLogicalPath,
         common::test_common::TestLink(client_link.clone()),
     );
-    let mut client = Endpoint::new(client_driver, client_routing, client_link);
+    let mut client = Endpoint::new(
+        client_driver,
+        client_engine(&clock),
+        client_routing,
+        client_link,
+    );
     let first_flight = client.poll_outbound();
     assert!(!first_flight.is_empty());
     for d in first_flight {
@@ -240,7 +244,6 @@ fn client_locks_negotiated_initial_keys_after_server_hello_against_forged_v2_ini
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
 
     let c_base = client_base_args::<ClientChoices, CompatibleProtocol, V1OrV2>(
-        client_engine(&clock),
         client_receiver,
         &client_routing,
     );
@@ -251,12 +254,16 @@ fn client_locks_negotiated_initial_keys_after_server_hello_against_forged_v2_ini
         SoleLogicalPath,
         common::test_common::TestLink(client_link.clone()),
     );
-    let mut client = Endpoint::new(client_driver, client_routing, client_link);
+    let mut client = Endpoint::new(
+        client_driver,
+        client_engine(&clock),
+        client_routing,
+        client_link,
+    );
     let first_flight = client.poll_outbound();
     assert!(!first_flight.is_empty());
 
     let s_base = server_base_args::<ServerChoices, CompatibleProtocol, V1OrV2>(
-        server_engine(&clock),
         first_flight.clone(),
         server_receiver,
         &server_routing,
@@ -271,7 +278,12 @@ fn client_locks_negotiated_initial_keys_after_server_hello_against_forged_v2_ini
         SoleLogicalPath,
         common::test_common::TestLink(server_link.clone()),
     );
-    let mut server = Endpoint::new(server_driver, server_routing, server_link);
+    let mut server = Endpoint::new(
+        server_driver,
+        server_engine(&clock),
+        server_routing,
+        server_link,
+    );
 
     // The first Initial can acknowledge the client before the external
     // handshake has produced any CRYPTO. Deliver each such ACK, then the

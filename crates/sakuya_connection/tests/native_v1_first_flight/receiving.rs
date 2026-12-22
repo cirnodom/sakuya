@@ -22,7 +22,7 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         self, CloseCauseOf, CryptoReceiveBufferOf,
-        advancing::{HandshakeStart, cancel_driver::HandshakeCancellation},
+        advancing::cancel_driver::HandshakeCancellation,
         amplification::{AddressValidation, AntiAmplification},
         close::{CloseReasonRecord, LocalCloseCause},
         crypto::CryptoReceiver,
@@ -63,7 +63,7 @@ use super::{
     common::{self, Outer, TestClock, TestLink, TestLinkId, TestReceiver, advance_to, events, ms},
     fixtures::{
         CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, args, arrived, cid, first_local, link,
-        server_capacities, server_engine, tls_clock,
+        server_capacities,
     },
     packets::{PacketKeys, client_hello, crypto, handshake, initial, padded_initial, zero_rtt},
     preread,
@@ -114,7 +114,6 @@ fn server_args(
     routing: &Routing,
 ) -> v1::ConnectionArgs<ServerChoices, Parts> {
     args(
-        HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),

@@ -56,18 +56,16 @@ struct Connected {
 }
 
 fn start(link: OutgoingLink<InMemory>) -> ClientTask<impl Future<Output = Connected>> {
-    let started = link
-        .configure::<Role>(
-            client_config!(Choices, None),
-            ServerTarget::from_host_name("example.com").unwrap(),
-        )
-        .start()
-        .unwrap();
+    let target = ServerTarget::from_host_name("example.com").unwrap();
+    let config = client_config!(Choices, None);
+    let engine = config.handshake().start(&target);
+    let started = link.configure::<Role>(config, target).start().unwrap();
     let state = Rc::new(RefCell::new(started.driver));
     let connection = ConnectionHandle::new(state.clone());
     let mut running = Running::new(SharedConnectionDriver::new(state));
     let mut tls = Some(<Side as HandshakeRole<Composition>>::start::<State>(
         started.handshake,
+        engine.into(),
     ));
     let (ready, app) = oneshot::channel();
     let handle = connection.clone();

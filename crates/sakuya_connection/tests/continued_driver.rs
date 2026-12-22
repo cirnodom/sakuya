@@ -12,7 +12,6 @@ use sakuya_connection::{
     connection_driver::ConnectionComposition,
     v1::{
         self,
-        advancing::HandshakeStart,
         amplification::AddressValidation,
         first_flight::FirstFlight,
         handshake::Started,
@@ -52,11 +51,10 @@ struct Client;
 
 sakuya_connection::composition!(impl for Client: client ClientChoices, [v1::Part]);
 
-fn start_client(clock: &TlsClock) -> (Started<Client>, Routing, TestLinkId) {
+fn start_client() -> (Started<Client>, Routing, TestLinkId) {
     let client_link = link();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let args = args::<ClientChoices, Parts>(
-        HandshakeStart::new(client_engine(clock, 1), MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
@@ -81,7 +79,7 @@ fn one_native_client_accepts_both_stream_implementations() {
     common::reset_links();
     common::events::reset();
     common::advance_to(common::ms(0));
-    let (_started, _routing, _link) = start_client(&tls_clock());
+    let (_started, _routing, _link) = start_client();
 }
 
 #[macro_use]
@@ -138,7 +136,6 @@ fn start_server(
 ) -> (Direct<ServerDriver>, Routing) {
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let args = args::<ServerChoices, Parts>(
-        HandshakeStart::new(server_engine(clock), MessageLimits::default()),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),
@@ -148,12 +145,12 @@ fn start_server(
         first_local(&SERVER_CID, 0x5e),
     );
     let started = ServerDriver::connection(TestClock, list![args], PATH, TestLink(link.clone()));
-    (Direct::new(started), routing)
+    (Direct::new(started, server_engine(clock)), routing)
 }
 
 fn poll_handshake(
     driver: &mut ConnectionDriver<Client>,
-    flow: &mut Option<ClientHandshake<Client>>,
+    flow: &mut Option<ClientHandshake<Client, ClientEngine>>,
     cx: &mut Context<'_>,
 ) {
     if let Some(tls) = flow
@@ -203,8 +200,12 @@ fn a_direct_client_selects_owned_streams_and_receives_the_servers_first_stream()
     events::reset();
     advance_to(ms(0));
     let clock = tls_clock();
-    let (started, client_routing, client_link) = start_client(&clock);
-    let mut flow = Some(ClientHandshake::<Client>::new(started.handshake));
+    let (started, client_routing, client_link) = start_client();
+    let mut flow = Some(ClientHandshake::new(
+        started.handshake,
+        client_engine(&clock, 1),
+        MessageLimits::default(),
+    ));
     let mut client = Running::new(started.driver);
     let client_outer = Outer::new();
     let mut cx = Context::from_waker(client_outer.waker());

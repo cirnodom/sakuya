@@ -24,7 +24,6 @@ macro_rules! server_driver_args {
     ($parts:ty) => {{
         let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
         args::<ServerChoices, $parts>(
-            HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
             v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
             AddressValidation::NotValidated,
             server_capacities(),

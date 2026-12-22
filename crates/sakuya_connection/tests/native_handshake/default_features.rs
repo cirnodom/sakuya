@@ -17,7 +17,6 @@ use std::{cell::RefCell, num::NonZeroUsize, rc::Rc};
 use bytes::Bytes;
 use common::{TestClock, TestLink, TestLinkId, TestReceiver, ms};
 use fixtures::*;
-use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{
     driver::OperateError,
@@ -32,7 +31,6 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         self, Side,
-        advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
         application_handles::{connection::ConnectionHandle, entry::ConnectionLoan},
         close::LocalCloseCause,
@@ -95,12 +93,9 @@ fn initial_recovery<T: v1::Choices<Link = TestLink>>(
 
 #[test]
 fn constructs_both_v1_drivers_before_polling() {
-    let clock = tls_clock();
-    let limits = MessageLimits::default();
     let client_link = link();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let client_args = args::<ClientChoices, Protocol>(
-        HandshakeStart::new(client_engine(&clock, 1), limits),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
@@ -128,7 +123,6 @@ fn constructs_both_v1_drivers_before_polling() {
     let server_link = link();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let (start, args) = args::<ServerChoices, Protocol>(
-        HandshakeStart::new(server_engine(&clock), limits),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),

@@ -16,7 +16,7 @@ use sakuya_connection::{
     send_strategy::AnyActiveLinkPath,
     v1::{
         CloseCauseOf,
-        advancing::{HandshakeStart, version_resumption_scope},
+        advancing::version_resumption_scope,
         amplification::AddressValidation,
         application_handles::connection::ConnectionHandle,
         continuation::{ContinueError, Running, Selection, SelectionError, UseStreams},
@@ -127,6 +127,7 @@ mod datagram_tickets;
 
 struct Resume {
     started: v1::handshake::Started<LateClient>,
+    client_tls: crate::ClientEngine,
     server_tls: crate::ServerEngine,
     client_link: common::TestLinkId,
     server_link: common::TestLinkId,
@@ -161,10 +162,6 @@ fn resume_pair() -> Resume {
     let (client_link, server_link) = (link(), link());
     let (client_route, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let input = args::<LateChoices, Parts>(
-        HandshakeStart::new(
-            client_engine_with_tickets(&clock, 1, client_store),
-            MessageLimits::default(),
-        ),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
@@ -181,6 +178,7 @@ fn resume_pair() -> Resume {
     );
     Resume {
         started,
+        client_tls: client_engine_with_tickets(&clock, 1, client_store),
         server_tls: server_engine_with_tickets(&clock, server_store),
         client_link,
         server_link,
@@ -195,7 +193,6 @@ struct Peer {
 }
 
 fn start_peer(
-    server_tls: crate::ServerEngine,
     first: Vec<(std::time::Duration, Bytes)>,
     server_link: &common::TestLinkId,
     parameters: DatagramConnectionArgs<crate::QueueConfig>,
@@ -203,7 +200,6 @@ fn start_peer(
     let (server_route, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let started = new_server(
         args::<ServerChoices, Parts>(
-            HandshakeStart::new(server_tls, MessageLimits::default()),
             ServerOnlyStart::new(common::TestNewTokenIssuer),
             AddressValidation::NotValidated,
             server_capacities(),
@@ -241,7 +237,7 @@ type SelectedClient = Running<
 
 struct SelectedPair {
     client: SelectedClient,
-    tls: ClientHandshake<LateClient>,
+    tls: ClientHandshake<LateClient, crate::ClientEngine>,
     server: driving::Shared<ServerState>,
     handle: ConnectionHandle<ServerState>,
     layer: ServerLayer,
@@ -257,13 +253,14 @@ struct SelectedPair {
 fn selected_pair(config: crate::QueueConfig) -> SelectedPair {
     let Resume {
         started,
+        client_tls,
         server_tls,
         client_link,
         server_link,
         client_route,
         before,
     } = resume_pair();
-    let mut tls = ClientHandshake::<LateClient>::new(started.handshake);
+    let mut tls = ClientHandshake::new(started.handshake, client_tls, MessageLimits::default());
     let mut client = Running::new(started.driver);
     let outer = Outer::new();
     let mut cx = Context::from_waker(outer.waker());
@@ -283,8 +280,8 @@ fn selected_pair(config: crate::QueueConfig) -> SelectedPair {
     let Peer {
         started,
         server_route,
-    } = start_peer(server_tls, first, &server_link, extension(Role::Server));
-    let mut server = driving::share(started, |driver| Rc::new(RefCell::new(driver)));
+    } = start_peer(first, &server_link, extension(Role::Server));
+    let mut server = driving::share(started, server_tls, |driver| Rc::new(RefCell::new(driver)));
     let handle = ConnectionHandle::new(server.connection);
     let server_outer = Outer::new();
     let mut poll_server = || {

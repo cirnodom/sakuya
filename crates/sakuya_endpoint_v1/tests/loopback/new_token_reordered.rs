@@ -250,6 +250,7 @@ fn resume(queued: bool) {
             checked.facts().token,
             ReturnedToken::NewToken(NewTokenAddress::Validated)
         );
+        let tls = server_tls!(connection);
         #[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
         let started = if queued {
             let bytes = server.quota_used_bytes();
@@ -278,7 +279,7 @@ fn resume(queued: bool) {
         };
         #[cfg(not(all(feature = "test-util", feature = "passthrough_experiment")))]
         let started = checked.start::<ObservedServer>(connection).unwrap();
-        finish_resumption(started, client_conn, client_task, front, back, queued).await;
+        finish_resumption(started, tls, client_conn, client_task, front, back, queued).await;
         assert_eq!(checks.0.lock().unwrap().as_slice(), &[TokenKind::NewToken]);
         {
             let mut next = pin!(incoming.recv());
@@ -336,13 +337,14 @@ type ObservedHandle = ConnectionHandle<
 
 async fn finish_resumption<T>(
     started: Started<ServerComposition>,
+    tls: HandshakeStart<ServerEngine>,
     client_conn: ObservedHandle,
     client_task: tokio::task::JoinHandle<T>,
     front: UdpSocket,
     back: UdpSocket,
     queued: bool,
 ) {
-    let started = share(started, |driver| Rc::new(RefCell::new(driver)));
+    let started = share(started, tls, |driver| Rc::new(RefCell::new(driver)));
     let shared = started.connection;
     let server_conn = ConnectionHandle::new(shared.clone());
     let server_task = tokio::task::spawn_local(started.driver);

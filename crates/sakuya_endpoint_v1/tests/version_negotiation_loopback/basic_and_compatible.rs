@@ -98,7 +98,8 @@ fn only_v2_server_and_client_handshake_and_exchange_streams_over_udp() {
             client_config.clone(),
             ServerTarget::from_host_name("example.com").unwrap(),
         );
-        let (client_conn, client_task) = drive_connection!(outgoing.start().unwrap());
+        let (client_conn, client_task) =
+            drive_connection!(outgoing.start().unwrap(), client_tls!(client_config));
 
         let input = within("incoming", incoming.recv())
             .await
@@ -111,7 +112,8 @@ fn only_v2_server_and_client_handshake_and_exchange_streams_over_udp() {
         let (server_conn, server_task) = drive_connection!(
             input
                 .start::<ServerOnlyV2>(server.connection.clone())
-                .unwrap()
+                .unwrap(),
+            server_tls!(server.connection)
         );
 
         within("client handshake", client_conn.handshake_completed())
@@ -199,7 +201,8 @@ fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
             client_config.clone(),
             ServerTarget::from_host_name("example.com").unwrap(),
         );
-        let (c_conn, c_task) = drive_connection!(outgoing.start().unwrap());
+        let (c_conn, c_task) =
+            drive_connection!(outgoing.start().unwrap(), client_tls!(client_config));
 
         let input = within("incoming", incoming.recv())
             .await
@@ -211,7 +214,8 @@ fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
         let (s_conn, s_task) = drive_connection!(
             input
                 .start::<ServerOnlyV1>(server.connection.clone())
-                .unwrap()
+                .unwrap(),
+            server_tls!(server.connection)
         );
 
         exchange_bidi_streams!(&c_conn, &s_conn);
@@ -265,7 +269,8 @@ fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
             client2_config.clone(),
             ServerTarget::from_host_name("example.com").unwrap(),
         );
-        let (c2_conn, c2_task) = drive_connection!(outgoing2.start().unwrap());
+        let (c2_conn, c2_task) =
+            drive_connection!(outgoing2.start().unwrap(), client_tls!(client2_config));
 
         let input2 = within("incoming2", incoming2.recv())
             .await
@@ -277,7 +282,8 @@ fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
         let (s2_conn, s2_task) = drive_connection!(
             input2
                 .start::<ServerPureV1>(server2.connection.clone())
-                .unwrap()
+                .unwrap(),
+            server_tls!(server2.connection)
         );
 
         exchange_bidi_streams!(&c2_conn, &s2_conn);
@@ -384,7 +390,8 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
             .part_mut::<VersionNegotiationPart<CompatibleV1V2>, _>()
             .connection
             .events = ObservedEventsConfig(Some(Arc::clone(&c1_log)));
-        let (c1_conn, c1_task) = drive_connection!(out1.start().unwrap());
+        let (c1_conn, c1_task) =
+            drive_connection!(out1.start().unwrap(), client_tls!(client_config));
 
         let input1 = within("incoming1", incoming.recv())
             .await
@@ -401,7 +408,8 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
         let (s1_conn, s1_task) = drive_connection!(
             input1
                 .start::<ServerCompat>(s_cfg.connection.clone())
-                .unwrap()
+                .unwrap(),
+            server_tls!(s_cfg.connection)
         );
 
         exchange_bidi_streams!(&c1_conn, &s1_conn);
@@ -445,7 +453,8 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
             .part_mut::<VersionNegotiationPart<CompatibleV1V2>, _>()
             .connection
             .events = ObservedEventsConfig(Some(Arc::clone(&c2_log)));
-        let (c2_conn, c2_task) = drive_connection!(out2.start().unwrap());
+        let (c2_conn, c2_task) =
+            drive_connection!(out2.start().unwrap(), client_tls!(client_config));
 
         let input2 = within("incoming2", incoming.recv())
             .await
@@ -457,7 +466,8 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
         let (s2_conn, s2_task) = drive_connection!(
             input2
                 .start::<ServerCompat>(s_cfg.connection.clone())
-                .unwrap()
+                .unwrap(),
+            server_tls!(s_cfg.connection)
         );
 
         within("c2 handshake", c2_conn.handshake_completed())
@@ -593,7 +603,8 @@ fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
             client_config.clone(),
             ServerTarget::from_host_name("example.com").unwrap(),
         );
-        let (c_conn, c_task) = drive_connection!(outgoing.start().unwrap());
+        let (c_conn, c_task) =
+            drive_connection!(outgoing.start().unwrap(), client_tls!(client_config));
 
         let input = within("incoming", incoming.recv())
             .await
@@ -605,7 +616,8 @@ fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
         let (s_conn, s_task) = drive_connection!(
             input
                 .start::<ServerCompat>(server.connection.clone())
-                .unwrap()
+                .unwrap(),
+            server_tls!(server.connection)
         );
 
         exchange_bidi_streams!(&c_conn, &s_conn);

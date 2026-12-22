@@ -715,20 +715,19 @@ fn a_client_and_a_server_exchange_a_request_and_its_answer_on_the_loopback_inter
         phases.end("endpoints", None, &tasks);
         let relay = Relay::new(server_address);
 
+        let target = ServerTarget::from_host_name("example.com").unwrap();
+        let client_engine = outgoing_config.handshake().start(&target);
         let outgoing = within(
             "the client takes a link",
             client_handle.connect_link(relay.address),
         )
         .await
         .unwrap()
-        .configure::<Client>(
-            outgoing_config,
-            ServerTarget::from_host_name("example.com").unwrap(),
-        );
+        .configure::<Client>(outgoing_config, target);
         let SharedStart {
             connection: client_connection,
             driver: client_task,
-        } = driving::share(outgoing.start().unwrap(), |driver| {
+        } = driving::share(outgoing.start().unwrap(), client_engine, |driver| {
             Rc::new(RefCell::new(driver))
         });
         let client_conn = ConnectionHandle::new(client_connection);
@@ -740,12 +739,15 @@ fn a_client_and_a_server_exchange_a_request_and_its_answer_on_the_loopback_inter
         let input = within("the first Initial", registered.initial_arrived())
             .await
             .unwrap();
+        let server_engine = config.handshake().start();
         let SharedStart {
             connection: server_connection,
             driver: server_task,
-        } = driving::share(input.start::<Server>(config).unwrap(), |driver| {
-            Rc::new(RefCell::new(driver))
-        });
+        } = driving::share(
+            input.start::<Server>(config).unwrap(),
+            server_engine,
+            |driver| Rc::new(RefCell::new(driver)),
+        );
         let server_conn = ConnectionHandle::new(server_connection);
         let server_connection = tasks.spawn("server-connection", server_task);
 

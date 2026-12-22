@@ -32,7 +32,7 @@ macro_rules! locked_stream {
 }
 
 struct Network {
-    flow: Option<ClientHandshake<Client>>,
+    flow: Option<ClientHandshake<Client, ClientEngine>>,
     client_outer: Outer,
     client_routing: Routing,
     client_link: TestLinkId,
@@ -60,11 +60,15 @@ fn start(clock: &TlsClock) -> (Running<Owner>, Handle, NetworkStart) {
     common::reset_links();
     events::reset();
     advance_to(ms(0));
-    let (started, routing, link) = start_client(clock);
+    let (started, routing, link) = start_client();
     let shared = Rc::new(RefCell::new(started.driver));
     let handle = ConnectionHandle::new(shared.clone());
     let running = Running::new(SharedConnectionDriver::new(shared));
-    let flow = ClientHandshake::<Client>::new(started.handshake);
+    let flow = ClientHandshake::new(
+        started.handshake,
+        client_engine(clock, 1),
+        MessageLimits::default(),
+    );
     (
         running,
         handle,
@@ -77,7 +81,7 @@ fn start(clock: &TlsClock) -> (Running<Owner>, Handle, NetworkStart) {
 }
 
 struct NetworkStart {
-    flow: ClientHandshake<Client>,
+    flow: ClientHandshake<Client, ClientEngine>,
     routing: Routing,
     link: TestLinkId,
 }

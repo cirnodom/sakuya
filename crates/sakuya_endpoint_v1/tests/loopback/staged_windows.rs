@@ -93,12 +93,17 @@ fn assert_short<E>(
     result: Poll<Result<(), quic::HandshakeRunError<E>>>,
     expected: CryptoCapacityError,
 ) {
-    let Poll::Ready(Err(quic::HandshakeRunError::Operation {
-        source:
-            HandshakeOperationError::Window {
-                source: CryptoWindowError::Insufficient { source },
-            },
-    })) = result
+    // The flow checks the messages its engine reads. The transport checks
+    // what the connection's configuration declares besides.
+    let Poll::Ready(Err(
+        quic::HandshakeRunError::Capacity { source }
+        | quic::HandshakeRunError::Operation {
+            source:
+                HandshakeOperationError::Window {
+                    source: CryptoWindowError::Insufficient { source },
+                },
+        },
+    )) = result
     else {
         panic!("expected a local window error for {:?}", expected.level);
     };
@@ -134,6 +139,10 @@ fn initial_only(retry: Option<EndpointRole>) {
         let client_windows = settings.checked_crypto_receive();
         assert_eq!(client_windows.window_state(Handshake), Pending);
         assert_eq!(client_windows.window_state(OneRtt), Pending);
+        let engine = settings
+            .handshake()
+            .start(&ServerTarget::from_host_name("example.com").unwrap());
+        let limits = settings.handshake().limits();
         let client = client_endpoint(endpoint_config());
         let (binding, driver) = client
             .add_connect_only_binding(bind(), BindingDeclarations::default())
@@ -153,6 +162,8 @@ fn initial_only(retry: Option<EndpointRole>) {
         let tickets = OneRttWindow::check(client_need.one_rtt, client_need.one_rtt).unwrap();
         let mut client_flow = quic::ClientHandshake::with_windows(
             started.handshake,
+            engine,
+            limits,
             initial,
             if retry == Some(EndpointRole::Client) {
                 HandshakeWindow::check(client_need.handshake - 1, 0).unwrap()
@@ -220,8 +231,11 @@ fn initial_only(retry: Option<EndpointRole>) {
         };
         let initial = server_windows.initial_window();
         let ordinary = HandshakeWindow::check(4096, server_need.handshake).unwrap();
+        let starts = server.connection.handshake();
         let mut server_flow = quic::ServerHandshake::with_windows(
             started.handshake,
+            starts.start(),
+            starts.limits(),
             initial,
             ordinary,
             ServerEarlyLayer::Enable,
@@ -343,7 +357,7 @@ fn defer_waits_for_establishment_unless_the_server_accepts_early_data() {
                 settings.clone(),
                 ServerTarget::from_host_name("example.com").unwrap(),
             );
-            let shared = share(outgoing.start().unwrap(), |driver| {
+            let shared = share(outgoing.start().unwrap(), client_tls!(settings), |driver| {
                 Rc::new(RefCell::new(driver))
             });
             let client_conn = ConnectionHandle::new(shared.connection);
@@ -357,8 +371,11 @@ fn defer_waits_for_establishment_unless_the_server_accepts_early_data() {
                 panic!("the client stopped before its first flight arrived");
             };
             let started = input.start::<Server>(server.connection.clone()).unwrap();
+            let starts = server.connection.handshake();
             let flow = quic::ServerHandshake::with_windows(
                 started.handshake,
+                starts.start(),
+                starts.limits(),
                 windows.initial_window(),
                 HandshakeWindow::check(windows.capacity(Handshake).unwrap(), required.handshake)
                     .unwrap(),

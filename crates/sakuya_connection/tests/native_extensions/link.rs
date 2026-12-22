@@ -152,11 +152,11 @@ impl Pair {
         let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
         let (server_routing, server_receiver) =
             Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-        let client_args = client_args(client_tls, client_receiver, &client_routing);
-        let mut client = sakuya_test_support::driving::Direct::new(client::new_driver(
-            client_args,
-            &client_link,
-        ));
+        let client_args = client_args(client_receiver, &client_routing);
+        let mut client = sakuya_test_support::driving::Direct::new(
+            client::new_driver(client_args, &client_link),
+            client_tls,
+        );
         let client_outer = common::Outer::new();
         assert!(client_outer.poll(&mut client).is_pending());
 
@@ -173,11 +173,11 @@ impl Pair {
                 .map(|(_, payload)| arrived(payload, &server_link))
                 .collect(),
         );
-        let server_args = server_args(server_tls, first_flight, server_receiver, &server_routing);
-        let server = sakuya_test_support::driving::Direct::new(server::new_driver(
-            server_args,
-            &server_link,
-        ));
+        let server_args = server_args(first_flight, server_receiver, &server_routing);
+        let server = sakuya_test_support::driving::Direct::new(
+            server::new_driver(server_args, &server_link),
+            server_tls,
+        );
         Self {
             client,
             server,

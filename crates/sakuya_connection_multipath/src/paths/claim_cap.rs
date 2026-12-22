@@ -356,7 +356,7 @@ where
     ///     link: T::Link,
     /// ) where
     ///     T: Choices<Side = Server<E, Ti>, Host: MultipathChoices>,
-    ///     Server<E, Ti>: sakuya_connection::v1::Side<Tls = E>
+    ///     Server<E, Ti>: sakuya_connection::v1::Side
     ///         + sakuya_connection::v1::common_choices::CommonSide
     ///         + StateSide,
     ///     Parts: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>

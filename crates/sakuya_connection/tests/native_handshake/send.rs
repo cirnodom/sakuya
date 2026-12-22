@@ -13,7 +13,7 @@ use sakuya_test_support::connection_driver::{
 use super::common::{self, Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
 use super::fixtures::*;
 use bytes::{Bytes, BytesMut};
-use kasen_handshake::{engine::CryptoLevel, message::MessageLimits, schedule::TrafficSecret};
+use kasen_handshake::{engine::CryptoLevel, schedule::TrafficSecret};
 use nitori_crypto::HashAlgorithm;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{
@@ -27,7 +27,7 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         self, Side,
-        advancing::{HandshakeStart, cancel_driver::HandshakeCancellation},
+        advancing::cancel_driver::HandshakeCancellation,
         aead_usage::{AeadUsage, KeyUpdateThreshold},
         amplification::{AddressValidation, AntiAmplificationFactor},
         close::{CloseReasonRecord, LocalCloseCause, roles_driver::CloseDisposition},
@@ -88,7 +88,6 @@ fn client_sender() -> (Driver<SendChoices>, common::TestLinkId) {
     advance_to(ms(0));
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&CLIENT_CID)]);
     let (start, mut args) = args::<SendClient, Parts>(
-        HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),

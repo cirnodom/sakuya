@@ -26,7 +26,6 @@ use sakuya_connection::{
     start::PartStart,
     v1::{
         self, Side,
-        advancing::HandshakeStart,
         amplification::AddressValidation,
         common_choices::CommonSide,
         connection_ids::{FirstLocalConnectionId, LocalConnectionIdIssuer},
@@ -275,7 +274,6 @@ struct IncomingStart<V> {
 /// The facts of a connection that the root part takes.
 pub(crate) struct CoreFacts<T: v1::Choices, V: VersionProtection<T::Crypto> = V1> {
     pub(crate) crypto: T::Crypto,
-    pub(crate) handshake: HandshakeStart<<T::Side as Side>::Tls>,
     pub(crate) side: <T::Side as Side>::Start,
     pub(crate) client_dcid: ConnectionId,
     pub(crate) original_destination_connection_id: Option<ConnectionId>,

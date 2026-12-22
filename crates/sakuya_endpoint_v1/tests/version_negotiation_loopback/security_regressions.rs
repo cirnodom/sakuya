@@ -165,7 +165,8 @@ fn passthrough_registrar_routes_compatible_versions_for_local_cid() {
                 client_config.clone(),
                 ServerTarget::from_host_name("example.com").unwrap(),
             );
-        let (c_conn, c_task) = drive_connection!(outgoing.start().unwrap());
+        let (c_conn, c_task) =
+            drive_connection!(outgoing.start().unwrap(), client_tls!(client_config));
 
         let input = within("incoming", incoming.recv())
             .await
@@ -262,7 +263,8 @@ fn only_v2_server_config_new_defaults_to_empty_route_versions_and_does_not_regis
                 client_config.clone(),
                 ServerTarget::from_host_name("example.com").unwrap(),
             );
-        let (c_conn, c_task) = drive_connection!(outgoing.start().unwrap());
+        let (c_conn, c_task) =
+            drive_connection!(outgoing.start().unwrap(), client_tls!(client_config));
 
         let input = within("incoming", incoming.recv())
             .await
@@ -274,7 +276,8 @@ fn only_v2_server_config_new_defaults_to_empty_route_versions_and_does_not_regis
         let (s_conn, s_task) = drive_connection!(
             input
                 .start::<ServerOnlyV2>(server.connection.clone())
-                .unwrap()
+                .unwrap(),
+            server_tls!(server.connection)
         );
 
         exchange_bidi_streams!(&c_conn, &s_conn);

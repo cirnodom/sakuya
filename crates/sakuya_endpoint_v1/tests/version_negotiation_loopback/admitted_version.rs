@@ -123,7 +123,8 @@ fn server_starts_with_admitted_version_when_new_recognizers_reject_it() {
             client_config.clone(),
             ServerTarget::from_host_name("example.com").unwrap(),
         );
-        let (c_conn, c_task) = drive_connection!(outgoing.start().unwrap());
+        let (c_conn, c_task) =
+            drive_connection!(outgoing.start().unwrap(), client_tls!(client_config));
 
         let input = within("incoming", incoming.recv())
             .await
@@ -138,7 +139,7 @@ fn server_starts_with_admitted_version_when_new_recognizers_reject_it() {
         assert_eq!(Recognizer::default().recognize(input.facts().version), None);
         let started = input.start::<ServerRole>(server.connection.clone());
         ACCEPT_V1.set(true);
-        let (s_conn, s_task) = drive_connection!(started.unwrap());
+        let (s_conn, s_task) = drive_connection!(started.unwrap(), server_tls!(server.connection));
 
         exchange_bidi_streams!(&c_conn, &s_conn);
 

@@ -46,7 +46,6 @@ fn compatible_v1_to_v2_works_with_datagram_extension() {
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
 
     let c_base = client_base_args::<DatagramClientChoices, CompatibleDatagramProtocol, V1OrV2>(
-        client_engine(&clock),
         client_receiver,
         &client_routing,
     );
@@ -61,12 +60,16 @@ fn compatible_v1_to_v2_works_with_datagram_extension() {
         SoleLogicalPath,
         common::test_common::TestLink(client_link.clone()),
     );
-    let mut client = Endpoint::new(client_driver, client_routing, client_link);
+    let mut client = Endpoint::new(
+        client_driver,
+        client_engine(&clock),
+        client_routing,
+        client_link,
+    );
     let first_flight = client.poll_outbound();
     assert!(!first_flight.is_empty());
 
     let s_base = server_base_args::<DatagramServerChoices, CompatibleDatagramProtocol, V1OrV2>(
-        server_engine(&clock),
         first_flight.clone(),
         server_receiver,
         &server_routing,
@@ -84,7 +87,12 @@ fn compatible_v1_to_v2_works_with_datagram_extension() {
         SoleLogicalPath,
         common::test_common::TestLink(server_link.clone()),
     );
-    let mut server = Endpoint::new(server_driver, server_routing, server_link);
+    let mut server = Endpoint::new(
+        server_driver,
+        server_engine(&clock),
+        server_routing,
+        server_link,
+    );
 
     let mut c2s = first_flight;
     let mut s2c = Vec::new();

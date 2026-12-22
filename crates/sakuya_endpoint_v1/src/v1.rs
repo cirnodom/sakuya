@@ -240,7 +240,6 @@ where
             first_local_connection_id: core.first_local_connection_id,
             local_connection_id_issuer: core.local_connection_id_issuer,
         },
-        handshake: core.handshake,
         side: core.side,
         first_flight: core.first_flight,
         initial_receiver: core.initial_receiver,

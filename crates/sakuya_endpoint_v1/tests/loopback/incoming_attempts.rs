@@ -32,7 +32,8 @@ fn closing_the_endpoint_keeps_only_the_started_attempt_in_the_handshake() {
         else {
             panic!("taking the second attempt must not start it");
         };
-        let (first_server, server_task) = spawn_connection!(started);
+        let (first_server, server_task) =
+            spawn_connection!(started, server_tls!(server.connection));
         assert_refusable(input).await;
         within("the two clients see different outcomes", async {
             assert!(matches!(

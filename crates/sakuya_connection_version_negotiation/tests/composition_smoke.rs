@@ -24,7 +24,6 @@ use sakuya_connection::{
     start::PartStart,
     v1::{
         self, Choices,
-        advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
         close::TransportClose,
         common_choices::{CommonHostChoices, V1Choices},
@@ -205,7 +204,6 @@ fn first_local(bytes: &[u8; 8], token: u8) -> FirstLocalConnectionId {
 }
 
 fn base_args<T, P, V>(
-    handshake: HandshakeStart<<T::Side as v1::Side>::Tls>,
     side: <T::Side as v1::Side>::Start,
     crypto_receive: CryptoReceiveCapacities,
     first_local_connection_id: FirstLocalConnectionId,
@@ -268,7 +266,6 @@ where
             ),
             first_local_connection_id,
         },
-        handshake,
         side,
         first_flight: FirstFlight::Datagrams(Vec::new()),
         initial_receiver: InitialPathReceiver::new(SendReceiver::new()),
@@ -541,7 +538,6 @@ fn part_only_v1_with_six_tail_extensions_compiles_and_resolves_second_error_slot
 
     let link_id = LinkId::new::<()>(0, common::no_address(), &BindingId::new());
     let server_base = base_args::<SendServerChoices, Parts, V1>(
-        HandshakeStart::new(PendingServerEngine, MessageLimits::default()),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         CryptoReceiveCapacities::server(MessageLimits::default(), false, 16 * 1024 + 4, 4096)
             .unwrap(),
@@ -563,7 +559,6 @@ fn part_only_v1_with_six_tail_extensions_compiles_and_resolves_second_error_slot
     );
 
     let client_base = base_args::<SendClientChoices, Parts, V1>(
-        HandshakeStart::new(PendingClientEngine, MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         CryptoReceiveCapacities::client(
             MessageLimits::default(),

@@ -30,53 +30,63 @@ struct ClientData {
     tickets: OneRttWindow,
 }
 
-type ClientPhase<C, S> =
-    Phase<Engine<C>, Option<Windows>, ClientData, ClientCall<C, S>, TicketCall<C, S>>;
-type ClientCall<C, S> = Call<C, S, ClientData, client::Handshake<Engine<C>>>;
-type TicketCall<C, S> = Call<C, S, ClientData, client::Tickets<Engine<C>>>;
-type Crypto<C> = <Engine<C> as ClientHandshakeSteps>::Crypto;
+type ClientPhase<C, E, S> =
+    Phase<E, Option<Windows>, ClientData, ClientCall<C, E, S>, TicketCall<C, E, S>>;
+type ClientCall<C, E, S> = Call<C, S, ClientData, client::Handshake<E>>;
+type TicketCall<C, E, S> = Call<C, S, ClientData, client::Tickets<E>>;
 
-/// The movable client handshake and subsequent reader of server tickets.
+/// The movable client handshake with its engine `E`, and the subsequent
+/// reader of server tickets.
 /// The shared wrapper type selects the kind of handle accepted by
 /// [`Self::poll_shared`]. No driver or handle is stored in the flow.
 #[must_use = "dropping the client handshake also abandons post-handshake reading"]
-pub struct ClientHandshake<C, S = Rc<RefCell<ConnectionDriver<C>>>>
+pub struct ClientHandshake<C, E, S = Rc<RefCell<ConnectionDriver<C>>>>
 where
     C: HandshakeConnection,
     S: SharedConnection<Composition = C> + 'static,
-    Engine<C>: ClientHandshakeSteps<AlertError = Alert<C>> + 'static,
-    for<'a, 'v> C::Interaction<'a, 'v>: ClientQuic<Exporter = Exporter<Crypto<C>>>,
+    E: ClientHandshakeSteps<AlertError = Alert<C>> + 'static,
+    for<'a, 'v> C::Interaction<'a, 'v>: ClientQuic<Exporter = Exporter<E::Crypto>>,
 {
     handshake: Handshake<C>,
-    phase: ClientPhase<C, S>,
+    phase: ClientPhase<C, E, S>,
 }
 
-impl<C, S> ClientHandshake<C, S>
+impl<C, E, S> ClientHandshake<C, E, S>
 where
     C: HandshakeConnection,
     S: SharedConnection<Composition = C> + 'static,
-    Engine<C>: ClientHandshakeSteps<AlertError = Alert<C>> + 'static,
-    for<'a, 'v> C::Interaction<'a, 'v>: ClientQuic<Exporter = Exporter<Crypto<C>>>,
+    E: ClientHandshakeSteps<AlertError = Alert<C>> + 'static,
+    for<'a, 'v> C::Interaction<'a, 'v>: ClientQuic<Exporter = Exporter<E::Crypto>>,
 {
-    /// Use the checked windows already open in the receiver.
-    pub fn new(handshake: Handshake<C>) -> Self {
-        Self::start(handshake, None)
+    /// Run `engine`, which reads messages within `limits`, with the windows
+    /// the receiver has. The first poll checks each against `limits`.
+    ///
+    /// An open Handshake or 1-RTT window that is too small
+    /// [cannot be corrected](super#receive-windows) on this connection.
+    pub fn new(handshake: Handshake<C>, engine: E, limits: MessageLimits) -> Self {
+        Self::start(handshake, engine, limits, None)
     }
 
     /// Provide checked budgets for this engine. Extend Initial on the
     /// first poll and enable later windows with the corresponding keys.
     ///
     /// The first poll checks the later grants against the live connection
-    /// before growing Initial or advancing TLS. Correct a preparation error
-    /// with [`Self::set_windows`] and retry on the same connection.
+    /// before growing Initial or advancing TLS. A level the connection has
+    /// already opened keeps its window, and the poll fails if that is smaller
+    /// than the grant. [`Self::set_windows`] corrects the
+    /// [other grants](super#receive-windows) on the same connection.
     pub fn with_windows(
         handshake: Handshake<C>,
+        engine: E,
+        limits: MessageLimits,
         initial: InitialWindow,
         handshake_window: HandshakeWindow,
         tickets: OneRttWindow,
     ) -> Self {
         Self::start(
             handshake,
+            engine,
+            limits,
             Some(Windows {
                 initial,
                 handshake: handshake_window,
@@ -89,21 +99,23 @@ where
     /// This also works if a flow built by [`Self::new`] lacks a window. The next
     /// poll checks the replacement against the same connection.
     ///
+    /// It can only enlarge Initial and give the windows of levels that are
+    /// not open yet. A Handshake or 1-RTT window that is already open but too
+    /// small makes every later poll fail, whatever is given here: make
+    /// another connection with
+    /// [larger windows](super#receive-windows) in its configuration.
+    ///
     /// # Errors
     ///
-    /// Returns [`HandshakeAlreadyStartedError`] if the original input is
-    /// unavailable, the engine has begun work or this flow has ended.
+    /// Returns [`HandshakeAlreadyStartedError`] if the engine has begun work
+    /// or this flow has ended.
     pub fn set_windows(
         &mut self,
         initial: InitialWindow,
         handshake_window: HandshakeWindow,
         tickets: OneRttWindow,
     ) -> Result<(), HandshakeAlreadyStartedError> {
-        let Phase::Start {
-            settings,
-            input: Some(_),
-        } = &mut self.phase
-        else {
+        let Phase::Start { settings, .. } = &mut self.phase else {
             return Err(HandshakeAlreadyStartedError);
         };
         *settings = Some(Windows {
@@ -114,34 +126,53 @@ where
         Ok(())
     }
 
-    fn start(mut handshake: Handshake<C>, settings: Option<Windows>) -> Self {
-        let input = handshake.take_input();
+    fn start(
+        handshake: Handshake<C>,
+        engine: E,
+        limits: MessageLimits,
+        settings: Option<Windows>,
+    ) -> Self {
         Self {
             handshake,
-            phase: Phase::Start { settings, input },
+            phase: Phase::Start {
+                settings,
+                engine,
+                limits,
+            },
         }
     }
 
     fn prepare(
         transport: &mut C::Interaction<'_, '_>,
         settings: &Option<Windows>,
+        limits: &MessageLimits,
     ) -> Result<ClientData, Failure<C>> {
         let (handshake, tickets) = match settings {
-            Some(w) => (w.handshake, w.tickets),
+            Some(w) => (w.handshake.capacity(), w.tickets.capacity()),
             None => (
-                HandshakeWindow::check(capacity(transport, CryptoLevel::Handshake)?, 0)
-                    .context(run_error::CapacitySnafu)?,
-                OneRttWindow::check(capacity(transport, CryptoLevel::OneRtt)?, 0)
-                    .context(run_error::CapacitySnafu)?,
+                capacity(transport, CryptoLevel::Handshake)?,
+                capacity(transport, CryptoLevel::OneRtt)?,
             ),
         };
+        let handshake = HandshakeWindow::check(
+            handshake,
+            HandshakeWindow::client_message_requirement(limits),
+        )
+        .context(run_error::CapacitySnafu)?;
+        let tickets =
+            OneRttWindow::check(tickets, OneRttWindow::client_message_requirement(limits))
+                .context(run_error::CapacitySnafu)?;
         transport
             .check_handshake_window(handshake)
             .map_err(window_error)?;
         transport
             .check_one_rtt_window(tickets)
             .map_err(window_error)?;
-        initial(transport, settings.as_ref().map(|w| w.initial))?;
+        initial(
+            transport,
+            settings.as_ref().map(|w| w.initial),
+            InitialWindow::client_message_requirement(limits),
+        )?;
         Ok(ClientData {
             handshake,
             tickets,
@@ -152,8 +183,13 @@ where
         })
     }
 
-    fn begin(input: HandshakeInput<Engine<C>>) -> ClientCall<C, S> {
-        Box::pin(LentCall::new(client::Handshake::new(input.start)))
+    /// A client is the one that writes the first message.
+    fn check_first_message(_: &Handshake<C>) -> Result<(), Failure<C>> {
+        Ok(())
+    }
+
+    fn begin(_: &mut Handshake<C>, engine: E, _: MessageLimits) -> ClientCall<C, E, S> {
+        Box::pin(LentCall::new(client::Handshake::new(engine)))
     }
 
     drive!(client);

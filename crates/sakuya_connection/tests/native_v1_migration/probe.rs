@@ -1,7 +1,6 @@
 use std::{cell::RefCell, num::NonZeroUsize, rc::Rc, task::Poll, time::Duration};
 
 use bytes::Bytes;
-use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, need::Cap, structure::KeyAddress};
 use nitori_hetero::{List, list, list_pat};
@@ -16,7 +15,7 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         self,
-        advancing::{ConnectionExporter, HandshakeStart},
+        advancing::ConnectionExporter,
         amplification::AddressValidation,
         application_handles::{
             atomic_caps::{ProbeLinkPathCap, ProbeLinkPathError},
@@ -251,7 +250,6 @@ pub(super) fn setup_wait_pair(
     advance_to(Duration::ZERO);
 
     let clock = tls_clock();
-    let limits = MessageLimits::default();
     let client_link = if preferred.is_some() {
         crate::fixtures::link_to("192.0.2.100:4433".parse().unwrap())
     } else {
@@ -268,7 +266,6 @@ pub(super) fn setup_wait_pair(
     ];
     let (client_routing, client_receiver) = Routing::new(&extra_cids);
     let (client_start, client_args) = args::<WaitClientChoices, Parts>(
-        HandshakeStart::new(client_engine(&clock, 1), limits),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
@@ -288,7 +285,9 @@ pub(super) fn setup_wait_pair(
     let sakuya_test_support::driving::SharedStart {
         connection: client,
         driver: mut client_driver,
-    } = sakuya_test_support::driving::share(started, |driver| Rc::new(RefCell::new(driver)));
+    } = sakuya_test_support::driving::share(started, client_engine(&clock, 1), |driver| {
+        Rc::new(RefCell::new(driver))
+    });
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client_driver).is_pending());
 
@@ -309,7 +308,6 @@ pub(super) fn setup_wait_pair(
         .map(|(_, payload)| arrived(payload, &server_link))
         .collect();
     let mut server_raw_args = args::<ServerChoices, Parts>(
-        HandshakeStart::new(server_engine(&clock), limits),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),
@@ -343,7 +341,9 @@ pub(super) fn setup_wait_pair(
     let sakuya_test_support::driving::SharedStart {
         connection: server,
         driver: server_driver,
-    } = sakuya_test_support::driving::share(started, |driver| Rc::new(RefCell::new(driver)));
+    } = sakuya_test_support::driving::share(started, server_engine(&clock), |driver| {
+        Rc::new(RefCell::new(driver))
+    });
     let server_outer = Outer::new();
 
     WaitPair {

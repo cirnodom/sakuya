@@ -17,10 +17,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use common::{Outer, TestClock, TestLink, TestLinkId, advance_to, events, ms};
 use fixtures::{
-    CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, args, cid, client_capacities, client_engine,
-    first_local, link, tls_clock,
+    CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, args, cid, client_capacities, first_local, link,
 };
-use kasen_handshake::{message::MessageLimits, schedule::TrafficSecret};
+use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::HashAlgorithm;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{
@@ -36,7 +35,7 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         self,
-        advancing::{HandshakeStart, cancel_driver::HandshakeCancellation},
+        advancing::cancel_driver::HandshakeCancellation,
         amplification::AddressValidation,
         driver_declarations::PathSendJournalsOf,
         events::KeyChange,
@@ -100,7 +99,6 @@ impl Client {
         advance_to(ms(0));
         let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
         let mut inputs = args::<ClientChoices, Parts>(
-            HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
             ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
             AddressValidation::Validated,
             client_capacities(),

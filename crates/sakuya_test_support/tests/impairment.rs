@@ -577,14 +577,14 @@ impl Pair {
         at: &Addresses,
     ) -> Self {
         Self::connect_with(seed, impairments, qlog, at, |link| {
-            let outgoing = link.configure::<Client>(
-                client_config!(ClientChoices, qlog.map(Path::to_path_buf)),
-                ServerTarget::from_host_name("example.com").unwrap(),
-            );
+            let target = ServerTarget::from_host_name("example.com").unwrap();
+            let config = client_config!(ClientChoices, qlog.map(Path::to_path_buf));
+            let engine = config.handshake().start(&target);
+            let outgoing = link.configure::<Client>(config, target);
             let SharedStart {
                 connection: client_connection,
                 driver: client_task,
-            } = driving::share(outgoing.start().unwrap(), |driver| {
+            } = driving::share(outgoing.start().unwrap(), engine, |driver| {
                 Rc::new(RefCell::new(driver))
             });
             let client_conn = ConnectionHandle::new(client_connection);
@@ -689,10 +689,11 @@ impl<H> Pair<H> {
         let input = within("the first Initial", registered.initial_arrived())
             .await
             .unwrap();
+        let engine = config.handshake().start();
         let SharedStart {
             connection: server_connection,
             driver: server_task,
-        } = driving::share(input.start::<Server>(config).unwrap(), |driver| {
+        } = driving::share(input.start::<Server>(config).unwrap(), engine, |driver| {
             Rc::new(RefCell::new(driver))
         });
         let server_conn = ConnectionHandle::new(server_connection);

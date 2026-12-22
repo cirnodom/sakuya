@@ -16,9 +16,9 @@ use sakuya_connection::connection_id::local::ConnectionIdGenerationError;
 use sakuya_connection::{
     v1::handshake::Started,
     v1::{
-        address_token::fits_initial_packet, advancing::HandshakeStart,
-        amplification::AddressValidation, first_flight::FirstFlight,
-        handshake_done::ClientOnlyStart, input::InitialPathReceiver, link::LinkFacts,
+        address_token::fits_initial_packet, amplification::AddressValidation,
+        first_flight::FirstFlight, handshake_done::ClientOnlyStart, input::InitialPathReceiver,
+        link::LinkFacts,
     },
 };
 use sakuya_link::Link as _;
@@ -262,8 +262,6 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
             zero_length: _,
             initial_dcid: _,
         } = self;
-        let handshake = config.handshake();
-        let handshake = HandshakeStart::new(handshake.start(&server_name), handshake.limits());
         let token = config
             .address_tokens
             .take(&server_name, original_version)
@@ -274,7 +272,6 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
         let sink = KeyedAddressTokenSink::new(config.address_tokens.clone(), server_name);
         let core = CoreFacts {
             crypto: domain.crypto.clone(),
-            handshake,
             side: ClientOnlyStart::new(token, sink, config.retry_policy.clone()),
             client_dcid,
             original_destination_connection_id: None,

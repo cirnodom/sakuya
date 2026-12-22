@@ -1,7 +1,7 @@
 use std::{fmt::Debug, time::Duration};
 
 use bytes::Bytes;
-use kasen_handshake::{engine::CryptoLevel, message::MessageLimits};
+use kasen_handshake::engine::CryptoLevel;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_hetero::{List, list, list_pat};
@@ -13,7 +13,6 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         self, MakerChoices,
-        advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
         common_choices::{CommonHostChoices, V1Choices},
         crypto::send::CryptoSender,
@@ -124,7 +123,6 @@ impl Server {
         let link = link();
         let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
         let mut inputs = args::<RecordingChoices, Parts>(
-            HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
             ServerOnlyStart::new(common::TestNewTokenIssuer),
             validation,
             server_capacities(),

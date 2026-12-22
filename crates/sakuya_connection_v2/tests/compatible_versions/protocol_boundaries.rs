@@ -152,7 +152,6 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
     let (server_routing, server_receiver) = Routing::new(&[cid(&RETRY_SCID), cid(&SERVER_CID)]);
 
     let c_base = client_base_args::<ClientChoices, CompatibleProtocol, V1OrV2>(
-        client_engine(&clock),
         client_receiver,
         &client_routing,
     );
@@ -163,7 +162,12 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
         SoleLogicalPath,
         test_common::TestLink(client_link.clone()),
     );
-    let mut client = Endpoint::new(client_driver, client_routing, client_link);
+    let mut client = Endpoint::new(
+        client_driver,
+        client_engine(&clock),
+        client_routing,
+        client_link,
+    );
     let _ = client.poll_outbound();
 
     let wrong_tag_retry = build_retry_packet(
@@ -192,7 +196,6 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
     assert!(!retried_flight.is_empty());
 
     let s_base = server_base_args::<ServerChoices, CompatibleProtocol, V1OrV2>(
-        server_engine(&clock),
         retried_flight.clone(),
         server_receiver,
         &server_routing,
@@ -207,7 +210,12 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
         SoleLogicalPath,
         test_common::TestLink(server_link.clone()),
     );
-    let mut server = Endpoint::new(server_driver, server_routing, server_link);
+    let mut server = Endpoint::new(
+        server_driver,
+        server_engine(&clock),
+        server_routing,
+        server_link,
+    );
     let mut c2s = retried_flight;
     let mut s2c = Vec::new();
     complete_pair_with!(

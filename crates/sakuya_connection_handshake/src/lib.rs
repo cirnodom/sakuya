@@ -6,14 +6,16 @@
 //!
 //! Use [`quic::ClientHandshake`] or [`quic::ServerHandshake`] to run with
 //! a native connection. Pass the handshake authority from
-//! [`Started`](sakuya_connection::v1::handshake::Started) to `new` when
-//! the receiver already has all required CRYPTO windows. Use `with_windows`
+//! [`Started`](sakuya_connection::v1::handshake::Started), the TLS engine
+//! and the limits of the messages it reads to `new` when the receiver
+//! already has all required CRYPTO windows. Use `with_windows`
 //! to supply checked windows when only Initial is open. Poll with the
 //! driver directly or use `run_shared` with a matching connection handle.
-//! Before advancing the engine the flow checks the grants against this
-//! connection. To correct a local window preparation error, call
-//! [`quic::ClientHandshake::set_windows`] or [`quic::ServerHandshake::set_windows`]
-//! and resume the same flow. Each buffer opens only when its level is enabled.
+//! Before advancing the engine the flow checks that the CRYPTO windows hold
+//! the messages it reads. A window that is too small can be corrected on the
+//! same flow while its level is not open, and at Initial also afterwards. A
+//! Handshake or 1-RTT window that is already open cannot:
+//! [the module](quic#receive-windows) tells how to choose the sizes.
 //!
 //! For a custom transport, each side has two
 //! operations. Start with [`client::Handshake`] or

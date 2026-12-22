@@ -936,7 +936,6 @@ mod tests {
     }
 
     impl Side for TestSide {
-        type Tls = ();
         type Start = ();
         type Own = HandshakeDoneSource;
 

@@ -15,7 +15,8 @@ use std::{
 };
 
 use kasen_handshake::{
-    client::engine::ClientHandshakeSteps, schedule::Exporter, server::engine::ServerHandshakeSteps,
+    client::engine::ClientHandshakeSteps, message::MessageLimits, schedule::Exporter,
+    server::engine::ServerHandshakeSteps,
 };
 use sakuya_connection::{
     connection_driver::{ConnectionComposition, ConnectionDriver},
@@ -37,8 +38,35 @@ type Role<C> = <<C as ConnectionComposition>::Choices as V1Choices>::Side;
 type Local<C> = Rc<RefCell<ConnectionDriver<C>>>;
 type Failure<C> = HandshakeRunError<ConnectionErrorOf<<C as ConnectionComposition>::Protocol>>;
 
-/// Select the real kasen flow for a test composition's side.
+/// What a test runs a connection's handshake with: the engine, and the
+/// limits it reads messages within.
+pub struct HandshakeStart<E> {
+    engine: E,
+    limits: MessageLimits,
+}
+
+impl<E> HandshakeStart<E> {
+    /// `engine` within `limits`.
+    pub fn new(engine: E, limits: MessageLimits) -> Self {
+        Self { engine, limits }
+    }
+}
+
+/// The engine within the default limits.
+impl<E> From<E> for HandshakeStart<E> {
+    fn from(engine: E) -> Self {
+        Self::new(engine, MessageLimits::default())
+    }
+}
+
+type EngineOf<C> = <Role<C> as HandshakeRole<C>>::Engine;
+
+/// Select the real kasen flow for a test composition's side. The side's
+/// handshake types are those of a kasen engine, which is the engine run.
 pub trait HandshakeRole<C: HandshakeConnection> {
+    /// The engine.
+    type Engine;
+
     /// The movable handshake and its ticket work. The direct driver
     /// never constructs the shared wrapper.
     type Flow<S: SharedConnection<Composition = C> + 'static>;
@@ -46,6 +74,7 @@ pub trait HandshakeRole<C: HandshakeConnection> {
     /// Take responsibility for this connection's handshake.
     fn start<S: SharedConnection<Composition = C> + 'static>(
         handshake: Handshake<C>,
+        start: HandshakeStart<Self::Engine>,
     ) -> Self::Flow<S>;
 
     /// Borrow the driver for the current poll only.
@@ -65,12 +94,14 @@ pub trait HandshakeRole<C: HandshakeConnection> {
 
 macro_rules! run {
     ($flow:ident) => {
-        type Flow<S: SharedConnection<Composition = C> + 'static> = $flow<C, S>;
+        type Engine = E;
+        type Flow<S: SharedConnection<Composition = C> + 'static> = $flow<C, E, S>;
 
         fn start<S: SharedConnection<Composition = C> + 'static>(
             handshake: Handshake<C>,
+            start: HandshakeStart<E>,
         ) -> Self::Flow<S> {
-            $flow::new(handshake)
+            $flow::new(handshake, start.engine, start.limits)
         }
 
         fn poll(
@@ -94,7 +125,7 @@ macro_rules! run {
 impl<C, E, Tk, Rp> HandshakeRole<C> for Client<E, Tk, Rp>
 where
     C: HandshakeConnection<Choices: V1Choices<Side = Self>>,
-    Self: Side<Tls = E> + CommonSide<AlertError = E::AlertError>,
+    Self: Side + CommonSide<AlertError = E::AlertError>,
     E: ClientHandshakeSteps + 'static,
     for<'a, 'v> C::Interaction<'a, 'v>: ClientTransport<Exporter = Exporter<E::Crypto>>,
 {
@@ -104,7 +135,7 @@ where
 impl<C, E, Ti> HandshakeRole<C> for Server<E, Ti>
 where
     C: HandshakeConnection<Choices: V1Choices<Side = Self>>,
-    Self: Side<Tls = E> + CommonSide<AlertError = E::AlertError>,
+    Self: Side + CommonSide<AlertError = E::AlertError>,
     E: ServerHandshakeSteps<TicketIssueError: Error + 'static> + 'static,
     for<'a, 'v> C::Interaction<'a, 'v>:
         ServerTransport<Target = E::Target, Exporter = Exporter<E::Crypto>>,
@@ -168,11 +199,12 @@ where
     Role<C>: HandshakeRole<C>,
 {
     /// Start both parts of a native connection in this test task.
-    pub fn new(started: Started<C>) -> Self {
+    pub fn new(started: Started<C>, start: impl Into<HandshakeStart<EngineOf<C>>>) -> Self {
         Self {
             driver: started.driver,
             work: Some(<Role<C> as HandshakeRole<C>>::start::<Local<C>>(
                 started.handshake,
+                start.into(),
             )),
         }
     }
@@ -296,6 +328,7 @@ where
 /// `Arc<Mutex<_>>`. The handshake runs outside that wrapper.
 pub fn share<C, S>(
     started: Started<C>,
+    start: impl Into<HandshakeStart<EngineOf<C>>>,
     wrap: impl FnOnce(ConnectionDriver<C>) -> S,
 ) -> SharedStart<S>
 where
@@ -308,7 +341,7 @@ where
         driver: SharedConnectionDriver::new(connection.clone()),
         work: Some(SharedWork {
             handle: ConnectionHandle::new(connection.clone()),
-            flow: <Role<C> as HandshakeRole<C>>::start::<S>(started.handshake),
+            flow: <Role<C> as HandshakeRole<C>>::start::<S>(started.handshake, start.into()),
         }),
     };
     SharedStart { connection, driver }

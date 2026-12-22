@@ -40,7 +40,6 @@ fn server_with_links(
 ) -> Driver<DriverChoices> {
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let (start, args) = args::<ServerChoices, ProtocolParts>(
-        HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
         v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),

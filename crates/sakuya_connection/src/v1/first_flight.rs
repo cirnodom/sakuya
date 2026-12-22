@@ -14,7 +14,8 @@
 //! Initial space of the first logical path, the bytes received for the
 //! anti-amplification limit of the first logical link, and the inputs held
 //! for the first logical path. The first ClientHello read with it waits for
-//! the server handshake.
+//! the server handshake; when a reader took bytes and recorded no message,
+//! the handshake is told that they do not come again.
 //!
 //! Before the root is built, each node gets its own start. The initial
 //! send side gets the peer's handshake connection ID, the first link
@@ -48,7 +49,10 @@ use bytes::Bytes;
 use core::{fmt, mem, ops::Range};
 use kasen_handshake::{
     engine::HandshakeError,
-    server::engine::{FirstClientHello, ReadFirstClientHelloError},
+    server::{
+        engine::{FirstClientHello, ReadFirstClientHelloError},
+        handshake::FirstMessage,
+    },
 };
 use sakuya_datagram_routing_v1::claim::queue::TakenDatagramDeliveries;
 use sakuya_link::{CopiedPayload, Link, ReceivedDatagram};
@@ -116,7 +120,7 @@ pub(super) struct FirstFlightInputs<T: Choices, V: VersionProtection<T::Crypto>>
 pub(super) struct InitialInput<T: Choices, V: VersionProtection<T::Crypto>> {
     pub(super) keys: Box<LevelKeys<T::Crypto, V>>,
     pub(super) crypto: CryptoReceiver<CryptoReceiveBufferOf<T>>,
-    pub(super) first: Option<FirstClientHello>,
+    pub(super) first: FirstMessage,
 }
 
 impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlight<T, V> {
@@ -139,8 +143,12 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlight<T, V> {
                 path: state.start,
                 read: Some(InitialInput {
                     keys: state.keys,
+                    first: match state.first {
+                        Some(first) => FirstMessage::Read(first),
+                        None if state.crypto.was_read() => FirstMessage::ReadElsewhere,
+                        None => FirstMessage::NotRead,
+                    },
                     crypto: state.crypto.into_receiver(capacities),
-                    first: state.first,
                 }),
             },
         }

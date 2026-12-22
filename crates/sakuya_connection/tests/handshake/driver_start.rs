@@ -1,4 +1,5 @@
 use super::*;
+use kasen_handshake::server::handshake::FirstMessage;
 use sakuya_test_support::connection_driver::{ReceiveFirstFlight, ServerChoices, ServerDriver};
 
 use kasen_handshake::engine::CryptoLevel;
@@ -21,7 +22,6 @@ fn abandoning_the_initial_path_start_releases_just_its_receiver() {
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let poster = receiver.poster();
     let input = args::<ServerChoices, Protocol>(
-        HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
         v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),
@@ -39,9 +39,8 @@ fn abandoning_the_initial_path_start_releases_just_its_receiver() {
     drop(nodes.initial_path);
     assert!(poster.is_closed());
 
-    let nitori_hetero::list_pat![mut open] = nodes.open;
-    assert!(open.handshake.take().is_some());
-    assert!(open.handshake.take().is_none());
+    let nitori_hetero::list_pat![open] = nodes.open;
+    assert!(matches!(open.first_message, FirstMessage::NotRead));
     let nitori_hetero::list_pat![root] = nodes.root;
     assert!(root.initial_keys.is_none());
 }
@@ -91,7 +90,6 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
     ));
     let hello_len = read.first_client_hello().unwrap().encoded().encoded().len();
     let mut old_args = args::<ServerChoices, ProtocolParts>(
-        HandshakeStart::new(server_engine(&clock), limits),
         v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         // Only Initial was in use before acceptance. The host now
@@ -110,7 +108,7 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
     old_args.max_held_inputs = 0;
     old_args.max_held_input_bytes = 0;
     let (start, args) = old_args.into_driver_inputs();
-    assert!(start.open.first_client_hello.is_some());
+    assert!(matches!(start.open.first_message, FirstMessage::Read(_)));
     assert_eq!(
         args.state.crypto_receive.capacity(CryptoLevel::Initial),
         Some(32 * 1024)

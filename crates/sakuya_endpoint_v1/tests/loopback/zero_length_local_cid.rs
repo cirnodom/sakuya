@@ -30,11 +30,14 @@ fn second_connection_on_same_local_end_is_rejected_until_first_releases() {
             ServerTarget::from_host_name("example.com").unwrap(),
         );
         first.use_zero_length_local_cid().unwrap();
-        let (first_conn, first_task) = spawn_connection!(first.start().unwrap());
+        let (first_conn, first_task) =
+            spawn_connection!(first.start().unwrap(), client_tls!(settings));
 
         let input1 = ready(&mut incoming).await;
-        let (server_conn1, server_task1) =
-            spawn_connection!(input1.start::<Server>(server.connection.clone()).unwrap());
+        let (server_conn1, server_task1) = spawn_connection!(
+            input1.start::<Server>(server.connection.clone()).unwrap(),
+            server_tls!(server.connection)
+        );
 
         within(
             "the first client handshake completes with zero-length local CID",
@@ -92,11 +95,14 @@ fn second_connection_on_same_local_end_is_rejected_until_first_releases() {
             ServerTarget::from_host_name("example.com").unwrap(),
         );
         third.use_zero_length_local_cid().unwrap();
-        let (third_conn, third_task) = spawn_connection!(third.start().unwrap());
+        let (third_conn, third_task) =
+            spawn_connection!(third.start().unwrap(), client_tls!(settings));
 
         let input3 = ready(&mut incoming).await;
-        let (server_conn3, server_task3) =
-            spawn_connection!(input3.start::<Server>(server.connection.clone()).unwrap());
+        let (server_conn3, server_task3) = spawn_connection!(
+            input3.start::<Server>(server.connection.clone()).unwrap(),
+            server_tls!(server.connection)
+        );
 
         within(
             "the third client handshake completes with zero-length local CID",

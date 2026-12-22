@@ -4,17 +4,48 @@
 //! another task, including after the client has begun reading tickets.
 //! It holds no copy of the shared connection. Each transport operation
 //! releases the connection before kasen continues.
+//!
+//! # Receive windows
+//!
+//! An engine reads a whole message at once, so the CRYPTO window of each
+//! level must hold the largest message the engine reads there within its
+//! limits. The first poll of a flow checks this before it reads or writes
+//! anything. A connection's own configuration does not know the engine, and
+//! accepts any window from QUIC's minimum up. These functions give the sizes
+//! to choose:
+//!
+//! - Initial: [`InitialWindow::client_message_requirement`] and
+//!   [`InitialWindow::server_message_requirement`];
+//! - Handshake: [`HandshakeWindow::client_message_requirement`] and
+//!   [`HandshakeWindow::server_message_requirement`];
+//! - 1-RTT, for a client: [`OneRttWindow::client_message_requirement`].
+//!
+//! After the check failed, `set_windows` can enlarge the Initial window, and
+//! give another one for a level that is not open yet: one that the
+//! connection was not given a window for when it was made. A Handshake or
+//! 1-RTT window that is already open keeps its size. If it is too small, the
+//! flow fails again whatever `set_windows` gives: the host closes the
+//! connection and makes another one with larger windows.
+//!
+//! A server's flow cannot tell whether its engine asks for a client
+//! certificate, and checks the Handshake window for the client's Finished
+//! only. A host whose engine asks for one gives the level what
+//! [`HandshakeWindow::server_message_requirement`] says for it. A certificate
+//! that does not fit closes the connection with CRYPTO_BUFFER_EXCEEDED in the
+//! middle of the handshake.
 
 use alloc::{boxed::Box, rc::Rc};
 use core::{
     cell::RefCell,
     future::poll_fn,
+    mem,
     pin::{Pin, pin},
     task::{Context, Poll},
 };
 
 use kasen_handshake::{
     engine::{CryptoLevel, HandshakeError, ResumptionScope},
+    message::MessageLimits,
     schedule::Exporter,
 };
 use nitori_call::LentCall;
@@ -23,7 +54,6 @@ use sakuya_connection::{
     error::ConnectionErrorOf,
     shared::SharedConnection,
     v1::{
-        Side,
         application_handles::connection::ConnectionHandle,
         common_choices::{CommonSide, V1Choices},
         crypto::{
@@ -31,7 +61,7 @@ use sakuya_connection::{
             InitialWindow, OneRttWindow,
         },
         handshake::{
-            Handshake, HandshakeAccessError, HandshakeConnection, HandshakeInput,
+            Handshake, HandshakeAccessError, HandshakeConnection,
             transport::{HandshakeOperationError, ReceiveQueueGrowthError, Transport},
             version::VersionExchangeError,
         },
@@ -42,7 +72,6 @@ use snafu::{ResultExt as _, Snafu};
 use self::io::{Host, View};
 
 type SideOf<C> = <<C as ConnectionComposition>::Choices as V1Choices>::Side;
-type Engine<C> = <SideOf<C> as Side>::Tls;
 type Alert<C> = <SideOf<C> as CommonSide>::AlertError;
 type ProtocolError<C> = ConnectionErrorOf<<C as ConnectionComposition>::Protocol>;
 type Failure<C> = HandshakeRunError<ProtocolError<C>>;
@@ -66,18 +95,15 @@ pub enum ResizeError {
     },
 }
 
-/// The flow no longer holds an unused handshake input.
+/// The engine has begun its work, or the flow has ended.
 #[derive(Debug, Snafu)]
-#[snafu(display("the handshake has already started or its input is unavailable"))]
+#[snafu(display("the handshake has already started"))]
 pub struct HandshakeAlreadyStartedError;
 
 /// Why the host could not continue the handshake.
 #[derive(Debug, Snafu)]
 #[snafu(module(run_error))]
 pub enum HandshakeRunError<E> {
-    /// The original engine was already taken by another flow.
-    #[snafu(display("the handshake input was already taken"))]
-    InputTaken,
     /// The supplied driver or handle could not be used.
     #[snafu(display("cannot access the handshake connection"))]
     Access {
@@ -85,6 +111,7 @@ pub enum HandshakeRunError<E> {
         source: HandshakeAccessError,
     },
     /// A required window was not supplied to the flow or to the receiver.
+    /// `set_windows` can still supply it.
     #[snafu(display("missing an open {level:?} CRYPTO window ({state:?})"))]
     MissingWindow {
         /// The level the engine needs.
@@ -92,12 +119,19 @@ pub enum HandshakeRunError<E> {
         /// The current receive state.
         state: CryptoWindowState,
     },
-    /// A previously configured budget cannot be used as a window.
-    #[snafu(display("invalid CRYPTO receive capacity"))]
+    /// A receive window cannot hold the messages the engine reads within its
+    /// limits. Nothing was read or written. Whether the window can still be
+    /// corrected depends on [its level](self#receive-windows).
+    #[snafu(display("a CRYPTO receive window is too small for the handshake"))]
     Capacity {
-        /// The size check.
+        /// The level with its window and what it needs.
         source: CryptoCapacityError,
     },
+    /// The host read the client's first message before it made the
+    /// connection and did not record it, so the handshake would wait for it
+    /// forever. Nothing was read or written.
+    #[snafu(display("the first ClientHello was read before the handshake and not recorded"))]
+    FirstMessageReadElsewhere,
     /// The operation does not apply to the current transport state.
     #[snafu(display("cannot apply a handshake operation"))]
     Operation {
@@ -126,16 +160,20 @@ fn window_error<E>(source: CryptoWindowError) -> HandshakeRunError<E> {
     }
 }
 
+/// Checks that the Initial window, enlarged by `grant`, holds a message of
+/// `minimum` bytes, and then enlarges it.
 fn initial<E>(
     transport: &mut impl Transport,
     grant: Option<InitialWindow>,
+    minimum: usize,
 ) -> Result<(), HandshakeRunError<E>> {
+    let current = capacity(transport, CryptoLevel::Initial)?;
+    let granted = grant.map_or(0, |window| window.capacity());
+    InitialWindow::check(current.max(granted), minimum).context(run_error::CapacitySnafu)?;
     if let Some(window) = grant {
         transport
             .ensure_initial_window(window)
             .map_err(window_error)?;
-    } else {
-        capacity::<E>(transport, CryptoLevel::Initial)?;
     }
     Ok(())
 }
@@ -207,7 +245,8 @@ impl<C: HandshakeConnection, S: SharedConnection<Composition = C>> Target<'_, C,
 enum Phase<E, W, D, H, T> {
     Start {
         settings: W,
-        input: Option<HandshakeInput<E>>,
+        engine: E,
+        limits: MessageLimits,
     },
     Running {
         data: D,
@@ -261,9 +300,12 @@ macro_rules! drive {
         }
 
         /// Advance alongside a directly held driver until stopped, or until
-        /// the server has issued its tickets. After a window preparation
-        /// error, call [`Self::set_windows`] before retrying this flow.
-        /// Otherwise stop polling on readiness.
+        /// the server has issued its tickets. The first poll checks that the
+        /// receive windows hold the messages the engine reads, before it
+        /// reads or writes anything. After an error of that check, correct
+        /// the window with [`Self::set_windows`] before retrying this flow,
+        /// if it [still can be](super#receive-windows). Otherwise stop
+        /// polling on readiness.
         ///
         /// # Errors
         ///
@@ -314,8 +356,9 @@ macro_rules! drive {
                 // Validate the handle even while kasen is waiting on an
                 // external service and might perform no transport operation.
                 let setup = target.interact(&mut self.handshake, |transport| match &self.phase {
-                    Phase::Start { input: None, .. } => Err(HandshakeRunError::InputTaken),
-                    Phase::Start { settings, .. } => Self::prepare(transport, settings).map(Some),
+                    Phase::Start {
+                        settings, limits, ..
+                    } => Self::prepare(transport, settings, limits).map(Some),
                     _ => Ok(None),
                 });
                 match setup {
@@ -325,7 +368,7 @@ macro_rules! drive {
                     }
                     Err(source) => return Poll::Ready(Err(HandshakeRunError::Access { source })),
                     // Window preparation precedes parameter publication and
-                    // engine work. Keep the same input for a corrected grant.
+                    // engine work. Keep the engine for a corrected grant.
                     Ok(Err(
                         source @ (HandshakeRunError::MissingWindow { .. }
                         | HandshakeRunError::Capacity { .. }
@@ -341,18 +384,23 @@ macro_rules! drive {
                         );
                     }
                     Ok(Ok(Some(data))) => {
-                        if let Phase::Start { input, .. } = &mut self.phase {
-                            let input = input.take().ok_or(HandshakeRunError::InputTaken)?;
-                            self.phase = Phase::Running {
+                        Self::check_first_message(&self.handshake)?;
+                        self.phase = match mem::replace(&mut self.phase, Phase::Ended) {
+                            Phase::Start { engine, limits, .. } => Phase::Running {
                                 data,
-                                work: Work::Handshake(Self::begin(input)),
-                            };
-                        }
+                                work: Work::Handshake(Self::begin(
+                                    &mut self.handshake,
+                                    engine,
+                                    limits,
+                                )),
+                            },
+                            phase => phase,
+                        };
                     }
                     Ok(Ok(None)) => {}
                 }
                 let Phase::Running { data, work } = &mut self.phase else {
-                    return Poll::Ready(Err(HandshakeRunError::InputTaken));
+                    continue;
                 };
                 let mut deferred = None;
                 let view = View {
@@ -389,9 +437,8 @@ macro_rules! drive {
                         return Poll::Ready(Ok(()));
                     }
                     Poll::Ready(Ok(Some(state))) => {
-                        *work = Work::Tickets(Box::pin(LentCall::new(
-                            $side::Tickets::<Engine<C>>::new(state),
-                        )));
+                        *work =
+                            Work::Tickets(Box::pin(LentCall::new($side::Tickets::<E>::new(state))));
                     }
                 }
             }

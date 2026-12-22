@@ -327,7 +327,7 @@ fn a_connection_dropped_before_its_first_poll_records_nothing() {
     common::reset_links();
     common::advance_to(common::ms(0));
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-    let client = make_client(1, Bytes::new(), &routing, receiver, &link(), None);
+    let client = make_client(Bytes::new(), &routing, receiver, &link(), None);
 
     drop(client);
 

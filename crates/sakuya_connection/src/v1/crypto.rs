@@ -527,6 +527,15 @@ impl<B: CryptoReceiveBuffer + Default> FirstFlightCrypto<B> {
         result
     }
 
+    /// Whether a reader took any byte of the stream.
+    pub(super) fn was_read(&self) -> bool {
+        match &self.0.initial {
+            LevelInput::Open { buffer, .. } => buffer.read_end() != VarInt::from_u32(0),
+            // This stream never leaves Initial.
+            _ => false,
+        }
+    }
+
     /// Enlarge the active Initial window when the host supplies a larger
     /// bound. Keep the same read position and out-of-order data. The
     /// driver's settings must describe the bound actually in force.

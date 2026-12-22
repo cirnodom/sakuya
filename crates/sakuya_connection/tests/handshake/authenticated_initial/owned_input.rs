@@ -110,7 +110,6 @@ fn the_native_receiver_takes_its_held_initial_once() {
     PACKETS.with_borrow_mut(Vec::clear);
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&CLIENT_CID)]);
     let (start, args) = args::<ClientChoices, ProtocolParts>(
-        HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),

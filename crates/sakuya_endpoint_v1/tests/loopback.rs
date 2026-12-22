@@ -113,7 +113,7 @@ use sakuya_stream_v1::connection::{
     CloseReason, ImmediateClose, LayerEnd, TransportImmediateClose,
 };
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
-use sakuya_test_support::driving::{Direct, share};
+use sakuya_test_support::driving::{Direct, HandshakeStart, share};
 use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver};
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::connection_id::{
@@ -885,10 +885,36 @@ fn bind() -> UdpBinding<TokioClock> {
         .expect("a loopback socket binds")
 }
 
+/// What a server connection made with `$config` runs its handshake with.
+macro_rules! server_tls {
+    ($config:expr) => {{
+        let starts = $config.handshake();
+        HandshakeStart::new(
+            ServerHandshakeConfig::start(starts),
+            ServerHandshakeConfig::limits(starts),
+        )
+    }};
+}
+
+/// What a connection to `example.com` made with `$config` runs its
+/// handshake with.
+macro_rules! client_tls {
+    ($config:expr) => {{
+        let starts = $config.handshake();
+        HandshakeStart::new(
+            ClientHandshakeConfig::start(
+                starts,
+                &ServerTarget::from_host_name("example.com").unwrap(),
+            ),
+            ClientHandshakeConfig::limits(starts),
+        )
+    }};
+}
+
 /// Run the transport and the matching external handshake on the same task.
 macro_rules! spawn_connection {
-    ($started:expr) => {{
-        let started = share($started, |driver| Rc::new(RefCell::new(driver)));
+    ($started:expr, $tls:expr) => {{
+        let started = share($started, $tls, |driver| Rc::new(RefCell::new(driver)));
         let handle = ConnectionHandle::new(started.connection);
         (handle, tokio::task::spawn_local(started.driver))
     }};
@@ -955,15 +981,18 @@ fn a_client_and_a_server_endpoint_handshake_on_the_loopback_interface() {
         .await
         .unwrap()
         .configure::<Client>(
-            settings,
+            settings.clone(),
             ServerTarget::from_host_name("example.com").unwrap(),
         );
-        let (client_conn, client_connection) = spawn_connection!(outgoing.start().unwrap());
+        let (client_conn, client_connection) =
+            spawn_connection!(outgoing.start().unwrap(), client_tls!(settings));
 
         let input = ready(&mut incoming).await;
         assert!(!input.facts().born_from_zero_rtt);
-        let (server_conn, server_connection) =
-            spawn_connection!(input.start::<Server>(connection.clone()).unwrap());
+        let (server_conn, server_connection) = spawn_connection!(
+            input.start::<Server>(connection.clone()).unwrap(),
+            server_tls!(connection)
+        );
 
         // The connection handles the endpoint gave see the handshake
         // complete on both sides.
@@ -1046,10 +1075,13 @@ fn a_refused_connection_ends_on_the_client_without_a_handshake() {
         .await
         .unwrap()
         .configure::<Client>(
-            settings,
+            settings.clone(),
             ServerTarget::from_host_name("example.com").unwrap(),
         );
-        let connection = tokio::task::spawn_local(Direct::new(outgoing.start().unwrap()));
+        let connection = tokio::task::spawn_local(Direct::new(
+            outgoing.start().unwrap(),
+            client_tls!(settings),
+        ));
 
         let input = ready(&mut incoming).await;
         let refused = input.refuse(TransportImmediateClose {
@@ -1400,10 +1432,11 @@ fn a_client_goes_on_after_a_retry_and_completes_its_handshake() {
         .await
         .unwrap()
         .configure::<Client>(
-            settings,
+            settings.clone(),
             ServerTarget::from_host_name("example.com").unwrap(),
         );
-        let (client_conn, client_connection) = spawn_connection!(outgoing.start().unwrap());
+        let (client_conn, client_connection) =
+            spawn_connection!(outgoing.start().unwrap(), client_tls!(settings));
 
         let input = ready(&mut incoming).await;
         assert!(within("the Retry is sent", input.retry()).await.is_ok());
@@ -1411,8 +1444,10 @@ fn a_client_goes_on_after_a_retry_and_completes_its_handshake() {
         // connection ID and with its token.
         let retried = ready(&mut incoming).await;
         assert!(matches!(retried.facts().token, ReturnedToken::Retry { .. }));
-        let (server_conn, server_connection) =
-            spawn_connection!(retried.start::<Server>(server.connection.clone()).unwrap());
+        let (server_conn, server_connection) = spawn_connection!(
+            retried.start::<Server>(server.connection.clone()).unwrap(),
+            server_tls!(server.connection)
+        );
 
         // The server's transport parameters state the Retry, which the
         // client checks.
@@ -1475,10 +1510,11 @@ fn a_client_answered_by_version_negotiation_ends_with_the_versions_listed() {
         .await
         .unwrap()
         .configure::<Client>(
-            settings,
+            settings.clone(),
             ServerTarget::from_host_name("example.com").unwrap(),
         );
-        let (client_conn, client_connection) = spawn_connection!(outgoing.start().unwrap());
+        let (client_conn, client_connection) =
+            spawn_connection!(outgoing.start().unwrap(), client_tls!(settings));
 
         let mut buffer = [0; 2048];
         let (_, from) = within("the client's Initial", async {
@@ -1782,7 +1818,7 @@ macro_rules! connect {
             $config.clone(),
             ServerTarget::from_host_name("example.com").unwrap(),
         );
-        spawn_connection!(outgoing.start().unwrap())
+        spawn_connection!(outgoing.start().unwrap(), client_tls!($config))
     }};
 }
 
@@ -1791,7 +1827,10 @@ macro_rules! start_server {
         start_server!($input, $config, Server)
     };
     ($input:expr, $config:expr, $role:ty) => {
-        spawn_connection!($input.start::<$role>($config.clone()).unwrap())
+        spawn_connection!(
+            $input.start::<$role>($config.clone()).unwrap(),
+            server_tls!($config)
+        )
     };
 }
 
@@ -1811,7 +1850,7 @@ macro_rules! read_client_hello {
 /// role.
 macro_rules! start_read_server {
     ($input:expr, $config:expr) => {
-        spawn_connection!($input.start($config.clone()).unwrap())
+        spawn_connection!($input.start($config.clone()).unwrap(), server_tls!($config))
     };
 }
 

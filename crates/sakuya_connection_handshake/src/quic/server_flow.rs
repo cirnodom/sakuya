@@ -7,6 +7,7 @@ use kasen_handshake::{
             Negotiated, ServerHandshakeCompleted, ServerHandshakeSteps, ServerHelloWritten,
             ServerTransport,
         },
+        handshake::FirstMessage,
         targets::SelectedTarget,
         ticket::TicketState,
     },
@@ -14,6 +15,7 @@ use kasen_handshake::{
 use nitori_crypto::AeadAlgorithm;
 use sakuya_connection::v1::{
     application_handles::connection::ServerHandshakeFacts,
+    common_choices::ServerSideTypes,
     handshake::transport::{ServerEarlyLayer, ServerTransport as ServerQuic},
 };
 
@@ -32,58 +34,79 @@ struct ServerData {
     early: ServerEarlyLayer,
 }
 
-type ServerPhase<C, S> =
-    Phase<Engine<C>, Option<Windows>, ServerData, ServerCall<C, S>, TicketCall<C, S>>;
-type ServerCall<C, S> = Call<C, S, ServerData, server::Handshake<Engine<C>>>;
-type TicketCall<C, S> = Call<C, S, ServerData, server::Tickets<Engine<C>>>;
-type Crypto<C> = <Engine<C> as ServerHandshakeSteps>::Crypto;
-type Service<C> = <Engine<C> as ServerHandshakeSteps>::Target;
+type ServerPhase<C, E, S> =
+    Phase<E, Option<Windows>, ServerData, ServerCall<C, E, S>, TicketCall<C, E, S>>;
+type ServerCall<C, E, S> = Call<C, S, ServerData, server::Handshake<E>>;
+type TicketCall<C, E, S> = Call<C, S, ServerData, server::Tickets<E>>;
 
-/// The movable server handshake. This work ends after issuing tickets or
-/// when the connection stops. The transport driver runs independently.
+/// The movable server handshake with its engine `E`. This work ends after
+/// issuing tickets or when the connection stops. The transport driver runs
+/// independently.
 #[must_use = "dropping the unfinished server handshake requests connection closure"]
-pub struct ServerHandshake<C, S = Rc<RefCell<ConnectionDriver<C>>>>
+pub struct ServerHandshake<C, E, S = Rc<RefCell<ConnectionDriver<C>>>>
 where
     C: HandshakeConnection,
     S: SharedConnection<Composition = C> + 'static,
-    Engine<C>: ServerHandshakeSteps<AlertError = Alert<C>, TicketIssueError: core::error::Error + 'static>
+    E: ServerHandshakeSteps<AlertError = Alert<C>, TicketIssueError: core::error::Error + 'static>
         + 'static,
     for<'a, 'v> C::Interaction<'a, 'v>:
-        ServerQuic<Target = Service<C>, Exporter = Exporter<Crypto<C>>>,
+        ServerQuic<Target = E::Target, Exporter = Exporter<E::Crypto>>,
 {
     handshake: Handshake<C>,
-    phase: ServerPhase<C, S>,
+    phase: ServerPhase<C, E, S>,
 }
 
-impl<C, S> ServerHandshake<C, S>
+impl<C, E, S> ServerHandshake<C, E, S>
 where
     C: HandshakeConnection,
+    SideOf<C>: ServerSideTypes,
     S: SharedConnection<Composition = C> + 'static,
-    Engine<C>: ServerHandshakeSteps<AlertError = Alert<C>, TicketIssueError: core::error::Error + 'static>
+    E: ServerHandshakeSteps<AlertError = Alert<C>, TicketIssueError: core::error::Error + 'static>
         + 'static,
     for<'a, 'v> C::Interaction<'a, 'v>:
-        ServerQuic<Target = Service<C>, Exporter = Exporter<Crypto<C>>>,
+        ServerQuic<Target = E::Target, Exporter = Exporter<E::Crypto>>,
 {
-    /// Use the receiver's open windows and enable the early application
-    /// layer even when the client did not send early data.
-    pub fn new(handshake: Handshake<C>) -> Self {
-        Self::start(handshake, None)
+    /// Run `engine`, which reads messages within `limits`. Use the
+    /// receiver's open windows and enable the early application layer even
+    /// when the client did not send early data.
+    ///
+    /// The first poll checks the windows against `limits`: Initial for a
+    /// ClientHello and Handshake for the client's Finished. An open Handshake
+    /// window that is too small [cannot be corrected](super#receive-windows)
+    /// on this connection.
+    ///
+    /// The engine does not tell here whether it asks for a client
+    /// certificate, so nothing checks the room for one. If it does, give the
+    /// Handshake level
+    /// [what that needs](HandshakeWindow::server_message_requirement).
+    pub fn new(handshake: Handshake<C>, engine: E, limits: MessageLimits) -> Self {
+        Self::start(handshake, engine, limits, None)
     }
 
     /// Supply checked windows and a policy for opening the early layer.
     /// Accepted early data always enables that layer.
     ///
     /// The first poll checks the later grants against the live connection
-    /// before growing Initial or advancing TLS. Correct a preparation error
-    /// with [`Self::set_windows`] and retry on the same connection.
+    /// before growing Initial or advancing TLS. A Handshake level the
+    /// connection has already opened keeps its window, and the poll fails if
+    /// that is smaller than the grant. [`Self::set_windows`] corrects the
+    /// [other grants](super#receive-windows) on the same connection.
+    ///
+    /// As for [`Self::new`], `handshake_window` is not checked for a client
+    /// certificate: if the engine asks for one, give
+    /// [what that needs](HandshakeWindow::server_message_requirement).
     pub fn with_windows(
         handshake: Handshake<C>,
+        engine: E,
+        limits: MessageLimits,
         initial: InitialWindow,
         handshake_window: HandshakeWindow,
         early: ServerEarlyLayer,
     ) -> Self {
         Self::start(
             handshake,
+            engine,
+            limits,
             Some(Windows {
                 initial,
                 handshake: handshake_window,
@@ -96,21 +119,27 @@ where
     /// This also works if a flow built by [`Self::new`] lacks a window. The next
     /// poll checks the replacement against the same connection.
     ///
+    /// It can only enlarge Initial and give a Handshake window while that
+    /// level is not open yet. A Handshake window that is already open but too
+    /// small makes every later poll fail, whatever is given here: make
+    /// another connection with
+    /// [larger windows](super#receive-windows) in its configuration.
+    ///
+    /// As for [`Self::new`], `handshake_window` is not checked for a client
+    /// certificate: if the engine asks for one, give
+    /// [what that needs](HandshakeWindow::server_message_requirement).
+    ///
     /// # Errors
     ///
-    /// Returns [`HandshakeAlreadyStartedError`] if the original input is
-    /// unavailable, the engine has begun work or this flow has ended.
+    /// Returns [`HandshakeAlreadyStartedError`] if the engine has begun work
+    /// or this flow has ended.
     pub fn set_windows(
         &mut self,
         initial: InitialWindow,
         handshake_window: HandshakeWindow,
         early: ServerEarlyLayer,
     ) -> Result<(), HandshakeAlreadyStartedError> {
-        let Phase::Start {
-            settings,
-            input: Some(_),
-        } = &mut self.phase
-        else {
+        let Phase::Start { settings, .. } = &mut self.phase else {
             return Err(HandshakeAlreadyStartedError);
         };
         *settings = Some(Windows {
@@ -121,30 +150,47 @@ where
         Ok(())
     }
 
-    fn start(mut handshake: Handshake<C>, settings: Option<Windows>) -> Self {
-        let input = handshake.take_input();
+    fn start(
+        handshake: Handshake<C>,
+        engine: E,
+        limits: MessageLimits,
+        settings: Option<Windows>,
+    ) -> Self {
         Self {
             handshake,
-            phase: Phase::Start { settings, input },
+            phase: Phase::Start {
+                settings,
+                engine,
+                limits,
+            },
         }
     }
 
     fn prepare(
         transport: &mut C::Interaction<'_, '_>,
         settings: &Option<Windows>,
+        limits: &MessageLimits,
     ) -> Result<ServerData, Failure<C>> {
         let (handshake, early) = match settings {
-            Some(w) => (w.handshake, w.early),
+            Some(w) => (w.handshake.capacity(), w.early),
             None => (
-                HandshakeWindow::check(capacity(transport, CryptoLevel::Handshake)?, 0)
-                    .context(run_error::CapacitySnafu)?,
+                capacity(transport, CryptoLevel::Handshake)?,
                 ServerEarlyLayer::Enable,
             ),
         };
+        let handshake = HandshakeWindow::check(
+            handshake,
+            HandshakeWindow::server_message_requirement(limits, false),
+        )
+        .context(run_error::CapacitySnafu)?;
         transport
             .check_handshake_window(handshake)
             .map_err(window_error)?;
-        initial(transport, settings.as_ref().map(|w| w.initial))?;
+        initial(
+            transport,
+            settings.as_ref().map(|w| w.initial),
+            InitialWindow::server_message_requirement(limits),
+        )?;
         Ok(ServerData {
             handshake,
             early,
@@ -152,12 +198,23 @@ where
         })
     }
 
-    fn begin(input: HandshakeInput<Engine<C>>) -> ServerCall<C, S> {
-        Box::pin(LentCall::new(server::Handshake::new(
-            input.start,
-            input.first,
-            input.limits,
-        )))
+    fn check_first_message(handshake: &Handshake<C>) -> Result<(), Failure<C>> {
+        if handshake.first_message_read_elsewhere() {
+            return Err(HandshakeRunError::FirstMessageReadElsewhere);
+        }
+        Ok(())
+    }
+
+    fn begin(
+        handshake: &mut Handshake<C>,
+        engine: E,
+        limits: MessageLimits,
+    ) -> ServerCall<C, E, S> {
+        let first = match handshake.take_first_message() {
+            FirstMessage::Read(first) => Some(first),
+            FirstMessage::NotRead | FirstMessage::ReadElsewhere => None,
+        };
+        Box::pin(LentCall::new(server::Handshake::new(engine, first, limits)))
     }
 
     drive!(server);

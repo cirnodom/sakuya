@@ -12,7 +12,6 @@ use std::{
 };
 
 use bytes::{Buf, Bytes};
-use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_hetero::list;
 use sakuya_connection::{
@@ -22,7 +21,6 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         self, MakerChoices,
-        advancing::HandshakeStart,
         amplification::AddressValidation,
         application_handles::{
             connection::ConnectionHandle, established_layer::OpenStreams, stream::StreamWrite,
@@ -308,7 +306,6 @@ impl Pair {
         let (client_link, server_link) = (link(), link());
         let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
         let client_args = args::<ClientChoices, Parts>(
-            HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
             ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
             AddressValidation::Validated,
             client_capacities(),
@@ -318,14 +315,16 @@ impl Pair {
             first_local(&CLIENT_CID, 0xc1),
         );
         let (start, client_args) = client_args.into_driver_inputs();
-        let mut client =
-            sakuya_test_support::driving::Direct::new(ConnectionDriver::<ClientDriver>::start(
+        let mut client = sakuya_test_support::driving::Direct::new(
+            ConnectionDriver::<ClientDriver>::start(
                 TestClock,
                 list![start],
                 list![client_args, (), ()],
                 SoleLogicalPath,
                 TestLink(client_link.clone()),
-            ));
+            ),
+            client_engine(&clock, 1),
+        );
         let outer = Outer::new();
         assert!(outer.poll(&mut client).is_pending());
         let flight = common::take_sent()
@@ -335,7 +334,6 @@ impl Pair {
         let (server_routing, server_receiver) =
             Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
         let server_args = args::<ServerChoices, Parts>(
-            HandshakeStart::new(server_engine(&clock), MessageLimits::default()),
             ServerOnlyStart::new(common::TestNewTokenIssuer),
             AddressValidation::NotValidated,
             server_capacities(),
@@ -353,7 +351,9 @@ impl Pair {
         let sakuya_test_support::driving::SharedStart {
             connection: server,
             driver,
-        } = sakuya_test_support::driving::share(started, |driver| Rc::new(RefCell::new(driver)));
+        } = sakuya_test_support::driving::share(started, server_engine(&clock), |driver| {
+            Rc::new(RefCell::new(driver))
+        });
         let mut pair = Self {
             client,
             client_routing,

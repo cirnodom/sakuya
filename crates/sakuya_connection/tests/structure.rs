@@ -32,7 +32,6 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         self,
-        advancing::HandshakeStart,
         amplification::AddressValidation,
         application_handles::connection::{ConnectionHandleStateOf, LayerId},
         first_flight::FirstFlight,
@@ -80,12 +79,15 @@ fn server() -> sakuya_test_support::driving::Direct<ServerDriver> {
     events::reset();
     advance_to(ms(0));
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    sakuya_test_support::driving::Direct::new(make_server(
-        FirstFlight::Datagrams(Vec::new()),
-        receiver,
-        &routing,
-        link(),
-    ))
+    sakuya_test_support::driving::Direct::new(
+        make_server(
+            FirstFlight::Datagrams(Vec::new()),
+            receiver,
+            &routing,
+            link(),
+        ),
+        server_engine(&tls_clock()),
+    )
 }
 
 fn make_server(
@@ -95,7 +97,6 @@ fn make_server(
     link: TestLinkId,
 ) -> v1::handshake::Started<ServerDriver> {
     let (start, args) = args::<ServerChoices, Parts>(
-        HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
         v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),
@@ -127,7 +128,6 @@ fn connected_server() -> (SharedServer, Outer, TestLinkId) {
     let limits = MessageLimits::default();
 
     let (client_start, client_args) = args::<ClientChoices, Parts>(
-        HandshakeStart::new(client_engine(&clock, 1), limits),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
@@ -137,14 +137,16 @@ fn connected_server() -> (SharedServer, Outer, TestLinkId) {
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    let mut client =
-        sakuya_test_support::driving::Direct::new(ConnectionDriver::<ClientDriver>::start(
+    let mut client = sakuya_test_support::driving::Direct::new(
+        ConnectionDriver::<ClientDriver>::start(
             TestClock,
             list![client_start],
             list![client_args, (), ()],
             SoleLogicalPath,
             TestLink(client_link.clone()),
-        ));
+        ),
+        client_engine(&clock, 1),
+    );
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
     let first_flight: Vec<_> = common::take_sent()
@@ -163,8 +165,11 @@ fn connected_server() -> (SharedServer, Outer, TestLinkId) {
     let deadline = ms(100);
     // The caller takes over the original driver after authentication.
     // Dropping a temporary SharedConnectionDriver here would end its tree.
-    let mut tls =
-        sakuya_connection_handshake::quic::ServerHandshake::<ServerDriver>::new(server.handshake);
+    let mut tls = sakuya_connection_handshake::quic::ServerHandshake::<ServerDriver, _>::new(
+        server.handshake,
+        server_engine(&clock),
+        limits,
+    );
     let server = Rc::new(RefCell::new(server.driver));
     let tls_handle = sakuya_connection::v1::application_handles::connection::ConnectionHandle::new(
         server.clone(),

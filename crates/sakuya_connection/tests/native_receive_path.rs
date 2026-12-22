@@ -23,7 +23,6 @@ use std::num::NonZeroUsize;
 use bytes::Bytes;
 use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, events, ms};
 use fixtures::*;
-use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{
     driver::{Driver, ViewField},
@@ -40,7 +39,6 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         self, Side,
-        advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
         connection_ids::FirstLocalConnectionId,
         crypto::CryptoReceiveCapacities,
@@ -89,7 +87,6 @@ fn receiving_connection() -> (Driver<ReceiveChoices>, Routing, TestLink) {
     events::reset();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&CLIENT_CID)]);
     let (start, args) = args::<ReceiveClient, Parts>(
-        HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),

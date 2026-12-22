@@ -161,10 +161,6 @@ fn resume(expected: EarlyDataOutcome, write_early: bool) {
     let (client_link, server_link) = (link(), link());
     let (client_route, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let input = args::<LateChoices, Parts>(
-        HandshakeStart::new(
-            client_engine_with_tickets(&clock, 1, client_store),
-            MessageLimits::default(),
-        ),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
@@ -179,7 +175,11 @@ fn resume(expected: EarlyDataOutcome, write_early: bool) {
         SoleLogicalPath,
         TestLink(client_link.clone()),
     );
-    let mut tls = ClientHandshake::<LateClient>::new(started.handshake);
+    let mut tls: ClientHandshake<LateClient, _> = ClientHandshake::new(
+        started.handshake,
+        client_engine_with_tickets(&clock, 1, client_store),
+        MessageLimits::default(),
+    );
     let shared = Rc::new(RefCell::new(started.driver));
     let observer = ConnectionHandle::new(shared.clone());
     let mut client = Running::new(SharedConnectionDriver::new(shared));
@@ -253,10 +253,6 @@ fn resume(expected: EarlyDataOutcome, write_early: bool) {
     let (server_route, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let started = new_server(
         args::<ServerChoices, Parts>(
-            HandshakeStart::new(
-                server_engine_with_tickets(&clock, server_store),
-                MessageLimits::default(),
-            ),
             ServerOnlyStart::new(common::TestNewTokenIssuer),
             AddressValidation::NotValidated,
             server_capacities(),
@@ -273,7 +269,11 @@ fn resume(expected: EarlyDataOutcome, write_early: bool) {
         server_extension,
         TestLink(server_link.clone()),
     );
-    let mut server = driving::share(started, |driver| Rc::new(RefCell::new(driver)));
+    let mut server = driving::share(
+        started,
+        server_engine_with_tickets(&clock, server_store),
+        |driver| Rc::new(RefCell::new(driver)),
+    );
     let handle = ConnectionHandle::new(server.connection);
     let server_outer = Outer::new();
     let mut poll_server = || {

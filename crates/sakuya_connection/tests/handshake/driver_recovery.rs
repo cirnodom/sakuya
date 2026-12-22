@@ -19,7 +19,6 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         self, MakerChoices,
-        advancing::HandshakeStart,
         amplification::AddressValidation,
         common_choices::{CommonHostChoices, V1Choices},
         first_flight::FirstFlight,
@@ -293,7 +292,6 @@ fn recovery_factory_fixture() -> RecoveryFactoryFixture {
     advance_to(ms(0));
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let args = args::<RecordingChoices, ProtocolParts>(
-        HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),
@@ -543,7 +541,6 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
     advance_to(ms(0));
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let args = args::<RecordingChoices, ProtocolParts>(
-        HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),

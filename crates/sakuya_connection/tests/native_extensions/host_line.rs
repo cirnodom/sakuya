@@ -20,7 +20,6 @@ use fixtures::{
     client_capacities, client_engine, first_local, link, server_capacities, server_engine,
     tls_clock,
 };
-use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::structure::KeyAddress;
 use sakuya_connection::{
@@ -29,8 +28,8 @@ use sakuya_connection::{
     kind,
     share::SoleLogicalPath,
     v1::{
-        self, advancing::HandshakeStart, amplification::AddressValidation,
-        first_flight::FirstFlight, handshake_done::ClientOnlyStart, new_token::ServerOnlyStart,
+        self, amplification::AddressValidation, first_flight::FirstFlight,
+        handshake_done::ClientOnlyStart, new_token::ServerOnlyStart,
         parameters::UseConfiguredParameters, retry::ContinueOnRetry,
     },
 };
@@ -137,12 +136,10 @@ mod server {
 }
 
 fn client_args(
-    engine: ClientEngine,
     receiver: TestReceiver,
     routing: &Routing,
 ) -> v1::ConnectionArgs<ClientChoices, ClientParts> {
     args(
-        HandshakeStart::new(engine, MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
@@ -154,13 +151,11 @@ fn client_args(
 }
 
 fn server_args(
-    engine: ServerEngine,
     first_flight: FirstFlight<ServerChoices>,
     receiver: TestReceiver,
     routing: &Routing,
 ) -> v1::ConnectionArgs<ServerChoices, ServerParts> {
     args(
-        HandshakeStart::new(engine, MessageLimits::default()),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),
@@ -231,18 +226,12 @@ fn each_extension_uses_its_own_resumption_policy() {
 
 #[test]
 fn constructs_both_drivers_before_polling() {
-    let clock = tls_clock();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-    let client = client_args(client_engine(&clock, 1), receiver, &routing);
+    let client = client_args(receiver, &routing);
     let _client = client::new_driver(client, &link());
 
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    let server = server_args(
-        server_engine(&clock),
-        FirstFlight::Datagrams(Vec::new()),
-        receiver,
-        &routing,
-    );
+    let server = server_args(FirstFlight::Datagrams(Vec::new()), receiver, &routing);
     let _server = server::new_driver(server, &link());
 }
 

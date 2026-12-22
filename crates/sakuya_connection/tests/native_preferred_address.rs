@@ -32,7 +32,6 @@ use std::{
 use bytes::Bytes;
 use common::{Outer, TestClock, TestLink, TestLinkId, TestReceiver, advance_to, events, ms};
 use fixtures::*;
-use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
 use nitori_hetero::{list, list_pat};
@@ -48,7 +47,6 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         self, Side,
-        advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
         close::LocalCloseCause,
         connection_ids::{FirstLocalConnectionId, ResetTokenRegistrarOf},
@@ -148,7 +146,6 @@ fn client_over(
     common::beside::enable();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&CLIENT_CID)]);
     let args = args::<MigrationClient, Parts>(
-        HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),

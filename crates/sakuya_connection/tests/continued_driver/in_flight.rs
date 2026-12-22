@@ -60,7 +60,7 @@ fn idle(driver: &mut Transport) -> Idle {
 
 struct Flight {
     client: Selected,
-    flow: Option<ClientHandshake<Client>>,
+    flow: Option<ClientHandshake<Client, ClientEngine>>,
     client_link: TestLinkId,
     client_routing: Routing,
     previous: Outer,
@@ -77,8 +77,12 @@ fn select_during_send() -> Flight {
     events::reset();
     advance_to(ms(0));
     let clock = tls_clock();
-    let (started, client_routing, client_link) = start_client(&clock);
-    let mut flow = Some(ClientHandshake::<Client>::new(started.handshake));
+    let (started, client_routing, client_link) = start_client();
+    let mut flow = Some(ClientHandshake::new(
+        started.handshake,
+        client_engine(&clock, 1),
+        MessageLimits::default(),
+    ));
     let mut client = Running::new(started.driver);
     let previous = Outer::new();
     let mut cx = Context::from_waker(previous.waker());

@@ -53,7 +53,8 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
             .await
             .unwrap()
             .configure::<ClientCompat>(client_config.clone(), target.clone());
-        let (c1_conn, c1_task) = drive_connection!(out1.start().unwrap());
+        let (c1_conn, c1_task) =
+            drive_connection!(out1.start().unwrap(), client_tls!(client_config));
 
         let CloseReason::VersionNegotiation { versions } =
             within("client closes on VN", c1_conn.closed()).await
@@ -88,7 +89,8 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
             Some(vn_vec.as_slice())
         );
 
-        let (c2_conn, c2_task) = drive_connection!(out2.start().unwrap());
+        let (c2_conn, c2_task) =
+            drive_connection!(out2.start().unwrap(), client_tls!(client_config));
 
         let input_v2 = within("incoming v2", incoming_v2.recv())
             .await
@@ -100,7 +102,8 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
         let (s2_conn, s2_task) = drive_connection!(
             input_v2
                 .start::<ServerOnlyV2>(server_v2.connection.clone())
-                .unwrap()
+                .unwrap(),
+            server_tls!(server_v2.connection)
         );
 
         exchange_bidi_streams!(&c2_conn, &s2_conn);
@@ -156,7 +159,8 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
                 .with_reacted_to_vn(true)
                 .with_previous_vn_versions(vec![V1_VERSION]),
         );
-        let (c_dg_conn, c_dg_task) = drive_connection!(out_dg.start().unwrap());
+        let (c_dg_conn, c_dg_task) =
+            drive_connection!(out_dg.start().unwrap(), client_tls!(client_config));
 
         let input_dg = within("incoming dg", incoming_dg.recv())
             .await
@@ -167,7 +171,8 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
         let (s_dg_conn, s_dg_task) = drive_connection!(
             input_dg
                 .start::<ServerCompat>(server_dg.connection.clone())
-                .unwrap()
+                .unwrap(),
+            server_tls!(server_dg.connection)
         );
 
         let dg_reason = within("client closes on downgrade", c_dg_conn.closed()).await;
@@ -218,7 +223,8 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
                 .with_reacted_to_vn(true)
                 .with_previous_vn_versions(vec![V1_VERSION]),
         );
-        let (c_v1_conn, c_v1_task) = drive_connection!(out_v1.start().unwrap());
+        let (c_v1_conn, c_v1_task) =
+            drive_connection!(out_v1.start().unwrap(), client_tls!(client_config));
 
         let input_v1 = within("incoming v1", incoming_v1.recv())
             .await
@@ -229,7 +235,8 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
         let (s_v1_conn, s_v1_task) = drive_connection!(
             input_v1
                 .start::<ServerPureV1>(server_v1.connection.clone())
-                .unwrap()
+                .unwrap(),
+            server_tls!(server_v1.connection)
         );
 
         exchange_bidi_streams!(&c_v1_conn, &s_v1_conn);

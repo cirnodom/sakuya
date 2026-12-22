@@ -388,12 +388,13 @@ pub async fn run_reflow_quota_zero_checks() {
         endpoint.quota_used_bytes().incoming > INITIAL_LEN
     })
     .await;
+    let engine = config.handshake().start();
     let started = within(input.initial_arrived())
         .await
         .expect("the Initial is already present")
         .start::<Server>(config)
         .expect("incoming connection starts");
-    let driver = sakuya_test_support::driving::Direct::new(started);
+    let driver = sakuya_test_support::driving::Direct::new(started, engine);
     let conn_task = tokio::task::spawn_local(async move {
         let _ = driver.await;
     });

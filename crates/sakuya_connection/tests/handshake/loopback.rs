@@ -19,7 +19,7 @@ use sakuya_connection::{
     prelude::*,
     v1::{
         self,
-        advancing::{HandshakeStart, server_parameters},
+        advancing::server_parameters,
         amplification::AddressValidation,
         application_handles::{
             connection::ConnectionHandle, established_layer::EstablishedLayerHandle,
@@ -184,16 +184,13 @@ pub(super) fn panic_on_client_send() {
 }
 
 pub(super) fn make_client(
-    seed: u8,
     token: Bytes,
     routing: &Routing,
     receiver: common::TestReceiver,
     link: &TestLinkId,
     max_data: Option<VarInt>,
 ) -> sakuya_connection::v1::handshake::Started<ClientDriver> {
-    let clock = tls_clock();
     let mut args = fixtures::args::<ClientChoices, Parts>(
-        HandshakeStart::new(client_engine(&clock, seed), MessageLimits::default()),
         ClientOnlyStart::new(token, common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
@@ -248,7 +245,6 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
     let (client_link, server_link) = (link(), link());
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let started = make_client(
-        options.root_seed,
         options.initial_token,
         &client_routing,
         client_receiver,
@@ -262,7 +258,11 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
     let sakuya_test_support::driving::SharedStart {
         connection: client,
         driver: mut driving_client,
-    } = sakuya_test_support::driving::share(started, |driver| Rc::new(RefCell::new(driver)));
+    } = sakuya_test_support::driving::share(
+        started,
+        client_engine(&tls_clock(), options.root_seed),
+        |driver| Rc::new(RefCell::new(driver)),
+    );
     assert!(outer.poll(&mut driving_client).is_pending());
     let client_sent: Vec<_> = common::take_sent()
         .into_iter()
@@ -326,7 +326,6 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
                     FirstFlight::Datagrams(datagrams.collect())
                 };
                 let mut args = fixtures::args::<ServerChoices, Parts>(
-                    HandshakeStart::new(server_engine(&clock), limits),
                     ServerOnlyStart::new(common::TestNewTokenIssuer),
                     options.server_validation,
                     server_capacities(),
@@ -346,7 +345,7 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
                 let sakuya_test_support::driving::SharedStart {
                     connection: server,
                     driver,
-                } = sakuya_test_support::driving::share(started, |driver| {
+                } = sakuya_test_support::driving::share(started, server_engine(&clock), |driver| {
                     Rc::new(RefCell::new(driver))
                 });
                 if let Some(preferred) = options.server_preferred_address_without_id {

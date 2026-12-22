@@ -20,7 +20,6 @@ fn the_native_migration_policy_adds_a_candidate_without_switching_the_active_pat
     let scid = cid(&SERVER_CID);
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), scid]);
     let (start, args) = args::<RecordingChoices, ProtocolParts>(
-        HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::Validated,
         server_capacities(),

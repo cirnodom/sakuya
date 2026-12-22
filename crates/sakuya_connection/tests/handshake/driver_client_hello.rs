@@ -102,7 +102,6 @@ fn client_args() -> v1::ConnectionArgs<ClientChoices, ProtocolParts> {
     let first_id = cid(&CLIENT_CID);
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), first_id]);
     args::<ClientChoices, ProtocolParts>(
-        HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
@@ -308,7 +307,11 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
         mut driver,
         handshake,
     } = start_client(link.clone());
-    let mut flow = ClientHandshake::<ClientHelloChoices>::new(handshake);
+    let mut flow = ClientHandshake::<ClientHelloChoices, _>::new(
+        handshake,
+        client_engine(&tls_clock(), 1),
+        MessageLimits::default(),
+    );
     let link_path = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
@@ -443,7 +446,11 @@ fn closing_wakes_the_waiting_handshake_and_stops_it_reading_crypto() {
         mut driver,
         handshake,
     } = start_client(link());
-    let mut flow = ClientHandshake::<ClientHelloChoices>::new(handshake);
+    let mut flow = ClientHandshake::<ClientHelloChoices, _>::new(
+        handshake,
+        client_engine(&tls_clock(), 1),
+        MessageLimits::default(),
+    );
     let outer = Outer::new();
     let mut cx = std::task::Context::from_waker(outer.waker());
     assert!(flow.poll(&mut driver, &mut cx).is_pending());
@@ -506,7 +513,10 @@ fn an_application_close_ends_the_client_before_its_first_flight() {
     use nitori_driver::driver::OperateError;
     use sakuya_connection::v1::close::roles_driver::CloseDisposition;
 
-    let mut driver = sakuya_test_support::driving::Direct::new(start_client(link()));
+    let mut driver = sakuya_test_support::driving::Direct::new(
+        start_client(link()),
+        client_engine(&tls_clock(), 1),
+    );
     let root = KeyAddress::<Root, Root>::here();
     driver
         .operate(

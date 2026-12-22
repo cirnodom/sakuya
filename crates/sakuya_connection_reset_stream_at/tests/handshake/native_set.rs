@@ -19,10 +19,7 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         self, CloseCauseOf, SendParametersOf,
-        advancing::{
-            HandshakeStart,
-            phases::{ParameterInputs, ResumptionInputs},
-        },
+        advancing::phases::{ParameterInputs, ResumptionInputs},
         amplification::AddressValidation,
         application_handles::established_layer::TryOpenStreamError,
         close::CloseReasonRecord,
@@ -66,8 +63,8 @@ use sakuya_wire_v1::{
 };
 
 use crate::fixtures::{
-    CLIENT_DCID, Routing, SERVER_CID, ServerEngine, args, arrived, cid, first_local, link,
-    poll_now, server_capacities, server_engine, tls_clock,
+    CLIENT_DCID, Routing, SERVER_CID, ServerEngine, args, arrived, cid, client_engine, first_local,
+    link, poll_now, server_capacities, server_engine, tls_clock,
 };
 use crate::{client, common, extension_args::extension_args};
 use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
@@ -118,7 +115,6 @@ macro_rules! native_stream_set {
             fn server_arguments(
                 preread: Option<&common::TestLinkId>,
             ) -> v1::ConnectionArgs<ServerChoices, Parts> {
-                let clock = tls_clock();
                 let client_dcid = cid(&CLIENT_DCID);
                 let (routing, mut receiver) = Routing::new(&[client_dcid, cid(&SERVER_CID)]);
                 let limits = MessageLimits::default();
@@ -128,12 +124,11 @@ macro_rules! native_stream_set {
                     let (client_routing, client_receiver) = Routing::new(&[client_dcid]);
                     let started = client::start(
                         true,
-                        &clock,
                         TestLink(link()),
                         client_receiver,
                         &client_routing,
                     );
-                    let mut client = sakuya_test_support::driving::Direct::new(started);
+                    let mut client = sakuya_test_support::driving::Direct::new(started, client_engine(&tls_clock(), 1));
                     assert!(Outer::new().poll(&mut client).is_pending());
                     let sent = common::take_sent();
                     assert!(!sent.is_empty(), "the client sends its first flight");
@@ -162,7 +157,6 @@ macro_rules! native_stream_set {
                     FirstFlight::Datagrams(Vec::new())
                 };
                 args(
-                    HandshakeStart::new(server_engine(&clock), limits),
                     ServerOnlyStart::new(common::TestNewTokenIssuer),
                     AddressValidation::NotValidated,
                     server_capacities(),
@@ -333,7 +327,7 @@ macro_rules! native_stream_set {
                 let started = HandshakeServer::connection(
                     TestClock, list![$($args),*], SoleLogicalPath, TestLink(server_link),
                 );
-                let mut driver = sakuya_test_support::driving::Direct::new(started);
+                let mut driver = sakuya_test_support::driving::Direct::new(started, server_engine(&tls_clock()));
                 let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
                 driver.operate(&open, |view| {
                     assert!(ViewField::<

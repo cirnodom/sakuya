@@ -156,7 +156,6 @@ use crate::{
 
 use self::{
     address_token::AddressTokenSink,
-    advancing::HandshakeStart,
     close::{ApplicationClose, LocalCloseCause},
     connection_ids::LocalConnectionIdRegistrationOf,
     feedback::HandshakeDoneSummary,
@@ -322,13 +321,8 @@ pub type HostOf<T> = <T as V1Choices>::Host;
 /// [`CommonSide`] describes the facts available to all parts and
 /// [`StateSide`] the data used by the connection's state.
 pub trait Side: CommonSide + StateSide {
-    /// The handshake start value. The role requires only the types in
-    /// [`common_choices::ClientHandshakeTypes`] or
-    /// [`common_choices::ServerHandshakeTypes`].
-    type Tls;
-
-    /// What only this side's connection starts with, besides its handshake
-    /// engine, which [`ConnectionArgs::side`] gives: for a server, what its
+    /// What only this side's connection starts with, which
+    /// [`ConnectionArgs::side`] gives: for a server, what its
     /// [`NewTokens`](StateSide::NewTokens) data is made from
     /// ([`ServerOnlyStart`]); for a client, what its [`Own`](Side::Own)
     /// data is made from ([`ClientOnlyStart`]).
@@ -385,14 +379,13 @@ pub trait Side: CommonSide + StateSide {
     fn initial_destination_connection_id(client_dcid: ConnectionId) -> Option<ConnectionId>;
 }
 
-impl<Tls, Ti> Side for Server<Tls, Ti>
+impl<H, Ti> Side for Server<H, Ti>
 where
-    Tls: common_choices::ServerHandshakeTypes + 'static,
-    Tls::AlertError: 'static,
-    Tls::Target: 'static,
+    H: common_choices::ServerHandshakeTypes + 'static,
+    H::AlertError: 'static,
+    H::Target: 'static,
     Ti: 'static,
 {
-    type Tls = Tls;
     type Start = ServerOnlyStart<Ti>;
     type Own = HandshakeDoneSource;
     fn handshake_done_waiting(own: &HandshakeDoneSource) -> bool {
@@ -410,14 +403,13 @@ where
     }
 }
 
-impl<Tls, Tk, Rp> Side for Client<Tls, Tk, Rp>
+impl<H, Tk, Rp> Side for Client<H, Tk, Rp>
 where
-    Tls: common_choices::ClientHandshakeTypes + 'static,
-    Tls::AlertError: 'static,
+    H: common_choices::ClientHandshakeTypes + 'static,
+    H::AlertError: 'static,
     Tk: AddressTokenSink + 'static,
     Rp: ClientRetryPolicy + 'static,
 {
-    type Tls = Tls;
     type Start = ClientOnlyStart<Tk, Rp>;
     type Own = ClientOnlyState<Tk, Rp>;
     fn handshake_done_waiting(_: &ClientOnlyState<Tk, Rp>) -> bool {
@@ -448,8 +440,9 @@ where
 /// What version 1 needs to make the connection node, given once by whoever
 /// makes the connection: what every part of it needs
 /// ([`common`](Self::common)), what the connection's state needs
-/// ([`state`](Self::state)), and what its receiving, sending and handshake
-/// need.
+/// ([`state`](Self::state)), and what its receiving and sending need. The
+/// handshake needs nothing here: its host makes the engine when it begins
+/// the handshake.
 pub struct ConnectionArgs<
     T: Choices,
     L: LogicalPathKeys,
@@ -459,10 +452,7 @@ pub struct ConnectionArgs<
     pub common: CommonConnectionArgs<T, L>,
     /// What the state of the connection needs.
     pub state: StateConnectionArgs<T, L>,
-    /// What the connection's handshake starts from: the start state of the
-    /// side's handshake engine, passed to the external handshake owner.
-    pub handshake: HandshakeStart<<T::Side as Side>::Tls>,
-    /// What only this side's connection starts with besides: a
+    /// What only this side's connection starts with: a
     /// [`ServerOnlyStart`] for a server, a [`ClientOnlyStart`] for a
     /// client.
     pub side: <T::Side as Side>::Start,

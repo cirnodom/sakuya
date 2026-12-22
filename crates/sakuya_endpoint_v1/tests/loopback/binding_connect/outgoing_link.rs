@@ -164,8 +164,9 @@ fn a_late_configuration_is_checked_against_the_clock_before_the_first_exchange()
         #[cfg(feature = "passthrough_experiment")]
         assert_eq!(client.registration_count(), 0);
         *input.config_mut() = selected_config(thresholds());
+        let tls = client_tls!(input.config());
 
-        let (client_conn, client_task) = spawn_connection!(input.start().unwrap());
+        let (client_conn, client_task) = spawn_connection!(input.start().unwrap(), tls);
         let server_input = ready(&mut incoming).await;
         let (server_conn, server_task) = start_server!(server_input, server.connection);
         let client_layer = within("client handshake", client_conn.established())

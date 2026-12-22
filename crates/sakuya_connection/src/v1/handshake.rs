@@ -13,6 +13,7 @@ use version::VersionParameters;
 
 use core::{
     future::{Future, Pending, pending},
+    mem,
     pin::Pin,
     task::{Context, Poll},
 };
@@ -22,8 +23,7 @@ use bytes::{Buf, BufMut};
 use futures_util::future::Abortable;
 use kasen_handshake::{
     engine::{CryptoLevel, HandshakeError},
-    message::MessageLimits,
-    server::engine::FirstClientHello,
+    server::handshake::FirstMessage,
 };
 use nitori_driver::{
     call::Composition,
@@ -45,11 +45,11 @@ use crate::{
 };
 
 use super::{
-    Choices, OpenStart, Side,
+    Choices, OpenStart,
     advancing::HandshakeInputs,
     application_handles::connection::ConnectionHandle,
     close::LocalCloseCause,
-    common_choices::{CommonSide, V1Choices},
+    common_choices::{CommonSide, ServerSideTypes, V1Choices},
 };
 
 /// What the host receives when opening a connection. Either part may move
@@ -63,27 +63,16 @@ pub struct Started<C: ConnectionComposition> {
     pub handshake: Handshake<C>,
 }
 
-/// The start value supplied by the host and any first message read before
-/// the server enabled ordinary I/O.
-pub struct HandshakeInput<E> {
-    /// The host's initial state, such as an engine or a choice of service.
-    pub start: E,
-    /// Limits for reading the first message when it has not been read.
-    pub limits: MessageLimits,
-    /// Already read input. It is absent for clients and for direct starts.
-    pub first: Option<FirstClientHello>,
-}
-
-type StartOf<C> = <<<C as ConnectionComposition>::Choices as V1Choices>::Side as Side>::Tls;
-
-/// The one reader and writer of handshake data. Dropping it before
+/// The one reader and writer of handshake data. It holds no handshake
+/// engine: the host makes one and runs it with the operations of this
+/// type. Dropping it before
 /// completion requests a transport close. On a client the responsibility
 /// continues after completion, for post-handshake messages.
 #[must_use = "dropping unfinished handshake work requests connection closure"]
 pub struct Handshake<C: ConnectionComposition> {
     owner: Owner,
     versions: VersionParameters<C::Protocol>,
-    input: Option<HandshakeInput<StartOf<C>>>,
+    first_message: FirstMessage,
     cancelled: Abortable<Pending<()>>,
     progress: Progress,
 }
@@ -128,24 +117,13 @@ impl<C: ConnectionComposition> Handshake<C> {
         open: &mut OpenStart<C::Choices>,
         versions: VersionParameters<C::Protocol>,
     ) -> Self {
-        let input = open.handshake.take().map(|(start, limits)| HandshakeInput {
-            start,
-            limits,
-            first: open.first_client_hello.take(),
-        });
         Self {
             owner,
-            input,
+            first_message: mem::replace(&mut open.first_message, FirstMessage::ReadElsewhere),
             versions,
             cancelled: Abortable::new(pending(), open.handshake_cancellation.take_registration()),
             progress: Progress::Initial,
         }
-    }
-
-    /// Take the original start value exactly once. A custom flow can use
-    /// its own engine with the same transport operations.
-    pub fn take_input(&mut self) -> Option<HandshakeInput<StartOf<C>>> {
-        self.input.take()
     }
 
     /// Wait for closure even during work that is not waiting for CRYPTO.
@@ -159,6 +137,33 @@ impl<C: ConnectionComposition> Handshake<C> {
     /// from QUIC handshake confirmation.
     pub fn is_complete(&self) -> bool {
         self.progress == Progress::Complete
+    }
+}
+
+impl<C> Handshake<C>
+where
+    C: ConnectionComposition<Choices: V1Choices<Side: ServerSideTypes>>,
+{
+    /// Whether a reader took the first bytes of the client's handshake
+    /// before the connection was made and
+    /// [recorded no message](super::first_flight::FirstFlightReadState::record_first_client_hello)
+    /// for it, or the message was taken from here already. The bytes do not
+    /// come again: a handshake that has not got the message waits for it
+    /// forever.
+    pub fn first_message_read_elsewhere(&self) -> bool {
+        matches!(self.first_message, FirstMessage::ReadElsewhere)
+    }
+
+    /// Takes the client's first message, when it was read before the
+    /// connection was made; after that the answer is
+    /// [`FirstMessage::ReadElsewhere`]. It is [`FirstMessage::NotRead`], and
+    /// stays so, when no byte of it was read: the handshake reads it from
+    /// the CRYPTO data.
+    pub fn take_first_message(&mut self) -> FirstMessage {
+        match &self.first_message {
+            FirstMessage::NotRead => FirstMessage::NotRead,
+            _ => mem::replace(&mut self.first_message, FirstMessage::ReadElsewhere),
+        }
     }
 }
 

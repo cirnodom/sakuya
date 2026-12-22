@@ -2,12 +2,10 @@
 
 use std::{
     cell::{Cell, RefCell},
-    sync::Arc,
     time::Duration,
 };
 
 use bytes::Bytes;
-use kasen_handshake::{clock::ManualClock, message::MessageLimits};
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::send_strategy::LinkPathRoleKind;
 use sakuya_connection::v1::path_availability::{
@@ -18,8 +16,8 @@ use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::{ConnectionComposition, ConnectionDriver},
     v1::{
-        self, advancing::HandshakeStart, amplification::AddressValidation,
-        first_flight::FirstFlight, handshake_done::ClientOnlyStart, retry::ContinueOnRetry,
+        self, amplification::AddressValidation, first_flight::FirstFlight,
+        handshake_done::ClientOnlyStart, retry::ContinueOnRetry,
     },
 };
 use sakuya_connection_multipath::{
@@ -34,10 +32,7 @@ use sakuya_wire_v1::transport_error::TransportErrorCode;
 
 use crate::{
     common::{self, TestClock, TestLink, TestLinkId, TestReceiver},
-    fixtures::{
-        CLIENT_CID, ClientEngine, Routing, TlsSynchronization, args, client_capacities,
-        client_engine, first_local,
-    },
+    fixtures::{CLIENT_CID, ClientEngine, Routing, args, client_capacities, first_local},
 };
 
 choices!(
@@ -296,7 +291,6 @@ where
 
 pub(super) fn start(
     multipath: MultipathConnectionArgs,
-    clock: &Arc<ManualClock<TlsSynchronization>>,
     link: TestLink,
     receiver: TestReceiver,
     routing: &Routing,
@@ -305,7 +299,6 @@ pub(super) fn start(
         TestClock,
         list![
             args(
-                HandshakeStart::new(client_engine(clock, 1), MessageLimits::default()),
                 ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
                 AddressValidation::Validated,
                 client_capacities(),

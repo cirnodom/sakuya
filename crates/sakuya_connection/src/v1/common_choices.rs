@@ -156,9 +156,10 @@ pub type CloseCauseOf<T, L> = LocalCloseCause<
     <<T as ConnectionChoices>::Link as Link>::RecvError,
 >;
 
-/// Types a client handshake supplies to the connection. An application
-/// can implement this on its own start value. The connection uses these
-/// types for the exporter and the original alert failure.
+/// Types a client handshake supplies to the connection, which uses them for
+/// the exporter and the original alert failure. A kasen engine has them; an
+/// application with a handshake of its own implements this on a type that
+/// names them.
 pub trait ClientHandshakeTypes {
     /// The backend of the handshake exporter.
     type Crypto: TlsCrypto;
@@ -172,7 +173,8 @@ impl<E: ClientHandshakeSteps> ClientHandshakeTypes for E {
 }
 
 /// Types a server handshake supplies to the connection. The selected
-/// target is also part of the established layer's application state.
+/// target is also part of the established layer's application state. As for
+/// [`ClientHandshakeTypes`], a kasen engine has them.
 pub trait ServerHandshakeTypes {
     /// The backend of the handshake exporter.
     type Crypto: TlsCrypto;
@@ -188,35 +190,35 @@ impl<E: ServerHandshakeSteps> ServerHandshakeTypes for E {
     type Target = <E as ServerHandshakeSteps>::Target;
 }
 
-/// The server's side, with its handshake start value `Tls`
-/// ([`ServerHandshakeTypes`]) and issuer `Ti` for NEW_TOKEN frames
+/// The server's side, with the types `H` of its handshake
+/// ([`ServerHandshakeTypes`]) and the issuer `Ti` for NEW_TOKEN frames
 /// ([`ConnectionNewTokenIssuer`](super::address_token::ConnectionNewTokenIssuer)).
-pub struct Server<Tls, Ti>(Marker<(Tls, Ti)>);
+pub struct Server<H, Ti>(Marker<(H, Ti)>);
 
-impl<Tls, Ti> Debug for Server<Tls, Ti> {
+impl<H, Ti> Debug for Server<H, Ti> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("Server")
     }
 }
 
-impl<Tls, Ti> CommonSide for Server<Tls, Ti>
+impl<H, Ti> CommonSide for Server<H, Ti>
 where
-    Tls: ServerHandshakeTypes + 'static,
-    Tls::AlertError: 'static,
-    Tls::Target: 'static,
+    H: ServerHandshakeTypes + 'static,
+    H::AlertError: 'static,
+    H::Target: 'static,
     Ti: 'static,
 {
     const ROLE: Role = Role::Server;
-    type Exporter = Exporter<Tls::Crypto>;
-    type HandshakeFacts = ServerHandshakeFacts<Tls::Target>;
-    type LayerSelection = SelectedTarget<Tls::Target>;
-    type AlertError = Tls::AlertError;
+    type Exporter = Exporter<H::Crypto>;
+    type HandshakeFacts = ServerHandshakeFacts<H::Target>;
+    type LayerSelection = SelectedTarget<H::Target>;
+    type AlertError = H::AlertError;
 }
 
-/// The client's side, with its handshake start value `Tls`
+/// The client's side, with the types `H` of its handshake
 /// ([`ClientHandshakeTypes`]), the sink `Tk` for address validation
 /// tokens, and the Retry policy `Rp`.
-pub struct Client<Tls, Tk, Rp>(Marker<(Tls, Tk, Rp)>);
+pub struct Client<H, Tk, Rp>(Marker<(H, Tk, Rp)>);
 
 /// What a side type holds of its parameters: nothing.
 type Marker<T> = PhantomData<fn() -> T>;
@@ -230,7 +232,7 @@ pub trait ServerSideTypes {
     type Issuer;
 }
 
-impl<Tls, Ti> ServerSideTypes for Server<Tls, Ti> {
+impl<H, Ti> ServerSideTypes for Server<H, Ti> {
     type Issuer = Ti;
 }
 
@@ -245,27 +247,27 @@ pub trait ClientSideTypes {
     type RetryPolicy;
 }
 
-impl<Tls, Tk, Rp> ClientSideTypes for Client<Tls, Tk, Rp> {
+impl<H, Tk, Rp> ClientSideTypes for Client<H, Tk, Rp> {
     type TokenSink = Tk;
     type RetryPolicy = Rp;
 }
 
-impl<Tls, Tk, Rp> Debug for Client<Tls, Tk, Rp> {
+impl<H, Tk, Rp> Debug for Client<H, Tk, Rp> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("Client")
     }
 }
 
-impl<Tls, Tk, Rp> CommonSide for Client<Tls, Tk, Rp>
+impl<H, Tk, Rp> CommonSide for Client<H, Tk, Rp>
 where
-    Tls: ClientHandshakeTypes + 'static,
-    Tls::AlertError: 'static,
+    H: ClientHandshakeTypes + 'static,
+    H::AlertError: 'static,
     Tk: 'static,
     Rp: 'static,
 {
     const ROLE: Role = Role::Client;
-    type Exporter = Exporter<Tls::Crypto>;
+    type Exporter = Exporter<H::Crypto>;
     type HandshakeFacts = ClientHandshakeFacts;
     type LayerSelection = Option<ProtocolName<Bytes>>;
-    type AlertError = Tls::AlertError;
+    type AlertError = H::AlertError;
 }

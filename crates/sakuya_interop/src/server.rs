@@ -35,6 +35,7 @@ use sakuya_connection_reset_stream_at::StreamResetAt as _;
 use sakuya_endpoint_v1::{
     config::BindingDeclarations,
     endpoint::Endpoint,
+    handshake::ServerHandshakeConfig as _,
     quota::ServerQuotas,
     unmatched::{RoutingConfig, queue::queued, serving::serve_versions},
 };
@@ -252,6 +253,8 @@ async fn serve(
         let input = attempt.input;
         let facts = input.facts().clone();
         let peer = facts.peer;
+        let starts = settings.connection.handshake();
+        let (engine, limits) = (starts.start(), starts.limits());
         let started = match input.start::<Server>(settings.connection.clone()) {
             Ok(started) => started,
             Err(error) => {
@@ -270,8 +273,11 @@ async fn serve(
         let watched = handle.clone();
         let tls_handle = handle.clone();
         let handshake = async move {
-            let mut tls =
-                sakuya_connection_handshake::quic::ServerHandshake::new(started.handshake);
+            let mut tls = sakuya_connection_handshake::quic::ServerHandshake::new(
+                started.handshake,
+                engine,
+                limits,
+            );
             // giving up drops the handshake, which closes the connection
             match tokio::time::timeout(HANDSHAKE, tls.run_shared(&tls_handle)).await {
                 Ok(Ok(())) => {}

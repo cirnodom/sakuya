@@ -27,9 +27,9 @@ use sakuya_connection_handshake::quic::{ClientHandshake, ResizeError, ServerHand
 use sakuya_stream_v1::connection::CloseReason;
 
 use super::{
-    AddressValidation, CLIENT_DCID, ClientChoices, ClientDriver, FirstFlight, HandshakeStart,
-    MessageLimits, Outer, Parts, Routing, SERVER_CID, ServerChoices, ServerDriver, TestLink,
-    advance_to, args, cid, common, first_local,
+    AddressValidation, CLIENT_DCID, ClientChoices, ClientDriver, FirstFlight, MessageLimits, Outer,
+    Parts, Routing, SERVER_CID, ServerChoices, ServerDriver, TestLink, advance_to, args, cid,
+    common, first_local,
     fixtures::{
         CLIENT_CID, RECEIVE_AREA_BYTES, arrived, client_capacities, client_engine_with_tickets,
         client_tickets, poll_now,
@@ -53,7 +53,7 @@ struct Client {
 
 fn client() -> Client {
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-    let started = make_client(1, Bytes::new(), &routing, receiver, &link(), None);
+    let started = make_client(Bytes::new(), &routing, receiver, &link(), None);
     Client {
         _routing: routing,
         started,
@@ -85,8 +85,6 @@ fn transport_alone_leaves_tls_input_to_the_matching_owner() {
     );
     assert!(!entered.get());
     assert!(!handshake.is_complete());
-    assert!(handshake.take_input().is_some());
-    assert!(handshake.take_input().is_none());
     assert!(poll_now(other_handle.closed()).is_pending());
 }
 
@@ -237,10 +235,6 @@ fn cancelling_a_borrow_preserves_tls_and_only_the_client_keeps_reading_after_com
         mut handshake,
     } = new_client(
         args::<ClientChoices, Parts>(
-            HandshakeStart::new(
-                client_engine_with_tickets(&clock, 1, store.clone()),
-                MessageLimits::default(),
-            ),
             ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
             AddressValidation::Validated,
             client_capacities(),
@@ -259,7 +253,11 @@ fn cancelling_a_borrow_preserves_tls_and_only_the_client_keeps_reading_after_com
         .unwrap();
     let shared = Rc::new(RefCell::new(driver));
     let handle = ConnectionHandle::new(shared.clone());
-    let mut client = ClientHandshake::<ClientDriver>::new(handshake);
+    let mut client = ClientHandshake::<ClientDriver, _>::new(
+        handshake,
+        client_engine_with_tickets(&clock, 1, store.clone()),
+        MessageLimits::default(),
+    );
     assert!(
         client
             .ensure_receive_queue_byte_capacity_shared(&handle, RECEIVE_AREA_BYTES * 2)
@@ -278,7 +276,6 @@ fn cancelling_a_borrow_preserves_tls_and_only_the_client_keeps_reading_after_com
     let (server_routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let started = new_server(
         args::<ServerChoices, Parts>(
-            HandshakeStart::new(server_engine(&clock), MessageLimits::default()),
             ServerOnlyStart::new(common::TestNewTokenIssuer),
             AddressValidation::NotValidated,
             server_capacities(),
@@ -295,7 +292,11 @@ fn cancelling_a_borrow_preserves_tls_and_only_the_client_keeps_reading_after_com
         TestLink(server_link.clone()),
     );
     let mut server = started.driver;
-    let mut issuing = Some(ServerHandshake::<ServerDriver>::new(started.handshake));
+    let mut issuing = Some(ServerHandshake::<ServerDriver, _>::new(
+        started.handshake,
+        server_engine(&clock),
+        MessageLimits::default(),
+    ));
     let tls = Outer::new();
     let mut cx = Context::from_waker(tls.waker());
     let mut received = false;

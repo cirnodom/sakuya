@@ -249,7 +249,7 @@ where
     ///     link: T::Link,
     /// ) where
     ///     T: Choices<Side = Server<E, Ti>>,
-    ///     Server<E, Ti>: sakuya_connection::v1::Side<Tls = E>
+    ///     Server<E, Ti>: sakuya_connection::v1::Side
     ///         + sakuya_connection::v1::common_choices::CommonSide
     ///         + sakuya_connection::v1::state_choices::StateSide,
     ///     I: ProbeLinkPathPosition<T, List![v1::Part]>,

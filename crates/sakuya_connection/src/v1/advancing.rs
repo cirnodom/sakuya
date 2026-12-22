@@ -1,7 +1,8 @@
 //! How QUIC applies the results of an external handshake.
 //!
-//! The host takes the engine start state and any pre-read ClientHello
-//! through [`Handshake::take_input`](super::handshake::Handshake::take_input).
+//! The connection knows nothing of the engine: the host makes one when it
+//! begins the handshake, and gives it any pre-read ClientHello from
+//! [`Handshake::take_first_message`](super::handshake::Handshake::take_first_message).
 //! As the engine progresses, the host borrows the open node for individual
 //! [transport operations](super::handshake::transport). The connection
 //! can keep receiving and sending while the engine waits for a signature.
@@ -51,8 +52,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use kasen_handshake::{
-    engine::ResumptionScope, extension::OpaqueData, message::MessageLimits,
-    schedule::HandshakeTrafficSecrets,
+    engine::ResumptionScope, extension::OpaqueData, schedule::HandshakeTrafficSecrets,
 };
 
 use nitori_crypto::AeadAlgorithm;
@@ -145,41 +145,6 @@ pub fn version_resumption_scope(version: Version) -> ResumptionScope {
         ResumptionScope::from_static(&V1_SCOPE)
     } else {
         ResumptionScope::new(Bytes::copy_from_slice(&version.get().to_be_bytes()))
-    }
-}
-
-// ---- what the call starts from ----
-
-/// What a connection's handshake starts from, given once when the
-/// connection is made: the start state `E` of the side's handshake engine,
-/// and the limits for reading a server's first ClientHello when the host
-/// has not already read it. A client ignores those limits.
-pub struct HandshakeStart<E> {
-    start: Option<(E, MessageLimits)>,
-}
-
-impl<E> HandshakeStart<E> {
-    /// The handshake of the engine whose start state is `engine`; a server
-    /// reads its first ClientHello within `first_client_hello_limits`,
-    /// unless the connection is made with a first flight read before.
-    pub fn new(engine: E, first_client_hello_limits: MessageLimits) -> Self {
-        Self {
-            start: Some((engine, first_client_hello_limits)),
-        }
-    }
-
-    /// The start state and the limits, the first time they are asked for.
-    #[doc(hidden)]
-    pub fn take(&mut self) -> Option<(E, MessageLimits)> {
-        self.start.take()
-    }
-}
-
-impl<E> fmt::Debug for HandshakeStart<E> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HandshakeStart")
-            .field("taken", &self.start.is_none())
-            .finish_non_exhaustive()
     }
 }
 

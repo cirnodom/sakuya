@@ -36,7 +36,6 @@ use sakuya_connection::{
     start::{PartStart, PartStarts},
     v1::{
         self, Choices,
-        advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
         close::TransportClose,
         connection_ids::{FirstLocalConnectionId, LocalConnectionIdIssuer, delivery::PathDelivery},
@@ -524,7 +523,6 @@ impl<S: 'static, Ev: v1::events::ConnectionEvents<core::time::Duration> + 'stati
 
 #[allow(clippy::too_many_arguments)]
 pub fn ext_args<T, P: sakuya_connection::share::LogicalPathKeys, V>(
-    handshake: HandshakeStart<<T::Side as v1::Side>::Tls>,
     side: <T::Side as v1::Side>::Start,
     validation: AddressValidation,
     crypto_receive: CryptoReceiveCapacities,
@@ -587,7 +585,6 @@ where
             local_connection_id_issuer: issuer,
             first_local_connection_id,
         },
-        handshake,
         side,
         first_flight,
         initial_receiver: InitialPathReceiver::new(RoutedReceiver::plain(receiver)),

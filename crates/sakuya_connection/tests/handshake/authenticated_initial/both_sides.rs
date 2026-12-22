@@ -228,7 +228,6 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
     let link = TestLink(link());
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&CLIENT_CID)]);
     let client_args = args::<CapturedClient, P>(
-        HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
@@ -251,10 +250,13 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
             link.clone(),
         )
     });
-    let mut client_flow = quic::ClientHandshake::<ClientRun>::new(handshake);
+    let mut client_flow = quic::ClientHandshake::<ClientRun, _>::new(
+        handshake,
+        client_engine(&clock, 1),
+        MessageLimits::default(),
+    );
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let server_args = args::<CapturedServer, P>(
-        HandshakeStart::new(server_engine(&clock), MessageLimits::default()),
         v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),
@@ -277,7 +279,11 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
             link.clone(),
         )
     });
-    let mut server_flow = quic::ServerHandshake::<ServerRun>::new(handshake);
+    let mut server_flow = quic::ServerHandshake::<ServerRun, _>::new(
+        handshake,
+        server_engine(&clock),
+        MessageLimits::default(),
+    );
 
     learn_initial!(
         server,

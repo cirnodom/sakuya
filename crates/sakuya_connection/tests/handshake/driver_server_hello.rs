@@ -1,6 +1,7 @@
 //! Advance the native server from a ClientHello parsed with its first flight.
 
 use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::server::handshake::FirstMessage;
 use sakuya_connection::{
     connection_driver::ConnectionDriver,
     share::SoleLogicalPath,
@@ -55,7 +56,6 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
         Poll::Ready(Ok(()))
     ));
     let (start, args) = args::<ServerChoices, ProtocolParts>(
-        HandshakeStart::new(server_engine(&clock), limits),
         v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),
@@ -65,7 +65,7 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
         first_local(&SERVER_CID, 0x5e),
     )
     .into_driver_inputs();
-    assert!(start.open.first_client_hello.is_some());
+    assert!(matches!(start.open.first_message, FirstMessage::Read(_)));
     // Building the first path transfers the pre-read peer CID into the
     // root before the server validates its transport parameters.
     let Started {
@@ -78,7 +78,11 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
         SoleLogicalPath,
         TestLink(server_link),
     );
-    let mut flow = ServerHandshake::<ServerHelloChoices>::new(handshake);
+    let mut flow = ServerHandshake::<ServerHelloChoices, _>::new(
+        handshake,
+        server_engine(&clock),
+        MessageLimits::default(),
+    );
 
     let observe =
         |driver: &mut ConnectionDriver<ServerHelloChoices>| {

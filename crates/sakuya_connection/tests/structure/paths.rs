@@ -128,7 +128,6 @@ fn probe_for_part_covers_errors_and_prepayment_with_not_validated() {
     let limits = MessageLimits::default();
 
     let client_args = args::<ClientChoices, KeptParts>(
-        HandshakeStart::new(client_engine(&clock, 1), limits),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
@@ -144,6 +143,7 @@ fn probe_for_part_covers_errors_and_prepayment_with_not_validated() {
             list![0],
             TestLink(client_link.clone()),
         ),
+        client_engine(&clock, 1),
     );
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
@@ -153,7 +153,6 @@ fn probe_for_part_covers_errors_and_prepayment_with_not_validated() {
         .collect();
 
     let server_args = args::<ServerChoices, KeptParts>(
-        HandshakeStart::new(server_engine(&clock), limits),
         v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),
@@ -170,8 +169,11 @@ fn probe_for_part_covers_errors_and_prepayment_with_not_validated() {
     );
     // The caller takes over the original driver after authentication.
     // Dropping a temporary SharedConnectionDriver here would end its tree.
-    let mut tls =
-        sakuya_connection_handshake::quic::ServerHandshake::<KeptServerComp>::new(server.handshake);
+    let mut tls = sakuya_connection_handshake::quic::ServerHandshake::<KeptServerComp, _>::new(
+        server.handshake,
+        server_engine(&clock),
+        limits,
+    );
     let server = Rc::new(RefCell::new(server.driver));
     let tls_handle = sakuya_connection::v1::application_handles::connection::ConnectionHandle::new(
         server.clone(),

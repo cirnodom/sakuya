@@ -12,7 +12,6 @@ mod fixtures;
 use std::{cell::RefCell, rc::Rc, task::Poll};
 
 use bytes::Bytes;
-use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{
     need::{At, Fire, Mut, Ref, SequentialNeeds},
@@ -29,7 +28,6 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         self,
-        advancing::HandshakeStart,
         amplification::AddressValidation,
         application_handles::connection::ConnectionHandle,
         close_request::DatagramAcceptance,
@@ -256,12 +254,10 @@ fn exchange_with_loss(sender: Role) {
     advance_to(ms(0));
 
     let clock = tls_clock();
-    let limits = MessageLimits::default();
     let (client_link, server_link) = (link(), link());
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let client_start = new_client(
         fixtures::args::<ClientChoices, ClientParts>(
-            HandshakeStart::new(client_engine(&clock, 1), limits),
             ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
             AddressValidation::Validated,
             client_capacities(),
@@ -276,7 +272,9 @@ fn exchange_with_loss(sender: Role) {
     let SharedStart {
         connection: client,
         driver: mut client_driver,
-    } = driving::share(client_start, |driver| Rc::new(RefCell::new(driver)));
+    } = driving::share(client_start, client_engine(&clock, 1), |driver| {
+        Rc::new(RefCell::new(driver))
+    });
     let outer = Outer::new();
     assert!(outer.poll(&mut client_driver).is_pending());
     let first_flight = common::take_sent();
@@ -285,7 +283,6 @@ fn exchange_with_loss(sender: Role) {
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let server_start = new_server(
         fixtures::args::<ServerChoices, ServerParts>(
-            HandshakeStart::new(server_engine(&clock), limits),
             ServerOnlyStart::new(common::TestNewTokenIssuer),
             AddressValidation::NotValidated,
             server_capacities(),
@@ -305,7 +302,9 @@ fn exchange_with_loss(sender: Role) {
     let SharedStart {
         connection: server,
         driver: mut server_driver,
-    } = driving::share(server_start, |driver| Rc::new(RefCell::new(driver)));
+    } = driving::share(server_start, server_engine(&clock), |driver| {
+        Rc::new(RefCell::new(driver))
+    });
     let client_handle = ConnectionHandle::new(client.clone());
     let server_handle = ConnectionHandle::new(server.clone());
 
@@ -447,12 +446,10 @@ fn writes_custom_frame_when_optional_datagram_queue_is_absent_and_returns_loans(
     advance_to(ms(0));
 
     let clock = tls_clock();
-    let limits = MessageLimits::default();
     let client_link = link();
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let started = new_client(
         fixtures::args::<ClientChoices, ClientParts>(
-            HandshakeStart::new(client_engine(&clock, 1), limits),
             ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
             AddressValidation::Validated,
             client_capacities(),
@@ -464,7 +461,7 @@ fn writes_custom_frame_when_optional_datagram_queue_is_absent_and_returns_loans(
         DatagramConnectionArgs::default(),
         TestLink(client_link),
     );
-    let mut driver = sakuya_test_support::driving::Direct::new(started);
+    let mut driver = sakuya_test_support::driving::Direct::new(started, client_engine(&clock, 1));
 
     let _ = poll_now(&mut driver);
 

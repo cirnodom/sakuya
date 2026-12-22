@@ -117,7 +117,7 @@ use sakuya_endpoint_v1::{
 use sakuya_packet_protection_v2::{V1OrV2, V1OrV2Recognizer, V2};
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_stream_v1::connection::{CloseReason, ImmediateClose, TransportImmediateClose};
-use sakuya_test_support::pki as shared_pki;
+use sakuya_test_support::{driving::HandshakeStart, pki as shared_pki};
 use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver};
 use sakuya_var_int::VarInt;
 use sakuya_wire::{parts::Lookup, version::Version};
@@ -548,10 +548,37 @@ where
     (endpoint, handle, config, driver)
 }
 
+/// What a server connection made with `$config` runs its handshake with.
+macro_rules! server_tls {
+    ($config:expr) => {{
+        let starts = $config.handshake();
+        HandshakeStart::new(
+            ServerHandshakeConfig::start(starts),
+            ServerHandshakeConfig::limits(starts),
+        )
+    }};
+}
+
+/// What a connection to `example.com` made with `$config` runs its
+/// handshake with.
+macro_rules! client_tls {
+    ($config:expr) => {{
+        let starts = $config.handshake();
+        HandshakeStart::new(
+            ClientHandshakeConfig::start(
+                starts,
+                &ServerTarget::from_host_name("example.com").unwrap(),
+            ),
+            ClientHandshakeConfig::limits(starts),
+        )
+    }};
+}
+
 macro_rules! drive_connection {
-    ($started:expr) => {{
-        let shared =
-            sakuya_test_support::driving::share($started, |driver| Rc::new(RefCell::new(driver)));
+    ($started:expr, $tls:expr) => {{
+        let shared = sakuya_test_support::driving::share($started, $tls, |driver| {
+            Rc::new(RefCell::new(driver))
+        });
         let handle = ConnectionHandle::new(shared.connection);
         let driver = tokio::task::spawn_local(shared.driver);
         (handle, driver)

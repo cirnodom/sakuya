@@ -21,7 +21,7 @@ use std::time::Duration;
 use bytes::{Bytes, BytesMut};
 use common::{Outer, TestClock, TestLink, TestLinkId, advance_to, events, ms};
 use fixtures::*;
-use kasen_handshake::{message::MessageLimits, schedule::TrafficSecret};
+use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::HashAlgorithm;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
@@ -35,7 +35,6 @@ use sakuya_connection::{
     v1::{
         self,
         ack::AckError,
-        advancing::HandshakeStart,
         amplification::AddressValidation,
         close::{CloseReasonRecord, LocalCloseCause},
         crypto::send::CryptoSender,
@@ -94,7 +93,6 @@ impl Server {
         let link = link();
         let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
         let (start, args) = args::<ServerChoices, Parts>(
-            HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
             ServerOnlyStart::new(common::TestNewTokenIssuer),
             AddressValidation::Validated,
             server_capacities(),

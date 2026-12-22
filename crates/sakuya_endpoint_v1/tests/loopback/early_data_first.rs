@@ -223,7 +223,7 @@ fn retried_initial(preread: bool) {
         } else {
             checked.start::<Server>(config).unwrap()
         };
-        let (server_conn, server_task) = spawn_connection!(started);
+        let (server_conn, server_task) = spawn_connection!(started, server_tls!(server.connection));
         // No later client packet can account for the first stream. In
         // particular a retransmission must not hide a missing held input.
         let layer = within("server early layer", server_conn.early())

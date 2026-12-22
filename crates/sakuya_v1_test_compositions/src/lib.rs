@@ -277,7 +277,6 @@ pub trait ClientFamily:
             LayerSelection = Option<ProtocolName<Bytes>>,
             AlertError = <Self::Tls as ClientHandshakeSteps>::AlertError,
         > + Side<
-            Tls = Self::Tls,
             Own = ClientOnlyState<Self::TokenSink, Self::RetryPolicy>,
             Start = ClientOnlyStart<Self::TokenSink, Self::RetryPolicy>,
         > + StateSide<
@@ -314,7 +313,7 @@ where
             HandshakeFacts = ClientHandshakeFacts,
             LayerSelection = Option<ProtocolName<Bytes>>,
             AlertError = <Tls as ClientHandshakeSteps>::AlertError,
-        > + Side<Tls = Tls, Own = ClientOnlyState<Tk, Rp>, Start = ClientOnlyStart<Tk, Rp>>
+        > + Side<Own = ClientOnlyState<Tk, Rp>, Start = ClientOnlyStart<Tk, Rp>>
         + StateSide<
             NewTokens = NoNewTokens,
             OwnZeroRttKeys<
@@ -343,7 +342,6 @@ pub trait ServerFamily:
             LayerSelection = SelectedTarget<<Self::Tls as ServerHandshakeSteps>::Target>,
             AlertError = <Self::Tls as ServerHandshakeSteps>::AlertError,
         > + Side<
-            Tls = Self::Tls,
             Own = HandshakeDoneSource,
             Start = ServerOnlyStart<Self::Issuer>,
         > + StateSide<
@@ -386,7 +384,7 @@ where
             HandshakeFacts = ServerHandshakeFacts<<Tls as ServerHandshakeSteps>::Target>,
             LayerSelection = SelectedTarget<<Tls as ServerHandshakeSteps>::Target>,
             AlertError = <Tls as ServerHandshakeSteps>::AlertError,
-        > + Side<Tls = Tls, Own = HandshakeDoneSource, Start = ServerOnlyStart<Ti>>
+        > + Side<Own = HandshakeDoneSource, Start = ServerOnlyStart<Ti>>
         + StateSide<
             NewTokens = NewTokenSource<Ti>,
             OwnZeroRttKeys<

@@ -1,9 +1,9 @@
 //! Inputs selected by the host when starting a connection.
 //!
-//! A configuration may create an engine immediately or return the inputs
-//! for another workflow. The start value goes to the unique handshake
-//! authority. The routing domain holds neither the configuration nor the
-//! engine. Both roles declare how much CRYPTO input they need.
+//! A configuration declares how much CRYPTO input its handshakes need, and
+//! makes the engine of each. The endpoint never calls for an engine: the
+//! application makes one, or its own inputs of another workflow, when it
+//! begins a connection's handshake.
 
 use kasen_handshake::message::MessageLimits;
 use sakuya_connection::v1::{
@@ -18,8 +18,8 @@ pub trait ServerHandshakeConfig: Clone {
     /// The start state it makes.
     type Start: ServerHandshakeTypes<AlertError: 'static, Target: 'static> + 'static;
 
-    /// The start state of one connection's handshake, made when the
-    /// application starts server I/O.
+    /// The start state of one connection's handshake, which the application
+    /// makes to run it.
     fn start(&self) -> Self::Start;
 
     /// Minimum CRYPTO bytes needed by the reader at each receive level,
@@ -61,7 +61,7 @@ pub trait ClientHandshakeConfig: Clone {
     type Start: ClientHandshakeTypes<AlertError: 'static> + 'static;
 
     /// The start state of one connection's handshake to `server_name`,
-    /// made when the application starts the connection.
+    /// which the application makes to run it.
     fn start(&self, server_name: &Self::ServerName) -> Self::Start;
 
     /// Minimum CRYPTO bytes needed by the reader at each receive level,

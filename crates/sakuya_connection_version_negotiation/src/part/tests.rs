@@ -6,7 +6,6 @@ use nitori_hetero::{List, list_pat};
 use sakuya_connection::{
     connection_id::sequence_map::SequenceMapDestinationConnectionIdStrategyConfig,
     v1::{
-        advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
         connection_ids::FirstLocalConnectionId,
         crypto::CryptoReceiveCapacities,
@@ -22,7 +21,7 @@ use sakuya_datagram_routing_v1::{
     route::reset::StatelessResetTokens,
 };
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
-use sakuya_test_support::common::{self, Mine, PendingServerEngine, TestReceiver};
+use sakuya_test_support::common::{self, Mine, TestReceiver};
 use sakuya_wire_v1::{
     connection_id::ConnectionId,
     header::{V1, VERSION},
@@ -93,7 +92,6 @@ fn server_splits_initial_versions_from_handshake_and_path_receiver() {
             ),
             first_local_connection_id,
         },
-        handshake: HandshakeStart::new(PendingServerEngine, MessageLimits::default()),
         side: ServerOnlyStart::new(common::TestNewTokenIssuer),
         first_flight: FirstFlight::Datagrams(Vec::new()),
         initial_receiver: InitialPathReceiver::new(receiver),
@@ -128,7 +126,6 @@ fn server_splits_initial_versions_from_handshake_and_path_receiver() {
             args: OnlyV1ServerArgs,
         }
     ));
-    assert!(open.base.handshake.take().is_some());
     drop(open);
     let mut parameters = TransportParameters::<Vec<u8>, Parts>::new();
     assert!(matches!(

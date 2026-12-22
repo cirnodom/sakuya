@@ -571,13 +571,15 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
             .await
             .unwrap()
             .configure::<Client>(
-                client_config,
+                client_config.clone(),
                 ServerTarget::from_host_name("example.com").unwrap(),
             );
         let client_link = outgoing.link().clone();
-        let started = share(outgoing.start().unwrap(), |driver| {
-            Rc::new(RefCell::new(driver))
-        });
+        let started = share(
+            outgoing.start().unwrap(),
+            client_tls!(client_config),
+            |driver| Rc::new(RefCell::new(driver)),
+        );
         let client_state = started.connection;
         let client_conn = ConnectionHandle::new(client_state.clone());
         let client_task = tokio::task::spawn_local(started.driver);
@@ -587,9 +589,11 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
             .initial_arrived()
             .await
             .unwrap();
-        let started = share(input.start::<Server>(connection).unwrap(), |driver| {
-            Rc::new(RefCell::new(driver))
-        });
+        let started = share(
+            input.start::<Server>(connection.clone()).unwrap(),
+            server_tls!(connection),
+            |driver| Rc::new(RefCell::new(driver)),
+        );
         let server_state = started.connection;
         let server_conn = ConnectionHandle::new(server_state.clone());
         let server_task = tokio::task::spawn_local(started.driver);

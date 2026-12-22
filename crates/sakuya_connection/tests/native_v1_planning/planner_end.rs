@@ -10,7 +10,6 @@ use core::{
 use std::thread_local;
 
 use bytes::Buf;
-use kasen_handshake::message::MessageLimits;
 use nitori_bytes::SplitTo;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{
@@ -50,7 +49,7 @@ use sakuya_connection::{
     start::{PartStart, PartStarts},
     v1::{
         self,
-        advancing::{HandshakeStart, cancel_driver::HandshakeCancellation},
+        advancing::cancel_driver::HandshakeCancellation,
         amplification::{AddressValidation, AntiAmplificationFactor},
         close::TransportClose,
         common_choices::{CommonHostChoices, V1Choices},
@@ -563,7 +562,6 @@ impl EndServer {
         common::set_link_ceiling(&link, MIN_DATAGRAM_SIZE);
         let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
         let mut inputs = args::<EndChoices, EndParts>(
-            HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
             ServerOnlyStart::new(common::TestNewTokenIssuer),
             AddressValidation::Validated,
             server_capacities(),

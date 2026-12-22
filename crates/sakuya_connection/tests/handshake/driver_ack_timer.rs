@@ -5,7 +5,6 @@ use std::{
     time::Duration,
 };
 
-use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
 use nitori_hetero::list;
@@ -15,7 +14,6 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         self, MakerChoices,
-        advancing::HandshakeStart,
         amplification::AddressValidation,
         common_choices::{CommonHostChoices, V1Choices},
         first_flight::FirstFlight,
@@ -28,7 +26,7 @@ use sakuya_wire_v1::packet_number::PacketNumber;
 
 use super::{
     CLIENT_DCID, Outer, Routing, SERVER_CID, ServerEngine, TestClock, TestLink, TestReceiver,
-    advance_to, args, cid, common, first_local, ms, server_capacities, server_engine, tls_clock,
+    advance_to, args, cid, common, first_local, ms, server_capacities,
 };
 
 thread_local! {
@@ -146,7 +144,6 @@ fn a_delayed_ack_expires_at_its_deadline_but_not_after_its_path_ends() {
     EXPIRIES.with_borrow_mut(Vec::clear);
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let (start, args) = args::<AckChoices, ProtocolParts>(
-        HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),

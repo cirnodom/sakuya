@@ -288,15 +288,17 @@ impl SigningKey for SharedKey {
     }
 }
 
+/// The one target of the server: every name gets its files.
+///
+/// A type of its own rather than a `&'static str`: with a borrowed target,
+/// the compiler does not see that the task running the handshake is `Send`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Files;
+
 /// The server's session tickets, in memory; every connection's engine
 /// holds a clone, and clones share the table.
-type ServerTickets = ZeroRttOnceTicketTable<
-    &'static str,
-    AwsLcBackend,
-    SystemClock,
-    TlsSynchronization,
-    RandomState,
->;
+type ServerTickets =
+    ZeroRttOnceTicketTable<Files, AwsLcBackend, SystemClock, TlsSynchronization, RandomState>;
 
 /// The family the TLS stores keep their shared state in: the endpoint's.
 pub(crate) type TlsSynchronization = sakuya_endpoint_v1::choices::SynchronizationOf<Udp>;
@@ -306,7 +308,7 @@ pub(crate) type ServerEngine = ServerHandshake<
     PreferenceTable,
     ServerTickets,
     PassThroughLayers,
-    SniTargets<&'static str>,
+    SniTargets<Files>,
     CertifiedKey<SharedKey>,
     NoCertificateRequest,
     SystemClock,
@@ -435,7 +437,7 @@ impl ServerHandshakeConfig for ServerStarts {
         // Clients send the runner's host names, or an address, or no SNI:
         // every name gets the one target.
         let mut targets = SniTargets::new();
-        targets.set_fallback("hq", vec![alpn()]);
+        targets.set_fallback(Files, vec![alpn()]);
         ServerHandshake::new(
             AwsLcBackend,
             PreferenceTable::new(

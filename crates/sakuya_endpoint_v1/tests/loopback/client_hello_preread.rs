@@ -28,6 +28,9 @@ mod stopped;
 #[path = "client_hello_preread/continuation.rs"]
 mod continuation;
 
+#[path = "client_hello_preread/first_message.rs"]
+mod first_message;
+
 const QUIET: Duration = Duration::from_millis(250);
 const BLOCK: usize = 16 * 1024;
 /// A receive area with room for one block and its records.

@@ -33,7 +33,6 @@ use sakuya_connection::{
     start::{ConnectionStartOf, PartStart, PartStarts},
     v1::{
         self, Choices,
-        advancing::HandshakeStart,
         amplification::AddressValidation,
         application_handles::{
             atomic_caps::{AbandonPathCap, AbandonPathError, AddLinkPathCap, AddLinkPathError},
@@ -547,7 +546,6 @@ fn connected_kept_server() -> (SharedKeptServer, Outer, TestLinkId) {
     let limits = MessageLimits::default();
 
     let client_args = args::<ClientChoices, KeptParts>(
-        HandshakeStart::new(client_engine(&clock, 1), limits),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
@@ -563,6 +561,7 @@ fn connected_kept_server() -> (SharedKeptServer, Outer, TestLinkId) {
             list![0],
             TestLink(client_link.clone()),
         ),
+        client_engine(&clock, 1),
     );
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
@@ -573,7 +572,6 @@ fn connected_kept_server() -> (SharedKeptServer, Outer, TestLinkId) {
     assert!(!first_flight.is_empty(), "the client sent its first flight");
 
     let server_args = args::<ServerChoices, KeptParts>(
-        HandshakeStart::new(server_engine(&clock), limits),
         v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),
@@ -593,8 +591,11 @@ fn connected_kept_server() -> (SharedKeptServer, Outer, TestLinkId) {
     let deadline = ms(100);
     // The caller takes over the original driver after authentication.
     // Dropping a temporary SharedConnectionDriver here would end its tree.
-    let mut tls =
-        sakuya_connection_handshake::quic::ServerHandshake::<KeptServerComp>::new(server.handshake);
+    let mut tls = sakuya_connection_handshake::quic::ServerHandshake::<KeptServerComp, _>::new(
+        server.handshake,
+        server_engine(&clock),
+        limits,
+    );
     let server = Rc::new(RefCell::new(server.driver));
     let tls_handle = sakuya_connection::v1::application_handles::connection::ConnectionHandle::new(
         server.clone(),

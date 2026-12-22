@@ -6,6 +6,7 @@
     reason = "the in-memory routing domains run on one thread"
 )]
 
+use kasen_handshake::server::handshake::FirstMessage;
 use sakuya_test_support::common;
 #[macro_use]
 #[allow(unused_macros, reason = "only the construction fixtures are needed")]
@@ -64,7 +65,7 @@ use sakuya_connection::{
     shared::{SharedConnection, SharedConnectionDriver},
     v1::{
         self, Side,
-        advancing::{ConnectionExporter, HandshakeStart},
+        advancing::ConnectionExporter,
         amplification::{AddressValidation, AntiAmplificationFactor},
         application_handles::connection::{ConnectionHandleStateOf, ExporterOf},
         close::CloseReasonRecord,
@@ -377,7 +378,6 @@ fn with_native_drivers_with_engines(
     let server_link = link();
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let mut client_args = args::<ClientChoices, Parts>(
-        HandshakeStart::new(client_tls, limits),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
@@ -392,14 +392,16 @@ fn with_native_drivers_with_engines(
         ) = Some(MaxIdleTimeout::new(VarInt::from_u32(client_idle_timeout)));
     }
     let (client_start, client_args) = client_args.into_driver_inputs();
-    let mut client =
-        sakuya_test_support::driving::Direct::new(ConnectionDriver::<ClientDriver>::start(
+    let mut client = sakuya_test_support::driving::Direct::new(
+        ConnectionDriver::<ClientDriver>::start(
             TestClock,
             list![client_start],
             list![client_args, (), ()],
             SoleLogicalPath,
             TestLink(client_link.clone()),
-        ));
+        ),
+        client_tls,
+    );
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
 
@@ -434,7 +436,6 @@ fn with_native_drivers_with_engines(
         ServerFirstFlight::Datagrams => FirstFlight::Datagrams(datagrams.collect()),
     };
     let mut server_args = args::<ServerChoices, Parts>(
-        HandshakeStart::new(server_tls, limits),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),
@@ -450,17 +451,19 @@ fn with_native_drivers_with_engines(
     }
     let (server_start, server_args) = server_args.into_driver_inputs();
     assert_eq!(
-        server_start.open.first_client_hello.is_some(),
+        matches!(server_start.open.first_message, FirstMessage::Read(_)),
         matches!(server_first_flight, ServerFirstFlight::Read),
     );
-    let mut server =
-        sakuya_test_support::driving::Direct::new(ConnectionDriver::<ServerDriver>::start(
+    let mut server = sakuya_test_support::driving::Direct::new(
+        ConnectionDriver::<ServerDriver>::start(
             TestClock,
             list![server_start],
             list![server_args, false, ()],
             SoleLogicalPath,
             TestLink(server_link.clone()),
-        ));
+        ),
+        server_tls,
+    );
 
     let server_outer = Outer::new();
     body(

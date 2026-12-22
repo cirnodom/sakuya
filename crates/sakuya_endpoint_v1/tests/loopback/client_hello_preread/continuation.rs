@@ -170,7 +170,8 @@ fn only_choose_the_server_configuration_after_reading_a_fragmented_hello() {
         part.max_held_inputs = 8;
         part.max_held_input_bytes = 2 * BLOCK;
         assert_eq!(server.generated.load(Ordering::Relaxed), FIRST_ID);
-        let (server_conn, server_task) = spawn_connection!(input.start(config).unwrap());
+        let (server_conn, server_task) =
+            spawn_connection!(input.start(config.clone()).unwrap(), server_tls!(config));
         within("both handshakes complete and the connections end", async {
             client_conn.handshake_completed().await.unwrap();
             server_conn.handshake_completed().await.unwrap();

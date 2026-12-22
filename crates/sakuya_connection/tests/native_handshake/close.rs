@@ -41,7 +41,6 @@ fn a_draining_link_path_drops_the_send_its_link_holds() {
     let link = link();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let (start, args) = args::<ServerChoices, Parts>(
-        HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::Validated,
         server_capacities(),

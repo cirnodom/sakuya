@@ -601,7 +601,8 @@ async fn relay(
                 .map(|name| name.host_name().clone());
             match name.as_deref() {
                 Some(b"a.example") => {
-                    let shared = driving::share(input.start(config).unwrap(), |driver| {
+                    let engine = config.handshake().start();
+                    let shared = driving::share(input.start(config).unwrap(), engine, |driver| {
                         Rc::new(RefCell::new(driver))
                     });
                     state
@@ -896,7 +897,9 @@ async fn backend(
             ),
         );
         let started = input.start::<Server>(config.clone()).unwrap();
-        let shared = driving::share(started, |driver| Rc::new(RefCell::new(driver)));
+        let shared = driving::share(started, config.handshake().start(), |driver| {
+            Rc::new(RefCell::new(driver))
+        });
         state
             .started
             .borrow_mut()
@@ -1043,14 +1046,16 @@ fn a_relay_serves_one_connection_and_forwards_another_on_the_same_socket() {
         });
         let mut clients = Vec::new();
         for name in ["a.example", "b.example"] {
+            let target = ServerTarget::from_host_name(name).unwrap();
             let outgoing = within(
                 "the client takes a link",
                 client_binding.connect_link(relay_address),
             )
             .await
             .unwrap()
-            .configure::<Client>(config.clone(), ServerTarget::from_host_name(name).unwrap());
-            let shared = driving::share(outgoing.start().unwrap(), |driver| {
+            .configure::<Client>(config.clone(), target.clone());
+            let engine = config.handshake().start(&target);
+            let shared = driving::share(outgoing.start().unwrap(), engine, |driver| {
                 Rc::new(RefCell::new(driver))
             });
             clients.push(ConnectionHandle::new(shared.connection));

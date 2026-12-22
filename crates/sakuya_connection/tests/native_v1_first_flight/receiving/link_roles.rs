@@ -9,7 +9,7 @@ use sakuya_packet_protection_v1::initial::INITIAL_AEAD;
 use sakuya_test_support::connection_driver::{ClientChoices, ClientDriver};
 
 use super::{application_packets::client_one_rtt, initial_packets::assert_drop, *};
-use crate::fixtures::{client_capacities, client_engine};
+use crate::fixtures::client_capacities;
 
 #[path = "link_roles/recovery_updates.rs"]
 mod recovery_updates;
@@ -282,7 +282,6 @@ fn a_later_link_path_is_a_candidate_over_an_entry_the_side_starts() {
     type ClientEntry = LinkEntry<ClientChoices, Parts>;
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let (params, args) = args::<ClientChoices, Parts>(
-        HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),

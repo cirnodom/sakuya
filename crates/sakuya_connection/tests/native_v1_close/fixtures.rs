@@ -1,7 +1,6 @@
 use std::{cell::RefCell, rc::Rc, task::Poll, time::Duration};
 
 use bytes::Bytes;
-use kasen_handshake::message::MessageLimits;
 use nitori_driver::{driver::ViewField, request::NodeRequest, structure::KeyAddress};
 use nitori_hetero::list;
 use sakuya_connection::{
@@ -15,7 +14,6 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         self,
-        advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
         application_handles::connection::ConnectionHandle,
         first_flight::FirstFlight,
@@ -96,7 +94,6 @@ impl Server {
                 .collect(),
         );
         let mut server_args = args::<ServerChoices, Parts>(
-            HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
             ServerOnlyStart::new(common::TestNewTokenIssuer),
             validation,
             server_capacities(),
@@ -115,7 +112,9 @@ impl Server {
             TestLink(link.clone()),
         );
         let sakuya_test_support::driving::SharedStart { connection, driver } =
-            sakuya_test_support::driving::share(started, |driver| Rc::new(RefCell::new(driver)));
+            sakuya_test_support::driving::share(started, server_engine(&tls_clock()), |driver| {
+                Rc::new(RefCell::new(driver))
+            });
         Self {
             handle: ConnectionHandle::new(Rc::clone(&connection)),
             driver,
@@ -290,7 +289,6 @@ impl Client {
         let link = link();
         let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
         let mut client_args = args::<ClientChoices, Parts>(
-            HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
             ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
             AddressValidation::Validated,
             client_capacities(),
@@ -311,7 +309,11 @@ impl Client {
             TestLink(link.clone()),
         );
         let sakuya_test_support::driving::SharedStart { connection, driver } =
-            sakuya_test_support::driving::share(started, |driver| Rc::new(RefCell::new(driver)));
+            sakuya_test_support::driving::share(
+                started,
+                client_engine(&tls_clock(), 1),
+                |driver| Rc::new(RefCell::new(driver)),
+            );
         Self {
             handle: ConnectionHandle::new(Rc::clone(&connection)),
             driver,

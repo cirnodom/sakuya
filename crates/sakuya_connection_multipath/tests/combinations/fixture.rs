@@ -23,7 +23,6 @@ use core::{pin::pin, task::Poll};
 use std::{cell::RefCell, rc::Rc};
 
 use bytes::Bytes;
-use kasen_handshake::message::MessageLimits;
 use nitori_driver::{driver::ViewField, need::Cap, structure::KeyAddress};
 use sakuya_connection::v1::aead_usage::KeyUpdateThreshold;
 use sakuya_connection::{
@@ -31,7 +30,6 @@ use sakuya_connection::{
     kind::Connection,
     v1::{
         self,
-        advancing::HandshakeStart,
         amplification::AddressValidation,
         application_handles::{
             atomic_caps::CandidateLinkOptions, connection::ConnectionHandle, entry::ConnectionLoan,
@@ -151,7 +149,6 @@ pub(super) fn connect(path_cid_length: usize, key_update: KeyUpdateThreshold) ->
         arguments!(
             client_head({
                 let mut args = ext_args::<ClientChoices, Parts, Version>(
-                    HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
                     ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
                     AddressValidation::Validated,
                     client_capacities(),
@@ -173,7 +170,9 @@ pub(super) fn connect(path_cid_length: usize, key_update: KeyUpdateThreshold) ->
     let SharedStart {
         connection: client,
         driver: mut client_driver,
-    } = driving::share(client_start, |driver| Rc::new(RefCell::new(driver)));
+    } = driving::share(client_start, client_engine(&clock, 1), |driver| {
+        Rc::new(RefCell::new(driver))
+    });
     let client_outer = common::Outer::new();
     assert!(client_outer.poll(&mut client_driver).is_pending());
     let first_flight: Vec<_> = common::take_sent()
@@ -196,7 +195,6 @@ pub(super) fn connect(path_cid_length: usize, key_update: KeyUpdateThreshold) ->
         arguments!(
             server_head({
                 let mut args = ext_args::<ServerChoices, Parts, Version>(
-                    HandshakeStart::new(server_engine(&clock), MessageLimits::default()),
                     ServerOnlyStart::new(common::TestNewTokenIssuer),
                     AddressValidation::NotValidated,
                     server_capacities(),
@@ -218,7 +216,9 @@ pub(super) fn connect(path_cid_length: usize, key_update: KeyUpdateThreshold) ->
     let SharedStart {
         connection: server,
         driver: mut server_driver,
-    } = driving::share(server_start, |driver| Rc::new(RefCell::new(driver)));
+    } = driving::share(server_start, server_engine(&clock), |driver| {
+        Rc::new(RefCell::new(driver))
+    });
     let server_outer = common::Outer::new();
 
     for tick in 0..3000 {

@@ -180,7 +180,8 @@ fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
                 c_v2_config.clone(),
                 ServerTarget::from_host_name("example.com").unwrap(),
             );
-        let (c_v2_conn, c_v2_task) = drive_connection!(out_v2.start().unwrap());
+        let (c_v2_conn, c_v2_task) =
+            drive_connection!(out_v2.start().unwrap(), client_tls!(c_v2_config));
 
         // The admission service answers Retry before publishing a receiver.
         // The first registration already carries `ReturnedToken::Retry`.
@@ -198,7 +199,8 @@ fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
         let (s_v2_conn, s_v2_task) = drive_connection!(
             input_v2
                 .start::<ServerOnlyV2>(server_v2.connection.clone())
-                .unwrap()
+                .unwrap(),
+            server_tls!(server_v2.connection)
         );
 
         exchange_bidi_streams!(&c_v2_conn, &s_v2_conn);
@@ -257,7 +259,8 @@ fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
                 c_cmp_config.clone(),
                 ServerTarget::from_host_name("example.com").unwrap(),
             );
-        let (c_cmp_conn, c_cmp_task) = drive_connection!(out_cmp.start().unwrap());
+        let (c_cmp_conn, c_cmp_task) =
+            drive_connection!(out_cmp.start().unwrap(), client_tls!(c_cmp_config));
 
         let input_cmp = within("compat retried incoming", incoming_cmp.recv())
             .await
@@ -273,7 +276,8 @@ fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
         let (s_cmp_conn, s_cmp_task) = drive_connection!(
             input_cmp
                 .start::<ServerCompat>(server_cmp.connection.clone())
-                .unwrap()
+                .unwrap(),
+            server_tls!(server_cmp.connection)
         );
 
         exchange_bidi_streams!(&c_cmp_conn, &s_cmp_conn);
@@ -545,7 +549,8 @@ fn pure_v2_read_client_hello_and_refuse_returns_v2_connection_refused() {
                 client_config.clone(),
                 ServerTarget::from_host_name("example.com").unwrap(),
             );
-        let (c_conn, c_task) = drive_connection!(outgoing.start().unwrap());
+        let (c_conn, c_task) =
+            drive_connection!(outgoing.start().unwrap(), client_tls!(client_config));
 
         let input = within("incoming", incoming.recv())
             .await

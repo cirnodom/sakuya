@@ -308,8 +308,9 @@ fn resume(kind: Kind) {
         assert_eq!(server.registration_count(), 1);
         assert_eq!(server.quota_used_bytes().incoming, 0);
         assert_eq!(checks.0.lock().unwrap().as_slice(), &[TokenKind::NewToken]);
+        let tls = server_tls!(config.connection);
         let started = read.start(config.connection).unwrap();
-        finish_resumption(started, client_conn, client_task, front, back, true).await;
+        finish_resumption(started, tls, client_conn, client_task, front, back, true).await;
         assert_eq!(checks.0.lock().unwrap().as_slice(), &[TokenKind::NewToken]);
         assert!(
             observed.is_empty(),

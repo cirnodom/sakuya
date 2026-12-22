@@ -39,7 +39,6 @@ fn first_flight_client(
 ) -> sakuya_test_support::driving::Direct<ClientDriver> {
     type Protocol = sakuya_wire::parts::List![v1::Part];
     let (start, args) = args::<FirstFlightClientChoices, Protocol>(
-        HandshakeStart::new(client_engine(clock, 1), MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
@@ -55,5 +54,5 @@ fn first_flight_client(
         nitori_hetero::list![args, (), ()],
         PATH,
         TestLink(link()),
-    ))
+    ), client_engine(clock, 1))
 }

@@ -2,7 +2,7 @@
 
 use core::num::NonZeroUsize;
 
-use kasen_handshake::server::engine::FirstClientHello;
+use kasen_handshake::server::handshake::FirstMessage;
 use nitori_hetero::list::{At, FullList, NonEmpty};
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_wire::parts::for_list_shapes;
@@ -17,7 +17,7 @@ use crate::{
 
 use super::{
     Choices, ConnectionArgs, ImmediateClosePolicyOf, Part, Side,
-    advancing::{HandshakeStart, cancel_driver::HandshakeCancellationStart},
+    advancing::cancel_driver::HandshakeCancellationStart,
     common_args::CommonConnectionArgs,
     connection_ids::LocalConnectionIdIssuer,
     crypto::CryptoReceiver,
@@ -56,11 +56,9 @@ pub struct OpenStart<T: Choices> {
     pub local_connection_id_issuer: LocalConnectionIdIssuer<T::ConnectionIdIssuer>,
     /// The CRYPTO receiver with what was read before accepting.
     pub crypto_receiver: Option<CryptoReceiver<CryptoReceiveBufferOf<T>>>,
-    /// The start state for the handshake owner.
-    pub handshake: HandshakeStart<<T::Side as Side>::Tls>,
     pub(crate) handshake_cancellation: HandshakeCancellationStart,
-    /// The first ClientHello if it was read before the connection was made.
-    pub first_client_hello: Option<FirstClientHello>,
+    /// Where a server's first ClientHello is, for the handshake owner.
+    pub first_message: FirstMessage,
 }
 
 /// Inputs supplied only when building the initial path.
@@ -107,7 +105,6 @@ impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> Connection
         let Self {
             common,
             state,
-            handshake,
             side,
             first_flight,
             initial_receiver,
@@ -133,13 +130,13 @@ impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> Connection
         let dcid_len = common.client_dcid.length();
         let FirstFlightInputs { mut path, read } =
             first_flight.into_inputs(dcid_len, &mut crypto_receive);
-        let (initial_keys, crypto_receiver, first_client_hello) = match read {
+        let (initial_keys, crypto_receiver, first_message) = match read {
             Some(InitialInput {
                 keys,
                 crypto,
                 first,
             }) => (Some(InitialKeys::Live(keys)), Some(crypto), first),
-            None => (None, None, None),
+            None => (None, None, FirstMessage::NotRead),
         };
         let start = NodeStarts {
             initial_send_side: path.take_handshake_connection_id(),
@@ -155,9 +152,8 @@ impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> Connection
             open: OpenStart {
                 local_connection_id_issuer,
                 crypto_receiver,
-                handshake,
                 handshake_cancellation: HandshakeCancellationStart::new(),
-                first_client_hello,
+                first_message,
             },
             initial_path: InitialPathStart {
                 first_flight: path,

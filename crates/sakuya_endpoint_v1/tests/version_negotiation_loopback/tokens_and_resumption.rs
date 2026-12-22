@@ -65,7 +65,8 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
                 .await
                 .unwrap()
                 .configure::<ClientCompat>(client_config.clone(), target.clone());
-            let (c_conn, c_task) = drive_connection!(out.start().unwrap());
+            let (c_conn, c_task) =
+                drive_connection!(out.start().unwrap(), client_tls!(client_config));
 
             let input = within("v1 incoming", incoming.recv())
                 .await
@@ -78,7 +79,8 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
             let (s_conn, s_task) = drive_connection!(
                 input
                     .start::<ServerCompat>(server.connection.clone())
-                    .unwrap()
+                    .unwrap(),
+                server_tls!(server.connection)
             );
 
             within("v1 c handshake", c_conn.handshake_completed())
@@ -121,7 +123,8 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
             out.set_client_version_args(
                 CompatibleV1V2ClientArgs::new(V1OrV2::V2, vec![V1OrV2::V2]).unwrap(),
             );
-            let (c_conn, c_task) = drive_connection!(out.start().unwrap());
+            let (c_conn, c_task) =
+                drive_connection!(out.start().unwrap(), client_tls!(client_config));
 
             assert!(
                 within("v2 early", c_conn.early()).await.unwrap().is_none(),
@@ -145,7 +148,8 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
             let (s_conn, s_task) = drive_connection!(
                 input
                     .start::<ServerCompat>(server.connection.clone())
-                    .unwrap()
+                    .unwrap(),
+                server_tls!(server.connection)
             );
 
             let facts = within("v2 c handshake", c_conn.handshake_completed())
@@ -218,7 +222,8 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
             out.set_client_version_args(
                 CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V1, V1OrV2::V2]).unwrap(),
             );
-            let (c_conn, c_task) = drive_connection!(out.start().unwrap());
+            let (c_conn, c_task) =
+                drive_connection!(out.start().unwrap(), client_tls!(client_config));
 
             let input = within("v1->v2 incoming", incoming.recv())
                 .await
@@ -229,7 +234,8 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
             let (s_conn, s_task) = drive_connection!(
                 input
                     .start::<ServerCompat>(server.connection.clone())
-                    .unwrap()
+                    .unwrap(),
+                server_tls!(server.connection)
             );
 
             within("v1->v2 c handshake", c_conn.handshake_completed())
@@ -283,7 +289,8 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
             out.set_client_version_args(
                 CompatibleV1V2ClientArgs::new(V1OrV2::V2, vec![V1OrV2::V2]).unwrap(),
             );
-            let (c_conn, c_task) = drive_connection!(out.start().unwrap());
+            let (c_conn, c_task) =
+                drive_connection!(out.start().unwrap(), client_tls!(client_config));
 
             let early = within("v2 client early", c_conn.early())
                 .await
@@ -327,7 +334,8 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
             let (s_conn, s_task) = drive_connection!(
                 input
                     .start::<ServerCompat>(server.connection.clone())
-                    .unwrap()
+                    .unwrap(),
+                server_tls!(server.connection)
             );
 
             let s_early = within("server early", s_conn.early())
@@ -462,7 +470,8 @@ fn cross_version_injected_v1_new_token_is_rejected_as_invalid_new_token() {
         .await
         .unwrap()
         .configure::<ClientCompat>(client_config.clone(), target.clone());
-        let (c_a_conn, c_a_task) = drive_connection!(out_a.start().unwrap());
+        let (c_a_conn, c_a_task) =
+            drive_connection!(out_a.start().unwrap(), client_tls!(client_config));
 
         let input_a = within("incoming a", incoming_noretry.recv())
             .await
@@ -479,7 +488,8 @@ fn cross_version_injected_v1_new_token_is_rejected_as_invalid_new_token() {
         let (s_a_conn, s_a_task) = drive_connection!(
             input_a
                 .start::<ServerCompat>(server_noretry.connection.clone())
-                .unwrap()
+                .unwrap(),
+            server_tls!(server_noretry.connection)
         );
         within("a c handshake", c_a_conn.handshake_completed())
             .await
@@ -505,7 +515,8 @@ fn cross_version_injected_v1_new_token_is_rejected_as_invalid_new_token() {
         .await
         .unwrap()
         .configure::<ClientCompat>(client_config.clone(), target);
-        let (c_b_conn, c_b_task) = drive_connection!(out_b.start().unwrap());
+        let (c_b_conn, c_b_task) =
+            drive_connection!(out_b.start().unwrap(), client_tls!(client_config));
 
         let input_b = within("incoming b", incoming_retry.recv())
             .await
@@ -522,7 +533,8 @@ fn cross_version_injected_v1_new_token_is_rejected_as_invalid_new_token() {
         let (s_b_conn, s_b_task) = drive_connection!(
             input_b
                 .start::<ServerCompat>(server_retry.connection.clone())
-                .unwrap()
+                .unwrap(),
+            server_tls!(server_retry.connection)
         );
         within("b c handshake", c_b_conn.handshake_completed())
             .await

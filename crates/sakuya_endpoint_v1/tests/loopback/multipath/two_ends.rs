@@ -541,6 +541,7 @@ impl Ends {
             let _ = client_driver.await;
         }));
         let initial = Relay::start(local, address).await;
+        let settings = client_config(paths());
         let outgoing = within(
             "the client takes its first link",
             handle.connect_link(initial.near),
@@ -548,10 +549,10 @@ impl Ends {
         .await
         .unwrap()
         .configure::<Client>(
-            client_config(paths()),
+            settings.clone(),
             ServerTarget::from_host_name("example.com").unwrap(),
         );
-        let started = share(outgoing.start().unwrap(), |driver| {
+        let started = share(outgoing.start().unwrap(), client_tls!(settings), |driver| {
             Rc::new(RefCell::new(driver))
         });
         let client_state = started.connection;
@@ -563,9 +564,11 @@ impl Ends {
             .initial_arrived()
             .await
             .unwrap();
-        let started = share(input.start::<Server>(connection).unwrap(), |driver| {
-            Rc::new(RefCell::new(driver))
-        });
+        let started = share(
+            input.start::<Server>(connection.clone()).unwrap(),
+            server_tls!(connection),
+            |driver| Rc::new(RefCell::new(driver)),
+        );
         let server_state = started.connection;
         tasks.push(tokio::task::spawn_local(async move {
             let _ = started.driver.await;

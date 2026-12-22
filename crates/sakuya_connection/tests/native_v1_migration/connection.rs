@@ -1,7 +1,6 @@
 use std::{task::Poll, time::Duration};
 
 use bytes::Bytes;
-use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_hetero::{List, list, list_pat};
@@ -17,7 +16,7 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         self,
-        advancing::{ConnectionExporter, HandshakeStart},
+        advancing::ConnectionExporter,
         amplification::AddressValidation,
         application_handles::connection::ExporterOf,
         close::{CloseReasonRecord, roles_driver::close_rtt_estimate},
@@ -116,14 +115,12 @@ impl Peer {
         advance_to(Duration::ZERO);
 
         let clock = tls_clock();
-        let limits = MessageLimits::default();
         let client_link = link();
         let client_id = client_first.id();
         let client_id_len = client_id.len();
         let (client_routing, client_receiver) =
             Routing::with_id_lengths(&[client_id], &[client_id_len]);
         let (client_start, client_args) = args::<ClientChoices, Parts>(
-            HandshakeStart::new(client_engine(&clock, 1), limits),
             ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
             AddressValidation::Validated,
             client_capacities(),
@@ -133,14 +130,16 @@ impl Peer {
             client_first,
         )
         .into_driver_inputs();
-        let mut client =
-            sakuya_test_support::driving::Direct::new(ConnectionDriver::<ClientDriver>::start(
+        let mut client = sakuya_test_support::driving::Direct::new(
+            ConnectionDriver::<ClientDriver>::start(
                 TestClock,
                 list![client_start],
                 list![client_args, (), ()],
                 SoleLogicalPath,
                 TestLink(client_link.clone()),
-            ));
+            ),
+            client_engine(&clock, 1),
+        );
         let client_outer = Outer::new();
         assert!(client_outer.poll(&mut client).is_pending());
 
@@ -151,7 +150,6 @@ impl Peer {
             .map(|(_, payload)| arrived(payload, &original))
             .collect();
         let (server_start, server_args) = args::<ServerChoices, Parts>(
-            HandshakeStart::new(server_engine(&clock), limits),
             ServerOnlyStart::new(common::TestNewTokenIssuer),
             AddressValidation::NotValidated,
             server_capacities(),
@@ -161,14 +159,16 @@ impl Peer {
             first_local(&SERVER_CID, 0x5e),
         )
         .into_driver_inputs();
-        let mut server =
-            sakuya_test_support::driving::Direct::new(ConnectionDriver::<ServerDriver>::start(
+        let mut server = sakuya_test_support::driving::Direct::new(
+            ConnectionDriver::<ServerDriver>::start(
                 TestClock,
                 list![server_start],
                 list![server_args, false, ()],
                 SoleLogicalPath,
                 TestLink(original.clone()),
-            ));
+            ),
+            server_engine(&clock),
+        );
         let outer = Outer::new();
         let spare_for = link();
         let side = sakuya_connection::kind::SendSide::<ServerChoices, Parts>::at(SoleLogicalPath);

@@ -31,7 +31,7 @@ mod native_set;
 use std::{cell::RefCell, num::NonZeroUsize, rc::Rc, sync::Arc, task::Poll};
 
 use bytes::Bytes;
-use kasen_handshake::{clock::ManualClock, message::MessageLimits};
+use kasen_handshake::clock::ManualClock;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
@@ -44,7 +44,6 @@ use sakuya_connection::{
     start::PartStarts,
     v1::{
         self,
-        advancing::HandshakeStart,
         amplification::AddressValidation,
         application_handles::{
             connection::ConnectionHandle, established_layer::EstablishedLayerHandle,
@@ -74,7 +73,8 @@ use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
 use extension_args::extension_args;
 use fixtures::{
     CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, ServerEngine, TlsSynchronization, args, arrived,
-    cid, first_local, link, poll_now, ready, server_capacities, server_engine, tls_clock,
+    cid, client_engine, first_local, link, poll_now, ready, server_capacities, server_engine,
+    tls_clock,
 };
 
 choices!(
@@ -96,13 +96,11 @@ type ServerHandle = ConnectionHandle<ServerShared>;
 type ServerLayer = EstablishedLayerHandle<ServerShared>;
 
 fn server_args(
-    clock: &Arc<ManualClock<TlsSynchronization>>,
     first_flight: FirstFlight<ServerChoices>,
     receiver: TestReceiver,
     routing: &Routing,
 ) -> v1::ConnectionArgs<ServerChoices, Parts> {
     args(
-        HandshakeStart::new(server_engine(clock), MessageLimits::default()),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),
@@ -117,13 +115,8 @@ fn server_args(
 fn the_driver_builds_reliable_reset_from_its_part_arguments() {
     for parameter in [None, Some(ResetStreamAt)] {
         let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-        let (start, v1) = server_args(
-            &tls_clock(),
-            FirstFlight::Datagrams(Vec::new()),
-            receiver,
-            &routing,
-        )
-        .into_driver_inputs();
+        let (start, v1) = server_args(FirstFlight::Datagrams(Vec::new()), receiver, &routing)
+            .into_driver_inputs();
         let mut driver = sakuya_connection::kind::driver_with_phases::<ServerDriver, _, _>(
             TestClock,
             list![start, ()],
@@ -199,19 +192,15 @@ where
 fn constructs_server_before_receiving_a_first_flight() {
     let server_link = link();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    let args = server_args(
-        &tls_clock(),
-        FirstFlight::Datagrams(Vec::new()),
-        receiver,
-        &routing,
-    );
+    let args = server_args(FirstFlight::Datagrams(Vec::new()), receiver, &routing);
     let started = <Mine as ConnectionComposition>::connection(
         TestClock,
         list![args, extension_args(true)],
         SoleLogicalPath,
         TestLink(server_link.clone()),
     );
-    let mut server = sakuya_test_support::driving::Direct::new(started);
+    let mut server =
+        sakuya_test_support::driving::Direct::new(started, server_engine(&tls_clock()));
     assert_eq!(
         server.operate(&initial_recovery::<ServerChoices>(&server_link), |_| ()),
         Ok(Some(()))
@@ -232,7 +221,6 @@ fn run_announcing(
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let client_start = client::start(
         client_announces,
-        clock,
         TestLink(client_link.clone()),
         client_receiver,
         &client_routing,
@@ -240,7 +228,9 @@ fn run_announcing(
     let SharedStart {
         connection: client,
         driver: mut client_driver,
-    } = driving::share(client_start, |driver| Rc::new(RefCell::new(driver)));
+    } = driving::share(client_start, client_engine(clock, 1), |driver| {
+        Rc::new(RefCell::new(driver))
+    });
     assert_eq!(
         client
             .borrow_mut()
@@ -260,7 +250,6 @@ fn run_announcing(
         TestClock,
         list![
             server_args(
-                clock,
                 FirstFlight::Datagrams(first_flight),
                 server_receiver,
                 &server_routing
@@ -273,7 +262,9 @@ fn run_announcing(
     let SharedStart {
         connection: server,
         driver: mut server_driver,
-    } = driving::share(server_start, |driver| Rc::new(RefCell::new(driver)));
+    } = driving::share(server_start, server_engine(clock), |driver| {
+        Rc::new(RefCell::new(driver))
+    });
     assert_eq!(
         server
             .borrow_mut()
@@ -418,8 +409,8 @@ fn a_reset_at_a_reliable_size_needs_the_peers_parameter() {
 mod locked_client {
     use super::*;
     use sakuya_connection::v1::{
-        advancing::HandshakeStart as HsStart, amplification::AddressValidation,
-        first_flight::FirstFlight as Ff, handshake_done::ClientOnlyStart, retry::ContinueOnRetry,
+        amplification::AddressValidation, first_flight::FirstFlight as Ff,
+        handshake_done::ClientOnlyStart, retry::ContinueOnRetry,
         streams::locked::LockedStreamSetFamily,
     };
 
@@ -438,7 +429,6 @@ mod locked_client {
 
     pub(super) fn start(
         announces: bool,
-        clock: &Arc<ManualClock<TlsSynchronization>>,
         link: TestLink,
         receiver: TestReceiver,
         routing: &Routing,
@@ -447,7 +437,6 @@ mod locked_client {
             TestClock,
             list![
                 args(
-                    HsStart::new(fixtures::client_engine(clock, 1), MessageLimits::default()),
                     ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
                     AddressValidation::Validated,
                     fixtures::client_capacities(),
@@ -479,7 +468,6 @@ fn detached_and_shared_writers_agree_on_layer_ended_after_normal_close() {
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let client_start = locked_client::start(
         false,
-        &clock,
         TestLink(client_link.clone()),
         client_receiver,
         &client_routing,
@@ -487,7 +475,9 @@ fn detached_and_shared_writers_agree_on_layer_ended_after_normal_close() {
     let SharedStart {
         connection: client,
         driver: mut client_driver,
-    } = driving::share(client_start, |driver| Rc::new(RefCell::new(driver)));
+    } = driving::share(client_start, client_engine(&clock, 1), |driver| {
+        Rc::new(RefCell::new(driver))
+    });
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client_driver).is_pending());
     let first_flight: Vec<_> = common::take_sent()
@@ -500,7 +490,6 @@ fn detached_and_shared_writers_agree_on_layer_ended_after_normal_close() {
         TestClock,
         list![
             server_args(
-                &clock,
                 FirstFlight::Datagrams(first_flight),
                 server_receiver,
                 &server_routing
@@ -510,8 +499,10 @@ fn detached_and_shared_writers_agree_on_layer_ended_after_normal_close() {
         SoleLogicalPath,
         TestLink(server_link.clone()),
     );
-    let mut server_driver =
-        driving::share(server_start, |driver| Rc::new(RefCell::new(driver))).driver;
+    let mut server_driver = driving::share(server_start, server_engine(&clock), |driver| {
+        Rc::new(RefCell::new(driver))
+    })
+    .driver;
     let client_handle = ConnectionHandle::new(Rc::clone(&client));
     let server_outer = Outer::new();
 

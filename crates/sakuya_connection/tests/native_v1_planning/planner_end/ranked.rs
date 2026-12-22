@@ -112,7 +112,6 @@ impl RankedServer {
         common::set_link_ceiling(&link, MIN_DATAGRAM_SIZE);
         let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
         let mut inputs = args::<RankedChoices, RankedParts>(
-            HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
             ServerOnlyStart::new(common::TestNewTokenIssuer),
             AddressValidation::Validated,
             server_capacities(),

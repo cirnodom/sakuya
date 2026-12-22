@@ -7,10 +7,7 @@ use nitori_hetero::list;
 use sakuya_connection::{
     connection_driver::ConnectionDriver,
     share::SoleLogicalPath,
-    v1::{
-        self, advancing::HandshakeStart, amplification::AddressValidation,
-        first_flight::FirstFlight,
-    },
+    v1::{self, amplification::AddressValidation, first_flight::FirstFlight},
 };
 use sakuya_test_support::{
     common,

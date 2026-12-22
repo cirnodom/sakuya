@@ -155,11 +155,9 @@ fn a_server_prepares_its_preferred_address_with_a_new_registered_id() {
 
 #[test]
 fn a_client_omits_a_configured_preferred_address() {
-    let clock = tls_clock();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let first = first_local(&CLIENT_CID, 0xc1);
     let mut args = args::<ClientChoices, ProtocolParts>(
-        HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),

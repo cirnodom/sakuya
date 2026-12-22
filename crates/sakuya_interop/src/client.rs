@@ -33,6 +33,7 @@ use sakuya_connection_datagram::application::Datagrams as _;
 use sakuya_endpoint_v1::{
     config::BindingDeclarations,
     endpoint::Endpoint,
+    handshake::ClientHandshakeConfig as _,
     unmatched::{RoutingConfig, queue::queued},
 };
 use sakuya_stream_v1::connection::LayerEnd;
@@ -267,6 +268,8 @@ async fn fetch_all(
                 break;
             }
         };
+        let starts = config.handshake();
+        let (engine, limits) = (starts.start(&target), starts.limits());
         let outgoing = match tokio::time::timeout(STEP, binding.connect_link(server)).await {
             Ok(Ok(link)) => link.configure::<Client>(config.clone(), target),
             Ok(Err(error)) => {
@@ -301,8 +304,11 @@ async fn fetch_all(
         let migration = sakuya_connection_migration::migrate_to_preferred_address(handle.clone());
         let tls_handle = handle.clone();
         let handshake = async move {
-            let mut tls =
-                sakuya_connection_handshake::quic::ClientHandshake::new(started.handshake);
+            let mut tls = sakuya_connection_handshake::quic::ClientHandshake::new(
+                started.handshake,
+                engine,
+                limits,
+            );
             tls.run_shared(&tls_handle).await
         };
         crate::assert_send(&handshake);

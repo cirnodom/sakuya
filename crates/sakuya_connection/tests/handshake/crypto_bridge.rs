@@ -161,10 +161,8 @@ fn captured_client() -> (
     sakuya_connection::kind::BeforeInitialPath<ClientBridge, CapturedClient, ProtocolParts>,
     CryptoCapture,
 ) {
-    let clock = tls_clock();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
     let (start, client_args) = args::<CapturedClient, ProtocolParts>(
-        HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),

@@ -3,13 +3,12 @@
 use std::{cell::RefCell, rc::Rc};
 
 use bytes::Bytes;
-use kasen_handshake::message::MessageLimits;
 use nitori_driver::{driver::ViewField, need::Cap, nitori_hetero::list, structure::KeyAddress};
 use sakuya_connection::{
     connection_driver::{ConnectionComposition, ConnectionDriver},
     v1::{
-        self, advancing::HandshakeStart, amplification::AddressValidation,
-        close::CloseReasonRecord, confirmation::HandshakeConfirmation, first_flight::FirstFlight,
+        self, amplification::AddressValidation, close::CloseReasonRecord,
+        confirmation::HandshakeConfirmation, first_flight::FirstFlight,
         handshake_done::ClientOnlyStart, new_token::ServerOnlyStart, retry::ContinueOnRetry,
     },
 };
@@ -131,7 +130,6 @@ pub(super) fn start_configured(
         TestClock,
         list![
             ext_args::<ExtClientChoices, ExtParts, _>(
-                HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
                 ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
                 AddressValidation::Validated,
                 client_capacities(),
@@ -151,7 +149,9 @@ pub(super) fn start_configured(
     let SharedStart {
         connection: client,
         driver: mut client_driver,
-    } = driving::share(client_start, |driver| Rc::new(RefCell::new(driver)));
+    } = driving::share(client_start, client_engine(&clock, 1), |driver| {
+        Rc::new(RefCell::new(driver))
+    });
     let client_outer = common::Outer::new();
     assert!(client_outer.poll(&mut client_driver).is_pending());
     let first_flight: Vec<_> = common::take_sent()
@@ -162,7 +162,6 @@ pub(super) fn start_configured(
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let server_issuer = RoutedIssuer::new(&server_routing, server_receiver.poster(), 0x50);
     let mut server_args = ext_args::<ExtServerChoices, ExtParts, _>(
-        HandshakeStart::new(server_engine(&clock), MessageLimits::default()),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),
@@ -185,7 +184,9 @@ pub(super) fn start_configured(
     let SharedStart {
         connection: server,
         driver: server_driver,
-    } = driving::share(server_start, |driver| Rc::new(RefCell::new(driver)));
+    } = driving::share(server_start, server_engine(&clock), |driver| {
+        Rc::new(RefCell::new(driver))
+    });
     let server_outer = common::Outer::new();
 
     ExtConnected {

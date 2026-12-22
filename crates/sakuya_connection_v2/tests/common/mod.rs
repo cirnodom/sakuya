@@ -40,7 +40,6 @@ use sakuya_connection::{
     share::LogicalPathKeys,
     v1::{
         self, Choices,
-        advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
         application_handles::connection::ConnectionHandle,
         common_choices::{CommonHostChoices, V1Choices},
@@ -276,7 +275,6 @@ impl Routing {
 
 #[allow(clippy::too_many_arguments)]
 pub fn base_args<T, P, V>(
-    handshake: HandshakeStart<<T::Side as v1::Side>::Tls>,
     side: <T::Side as v1::Side>::Start,
     validation: AddressValidation,
     crypto_receive: CryptoReceiveCapacities,
@@ -343,7 +341,6 @@ where
             ),
             first_local_connection_id,
         },
-        handshake,
         side,
         first_flight,
         initial_receiver: InitialPathReceiver::new(receiver),
@@ -357,7 +354,6 @@ where
 }
 
 pub fn client_base_args<C, P, V>(
-    engine: ClientEngine,
     receiver: TestReceiver,
     routing: &Routing,
 ) -> v1::ConnectionArgs<C, P, V>
@@ -389,7 +385,6 @@ where
     )
     .expect("valid client capacities");
     base_args(
-        HandshakeStart::new(engine, MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), test_common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         capacities,
@@ -403,7 +398,6 @@ where
 }
 
 pub fn server_base_args<S, P, V>(
-    engine: ServerEngine,
     first_flight: Vec<Bytes>,
     receiver: TestReceiver,
     routing: &Routing,
@@ -441,7 +435,6 @@ where
             .collect(),
     );
     base_args(
-        HandshakeStart::new(engine, MessageLimits::default()),
         ServerOnlyStart::new(test_common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         capacities,
@@ -468,6 +461,8 @@ impl<Q> TestComposition for Q where
 {
 }
 
+type SideOf<Q> = <<Q as sakuya_connection::connection_driver::ConnectionComposition>::Choices as V1Choices>::Side;
+
 pub struct Endpoint<Q: TestComposition> {
     pub driver: Direct<Q>,
     pub outer: test_common::Outer,
@@ -476,9 +471,14 @@ pub struct Endpoint<Q: TestComposition> {
 }
 
 impl<Q: TestComposition> Endpoint<Q> {
-    pub fn new(started: Started<Q>, routing: Routing, link: TestLinkId) -> Self {
+    pub fn new(
+        started: Started<Q>,
+        engine: <SideOf<Q> as HandshakeRole<Q>>::Engine,
+        routing: Routing,
+        link: TestLinkId,
+    ) -> Self {
         Self {
-            driver: Direct::new(started),
+            driver: Direct::new(started, engine),
             outer: test_common::Outer::new(),
             routing,
             link,

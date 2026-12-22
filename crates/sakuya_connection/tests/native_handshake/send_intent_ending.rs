@@ -12,7 +12,6 @@ use std::{
 use bytes::Bytes;
 use common::{Outer, TestClock, TestLink, TestLinkId, TestReceiver, advance_to, ms};
 use fixtures::*;
-use kasen_handshake::message::MessageLimits;
 use native_link::poll_and_deliver;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::structure::KeyAddress;
@@ -26,7 +25,7 @@ use sakuya_connection::{
     shared::SharedConnection,
     v1::{
         self, Side,
-        advancing::{ConnectionExporter, HandshakeStart},
+        advancing::ConnectionExporter,
         amplification::{AddressValidation, AntiAmplificationFactor},
         application_handles::{
             connection::{ConnectionHandle, ExporterOf},
@@ -132,12 +131,10 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
     common::events::reset();
     advance_to(ms(0));
     let clock = tls_clock();
-    let limits = MessageLimits::default();
     let client_link = link();
     let server_link = link();
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let (start, client_args) = args::<ClientChoices, Parts>(
-        HandshakeStart::new(client_engine(&clock, 1), limits),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
@@ -157,7 +154,9 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
     let sakuya_test_support::driving::SharedStart {
         connection: shared,
         driver: mut client,
-    } = sakuya_test_support::driving::share(started, |driver| Rc::new(RefCell::new(driver)));
+    } = sakuya_test_support::driving::share(started, client_engine(&clock, 1), |driver| {
+        Rc::new(RefCell::new(driver))
+    });
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
     let client_first = common::take_sent();
@@ -165,7 +164,6 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
 
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let (start, server_args) = args::<ServerChoices, Parts>(
-        HandshakeStart::new(server_engine(&clock), limits),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),
@@ -180,14 +178,16 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
         first_local(&SERVER_CID, 0x5e),
     )
     .into_driver_inputs();
-    let mut server =
-        sakuya_test_support::driving::Direct::new(ConnectionDriver::<ServerDriver>::start(
+    let mut server = sakuya_test_support::driving::Direct::new(
+        ConnectionDriver::<ServerDriver>::start(
             TestClock,
             list![start],
             list![server_args, false, ()],
             SoleLogicalPath,
             TestLink(server_link.clone()),
-        ));
+        ),
+        server_engine(&clock),
+    );
     let server_outer = Outer::new();
     let deadline = ms(100);
     loop {

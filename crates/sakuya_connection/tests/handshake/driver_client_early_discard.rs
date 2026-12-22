@@ -163,12 +163,6 @@ fn client_discards_zero_rtt_keys_on_encrypted_extensions_rejection_before_server
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&CLIENT_CID)]);
     let over = link();
     let (start, args) = args::<RejectClientChoices, ProtocolParts>(
-        HandshakeStart::new(
-            RejectingEarlyClientEngine {
-                remembered_parameters: Bytes::from(encoded),
-            },
-            MessageLimits::default(),
-        ),
         v1::handshake_done::ClientOnlyStart::new(
             Bytes::new(),
             common::TestTokenSink,
@@ -189,7 +183,12 @@ fn client_discards_zero_rtt_keys_on_encrypted_extensions_rejection_before_server
         SoleLogicalPath,
         TestLink(over),
     );
-    let mut driver = Direct::new(started);
+    let mut driver = Direct::new(
+        started,
+        RejectingEarlyClientEngine {
+            remembered_parameters: Bytes::from(encoded),
+        },
+    );
     let root = KeyAddress::<Root, Root>::here();
 
     // Poll until `read_encrypted_extensions` returns `EarlyDataOutcome::Rejected`

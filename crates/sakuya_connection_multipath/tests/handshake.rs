@@ -16,7 +16,6 @@ mod native_link;
 
 use std::{cell::RefCell, num::NonZeroU64, rc::Rc};
 
-use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use sakuya_connection::{
@@ -26,7 +25,6 @@ use sakuya_connection::{
     prelude::*,
     v1::{
         self,
-        advancing::HandshakeStart,
         amplification::AddressValidation,
         application_handles::{connection::ConnectionHandle, established_layer::OpenStreams},
         close::CloseReasonRecord,
@@ -55,8 +53,8 @@ use sakuya_wire_v1::transport_parameters::preferred_address::PreferredAddress;
 use client::ClientChoices;
 use common::{Outer, TestClock, TestLink, TestLinkId, TestReceiver, advance_to, ms};
 use fixtures::{
-    CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, ServerEngine, args, arrived, cid, first_local,
-    link, ready, server_capacities, server_engine, tls_clock,
+    CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, ServerEngine, args, arrived, cid, client_engine,
+    first_local, link, ready, server_capacities, server_engine, tls_clock,
 };
 
 choices!(
@@ -344,12 +342,11 @@ fn start_with_offer(
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let started = client::start(
         client_args,
-        &clock,
         TestLink(client_link.clone()),
         client_receiver,
         &client_routing,
     );
-    let mut client = Direct::new(started);
+    let mut client = Direct::new(started, client_engine(&clock, 1));
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
     let first_flight: Vec<_> = common::take_sent()
@@ -360,7 +357,6 @@ fn start_with_offer(
 
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let mut transport = args::<ServerChoices, Parts>(
-        HandshakeStart::new(server_engine(&clock), MessageLimits::default()),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),
@@ -379,7 +375,7 @@ fn start_with_offer(
         TestLink(server_link.clone()),
     );
 
-    let server = Direct::new(started);
+    let server = Direct::new(started, server_engine(&clock));
     let server_outer = Outer::new();
     Connected {
         client,
@@ -508,7 +504,6 @@ fn zero_length_local_id_suppresses_the_offer_before_the_first_flight() {
         TestClock,
         list![
             args(
-                HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
                 ServerOnlyStart::new(common::TestNewTokenIssuer),
                 AddressValidation::NotValidated,
                 server_capacities(),
@@ -522,7 +517,7 @@ fn zero_length_local_id_suppresses_the_offer_before_the_first_flight() {
         PathId::ZERO,
         TestLink(link()),
     );
-    let mut server = Direct::new(started);
+    let mut server = Direct::new(started, server_engine(&tls_clock()));
     let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
     server
         .operate(&open, |view| {

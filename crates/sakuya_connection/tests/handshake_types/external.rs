@@ -36,7 +36,6 @@ use sakuya_connection::{
     shared::SharedConnectionDriver,
     v1::{
         self,
-        advancing::HandshakeStart,
         amplification::AddressValidation,
         application_handles::connection::{ClientHandshakeFacts, ConnectionHandle},
         close::LocalCloseCause,
@@ -73,20 +72,19 @@ use crate::{
 
 include!("../common/choices.rs");
 
-// The connection only knows these types. No ClientHandshakeSteps impl for
-// this start value: the application chooses how and when to use the engine.
-pub(crate) struct ApplicationStart {
-    engine: ClientEngine,
-}
+// The connection only knows these types. There is no value of this type and
+// no ClientHandshakeSteps impl for it: the application chooses how and when
+// to use its engine.
+pub(crate) enum ApplicationHandshake {}
 
-impl ClientHandshakeTypes for ApplicationStart {
+impl ClientHandshakeTypes for ApplicationHandshake {
     type Crypto = AwsLcBackend;
     type AlertError = <ClientEngine as ClientHandshakeSteps>::AlertError;
 }
 
 choices!(
     HostChoices,
-    v1::Client<ApplicationStart, common::TestTokenSink, ContinueOnRetry>,
+    v1::Client<ApplicationHandshake, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents
 );
 type Parts = sakuya_wire::parts::List![v1::Part];
@@ -234,11 +232,8 @@ fn the_owner_exchanges_authenticated_crypto_and_receives_a_ticket() {
     let post = OneRttWindow::client_message_requirement(&limits);
     let (client_link, server_link) = (link(), link());
     let (client_route, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-    let start = ApplicationStart {
-        engine: client_engine_with_tickets(&clock, 1, tickets.clone()),
-    };
+    let engine = client_engine_with_tickets(&clock, 1, tickets.clone());
     let client_args = args::<HostChoices, Parts>(
-        HandshakeStart::new(start, limits),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         CryptoReceiveCapacities::client_initial_for(
@@ -266,9 +261,6 @@ fn the_owner_exchanges_authenticated_crypto_and_receives_a_ticket() {
     let mut cx = Context::from_waker(engine_task.waker());
     assert!(outer.poll(&mut driver).is_pending());
     assert!(common::take_sent().is_empty());
-    let input = handshake.take_input().unwrap();
-    assert!(input.first.is_none() && handshake.take_input().is_none());
-    assert_eq!(input.limits, limits);
     let scope = handshake
         .interact_shared(&handle, |quic| {
             assert_eq!(
@@ -298,9 +290,7 @@ fn the_owner_exchanges_authenticated_crypto_and_receives_a_ticket() {
                 .poll_return_with_views(Pin::new(&mut view), &mut cx)
         }};
     }
-    let mut hello = pin!(LentCall::<Host, _>::new(WriteClientHelloStep::new(
-        input.start.engine,
-    )));
+    let mut hello = pin!(LentCall::<Host, _>::new(WriteClientHelloStep::new(engine,)));
     let Poll::Ready(Ok((offer, sent))) = poll_step!(hello) else {
         panic!("the client must write its first message without waiting for a peer");
     };
@@ -319,7 +309,6 @@ fn the_owner_exchanges_authenticated_crypto_and_receives_a_ticket() {
     assert!(!first.is_empty());
     let (server_route, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let server_args = args::<ServerChoices, Parts>(
-        HandshakeStart::new(server_engine(&clock), limits),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),
@@ -339,7 +328,9 @@ fn the_owner_exchanges_authenticated_crypto_and_receives_a_ticket() {
         PATH,
         TestLink(server_link.clone()),
     );
-    let mut server = driving::share(started, |driver| Rc::new(RefCell::new(driver)));
+    let mut server = driving::share(started, server_engine(&clock), |driver| {
+        Rc::new(RefCell::new(driver))
+    });
     let peer = ConnectionHandle::new(server.connection);
     let server_task = Outer::new();
     let mut exchange = || {

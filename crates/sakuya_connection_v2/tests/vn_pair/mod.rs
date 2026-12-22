@@ -4,9 +4,10 @@ use bytes::Bytes;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::{
     share::{LogicalPathKeys, SoleLogicalPath},
-    v1,
+    v1::{self, common_choices::V1Choices},
 };
 use sakuya_connection_version_negotiation::{self as vn, VersionSuite, VnConnectionArgs};
+use sakuya_test_support::driving::HandshakeRole;
 use sakuya_wire::parts::List;
 
 use crate::common::{
@@ -14,6 +15,9 @@ use crate::common::{
     client_base_args, client_engine, link, reset_test_env, server_base_args, server_engine,
     test_common, tls_clock,
 };
+
+type ClientSide = <ClientChoices as V1Choices>::Side;
+type ServerSide = <ServerChoices as V1Choices>::Side;
 
 type VnClientEndpoint<CH> = Endpoint<CH>;
 type VnServerEndpoint<SH> = Endpoint<SH>;
@@ -37,6 +41,8 @@ where
     List![vn::Part<VS>]: LogicalPathKeys<Key = SoleLogicalPath>,
     CH: crate::common::TestComposition<Choices = ClientChoices, Protocol = List![vn::Part<VS>]>,
     SH: crate::common::TestComposition<Choices = ServerChoices, Protocol = List![vn::Part<VS>]>,
+    ClientSide: HandshakeRole<CH, Engine = crate::common::ClientEngine>,
+    ServerSide: HandshakeRole<SH, Engine = crate::common::ServerEngine>,
     sakuya_test_support::driving::Direct<CH>: core::future::Future,
     v1::recovery::RecoveryConfigOf<ClientChoices, List![vn::Part<VS>]>: Default,
     v1::recovery::RecoveryConfigOf<ServerChoices, List![vn::Part<VS>]>: Default,
@@ -65,6 +71,8 @@ where
     List![vn::Part<VS>]: LogicalPathKeys<Key = SoleLogicalPath>,
     CH: crate::common::TestComposition<Choices = ClientChoices, Protocol = List![vn::Part<VS>]>,
     SH: crate::common::TestComposition<Choices = ServerChoices, Protocol = List![vn::Part<VS>]>,
+    ClientSide: HandshakeRole<CH, Engine = crate::common::ClientEngine>,
+    ServerSide: HandshakeRole<SH, Engine = crate::common::ServerEngine>,
     sakuya_test_support::driving::Direct<CH>: core::future::Future,
     v1::recovery::RecoveryConfigOf<ClientChoices, List![vn::Part<VS>]>: Default,
     v1::recovery::RecoveryConfigOf<ServerChoices, List![vn::Part<VS>]>: Default,
@@ -77,7 +85,6 @@ where
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
 
     let c_base = client_base_args::<ClientChoices, List![vn::Part<VS>], VS::Version>(
-        make_client(&clock),
         client_receiver,
         &client_routing,
     );
@@ -87,12 +94,16 @@ where
         SoleLogicalPath,
         test_common::TestLink(client_link.clone()),
     );
-    let mut client = Endpoint::new(client_driver, client_routing, client_link);
+    let mut client = Endpoint::new(
+        client_driver,
+        make_client(&clock),
+        client_routing,
+        client_link,
+    );
     let first_flight = client.poll_outbound();
     assert!(!first_flight.is_empty(), "client sent first flight");
 
     let s_base = server_base_args::<ServerChoices, List![vn::Part<VS>], VS::Version>(
-        server_engine(&clock),
         deliver(&first_flight),
         server_receiver,
         &server_routing,
@@ -110,7 +121,12 @@ where
         SoleLogicalPath,
         test_common::TestLink(server_link.clone()),
     );
-    let server = Endpoint::new(server_driver, server_routing, server_link);
+    let server = Endpoint::new(
+        server_driver,
+        server_engine(&clock),
+        server_routing,
+        server_link,
+    );
     VnPair {
         client,
         server,

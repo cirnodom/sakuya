@@ -77,7 +77,6 @@ fn close_fixture(with_candidate: bool) -> CloseFixture {
     advance_to(ms(0));
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let (start, args) = args::<RecordingChoices, ProtocolParts>(
-        HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::Validated,
         server_capacities(),

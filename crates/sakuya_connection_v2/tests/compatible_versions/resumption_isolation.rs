@@ -41,7 +41,6 @@ fn start_compatible_client(
     let client_link = link();
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let c_base = client_base_args::<ClientChoices, CompatibleProtocol, V1OrV2>(
-        client_engine_with_tickets(clock, tickets),
         client_receiver,
         &client_routing,
     );
@@ -51,7 +50,12 @@ fn start_compatible_client(
         SoleLogicalPath,
         test_common::TestLink(client_link.clone()),
     );
-    Endpoint::new(driver, client_routing, client_link)
+    Endpoint::new(
+        driver,
+        client_engine_with_tickets(clock, tickets),
+        client_routing,
+        client_link,
+    )
 }
 
 fn start_compatible_server(
@@ -64,7 +68,6 @@ fn start_compatible_server(
     let server_link = link();
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let s_base = server_base_args::<ServerChoices, CompatibleProtocol, V1OrV2>(
-        server_engine_with_tickets(clock, tickets),
         first_flight,
         server_receiver,
         &server_routing,
@@ -78,7 +81,12 @@ fn start_compatible_server(
         SoleLogicalPath,
         test_common::TestLink(server_link.clone()),
     );
-    Endpoint::new(driver, server_routing, server_link)
+    Endpoint::new(
+        driver,
+        server_engine_with_tickets(clock, tickets),
+        server_routing,
+        server_link,
+    )
 }
 
 fn wait_for_stored_ticket(

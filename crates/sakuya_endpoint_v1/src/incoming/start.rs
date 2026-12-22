@@ -11,15 +11,14 @@ use crate::{
     config::{PreferredAddressConfig, thresholds_against_clock},
     connection::{RegisterFirstLocalError, make_connection, register_first_local},
     endpoint::BindingStoppedError,
-    handshake::ServerHandshakeConfig as _,
     part::{ConnectionFacts, CoreFacts, EndpointRootConfig},
     zero_length::{ZeroLengthLocalCidInUseError, ZeroLengthLocals as _},
 };
 use sakuya_connection::{
     connection_id::local::ConnectionIdGenerationError,
     v1::{
-        advancing::HandshakeStart, amplification::AddressValidation, handshake::Started,
-        input::InitialPathReceiver, link::LinkFacts, new_token::ServerOnlyStart,
+        amplification::AddressValidation, handshake::Started, input::InitialPathReceiver,
+        link::LinkFacts, new_token::ServerOnlyStart,
     },
 };
 use sakuya_recovery_v1::loss::GranularityBelowClockError;
@@ -372,14 +371,12 @@ fn start<E: EndpointChoices, S: AcceptingServerRole<E>, H: StartSource<E, S>>(
         }
         _ => (AddressValidation::NotValidated, None),
     };
-    let handshake = config.handshake();
     let core = CoreFacts {
         side: ServerOnlyStart::new(DatedNewTokenIssuer::new(
             tokens.new_token_issuer(),
             Arc::clone(&domain.wall_clock),
         )),
         crypto: domain.crypto.clone(),
-        handshake: HandshakeStart::new(handshake.start(), handshake.limits()),
         client_dcid,
         original_destination_connection_id,
         first_link: LinkFacts { validation },

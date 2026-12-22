@@ -8,7 +8,6 @@ use std::{
 };
 
 use bytes::Bytes;
-use kasen_handshake::message::MessageLimits;
 use nitori_driver::structure::KeyAddress;
 use sakuya_connection::{
     clock::ConnectionChoices,
@@ -17,7 +16,7 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     start::PartStarts,
     v1::{
-        advancing::HandshakeStart, amplification::AddressValidation,
+        amplification::AddressValidation,
         application_handles::connection::ConnectionHandle, first_flight::FirstFlight,
         handshake_done::ClientOnlyStart, new_token::ServerOnlyStart, retry::ContinueOnRetry,
     },
@@ -104,7 +103,6 @@ fn constructs_server_before_receiving_a_first_flight() {
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let started = new_server(
         fixtures::args::<ServerChoices, Parts>(
-            HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
             ServerOnlyStart::new(common::TestNewTokenIssuer),
             AddressValidation::NotValidated,
             server_capacities(),
@@ -116,7 +114,7 @@ fn constructs_server_before_receiving_a_first_flight() {
         Default::default(),
         TestLink(server_link.clone()),
     );
-    let mut server = sakuya_test_support::driving::Direct::new(started);
+    let mut server = sakuya_test_support::driving::Direct::new(started, server_engine(&tls_clock()));
     assert_eq!(
         server.operate(&initial_recovery::<ServerChoices>(&server_link), |_| ()),
         Ok(Some(()))
@@ -146,12 +144,10 @@ pub(super) fn handshake_with_engines(
     common::reset_links();
     advance_to(ms(0));
 
-    let limits = MessageLimits::default();
     let (client_link, server_link) = (link(), link());
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let client_start = new_client(
         fixtures::args::<ClientChoices, Parts>(
-            HandshakeStart::new(client_tls, limits),
             ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
             AddressValidation::Validated,
             client_capacities(),
@@ -166,7 +162,7 @@ pub(super) fn handshake_with_engines(
     let SharedStart {
         connection: client,
         driver: mut client_driver,
-    } = driving::share(client_start, |driver| Rc::new(RefCell::new(driver)));
+    } = driving::share(client_start, client_tls, |driver| Rc::new(RefCell::new(driver)));
     assert_eq!(
         client
             .borrow_mut()
@@ -184,7 +180,6 @@ pub(super) fn handshake_with_engines(
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let server_start = new_server(
         fixtures::args::<ServerChoices, Parts>(
-            HandshakeStart::new(server_tls, limits),
             ServerOnlyStart::new(common::TestNewTokenIssuer),
             AddressValidation::NotValidated,
             server_capacities(),
@@ -204,7 +199,7 @@ pub(super) fn handshake_with_engines(
     let SharedStart {
         connection: server,
         driver: mut server_driver,
-    } = driving::share(server_start, |driver| Rc::new(RefCell::new(driver)));
+    } = driving::share(server_start, server_tls, |driver| Rc::new(RefCell::new(driver)));
     assert_eq!(
         server
             .borrow_mut()

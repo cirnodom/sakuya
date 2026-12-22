@@ -21,7 +21,6 @@ use common::{Outer, advance_to, ms};
 use fixtures::*;
 use kasen_handshake::message::MessageLimits;
 use sakuya_connection::v1::{
-    advancing::HandshakeStart,
     amplification::AddressValidation,
     first_flight::{FirstFlight, FirstFlightReadState},
     handshake_done::ClientOnlyStart,
@@ -41,7 +40,6 @@ macro_rules! empty_server_args {
     ($parts:ty) => {{
         let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
         args::<ServerChoices, $parts>(
-            HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
             ServerOnlyStart::new(common::TestNewTokenIssuer),
             AddressValidation::NotValidated,
             server_capacities(),
@@ -64,7 +62,6 @@ fn preread_server_args(
     let dcid = cid(&CLIENT_DCID);
     let (client_routing, client_receiver) = Routing::new(&[dcid]);
     let client_args = args::<ClientChoices, Parts>(
-        HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
@@ -74,7 +71,7 @@ fn preread_server_args(
         first_local(&CLIENT_CID, 0xc1),
     );
     let started = new_client(client_args, datagram_args(), TestLink(link()));
-    let mut client = sakuya_test_support::driving::Direct::new(started);
+    let mut client = sakuya_test_support::driving::Direct::new(started, client_engine(&clock, 1));
     assert!(Outer::new().poll(&mut client).is_pending());
     let sent = common::take_sent();
     assert!(!sent.is_empty(), "the client sends its first flight");
@@ -101,7 +98,6 @@ fn preread_server_args(
         Poll::Ready(Ok(()))
     ));
     args::<ServerChoices, Parts>(
-        HandshakeStart::new(server_engine(&clock), MessageLimits::default()),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),

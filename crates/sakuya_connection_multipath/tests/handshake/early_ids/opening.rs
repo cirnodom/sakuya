@@ -187,12 +187,15 @@ fn an_unconfirmed_handshake_blocks_an_open() {
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let client = client::start(
         multipath_args(Some(ADDITIONAL_PATH)),
-        &tls_clock(),
         TestLink(link()),
         receiver,
         &routing,
     );
-    let shared = driving::share(client, |driver| Rc::new(RefCell::new(driver)));
+    let shared = driving::share(
+        client,
+        crate::fixtures::client_engine(&tls_clock(), 1),
+        |driver| Rc::new(RefCell::new(driver)),
+    );
     let handle = ConnectionHandle::new(shared.connection);
     assert!(
         Task::new()

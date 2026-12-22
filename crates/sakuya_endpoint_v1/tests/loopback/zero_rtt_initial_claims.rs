@@ -440,8 +440,8 @@ fn draining_server_claims_same_scid_initial_and_reflows_foreign_scid() {
         let input = within("the Initial arrives", input.initial_arrived())
             .await
             .unwrap();
-        let (server_conn, server_task) =
-            start_server!(input, recording_server_config(), RecordingServer);
+        let config = recording_server_config();
+        let (server_conn, server_task) = start_server!(input, config, RecordingServer);
         within(
             "client handshake completes",
             client_conn.handshake_completed(),
