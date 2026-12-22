@@ -31,7 +31,7 @@ use rustix::net::{
 use snafu::ResultExt;
 
 pub(crate) use self::rtnetlink::NetworkWatch;
-use super::{Opened, Received, Send, canonical, canonical_ip, ecn_codepoint};
+use super::{Failure, Opened, Received, Send, canonical, canonical_ip, ecn_codepoint};
 use crate::{
     driver::{
         BindError, CreateSnafu, DualStackSnafu, Ipv4PacketInfoSnafu, Ipv6PacketInfoSnafu,
@@ -45,6 +45,18 @@ pub(crate) const MAX_GSO_SEGMENTS: usize = 64;
 
 /// The most bytes one GSO send carries: one UDP payload over IPv4.
 pub(crate) const MAX_GSO_BYTES: usize = 65_507;
+
+/// The error code of an address and port that another socket has.
+pub(crate) const ADDRESS_IN_USE: i32 = libc::EADDRINUSE;
+
+/// The error code of an address that is not one of this host.
+pub(crate) const ADDRESS_NOT_AVAILABLE: i32 = libc::EADDRNOTAVAIL;
+
+/// The error code of a socket that is none, or not any more.
+pub(crate) const BAD_SOCKET: i32 = libc::EBADF;
+
+/// The error code of an interface that is not there.
+pub(crate) const INTERFACE_GONE: i32 = libc::ENODEV;
 
 /// The receive buffer a socket asks for, in bytes, when the buffer it starts
 /// with is smaller: room for bursts that arrive while the endpoint is still
@@ -179,7 +191,7 @@ fn create_on(address: SocketAddr, interface: InterfaceIndex) -> Result<OwnedFd, 
 /// Whether `error`, of opening a socket on an interface, says that the interface
 /// is gone.
 pub(crate) fn is_gone(error: &io::Error) -> bool {
-    error.raw_os_error() == Some(Errno::ENODEV as i32)
+    error.raw_os_error() == Some(INTERFACE_GONE)
 }
 
 /// Opens a socket that sends for an IPv6 socket bound to the specific address
@@ -234,7 +246,7 @@ pub(crate) fn receive(
     fd: BorrowedFd<'_>,
     buffer: &mut [u8],
     control: &mut [u8],
-) -> Result<Received, Errno> {
+) -> io::Result<Received> {
     let mut slices = [IoSliceMut::new(buffer)];
     let message = recvmsg::<SockaddrStorage>(
         fd.as_raw_fd(),
@@ -294,7 +306,7 @@ pub(crate) fn receive(
 }
 
 /// Sends once.
-pub(crate) fn send(fd: BorrowedFd<'_>, send: &Send<'_>) -> Result<(), Errno> {
+pub(crate) fn send(fd: BorrowedFd<'_>, send: &Send<'_>) -> io::Result<()> {
     let v4_peer = send.peer.is_ipv4();
     let destination = match (send.peer, send.ipv6_socket) {
         (SocketAddr::V4(peer), true) => SocketAddr::V6(SocketAddrV6::new(
@@ -350,19 +362,24 @@ pub(crate) fn send(fd: BorrowedFd<'_>, send: &Send<'_>) -> Result<(), Errno> {
         &controls,
         MsgFlags::empty(),
         Some(&SockaddrStorage::from(destination)),
-    )
-    .map(drop)
+    )?;
+    Ok(())
 }
 
-/// Whether an error of a socket call means the socket can do nothing more.
+/// What `error`, of a receive or send, means for the socket. One without an
+/// error code is taken like `EIO`.
 ///
-/// The rest are transient or concern one datagram: a full buffer, a
-/// datagram too large, an ICMP error reported on the socket.
-pub(crate) fn is_fatal(errno: Errno) -> bool {
-    matches!(
-        errno,
-        Errno::EBADF | Errno::ENOTSOCK | Errno::EFAULT | Errno::EOPNOTSUPP
-    )
+/// Those that pass are transient or concern one datagram: a full buffer, an
+/// ICMP error reported on the socket.
+pub(crate) fn failure(error: &io::Error) -> Failure {
+    match error.raw_os_error().unwrap_or(libc::EIO) {
+        libc::EINTR => Failure::Interrupted,
+        libc::EIO => Failure::Segmentation,
+        libc::EINVAL => Failure::SendOption,
+        libc::EMSGSIZE => Failure::TooLarge,
+        libc::EBADF | libc::ENOTSOCK | libc::EFAULT | libc::EOPNOTSUPP => Failure::Fatal,
+        _ => Failure::Passing,
+    }
 }
 
 fn socket_address(storage: &SockaddrStorage) -> Option<SocketAddr> {
@@ -378,6 +395,37 @@ fn socket_address(storage: &SockaddrStorage) -> Option<SocketAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_error_code_of_a_receive_or_send_has_its_meaning_and_the_rest_pass() {
+        let known = [
+            (libc::EINTR, Failure::Interrupted),
+            (libc::EIO, Failure::Segmentation),
+            (libc::EINVAL, Failure::SendOption),
+            (libc::EMSGSIZE, Failure::TooLarge),
+            (libc::EBADF, Failure::Fatal),
+            (libc::ENOTSOCK, Failure::Fatal),
+            (libc::EFAULT, Failure::Fatal),
+            (libc::EOPNOTSUPP, Failure::Fatal),
+        ];
+        // The kernel gives no code above 4095.
+        for code in 1..=4095 {
+            let expected = known
+                .iter()
+                .find(|(of, _)| *of == code)
+                .map_or(Failure::Passing, |(_, failure)| *failure);
+            let error = io::Error::from_raw_os_error(code);
+            assert_eq!(failure(&error), expected, "{error}");
+        }
+    }
+
+    #[test]
+    fn an_error_without_a_code_does_not_end_the_socket() {
+        let without_code = io::Error::other("no code");
+        let input_output = io::Error::from_raw_os_error(libc::EIO);
+        assert_eq!(failure(&without_code), failure(&input_output));
+        assert_ne!(failure(&without_code), Failure::Fatal);
+    }
 
     fn net_core(name: &str) -> Option<usize> {
         std::fs::read_to_string(format!("/proc/sys/net/core/{name}"))

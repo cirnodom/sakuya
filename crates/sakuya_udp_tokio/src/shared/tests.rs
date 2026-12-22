@@ -8,6 +8,8 @@ use core::{
     time::Duration,
 };
 use std::{
+    error::Error,
+    io,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -16,7 +18,6 @@ use std::{
 };
 
 use nitori_clock_tokio::TokioClock;
-use nix::errno::Errno;
 use sakuya_link::{
     AcceptingLinkBinding, ConnectingLinkBinding, EcnMarking, Link, LinkBinding, OutgoingDatagram,
 };
@@ -24,7 +25,7 @@ use sakuya_link::{
 use super::{Charge, QueuedPayload, Shared, lock};
 use crate::{
     BindingEndedError, ConnectError, LinkEndedError, SocketFailedError, UdpBinding,
-    UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver,
+    UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver, link::SystemError, sys,
 };
 
 /// The bytes of a large datagram: four of them, and the start of the
@@ -227,13 +228,14 @@ fn a_socket_that_failed_ends_the_binding_and_its_links_with_the_failure() {
         let link = within(client.connect(server.local_address()))
             .await
             .unwrap();
+        let error = io::Error::from_raw_os_error(sys::BAD_SOCKET);
         let failure = BindingEndedError::SocketFailed {
             source: SocketFailedError {
-                source: Errno::EBADF,
+                source: SystemError::of_socket(&error),
             },
         };
 
-        client.shared().fail(Errno::EBADF);
+        client.shared().fail(&error);
 
         assert_eq!(within(client.ended()).await, failure);
         let link_end = LinkEndedError::BindingEnded {
@@ -245,6 +247,21 @@ fn a_socket_that_failed_ends_the_binding_and_its_links_with_the_failure() {
         client.end();
         assert_eq!(within(client.ended()).await, failure);
     });
+}
+
+#[test]
+fn a_socket_failure_keeps_the_error_of_the_system() {
+    let of = |error: &io::Error| SocketFailedError {
+        source: SystemError::of_socket(error),
+    };
+    let in_use = io::Error::from_raw_os_error(sys::ADDRESS_IN_USE);
+    let bad_socket = io::Error::from_raw_os_error(sys::BAD_SOCKET);
+    assert_ne!(of(&in_use), of(&bad_socket));
+    let failure = of(&in_use);
+    let source = failure.source().expect("it has a source");
+    assert_eq!(source.to_string(), in_use.to_string());
+    // What the runtime gives once it is shut down.
+    assert_eq!(of(&io::Error::other("shut down")), of(&bad_socket));
 }
 
 #[derive(Default)]

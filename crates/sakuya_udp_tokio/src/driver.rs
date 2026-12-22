@@ -7,7 +7,6 @@ use std::{
 };
 
 use nitori_clock::MonotonicClock;
-use nix::errno::Errno;
 use sakuya_link::BindingId;
 use snafu::{OptionExt, ResultExt, Snafu};
 
@@ -17,6 +16,7 @@ use crate::{
     request::{InterfaceIndex, InterfaceSelector, IpVersions, UdpBindingRequest, UdpBindingScope},
     shared::{Shared, lock},
     sockets::Sockets,
+    sys,
 };
 
 /// The interfaces of the host could not be read.
@@ -172,8 +172,10 @@ impl BindError {
             | Self::LocalAddress { source }
             | Self::OpenSender { source, .. }
             | Self::Register { source } => source,
-            Self::PortInUse { .. } => Errno::EADDRINUSE.into(),
-            Self::AddressNotLocal { .. } => Errno::EADDRNOTAVAIL.into(),
+            Self::PortInUse { .. } => io::Error::from_raw_os_error(sys::ADDRESS_IN_USE),
+            Self::AddressNotLocal { .. } => {
+                io::Error::from_raw_os_error(sys::ADDRESS_NOT_AVAILABLE)
+            }
             other @ (Self::UnusableAddress { .. }
             | Self::InterfaceRequired { .. }
             | Self::InterfaceNotFound { .. }

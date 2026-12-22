@@ -11,8 +11,9 @@ use std::{
 use sakuya_link::EcnCodepoint;
 
 pub(crate) use self::linux::{
-    MAX_GSO_BYTES, MAX_GSO_SEGMENTS, NetworkWatch, SocketRequest, control_space, is_fatal, is_gone,
-    open, open_sender, receive, send,
+    ADDRESS_IN_USE, ADDRESS_NOT_AVAILABLE, BAD_SOCKET, INTERFACE_GONE, MAX_GSO_BYTES,
+    MAX_GSO_SEGMENTS, NetworkWatch, SocketRequest, control_space, failure, is_gone, open,
+    open_sender, receive, send,
 };
 use crate::{driver::link_local, request::InterfaceIndex};
 
@@ -84,6 +85,23 @@ pub(crate) struct Send<'a> {
     /// The socket is IPv6, so IPv4 peers are reached at their mapped
     /// address.
     pub(crate) ipv6_socket: bool,
+}
+
+/// What a failed receive or send means for the socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Failure {
+    /// Nothing happened: the same call can be made again.
+    Interrupted,
+    /// What a system or driver that cannot segment gives.
+    Segmentation,
+    /// What refusing an option of the send gives: segmentation or ECN.
+    SendOption,
+    /// The datagram is larger than the interface takes.
+    TooLarge,
+    /// It concerns this datagram, its peer or the moment.
+    Passing,
+    /// The socket can do nothing more.
+    Fatal,
 }
 
 /// An IPv4 address mapped into IPv6 as the IPv4 address it is. An IPv6

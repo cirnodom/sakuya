@@ -19,7 +19,6 @@ use std::{
 use futures_util::future::{Either, select};
 use nitori_buffer::reclaimable::{ReclaimableBuffer, ReclaimableBufferPool};
 use nitori_clock::MonotonicClock;
-use nix::errno::Errno;
 use sakuya_link::BindingId;
 use snafu::ResultExt;
 use tokio::{io::Interest, net::UdpSocket, sync::Notify, sync::Semaphore};
@@ -30,11 +29,12 @@ use crate::{
     demux::{Arrived, Charge, Demux, LinkEntry, QueuedPayload, new_entry},
     driver::{Coverage, link_local, scoped},
     end::End,
+    link::SystemError,
     network::{Attachment, Change, Loss, Network, NetworkListener, Tie},
     receive_pool::{ReceivePool, new_receive_pool},
     request::InterfaceIndex,
     sockets::{Socket, Sockets},
-    sys,
+    sys::{self, Failure},
 };
 
 /// How many receives the reader makes before it lets its task do other
@@ -208,11 +208,13 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         Some(link)
     }
 
-    /// A socket failed: every link and the binding end with `errno`. An
+    /// A socket failed: every link and the binding end with `error`. An
     /// interface that goes, or is taken down, is no such failure.
-    pub(crate) fn fail(&self, errno: Errno) {
+    pub(crate) fn fail(&self, error: &io::Error) {
         self.end_with(BindingEndedError::SocketFailed {
-            source: SocketFailedError { source: errno },
+            source: SocketFailedError {
+                source: SystemError::of_socket(error),
+            },
         });
     }
 
@@ -362,7 +364,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                     .attach(interface, local_ip)
                     .ok_or_else(|| ConnectError::NoRoute {
                         peer,
-                        source: Errno::ENODEV.into(),
+                        source: io::Error::from_raw_os_error(sys::INTERFACE_GONE),
                     })?;
                 let entry = new_entry::<C>(local, peer, &self.id, attachment, Charge::Taken);
                 demux.links.insert(key, Arc::clone(&entry));
@@ -466,28 +468,29 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                 continue;
             };
             turn += 1;
-            match socket.io.try_io(Interest::READABLE, || {
-                self.receive_once(&socket.io).map_err(io::Error::from)
-            }) {
+            match socket
+                .io
+                .try_io(Interest::READABLE, || self.receive_once(&socket.io))
+            {
                 Ok(()) => {
                     socket.put_back();
                     backoff = FIRST_BACKOFF;
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     if let Err(error) = socket.wait_for_more() {
-                        self.fail(error.raw_os_error().map_or(Errno::EBADF, Errno::from_raw));
+                        self.fail(&error);
                         return;
                     }
                 }
                 Err(error) => {
                     socket.put_back();
-                    let errno = error.raw_os_error().map_or(Errno::EIO, Errno::from_raw);
-                    if errno == Errno::EINTR {
-                        continue;
-                    }
-                    if sys::is_fatal(errno) {
-                        self.fail(errno);
-                        return;
+                    match sys::failure(&error) {
+                        Failure::Interrupted => continue,
+                        Failure::Fatal => {
+                            self.fail(&error);
+                            return;
+                        }
+                        _ => {}
                     }
                     if self.back_off(backoff).await.is_none() {
                         return;
@@ -499,7 +502,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
     }
 
     /// One receive, and the routing of its datagrams to their links.
-    fn receive_once(self: &Arc<Self>, socket: &UdpSocket) -> Result<(), Errno> {
+    fn receive_once(self: &Arc<Self>, socket: &UdpSocket) -> io::Result<()> {
         let mut buffers = lock(&self.buffers);
         let ReadBuffers { pool, control } = &mut *buffers;
         let block = pool.room();

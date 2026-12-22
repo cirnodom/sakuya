@@ -14,7 +14,6 @@ use std::{io, io::IoSlice, os::fd::AsFd, sync::Arc};
 
 use futures_util::future::{Either, select};
 use nitori_clock::MonotonicClock;
-use nix::errno::Errno;
 use sakuya_link::{
     ArrivalFacts, EcnMarking, Link, LinkId, MIN_DATAGRAM_SIZE, OutgoingDatagram, ReceivedDatagram,
     SendAcceptance,
@@ -28,7 +27,7 @@ use crate::{
     gso::GsoProbeGuard,
     request::InterfaceIndex,
     shared::Shared,
-    sys,
+    sys::{self, Failure},
 };
 
 /// The socket of a UDP link failed: why the link, its binding and all of
@@ -38,7 +37,25 @@ use crate::{
 #[snafu(display("the socket failed"))]
 pub struct SocketFailedError {
     /// The error of the socket call that failed.
-    pub(crate) source: Errno,
+    pub(crate) source: SystemError,
+}
+
+/// An error of the system by its code, which can be cloned and compared as
+/// [`io::Error`] cannot. It reads like that one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Snafu)]
+#[snafu(display("{}", io::Error::from_raw_os_error(*code)))]
+pub(crate) struct SystemError {
+    code: i32,
+}
+
+impl SystemError {
+    /// The error that a socket failed with. One without a code, as when the
+    /// runtime is shut down, is that of a bad socket.
+    pub(crate) fn of_socket(error: &io::Error) -> Self {
+        Self {
+            code: error.raw_os_error().unwrap_or(sys::BAD_SOCKET),
+        }
+    }
 }
 
 /// Why [`UdpLink::send`](Link::send) gave up the first datagram it had not
@@ -266,10 +283,10 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
                 ipv6_socket: shared.sockets.bound.is_ipv6(),
             };
             let generation = shared.network.generation();
-            let outcome = socket.io.try_io(Interest::WRITABLE, || {
-                sys::send(socket.io.as_fd(), &send).map_err(io::Error::from)
-            });
-            let errno = match outcome {
+            let outcome = socket
+                .io
+                .try_io(Interest::WRITABLE, || sys::send(socket.io.as_fd(), &send));
+            let error = match outcome {
                 Ok(()) => {
                     let at = shared.clock.now();
                     settle_send_gso_outcome(
@@ -291,31 +308,31 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
                         .unless_ended(Some(&entry), socket.io.writable())
                         .await
                     {
-                        shared.fail(error.raw_os_error().map_or(Errno::EBADF, Errno::from_raw));
+                        shared.fail(&error);
                     }
                     continue;
                 }
-                Err(error) => error.raw_os_error().map_or(Errno::EIO, Errno::from_raw),
+                Err(error) => error,
             };
-            match errno {
-                Errno::EINTR => {}
+            match sys::failure(&error) {
+                Failure::Interrupted => {}
                 // A kernel or driver that cannot segment refuses GSO with
                 // EIO or EINVAL: try once without it.
-                Errno::EIO | Errno::EINVAL if segment.is_some() => without = Without::Gso,
+                Failure::Segmentation | Failure::SendOption if segment.is_some() => {
+                    without = Without::Gso;
+                }
                 // One that refuses the ECN control message refuses it with
                 // EINVAL: try once unmarked, and without GSO, which was
                 // ruled out or not used.
-                Errno::EINVAL if ecn.is_some() => without = Without::Ecn,
-                errno if sys::is_fatal(errno) => shared.fail(errno),
-                errno => {
-                    if errno == Errno::EMSGSIZE {
+                Failure::SendOption if ecn.is_some() => without = Without::Ecn,
+                Failure::Fatal => shared.fail(&error),
+                failure => {
+                    if failure == Failure::TooLarge {
                         // In a GSO batch, none is larger than the first.
                         let size = first.payload.len();
                         entry.size_refused(&shared.network, generation, size);
                     }
-                    return Err(SendDatagramError::Refused {
-                        source: io::Error::from(errno),
-                    });
+                    return Err(SendDatagramError::Refused { source: error });
                 }
             }
         }
