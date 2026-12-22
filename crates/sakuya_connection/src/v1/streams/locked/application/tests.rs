@@ -46,7 +46,7 @@ use crate::{
 use sakuya_stream_v1::send::SendStreamState;
 use sakuya_stream_v1::{
     receive::{ReceiveStreamState, read::ReadError},
-    send::SendTerminalState,
+    send::{SendTerminalState, flow_control::SharedSendBufferBudget},
 };
 
 // ---- a handle that records what is published ----
@@ -1428,7 +1428,11 @@ fn default_config_sets_congestion_scaled_send_buffer_limit() {
 
 #[test]
 fn send_buffer_budget_caps_across_streams_and_wakes_on_ack_without_blocked_frames() {
-    let (mut set, layer, intake, mut publish) = client_with_budget(10_000, 10_000, fixed(100));
+    let (mut set, layer, intake, mut publish) = client_with_budget(
+        10_000,
+        10_000,
+        fixed(100 + 2 * SharedSendBufferBudget::PIECE_OVERHEAD),
+    );
     let (writer_a, _) = layer.try_open_bi().expect("stream A");
     let (writer_b, _) = layer.try_open_bi().expect("stream B");
     let mut writer_a = writer_a.with_send_options(Urgency::default(), AnyActiveLinkPath);
@@ -1460,34 +1464,47 @@ fn send_buffer_budget_caps_across_streams_and_wakes_on_ack_without_blocked_frame
         "local budget exhaustion must not emit DATA_BLOCKED or STREAM_DATA_BLOCKED: {published:?}"
     );
 
-    let read = super::super::tests::written(&mut set, StreamIntentKey::Stream(id(0)), 40, false);
-    let [
-        super::super::tests::Read::Stream {
-            stream,
-            offset,
-            len,
-            fin,
-        },
-    ] = read[..]
-    else {
-        panic!("one STREAM frame written: {read:?}");
+    let mut send_and_deliver = |room| {
+        let read =
+            super::super::tests::written(&mut set, StreamIntentKey::Stream(id(0)), room, false);
+        let [
+            super::super::tests::Read::Stream {
+                stream,
+                offset,
+                len,
+                fin,
+            },
+        ] = read[..]
+        else {
+            panic!("one STREAM frame written: {read:?}");
+        };
+        lent(&mut set).on_frame_delivered(
+            &mut publish,
+            StreamSetFrameSummary::Stream(StreamSummary {
+                stream_id: stream,
+                offset,
+                len,
+                fin,
+            }),
+        );
+        len
     };
-    assert!(len > 0);
-    lent(&mut set).on_frame_delivered(
-        &mut publish,
-        StreamSetFrameSummary::Stream(StreamSummary {
-            stream_id: stream,
-            offset,
-            len,
-            fin,
-        }),
-    );
+    let first = send_and_deliver(40);
+    assert!(0 < first && first < 80);
     assert_eq!(wakes_b.count(), 1);
 
+    // sending split what stream A keeps, and what is left of it is a piece
+    // with its own overhead: one more write has no room yet
     let mut more_b = Bytes::from(vec![2; 100]);
     assert_eq!(
         poll_write(&mut writer_b, &mut more_b, &waker_b),
-        Poll::Ready(len)
+        Poll::Pending
+    );
+    assert_eq!(first + send_and_deliver(100), 80);
+    assert_eq!(wakes_b.count(), 2);
+    assert_eq!(
+        poll_write(&mut writer_b, &mut more_b, &waker_b),
+        Poll::Ready(80)
     );
     assert_eq!(
         poll_write(&mut writer_b, &mut more_b, &waker_b),

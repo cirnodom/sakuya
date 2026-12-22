@@ -8,7 +8,9 @@ use super::*;
 use core::task::{Context, Poll, Waker};
 use sakuya_connection::v1::streams::{SendBufferLimit, owned::OwnedStreamSetConfig};
 use sakuya_connection_multipath::{application::SetPathStatuses as _, paths::PathStatus};
-use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
+use sakuya_stream_v1::{
+    send::flow_control::SharedSendBufferBudget, send_options::destination::AnyActiveLinkPath,
+};
 use sakuya_wire_multipath::frame::path_status::{
     PathStatusBackupFrame, codec::write_path_status_backup_frame,
 };
@@ -16,6 +18,11 @@ use v1::application_handles::stream::StreamWrite;
 
 /// The limit before any acknowledgment: the floor of the default limit.
 const FLOOR: usize = 32 * 1024;
+/// What each piece of data kept counts beside its bytes.
+const OVERHEAD: usize = SharedSendBufferBudget::PIECE_OVERHEAD;
+/// What the streams take before any acknowledgment: the floor less the
+/// overhead of the two writes that fill it.
+const FILLED: usize = FLOOR - 2 * OVERHEAD;
 /// What the server lets the client send on each stream.
 const STREAM_CREDIT: usize = 16_384;
 const STREAMS: usize = 4;
@@ -103,6 +110,16 @@ fn stream_bytes_sent() -> (usize, usize) {
     bytes
 }
 
+/// The streams took `room` bytes, less the overhead of the pieces kept: a few
+/// in flight or split by sending, and those of the writes themselves.
+#[track_caller]
+fn assert_fills(took: usize, room: usize) {
+    assert!(
+        (room.saturating_sub(20 * OVERHEAD)..room).contains(&took),
+        "took {took} of {room}"
+    );
+}
+
 /// A PATH_ACK for every packet the client has sent on `path`.
 fn path_ack_all(links: &TwoLinks, path: PathId) -> Vec<u8> {
     use sakuya_connection::v1::driver_declarations::PathSendJournalsOf;
@@ -165,7 +182,7 @@ struct Taken {
 fn after_an_ack_on_with(acked: PathId, between: impl FnOnce(&mut TwoLinks)) -> Taken {
     let mut links = TwoLinks::new();
     let mut streams = open_streams(&links);
-    assert_eq!(streams.fill(), FLOOR);
+    assert_eq!(streams.fill(), FILLED);
     links.poll();
     let (zero, one) = stream_bytes_sent();
     assert!(zero > 0 && one > 0, "both paths send: {zero} and {one}");
@@ -175,10 +192,10 @@ fn after_an_ack_on_with(acked: PathId, between: impl FnOnce(&mut TwoLinks)) -> T
     let payload = path_ack_all(&links, acked);
     links.deliver(2000, &payload);
     let window = reported_window();
-    let held = FLOOR - if acked == PathId::ZERO { zero } else { one };
+    let held = FILLED - if acked == PathId::ZERO { zero } else { one };
     Taken {
         took: streams.fill(),
-        credit_left: STREAMS * STREAM_CREDIT - FLOOR,
+        credit_left: STREAMS * STREAM_CREDIT - FILLED,
         one_window_left: limit_for(window).saturating_sub(held),
     }
 }
@@ -304,7 +321,7 @@ fn an_abandoned_path_no_longer_counts_in_the_send_buffer_limit() {
         alone.took,
         both.took
     );
-    assert_eq!(alone.took, alone.one_window_left);
+    assert_fills(alone.took, alone.one_window_left);
 }
 
 // With path zero alone, which is all there is before path one has a link
@@ -316,7 +333,7 @@ fn an_abandoned_path_no_longer_counts_in_the_send_buffer_limit() {
 fn with_one_path_the_send_buffer_limit_is_that_of_its_window() {
     let links = TwoLinks::prepared();
     let mut streams = open_streams(&links);
-    assert_eq!(streams.fill(), FLOOR);
+    assert_eq!(streams.fill(), FILLED);
     links.poll();
     let (zero, one) = stream_bytes_sent();
     assert!(zero > 0 && one == 0, "only path zero sends: {zero}, {one}");
@@ -325,12 +342,12 @@ fn with_one_path_the_send_buffer_limit_is_that_of_its_window() {
     links.deliver(2000, &payload);
     let window = reported_window();
     let limit = limit_for(window);
-    let held = FLOOR - zero;
-    let credit_left = STREAMS * STREAM_CREDIT - FLOOR;
+    let held = FILLED - zero;
+    let credit_left = STREAMS * STREAM_CREDIT - FILLED;
     assert!(limit > held, "the limit {limit} is not above what is held");
     assert!(
         limit - held < credit_left,
         "the limit {limit} does not tell from the credit"
     );
-    assert_eq!(streams.fill(), limit - held, "window {window}");
+    assert_fills(streams.fill(), limit - held);
 }

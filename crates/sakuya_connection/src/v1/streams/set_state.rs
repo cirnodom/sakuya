@@ -506,10 +506,15 @@ where
         }
     }
 
-    /// Reconciles the flow-control policy's charged bytes with the send
-    /// buffer's retained bytes, recording whether any budget was released.
+    /// Reconciles the flow-control policy's charged bytes with what the send
+    /// buffer keeps, its pieces' overhead included, recording whether any
+    /// budget was released.
     pub(super) fn sync_budget(&mut self) -> bool {
-        let retained = self.sender.composition().buffer.retained_bytes();
+        let buffer = &self.sender.composition().buffer;
+        let overhead = buffer
+            .retained_pieces()
+            .saturating_mul(SharedSendBufferBudget::PIECE_OVERHEAD);
+        let retained = buffer.retained_bytes().saturating_add(overhead);
         let flow_control = &mut self.sender.composition_mut().flow_control;
         let released = flow_control.sync_retained_bytes_without_wake(retained) > 0;
         let pending_wake = flow_control.take_pending_wake();

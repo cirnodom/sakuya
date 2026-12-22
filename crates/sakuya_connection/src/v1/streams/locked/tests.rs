@@ -1407,7 +1407,9 @@ fn acknowledging_a_prefix_preserves_the_locked_intent_and_releases_budget_once()
     let mut set = client_set_with_config(
         1000,
         LockedStreamSetConfig {
-            send_buffer_limit: SendBufferLimit::Fixed(NonZeroUsize::new(30).unwrap()),
+            send_buffer_limit: SendBufferLimit::Fixed(
+                NonZeroUsize::new(30 + 2 * SharedSendBufferBudget::PIECE_OVERHEAD).unwrap(),
+            ),
             ..Default::default()
         },
     );

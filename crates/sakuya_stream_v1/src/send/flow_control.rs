@@ -380,6 +380,12 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for FullCeilingAdmission {
 
 /// Connection-wide shared byte budget for unacknowledged local send buffers.
 ///
+/// What is kept is counted as it takes memory: each piece of data kept, one
+/// for each write until sending splits it, takes its bytes and
+/// [`PIECE_OVERHEAD`](Self::PIECE_OVERHEAD) more, so that a peer that grants
+/// credit byte by byte cannot have a connection hold far more than its
+/// ceiling.
+///
 /// Multiple streams of one connection share a single `SharedSendBufferBudget`
 /// via [`BudgetedSendAdmission`] so that buffered, unacknowledged stream data
 /// across all streams stays within an optional local memory ceiling
@@ -415,6 +421,13 @@ impl fmt::Debug for SharedSendBufferBudget {
 }
 
 impl SharedSendBufferBudget {
+    /// What a piece of data kept in a send buffer counts beside its bytes:
+    /// 150. A one-byte piece that waits to be sent was measured to take 151
+    /// bytes of heap on a 64-bit target, in an
+    /// [`OffsetMapStreamSendBuffer`](crate::send_buffer::offset_map::OffsetMapStreamSendBuffer)
+    /// of [`Bytes`](bytes::Bytes).
+    pub const PIECE_OVERHEAD: usize = 150;
+
     /// Creates a shared send buffer budget with the optional local ceiling
     /// `limit`.
     pub fn new(limit: Option<NonZeroUsize>) -> Self {
@@ -468,21 +481,41 @@ impl SharedSendBufferBudget {
         self.inner.used.load(Ordering::SeqCst)
     }
 
-    /// Remaining bytes available under the budget, or `None` when unbounded.
+    /// Remaining bytes available under the budget, or `None` when unbounded;
+    /// a write takes [`PIECE_OVERHEAD`](Self::PIECE_OVERHEAD) of them beside
+    /// its data.
     pub fn available(&self) -> Option<usize> {
         self.cap().map(|cap| cap.saturating_sub(self.used()))
     }
 
-    /// Whether at least one byte can currently be reserved under the budget.
+    /// Whether a write of at least one byte can currently be reserved under
+    /// the budget.
     pub fn has_room(&self) -> bool {
-        match self.cap() {
-            None => true,
-            Some(cap) => self.inner.used.load(Ordering::SeqCst) < cap,
+        self.cap()
+            .is_none_or(|cap| Self::room_for_write(cap, self.used()) > 0)
+    }
+
+    /// The bytes of data one more write may have under the ceiling `cap` with
+    /// `used` bytes reserved: what is left beside the write's
+    /// [`PIECE_OVERHEAD`](Self::PIECE_OVERHEAD). With nothing reserved it is
+    /// the whole ceiling, so that writes go on under a ceiling of any size.
+    fn room_for_write(cap: usize, used: usize) -> usize {
+        if used == 0 {
+            cap
+        } else {
+            cap.saturating_sub(used)
+                .saturating_sub(Self::PIECE_OVERHEAD)
         }
     }
 
-    /// Atomically reserves up to `wanted` bytes from the budget, returning the
-    /// granted byte count (which may be `0` when the budget is full).
+    /// Atomically reserves a write of up to `wanted` bytes of data, returning
+    /// the bytes of data granted (which may be `0` when the budget is full,
+    /// and nothing is reserved then).
+    ///
+    /// A write granted reserves [`PIECE_OVERHEAD`](Self::PIECE_OVERHEAD) bytes
+    /// beside its data, all of which are to be given back with
+    /// [`release`](Self::release). While nothing is reserved, the data alone
+    /// is held to the ceiling, which the overhead may then exceed.
     ///
     /// When `limit` is `None`, returns `wanted` immediately without accounting
     /// against `used`.
@@ -497,21 +530,42 @@ impl SharedSendBufferBudget {
         loop {
             let cap = cap.load(Ordering::SeqCst);
             let used = self.inner.used.load(Ordering::SeqCst);
-            let available = cap.saturating_sub(used);
-            let grant = wanted_usize.min(available);
+            let grant = wanted_usize.min(Self::room_for_write(cap, used));
             if grant == 0 {
                 return VarInt::ZERO;
             }
             if self
                 .inner
                 .used
-                .compare_exchange(used, used + grant, Ordering::SeqCst, Ordering::SeqCst)
+                .compare_exchange(
+                    used,
+                    used.saturating_add(Self::reserved_for(grant)),
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                )
                 .is_ok()
             {
                 // invariant: `grant <= wanted_usize <= wanted.get()`, so it fits in `VarInt`.
                 return VarInt::try_from(u64::try_from(grant).unwrap_or(u64::MAX))
                     .unwrap_or(VarInt::MAX);
             }
+        }
+    }
+
+    /// What a write of `data` bytes reserves: nothing without data.
+    fn reserved_for(data: usize) -> usize {
+        if data == 0 {
+            0
+        } else {
+            data.saturating_add(Self::PIECE_OVERHEAD)
+        }
+    }
+
+    /// Reserves `bytes` more, past the ceiling if need be: data already kept
+    /// was split into more pieces.
+    fn reserve_kept(&self, bytes: usize) {
+        if self.inner.limit.is_some() {
+            self.inner.used.fetch_add(bytes, Ordering::SeqCst);
         }
     }
 
@@ -562,7 +616,7 @@ impl SharedSendBufferBudget {
 ///   merely because the local send buffer budget is exhausted.
 /// - Reserves local buffer budget before admitting writes and immediately
 ///   returns unused or abandoned grants.
-/// - Reconciles `charged` bytes with the stream send buffer's retained bytes
+/// - Reconciles `charged` bytes with what the stream's send buffer keeps
 ///   via [`sync_retained_bytes`](Self::sync_retained_bytes) (or
 ///   [`sync_retained_bytes_without_wake`](Self::sync_retained_bytes_without_wake)),
 ///   and releases any remaining budget on [`Drop`] so no budget can leak.
@@ -592,21 +646,21 @@ impl BudgetedSendAdmission {
         &self.budget
     }
 
-    /// Bytes currently charged to the shared budget by this stream's retained
-    /// buffer.
+    /// Bytes currently charged to the shared budget for what this stream's
+    /// send buffer keeps, the overhead of its pieces included.
     pub fn charged(&self) -> usize {
         self.charged
     }
 
     /// Bytes currently reserved for an in-flight admission guard not yet
-    /// settled.
+    /// settled, the overhead of its piece included.
     pub fn pending_grant(&self) -> usize {
         self.pending_grant
     }
 
-    /// Reconciles `charged` with the send buffer's current `retained` bytes,
-    /// releasing `charged - retained` to the shared budget and waking waiting
-    /// writers if any bytes were released.
+    /// Reconciles `charged` with `retained`, what the send buffer keeps now,
+    /// and wakes waiting writers if any bytes were released; see
+    /// [`sync_retained_bytes_without_wake`](Self::sync_retained_bytes_without_wake).
     pub fn sync_retained_bytes(&mut self, retained: usize) -> usize {
         let released = self.sync_retained_bytes_without_wake(retained);
         if released > 0 {
@@ -615,9 +669,11 @@ impl BudgetedSendAdmission {
         released
     }
 
-    /// Reconciles `charged` with the send buffer's current `retained` bytes,
-    /// releasing `charged - retained` to the shared budget without waking
-    /// waiters.
+    /// Reconciles `charged` with `retained`, what the send buffer keeps now:
+    /// its bytes and [`SharedSendBufferBudget::PIECE_OVERHEAD`] for each of
+    /// its pieces. Releases what is charged beyond it to the shared budget
+    /// without waking waiters. When it is more than is charged, as sending
+    /// split pieces, charges the rest, past the ceiling if need be.
     ///
     /// Returns the number of bytes released; callers holding external locks
     /// should invoke [`SharedSendBufferBudget::wake_all`] after dropping them
@@ -633,6 +689,8 @@ impl BudgetedSendAdmission {
             self.budget.release_without_wake(released);
             released
         } else {
+            self.budget.reserve_kept(retained - self.charged);
+            self.charged = retained;
             0
         }
     }
@@ -682,23 +740,24 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for BudgetedSendAdmission {
         if granted == VarInt::ZERO {
             return None;
         }
+        let reserved = SharedSendBufferBudget::reserved_for(
+            usize::try_from(granted.get()).unwrap_or(usize::MAX),
+        );
         let guard = if granted == attempt.ceiling {
             let Some(guard) = self.inner.admit_write(attempt, context) else {
-                let granted_usize = usize::try_from(granted.get()).unwrap_or(usize::MAX);
-                self.release_without_wake(granted_usize);
+                self.release_without_wake(reserved);
                 return None;
             };
             guard
         } else {
             let Ok(guard) = AdmissionGuard::new(attempt, granted) else {
-                let granted_usize = usize::try_from(granted.get()).unwrap_or(usize::MAX);
-                self.release_without_wake(granted_usize);
+                self.release_without_wake(reserved);
                 return None;
             };
             guard
         };
         if self.budget.limit().is_some() {
-            self.pending_grant = usize::try_from(guard.granted().get()).unwrap_or(usize::MAX);
+            self.pending_grant = reserved;
         }
         Some(guard)
     }
@@ -712,8 +771,9 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for BudgetedSendAdmission {
         if self.budget.limit().is_some() {
             let used_usize = usize::try_from(used.get()).unwrap_or(usize::MAX);
             let pending = core::mem::take(&mut self.pending_grant);
-            self.charged = self.charged.saturating_add(used_usize);
-            let unused = pending.saturating_sub(used_usize);
+            let charge = SharedSendBufferBudget::reserved_for(used_usize);
+            self.charged = self.charged.saturating_add(charge);
+            let unused = pending.saturating_sub(charge);
             if unused > 0 {
                 self.release_without_wake(unused);
             }

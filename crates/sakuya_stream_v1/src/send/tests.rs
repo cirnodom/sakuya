@@ -57,6 +57,9 @@ fn admission_guards_are_checked_at_construction() {
     );
 }
 
+/// What a piece counts beside its bytes.
+const OVERHEAD: usize = SharedSendBufferBudget::PIECE_OVERHEAD;
+
 #[test]
 fn shared_budget_unbounded_allows_everything_without_charging() {
     let budget = SharedSendBufferBudget::new(None);
@@ -71,7 +74,7 @@ fn shared_budget_unbounded_allows_everything_without_charging() {
 
 #[test]
 fn shared_budget_concurrent_reserves_never_overdraw() {
-    let cap = NonZeroUsize::new(100).unwrap();
+    let cap = NonZeroUsize::new(2_000).unwrap();
     let budget = SharedSendBufferBudget::new(Some(cap));
     let total_reserved = Arc::new(AtomicUsize::new(0));
 
@@ -83,7 +86,9 @@ fn shared_budget_concurrent_reserves_never_overdraw() {
                 for _ in 0..50 {
                     let got = budget.reserve_up_to(v(7)).get() as usize;
                     assert!(budget.used() <= cap.get());
-                    total_reserved.fetch_add(got, Ordering::SeqCst);
+                    if got > 0 {
+                        total_reserved.fetch_add(got + OVERHEAD, Ordering::SeqCst);
+                    }
                 }
             })
         })
@@ -92,10 +97,46 @@ fn shared_budget_concurrent_reserves_never_overdraw() {
         handle.join().unwrap();
     }
 
-    assert_eq!(total_reserved.load(Ordering::SeqCst), cap.get());
-    assert_eq!(budget.used(), cap.get());
+    assert_eq!(total_reserved.load(Ordering::SeqCst), budget.used());
+    assert!(cap.get() - budget.used() <= OVERHEAD);
     assert!(!budget.has_room());
     assert_eq!(budget.reserve_up_to(v(1)), VarInt::ZERO);
+}
+
+/// A ceiling that has no room for the overhead of one piece still lets a
+/// write through while nothing is kept, one at a time.
+#[test]
+fn shared_budget_below_the_overhead_takes_one_write_at_a_time() {
+    let budget = SharedSendBufferBudget::new(NonZeroUsize::new(1));
+    assert!(budget.has_room());
+    assert_eq!(budget.reserve_up_to(v(10)), v(1));
+    assert_eq!(budget.used(), 1 + OVERHEAD);
+    assert!(!budget.has_room());
+    assert_eq!(budget.reserve_up_to(v(10)), VarInt::ZERO);
+    budget.release(1 + OVERHEAD);
+    assert!(budget.has_room());
+}
+
+/// Sending splits what is kept into more pieces: they are charged past the
+/// ceiling, and given back as they go.
+#[test]
+fn budgeted_send_admission_charges_pieces_split_later() {
+    let budget = SharedSendBufferBudget::new(NonZeroUsize::new(100 + OVERHEAD));
+    let ctx = context(v(1000));
+    let mut policy = BudgetedSendAdmission::new(budget.clone());
+    let attempt = WriteAttempt::new(v(0), v(100), v(1000), None, v(1000), v(100));
+    let guard = policy.admit_write(&attempt, &ctx).unwrap();
+    policy.on_admission_used(guard, v(100), &ctx);
+    assert_eq!(policy.charged(), 100 + OVERHEAD);
+
+    assert_eq!(policy.sync_retained_bytes(100 + 2 * OVERHEAD), 0);
+    assert_eq!(policy.charged(), 100 + 2 * OVERHEAD);
+    assert_eq!(budget.used(), 100 + 2 * OVERHEAD);
+
+    assert_eq!(policy.sync_retained_bytes(60 + OVERHEAD), 40 + OVERHEAD);
+    assert_eq!(budget.used(), 60 + OVERHEAD);
+    drop(policy);
+    assert_eq!(budget.used(), 0);
 }
 
 #[test]
@@ -110,35 +151,35 @@ fn shared_budget_higher_limit_wakes_waiting_writers() {
     budget.set_limit(NonZeroUsize::new(10).unwrap());
     assert_eq!(waker_counter.0.load(Ordering::SeqCst), 0);
 
-    budget.set_limit(NonZeroUsize::new(25).unwrap());
+    budget.set_limit(NonZeroUsize::new(25 + 2 * OVERHEAD).unwrap());
     assert_eq!(waker_counter.0.load(Ordering::SeqCst), 1);
-    assert_eq!(budget.limit(), NonZeroUsize::new(25));
-    assert_eq!(budget.available(), Some(15));
+    assert_eq!(budget.limit(), NonZeroUsize::new(25 + 2 * OVERHEAD));
+    assert_eq!(budget.available(), Some(15 + OVERHEAD));
     assert!(budget.has_room());
     assert_eq!(budget.reserve_up_to(v(20)), v(15));
-    assert_eq!(budget.used(), 25);
+    assert_eq!(budget.used(), 25 + 2 * OVERHEAD);
 }
 
 #[test]
 fn shared_budget_lower_limit_below_used_holds_writers_until_release() {
-    let budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(30).unwrap()));
+    let budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(30 + OVERHEAD).unwrap()));
     let waker_counter = Arc::new(CountWaker(AtomicUsize::new(0)));
     let waker = Waker::from(Arc::clone(&waker_counter));
     assert_eq!(budget.reserve_up_to(v(20)), v(20));
     let _registration = budget.register_waker(&waker);
 
-    budget.set_limit(NonZeroUsize::new(12).unwrap());
+    budget.set_limit(NonZeroUsize::new(12 + OVERHEAD).unwrap());
     assert_eq!(waker_counter.0.load(Ordering::SeqCst), 0);
-    assert_eq!(budget.used(), 20);
+    assert_eq!(budget.used(), 20 + OVERHEAD);
     assert_eq!(budget.available(), Some(0));
     assert!(!budget.has_room());
     assert_eq!(budget.reserve_up_to(v(1)), VarInt::ZERO);
 
     budget.release(5);
     assert_eq!(budget.reserve_up_to(v(1)), VarInt::ZERO);
-    budget.release(10);
+    budget.release(10 + OVERHEAD);
     assert_eq!(budget.used(), 5);
-    assert_eq!(budget.available(), Some(7));
+    assert_eq!(budget.available(), Some(7 + OVERHEAD));
     assert_eq!(budget.reserve_up_to(v(10)), v(7));
 }
 
@@ -159,7 +200,7 @@ fn shared_budget_unbounded_ignores_set_limit() {
 
 #[test]
 fn budgeted_send_admission_tracks_used_abandoned_sync_and_drop() {
-    let budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(100).unwrap()));
+    let budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(100 + 2 * OVERHEAD).unwrap()));
     let waker_counter = Arc::new(CountWaker(AtomicUsize::new(0)));
     let waker = Waker::from(Arc::clone(&waker_counter));
     let ctx = context(v(1000));
@@ -171,29 +212,29 @@ fn budgeted_send_admission_tracks_used_abandoned_sync_and_drop() {
     let attempt = WriteAttempt::new(v(0), v(60), v(1000), None, v(1000), v(60));
     let guard = policy_a.admit_write(&attempt, &ctx).unwrap();
     assert_eq!(guard.granted(), v(60));
-    assert_eq!(budget.used(), 60);
-    assert_eq!(policy_a.pending_grant(), 60);
+    assert_eq!(budget.used(), 60 + OVERHEAD);
+    assert_eq!(policy_a.pending_grant(), 60 + OVERHEAD);
 
     policy_a.on_admission_used(guard, v(40), &ctx);
     assert_eq!(policy_a.pending_grant(), 0);
-    assert_eq!(policy_a.charged(), 40);
-    assert_eq!(budget.used(), 40);
+    assert_eq!(policy_a.charged(), 40 + OVERHEAD);
+    assert_eq!(budget.used(), 40 + OVERHEAD);
 
     // Stream A requests 80, reserves remaining 60, then abandons -> 60 returned.
     let attempt = WriteAttempt::new(v(40), v(80), v(960), None, v(0), v(80));
     let guard = policy_a.admit_write(&attempt, &ctx).unwrap();
     assert_eq!(guard.granted(), v(60));
-    assert_eq!(budget.used(), 100);
+    assert_eq!(budget.used(), 100 + 2 * OVERHEAD);
     policy_a.on_admission_abandoned(guard, &ctx);
     assert_eq!(policy_a.pending_grant(), 0);
-    assert_eq!(policy_a.charged(), 40);
-    assert_eq!(budget.used(), 40);
+    assert_eq!(policy_a.charged(), 40 + OVERHEAD);
+    assert_eq!(budget.used(), 40 + OVERHEAD);
 
     // Stream B fills the remaining 60 bytes.
     let attempt_b = WriteAttempt::new(v(0), v(60), v(1000), None, v(1000), v(60));
     let guard_b = policy_b.admit_write(&attempt_b, &ctx).unwrap();
     policy_b.on_admission_used(guard_b, v(60), &ctx);
-    assert_eq!(budget.used(), 100);
+    assert_eq!(budget.used(), 100 + 2 * OVERHEAD);
     assert!(!budget.has_room());
 
     // Blocked attempt on Stream A does not trigger STREAM_DATA_BLOCKED when stream credit exists.
@@ -203,9 +244,9 @@ fn budgeted_send_admission_tracks_used_abandoned_sync_and_drop() {
 
     // Register waker and sync retained bytes on Stream A -> wakes waiter and frees 25 bytes.
     let _registration = budget.register_waker(&waker);
-    assert_eq!(policy_a.sync_retained_bytes(15), 25);
-    assert_eq!(policy_a.charged(), 15);
-    assert_eq!(budget.used(), 75);
+    assert_eq!(policy_a.sync_retained_bytes(15 + OVERHEAD), 25);
+    assert_eq!(policy_a.charged(), 15 + OVERHEAD);
+    assert_eq!(budget.used(), 75 + 2 * OVERHEAD);
     assert_eq!(waker_counter.0.load(Ordering::SeqCst), 1);
 
     // Stream-limited attempt with zero ceiling still sets STREAM_DATA_BLOCKED intent.
@@ -220,7 +261,7 @@ fn budgeted_send_admission_tracks_used_abandoned_sync_and_drop() {
 
     // Dropping both policies returns all remaining charged bytes cleanly.
     drop(policy_a);
-    assert_eq!(budget.used(), 60);
+    assert_eq!(budget.used(), 60 + OVERHEAD);
     drop(policy_b);
     assert_eq!(budget.used(), 0);
 }
@@ -258,7 +299,7 @@ fn budgeted_send_admission_suppresses_blocked_signal_when_local_budget_truncates
 
 #[test]
 fn budgeted_send_admission_defers_wake_on_unused_and_abandoned_releases() {
-    let budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(100).unwrap()));
+    let budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(100 + 2 * OVERHEAD).unwrap()));
     let waker_counter = Arc::new(CountWaker(AtomicUsize::new(0)));
     let waker = Waker::from(Arc::clone(&waker_counter));
     let ctx = context(v(1000));
@@ -270,7 +311,7 @@ fn budgeted_send_admission_defers_wake_on_unused_and_abandoned_releases() {
     let attempt = WriteAttempt::new(v(0), v(60), v(1000), None, v(1000), v(60));
     let guard = policy.admit_write(&attempt, &ctx).unwrap();
     policy.on_admission_used(guard, v(40), &ctx);
-    assert_eq!(budget.used(), 40);
+    assert_eq!(budget.used(), 40 + OVERHEAD);
     assert_eq!(waker_counter.0.load(Ordering::SeqCst), 0);
     assert!(policy.take_pending_wake());
     assert!(!policy.take_pending_wake());
@@ -281,9 +322,9 @@ fn budgeted_send_admission_defers_wake_on_unused_and_abandoned_releases() {
     let _registration = budget.register_waker(&waker);
     let attempt = WriteAttempt::new(v(40), v(60), v(960), None, v(0), v(60));
     let guard = policy.admit_write(&attempt, &ctx).unwrap();
-    assert_eq!(budget.used(), 100);
+    assert_eq!(budget.used(), 100 + 2 * OVERHEAD);
     policy.on_admission_abandoned(guard, &ctx);
-    assert_eq!(budget.used(), 40);
+    assert_eq!(budget.used(), 40 + OVERHEAD);
     assert_eq!(waker_counter.0.load(Ordering::SeqCst), 1);
     assert!(policy.take_pending_wake());
     assert!(!policy.take_pending_wake());

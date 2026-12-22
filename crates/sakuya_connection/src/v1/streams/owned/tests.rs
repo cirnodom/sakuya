@@ -1078,7 +1078,11 @@ fn default_config_sets_congestion_scaled_send_buffer_limit() {
 
 #[test]
 fn send_buffer_budget_caps_across_streams_and_wakes_on_ack_without_blocked_frames() {
-    let mut set = client_set_with_budget(10_000, 10_000, fixed(100));
+    let mut set = client_set_with_budget(
+        10_000,
+        10_000,
+        fixed(100 + 2 * SharedSendBufferBudget::PIECE_OVERHEAD),
+    );
     let mut watched = Watched::new();
     let stream_a = lent(&mut set)
         .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
@@ -1145,23 +1149,31 @@ fn send_buffer_budget_caps_across_streams_and_wakes_on_ack_without_blocked_frame
         );
     }
 
+    // sending split what stream A keeps, and what is left of it is a piece
+    // with its own overhead: one more write has no room yet
     assert_eq!(
         write(&mut set, &mut watched, &held_b, 100, &waker_b),
-        Poll::Ready(prefix.len)
-    );
-    assert_eq!(
-        write(&mut set, &mut watched, &held_b, 10, &waker_b),
         Poll::Pending
     );
-
+    let rest = sent_stream(&mut set, &mut watched.publisher, stream_a, 100, true);
     assert_eq!(
-        sent_stream(&mut set, &mut watched.publisher, stream_a, 100, true),
+        rest,
         StreamSummary {
             stream_id: stream_a,
             offset: v(37),
             len: 43,
             fin: false
         },
+    );
+    lent(&mut set).on_frame_delivered(&mut watched.publisher, StreamSetFrameSummary::Stream(rest));
+    assert_eq!(wakes_b.0.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        write(&mut set, &mut watched, &held_b, 100, &waker_b),
+        Poll::Ready(80)
+    );
+    assert_eq!(
+        write(&mut set, &mut watched, &held_b, 10, &waker_b),
+        Poll::Pending
     );
 }
 
@@ -1362,7 +1374,7 @@ fn grant(set: &mut TestSet, watched: &mut Watched) {
         .expect("taken");
     if set.send_buffer_budget.limit().is_some() {
         set.send_buffer_budget
-            .set_limit(NonZeroUsize::new(200).expect("not zero"));
+            .set_limit(NonZeroUsize::new(500).expect("not zero"));
     }
 }
 
@@ -1399,7 +1411,8 @@ fn a_result_wakes_the_other_write_of_its_task() {
         Poll::Ready(0)
     );
     assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
-    assert!(set.send_buffer_budget.release_without_wake(50));
+    let used = set.send_buffer_budget.used();
+    assert!(set.send_buffer_budget.release_without_wake(used));
     assert_eq!(
         write(&mut set, &mut watched, &held, 10, &waker),
         Poll::Ready(10)

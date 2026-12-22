@@ -135,6 +135,12 @@ impl<B, R, M: SendMarker> OffsetMapStreamSendBuffer<B, R, M> {
     pub fn retained_bytes(&self) -> usize {
         self.retained_bytes
     }
+
+    /// The number of pieces the retained bytes are kept in: one for each
+    /// append, more once selecting, feedback or a reset split them.
+    pub fn retained_pieces(&self) -> usize {
+        self.pieces.len()
+    }
 }
 
 impl<B, R: ConnectionCreditReservation, M: SendMarker> OffsetMapStreamSendBuffer<B, R, M> {

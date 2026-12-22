@@ -7,7 +7,11 @@ use sakuya_stream_v1::send::flow_control::SharedSendBufferBudget;
 use snafu::{Snafu, ensure};
 
 /// The most bytes a stream set holds on the sending side that were written
-/// and are not yet acknowledged, across all its streams. A writer that
+/// and are not yet acknowledged, across all its streams. Each piece of data
+/// kept, one for each write until sending splits it, counts
+/// [`SharedSendBufferBudget::PIECE_OVERHEAD`] bytes beside its data, for the
+/// memory it takes; a write into an empty buffer is taken all the same. A
+/// writer that
 /// would go past it waits until acknowledged bytes come back; the peer's
 /// flow control limits the writes as well, whichever is lower.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

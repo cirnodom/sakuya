@@ -545,10 +545,11 @@ fn fixing_an_exposed_final_size_keeps_it() {
 }
 
 #[test]
-fn retained_bytes_matches_retained_sum_across_operations() {
+fn retained_bytes_and_pieces_match_the_retained_data_across_operations() {
     let assert_consistent = |buffer: &Buffer| {
         let sum: usize = buffer.retained().map(|(_, b)| b.remaining()).sum();
         assert_eq!(buffer.retained_bytes(), sum);
+        assert_eq!(buffer.retained_pieces(), buffer.retained().count());
     };
 
     let connection = AtomicConnectionSendFlowController::new(v(1000));
@@ -567,6 +568,11 @@ fn retained_bytes_matches_retained_sum_across_operations() {
     let selected = buffer.select(&Path::Any, 20).unwrap();
     assert_eq!(selected.bytes.remaining(), 20);
     assert_eq!(buffer.retained_bytes(), 80);
+    assert_eq!(
+        buffer.retained_pieces(),
+        3,
+        "selecting split the first piece"
+    );
     assert_consistent(&buffer);
 
     // Partial ack across piece boundary (10..35).

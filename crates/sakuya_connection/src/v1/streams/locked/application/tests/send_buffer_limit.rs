@@ -160,16 +160,22 @@ fn a_smaller_congestion_window_holds_writers_until_acks_bring_use_below_the_limi
         poll_write(&mut writer_a, &mut input_a, Waker::noop()),
         Poll::Ready(500)
     );
-    assert_eq!(set.shared.send_buffer_budget.used(), 500);
+    assert_eq!(
+        set.shared.send_buffer_budget.used(),
+        500 + SharedSendBufferBudget::PIECE_OVERHEAD
+    );
 
-    // A window of 100 allows 200 bytes, below what is buffered: stream B's
-    // writer waits, and nothing already buffered is taken back.
-    lent(&mut set).update_congestion_window(100);
+    // A window of 250 allows 500 bytes, below what is kept with its overhead:
+    // stream B's writer waits, and nothing already buffered is taken back.
+    lent(&mut set).update_congestion_window(250);
     assert_eq!(
         set.shared.send_buffer_budget.limit(),
-        NonZeroUsize::new(200)
+        NonZeroUsize::new(500)
     );
-    assert_eq!(set.shared.send_buffer_budget.used(), 500);
+    assert_eq!(
+        set.shared.send_buffer_budget.used(),
+        500 + SharedSendBufferBudget::PIECE_OVERHEAD
+    );
     let (wakes_b, waker_b) = counting();
     let mut input_b = Bytes::from(vec![2; 50]);
     assert_eq!(
@@ -184,13 +190,17 @@ fn a_smaller_congestion_window_holds_writers_until_acks_bring_use_below_the_limi
     assert_eq!(first.offset, v(0));
     assert!(first.len > 0 && first.len < 300);
     assert_no_blocked(&intake.published());
-    assert_eq!(set.shared.send_buffer_budget.used(), 500);
+    assert_eq!(
+        set.shared.send_buffer_budget.used(),
+        500 + 2 * SharedSendBufferBudget::PIECE_OVERHEAD
+    );
 
-    // Delivering the first part leaves 500 - first.len >= 200 in use: the
-    // writer is still held (a wake for it to look again is allowed).
+    // Sending split it, and delivering the first part gives back that
+    // piece; the rest leaves no room for another write: the writer is
+    // still held (a wake for it to look again is allowed).
     lent(&mut set).on_frame_delivered(&mut publish, StreamSetFrameSummary::Stream(first));
-    let used = 500 - first.len;
-    assert!(used >= 200);
+    let used = 500 + SharedSendBufferBudget::PIECE_OVERHEAD - first.len;
+    assert!(used + SharedSendBufferBudget::PIECE_OVERHEAD >= 500);
     assert_eq!(set.shared.send_buffer_budget.used(), used);
     assert_eq!(
         poll_write(&mut writer_b, &mut input_b, &waker_b),
@@ -198,19 +208,19 @@ fn a_smaller_congestion_window_holds_writers_until_acks_bring_use_below_the_limi
     );
     let woken = wakes_b.count();
 
-    // Delivering the second part brings the use below the limit: the writer
-    // is woken and takes what is left of the 200 bytes.
+    // Delivering the second part makes room for a write: the writer is woken
+    // and takes what is left of the 500 bytes beside its overhead.
     let second = sent_a(&mut set, 210);
     assert_eq!(second.offset.get(), first.len as u64);
     lent(&mut set).on_frame_delivered(&mut publish, StreamSetFrameSummary::Stream(second));
-    let used = 500 - (first.len + second.len);
-    assert!(used < 200);
+    let used = 500 + SharedSendBufferBudget::PIECE_OVERHEAD - (first.len + second.len);
+    assert!(used + SharedSendBufferBudget::PIECE_OVERHEAD < 500);
     assert_eq!(set.shared.send_buffer_budget.used(), used);
     assert_eq!(wakes_b.count(), woken + 1);
     let mut more_b = Bytes::from(vec![2; 100]);
     assert_eq!(
         poll_write(&mut writer_b, &mut more_b, &waker_b),
-        Poll::Ready(200 - used)
+        Poll::Ready(500 - SharedSendBufferBudget::PIECE_OVERHEAD - used)
     );
     assert_eq!(
         poll_write(&mut writer_b, &mut more_b, &waker_b),
