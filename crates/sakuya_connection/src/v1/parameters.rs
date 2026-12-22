@@ -866,7 +866,9 @@ where
 /// among `slots` is of zero length sent no `preferred_address` (RFC 9000
 /// §18.2). An absent `initial_source_connection_id` passes:
 /// [`check_initial_source`] rejects it.
-pub fn check_preferred_address<S, Ia, Ip>(slots: &S) -> Result<(), PeerTransportParametersError>
+pub(crate) fn check_preferred_address<S, Ia, Ip>(
+    slots: &S,
+) -> Result<(), PeerTransportParametersError>
 where
     S: Lookup<Option<InitialSourceConnectionId>, Ia> + Lookup<Option<PreferredAddress>, Ip>,
 {

@@ -36,7 +36,7 @@ pub struct RecoveryCongestion<C>(pub(super) C, pub(in crate::v1) RecoveryLayerId
 /// so that a datagram can be settled at the layer it was sealed under,
 /// wherever that layer is by then.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RecoveryLayerId(u64);
+pub(crate) struct RecoveryLayerId(u64);
 
 mod number {
     use super::Numbered;

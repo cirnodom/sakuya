@@ -29,7 +29,8 @@ pub type OriginalDestinationConnectionIdIndex<P> =
     <P as BaseTransportParameterPosition<OriginalDestinationConnectionId>>::Index;
 pub type RetrySourceConnectionIdIndex<P> =
     <P as BaseTransportParameterPosition<RetrySourceConnectionId>>::Index;
-pub type PreferredAddressIndex<P> = <P as BaseTransportParameterPosition<PreferredAddress>>::Index;
+pub(crate) type PreferredAddressIndex<P> =
+    <P as BaseTransportParameterPosition<PreferredAddress>>::Index;
 
 // Both handshakes read these v1 fields from the peer's parameter list.
 pub type MaxUdpPayloadSizeIndex<P> =

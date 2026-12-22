@@ -115,7 +115,7 @@ const REFUSED_FILLING_PAUSE: Duration = DEFAULT_MAX_ACK_DELAY;
 /// Wait out the pause after a refused filling. Everything the link path
 /// sends waits, ACK frames included; draining ends the wait early.
 #[call]
-pub async fn pause_after_refusal<W, T, P, S>(host: &mut impl LentAccess<Family = W>)
+pub(crate) async fn pause_after_refusal<W, T, P, S>(host: &mut impl LentAccess<Family = W>)
 where
     W: CallFamily<K = LinkPath<T, P>>,
     <W as CallFamily>::Q: Composition<Priority = ConnectionPriority>,

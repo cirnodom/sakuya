@@ -271,7 +271,7 @@ with_send_path_pos! {
 
     /// Lend the recovery layer `layer`, which may have moved to another link
     /// path; `None` once it is gone.
-    pub fn recovery_layer<R>(
+    pub(in crate::v1::sending) fn recovery_layer<R>(
         &mut self,
         layer: Option<RecoveryLayerId>,
         run: impl for<'a> FnOnce(SendRecoveryFields<'a, T, P>) -> R,
