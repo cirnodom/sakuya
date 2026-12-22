@@ -25,6 +25,12 @@ use crate::{
     sys::{IoSocket, Opened},
 };
 
+/// How often a binding with several sockets looks for another port when the
+/// system chose one that is taken for a further one of them. The system chooses
+/// the port for the first socket only, and another program can have it on one
+/// interface or address alone.
+const PORT_ATTEMPTS: usize = 16;
+
 /// A socket of a binding.
 pub(crate) struct Socket {
     pub(crate) io: IoSocket,
@@ -48,7 +54,7 @@ impl Socket {
     }
 
     /// Puts the socket back at the end of those that may have something to
-    /// read, after it was taken from them ([`Sockets::take_ready`]).
+    /// read, after it was taken from them ([`Ready::take_ready`]).
     pub(crate) fn put_back(&self) {
         self.readiness.queue();
     }
@@ -101,7 +107,7 @@ impl Wake for Readiness {
 /// reader that waits for one. A reader looks at these only, however many
 /// sockets the binding has, and takes them in turn.
 #[derive(Default)]
-struct Ready {
+pub(crate) struct Ready {
     queue: Mutex<VecDeque<Weak<Socket>>>,
     reader: AtomicWaker,
 }
@@ -123,13 +129,13 @@ fn largest_payload(peer: IpAddr) -> usize {
     }
 }
 
-impl Sockets {
+impl Ready {
     /// Waits until a socket may have something to read. Only the reader waits
     /// for it.
     pub(crate) async fn readable(&self) {
         poll_fn(|cx| {
             self.register_reader(cx.waker());
-            if lock(&self.ready.queue).is_empty() {
+            if lock(&self.queue).is_empty() {
                 Poll::Pending
             } else {
                 Poll::Ready(())
@@ -141,18 +147,18 @@ impl Sockets {
     /// Makes `waker` the one that [`wake_reader`](Self::wake_reader), and a
     /// socket with something to read, wake.
     pub(crate) fn register_reader(&self, waker: &Waker) {
-        self.ready.reader.register(waker);
+        self.reader.register(waker);
     }
 
     /// Has the reader look again at what it waits for.
     pub(crate) fn wake_reader(&self) {
-        self.ready.reader.wake();
+        self.reader.wake();
     }
 
     /// Takes the next socket that may have something to read. The caller then
     /// calls [`Socket::put_back`] or [`Socket::wait_for_more`] on it.
     pub(crate) fn take_ready(&self) -> Option<Arc<Socket>> {
-        let mut queue = lock(&self.ready.queue);
+        let mut queue = lock(&self.queue);
         // One that is closed is dropped here.
         core::iter::from_fn(|| queue.pop_front()).find_map(|socket| socket.upgrade())
     }

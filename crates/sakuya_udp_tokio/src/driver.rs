@@ -12,7 +12,7 @@ use snafu::{OptionExt, ResultExt, Snafu};
 
 use crate::{
     UdpBinding, UdpBindingConfig,
-    network::{Change, Interfaces, Network, Tie},
+    network::{Interfaces, Network, Tie},
     request::{InterfaceIndex, InterfaceSelector, IpVersions, UdpBindingRequest, UdpBindingScope},
     shared::{Shared, lock},
     sockets::{Places, Sockets},
@@ -331,7 +331,8 @@ impl<C: MonotonicClock + 'static> UdpLinkDriver<C> {
         drop(bindings);
         self.network.listen(Arc::downgrade(&shared));
         // What was lost, or came, before it listened.
-        shared.follow(Change::Loss);
+        shared.end_what_was_lost();
+        shared.open_missing();
         Ok(UdpBinding::new(shared, interface))
     }
 }

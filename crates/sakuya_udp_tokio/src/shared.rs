@@ -27,7 +27,7 @@ use crate::{
     driver::{Coverage, link_local, scoped},
     end::End,
     link::SystemError,
-    network::{Attachment, Change, Loss, Network, NetworkListener, Tie},
+    network::{Attachment, Loss, Network, NetworkListener, Tie},
     receive_pool::{ReceivePool, new_receive_pool},
     request::InterfaceIndex,
     sockets::{Places, Socket, Sockets},
@@ -115,29 +115,19 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         if let Some(socket) = entry.sender.get().and_then(Weak::upgrade) {
             return Ok(socket);
         }
-        let interface = entry.attachment.interface;
-        let socket = self.sockets.sender(interface, entry.id.peer, || {
+        let socket = self.sockets.sender(entry, || {
             let interfaces = self.network.interfaces();
             interfaces
-                .get(interface)
+                .get(entry.attachment.interface)
                 .is_some_and(|facts| facts.loopback)
         })?;
         entry.sender.get_or_init(|| Arc::downgrade(&socket));
         Ok(socket)
     }
 
-    /// Takes in that the network changed, up to `change`: ends what depends on
-    /// something that is gone, and opens the sockets for what is new.
-    pub(crate) fn follow(&self, change: Change) {
-        if change == Change::Loss {
-            self.end_what_was_lost();
-        }
-        self.open_missing();
-    }
-
     /// Opens the sockets the binding is without, and sets when to try again for
     /// those that fail.
-    fn open_missing(&self) {
+    pub(crate) fn open_missing(&self) {
         if self.end.get().is_some() {
             return;
         }
@@ -155,7 +145,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         }
         if reopened.retry_after.is_some() {
             // It waits until then from now on.
-            self.sockets.wake_reader();
+            self.sockets.ready.wake_reader();
         }
     }
 
@@ -166,7 +156,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         loop {
             let at = poll_fn(|cx| {
                 // Before looking, so that a time set in between wakes it.
-                self.sockets.register_reader(cx.waker());
+                self.sockets.ready.register_reader(cx.waker());
                 match *lock(&self.reopen_at) {
                     Some(at) => Poll::Ready(at),
                     None => Poll::Pending,
@@ -180,7 +170,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
     /// Waits until a socket may have something to read, and takes in the
     /// changes of the network meanwhile.
     async fn readable(&self) {
-        let readable = self.network.during(self.sockets.readable());
+        let readable = self.network.during(self.sockets.ready.readable());
         match select(pin!(self.reopen()), pin!(readable)).await {
             Either::Left((never, _)) => never,
             Either::Right(((), _)) => {}
@@ -440,7 +430,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
             if self.unless_ended(own, self.readable()).await.is_none() {
                 return;
             }
-            let Some(socket) = self.sockets.take_ready() else {
+            let Some(socket) = self.sockets.ready.take_ready() else {
                 continue;
             };
             turn += 1;
@@ -601,8 +591,12 @@ impl<C: MonotonicClock + 'static> Shared<C> {
 }
 
 impl<C: MonotonicClock + 'static> NetworkListener for Shared<C> {
-    fn network_changed(&self, change: Change) {
-        self.follow(change);
+    fn something_lost(&self) {
+        self.end_what_was_lost();
+    }
+
+    fn network_changed(&self) {
+        self.open_missing();
     }
 }
 

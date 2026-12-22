@@ -51,12 +51,17 @@ pub(crate) struct KnownMtu {
     pub(crate) mtu: Option<usize>,
 }
 
-/// What hears of the changes of the network.
+/// What hears of the changes of the network. It is called without a lock of the
+/// network held.
 pub(crate) trait NetworkListener {
-    /// Something changed, up to `change`, which is not
-    /// [`Nothing`](Change::Nothing). Called without a lock of the network
-    /// held.
-    fn network_changed(&self, change: Change);
+    /// An interface, a connection of one, or an address is gone. Every listener
+    /// hears of it before any hears that the network
+    /// [changed](Self::network_changed): what one lets go of here, another can
+    /// take there, like the port on an address that moved to another interface.
+    fn something_lost(&self);
+
+    /// Something is new, different or gone.
+    fn network_changed(&self);
 }
 
 /// The interfaces of this host and the reports of their changes, with the
@@ -154,12 +159,24 @@ impl<L: NetworkListener> Network<L> {
             }
             change
         };
-        if change == Change::Nothing {
-            return;
+        if change != Change::Nothing {
+            self.tell(change);
         }
+    }
+
+    /// Has the listeners hear of `change`, and then wakes those who wait for
+    /// one.
+    fn tell(&self, change: Change) {
         let listeners = lock(&self.listeners).clone();
+        // A listener is held only while it is called, so that a binding that is
+        // dropped meanwhile frees its port as soon as it can.
+        if change == Change::Loss {
+            for listener in listeners.iter().filter_map(Weak::upgrade) {
+                listener.something_lost();
+            }
+        }
         for listener in listeners.iter().filter_map(Weak::upgrade) {
-            listener.network_changed(change);
+            listener.network_changed();
         }
         self.changed.notify_waiters();
     }
@@ -234,3 +251,6 @@ impl<L: NetworkListener> Network<L> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

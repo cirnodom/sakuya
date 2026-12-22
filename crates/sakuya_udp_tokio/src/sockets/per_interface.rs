@@ -16,21 +16,16 @@ use std::{
 use snafu::ResultExt;
 use tokio::runtime::Handle;
 
-use super::{Ready, Reopened, Socket, largest_payload};
+use super::{PORT_ATTEMPTS, Ready, Reopened, Socket, largest_payload};
 use crate::{
     BindError,
+    demux::LinkEntry,
     driver::{Coverage, RegisterSnafu, link_local},
     network::{Interfaces, Tie},
     request::{InterfaceIndex, IpVersions},
     shared::lock,
     sys::{self, SocketRequest},
 };
-
-/// How often a binding of the whole host looks for another port when the
-/// system chose one that is taken on a further interface. Another program can
-/// take a port on one interface alone, and the system chooses the port for the
-/// first socket only.
-const PORT_ATTEMPTS: usize = 16;
 
 /// How long after a socket for an interface could not be opened it is tried
 /// again, while nothing changes on the network: another program may release the
@@ -70,7 +65,7 @@ pub(crate) struct Sockets {
     layout: Layout,
     /// The sockets of one interface each.
     by_interface: Mutex<HashMap<InterfaceIndex, Arc<Socket>>>,
-    pub(super) ready: Arc<Ready>,
+    pub(crate) ready: Arc<Ready>,
     /// The runtime of the sockets: one for a new interface is opened by
     /// whichever call takes in that the interface is there.
     runtime: Handle,
@@ -205,21 +200,22 @@ impl Sockets {
         no_fragment.then(|| largest_payload(peer))
     }
 
-    /// The socket that sends to `peer` through `interface`, which is a loopback
-    /// one if `loopback` says so. One that is missing is opened.
-    pub(crate) fn sender(
+    /// The socket that sends for `entry` through its interface, which is a
+    /// loopback one if `loopback` says so. One that is missing is opened.
+    pub(crate) fn sender<I>(
         &self,
-        interface: InterfaceIndex,
-        peer: SocketAddr,
+        entry: &LinkEntry<I>,
         loopback: impl FnOnce() -> bool,
     ) -> io::Result<Arc<Socket>> {
         match &self.layout {
             Layout::One(socket) => Ok(Arc::clone(socket)),
             // The kernel keeps to the interface for a link-local peer.
-            Layout::OneWithSenders(socket) if link_local(peer.ip()) || loopback() => {
+            Layout::OneWithSenders(socket) if link_local(entry.id.peer.ip()) || loopback() => {
                 Ok(Arc::clone(socket))
             }
-            Layout::OneWithSenders(_) | Layout::PerInterface { .. } => self.on(interface),
+            Layout::OneWithSenders(_) | Layout::PerInterface { .. } => {
+                self.on(entry.attachment.interface)
+            }
         }
     }
 
@@ -249,7 +245,7 @@ impl Sockets {
         if matches!(self.layout, Layout::PerInterface { .. }) && socket.wait_for_more().is_err() {
             // The reader finds out what is wrong when it looks.
             socket.put_back();
-            self.wake_reader();
+            self.ready.wake_reader();
         }
     }
 
