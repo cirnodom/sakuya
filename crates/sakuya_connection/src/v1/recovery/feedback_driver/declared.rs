@@ -545,7 +545,7 @@ macro_rules! recovery_feedback {
                                             numbers.binary_search(&packet.number).is_ok()
                                         })
                                         .count();
-                                    ecn.on_link_path_ended(
+                                    ecn.on_left_without_signal(
                                         *space, u64::try_from(kept).unwrap_or(u64::MAX),
                                     );
                                 }

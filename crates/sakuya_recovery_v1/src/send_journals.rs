@@ -1,6 +1,7 @@
 //! What one packet number space of a logical path has sent: one record for
 //! each packet, from sealing until it is acknowledged, or declared lost
-//! and its retention ended.
+//! and its retention ended, or, when it is not ack-eliciting, until loss
+//! detection forgets it for newer ones.
 //!
 //! Sending a packet goes through a [`PacketSendAttempt`]: it gets the packet
 //! number the packet will have if a frame is written, takes the summary of
@@ -150,6 +151,12 @@ pub trait SendJournals<S, I, P> {
     /// record still sealed stays: its packet is handed back to the journals
     /// once the link accepts it or not, and a later acknowledgment, which
     /// repeats the ranges, covers it then.
+    ///
+    /// The record of a packet that loss detection forgot
+    /// ([`forget_excess_non_ack_eliciting`]) is taken out this way as well,
+    /// without an acknowledgment.
+    ///
+    /// [`forget_excess_non_ack_eliciting`]: crate::loss_detection::LossDetectionState::forget_excess_non_ack_eliciting
     fn take_acknowledged(&mut self, range: &RangeInclusive<PacketNumber>)
     -> Self::Acknowledged<'_>;
 

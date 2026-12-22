@@ -425,3 +425,79 @@ fn take_spuriously_lost_batches_matches_reference_across_range_shapes() {
         assert!(kept_numbers.len() >= remaining.len());
     }
 }
+
+/// Accept the packet `number` at its number in ms, and forget what is beyond
+/// the limit, as the sender does. Returns the number and the bytes in flight
+/// of the packet forgotten.
+fn accept_and_forget(
+    state: &mut State,
+    number: u64,
+    ack_eliciting: bool,
+    in_flight: Option<InFlightCharge<()>>,
+) -> Option<(u64, Option<usize>)> {
+    state.accept(pn(number), ms(number), ack_eliciting, false, in_flight);
+    let forgotten = state.forget_excess_non_ack_eliciting();
+    assert_eq!(
+        state.forget_excess_non_ack_eliciting(),
+        None,
+        "one is enough"
+    );
+    forgotten.map(|p| (p.number.get(), p.in_flight.map(|charge| charge.bytes)))
+}
+
+const LIMIT: u64 = MAX_NON_ACK_ELICITING_OUTSTANDING as u64;
+
+#[test]
+fn packets_beyond_the_limit_are_forgotten_oldest_first() {
+    let mut state = State::new();
+    for n in 0..LIMIT {
+        assert_eq!(accept_and_forget(&mut state, n, false, None), None);
+    }
+    for n in 0..3 {
+        let forgotten = accept_and_forget(&mut state, LIMIT + n, false, None);
+        assert_eq!(forgotten, Some((n, None)));
+    }
+    let expected: Vec<_> = (3..LIMIT + 3).collect();
+    assert_eq!(numbers(state.outstanding()), expected);
+    let seqs: Vec<_> = state.outstanding().map(|p| p.seq).collect();
+    assert_eq!(seqs, expected, "a sequence number stays used");
+    assert_eq!(state.largest_acked_seq(), None, "nothing is acknowledged");
+}
+
+#[test]
+fn ack_eliciting_packets_are_not_forgotten() {
+    let mut state = State::new();
+    assert_eq!(accept_and_forget(&mut state, 0, true, charge(1200)), None);
+    // ACK frames with padding, which count in flight
+    for n in 1..=LIMIT {
+        assert_eq!(accept_and_forget(&mut state, n, false, charge(30)), None);
+    }
+    let eliciting = accept_and_forget(&mut state, LIMIT + 1, true, charge(1200));
+    assert_eq!(eliciting, None);
+    let forgotten = accept_and_forget(&mut state, LIMIT + 2, false, None);
+    assert_eq!(forgotten, Some((1, Some(30))), "with what it counts");
+    assert_eq!(numbers(state.outstanding())[..2], [0, 2]);
+    assert!(state.has_ack_eliciting_outstanding());
+}
+
+#[test]
+fn packets_acknowledged_or_lost_leave_room_under_the_limit() {
+    let mut state = State::new();
+    for n in 0..LIMIT {
+        accept_and_forget(&mut state, n, false, None);
+    }
+    let acknowledged = pn(LIMIT - 1);
+    drained(state.take_acknowledged(&(acknowledged..=acknowledged)));
+    assert_eq!(accept_and_forget(&mut state, LIMIT, false, None), None);
+    let forgotten = accept_and_forget(&mut state, LIMIT + 1, false, None);
+    assert_eq!(forgotten, Some((0, None)));
+
+    // the packets below the acknowledged one are lost
+    drained(state.detect_lost(ms(10 * LIMIT), acknowledged, ms(1), threshold()));
+    assert_eq!(numbers(state.outstanding()), [LIMIT, LIMIT + 1]);
+    for n in LIMIT + 2..2 * LIMIT {
+        assert_eq!(accept_and_forget(&mut state, n, false, None), None);
+    }
+    let forgotten = accept_and_forget(&mut state, 2 * LIMIT, false, None);
+    assert_eq!(forgotten, Some((LIMIT, None)));
+}

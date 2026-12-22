@@ -99,6 +99,19 @@ pub struct BatchedDatagram<Si, Sh, Sa, C> {
 }
 
 impl<Si, Sh, Sa, C> BatchedDatagram<Si, Sh, Sa, C> {
+    /// A datagram with one 1-RTT packet.
+    #[cfg(test)]
+    pub(super) fn with_application_data(packet: BatchedPacket<Sa, C>) -> Self {
+        Self {
+            len: 40,
+            initial_goes_out: false,
+            zero_rtt: false,
+            initial: None,
+            handshake: None,
+            application_data: Some(packet),
+        }
+    }
+
     /// The size of the datagram in bytes.
     pub fn len(&self) -> usize {
         self.len

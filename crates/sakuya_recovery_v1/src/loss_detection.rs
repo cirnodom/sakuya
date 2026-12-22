@@ -25,6 +25,14 @@
 //! The state also keeps, for the probe timeout, when the last
 //! ack-eliciting packet was sent and how many are outstanding (Appendix
 //! A.8).
+//!
+//! A packet that is not ack-eliciting stays outstanding for as long as the
+//! peer acknowledges nothing, and one with only ACK frames goes out whatever
+//! the congestion window has left. So at most 8000 of them are outstanding:
+//! [`forget_excess_non_ack_eliciting`](LossDetectionState::forget_excess_non_ack_eliciting)
+//! forgets the oldest beyond that. The sequence number of a forgotten packet
+//! stays used, so for persistent congestion it ends a segment as an
+//! acknowledged packet does.
 use core::{
     ops::{Add, RangeInclusive},
     time::Duration,
@@ -37,6 +45,16 @@ use core::iter::FusedIterator;
 use sakuya_wire_v1::packet_number::PacketNumber;
 
 use crate::{congestion::SpuriouslyLostPacket, loss::PacketThreshold};
+
+/// How many packets that are not ack-eliciting stay outstanding on a link path
+/// in one packet number space.
+///
+/// An acknowledgment whose largest packet is forgotten gives no RTT sample,
+/// and a CE count that rises with it goes unheard. So the limit leaves room for
+/// what a receiver sends in a round trip: with an ACK for every second packet
+/// of 1200 bytes, 8000 cover 19 MB in flight to it. It is under 8192 so that
+/// the storage of the queues does not double for the one packet beyond it.
+const MAX_NON_ACK_ELICITING_OUTSTANDING: usize = 8000;
 
 /// A packet the link accepted, neither acknowledged nor declared lost yet.
 ///
@@ -180,6 +198,22 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
             self.ack_eliciting_outstanding += 1;
             self.last_ack_eliciting_sent_at = Some(sent_at);
         }
+    }
+
+    /// Take out the oldest outstanding packet that is not ack-eliciting if
+    /// there are more than 8000: called after each [`accept`](Self::accept),
+    /// it keeps that limit.
+    ///
+    /// The packet leaves as neither acknowledged nor lost, and nothing here
+    /// settles it any more: its record is to leave the send journals too, and
+    /// what it counts, when padded, the bytes in flight.
+    pub fn forget_excess_non_ack_eliciting(&mut self) -> Option<Outstanding<I, S>> {
+        let non_ack_eliciting = self.outstanding.len() - self.ack_eliciting_outstanding;
+        if non_ack_eliciting <= MAX_NON_ACK_ELICITING_OUTSTANDING {
+            return None;
+        }
+        let oldest = self.outstanding.iter().position(|p| !p.ack_eliciting)?;
+        self.outstanding.remove(oldest)
     }
 
     /// The outstanding packets, oldest first.
