@@ -1,0 +1,331 @@
+//! Whoever waits on the queues is woken with every lock of theirs free, and its
+//! waker is dropped so too: a waker may run code of its executor that uses the
+//! queues or a ticket at once.
+
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{
+        TryLockError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    task::Wake,
+};
+
+use sakuya_connection::send_strategy::IntentState;
+use sakuya_stream_v1::send_options::destination::DestinationFallback;
+
+use super::*;
+
+/// A destination with nothing to fall back to.
+#[derive(Debug, Clone, Copy)]
+struct Nowhere;
+
+impl SendDestination for Nowhere {
+    type Current = Self;
+
+    fn current(&self) -> Self {
+        Self
+    }
+
+    fn on_unfulfilled(&mut self, _: Unfulfilled) -> DestinationFallback {
+        DestinationFallback::Exhausted
+    }
+}
+
+/// A strategy whose tickets panic as they are withdrawn, once it is told.
+#[derive(Clone, Default)]
+struct Strategy {
+    withdrawing_panics: Arc<AtomicBool>,
+}
+
+impl SendIntentHandle<DatagramIntent<Urgency>, Nowhere> for Strategy {
+    type Outcome = StrategyTicket;
+
+    fn publish_to(&self, _: DatagramIntent<Urgency>, _: Nowhere) -> StrategyTicket {
+        StrategyTicket(self.clone())
+    }
+}
+
+struct StrategyTicket(Strategy);
+
+impl IntentTicketWithdraw for StrategyTicket {
+    type Report = ();
+
+    fn withdraw(self) {
+        if self.0.withdrawing_panics.load(Ordering::SeqCst) {
+            panic!("the strategy panics while withdrawing");
+        }
+    }
+}
+
+impl IntentTicketState for StrategyTicket {
+    type End = ();
+
+    fn state(&self) -> IntentState<()> {
+        IntentState::Waiting
+    }
+}
+
+type Shared = QueuesShare<(), StrategyTicket, TestSide, Strategy, NoEvents, Nowhere>;
+type Ticket = DatagramTicket<StrategyTicket, Nowhere, Urgency>;
+
+/// Queues whose send queue holds one datagram.
+fn shared(strategy: Strategy) -> Arc<Shared> {
+    let (peer_limit, peer_frame_limit) =
+        peer_limits(MaxDatagramFrameSize::new(VarInt::from_u32(1200)));
+    let config = LockedDatagramQueuesConfig {
+        send: bounds(1, 1000, DatagramOverflow::DropOldest),
+        ..LockedDatagramQueuesConfig::default()
+    };
+    Arc::new(QueuesShare {
+        left: SharedRemains::new(config.receive.bytes),
+        config,
+        side: PhantomData,
+        panic_end: OnceLock::new(),
+        panicked: Arc::default(),
+        state: Mutex::new(QueuesState {
+            peer_limit,
+            peer_frame_limit,
+            receivers: Vec::new(),
+            waiting: BTreeMap::new(),
+            waiting_bytes: 0,
+            in_flight: BTreeMap::new(),
+            next_key: DatagramKey::FIRST,
+            end: None,
+            tickets: BTreeMap::new(),
+        }),
+        events: DatagramEventSink::new::<In<0>>(NoEvents),
+        intake: strategy,
+    })
+}
+
+/// What a [`Probe`] saw.
+#[derive(Default)]
+struct Seen {
+    wakes: AtomicUsize,
+    /// How often it was woken or dropped while a lock of the queues was held.
+    under_a_lock: AtomicUsize,
+}
+
+impl Seen {
+    /// Its task was woken, and no lock was held whenever its waker ran.
+    #[track_caller]
+    fn assert_woken_outside(&self) {
+        assert!(self.wakes.load(Ordering::SeqCst) > 0, "nobody was woken");
+        assert_eq!(
+            self.under_a_lock.load(Ordering::SeqCst),
+            0,
+            "a waker ran under a lock of the queues"
+        );
+    }
+}
+
+/// A waker that tries the locks of the queues, and of one datagram, when it is
+/// woken and when it is dropped.
+struct Probe {
+    queues: Weak<Shared>,
+    datagram: Weak<SendCell<StrategyTicket, Nowhere>>,
+    seen: Arc<Seen>,
+}
+
+impl Probe {
+    fn look(&self) {
+        let queues_free = self
+            .queues
+            .upgrade()
+            .is_none_or(|queues| !matches!(queues.state.try_lock(), Err(TryLockError::WouldBlock)));
+        let datagram_free = self
+            .datagram
+            .upgrade()
+            .is_none_or(|cell| cell.locks_are_free());
+        if !(queues_free && datagram_free) {
+            self.seen.under_a_lock.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Wake for Probe {
+    fn wake(self: Arc<Self>) {
+        self.seen.wakes.fetch_add(1, Ordering::SeqCst);
+        self.look();
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        self.look();
+    }
+}
+
+fn probe(
+    queues: &Arc<Shared>,
+    datagram: Weak<SendCell<StrategyTicket, Nowhere>>,
+) -> (Arc<Seen>, Waker) {
+    let seen = Arc::new(Seen::default());
+    let waker = Waker::from(Arc::new(Probe {
+        queues: Arc::downgrade(queues),
+        datagram,
+        seen: Arc::clone(&seen),
+    }));
+    (seen, waker)
+}
+
+/// A read that waits; only the queues keep its waker.
+fn waiting_receiver(queues: &Arc<Shared>) -> Arc<Seen> {
+    let (seen, waker) = probe(queues, Weak::new());
+    assert!(
+        queues
+            .poll_receive(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    seen
+}
+
+/// A datagram in the send queue whose ticket waits for it to be settled.
+fn waiting_ticket(queues: &Arc<Shared>) -> (Arc<Seen>, Ticket, DatagramKey) {
+    let mut ticket = queues
+        .send(Bytes::from_static(b"waiting"), Urgency::default(), Nowhere)
+        .expect("taken");
+    let (key, cell) = {
+        let state = lock(&queues.state);
+        let (key, cell) = state.waiting.last_key_value().expect("in the queue");
+        (*key, Arc::downgrade(cell))
+    };
+    let seen = settle_again(queues, &mut ticket, cell);
+    (seen, ticket, key)
+}
+
+fn settle_again(
+    queues: &Arc<Shared>,
+    ticket: &mut Ticket,
+    cell: Weak<SendCell<StrategyTicket, Nowhere>>,
+) -> Arc<Seen> {
+    let (seen, waker) = probe(queues, cell);
+    assert!(
+        pin!(ticket.settled())
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    seen
+}
+
+/// Write the datagram of `key` into a packet.
+fn supply(queues: &Shared, key: DatagramKey) {
+    let out = Rc::new(RefCell::new(Written::default()));
+    let packet = OpenPacket::<_, ClassOfSource, NotLast>::new(SummaryWriter::new(1500, &out), &())
+        .into_source_class::<InFlightClass>(&());
+    let _ = queues.supply::<_, _, (In<0>, In<0>)>(key, packet);
+    assert!(lock(&queues.state).in_flight.contains_key(&key), "written");
+}
+
+#[test]
+fn a_datagram_received_wakes_its_receiver_outside_the_locks() {
+    let queues = shared(Strategy::default());
+    let seen = waiting_receiver(&queues);
+    queues.receive(EncryptionLevel::OneRtt, frame(b"received"));
+    seen.assert_woken_outside();
+}
+
+#[test]
+fn writing_and_settling_a_datagram_wake_its_ticket_outside_the_locks() {
+    for delivered in [true, false] {
+        let queues = shared(Strategy::default());
+        let (written, mut ticket, key) = waiting_ticket(&queues);
+        supply(&queues, key);
+        written.assert_woken_outside();
+
+        let cell = lock(&queues.state).in_flight[&key].clone();
+        let settled = settle_again(&queues, &mut ticket, cell);
+        queues.settle(key, delivered);
+        settled.assert_woken_outside();
+        assert!(poll_now(ticket.settled()).is_ready());
+    }
+}
+
+#[test]
+fn a_datagram_dropped_for_a_new_one_wakes_its_ticket_outside_the_locks() {
+    let queues = shared(Strategy::default());
+    let (seen, mut ticket, _) = waiting_ticket(&queues);
+    let new = queues
+        .send(Bytes::from_static(b"new"), Urgency::default(), Nowhere)
+        .expect("the oldest makes room");
+    seen.assert_woken_outside();
+    assert_eq!(
+        poll_now(ticket.settled()),
+        Poll::Ready(DatagramSettlement::Withdrawn(
+            DatagramWithdrawCause::DroppedOldest
+        ))
+    );
+    assert_eq!(new.state(), DatagramState::Waiting);
+}
+
+#[test]
+fn an_intent_with_nothing_to_fall_back_to_wakes_its_ticket_outside_the_locks() {
+    let queues = shared(Strategy::default());
+    let (seen, mut ticket, key) = waiting_ticket(&queues);
+    queues.unfulfilled(key, Unfulfilled::Ended);
+    seen.assert_woken_outside();
+    assert_eq!(
+        poll_now(ticket.settled()),
+        Poll::Ready(DatagramSettlement::Withdrawn(
+            DatagramWithdrawCause::DestinationExhausted
+        ))
+    );
+}
+
+/// What waits to be sent, what is in flight and who waits to receive hear of
+/// the layer's end, or of the driver's panic, outside the locks.
+#[test]
+fn the_end_of_the_layer_wakes_everyone_outside_the_locks() {
+    for end in [Shared::end, Shared::driver_panicked] {
+        let queues = shared(Strategy::default());
+        let (_, mut in_flight, key) = waiting_ticket(&queues);
+        supply(&queues, key);
+        let cell = lock(&queues.state).in_flight[&key].clone();
+        let lost = settle_again(&queues, &mut in_flight, cell);
+        let (withdrawn, mut waiting, _) = waiting_ticket(&queues);
+        let receiver = waiting_receiver(&queues);
+
+        end(&queues, idle());
+
+        receiver.assert_woken_outside();
+        lost.assert_woken_outside();
+        withdrawn.assert_woken_outside();
+        assert_eq!(
+            poll_now(in_flight.settled()),
+            Poll::Ready(DatagramSettlement::Lost)
+        );
+        assert_eq!(
+            poll_now(waiting.settled()),
+            Poll::Ready(DatagramSettlement::Withdrawn(
+                DatagramWithdrawCause::LayerEnded
+            ))
+        );
+    }
+}
+
+/// The waiter of the very datagram whose withdrawal from the strategy panics
+/// was not woken yet; the notification of the driver's panic still finds it.
+#[test]
+fn a_panic_withdrawing_from_the_strategy_leaves_the_waiter_to_the_panic_notification() {
+    let ending: fn(&Shared) = |queues| queues.end(idle());
+    let unfulfilled: fn(&Shared) =
+        |queues| queues.unfulfilled(DatagramKey::FIRST, Unfulfilled::Ended);
+    let sending: fn(&Shared) = |queues| {
+        let _ = queues.send(Bytes::from_static(b"new"), Urgency::default(), Nowhere);
+    };
+    for withdraw in [ending, unfulfilled, sending] {
+        let strategy = Strategy::default();
+        let queues = shared(strategy.clone());
+        let (seen, mut ticket, _) = waiting_ticket(&queues);
+        strategy.withdrawing_panics.store(true, Ordering::SeqCst);
+        catch_unwind(AssertUnwindSafe(|| withdraw(&queues)))
+            .expect_err("the strategy's panic unwinds");
+        queues.driver_panicked(idle());
+        assert!(
+            seen.wakes.load(Ordering::SeqCst) > 0,
+            "the waiter is told of the panic"
+        );
+        assert!(poll_now(ticket.settled()).is_ready());
+    }
+}

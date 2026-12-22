@@ -392,19 +392,35 @@ impl ProgressState {
         })
     }
 
+    /// Take out who waits for the datagram to be settled, to be woken: they
+    /// look again, whether or not it moved.
+    #[must_use = "whoever waited is woken only once they are"]
+    pub(super) fn take_waiters(&mut self) -> Vec<Waker> {
+        self.moved = false;
+        core::mem::take(&mut self.wakers)
+    }
+
+    /// Take out who waits for the datagram to be settled, to be woken, if it
+    /// moved since they were last taken out.
+    #[must_use = "whoever waited is woken only once they are"]
+    pub(super) fn take_waiters_if_moved(&mut self) -> Vec<Waker> {
+        if self.moved {
+            self.take_waiters()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Wake who waits for the datagram to be settled, without moving it:
     /// they look again.
     pub(super) fn wake_waiters(&mut self) {
-        self.moved = false;
-        wake_all(&mut self.wakers);
+        wake_all(&mut self.take_waiters());
     }
 
     /// Wake who waits for the datagram to be settled, if it moved since they
     /// were last woken.
     pub(super) fn wake_if_moved(&mut self) {
-        if self.moved {
-            self.wake_waiters();
-        }
+        wake_all(&mut self.take_waiters_if_moved());
     }
 
     /// What withdrawing the datagram would report now, without withdrawing
@@ -496,6 +512,12 @@ pub(super) fn withdraw_report_after_end(state: DatagramState) -> WithdrawReport 
 /// lock their state and the datagram's ticket: what orders writing it
 /// against withdrawing it, and what its ticket reads and waits on. Its lock
 /// is taken under the queues' at most, and takes none.
+///
+/// Who waits is not woken as the datagram moves: a waker may run its task at
+/// once, which may use the queues or the ticket. Whoever moved it wakes them
+/// with [`wake_if_moved`](Self::wake_if_moved) once every lock is let go;
+/// until then they stay with the progress, where a panic of the driver still
+/// finds them.
 pub(crate) struct DatagramProgress {
     state: Mutex<ProgressState>,
 }
@@ -530,32 +552,33 @@ impl DatagramProgress {
 
     /// The datagram is about to be written: whether it may.
     fn start_writing(&self) -> bool {
-        self.change(ProgressState::start_writing)
+        lock(&self.state).start_writing()
     }
 
     /// The packet the datagram was written into was acknowledged, or
     /// declared lost.
     fn settle(&self, delivered: bool) {
-        self.change(|state| state.settle(delivered));
-    }
-
-    /// Move it with `change`, and wake who waits if it moved.
-    fn change<R>(&self, change: impl FnOnce(&mut ProgressState) -> R) -> R {
-        let mut state = lock(&self.state);
-        let result = change(&mut state);
-        state.wake_if_moved();
-        result
+        lock(&self.state).settle(delivered);
     }
 
     /// The datagram is withdrawn as `withdrawal` says, unless it was
     /// written already.
     pub(crate) fn withdraw(&self, withdrawal: Withdrawal) -> WithdrawReport {
-        self.change(|state| state.withdraw(withdrawal))
+        lock(&self.state).withdraw(withdrawal)
     }
 
     /// Wake who waits for the datagram to be settled, without moving it.
+    /// Called under no lock.
     fn wake_waiters(&self) {
-        lock(&self.state).wake_waiters();
+        let mut waiters = lock(&self.state).take_waiters();
+        wake_all(&mut waiters);
+    }
+
+    /// Wake who waits for the datagram to be settled, if it moved since they
+    /// were last woken. Called under no lock.
+    fn wake_if_moved(&self) {
+        let mut waiters = lock(&self.state).take_waiters_if_moved();
+        wake_all(&mut waiters);
     }
 
     /// What withdrawing the datagram would report now, without withdrawing
@@ -680,6 +703,9 @@ impl DriverPanicFlag {
 /// destination `D`, and whether the driver of its queues panicked. The
 /// strategy's ticket and the destination are under a lock of their own,
 /// taken under the queues' lock at most and taking none.
+///
+/// Whoever moves the datagram wakes who waits on it afterwards, with
+/// [`wake_if_moved`](Self::wake_if_moved), once every lock is let go.
 pub(crate) struct DatagramCell<K, D, P> {
     key: DatagramKey,
     payload: Bytes,
@@ -741,8 +767,25 @@ impl<K, D, P> DatagramCell<K, D, P> {
     }
 
     /// Wake who waits for the datagram to be settled, without moving it.
+    /// Called under no lock.
     pub(crate) fn wake_settled_waiters(&self) {
         self.progress.wake_waiters();
+    }
+
+    /// Wake who waits for the datagram to be settled, if it moved since they
+    /// were last woken. Called under no lock.
+    pub(crate) fn wake_if_moved(&self) {
+        self.progress.wake_if_moved();
+    }
+
+    /// Whether nothing holds a lock of the datagram, also after a holder
+    /// panicked.
+    #[cfg(test)]
+    pub(crate) fn locks_are_free(&self) -> bool {
+        fn is_free<X>(mutex: &Mutex<X>) -> bool {
+            !matches!(mutex.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+        }
+        is_free(&self.progress.state) && is_free(&self.route)
     }
 
     /// The datagram's progress, and whether the driver of its queues
@@ -774,9 +817,9 @@ impl<K, D, P> DatagramCell<K, D, P> {
         }
     }
 
-    /// Withdraw the datagram for its holder; once the driver panicked,
-    /// only what that would report, with nothing changed and the
-    /// strategy's ticket left alone.
+    /// Withdraw the datagram for its holder, and wake who waits on it, under
+    /// no lock; once the driver panicked, only what that would report, with
+    /// nothing changed and the strategy's ticket left alone.
     pub(crate) fn withdraw_for_holder(&self) -> WithdrawReport
     where
         K: IntentTicketWithdraw,
@@ -784,7 +827,12 @@ impl<K, D, P> DatagramCell<K, D, P> {
         if self.panicked.is_set() {
             return self.progress.withdraw_report();
         }
-        self.withdraw(Withdrawal::Holder)
+        let report = self.progress.withdraw(Withdrawal::Holder);
+        self.progress.wake_if_moved();
+        if report == WithdrawReport::Withdrawn {
+            self.withdraw_from_strategy();
+        }
+        report
     }
 
     /// The length of the datagram's payload.
@@ -814,17 +862,16 @@ impl<K, D, P> DatagramCell<K, D, P> {
         self.progress.settle(delivered);
     }
 
-    /// Withdraw the datagram as `withdrawal` says; then the strategy's
-    /// ticket, if it was withdrawn now, outside the lock.
-    pub(crate) fn withdraw(&self, withdrawal: Withdrawal) -> WithdrawReport
+    /// Withdraw the datagram for `cause`; then the strategy's ticket, if it
+    /// was withdrawn now, outside the progress's lock. If withdrawing that
+    /// one panics, who waits on the datagram is still kept with it.
+    pub(crate) fn withdraw(&self, cause: DatagramWithdrawCause)
     where
         K: IntentTicketWithdraw,
     {
-        let report = self.progress.withdraw(withdrawal);
-        if report == WithdrawReport::Withdrawn {
+        if self.progress.withdraw(Withdrawal::Cause(cause)) == WithdrawReport::Withdrawn {
             self.withdraw_from_strategy();
         }
-        report
     }
 
     /// The strategy no longer needs to keep the intent: withdraw its ticket,
@@ -874,9 +921,7 @@ impl<K, D, P> DatagramCell<K, D, P> {
                 }
             }
             None => {
-                self.withdraw(Withdrawal::Cause(
-                    DatagramWithdrawCause::DestinationExhausted,
-                ));
+                self.withdraw(DatagramWithdrawCause::DestinationExhausted);
             }
         }
     }

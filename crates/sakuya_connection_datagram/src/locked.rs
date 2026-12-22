@@ -54,6 +54,12 @@
 //! progress and the route alone, and the queue counts the datagram as gone
 //! the next time it looks. The events of the datagrams are given under the
 //! queues' lock.
+//!
+//! Who waits to receive or for a datagram to be settled is woken, and its
+//! waker dropped, with all of these locks let go: a waker may run its task at
+//! once, which may use the queues or a ticket, or drop one. Until then the
+//! waiters of a datagram stay with it, and the datagram in the queues, so that
+//! they are still found if the driver panics in between.
 
 use alloc::{
     collections::BTreeMap,
@@ -94,8 +100,7 @@ use super::{
     send::{
         DatagramCell, DatagramIntent, DatagramKey, DatagramProgress, DatagramSettlement,
         DatagramState, DatagramSummary, DatagramTicket, DatagramTicketCredential,
-        DatagramWithdrawCause, DriverPanicFlag, WithdrawReport, Withdrawal, held_datagram_gone,
-        write_datagram,
+        DatagramWithdrawCause, DriverPanicFlag, WithdrawReport, held_datagram_gone, write_datagram,
     },
     shared::DatagramAccess,
 };
@@ -311,7 +316,9 @@ where
                 }
             }
         }
-        wake_all(&mut state.receivers);
+        let mut receivers = core::mem::take(&mut state.receivers);
+        drop(state);
+        wake_all(&mut receivers);
     }
 
     /// The next datagram received, or the layer's end once none is left.
@@ -344,22 +351,46 @@ where
     /// in flight are lost, as nothing settles them after, and who waits for
     /// one received hears of it.
     fn end(&self, end: LayerEnd<Lc>) {
+        // dropped once the lock is let go, as each may be the last to hold
+        // its datagram
+        let mut lost = Vec::new();
+        let mut receivers = {
+            let mut state = lock(&self.state);
+            if state.end.is_some() {
+                return;
+            }
+            state.end = Some(end);
+            for cell in state.waiting.values() {
+                cell.withdraw(DatagramWithdrawCause::LayerEnded);
+            }
+            state.waiting_bytes = 0;
+            for cell in state.in_flight.values().filter_map(Weak::upgrade) {
+                cell.settle(false);
+                lost.push(cell);
+            }
+            core::mem::take(&mut state.receivers)
+        };
+        wake_all(&mut receivers);
+        // Each leaves the queues only as its waiters are woken: a panic on the
+        // way, as one withdrawing from the strategy above, leaves the others
+        // to the notification of the driver's panic.
+        while let Some(cell) = self.pop_ended() {
+            cell.wake_if_moved();
+        }
+    }
+
+    /// Take the next datagram out of the queues of a layer that ended.
+    fn pop_ended(&self) -> Option<Arc<SendCell<K, D>>> {
         let mut state = lock(&self.state);
-        if state.end.is_some() {
-            return;
+        if let Some((_, cell)) = state.waiting.pop_first() {
+            return Some(cell);
         }
-        state.end = Some(end);
-        wake_all(&mut state.receivers);
-        // Keep the cells reachable by panic notification until settlement finishes.
-        for cell in state.waiting.values() {
-            cell.withdraw(Withdrawal::Cause(DatagramWithdrawCause::LayerEnded));
+        while let Some((_, cell)) = state.in_flight.pop_first() {
+            if let Some(cell) = cell.upgrade() {
+                return Some(cell);
+            }
         }
-        state.waiting.clear();
-        state.waiting_bytes = 0;
-        for cell in state.in_flight.values().filter_map(Weak::upgrade) {
-            cell.settle(false);
-        }
-        state.in_flight.clear();
+        None
     }
 
     /// Take `payload` into the send queue, publishing its intent through
@@ -371,8 +402,7 @@ where
         parameters: Urgency,
         destination: D,
     ) -> Result<DatagramTicket<K, D, Urgency>, SendDatagramError<Lc>> {
-        let mut state = lock(&self.state);
-        self.send_cell(&mut state, payload, parameters, destination)
+        self.send_cell(payload, parameters, destination, |_, _| {})
             .map(DatagramTicket::new)
     }
 
@@ -385,24 +415,28 @@ where
         parameters: Urgency,
         destination: D,
     ) -> Result<DatagramKey, SendDatagramError<Lc>> {
-        let mut state = lock(&self.state);
-        let cell = self.send_cell(&mut state, payload, parameters, destination)?;
-        let key = cell.key();
-        self.left.keep_ticket(key, Arc::clone(cell.progress().0));
-        state.tickets.insert(key, cell);
-        Ok(key)
+        self.send_cell(payload, parameters, destination, |state, cell| {
+            self.left
+                .keep_ticket(cell.key(), Arc::clone(cell.progress().0));
+            state.tickets.insert(cell.key(), Arc::clone(cell));
+        })
+        .map(|cell| cell.key())
     }
 
-    /// Take `payload` into the send queue of `state`, publishing its intent
-    /// through the intake, with `parameters`, to `destination`: the
-    /// datagram's cell, with the next key of `state`.
+    /// Take `payload` into the send queue, publishing its intent through the
+    /// intake, with `parameters`, to `destination`: the datagram's cell, with
+    /// the next key of the queues. `taken` is given it under the queues' lock.
     fn send_cell(
         &self,
-        state: &mut QueuesState<Lc, K, D>,
         payload: Bytes,
         parameters: Urgency,
         destination: D,
+        taken: impl FnOnce(&mut QueuesState<Lc, K, D>, &Arc<SendCell<K, D>>),
     ) -> Result<Arc<SendCell<K, D>>, SendDatagramError<Lc>> {
+        // dropped once the lock is let go
+        let mut let_go = Vec::new();
+        let mut guard = lock(&self.state);
+        let state = &mut *guard;
         let Some(limit) = state.peer_limit else {
             return Err(SendDatagramError::NotSupportedByPeer);
         };
@@ -418,24 +452,29 @@ where
             // larger than the whole queue: no room can be made for it
             return Err(SendDatagramError::QueueFull);
         }
-        Self::resolve_waiting(state);
-        let fits = |state: &QueuesState<Lc, K, D>| {
-            state.waiting.len() < bounds.datagrams.get()
-                && state.waiting_bytes.saturating_add(len) <= bounds.bytes
-        };
-        while !fits(state) {
+        Self::resolve_waiting(state, &mut let_go);
+        // The oldest that make room stay in the queue until the new one is
+        // published, so that who waits on them is still found if the strategy
+        // panics.
+        let mut dropped = 0;
+        let mut waiting_bytes = state.waiting_bytes;
+        let mut waiting = state.waiting.values();
+        while waiting.len() >= bounds.datagrams.get()
+            || waiting_bytes.saturating_add(len) > bounds.bytes
+        {
             let oldest = match bounds.overflow {
-                DatagramOverflow::DropOldest => state.waiting.pop_first(),
+                DatagramOverflow::DropOldest => waiting.next(),
                 DatagramOverflow::RejectNew => None,
             };
-            let Some((_, oldest)) = oldest else {
+            let Some(oldest) = oldest else {
                 return Err(SendDatagramError::QueueFull);
             };
-            state.waiting_bytes -= oldest.len();
+            dropped += 1;
+            waiting_bytes -= oldest.len();
             self.dropped(oldest.len(), DatagramDropped::SendQueueFull);
             // withdrawn by its holder meanwhile, it leaves the queue all
             // the same
-            oldest.withdraw(Withdrawal::Cause(DatagramWithdrawCause::DroppedOldest));
+            oldest.withdraw(DatagramWithdrawCause::DroppedOldest);
         }
         let key = state.next_key;
         state.next_key = key.next();
@@ -451,8 +490,10 @@ where
             destination,
             Arc::clone(&self.panicked),
         );
-        state.waiting_bytes += len;
+        let_go.extend((0..dropped).filter_map(|_| Some(state.waiting.pop_first()?.1)));
+        state.waiting_bytes = waiting_bytes + len;
         state.waiting.insert(key, Arc::clone(&cell));
+        taken(state, &cell);
         if let Some(events) = self.events() {
             events.give(DatagramEvent::DataMoved {
                 length: len,
@@ -460,22 +501,35 @@ where
                 to: DataLocation::Transport,
             });
         }
+        drop(guard);
+        for cell in let_go {
+            cell.wake_if_moved();
+        }
         Ok(cell)
     }
 
     /// What was withdrawn apart from the queues leaves the send queue of
     /// `state`, and what was settled or let go leaves the datagrams in
-    /// flight.
-    fn resolve_waiting(state: &mut QueuesState<Lc, K, D>) {
+    /// flight. A datagram that nothing else holds any more goes to `let_go`,
+    /// as who waited on it is dropped with it.
+    fn resolve_waiting(state: &mut QueuesState<Lc, K, D>, let_go: &mut Vec<Arc<SendCell<K, D>>>) {
         state.in_flight.retain(|_, cell| {
-            cell.upgrade()
-                .is_some_and(|cell| cell.awaits_acknowledgment())
+            let Some(cell) = cell.upgrade() else {
+                return false;
+            };
+            let awaits = cell.awaits_acknowledgment();
+            // its ticket may have gone meanwhile
+            if let Some(last) = Arc::into_inner(cell) {
+                let_go.push(Arc::new(last));
+            }
+            awaits
         });
         let mut gone = 0;
         state.waiting.retain(|_, cell| {
             let waiting = cell.is_waiting();
             if !waiting {
                 gone += cell.len();
+                let_go.push(Arc::clone(cell));
             }
             waiting
         });
@@ -511,6 +565,8 @@ where
         if written {
             state.in_flight.insert(key, Arc::downgrade(&cell));
         }
+        drop(state);
+        cell.wake_if_moved();
         supplied
     }
 
@@ -526,6 +582,8 @@ where
         if !cell.awaits_acknowledgment() {
             state.in_flight.remove(&key);
         }
+        drop(state);
+        cell.wake_if_moved();
     }
 
     /// The intent of the datagram of `key` was not fulfilled for `cause`:
@@ -540,6 +598,8 @@ where
             state.waiting.remove(&key);
             state.waiting_bytes -= cell.len();
         }
+        drop(state);
+        cell.wake_if_moved();
     }
 
     /// The datagram of the held ticket `key`, taken out of the table when
@@ -880,22 +940,19 @@ impl<Lc, K, S: DatagramSide, H, E, D> QueuesShare<Lc, K, S, H, E, D> {
     /// withdrawn.
     fn driver_panicked(&self, end: LayerEnd<Lc>) {
         let shared = self;
-        let waiting = {
+        let (mut receivers, waiting) = {
             let mut state = lock(&shared.state);
             let end = state.end.clone().unwrap_or(end);
             if shared.panic_end.set(end).is_err() {
                 return;
             }
             shared.panicked.set();
-            wake_all(&mut state.receivers);
+            let receivers = core::mem::take(&mut state.receivers);
             let in_flight = state.in_flight.values().filter_map(Weak::upgrade);
-            state
-                .waiting
-                .values()
-                .cloned()
-                .chain(in_flight)
-                .collect::<Vec<_>>()
+            let waiting: Vec<_> = state.waiting.values().cloned().chain(in_flight).collect();
+            (receivers, waiting)
         };
+        wake_all(&mut receivers);
         for cell in waiting {
             cell.wake_settled_waiters();
         }
