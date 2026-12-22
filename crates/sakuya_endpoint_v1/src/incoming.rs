@@ -85,7 +85,9 @@ pub struct IncomingFacts<Peer> {
     pub version: Version,
     /// The address validation token the client's Initial returned.
     pub token: ReturnedToken,
-    /// Whether the datagram's first packet was 0-RTT rather than Initial.
+    /// Whether the attempt had no Initial yet when it was registered: its
+    /// first datagram carried 0-RTT and no Initial, or one ignored because
+    /// the datagram is smaller than 1200 bytes.
     pub born_from_zero_rtt: bool,
 }
 

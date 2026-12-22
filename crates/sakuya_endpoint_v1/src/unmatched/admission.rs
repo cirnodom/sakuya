@@ -21,7 +21,7 @@ use crate::{
     incoming::{AdmittedVersion, registered::RegisteredInput},
     retry::StatelessRetryPolicy,
     stateless_check::{
-        AdmittedDatagram, CheckedDatagram, DatagramCheck, FirstDatagramOutcome, FirstPacket,
+        AdmittedDatagram, AttemptPackets, CheckedDatagram, DatagramCheck, FirstDatagramOutcome,
         IncomingLoad, ReleaseReason, StatelessResponse, UnrecordedNewToken,
     },
 };
@@ -184,11 +184,11 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> Admission<E, Tk> {
         let peer = self.tokens.binds(peer).then_some(peer);
         let now = domain.wall_clock.now();
         let recognizer = E::VersionRecognizer::default();
-        let Some(packet) = FirstPacket::read(datagram.as_ref(), &recognizer) else {
+        let Some(packets) = AttemptPackets::read(datagram.as_ref(), &recognizer) else {
             return Ok(InitialDisposition::Released(ReleaseReason::Unreadable));
         };
         let version = AdmittedVersion::<E> {
-            tag: packet.version(),
+            tag: packets.version(),
             recognizer,
         };
         let check = DatagramCheck::<_, _, E::ConnectionIds, _>::for_host(
@@ -198,9 +198,9 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> Admission<E, Tk> {
             load.capacity,
             recognizer,
         );
-        let CheckedDatagram { outcome, new_token } = check.check_packet(
+        let CheckedDatagram { outcome, new_token } = check.check_packets(
             self.tokens.as_ref(),
-            packet,
+            packets,
             peer,
             IncomingLoad {
                 waiting: load.waiting,

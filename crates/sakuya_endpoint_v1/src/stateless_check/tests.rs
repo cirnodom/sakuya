@@ -20,6 +20,9 @@ use super::{
     FirstDatagramOutcome, IncomingLoad, LateInitialOutcome, ReleaseReason, ReturnedToken,
     StatelessCheck,
 };
+mod coalesced;
+mod packet_cutting;
+
 use crate::{
     address_token::{
         AddressTokenKey, AddressTokenLifetimes, AddressTokens, AeadAddressTokens,
@@ -363,7 +366,7 @@ fn a_late_initial_does_not_reserve_or_extend_a_new_token() {
     let checked = check
         .datagrams
         .token_check(&check.tokens)
-        .late_initial_unrecorded(&datagram, Some(&peer()), now(), |valid| {
+        .late_datagram_unrecorded(&datagram, Some(&peer()), now(), |valid| {
             expires_at = Some(valid.expires_at);
             check.used_new_tokens.available(valid, now())
         });
@@ -394,7 +397,7 @@ fn an_older_sample_cannot_restore_address_validation_after_cleanup() {
     let pending = check
         .datagrams
         .token_check(&check.tokens)
-        .late_initial_unrecorded(&late, Some(&peer()), sampled, |valid| {
+        .late_datagram_unrecorded(&late, Some(&peer()), sampled, |valid| {
             check.used_new_tokens.available(valid, sampled)
         })
         .new_token

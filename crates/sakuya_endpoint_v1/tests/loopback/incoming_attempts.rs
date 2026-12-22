@@ -274,6 +274,50 @@ fn more_zero_rtt_of_the_attempt_makes_no_other_incoming_connection() {
 }
 
 #[test]
+fn an_initial_behind_zero_rtt_in_its_datagram_completes_the_wait() {
+    run(async {
+        let server = server();
+        let mut incoming = server.attempts;
+        let peer = bind();
+        let link = within("a link to the server", peer.connect(server.address))
+            .await
+            .unwrap();
+        let dcid = [0x0d; 8];
+        let scid = [0x5c; 4];
+        let coalesced = |initial_len| {
+            let mut datagram = long_packet(false, &dcid, &scid, 100).to_vec();
+            datagram.extend(long_packet(true, &dcid, &scid, initial_len));
+            Bytes::from(datagram)
+        };
+        // A datagram too short for its Initial still brings its 0-RTT.
+        send_on(&link, coalesced(200)).await;
+        let input = registered(&mut incoming).await;
+        assert!(input.facts().born_from_zero_rtt);
+        let mut arrived = pin!(input.initial_arrived());
+        send_on(&link, coalesced(200)).await;
+        quiet(
+            "an Initial in a short datagram completes the wait",
+            arrived.as_mut(),
+        )
+        .await;
+
+        send_on(&link, coalesced(1100)).await;
+        let input = within("the client's Initial arrives", arrived)
+            .await
+            .unwrap();
+        assert_eq!(input.facts().token, ReturnedToken::Absent);
+
+        // Another attempt that brings both at once has its Initial from the
+        // start.
+        let mut datagram = long_packet(false, &[0x0e; 8], &scid, 100).to_vec();
+        datagram.extend(long_packet(true, &[0x0e; 8], &scid, 1100));
+        send_on(&link, datagram.into()).await;
+        let input = registered(&mut incoming).await;
+        assert!(!input.facts().born_from_zero_rtt);
+    });
+}
+
+#[test]
 fn stopping_new_admissions_leaves_incoming_connections_waiting_for_their_own_initials() {
     use core::{future::poll_fn, task::Poll};
 

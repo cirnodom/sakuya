@@ -4,7 +4,7 @@ use core::{fmt, future::poll_fn, task::Poll};
 use kasen_handshake::clock::Clock as _;
 use nitori_sync::SharedState as _;
 use sakuya_connection::v1::input::LogicalPathDatagramReceiver as _;
-use sakuya_link::{Link as _, LinkId, MIN_DATAGRAM_SIZE};
+use sakuya_link::{Link as _, LinkId};
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::header::{
@@ -22,7 +22,8 @@ use crate::{
     domain::{BindingRegistration, Domain, InputProgress},
     endpoint::{BindingStoppedError, EndpointClosedError},
     stateless_check::{
-        CheckedDatagram, LateInitialOutcome, ReturnedToken, StatelessResponse, TokenCheck,
+        AttemptInitial, AttemptPackets, CheckedDatagram, LateInitialOutcome, ReturnedToken,
+        StatelessResponse, TokenCheck,
     },
 };
 
@@ -71,11 +72,10 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> InitialArrival<'_, E, Tk>
                             let packet = (delivery.arrival().link().id() == &self.link_id)
                                 .then(|| first_packet(delivery.bytes(), &self.recognizer))
                                 .flatten()
-                                .filter(|(source, version, _)| {
+                                .filter(|(source, version)| {
                                     *source == self.client_scid && *version == self.version
                                 });
-                            let datagram = packet
-                                .map(|(_, _, initial)| (claim_copied::<E>(delivery), initial));
+                            let datagram = packet.map(|_| claim_copied::<E>(delivery));
                             let candidate = area.discard_front();
                             // Dropping an unclaimed candidate can hand off the
                             // datagram, so release the receive area first.
@@ -88,28 +88,32 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> InitialArrival<'_, E, Tk>
                     }),
                 )
                 .await;
-            let (datagram, initial) = InitialInputError::<LinkOf<E>>::resolve_wait(delivery)?;
-            if !initial {
-                // More of the client's 0-RTT, before its Initial.
-                if self.datagrams.len() < MAX_DATAGRAMS_BEFORE_INITIAL {
-                    let quota = self.domain.births.accounts().incoming();
-                    if let Some(charge) = quota.charge(datagram.payload().len()) {
-                        self.datagrams.push(TakenDatagram {
-                            datagram,
-                            _charge: charge,
-                        });
-                    } else {
-                        quota.count_refused();
+            let datagram = InitialInputError::<LinkOf<E>>::resolve_wait(delivery)?;
+            match AttemptPackets::read(datagram.payload().as_ref(), &self.recognizer) {
+                Some(AttemptPackets::Initial(initial)) => {
+                    if let Some(token) = self.check_initial(datagram, &initial)? {
+                        return Ok(token);
                     }
                 }
-                continue;
+                Some(AttemptPackets::ZeroRtt { .. }) => self.hold_zero_rtt(datagram),
+                Some(AttemptPackets::SmallInitial { .. }) | None => {}
             }
-            if datagram.payload().as_ref().len() < MIN_DATAGRAM_SIZE {
-                continue;
-            }
-            if let Some(token) = self.check_initial(datagram)? {
-                return Ok(token);
-            }
+        }
+    }
+
+    /// Keep more of the client's 0-RTT, before its Initial.
+    fn hold_zero_rtt(&mut self, datagram: DatagramOf<E>) {
+        if self.datagrams.len() >= MAX_DATAGRAMS_BEFORE_INITIAL {
+            return;
+        }
+        let quota = self.domain.births.accounts().incoming();
+        if let Some(charge) = quota.charge(datagram.payload().len()) {
+            self.datagrams.push(TakenDatagram {
+                datagram,
+                _charge: charge,
+            });
+        } else {
+            quota.count_refused();
         }
     }
 
@@ -118,6 +122,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> InitialArrival<'_, E, Tk>
     fn check_initial(
         &mut self,
         datagram: DatagramOf<E>,
+        initial: &AttemptInitial<<E::VersionRecognizer as VersionRecognizer>::Version>,
     ) -> Result<Option<ReturnedToken>, InitialInputError<LinkOf<E>>> {
         let peer = &datagram.link().id().peer;
         let peer = self.tokens.binds(peer).then_some(peer);
@@ -129,7 +134,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> InitialArrival<'_, E, Tk>
             self.recognizer,
         );
         let CheckedDatagram { outcome, new_token } =
-            check.late_initial_unrecorded(datagram.payload().as_ref(), peer, now, |valid| {
+            check.late_initial_unrecorded(initial, peer, now, |valid| {
                 self.used_new_tokens.with(|used| used.available(valid, now))
             });
         match outcome {
@@ -170,15 +175,16 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> InitialArrival<'_, E, Tk>
 
 /// The source connection ID and wire version of the first packet of the
 /// datagram `bytes` when it is an Initial or 0-RTT packet recognized by
-/// the admitting recognizer, and whether it is an Initial.
+/// the admitting recognizer.
 fn first_packet(
     bytes: &[u8],
     recognizer: &impl VersionRecognizer,
-) -> Option<(ConnectionId, Version, bool)> {
+) -> Option<(ConnectionId, Version)> {
     let identity = read_long_header_identity_for(bytes, recognizer)?;
     match identity.packet_type() {
-        LongPacketType::Initial => Some((identity.scid(), identity.version(), true)),
-        LongPacketType::ZeroRtt => Some((identity.scid(), identity.version(), false)),
+        LongPacketType::Initial | LongPacketType::ZeroRtt => {
+            Some((identity.scid(), identity.version()))
+        }
         LongPacketType::Handshake | LongPacketType::Retry => None,
     }
 }

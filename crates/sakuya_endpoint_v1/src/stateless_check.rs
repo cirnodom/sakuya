@@ -3,7 +3,7 @@
 //! Before registering an attempt, a host can use
 //! [`StatelessCheck::first_datagram`] to make the following checks:
 //!
-//! - It drops an Initial in a datagram smaller than 1200 bytes
+//! - It ignores an Initial in a datagram smaller than 1200 bytes
 //!   ([RFC 9000 §14.1]).
 //! - It validates the address validation token the Initial carries. A Retry
 //!   token that does not validate closes the attempt with INVALID_TOKEN
@@ -13,9 +13,15 @@
 //! - It asks the [`StatelessRetryPolicy`] whether to answer with a stateless
 //!   Retry, unless the Initial carries a valid Retry token or no token can be
 //!   bound to the peer.
-//! - For a datagram whose first packet is 0-RTT, it checks the destination
+//! - For a datagram with 0-RTT and no Initial, it checks the destination
 //!   connection ID length and the bound on incoming connections born from
 //!   0-RTT, and never sends a Retry.
+//!
+//! The Initial counts wherever it is in the datagram. The packets are found
+//! by their plaintext headers alone, and only those with the version and
+//! both connection IDs of the first one are of the attempt. An Initial in a
+//! datagram smaller than 1200 bytes does not hide the 0-RTT beside it,
+//! which is then taken as if it came alone.
 //!
 //! An incoming connection born from 0-RTT checks its own late Initial
 //! with the same token checks and record as a first Initial.
@@ -28,13 +34,9 @@ use std::{fmt, marker::PhantomData, num::NonZeroUsize};
 
 use bytes::Bytes;
 use sakuya_datagram_routing_v1::route::recognizer::ConnectionIdGenerator;
-use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtection};
-use sakuya_wire::header::codec::read_long_header;
 use sakuya_wire_v1::connection_id::ConnectionId;
-use sakuya_wire_v1::header::{
-    LongHeaderVersion, TypeFields, V1, VersionRecognizer, codec::read_long_packet_for,
-};
+use sakuya_wire_v1::header::{LongHeaderVersion as _, V1, VersionRecognizer};
 use time::UtcDateTime;
 
 use crate::{
@@ -46,6 +48,10 @@ use crate::{
         encode_stateless_retry_for, generate_stateless_scid,
     },
 };
+
+mod attempt_packets;
+
+pub(crate) use attempt_packets::{AttemptInitial, AttemptPackets};
 
 /// The shortest destination connection ID a client chooses for its first
 /// Initial and 0-RTT packets in QUIC version 1 ([RFC 9000 §7.2]).
@@ -168,9 +174,8 @@ where
         outcome
     }
 
-    /// What to do with `datagram`, a datagram whose first packet is an
-    /// Initial, arriving from `peer` for an incoming connection born from
-    /// 0-RTT.
+    /// What to do with `datagram`, a datagram with an Initial, arriving
+    /// from `peer` for an incoming connection born from 0-RTT.
     ///
     /// The incoming connection already exists, so no stateless Retry is
     /// sent; the application can still send a Retry from the incoming
@@ -190,7 +195,7 @@ where
         } = self
             .datagrams
             .token_check(&self.tokens)
-            .late_initial_unrecorded(datagram, peer, now, |valid| {
+            .late_datagram_unrecorded(datagram, peer, now, |valid| {
                 self.used_new_tokens.available(valid, now)
             });
         if let (LateInitialOutcome::Admit(returned), Some(token)) = (&mut outcome, new_token) {
@@ -268,19 +273,19 @@ where
         T: AddressTokens<Peer>,
         P: StatelessRetryPolicy<Peer>,
     {
-        let Some(packet) = FirstPacket::read(datagram, &self.version_recognizer) else {
+        let Some(packets) = AttemptPackets::read(datagram, &self.version_recognizer) else {
             return CheckedDatagram::without_new_token(FirstDatagramOutcome::Release(
                 ReleaseReason::Unreadable,
             ));
         };
-        self.check_packet(tokens, packet, peer, load, now, available)
+        self.check_packets(tokens, packets, peer, load, now, available)
     }
 
     /// The admission service keeps the version from this same parse.
-    pub(crate) fn check_packet<Peer, T>(
+    pub(crate) fn check_packets<Peer, T>(
         &self,
         tokens: &T,
-        packet: FirstPacket<R::Version>,
+        packets: AttemptPackets<R::Version>,
         peer: Option<&Peer>,
         load: IncomingLoad,
         now: UtcDateTime,
@@ -290,17 +295,17 @@ where
         T: AddressTokens<Peer>,
         P: StatelessRetryPolicy<Peer>,
     {
-        let initial = match packet {
-            FirstPacket::ZeroRtt { dcid, .. } => {
+        let initial = match packets {
+            AttemptPackets::Initial(initial) => initial,
+            AttemptPackets::ZeroRtt { dcid, .. } => {
                 return CheckedDatagram::without_new_token(self.zero_rtt(&dcid, load));
             }
-            FirstPacket::Initial(initial) => initial,
+            AttemptPackets::SmallInitial { .. } => {
+                return CheckedDatagram::without_new_token(FirstDatagramOutcome::Release(
+                    ReleaseReason::TooSmall,
+                ));
+            }
         };
-        if initial.datagram_len < MIN_DATAGRAM_SIZE {
-            return CheckedDatagram::without_new_token(FirstDatagramOutcome::Release(
-                ReleaseReason::TooSmall,
-            ));
-        }
         let checked = match self
             .token_check(tokens)
             .unrecorded_returned_token(&initial, peer, now, available)
@@ -369,7 +374,7 @@ where
     fn retry<Peer, T>(
         &self,
         tokens: &T,
-        initial: &FirstInitial<R::Version>,
+        initial: &AttemptInitial<R::Version>,
         peer: &Peer,
         now: UtcDateTime,
     ) -> Option<Bytes>
@@ -421,7 +426,7 @@ where
         }
     }
 
-    pub(crate) fn late_initial_unrecorded<Peer>(
+    fn late_datagram_unrecorded<Peer>(
         &self,
         datagram: &[u8],
         peer: Option<&Peer>,
@@ -431,19 +436,28 @@ where
     where
         T: AddressTokens<Peer>,
     {
-        let Some(FirstPacket::Initial(initial)) =
-            FirstPacket::read(datagram, &self.version_recognizer)
-        else {
-            return CheckedDatagram::without_new_token(LateInitialOutcome::Release(
-                ReleaseReason::Unreadable,
-            ));
-        };
-        if initial.datagram_len < MIN_DATAGRAM_SIZE {
-            return CheckedDatagram::without_new_token(LateInitialOutcome::Release(
-                ReleaseReason::TooSmall,
-            ));
+        let release =
+            |reason| CheckedDatagram::without_new_token(LateInitialOutcome::Release(reason));
+        match AttemptPackets::read(datagram, &self.version_recognizer) {
+            Some(AttemptPackets::Initial(initial)) => {
+                self.late_initial_unrecorded(&initial, peer, now, available)
+            }
+            Some(AttemptPackets::SmallInitial { .. }) => release(ReleaseReason::TooSmall),
+            Some(AttemptPackets::ZeroRtt { .. }) | None => release(ReleaseReason::Unreadable),
         }
-        match self.unrecorded_returned_token(&initial, peer, now, available) {
+    }
+
+    pub(crate) fn late_initial_unrecorded<Peer>(
+        &self,
+        initial: &AttemptInitial<R::Version>,
+        peer: Option<&Peer>,
+        now: UtcDateTime,
+        available: impl FnOnce(&ValidNewToken) -> bool,
+    ) -> CheckedDatagram<LateInitialOutcome>
+    where
+        T: AddressTokens<Peer>,
+    {
+        match self.unrecorded_returned_token(initial, peer, now, available) {
             Ok(checked) => checked.map(LateInitialOutcome::Admit),
             Err(close) => {
                 CheckedDatagram::without_new_token(LateInitialOutcome::SendInvalidTokenClose(close))
@@ -456,7 +470,7 @@ where
     /// still available in the shared record accompanies the result until admission.
     fn unrecorded_returned_token<Peer>(
         &self,
-        initial: &FirstInitial<R::Version>,
+        initial: &AttemptInitial<R::Version>,
         peer: Option<&Peer>,
         now: UtcDateTime,
         available: impl FnOnce(&ValidNewToken) -> bool,
@@ -579,8 +593,8 @@ fn admit_initial(token: ReturnedToken) -> FirstDatagramOutcome {
 pub struct IncomingLoad {
     /// How many incoming connections wait for the application.
     pub waiting: usize,
-    /// How many of those were born from a datagram whose first packet is
-    /// 0-RTT.
+    /// How many of those were born from 0-RTT: made from a datagram without
+    /// an Initial that counts.
     pub waiting_born_from_zero_rtt: usize,
 }
 
@@ -636,8 +650,9 @@ pub enum FirstDatagramOutcome {
 /// What an incoming connection learns from the datagram it is made from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdmittedDatagram {
-    /// Whether the first packet of the datagram is 0-RTT rather than
-    /// Initial.
+    /// Whether the attempt has no Initial yet: the datagram carries 0-RTT
+    /// and no Initial, or one ignored because the datagram is smaller than
+    /// 1200 bytes.
     pub born_from_zero_rtt: bool,
     /// The token the Initial returned.
     pub token: ReturnedToken,
@@ -689,75 +704,32 @@ pub enum ReturnedToken {
 /// Why a datagram is released.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReleaseReason {
-    /// The first packet is not a readable version 1 Initial or 0-RTT
-    /// packet.
+    /// The first packet is not a readable Initial or 0-RTT packet of a
+    /// recognized version, or a datagram that should bring a late Initial
+    /// carries 0-RTT only.
     Unreadable,
-    /// The datagram carries an Initial and is smaller than 1200 bytes
-    /// ([RFC 9000 §14.1]).
+    /// The datagram carries an Initial without 0-RTT and is smaller than
+    /// 1200 bytes ([RFC 9000 §14.1]).
     ///
     /// [RFC 9000 §14.1]: https://www.rfc-editor.org/rfc/rfc9000.html#section-14.1
     TooSmall,
-    /// The first packet is an Initial without a Retry token whose
+    /// The Initial has no Retry token and its
     /// destination connection ID is shorter than a client's first one can be
     /// ([RFC 9000 §7.2], [RFC 9000 §5.2.2]).
     ///
     /// [RFC 9000 §7.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-7.2
     /// [RFC 9000 §5.2.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-5.2.2
     InitialDcidTooShort,
-    /// The first packet is 0-RTT with a destination connection ID shorter
+    /// The datagram carries 0-RTT with a destination connection ID shorter
     /// than a client's first one can be ([RFC 9000 §7.2]).
     ///
     /// [RFC 9000 §7.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-7.2
     ZeroRttDcidTooShort,
-    /// The first packet is 0-RTT and as many incoming connections born from
-    /// 0-RTT wait as [`ServerQuotas::zero_rtt_incoming_limit`] allows. The
-    /// endpoint counts this drop.
+    /// The datagram carries 0-RTT and no Initial, and as many incoming
+    /// connections born from 0-RTT wait as
+    /// [`ServerQuotas::zero_rtt_incoming_limit`] allows. The endpoint counts
+    /// this drop.
     ZeroRttIncomingLimitReached,
-}
-
-/// The first packet of a datagram, as far as the stateless steps read it.
-pub(crate) enum FirstPacket<V> {
-    Initial(FirstInitial<V>),
-    ZeroRtt { version: V, dcid: ConnectionId },
-}
-
-pub(crate) struct FirstInitial<V> {
-    datagram_len: usize,
-    version: V,
-    dcid: ConnectionId,
-    scid: ConnectionId,
-    token: Bytes,
-}
-
-impl<V: LongHeaderVersion> FirstPacket<V> {
-    pub(crate) fn version(&self) -> V {
-        match self {
-            Self::Initial(initial) => initial.version,
-            Self::ZeroRtt { version, .. } => *version,
-        }
-    }
-
-    pub(crate) fn read<R: VersionRecognizer<Version = V>>(
-        datagram: &[u8],
-        recognizer: &R,
-    ) -> Option<Self> {
-        let mut input = datagram;
-        let header = read_long_header(&mut input).ok()?;
-        let packet = read_long_packet_for(&mut input, header, recognizer).ok()?;
-        let version = packet.version_tag();
-        let (dcid, scid) = (*packet.dcid(), *packet.scid());
-        match packet.into_fields() {
-            TypeFields::Initial { token, .. } => Some(Self::Initial(FirstInitial {
-                datagram_len: datagram.len(),
-                version,
-                dcid,
-                scid,
-                token: Bytes::copy_from_slice(token),
-            })),
-            TypeFields::ZeroRtt { .. } => Some(Self::ZeroRtt { version, dcid }),
-            _ => None,
-        }
-    }
 }
 
 #[cfg(test)]

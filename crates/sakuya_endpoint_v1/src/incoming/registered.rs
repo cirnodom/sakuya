@@ -89,7 +89,8 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> RegisteredInput<E, Tk> {
     /// with 0-RTT uses the same receiver and token record to await its Initial.
     ///
     /// Only a matching link, client source connection ID and version can
-    /// extend this flight. An Initial needs a datagram of at least 1200 bytes.
+    /// extend this flight. The Initial can follow 0-RTT in its datagram, which
+    /// needs to be at least 1200 bytes.
     /// Matching 0-RTT datagrams can join the flight up to the receiver's
     /// limit. The receiver records a NEW_TOKEN only when the Initial fits.
     /// A stopped binding still supplies its queued input.
