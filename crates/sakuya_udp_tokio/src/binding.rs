@@ -125,7 +125,8 @@ pub enum ConnectError {
         /// The peer.
         peer: SocketAddr,
     },
-    /// The system has no route to the peer from what the binding covers. On a
+    /// The system has no route to the peer from what the binding covers, or
+    /// one from an address that no interface the binding covers has. On a
     /// binding of one interface, Linux takes an IPv4 peer without a route for
     /// one directly on that interface.
     #[snafu(display("no local address routes to {peer}"))]
@@ -217,8 +218,7 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
 
     fn connect_now(&self, peer: SocketAddr) -> Result<UdpLink<C>, ConnectError> {
         let shared = &self.shared;
-        // The route may lead from an address that has only just come.
-        shared.network.catch_up();
+        shared.network.refresh();
         if let Some(end) = shared.end.get() {
             return Err(end.clone().into());
         }
@@ -226,18 +226,13 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
         if !shared.coverage.versions.include(peer.ip()) {
             return UnreachableSnafu { peer }.fail();
         }
-        match shared.coverage.tie {
-            Tie::Address(interface, address, _) => shared.connect_from(address, interface, peer),
+        let (peer, only) = match shared.coverage.tie {
+            Tie::Address(interface, address, _) => {
+                return shared.connect_from(address, interface, peer);
+            }
             Tie::Interface(interface, _) => {
                 let peer = on_interface(peer, interface).context(UnreachableSnafu { peer })?;
-                let route = shared.network.route(peer, None, Some(interface));
-                let source = route.context(NoRouteSnafu { peer })?.source;
-                // A route can name an address of another interface.
-                if !shared.network.interfaces().has(interface, source) {
-                    let source = std::io::ErrorKind::AddrNotAvailable.into();
-                    return Err(ConnectError::NoRoute { peer, source });
-                }
-                shared.connect_link(source, interface, peer)
+                (peer, Some(interface))
             }
             Tie::Host => {
                 // A link-local peer says which interface leads to it.
@@ -248,11 +243,25 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
                 if only.is_none() && link_local(peer.ip()) {
                     return UnreachableSnafu { peer }.fail();
                 }
-                let route = shared.network.route(peer, None, only);
-                let Route { interface, source } = route.context(NoRouteSnafu { peer })?;
-                shared.connect_link(source, interface, peer)
+                (peer, only)
             }
+        };
+        let route = shared.network.route(peer, None, only);
+        let Route { interface, source } = route.context(NoRouteSnafu { peer })?;
+        // Know what the route was looked up from: the address may have only
+        // just come, or have left since. One that no interface has could
+        // leave without the link hearing of it.
+        shared.network.catch_up();
+        let (interface, covered) = match shared.coverage.interface() {
+            // A route can name an address of another interface.
+            Some(bound) => (bound, shared.network.interfaces().has(bound, source)),
+            None => (interface, shared.network.interfaces().has_anywhere(source)),
+        };
+        if !covered {
+            let source = std::io::ErrorKind::AddrNotAvailable.into();
+            return Err(ConnectError::NoRoute { peer, source });
         }
+        shared.connect_link(source, interface, peer)
     }
 }
 

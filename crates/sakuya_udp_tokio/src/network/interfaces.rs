@@ -284,6 +284,13 @@ impl Interfaces {
         self.interfaces.get(&index)?.presence(local)
     }
 
+    /// Whether an interface has the address `local`.
+    pub(crate) fn has_anywhere(&self, local: IpAddr) -> bool {
+        self.interfaces
+            .values()
+            .any(|interface| interface.presence(local).is_some())
+    }
+
     /// What a link between `local` and its peer over the interface `index`
     /// depends on from now on; `None` when there is no such interface. The
     /// address can be on another interface: the host takes datagrams for any

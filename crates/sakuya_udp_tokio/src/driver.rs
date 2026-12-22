@@ -122,8 +122,8 @@ pub enum BindError {
         /// The error of the system.
         source: io::Error,
     },
-    /// The second socket, which sends IPv6 through one interface wherever the
-    /// routes lead, could not be opened.
+    /// The socket that sends IPv6 through one interface wherever the routes
+    /// lead could not be opened.
     #[snafu(display("could not open the socket that sends through interface number {interface}"))]
     OpenSender {
         /// The interface.
@@ -200,12 +200,17 @@ impl<C: MonotonicClock + 'static> UdpLinkDriver<C> {
     /// # Sockets for IPv6
     ///
     /// To send IPv6 through the interface of each link, a binding of the whole
-    /// host, or of an IPv6 address that is not link-local, has one more socket
-    /// on the same port for each interface of the host but loopback ones.
-    /// Those for the interfaces there are open here, and the binding fails if
-    /// one cannot be opened, for example because the process has too many
-    /// files open. If the process then gives up the privilege to bind a low
-    /// port, IPv6 sends through an interface that comes later are refused.
+    /// host that covers IPv6, or of an IPv6 address that is not link-local,
+    /// has one more socket on the same port for each interface of the host but
+    /// loopback ones, whether that has an IPv6 address or not. Those for the
+    /// interfaces there are open here, and the binding fails if one cannot be
+    /// opened, for example because the process has too many files open.
+    ///
+    /// The socket for an interface that comes later is opened by the first
+    /// send that needs it. If the process has meanwhile given up the privilege
+    /// to bind a low port, or, with a binding of the whole host, become
+    /// another user, the system refuses that socket and with it each IPv6 send
+    /// through that interface but to link-local peers.
     ///
     /// # Panics
     ///
@@ -364,7 +369,7 @@ pub(crate) fn scoped(ip: IpAddr, port: u16, interface: InterfaceIndex) -> Socket
 }
 
 impl Coverage {
-    fn interface(&self) -> Option<InterfaceIndex> {
+    pub(crate) fn interface(&self) -> Option<InterfaceIndex> {
         match self.tie {
             Tie::Host => None,
             Tie::Interface(index, _) | Tie::Address(index, ..) => Some(index),

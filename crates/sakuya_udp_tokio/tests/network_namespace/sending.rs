@@ -231,6 +231,15 @@ fn a_link_goes_only_to_a_peer_and_from_an_address_the_binding_has() {
         let link = within(host.connect(given.into())).await.unwrap();
         assert_eq!(link.id().peer, "[2001:db8:1::9]:9".parse().unwrap());
 
+        // The host takes this address without an interface that has it.
+        ip("route add local 198.51.100.7 dev lo");
+        ip("route add 192.0.2.128/25 dev lan src 198.51.100.7");
+        assert!(matches!(
+            within(host.connect("192.0.2.200:9".parse().unwrap())).await,
+            Err(ConnectError::NoRoute { .. })
+        ));
+        ip("route del local 198.51.100.7 dev lo");
+
         ip("route add 203.0.113.0/24 dev lan src 198.51.100.5");
         let interface = bind(
             &driver,
