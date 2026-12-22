@@ -120,6 +120,7 @@ where
         <T::Side as CommonSide>::ROLE,
         follows_peer,
         source,
+        received.of_other_source && peer.get().is_none(),
     ) {
         Ok(closing) => closing,
         Err(reason) => return Ok(Opening::Done(PacketOutcome::Dropped(reason))),

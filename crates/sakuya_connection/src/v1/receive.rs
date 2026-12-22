@@ -133,13 +133,27 @@ pub mod record_driver;
 pub struct ReceivedPacket<P, Lk: Link, V = V1> {
     packet: ProtectedPacket<P, V>,
     arrival: ArrivalFacts<Lk>,
+    /// Whether it names another source than the first long header packet of
+    /// its datagram.
+    of_other_source: bool,
 }
 
 impl<P, Lk: Link, V> ReceivedPacket<P, Lk, V> {
     /// The packet `packet`, cut from a datagram that arrived as `arrival`
     /// says.
     pub fn new(packet: ProtectedPacket<P, V>, arrival: ArrivalFacts<Lk>) -> Self {
-        Self { packet, arrival }
+        Self {
+            packet,
+            arrival,
+            of_other_source: false,
+        }
+    }
+
+    /// The packet names another source than the first long header packet of
+    /// its datagram, or does not, as `of_other_source` says.
+    pub(super) fn with_source_compared(mut self, of_other_source: bool) -> Self {
+        self.of_other_source = of_other_source;
+        self
     }
 
     /// The packet.
@@ -180,6 +194,7 @@ impl<P, Lk: Link, V> ReceivedPacket<P, Lk, V> {
         ReceivedPacket {
             packet,
             arrival: self.arrival,
+            of_other_source: self.of_other_source,
         }
     }
 }
@@ -558,12 +573,16 @@ pub(super) fn destination_of<P, V>(packet: &ProtectedPacket<P, V>) -> Connection
 /// link path was asked for with
 /// [`peer_address_may_change`](crate::kind::LinkPathStart::peer_address_may_change),
 /// and the link's local end is that of one of the path's link paths.
+///
+/// `of_other_source` says that no source of the peer is chosen yet, and the
+/// packet names another than the first long header packet of its datagram.
 fn check_packet_route<P, V>(
     packet: &ProtectedPacket<P, V>,
     path: Option<LinkPathRoleKind>,
     side: Role,
     follows_peer: bool,
     peer: Option<ConnectionId>,
+    of_other_source: bool,
 ) -> Result<bool, DropReason> {
     if matches!(path, Some(LinkPathRoleKind::Draining)) {
         return Err(DropReason::Draining);
@@ -578,8 +597,7 @@ fn check_packet_route<P, V>(
         return Err(DropReason::TokenFromServer);
     }
     if let Some(scid) = long_scid(packet)
-        && let Some(chosen) = peer
-        && scid != chosen
+        && peer.map_or(of_other_source, |chosen| scid != chosen)
     {
         return Err(DropReason::OtherSourceConnectionId { scid });
     }
@@ -1211,7 +1229,7 @@ mod tests {
             panic!("a 1-RTT packet")
         };
         let route =
-            |side, follows_peer| check_packet_route(&packet, None, side, follows_peer, None);
+            |side, follows_peer| check_packet_route(&packet, None, side, follows_peer, None, false);
         assert!(matches!(route(Role::Server, false), Ok(false)));
         assert!(matches!(
             route(Role::Client, false),

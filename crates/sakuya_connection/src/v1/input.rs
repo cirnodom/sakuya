@@ -590,14 +590,13 @@ impl<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>, R: VersionRecognizer + Copy>
                 // No Initial packet may have opened yet to tell the client's
                 // ID by (RFC 9000 §7.2), but a client puts packets of one
                 // connection in a datagram (§12.2), which name one source.
-                if role == Role::Server
-                    && let Some(source) = long_scid(&packet)
-                    && *self.first_source.get_or_insert(source) != source
-                    && matches!(packet, ProtectedPacket::Initial(..))
-                {
-                    return DatagramCut::Skipped;
-                }
-                DatagramCut::Protected(ReceivedPacket::new(packet, self.arrival.clone()))
+                let of_other_source = role == Role::Server
+                    && long_scid(&packet)
+                        .is_some_and(|source| *self.first_source.get_or_insert(source) != source);
+                DatagramCut::Protected(
+                    ReceivedPacket::new(packet, self.arrival.clone())
+                        .with_source_compared(of_other_source),
+                )
             }
             Some(Ok(packet @ (Packet::Retry(..) | Packet::VersionNegotiation(..)))) => {
                 if role == Role::Client {

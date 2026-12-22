@@ -487,6 +487,7 @@ fn an_initial_packet_of_another_source_after_the_first_packet_of_a_datagram_is_i
             "at {at} ms: {:?}",
             events::recorded(Role::Server)
         );
+        assert_drop(EncryptionLevel::Initial, "OtherSourceConnectionId");
         assert_eq!(peer(&mut server), None);
     }
 
@@ -495,6 +496,13 @@ fn an_initial_packet_of_another_source_after_the_first_packet_of_a_datagram_is_i
     poll_after(&mut server, &outer, &routing, &link, datagram, ms(7));
     assert_eq!(received(), [(EncryptionLevel::Initial, 2)]);
     assert_eq!(peer(&mut server), Some(cid(&CLIENT_CID)));
+
+    // once the source is chosen, it decides instead of the first packet
+    let good = padded_initial(3, PING, &keys.client_initial);
+    let datagram = Bytes::from([other.as_ref(), good.as_ref()].concat());
+    poll_after(&mut server, &outer, &routing, &link, datagram, ms(8));
+    let expected = [2, 3].map(|number| (EncryptionLevel::Initial, number));
+    assert_eq!(received(), expected);
 }
 
 #[test]
