@@ -5,8 +5,8 @@
 //! One lock, the set's, holds the streams' identity
 //! ([`StreamIdLedger`](sakuya_stream_v1::stream_id_ledger::StreamIdLedger)),
 //! the table of the sending parts and the table of the receiving parts, the
-//! queues of the streams the peer opened that the application has not
-//! accepted yet, the end of the layer, and what the connection sends about
+//! queues of the tasks that wait to open a stream or to accept one, the end
+//! of the layer, and what the connection sends about
 //! the streams' identity and its own send credit: the MAX_STREAMS and
 //! STREAMS_BLOCKED frames of each directionality and the DATA_BLOCKED
 //! frame, with the tickets of their intents. Each part of each stream is
@@ -60,9 +60,11 @@
 //! left them.
 //!
 //! The streams of a type the peer opens below one a frame names are opened
-//! with it (RFC 9000 §3.2), but only the stream the frame names gets its
-//! parts; each of the others gets them when its own first frame arrives,
-//! and then enters the queue of streams to accept. A late frame of a stream
+//! with it (RFC 9000 §3.2), but the frame makes the parts of the stream it
+//! names only; each of the others gets its parts with its own first frame, or
+//! when it is accepted, whichever is first. The application accepts the
+//! streams of a type in the order of their IDs, the order they open in,
+//! whether or not a frame named them. A late frame of a stream
 //! whose state was reclaimed is ignored.
 //!
 //! A stream is reclaimed once each part it has is done: its sending part is
@@ -157,10 +159,10 @@ use super::set_state::{
     wake_part_waiters,
 };
 use super::{
-    FlowControlParameters, OpenWaiterToken, ReceivingPartFrameSnafu, ResetStreamSnafu,
-    SendBufferLimit, SendingPartFrameSnafu, StreamReaderCredential, StreamSet, StreamSetFacts,
-    StreamSetFrameErrorOf, StreamSnafu, StreamWriterCredential, held_part_gone,
-    open_waiters::OpenWaiter,
+    FlowControlParameters, ReceivingPartFrameSnafu, ResetStreamSnafu, SendBufferLimit,
+    SendingPartFrameSnafu, StreamReaderCredential, StreamSet, StreamSetFacts,
+    StreamSetFrameErrorOf, StreamSnafu, StreamWaiter, StreamWaiterToken, StreamWriterCredential,
+    held_part_gone,
     send::{
         DataBlockedSummary, MaxDataSummary, MaxStreamDataSummary, MaxStreamsSummary,
         ResetStreamSummary, StopSendingSummary, StreamDataBlockedSummary, StreamIntent,
@@ -555,36 +557,29 @@ where
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     E: SharedEvents,
 {
-    /// Make the parts of `id`, a stream the peer opened that a frame just
-    /// created, and queue it to be accepted. A bidirectional stream gets
-    /// both parts, a unidirectional one its receiving part. Each part made
-    /// is an event of the peer's. The wakers of those who wait to accept
-    /// one, to be woken once the set's lock is let go.
-    #[must_use]
-    fn create_peer_stream(&self, set: &mut SetStateOf<Lc, K, Rs, P>, id: StreamId) -> Vec<Waker> {
+    /// Make the parts of `id`, a stream the peer opened, as a frame just
+    /// created it or as it is accepted before any frame named it. A
+    /// bidirectional stream gets both parts, a unidirectional one its
+    /// receiving part. Each part made is an event of the peer's.
+    fn create_peer_stream(&self, set: &mut SetStateOf<Lc, K, Rs, P>, id: StreamId) {
         let receiving = new_receiving_end(&self.facts, id, self.config.receive_abandon_code);
         self.part_made(id, &receiving, EventInitiator::Remote);
         set.receivers
             .insert(id, Arc::new(LockedStreamEnd::new(receiving)));
-        match id.directionality() {
-            Directionality::Bidirectional => {
-                let sending = new_sending_end(
-                    &self.facts,
-                    &set.granted_by_peer,
-                    id,
-                    self.config.send_abandon_code,
-                    self.config.destination_exhausted_code,
-                    &self.connection_send,
-                    &self.send_buffer_budget,
-                );
-                self.part_made(id, &sending, EventInitiator::Remote);
-                set.senders
-                    .insert(id, Arc::new(LockedStreamEnd::new(sending)));
-                set.accept_bidirectional.push_back(id);
-            }
-            Directionality::Unidirectional => set.accept_unidirectional.push_back(id),
+        if id.directionality() == Directionality::Bidirectional {
+            let sending = new_sending_end(
+                &self.facts,
+                &set.granted_by_peer,
+                id,
+                self.config.send_abandon_code,
+                self.config.destination_exhausted_code,
+                &self.connection_send,
+                &self.send_buffer_budget,
+            );
+            self.part_made(id, &sending, EventInitiator::Remote);
+            set.senders
+                .insert(id, Arc::new(LockedStreamEnd::new(sending)));
         }
-        core::mem::take(set.accept_wakers.get_mut(id.directionality()))
     }
 
     /// The receiving part of `id` for a frame of `frame_type`, once the
@@ -601,20 +596,19 @@ where
         if set.end.is_some() {
             return Ok(None);
         }
-        let mut accepting = match set
-            .ledger
-            .on_receiving_part_frame(id, frame_type)
-            .context(ReceivingPartFrameSnafu)?
-        {
+        let (stream, mut accepting) = set
+            .identify(id, |ledger| ledger.on_receiving_part_frame(id, frame_type))
+            .context(ReceivingPartFrameSnafu)?;
+        match stream {
             IdentifiedStream::Created => self.create_peer_stream(&mut set, id),
-            IdentifiedStream::Existing => Vec::new(),
+            IdentifiedStream::Existing => {}
             IdentifiedStream::Reclaimed => return Ok(None),
-        };
+        }
         let part = set.receivers.get(&id).cloned();
         drop(set);
         wake_all(&mut accepting);
-        // invariant: a stream gets its parts when it is created, and leaves
-        // the tables only when it is reclaimed
+        // invariant: a stream gets its parts when it is created or accepted,
+        // and leaves the tables only when it is reclaimed
         debug_assert!(part.is_some(), "stream {id} has no receiving part");
         Ok(part)
     }
@@ -631,17 +625,16 @@ where
         if set.end.is_some() {
             return Ok(None);
         }
-        let mut accepting = match set
-            .ledger
-            .on_sending_part_frame(id, frame_type)
-            .context(SendingPartFrameSnafu)?
-        {
+        let (stream, mut accepting) = set
+            .identify(id, |ledger| ledger.on_sending_part_frame(id, frame_type))
+            .context(SendingPartFrameSnafu)?;
+        match stream {
             // a bidirectional stream of the peer, opened by a frame for its
             // sending part (RFC 9000 §3.2, §19.5, §19.10)
             IdentifiedStream::Created => self.create_peer_stream(&mut set, id),
-            IdentifiedStream::Existing => Vec::new(),
+            IdentifiedStream::Existing => {}
             IdentifiedStream::Reclaimed => return Ok(None),
-        };
+        }
         let part = set.senders.get(&id).cloned();
         drop(set);
         wake_all(&mut accepting);
@@ -1231,12 +1224,12 @@ where
         &mut self,
         _: &mut StrategyPublisherOf<I>,
         directionality: Directionality,
-        waker: Option<&Waker>,
+        waiter: Option<StreamWaiter<'_>>,
     ) -> Result<StreamId, TryOpenStreamError<Lc>> {
         let publish = &mut self.intake;
         match self
             .shared
-            .open_local(directionality, publish, OpenWaiter::from(waker), true)
+            .open_local(directionality, publish, waiter, true)
         {
             Ok((id, _)) => Ok(id),
             Err(OpenRefused::AtLimit) => Err(TryOpenStreamError::AtLimit),
@@ -1244,44 +1237,17 @@ where
         }
     }
 
-    fn poll_open_held<Ij, Kp>(
-        &mut self,
-        _: &mut StrategyPublisherOf<I>,
-        directionality: Directionality,
-        waiter: &mut Option<OpenWaiterToken>,
-        waker: &Waker,
-    ) -> Result<StreamId, TryOpenStreamError<Lc>> {
-        let publish = &mut self.intake;
-        match self.shared.open_local(
-            directionality,
-            publish,
-            OpenWaiter::Keyed {
-                token: waiter,
-                waker,
-            },
-            true,
-        ) {
-            Ok((id, _)) => Ok(id),
-            Err(OpenRefused::AtLimit) => Err(TryOpenStreamError::AtLimit),
-            Err(OpenRefused::Ended(end)) => Err(LayerEndedError::new(end).into()),
-        }
-    }
-
-    fn cancel_open_wait(
-        &mut self,
-        directionality: Directionality,
-        waiter: OpenWaiterToken,
-    ) -> Option<Waker> {
-        self.shared.cancel_open_wait_locked(directionality, waiter)
+    fn cancel_wait(&mut self, wait: StreamWaiterToken) -> Option<Waker> {
+        self.shared.cancel_wait_unwoken(wait)
     }
 
     fn poll_accept_held(
         &mut self,
-        cx: &mut Context<'_>,
         directionality: Directionality,
+        waiter: StreamWaiter<'_>,
     ) -> Poll<Result<StreamId, LayerEndedError<Lc>>> {
         self.shared
-            .poll_accept(cx, directionality, true)
+            .poll_accept(directionality, waiter, true)
             .map(|accepted| match accepted {
                 Ok((id, _)) => Ok(id),
                 Err(end) => Err(LayerEndedError::new(end)),

@@ -108,7 +108,7 @@ use sakuya_connection::{
         new_token::ServerOnlyStart,
         send::SendTypes,
         streams::{
-            StreamSet,
+            StreamSet, StreamWaiter,
             owner::{HeldStream, SelectedSetOf},
         },
     },
@@ -323,8 +323,11 @@ fn a_direct_client_selects_owned_streams_and_receives_the_servers_first_stream()
             use sakuya_connection::v1::streams::native_set::StreamSetPositions;
             use std::num::NonZeroUsize;
             type Intent = <Parts as StreamSetPositions>::Intent;
-            let Poll::Ready(Ok(HeldStream::Bidirectional { writer, reader })) =
-                access.poll_accept_held(&mut cx, Directionality::Bidirectional)
+            let Poll::Ready(Ok(HeldStream::Bidirectional { writer, reader })) = access
+                .poll_accept_held(
+                    Directionality::Bidirectional,
+                    StreamWaiter::new(&mut None, cx.waker()),
+                )
             else {
                 panic!("the acknowledged stream must be available to its owner");
             };

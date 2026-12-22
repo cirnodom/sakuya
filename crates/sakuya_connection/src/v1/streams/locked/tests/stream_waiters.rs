@@ -1,6 +1,7 @@
 //! Those who wait to open a stream are woken by a larger MAX_STREAMS once
 //! the set's lock is let go: each takes the lock again to open, so a wake
-//! under it would have them wait on the driver.
+//! under it would have them wait on the driver. A wait that is given up
+//! leaves nothing behind and passes a wake it got on.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -8,11 +9,59 @@ use std::sync::atomic::AtomicUsize;
 use std::task::{Context, Poll, Wake};
 
 use super::*;
-use crate::v1::streams::locked::application::ShareOpenFuture;
-use crate::v1::streams::open_waiters::OpenWaiter;
+use crate::v1::streams::locked::application::OpenRefused;
 
 /// The share of the tests' set.
 type Share = StreamSetShare<(), TestTicket, TestPublish, Rfc9000StreamResets, Urgency, NoEvents>;
+
+/// One try of a wait to open or to accept a stream on the set given.
+type ShareTry<Lc, K, H, Rs, P, E, R> = fn(
+    &Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
+    StreamWaiter<'_>,
+) -> Poll<Result<R, LayerEndedError<Lc>>>;
+
+/// The wait to open or to accept a stream on a set, as the handle of its
+/// layer waits: dropping it withdraws its registration.
+pub(in crate::v1::streams::locked) struct ShareStreamFuture<Lc, K, H, Rs: StreamResets, P, E, R> {
+    shared: Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
+    waiting: Option<StreamWaiterToken>,
+    attempt: ShareTry<Lc, K, H, Rs, P, E, R>,
+}
+
+impl<Lc, K, H, Rs: StreamResets, P, E, R> ShareStreamFuture<Lc, K, H, Rs, P, E, R> {
+    pub(in crate::v1::streams::locked) fn new(
+        shared: Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
+        attempt: ShareTry<Lc, K, H, Rs, P, E, R>,
+    ) -> Self {
+        Self {
+            shared,
+            waiting: None,
+            attempt,
+        }
+    }
+}
+
+impl<Lc, K, H, Rs: StreamResets, P, E, R> Unpin for ShareStreamFuture<Lc, K, H, Rs, P, E, R> {}
+
+impl<Lc, K, H, Rs: StreamResets, P, E, R> Future for ShareStreamFuture<Lc, K, H, Rs, P, E, R> {
+    type Output = Result<R, LayerEndedError<Lc>>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = &mut *self;
+        (this.attempt)(
+            &this.shared,
+            StreamWaiter::new(&mut this.waiting, cx.waker()),
+        )
+    }
+}
+
+impl<Lc, K, H, Rs: StreamResets, P, E, R> Drop for ShareStreamFuture<Lc, K, H, Rs, P, E, R> {
+    fn drop(&mut self) {
+        if let Some(waiting) = self.waiting.take() {
+            self.shared.cancel_wait(waiting);
+        }
+    }
+}
 
 /// A waker that notes, each time it is woken, whether the set's lock was
 /// free.
@@ -55,7 +104,7 @@ fn a_larger_max_streams_wakes_those_who_wait_to_open_with_the_sets_lock_let_go()
         lent(&mut set).open_held(
             &mut publisher(),
             Directionality::Bidirectional,
-            Some(&waker)
+            Some(StreamWaiter::new(&mut None, &waker))
         ),
         Err(TryOpenStreamError::AtLimit)
     ));
@@ -101,22 +150,21 @@ impl CountingWake {
 
 fn open_bi_future(
     set: &LockedStreamSet<(), TestTicket, TestPublish, Rfc9000StreamResets, Urgency, NoEvents>,
-) -> ShareOpenFuture<(), TestTicket, TestPublish, Rfc9000StreamResets, Urgency, NoEvents, StreamId>
+) -> ShareStreamFuture<(), TestTicket, TestPublish, Rfc9000StreamResets, Urgency, NoEvents, StreamId>
 {
-    ShareOpenFuture::new(
-        Arc::clone(&set.shared),
-        Directionality::Bidirectional,
-        |shared, waiter: OpenWaiter<'_>| {
-            shared
-                .open_local(
-                    Directionality::Bidirectional,
-                    &mut shared.intake.clone(),
-                    waiter,
-                    true,
-                )
-                .map(|(id, _)| id)
-        },
-    )
+    ShareStreamFuture::new(Arc::clone(&set.shared), |shared, waiter| {
+        let opened = shared.open_local(
+            Directionality::Bidirectional,
+            &mut shared.intake.clone(),
+            Some(waiter),
+            true,
+        );
+        match opened {
+            Ok((id, _)) => Poll::Ready(Ok(id)),
+            Err(OpenRefused::AtLimit) => Poll::Pending,
+            Err(OpenRefused::Ended(end)) => Poll::Ready(Err(LayerEndedError::new(end))),
+        }
+    })
 }
 
 #[test]
@@ -133,17 +181,16 @@ fn on_max_streams_wakes_only_up_to_granted_credit_in_fifo_order() {
     for (idx, wake) in wakes.iter().enumerate() {
         let waker = Waker::from(Arc::clone(wake));
         assert!(matches!(
-            lent(&mut set).poll_open_held(
+            lent(&mut set).open_held(
                 &mut publisher(),
                 Directionality::Bidirectional,
-                &mut tokens[idx],
-                &waker,
+                Some(StreamWaiter::new(&mut tokens[idx], &waker)),
             ),
             Err(TryOpenStreamError::AtLimit)
         ));
     }
     assert_eq!(
-        lock(&set.shared.set).open_wakers.bidirectional.len(),
+        lock(&set.shared.set).open_waiters.bidirectional.len(),
         5,
         "all five waiters queued"
     );
@@ -162,7 +209,7 @@ fn on_max_streams_wakes_only_up_to_granted_credit_in_fifo_order() {
     for wake in &wakes[1..] {
         assert_eq!(wake.count(), 0);
     }
-    assert_eq!(lock(&set.shared.set).open_wakers.bidirectional.len(), 4);
+    assert_eq!(lock(&set.shared.set).open_waiters.bidirectional.len(), 4);
 
     // +2 credit wakes the next two (#1, #2).
     lent(&mut set)
@@ -178,7 +225,7 @@ fn on_max_streams_wakes_only_up_to_granted_credit_in_fifo_order() {
     assert_eq!(wakes[2].count(), 1);
     assert_eq!(wakes[3].count(), 0);
     assert_eq!(wakes[4].count(), 0);
-    assert_eq!(lock(&set.shared.set).open_wakers.bidirectional.len(), 2);
+    assert_eq!(lock(&set.shared.set).open_waiters.bidirectional.len(), 2);
 
     // +10 credit drains the remaining two (#3, #4).
     lent(&mut set)
@@ -192,7 +239,7 @@ fn on_max_streams_wakes_only_up_to_granted_credit_in_fifo_order() {
         .expect("no rule to break");
     assert_eq!(wakes[3].count(), 1);
     assert_eq!(wakes[4].count(), 1);
-    assert_eq!(lock(&set.shared.set).open_wakers.bidirectional.len(), 0);
+    assert_eq!(lock(&set.shared.set).open_waiters.bidirectional.len(), 0);
 }
 
 #[test]
@@ -217,11 +264,11 @@ fn dropping_cancelled_open_waiter_removes_waker_immediately() {
         wakes.push(wake);
         futures.push(fut);
     }
-    assert_eq!(lock(&set.shared.set).open_wakers.bidirectional.len(), 10);
+    assert_eq!(lock(&set.shared.set).open_waiters.bidirectional.len(), 10);
 
     // Drop every future without raising MAX_STREAMS or ending the layer.
     drop(futures);
-    assert_eq!(lock(&set.shared.set).open_wakers.bidirectional.len(), 0);
+    assert_eq!(lock(&set.shared.set).open_waiters.bidirectional.len(), 0);
     for (idx, wake) in wakes.iter().enumerate() {
         assert_eq!(
             Arc::strong_count(wake),
@@ -281,7 +328,7 @@ fn dropping_woken_waiter_before_repolling_passes_wake_to_next_waiter() {
         Pin::new(&mut fut2).poll(&mut Context::from_waker(&waker2)),
         Poll::Ready(Ok(_))
     ));
-    assert_eq!(lock(&set.shared.set).open_wakers.bidirectional.len(), 0);
+    assert_eq!(lock(&set.shared.set).open_waiters.bidirectional.len(), 0);
 }
 
 #[test]
@@ -312,7 +359,7 @@ fn repolling_same_waiter_replaces_waker_without_duplicating() {
             .is_pending()
     );
     drop(second_waker);
-    assert_eq!(lock(&set.shared.set).open_wakers.bidirectional.len(), 1);
+    assert_eq!(lock(&set.shared.set).open_waiters.bidirectional.len(), 1);
     assert_eq!(
         Arc::strong_count(&first),
         1,

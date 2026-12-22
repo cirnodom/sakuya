@@ -39,20 +39,19 @@ mod frame_release_tests;
 pub mod locked;
 #[doc(hidden)]
 pub mod native_set;
-mod open_waiters;
 pub mod owned;
 pub mod owner;
 pub mod send;
 mod send_buffer_limit;
 mod set_state;
+mod stream_waiters;
 #[cfg(test)]
 pub(crate) mod test_resets;
 
-#[doc(hidden)]
-pub use open_waiters::OpenWaiterToken;
 pub use send_buffer_limit::{
     CongestionScaledSendBufferLimit, FloorAboveCeilingError, SendBufferLimit,
 };
+pub use stream_waiters::{StreamWaiter, StreamWaiterToken};
 
 use core::{
     num::NonZeroUsize,
@@ -440,9 +439,11 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
     /// the stream was reclaimed, which does not wait for the credentials
     /// (RFC 9000 §4.6 counts the stream's state, not its holders). At the
     /// peer's limit it
-    /// keeps `waker`, if one is given, until the limit may have grown, and
-    /// has the peer told that this side is blocked (STREAMS_BLOCKED,
-    /// RFC 9000 §4.6).
+    /// has `waiter` wait, if one is given, until the limit allows it a
+    /// stream, and has the peer told that this side is blocked
+    /// (STREAMS_BLOCKED, RFC 9000 §4.6). Those who wait are woken in the order
+    /// they began to; one that finds the stream taken by another try waits
+    /// again, behind the others.
     ///
     /// # Errors
     ///
@@ -452,57 +453,35 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
         &mut self,
         publish: &mut StrategyPublisherOf<I>,
         directionality: Directionality,
-        waker: Option<&Waker>,
+        waiter: Option<StreamWaiter<'_>>,
     ) -> Result<StreamId, TryOpenStreamError<Lc>>
     where
         StrategyPublisherOf<I>:
             StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
 
-    /// Like [`open_held`](Self::open_held), keeping the waiting registration
-    /// in `waiter` so it can be updated in place or cancelled with
-    /// [`cancel_open_wait`](Self::cancel_open_wait).
-    #[doc(hidden)]
-    fn poll_open_held<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        directionality: Directionality,
-        waiter: &mut Option<OpenWaiterToken>,
-        waker: &Waker,
-    ) -> Result<StreamId, TryOpenStreamError<Lc>>
-    where
-        StrategyPublisherOf<I>:
-            StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>,
-    {
-        let _ = waiter;
-        self.open_held::<Ij, Kp>(publish, directionality, Some(waker))
-    }
-
-    /// Cancels a pending open registration recorded by
-    /// [`poll_open_held`](Self::poll_open_held), returning a waiting task to
-    /// wake outside any locks if stream credit is currently available.
-    #[doc(hidden)]
-    fn cancel_open_wait(
-        &mut self,
-        directionality: Directionality,
-        waiter: OpenWaiterToken,
-    ) -> Option<Waker> {
-        let _ = (directionality, waiter);
-        None
-    }
-
-    /// The next stream of `directionality` the peer opened, in the order
-    /// their first frames arrived, its parts kept for their holders as
-    /// [`open_held`](Self::open_held) keeps them; `Pending` with the waker
-    /// of `cx` kept while none is there.
+    /// The next stream of `directionality` the peer opened, in the order of
+    /// their IDs, which is the order they open in, its parts kept for their
+    /// holders as [`open_held`](Self::open_held) keeps them. A stream that
+    /// opened with a higher one (RFC 9000 §3.2) is given before any frame
+    /// names it. `Pending` with `waiter` waiting while none is there. One
+    /// task is woken for each stream that opens, in the order as for
+    /// [`open_held`](Self::open_held).
     ///
     /// # Errors
     ///
     /// [`LayerEndedError`] once the layer ended.
     fn poll_accept_held(
         &mut self,
-        cx: &mut Context<'_>,
         directionality: Directionality,
+        waiter: StreamWaiter<'_>,
     ) -> Poll<Result<StreamId, LayerEndedError<Lc>>>;
+
+    /// The wait to open or to accept a stream that `wait` is the
+    /// registration of is given up before it got one. If it was woken
+    /// already and what it was woken for is still there, the waker of the
+    /// next task that waits is given, to be woken in its place with no lock
+    /// held.
+    fn cancel_wait(&mut self, wait: StreamWaiterToken) -> Option<Waker>;
 
     /// The holder of the sending part `credential` names gave it back:
     /// the stream's writer is abandoned, as dropping a writer abandons it,

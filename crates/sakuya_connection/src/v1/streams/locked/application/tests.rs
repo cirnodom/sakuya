@@ -29,7 +29,9 @@ use sakuya_wire_v1::{
     },
 };
 
-use super::super::tests::{TestPublisher, TestTypes, lent, publisher};
+use super::super::tests::{
+    TestPublisher, TestTypes, lent, publisher, stream_waiters::ShareStreamFuture,
+};
 use super::*;
 use crate::v1::events::{
     DataLocation, DataMovedAdditionalInfo, StreamDataMoved, StreamStateChange,
@@ -136,21 +138,19 @@ impl<A: LayerSelection, E: SharedEvents> LayerWith<A, E> {
         &self,
     ) -> impl Future<Output = Result<(TestWriter<E>, TestReader<A, E>), LayerEndedError<()>>> + '_
     {
-        ShareOpenFuture::new(
-            Arc::clone(&self.set.shared),
-            Directionality::Bidirectional,
-            open_bi_now,
-        )
+        ShareStreamFuture::new(Arc::clone(&self.set.shared), |shared, waiter| {
+            waited(open_bi_now(shared, Some(waiter)))
+        })
     }
 
     fn try_open_bi(&self) -> Result<(TestWriter<E>, TestReader<A, E>), TryOpenStreamError<()>> {
-        tried(open_bi_now(&self.set.shared, OpenWaiter::None))
+        tried(open_bi_now(&self.set.shared, None))
     }
 
     fn try_open_uni(&self) -> Result<TestWriter<E>, TryOpenStreamError<()>> {
         tried(open_uni_now::<_, _, _, _, _, A::Role, _>(
             &self.set.shared,
-            OpenWaiter::None,
+            None,
         ))
     }
 
@@ -158,13 +158,13 @@ impl<A: LayerSelection, E: SharedEvents> LayerWith<A, E> {
         &self,
     ) -> impl Future<Output = Result<(TestWriter<E>, TestReader<A, E>), LayerEndedError<()>>> + '_
     {
-        poll_fn(move |cx| poll_accept_bi(&self.set.shared, cx))
+        ShareStreamFuture::new(Arc::clone(&self.set.shared), poll_accept_bi)
     }
 
     fn accept_uni(
         &self,
     ) -> impl Future<Output = Result<TestReader<A, E>, LayerEndedError<()>>> + '_ {
-        poll_fn(move |cx| poll_accept_uni(&self.set.shared, cx))
+        ShareStreamFuture::new(Arc::clone(&self.set.shared), poll_accept_uni)
     }
 
     /// As [`accept_uni`](Self::accept_uni), with a future that holds what
@@ -176,8 +176,7 @@ impl<A: LayerSelection, E: SharedEvents> LayerWith<A, E> {
         A: 'static,
         E: 'static,
     {
-        let set = self.set.clone();
-        poll_fn(move |cx| poll_accept_uni(&set.shared, cx))
+        ShareStreamFuture::new(Arc::clone(&self.set.shared), poll_accept_uni)
     }
 }
 
@@ -419,7 +418,7 @@ fn opening_at_the_limit_waits_and_asks_for_more_until_max_streams() {
 }
 
 #[test]
-fn accepting_waits_for_the_first_frame_of_a_stream_of_the_peer() {
+fn accepting_waits_for_the_peer_to_open_a_stream() {
     let (mut set, layer, _intake, mut publish) = client(100, 1000);
     let (wakes, waker) = counting();
     let mut accept = pin!(layer.accept_bi());
@@ -1366,6 +1365,7 @@ fn a_set_without_events_reclaims_as_one_with_them() {
     assert!(is_reclaimed(&set, 2));
 }
 
+mod accepting;
 mod data_blocked;
 mod local_end;
 mod read_write;

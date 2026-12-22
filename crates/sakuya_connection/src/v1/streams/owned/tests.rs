@@ -211,16 +211,94 @@ fn read(
     }
 }
 
+/// Accept a bidirectional stream of the peer, with the wait of `token`.
+fn accept(
+    set: &mut TestSet,
+    token: &mut Option<StreamWaiterToken>,
+    waker: &Waker,
+) -> Poll<Result<StreamId, LayerEndedError<()>>> {
+    lent(set).poll_accept_held(
+        Directionality::Bidirectional,
+        StreamWaiter::new(token, waker),
+    )
+}
+
+/// The peer's data of `stream`, one byte.
+fn data(set: &mut TestSet, watched: &mut Watched, stream: u32) {
+    lent(set)
+        .on_stream_frame(
+            &mut watched.publisher,
+            EncryptionLevel::OneRtt,
+            stream_frame(stream, 1, false),
+        )
+        .expect("within the limits");
+}
+
+#[test]
+fn streams_a_higher_one_opened_are_accepted_first_with_their_parts() {
+    let mut set = client_set(500, 1000);
+    let mut watched = Watched::new();
+    data(&mut set, &mut watched, 9);
+    assert!(!set.set.receivers.contains_key(&id(1)));
+    for stream in [1, 5, 9] {
+        assert_eq!(
+            accept(&mut set, &mut None, Waker::noop()),
+            Poll::Ready(Ok(id(stream)))
+        );
+        assert!(set.set.receivers.contains_key(&id(stream)));
+        assert!(set.set.senders.contains_key(&id(stream)));
+    }
+    data(&mut set, &mut watched, 5);
+    assert!(accept(&mut set, &mut None, Waker::noop()).is_pending());
+}
+
+#[test]
+fn accept_waiters_are_woken_fifo_one_a_stream_and_a_cancelled_one_passes_on() {
+    let mut set = client_set(500, 1000);
+    let mut watched = Watched::new();
+    let waits: [_; 4] = core::array::from_fn(|_| counting());
+    let mut tokens = [None; 4];
+    for (token, (_, waker)) in tokens.iter_mut().zip(&waits) {
+        assert!(accept(&mut set, token, waker).is_pending());
+    }
+    let woken = || {
+        waits
+            .each_ref()
+            .map(|(wakes, _)| wakes.0.load(Ordering::Relaxed))
+    };
+
+    data(&mut set, &mut watched, 5);
+    assert_eq!(woken(), [1, 1, 0, 0], "streams 1 and 5 opened");
+    data(&mut set, &mut watched, 1);
+    assert_eq!(woken(), [1, 1, 0, 0], "stream 1 was open");
+
+    // The second is given up while a stream is there for it.
+    lent(&mut set)
+        .cancel_wait(tokens[1].expect("it waited"))
+        .expect("the third is next")
+        .wake();
+    assert_eq!(woken(), [1, 1, 1, 0]);
+    for (index, stream) in [(0, 1), (2, 5)] {
+        assert_eq!(
+            accept(&mut set, &mut tokens[index], &waits[index].1),
+            Poll::Ready(Ok(id(stream)))
+        );
+        assert!(tokens[index].is_none(), "nothing left to give up");
+    }
+    // The fourth is given up before it is woken.
+    assert!(
+        lent(&mut set)
+            .cancel_wait(tokens[3].expect("it waits"))
+            .is_none()
+    );
+    assert_eq!(set.set.accept_waiters.bidirectional.len(), 0);
+}
+
 #[test]
 fn a_stream_frame_of_the_peer_is_accepted_and_read_through_the_set() {
     let mut set = client_set(500, 1000);
     let mut watched = Watched::new();
-    let mut cx = Context::from_waker(Waker::noop());
-    assert!(
-        lent(&mut set)
-            .poll_accept_held(&mut cx, Directionality::Bidirectional)
-            .is_pending()
-    );
+    assert!(accept(&mut set, &mut None, Waker::noop()).is_pending());
     lent(&mut set)
         .on_stream_frame(
             &mut watched.publisher,
@@ -229,7 +307,7 @@ fn a_stream_frame_of_the_peer_is_accepted_and_read_through_the_set() {
         )
         .expect("within the limits");
     assert!(matches!(
-        lent(&mut set).poll_accept_held(&mut cx, Directionality::Bidirectional),
+        accept(&mut set, &mut None, Waker::noop()),
         Poll::Ready(Ok(accepted)) if accepted == id(1)
     ));
     let held = &StreamReaderCredential::new(id(1));
@@ -1020,24 +1098,19 @@ fn open_waiters_are_woken_fifo_up_to_credit_and_cancelled_waiters_are_removed() 
         (&mut token_3, &waker_3),
     ] {
         assert!(matches!(
-            lent(&mut set).poll_open_held(
+            lent(&mut set).open_held(
                 &mut watched.publisher,
                 Directionality::Bidirectional,
-                token,
-                waker,
+                Some(StreamWaiter::new(token, waker)),
             ),
             Err(TryOpenStreamError::AtLimit)
         ));
     }
-    assert_eq!(set.set.open_wakers.bidirectional.len(), 3);
+    assert_eq!(set.set.open_waiters.bidirectional.len(), 3);
 
     // Cancel waiter 2 before any MAX_STREAMS arrives.
-    assert!(
-        lent(&mut set)
-            .cancel_open_wait(Directionality::Bidirectional, token_2.unwrap())
-            .is_none()
-    );
-    assert_eq!(set.set.open_wakers.bidirectional.len(), 2);
+    assert!(lent(&mut set).cancel_wait(token_2.unwrap()).is_none());
+    assert_eq!(set.set.open_waiters.bidirectional.len(), 2);
 
     // Grow limit by 1: only waiter 1 wakes.
     lent(&mut set)
@@ -1052,15 +1125,15 @@ fn open_waiters_are_woken_fifo_up_to_credit_and_cancelled_waiters_are_removed() 
     assert_eq!(wakes_1.0.load(Ordering::Relaxed), 1);
     assert_eq!(wakes_2.0.load(Ordering::Relaxed), 0);
     assert_eq!(wakes_3.0.load(Ordering::Relaxed), 0);
-    assert_eq!(set.set.open_wakers.bidirectional.len(), 1);
+    assert_eq!(set.set.open_waiters.bidirectional.len(), 1);
 
     // Waiter 1 cancels before opening: baton passes to waiter 3.
     let next = lent(&mut set)
-        .cancel_open_wait(Directionality::Bidirectional, token_1.unwrap())
+        .cancel_wait(token_1.unwrap())
         .expect("credit is still available for waiter 3");
     next.wake();
     assert_eq!(wakes_3.0.load(Ordering::Relaxed), 1);
-    assert_eq!(set.set.open_wakers.bidirectional.len(), 0);
+    assert_eq!(set.set.open_waiters.bidirectional.len(), 0);
 }
 
 mod send_buffer_limit;

@@ -1,6 +1,8 @@
-//! Regression tests for cancellable `OpenStreams` futures over a live
-//! handshake connection.
+//! Regression tests for cancellable `OpenStreams` and `AcceptStreams`
+//! futures over a live handshake connection.
 
+use bytes::Bytes;
+use nitori_io::calls::WriteAllHostExt as _;
 use sakuya_connection::prelude::*;
 use std::{
     future::Future,
@@ -17,7 +19,7 @@ use sakuya_connection::v1::application_handles::established_layer::{
 };
 
 use super::{
-    fixtures::poll_now,
+    fixtures::{poll_now, ready},
     loopback::{Options, handshake},
 };
 
@@ -82,4 +84,86 @@ fn dropping_open_bi_future_releases_its_waker_before_limit_grows() {
         tested
     });
     assert!(tested, "established layer was reached");
+}
+
+#[test]
+fn cancelling_an_accept_removes_only_its_own_registration() {
+    let mut tested = false;
+    handshake(Options::default(), |run| {
+        let Poll::Ready(Ok(layer)) = poll_now(run.client_handle.established()) else {
+            return false;
+        };
+        let shared = Arc::new(CountingWake::default());
+        let replacement = Arc::new(CountingWake::default());
+        let first = Waker::from(shared.clone());
+        let second = Waker::from(replacement.clone());
+        let mut cx = Context::from_waker(&first);
+        let mut borrowed = Box::pin(layer.accept_bi());
+        let mut owned = Box::pin(layer.accept_bi_owned());
+        assert!(borrowed.as_mut().poll(&mut cx).is_pending());
+        assert!(owned.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(Arc::strong_count(&shared), 4);
+        assert!(
+            borrowed
+                .as_mut()
+                .poll(&mut Context::from_waker(&second))
+                .is_pending()
+        );
+        assert_eq!(Arc::strong_count(&shared), 3);
+        assert_eq!(Arc::strong_count(&replacement), 3);
+        drop(borrowed);
+        assert_eq!(Arc::strong_count(&replacement), 2);
+        assert_eq!(Arc::strong_count(&shared), 3);
+        drop(owned);
+        assert_eq!(Arc::strong_count(&shared), 2);
+        tested = true;
+        true
+    });
+    assert!(tested);
+}
+
+/// An accept through the shared connection that was woken for a stream and is
+/// dropped before it took it wakes the next one that waits.
+#[test]
+fn a_woken_accept_that_is_dropped_wakes_the_next() {
+    let mut waits = None;
+    let mut opened = None;
+    let mut tested = false;
+    handshake(Options::default(), |run| {
+        let Some((first, second)) = &mut waits else {
+            if let Poll::Ready(layer) = run.server_established() {
+                let wait = || {
+                    let wakes = Arc::new(CountingWake::default());
+                    let mut accept = Box::pin(layer.accept_bi_owned());
+                    let waker = Waker::from(Arc::clone(&wakes));
+                    let polled = accept.as_mut().poll(&mut Context::from_waker(&waker));
+                    assert!(polled.is_pending(), "the client opened no stream");
+                    (wakes, Some(accept))
+                };
+                waits = Some((wait(), wait()));
+            }
+            return false;
+        };
+        if opened.is_none()
+            && let Poll::Ready(Ok(layer)) = poll_now(run.client_handle.established())
+        {
+            let (mut writer, reader) = layer.try_open_bi().expect("the server grants streams");
+            ready(writer.write_all_unpin(Bytes::from_static(b"ping"), ())).expect("written");
+            opened = Some((writer, reader));
+        }
+        if first.0.count() == 0 {
+            return false;
+        }
+        assert_eq!(second.0.count(), 0, "one stream wakes one");
+        drop(first.1.take());
+        assert_eq!(second.0.count(), 1, "it takes the place of the first");
+        let accept = second.1.as_mut().expect("it still waits");
+        let polled = accept
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
+        assert!(matches!(polled, Poll::Ready(Ok(_))), "the stream is there");
+        tested = true;
+        true
+    });
+    assert!(tested, "the client's stream woke the first");
 }

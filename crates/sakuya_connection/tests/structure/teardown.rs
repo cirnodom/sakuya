@@ -20,7 +20,7 @@ use sakuya_connection::{
         },
         close::LocalCloseCause,
         send::SendTypes,
-        streams::{StreamSet, StreamsOf, native_set::DriverStreamSetOf},
+        streams::{StreamSet, StreamWaiter, StreamsOf, native_set::DriverStreamSetOf},
     },
 };
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
@@ -125,8 +125,8 @@ fn rebuilding_ends_the_old_layer_as_rejected_and_assigns_a_fresh_identity() {
                     StreamResetsOfParts<Parts>,
                 >>::poll_accept_held(
                     set.streams_mut(),
-                    &mut Context::from_waker(replacement_waiter.waker()),
                     Directionality::Bidirectional,
+                    StreamWaiter::new(&mut None, replacement_waiter.waker()),
                 )
             })
             .unwrap()
@@ -383,8 +383,8 @@ fn ending_established_without_close_reason_notifies_layer_and_streams() {
                     StreamResetsOfParts<Parts>,
                 >>::poll_accept_held(
                     set.streams_mut(),
-                    &mut Context::from_waker(stream_waiter.waker()),
                     Directionality::Bidirectional,
+                    StreamWaiter::new(&mut None, stream_waiter.waker()),
                 )
             })
             .unwrap()

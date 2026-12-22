@@ -356,3 +356,83 @@ fn switching_back_to_an_active_link_path_does_not_revive_its_ping() {
         true
     });
 }
+
+#[test]
+fn cancelling_a_detached_accept_leaves_the_shared_accept_registered() {
+    let mut tested = false;
+    handshake(Options::default(), |run| {
+        let Poll::Ready(Ok(layer)) = poll_now(run.client_handle.established()) else {
+            return false;
+        };
+        let wake = Arc::new(CountingWake::default());
+        let waker = Waker::from(wake.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut shared = Box::pin(layer.accept_uni());
+        let mut detached = Box::pin(layer.accept_uni_detached_owned());
+        assert!(shared.as_mut().poll(&mut cx).is_pending());
+        assert!(detached.as_mut().poll(&mut cx).is_pending());
+        drop(detached);
+        assert_eq!(Arc::strong_count(&wake), 3);
+        drop(shared);
+        assert_eq!(Arc::strong_count(&wake), 2);
+        tested = true;
+        true
+    });
+    assert!(tested);
+}
+
+/// An accept of a stream with independent shares that was woken for one and
+/// is dropped before it took it wakes the next one that waits.
+#[test]
+fn a_woken_detached_accept_that_is_dropped_wakes_the_next() {
+    let mut waits = None;
+    let mut opened = None;
+    let mut tested = false;
+    handshake(Options::default(), |run| {
+        let Some((first, second)) = &mut waits else {
+            if let Poll::Ready(layer) = run.server_established() {
+                let wait = || {
+                    let wakes = Arc::new(CountingWake::default());
+                    let mut accept = Box::pin(layer.accept_bi_detached_owned());
+                    let waker = Waker::from(Arc::clone(&wakes));
+                    let polled = accept.as_mut().poll(&mut Context::from_waker(&waker));
+                    assert!(polled.is_pending(), "the client opened no stream");
+                    (wakes, Some(accept))
+                };
+                waits = Some((wait(), wait()));
+            }
+            return false;
+        };
+        if opened.is_none()
+            && let Poll::Ready(Ok(layer)) = poll_now(run.client_handle.established())
+        {
+            let (mut writer, reader) = layer
+                .try_open_bi_detached()
+                .expect("the server grants streams");
+            ready(writer.write_all_unpin(Bytes::from_static(b"ping"), ())).expect("written");
+            opened = Some((writer, reader));
+        }
+        if first.0.0.load(Ordering::Relaxed) == 0 {
+            return false;
+        }
+        assert_eq!(
+            second.0.0.load(Ordering::Relaxed),
+            0,
+            "one stream wakes one"
+        );
+        drop(first.1.take());
+        assert_eq!(
+            second.0.0.load(Ordering::Relaxed),
+            1,
+            "it takes the place of the first"
+        );
+        let accept = second.1.as_mut().expect("it still waits");
+        let polled = accept
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
+        assert!(matches!(polled, Poll::Ready(Ok(_))), "the stream is there");
+        tested = true;
+        true
+    });
+    assert!(tested, "the client's stream woke the first");
+}

@@ -311,8 +311,13 @@ pub trait OpenStreams<I> {
 /// Accepting the streams the peer opens on a layer through the shared
 /// connection (`AcceptStreams`), as [`OpenStreams`] opens them.
 ///
-/// `I` is as for [`OpenStreams`]. Streams are accepted in the order their
-/// first frames arrived; several tasks may wait on the same handle.
+/// `I` is as for [`OpenStreams`]. Streams of a type are accepted in
+/// the order of their IDs, which is the order they open in: one that opened
+/// with a higher one (RFC 9000 §3.2) is accepted before its own first frame
+/// arrives. Several tasks may wait on the same handle: they are woken in the
+/// order they began to wait, one task for each stream that opens. One that
+/// finds its stream taken by another try waits again, behind the others, and
+/// a wait dropped leaves nothing behind.
 pub trait AcceptStreams<I> {
     /// The capability of a stream's sending part through the shared
     /// connection, which its writer holds.
@@ -596,8 +601,13 @@ pub trait OpenDetachedStreams<I> {
 /// (`AcceptDetachedStreams`), as [`AcceptStreams`] accepts them through the
 /// shared connection.
 ///
-/// `I` is as for [`OpenStreams`]. Streams are accepted in the order their
-/// first frames arrived; several tasks may wait on the same handle.
+/// `I` is as for [`OpenStreams`]. Streams of a type are accepted in
+/// the order of their IDs, which is the order they open in: one that opened
+/// with a higher one (RFC 9000 §3.2) is accepted before its own first frame
+/// arrives. Several tasks may wait on the same handle: they are woken in the
+/// order they began to wait, one task for each stream that opens. One that
+/// finds its stream taken by another try waits again, behind the others, and
+/// a wait dropped leaves nothing behind.
 pub trait AcceptDetachedStreams<I> {
     /// This side's share of a stream's sending part, which its writer holds.
     type SendShare;

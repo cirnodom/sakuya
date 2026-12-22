@@ -322,12 +322,8 @@ fn reset_stream(stream: u32, final_size: u32) -> ResetStreamFrame {
 
 /// The streams of `directionality` waiting to be accepted, in order.
 fn to_accept(set: &TestSet, directionality: Directionality) -> Vec<StreamId> {
-    let state = lock(&set.shared.set);
-    let queue = match directionality {
-        Directionality::Bidirectional => &state.accept_bidirectional,
-        Directionality::Unidirectional => &state.accept_unidirectional,
-    };
-    queue.iter().copied().collect()
+    let mut ledger = lock(&set.shared.set).ledger.clone();
+    core::iter::from_fn(|| ledger.accept_peer(directionality)).collect()
 }
 
 fn receiver(
@@ -354,9 +350,8 @@ fn reclaim(set: &TestSet, stream: u32) {
 }
 
 /// The scenario of stream-events «流进连接»: the first frame of the peer's
-/// stream 9 opens 1 and 5 as well, but only 9 gets its parts and waits to
-/// be accepted; 1 gets them, and its place in the queue, with its own first
-/// frame.
+/// stream 9 opens 1 and 5 as well, and all three wait to be accepted, but
+/// only 9 gets its parts; 1 gets them with its own first frame.
 #[test]
 fn a_peer_stream_opens_the_lower_ones_but_only_it_is_built() {
     let mut set = client_set();
@@ -374,7 +369,8 @@ fn a_peer_stream_opens_the_lower_ones_but_only_it_is_built() {
     );
     assert!(receiver(&set, 1).is_none());
     assert!(receiver(&set, 5).is_none());
-    assert_eq!(to_accept(&set, Directionality::Bidirectional), [id(9)]);
+    let opened = [id(1), id(5), id(9)];
+    assert_eq!(to_accept(&set, Directionality::Bidirectional), opened);
 
     lent(&mut set)
         .on_stream_frame(
@@ -384,11 +380,8 @@ fn a_peer_stream_opens_the_lower_ones_but_only_it_is_built() {
         )
         .expect("stream 1 was opened with 9");
     assert!(receiver(&set, 1).is_some());
-    assert_eq!(
-        to_accept(&set, Directionality::Bidirectional),
-        [id(9), id(1)]
-    );
-    // a later frame of 9 does not queue it again
+    assert_eq!(to_accept(&set, Directionality::Bidirectional), opened);
+    // nor does a later frame of 9 change what waits
     lent(&mut set)
         .on_stream_frame(
             &mut publisher(),
@@ -396,10 +389,7 @@ fn a_peer_stream_opens_the_lower_ones_but_only_it_is_built() {
             stream_frame(9, 6, false),
         )
         .expect("more data of 9");
-    assert_eq!(
-        to_accept(&set, Directionality::Bidirectional),
-        [id(9), id(1)]
-    );
+    assert_eq!(to_accept(&set, Directionality::Bidirectional), opened);
     assert!(to_accept(&set, Directionality::Unidirectional).is_empty());
 }
 
@@ -461,7 +451,7 @@ fn a_late_frame_of_a_reclaimed_stream_is_ignored() {
         .expect("ignored");
     assert!(receiver(&set, 1).is_none());
     assert!(sender(&set, 1).is_none());
-    assert_eq!(to_accept(&set, Directionality::Bidirectional), [id(1)]);
+    assert!(to_accept(&set, Directionality::Bidirectional).is_empty());
 }
 
 #[test]
@@ -586,7 +576,10 @@ fn stop_sending_opens_a_peer_bidirectional_stream() {
         part.lock().sender.stop_sending_code(),
         Some(ApplicationErrorCode::new(v(4)))
     );
-    assert_eq!(to_accept(&set, Directionality::Bidirectional), [id(5)]);
+    assert_eq!(
+        to_accept(&set, Directionality::Bidirectional),
+        [id(1), id(5)]
+    );
 }
 
 #[test]
@@ -1865,15 +1858,11 @@ fn read_to_end(set: &TestSet, stream: u32) {
     });
 }
 
-/// Accept the peer's stream `stream`: it leaves the queue to accept.
+/// Accept the peer's stream `stream`, the next of its type.
 fn accept(set: &TestSet, stream: u32) {
-    let mut state = lock(&set.shared.set);
-    state
-        .accept_bidirectional
-        .retain(|&queued| queued != id(stream));
-    state
-        .accept_unidirectional
-        .retain(|&queued| queued != id(stream));
+    let directionality = id(stream).directionality();
+    let accepted = lock(&set.shared.set).ledger.accept_peer(directionality);
+    assert_eq!(accepted, Some(id(stream)));
 }
 
 /// Write `len` bytes into `stream` and close it, as the application's
@@ -2217,4 +2206,4 @@ mod extension_resets {
     }
 }
 
-mod open_wakers;
+pub(in crate::v1::streams::locked) mod stream_waiters;

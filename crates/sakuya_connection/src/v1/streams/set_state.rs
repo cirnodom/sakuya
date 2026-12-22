@@ -12,11 +12,7 @@
 //! through ([`IntentPublisher`]). What happens around them, where the parts
 //! are found and when a stream is reclaimed, is each set's.
 
-use alloc::{
-    collections::{BTreeMap, VecDeque},
-    sync::Arc,
-    vec::Vec,
-};
+use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use core::{
     num::NonZeroUsize,
     task::{Poll, Waker},
@@ -58,7 +54,7 @@ use sakuya_stream_v1::{
         destination::AnyActiveLinkPath,
         urgency::{SendUrgency, Urgency},
     },
-    stream_id_ledger::{InitialMaxStreams, StreamIdLedger},
+    stream_id_ledger::{IdentifiedStream, InitialMaxStreams, StreamIdLedger},
 };
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
 use sakuya_wire_v1::frame::NoLength;
@@ -77,12 +73,12 @@ use sakuya_wire_v1::{
 
 use super::{
     FlowControlParameters, StreamSetFacts,
-    open_waiters::{OpenWaiter, OpenWaiterToken, OpenWaiters},
     send::{
         DataBlockedSummary, MaxDataSummary, MaxStreamDataSummary, MaxStreamsSummary,
         ResetStreamSummary, StopSendingSummary, StreamDataBlockedSummary, StreamIntent,
         StreamSetFrameSummary, StreamSummary, StreamsBlockedSummary, shortest_stream_frame,
     },
+    stream_waiters::{StreamWait, StreamWaiter, StreamWaiterToken, StreamWaiters},
 };
 use crate::{
     feedback::InjectSummary,
@@ -1265,11 +1261,6 @@ pub(super) struct SetState<Lc, K, P, S, R, Ps> {
     pub(super) held_senders: BTreeMap<StreamId, S>,
     /// The receiving parts reclaimed while they were held, as the sending.
     pub(super) held_receivers: BTreeMap<StreamId, R>,
-    /// The bidirectional streams the peer opened, in the order their first
-    /// frames arrived, not accepted yet.
-    pub(super) accept_bidirectional: VecDeque<StreamId>,
-    /// The unidirectional streams the peer opened, as the bidirectional.
-    pub(super) accept_unidirectional: VecDeque<StreamId>,
     /// How the layer ended, once it did.
     pub(super) end: Option<LayerEnd<Lc>>,
     /// The connection's frames about the streams' identity and its send
@@ -1288,10 +1279,11 @@ pub(super) struct SetState<Lc, K, P, S, R, Ps> {
     /// The wakers of those who wait to open a stream of each
     /// directionality: woken in FIFO order up to the granted credit when
     /// the peer's limit grows.
-    pub(super) open_wakers: ByDirectionality<OpenWaiters>,
+    pub(super) open_waiters: ByDirectionality<StreamWaiters>,
     /// The wakers of those who wait to accept a stream of each
-    /// directionality: woken when one may have come.
-    pub(super) accept_wakers: ByDirectionality<Vec<Waker>>,
+    /// directionality: woken in FIFO order, one for each stream the peer
+    /// opens.
+    pub(super) accept_waiters: ByDirectionality<StreamWaiters>,
 }
 
 impl<Lc, K, P, S, R, Ps> SetState<Lc, K, P, S, R, Ps>
@@ -1971,14 +1963,12 @@ where
             receivers: BTreeMap::new(),
             held_senders: BTreeMap::new(),
             held_receivers: BTreeMap::new(),
-            accept_bidirectional: VecDeque::new(),
-            accept_unidirectional: VecDeque::new(),
             end: None,
             connection: ConnectionIntents::default(),
             granted_by_peer: facts.granted_by_peer,
             peer_reset_support: facts.peer_reset_support,
-            open_wakers: ByDirectionality::default(),
-            accept_wakers: ByDirectionality::default(),
+            open_waiters: ByDirectionality::default(),
+            accept_waiters: ByDirectionality::default(),
         }
     }
 
@@ -1999,44 +1989,69 @@ where
         {
             let new_limit = self.ledger.local_limit(directionality).get();
             let delta = usize::try_from(new_limit.saturating_sub(old_limit)).unwrap_or(usize::MAX);
-            self.open_wakers.get_mut(directionality).take_up_to(delta)
+            self.open_waiters.get_mut(directionality).take_up_to(delta)
         } else {
             Vec::new()
         }
     }
 
-    /// Record `waiter` when opening a stream of `directionality` hit the
-    /// peer's limit.
-    pub(super) fn record_open_waiter(
+    /// Check the stream `id` of a frame of the peer with `identify`, the
+    /// ledger's check for the part the frame is for. A frame may open several
+    /// streams at once (RFC 9000 §3.2): the wakers are of as many of those who
+    /// wait to accept one, for the caller to wake once it let the set's lock
+    /// go.
+    pub(super) fn identify<Er>(
         &mut self,
-        directionality: Directionality,
-        waiter: OpenWaiter<'_>,
-    ) {
-        match waiter {
-            OpenWaiter::None => {}
-            OpenWaiter::Unkeyed(waker) => {
-                self.open_wakers
-                    .get_mut(directionality)
-                    .register_unkeyed(waker);
-            }
-            OpenWaiter::Keyed { token, waker } => {
-                self.open_wakers
-                    .get_mut(directionality)
-                    .register(token, waker);
-            }
-        }
+        id: StreamId,
+        identify: impl FnOnce(&mut StreamIdLedger) -> Result<IdentifiedStream, Er>,
+    ) -> Result<(IdentifiedStream, Vec<Waker>), Er> {
+        let directionality = id.directionality();
+        let before = self.ledger.peer_opened(directionality);
+        let identified = identify(&mut self.ledger)?;
+        let opened = self.ledger.peer_opened(directionality) - before;
+        let opened = usize::try_from(opened).unwrap_or(usize::MAX);
+        let accepting = self
+            .accept_waiters
+            .get_mut(directionality)
+            .take_up_to(opened);
+        Ok((identified, accepting))
     }
 
-    /// Remove any still-pending open registration carried by `waiter`.
-    pub(super) fn clear_open_waiter(
+    /// Open the next stream of `directionality` of this side; at the peer's
+    /// limit, `None`, with `waiter` waiting if one is given. The waker the
+    /// registration of `waiter` let go, for the caller to drop once it let
+    /// the set's lock go.
+    pub(super) fn open_local(
         &mut self,
         directionality: Directionality,
-        waiter: OpenWaiter<'_>,
-    ) {
-        if let OpenWaiter::Keyed { token, .. } = waiter
-            && let Some(old) = token.take()
-        {
-            self.open_wakers.get_mut(directionality).remove(old);
+        waiter: Option<StreamWaiter<'_>>,
+    ) -> (Option<StreamId>, Option<Waker>) {
+        let opened = self.ledger.open_local(directionality).ok();
+        let let_go = waiter.and_then(|waiter| {
+            if opened.is_some() {
+                self.withdraw(waiter)
+            } else {
+                self.wait(StreamWait::Open, directionality, waiter)
+            }
+        });
+        (opened, let_go)
+    }
+
+    /// The next stream of `directionality` the peer opened that was not
+    /// accepted yet, in the order they opened; `None`, with `waiter` waiting,
+    /// while there is none. The waker is as for
+    /// [`open_local`](Self::open_local).
+    ///
+    /// No frame may have named the stream yet, which opened with a higher one:
+    /// the caller makes the parts it lacks.
+    pub(super) fn accept_peer(
+        &mut self,
+        directionality: Directionality,
+        waiter: StreamWaiter<'_>,
+    ) -> (Option<StreamId>, Option<Waker>) {
+        match self.ledger.accept_peer(directionality) {
+            Some(id) => (Some(id), self.withdraw(waiter)),
+            None => (None, self.wait(StreamWait::Accept, directionality, waiter)),
         }
     }
 
@@ -2219,31 +2234,84 @@ impl<Lc, K, P, S, R, Ps> SetState<Lc, K, P, S, R, Ps> {
     pub(super) fn take_waiting(&mut self) -> Vec<Waker> {
         let mut waiting = Vec::new();
         for directionality in DIRECTIONALITIES {
-            waiting.extend(self.open_wakers.get_mut(directionality).take_all());
-            waiting.extend(core::mem::take(self.accept_wakers.get_mut(directionality)));
+            waiting.extend(self.open_waiters.get_mut(directionality).take_all());
+            waiting.extend(self.accept_waiters.get_mut(directionality).take_all());
         }
         waiting
     }
 
-    /// Cancel a pending open registration identified by `token`. If the
-    /// waiter was already popped for a wakeup and stream credit is still
-    /// available on a live layer, returns the next queued waiter so the
-    /// caller can wake it outside any locks.
-    #[must_use]
-    pub(super) fn cancel_open_wait(
-        &mut self,
-        directionality: Directionality,
-        token: OpenWaiterToken,
-    ) -> Option<Waker> {
-        let removed = self.open_wakers.get_mut(directionality).remove(token);
-        if !removed
-            && self.end.is_none()
-            && self.ledger.local_limit(directionality).get()
-                > self.ledger.local_opened(directionality)
-        {
-            self.open_wakers.get_mut(directionality).pop_front()
-        } else {
-            None
+    fn waiters(&mut self, wait: StreamWait, directionality: Directionality) -> &mut StreamWaiters {
+        match wait {
+            StreamWait::Open => &mut self.open_waiters,
+            StreamWait::Accept => &mut self.accept_waiters,
         }
+        .get_mut(directionality)
     }
+
+    /// Have `waiter` wait for `wait`; the waker it replaced, if any. Its token
+    /// is that of this wait, or of none: a registration it names for another
+    /// stream type or operation is not withdrawn ([`StreamWaiter::new`]).
+    fn wait(
+        &mut self,
+        wait: StreamWait,
+        directionality: Directionality,
+        waiter: StreamWaiter<'_>,
+    ) -> Option<Waker> {
+        let StreamWaiter { token, waker } = waiter;
+        let kept = token
+            .filter(|token| token.wait == wait && token.directionality == directionality)
+            .map(|token| token.key);
+        let (key, replaced) = self.waiters(wait, directionality).register(kept, waker);
+        *token = Some(StreamWaiterToken {
+            wait,
+            directionality,
+            key,
+        });
+        replaced
+    }
+
+    /// `waiter` got what it waited for: its waker, if it still waited.
+    fn withdraw(&mut self, waiter: StreamWaiter<'_>) -> Option<Waker> {
+        let StreamWaiterToken {
+            wait,
+            directionality,
+            key,
+        } = waiter.token.take()?;
+        self.waiters(wait, directionality).remove(key)
+    }
+
+    /// The wait `token` names is given up. If it was woken already and what
+    /// it was woken for is still there, the next in its queue is to be woken
+    /// in its place.
+    pub(super) fn cancel_wait(&mut self, token: StreamWaiterToken) -> CancelledWait {
+        let StreamWaiterToken {
+            wait,
+            directionality,
+            key,
+        } = token;
+        let removed = self.waiters(wait, directionality).remove(key);
+        let passes_on = removed.is_none()
+            && self.end.is_none()
+            && match wait {
+                StreamWait::Open => {
+                    self.ledger.local_limit(directionality).get()
+                        > self.ledger.local_opened(directionality)
+                }
+                StreamWait::Accept => self.ledger.has_peer_to_accept(directionality),
+            };
+        let next = passes_on
+            .then(|| self.waiters(wait, directionality).pop_front())
+            .flatten();
+        CancelledWait { removed, next }
+    }
+}
+
+/// The wakers a wait given up leaves ([`SetState::cancel_wait`]), for the
+/// caller to deal with once it let the set's lock go.
+#[must_use]
+pub(super) struct CancelledWait {
+    /// Its own, to be dropped.
+    pub(super) removed: Option<Waker>,
+    /// That of the next in its queue, to be woken.
+    pub(super) next: Option<Waker>,
 }

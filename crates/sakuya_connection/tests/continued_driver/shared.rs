@@ -169,12 +169,14 @@ fn connected() -> (Live, Handle, Network, Direct<ServerDriver>) {
 
 fn wait_for_stream(client: &mut Live) -> Outer {
     let task = Outer::new();
-    let mut cx = Context::from_waker(task.waker());
     client
         .with_stream_access(|access| {
             assert!(
                 access
-                    .poll_accept_held(&mut cx, Directionality::Bidirectional)
+                    .poll_accept_held(
+                        Directionality::Bidirectional,
+                        StreamWaiter::new(&mut None, task.waker()),
+                    )
                     .is_pending()
             );
         })
@@ -293,7 +295,10 @@ fn the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close() {
         reader: local_reader,
     })) = client
         .with_stream_access(|access| {
-            access.poll_accept_held(&mut cx, Directionality::Bidirectional)
+            access.poll_accept_held(
+                Directionality::Bidirectional,
+                StreamWaiter::new(&mut None, incoming.waker()),
+            )
         })
         .unwrap()
     else {

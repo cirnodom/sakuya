@@ -4,7 +4,7 @@
 //!
 //! The set keeps what [`LockedStreamSet`](super::locked::LockedStreamSet)
 //! keeps under its locks, the streams' identity, the tables of the parts,
-//! the queues of the streams to accept, the end of the layer, the
+//! how many of the peer's streams were accepted, the end of the layer, the
 //! connection's frames and its receive flow controller, as plain values:
 //! whoever acts on the set has it to itself, the driver's side with a frame,
 //! a supply, an acknowledgment or a loss, the application's with an
@@ -82,12 +82,11 @@ use sakuya_wire_v1::{
 use snafu::ResultExt;
 
 use super::{
-    FlowControlParameters, OpenWaiterToken, ReceivingPartFrameSnafu, ResetStreamSnafu,
-    SendBufferLimit, SendingPartFrameSnafu, StreamReaderCredential, StreamSet, StreamSetFacts,
-    StreamSetFrameErrorOf, StreamSnafu, StreamWriterCredential,
+    FlowControlParameters, ReceivingPartFrameSnafu, ResetStreamSnafu, SendBufferLimit,
+    SendingPartFrameSnafu, StreamReaderCredential, StreamSet, StreamSetFacts,
+    StreamSetFrameErrorOf, StreamSnafu, StreamWaiter, StreamWaiterToken, StreamWriterCredential,
     feedback::{self, StreamFeedbackHost},
     held_part_gone,
-    open_waiters::OpenWaiter,
     send::{
         DataBlockedSummary, MaxDataSummary, MaxStreamDataSummary, MaxStreamsSummary,
         ResetStreamSummary, StopSendingSummary, StreamDataBlockedSummary, StreamIntent,
@@ -106,8 +105,7 @@ use crate::{
     send_strategy::{IntentPublisher, PlacedPublisher, PublishOutcome, PublishTo, SendIntent},
     v1::{
         application_handles::{
-            connection::{keep_waker, wake_all},
-            established_layer::TryOpenStreamError,
+            connection::wake_all, established_layer::TryOpenStreamError,
             stream::AllAcknowledgedError,
         },
         events::{EventInitiator, NoEvents, SharedEvents},
@@ -511,9 +509,9 @@ where
 
     // ---- the streams' identity ----
 
-    /// Make the parts of `id`, a stream the peer opened that a frame just
-    /// created, held from now on, and queue it to be accepted. A
-    /// bidirectional stream gets both parts, a unidirectional one its
+    /// Make the parts of `id`, a stream the peer opened, held from now on, as
+    /// a frame just created it or as it is accepted before any frame named
+    /// it. A bidirectional stream gets both parts, a unidirectional one its
     /// receiving part. Each part made is an event of the peer's.
     fn create_peer_stream(&mut self, id: StreamId) {
         let receiving = new_receiving_end(&self.facts, id, self.config.receive_abandon_code);
@@ -521,16 +519,11 @@ where
         self.set
             .receivers
             .insert(id, OwnedStreamEnd::held(receiving));
-        match id.directionality() {
-            Directionality::Bidirectional => {
-                let sending = self.new_sending(id);
-                part_made(&self.events, id, &sending, EventInitiator::Remote);
-                self.set.senders.insert(id, OwnedStreamEnd::held(sending));
-                self.set.accept_bidirectional.push_back(id);
-            }
-            Directionality::Unidirectional => self.set.accept_unidirectional.push_back(id),
+        if id.directionality() == Directionality::Bidirectional {
+            let sending = self.new_sending(id);
+            part_made(&self.events, id, &sending, EventInitiator::Remote);
+            self.set.senders.insert(id, OwnedStreamEnd::held(sending));
         }
-        wake_all(self.set.accept_wakers.get_mut(id.directionality()));
     }
 
     /// Make the parts of `id`, a stream this side opens, held from now on:
@@ -574,18 +567,18 @@ where
         if self.set.end.is_some() {
             return Ok(false);
         }
-        match self
+        let (stream, mut accepting) = self
             .set
-            .ledger
-            .on_receiving_part_frame(id, frame_type)
-            .context(ReceivingPartFrameSnafu)?
-        {
+            .identify(id, |ledger| ledger.on_receiving_part_frame(id, frame_type))
+            .context(ReceivingPartFrameSnafu)?;
+        match stream {
             IdentifiedStream::Created => self.create_peer_stream(id),
             IdentifiedStream::Existing => {}
             IdentifiedStream::Reclaimed => return Ok(false),
         }
-        // invariant: a stream gets its parts when it is created, and leaves
-        // the tables only when it is reclaimed
+        wake_all(&mut accepting);
+        // invariant: a stream gets its parts when it is created or accepted,
+        // and leaves the tables only when it is reclaimed
         debug_assert!(
             self.set.receivers.contains_key(&id),
             "stream {id} has no receiving part"
@@ -604,18 +597,18 @@ where
         if self.set.end.is_some() {
             return Ok(false);
         }
-        match self
+        let (stream, mut accepting) = self
             .set
-            .ledger
-            .on_sending_part_frame(id, frame_type)
-            .context(SendingPartFrameSnafu)?
-        {
+            .identify(id, |ledger| ledger.on_sending_part_frame(id, frame_type))
+            .context(SendingPartFrameSnafu)?;
+        match stream {
             // a bidirectional stream of the peer, opened by a frame for its
             // sending part (RFC 9000 §3.2, §19.5, §19.10)
             IdentifiedStream::Created => self.create_peer_stream(id),
             IdentifiedStream::Existing => {}
             IdentifiedStream::Reclaimed => return Ok(false),
         }
+        wake_all(&mut accepting);
         // invariant: as for the receiving part
         debug_assert!(
             self.set.senders.contains_key(&id),
@@ -885,60 +878,46 @@ where
         &mut self,
         publish: &mut H,
         directionality: Directionality,
-        waiter: OpenWaiter<'_>,
+        waiter: Option<StreamWaiter<'_>>,
     ) -> Result<StreamId, TryOpenStreamError<Lc>>
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
         // once the driver panicked, the set is not changed any more
         if let Some(end) = self.panic_end.as_ref().or(self.set.end.as_ref()) {
-            if let OpenWaiter::Keyed { token, .. } = waiter {
-                *token = None;
+            if let Some(waiter) = waiter {
+                waiter.forget();
             }
             return Err(LayerEndedError::new(end.clone()).into());
         }
-        let opened = match self.set.ledger.open_local(directionality) {
-            Ok(id) => {
-                self.set.clear_open_waiter(directionality, waiter);
-                self.create_local_stream(id);
-                Ok(id)
-            }
-            Err(_) => {
-                self.set.record_open_waiter(directionality, waiter);
-                Err(TryOpenStreamError::AtLimit)
-            }
-        };
+        let (opened, let_go) = self.set.open_local(directionality, waiter);
+        if let Some(id) = opened {
+            self.create_local_stream(id);
+        }
         self.set.sync_intents(publish);
-        opened
+        drop(let_go);
+        opened.ok_or(TryOpenStreamError::AtLimit)
     }
 
     fn poll_accept_now(
         &mut self,
-        cx: &mut Context<'_>,
         directionality: Directionality,
+        waiter: StreamWaiter<'_>,
     ) -> Poll<Result<StreamId, LayerEndedError<Lc>>> {
         if let Some(end) = self.panic_end.as_ref().or(self.set.end.as_ref()) {
+            waiter.forget();
             return Poll::Ready(Err(LayerEndedError::new(end.clone())));
         }
-        let queue = match directionality {
-            Directionality::Bidirectional => &mut self.set.accept_bidirectional,
-            Directionality::Unidirectional => &mut self.set.accept_unidirectional,
-        };
-        match queue.pop_front() {
-            Some(id) => {
-                // invariant: a stream of the peer enters the queue when its
-                // parts are made, and leaves the tables only when it is
-                // reclaimed, which needs its reader to be done with it
-                debug_assert!(
-                    self.set.receivers.contains_key(&id),
-                    "stream {id} to accept has no receiving part"
-                );
-                Poll::Ready(Ok(id))
-            }
-            None => {
-                keep_waker(self.set.accept_wakers.get_mut(directionality), cx.waker());
-                Poll::Pending
-            }
+        let (accepted, let_go) = self.set.accept_peer(directionality, waiter);
+        if let Some(id) = accepted
+            && !self.set.receivers.contains_key(&id)
+        {
+            self.create_peer_stream(id);
+        }
+        drop(let_go);
+        match accepted {
+            Some(id) => Poll::Ready(Ok(id)),
+            None => Poll::Pending,
         }
     }
 
@@ -1477,55 +1456,29 @@ where
         &mut self,
         publish: &mut StrategyPublisherOf<I>,
         directionality: Directionality,
-        waker: Option<&Waker>,
+        waiter: Option<StreamWaiter<'_>>,
     ) -> Result<StreamId, TryOpenStreamError<Lc>>
     where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
-        self.open_held_through(
-            &mut placed::<_, P, Ij>(publish),
-            directionality,
-            OpenWaiter::from(waker),
-        )
+        self.open_held_through(&mut placed::<_, P, Ij>(publish), directionality, waiter)
     }
 
-    fn poll_open_held<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        directionality: Directionality,
-        waiter: &mut Option<OpenWaiterToken>,
-        waker: &Waker,
-    ) -> Result<StreamId, TryOpenStreamError<Lc>>
-    where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
-    {
-        self.open_held_through(
-            &mut placed::<_, P, Ij>(publish),
-            directionality,
-            OpenWaiter::Keyed {
-                token: waiter,
-                waker,
-            },
-        )
-    }
-
-    fn cancel_open_wait(
-        &mut self,
-        directionality: Directionality,
-        waiter: OpenWaiterToken,
-    ) -> Option<Waker> {
+    fn cancel_wait(&mut self, wait: StreamWaiterToken) -> Option<Waker> {
         if self.panic_end.is_some() {
             return None;
         }
-        self.set.cancel_open_wait(directionality, waiter)
+        let cancelled = self.set.cancel_wait(wait);
+        drop(cancelled.removed);
+        cancelled.next
     }
 
     fn poll_accept_held(
         &mut self,
-        cx: &mut Context<'_>,
         directionality: Directionality,
+        waiter: StreamWaiter<'_>,
     ) -> Poll<Result<StreamId, LayerEndedError<Lc>>> {
-        self.poll_accept_now(cx, directionality)
+        self.poll_accept_now(directionality, waiter)
     }
 
     /// The credential names the stream whose writer is let go now.

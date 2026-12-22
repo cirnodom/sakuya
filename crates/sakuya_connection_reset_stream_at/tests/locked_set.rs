@@ -22,7 +22,7 @@ use sakuya_connection::{
         events::NoEvents,
         send_planning::HostSendStrategyTypes,
         streams::{
-            FlowControlParameters, StreamSet, StreamSetFacts, StreamSetFrameError,
+            FlowControlParameters, StreamSet, StreamSetFacts, StreamSetFrameError, StreamWaiter,
             StreamWriterCredential,
             locked::{LockedStreamSet, LockedStreamSetConfig, LockedStreamSetHandle},
             send::{
@@ -479,7 +479,10 @@ fn written_peer_stream(set: &mut ReliableSet, len: usize) -> StreamWriterCredent
             stream_frame(1, 1, false),
         )
         .expect("stream 1");
-    let accepted = lent(set).poll_accept_held(&mut context(), Directionality::Bidirectional);
+    let accepted = lent(set).poll_accept_held(
+        Directionality::Bidirectional,
+        StreamWaiter::new(&mut None, context().waker()),
+    );
     assert_eq!(accepted, Poll::Ready(Ok(id(1))));
     let writer = StreamWriterCredential::new(id(1));
     let wrote = lent(set).poll_write(

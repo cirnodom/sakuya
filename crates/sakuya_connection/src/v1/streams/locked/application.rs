@@ -27,8 +27,11 @@
 //!   so their MAX_STREAM_DATA and MAX_DATA; without data it waits for a
 //!   STREAM or RESET_STREAM frame of the stream.
 //! - Opening waits while the peer's limit allows no stream, and has
-//!   STREAMS_BLOCKED sent (RFC 9000 §4.6); accepting waits for the first
-//!   frame of a stream of the peer.
+//!   STREAMS_BLOCKED sent (RFC 9000 §4.6); accepting waits for the peer
+//!   to open a stream. Those who wait are woken in the order they began to,
+//!   one task for each stream that may be opened or accepted. One that finds
+//!   its stream taken by another try waits again, behind the others, and a
+//!   wait dropped after its wake passes the wake on.
 //! - Everything waiting ends when the layer does, and when the driver
 //!   panicked: every operation first looks whether the driver's panic
 //!   marked the layer's end, under the lock it keeps its waker under, and
@@ -110,7 +113,7 @@ use crate::{
     v1::{
         CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
         application_handles::{
-            connection::{LayerSelectionOf, keep_waker},
+            connection::LayerSelectionOf,
             credential::CredentialPointer,
             entry::LayerLoan,
             established_layer::{
@@ -124,9 +127,9 @@ use crate::{
         send::SendTypes,
         send_planning::{ComponentPublishing, HostSendStrategyTypes, PublisherOf},
         streams::{
-            OpenWaiterToken, StreamReaderCredential, StreamSet, StreamWriterCredential, StreamsOf,
+            StreamReaderCredential, StreamSet, StreamWaiter, StreamWaiterToken,
+            StreamWriterCredential, StreamsOf,
             native_set::{DriverStreamSetOf, StreamSetPositions},
-            open_waiters::OpenWaiter,
             send::StreamIntent,
         },
     },
@@ -1101,108 +1104,96 @@ where
 
     /// Open the next stream of `directionality` of this side under the
     /// set's lock, its parts held through the shared connection if `held`
-    /// says so; at the limit, keep `waiter` and have STREAMS_BLOCKED sent,
-    /// published through `publish`.
+    /// says so; at the limit, have `waiter` wait, if one is given, and
+    /// STREAMS_BLOCKED sent, published through `publish`.
     pub(super) fn open_local(
         &self,
         directionality: Directionality,
         publish: &mut H,
-        waiter: OpenWaiter<'_>,
+        waiter: Option<StreamWaiter<'_>>,
         held: bool,
     ) -> Result<FoundStream<Lc, K, Rs, P>, OpenRefused<Lc>> {
         let mut set = lock(&self.set);
         // once the driver panicked, the set is not changed any more
         if let Some(end) = self.panic_end().or(set.end.as_ref()) {
-            if let OpenWaiter::Keyed { token, .. } = waiter {
-                *token = None;
+            if let Some(waiter) = waiter {
+                waiter.forget();
             }
             return Err(OpenRefused::Ended(end.clone()));
         }
-        let opened = match set.ledger.open_local(directionality) {
-            Ok(id) => {
-                set.clear_open_waiter(directionality, waiter);
-                Ok((id, self.create_local_stream(&mut set, id, held)))
-            }
-            Err(_) => {
-                set.record_open_waiter(directionality, waiter);
-                Err(OpenRefused::AtLimit)
-            }
+        let (opened, let_go) = set.open_local(directionality, waiter);
+        let opened = match opened {
+            Some(id) => Ok((id, self.create_local_stream(&mut set, id, held))),
+            None => Err(OpenRefused::AtLimit),
         };
         set.sync_intents(publish);
+        drop(set);
+        drop(let_go);
         opened
     }
 
     /// The next stream of `directionality` the peer opened, under the
-    /// set's lock, its parts held through the shared connection from then
-    /// on if `held` says so; `Pending` with the waker of `cx` kept while
-    /// none is there.
+    /// set's lock, with the parts no frame made yet made now, held through
+    /// the shared connection from then on if `held` says so; `Pending` with
+    /// `waiter` waiting while none is there.
     #[allow(clippy::type_complexity)] // a stream of four type parameters
     pub(super) fn poll_accept(
         &self,
-        cx: &mut Context<'_>,
         directionality: Directionality,
+        waiter: StreamWaiter<'_>,
         held: bool,
     ) -> Poll<Result<FoundStream<Lc, K, Rs, P>, LayerEnd<Lc>>> {
         let mut set = lock(&self.set);
         if let Some(end) = self.panic_end().or(set.end.as_ref()) {
+            waiter.forget();
             return Poll::Ready(Err(end.clone()));
         }
-        loop {
-            let queue = match directionality {
-                Directionality::Bidirectional => &mut set.accept_bidirectional,
-                Directionality::Unidirectional => &mut set.accept_unidirectional,
-            };
-            let Some(id) = queue.pop_front() else {
-                keep_waker(set.accept_wakers.get_mut(directionality), cx.waker());
-                return Poll::Pending;
-            };
+        let (accepted, let_go) = set.accept_peer(directionality, waiter);
+        let accepted = accepted.map(|id| {
+            if !set.receivers.contains_key(&id) {
+                self.create_peer_stream(&mut set, id);
+            }
             let parts = (
                 set.senders.get(&id).cloned(),
                 set.receivers.get(&id).cloned(),
             );
-            // invariant: a stream of the peer enters the queue when its
-            // parts are made, and leaves the tables only when it is
-            // reclaimed, which needs its reader to be done with it
-            debug_assert!(
-                parts.1.is_some(),
-                "stream {id} to accept has no receiving part"
-            );
-            if parts.1.is_some() {
-                if held {
-                    // under the set's lock, before anyone reclaims it: its
-                    // receiving part is not done before it is read
-                    if let Some(part) = &parts.0 {
-                        part.hold();
-                    }
-                    if let Some(part) = &parts.1 {
-                        part.hold();
-                    }
+            if held {
+                // under the set's lock, before anyone reclaims it: its
+                // receiving part is not done before it is read
+                if let Some(part) = &parts.0 {
+                    part.hold();
                 }
-                return Poll::Ready(Ok((id, parts)));
+                if let Some(part) = &parts.1 {
+                    part.hold();
+                }
             }
+            (id, parts)
+        });
+        drop(set);
+        drop(let_go);
+        match accepted {
+            Some(accepted) => Poll::Ready(Ok(accepted)),
+            None => Poll::Pending,
         }
     }
 }
 
 impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
-    /// Cancel a pending open registration identified by `token`, returning
-    /// a next queued waiter to wake outside any locks if stream credit is
-    /// available.
-    pub(super) fn cancel_open_wait_locked(
-        &self,
-        directionality: Directionality,
-        token: OpenWaiterToken,
-    ) -> Option<Waker> {
+    /// The wait `wait` names is given up; the waker of the task to be woken
+    /// in its place, if there is one, once no lock is held.
+    pub(super) fn cancel_wait_unwoken(&self, wait: StreamWaiterToken) -> Option<Waker> {
         if self.panic_end().is_some() {
             return None;
         }
-        lock(&self.set).cancel_open_wait(directionality, token)
+        let cancelled = lock(&self.set).cancel_wait(wait);
+        drop(cancelled.removed);
+        cancelled.next
     }
 
-    /// Cancel a pending open registration identified by `token`, waking a
-    /// successor outside the set's lock if needed.
-    pub(super) fn cancel_open_wait(&self, directionality: Directionality, token: OpenWaiterToken) {
-        if let Some(next) = self.cancel_open_wait_locked(directionality, token) {
+    /// The wait `wait` names is given up, and the task to be woken in its
+    /// place is woken.
+    pub(super) fn cancel_wait(&self, wait: StreamWaiterToken) {
+        if let Some(next) = self.cancel_wait_unwoken(wait) {
             next.wake();
         }
     }
@@ -1253,7 +1244,7 @@ type ReceiveShareOf<Lc, K, Rs, P, H, E, A> =
 fn expect_part<X>(part: Option<X>) -> X {
     // invariant: `create_local_stream` makes the sending part of every
     // stream it opens and the receiving part of a bidirectional one, and
-    // a stream of the peer enters the queue with the parts it has
+    // `poll_accept` makes the parts an accepted stream lacks
     part.unwrap_or_else(|| unreachable!("a stream is opened or accepted with its parts"))
 }
 
@@ -1266,11 +1257,11 @@ type ReaderOf<Lc, K, Rs, P, H, Ro, E> =
     StreamReader<LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E>>;
 
 /// Open a bidirectional stream on the set `shared` now, publishing through
-/// a clone of its intake; at the limit, keep `waiter`.
+/// a clone of its intake; at the limit, have `waiter` wait, if one is given.
 #[allow(clippy::type_complexity)] // a writer and a reader
 fn open_bi_now<Lc, K, Rs, P, H, Ro, E>(
     shared: &Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
-    waiter: OpenWaiter<'_>,
+    waiter: Option<StreamWaiter<'_>>,
 ) -> Result<
     (
         WriterOf<Lc, K, Rs, P, H, E>,
@@ -1299,7 +1290,7 @@ where
 #[allow(clippy::type_complexity)] // a writer or reader of seven type parameters
 fn open_uni_now<Lc, K, Rs, P, H, Ro, E>(
     shared: &Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
-    waiter: OpenWaiter<'_>,
+    waiter: Option<StreamWaiter<'_>>,
 ) -> Result<WriterOf<Lc, K, Rs, P, H, E>, OpenRefused<Lc>>
 where
     Rs: StreamResets,
@@ -1318,11 +1309,11 @@ where
 }
 
 /// The next bidirectional stream the peer opened on the set `shared`;
-/// `Pending` with the waker of `cx` kept while none is there.
+/// `Pending` with `waiter` waiting while none is there.
 #[allow(clippy::type_complexity)] // a writer and a reader
 fn poll_accept_bi<Lc, K, Rs, P, H, Ro, E>(
     shared: &Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
-    cx: &mut Context<'_>,
+    waiter: StreamWaiter<'_>,
 ) -> Poll<
     Result<
         (
@@ -1339,7 +1330,7 @@ where
     E: SharedEvents,
 {
     shared
-        .poll_accept(cx, Directionality::Bidirectional, false)
+        .poll_accept(Directionality::Bidirectional, waiter, false)
         .map(|accepted| match accepted {
             Ok((id, parts)) => {
                 let (writer, reader) = handles(shared, id, parts);
@@ -1354,7 +1345,7 @@ where
 #[allow(clippy::type_complexity)] // a writer or reader of seven type parameters
 fn poll_accept_uni<Lc, K, Rs, P, H, Ro, E>(
     shared: &Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
-    cx: &mut Context<'_>,
+    waiter: StreamWaiter<'_>,
 ) -> Poll<Result<ReaderOf<Lc, K, Rs, P, H, Ro, E>, LayerEndedError<Lc>>>
 where
     Rs: StreamResets,
@@ -1363,7 +1354,7 @@ where
     E: SharedEvents,
 {
     shared
-        .poll_accept(cx, Directionality::Unidirectional, false)
+        .poll_accept(Directionality::Unidirectional, waiter, false)
         .map(|accepted| match accepted {
             Ok((id, parts)) => {
                 let (_, reader) = handles(shared, id, parts);
@@ -1534,41 +1525,31 @@ where
         Self: 'a;
 
     fn open_bi_detached(&self) -> Self::OpenBiDetached<'_> {
-        OpenDetachedFuture {
-            handle: self,
-            shared: None,
-            directionality: Directionality::Bidirectional,
-            waiter: None,
-            completed: false,
-            open: open_bi_now::<
-                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-                K,
-                Rs,
-                P,
-                H,
+        DetachedStreamFuture::new(self, |shared, waiter| {
+            waited(open_bi_now::<
+                _,
+                _,
+                _,
+                _,
+                _,
                 <LayerSelectionOf<ChoicesOf<S>> as LayerSelection>::Role,
-                E,
-            >,
-        }
+                _,
+            >(shared, Some(waiter)))
+        })
     }
 
     fn open_uni_detached(&self) -> Self::OpenUniDetached<'_> {
-        OpenDetachedFuture {
-            handle: self,
-            shared: None,
-            directionality: Directionality::Unidirectional,
-            waiter: None,
-            completed: false,
-            open: open_uni_now::<
-                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-                K,
-                Rs,
-                P,
-                H,
+        DetachedStreamFuture::new(self, |shared, waiter| {
+            waited(open_uni_now::<
+                _,
+                _,
+                _,
+                _,
+                _,
                 <LayerSelectionOf<ChoicesOf<S>> as LayerSelection>::Role,
-                E,
-            >,
-        }
+                _,
+            >(shared, Some(waiter)))
+        })
     }
 
     fn try_open_bi_detached(
@@ -1580,7 +1561,7 @@ where
         ),
         TryOpenStreamError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
     > {
-        self.with_set::<_, K, H, Rs, P, E>(|shared| tried(open_bi_now(shared, OpenWaiter::None)))
+        self.with_set::<_, K, H, Rs, P, E>(|shared| tried(open_bi_now(shared, None)))
             .unwrap_or_else(|end| Err(LayerEndedError::new(end).into()))
     }
 
@@ -1599,7 +1580,7 @@ where
                 _,
                 <LayerSelectionOf<ChoicesOf<S>> as LayerSelection>::Role,
                 _,
-            >(shared, OpenWaiter::None))
+            >(shared, None))
         })
         .unwrap_or_else(|end| Err(LayerEndedError::new(end).into()))
     }
@@ -1608,95 +1589,45 @@ where
 /// Shared state of a locked stream set.
 type SharedSet<Lc, K, H, Rs, P, E> = Arc<StreamSetShare<Lc, K, H, Rs, P, E>>;
 
-/// Non-blocking open helper used by [`ShareOpenFuture`] and [`OpenDetachedFuture`].
-type OpenShareFn<Lc, K, H, Rs, P, E, R> =
-    fn(&SharedSet<Lc, K, H, Rs, P, E>, OpenWaiter<'_>) -> Result<R, OpenRefused<Lc>>;
+/// One try of a wait to open or to accept a stream on the set given.
+type StreamTry<Lc, K, H, Rs, P, E, R> =
+    fn(&SharedSet<Lc, K, H, Rs, P, E>, StreamWaiter<'_>) -> Poll<Result<R, LayerEndedError<Lc>>>;
 
-/// Cancellable future opening a stream directly against a [`StreamSetShare`],
-/// unregistering its pending waiter entry on drop.
-#[cfg(test)]
-pub(super) struct ShareOpenFuture<Lc, K, H, Rs: StreamResets, P, E, R> {
-    shared: SharedSet<Lc, K, H, Rs, P, E>,
-    directionality: Directionality,
-    waiter: Option<OpenWaiterToken>,
+/// The wait to open or to accept a stream with independent shares: each poll
+/// lends the layer once, and dropping it withdraws its registration.
+struct DetachedStreamFuture<'a, S: SharedConnection, Lc, K, H, Rs: StreamResets, P, E, R> {
+    handle: &'a EstablishedLayerHandle<S>,
+    /// The set `waiting` is registered with, once it waited.
+    shared: Option<SharedSet<Lc, K, H, Rs, P, E>>,
+    waiting: Option<StreamWaiterToken>,
     completed: bool,
-    open: OpenShareFn<Lc, K, H, Rs, P, E, R>,
+    attempt: StreamTry<Lc, K, H, Rs, P, E, R>,
 }
 
-#[cfg(test)]
-impl<Lc, K, H, Rs: StreamResets, P, E, R> ShareOpenFuture<Lc, K, H, Rs, P, E, R> {
-    pub(super) fn new(
-        shared: SharedSet<Lc, K, H, Rs, P, E>,
-        directionality: Directionality,
-        open: OpenShareFn<Lc, K, H, Rs, P, E, R>,
+impl<'a, S: SharedConnection, Lc, K, H, Rs: StreamResets, P, E, R>
+    DetachedStreamFuture<'a, S, Lc, K, H, Rs, P, E, R>
+{
+    fn new(
+        handle: &'a EstablishedLayerHandle<S>,
+        attempt: StreamTry<Lc, K, H, Rs, P, E, R>,
     ) -> Self {
         Self {
-            shared,
-            directionality,
-            waiter: None,
+            handle,
+            shared: None,
+            waiting: None,
             completed: false,
-            open,
+            attempt,
         }
     }
-}
-
-#[cfg(test)]
-impl<Lc, K, H, Rs: StreamResets, P, E, R> Unpin for ShareOpenFuture<Lc, K, H, Rs, P, E, R> {}
-
-#[cfg(test)]
-impl<Lc, K, H, Rs: StreamResets, P, E, R> Future for ShareOpenFuture<Lc, K, H, Rs, P, E, R> {
-    type Output = Result<R, LayerEndedError<Lc>>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        if self.completed {
-            return Poll::Pending;
-        }
-        let this = &mut *self;
-        let poll = waited((this.open)(
-            &this.shared,
-            OpenWaiter::Keyed {
-                token: &mut this.waiter,
-                waker: cx.waker(),
-            },
-        ));
-        if poll.is_ready() {
-            this.completed = true;
-            this.waiter = None;
-        }
-        poll
-    }
-}
-
-#[cfg(test)]
-impl<Lc, K, H, Rs: StreamResets, P, E, R> Drop for ShareOpenFuture<Lc, K, H, Rs, P, E, R> {
-    fn drop(&mut self) {
-        if !self.completed
-            && let Some(waiter) = self.waiter.take()
-        {
-            self.shared.cancel_open_wait(self.directionality, waiter);
-        }
-    }
-}
-
-/// Future returned by [`OpenDetachedStreams::open_bi_detached`] and
-/// [`OpenDetachedStreams::open_uni_detached`] that unregisters its pending
-/// waiter entry when dropped.
-struct OpenDetachedFuture<'a, S: SharedConnection, Lc, K, H, Rs: StreamResets, P, E, R> {
-    handle: &'a EstablishedLayerHandle<S>,
-    shared: Option<SharedSet<Lc, K, H, Rs, P, E>>,
-    directionality: Directionality,
-    waiter: Option<OpenWaiterToken>,
-    completed: bool,
-    open: OpenShareFn<Lc, K, H, Rs, P, E, R>,
 }
 
 impl<S: SharedConnection, Lc, K, H, Rs: StreamResets, P, E, R> Unpin
-    for OpenDetachedFuture<'_, S, Lc, K, H, Rs, P, E, R>
+    for DetachedStreamFuture<'_, S, Lc, K, H, Rs, P, E, R>
 {
 }
 
 impl<S, K, H, Rs, P, E, R> Future
-    for OpenDetachedFuture<'_, S, CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>, K, H, Rs, P, E, R>
+    for DetachedStreamFuture<'_, S, CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>, K, H, Rs, P, E, R>
 where
     S: SharedConnection<Composition: StreamAccess>,
     <S::Composition as ConnectionComposition>::Driver: Lend<
@@ -1735,22 +1666,16 @@ where
         let poll = this
             .handle
             .with_set::<_, K, H, Rs, P, E>(|shared| {
-                let res = (this.open)(
-                    shared,
-                    OpenWaiter::Keyed {
-                        token: &mut this.waiter,
-                        waker: cx.waker(),
-                    },
-                );
-                if matches!(res, Err(OpenRefused::AtLimit)) && this.shared.is_none() {
+                let poll = (this.attempt)(shared, StreamWaiter::new(&mut this.waiting, cx.waker()));
+                if poll.is_pending() && this.shared.is_none() {
                     this.shared = Some(Arc::clone(shared));
                 }
-                waited(res)
+                poll
             })
             .unwrap_or_else(|end| Poll::Ready(Err(LayerEndedError::new(end))));
         if poll.is_ready() {
             this.completed = true;
-            this.waiter = None;
+            this.waiting = None;
             this.shared = None;
         }
         poll
@@ -1758,21 +1683,18 @@ where
 }
 
 impl<S: SharedConnection, Lc, K, H, Rs: StreamResets, P, E, R> Drop
-    for OpenDetachedFuture<'_, S, Lc, K, H, Rs, P, E, R>
+    for DetachedStreamFuture<'_, S, Lc, K, H, Rs, P, E, R>
 {
     fn drop(&mut self) {
-        if !self.completed
-            && let (Some(shared), Some(waiter)) = (self.shared.take(), self.waiter.take())
-        {
-            shared.cancel_open_wait(self.directionality, waiter);
+        if let (Some(shared), Some(waiting)) = (self.shared.take(), self.waiting.take()) {
+            shared.cancel_wait(waiting);
         }
     }
 }
 
 /// The handle of an established layer whose stream set is the locked one
-/// accepts the peer's streams with independent shares from the set's
-/// queues, in the order their first frames arrived; each poll lends the
-/// layer once, and `I` is as for opening.
+/// accepts the peer's streams with independent shares, in the order they
+/// opened; each poll lends the layer once, and `I` is as for opening.
 impl<S, K, H, Rs, P, E, I> AcceptDetachedStreams<I> for EstablishedLayerHandle<S>
 where
     S: SharedConnection<Composition: StreamAccess>,
@@ -1842,16 +1764,10 @@ where
         Self: 'a;
 
     fn accept_bi_detached(&self) -> Self::AcceptBiDetached<'_> {
-        poll_fn(move |cx| {
-            self.with_set::<_, K, H, Rs, P, E>(|shared| poll_accept_bi(shared, cx))
-                .unwrap_or_else(|end| Poll::Ready(Err(LayerEndedError::new(end))))
-        })
+        DetachedStreamFuture::new(self, poll_accept_bi)
     }
 
     fn accept_uni_detached(&self) -> Self::AcceptUniDetached<'_> {
-        poll_fn(move |cx| {
-            self.with_set::<_, K, H, Rs, P, E>(|shared| poll_accept_uni(shared, cx))
-                .unwrap_or_else(|end| Poll::Ready(Err(LayerEndedError::new(end))))
-        })
+        DetachedStreamFuture::new(self, poll_accept_uni)
     }
 }

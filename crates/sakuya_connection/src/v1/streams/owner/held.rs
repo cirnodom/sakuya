@@ -1,6 +1,6 @@
 //! Credentials for the stream halves of a selected set.
 
-use core::task::{Context, Poll, Waker};
+use core::task::{Poll, Waker};
 use sakuya_stream_v1::connection::{LayerEnd, LayerEndedError};
 use sakuya_wire_v1::stream_id::{Directionality, StreamId};
 
@@ -16,8 +16,8 @@ use crate::{
             ComponentPublishing, HostSendStrategyTypes, PublisherOf, StrategyPublisherFor,
         },
         streams::{
-            StreamReaderCredential, StreamSet, StreamSetFamily, StreamWriterCredential,
-            native_set::StreamSetPositions, send::StreamIntent,
+            StreamReaderCredential, StreamSet, StreamSetFamily, StreamWaiter, StreamWaiterToken,
+            StreamWriterCredential, native_set::StreamSetPositions, send::StreamIntent,
         },
     },
 };
@@ -140,7 +140,8 @@ where
         }
     }
 
-    /// Open a local stream, optionally registering a waker at the peer's limit.
+    /// Open a local stream; at the peer's limit, `waiter` waits if one is
+    /// given.
     ///
     /// # Errors
     ///
@@ -148,11 +149,11 @@ where
     pub fn open_held(
         &mut self,
         directionality: Directionality,
-        waker: Option<&Waker>,
+        waiter: Option<StreamWaiter<'_>>,
     ) -> Result<HeldStream<T, P>, TryOpenStreamError<CloseCauseOf<T, P>>> {
         let id = self
             .streams
-            .open_held::<P::Intent, _>(self.publisher, directionality, waker)?;
+            .open_held::<P::Intent, _>(self.publisher, directionality, waiter)?;
         Ok(match directionality {
             Directionality::Bidirectional => self.bidirectional(id),
             Directionality::Unidirectional => {
@@ -161,23 +162,31 @@ where
         })
     }
 
-    /// Accept the peer's next stream, registering this task while waiting.
+    /// Accept the peer's next stream, in the order they opened; `waiter`
+    /// waits while there is none.
     ///
     /// # Errors
     ///
     /// Returns the originating layer's end if the set has stopped.
     pub fn poll_accept_held(
         &mut self,
-        cx: &mut Context<'_>,
         directionality: Directionality,
+        waiter: StreamWaiter<'_>,
     ) -> Poll<Accepted<T, P>> {
-        let id = core::task::ready!(self.streams.poll_accept_held(cx, directionality))?;
+        let id = core::task::ready!(self.streams.poll_accept_held(directionality, waiter))?;
         Poll::Ready(Ok(match directionality {
             Directionality::Bidirectional => self.bidirectional(id),
             Directionality::Unidirectional => {
                 HeldStream::Receiving(HeldReader::new(self.notices, id))
             }
         }))
+    }
+
+    /// Give up a wait to open or to accept a stream, by its registration.
+    /// The waker returned, if any, is of the task to be woken in its place,
+    /// once this borrow ends.
+    pub fn cancel_wait(&mut self, wait: StreamWaiterToken) -> Option<Waker> {
+        self.streams.cancel_wait(wait)
     }
 
     /// Lend a writer to an operation on this set. Returns `None` for a

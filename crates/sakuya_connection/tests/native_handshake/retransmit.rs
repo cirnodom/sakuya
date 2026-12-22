@@ -15,7 +15,7 @@ use sakuya_connection::v1::{
     send::SendTypes,
     send_planning::{DriverLinkPathPlannerOf, PublisherOf, SendStrategyPublisher},
     streams::{
-        StreamReaderCredential, StreamSet, StreamWriterCredential, StreamsOf,
+        StreamReaderCredential, StreamSet, StreamWaiter, StreamWriterCredential, StreamsOf,
         native_set::{DriverStreamSetOf, StreamSetPositions},
     },
 };
@@ -161,6 +161,7 @@ fn a_lost_one_rtt_stream_is_retransmitted_after_pto_and_acknowledged() {
         assert!(acknowledged(client, &mut cx).is_pending());
 
         let mut received = None;
+        let mut waiting = None;
         for elapsed in 1..=3_000 {
             advance_to(sent_at + ms(elapsed));
             assert!(co.poll(client).is_pending());
@@ -182,7 +183,7 @@ fn a_lost_one_rtt_stream_is_retransmitted_after_pto_and_acknowledged() {
                             List![DriverStreamSetOf<ServerChoices, Parts>, Publisher<ServerChoices>],
                         >();
                         let set = set.streams_mut();
-                        let stream = match stream_set!(ServerChoices, poll_accept_held []; set, &mut cx, Directionality::Bidirectional) {
+                        let stream = match stream_set!(ServerChoices, poll_accept_held []; set, Directionality::Bidirectional, StreamWaiter::new(&mut waiting, cx.waker())) {
                             Poll::Ready(stream) => stream.expect("the server is still connected"),
                             Poll::Pending => return None,
                         };

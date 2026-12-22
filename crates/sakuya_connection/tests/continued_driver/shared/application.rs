@@ -151,9 +151,15 @@ fn clones_exchange_stream_credentials_and_driver_drop_ends_all_access() {
         panic!("the peer granted a bidirectional stream")
     };
     assert_eq!(writer.stream_id(), reader.stream_id());
+    let mut waiting = None;
     let mut incoming = Waiting::new(poll_fn(move |cx| {
         acceptor
-            .with_stream_access(|access| access.poll_accept_held(cx, Directionality::Bidirectional))
+            .with_stream_access(|access| {
+                access.poll_accept_held(
+                    Directionality::Bidirectional,
+                    StreamWaiter::new(&mut waiting, cx.waker()),
+                )
+            })
             .unwrap()
     }));
     assert!(incoming.poll().is_pending());
@@ -254,10 +260,14 @@ fn clones_exchange_stream_credentials_and_driver_drop_ends_all_access() {
         .unwrap();
 
     let waiter = handle.clone();
+    let mut waiting = None;
     let mut pending = Waiting::new(poll_fn(move |cx| {
-        match waiter
-            .with_stream_access(|access| access.poll_accept_held(cx, Directionality::Bidirectional))
-        {
+        match waiter.with_stream_access(|access| {
+            access.poll_accept_held(
+                Directionality::Bidirectional,
+                StreamWaiter::new(&mut waiting, cx.waker()),
+            )
+        }) {
             Some(result) => result.map(Some),
             None => Poll::Ready(None),
         }

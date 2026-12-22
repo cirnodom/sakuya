@@ -12,7 +12,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use core::task::{Context, Poll, Waker};
+use core::task::{Poll, Waker};
 use nitori_hetero::sum::Sum1;
 use sakuya_stream_sets::resets::{Rfc9000StreamResets, StreamResets};
 use sakuya_stream_v1::send_options::{destination::AnyActiveLinkPath, urgency::Urgency};
@@ -31,7 +31,7 @@ use sakuya_wire_v1::{
 };
 
 use super::{
-    FlowControlParameters, StreamReaderCredential, StreamSet, StreamSetFacts,
+    FlowControlParameters, StreamReaderCredential, StreamSet, StreamSetFacts, StreamWaiter,
     locked::{LockedStreamSet, LockedStreamSetConfig, tests::TestTypes},
     owned::{OwnedStreamSet, OwnedStreamSetConfig},
     send::{StreamIntent, StreamIntentKey},
@@ -127,9 +127,11 @@ fn run<X, Rs>(
 {
     set.on_stream_frame(publish, EncryptionLevel::OneRtt, stream_frame(0, 10))
         .expect("within the limits");
-    let mut cx = Context::from_waker(Waker::noop());
     assert!(matches!(
-        set.poll_accept_held(&mut cx, Directionality::Unidirectional),
+        set.poll_accept_held(
+            Directionality::Unidirectional,
+            StreamWaiter::new(&mut None, Waker::noop()),
+        ),
         Poll::Ready(Ok(accepted)) if accepted == stream()
     ));
     set.reclaim_reader(publish, StreamReaderCredential::new(stream()));

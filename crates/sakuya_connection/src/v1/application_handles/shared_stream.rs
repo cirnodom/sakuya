@@ -79,8 +79,8 @@ use crate::{
             StrategyPublisherFor,
         },
         streams::{
-            OpenWaiterToken, StreamReaderCredential, StreamSet, StreamWriterCredential, StreamsOf,
-            held_part_gone,
+            StreamReaderCredential, StreamSet, StreamWaiter, StreamWaiterToken,
+            StreamWriterCredential, StreamsOf, held_part_gone,
             native_set::{DriverStreamSetOf, StreamSetPositions},
             send::StreamIntent,
         },
@@ -558,41 +558,12 @@ where
         ))
     }
 
-    /// Open a stream of `directionality` now, keeping any pending waiter
-    /// registration in `waiter` for updates or cancellation.
-    fn poll_open_held_now<I>(
-        &self,
-        directionality: Directionality,
-        waiter: &mut Option<OpenWaiterToken>,
-        waker: &core::task::Waker,
-    ) -> Result<StreamId, TryOpenStreamError<CloseCauseOfShared<S>>>
-    where
-        ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
-        I: 'static,
-        StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
-                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-                SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-                StreamResetsOfParts<ProtocolOf<S>>,
-                SendParameters = SendParametersOf<ChoicesOf<S>>,
-            >,
-        PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
-            StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
-    {
-        with_held_set::<S, _, I>(self.reach(), |set, publish| {
-            set.poll_open_held::<I, _>(publish, directionality, waiter, waker)
-        })
-        .unwrap_or_else(|ended| {
-            *waiter = None;
-            Err(ended.into())
-        })
-    }
-
-    /// Open a stream of `directionality` now; at the limit, keep `waker` if
-    /// one is given.
+    /// Open a stream of `directionality` now; at the limit, have `waiter`
+    /// wait, if one is given.
     fn open_held_now<I>(
         &self,
         directionality: Directionality,
-        waker: Option<&core::task::Waker>,
+        waiter: Option<StreamWaiter<'_>>,
     ) -> Result<StreamId, TryOpenStreamError<CloseCauseOfShared<S>>>
     where
         ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
@@ -607,17 +578,17 @@ where
             StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
     {
         with_held_set::<S, _, I>(self.reach(), |set, publish| {
-            set.open_held::<I, _>(publish, directionality, waker)
+            set.open_held::<I, _>(publish, directionality, waiter)
         })
         .unwrap_or_else(|ended| Err(ended.into()))
     }
 
     /// The next stream of `directionality` the peer opened, or `Pending`
-    /// with the waker of `cx` kept.
+    /// with `waiter` waiting.
     fn poll_accept_held_now<I>(
         &self,
-        cx: &mut core::task::Context<'_>,
         directionality: Directionality,
+        waiter: StreamWaiter<'_>,
     ) -> Poll<Result<StreamReaderCredential, LayerEndedOf<S>>>
     where
         ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
@@ -632,7 +603,7 @@ where
             StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
     {
         with_held_set::<S, _, I>(self.reach(), |set, _| {
-            set.poll_accept_held(cx, directionality).map_ok(|id| {
+            set.poll_accept_held(directionality, waiter).map_ok(|id| {
                 let credential = StreamReaderCredential::new(id);
                 if set.received_zero_rtt(&credential) {
                     credential.note_zero_rtt();
@@ -706,30 +677,23 @@ where
         Self: 'a;
 
     fn open_bi(&self) -> Self::OpenBi<'_> {
-        OpenHeldFuture {
-            handle: self,
-            directionality: Directionality::Bidirectional,
-            waiter: None,
-            completed: false,
-            map: |handle, id| {
-                (
-                    handle.held_writer::<I>(id),
-                    handle.held_reader::<I>(StreamReaderCredential::new(id)),
-                )
-            },
-            _marker: PhantomData,
-        }
+        HeldStreamFuture::new(self, |handle, waiter| {
+            waited(handle.open_held_now::<I>(Directionality::Bidirectional, Some(waiter))).map_ok(
+                |id| {
+                    (
+                        handle.held_writer::<I>(id),
+                        handle.held_reader::<I>(StreamReaderCredential::new(id)),
+                    )
+                },
+            )
+        })
     }
 
     fn open_uni(&self) -> Self::OpenUni<'_> {
-        OpenHeldFuture {
-            handle: self,
-            directionality: Directionality::Unidirectional,
-            waiter: None,
-            completed: false,
-            map: |handle, id| handle.held_writer::<I>(id),
-            _marker: PhantomData,
-        }
+        HeldStreamFuture::new(self, |handle, waiter| {
+            waited(handle.open_held_now::<I>(Directionality::Unidirectional, Some(waiter)))
+                .map_ok(|id| handle.held_writer::<I>(id))
+        })
     }
 
     fn try_open_bi(
@@ -761,9 +725,16 @@ where
     }
 }
 
-/// Future returned by [`OpenStreams::open_bi`] and [`OpenStreams::open_uni`]
-/// that unregisters its pending waiter entry when dropped.
-struct OpenHeldFuture<'a, S: SharedConnection, I, R>
+/// One try of a wait to open or to accept a stream through the handle given.
+type HeldStreamTry<S, R> = fn(
+    &EstablishedLayerHandle<S>,
+    StreamWaiter<'_>,
+) -> Poll<Result<R, LayerEndedError<CloseCauseOfShared<S>>>>;
+
+/// The wait to open or to accept a stream through the shared connection:
+/// each poll lends the layer once, and dropping it withdraws its
+/// registration.
+struct HeldStreamFuture<'a, S: SharedConnection, I, R>
 where
     S::Composition: StreamAccess,
     ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
@@ -783,14 +754,43 @@ where
         StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
 {
     handle: &'a EstablishedLayerHandle<S>,
-    directionality: Directionality,
-    waiter: Option<OpenWaiterToken>,
+    waiting: Option<StreamWaiterToken>,
     completed: bool,
-    map: fn(&EstablishedLayerHandle<S>, StreamId) -> R,
+    attempt: HeldStreamTry<S, R>,
     _marker: PhantomData<fn() -> I>,
 }
 
-impl<S: SharedConnection, I, R> Unpin for OpenHeldFuture<'_, S, I, R>
+impl<'a, S: SharedConnection, I, R> HeldStreamFuture<'a, S, I, R>
+where
+    S::Composition: StreamAccess,
+    ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
+    I: 'static,
+    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
+    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
+        >,
+    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: StreamSet<
+            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
+            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+            StreamResetsOfParts<ProtocolOf<S>>,
+            SendParameters = SendParametersOf<ChoicesOf<S>>,
+        >,
+    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>:
+        StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
+{
+    fn new(handle: &'a EstablishedLayerHandle<S>, attempt: HeldStreamTry<S, R>) -> Self {
+        Self {
+            handle,
+            waiting: None,
+            completed: false,
+            attempt,
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<S: SharedConnection, I, R> Unpin for HeldStreamFuture<'_, S, I, R>
 where
     S::Composition: StreamAccess,
     ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
@@ -811,7 +811,7 @@ where
 {
 }
 
-impl<S: SharedConnection, I, R> Future for OpenHeldFuture<'_, S, I, R>
+impl<S: SharedConnection, I, R> Future for HeldStreamFuture<'_, S, I, R>
 where
     S::Composition: StreamAccess,
     ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
@@ -837,26 +837,19 @@ where
             return Poll::Pending;
         }
         let this = &mut *self;
-        let result =
-            this.handle
-                .poll_open_held_now::<I>(this.directionality, &mut this.waiter, cx.waker());
-        match waited(result) {
-            Poll::Ready(Ok(id)) => {
-                this.completed = true;
-                this.waiter = None;
-                Poll::Ready(Ok((this.map)(this.handle, id)))
-            }
-            Poll::Ready(Err(ended)) => {
-                this.completed = true;
-                this.waiter = None;
-                Poll::Ready(Err(ended))
-            }
-            Poll::Pending => Poll::Pending,
+        let poll = (this.attempt)(
+            this.handle,
+            StreamWaiter::new(&mut this.waiting, cx.waker()),
+        );
+        if poll.is_ready() {
+            this.completed = true;
+            this.waiting = None;
         }
+        poll
     }
 }
 
-impl<S: SharedConnection, I, R> Drop for OpenHeldFuture<'_, S, I, R>
+impl<S: SharedConnection, I, R> Drop for HeldStreamFuture<'_, S, I, R>
 where
     S::Composition: StreamAccess,
     ProtocolOf<S>: StreamResetsOf + StreamSetPositions<Intent = I>,
@@ -876,14 +869,11 @@ where
         StrategyPublisherFor<StreamIntent<SendParametersOf<ChoicesOf<S>>>, I>,
 {
     fn drop(&mut self) {
-        if !self.completed
-            && let Some(waiter) = self.waiter.take()
-        {
-            let next = with_held_set::<S, _, I>(self.handle.reach(), |set, _| {
-                set.cancel_open_wait(self.directionality, waiter)
-            })
-            .ok()
-            .flatten();
+        if let Some(waiting) = self.waiting.take() {
+            let next =
+                with_held_set::<S, _, I>(self.handle.reach(), |set, _| set.cancel_wait(waiting))
+                    .ok()
+                    .flatten();
             if let Some(waker) = next {
                 waker.wake();
             }
@@ -892,9 +882,8 @@ where
 }
 
 /// The handle of an established layer accepts the peer's streams through
-/// the shared connection, whatever its stream set, in the order their
-/// first frames arrived; each poll lends the layer once, and `I` is as for
-/// opening.
+/// the shared connection, whatever its stream set, in the order they opened;
+/// each poll lends the layer once, and `I` is as for opening.
 impl<S, I> AcceptStreams<I> for EstablishedLayerHandle<S>
 where
     S: SharedConnection<Composition: StreamAccess>,
@@ -941,21 +930,23 @@ where
         Self: 'a;
 
     fn accept_bi(&self) -> Self::AcceptBi<'_> {
-        poll_fn(move |cx| {
-            self.poll_accept_held_now::<I>(cx, Directionality::Bidirectional)
+        HeldStreamFuture::new(self, |handle, waiter| {
+            handle
+                .poll_accept_held_now::<I>(Directionality::Bidirectional, waiter)
                 .map_ok(|credential| {
                     (
-                        self.held_writer(credential.stream_id()),
-                        self.held_reader(credential),
+                        handle.held_writer::<I>(credential.stream_id()),
+                        handle.held_reader::<I>(credential),
                     )
                 })
         })
     }
 
     fn accept_uni(&self) -> Self::AcceptUni<'_> {
-        poll_fn(move |cx| {
-            self.poll_accept_held_now::<I>(cx, Directionality::Unidirectional)
-                .map_ok(|credential| self.held_reader(credential))
+        HeldStreamFuture::new(self, |handle, waiter| {
+            handle
+                .poll_accept_held_now::<I>(Directionality::Unidirectional, waiter)
+                .map_ok(|credential| handle.held_reader::<I>(credential))
         })
     }
 }

@@ -29,7 +29,7 @@ use sakuya_connection::{
         send::SendTypes,
         send_planning::PublisherOf,
         streams::{
-            StreamReaderCredential, StreamSet, StreamWriterCredential, StreamsOf,
+            StreamReaderCredential, StreamSet, StreamWaiter, StreamWriterCredential, StreamsOf,
             locked::LockedStreamSetFamily,
         },
     },
@@ -277,9 +277,12 @@ macro_rules! native_stream_set {
                         Self::lent(streams)
                             .on_stream_frame(publisher, EncryptionLevel::OneRtt, frame.into())
                             .unwrap();
-                        let mut cx = Context::from_waker(core::task::Waker::noop());
+                        let waiter = &mut None;
                         assert!(matches!(
-                            Self::lent(streams).poll_accept_held(&mut cx, Directionality::Bidirectional),
+                            Self::lent(streams).poll_accept_held(
+                                Directionality::Bidirectional,
+                                StreamWaiter::new(waiter, core::task::Waker::noop()),
+                            ),
                             Poll::Ready(Ok(accepted)) if accepted == id
                         ));
                         StreamWriterCredential::new(id)
@@ -466,7 +469,10 @@ macro_rules! native_stream_set {
                     let streams = Fixture::lent(streams);
                     let mut cx = Context::from_waker(core::task::Waker::noop());
                     assert!(matches!(
-                        streams.poll_accept_held(&mut cx, Directionality::Bidirectional),
+                        streams.poll_accept_held(
+                            Directionality::Bidirectional,
+                            StreamWaiter::new(&mut None, cx.waker()),
+                        ),
                         Poll::Ready(Ok(accepted)) if accepted == stream
                     ));
                     let reader = StreamReaderCredential::new(stream);
