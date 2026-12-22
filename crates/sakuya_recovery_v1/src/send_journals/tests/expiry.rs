@@ -438,6 +438,9 @@ mod cost {
         }
         assert!(j.hand_back_oldest_ack_eliciting_content().is_none());
         assert_eq!(j.hand_back_from, pn(100));
+        // the records passed are not looked at again
+        j.records[0].ack_eliciting = true;
+        assert!(j.hand_back_oldest_ack_eliciting_content().is_none());
         // a packet the link accepts only now is found all the same
         j.sent(late.unwrap(), ms(1));
         let record = j.hand_back_oldest_ack_eliciting_content().unwrap();

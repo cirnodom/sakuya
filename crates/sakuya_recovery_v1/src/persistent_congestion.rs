@@ -66,7 +66,8 @@ pub struct LostPacket<I> {
 
 /// Whether the batch `lost` establishes persistent congestion.
 ///
-/// `lost` is in ascending sequence order. `duration` is the
+/// `lost` is in ascending sequence order; a packet out of it ends a segment.
+/// `duration` is the
 /// [`persistent_congestion_duration`] of the link path, and
 /// `first_rtt_sample_at` when the link path's first RTT sample arrived:
 /// without one there is no persistent congestion, and a packet sent at or

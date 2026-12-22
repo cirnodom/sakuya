@@ -10,12 +10,16 @@
 //! only ACK frames: Appendix A.10 looks at every packet sent.
 //!
 //! On one link path in one space the packet numbers, the sequence numbers
-//! and the send times grow together. A packet sent before the largest
+//! and the send times grow together, but for a packet a link held while the
+//! state moved to another link path: accepted after packets that were sealed
+//! later, it takes its place among them by its packet number, with the later
+//! sequence number and send time. A packet sent before the largest
 //! acknowledged packet number of the space that is not acknowledged is
 //! lost once it was sent at least the loss delay ago, or once a packet at
 //! least the packet threshold later on this link path was acknowledged; so
-//! the lost packets are always the oldest ones, and detection is
-//! recomputed from nothing each time, as Appendix A.10 does.
+//! the lost packets are the oldest ones unless such a late packet is among
+//! them, and detection is recomputed from nothing each time, as Appendix A.10
+//! does.
 //!
 //! The packets declared lost at once are a batch, handed out one by one.
 //! Those that count for congestion are kept as they are handed out, with
@@ -133,12 +137,17 @@ struct KeptBatch<I, Ls> {
 /// controller's `SentState` and `LossState`.
 #[derive(Debug)]
 pub struct LossDetectionState<I, S, Ls> {
+    /// In the order of their packet numbers.
     outstanding: VecDeque<Outstanding<I, S>>,
+    /// The outstanding packets up to this number may not be in the order of
+    /// their send times; those after it are, and were sent after them.
+    disordered_until: Option<PacketNumber>,
     next_seq: u64,
     largest_acked_seq: Option<u64>,
     loss_time: Option<I>,
     last_ack_eliciting_sent_at: Option<I>,
     ack_eliciting_outstanding: usize,
+    /// In the order of their packet numbers.
     kept: VecDeque<KeptPacket<I>>,
     batches: VecDeque<KeptBatch<I, Ls>>,
     /// No batch's retention ends before it; `None` only while no batch is
@@ -151,6 +160,7 @@ impl<I, S, Ls> Default for LossDetectionState<I, S, Ls> {
     fn default() -> Self {
         Self {
             outstanding: VecDeque::new(),
+            disordered_until: None,
             next_seq: 0,
             largest_acked_seq: None,
             loss_time: None,
@@ -170,11 +180,12 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
         Self::default()
     }
 
-    /// The link accepted the packet `number` at `sent_at`: it is appended
-    /// with the next sequence number.
+    /// The link accepted the packet `number` at `sent_at`: it enters with the
+    /// next sequence number.
     ///
-    /// The packet numbers and the send times of one link path in one space
-    /// only grow.
+    /// The send times only grow. So do the packet numbers, except that a
+    /// packet the link held while this state moved to another link path can
+    /// follow packets with larger ones.
     pub fn accept(
         &mut self,
         number: PacketNumber,
@@ -186,17 +197,25 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
         debug_assert!(
             self.outstanding
                 .back()
-                .is_none_or(|last| last.number < number && last.sent_at <= sent_at),
-            "packets enter in the order of their numbers and send times"
+                .is_none_or(|last| last.sent_at <= sent_at),
+            "packets enter in the order of their send times"
         );
-        self.outstanding.push_back(Outstanding {
+        let packet = Outstanding {
             seq: self.next_seq,
             number,
             sent_at,
             ack_eliciting,
             pmtu_probe,
             in_flight,
-        });
+        };
+        match self.outstanding.back() {
+            Some(last) if number < last.number => {
+                self.disordered_until = self.disordered_until.max(Some(last.number));
+                let at = self.outstanding.partition_point(|p| p.number < number);
+                self.outstanding.insert(at, packet);
+            }
+            _ => self.outstanding.push_back(packet),
+        }
         self.next_seq += 1;
         if ack_eliciting {
             self.ack_eliciting_outstanding += 1;
@@ -301,6 +320,27 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
         let eligible = self
             .outstanding
             .partition_point(|p| p.number < largest_acked);
+        let front = self.outstanding.front().map(|p| p.number);
+        if front.is_none_or(|front| Some(front) > self.disordered_until) {
+            self.disordered_until = None;
+        }
+        if self.disordered_until.is_some() {
+            // the lost ones may lie anywhere among the eligible ones: they
+            // go to the front, both parts still in the order of the numbers
+            let (mut lost, left): (VecDeque<_>, VecDeque<_>) = self
+                .outstanding
+                .drain(..)
+                .partition(|p| p.number < largest_acked && lost(p));
+            let count = lost.len();
+            self.loss_time = left
+                .iter()
+                .take(eligible - count)
+                .map(|p| p.sent_at + delay)
+                .min();
+            lost.extend(left);
+            self.outstanding = lost;
+            return self.batch_of_front(count);
+        }
         let count = self
             .outstanding
             .range(..eligible)
@@ -334,7 +374,7 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
         let id = self.next_batch;
         self.next_batch += 1;
         LostBatch {
-            kept_from: self.kept.len(),
+            kept_any: false,
             state: self,
             remaining: count,
             id,
@@ -455,8 +495,10 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
     {
         let mut taken: Vec<(u64, Ls, Vec<SpuriouslyLostPacket<I>>)> = Vec::new();
         let batches = &self.batches;
+        let mut newest = None;
         // kept packets are in the order of their numbers, and a batch's
-        // packets come after an earlier batch's: the oldest go first
+        // packets come after an earlier batch's, but for a packet the link
+        // accepted late: the oldest go first
         self.kept.retain(|packet| {
             if !acknowledges(packet.number) {
                 return true;
@@ -465,9 +507,17 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
                 bytes: packet.bytes,
                 sent_at: packet.sent_at,
             };
-            match taken.last_mut() {
-                Some((batch, _, packets)) if *batch == packet.batch => packets.push(lost),
-                _ => {
+            let same = match taken.last() {
+                Some((batch, ..)) if *batch == packet.batch => Some(taken.len() - 1),
+                _ if Some(packet.batch) <= newest => {
+                    taken.iter().rposition(|(batch, ..)| *batch == packet.batch)
+                }
+                _ => None,
+            };
+            newest = newest.max(Some(packet.batch));
+            match same {
+                Some(index) => taken[index].2.push(lost),
+                None => {
                     if let Ok(index) = batches.binary_search_by_key(&packet.batch, |b| b.id) {
                         taken.push((packet.batch, batches[index].loss.clone(), vec![lost]));
                     }
@@ -492,9 +542,11 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
         self.kept
             .retain(|p| batches.binary_search_by_key(&p.batch, |b| b.id).is_ok());
         // a batch whose packets were all acknowledged late has nothing left
-        let kept = &self.kept;
-        self.batches
-            .retain(|b| kept.binary_search_by_key(&b.id, |p| p.batch).is_ok());
+        let mut kept: Vec<_> = self.kept.iter().map(|p| p.batch).collect();
+        // sorted already but for the packets the link accepted late
+        kept.sort();
+        kept.dedup();
+        self.batches.retain(|b| kept.binary_search(&b.id).is_ok());
         self.expiry_lower_bound = self.batches.iter().map(|b| b.retain_until).min();
     }
 }
@@ -519,7 +571,7 @@ pub struct LostBatch<'a, I, S, Ls> {
     state: &'a mut LossDetectionState<I, S, Ls>,
     remaining: usize,
     id: u64,
-    kept_from: usize,
+    kept_any: bool,
     finished: bool,
 }
 
@@ -543,26 +595,29 @@ impl<I: Ord + Copy, S, Ls> LostBatch<'_, I, S, Ls> {
     /// Keep the packet `number` of this batch, just handed out, which
     /// counted for congestion: `bytes` bytes, accepted at `sent_at`.
     pub fn keep(&mut self, number: PacketNumber, sent_at: I, bytes: usize) {
-        debug_assert!(
-            self.state
-                .kept
-                .back()
-                .is_none_or(|last| last.number < number),
-            "lost packets are kept in the order of their numbers"
-        );
-        self.state.kept.push_back(KeptPacket {
+        self.kept_any = true;
+        let packet = KeptPacket {
             number,
             sent_at,
             bytes,
             batch: self.id,
-        });
+        };
+        let kept = &mut self.state.kept;
+        match kept.back() {
+            // the link accepted it late, and later ones are kept already
+            Some(last) if number < last.number => {
+                let at = kept.partition_point(|p| p.number < number);
+                kept.insert(at, packet);
+            }
+            _ => kept.push_back(packet),
+        }
     }
 
     /// The controller gave `loss` for the batch: its kept packets are kept
     /// until `retain_until`.
     pub fn finish(mut self, loss: Ls, retain_until: I) {
         self.finished = true;
-        if self.state.kept.len() > self.kept_from {
+        if self.kept_any {
             self.state.batches.push_back(KeptBatch {
                 id: self.id,
                 retain_until,
@@ -595,8 +650,8 @@ impl<I, S, Ls> FusedIterator for LostBatch<'_, I, S, Ls> {}
 impl<I, S, Ls> Drop for LostBatch<'_, I, S, Ls> {
     fn drop(&mut self) {
         self.state.outstanding.drain(..self.remaining);
-        if !self.finished {
-            self.state.kept.truncate(self.kept_from);
+        if self.kept_any && !self.finished {
+            self.state.kept.retain(|p| p.batch != self.id);
         }
     }
 }

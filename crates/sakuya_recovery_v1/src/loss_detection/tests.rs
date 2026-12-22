@@ -540,3 +540,247 @@ fn packets_acknowledged_or_lost_leave_room_under_the_limit() {
     let forgotten = accept_and_forget(&mut state, 2 * LIMIT, false, None);
     assert_eq!(forgotten, Some((LIMIT, None)));
 }
+
+std::thread_local! {
+    static COMPARISONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// An instant whose comparisons are counted.
+#[derive(Clone, Copy, Debug)]
+struct Counted(Duration);
+
+impl PartialEq for Counted {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Counted {}
+
+impl PartialOrd for Counted {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Counted {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        COMPARISONS.set(COMPARISONS.get() + 1);
+        self.0.cmp(&other.0)
+    }
+}
+
+impl Add<Duration> for Counted {
+    type Output = Self;
+
+    fn add(self, by: Duration) -> Self {
+        Self(self.0 + by)
+    }
+}
+
+/// Before a retention ends, a check compares one instant, however many
+/// batches are kept; so it is again once the first of them has gone.
+#[test]
+fn checks_before_a_retention_ends_do_not_look_at_every_batch() {
+    let mut state = LossDetectionState::<Counted, (), ()>::new();
+    for n in 0..1_000 {
+        state.accept(pn(n), Counted(ms(n)), true, false, charge(1200));
+        let mut batch = state.take_all();
+        let packet = batch.next().unwrap();
+        batch.keep(packet.number, packet.sent_at, 1200);
+        batch.finish((), Counted(ms(2_000 + n)));
+    }
+    for (now, left) in [(1_999, 1_000), (2_000, 999)] {
+        state.discard_expired(Counted(ms(now)));
+        assert_eq!(state.declared_lost().count(), left);
+        COMPARISONS.set(0);
+        for _ in 0..100 {
+            state.discard_expired(Counted(ms(now)));
+        }
+        assert_eq!(COMPARISONS.get(), 100, "at {now} ms");
+    }
+}
+
+/// A packet the link took after three with larger numbers is acknowledged and
+/// declared lost by its own number and send time.
+#[test]
+fn a_packet_accepted_late_takes_its_place_among_the_later_ones() {
+    let held_beside = || {
+        let mut state = State::new();
+        for n in 11..=13 {
+            state.accept(pn(n), ms(n), true, false, charge(1200));
+        }
+        state.accept(pn(10), ms(20), true, false, charge(1200));
+        state
+    };
+    let mut state = held_beside();
+    assert_eq!(numbers(state.outstanding()), [10, 11, 12, 13]);
+    assert_eq!(drained(state.take_acknowledged(&(pn(10)..=pn(10)))), [10]);
+
+    let mut state = held_beside();
+    assert_eq!(
+        drained(state.take_acknowledged(&(pn(12)..=pn(13)))),
+        [12, 13]
+    );
+    // sent earlier, 11 is lost while 10 is not yet
+    let lost = state.detect_lost(ms(21), pn(13), ms(10), threshold());
+    assert_eq!(drained(lost), [11]);
+    assert_eq!(state.loss_time(), Some(ms(30)));
+    assert_eq!(numbers(state.outstanding()), [10]);
+    assert!(state.has_ack_eliciting_outstanding());
+    let lost = state.detect_lost(ms(30), pn(13), ms(10), threshold());
+    assert_eq!(drained(lost), [10]);
+    assert!(!state.has_ack_eliciting_outstanding());
+}
+
+/// What the state should hold, kept as plain lists and searched whole.
+#[derive(Default)]
+struct Reference {
+    /// Number, sequence number and send time.
+    outstanding: Vec<(u64, u64, u64)>,
+    accepted: u64,
+    largest_acked: Option<u64>,
+    largest_acked_seq: Option<u64>,
+    /// Number, and the batch's value and retention.
+    kept: Vec<(u64, u32, u64)>,
+}
+
+impl Reference {
+    fn accept(&mut self, number: u64, at: u64) {
+        self.outstanding.push((number, self.accepted, at));
+        self.outstanding.sort_unstable();
+        self.accepted += 1;
+    }
+
+    fn acknowledge(&mut self, range: &RangeInclusive<u64>) -> Vec<u64> {
+        let (taken, left): (Vec<_>, Vec<_>) = self
+            .outstanding
+            .drain(..)
+            .partition(|(number, ..)| range.contains(number));
+        self.outstanding = left;
+        self.largest_acked = self.largest_acked.max(Some(*range.end()));
+        self.largest_acked_seq = self
+            .largest_acked_seq
+            .max(taken.iter().map(|(_, seq, _)| *seq).max());
+        taken.into_iter().map(|(number, ..)| number).collect()
+    }
+
+    /// The lost packets and the loss time.
+    fn detect(&mut self, now: u64, delay: u64) -> (Vec<u64>, Option<u64>) {
+        let largest = self.largest_acked.unwrap_or(0);
+        let acked = self.largest_acked_seq;
+        let (lost, left): (Vec<_>, Vec<_>) =
+            self.outstanding.drain(..).partition(|(number, seq, at)| {
+                *number < largest
+                    && (at + delay <= now || acked.is_some_and(|acked| acked >= seq + 3))
+            });
+        self.outstanding = left;
+        let loss_time = self
+            .outstanding
+            .iter()
+            .filter(|(number, ..)| *number < largest)
+            .map(|(.., at)| at + delay)
+            .min();
+        (
+            lost.into_iter().map(|(number, ..)| number).collect(),
+            loss_time,
+        )
+    }
+
+    fn spurious(&mut self, range: &RangeInclusive<u64>) -> Vec<(u32, usize)> {
+        let (taken, left): (Vec<_>, Vec<_>) = self
+            .kept
+            .drain(..)
+            .partition(|(number, ..)| range.contains(number));
+        self.kept = left;
+        let mut batches = std::collections::BTreeMap::new();
+        for (_, loss, _) in taken {
+            *batches.entry(loss).or_insert(0) += 1;
+        }
+        batches.into_iter().collect()
+    }
+}
+
+/// The link holds some packets while later ones go out: after every step the
+/// state holds what a search of plain lists finds.
+#[test]
+fn packets_accepted_late_match_a_search_of_everything() {
+    let mut late_accepts = 0;
+    for seed in 0..400u64 {
+        let mut random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut below = |bound: u64| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            random % bound
+        };
+        let mut state = State::new();
+        let mut reference = Reference::default();
+        let (mut next, mut held) = (0, Vec::new());
+        for now in 0..120 {
+            match below(8) {
+                0 => {
+                    held.push(next);
+                    next += 1;
+                }
+                1 if !held.is_empty() => {
+                    let number = held.remove(0);
+                    late_accepts += u32::from(number + 1 < next);
+                    state.accept(pn(number), ms(now), true, false, charge(1200));
+                    reference.accept(number, now);
+                }
+                2..=5 => {
+                    state.accept(pn(next), ms(now), true, false, charge(1200));
+                    reference.accept(next, now);
+                    next += 1;
+                }
+                _ if next > 0 => {
+                    let start = below(next);
+                    let range = start..=(start + below(4)).min(next - 1);
+                    let packets = pn(*range.start())..=pn(*range.end());
+                    state.discard_expired(ms(now));
+                    reference.kept.retain(|(.., until)| *until > now);
+                    assert_eq!(
+                        drained(state.take_acknowledged(&packets)),
+                        reference.acknowledge(&range),
+                        "seed {seed} at {now}"
+                    );
+                    let mut spurious: Vec<_> = state
+                        .take_spuriously_lost_batches(&[packets])
+                        .into_iter()
+                        .map(|(loss, packets)| (loss, packets.len()))
+                        .collect();
+                    spurious.sort_unstable();
+                    assert_eq!(spurious, reference.spurious(&range), "seed {seed} at {now}");
+                    let largest = pn(reference.largest_acked.unwrap());
+                    let mut batch = state.detect_lost(ms(now), largest, ms(9), threshold());
+                    let mut lost = Vec::new();
+                    while let Some(packet) = batch.next() {
+                        batch.keep(packet.number, packet.sent_at, 1200);
+                        lost.push(packet.number.get());
+                    }
+                    let (loss, until) = (u32::try_from(now).unwrap(), now + 5 + below(20));
+                    batch.finish(loss, ms(until));
+                    let (expected, loss_time) = reference.detect(now, 9);
+                    assert_eq!(lost, expected, "seed {seed} at {now}");
+                    assert_eq!(state.loss_time(), loss_time.map(ms), "seed {seed} at {now}");
+                    reference
+                        .kept
+                        .extend(lost.iter().map(|number| (*number, loss, until)));
+                    reference.kept.sort_unstable();
+                }
+                _ => {}
+            }
+            let expected: Vec<_> = reference.outstanding.iter().map(|p| p.0).collect();
+            assert_eq!(numbers(state.outstanding()), expected);
+            assert_eq!(
+                state.has_ack_eliciting_outstanding(),
+                !expected.is_empty(),
+                "seed {seed} at {now}"
+            );
+            let kept: Vec<_> = kept(&state).iter().map(|p| (p.0, p.2, p.1)).collect();
+            assert_eq!(kept, reference.kept, "seed {seed} at {now}");
+        }
+    }
+    assert!(late_accepts > 1_000, "{late_accepts}");
+}
