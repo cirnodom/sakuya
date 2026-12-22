@@ -26,9 +26,10 @@
 //!   connection closed, only keeping and destroying (as clean-up) remain.
 //! - While the prefix the peer still owes after a reset
 //!   ([`RemoteResetFacts::owed_end`]) still needs delivery or gap filling,
-//!   breaking it — fixing the delivery limit below it, fixing the acceptance
-//!   limit below a part of it not yet received, or destroying — needs a
-//!   local cancellation: the STOP request was sent or the reader was dropped.
+//!   breaking it — fixing the delivery limit below its end, fixing the
+//!   acceptance limit below its end before all of it arrived without a gap,
+//!   or destroying — needs a local cancellation: the STOP request was sent or
+//!   the reader was dropped. Where the gap lies makes no difference.
 //!   A `RESET_STREAM` owes nothing.
 //!
 //! # Effects
@@ -64,7 +65,8 @@ pub enum TerminationEvent<X = !> {
     RemoteReset,
     /// A later reset changed the reset facts in this way.
     ResetChanged(X),
-    /// Every byte of `[0, final_size)` has been received.
+    /// Every byte of `[0, final_size)` has been received, as
+    /// [`TerminationView::fully_received`] counts it.
     DataComplete,
     /// A local STOP request was installed.
     StopRequested,

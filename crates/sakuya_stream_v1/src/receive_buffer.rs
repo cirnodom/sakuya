@@ -206,9 +206,10 @@ pub trait StreamReceiveBuffer {
     fn delivered_end(&self) -> VarInt;
 
     /// How far data has arrived without a gap: every byte below this offset
-    /// has been delivered or is held. At most `end` after
-    /// [`release_from(end)`](Self::release_from), until data arrives there
-    /// again, and the last value it had once the buffer is destroyed.
+    /// has been delivered or is held. After
+    /// [`release_from(end)`](Self::release_from) it is at most `end`, or
+    /// [`delivered_end`](Self::delivered_end) if that is larger, until data
+    /// arrives there again. Once the buffer is destroyed it stays what it was.
     ///
     /// Payload that was not handed over, because it lay at or above the data
     /// acceptance limit, did not arrive as far as this answer goes.

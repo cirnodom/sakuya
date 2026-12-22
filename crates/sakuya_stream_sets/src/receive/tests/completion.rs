@@ -267,5 +267,11 @@ fn data_released_after_it_arrived_stays_received() {
         .unwrap();
     assert_eq!(receiver.parts().buffer.contiguous_end(), v(10));
     assert!(receiver.fully_received());
+    // sent again, what was released is not kept
+    receiver
+        .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
+        .unwrap();
+    assert_eq!(receiver.parts().buffer.contiguous_end(), v(10));
+    assert!(receiver.fully_received());
     assert_eq!(completed(&receiver), 1);
 }
