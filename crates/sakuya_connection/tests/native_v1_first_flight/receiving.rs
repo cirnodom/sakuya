@@ -442,14 +442,7 @@ fn a_server_started_after_prereading_keeps_the_read_state() {
     advance_to(ms(2));
     let mut state = preread::state();
     assert!(matches!(
-        Outer::new().poll(&mut pin!(read_first_flight::<
-            ServerChoices,
-            Parts,
-            _,
-            _,
-            _,
-            _,
-        >(
+        Outer::new().poll(&mut pin!(read_first_flight::<ServerChoices, Parts, _, _>(
             &mut state,
             [first, arrived(coalesced, &link)],
             &mut receiver,

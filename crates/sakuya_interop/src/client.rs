@@ -33,7 +33,6 @@ use sakuya_connection_datagram::application::Datagrams as _;
 use sakuya_endpoint_v1::{
     config::BindingDeclarations,
     endpoint::Endpoint,
-    handshake::ClientHandshakeConfig as _,
     unmatched::{RoutingConfig, queue::queued},
 };
 use sakuya_stream_v1::connection::LayerEnd;
@@ -205,12 +204,7 @@ async fn fetch_all(
             return ExitCode::FAILURE;
         }
     };
-    let config = client_config(
-        starts,
-        extensions,
-        test_case == ClientTestCase::KeyUpdate,
-        qlog_dir,
-    );
+    let config = client_config(extensions, test_case == ClientTestCase::KeyUpdate, qlog_dir);
     // The client only originates connections. Never retain unsolicited input.
     let queues = queued::<Udp>(NonZeroUsize::MIN);
     queues.control.pause();
@@ -268,7 +262,6 @@ async fn fetch_all(
                 break;
             }
         };
-        let starts = config.handshake();
         let (engine, limits) = (starts.start(&target), starts.limits());
         let outgoing = match tokio::time::timeout(STEP, binding.connect_link(server)).await {
             Ok(Ok(link)) => link.configure::<Client>(config.clone(), target),

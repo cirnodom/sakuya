@@ -105,7 +105,6 @@ use sakuya_endpoint_v1::{
         BindingDeclarations, ClientConfig, ClientCryptoReceiveCapacities, EndpointConfig,
         ServerConnectionConfig, ServerCryptoReceiveCapacities,
     },
-    handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
     incoming::InitialReceiveSettings,
     passthrough::PassthroughHandoff,
     retry::{CapacityFraction, LoadStatelessRetryPolicy},
@@ -122,7 +121,9 @@ use sakuya_packet_protection_v1::{
     packet_number::TruncatedPacketNumber,
 };
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
-use sakuya_test_support::driving;
+use sakuya_test_support::driving::{
+    self, ClientHandshakeConfig, Configured, ServerHandshakeConfig,
+};
 use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver};
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
 use sakuya_wire_v1::connection_id::{
@@ -241,16 +242,15 @@ impl v1::close::ApplicationClose for AppClose {
 /// What the tests choose of version 1: their application error, and the
 /// default of everything else.
 struct Mine;
+sakuya_test_support::engine_handshake_types!(Mine, server ServerEngine, client ClientEngine);
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Mine {
     type ApplicationError = AppClose;
 }
 impl<T: v1::state_choices::StateMakerChoices> v1::state_choices::StateHostChoices<T> for Mine {}
 
-type ServerChoices =
-    ServerConnectionChoices<Udp, Mine, ServerStarts, AeadNewTokenIssuer<AwsLcBackend>>;
-type ClientChoices =
-    ClientConnectionChoices<Udp, Mine, ClientStarts, ClientTokens, ContinueOnRetry>;
+type ServerChoices = ServerConnectionChoices<Udp, Mine, AeadNewTokenIssuer<AwsLcBackend>>;
+type ClientChoices = ClientConnectionChoices<Udp, Mine, ClientTokens, ContinueOnRetry>;
 
 type Parts = List![v1::Part];
 struct ServerComposition;
@@ -258,18 +258,16 @@ struct ClientComposition;
 sakuya_connection::composition!(impl for ServerComposition: ServerChoices => sakuya_v1_test_server);
 sakuya_connection::composition!(impl for ClientComposition: ClientChoices => sakuya_v1_test_client);
 
-type Server =
-    AcceptingServer<ServerComposition, Parts, ServerStarts, AeadAddressTokens<AwsLcBackend>>;
+type Server = AcceptingServer<ServerComposition, Parts, AeadAddressTokens<AwsLcBackend>>;
 type ClientTokens = BoundedAddressTokenStore<ServerTarget, UdpSynchronization>;
-type Client =
-    ConnectingClient<ClientComposition, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
+type Client = ConnectingClient<ClientComposition, Parts, ClientTokens, ContinueOnRetry>;
 
 /// A server's connection of the tests.
 type ServerConnection = ConnectionDriver<ServerComposition>;
 /// A client's connection of the tests.
 type ClientConnection = ConnectionDriver<ClientComposition>;
 
-type Settings = ServerConnectionConfig<ServerChoices, Parts, ServerStarts>;
+type Settings = Configured<ServerConnectionConfig<ServerChoices, Parts>, ServerStarts>;
 
 type ServerHandle = ConnectionHandle<Rc<RefCell<ServerConnection>>>;
 type ClientHandle = ConnectionHandle<Rc<RefCell<ClientConnection>>>;
@@ -366,10 +364,6 @@ impl ServerHandshakeConfig for ServerStarts {
     fn limits(&self) -> MessageLimits {
         ServerHandshakeSettings::default().limits
     }
-
-    fn requests_client_certificate(&self) -> bool {
-        false
-    }
 }
 
 /// Makes each client connection's engine, which trusts `root(1)`.
@@ -441,16 +435,18 @@ fn endpoint_config(first: u64) -> EndpointConfig<Udp> {
 }
 
 fn server_config(starts: ServerStarts) -> Settings {
-    ServerConnectionConfig::new(
+    Configured::new(
         starts,
-        ServerCryptoReceiveCapacities {
-            initial: 16 * 1024 + 4,
-            handshake: 4096,
-        },
-        thresholds(),
-        list![v1_config!(ServerChoices)],
+        ServerConnectionConfig::new(
+            ServerCryptoReceiveCapacities {
+                initial: 16 * 1024 + 4,
+                handshake: 4096,
+            },
+            thresholds(),
+            list![v1_config!(ServerChoices)],
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
 fn listen(first: u64) -> host::Listening<Udp, impl Future<Output = ()>> {
@@ -470,9 +466,9 @@ fn listen(first: u64) -> host::Listening<Udp, impl Future<Output = ()>> {
     )
 }
 
-fn client_config() -> ClientConfig<ClientChoices, Parts, ClientStarts, ClientTokens, ContinueOnRetry>
-{
-    ClientConfig::new(
+fn client_config()
+-> Configured<ClientConfig<ClientChoices, Parts, ClientTokens, ContinueOnRetry>, ClientStarts> {
+    Configured::new(
         ClientStarts {
             tickets: Arc::new(TakeOnceTicketMap::new(
                 SystemClock,
@@ -480,17 +476,19 @@ fn client_config() -> ClientConfig<ClientChoices, Parts, ClientStarts, ClientTok
                 4,
             )),
         },
-        ClientCryptoReceiveCapacities {
-            initial: 16 * 1024 + 4,
-            handshake: 64 * 1024 + 4,
-            one_rtt: 16 * 1024 + 4,
-        },
-        thresholds(),
-        list![v1_config!(ClientChoices)],
-        ClientTokens::new(),
-        ContinueOnRetry,
+        ClientConfig::new(
+            ClientCryptoReceiveCapacities {
+                initial: 16 * 1024 + 4,
+                handshake: 64 * 1024 + 4,
+                one_rtt: 16 * 1024 + 4,
+            },
+            thresholds(),
+            list![v1_config!(ClientChoices)],
+            ClientTokens::new(),
+            ContinueOnRetry,
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
 // ---- running ----
@@ -571,9 +569,10 @@ async fn relay(
     backend: SocketAddr,
     state: Rc<RelayState>,
 ) {
+    let config = Rc::new(config);
     let mut tasks = JoinSet::new();
     while let Some(input) = incoming.recv().await {
-        let config = config.clone();
+        let config = Rc::clone(&config);
         state.incomings.set(state.incomings.get() + 1);
         let state = Rc::clone(&state);
         tasks.spawn_local(async move {
@@ -602,9 +601,11 @@ async fn relay(
             match name.as_deref() {
                 Some(b"a.example") => {
                     let engine = config.handshake().start();
-                    let shared = driving::share(input.start(config).unwrap(), engine, |driver| {
-                        Rc::new(RefCell::new(driver))
-                    });
+                    let shared = driving::share(
+                        input.start(config.config.clone()).unwrap(),
+                        engine,
+                        |driver| Rc::new(RefCell::new(driver)),
+                    );
                     state
                         .started
                         .borrow_mut()

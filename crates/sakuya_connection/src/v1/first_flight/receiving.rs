@@ -30,7 +30,7 @@ use crate::{
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     protocol::StreamResetsOf,
     v1::{
-        Choices, CryptoReceiveBufferOf, EventsOf, Server,
+        Choices, CryptoReceiveBufferOf, EventsOf, ServerSide,
         crypto::{CryptoReceiveBuffer, CryptoReceiver},
         dispatch::immediate_close,
         error::{ConnectionError, V1ConnectionErrorOf},
@@ -110,7 +110,7 @@ impl<B: CryptoReceiveBuffer> InitialReader<'_, B> {
 /// datagram is not read; `state` holds what was read before.
 /// [`RetainedBytesExceeded`](ReadFirstFlightError::RetainedBytesExceeded)
 /// comes between datagrams, when `read` needs more bytes, and loses nothing.
-pub async fn read_initial_with_for<T, L, Ie, Iv, Tls, Ti, V, R, O>(
+pub async fn read_initial_with_for<T, L, Ie, Iv, V, R, O>(
     state: &mut FirstFlightReadState<T, V>,
     recognizer: R,
     taken: impl IntoIterator<Item = DatagramOf<T::Link>>,
@@ -118,7 +118,7 @@ pub async fn read_initial_with_for<T, L, Ie, Iv, Tls, Ti, V, R, O>(
     mut read: impl FnMut(InitialReader<'_, CryptoReceiveBufferOf<T>>, &mut Context<'_>) -> Poll<O>,
 ) -> Result<O, ReadFirstFlightError<ConnectionErrorOf<L>>>
 where
-    T: Choices<Side = Server<Tls, Ti>>,
+    T: Choices<Side: ServerSide>,
     L: FrameFieldsErrors<L> + StreamResetsOf,
     <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
     for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
@@ -137,7 +137,7 @@ where
         ) else {
             continue;
         };
-        receive_datagram::<T, L, Ie, Iv, Tls, Ti, V, R>(
+        receive_datagram::<T, L, Ie, Iv, V, R>(
             state,
             recognizer,
             &mut payload,
@@ -195,7 +195,7 @@ where
             let received = if let Some(scid) = scid {
                 let dcid_len = short_dcid_len(delivery.route_match());
                 let arrival = delivery.arrival().clone();
-                receive_datagram::<T, L, Ie, Iv, Tls, Ti, V, R>(
+                receive_datagram::<T, L, Ie, Iv, V, R>(
                     state,
                     recognizer,
                     delivery.claim(),
@@ -223,7 +223,7 @@ where
 /// `state`, as [`read_initial_with_for`] says, in place, cutting it with
 /// `dcid_len` as the length of a short header's Destination Connection ID.
 /// The caller checked the first packet's `scid` before claiming the datagram.
-fn receive_datagram<T, L, Ie, Iv, Tls, Ti, V, R>(
+fn receive_datagram<T, L, Ie, Iv, V, R>(
     state: &mut FirstFlightReadState<T, V>,
     recognizer: R,
     bytes: &mut [u8],
@@ -232,7 +232,7 @@ fn receive_datagram<T, L, Ie, Iv, Tls, Ti, V, R>(
     scid: ConnectionId,
 ) -> Result<(), ReadFirstFlightError<ConnectionErrorOf<L>>>
 where
-    T: Choices<Side = Server<Tls, Ti>>,
+    T: Choices<Side: ServerSide>,
     L: FrameFieldsErrors<L> + StreamResetsOf,
     <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
     for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
@@ -272,12 +272,7 @@ where
         }
         match packet.level() {
             EncryptionLevel::Initial if initial_allowed => {
-                receive_initial::<T, L, Ie, Iv, _, Tls, Ti, V>(
-                    state,
-                    packet,
-                    arrival.at(),
-                    arrival.ecn(),
-                )?;
+                receive_initial::<T, L, Ie, Iv, _, V>(state, packet, arrival.at(), arrival.ecn())?;
             }
             EncryptionLevel::ZeroRtt => {
                 let size = packet.bytes().as_ref().len();
@@ -345,14 +340,14 @@ fn of_attempt<T: Choices, R: VersionRecognizer>(
 
 /// Receive the Initial packet `packet`, arrived at `at` with `ecn`, into
 /// `state`, as [`read_initial_with_for`] says.
-fn receive_initial<T, L, Ie, Iv, P, Tls, Ti, V>(
+fn receive_initial<T, L, Ie, Iv, P, V>(
     state: &mut FirstFlightReadState<T, V>,
     packet: ProtectedPacket<P, V>,
     at: InstantOf<T>,
     ecn: Option<sakuya_link::EcnCodepoint>,
 ) -> Result<(), ReadFirstFlightError<ConnectionErrorOf<L>>>
 where
-    T: Choices<Side = Server<Tls, Ti>>,
+    T: Choices<Side: ServerSide>,
     P: AsMut<[u8]>,
     L: FrameFieldsErrors<L> + StreamResetsOf,
     <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,

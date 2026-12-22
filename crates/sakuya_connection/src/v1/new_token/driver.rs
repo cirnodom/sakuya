@@ -50,11 +50,11 @@ impl Numbered for NoNewTokens {
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Tls, Ti, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, H, Ti, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for NewTokenSource<Ti>
 where
-    T: Choices<Side = Server<Tls, Ti>>,
-    Server<Tls, Ti>: Side<Start = ServerOnlyStart<Ti>>,
+    T: Choices<Side = Server<H, Ti>>,
+    Server<H, Ti>: Side<Start = ServerOnlyStart<Ti>>,
     Ti: 'static,
     P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + 'static,
     VersionOf<P>: VersionProtection<T::Crypto>,

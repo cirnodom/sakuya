@@ -42,11 +42,10 @@ use crate::{
     shared::SharedConnection,
     start::PartStarts,
     v1::{
-        Choices, CloseCauseOf, EventsOf,
+        Choices, ClientSide, CloseCauseOf, EventsOf,
         application_handles::connection::ConnectionHandle,
         close::CloseReasonRecord,
         close_request::DatagramAcceptance,
-        common_choices::ClientSideTypes,
         connection_ids::{
             LocalHandshakeConnectionId, PathDestinationConnectionIdsOf, ResetTokenRegistrarOf,
         },
@@ -154,7 +153,7 @@ where
 impl<A, Q, T, P> ClientMigration for A
 where
     A: Access<Driver = Q>,
-    T: Choices<Side: ClientSideTypes, Clock: 'static>,
+    T: Choices<Side: ClientSide, Clock: 'static>,
     P: ConnectionErrorsOf
         + InitialLogicalPathKey
         + PartStarts<T, P>

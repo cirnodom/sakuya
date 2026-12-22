@@ -353,7 +353,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> PrereadInput<E, S, Reading> 
             Alternative<FrameRun<&'f [u8]>, Iv>,
     {
         self.read(async move |state, recognizer, taken, receiver| {
-            read_initial_with_for::<S::Choices, ConnectionPartsOf<S::Parts>, Ie, Iv, _, _, _, _, _>(
+            read_initial_with_for::<S::Choices, ConnectionPartsOf<S::Parts>, Ie, Iv, _, _, _>(
                 state, recognizer, taken, receiver, read,
             )
             .await
@@ -395,7 +395,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> PrereadInput<E, S, Reading> 
             });
         }
         self.read(async move |state, recognizer, taken, receiver| {
-            read_first_flight_for::<S::Choices, ConnectionPartsOf<S::Parts>, Ie, Iv, _, _, _, _>(
+            read_first_flight_for::<S::Choices, ConnectionPartsOf<S::Parts>, Ie, Iv, _, _>(
                 state, recognizer, taken, receiver, limits,
             )
             .await

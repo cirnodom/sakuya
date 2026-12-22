@@ -106,6 +106,7 @@ impl<I> PacketEvents<I, Parts> for OfferEvents {
 /// What the observing client's connections choose: as [`Mine`], with
 /// [`OfferEvents`].
 struct Observing;
+sakuya_test_support::engine_handshake_types!(Observing, server ServerEngine, client ClientEngine);
 
 impl<T: StateMakerChoices> CommonHostChoices<T> for Observing {
     type ApplicationError = AppClose;
@@ -114,27 +115,31 @@ impl<T: StateMakerChoices> CommonHostChoices<T> for Observing {
 impl<T: StateMakerChoices> StateHostChoices<T> for Observing {}
 
 type ObservingClientChoices =
-    ClientConnectionChoices<Udp, Observing, ClientStarts, ClientTokens, ContinueOnRetry>;
+    ClientConnectionChoices<Udp, Observing, ClientTokens, ContinueOnRetry>;
 sakuya_connection::composition!(impl Send for Observing: ObservingClientChoices => sakuya_v1_test_client);
-type ObservingClient =
-    ConnectingClient<Observing, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
+type ObservingClient = ConnectingClient<Observing, Parts, ClientTokens, ContinueOnRetry>;
 
 fn observing_client_config(
     labels: &Arc<RecordedLabels>,
-) -> ClientConfig<ObservingClientChoices, Parts, ClientStarts, ClientTokens, ContinueOnRetry> {
-    ClientConfig::new(
+) -> Configured<
+    ClientConfig<ObservingClientChoices, Parts, ClientTokens, ContinueOnRetry>,
+    ClientStarts,
+> {
+    Configured::new(
         ClientStarts::new(labels),
-        ClientCryptoReceiveCapacities {
-            initial: 16 * 1024 + 4,
-            handshake: 64 * 1024 + 4,
-            one_rtt: 16 * 1024 + 4,
-        },
-        thresholds(),
-        list![v1_config!(ObservingClientChoices)],
-        ClientTokens::new(),
-        ContinueOnRetry,
+        ClientConfig::new(
+            ClientCryptoReceiveCapacities {
+                initial: 16 * 1024 + 4,
+                handshake: 64 * 1024 + 4,
+                one_rtt: 16 * 1024 + 4,
+            },
+            thresholds(),
+            list![v1_config!(ObservingClientChoices)],
+            ClientTokens::new(),
+            ContinueOnRetry,
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
 // ---- the server ----

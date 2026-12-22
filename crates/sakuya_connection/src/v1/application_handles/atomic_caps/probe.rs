@@ -34,12 +34,12 @@ use crate::{
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
-        Choices, CloseCauseOf, advancing::cancel_driver::HandshakeCancellation,
+        Choices, ClientSide, CloseCauseOf, advancing::cancel_driver::HandshakeCancellation,
         amplification::AddressValidation, close::CloseReasonRecord,
-        close_request::DatagramAcceptance, common_choices::ClientSideTypes,
-        confirmation::HandshakeConfirmation, connection_ids::PathDestinationConnectionIdsOf,
-        migration::rules::ConnectionMigrationOf, parameters::PeerTransportParameters,
-        send::PendingProbePings, spaces::driver::PacketNumbers,
+        close_request::DatagramAcceptance, confirmation::HandshakeConfirmation,
+        connection_ids::PathDestinationConnectionIdsOf, migration::rules::ConnectionMigrationOf,
+        parameters::PeerTransportParameters, send::PendingProbePings,
+        spaces::driver::PacketNumbers,
     },
 };
 
@@ -228,7 +228,7 @@ where
     /// Starts a client-initiated active migration probe on `path` over `link`
     /// that automatically switches the active link path once validation completes.
     ///
-    /// Only available to client endpoints (`T::Side: ClientSideTypes`), since
+    /// Only available to client endpoints (`T::Side: ClientSide`), since
     /// RFC 9000 §9 prohibits server-initiated active migration.
     ///
     /// Server endpoints cannot call `probe_and_switch`:
@@ -267,7 +267,7 @@ where
     /// yet, or `(path, link.id())` already has a link path.
     pub fn probe_and_switch(self, path: PathKey<P>, link: T::Link) -> Result<(), ProbeLinkPathError>
     where
-        T::Side: ClientSideTypes,
+        T::Side: ClientSide,
         P: BaseTransportParameterPosition<DisableActiveMigration>,
         TransportParameterSlots<P>: Lookup<
                 Option<DisableActiveMigration>,

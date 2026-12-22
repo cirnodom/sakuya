@@ -45,13 +45,15 @@ use sakuya_endpoint_v1::{
         BindingDeclarations, EndpointConfig, ServerConnectionConfig, ServerCryptoReceiveCapacities,
     },
     endpoint::Endpoint,
-    handshake::ServerHandshakeConfig,
     role::{AcceptingServer, ServerConnectionChoices},
     synchronization::RefCellEndpointSynchronization,
 };
 use sakuya_link::{ConnectingLinkBinding as _, EcnMarking, Link as _, OutgoingDatagram};
 use sakuya_recovery_v1::loss::LossThresholds;
-use sakuya_test_support::pki;
+use sakuya_test_support::{
+    driving::{Configured, ServerHandshakeConfig},
+    pki,
+};
 use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver};
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{List, Sum, list};
@@ -127,6 +129,7 @@ impl v1::close::ApplicationClose for AppClose {
 }
 
 struct Mine;
+sakuya_test_support::engine_handshake_types!(Mine, server ServerEngine);
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Mine {
     type ApplicationError = AppClose;
@@ -134,12 +137,11 @@ impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoi
 
 impl<T: v1::state_choices::StateMakerChoices> v1::state_choices::StateHostChoices<T> for Mine {}
 
-type ServerChoices =
-    ServerConnectionChoices<Udp, Mine, ServerStarts, AeadNewTokenIssuer<AwsLcBackend>>;
+type ServerChoices = ServerConnectionChoices<Udp, Mine, AeadNewTokenIssuer<AwsLcBackend>>;
 type Parts = List![v1::Part];
 sakuya_connection::composition!(impl for Mine: ServerChoices => sakuya_v1_test_server);
 
-type Server = AcceptingServer<Mine, Parts, ServerStarts, AeadAddressTokens<AwsLcBackend>>;
+type Server = AcceptingServer<Mine, Parts, AeadAddressTokens<AwsLcBackend>>;
 
 type ServerTickets = ZeroRttOnceTicketTable<
     &'static str,
@@ -216,10 +218,6 @@ impl ServerHandshakeConfig for ServerStarts {
     fn limits(&self) -> MessageLimits {
         ServerHandshakeSettings::default().limits
     }
-
-    fn requests_client_certificate(&self) -> bool {
-        false
-    }
 }
 
 fn bind() -> UdpBinding<TokioClock> {
@@ -234,7 +232,7 @@ fn bind() -> UdpBinding<TokioClock> {
 
 struct RunningServer {
     endpoint: Endpoint<Udp>,
-    config: ServerConnectionConfig<ServerChoices, Parts, ServerStarts>,
+    config: Configured<ServerConnectionConfig<ServerChoices, Parts>, ServerStarts>,
     incoming: admission::Incoming,
     address: SocketAddr,
     admission_task: tokio::task::JoinHandle<()>,
@@ -244,21 +242,23 @@ struct RunningServer {
 fn make_server() -> RunningServer {
     let mut parameters = TransportParameters::<Vec<u8>>::new();
     parameters.set(MaxIdleTimeout::new(VarInt::from_u32(30_000)));
-    let server_config = ServerConnectionConfig::new(
+    let server_config = Configured::new(
         ServerStarts::new(),
-        ServerCryptoReceiveCapacities {
-            initial: 16 * 1024 + 4,
-            handshake: 4096,
-        },
-        LossThresholds::recommended(Duration::from_millis(1)).unwrap(),
-        list![
-            sakuya_endpoint_v1::v1::ConnectionConfig::<ServerChoices, Parts> {
-                transport_parameters: parameters.known,
-                ..Default::default()
-            }
-        ],
-    )
-    .unwrap();
+        ServerConnectionConfig::new(
+            ServerCryptoReceiveCapacities {
+                initial: 16 * 1024 + 4,
+                handshake: 4096,
+            },
+            LossThresholds::recommended(Duration::from_millis(1)).unwrap(),
+            list![
+                sakuya_endpoint_v1::v1::ConnectionConfig::<ServerChoices, Parts> {
+                    transport_parameters: parameters.known,
+                    ..Default::default()
+                }
+            ],
+        )
+        .unwrap(),
+    );
     let config = EndpointConfig {
         clock: TokioClock,
         crypto: AwsLcBackend,
@@ -392,7 +392,7 @@ pub async fn run_reflow_quota_zero_checks() {
     let started = within(input.initial_arrived())
         .await
         .expect("the Initial is already present")
-        .start::<Server>(config)
+        .start::<Server>(config.config)
         .expect("incoming connection starts");
     let driver = sakuya_test_support::driving::Direct::new(started, engine);
     let conn_task = tokio::task::spawn_local(async move {

@@ -89,7 +89,7 @@ fn preread_server_args(
         .into_iter()
         .map(|(_, payload)| arrived(payload, server_link));
     assert!(matches!(
-        poll_now(read_first_flight::<ServerChoices, Parts, _, _, _, _>(
+        poll_now(read_first_flight::<ServerChoices, Parts, _, _>(
             &mut read,
             datagrams,
             &mut receiver,

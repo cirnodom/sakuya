@@ -35,7 +35,6 @@ use sakuya_connection_reset_stream_at::StreamResetAt as _;
 use sakuya_endpoint_v1::{
     config::BindingDeclarations,
     endpoint::Endpoint,
-    handshake::ServerHandshakeConfig as _,
     quota::ServerQuotas,
     unmatched::{RoutingConfig, queue::queued, serving::serve_versions},
 };
@@ -131,7 +130,6 @@ async fn serve(
     };
     let reset_at = extensions.reset_stream_at;
     let settings = server_config(
-        starts,
         test_case == ServerTestCase::Retry,
         extensions,
         (test_case == ServerTestCase::ConnectionMigration).then_some(PREFERRED_ADDRESS),
@@ -253,7 +251,6 @@ async fn serve(
         let input = attempt.input;
         let facts = input.facts().clone();
         let peer = facts.peer;
-        let starts = settings.connection.handshake();
         let (engine, limits) = (starts.start(), starts.limits());
         let started = match input.start::<Server>(settings.connection.clone()) {
             Ok(started) => started,

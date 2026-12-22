@@ -78,14 +78,13 @@ use sakuya_endpoint_v1::{
         ServerConnectionConfig, ServerCryptoReceiveCapacities,
     },
     endpoint::Endpoint,
-    handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
     quota::ServerQuotas,
     role::{AcceptingServer, ConnectingClient},
     unmatched::{RoutingConfig, queue::queued},
 };
 use sakuya_recovery_v1::loss::LossThresholds;
 use sakuya_test_support::{
-    driving::{self, SharedStart},
+    driving::{self, ClientHandshakeConfig, Configured, ServerHandshakeConfig, SharedStart},
     measure::{
         AllocationCounts, Counted, CountingAllocator, WakeCountReader, WakeCounts,
         allocation_counts,
@@ -186,6 +185,7 @@ impl v1::close::ApplicationClose for AppClose {
 /// What the tests choose of version 1: their application error, and the
 /// default of everything else; the endpoint fixes the rest.
 struct Mine;
+sakuya_test_support::engine_handshake_types!(Mine, server ServerEngine, client ClientEngine);
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Mine {
     type ApplicationError = AppClose;
@@ -193,23 +193,19 @@ impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoi
 impl<T: v1::state_choices::StateMakerChoices> v1::state_choices::StateHostChoices<T> for Mine {}
 
 /// The choices of the server's connections.
-type ServerChoices =
-    ServerConnectionChoices<Udp, Mine, ServerStarts, AeadNewTokenIssuer<AwsLcBackend>>;
+type ServerChoices = ServerConnectionChoices<Udp, Mine, AeadNewTokenIssuer<AwsLcBackend>>;
 /// The choices of the client's connections.
-type ClientChoices =
-    ClientConnectionChoices<Udp, Mine, ClientStarts, ClientTokens, ContinueOnRetry>;
+type ClientChoices = ClientConnectionChoices<Udp, Mine, ClientTokens, ContinueOnRetry>;
 
 type Parts = List![v1::Part];
 
 struct ServerComposition;
 struct ClientComposition;
 
-type Server =
-    AcceptingServer<ServerComposition, Parts, ServerStarts, AeadAddressTokens<AwsLcBackend>>;
+type Server = AcceptingServer<ServerComposition, Parts, AeadAddressTokens<AwsLcBackend>>;
 /// Where the client keeps the address validation tokens servers give it.
 type ClientTokens = BoundedAddressTokenStore<ServerTarget, UdpSynchronization>;
-type Client =
-    ConnectingClient<ClientComposition, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
+type Client = ConnectingClient<ClientComposition, Parts, ClientTokens, ContinueOnRetry>;
 sakuya_connection::composition!(impl for ServerComposition: ServerChoices => sakuya_v1_test_server);
 sakuya_connection::composition!(impl for ClientComposition: ClientChoices => sakuya_v1_test_client);
 
@@ -291,10 +287,6 @@ impl ServerHandshakeConfig for ServerStarts {
 
     fn limits(&self) -> MessageLimits {
         ServerHandshakeSettings::default().limits
-    }
-
-    fn requests_client_certificate(&self) -> bool {
-        false
     }
 }
 
@@ -401,23 +393,25 @@ fn endpoint_config() -> EndpointConfig<Udp> {
     }
 }
 
-fn server_config() -> ServerConnectionConfig<ServerChoices, Parts, ServerStarts> {
-    ServerConnectionConfig::new(
+fn server_config() -> Configured<ServerConnectionConfig<ServerChoices, Parts>, ServerStarts> {
+    Configured::new(
         ServerStarts,
-        ServerCryptoReceiveCapacities {
-            initial: 16 * 1024 + 4,
-            handshake: 4096,
-        },
-        thresholds(),
-        list![v1_config!(ServerChoices)],
+        ServerConnectionConfig::new(
+            ServerCryptoReceiveCapacities {
+                initial: 16 * 1024 + 4,
+                handshake: 4096,
+            },
+            thresholds(),
+            list![v1_config!(ServerChoices)],
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
 fn client_config(
     labels: &Arc<RecordedLabels>,
-) -> ClientConfig<ClientChoices, Parts, ClientStarts, ClientTokens, ContinueOnRetry> {
-    ClientConfig::new(
+) -> Configured<ClientConfig<ClientChoices, Parts, ClientTokens, ContinueOnRetry>, ClientStarts> {
+    Configured::new(
         ClientStarts {
             labels: Arc::clone(labels),
             tickets: Arc::new(TakeOnceTicketMap::new(
@@ -426,17 +420,19 @@ fn client_config(
                 4,
             )),
         },
-        ClientCryptoReceiveCapacities {
-            initial: 16 * 1024 + 4,
-            handshake: 64 * 1024 + 4,
-            one_rtt: 16 * 1024 + 4,
-        },
-        thresholds(),
-        list![v1_config!(ClientChoices)],
-        ClientTokens::new(),
-        ContinueOnRetry,
+        ClientConfig::new(
+            ClientCryptoReceiveCapacities {
+                initial: 16 * 1024 + 4,
+                handshake: 64 * 1024 + 4,
+                one_rtt: 16 * 1024 + 4,
+            },
+            thresholds(),
+            list![v1_config!(ClientChoices)],
+            ClientTokens::new(),
+            ContinueOnRetry,
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
 fn bind() -> UdpBinding<TokioClock> {
@@ -723,7 +719,7 @@ fn a_client_and_a_server_exchange_a_request_and_its_answer_on_the_loopback_inter
         )
         .await
         .unwrap()
-        .configure::<Client>(outgoing_config, target);
+        .configure::<Client>(outgoing_config.config, target);
         let SharedStart {
             connection: client_connection,
             driver: client_task,
@@ -744,7 +740,7 @@ fn a_client_and_a_server_exchange_a_request_and_its_answer_on_the_loopback_inter
             connection: server_connection,
             driver: server_task,
         } = driving::share(
-            input.start::<Server>(config).unwrap(),
+            input.start::<Server>(config.config).unwrap(),
             server_engine,
             |driver| Rc::new(RefCell::new(driver)),
         );

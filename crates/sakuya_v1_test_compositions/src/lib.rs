@@ -4,13 +4,7 @@ use core::fmt::{Debug, Display};
 
 use bytes::Bytes;
 use kasen_handshake::{
-    client::engine::ClientHandshakeSteps,
-    extension::alpn::ProtocolName,
-    schedule::Exporter,
-    server::{
-        engine::{ReadFirstClientHelloError, ServerHandshakeSteps},
-        targets::SelectedTarget,
-    },
+    extension::alpn::ProtocolName, schedule::Exporter, server::targets::SelectedTarget,
 };
 use nitori_crypto::Random;
 use nitori_hetero::{List, sum::Sum};
@@ -28,7 +22,8 @@ use sakuya_connection::{
         application_handles::connection::{ClientHandshakeFacts, ServerHandshakeFacts},
         close::ImmediateClosePolicy,
         common_choices::{
-            Client, CommonHostChoices, CommonSide, Server, SharedEventsOf, V1Choices,
+            Client, ClientHandshakeTypes, CommonHostChoices, CommonSide, Server,
+            ServerHandshakeTypes, SharedEventsOf, V1Choices,
         },
         events::PacketEvents,
         handshake_done::{ClientOnlyStart, ClientOnlyState, HandshakeDoneSource},
@@ -269,13 +264,13 @@ where
 pub trait ClientFamily:
     V1Family
     + ConnectionChoices<Link: Link<Peer: Sum + 'static, ConnectBesideError: Display>>
-    + V1Choices<Side = Client<Self::Tls, Self::TokenSink, Self::RetryPolicy>>
+    + V1Choices<Side = Client<Self::Handshake, Self::TokenSink, Self::RetryPolicy>>
     + V1Choices<
         Side: CommonSide<
-            Exporter = Exporter<<Self::Tls as ClientHandshakeSteps>::Crypto>,
+            Exporter = Exporter<<Self::Handshake as ClientHandshakeTypes>::Crypto>,
             HandshakeFacts = ClientHandshakeFacts,
             LayerSelection = Option<ProtocolName<Bytes>>,
-            AlertError = <Self::Tls as ClientHandshakeSteps>::AlertError,
+            AlertError = <Self::Handshake as ClientHandshakeTypes>::AlertError,
         > + Side<
             Own = ClientOnlyState<Self::TokenSink, Self::RetryPolicy>,
             Start = ClientOnlyStart<Self::TokenSink, Self::RetryPolicy>,
@@ -292,27 +287,27 @@ pub trait ClientFamily:
         >,
     >
 {
-    /// The client handshake step implementation.
-    type Tls: ClientHandshakeSteps<AlertError: 'static, Crypto: 'static> + 'static;
+    /// The types of the client's handshake.
+    type Handshake: ClientHandshakeTypes<AlertError: 'static, Crypto: 'static> + 'static;
     /// The client address token sink.
     type TokenSink: AddressTokenSink + 'static;
     /// The client retry policy.
     type RetryPolicy: ClientRetryPolicy + 'static;
 }
 
-impl<T, Tls, Tk, Rp> ClientFamily for T
+impl<T, H, Tk, Rp> ClientFamily for T
 where
-    Tls: ClientHandshakeSteps<AlertError: 'static, Crypto: 'static> + 'static,
+    H: ClientHandshakeTypes<AlertError: 'static, Crypto: 'static> + 'static,
     Tk: AddressTokenSink + 'static,
     Rp: ClientRetryPolicy + 'static,
-    T: V1Family + V1Choices<Side = Client<Tls, Tk, Rp>>,
+    T: V1Family + V1Choices<Side = Client<H, Tk, Rp>>,
     <T::Link as Link>::Peer: Sum + 'static,
     <T::Link as Link>::ConnectBesideError: Display,
-    Client<Tls, Tk, Rp>: CommonSide<
-            Exporter = Exporter<<Tls as ClientHandshakeSteps>::Crypto>,
+    Client<H, Tk, Rp>: CommonSide<
+            Exporter = Exporter<<H as ClientHandshakeTypes>::Crypto>,
             HandshakeFacts = ClientHandshakeFacts,
             LayerSelection = Option<ProtocolName<Bytes>>,
-            AlertError = <Tls as ClientHandshakeSteps>::AlertError,
+            AlertError = <H as ClientHandshakeTypes>::AlertError,
         > + Side<Own = ClientOnlyState<Tk, Rp>, Start = ClientOnlyStart<Tk, Rp>>
         + StateSide<
             NewTokens = NoNewTokens,
@@ -326,7 +321,7 @@ where
             >,
         >,
 {
-    type Tls = Tls;
+    type Handshake = H;
     type TokenSink = Tk;
     type RetryPolicy = Rp;
 }
@@ -334,13 +329,13 @@ where
 /// Bounds for ordinary `[v1::Part]` server choices.
 pub trait ServerFamily:
     V1Family
-    + V1Choices<Side = Server<Self::Tls, Self::Issuer>>
+    + V1Choices<Side = Server<Self::Handshake, Self::Issuer>>
     + V1Choices<
         Side: CommonSide<
-            Exporter = Exporter<<Self::Tls as ServerHandshakeSteps>::Crypto>,
-            HandshakeFacts = ServerHandshakeFacts<<Self::Tls as ServerHandshakeSteps>::Target>,
-            LayerSelection = SelectedTarget<<Self::Tls as ServerHandshakeSteps>::Target>,
-            AlertError = <Self::Tls as ServerHandshakeSteps>::AlertError,
+            Exporter = Exporter<<Self::Handshake as ServerHandshakeTypes>::Crypto>,
+            HandshakeFacts = ServerHandshakeFacts<<Self::Handshake as ServerHandshakeTypes>::Target>,
+            LayerSelection = SelectedTarget<<Self::Handshake as ServerHandshakeTypes>::Target>,
+            AlertError = <Self::Handshake as ServerHandshakeTypes>::AlertError,
         > + Side<
             Own = HandshakeDoneSource,
             Start = ServerOnlyStart<Self::Issuer>,
@@ -358,10 +353,9 @@ pub trait ServerFamily:
         >,
     >
 {
-    /// The server handshake step implementation.
-    type Tls: ServerHandshakeSteps<
-            AlertError: From<ReadFirstClientHelloError> + 'static,
-            TicketIssueError: core::error::Error + 'static,
+    /// The types of the server's handshake.
+    type Handshake: ServerHandshakeTypes<
+            AlertError: 'static,
             Crypto: 'static,
             Target: 'static,
         > + 'static;
@@ -369,21 +363,20 @@ pub trait ServerFamily:
     type Issuer: ConnectionNewTokenIssuer<<Self::Link as Link>::Peer> + 'static;
 }
 
-impl<T, Tls, Ti> ServerFamily for T
+impl<T, H, Ti> ServerFamily for T
 where
-    Tls: ServerHandshakeSteps<
-            AlertError: From<ReadFirstClientHelloError> + 'static,
-            TicketIssueError: core::error::Error + 'static,
+    H: ServerHandshakeTypes<
+            AlertError: 'static,
             Crypto: 'static,
             Target: 'static,
         > + 'static,
-    T: V1Family + V1Choices<Side = Server<Tls, Ti>>,
+    T: V1Family + V1Choices<Side = Server<H, Ti>>,
     Ti: ConnectionNewTokenIssuer<<T::Link as Link>::Peer> + 'static,
-    Server<Tls, Ti>: CommonSide<
-            Exporter = Exporter<<Tls as ServerHandshakeSteps>::Crypto>,
-            HandshakeFacts = ServerHandshakeFacts<<Tls as ServerHandshakeSteps>::Target>,
-            LayerSelection = SelectedTarget<<Tls as ServerHandshakeSteps>::Target>,
-            AlertError = <Tls as ServerHandshakeSteps>::AlertError,
+    Server<H, Ti>: CommonSide<
+            Exporter = Exporter<<H as ServerHandshakeTypes>::Crypto>,
+            HandshakeFacts = ServerHandshakeFacts<<H as ServerHandshakeTypes>::Target>,
+            LayerSelection = SelectedTarget<<H as ServerHandshakeTypes>::Target>,
+            AlertError = <H as ServerHandshakeTypes>::AlertError,
         > + Side<Own = HandshakeDoneSource, Start = ServerOnlyStart<Ti>>
         + StateSide<
             NewTokens = NewTokenSource<Ti>,
@@ -398,6 +391,6 @@ where
             >,
         >,
 {
-    type Tls = Tls;
+    type Handshake = H;
     type Issuer = Ti;
 }

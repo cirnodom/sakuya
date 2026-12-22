@@ -27,7 +27,9 @@ struct WatchedStore {
     inserted: watch::Sender<Option<Bytes>>,
 }
 
-impl AddressTokenStore<ServerTarget> for WatchedStore {
+impl AddressTokenStore for WatchedStore {
+    type ServerName = ServerTarget;
+
     fn insert(&self, target: ServerTarget, version: Version, token: Bytes) {
         self.tokens.insert(target, version, token.clone());
         if version == VERSION {
@@ -40,12 +42,10 @@ impl AddressTokenStore<ServerTarget> for WatchedStore {
     }
 }
 
-type ObservedChoices =
-    ClientConnectionChoices<Udp, Mine, ClientStarts, WatchedStore, ContinueOnRetry>;
+type ObservedChoices = ClientConnectionChoices<Udp, Mine, WatchedStore, ContinueOnRetry>;
 struct ObservedComposition;
 sakuya_connection::composition!(impl Send for ObservedComposition: ObservedChoices => sakuya_v1_test_client);
-type ObservedClient =
-    ConnectingClient<ObservedComposition, Parts, ClientStarts, WatchedStore, ContinueOnRetry>;
+type ObservedClient = ConnectingClient<ObservedComposition, Parts, WatchedStore, ContinueOnRetry>;
 
 /// Keep the standard address policy. Count comparisons separately from
 /// the endpoint's decision to admit a previously unused token.
@@ -273,12 +273,12 @@ fn resume(queued: bool) {
             assert_eq!(server.registration_count(), 1);
             assert_eq!(server.quota_used_bytes().incoming, 0);
             assert_eq!(checks.0.lock().unwrap().as_slice(), &[TokenKind::NewToken]);
-            read.start(connection).unwrap()
+            read.start(connection.config).unwrap()
         } else {
-            checked.start::<ObservedServer>(connection).unwrap()
+            checked.start::<ObservedServer>(connection.config).unwrap()
         };
         #[cfg(not(all(feature = "test-util", feature = "passthrough_experiment")))]
-        let started = checked.start::<ObservedServer>(connection).unwrap();
+        let started = checked.start::<ObservedServer>(connection.config).unwrap();
         finish_resumption(started, tls, client_conn, client_task, front, back, queued).await;
         assert_eq!(checks.0.lock().unwrap().as_slice(), &[TokenKind::NewToken]);
         {
@@ -312,23 +312,25 @@ fn resume(queued: bool) {
 fn observed_config(
     starts: ClientStarts,
     inserted: watch::Sender<Option<Bytes>>,
-) -> ClientConfig<ObservedChoices, Parts, ClientStarts, WatchedStore, ContinueOnRetry> {
-    ClientConfig::new(
+) -> Configured<ClientConfig<ObservedChoices, Parts, WatchedStore, ContinueOnRetry>, ClientStarts> {
+    Configured::new(
         starts,
-        ClientCryptoReceiveCapacities {
-            initial: 16 * 1024 + 4,
-            handshake: 64 * 1024 + 4,
-            one_rtt: 16 * 1024 + 4,
-        },
-        thresholds(),
-        list![v1_config_flowing!(ObservedChoices, 16 << 20)],
-        WatchedStore {
-            tokens: ClientTokens::new(),
-            inserted,
-        },
-        ContinueOnRetry,
+        ClientConfig::new(
+            ClientCryptoReceiveCapacities {
+                initial: 16 * 1024 + 4,
+                handshake: 64 * 1024 + 4,
+                one_rtt: 16 * 1024 + 4,
+            },
+            thresholds(),
+            list![v1_config_flowing!(ObservedChoices, 16 << 20)],
+            WatchedStore {
+                tokens: ClientTokens::new(),
+                inserted,
+            },
+            ContinueOnRetry,
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
 type ObservedHandle = ConnectionHandle<
@@ -344,7 +346,7 @@ async fn finish_resumption<T>(
     back: UdpSocket,
     queued: bool,
 ) {
-    let started = share(started, tls, |driver| Rc::new(RefCell::new(driver)));
+    let started = share_with_limits(started, tls, |driver| Rc::new(RefCell::new(driver)));
     let shared = started.connection;
     let server_conn = ConnectionHandle::new(shared.clone());
     let server_task = tokio::task::spawn_local(started.driver);

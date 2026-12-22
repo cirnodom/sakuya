@@ -42,29 +42,29 @@ fn initiator(generated: Arc<AtomicU64>) -> Endpoint<Initiator> {
     .unwrap()
 }
 
-type SelectedChoices =
-    ClientConnectionChoices<Initiator, Mine, ClientStarts, ClientTokens, ContinueOnRetry>;
+type SelectedChoices = ClientConnectionChoices<Initiator, Mine, ClientTokens, ContinueOnRetry>;
 struct SelectedComposition;
 sakuya_connection::composition!(impl Send for SelectedComposition: SelectedChoices => sakuya_v1_test_client);
-type SelectedClient =
-    ConnectingClient<SelectedComposition, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
+type SelectedClient = ConnectingClient<SelectedComposition, Parts, ClientTokens, ContinueOnRetry>;
 
 fn selected_config(
     loss: LossThresholds,
-) -> ClientConfig<SelectedChoices, Parts, ClientStarts, ClientTokens, ContinueOnRetry> {
-    ClientConfig::new(
+) -> Configured<ClientConfig<SelectedChoices, Parts, ClientTokens, ContinueOnRetry>, ClientStarts> {
+    Configured::new(
         ClientStarts::new(&Arc::new(RecordedLabels::default())),
-        ClientCryptoReceiveCapacities {
-            initial: 16 * 1024 + 4,
-            handshake: 64 * 1024 + 4,
-            one_rtt: 16 * 1024 + 4,
-        },
-        loss,
-        list![v1_config_flowing!(SelectedChoices, 16 << 20)],
-        ClientTokens::new(),
-        ContinueOnRetry,
+        ClientConfig::new(
+            ClientCryptoReceiveCapacities {
+                initial: 16 * 1024 + 4,
+                handshake: 64 * 1024 + 4,
+                one_rtt: 16 * 1024 + 4,
+            },
+            loss,
+            list![v1_config_flowing!(SelectedChoices, 16 << 20)],
+            ClientTokens::new(),
+            ContinueOnRetry,
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn a_link_configured_after_its_driver_stops_keeps_the_input_and_token() {
             Some(Err(BindingHandleConnectError::BindingStopped))
         ));
 
-        let config = selected_config(thresholds());
+        let config = selected_config(thresholds()).config;
         let saved = Bytes::from_static(b"saved NEW_TOKEN");
         config
             .address_tokens
@@ -115,7 +115,8 @@ fn a_link_configured_after_its_driver_stops_keeps_the_input_and_token() {
         assert_eq!(client.registration_count(), 0);
 
         client.close();
-        let outgoing = second.configure::<SelectedClient>(selected_config(thresholds()), target());
+        let outgoing =
+            second.configure::<SelectedClient>(selected_config(thresholds()).config, target());
         let Err(StartOutgoingError::EndpointClosed { input, .. }) = outgoing.start() else {
             panic!("the closed endpoint takes precedence");
         };
@@ -153,7 +154,7 @@ fn a_late_configuration_is_checked_against_the_clock_before_the_first_exchange()
             fine,
         )
         .unwrap();
-        let outgoing = reuse.configure::<SelectedClient>(selected_config(loss), target());
+        let outgoing = reuse.configure::<SelectedClient>(selected_config(loss).config, target());
         let Err(StartOutgoingError::TimerGranularity { mut input, source }) = outgoing.start()
         else {
             panic!("the selected clock is finer than the endpoint clock");
@@ -163,8 +164,9 @@ fn a_late_configuration_is_checked_against_the_clock_before_the_first_exchange()
         assert_eq!(generated.load(Ordering::Relaxed), 0);
         #[cfg(feature = "passthrough_experiment")]
         assert_eq!(client.registration_count(), 0);
-        *input.config_mut() = selected_config(thresholds());
-        let tls = client_tls!(input.config());
+        let selected = selected_config(thresholds());
+        let tls = client_tls!(selected);
+        *input.config_mut() = selected.config;
 
         let (client_conn, client_task) = spawn_connection!(input.start().unwrap(), tls);
         let server_input = ready(&mut incoming).await;

@@ -437,6 +437,54 @@ where
     }
 }
 
+mod sealed {
+    pub trait Sealed {}
+    impl<H, Ti> Sealed for super::Server<H, Ti> {}
+    impl<H, Tk, Rp> Sealed for super::Client<H, Tk, Rp> {}
+}
+
+/// The server's side of a connection, for code that serves any server
+/// connection without naming the types of its handshake. Only [`Server`]
+/// is one.
+pub trait ServerSide:
+    Side<Start = ServerOnlyStart<<Self as ServerSide>::NewTokenIssuer>> + sealed::Sealed
+{
+    /// What issues the tokens of the connection's NEW_TOKEN frames.
+    type NewTokenIssuer: 'static;
+}
+
+impl<H, Ti> ServerSide for Server<H, Ti>
+where
+    Self: Side<Start = ServerOnlyStart<Ti>>,
+    Ti: 'static,
+{
+    type NewTokenIssuer = Ti;
+}
+
+/// The client's side of a connection, for code that serves any client
+/// connection without naming the types of its handshake. Only [`Client`]
+/// is one.
+pub trait ClientSide:
+    Side<
+        Start = ClientOnlyStart<<Self as ClientSide>::TokenSink, <Self as ClientSide>::RetryPolicy>,
+    > + sealed::Sealed
+{
+    /// Where the address validation tokens the server gives go.
+    type TokenSink: AddressTokenSink + 'static;
+    /// What decides whether the connection goes on after a valid Retry.
+    type RetryPolicy: ClientRetryPolicy + 'static;
+}
+
+impl<H, Tk, Rp> ClientSide for Client<H, Tk, Rp>
+where
+    Self: Side<Start = ClientOnlyStart<Tk, Rp>>,
+    Tk: AddressTokenSink + 'static,
+    Rp: ClientRetryPolicy + 'static,
+{
+    type TokenSink = Tk;
+    type RetryPolicy = Rp;
+}
+
 /// What version 1 needs to make the connection node, given once by whoever
 /// makes the connection: what every part of it needs
 /// ([`common`](Self::common)), what the connection's state needs

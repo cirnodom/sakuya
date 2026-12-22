@@ -26,40 +26,52 @@ use sakuya_wire::version::Version;
 use crate::synchronization::EndpointSynchronization;
 
 /// Where a client keeps tokens, per server name and QUIC version.
-pub trait AddressTokenStore<K> {
+pub trait AddressTokenStore {
+    /// The key tokens are kept under: the name of the server a connection
+    /// is made to, which the application gives each time it connects. The
+    /// endpoint uses it for nothing else.
+    type ServerName: Clone + 'static;
+
     /// Keeps `token`, received from `server_name` under `version`.
-    fn insert(&self, server_name: K, version: Version, token: Bytes);
+    fn insert(&self, server_name: Self::ServerName, version: Version, token: Bytes);
 
     /// Takes a token for `(server_name, version)` out of the store, or `None`
     /// when it has none. The store does not hand the same token out again.
-    fn take(&self, server_name: &K, version: Version) -> Option<Bytes>;
+    fn take(&self, server_name: &Self::ServerName, version: Version) -> Option<Bytes>;
 }
 
-/// Keeps nothing: [`take`](AddressTokenStore::take) is always `None`.
-impl<K> AddressTokenStore<K> for () {
-    fn insert(&self, _server_name: K, _version: Version, _token: Bytes) {}
+/// Keeps nothing, so it needs no name to tell servers apart:
+/// [`take`](AddressTokenStore::take) is always `None`.
+impl AddressTokenStore for () {
+    type ServerName = ();
 
-    fn take(&self, _server_name: &K, _version: Version) -> Option<Bytes> {
+    fn insert(&self, (): (), _version: Version, _token: Bytes) {}
+
+    fn take(&self, (): &(), _version: Version) -> Option<Bytes> {
         None
     }
 }
 
-impl<K, S: AddressTokenStore<K> + ?Sized> AddressTokenStore<K> for &S {
-    fn insert(&self, server_name: K, version: Version, token: Bytes) {
+impl<S: AddressTokenStore + ?Sized> AddressTokenStore for &S {
+    type ServerName = S::ServerName;
+
+    fn insert(&self, server_name: S::ServerName, version: Version, token: Bytes) {
         (**self).insert(server_name, version, token);
     }
 
-    fn take(&self, server_name: &K, version: Version) -> Option<Bytes> {
+    fn take(&self, server_name: &S::ServerName, version: Version) -> Option<Bytes> {
         (**self).take(server_name, version)
     }
 }
 
-impl<K, S: AddressTokenStore<K> + ?Sized> AddressTokenStore<K> for Arc<S> {
-    fn insert(&self, server_name: K, version: Version, token: Bytes) {
+impl<S: AddressTokenStore + ?Sized> AddressTokenStore for Arc<S> {
+    type ServerName = S::ServerName;
+
+    fn insert(&self, server_name: S::ServerName, version: Version, token: Bytes) {
         (**self).insert(server_name, version, token);
     }
 
-    fn take(&self, server_name: &K, version: Version) -> Option<Bytes> {
+    fn take(&self, server_name: &S::ServerName, version: Version) -> Option<Bytes> {
         (**self).take(server_name, version)
     }
 }
@@ -167,9 +179,11 @@ impl<K, Y: EndpointSynchronization> fmt::Debug for BoundedAddressTokenStore<K, Y
 
 /// The tokens are borrowed for one insertion or one taking at a time; the
 /// tokens dropped meanwhile are bytes, whose dropping runs no other code.
-impl<K: Clone + Eq + Hash, Y: EndpointSynchronization> AddressTokenStore<K>
+impl<K: Clone + Eq + Hash + 'static, Y: EndpointSynchronization> AddressTokenStore
     for BoundedAddressTokenStore<K, Y>
 {
+    type ServerName = K;
+
     fn insert(&self, server_name: K, version: Version, token: Bytes) {
         self.tokens.with(|tokens| {
             let lookup = StoreKeyRef(&server_name, version);
@@ -203,31 +217,51 @@ impl<K: Clone + Eq + Hash, Y: EndpointSynchronization> AddressTokenStore<K>
     }
 }
 
-/// The store `S` bound to the server name `K` of one connection: where the
+/// The store `S` bound to the server name of one connection: where the
 /// connection puts the tokens its server gives it.
 ///
 /// It is made when a client connection starts, with a clone of the store
 /// in the configuration then and the server name the connection was made
 /// for, which is also the name the token it starts with was taken for.
-#[derive(Clone, Debug)]
-pub struct KeyedAddressTokenSink<S, K> {
+pub struct KeyedAddressTokenSink<S: AddressTokenStore> {
     store: S,
-    server_name: K,
+    server_name: S::ServerName,
 }
 
-impl<S, K> KeyedAddressTokenSink<S, K> {
+impl<S: AddressTokenStore + Clone> Clone for KeyedAddressTokenSink<S> {
+    fn clone(&self) -> Self {
+        Self {
+            store: self.store.clone(),
+            server_name: self.server_name.clone(),
+        }
+    }
+}
+
+impl<S> fmt::Debug for KeyedAddressTokenSink<S>
+where
+    S: AddressTokenStore<ServerName: fmt::Debug> + fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeyedAddressTokenSink")
+            .field("store", &self.store)
+            .field("server_name", &self.server_name)
+            .finish()
+    }
+}
+
+impl<S: AddressTokenStore> KeyedAddressTokenSink<S> {
     /// `store`, keeping tokens for `server_name`.
-    pub fn new(store: S, server_name: K) -> Self {
+    pub fn new(store: S, server_name: S::ServerName) -> Self {
         Self { store, server_name }
     }
 
     /// The server name tokens are kept for.
-    pub fn server_name(&self) -> &K {
+    pub fn server_name(&self) -> &S::ServerName {
         &self.server_name
     }
 }
 
-impl<S: AddressTokenStore<K>, K: Clone> AddressTokenSink for KeyedAddressTokenSink<S, K> {
+impl<S: AddressTokenStore> AddressTokenSink for KeyedAddressTokenSink<S> {
     fn keep(&self, token: Bytes, version: Version) {
         self.store.insert(self.server_name.clone(), version, token);
     }
@@ -323,11 +357,8 @@ mod tests {
     #[test]
     fn unit_keeps_nothing() {
         let store = ();
-        store.insert("example.com", VERSION, token(1));
-        assert_eq!(
-            AddressTokenStore::<&str>::take(&store, &"example.com", VERSION),
-            None
-        );
+        store.insert((), VERSION, token(1));
+        assert_eq!(store.take(&(), VERSION), None);
     }
 
     #[test]
@@ -336,7 +367,7 @@ mod tests {
         reason = "the forwarding of `Arc` is tested with the store of one thread"
     )]
     fn references_and_arcs_forward() {
-        fn round_trip(store: impl AddressTokenStore<&'static str>) -> Option<Bytes> {
+        fn round_trip(store: impl AddressTokenStore<ServerName = &'static str>) -> Option<Bytes> {
             store.insert("example.com", VERSION, token(1));
             store.take(&"example.com", VERSION)
         }

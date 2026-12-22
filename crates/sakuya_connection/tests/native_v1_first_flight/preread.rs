@@ -83,7 +83,7 @@ fn reading_the_first_flight_starts_with_taken_datagrams_and_keeps_the_layout() {
     let taken = arrived(first, &first_link);
     let outer = Outer::new();
     {
-        let mut reading = pin!(read_first_flight::<ServerChoices, Parts, _, _, _, _>(
+        let mut reading = pin!(read_first_flight::<ServerChoices, Parts, _, _>(
             &mut state,
             [taken],
             &mut receiver,
@@ -141,14 +141,7 @@ fn held_zero_rtt_sizes(mut state: FirstFlightReadState<ServerChoices>) -> (usize
     let datagram = Bytes::from([first.as_ref(), early.as_ref(), early.as_ref()].concat());
     let (_routing, mut receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
     advance_to(ms(1));
-    let result = Outer::new().poll(&mut pin!(read_first_flight::<
-        ServerChoices,
-        Parts,
-        _,
-        _,
-        _,
-        _,
-    >(
+    let result = Outer::new().poll(&mut pin!(read_first_flight::<ServerChoices, Parts, _, _>(
         &mut state,
         [arrived(datagram, &link())],
         &mut receiver,
@@ -222,14 +215,7 @@ fn reading_the_first_flight_drops_the_datagrams_of_another_link_or_source() {
         routing.deliver(packet, &over);
     }
     let mut state = state();
-    let result = Outer::new().poll(&mut pin!(read_first_flight::<
-        ServerChoices,
-        Parts,
-        _,
-        _,
-        _,
-        _,
-    >(
+    let result = Outer::new().poll(&mut pin!(read_first_flight::<ServerChoices, Parts, _, _>(
         &mut state,
         [],
         &mut receiver,
@@ -252,14 +238,7 @@ fn reading_the_first_flight_ends_at_a_frame_an_initial_packet_cannot_carry() {
     let packet = padded_initial(0, &payload, &PacketKeys::new().client_initial);
     let (_routing, mut receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
     let mut state = state();
-    let result = Outer::new().poll(&mut pin!(read_first_flight::<
-        ServerChoices,
-        Parts,
-        _,
-        _,
-        _,
-        _,
-    >(
+    let result = Outer::new().poll(&mut pin!(read_first_flight::<ServerChoices, Parts, _, _>(
         &mut state,
         [arrived(packet, &link())],
         &mut receiver,
@@ -297,14 +276,7 @@ fn reading_the_first_flight_ends_when_the_client_closes() {
     let packet = padded_initial(0, &payload, &PacketKeys::new().client_initial);
     let (_routing, mut receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
     let mut state = state();
-    let result = Outer::new().poll(&mut pin!(read_first_flight::<
-        ServerChoices,
-        Parts,
-        _,
-        _,
-        _,
-        _,
-    >(
+    let result = Outer::new().poll(&mut pin!(read_first_flight::<ServerChoices, Parts, _, _>(
         &mut state,
         [arrived(packet, &link())],
         &mut receiver,
@@ -339,7 +311,7 @@ fn cancelling_read_first_flight_preserves_remaining_and_later_datagrams() {
     routing.deliver(first, &first_link);
 
     {
-        let mut reading = pin!(read_first_flight::<ServerChoices, Parts, _, _, _, _>(
+        let mut reading = pin!(read_first_flight::<ServerChoices, Parts, _, _>(
             &mut state,
             [],
             &mut receiver,
@@ -371,14 +343,7 @@ fn completing_read_first_flight_puts_unread_batched_datagrams_back() {
     routing.deliver(extra.clone(), &first_link);
 
     let mut state = state();
-    let result = Outer::new().poll(&mut pin!(read_first_flight::<
-        ServerChoices,
-        Parts,
-        _,
-        _,
-        _,
-        _,
-    >(
+    let result = Outer::new().poll(&mut pin!(read_first_flight::<ServerChoices, Parts, _, _>(
         &mut state,
         [],
         &mut receiver,
@@ -392,14 +357,7 @@ fn completing_read_first_flight_puts_unread_batched_datagrams_back() {
     // A second call has the message already. It must not wait for a new
     // one or take the next queued packet while looking for one.
     let bytes = state.received_bytes();
-    let repeated = Outer::new().poll(&mut pin!(read_first_flight::<
-        ServerChoices,
-        Parts,
-        _,
-        _,
-        _,
-        _,
-    >(
+    let repeated = Outer::new().poll(&mut pin!(read_first_flight::<ServerChoices, Parts, _, _>(
         &mut state,
         [],
         &mut receiver,
@@ -448,14 +406,7 @@ fn forged_long_headers_with_clear_fixed_bit_are_ignored_and_not_counted() {
     }
 
     let mut state = state();
-    let result = Outer::new().poll(&mut pin!(read_first_flight::<
-        ServerChoices,
-        Parts,
-        _,
-        _,
-        _,
-        _,
-    >(
+    let result = Outer::new().poll(&mut pin!(read_first_flight::<ServerChoices, Parts, _, _>(
         &mut state,
         [],
         &mut receiver,
@@ -491,30 +442,22 @@ fn an_ordered_reader_keeps_its_prefix_and_buffered_tail_across_cancellation() {
     {
         // The caller owns the progress. It can drain several short reads
         // before it needs a new datagram to fill a gap.
-        let mut waiting = pin!(read_initial_with_for::<
-            ServerChoices,
-            Parts,
-            _,
-            _,
-            _,
-            _,
-            _,
-            _,
-            (),
-        >(
-            &mut state,
-            V1,
-            [arrived(prefix, &source), arrived(tail, &source)],
-            &mut receiver,
-            |mut input, cx| loop {
-                let mut chunk = [0; 2];
-                let Poll::Ready(n) = input.poll_read(cx, &mut &mut chunk[..]) else {
-                    return Poll::Pending;
-                };
-                assert!(n > 0);
-                read.extend_from_slice(&chunk[..n]);
-            },
-        ));
+        let mut waiting = pin!(
+            read_initial_with_for::<ServerChoices, Parts, _, _, _, _, ()>(
+                &mut state,
+                V1,
+                [arrived(prefix, &source), arrived(tail, &source)],
+                &mut receiver,
+                |mut input, cx| loop {
+                    let mut chunk = [0; 2];
+                    let Poll::Ready(n) = input.poll_read(cx, &mut &mut chunk[..]) else {
+                        return Poll::Pending;
+                    };
+                    assert!(n > 0);
+                    read.extend_from_slice(&chunk[..n]);
+                },
+            )
+        );
         assert!(outer.poll(&mut waiting).is_pending());
     }
     assert_eq!(state.received_bytes(), taken_bytes);
@@ -532,8 +475,6 @@ fn an_ordered_reader_keeps_its_prefix_and_buffered_tail_across_cancellation() {
     let result = outer.poll(&mut pin!(read_initial_with_for::<
         ServerChoices,
         Parts,
-        _,
-        _,
         _,
         _,
         _,
@@ -581,14 +522,7 @@ fn the_default_reader_preserves_the_client_hello_error_source() {
         client_hello: MessageLimit::new(1).unwrap(),
         ..MessageLimits::default()
     };
-    let result = Outer::new().poll(&mut pin!(read_first_flight::<
-        ServerChoices,
-        Parts,
-        _,
-        _,
-        _,
-        _,
-    >(
+    let result = Outer::new().poll(&mut pin!(read_first_flight::<ServerChoices, Parts, _, _>(
         &mut state,
         [arrived(first, &source)],
         &mut receiver,
@@ -653,8 +587,6 @@ fn a_recognizer_can_decline_packet_decoding_after_the_identity_check() {
             _,
             _,
             _,
-            _,
-            _,
             (),
         >(
             &mut state,
@@ -683,14 +615,7 @@ fn a_recognizer_can_decline_packet_decoding_after_the_identity_check() {
             MIN_DATAGRAM_SIZE,
             &keys.client_initial,
         );
-        let result = Outer::new().poll(&mut pin!(read_first_flight::<
-            ServerChoices,
-            Parts,
-            _,
-            _,
-            _,
-            _,
-        >(
+        let result = Outer::new().poll(&mut pin!(read_first_flight::<ServerChoices, Parts, _, _>(
             &mut state,
             [arrived(other, &source), arrived(first.clone(), &source)],
             &mut receiver,
@@ -738,7 +663,7 @@ fn reading_the_first_flight_drops_the_packets_of_another_source_in_the_same_data
         let taken = arrived(datagram, &first_link);
         let outer = Outer::new();
         {
-            let mut reading = pin!(read_first_flight::<ServerChoices, Parts, _, _, _, _>(
+            let mut reading = pin!(read_first_flight::<ServerChoices, Parts, _, _>(
                 &mut state,
                 [taken],
                 &mut receiver,

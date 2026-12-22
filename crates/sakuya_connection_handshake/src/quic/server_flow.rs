@@ -14,8 +14,8 @@ use kasen_handshake::{
 };
 use nitori_crypto::AeadAlgorithm;
 use sakuya_connection::v1::{
+    ServerSide,
     application_handles::connection::ServerHandshakeFacts,
-    common_choices::ServerSideTypes,
     handshake::transport::{ServerEarlyLayer, ServerTransport as ServerQuic},
 };
 
@@ -59,7 +59,7 @@ where
 impl<C, E, S> ServerHandshake<C, E, S>
 where
     C: HandshakeConnection,
-    SideOf<C>: ServerSideTypes,
+    SideOf<C>: ServerSide,
     S: SharedConnection<Composition = C> + 'static,
     E: ServerHandshakeSteps<AlertError = Alert<C>, TicketIssueError: core::error::Error + 'static>
         + 'static,

@@ -156,16 +156,18 @@ fn only_choose_the_server_configuration_after_reading_a_fragmented_hello() {
         assert_eq!(server.generated.load(Ordering::Relaxed), FIRST_ID);
         assert_eq!(relay.server_datagrams.load(Ordering::Relaxed), 0);
 
-        let mut config = ServerConnectionConfig::<ServerChoices, Parts, ServerStarts>::new(
+        let mut config = Configured::new(
             ServerStarts::new(false),
-            ServerCryptoReceiveCapacities {
-                initial: larger.capacity(),
-                handshake: 8192,
-            },
-            thresholds(),
-            list![v1_config!(ServerChoices)],
-        )
-        .unwrap();
+            ServerConnectionConfig::<ServerChoices, Parts>::new(
+                ServerCryptoReceiveCapacities {
+                    initial: larger.capacity(),
+                    handshake: 8192,
+                },
+                thresholds(),
+                list![v1_config!(ServerChoices)],
+            )
+            .unwrap(),
+        );
         let part = config.part_mut::<v1::Part, _>();
         part.max_held_inputs = 8;
         part.max_held_input_bytes = 2 * BLOCK;

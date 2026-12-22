@@ -4,10 +4,9 @@ use bytes::Bytes;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::{
     share::{LogicalPathKeys, SoleLogicalPath},
-    v1::{self, common_choices::V1Choices},
+    v1,
 };
 use sakuya_connection_version_negotiation::{self as vn, VersionSuite, VnConnectionArgs};
-use sakuya_test_support::driving::HandshakeRole;
 use sakuya_wire::parts::List;
 
 use crate::common::{
@@ -15,9 +14,6 @@ use crate::common::{
     client_base_args, client_engine, link, reset_test_env, server_base_args, server_engine,
     test_common, tls_clock,
 };
-
-type ClientSide = <ClientChoices as V1Choices>::Side;
-type ServerSide = <ServerChoices as V1Choices>::Side;
 
 type VnClientEndpoint<CH> = Endpoint<CH>;
 type VnServerEndpoint<SH> = Endpoint<SH>;
@@ -41,8 +37,6 @@ where
     List![vn::Part<VS>]: LogicalPathKeys<Key = SoleLogicalPath>,
     CH: crate::common::TestComposition<Choices = ClientChoices, Protocol = List![vn::Part<VS>]>,
     SH: crate::common::TestComposition<Choices = ServerChoices, Protocol = List![vn::Part<VS>]>,
-    ClientSide: HandshakeRole<CH, Engine = crate::common::ClientEngine>,
-    ServerSide: HandshakeRole<SH, Engine = crate::common::ServerEngine>,
     sakuya_test_support::driving::Direct<CH>: core::future::Future,
     v1::recovery::RecoveryConfigOf<ClientChoices, List![vn::Part<VS>]>: Default,
     v1::recovery::RecoveryConfigOf<ServerChoices, List![vn::Part<VS>]>: Default,
@@ -71,8 +65,6 @@ where
     List![vn::Part<VS>]: LogicalPathKeys<Key = SoleLogicalPath>,
     CH: crate::common::TestComposition<Choices = ClientChoices, Protocol = List![vn::Part<VS>]>,
     SH: crate::common::TestComposition<Choices = ServerChoices, Protocol = List![vn::Part<VS>]>,
-    ClientSide: HandshakeRole<CH, Engine = crate::common::ClientEngine>,
-    ServerSide: HandshakeRole<SH, Engine = crate::common::ServerEngine>,
     sakuya_test_support::driving::Direct<CH>: core::future::Future,
     v1::recovery::RecoveryConfigOf<ClientChoices, List![vn::Part<VS>]>: Default,
     v1::recovery::RecoveryConfigOf<ServerChoices, List![vn::Part<VS>]>: Default,

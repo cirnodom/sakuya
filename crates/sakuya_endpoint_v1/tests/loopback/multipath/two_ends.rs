@@ -49,20 +49,25 @@ fn loopback() -> SocketAddr {
 
 fn client_config(
     paths: MultipathConnectionArgs,
-) -> ClientConfig<ClientChoices, EndpointParts, ClientStarts, ClientTokens, ContinueOnRetry> {
-    ClientConfig::new(
+) -> Configured<
+    ClientConfig<ClientChoices, EndpointParts, ClientTokens, ContinueOnRetry>,
+    ClientStarts,
+> {
+    Configured::new(
         ClientStarts::new(&Arc::new(RecordedLabels::default())),
-        ClientCryptoReceiveCapacities {
-            initial: 16 * 1024 + 4,
-            handshake: 64 * 1024 + 4,
-            one_rtt: 16 * 1024 + 4,
-        },
-        thresholds(),
-        list![v1_config_flowing!(ClientChoices, 16 << 20), paths],
-        ClientTokens::new(),
-        ContinueOnRetry,
+        ClientConfig::new(
+            ClientCryptoReceiveCapacities {
+                initial: 16 * 1024 + 4,
+                handshake: 64 * 1024 + 4,
+                one_rtt: 16 * 1024 + 4,
+            },
+            thresholds(),
+            list![v1_config_flowing!(ClientChoices, 16 << 20), paths],
+            ClientTokens::new(),
+            ContinueOnRetry,
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
 // ---- the relay ----
@@ -499,16 +504,18 @@ struct Ends {
 
 impl Ends {
     async fn start(server_paths: MultipathConnectionArgs) -> Self {
-        let server_config = ServerConnectionConfig::<ServerChoices, EndpointParts, _>::new(
+        let server_config = Configured::new(
             ServerStarts::new(false),
-            ServerCryptoReceiveCapacities {
-                initial: 16 * 1024 + 4,
-                handshake: 4096,
-            },
-            thresholds(),
-            list![v1_config_flowing!(ServerChoices, 16 << 20), server_paths],
-        )
-        .unwrap();
+            ServerConnectionConfig::<ServerChoices, EndpointParts>::new(
+                ServerCryptoReceiveCapacities {
+                    initial: 16 * 1024 + 4,
+                    handshake: 4096,
+                },
+                thresholds(),
+                list![v1_config_flowing!(ServerChoices, 16 << 20), server_paths],
+            )
+            .unwrap(),
+        );
         let plan = HostPlan::new(
             server_config,
             aead_tokens(),
@@ -552,9 +559,10 @@ impl Ends {
             settings.clone(),
             ServerTarget::from_host_name("example.com").unwrap(),
         );
-        let started = share(outgoing.start().unwrap(), client_tls!(settings), |driver| {
-            Rc::new(RefCell::new(driver))
-        });
+        let started =
+            share_with_limits(outgoing.start().unwrap(), client_tls!(settings), |driver| {
+                Rc::new(RefCell::new(driver))
+            });
         let client_state = started.connection;
         tasks.push(tokio::task::spawn_local(async move {
             let _ = started.driver.await;
@@ -564,7 +572,7 @@ impl Ends {
             .initial_arrived()
             .await
             .unwrap();
-        let started = share(
+        let started = share_with_limits(
             input.start::<Server>(connection.clone()).unwrap(),
             server_tls!(connection),
             |driver| Rc::new(RefCell::new(driver)),

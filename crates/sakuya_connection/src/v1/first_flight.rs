@@ -70,7 +70,7 @@ use sakuya_wire_v1::{
 use snafu::Snafu;
 
 use super::{
-    AckObligationOf, Choices, CryptoReceiveBufferOf, Server, Side,
+    AckObligationOf, Choices, CryptoReceiveBufferOf, ServerSide,
     crypto::{
         CryptoReceiveCapacities, CryptoReceiver, CryptoWindowError, FirstFlightCrypto,
         InitialWindow,
@@ -198,10 +198,9 @@ pub struct FirstFlightReadState<T: Choices, V: VersionProtection<T::Crypto> = V1
     attempt: Option<(LinkIdOf<T>, ConnectionId)>,
 }
 
-impl<T, Tls, Ti> FirstFlightReadState<T, V1>
+impl<T> FirstFlightReadState<T, V1>
 where
-    T: Choices<Side = Server<Tls, Ti>>,
-    Server<Tls, Ti>: Side,
+    T: Choices<Side: ServerSide>,
 {
     /// Nothing read yet from a first flight sent to `client_dcid`, the
     /// Destination Connection ID of the client's first Initial packet: the
@@ -232,10 +231,9 @@ where
     }
 }
 
-impl<T, Tls, Ti, V> FirstFlightReadState<T, V>
+impl<T, V> FirstFlightReadState<T, V>
 where
-    T: Choices<Side = Server<Tls, Ti>>,
-    Server<Tls, Ti>: Side,
+    T: Choices<Side: ServerSide>,
     V: VersionProtection<T::Crypto>,
 {
     /// Nothing read yet from a first flight of QUIC version `version` sent

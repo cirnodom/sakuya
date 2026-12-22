@@ -84,7 +84,6 @@ use sakuya_endpoint_v1::{
         PreferredAddressConfig, ServerConnectionConfig, ServerCryptoReceiveCapacities,
     },
     endpoint::Endpoint,
-    handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
     outgoing::OutgoingLink,
     quota::ServerQuotas,
     role::{AcceptingServer, ConnectingClient},
@@ -95,7 +94,7 @@ use sakuya_qlog_v1::{QUIC_EVENT_SCHEMA, QlogConfig, QlogWriter};
 use sakuya_recovery_v1::loss::LossThresholds;
 use sakuya_stream_v1::connection::{CloseReason, ImmediateClose};
 use sakuya_test_support::{
-    driving::{self, SharedStart},
+    driving::{self, ClientHandshakeConfig, Configured, ServerHandshakeConfig, SharedStart},
     network::{
         Blackhole, DatagramFate, Direction, DirectionImpairments, DropCause, Impairments,
         MemoryLink, MemoryNetwork, Probability, RandomLoss, Reorder,
@@ -214,6 +213,7 @@ impl v1::close::ApplicationClose for AppClose {
 /// What the tests choose of version 1: their application error, qlog for
 /// the connections' events, and the default of everything else.
 struct Mine;
+sakuya_test_support::engine_handshake_types!(Mine, server ServerEngine, client ClientEngine);
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Mine {
     type ApplicationError = AppClose;
@@ -221,21 +221,17 @@ impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoi
 }
 impl<T: v1::state_choices::StateMakerChoices> v1::state_choices::StateHostChoices<T> for Mine {}
 
-type ServerChoices =
-    ServerConnectionChoices<InMemory, Mine, ServerStarts, AeadNewTokenIssuer<AwsLcBackend>>;
-type ClientChoices =
-    ClientConnectionChoices<InMemory, Mine, ClientStarts, ClientTokens, ContinueOnRetry>;
+type ServerChoices = ServerConnectionChoices<InMemory, Mine, AeadNewTokenIssuer<AwsLcBackend>>;
+type ClientChoices = ClientConnectionChoices<InMemory, Mine, ClientTokens, ContinueOnRetry>;
 
 type Parts = List![v1::Part];
 
 struct ServerComposition;
 struct ClientComposition;
 
-type Server =
-    AcceptingServer<ServerComposition, Parts, ServerStarts, AeadAddressTokens<AwsLcBackend>>;
+type Server = AcceptingServer<ServerComposition, Parts, AeadAddressTokens<AwsLcBackend>>;
 type ClientTokens = BoundedAddressTokenStore<ServerTarget, InMemorySynchronization>;
-type Client =
-    ConnectingClient<ClientComposition, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
+type Client = ConnectingClient<ClientComposition, Parts, ClientTokens, ContinueOnRetry>;
 sakuya_connection::composition!(impl for ServerComposition: ServerChoices => sakuya_v1_test_server);
 sakuya_connection::composition!(impl for ClientComposition: ClientChoices => sakuya_v1_test_client);
 
@@ -314,10 +310,6 @@ impl ServerHandshakeConfig for ServerStarts {
 
     fn limits(&self) -> MessageLimits {
         ServerHandshakeSettings::default().limits
-    }
-
-    fn requests_client_certificate(&self) -> bool {
-        false
     }
 }
 
@@ -416,17 +408,19 @@ fn server_config(
     qlog: Option<PathBuf>,
     preferred: Option<PreferredAddressFamilies>,
     disable_active_migration: bool,
-) -> ServerConnectionConfig<ServerChoices, Parts, ServerStarts> {
-    let mut server = ServerConnectionConfig::new(
+) -> Configured<ServerConnectionConfig<ServerChoices, Parts>, ServerStarts> {
+    let mut server = Configured::new(
         ServerStarts,
-        ServerCryptoReceiveCapacities {
-            initial: 16 * 1024 + 4,
-            handshake: 4096,
-        },
-        thresholds(),
-        list![v1_config!(ServerChoices, qlog, disable_active_migration)],
-    )
-    .unwrap();
+        ServerConnectionConfig::new(
+            ServerCryptoReceiveCapacities {
+                initial: 16 * 1024 + 4,
+                handshake: 4096,
+            },
+            thresholds(),
+            list![v1_config!(ServerChoices, qlog, disable_active_migration)],
+        )
+        .unwrap(),
+    );
     // each connection issues the address's connection ID and reset token
     server.preferred_address = preferred.map(PreferredAddressConfig::Required);
     server
@@ -434,7 +428,7 @@ fn server_config(
 
 macro_rules! client_config {
     ($choices:ty, $qlog:expr) => {
-        ClientConfig::new(
+        Configured::new(
             ClientStarts {
                 tickets: Arc::new(TakeOnceTicketMap::new(
                     SystemClock,
@@ -442,17 +436,19 @@ macro_rules! client_config {
                     4,
                 )),
             },
-            ClientCryptoReceiveCapacities {
-                initial: 16 * 1024 + 4,
-                handshake: 64 * 1024 + 4,
-                one_rtt: 16 * 1024 + 4,
-            },
-            thresholds(),
-            list![v1_config!($choices, $qlog)],
-            ClientTokens::new(),
-            ContinueOnRetry,
+            ClientConfig::new(
+                ClientCryptoReceiveCapacities {
+                    initial: 16 * 1024 + 4,
+                    handshake: 64 * 1024 + 4,
+                    one_rtt: 16 * 1024 + 4,
+                },
+                thresholds(),
+                list![v1_config!($choices, $qlog)],
+                ClientTokens::new(),
+                ContinueOnRetry,
+            )
+            .unwrap(),
         )
-        .unwrap()
     };
 }
 
@@ -580,7 +576,7 @@ impl Pair {
             let target = ServerTarget::from_host_name("example.com").unwrap();
             let config = client_config!(ClientChoices, qlog.map(Path::to_path_buf));
             let engine = config.handshake().start(&target);
-            let outgoing = link.configure::<Client>(config, target);
+            let outgoing = link.configure::<Client>(config.config, target);
             let SharedStart {
                 connection: client_connection,
                 driver: client_task,
@@ -693,9 +689,11 @@ impl<H> Pair<H> {
         let SharedStart {
             connection: server_connection,
             driver: server_task,
-        } = driving::share(input.start::<Server>(config).unwrap(), engine, |driver| {
-            Rc::new(RefCell::new(driver))
-        });
+        } = driving::share(
+            input.start::<Server>(config.config).unwrap(),
+            engine,
+            |driver| Rc::new(RefCell::new(driver)),
+        );
         let server_conn = ConnectionHandle::new(server_connection);
         let server_connection = spawn_local(async move {
             let _ = server_task.await;

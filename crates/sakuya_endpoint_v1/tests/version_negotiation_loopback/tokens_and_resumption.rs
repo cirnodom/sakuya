@@ -43,18 +43,20 @@ fn new_token_and_tls_ticket_are_isolated_across_v1_and_v2_and_rekeyed_on_v1_to_v
         let mut ticket_rx = shared_client_starts.tickets.stored.subscribe();
         let mut token_rx = shared_client_tokens.inserted.subscribe();
 
-        let c_cfg = ClientConfig::new(
+        let c_cfg = Configured::new(
             shared_client_starts.clone(),
-            client_conn_capacities(),
-            thresholds(),
-            list![VersionNegotiationClientConfig::new(
-                base_v1_config!(None),
-                CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V1]).unwrap(),
-            )],
-            shared_client_tokens.clone(),
-            ContinueOnRetry,
-        )
-        .unwrap();
+            ClientConfig::new(
+                client_conn_capacities(),
+                thresholds(),
+                list![VersionNegotiationClientConfig::new(
+                    base_v1_config!(None),
+                    CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V1]).unwrap(),
+                )],
+                shared_client_tokens.clone(),
+                ContinueOnRetry,
+            )
+            .unwrap(),
+        );
         let (client, client_handle, client_config, client_driver) =
             spawn_client::<UdpV1V2, ClientCompat>(c_cfg);
         let target = ServerTarget::from_host_name("example.com").unwrap();
@@ -439,18 +441,20 @@ fn cross_version_injected_v1_new_token_is_rejected_as_invalid_new_token() {
         let mut incoming_retry = server_retry.attempts;
 
         let client_tokens = WatchedAddressTokens::new();
-        let c_cfg = ClientConfig::new(
+        let c_cfg = Configured::new(
             ClientStarts::new(),
-            client_conn_capacities(),
-            thresholds(),
-            list![VersionNegotiationClientConfig::new(
-                base_v1_config!(None),
-                CompatibleV1V2ClientArgs::new(V1OrV2::V2, vec![V1OrV2::V2]).unwrap(),
-            )],
-            client_tokens.clone(),
-            ContinueOnRetry,
-        )
-        .unwrap();
+            ClientConfig::new(
+                client_conn_capacities(),
+                thresholds(),
+                list![VersionNegotiationClientConfig::new(
+                    base_v1_config!(None),
+                    CompatibleV1V2ClientArgs::new(V1OrV2::V2, vec![V1OrV2::V2]).unwrap(),
+                )],
+                client_tokens.clone(),
+                ContinueOnRetry,
+            )
+            .unwrap(),
+        );
         let (client, client_handle, client_config, client_driver) =
             spawn_client::<UdpV1V2, ClientCompat>(c_cfg);
         let target = ServerTarget::from_host_name("example.com").unwrap();

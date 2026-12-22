@@ -28,7 +28,7 @@ use kasen_handshake::{
     cipher_suite::CipherSuite,
     client::{
         ServerTarget,
-        engine::{ClientHandshake, ClientHandshakeSettings},
+        engine::{ClientHandshake, ClientHandshakeSettings, ClientHandshakeSteps},
         identity::NoClientCertificate,
         offering::PreferenceOffering,
         ticket::{ClientTicketStore, StoredTicket, TakeOnceTicketMap},
@@ -40,7 +40,7 @@ use kasen_handshake::{
     message::{HelloRandom, MessageLimits, new_session_ticket::TicketLifetime},
     server::{
         choice::{GroupPreference, PreferenceTable},
-        engine::{ServerHandshake, ServerHandshakeSettings},
+        engine::{ServerHandshake, ServerHandshakeSettings, ServerHandshakeSteps},
         identity::CertifiedKey,
         layers::PassThroughLayers,
         peer::NoCertificateRequest,
@@ -73,7 +73,6 @@ use sakuya_endpoint_v1::{
         ClientConfig, ClientCryptoReceiveCapacities, EndpointConfig, ServerConnectionConfig,
         ServerCryptoReceiveCapacities,
     },
-    handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
     retry::{
         LoadStatelessRetryPolicy, StatelessRetryDecision, StatelessRetryInput, StatelessRetryPolicy,
     },
@@ -190,12 +189,23 @@ sakuya_connection_defaults::host_choices!(impl for InteropChoices {
     }
 });
 
+impl v1::common_choices::ServerHandshakeTypes for InteropChoices {
+    type Crypto = AwsLcBackend;
+    type AlertError = <ServerEngine as ServerHandshakeSteps>::AlertError;
+    type Target = <ServerEngine as ServerHandshakeSteps>::Target;
+}
+
+impl v1::common_choices::ClientHandshakeTypes for InteropChoices {
+    type Crypto = AwsLcBackend;
+    type AlertError = <ClientEngine as ClientHandshakeSteps>::AlertError;
+}
+
 /// The choices of the server's connections.
 pub(crate) type ServerChoices =
-    ServerConnectionChoices<Udp, InteropChoices, ServerStarts, AeadNewTokenIssuer<AwsLcBackend>>;
+    ServerConnectionChoices<Udp, InteropChoices, AeadNewTokenIssuer<AwsLcBackend>>;
 /// The choices of the client's connections.
 pub(crate) type ClientChoices =
-    ClientConnectionChoices<Udp, InteropChoices, ClientStarts, ClientTokens, ContinueOnRetry>;
+    ClientConnectionChoices<Udp, InteropChoices, ClientTokens, ContinueOnRetry>;
 
 /// The parts of the connections: version 1, and the two extensions.
 pub(crate) type Parts = List![v1::Part, datagram::Part, reset_stream_at::Part];
@@ -219,13 +229,12 @@ pub(crate) struct ClientComposition;
 sakuya_connection::composition!(impl Send for ServerComposition: server ServerChoices, [v1::Part, datagram::Part, reset_stream_at::Part]);
 sakuya_connection::composition!(impl Send for ClientComposition: client ClientChoices, [v1::Part, datagram::Part, reset_stream_at::Part]);
 
-pub(crate) type Server =
-    AcceptingServer<ServerComposition, EndpointParts, ServerStarts, ServerTokens>;
+pub(crate) type Server = AcceptingServer<ServerComposition, EndpointParts, ServerTokens>;
 pub(crate) type ServerTokens = AeadAddressTokens<AwsLcBackend>;
 /// Where the client keeps the address validation tokens servers give it.
 pub(crate) type ClientTokens = BoundedAddressTokenStore<ServerTarget, UdpSynchronization>;
 pub(crate) type Client =
-    ConnectingClient<ClientComposition, EndpointParts, ClientStarts, ClientTokens, ContinueOnRetry>;
+    ConnectingClient<ClientComposition, EndpointParts, ClientTokens, ContinueOnRetry>;
 
 /// The stateless Retry policy of the server: always for the `retry` test
 /// case, otherwise under load.
@@ -428,12 +437,9 @@ impl ServerStarts {
             key_log,
         })
     }
-}
 
-impl ServerHandshakeConfig for ServerStarts {
-    type Start = ServerEngine;
-
-    fn start(&self) -> ServerEngine {
+    /// The engine of one connection.
+    pub(crate) fn start(&self) -> ServerEngine {
         // Clients send the runner's host names, or an address, or no SNI:
         // every name gets the one target.
         let mut targets = SniTargets::new();
@@ -457,12 +463,9 @@ impl ServerHandshakeConfig for ServerStarts {
         )
     }
 
-    fn limits(&self) -> MessageLimits {
+    /// The limits the engines read messages within.
+    pub(crate) fn limits(&self) -> MessageLimits {
         ServerHandshakeSettings::default().limits
-    }
-
-    fn requests_client_certificate(&self) -> bool {
-        false
     }
 }
 
@@ -498,6 +501,34 @@ impl ClientStarts {
     pub(crate) fn tickets_stored(&self) -> watch::Receiver<usize> {
         self.tickets.stored.subscribe()
     }
+
+    /// The engine of one connection to `server_name`.
+    pub(crate) fn start(&self, server_name: &ServerTarget) -> ClientEngine {
+        ClientHandshake::new(
+            AwsLcBackend,
+            // invariant: the key share group is one of the groups
+            PreferenceOffering::new(
+                self.cipher_suites.clone(),
+                groups(),
+                vec![NamedGroup::X25519],
+            )
+            .expect("an offering"),
+            Arc::clone(&self.tickets),
+            self.verifier.clone(),
+            NoClientCertificate,
+            SystemClock,
+            self.key_log.clone(),
+            server_name.clone(),
+            // invariant: one protocol name
+            Some(ProtocolNameList::new(vec![alpn()]).expect("a protocol list")),
+            ClientHandshakeSettings::default(),
+        )
+    }
+
+    /// The limits the engines read messages within.
+    pub(crate) fn limits(&self) -> MessageLimits {
+        ClientHandshakeSettings::default().limits
+    }
 }
 
 /// The client's tickets, in memory, counting the ones stored: a connection
@@ -524,37 +555,6 @@ impl ClientTicketStore for WatchedTicketStore {
     fn store(&self, target: &ServerTarget, scope: &ResumptionScope, ticket: StoredTicket) {
         self.tickets.store(target, scope, ticket);
         self.stored.send_modify(|stored| *stored += 1);
-    }
-}
-
-impl ClientHandshakeConfig for ClientStarts {
-    type ServerName = ServerTarget;
-    type Start = ClientEngine;
-
-    fn start(&self, server_name: &ServerTarget) -> ClientEngine {
-        ClientHandshake::new(
-            AwsLcBackend,
-            // invariant: the key share group is one of the groups
-            PreferenceOffering::new(
-                self.cipher_suites.clone(),
-                groups(),
-                vec![NamedGroup::X25519],
-            )
-            .expect("an offering"),
-            Arc::clone(&self.tickets),
-            self.verifier.clone(),
-            NoClientCertificate,
-            SystemClock,
-            self.key_log.clone(),
-            server_name.clone(),
-            // invariant: one protocol name
-            Some(ProtocolNameList::new(vec![alpn()]).expect("a protocol list")),
-            ClientHandshakeSettings::default(),
-        )
-    }
-
-    fn limits(&self) -> MessageLimits {
-        ClientHandshakeSettings::default().limits
     }
 }
 
@@ -669,7 +669,7 @@ pub(crate) fn endpoint_config() -> EndpointConfig<Udp> {
 
 /// The host keeps the admission policy apart from the connection settings.
 pub(crate) struct ServerSettings {
-    pub(crate) connection: ServerConnectionConfig<ServerChoices, EndpointParts, ServerStarts>,
+    pub(crate) connection: ServerConnectionConfig<ServerChoices, EndpointParts>,
     pub(crate) tokens: ServerTokens,
     pub(crate) retry_policy: RetryPolicy,
 }
@@ -679,7 +679,6 @@ pub(crate) struct ServerSettings {
 /// With `preferred`, the server gives that preferred address; the server
 /// binds it as well.
 pub(crate) fn server_config(
-    starts: ServerStarts,
     always_retry: bool,
     extensions: Extensions,
     preferred: Option<PreferredAddressFamilies>,
@@ -698,8 +697,7 @@ pub(crate) fn server_config(
         sakuya_endpoint_v1::retry::CapacityFraction::new(1, NonZeroU32::new(2).expect("two"))
             .expect("a half"),
     );
-    let mut connection = ServerConnectionConfig::<ServerChoices, EndpointParts, ServerStarts>::new(
-        starts,
+    let mut connection = ServerConnectionConfig::<ServerChoices, EndpointParts>::new(
         ServerCryptoReceiveCapacities {
             initial: 16 * 1024 + 4,
             handshake: 4096,
@@ -729,11 +727,10 @@ pub(crate) const KEY_UPDATE_AFTER: NonZeroU64 = NonZeroU64::new(100).unwrap();
 /// initiates a 1-RTT key update once [`KEY_UPDATE_AFTER`] packets were
 /// sealed with a generation.
 pub(crate) fn client_config(
-    starts: ClientStarts,
     extensions: Extensions,
     update_keys: bool,
     qlog_dir: Option<PathBuf>,
-) -> ClientConfig<ClientChoices, EndpointParts, ClientStarts, ClientTokens, ContinueOnRetry> {
+) -> ClientConfig<ClientChoices, EndpointParts, ClientTokens, ContinueOnRetry> {
     let mut v1 = v1_config!(ClientChoices, qlog_dir);
     if update_keys {
         v1.key_update = KeyUpdateThreshold {
@@ -741,7 +738,6 @@ pub(crate) fn client_config(
         };
     }
     ClientConfig::new(
-        starts,
         ClientCryptoReceiveCapacities {
             initial: 16 * 1024 + 4,
             // the amplificationlimit test's chain of nine certificates

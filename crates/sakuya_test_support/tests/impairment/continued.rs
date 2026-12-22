@@ -29,6 +29,7 @@ use tokio::sync::oneshot;
 use super::*;
 
 struct Deferred;
+sakuya_test_support::engine_handshake_types!(Deferred, client ClientEngine);
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T>
     for Deferred
@@ -39,11 +40,10 @@ impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoi
 }
 impl<T: v1::state_choices::StateMakerChoices> v1::state_choices::StateHostChoices<T> for Deferred {}
 
-type Choices =
-    ClientConnectionChoices<InMemory, Deferred, ClientStarts, ClientTokens, ContinueOnRetry>;
+type Choices = ClientConnectionChoices<InMemory, Deferred, ClientTokens, ContinueOnRetry>;
 struct Composition;
 sakuya_connection::composition!(impl for Composition: client Choices, [v1::Part]);
-type Role = ConnectingClient<Composition, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
+type Role = ConnectingClient<Composition, Parts, ClientTokens, ContinueOnRetry>;
 type Side = <Choices as V1Choices>::Side;
 type State = Rc<RefCell<ConnectionDriver<Composition>>>;
 type Selected = SelectedStreams<Choices, Parts, OwnedStreamSetFamily>;
@@ -59,14 +59,16 @@ fn start(link: OutgoingLink<InMemory>) -> ClientTask<impl Future<Output = Connec
     let target = ServerTarget::from_host_name("example.com").unwrap();
     let config = client_config!(Choices, None);
     let engine = config.handshake().start(&target);
-    let started = link.configure::<Role>(config, target).start().unwrap();
+    let started = link
+        .configure::<Role>(config.config, target)
+        .start()
+        .unwrap();
     let state = Rc::new(RefCell::new(started.driver));
     let connection = ConnectionHandle::new(state.clone());
     let mut running = Running::new(SharedConnectionDriver::new(state));
-    let mut tls = Some(<Side as HandshakeRole<Composition>>::start::<State>(
-        started.handshake,
-        engine.into(),
-    ));
+    let mut tls = Some(<Side as HandshakeRole<Composition, ClientEngine>>::start::<
+        State,
+    >(started.handshake, engine.into()));
     let (ready, app) = oneshot::channel();
     let handle = connection.clone();
     let driver = spawn_local(async move {
@@ -75,7 +77,9 @@ fn start(link: OutgoingLink<InMemory>) -> ClientTask<impl Future<Output = Connec
                 return false;
             };
             if let Poll::Ready(result) =
-                <Side as HandshakeRole<Composition>>::poll_shared::<State>(flow, &handle, cx)
+                <Side as HandshakeRole<Composition, ClientEngine>>::poll_shared::<State>(
+                    flow, &handle, cx,
+                )
             {
                 result.expect("external TLS and ticket processing");
                 tls = None;

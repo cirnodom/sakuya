@@ -100,7 +100,6 @@ use sakuya_endpoint_v1::{
         ServerConnectionConfig, ServerCryptoReceiveCapacities,
     },
     endpoint::Endpoint,
-    handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
     incoming::InitialReceiveSettings,
     outgoing::ClientConfigOf,
     retry::{PresentedToken, StatelessRetryDecision, StatelessRetryInput, StatelessRetryPolicy},
@@ -117,7 +116,10 @@ use sakuya_endpoint_v1::{
 use sakuya_packet_protection_v2::{V1OrV2, V1OrV2Recognizer, V2};
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_stream_v1::connection::{CloseReason, ImmediateClose, TransportImmediateClose};
-use sakuya_test_support::{driving::HandshakeStart, pki as shared_pki};
+use sakuya_test_support::{
+    driving::{ClientHandshakeConfig, Configured, HandshakeStart, ServerHandshakeConfig},
+    pki as shared_pki,
+};
 use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver};
 use sakuya_var_int::VarInt;
 use sakuya_wire::{parts::Lookup, version::Version};
@@ -219,32 +221,17 @@ use support::*;
 // ---- choices, compositions, and roles ----
 
 type ServerChoicesV1 =
-    ServerConnectionChoices<UdpV1, ObservedHost, ServerStarts, AeadNewTokenIssuer<AwsLcBackend>>;
+    ServerConnectionChoices<UdpV1, ObservedHost, AeadNewTokenIssuer<AwsLcBackend>>;
 type ServerChoicesV2 =
-    ServerConnectionChoices<UdpV2, ObservedHost, ServerStarts, AeadNewTokenIssuer<AwsLcBackend>>;
+    ServerConnectionChoices<UdpV2, ObservedHost, AeadNewTokenIssuer<AwsLcBackend>>;
 type ServerChoicesCompat =
-    ServerConnectionChoices<UdpV1V2, ObservedHost, ServerStarts, AeadNewTokenIssuer<AwsLcBackend>>;
-type ClientChoicesV1 = ClientConnectionChoices<
-    UdpV1,
-    ObservedHost,
-    ClientStarts,
-    WatchedAddressTokens,
-    ContinueOnRetry,
->;
-type ClientChoicesV2 = ClientConnectionChoices<
-    UdpV2,
-    ObservedHost,
-    ClientStarts,
-    WatchedAddressTokens,
-    ContinueOnRetry,
->;
-type ClientChoicesCompat = ClientConnectionChoices<
-    UdpV1V2,
-    ObservedHost,
-    ClientStarts,
-    WatchedAddressTokens,
-    ContinueOnRetry,
->;
+    ServerConnectionChoices<UdpV1V2, ObservedHost, AeadNewTokenIssuer<AwsLcBackend>>;
+type ClientChoicesV1 =
+    ClientConnectionChoices<UdpV1, ObservedHost, WatchedAddressTokens, ContinueOnRetry>;
+type ClientChoicesV2 =
+    ClientConnectionChoices<UdpV2, ObservedHost, WatchedAddressTokens, ContinueOnRetry>;
+type ClientChoicesCompat =
+    ClientConnectionChoices<UdpV1V2, ObservedHost, WatchedAddressTokens, ContinueOnRetry>;
 
 struct ServerPureV1Comp;
 struct ServerOnlyV1Comp;
@@ -282,43 +269,19 @@ type PartsOnlyV1 = List![VersionNegotiationPart<OnlyV1>];
 type PartsOnlyV2 = List![VersionNegotiationPart<OnlyV2>];
 type PartsCompat = List![VersionNegotiationPart<CompatibleV1V2>];
 
-type ServerPureV1 =
-    AcceptingServer<ServerPureV1Comp, PartsPureV1, ServerStarts, AeadAddressTokens<AwsLcBackend>>;
-type ServerOnlyV1 =
-    AcceptingServer<ServerOnlyV1Comp, PartsOnlyV1, ServerStarts, AeadAddressTokens<AwsLcBackend>>;
-type ServerOnlyV2 =
-    AcceptingServer<ServerOnlyV2Comp, PartsOnlyV2, ServerStarts, AeadAddressTokens<AwsLcBackend>>;
-type ServerCompat =
-    AcceptingServer<ServerCompatComp, PartsCompat, ServerStarts, AeadAddressTokens<AwsLcBackend>>;
+type ServerPureV1 = AcceptingServer<ServerPureV1Comp, PartsPureV1, AeadAddressTokens<AwsLcBackend>>;
+type ServerOnlyV1 = AcceptingServer<ServerOnlyV1Comp, PartsOnlyV1, AeadAddressTokens<AwsLcBackend>>;
+type ServerOnlyV2 = AcceptingServer<ServerOnlyV2Comp, PartsOnlyV2, AeadAddressTokens<AwsLcBackend>>;
+type ServerCompat = AcceptingServer<ServerCompatComp, PartsCompat, AeadAddressTokens<AwsLcBackend>>;
 
-type ClientPureV1 = ConnectingClient<
-    ClientPureV1Comp,
-    PartsPureV1,
-    ClientStarts,
-    WatchedAddressTokens,
-    ContinueOnRetry,
->;
-type ClientOnlyV1 = ConnectingClient<
-    ClientOnlyV1Comp,
-    PartsOnlyV1,
-    ClientStarts,
-    WatchedAddressTokens,
-    ContinueOnRetry,
->;
-type ClientOnlyV2 = ConnectingClient<
-    ClientOnlyV2Comp,
-    PartsOnlyV2,
-    ClientStarts,
-    WatchedAddressTokens,
-    ContinueOnRetry,
->;
-type ClientCompat = ConnectingClient<
-    ClientCompatComp,
-    PartsCompat,
-    ClientStarts,
-    WatchedAddressTokens,
-    ContinueOnRetry,
->;
+type ClientPureV1 =
+    ConnectingClient<ClientPureV1Comp, PartsPureV1, WatchedAddressTokens, ContinueOnRetry>;
+type ClientOnlyV1 =
+    ConnectingClient<ClientOnlyV1Comp, PartsOnlyV1, WatchedAddressTokens, ContinueOnRetry>;
+type ClientOnlyV2 =
+    ConnectingClient<ClientOnlyV2Comp, PartsOnlyV2, WatchedAddressTokens, ContinueOnRetry>;
+type ClientCompat =
+    ConnectingClient<ClientCompatComp, PartsCompat, WatchedAddressTokens, ContinueOnRetry>;
 
 // ---- endpoint & config builders ----
 
@@ -443,7 +406,10 @@ struct ServerPlan<C> {
 macro_rules! server_plan {
     ($starts:expr, $capacities:expr, $loss:expr, $parts:expr, $tokens:expr, $policy:expr $(,)?) => {
         ServerPlan {
-            connection: ServerConnectionConfig::new($starts, $capacities, $loss, $parts).unwrap(),
+            connection: Configured::new(
+                $starts,
+                ServerConnectionConfig::new($capacities, $loss, $parts).unwrap(),
+            ),
             routing: RoutingConfig::default(),
             tokens: $tokens,
             policy: $policy,
@@ -451,10 +417,12 @@ macro_rules! server_plan {
     };
 }
 
-type ServerSettings<E, S> = ServerConnectionConfig<
-    <S as AcceptingServerRole<E>>::Choices,
-    <S as AcceptingServerRole<E>>::Parts,
-    <S as AcceptingServerRole<E>>::Handshake,
+type ServerSettings<E, S> = Configured<
+    ServerConnectionConfig<
+        <S as AcceptingServerRole<E>>::Choices,
+        <S as AcceptingServerRole<E>>::Parts,
+    >,
+    ServerStarts,
 >;
 
 struct RunningServer<E: EndpointChoices, C>
@@ -519,11 +487,11 @@ where
 type SpawnedClient<E, C> = (
     Endpoint<E>,
     sakuya_endpoint_v1::endpoint::BindingHandle<UdpBinding<TokioClock>, E>,
-    ClientConfigOf<C, E>,
+    Configured<ClientConfigOf<C, E>, ClientStarts>,
     tokio::task::JoinHandle<()>,
 );
 
-fn spawn_client<E, C>(config: ClientConfigOf<C, E>) -> SpawnedClient<E, C>
+fn spawn_client<E, C>(config: Configured<ClientConfigOf<C, E>, ClientStarts>) -> SpawnedClient<E, C>
 where
     E: EndpointChoices<
             Links = Links,
@@ -576,7 +544,7 @@ macro_rules! client_tls {
 
 macro_rules! drive_connection {
     ($started:expr, $tls:expr) => {{
-        let shared = sakuya_test_support::driving::share($started, $tls, |driver| {
+        let shared = sakuya_test_support::driving::share_with_limits($started, $tls, |driver| {
             Rc::new(RefCell::new(driver))
         });
         let handle = ConnectionHandle::new(shared.connection);

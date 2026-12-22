@@ -50,14 +50,7 @@ fn check(change: impl FnOnce(usize, usize) -> Change) -> Accepted {
     let link = link();
     let (routing, mut receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     assert!(matches!(
-        Outer::new().poll(&mut pin!(read_first_flight::<
-            ServerChoices,
-            Parts,
-            _,
-            _,
-            _,
-            _,
-        >(
+        Outer::new().poll(&mut pin!(read_first_flight::<ServerChoices, Parts, _, _>(
             &mut state,
             [arrived(datagram, &link)],
             &mut receiver,

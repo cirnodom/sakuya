@@ -23,8 +23,6 @@ fn poll_reading(
         _,
         _,
         _,
-        _,
-        _,
     >(
         state,
         V1,

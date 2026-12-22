@@ -13,25 +13,6 @@ use sakuya_endpoint_v1::retry::{
 
 use super::*;
 
-#[derive(Clone)]
-struct ClientCertServerStarts(ServerStarts);
-
-impl ServerHandshakeConfig for ClientCertServerStarts {
-    type Start = ServerEngine;
-
-    fn start(&self) -> ServerEngine {
-        self.0.start()
-    }
-
-    fn limits(&self) -> MessageLimits {
-        self.0.limits()
-    }
-
-    fn requests_client_certificate(&self) -> bool {
-        true
-    }
-}
-
 /// Wrapper with an explicit `Clone` counter to prove that the endpoint
 /// does not clone endpoint-level `RetryPolicy` per incoming connection.
 struct TrackedRetryPolicy {
@@ -113,8 +94,8 @@ fn server_connection_config_constructs_validates_and_updates_fields() {
         initial: 0,
         handshake: 4096,
     };
-    let valid_capacities = ServerCryptoReceiveCapacities {
-        initial: 16 * 1024 + 4,
+    let minimum_capacities = ServerCryptoReceiveCapacities {
+        initial: 4096,
         handshake: 4096,
     };
     let larger_capacities = ServerCryptoReceiveCapacities {
@@ -123,8 +104,7 @@ fn server_connection_config_constructs_validates_and_updates_fields() {
     };
 
     assert!(matches!(
-        ServerConnectionConfig::<ServerChoices, Parts, ServerStarts>::new(
-            ServerStarts::new(false),
+        ServerConnectionConfig::<ServerChoices, Parts>::new(
             small_capacities,
             thresholds(),
             list![v1_config!(ServerChoices)],
@@ -135,14 +115,12 @@ fn server_connection_config_constructs_validates_and_updates_fields() {
         })
     ));
 
-    let mut connection =
-        ServerConnectionConfig::<ServerChoices, Parts, ClientCertServerStarts>::new(
-            ClientCertServerStarts(ServerStarts::new(false)),
-            larger_capacities,
-            thresholds(),
-            list![v1_config!(ServerChoices)],
-        )
-        .unwrap();
+    let mut connection = ServerConnectionConfig::<ServerChoices, Parts>::new(
+        larger_capacities,
+        thresholds(),
+        list![v1_config!(ServerChoices)],
+    )
+    .unwrap();
     assert_eq!(connection.crypto_receive(), Some(larger_capacities));
 
     assert!(matches!(
@@ -154,16 +132,22 @@ fn server_connection_config_constructs_validates_and_updates_fields() {
     ));
     assert_eq!(connection.crypto_receive(), Some(larger_capacities));
 
-    // ClientCertServerStarts requires >= 65540 bytes at Handshake level, so
-    // lowering to handshake: 4096 fails and leaves capacities unchanged.
+    // Only QUIC's own minimum is checked here: what a handshake reads is
+    // known when its engine is given.
+    let below_minimum = ServerCryptoReceiveCapacities {
+        handshake: 4095,
+        ..minimum_capacities
+    };
     assert!(matches!(
-        connection.set_crypto_receive(valid_capacities),
+        connection.set_crypto_receive(below_minimum),
         Err(InvalidEndpointConfigError::CryptoReceiveCapacity {
             role: EndpointRole::Server,
             ..
         })
     ));
     assert_eq!(connection.crypto_receive(), Some(larger_capacities));
+    connection.set_crypto_receive(minimum_capacities).unwrap();
+    assert_eq!(connection.crypto_receive(), Some(minimum_capacities));
 
     let custom_capacities = ServerCryptoReceiveCapacities {
         initial: 24 * 1024,
@@ -171,69 +155,6 @@ fn server_connection_config_constructs_validates_and_updates_fields() {
     };
     connection.set_crypto_receive(custom_capacities).unwrap();
     assert_eq!(connection.crypto_receive(), Some(custom_capacities));
-
-    // Changing handshake to require larger CRYPTO receive limits fails and
-    // leaves the handshake configuration unchanged.
-    #[derive(Clone)]
-    struct ConfigurableHandshake {
-        starts: ServerStarts,
-        client_hello_limit: u32,
-    }
-    impl ServerHandshakeConfig for ConfigurableHandshake {
-        type Start = ServerEngine;
-        fn start(&self) -> ServerEngine {
-            self.starts.start()
-        }
-        fn limits(&self) -> MessageLimits {
-            let mut limits = self.starts.limits();
-            limits.client_hello =
-                kasen_handshake::message::MessageLimit::new(self.client_hello_limit).unwrap();
-            limits
-        }
-        fn requests_client_certificate(&self) -> bool {
-            false
-        }
-    }
-
-    let mut checked_handshake_conn =
-        ServerConnectionConfig::<ServerChoices, Parts, ConfigurableHandshake>::new(
-            ConfigurableHandshake {
-                starts: ServerStarts::new(false),
-                client_hello_limit: 8 * 1024,
-            },
-            valid_capacities,
-            thresholds(),
-            list![v1_config!(ServerChoices)],
-        )
-        .unwrap();
-    assert_eq!(
-        checked_handshake_conn.handshake().client_hello_limit,
-        8 * 1024
-    );
-    assert!(matches!(
-        checked_handshake_conn.set_handshake(ConfigurableHandshake {
-            starts: ServerStarts::new(false),
-            client_hello_limit: 64 * 1024,
-        }),
-        Err(InvalidEndpointConfigError::CryptoReceiveCapacity {
-            role: EndpointRole::Server,
-            ..
-        })
-    ));
-    assert_eq!(
-        checked_handshake_conn.handshake().client_hello_limit,
-        8 * 1024
-    );
-    checked_handshake_conn
-        .set_handshake(ConfigurableHandshake {
-            starts: ServerStarts::new(false),
-            client_hello_limit: 12 * 1024,
-        })
-        .unwrap();
-    assert_eq!(
-        checked_handshake_conn.handshake().client_hello_limit,
-        12 * 1024
-    );
 
     let fine = LossThresholds::new(
         PacketThreshold::RECOMMENDED,
@@ -274,19 +195,28 @@ fn server_connection_config_constructs_validates_and_updates_fields() {
 }
 
 #[test]
-fn replacing_the_config_after_preread_can_raise_the_initial_budget() {
-    #[derive(Clone)]
-    struct CountedHandshake {
+fn a_config_chosen_after_preread_can_raise_the_initial_window() {
+    start_after_preread(32 * 1024, 32 * 1024 + 4);
+}
+
+#[test]
+fn a_config_chosen_after_preread_does_not_lower_the_initial_window() {
+    start_after_preread(16 * 1024, 4096);
+}
+
+/// Preread a ClientHello in a window of 16 KiB and a header, then start with
+/// a configuration whose Initial window is `initial`. The handshake reads a
+/// ClientHello of up to `body_limit`, and only runs in a window for that.
+fn start_after_preread(body_limit: u32, initial: usize) {
+    struct LimitedHandshake {
         starts: ServerStarts,
         limits: MessageLimits,
-        calls: Arc<AtomicUsize>,
     }
 
-    impl ServerHandshakeConfig for CountedHandshake {
+    impl ServerHandshakeConfig for LimitedHandshake {
         type Start = ServerEngine;
 
         fn start(&self) -> ServerEngine {
-            self.calls.fetch_add(1, Ordering::Relaxed);
             let mut targets = SniTargets::new();
             targets.insert("example.com", "web", vec![h3()]);
             ServerHandshake::new(
@@ -313,30 +243,17 @@ fn replacing_the_config_after_preread_can_raise_the_initial_budget() {
         fn limits(&self) -> MessageLimits {
             self.limits
         }
-
-        fn requests_client_certificate(&self) -> bool {
-            false
-        }
     }
 
-    type CountedServer = AcceptingServer<
-        ServerComposition,
-        Parts,
-        CountedHandshake,
-        AeadAddressTokens<AwsLcBackend>,
-    >;
-
     run(async {
+        let read = receive_settings();
+        assert_eq!(read.window.capacity(), 16 * 1024 + 4);
         let starts = ServerStarts::new(false);
-        let config_for = |body_limit: u32, initial| {
-            let mut limits = starts.limits();
-            limits.client_hello = kasen_handshake::message::MessageLimit::new(body_limit).unwrap();
-            ServerConnectionConfig::<ServerChoices, Parts, CountedHandshake>::new(
-                CountedHandshake {
-                    starts: starts.clone(),
-                    limits,
-                    calls: Arc::default(),
-                },
+        let mut limits = starts.limits();
+        limits.client_hello = kasen_handshake::message::MessageLimit::new(body_limit).unwrap();
+        let connection = Configured::new(
+            LimitedHandshake { starts, limits },
+            ServerConnectionConfig::<ServerChoices, Parts>::new(
                 ServerCryptoReceiveCapacities {
                     initial,
                     handshake: 4096,
@@ -344,16 +261,16 @@ fn replacing_the_config_after_preread_can_raise_the_initial_budget() {
                 thresholds(),
                 list![v1_config!(ServerChoices)],
             )
-            .unwrap()
-        };
+            .unwrap(),
+        );
         let config = HostPlan::new(
-            config_for(16 * 1024, 16 * 1024 + 4),
+            connection,
             aead_tokens(),
             LoadStatelessRetryPolicy::default(),
         );
         let Listening {
             endpoint: server,
-            connection: mut initial_config,
+            connection: config,
             attempts: mut incoming,
             service,
         } = listen(endpoint_config(), config);
@@ -377,45 +294,11 @@ fn replacing_the_config_after_preread_can_raise_the_initial_budget() {
         let input = within("the Initial arrives", input.initial_arrived())
             .await
             .unwrap();
-        let input = within(
-            "read the complete ClientHello",
-            read_client_hello!(input, CountedServer),
-        )
-        .await
-        .unwrap();
+        let input = within("read the complete ClientHello", read_client_hello!(input))
+            .await
+            .unwrap();
         assert!(input.first_client_hello().is_some());
-        let original = initial_config.crypto_receive().unwrap();
-        let original_limit = initial_config.handshake().limits().client_hello;
-        let original_calls = Arc::clone(&initial_config.handshake().calls);
-        assert_eq!(original.initial, 16 * 1024 + 4);
-        assert_eq!(original_calls.load(Ordering::Relaxed), 0);
-
-        // Raising only the handshake requirement is still invalid.
-        let replacement = config_for(32 * 1024, 32 * 1024 + 4);
-        let replacement_calls = Arc::clone(&replacement.handshake().calls);
-        assert!(matches!(
-            initial_config.set_handshake(replacement.handshake().clone()),
-            Err(InvalidEndpointConfigError::CryptoReceiveCapacity {
-                role: EndpointRole::Server,
-                ..
-            })
-        ));
-        assert_eq!(initial_config.crypto_receive(), Some(original));
-        assert_eq!(
-            initial_config.handshake().limits().client_hello,
-            original_limit
-        );
-        assert!(Arc::ptr_eq(
-            &initial_config.handshake().calls,
-            &original_calls
-        ));
-
-        // The configuration chosen after the reading explicitly budgets the
-        // larger Initial window and starts only its own engine, with the
-        // preread ClientHello.
-        assert_eq!(replacement_calls.load(Ordering::Relaxed), 0);
-        let (server_conn, server_task) = start_read_server!(input, replacement);
-        assert_eq!(replacement_calls.load(Ordering::Relaxed), 1);
+        let (server_conn, server_task) = start_read_server!(input, config);
         within("both handshakes complete", async {
             connection.handshake_completed().await.unwrap();
             server_conn.handshake_completed().await.unwrap();
@@ -438,8 +321,6 @@ fn replacing_the_config_after_preread_can_raise_the_initial_budget() {
             client_driver.await.unwrap();
         })
         .await;
-        assert_eq!(original_calls.load(Ordering::Relaxed), 0);
-        assert_eq!(replacement_calls.load(Ordering::Relaxed), 1);
     });
 }
 
@@ -481,7 +362,10 @@ fn a_start_with_too_fine_granularity_gives_the_attempt_and_the_configuration_bac
         assert_eq!(source.clock_granularity(), Duration::from_millis(1));
 
         config.set_loss_thresholds(thresholds());
-        let (server_conn, server_task) = start_server!(input, config);
+        let (server_conn, server_task) = spawn_connection!(
+            input.start::<Server>(config).unwrap(),
+            server_tls!(server.connection)
+        );
 
         within(
             "the client's handshake completes",
@@ -623,7 +507,10 @@ fn one_connection_starts_with_parts_of_its_own() {
         *Lookup::<Option<InitialMaxStreamsBidi>, _>::get_mut(&mut v1.transport_parameters) =
             Some(InitialMaxStreamsBidi::new(StreamCount::new(1).unwrap()));
 
-        let (server_conn, server_task) = start_server!(input, config);
+        let (server_conn, server_task) = spawn_connection!(
+            input.start::<Server>(config).unwrap(),
+            server_tls!(server.connection)
+        );
         let client_layer = within("the client's layer", client_conn.established())
             .await
             .expect("the client's handshake completed");
@@ -776,55 +663,11 @@ fn incoming_connection_does_not_clone_endpoint_retry_policy() {
 }
 
 #[test]
-fn custom_readers_can_defer_windows_without_engine_steps() {
+fn later_windows_can_wait_and_are_checked_against_the_quic_minimum() {
     use kasen_handshake::engine::CryptoLevel::{Handshake, OneRtt};
-    use sakuya_connection::v1::{
-        common_choices::{ClientHandshakeTypes, ServerHandshakeTypes},
-        crypto::CryptoWindowState::{Pending, Refused},
-    };
+    use sakuya_connection::v1::crypto::CryptoWindowState::{Pending, Refused};
 
-    #[derive(Clone)]
-    struct Reader(usize);
-    struct Start;
-
-    impl ServerHandshakeTypes for Start {
-        type Crypto = AwsLcBackend;
-        type AlertError = !;
-        type Target = ();
-    }
-    impl ClientHandshakeTypes for Start {
-        type Crypto = AwsLcBackend;
-        type AlertError = !;
-    }
-    impl ServerHandshakeConfig for Reader {
-        type Start = Start;
-        fn start(&self) -> Start {
-            Start
-        }
-        fn crypto_requirements(&self) -> ServerCryptoReceiveCapacities {
-            ServerCryptoReceiveCapacities {
-                initial: self.0,
-                handshake: 5000,
-            }
-        }
-    }
-    impl ClientHandshakeConfig for Reader {
-        type Start = Start;
-        type ServerName = ServerTarget;
-        fn start(&self, _: &ServerTarget) -> Start {
-            Start
-        }
-        fn crypto_requirements(&self) -> ClientCryptoReceiveCapacities {
-            ClientCryptoReceiveCapacities {
-                initial: self.0,
-                handshake: 6000,
-                one_rtt: 7000,
-            }
-        }
-    }
-
-    let mut server = ServerConnectionConfig::<ServerChoices, Parts, _>::new_initial(
-        Reader(5000),
+    let mut server = ServerConnectionConfig::<ServerChoices, Parts>::new_initial(
         5000,
         thresholds(),
         list![v1_config!(ServerChoices)],
@@ -835,11 +678,17 @@ fn custom_readers_can_defer_windows_without_engine_steps() {
     assert_eq!(server.crypto_receive(), None);
     assert_eq!(before.window_state(Handshake), Pending);
     assert_eq!(before.window_state(OneRtt), Refused);
-    assert!(server.set_handshake(Reader(5001)).is_err());
-    assert_eq!(server.handshake().0, 5000);
+    let mut grant = ServerCryptoReceiveCapacities {
+        initial: 5000,
+        handshake: 4095,
+    };
+    assert!(server.set_crypto_receive(grant).is_err());
     assert_eq!(server.checked_crypto_receive(), before);
-    let mut client = ClientConfig::<ClientChoices, Parts, _, _, _>::new_initial(
-        Reader(4096),
+    grant.handshake += 1;
+    server.set_crypto_receive(grant).unwrap();
+    assert_eq!(server.crypto_receive(), Some(grant));
+
+    let mut client = ClientConfig::<ClientChoices, Parts, _, _>::new_initial(
         4096,
         thresholds(),
         list![v1_config!(ClientChoices)],
@@ -851,8 +700,11 @@ fn custom_readers_can_defer_windows_without_engine_steps() {
         client.checked_crypto_receive().window_state(OneRtt),
         Pending
     );
-    let mut grant = ClientHandshakeConfig::crypto_requirements(client.handshake());
-    grant.one_rtt -= 1;
+    let mut grant = ClientCryptoReceiveCapacities {
+        initial: 4096,
+        handshake: 4096,
+        one_rtt: 4095,
+    };
     assert!(client.set_crypto_receive(grant).is_err());
     assert_eq!(client.crypto_receive(), None);
     grant.one_rtt += 1;

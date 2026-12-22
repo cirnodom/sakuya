@@ -178,7 +178,7 @@ fn a_live_driver_can_admit_the_link_after_close_but_start_refuses_it() {
         resume.send(()).unwrap();
         let link = connect.now_or_never().unwrap().unwrap();
         let labels = Arc::new(RecordedLabels::default());
-        let outgoing = link.configure::<Client>(client_config(&labels), target());
+        let outgoing = link.configure::<Client>(client_config(&labels).config, target());
         assert!(matches!(
             outgoing.start(),
             Err(StartOutgoingError::EndpointClosed { .. })

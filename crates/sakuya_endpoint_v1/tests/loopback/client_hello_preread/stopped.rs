@@ -20,7 +20,7 @@ struct Receiving<F> {
     driver: Option<Pin<Box<Driver>>>,
     service: Pin<Box<F>>,
     incoming: Attempts,
-    connection: ServerConnectionConfig<ServerChoices, Parts, ServerStarts>,
+    connection: Configured<ServerConnectionConfig<ServerChoices, Parts>, ServerStarts>,
     _peer: UdpBinding<TokioClock>,
     link: UdpLink<TokioClock>,
 }

@@ -19,7 +19,8 @@
 //! [has an Initial](incoming::registered::ReadyInput), or a client
 //! configuration on an [outgoing link](outgoing::OutgoingLink).
 //! Starting either returns a [driver and handshake authority](sakuya_connection::v1::handshake::Started).
-//! Run the handshake alongside the driver. Closing the endpoint stops new
+//! The endpoint does not make the handshake's engine: the application does,
+//! and runs the handshake alongside the driver. Closing the endpoint stops new
 //! connections and interrupts pending input waits.
 //! Existing connections continue until they end.
 //!
@@ -30,8 +31,6 @@
 //!   family the host chooses, and the wrapper of its state.
 //! - [`config`]: the configuration of the endpoint and its roles, and the
 //!   checks it passes.
-//! - [`handshake`]: what makes the start state of each connection's
-//!   handshake engine.
 //! - [`part`]: the parts of an endpoint, standing for the parts of its
 //!   connections, the configuration of each, and how the connection's start
 //!   values are made from it; [`v1`] is QUIC version 1's.
@@ -84,7 +83,6 @@ mod connection;
 pub mod domain;
 pub mod dropped_input;
 pub mod endpoint;
-pub mod handshake;
 pub mod incoming;
 pub mod invalid_token;
 pub mod issuer;

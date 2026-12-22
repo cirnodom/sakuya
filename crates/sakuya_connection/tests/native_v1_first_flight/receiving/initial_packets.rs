@@ -239,14 +239,7 @@ fn the_first_ack_respects_the_accepted_range_limit_without_reopening_old_packets
     let mut read = preread::state();
     let outer = Outer::new();
     assert!(matches!(
-        outer.poll(&mut pin!(read_first_flight::<
-            ServerChoices,
-            Parts,
-            _,
-            _,
-            _,
-            _,
-        >(
+        outer.poll(&mut pin!(read_first_flight::<ServerChoices, Parts, _, _>(
             &mut read,
             [arrived(first.clone(), &link), arrived(last, &link)],
             &mut receiver,

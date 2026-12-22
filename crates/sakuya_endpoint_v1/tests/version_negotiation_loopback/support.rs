@@ -190,6 +190,7 @@ impl<I, L: ExtractVersionInfo> PacketEvents<I, L> for ObservedEvents<L> {
 }
 
 pub struct ObservedHost;
+sakuya_test_support::engine_handshake_types!(ObservedHost, server ServerEngine, client ClientEngine);
 
 impl<T: v1::state_choices::StateMakerChoices> CommonHostChoices<T> for ObservedHost {
     type ApplicationError = AppClose;
@@ -319,10 +320,6 @@ impl ServerHandshakeConfig for ServerStarts {
 
     fn limits(&self) -> MessageLimits {
         ServerHandshakeSettings::default().limits
-    }
-
-    fn requests_client_certificate(&self) -> bool {
-        false
     }
 }
 
@@ -465,7 +462,9 @@ impl WatchedAddressTokens {
     }
 }
 
-impl AddressTokenStore<ServerTarget> for WatchedAddressTokens {
+impl AddressTokenStore for WatchedAddressTokens {
+    type ServerName = ServerTarget;
+
     fn insert(&self, server_name: ServerTarget, version: Version, token: Bytes) {
         self.inner.insert(server_name, version, token);
         self.ops

@@ -120,7 +120,6 @@ pub use initial_arrival::{InitialArrivedError, InitialInputError};
 pub type ServerConfigOf<E, S> = ServerConnectionConfig<
     <S as AcceptingServerRole<E>>::Choices,
     <S as AcceptingServerRole<E>>::Parts,
-    <S as AcceptingServerRole<E>>::Handshake,
 >;
 
 /// The first flight the connection of a server role `S` starts from.

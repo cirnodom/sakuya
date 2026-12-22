@@ -25,7 +25,7 @@ use sakuya_datagram_routing_v1::route::recognizer::{
     ConnectionIdLengths, ConnectionIdOccupancy, LeastOccupiedConnectionIds,
 };
 use sakuya_endpoint_v1::{
-    address_token::AeadNewTokenIssuer, choices::EndpointChoices, handshake::ServerHandshakeConfig,
+    address_token::AeadNewTokenIssuer, choices::EndpointChoices,
     issuer::generator::DeduplicatingConnectionIdGenerator, role::ServerConnectionChoices,
 };
 use sakuya_test_support::tls;
@@ -52,15 +52,6 @@ impl EndpointChoices for Udp {
     type Synchronization = sakuya_sync_std::endpoint::LockingEndpointSynchronization;
 }
 
-#[derive(Clone)]
-struct Starts;
-impl ServerHandshakeConfig for Starts {
-    type Start = tls::ServerEngine;
-    fn start(&self) -> Self::Start {
-        tls::server_engine(&tls::tls_clock())
-    }
-}
-
 #[derive(Debug, snafu::Snafu)]
 struct DoneError;
 impl v1::close::ApplicationClose for DoneError {
@@ -70,13 +61,14 @@ impl v1::close::ApplicationClose for DoneError {
 }
 
 struct Host;
+sakuya_test_support::engine_handshake_types!(Host, server tls::ServerEngine);
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Host {
     type ApplicationError = DoneError;
     type Streams = DeferredStreams;
 }
 impl<T: v1::state_choices::StateMakerChoices> v1::state_choices::StateHostChoices<T> for Host {}
 
-type Choices = ServerConnectionChoices<Udp, Host, Starts, AeadNewTokenIssuer<AwsLcBackend>>;
+type Choices = ServerConnectionChoices<Udp, Host, AeadNewTokenIssuer<AwsLcBackend>>;
 struct Server;
 sakuya_connection::composition!(impl Send for Server: server Choices, [v1::Part]);
 

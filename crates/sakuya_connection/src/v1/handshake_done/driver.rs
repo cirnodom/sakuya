@@ -50,11 +50,11 @@ impl Numbered for HandshakeDoneSource {
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Tls, Tk, Rp, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+impl<T, P, L, H, Tk, Rp, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for ClientOnlyState<Tk, Rp>
 where
-    T: Choices<Side = Client<Tls, Tk, Rp>>,
-    Client<Tls, Tk, Rp>: Side<Start = ClientOnlyStart<Tk, Rp>>,
+    T: Choices<Side = Client<H, Tk, Rp>>,
+    Client<H, Tk, Rp>: Side<Start = ClientOnlyStart<Tk, Rp>>,
     Tk: 'static,
     Rp: 'static,
     P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + 'static,

@@ -92,7 +92,6 @@ use sakuya_endpoint_v1::{
         ServerConnectionConfig, ServerCryptoReceiveCapacities,
     },
     endpoint::{AddBindingError, BindingHandleConnectError, Endpoint},
-    handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
     incoming::{
         InitialReceiveSettings, RefuseError, RetryError,
         registered::{ReadyInput, RegisteredInput},
@@ -113,7 +112,10 @@ use sakuya_stream_v1::connection::{
     CloseReason, ImmediateClose, LayerEnd, TransportImmediateClose,
 };
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
-use sakuya_test_support::driving::{Direct, HandshakeStart, share};
+use sakuya_test_support::driving::{
+    ClientHandshakeConfig, Configured, Direct, HandshakeStart, ServerHandshakeConfig,
+    share_with_limits,
+};
 use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver};
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::connection_id::{
@@ -229,6 +231,7 @@ impl v1::close::ApplicationClose for AppClose {
 /// What the tests choose of version 1: their application error, and the
 /// default of everything else; the endpoint fixes the rest.
 struct Mine;
+sakuya_test_support::engine_handshake_types!(Mine, server ServerEngine, client ClientEngine);
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Mine {
     type ApplicationError = AppClose;
@@ -236,11 +239,9 @@ impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoi
 impl<T: v1::state_choices::StateMakerChoices> v1::state_choices::StateHostChoices<T> for Mine {}
 
 /// The choices of the server's connections.
-type ServerChoices =
-    ServerConnectionChoices<Udp, Mine, ServerStarts, AeadNewTokenIssuer<AwsLcBackend>>;
+type ServerChoices = ServerConnectionChoices<Udp, Mine, AeadNewTokenIssuer<AwsLcBackend>>;
 /// The choices of the client's connections.
-type ClientChoices =
-    ClientConnectionChoices<Udp, Mine, ClientStarts, ClientTokens, ContinueOnRetry>;
+type ClientChoices = ClientConnectionChoices<Udp, Mine, ClientTokens, ContinueOnRetry>;
 
 type Parts = List![v1::Part];
 struct ServerComposition;
@@ -248,17 +249,16 @@ struct ClientComposition;
 sakuya_connection::composition!(impl Send for ServerComposition: ServerChoices => sakuya_v1_test_server);
 sakuya_connection::composition!(impl Send for ClientComposition: ClientChoices => sakuya_v1_test_client);
 
-type Server =
-    AcceptingServer<ServerComposition, Parts, ServerStarts, AeadAddressTokens<AwsLcBackend>>;
+type Server = AcceptingServer<ServerComposition, Parts, AeadAddressTokens<AwsLcBackend>>;
 /// Where the client keeps the address validation tokens servers give it.
 type ClientTokens = BoundedAddressTokenStore<ServerTarget, UdpSynchronization>;
-type Client =
-    ConnectingClient<ClientComposition, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
+type Client = ConnectingClient<ClientComposition, Parts, ClientTokens, ContinueOnRetry>;
 
 /// What the client's connections choose where they send NEW_CONNECTION_ID
 /// in 0-RTT: as [`Mine`], with a local connection ID strategy that issues
 /// as soon as it is told a limit ([`EagerConnectionIds`]).
 struct Eager;
+sakuya_test_support::engine_handshake_types!(Eager, client ClientEngine);
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Eager {
     type ApplicationError = AppClose;
@@ -268,10 +268,9 @@ impl<T: v1::state_choices::StateMakerChoices> v1::state_choices::StateHostChoice
 }
 
 /// The choices of the client's connections with [`Eager`].
-type EagerClientChoices =
-    ClientConnectionChoices<Udp, Eager, ClientStarts, ClientTokens, ContinueOnRetry>;
+type EagerClientChoices = ClientConnectionChoices<Udp, Eager, ClientTokens, ContinueOnRetry>;
 sakuya_connection::composition!(impl Send for Eager: EagerClientChoices => sakuya_v1_test_client);
-type EagerClient = ConnectingClient<Eager, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
+type EagerClient = ConnectingClient<Eager, Parts, ClientTokens, ContinueOnRetry>;
 
 /// What the client's [`EagerConnectionIds`] did, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -563,10 +562,6 @@ impl ServerHandshakeConfig for ServerStarts {
     fn limits(&self) -> MessageLimits {
         ServerHandshakeSettings::default().limits
     }
-
-    fn requests_client_certificate(&self) -> bool {
-        false
-    }
 }
 
 /// The labels the client's engines logged a secret under.
@@ -724,7 +719,8 @@ fn aead_tokens() -> AeadAddressTokens<AwsLcBackend> {
     .unwrap()
 }
 
-type StandardPlan<Tk> = HostPlan<ServerConnectionConfig<ServerChoices, Parts, ServerStarts>, Tk>;
+type StandardPlan<Tk> =
+    HostPlan<Configured<ServerConnectionConfig<ServerChoices, Parts>, ServerStarts>, Tk>;
 
 fn server_config() -> HostPlan {
     server_config_with(aead_tokens())
@@ -772,16 +768,18 @@ fn server_config_on<Tk>(
     tokens: Tk,
     versions: List![sakuya_endpoint_v1::v1::ConnectionConfig<ServerChoices, Parts>],
 ) -> StandardPlan<Tk> {
-    let connection = ServerConnectionConfig::new(
+    let connection = Configured::new(
         starts,
-        ServerCryptoReceiveCapacities {
-            initial: 16 * 1024 + 4,
-            handshake: 4096,
-        },
-        thresholds(),
-        versions,
-    )
-    .unwrap();
+        ServerConnectionConfig::new(
+            ServerCryptoReceiveCapacities {
+                initial: 16 * 1024 + 4,
+                handshake: 4096,
+            },
+            thresholds(),
+            versions,
+        )
+        .unwrap(),
+    );
     HostPlan::new(
         connection,
         tokens,
@@ -793,14 +791,14 @@ fn server_config_on<Tk>(
 
 fn client_config(
     labels: &Arc<RecordedLabels>,
-) -> ClientConfig<ClientChoices, Parts, ClientStarts, ClientTokens, ContinueOnRetry> {
+) -> Configured<ClientConfig<ClientChoices, Parts, ClientTokens, ContinueOnRetry>, ClientStarts> {
     client_config_with(labels, thresholds())
 }
 
 fn client_config_with(
     labels: &Arc<RecordedLabels>,
     thresholds: LossThresholds,
-) -> ClientConfig<ClientChoices, Parts, ClientStarts, ClientTokens, ContinueOnRetry> {
+) -> Configured<ClientConfig<ClientChoices, Parts, ClientTokens, ContinueOnRetry>, ClientStarts> {
     client_config_on(
         ClientStarts::new(labels),
         thresholds,
@@ -811,7 +809,7 @@ fn client_config_with(
 /// A client that moves data and offers 0-RTT when its starts hold a ticket.
 fn resuming_client_config(
     starts: ClientStarts,
-) -> ClientConfig<ClientChoices, Parts, ClientStarts, ClientTokens, ContinueOnRetry> {
+) -> Configured<ClientConfig<ClientChoices, Parts, ClientTokens, ContinueOnRetry>, ClientStarts> {
     client_config_on(
         starts,
         thresholds(),
@@ -823,40 +821,45 @@ fn resuming_client_config(
 /// issue their connection IDs at once ([`Eager`]).
 fn eager_resuming_client_config(
     starts: ClientStarts,
-) -> ClientConfig<EagerClientChoices, Parts, ClientStarts, ClientTokens, ContinueOnRetry> {
-    ClientConfig::new(
+) -> Configured<ClientConfig<EagerClientChoices, Parts, ClientTokens, ContinueOnRetry>, ClientStarts>
+{
+    Configured::new(
         starts,
-        ClientCryptoReceiveCapacities {
-            initial: 16 * 1024 + 4,
-            handshake: 64 * 1024 + 4,
-            one_rtt: 16 * 1024 + 4,
-        },
-        thresholds(),
-        list![v1_config_flowing!(EagerClientChoices, 16 << 20)],
-        ClientTokens::new(),
-        ContinueOnRetry,
+        ClientConfig::new(
+            ClientCryptoReceiveCapacities {
+                initial: 16 * 1024 + 4,
+                handshake: 64 * 1024 + 4,
+                one_rtt: 16 * 1024 + 4,
+            },
+            thresholds(),
+            list![v1_config_flowing!(EagerClientChoices, 16 << 20)],
+            ClientTokens::new(),
+            ContinueOnRetry,
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
 fn client_config_on(
     starts: ClientStarts,
     thresholds: LossThresholds,
     versions: List![sakuya_endpoint_v1::v1::ConnectionConfig<ClientChoices, Parts>],
-) -> ClientConfig<ClientChoices, Parts, ClientStarts, ClientTokens, ContinueOnRetry> {
-    ClientConfig::new(
+) -> Configured<ClientConfig<ClientChoices, Parts, ClientTokens, ContinueOnRetry>, ClientStarts> {
+    Configured::new(
         starts,
-        ClientCryptoReceiveCapacities {
-            initial: 16 * 1024 + 4,
-            handshake: 64 * 1024 + 4,
-            one_rtt: 16 * 1024 + 4,
-        },
-        thresholds,
-        versions,
-        ClientTokens::new(),
-        ContinueOnRetry,
+        ClientConfig::new(
+            ClientCryptoReceiveCapacities {
+                initial: 16 * 1024 + 4,
+                handshake: 64 * 1024 + 4,
+                one_rtt: 16 * 1024 + 4,
+            },
+            thresholds,
+            versions,
+            ClientTokens::new(),
+            ContinueOnRetry,
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
 // ---- running ----
@@ -914,7 +917,7 @@ macro_rules! client_tls {
 /// Run the transport and the matching external handshake on the same task.
 macro_rules! spawn_connection {
     ($started:expr, $tls:expr) => {{
-        let started = share($started, $tls, |driver| Rc::new(RefCell::new(driver)));
+        let started = share_with_limits($started, $tls, |driver| Rc::new(RefCell::new(driver)));
         let handle = ConnectionHandle::new(started.connection);
         (handle, tokio::task::spawn_local(started.driver))
     }};
@@ -1078,7 +1081,7 @@ fn a_refused_connection_ends_on_the_client_without_a_handshake() {
             settings.clone(),
             ServerTarget::from_host_name("example.com").unwrap(),
         );
-        let connection = tokio::task::spawn_local(Direct::new(
+        let connection = tokio::task::spawn_local(Direct::with_limits(
             outgoing.start().unwrap(),
             client_tls!(settings),
         ));
@@ -1146,7 +1149,7 @@ fn a_closed_endpoint_makes_no_connection() {
         .await
         .unwrap()
         .configure::<Client>(
-            settings,
+            settings.config,
             ServerTarget::from_host_name("example.com").unwrap(),
         );
         client.close();
@@ -1188,7 +1191,7 @@ fn thresholds_finer_than_the_clock_give_the_outgoing_connection_back() {
         .await
         .unwrap()
         .configure::<Client>(
-            settings,
+            settings.config,
             ServerTarget::from_host_name("example.com").unwrap(),
         );
 
@@ -1201,14 +1204,14 @@ fn thresholds_finer_than_the_clock_give_the_outgoing_connection_back() {
             fine,
         )
         .unwrap();
-        *outgoing.config_mut() = client_config_with(&labels, fine);
+        *outgoing.config_mut() = client_config_with(&labels, fine).config;
         let Err(StartOutgoingError::TimerGranularity { mut input, source }) = outgoing.start()
         else {
             panic!("thresholds finer than the clock start no connection");
         };
         assert_eq!(source.clock_granularity(), Duration::from_millis(1));
 
-        *input.config_mut() = client_config(&labels);
+        *input.config_mut() = client_config(&labels).config;
         assert!(input.start().is_ok());
     });
 }
@@ -1647,7 +1650,7 @@ impl<Peer: PeerAddressCodec + Eq> AddressTokens<Peer> for UnbindingTokens {
     }
 }
 
-type ServerWithTokens<Tk> = AcceptingServer<ServerComposition, Parts, ServerStarts, Tk>;
+type ServerWithTokens<Tk> = AcceptingServer<ServerComposition, Parts, Tk>;
 
 /// A server endpoint on `tokens`, and the incoming connection that a client's
 /// Initial makes on it; the endpoint and the client's link are kept alive

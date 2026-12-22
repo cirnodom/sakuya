@@ -22,7 +22,7 @@ use sakuya_connection::{
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     protocol::StreamResetsOf,
     v1::{
-        Choices, CryptoReceiveBufferOf, Server,
+        Choices, CryptoReceiveBufferOf, ServerSide,
         crypto::CryptoReceiveBuffer,
         error::V1ConnectionErrorOf,
         first_flight::{
@@ -53,20 +53,20 @@ type DatagramOf<L> = ReceivedDatagram<CopiedPayload, L>;
 ///
 /// [`ReadFirstFlightError`] for a packet error, peer close, or a failure
 /// to collect and parse the ClientHello under `limits`.
-pub async fn read_first_flight<T, L, Ie, Iv, Tls, Ti>(
+pub async fn read_first_flight<T, L, Ie, Iv>(
     state: &mut FirstFlightReadState<T, V1>,
     taken: impl IntoIterator<Item = DatagramOf<T::Link>>,
     receiver: &mut T::Receiver,
     limits: MessageLimits,
 ) -> Result<(), ReadFirstFlightError<ConnectionErrorOf<L>>>
 where
-    T: Choices<Side = Server<Tls, Ti>>,
+    T: Choices<Side: ServerSide>,
     CryptoReceiveBufferOf<T>: Unpin,
     L: FrameFieldsErrors<L> + StreamResetsOf,
     <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
     for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
 {
-    read_first_flight_for::<T, L, Ie, Iv, Tls, Ti, V1, V1>(state, V1, taken, receiver, limits).await
+    read_first_flight_for::<T, L, Ie, Iv, V1, V1>(state, V1, taken, receiver, limits).await
 }
 
 /// Read the first flight using `recognizer` for long headers and `V` for
@@ -75,7 +75,7 @@ where
 /// # Errors
 ///
 /// [`ReadFirstFlightError`], as documented on [`read_first_flight`].
-pub async fn read_first_flight_for<T, L, Ie, Iv, Tls, Ti, V, R>(
+pub async fn read_first_flight_for<T, L, Ie, Iv, V, R>(
     state: &mut FirstFlightReadState<T, V>,
     recognizer: R,
     taken: impl IntoIterator<Item = DatagramOf<T::Link>>,
@@ -83,7 +83,7 @@ pub async fn read_first_flight_for<T, L, Ie, Iv, Tls, Ti, V, R>(
     limits: MessageLimits,
 ) -> Result<(), ReadFirstFlightError<ConnectionErrorOf<L>>>
 where
-    T: Choices<Side = Server<Tls, Ti>>,
+    T: Choices<Side: ServerSide>,
     CryptoReceiveBufferOf<T>: Unpin,
     L: FrameFieldsErrors<L> + StreamResetsOf,
     <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
@@ -97,7 +97,7 @@ where
             limits
         ),)
     );
-    let first = read_initial_with_for::<T, L, Ie, Iv, Tls, Ti, V, R, _>(
+    let first = read_initial_with_for::<T, L, Ie, Iv, V, R, _>(
         state,
         recognizer,
         taken,

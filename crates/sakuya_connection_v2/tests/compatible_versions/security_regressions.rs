@@ -159,8 +159,6 @@ fn first_flight_discards_v2_initial_sealed_with_v1_keys() {
         CompatibleProtocol,
         _,
         _,
-        _,
-        _,
         V1OrV2,
         V1OrV2Recognizer,
     >(
@@ -217,8 +215,6 @@ fn first_flight_discards_v2_initial_sealed_with_v1_keys() {
     let poll = poll_now(read_first_flight_for::<
         ServerChoices,
         CompatibleProtocol,
-        _,
-        _,
         _,
         _,
         V1OrV2,

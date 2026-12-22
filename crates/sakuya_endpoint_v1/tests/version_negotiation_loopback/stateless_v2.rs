@@ -159,18 +159,20 @@ fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
             spawn_server::<UdpV2, ServerOnlyV2>(s_v2_cfg, BindingDeclarations::default());
         let mut incoming_v2 = server_v2.attempts;
 
-        let c_v2_cfg = ClientConfig::new(
+        let c_v2_cfg = Configured::new(
             ClientStarts::new(),
-            client_conn_capacities(),
-            thresholds(),
-            list![VersionNegotiationClientConfig::new(
-                base_v1_config!(None),
-                OnlyV2ClientArgs::new(),
-            )],
-            WatchedAddressTokens::new(),
-            ContinueOnRetry,
-        )
-        .unwrap();
+            ClientConfig::new(
+                client_conn_capacities(),
+                thresholds(),
+                list![VersionNegotiationClientConfig::new(
+                    base_v1_config!(None),
+                    OnlyV2ClientArgs::new(),
+                )],
+                WatchedAddressTokens::new(),
+                ContinueOnRetry,
+            )
+            .unwrap(),
+        );
         let (client_v2, h_v2, c_v2_config, c_v2_drv) =
             spawn_client::<UdpV2, ClientOnlyV2>(c_v2_cfg);
         let out_v2 = within("v2 connect", h_v2.connect_link(server_v2.address))
@@ -238,18 +240,21 @@ fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
         let mut incoming_cmp = server_cmp.attempts;
 
         let c_cmp_log = ObservedEventsLog::new_handle();
-        let c_cmp_cfg = ClientConfig::new(
+        let c_cmp_cfg = Configured::new(
             ClientStarts::new(),
-            client_conn_capacities(),
-            thresholds(),
-            list![VersionNegotiationClientConfig::new(
-                base_v1_config!(Some(Arc::clone(&c_cmp_log))),
-                CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V1, V1OrV2::V2]).unwrap(),
-            )],
-            WatchedAddressTokens::new(),
-            ContinueOnRetry,
-        )
-        .unwrap();
+            ClientConfig::new(
+                client_conn_capacities(),
+                thresholds(),
+                list![VersionNegotiationClientConfig::new(
+                    base_v1_config!(Some(Arc::clone(&c_cmp_log))),
+                    CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V1, V1OrV2::V2])
+                        .unwrap(),
+                )],
+                WatchedAddressTokens::new(),
+                ContinueOnRetry,
+            )
+            .unwrap(),
+        );
         let (client_cmp, h_cmp, c_cmp_config, c_cmp_drv) =
             spawn_client::<UdpV1V2, ClientCompat>(c_cmp_cfg);
         let out_cmp = within("compat connect", h_cmp.connect_link(server_cmp.address))
@@ -528,18 +533,20 @@ fn pure_v2_read_client_hello_and_refuse_returns_v2_connection_refused() {
         let mut incoming = server.attempts;
 
         let c_log = ObservedEventsLog::new_handle();
-        let c_cfg = ClientConfig::new(
+        let c_cfg = Configured::new(
             ClientStarts::new(),
-            client_conn_capacities(),
-            thresholds(),
-            list![VersionNegotiationClientConfig::new(
-                base_v1_config!(Some(Arc::clone(&c_log))),
-                OnlyV2ClientArgs::new(),
-            )],
-            WatchedAddressTokens::new(),
-            ContinueOnRetry,
-        )
-        .unwrap();
+            ClientConfig::new(
+                client_conn_capacities(),
+                thresholds(),
+                list![VersionNegotiationClientConfig::new(
+                    base_v1_config!(Some(Arc::clone(&c_log))),
+                    OnlyV2ClientArgs::new(),
+                )],
+                WatchedAddressTokens::new(),
+                ContinueOnRetry,
+            )
+            .unwrap(),
+        );
         let (client, h_client, client_config, client_driver) =
             spawn_client::<UdpV2, ClientOnlyV2>(c_cfg);
         let outgoing = within("v2 connect", h_client.connect_link(server.address))

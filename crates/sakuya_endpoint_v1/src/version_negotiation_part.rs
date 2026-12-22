@@ -13,10 +13,8 @@ use sakuya_connection::{
     share::LogicalPathKeys,
     start::PartStart,
     v1::{
-        self as connection, Side,
-        common_choices::{ClientSideTypes, ServerSideTypes},
-        connection_ids::ConnectionIdFactoryConfigOf,
-        recovery::RecoveryConfigOf,
+        self as connection, ClientSide, ServerSide, Side,
+        connection_ids::ConnectionIdFactoryConfigOf, recovery::RecoveryConfigOf,
     },
 };
 use sakuya_connection_version_negotiation::{
@@ -274,10 +272,10 @@ pub trait VersionNegotiationSide<VS: VersionSuite>: Side {
         VS::Version: VersionProtection<T::Crypto>;
 }
 
-impl<Tls, Ti, VS> VersionNegotiationSide<VS> for connection::Server<Tls, Ti>
+impl<H, Ti, VS> VersionNegotiationSide<VS> for connection::Server<H, Ti>
 where
-    Self: Side + ServerSideTypes,
-    Tls: 'static,
+    Self: ServerSide,
+    H: 'static,
     Ti: 'static,
     VS: VersionSuite,
     VS::ServerArgs: Clone,
@@ -327,10 +325,10 @@ where
     }
 }
 
-impl<Tls, Si, Rp, VS> VersionNegotiationSide<VS> for connection::Client<Tls, Si, Rp>
+impl<H, Si, Rp, VS> VersionNegotiationSide<VS> for connection::Client<H, Si, Rp>
 where
-    Self: Side + ClientSideTypes,
-    Tls: 'static,
+    Self: ClientSide,
+    H: 'static,
     Si: 'static,
     Rp: 'static,
     VS: VersionSuite,

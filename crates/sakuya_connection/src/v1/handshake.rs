@@ -45,11 +45,11 @@ use crate::{
 };
 
 use super::{
-    Choices, OpenStart,
+    Choices, OpenStart, ServerSide,
     advancing::HandshakeInputs,
     application_handles::connection::ConnectionHandle,
     close::LocalCloseCause,
-    common_choices::{CommonSide, ServerSideTypes, V1Choices},
+    common_choices::{CommonSide, V1Choices},
 };
 
 /// What the host receives when opening a connection. Either part may move
@@ -142,7 +142,7 @@ impl<C: ConnectionComposition> Handshake<C> {
 
 impl<C> Handshake<C>
 where
-    C: ConnectionComposition<Choices: V1Choices<Side: ServerSideTypes>>,
+    C: ConnectionComposition<Choices: V1Choices<Side: ServerSide>>,
 {
     /// Whether a reader took the first bytes of the client's handshake
     /// before the connection was made and

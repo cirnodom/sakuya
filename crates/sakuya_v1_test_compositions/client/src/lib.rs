@@ -32,10 +32,7 @@ mod active {
         connection_driver::{ConnectionComposition, ConnectionDriver},
         kind,
         start::{ConnectionArgsOf, PartStarts},
-        v1::{
-            common_choices::{ClientSideTypes, V1Choices},
-            driver_declarations::*,
-        },
+        v1::{ClientSide, common_choices::V1Choices, driver_declarations::*},
     };
     pub use sakuya_v1_test_compositions::{ClientFamily, Protocol};
 
@@ -127,8 +124,8 @@ mod active {
             LinkIdOf<Choices>
         ];
         side client [ClientOnlyState<
-            <<Choices as V1Choices>::Side as ClientSideTypes>::TokenSink,
-            <<Choices as V1Choices>::Side as ClientSideTypes>::RetryPolicy,
+            <<Choices as V1Choices>::Side as ClientSide>::TokenSink,
+            <<Choices as V1Choices>::Side as ClientSide>::RetryPolicy,
         >];
         extensions before [];
         after [];

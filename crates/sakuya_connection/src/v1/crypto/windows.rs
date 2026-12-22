@@ -164,6 +164,11 @@ impl CryptoReceiveCapacities {
     /// Start with only Initial. Require at least `handshake_required`
     /// bytes (including framing) when enabling Handshake, in addition
     /// to satisfying the QUIC minimum. No later buffer is allocated yet.
+    ///
+    /// This is for a host with a handshake of its own that knows its reader's
+    /// requirement when it makes the connection. The flows of
+    /// `sakuya_connection_handshake` check the windows against their engine
+    /// themselves, and start from [`Self::server_initial`].
     pub fn server_initial_for(initial: InitialWindow, handshake_required: usize) -> Self {
         Self {
             initial,
@@ -181,6 +186,11 @@ impl CryptoReceiveCapacities {
     /// Start with only Initial. Each later grant must cover both the
     /// QUIC minimum and the corresponding reader requirement in bytes,
     /// including framing. No later buffers are allocated yet.
+    ///
+    /// This is for a host with a handshake of its own that knows its reader's
+    /// requirements when it makes the connection. The flows of
+    /// `sakuya_connection_handshake` check the windows against their engine
+    /// themselves, and start from [`Self::client_initial`].
     pub fn client_initial_for(
         initial: InitialWindow,
         handshake_required: usize,

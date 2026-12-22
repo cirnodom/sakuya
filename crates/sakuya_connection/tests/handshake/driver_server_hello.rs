@@ -45,14 +45,12 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
         .into_iter()
         .map(|(_, payload)| arrived(payload, &server_link));
     assert!(matches!(
-        poll_now(
-            read_first_flight::<ServerChoices, ProtocolParts, _, _, _, _>(
-                &mut read,
-                datagrams,
-                &mut receiver,
-                limits,
-            )
-        ),
+        poll_now(read_first_flight::<ServerChoices, ProtocolParts, _, _>(
+            &mut read,
+            datagrams,
+            &mut receiver,
+            limits,
+        )),
         Poll::Ready(Ok(()))
     ));
     let (start, args) = args::<ServerChoices, ProtocolParts>(

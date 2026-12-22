@@ -17,7 +17,7 @@ use sakuya_endpoint_v1::{
 use tokio::{sync::mpsc, task::JoinHandle};
 
 type Tokens = AeadAddressTokens<AwsLcBackend>;
-type Settings = ServerConnectionConfig<ServerChoices, Parts, ServerStarts>;
+type Settings = Configured<ServerConnectionConfig<ServerChoices, Parts>, ServerStarts>;
 
 pub(super) struct HostPlan<C = Settings, Tk = Tokens, P = LoadStatelessRetryPolicy> {
     pub connection: C,

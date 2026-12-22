@@ -75,6 +75,7 @@ impl<I> PacketEvents<I, Parts> for DropEvents {
 
 /// What the server's connections choose: as [`Mine`], with [`DropEvents`].
 pub(super) struct Recording;
+sakuya_test_support::engine_handshake_types!(Recording, server ServerEngine, client ClientEngine);
 
 impl<T: StateMakerChoices> CommonHostChoices<T> for Recording {
     type ApplicationError = AppClose;
@@ -82,22 +83,23 @@ impl<T: StateMakerChoices> CommonHostChoices<T> for Recording {
 }
 impl<T: StateMakerChoices> StateHostChoices<T> for Recording {}
 
-type RecordingChoices =
-    ServerConnectionChoices<Udp, Recording, ServerStarts, AeadNewTokenIssuer<AwsLcBackend>>;
+type RecordingChoices = ServerConnectionChoices<Udp, Recording, AeadNewTokenIssuer<AwsLcBackend>>;
 sakuya_connection::composition!(impl Send for Recording: RecordingChoices => sakuya_v1_test_server);
 pub(super) type RecordingServer =
-    AcceptingServer<Recording, Parts, ServerStarts, AeadAddressTokens<AwsLcBackend>>;
+    AcceptingServer<Recording, Parts, AeadAddressTokens<AwsLcBackend>>;
 
 pub(super) fn recording_server_config()
--> ServerConnectionConfig<RecordingChoices, Parts, ServerStarts> {
-    ServerConnectionConfig::new(
+-> Configured<ServerConnectionConfig<RecordingChoices, Parts>, ServerStarts> {
+    Configured::new(
         ServerStarts::new(false),
-        ServerCryptoReceiveCapacities {
-            initial: 16 * 1024 + 4,
-            handshake: 4096,
-        },
-        thresholds(),
-        list![v1_config!(RecordingChoices)],
+        ServerConnectionConfig::new(
+            ServerCryptoReceiveCapacities {
+                initial: 16 * 1024 + 4,
+                handshake: 4096,
+            },
+            thresholds(),
+            list![v1_config!(RecordingChoices)],
+        )
+        .unwrap(),
     )
-    .unwrap()
 }

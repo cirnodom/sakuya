@@ -11,7 +11,7 @@ use sakuya_connection::{
     shared::SharedConnection,
     start::PartStarts,
     v1::{
-        Choices, CloseCauseOf,
+        Choices, ClientSide, CloseCauseOf,
         application_handles::{
             atomic_caps::{AddLinkPathCap, AddLinkPathError, WakeNormalCap},
             capabilities::ConnectionCloseCause,
@@ -20,7 +20,6 @@ use sakuya_connection::{
         },
         close::CloseReasonRecord,
         close_request::DatagramAcceptance,
-        common_choices::ClientSideTypes,
         confirmation::HandshakeConfirmation,
     },
 };
@@ -227,7 +226,7 @@ pub type OpenPathNeeds<T, L> = SequentialNeeds<
 impl<S> OpenPaths for ConnectionHandle<S>
 where
     S: SharedConnection<Composition: PathAccess>,
-    ChoicesOf<S>: Choices<Side: ClientSideTypes, Host: MultipathChoices>,
+    ChoicesOf<S>: Choices<Side: ClientSide, Host: MultipathChoices>,
     ProtocolOf<S>: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
         + PartStarts<ChoicesOf<S>, ProtocolOf<S>>
         + ConnectionErrorsOf
@@ -288,7 +287,7 @@ fn open<S>(
 ) -> TryOpenResult<S>
 where
     S: SharedConnection<Composition: PathAccess>,
-    ChoicesOf<S>: Choices<Side: ClientSideTypes, Host: MultipathChoices>,
+    ChoicesOf<S>: Choices<Side: ClientSide, Host: MultipathChoices>,
     ProtocolOf<S>: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
         + PartStarts<ChoicesOf<S>, ProtocolOf<S>>
         + ConnectionErrorsOf

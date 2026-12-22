@@ -31,6 +31,9 @@ mod continuation;
 #[path = "client_hello_preread/first_message.rs"]
 mod first_message;
 
+#[path = "client_hello_preread/certificates.rs"]
+mod certificates;
+
 const QUIET: Duration = Duration::from_millis(250);
 const BLOCK: usize = 16 * 1024;
 /// A receive area with room for one block and its records.
@@ -39,7 +42,7 @@ const NUMBER_LEN: PacketNumberLength = PacketNumberLength::Four;
 const TAG_LEN: usize = 16;
 
 type CountingPlan = HostPlan<
-    ServerConnectionConfig<ServerChoices, Parts, ServerStarts>,
+    Configured<ServerConnectionConfig<ServerChoices, Parts>, ServerStarts>,
     AeadAddressTokens<AwsLcBackend>,
     CountingRetryPolicy,
 >;
@@ -80,7 +83,7 @@ fn counting_server_config(calls: Arc<AtomicUsize>, quotas: ServerQuotas) -> Coun
 
 struct CountingServerRunning {
     endpoint: Endpoint<Udp>,
-    connection: ServerConnectionConfig<ServerChoices, Parts, ServerStarts>,
+    connection: Configured<ServerConnectionConfig<ServerChoices, Parts>, ServerStarts>,
     attempts: Attempts,
     address: SocketAddr,
     drivers: (tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>),
@@ -177,6 +180,7 @@ impl ClientHandshakeConfig for LargeClientHelloStarts {
 }
 
 struct LargeClientHost;
+sakuya_test_support::engine_handshake_types!(LargeClientHost, client ClientEngine);
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T>
     for LargeClientHost
@@ -188,35 +192,33 @@ impl<T: v1::state_choices::StateMakerChoices> v1::state_choices::StateHostChoice
 {
 }
 
-type LargeClientChoices = ClientConnectionChoices<
-    Udp,
-    LargeClientHost,
-    LargeClientHelloStarts,
-    ClientTokens,
-    ContinueOnRetry,
->;
+type LargeClientChoices =
+    ClientConnectionChoices<Udp, LargeClientHost, ClientTokens, ContinueOnRetry>;
 sakuya_connection::composition!(impl Send for LargeClientHost: LargeClientChoices => sakuya_v1_test_client);
 
-type LargeClient =
-    ConnectingClient<LargeClientHost, Parts, LargeClientHelloStarts, ClientTokens, ContinueOnRetry>;
+type LargeClient = ConnectingClient<LargeClientHost, Parts, ClientTokens, ContinueOnRetry>;
 
 fn large_client_config(
     labels: &Arc<RecordedLabels>,
-) -> ClientConfig<LargeClientChoices, Parts, LargeClientHelloStarts, ClientTokens, ContinueOnRetry>
-{
-    ClientConfig::new(
+) -> Configured<
+    ClientConfig<LargeClientChoices, Parts, ClientTokens, ContinueOnRetry>,
+    LargeClientHelloStarts,
+> {
+    Configured::new(
         LargeClientHelloStarts::new(labels),
-        ClientCryptoReceiveCapacities {
-            initial: 16 * 1024 + 4,
-            handshake: 64 * 1024 + 4,
-            one_rtt: 16 * 1024 + 4,
-        },
-        thresholds(),
-        list![v1_config!(LargeClientChoices)],
-        ClientTokens::new(),
-        ContinueOnRetry,
+        ClientConfig::new(
+            ClientCryptoReceiveCapacities {
+                initial: 16 * 1024 + 4,
+                handshake: 64 * 1024 + 4,
+                one_rtt: 16 * 1024 + 4,
+            },
+            thresholds(),
+            list![v1_config!(LargeClientChoices)],
+            ClientTokens::new(),
+            ContinueOnRetry,
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
 struct HoldContinuationsRelay {

@@ -73,18 +73,20 @@ fn only_v2_server_and_client_handshake_and_exchange_streams_over_udp() {
         let server = spawn_server::<UdpV2, ServerOnlyV2>(s_cfg, BindingDeclarations::default());
         let mut incoming = server.attempts;
 
-        let c_cfg = ClientConfig::new(
+        let c_cfg = Configured::new(
             ClientStarts::new(),
-            client_conn_capacities(),
-            thresholds(),
-            list![VersionNegotiationClientConfig::new(
-                base_v1_config!(Some(Arc::clone(&c_log))),
-                OnlyV2ClientArgs::new(),
-            )],
-            WatchedAddressTokens::new(),
-            ContinueOnRetry,
-        )
-        .unwrap();
+            ClientConfig::new(
+                client_conn_capacities(),
+                thresholds(),
+                list![VersionNegotiationClientConfig::new(
+                    base_v1_config!(Some(Arc::clone(&c_log))),
+                    OnlyV2ClientArgs::new(),
+                )],
+                WatchedAddressTokens::new(),
+                ContinueOnRetry,
+            )
+            .unwrap(),
+        );
         let (client, client_handle, client_config, client_driver) =
             spawn_client::<UdpV2, ClientOnlyV2>(c_cfg);
 
@@ -179,15 +181,17 @@ fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
         let server = spawn_server::<UdpV1, ServerOnlyV1>(s_cfg, BindingDeclarations::default());
         let mut incoming = server.attempts;
 
-        let c_cfg = ClientConfig::new(
+        let c_cfg = Configured::new(
             ClientStarts::new(),
-            client_conn_capacities(),
-            thresholds(),
-            list![base_v1_config!(None)],
-            WatchedAddressTokens::new(),
-            ContinueOnRetry,
-        )
-        .unwrap();
+            ClientConfig::new(
+                client_conn_capacities(),
+                thresholds(),
+                list![base_v1_config!(None)],
+                WatchedAddressTokens::new(),
+                ContinueOnRetry,
+            )
+            .unwrap(),
+        );
         let (client, client_handle, client_config, client_driver) =
             spawn_client::<UdpV1, ClientPureV1>(c_cfg);
 
@@ -244,18 +248,20 @@ fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
         let server2 = spawn_server::<UdpV1, ServerPureV1>(s2_cfg, BindingDeclarations::default());
         let mut incoming2 = server2.attempts;
 
-        let c2_cfg = ClientConfig::new(
+        let c2_cfg = Configured::new(
             ClientStarts::new(),
-            client_conn_capacities(),
-            thresholds(),
-            list![VersionNegotiationClientConfig::new(
-                base_v1_config!(None),
-                OnlyV1ClientArgs::new(),
-            )],
-            WatchedAddressTokens::new(),
-            ContinueOnRetry,
-        )
-        .unwrap();
+            ClientConfig::new(
+                client_conn_capacities(),
+                thresholds(),
+                list![VersionNegotiationClientConfig::new(
+                    base_v1_config!(None),
+                    OnlyV1ClientArgs::new(),
+                )],
+                WatchedAddressTokens::new(),
+                ContinueOnRetry,
+            )
+            .unwrap(),
+        );
         let (client2, client2_handle, client2_config, client2_driver) =
             spawn_client::<UdpV1, ClientOnlyV1>(c2_cfg);
 
@@ -362,18 +368,21 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
             .unwrap();
         let drv2 = tokio::task::spawn_local(drv2);
 
-        let c_cfg = ClientConfig::new(
+        let c_cfg = Configured::new(
             ClientStarts::new(),
-            client_conn_capacities(),
-            thresholds(),
-            list![VersionNegotiationClientConfig::new(
-                base_v1_config!(None),
-                CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V1, V1OrV2::V2]).unwrap(),
-            )],
-            WatchedAddressTokens::new(),
-            ContinueOnRetry,
-        )
-        .unwrap();
+            ClientConfig::new(
+                client_conn_capacities(),
+                thresholds(),
+                list![VersionNegotiationClientConfig::new(
+                    base_v1_config!(None),
+                    CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V1, V1OrV2::V2])
+                        .unwrap(),
+                )],
+                WatchedAddressTokens::new(),
+                ContinueOnRetry,
+            )
+            .unwrap(),
+        );
         let (client, client_handle, client_config, client_driver) =
             spawn_client::<UdpV1V2, ClientCompat>(c_cfg);
 
@@ -551,7 +560,6 @@ fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
     type CheckedClient = ConnectingClient<
         ClientCompatComp,
         List![CheckStart],
-        ClientStarts,
         WatchedAddressTokens,
         ContinueOnRetry,
     >;
@@ -578,18 +586,21 @@ fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
         let server = spawn_server::<UdpV1V2, ServerCompat>(s_cfg, BindingDeclarations::default());
         let mut incoming = server.attempts;
 
-        let c_cfg = ClientConfig::new(
+        let c_cfg = Configured::new(
             ClientStarts::new(),
-            client_conn_capacities(),
-            thresholds(),
-            list![VersionNegotiationClientConfig::new(
-                base_v1_config!(Some(Arc::clone(&c_log))),
-                CompatibleV1V2ClientArgs::new(V1OrV2::V2, vec![V1OrV2::V2, V1OrV2::V1]).unwrap(),
-            )],
-            WatchedAddressTokens::new(),
-            ContinueOnRetry,
-        )
-        .unwrap();
+            ClientConfig::new(
+                client_conn_capacities(),
+                thresholds(),
+                list![VersionNegotiationClientConfig::new(
+                    base_v1_config!(Some(Arc::clone(&c_log))),
+                    CompatibleV1V2ClientArgs::new(V1OrV2::V2, vec![V1OrV2::V2, V1OrV2::V1])
+                        .unwrap(),
+                )],
+                WatchedAddressTokens::new(),
+                ContinueOnRetry,
+            )
+            .unwrap(),
+        );
         let (client, client_handle, client_config, client_driver) =
             spawn_client::<UdpV1V2, CheckedClient>(c_cfg);
 

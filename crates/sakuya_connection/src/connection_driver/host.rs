@@ -381,7 +381,7 @@ macro_rules! __native_composition {
             for [Target, Choices, Protocol, CompositionClock, CompositionLinkKey];
             side server [NewTokenSource<
                 <<Choices as $crate::v1::common_choices::V1Choices>::Side
-                    as $crate::v1::common_choices::ServerSideTypes>::Issuer
+                    as $crate::v1::ServerSide>::NewTokenIssuer
             >];
             $($rest)*
             contributions [];
@@ -399,7 +399,7 @@ macro_rules! __native_composition {
             for [Target, Choices, Protocol, CompositionClock, CompositionLinkKey];
             side server [NewTokenSource<
                 <<Choices as $crate::v1::common_choices::V1Choices>::Side
-                    as $crate::v1::common_choices::ServerSideTypes>::Issuer
+                    as $crate::v1::ServerSide>::NewTokenIssuer
             >];
             $($rest)*
             contributions [];
@@ -413,9 +413,9 @@ macro_rules! __native_composition {
             for [Target, Choices, Protocol, CompositionClock, CompositionLinkKey];
             side client [ClientOnlyState<
                 <<Choices as $crate::v1::common_choices::V1Choices>::Side
-                    as $crate::v1::common_choices::ClientSideTypes>::TokenSink,
+                    as $crate::v1::ClientSide>::TokenSink,
                 <<Choices as $crate::v1::common_choices::V1Choices>::Side
-                    as $crate::v1::common_choices::ClientSideTypes>::RetryPolicy,
+                    as $crate::v1::ClientSide>::RetryPolicy,
             >];
             $($rest)*
             contributions [];
@@ -433,9 +433,9 @@ macro_rules! __native_composition {
             for [Target, Choices, Protocol, CompositionClock, CompositionLinkKey];
             side client [ClientOnlyState<
                 <<Choices as $crate::v1::common_choices::V1Choices>::Side
-                    as $crate::v1::common_choices::ClientSideTypes>::TokenSink,
+                    as $crate::v1::ClientSide>::TokenSink,
                 <<Choices as $crate::v1::common_choices::V1Choices>::Side
-                    as $crate::v1::common_choices::ClientSideTypes>::RetryPolicy,
+                    as $crate::v1::ClientSide>::RetryPolicy,
             >];
             $($rest)*
             contributions [];

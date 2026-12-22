@@ -313,7 +313,7 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
                         64 << 10,
                     );
                     assert!(matches!(
-                        poll_now(read_first_flight::<ServerChoices, Parts, _, _, _, _>(
+                        poll_now(read_first_flight::<ServerChoices, Parts, _, _>(
                             &mut read,
                             datagrams,
                             &mut receiver,

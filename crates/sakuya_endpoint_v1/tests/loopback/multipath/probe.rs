@@ -315,7 +315,7 @@ async fn receive_probe(
     .await
 }
 
-pub(super) struct Probe {
+struct Probe {
     initial: Vec<SeenLink>,
     binding: UdpBinding<TokioClock>,
     link: UdpLink<TokioClock>,
@@ -343,7 +343,7 @@ impl Probe {
 
 // Returns the server's challenge of the new address and the number of the
 // packet that carried it.
-pub(super) async fn arrive(
+async fn arrive(
     client: &RefCell<ClientDriver>,
     server: &RefCell<ServerDriver>,
     address: SocketAddr,
@@ -508,4 +508,252 @@ impl Replies {
             .unwrap()
             .unwrap();
     }
+}
+
+#[test]
+fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
+    run(async {
+        let server_config = Configured::new(
+            ServerStarts::new(false),
+            ServerConnectionConfig::<ServerChoices, EndpointParts>::new(
+                ServerCryptoReceiveCapacities {
+                    initial: 16 * 1024 + 4,
+                    handshake: 4096,
+                },
+                thresholds(),
+                list![v1_config_flowing!(ServerChoices, 16 << 20), paths()],
+            )
+            .unwrap(),
+        );
+        let plan = HostPlan::new(
+            server_config,
+            aead_tokens(),
+            LoadStatelessRetryPolicy::new(
+                CapacityFraction::new(1, NonZeroU32::new(2).unwrap()).unwrap(),
+            ),
+        );
+        let labels = Arc::new(RecordedLabels::default());
+        let Listening {
+            endpoint: server,
+            connection,
+            attempts: mut incoming,
+            service,
+        } = listen(endpoint_config(), plan);
+        let server_service = tokio::task::spawn_local(service);
+        let socket = bind();
+        let address = socket.local_address();
+        let (server_binding, server_driver) = server
+            .add_accepting_binding(socket, BindingDeclarations::default())
+            .unwrap();
+        let server_driver = tokio::task::spawn_local(server_driver);
+
+        let client_config = Configured::new(
+            ClientStarts::new(&labels),
+            ClientConfig::<ClientChoices, EndpointParts, _, _>::new(
+                ClientCryptoReceiveCapacities {
+                    initial: 16 * 1024 + 4,
+                    handshake: 64 * 1024 + 4,
+                    one_rtt: 16 * 1024 + 4,
+                },
+                thresholds(),
+                list![v1_config_flowing!(ClientChoices, 16 << 20), paths()],
+                ClientTokens::new(),
+                ContinueOnRetry,
+            )
+            .unwrap(),
+        );
+        let client = client_endpoint(endpoint_config());
+        let (handle, client_driver) = client
+            .add_connect_only_binding(bind(), BindingDeclarations::default())
+            .unwrap();
+        let client_driver = tokio::task::spawn_local(client_driver);
+        let outgoing = within("client takes a link", handle.connect_link(address))
+            .await
+            .unwrap()
+            .configure::<Client>(
+                client_config.clone(),
+                ServerTarget::from_host_name("example.com").unwrap(),
+            );
+        let client_link = outgoing.link().clone();
+        let started = share_with_limits(
+            outgoing.start().unwrap(),
+            client_tls!(client_config),
+            |driver| Rc::new(RefCell::new(driver)),
+        );
+        let client_state = started.connection;
+        let client_conn = ConnectionHandle::new(client_state.clone());
+        let client_task = tokio::task::spawn_local(started.driver);
+
+        let input = registered(&mut incoming)
+            .await
+            .initial_arrived()
+            .await
+            .unwrap();
+        let started = share_with_limits(
+            input.start::<Server>(connection.clone()).unwrap(),
+            server_tls!(connection),
+            |driver| Rc::new(RefCell::new(driver)),
+        );
+        let server_state = started.connection;
+        let server_conn = ConnectionHandle::new(server_state.clone());
+        let server_task = tokio::task::spawn_local(started.driver);
+
+        let exchange = async || {
+            let layer = within("client established", client_conn.established())
+                .await
+                .unwrap();
+            let request_task =
+                tokio::task::spawn_local(async move { request_and_read_answer!(layer) });
+            let layer = within("server established", server_conn.established())
+                .await
+                .unwrap();
+            assert_eq!(read_request_and_answer!(layer), EARLY_REQUEST);
+            assert_eq!(
+                within("client receives response", request_task)
+                    .await
+                    .unwrap(),
+                EARLY_ANSWER
+            );
+        };
+        exchange().await;
+        assert_registered!(client_state, ClientChoices);
+        assert_registered!(server_state, ServerChoices);
+
+        // Get a link beside the server's link on its accepting socket, then
+        // release the driver before waiting for the new link.
+        {
+            use sakuya_connection::v1::link::LinkClone;
+            use sakuya_endpoint_v1::choices::LinkOf;
+            use sakuya_link::Link as _;
+
+            type Root = Connection<ServerChoices, Parts>;
+            type LinksOnServer = Under<DatagramAcceptance, Ref<LinkClone<LinkOf<Udp>>>>;
+            let root = KeyAddress::<Root, Root>::here();
+            let original_id = server_state
+                .borrow_mut()
+                .lend::<Root, LinksOnServer, _>(&root, |links| {
+                    links.iter().next().unwrap().1.id().clone()
+                })
+                .unwrap()
+                .unwrap();
+            let original = server_binding
+                .dispatched_link(&original_id)
+                .unwrap()
+                .link()
+                .clone();
+            let peer = bind();
+            let new_link = within(
+                "server gets a link beside its link on the accepting socket",
+                original
+                    .connect_beside(Sum1::V0(peer.local_address()))
+                    .expect("a live UDP link gives one"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(new_link.id().binding, original.id().binding);
+            assert_eq!(new_link.id().local, original.id().local);
+            assert_eq!(new_link.id().peer.extract(), peer.local_address());
+        }
+        drop(client_link);
+
+        assert_disclosed_on_path_zero!(client_state, ClientChoices, server_state, ServerChoices);
+        assert_disclosed_on_path_zero!(server_state, ServerChoices, client_state, ClientChoices);
+
+        let (probe, challenge) = arrive(&client_state, &server_state, address).await;
+        exchange().await;
+        let challenged = probe
+            .finish_validation(&client_state, &server_state, challenge)
+            .await;
+
+        let layer = within("server established", server_conn.established())
+            .await
+            .unwrap();
+        let read_stream = async |data: &[u8]| {
+            let received = within("a unidirectional stream on path one reaches FIN", async {
+                let mut reader = layer.accept_uni().await.unwrap();
+                let mut body = Vec::new();
+                while let Some(nitori_io::ChunkSegment {
+                    chunk,
+                    metadata: (),
+                }) = reader
+                    .read_chunk_unpin(NonZeroUsize::new(8).unwrap())
+                    .await
+                    .unwrap()
+                {
+                    body.extend_from_slice(&chunk);
+                    assert!(body.len() <= data.len());
+                }
+                body
+            })
+            .await;
+            assert_eq!(received, data);
+        };
+        let first = b"stream data on path one";
+        probe.send_stream(&client_state, 4, 0, first).await;
+        read_stream(first).await;
+        let spare = probe
+            .acknowledge_on_another_path(&client_state, &server_state, challenged)
+            .await;
+        let migrated = probe
+            .migrate(&client_state, &server_state, address, spare, challenged)
+            .await;
+        let second = b"path one after the port change";
+        migrated.send_stream(&client_state, 7, 1, second).await;
+        read_stream(second).await;
+        probe
+            .retire_old_id(&client_state, &server_state, &migrated)
+            .await;
+        // The server stops sending on path one when the client abandons it,
+        // while path zero keeps carrying the connection. The abandonment
+        // ends a candidate and lets the active link path settle.
+        let candidate = migrated
+            .start_candidate(&client_state, &server_state, address, 8)
+            .await;
+        let third = b"after the client abandons path one";
+        let challenge = migrated.abandon(&client_state, 9, 2, third).await;
+        migrated.check_settling(&server_state, &candidate).await;
+        read_stream(third).await;
+        // A later packet from a new port, within the retention interval, is
+        // processed without a link path.
+        let fourth = b"path one from a new port after abandonment";
+        let late = migrated
+            .arrive_after_abandon(&client_state, address, 10, 3, fourth)
+            .await;
+        read_stream(fourth).await;
+        late.check_no_link_path(&server_state).await;
+        migrated
+            .check_silent(&client_state, &server_state, spare, challenge)
+            .await;
+        // The retention and the settling link path end the path and its entry.
+        migrated.check_path_ended(&server_state).await;
+        exchange().await;
+
+        client_conn.close(AppClose(7));
+        let client_reason = within("client closed", client_conn.closed()).await;
+        assert!(
+            matches!(&client_reason, CloseReason::Local(cause)
+                if matches!(**cause, LocalCloseCause::Application(AppClose(7)))),
+            "{client_reason:?}"
+        );
+        let server_reason = within("server closed", server_conn.closed()).await;
+        assert!(
+            matches!(&server_reason, CloseReason::Peer(ImmediateClose::Application(close))
+                if close.code.get() == VarInt::from_u32(7)),
+            "{server_reason:?}"
+        );
+        within("client connection ended", client_task)
+            .await
+            .unwrap();
+        within("server connection ended", server_task)
+            .await
+            .unwrap();
+        drop(incoming);
+        server.close();
+        client.close();
+        within("server binding ended", server_driver).await.unwrap();
+        within("client binding ended", client_driver).await.unwrap();
+        within("server admission ended", server_service)
+            .await
+            .unwrap();
+    });
 }

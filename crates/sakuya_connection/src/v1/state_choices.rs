@@ -274,7 +274,7 @@ pub trait StateSide: 'static {
     fn peer_validates_address_implicitly() -> bool;
 }
 
-impl<Tls: 'static, Ti: 'static> StateSide for Server<Tls, Ti> {
+impl<H: 'static, Ti: 'static> StateSide for Server<H, Ti> {
     type NewTokens = NewTokenSource<Ti>;
     type OwnZeroRttKeys<
         B: CryptoBackend + 'static,
@@ -331,7 +331,7 @@ impl<Tls: 'static, Ti: 'static> StateSide for Server<Tls, Ti> {
     }
 }
 
-impl<Tls: 'static, Tk: 'static, Rp: 'static> StateSide for Client<Tls, Tk, Rp> {
+impl<H: 'static, Tk: 'static, Rp: 'static> StateSide for Client<H, Tk, Rp> {
     type NewTokens = NoNewTokens;
     type OwnZeroRttKeys<
         B: CryptoBackend + 'static,

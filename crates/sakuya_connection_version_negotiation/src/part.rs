@@ -34,11 +34,11 @@ use sakuya_connection::{
     share::{LogicalPathKeys, SingleLogicalPath},
     start::{IntoDriverInputs, NodeStarts, PartStart, PartStarts},
     v1::{
-        self, Choices, ConnectionArgs, DriverConnectionArgs, HasBaseStart,
+        self, Choices, ClientSide, ConnectionArgs, DriverConnectionArgs, HasBaseStart, ServerSide,
         application_handles::connection::{
             ConnectionHandleRemainsOf, RetainHandleNeeds, retain_handle_records,
         },
-        common_choices::{ClientSideTypes, CommonSide, ServerSideTypes},
+        common_choices::CommonSide,
         error::{ConnectionError as V1ConnectionError, V1ConnectionErrorOf},
         events::SharedEventsPart,
         handshake::version::VersionParameters,
@@ -406,7 +406,7 @@ where
     /// Constructs client connection arguments for [`Part<VS>`].
     pub fn client(base: ConnectionArgs<T, P, VS::Version>, args: VS::ClientArgs) -> Self
     where
-        T::Side: ClientSideTypes,
+        T::Side: ClientSide,
     {
         Self {
             base,
@@ -421,7 +421,7 @@ where
         args: VS::ServerArgs,
     ) -> Self
     where
-        T::Side: ServerSideTypes,
+        T::Side: ServerSide,
     {
         Self {
             base,

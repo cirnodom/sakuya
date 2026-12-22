@@ -32,18 +32,21 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
             spawn_server::<UdpV2, ServerOnlyV2>(s_v2_cfg, BindingDeclarations::default());
         let mut incoming_v2 = server_v2.attempts;
 
-        let c_cfg = ClientConfig::new(
+        let c_cfg = Configured::new(
             ClientStarts::new(),
-            client_conn_capacities(),
-            thresholds(),
-            list![VersionNegotiationClientConfig::new(
-                base_v1_config!(None),
-                CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V2, V1OrV2::V1]).unwrap(),
-            )],
-            WatchedAddressTokens::new(),
-            ContinueOnRetry,
-        )
-        .unwrap();
+            ClientConfig::new(
+                client_conn_capacities(),
+                thresholds(),
+                list![VersionNegotiationClientConfig::new(
+                    base_v1_config!(None),
+                    CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V2, V1OrV2::V1])
+                        .unwrap(),
+                )],
+                WatchedAddressTokens::new(),
+                ContinueOnRetry,
+            )
+            .unwrap(),
+        );
         let (client, client_handle, client_config, client_driver) =
             spawn_client::<UdpV1V2, ClientCompat>(c_cfg);
         let target = ServerTarget::from_host_name("example.com").unwrap();

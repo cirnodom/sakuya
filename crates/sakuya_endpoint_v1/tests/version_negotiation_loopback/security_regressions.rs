@@ -143,18 +143,21 @@ fn passthrough_registrar_routes_compatible_versions_for_local_cid() {
         let server = spawn_server::<UdpV1V2, ServerCompat>(s_cfg, BindingDeclarations::default());
         let mut incoming = server.attempts;
 
-        let c_cfg = ClientConfig::new(
+        let c_cfg = Configured::new(
             ClientStarts::new(),
-            client_conn_capacities(),
-            thresholds(),
-            list![VersionNegotiationClientConfig::new(
-                base_v1_config!(None),
-                CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V2, V1OrV2::V1]).unwrap(),
-            )],
-            WatchedAddressTokens::new(),
-            ContinueOnRetry,
-        )
-        .unwrap();
+            ClientConfig::new(
+                client_conn_capacities(),
+                thresholds(),
+                list![VersionNegotiationClientConfig::new(
+                    base_v1_config!(None),
+                    CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V2, V1OrV2::V1])
+                        .unwrap(),
+                )],
+                WatchedAddressTokens::new(),
+                ContinueOnRetry,
+            )
+            .unwrap(),
+        );
         let (client, client_handle, client_config, client_driver) =
             spawn_client::<UdpV1V2, ClientCompat>(c_cfg);
 
@@ -242,18 +245,20 @@ fn only_v2_server_config_new_defaults_to_empty_route_versions_and_does_not_regis
         let server = spawn_server::<UdpV2, ServerOnlyV2>(s_cfg, BindingDeclarations::default());
         let mut incoming = server.attempts;
 
-        let c_cfg = ClientConfig::new(
+        let c_cfg = Configured::new(
             ClientStarts::new(),
-            client_conn_capacities(),
-            thresholds(),
-            list![VersionNegotiationClientConfig::new(
-                base_v1_config!(None),
-                OnlyV2ClientArgs::new(),
-            )],
-            WatchedAddressTokens::new(),
-            ContinueOnRetry,
-        )
-        .unwrap();
+            ClientConfig::new(
+                client_conn_capacities(),
+                thresholds(),
+                list![VersionNegotiationClientConfig::new(
+                    base_v1_config!(None),
+                    OnlyV2ClientArgs::new(),
+                )],
+                WatchedAddressTokens::new(),
+                ContinueOnRetry,
+            )
+            .unwrap(),
+        );
         let (client, client_handle, client_config, client_driver) =
             spawn_client::<UdpV2, ClientOnlyV2>(c_cfg);
         let outgoing = within("connect v2", client_handle.connect_link(server.address))

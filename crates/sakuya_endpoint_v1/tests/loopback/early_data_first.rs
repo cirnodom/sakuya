@@ -61,7 +61,7 @@ fn an_outgoing_keeps_its_input_when_the_binding_driver_stops_before_start() {
         let mut zero = handle
             .dispatched_link(&id)
             .unwrap()
-            .configure::<Client>(settings, target());
+            .configure::<Client>(settings.config, target());
         zero.use_zero_length_local_cid().unwrap();
         assert!((&mut driver).now_or_never().is_none());
         drop(driver);

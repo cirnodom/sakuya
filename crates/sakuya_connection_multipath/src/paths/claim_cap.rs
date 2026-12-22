@@ -17,14 +17,13 @@ use sakuya_connection::{
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
-        Choices, CloseCauseOf,
+        Choices, ClientSide, CloseCauseOf,
         application_handles::atomic_caps::{
             AddCandidateLinkError, AddLinkPathCap, AddLinkPathPosition, CandidateLinkOptions,
             WakeNormalCap,
         },
         close::CloseReasonRecord,
         close_request::DatagramAcceptance,
-        common_choices::ClientSideTypes,
         confirmation::HandshakeConfirmation,
         connection_ids::PathDestinationConnectionIdsOf,
         driver_declarations::{HandshakeCancellation, PacketNumbers},
@@ -282,9 +281,8 @@ where
     ///     share::LogicalPathKeys,
     ///     start::PartStarts,
     ///     v1::{
-    ///         self, Choices,
+    ///         self, Choices, ClientSide,
     ///         application_handles::atomic_caps::CandidateLinkOptions,
-    ///         common_choices::ClientSideTypes,
     ///     },
     /// };
     /// use sakuya_connection_multipath::{
@@ -314,7 +312,7 @@ where
     ///
     /// fn forge<T, I>(guard: ClaimPath<'_, T, Parts, I>, link: T::Link)
     /// where
-    ///     T: Choices<Side: ClientSideTypes, Host: MultipathChoices>,
+    ///     T: Choices<Side: ClientSide, Host: MultipathChoices>,
     ///     Parts: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
     ///         + PartStarts<T, Parts>
     ///         + ConnectionErrorsOf
@@ -386,7 +384,7 @@ where
         options: CandidateLinkOptions,
     ) -> Result<PathId, ClaimNextAndAddError<CloseCauseOf<T, P>>>
     where
-        T::Side: ClientSideTypes,
+        T::Side: ClientSide,
         O: ExternalAuthority + PartKeeps<T, P>,
         P: FindPartRetained<O, T, P> + FindPartRetained<crate::Part, T, P>,
     {

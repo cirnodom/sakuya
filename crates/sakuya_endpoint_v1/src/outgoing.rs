@@ -29,12 +29,11 @@ use snafu::Snafu;
 
 use crate::{
     choices::{ConnectionDatagramReceiver, EndpointChoices, LinkOf, ZeroLengthOccupancyOf},
-    client_token::{AddressTokenStore as _, KeyedAddressTokenSink},
+    client_token::{AddressTokenStore, KeyedAddressTokenSink},
     config::thresholds_against_clock,
     connection::{make_connection, register_first_local},
     domain::Domain,
     endpoint::{BindingStoppedError, EndpointClosedError, receive_area_capacity},
-    handshake::ClientHandshakeConfig,
     part::{ConnectionFacts, CoreFacts, EndpointRootConfig},
     role::ConnectingClientRole,
     zero_length::{ZeroLengthLocalCidInUseError, ZeroLengthLocals as _},
@@ -44,7 +43,6 @@ use crate::{
 pub type ClientConfigOf<C, E> = crate::config::ClientConfig<
     <C as ConnectingClientRole<E>>::Choices,
     <C as ConnectingClientRole<E>>::Parts,
-    <C as ConnectingClientRole<E>>::Handshake,
     <C as ConnectingClientRole<E>>::AddressTokens,
     <C as ConnectingClientRole<E>>::RetryPolicy,
 >;
@@ -74,10 +72,14 @@ impl<E: EndpointChoices> OutgoingLink<E> {
     /// Chooses the client role and moves the given configuration into an
     /// outgoing connection on this link. [`Outgoing::start`] checks the
     /// original binding, endpoint and timer granularity before registering.
+    ///
+    /// `server_name` is the key of the server's address validation tokens in
+    /// the configuration's store. The endpoint does not give it to the
+    /// handshake.
     pub fn configure<C: ConnectingClientRole<E>>(
         self,
         config: ClientConfigOf<C, E>,
-        server_name: <C::Handshake as ClientHandshakeConfig>::ServerName,
+        server_name: <C::AddressTokens as AddressTokenStore>::ServerName,
     ) -> Outgoing<E, C> {
         Outgoing {
             domain: self.domain,
@@ -104,7 +106,7 @@ pub struct Outgoing<E: EndpointChoices, C: ConnectingClientRole<E>> {
     domain: Arc<Domain<E>>,
     config: ClientConfigOf<C, E>,
     link: LinkOf<E>,
-    server_name: <C::Handshake as ClientHandshakeConfig>::ServerName,
+    server_name: <C::AddressTokens as AddressTokenStore>::ServerName,
     zero_length: Option<ZeroLengthOccupancyOf<E>>,
     initial_dcid: Option<ConnectionId>,
 }

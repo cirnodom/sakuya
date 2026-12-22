@@ -70,8 +70,7 @@ impl VersionSuite for Suite {
 }
 
 define_udp_endpoint!(Udp, Recognizer);
-type ServerChoices =
-    ServerConnectionChoices<Udp, ObservedHost, ServerStarts, AeadNewTokenIssuer<AwsLcBackend>>;
+type ServerChoices = ServerConnectionChoices<Udp, ObservedHost, AeadNewTokenIssuer<AwsLcBackend>>;
 struct ServerComposition;
 sakuya_connection::composition!(
     impl Send for ServerComposition: server ServerChoices,
@@ -80,7 +79,6 @@ sakuya_connection::composition!(
 type ServerRole = AcceptingServer<
     ServerComposition,
     List![VersionNegotiationPart<Suite>],
-    ServerStarts,
     AeadAddressTokens<AwsLcBackend>,
 >;
 
@@ -101,15 +99,17 @@ fn server_starts_with_admitted_version_when_new_recognizers_reject_it() {
         let server = spawn_server::<Udp, ServerRole>(s_cfg, BindingDeclarations::default());
         let mut incoming = server.attempts;
 
-        let c_cfg = ClientConfig::new(
+        let c_cfg = Configured::new(
             ClientStarts::new(),
-            client_conn_capacities(),
-            thresholds(),
-            list![base_v1_config!(None)],
-            WatchedAddressTokens::new(),
-            ContinueOnRetry,
-        )
-        .unwrap();
+            ClientConfig::new(
+                client_conn_capacities(),
+                thresholds(),
+                list![base_v1_config!(None)],
+                WatchedAddressTokens::new(),
+                ContinueOnRetry,
+            )
+            .unwrap(),
+        );
         let (client, client_handle, client_config, client_driver) =
             spawn_client::<UdpV1, ClientPureV1>(c_cfg);
 

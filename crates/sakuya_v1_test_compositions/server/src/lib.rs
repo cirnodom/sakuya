@@ -31,11 +31,8 @@ mod active {
         kind,
         start::{ConnectionArgsOf, PartStarts},
         v1::{
-            common_choices::{ServerSideTypes, V1Choices},
-            component_events::CryptoOutputChanged,
-            driver_declarations::*,
-            keys::OneRttKeys,
-            new_token::NewTokenSource,
+            ServerSide, common_choices::V1Choices, component_events::CryptoOutputChanged,
+            driver_declarations::*, keys::OneRttKeys, new_token::NewTokenSource,
             send_planning::SendKeysChanged,
         },
     };
@@ -54,7 +51,7 @@ mod active {
             LinkIdOf<Choices>
         ];
         side server [NewTokenSource<
-            <<Choices as V1Choices>::Side as ServerSideTypes>::Issuer
+            <<Choices as V1Choices>::Side as ServerSide>::NewTokenIssuer
         >];
         extensions before [];
         after [];

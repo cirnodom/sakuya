@@ -449,19 +449,25 @@ where
 
 use kasen_handshake::message::MessageLimits;
 use sakuya_connection::v1::handshake::{HandshakeConnection, Started};
-use sakuya_test_support::driving::{Direct, HandshakeRole};
+use sakuya_test_support::driving::{DeclaredHandshake, Direct, HandshakeRole};
 
 pub trait TestComposition:
-    HandshakeConnection<Choices: V1Choices<Side: HandshakeRole<Self>>>
+    HandshakeConnection<
+    Choices: V1Choices<Side: DeclaredHandshake + HandshakeRole<Self, EngineOf<Self>>>,
+>
 {
 }
 
 impl<Q> TestComposition for Q where
-    Q: HandshakeConnection<Choices: V1Choices<Side: HandshakeRole<Self>>>
+    Q: HandshakeConnection<
+        Choices: V1Choices<Side: DeclaredHandshake + HandshakeRole<Self, EngineOf<Self>>>,
+    >
 {
 }
 
 type SideOf<Q> = <<Q as sakuya_connection::connection_driver::ConnectionComposition>::Choices as V1Choices>::Side;
+/// The engine the composition's side names, which these tests run.
+type EngineOf<Q> = <SideOf<Q> as DeclaredHandshake>::Handshake;
 
 pub struct Endpoint<Q: TestComposition> {
     pub driver: Direct<Q>,
@@ -473,7 +479,7 @@ pub struct Endpoint<Q: TestComposition> {
 impl<Q: TestComposition> Endpoint<Q> {
     pub fn new(
         started: Started<Q>,
-        engine: <SideOf<Q> as HandshakeRole<Q>>::Engine,
+        engine: EngineOf<Q>,
         routing: Routing,
         link: TestLinkId,
     ) -> Self {
