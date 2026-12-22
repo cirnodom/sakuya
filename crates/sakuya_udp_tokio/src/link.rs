@@ -142,7 +142,11 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
         let shared = &self.shared;
         let entry = &*self.entry;
         loop {
-            let arrived = pin!(entry.arrived.notified());
+            let mut arrived = pin!(entry.arrived.notified());
+            // In the queue before looking at the datagrams: two that arrive
+            // before the wait is first polled would leave one permit, and
+            // wake one of two receives.
+            arrived.as_mut().enable();
             if let Some(end) = shared.end.get() {
                 return Err(end.clone().into());
             }

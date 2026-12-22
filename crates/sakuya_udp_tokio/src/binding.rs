@@ -190,7 +190,11 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
     async fn take_link(&self) -> Result<UdpLink<C>, BindingEndedError> {
         let shared = &self.shared;
         loop {
-            let new_link = pin!(shared.new_link.notified());
+            let mut new_link = pin!(shared.new_link.notified());
+            // In the queue before looking at the backlog: two links that come
+            // before the wait is first polled would leave one permit, and
+            // wake one of two accepts.
+            new_link.as_mut().enable();
             if let Some(end) = shared.end.get() {
                 return Err(end.clone());
             }
