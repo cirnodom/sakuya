@@ -134,6 +134,7 @@ impl EndpointSynchronization for LockingEndpointSynchronization {
 /// Mutexes of std behind an `Arc`, the wrappers of [`MutexSynchronization`].
 impl Synchronization for LockingEndpointSynchronization {
     type SharedState<T> = Arc<Mutex<T>>;
+    type DefaultShare = <MutexSynchronization as Synchronization>::DefaultShare;
     fn share<T>(state: T) -> Arc<Mutex<T>> {
         MutexSynchronization::share(state)
     }

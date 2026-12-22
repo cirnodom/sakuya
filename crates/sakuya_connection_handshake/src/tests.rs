@@ -702,7 +702,10 @@ fn hello_retry_request_stops_early_sending_once_before_the_next_client_hello() {
 
 #[test]
 fn authentication_failure_reaches_the_caller_without_completing_either_side() {
-    use kasen_handshake::{client::engine::ClientAlertError, engine::HandshakeError};
+    use kasen_handshake::{
+        client::{checks::certificate::VerifyServerCertificateError, engine::ClientAlertError},
+        engine::HandshakeError,
+    };
 
     let clock = tls::tls_clock();
     let limits = MessageLimits::default();
@@ -726,7 +729,9 @@ fn authentication_failure_reaches_the_caller_without_completing_either_side() {
     assert!(matches!(
         poll!(client_work, client),
         Poll::Ready(Err(HandshakeError::Alert {
-            source: ClientAlertError::Verify { .. },
+            source: ClientAlertError::Certificate {
+                source: VerifyServerCertificateError::Verify { .. },
+            },
         }))
     ));
     assert_eq!(client.events.last(), Some(&Event::ServerParameters));

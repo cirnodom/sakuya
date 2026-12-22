@@ -111,6 +111,7 @@ impl<S: BuildHasher + Default + 'static> EndpointSynchronization
 /// Cells behind an `Rc`, the wrappers of [`RefCellSynchronization`].
 impl<S: 'static> Synchronization for RefCellEndpointSynchronization<S> {
     type SharedState<T> = Rc<RefCell<T>>;
+    type DefaultShare = <RefCellSynchronization as Synchronization>::DefaultShare;
     fn share<T>(state: T) -> Rc<RefCell<T>> {
         RefCellSynchronization::share(state)
     }
