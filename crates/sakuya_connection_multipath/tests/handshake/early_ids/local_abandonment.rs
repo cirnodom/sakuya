@@ -76,7 +76,8 @@ fn a_path_sends_nothing_after_the_datagram_carrying_its_own_abandonment() {
     use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
 
     let (mut links, _first) = TwoLinks::path_zero_full();
-    let _second = links.queue_stream(16_000);
+    // as much as the send buffer limit leaves beside the first
+    let _second = links.queue_stream(12_000);
     let from = sent_count();
     links.abandon_path_one();
     links.poll();

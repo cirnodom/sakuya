@@ -110,12 +110,13 @@ fn stream_bytes_sent() -> (usize, usize) {
     bytes
 }
 
-/// The streams took `room` bytes, less the overhead of the pieces kept: a few
-/// in flight or split by sending, and those of the writes themselves.
+/// The streams took `room` bytes, less the overhead of the pieces kept: one
+/// for each packet of the window in flight, about twenty, and a few of the
+/// writes themselves.
 #[track_caller]
 fn assert_fills(took: usize, room: usize) {
     assert!(
-        (room.saturating_sub(20 * OVERHEAD)..room).contains(&took),
+        (room.saturating_sub(30 * OVERHEAD)..room).contains(&took),
         "took {took} of {room}"
     );
 }
