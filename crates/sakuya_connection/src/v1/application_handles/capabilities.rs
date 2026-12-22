@@ -16,26 +16,26 @@
 //! futures of [`Link`](sakuya_link::Link) are; each borrows the handle and
 //! nothing else, and every task that waits gets the same result.
 
-use alloc::sync::Arc;
-use core::{
-    future::{Future, poll_fn},
-    task::Poll,
+mod waits;
+
+pub use waits::{
+    ClosedFuture, EarlyFuture, EndedFuture, EstablishedFuture, ExporterFuture,
+    HandshakeCompletedFuture,
 };
 
-use nitori_driver::{need::Cap, nitori_hetero::list, nitori_hetero::list_pat};
+use alloc::sync::Arc;
+use core::future::Future;
+
+use nitori_driver::need::Cap;
 use sakuya_stream_v1::connection::{CloseReason, ConnectionClosedError, LayerEnd};
 
 use super::{
     atomic_caps::RecordCloseCap,
-    connection::{
-        ConnectionAccess, ConnectionHandle, ConnectionHandleRemainsOf, ExporterOf,
-        HandleStateNeeds, HandshakeFactsOf, poll_kept,
-    },
+    connection::{ConnectionAccess, ConnectionHandle, ExporterOf, HandshakeFactsOf},
     entry::ConnectionLoan,
     established_layer::EstablishedLayerHandle,
 };
 use crate::{
-    SAKUYA_AUTH,
     connection_driver::ConnectionComposition,
     shared::SharedConnection,
     v1::{ApplicationErrorOf, CloseCauseOf},
@@ -191,7 +191,7 @@ where
 {
     type ApplicationError = ApplicationErrorOf<ChoicesOf<S>>;
     type Closed<'a>
-        = impl Future<Output = CloseReason<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>> + 'a
+        = ClosedFuture<'a, S>
     where
         Self: 'a;
 
@@ -206,7 +206,7 @@ where
     }
 
     fn closed(&self) -> Self::Closed<'_> {
-        poll_fn(|cx| poll_kept(&self.connection, cx, |kept, _| kept.closed()))
+        ClosedFuture::new(self)
     }
 }
 
@@ -217,22 +217,12 @@ where
     type HandshakeFacts = HandshakeFactsOf<ChoicesOf<S>>;
     type HandshakeExporter = ExporterOf<ChoicesOf<S>>;
     type HandshakeCompleted<'a>
-        = impl Future<
-            Output = Result<
-                HandshakeFactsOf<ChoicesOf<S>>,
-                ConnectionClosedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
-            >,
-        > + 'a
+        = HandshakeCompletedFuture<'a, S>
     where
         Self: 'a,
         Self::HandshakeFacts: Clone;
     type Exporter<'a>
-        = impl Future<
-            Output = Result<
-                Option<Arc<ExporterOf<ChoicesOf<S>>>>,
-                ConnectionClosedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
-            >,
-        > + 'a
+        = ExporterFuture<'a, S>
     where
         Self: 'a;
 
@@ -240,15 +230,11 @@ where
     where
         Self::HandshakeFacts: Clone,
     {
-        poll_fn(|cx| poll_kept(&self.connection, cx, |kept, _| kept.handshake_completed()))
+        HandshakeCompletedFuture::new(self)
     }
 
     fn exporter(&self) -> Self::Exporter<'_> {
-        poll_fn(|cx| {
-            poll_kept(&self.connection, cx, |kept, exporter| {
-                kept.exporter(exporter)
-            })
-        })
+        ExporterFuture::new(self)
     }
 }
 
@@ -258,56 +244,20 @@ where
 {
     type Layer = EstablishedLayerHandle<S>;
     type Early<'a>
-        = impl Future<
-            Output = Result<
-                Option<EstablishedLayerHandle<S>>,
-                ConnectionClosedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
-            >,
-        > + 'a
+        = EarlyFuture<'a, S>
     where
         Self: 'a;
     type Established<'a>
-        = impl Future<
-            Output = Result<
-                EstablishedLayerHandle<S>,
-                ConnectionClosedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>,
-            >,
-        > + 'a
+        = EstablishedFuture<'a, S>
     where
         Self: 'a;
 
     fn early(&self) -> Self::Early<'_> {
-        poll_fn(|cx| {
-            self.lend_connection_with::<
-                HandleStateNeeds<ChoicesOf<S>, ProtocolOf<S>>,
-                ConnectionHandleRemainsOf<ChoicesOf<S>, ProtocolOf<S>>,
-                _,
-            >(list![SAKUYA_AUTH], SAKUYA_AUTH, |loan| {
-                let early = match loan {
-                    ConnectionLoan::Live(list_pat![state]) => {
-                        let Some(early) = state.take_early() else {
-                            state.keep_waker(cx.waker());
-                            return Poll::Pending;
-                        };
-                        early
-                    }
-                    ConnectionLoan::Ended(ended) => ended
-                        .kept
-                        .early()
-                        .unwrap_or_else(|| Err(ConnectionClosedError::new(ended.reason))),
-                };
-                Poll::Ready(early.map(|layer| layer.map(|given| self.layer(given))))
-            })
-        })
+        EarlyFuture::new(self)
     }
 
     fn established(&self) -> Self::Established<'_> {
-        poll_fn(|cx| {
-            poll_kept(&self.connection, cx, |kept, _| {
-                kept.established()
-                    .map(|established| established.map(|given| self.layer(given)))
-            })
-        })
+        EstablishedFuture::new(self)
     }
 }
 
@@ -317,12 +267,11 @@ where
 {
     type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
     type Ended<'a>
-        = impl Future<Output = LayerEnd<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>> + 'a
+        = EndedFuture<'a, S>
     where
         Self: 'a;
 
     fn ended(&self) -> Self::Ended<'_> {
-        let layer = self.reach();
-        poll_fn(|cx| poll_kept(&layer.connection, cx, |kept, _| kept.layer_end(layer.id)))
+        EndedFuture::new(self.reach())
     }
 }

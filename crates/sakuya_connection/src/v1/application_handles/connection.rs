@@ -25,10 +25,14 @@
 //! ([`SharedConnection`]) and nothing else: each of its operations borrows
 //! the connection once through the connection's entry
 //! ([`lend_connection`](ConnectionHandle::lend_connection)) and is lent the
-//! state at the connection node. A wait reads the state and keeps its
-//! waker there until the state changes. Once the connection's tree ended,
-//! the state is gone, and the waits read what it kept outside the tree
-//! ([`ConnectionHandleRemains`]), which the entry lends in its place.
+//! state at the connection node. A wait reads the state and registers its
+//! waker there until the state changes; the wait holds the registration, so
+//! one that is dropped takes its waker along without borrowing the
+//! connection. What stays once the connection ended
+//! ([`ConnectionHandleRemains`]) is kept outside the tree from the start. It
+//! is settled where the connection's driver gives its tree up, so whoever
+//! enters while the tree is being dropped reads the end that stays, and the
+//! entry lends it in the state's place.
 //!
 //! What a wait gives depends on what happened, not on when it is called
 //! (application-handles «连接先结束时各个等待的结果»): a handshake that
@@ -54,10 +58,7 @@ pub use driver::{
 
 use crate::v1::common_choices::CommonSide;
 use alloc::{sync::Arc, vec::Vec};
-use core::{
-    fmt,
-    task::{Context, Poll, Waker},
-};
+use core::{fmt, task::Waker};
 
 use bytes::Bytes;
 use kasen_handshake::{
@@ -66,21 +67,25 @@ use kasen_handshake::{
     server::targets::SelectedTarget,
 };
 
-use sakuya_stream_v1::connection::{AbortCause, CloseReason, ConnectionClosedError, LayerEnd};
+use sakuya_stream_v1::{
+    connection::{AbortCause, CloseReason, ConnectionClosedError, LayerEnd},
+    waker_registration::{WakerRegistration, WakerRegistry},
+};
 
 use nitori_driver::{
     driver::{ExternalAuthority, Lend},
     need::{Cap, Mut, Wakes},
-    nitori_hetero::{list, list_pat},
 };
 
 use super::atomic_caps::RecordCloseCap;
-use super::entry::{ConnectionEnded, ConnectionLoan, lend_connection_with_of};
 use super::established_layer::EstablishedLayerHandle;
+use crate::SakuyaAuth;
 use crate::connection_driver::ConnectionComposition;
 use crate::kind;
-use crate::v1::{close::CloseReasonRecord, close_request::ApplicationCloseRequest};
-use crate::{SAKUYA_AUTH, SakuyaAuth};
+use crate::v1::{
+    close::{CloseReasonRecord, RetainedCloseReason},
+    close_request::ApplicationCloseRequest,
+};
 use crate::{
     shared::SharedConnection,
     v1::{CloseCauseOf, V1Choices},
@@ -161,6 +166,9 @@ enum EarlyLayer {
 /// handshake, `A` what a layer runs with of the handshake's selection. The
 /// live state answers the waits from the same records.
 pub struct ConnectionHandleRemains<C, F, A> {
+    /// The first reason in the record of why the connection closed, shared
+    /// with that record: written before the state hears of it.
+    first_close: Arc<RetainedCloseReason<C>>,
     /// The reason the connection closed for, once the record has one.
     closed: Option<CloseReason<C>>,
     /// The facts of the handshake, once it completed.
@@ -169,6 +177,8 @@ pub struct ConnectionHandleRemains<C, F, A> {
     /// The latest layer whose handle was given.
     layer: Option<LayerId>,
     layers: Vec<LayerRecord<A, C>>,
+    /// Whether the connection ended: nothing changes what is kept any more.
+    ended: bool,
 }
 
 impl<C, F, A> ExternalAuthority for ConnectionHandleRemains<C, F, A> {
@@ -179,11 +189,13 @@ impl<C, F, A> ExternalAuthority for ConnectionHandleRemains<C, F, A> {
 impl<C, F, A> Default for ConnectionHandleRemains<C, F, A> {
     fn default() -> Self {
         Self {
+            first_close: Arc::new(RetainedCloseReason::new()),
             closed: None,
             facts: None,
             early: EarlyLayer::Undecided,
             layer: None,
             layers: Vec::new(),
+            ended: false,
         }
     }
 }
@@ -266,23 +278,27 @@ impl<C, F, A> ConnectionHandleRemains<C, F, A> {
         self.record(id)?.end.clone()
     }
 
-    /// What is kept once the connection ended: the reason is there, and
-    /// every layer that did not end ended with it.
-    ///
-    /// A connection ends where its reason is written or once the record
-    /// that has one asks for it, and a dropped future writes it before any
-    /// node ends, so the reason is there unless the parts kept nothing.
-    pub(crate) fn ended(&mut self) -> &Self {
-        let reason = self.closed.get_or_insert_with(|| {
-            debug_assert!(false, "the connection ended without a reason kept");
-            CloseReason::Aborted(AbortCause::DriverDropped)
-        });
+    /// The first reason the connection closed for, also while the state has
+    /// not heard of it.
+    fn first_reason(&self) -> Option<CloseReason<C>> {
+        self.first_close.reason().or_else(|| self.closed.clone())
+    }
+
+    /// The connection ended: the reason is the first one recorded, or
+    /// `Aborted` for `cause` when none was, and every layer that did not
+    /// end ended with it. Later ends change nothing.
+    pub(crate) fn end(&mut self, cause: AbortCause) {
+        if self.ended {
+            return;
+        }
+        let reason = self.first_reason().unwrap_or(CloseReason::Aborted(cause));
         for record in &mut self.layers {
             record
                 .end
                 .get_or_insert_with(|| LayerEnd::ConnectionClosed(reason.clone()));
         }
-        self
+        self.closed = Some(reason);
+        self.ended = true;
     }
 }
 
@@ -291,12 +307,12 @@ impl<C, F, A> ConnectionHandleRemains<C, F, A> {
 ///
 /// `C` is this endpoint's reason for closing, `F` the facts of the side's
 /// handshake, `X` its exporter, `A` what an established layer runs with of
-/// the handshake's selection. Every wait keeps its waker here, and every
+/// the handshake's selection. Every wait registers its waker here, and every
 /// change wakes them all.
 pub struct ConnectionHandleState<C, F, X, A> {
-    /// What is kept after the connection ended.
-    kept: ConnectionHandleRemains<C, F, A>,
-    kept_on_end: Option<driver::RetainedHandleState<C, F, A>>,
+    /// What is kept after the connection ended, outside the tree from the
+    /// start.
+    kept: RetainedHandleState<C, F, A>,
     /// The exporter, from the handshake's completion until the connection
     /// closes.
     exporter: Option<Arc<X>>,
@@ -313,7 +329,7 @@ pub struct ConnectionHandleState<C, F, X, A> {
     /// handshake completed: a client's application asks for 0-RTT so
     /// (RFC 9001 §5.6).
     early_taken: bool,
-    wakers: Vec<Waker>,
+    wakers: WakerRegistry,
 }
 
 impl<C, F, X, A> ExternalAuthority for ConnectionHandleState<C, F, X, A> {
@@ -324,15 +340,14 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
     /// The state of a connection where nothing has happened yet.
     pub fn new() -> Self {
         Self {
-            kept: ConnectionHandleRemains::default(),
-            kept_on_end: None,
+            kept: RetainedHandleState::new(),
             exporter: None,
             selection: None,
             built: None,
             current: None,
             layers_built: 0,
             early_taken: false,
-            wakers: Vec::new(),
+            wakers: WakerRegistry::default(),
         }
     }
 
@@ -345,35 +360,44 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
     /// Mark the layer taken in the same loan that finds it: a close can
     /// seal its packet as soon as the loan ends.
     pub(super) fn take_early(&mut self) -> Waited<Option<(LayerId, Arc<A>)>, C> {
-        let early = self.kept.early();
+        let early = self.kept(ConnectionHandleRemains::early);
         if matches!(early, Some(Ok(Some(_)))) {
             self.early_taken = true;
         }
         early
     }
 
+    /// The exporter once the handshake completed, while the connection has
+    /// it.
+    pub(super) fn exporter(&self) -> Waited<Option<Arc<X>>, C> {
+        self.kept(|kept| kept.exporter(&self.exporter))
+    }
+
     /// Change the state with `change`, and wake every waiter.
     fn change(&mut self, change: impl FnOnce(&mut Self)) {
         change(self);
-        wake_all(&mut self.wakers);
+        self.wakers.wake_all();
     }
 
     test_util_pub! {
-        /// Keep `waker` until the state changes.
-        pub fn keep_waker(&mut self, waker: &Waker) {
-            keep_waker(&mut self.wakers, waker);
+        /// Keep `waker` until the state changes or the registration is
+        /// dropped.
+        pub fn register_waker(&self, waker: &Waker) -> WakerRegistration {
+            self.wakers.register(waker)
         }
     }
 
-    /// What is kept after the connection ended, as it is now.
-    pub(crate) fn kept(&self) -> &ConnectionHandleRemains<C, F, A> {
-        &self.kept
+    /// Read what is kept after the connection ended, as it is now.
+    pub(crate) fn kept<R>(&self, read: impl FnOnce(&ConnectionHandleRemains<C, F, A>) -> R) -> R {
+        self.kept.read(read)
     }
 
-    fn take_remains(&mut self) -> ConnectionHandleRemains<C, F, A> {
-        let mut kept = core::mem::take(&mut self.kept);
-        kept.ended();
-        kept
+    /// The state goes with its tree: what is kept ends, for `cause` unless
+    /// a reason was recorded, and every wait wakes.
+    fn end(&mut self, cause: AbortCause) {
+        self.kept.end(cause);
+        self.exporter = None;
+        self.wakers.wake_all();
     }
 
     /// Whether `id` is the layer the connection has now.
@@ -412,19 +436,21 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
         let (Some(id), Some(selection)) = (self.built.take(), self.selection.take()) else {
             return;
         };
-        self.kept.layers.push(LayerRecord {
-            id,
-            selection: Arc::new(selection),
-            end: None,
+        self.kept.change(|kept| {
+            kept.layers.push(LayerRecord {
+                id,
+                selection: Arc::new(selection),
+                end: None,
+            });
+            // the layer before the handshake completed when it has not
+            if kept.early == EarlyLayer::Undecided {
+                kept.early = match kept.facts {
+                    None => EarlyLayer::Present(id),
+                    Some(_) => EarlyLayer::Absent,
+                };
+            }
+            kept.layer = Some(id);
         });
-        // the layer before the handshake completed when it has not
-        if self.kept.early == EarlyLayer::Undecided {
-            self.kept.early = match self.kept.facts {
-                None => EarlyLayer::Present(id),
-                Some(_) => EarlyLayer::Absent,
-            };
-        }
-        self.kept.layer = Some(id);
     }
 
     // ---- what the connection writes ----
@@ -433,10 +459,9 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
     /// state lets its exporter go. Only the first reason is kept.
     pub(crate) fn connection_closed(&mut self, reason: CloseReason<C>) {
         self.change(|state| {
-            if state.kept.closed.is_some() {
-                return;
-            }
-            state.kept.closed = Some(reason);
+            state.kept.change(|kept| {
+                kept.closed.get_or_insert(reason);
+            });
             state.exporter = None;
         });
     }
@@ -446,9 +471,11 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
     /// sends no 0-RTT.
     pub(crate) fn no_early_layer(&mut self) {
         self.change(|state| {
-            if state.kept.early == EarlyLayer::Undecided {
-                state.kept.early = EarlyLayer::Absent;
-            }
+            state.kept.change(|kept| {
+                if kept.early == EarlyLayer::Undecided {
+                    kept.early = EarlyLayer::Absent;
+                }
+            });
         });
     }
 
@@ -467,11 +494,12 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
     /// closed already does not keep the exporter.
     pub(crate) fn handshake_completed(&mut self, facts: F, exporter: Option<Arc<X>>) {
         self.change(|state| {
-            if state.kept.facts.is_some() {
-                return;
-            }
-            state.exporter = exporter.filter(|_| state.kept.closed.is_none());
-            state.kept.facts = Some(facts);
+            state.kept.change(|kept| {
+                if kept.facts.is_none() {
+                    kept.facts = Some(facts);
+                    state.exporter = exporter.filter(|_| kept.closed.is_none());
+                }
+            });
         });
     }
 
@@ -499,12 +527,11 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
             if state.built == Some(id) {
                 state.built = None;
             }
-            if let Some(record) = state.kept.layers.iter_mut().find(|record| record.id == id) {
-                let end = record.end.get_or_insert(end);
-                if let Some(kept) = &state.kept_on_end {
-                    kept.keep_layer_end(id, end.clone());
+            state.kept.change(|kept| {
+                if let Some(record) = kept.layers.iter_mut().find(|record| record.id == id) {
+                    record.end.get_or_insert(end);
                 }
-            }
+            });
         });
     }
 }
@@ -519,9 +546,12 @@ impl<C, F, X, A> Default for ConnectionHandleState<C, F, X, A> {
 impl<C, F, X, A> fmt::Debug for ConnectionHandleState<C, F, X, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConnectionHandleState")
-            .field("handshake_completed", &self.kept.facts.is_some())
+            .field(
+                "handshake_completed",
+                &self.kept.read(|kept| kept.facts.is_some()),
+            )
             .field("layer", &self.current.is_some())
-            .field("closed", &self.kept.closed.is_some())
+            .field("closed", &self.kept.read(|kept| kept.closed.is_some()))
             .finish_non_exhaustive()
     }
 }
@@ -551,8 +581,6 @@ pub type ConnectionHandleStateOf<T, L> = ConnectionHandleState<
 /// the connection ended.
 pub type ConnectionHandleRemainsOf<T, L> =
     ConnectionHandleRemains<CloseCauseOf<T, L>, HandshakeFactsOf<T>, LayerSelectionOf<T>>;
-
-// ---- the state in the connection node ----
 
 // ---- reading the state through the connection ----
 
@@ -599,71 +627,6 @@ impl<C> ConnectionAccess for C where
         >,
     >
 {
-}
-
-/// `Ready` with what `look` finds in what the state of the connection
-/// node keeps, and in its exporter, or `Pending` with the waker of `cx`
-/// kept in the state until it changes: `connection` is borrowed once
-/// through the connection's authorized entry ([`lend_connection_with_of`]).
-/// Once the tree ended, `look` reads what the state kept outside it, without
-/// an exporter.
-pub(crate) fn poll_kept<S, R>(
-    connection: &S,
-    cx: &mut Context<'_>,
-    look: impl FnOnce(
-        &ConnectionHandleRemainsOf<
-            <S::Composition as ConnectionComposition>::Choices,
-            <S::Composition as ConnectionComposition>::Protocol,
-        >,
-        &Option<Arc<ExporterOf<<S::Composition as ConnectionComposition>::Choices>>>,
-    ) -> Option<R>,
-) -> Poll<R>
-where
-    S: SharedConnection<Composition: ConnectionAccess>,
-{
-    type TOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
-    type POf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
-    lend_connection_with_of::<
-        S,
-        HandleStateNeeds<TOf<S>, POf<S>>,
-        ConnectionHandleRemainsOf<TOf<S>, POf<S>>,
-        _,
-    >(
-        connection,
-        list![SAKUYA_AUTH],
-        SAKUYA_AUTH,
-        |loan| match loan {
-            ConnectionLoan::Live(list_pat![state]) => match look(&state.kept, &state.exporter) {
-                Some(found) => Poll::Ready(found),
-                None => {
-                    state.keep_waker(cx.waker());
-                    Poll::Pending
-                }
-            },
-            ConnectionLoan::Ended(ConnectionEnded { reason, kept }) => {
-                // A record lent in place of one missing has no reason yet.
-                let fallback;
-                let kept = if kept.closed.is_some() {
-                    kept
-                } else {
-                    fallback = ConnectionHandleRemains {
-                        closed: Some(reason),
-                        ..Default::default()
-                    };
-                    &fallback
-                };
-                match look(kept, &None) {
-                    Some(found) => Poll::Ready(found),
-                    None => {
-                        // invariant: with the reason there, every wait finds
-                        // its result
-                        debug_assert!(false, "a wait finds nothing once the connection ended");
-                        Poll::Pending
-                    }
-                }
-            }
-        },
-    )
 }
 
 // ---- the connection handle ----

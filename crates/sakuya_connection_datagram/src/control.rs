@@ -49,9 +49,9 @@ pub trait Control<Lc, I: HostSendStrategyTypes, Placement> {
     /// Record an end during unwinding. This must not panic or use the publisher.
     fn driver_panicked(&mut self, end: LayerEnd<Lc>);
 
-    /// Transfer the layer's remaining records once after either end notification.
-    /// This must also work without panicking while unwinding.
-    fn remains(&mut self) -> Self::Remains;
+    /// The records left once the layer ended, taken before the first use and
+    /// shared from then on ([`DatagramQueues::remains`]).
+    fn remains(&self) -> Self::Remains;
 
     /// A packet carrying this frame was acknowledged, possibly after a loss.
     fn on_frame_delivered(&mut self, summary: DatagramSummary);
@@ -96,7 +96,7 @@ where
         DatagramQueues::<Lc, I>::driver_panicked(self, end);
     }
 
-    fn remains(&mut self) -> Self::Remains {
+    fn remains(&self) -> Self::Remains {
         DatagramQueues::<Lc, I>::remains(self)
     }
 

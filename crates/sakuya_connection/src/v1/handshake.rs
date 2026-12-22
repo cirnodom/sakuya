@@ -40,7 +40,7 @@ use crate::{
     kind,
     protocol::{ProtocolList, VersionOf},
     share::LogicalPathKeys,
-    shared::SharedConnection,
+    shared::{SharedConnection, borrow},
     start::PartStarts,
 };
 
@@ -289,7 +289,7 @@ where
         handle: &ConnectionHandle<S>,
         op: impl for<'a, 'v> FnOnce(&mut Interaction<'a, 'v, T, P, Q>) -> R,
     ) -> Result<R, HandshakeAccessError> {
-        handle.connection.with(|driver| self.interact(driver, op))
+        borrow(&handle.connection, |driver| self.interact(driver, op))
     }
 }
 
@@ -313,8 +313,8 @@ pub trait HandshakeConnection: ConnectionComposition {
         handle: &ConnectionHandle<S>,
         op: impl for<'a, 'v> FnOnce(&mut Self::Interaction<'a, 'v>) -> R,
     ) -> Result<R, HandshakeAccessError> {
-        handle
-            .connection
-            .with(|driver| Self::interact(handshake, driver, op))
+        borrow(&handle.connection, |driver| {
+            Self::interact(handshake, driver, op)
+        })
     }
 }

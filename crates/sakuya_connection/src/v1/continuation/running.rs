@@ -153,13 +153,40 @@ where
         &mut self,
         op: impl FnOnce(&mut ConnectionDriver<R::Composition>) -> O,
     ) -> O {
-        let layer = &mut self.current.live().0;
-        self.owner.with_driver(|driver| {
-            layer.flush(driver);
-            let result = op(driver);
-            layer.flush(driver);
-            result
-        })
+        self.with_layer(|driver, _| op(driver))
+    }
+
+    /// Run `op` on the connection and its components, with the
+    /// notifications of the layer applied before and after it. Once the
+    /// layer's publisher is gone, the components are told the end after the
+    /// connection is let go: a tree that was given up is dropped only then,
+    /// and tells the end as it drops.
+    fn with_layer<O>(
+        &mut self,
+        op: impl FnOnce(&mut ConnectionDriver<R::Composition>, &mut Attached<Application<S, D>>) -> O,
+    ) -> O {
+        let layer = self.current.live();
+        let done = self.owner.with_driver(|driver| {
+            if !layer.0.flush(driver) {
+                return Err(op);
+            }
+            let out = op(driver, layer);
+            Ok((out, layer.0.flush(driver)))
+        });
+        match done {
+            Ok((out, live)) => {
+                if !live {
+                    layer.0.ended();
+                }
+                out
+            }
+            Err(op) => {
+                layer.0.ended();
+                let out = self.owner.with_driver(|driver| op(driver, layer));
+                layer.0.ended();
+                out
+            }
+        }
     }
 
     /// Lend a selected extension to its author for one operation, under
@@ -188,8 +215,8 @@ where
     where
         D: ExternalAuthority,
     {
+        self.with_layer(|_, _| ());
         let layer = &mut self.current.live().0;
-        self.owner.with_driver(|driver| layer.flush(driver));
         <Application<S, D> as Layer<R::Composition>>::records_mut(layer).map(op)
     }
 
@@ -211,15 +238,8 @@ where
         &mut self,
         op: impl FnOnce(&mut ConnectionDriver<R::Composition>, &mut Application<S, D>) -> O,
     ) -> Option<O> {
-        let layer = &mut self.current.live().0;
-        self.owner.with_driver(|driver| {
-            layer.flush(driver);
-            if !matches!(driver.attachment, Attachment::Selected) {
-                return None;
-            }
-            let result = op(driver, layer);
-            layer.flush(driver);
-            Some(result)
+        self.with_layer(|driver, layer| {
+            matches!(driver.attachment, Attachment::Selected).then(|| op(driver, &mut layer.0))
         })
     }
 }
@@ -242,18 +262,12 @@ where
     where
         Attached<Application<S, D>>: Respond<C::Driver>,
     {
-        let layer = self.current.live();
-        self.owner.with_driver(|driver| {
-            <Application<S, D> as Layer<C>>::register(&mut layer.0, cx.waker());
-            layer.0.flush(driver);
-            let result = driver.poll_attached(cx, layer);
-            layer.0.flush(driver);
-            match result {
-                Poll::Ready(reason) => Poll::Ready(Err(reason)),
-                Poll::Pending => driver
-                    .selection()
-                    .map_or(Poll::Pending, |choice| Poll::Ready(Ok(choice))),
-            }
+        <Application<S, D> as Layer<C>>::register(&mut self.current.live().0, cx.waker());
+        self.with_layer(|driver, layer| match driver.poll_attached(cx, layer) {
+            Poll::Ready(reason) => Poll::Ready(Err(reason)),
+            Poll::Pending => driver
+                .selection()
+                .map_or(Poll::Pending, |choice| Poll::Ready(Ok(choice))),
         })
     }
 
@@ -289,8 +303,8 @@ where
         Attached<Application<J::Next, K::Next>>: Respond<C::Driver>,
     {
         let mut inputs = Some(Application { streams, datagrams });
+        self.with_layer(|_, _| ());
         let result = self.owner.with_driver(|driver| {
-            self.current.live().0.flush(driver);
             let Attachment::Choosing(change) = driver.attachment else {
                 return Err(SelectionError::NotRequested);
             };

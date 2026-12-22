@@ -841,6 +841,42 @@ fn a_panic_during_layer_end_wakes_the_remaining_tickets() {
     );
 }
 
+/// A task that panics when it is woken.
+struct PanickingWake;
+
+impl std::task::Wake for PanickingWake {
+    fn wake(self: Arc<Self>) {
+        panic!("the waker panics");
+    }
+}
+
+/// What the ticket reads outside the queues is told before who waits for it
+/// is woken, so that a waker that panics leaves the two in agreement.
+#[test]
+fn a_waker_that_panics_finds_the_settlement_told_outside_the_queues() {
+    let mut publisher = Publisher::default();
+    let mut queues = sending(1200, DatagramQueueBounds::default());
+    let sent = send(&mut queues, &mut publisher, b"sent").expect("taken");
+    supply::<NotLast>(&mut queues, &mut publisher, sent, 100);
+    let waker = Waker::from(Arc::new(PanickingWake));
+    assert!(
+        lent(&mut queues)
+            .poll_ticket_settled(&held(sent), &mut Context::from_waker(&waker))
+            .is_pending()
+    );
+
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        lent(&mut queues).on_frame_delivered(DatagramSummary { key: sent });
+    }));
+
+    assert!(unwound.is_err());
+    lent(&mut queues).driver_panicked(idle());
+    assert_eq!(
+        lent(&mut queues).remains().ticket_settlement(sent),
+        Some(DatagramSettlement::Acknowledged)
+    );
+}
+
 /// The queues are `Send` where what they hold is.
 #[test]
 fn the_queues_are_send() {

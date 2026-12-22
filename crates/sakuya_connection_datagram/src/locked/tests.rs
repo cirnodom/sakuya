@@ -655,10 +655,12 @@ fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
     assert_eq!(receive_wakes.count(), 1, "the receive is woken");
     assert_eq!(settle_wakes.count(), 1, "the ticket's wait is woken");
     // a datagram received now is not read
-    lock(&queues.shared.state)
-        .received
-        .push(EncryptionLevel::OneRtt, b"late")
-        .expect("the queue has room");
+    let step = queues.shared.left.receive(
+        &DatagramQueueBounds::default(),
+        EncryptionLevel::OneRtt,
+        b"late",
+    );
+    assert_eq!(step, ReceiveStep::Kept, "the queue has room");
     assert!(matches!(
         receive.as_mut().poll(&mut Context::from_waker(&receive_waker)),
         Poll::Ready(Err(error)) if *error.end() == idle()

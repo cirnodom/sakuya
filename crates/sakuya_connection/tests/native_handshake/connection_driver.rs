@@ -15,29 +15,33 @@ use sakuya_connection::v1::{
     close_request::ApplicationCloseRequest,
     events::{CloseTrigger, EventInitiator},
 };
-use sakuya_stream_v1::connection::{AbortCause, CloseReason};
+use sakuya_stream_v1::{
+    connection::{AbortCause, CloseReason},
+    waker_registration::WakerRegistration,
+};
 use sakuya_test_support::connection_driver::application_close;
 
 use super::*;
 
 type ServerConnection = ConnectionDriver<ServerDriver>;
 
-/// Keep `waiter`'s waker in the server's connection handle state.
-fn wait_on_handle_state(server: &mut ServerConnection, waiter: &Outer) {
+/// Register `waiter`'s waker with the server's connection handle state.
+#[must_use = "dropping the registration withdraws it"]
+fn wait_on_handle_state(server: &mut ServerConnection, waiter: &Outer) -> WakerRegistration {
     server
         .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
             ViewField::<ConnectionHandleStateOf<ServerChoices, Parts>>::into_field(view)
-                .keep_waker(waiter.waker());
+                .register_waker(waiter.waker())
         })
         .unwrap()
-        .expect("the connected server has a live root");
+        .expect("the connected server has a live root")
 }
 
 #[test]
 fn the_root_ending_hands_the_records_out_and_wakes_waits() {
     with_native_handshake(|server, _, link, outer| {
         let waiter = Outer::new();
-        wait_on_handle_state(server, &waiter);
+        let _waiting = wait_on_handle_state(server, &waiter);
         common::end_link(link);
 
         assert!(outer.poll(server).is_ready());
@@ -55,7 +59,7 @@ fn the_root_ending_hands_the_records_out_and_wakes_waits() {
 fn dropping_the_driving_future_ends_the_tree_and_keeps_the_records() {
     with_native_handshake(|server, _, _, outer| {
         let waiter = Outer::new();
-        wait_on_handle_state(server, &waiter);
+        let _waiting = wait_on_handle_state(server, &waiter);
 
         drop_driving(server);
 
@@ -78,7 +82,7 @@ fn dropping_the_driving_future_ends_the_tree_and_keeps_the_records() {
 fn a_panic_in_an_operation_wakes_the_driving_future_which_then_ends() {
     with_native_handshake(|server, _, _, outer| {
         let waiter = Outer::new();
-        wait_on_handle_state(server, &waiter);
+        let _waiting = wait_on_handle_state(server, &waiter);
         let root = KeyAddress::<ServerRoot, ServerRoot>::here();
         let woken = outer.wakes();
 
@@ -115,7 +119,7 @@ fn a_panic_after_a_named_operation_wakes_the_driving_future_which_then_ends() {
 fn assert_named_operation_panic_ends(run_operation: bool) {
     with_native_handshake(|server, _, _, outer| {
         let waiter = Outer::new();
-        wait_on_handle_state(server, &waiter);
+        let _waiting = wait_on_handle_state(server, &waiter);
         let root = KeyAddress::<ServerRoot, ServerRoot>::here();
         let woken = outer.wakes();
 

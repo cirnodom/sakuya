@@ -5,13 +5,21 @@
 //!
 //! The tree ends when its root ends, when the future that drives the
 //! connection is dropped, or after a panic through one of the driver's
-//! entries. In each case what the parts keep stays outside the tree: the
-//! root's end hooks hand it over, and after a panic, where no end hook
-//! runs, the components hand it over as they are dropped with the tree. A panic in an operation from outside (a handle's) does not reach
-//! the future that drives the connection: the driver wakes that future, so
-//! that its next poll ends it. The tree is dropped, and the handles that
-//! wait are woken, by the next entry through the driver or as that future
-//! is dropped, whichever comes first.
+//! entries. In each case what the parts keep stays, as they keep it outside
+//! the tree while it runs. A
+//! panic in an operation from outside (a handle's) does not reach the future
+//! that drives the connection: the driver wakes that future, so that its
+//! next poll ends it. The tree is dropped, and the handles that wait are
+//! woken, by the next entry through the driver or as that future is dropped,
+//! whichever comes first.
+//!
+//! Dropping a tree runs code of others: that of the wakers it kept, which
+//! may enter the connection again. A driver in a wrapper therefore only
+//! gives its tree up while it is borrowed, and whoever borrowed it drops the
+//! tree afterwards. The end of the
+//! connection and of its layers is settled as the tree is given up, and what
+//! the other parts keep is outside the tree already, so an entry in between
+//! reads the same as every later one, and what it writes there stays.
 //!
 //! Compositions that [select application components later](crate::v1::continuation)
 //! use [`Running`](crate::v1::continuation::Running) to drive the same
@@ -44,7 +52,10 @@ use nitori_driver::{
     need::Need,
     structure::{KeyAddress, KindFor, NodeKind},
 };
-use sakuya_stream_v1::connection::CloseReason;
+use sakuya_stream_v1::{
+    connection::{AbortCause, CloseReason},
+    waker_registration::WakerRegistration,
+};
 
 use crate::{
     clock::ConnectionChoices,
@@ -136,6 +147,16 @@ pub struct ConnectionDriver<C: ConnectionComposition> {
     outside: PartsRetainedOf<C::Choices, C::Protocol>,
     /// The waker of the last poll, woken after a panic in an operation.
     outer: Option<Waker>,
+    /// The driving future's wait for a close, while the application's
+    /// components are to be selected.
+    selection_wait: Option<WakerRegistration>,
+    /// Whether an entry into the tree runs. Still set at the next entry, the
+    /// last one unwound.
+    entered: bool,
+    /// Whether whoever borrowed the connection drops what it gives up.
+    deferring: bool,
+    /// What the driver gave up and nobody dropped yet.
+    discarded: Discarded<C>,
     /// Whether `Future::poll` has already returned `Poll::Ready`.
     completed: bool,
     handshake_watch: Option<handshake_watch::Watch>,
@@ -195,6 +216,10 @@ where
             tree: Tree::Running(core::mem::ManuallyDrop::new(driver)),
             outside,
             outer: None,
+            selection_wait: None,
+            entered: false,
+            deferring: false,
+            discarded: Discarded::default(),
             completed: false,
             handshake_watch: Some(watch),
             attachment: Attachment::Transport,
@@ -218,39 +243,111 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
         base.lend(|kept| ConnectionHandleRemains::reason_once_ended(kept.as_deref()))
     }
 
-    /// Drops the live tree if it has not already ended or been dropped.
+    /// Ends the connection, whose driving future is gone, unless its tree
+    /// ended or was given up before.
     pub(crate) fn abandon(&mut self) {
-        self.handshake_watch = None;
-        self.outer = None;
-        if matches!(self.tree, Tree::Running(_)) {
-            self.tree.drop_running(OperateError::Ended);
+        self.give_up_waits();
+        self.give_up_tree(OperateError::Ended);
+        self.drop_discarded();
+    }
+
+    /// Run `op` with this driver borrowed from its wrapper. What the driver
+    /// gives up meanwhile is returned, for the caller to drop once the
+    /// connection is let go.
+    pub(crate) fn deferring<R>(&mut self, op: impl FnOnce(&mut Self) -> R) -> (R, Discarded<C>) {
+        struct Deferring<'a, C: ConnectionComposition>(&'a mut ConnectionDriver<C>);
+
+        impl<C: ConnectionComposition> Drop for Deferring<'_, C> {
+            fn drop(&mut self) {
+                self.0.deferring = false;
+            }
+        }
+
+        self.deferring = true;
+        let borrowed = Deferring(self);
+        let out = op(&mut *borrowed.0);
+        let discarded = core::mem::take(&mut borrowed.0.discarded);
+        (out, discarded)
+    }
+
+    /// Settle how the connection ended and give the tree up, if it is still
+    /// there; later entries report `after`.
+    fn give_up_tree(&mut self, after: OperateError) {
+        if !matches!(self.tree, Tree::Running(_)) {
+            return;
+        }
+        let cause = if self.entered {
+            AbortCause::Panicked
+        } else {
+            AbortCause::DriverDropped
+        };
+        <C::Protocol as BasePartRetained<C::Choices, C::Protocol>>::base(&self.outside).lend(
+            |kept| {
+                if let Some(kept) = kept {
+                    kept.end(cause);
+                }
+            },
+        );
+        if let Tree::Running(driver) = core::mem::replace(&mut self.tree, Tree::Dropped(after)) {
+            self.discarded.tree = Some(driver);
+        }
+    }
+
+    /// Give up what the driving future waited with.
+    fn give_up_waits(&mut self) {
+        self.give_up_handshake();
+        if let Some(outer) = self.outer.take() {
+            self.discarded.outer = Some(outer);
+        }
+        if let Some(wait) = self.selection_wait.take() {
+            self.discarded.selection_wait = Some(wait);
+        }
+    }
+
+    fn give_up_handshake(&mut self) {
+        if let Some(watch) = self.handshake_watch.take() {
+            self.discarded.handshake_watch = Some(watch);
+        }
+    }
+
+    /// Drop what was given up, unless whoever borrowed the connection does.
+    fn drop_discarded(&mut self) {
+        if !self.deferring {
+            drop(core::mem::take(&mut self.discarded));
         }
     }
 
     /// Run `op` on the driver, and wake the future that drives the
     /// connection if `op` unwinds. `Ended` once that future was dropped.
     /// When an operation panicked through the driver before, the tree is
-    /// dropped here, so that what its components keep is outside it before
-    /// the caller reads it; this entry and the later ones report the panic
-    /// until that future is dropped.
+    /// given up here, with the end of the connection settled before the
+    /// caller reads it; this entry and the later ones report the panic until
+    /// that future is dropped.
     pub(crate) fn enter<R>(
         &mut self,
         op: impl FnOnce(&mut Driver<C::Driver>) -> Result<R, OperateError>,
     ) -> Result<R, OperateError> {
+        self.give_up_after_panic();
         let driver = match &mut self.tree {
             Tree::Running(driver) => &mut **driver,
             Tree::Dropped(after) => return Err(*after),
         };
+        self.entered = true;
         let notice = UnwindNotice(self.outer.as_ref());
         let out = op(driver);
         notice.disarm();
-        if let Err(OperateError::Panicked) = out {
-            self.handshake_watch = None;
-            // No longer unwinding: the panic was an earlier entry's. Later
-            // entries still report it, until the driving future is dropped.
-            self.tree.drop_running(OperateError::Panicked);
-        }
+        self.entered = false;
         out
+    }
+
+    /// Give the tree up if an earlier entry unwound. It is not entered
+    /// again: the tree's own driver would drop it at once.
+    fn give_up_after_panic(&mut self) {
+        if self.entered && matches!(self.tree, Tree::Running(_)) {
+            self.give_up_handshake();
+            self.give_up_tree(OperateError::Panicked);
+            self.drop_discarded();
+        }
     }
 
     /// Borrow the complete view of the node at `at` for `f`; see
@@ -380,45 +477,45 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
                 &KeyAddress::here(),
                 |mut close| close.wait_at_selection(cx.waker()),
             );
-            if matches!(waiting, Ok(Some(true))) {
+            if let Ok(Some(wait @ Some(_))) = waiting {
+                this.selection_wait = wait;
                 this.outer = Some(cx.waker().clone());
                 return Poll::Pending;
             }
             this.attachment = Attachment::Transport;
         }
+        this.give_up_after_panic();
         let driver = match &mut this.tree {
             Tree::Running(driver) => &mut **driver,
-            Tree::Dropped(_) => {
-                this.completed = true;
-                this.outer = None;
-                return Poll::Ready(this.close_reason_once_ended());
-            }
+            Tree::Dropped(_) => return Poll::Ready(this.complete()),
         };
         match &mut this.outer {
             Some(outer) => outer.clone_from(cx.waker()),
             outer @ None => *outer = Some(cx.waker().clone()),
         }
-        match poll(driver, cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(()) => {
-                // `Driver::poll` has already transitioned to `Ended` or
-                // `Panicked` and dropped its tree, so outside records are
-                // settled; keep the driver so subsequent entries continue to
-                // report `OperateError::Ended` or `OperateError::Panicked`.
-                this.handshake_watch = None;
-                this.outer = None;
-                this.completed = true;
-                Poll::Ready(this.close_reason_once_ended())
-            }
-        }
+        this.entered = true;
+        let polled = poll(driver, cx);
+        this.entered = false;
+        // Once ready, `Driver::poll` has transitioned to `Ended` and dropped
+        // its tree, so outside records are settled; keep the driver so
+        // subsequent entries continue to report `OperateError::Ended`.
+        polled.map(|()| this.complete())
+    }
+
+    /// The driving future is done: the reason it returns.
+    fn complete(&mut self) -> CloseReason<CloseCauseOf<C::Choices, C::Protocol>> {
+        self.completed = true;
+        self.give_up_waits();
+        self.drop_discarded();
+        self.close_reason_once_ended()
     }
 }
 
 impl<C: ConnectionComposition> Drop for ConnectionDriver<C> {
     fn drop(&mut self) {
-        self.outer = None;
-        self.handshake_watch = None;
-        self.tree.drop_running(OperateError::Ended);
+        self.give_up_waits();
+        self.give_up_tree(OperateError::Ended);
+        drop(core::mem::take(&mut self.discarded));
     }
 }
 
@@ -431,14 +528,39 @@ impl<C: ConnectionComposition> Unpin for ConnectionDriver<C> {}
 enum Tree<C: ConnectionComposition> {
     /// The driver runs the tree.
     Running(core::mem::ManuallyDrop<Driver<C::Driver>>),
-    /// The tree was dropped: `Panicked` by an entry after a panic, until
-    /// the driving future is dropped; `Ended` from then on.
+    /// The tree was given up to be dropped: `Panicked` by an entry after a
+    /// panic, `Ended` with the driving future.
     Dropped(OperateError),
 }
 
-impl<C: ConnectionComposition> Tree<C> {
-    fn drop_running(&mut self, next: OperateError) {
-        if let Self::Running(driver) = core::mem::replace(self, Self::Dropped(next)) {
+/// What a driver gave up (`Discarded`): its tree, and what its driving
+/// future waited with. Dropping it runs the code of the wakers in it, and so
+/// waits until the connection is let go.
+#[must_use = "it is dropped once the connection is let go"]
+pub(crate) struct Discarded<C: ConnectionComposition> {
+    handshake_watch: Option<handshake_watch::Watch>,
+    outer: Option<Waker>,
+    selection_wait: Option<WakerRegistration>,
+    tree: Option<core::mem::ManuallyDrop<Driver<C::Driver>>>,
+}
+
+/// Nothing was given up.
+impl<C: ConnectionComposition> Default for Discarded<C> {
+    fn default() -> Self {
+        Self {
+            handshake_watch: None,
+            outer: None,
+            selection_wait: None,
+            tree: None,
+        }
+    }
+}
+
+impl<C: ConnectionComposition> Drop for Discarded<C> {
+    fn drop(&mut self) {
+        self.handshake_watch = None;
+        self.outer = None;
+        if let Some(driver) = self.tree.take() {
             C::drop_driver(driver);
         }
     }

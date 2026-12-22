@@ -269,7 +269,8 @@ fn closing_through_the_handle_keeps_the_first_reason_and_ends_after_the_closing_
         let shared = Shared::new(server);
         let (handle, layer) = handle_and_layer(&shared);
         let waiter = Outer::new();
-        assert!(waiter.poll(&mut pin!(handle.closed())).is_pending());
+        let mut waiting = pin!(handle.closed());
+        assert!(waiter.poll(&mut waiting).is_pending());
 
         handle.close(common::AppClose(7));
         handle.close(common::AppClose(8));
@@ -325,8 +326,10 @@ fn the_root_ending_ends_the_waits_with_its_reason() {
         let (handle, layer) = handle_and_layer(&shared);
         let closed = Outer::new();
         let ended = Outer::new();
-        assert!(closed.poll(&mut pin!(handle.closed())).is_pending());
-        assert!(ended.poll(&mut pin!(layer.ended())).is_pending());
+        let mut wait_closed = pin!(handle.closed());
+        let mut wait_ended = pin!(layer.ended());
+        assert!(closed.poll(&mut wait_closed).is_pending());
+        assert!(ended.poll(&mut wait_ended).is_pending());
 
         common::end_link(link);
         assert!(shared.with(|driver| outer.poll(driver)).is_ready());
@@ -347,7 +350,8 @@ fn dropping_the_driving_future_ends_the_waits_as_aborted() {
         let shared = Shared::new(server);
         let (handle, layer) = handle_and_layer(&shared);
         let closed = Outer::new();
-        assert!(closed.poll(&mut pin!(handle.closed())).is_pending());
+        let mut wait_closed = pin!(handle.closed());
+        assert!(closed.poll(&mut wait_closed).is_pending());
 
         drop(SharedConnectionDriver::new(shared.clone()));
 
@@ -377,7 +381,8 @@ fn a_panic_ends_the_waits_on_the_handles_and_on_a_stream() {
         let closed = Outer::new();
         let acknowledged = Outer::new();
         let mut all_acknowledged = pin!(writer.all_acknowledged());
-        assert!(closed.poll(&mut pin!(handle.closed())).is_pending());
+        let mut wait_closed = pin!(handle.closed());
+        assert!(closed.poll(&mut wait_closed).is_pending());
         assert!(acknowledged.poll(&mut all_acknowledged).is_pending());
 
         let root = KeyAddress::<ServerRoot, ServerRoot>::here();

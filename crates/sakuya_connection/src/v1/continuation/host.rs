@@ -3,7 +3,7 @@
 
 use crate::{
     connection_driver::{ConnectionComposition, ConnectionDriver},
-    shared::{SharedConnection, SharedConnectionDriver},
+    shared::{SharedConnection, SharedConnectionDriver, borrow},
 };
 
 mod sealed {
@@ -33,6 +33,6 @@ impl<S: SharedConnection> sealed::Owner for SharedConnectionDriver<S> {}
 impl<S: SharedConnection> DriverOwner for SharedConnectionDriver<S> {
     type Composition = S::Composition;
     fn with_driver<O>(&mut self, op: impl FnOnce(&mut ConnectionDriver<S::Composition>) -> O) -> O {
-        self.connection().with(op)
+        borrow(self.connection(), op)
     }
 }

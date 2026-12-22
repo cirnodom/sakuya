@@ -19,11 +19,10 @@
 //! does not.
 //!
 //! Once the layer ended, a capability reads what its queues left
-//! ([`DatagramLayerRemains`]), lent by the same entry: at the connection
-//! node, or, once the tree ended, in the part's cell outside it, held by
-//! the connection's driver. A receive drains the unread datagrams, then
-//! reports the end. Who waits on the queues is woken by the queues as their
-//! layer ends, also after a panic.
+//! ([`DatagramLayerRemains`]), lent by the same entry from the part's cell
+//! outside the tree, held by the connection's driver. A receive drains the
+//! unread datagrams, then reports the end. Who waits on the queues is woken
+//! by the queues as their layer ends, also after a panic.
 //!
 //! The capabilities work with every composition `composition!` writes
 //! with the extension ([`DatagramAccess`]); the trait parameter `I` of
@@ -46,9 +45,8 @@ use sakuya_connection::v1::common_choices::V1Choices;
 
 use bytes::Bytes;
 use nitori_driver::{
-    call::RootOf,
     driver::Lend,
-    need::{Cap, Mut, Ref, SequentialNeeds},
+    need::{Cap, Mut, SequentialNeeds},
     nitori_hetero::{List, list, list_pat},
 };
 use sakuya_stream_v1::{
@@ -115,28 +113,22 @@ pub type QueuesNeeds<T, L> = SequentialNeeds<
     ],
 >;
 
-/// What they borrow of the connection node once their layer is gone: what
-/// it keeps of the queues of the layers that ended.
-#[doc(hidden)]
-pub type KeptQueuesNeeds<T> = List![Mut<DatagramQueuesRemainsOf<T>>];
-
 /// A composition whose connections the DATAGRAM capabilities through the
 /// shared connection work with (`DatagramAccess`): the connection handle works
 /// with it ([`ConnectionAccess`]), its established layer lends the queues with
 /// the send strategy's publisher capability and the reactions to the changed
 /// send intents ([`QueuesNeeds`]), and the layer's entry lends what the part
-/// keeps of the layers that ended, at its connection node ([`KeptQueuesNeeds`])
-/// or outside the tree, in the part's cell among its parts'
+/// keeps of the layers that ended, in the part's cell among its parts'
 /// ([`FindPartRetained`]). Every composition `composition!` writes with the
 /// extension is one.
-pub trait DatagramAccess: ConnectionAccess<
+pub trait DatagramAccess:
+    ConnectionAccess<
         Choices: Choices<Side: DatagramSide, Host: DatagramChoices>,
         Protocol: FindPartRetained<Part, Self::Choices, Self::Protocol>,
         Driver: Lend<
             kind::Established<Self::Choices, Self::Protocol>,
             QueuesNeeds<Self::Choices, Self::Protocol>,
-        > + Lend<RootOf<Self::Driver>, List![Ref<DatagramQueuesRemainsOf<Self::Choices>>]>
-                    + Lend<RootOf<Self::Driver>, List![Mut<DatagramQueuesRemainsOf<Self::Choices>>]>,
+        >,
     >
 where
     SendTypes<Self::Choices, Self::Protocol>: HostSendStrategyTypes,
@@ -162,12 +154,6 @@ where
             Driver: Lend<
                 kind::Established<Self::Choices, Self::Protocol>,
                 QueuesNeeds<Self::Choices, Self::Protocol>,
-            > + Lend<
-                RootOf<Self::Driver>,
-                List![Ref<DatagramQueuesRemainsOf<Self::Choices>>],
-            > + Lend<
-                RootOf<Self::Driver>,
-                List![Mut<DatagramQueuesRemainsOf<Self::Choices>>],
             >,
         >,
     SendTypes<Self::Choices, Self::Protocol>: HostSendStrategyTypes,
@@ -271,7 +257,7 @@ where
 
 /// Reading how many datagrams were dropped on the handle of the
 /// established layer `S`, whatever its queues, and `I` as for [`Datagrams`].
-/// Once the connection's tree ended, it reads the part's cell.
+/// Once the layer ended, it reads the part's cell.
 impl<S, Ix> DroppedDatagrams<(Ix, In<0>)> for EstablishedLayerHandle<S>
 where
     S: SharedConnection<Composition: DatagramAccess>,
@@ -320,8 +306,8 @@ where
 /// each poll of a receive, lends the layer once. The writer holds the
 /// connection and the layer's identity; a ticket also holds its datagram's
 /// key and its credential. Once the layer ended, a receive reads what the
-/// queues left until nothing is left, then reports the end; once the
-/// connection's tree ended, it reads the part's cell.
+/// queues left in the part's cell until nothing is left, then reports the
+/// end.
 /// `I`, the place of the datagram intents in the composition's sum of
 /// intents, is that of the part's first intent.
 impl<S, Ix> Datagrams<(Ix, In<0>)> for EstablishedLayerHandle<S>

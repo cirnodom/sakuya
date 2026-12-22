@@ -6,10 +6,10 @@ use nitori_driver::nitori_hetero::{List, list_pat};
 use nitori_driver::{
     call::{Composition, PartsOf},
     capability::Contribution,
-    component::{ArgsOf, Component, EndCause, PartList},
+    component::{ArgsOf, Component, PartList},
     driver::{Driver, Lend},
     id::Numbered,
-    need::{Mut, Pos, View},
+    need::{Pos, Ref, View},
     structure::KeyAddress,
 };
 use sakuya_connection::{
@@ -34,9 +34,13 @@ use sakuya_connection::{
     },
 };
 
-/// The extension keeps what the queues of the layers that ended left
-/// outside the connection's tree, so that the capabilities through the
-/// shared connection read it once the tree ended.
+/// What taking the part's cell borrows of the connection node.
+type RetainedQueuesNeeds<T> = List![Ref<RetainedDatagramQueuesOf<T>>];
+
+/// The extension keeps what the queues of each layer leave outside the
+/// connection's tree, shared with them from their first use, so that the
+/// capabilities through the shared connection read it once the layer ended,
+/// whether the tree is still there or not.
 impl<T, P> PartKeeps<T, P> for Part
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
@@ -45,20 +49,19 @@ where
     type Remains = DatagramQueuesRemainsOf<T>;
 }
 
-/// The cell is taken from what the connection node keeps, which fills it
-/// as the tree ends, or as it is dropped after a panic.
+/// The cell is taken from the connection node, whose layers' queues fill it.
 impl<T, P, Q> RetainPart<T, P, Q> for Part
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     Q: Composition<Root = kind::Connection<T, P>>
-        + Lend<kind::Connection<T, P>, KeptQueuesNeeds<T>>,
+        + Lend<kind::Connection<T, P>, RetainedQueuesNeeds<T>>,
     DatagramLayerRemainsOf<T>: 'static,
 {
     fn retain(driver: &mut Driver<Q>) -> Retained<DatagramQueuesRemainsOf<T>> {
         let lent = driver
-            .lend::<_, KeptQueuesNeeds<T>, _>(&KeyAddress::here(), |list_pat![kept]| {
-                kept.retain_after_end()
+            .lend::<_, RetainedQueuesNeeds<T>, _>(&KeyAddress::here(), |list_pat![retained]| {
+                retained.cell()
             });
         match lent {
             Ok(Some(cell)) => cell,
@@ -83,10 +86,9 @@ impl<C, R: Clone + 'static> LocalTransportParametersArgs<Part> for DatagramConne
 
 use super::{
     DatagramChoices, DatagramConnectionArgs, DatagramLayerRemainsOf, DatagramQueuesConfig,
-    DatagramQueuesConfigOf, DatagramQueuesRemains, DatagramQueuesRemainsOf,
-    DatagramResumedParametersPolicyOf, DatagramSide, Part,
+    DatagramQueuesConfigOf, DatagramQueuesRemainsOf, DatagramResumedParametersPolicyOf,
+    DatagramSide, Part, RetainedDatagramQueues, RetainedDatagramQueuesOf,
     driver::{BuildDatagramQueues, DatagramQueueBinding, DatagramQueueContribution},
-    shared::KeptQueuesNeeds,
 };
 
 impl RememberedParameterLimits for Part {
@@ -101,15 +103,15 @@ mod number {
     #[derive(Numbered)]
     pub struct DatagramQueuesConfig;
     #[derive(Numbered)]
-    pub struct DatagramQueuesRemains;
+    pub struct RetainedDatagramQueues;
 }
 
 impl<C> Numbered for DatagramQueuesConfig<C> {
     type Number = <number::DatagramQueuesConfig as Numbered>::Number;
 }
 
-impl<X> Numbered for DatagramQueuesRemains<X> {
-    type Number = <number::DatagramQueuesRemains as Numbered>::Number;
+impl<X> Numbered for RetainedDatagramQueues<X> {
+    type Number = <number::RetainedDatagramQueues as Numbered>::Number;
 }
 
 #[nitori_driver::export_needs(export)]
@@ -159,7 +161,7 @@ where
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Owner> nitori_driver::component::Build<Owner, L, kind::Connection<T, P>>
-    for DatagramQueuesRemainsOf<T>
+    for RetainedDatagramQueuesOf<T>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
@@ -178,15 +180,12 @@ where
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        Self::default()
+        RetainedDatagramQueues(Retained::new())
     }
 }
 
-/// As the tree ends, what the queues of the layers that ended left goes
-/// into the part's cell, which the connection's driver holds
-/// (`DatagramQueuesRemains::tree_ended`); the layers end before it.
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Owner> Component<Owner, L, kind::Connection<T, P>> for DatagramQueuesRemainsOf<T>
+impl<T, P, L, Owner> Component<Owner, L, kind::Connection<T, P>> for RetainedDatagramQueuesOf<T>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
@@ -199,11 +198,6 @@ where
         >,
     L: PartList<L>,
 {
-    type Needs = List![Mut<DatagramQueuesRemainsOf<T>>];
-
-    fn end<I: Pos>(list_pat![remains]: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
-        remains.tree_ended();
-    }
 }
 
 /// The DATAGRAM part in a native driver composition.
@@ -272,7 +266,7 @@ nitori_driver::part! {
         ];
         constructors [
             kind::Connection<T, P>: [
-                One<DatagramQueuesRemainsOf<T>>,
+                One<RetainedDatagramQueuesOf<T>>,
             ],
             kind::Open<T, P>: [
                 One<LocalTransportParameters<sakuya_connection_datagram::Part>>,
@@ -310,7 +304,7 @@ macro_rules! __datagram_part_entry {
         $($next)+! { $($state)* [ext {
             use $crate::{
                 DatagramQueuesConfig, DatagramQueuesConfigOf, DatagramQueuesOf,
-                DatagramQueuesRemainsOf, DatagramResumedParametersPolicyOf,
+                RetainedDatagramQueuesOf, DatagramResumedParametersPolicyOf,
                 driver::{
                     BoundDatagramQueues, BuildDatagramQueues, DatagramRetainedFeedback,
                     DriverDatagramQueuesOf, infer_queue_binding,

@@ -25,9 +25,9 @@
 //!   still waiting are withdrawn, and those in flight are lost. What was
 //!   received and not read, the count of what was dropped, and the
 //!   progress of the datagrams whose tickets are held through the shared
-//!   connection go into the connection node
-//!   ([`LockedDatagramQueuesRemains`]), where the layer's handle and those
-//!   tickets read them after the layer is gone.
+//!   connection are shared from the start with the part's record outside the
+//!   connection's tree ([`LockedDatagramQueuesRemains`]), where the layer's
+//!   handle and those tickets read them after the layer is gone.
 //! - **Tickets.** A ticket held through the shared connection
 //!   ([`SharedDatagramTicket`](super::shared::SharedDatagramTicket)) finds
 //!   its datagram by its key, in a table the queues keep until the ticket's
@@ -43,7 +43,8 @@
 //!   datagrams in flight are woken too and settle as lost. Nothing is withdrawn
 //!   and the strategy's tickets are left alone.
 //!
-//! Lock order: the queues' lock comes first; a datagram's progress and its
+//! Lock order: the queues' lock comes first; what the queues leave, a
+//! datagram's progress and its
 //! route are taken under it, one at a time, and publishing or withdrawing an
 //! intent takes the send strategy's lock under it. The DATAGRAM frame
 //! source writes under the queues' lock: it finds the payload by the key,
@@ -55,7 +56,7 @@
 //! queues' lock.
 
 use alloc::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     sync::{Arc, Weak},
     vec::Vec,
 };
@@ -68,7 +69,6 @@ use sakuya_wire_v1::frame::write::InFlightClass;
 use std::sync::{Mutex, OnceLock};
 
 use bytes::{Buf, Bytes};
-use sakuya_link::record_queue::{BoxedRecordQueue, RecordQueue as _};
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
     send_options::{
@@ -88,9 +88,9 @@ use super::{
     application::{
         DatagramFrameLimits, DatagramSend, DatagramWriter, DetachedDatagrams, SendDatagramError,
     },
-    drain_received,
     driver::DriverDatagramQueuesOf,
-    frame_len_with_length, lock, peer_limits, receive_step,
+    frame_len_with_length, lock, peer_limits,
+    remains::SharedRemains,
     send::{
         DatagramCell, DatagramIntent, DatagramKey, DatagramProgress, DatagramSettlement,
         DatagramState, DatagramSummary, DatagramTicket, DatagramTicketCredential,
@@ -179,6 +179,10 @@ struct QueuesShare<Lc, K, S: DatagramSide, H, E, D> {
     /// read it.
     panicked: Arc<DriverPanicFlag>,
     state: Mutex<QueuesState<Lc, K, D>>,
+    /// The datagrams received that the application has not read, how many were
+    /// dropped, and the progress of each datagram whose ticket is held through
+    /// the shared connection.
+    left: SharedRemains<Arc<DatagramProgress>>,
     /// The handle the events of the datagrams are given through.
     events: DatagramEventSink<E>,
     /// The handle of the send strategy's intake the datagrams' intents are
@@ -192,11 +196,6 @@ struct QueuesState<Lc, K, D> {
     peer_limit: Option<usize>,
     /// The peer's `max_datagram_frame_size`, counted as a frame length.
     peer_frame_limit: usize,
-    /// The datagrams received that the application has not read, with the
-    /// level of their packets; the queue judges their bytes, the share
-    /// holds their count and what to do when full.
-    received: BoxedRecordQueue<EncryptionLevel>,
-    dropped: u64,
     /// Who waits for a datagram received.
     receivers: Vec<Waker>,
     /// The datagrams waiting to be sent, by their keys: the first is the
@@ -220,44 +219,45 @@ struct QueuesState<Lc, K, D> {
 }
 
 /// What the queues of one layer leave once it ended
-/// (`LockedDatagramQueuesRemains`): the datagrams received that the
-/// application has not read, of the side's type `R`, how many were dropped
-/// because the receive queue was full, and the progress of each datagram
-/// whose ticket is held through the shared connection.
+/// (`LockedDatagramQueuesRemains`), shared with them from the start: the
+/// datagrams received that the application has not read, of the side's type
+/// `R`, how many were dropped because the receive queue was full, and the
+/// progress of each datagram whose ticket is held through the shared
+/// connection.
 pub struct LockedDatagramQueuesRemains<R> {
-    received: VecDeque<R>,
-    dropped: u64,
-    tickets: BTreeMap<DatagramKey, Arc<DatagramProgress>>,
-    panicked: Arc<DriverPanicFlag>,
+    left: SharedRemains<Arc<DatagramProgress>>,
+    /// Makes what the application reads of a datagram received
+    /// ([`DatagramSide::received`]).
+    read: fn(EncryptionLevel, Bytes) -> R,
 }
 
 impl<R> fmt::Debug for LockedDatagramQueuesRemains<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LockedDatagramQueuesRemains")
-            .field("received", &self.received.len())
-            .field("dropped", &self.dropped)
+            .field("received", &self.left.unread())
+            .field("dropped", &self.left.dropped())
             .finish_non_exhaustive()
     }
 }
 
-/// The progress of each held datagram is as the layer's end left it, and
-/// read as its ticket would read it.
+/// The progress of each held datagram is read as its ticket reads it once the
+/// layer ended.
 impl<R> DatagramLayerRemains for LockedDatagramQueuesRemains<R> {
     type Received = R;
 
     fn pop_received(&mut self) -> Option<R> {
-        self.received.pop_front()
+        self.left.pop_received(self.read)
     }
 
     fn dropped(&self) -> u64 {
-        self.dropped
+        self.left.dropped()
     }
 
     fn ticket_state(&self, key: DatagramKey) -> Option<DatagramState> {
-        let progress = self.tickets.get(&key)?;
+        let progress = self.left.ticket(key)?;
         Some(
             progress
-                .state(&self.panicked)
+                .state_after_end()
                 .unwrap_or(DatagramState::Withdrawn(DatagramWithdrawCause::LayerEnded)),
         )
     }
@@ -268,8 +268,8 @@ impl<R> DatagramLayerRemains for LockedDatagramQueuesRemains<R> {
     }
 
     fn take_ticket(&mut self, key: DatagramKey) -> Option<WithdrawReport> {
-        self.tickets
-            .remove(&key)
+        self.left
+            .take_ticket(key)
             .map(|progress| progress.withdraw_report())
     }
 }
@@ -300,14 +300,12 @@ where
             return;
         }
         loop {
-            match receive_step(&mut state.received, &bounds, level, data) {
+            match self.left.receive(&bounds, level, data) {
                 ReceiveStep::Kept => break,
                 ReceiveStep::DroppedOldest(oldest) => {
-                    state.dropped += 1;
                     self.dropped(oldest, DatagramDropped::ReceiveQueueFull);
                 }
                 ReceiveStep::DroppedNew => {
-                    state.dropped += 1;
                     self.dropped(data.len(), DatagramDropped::ReceiveQueueFull);
                     return;
                 }
@@ -322,8 +320,7 @@ where
         if let Some(end) = self.panic_end.get() {
             return Poll::Ready(Err(LayerEndedError::new(end.clone())));
         }
-        if let Some(record) = state.received.pop_front() {
-            let datagram = S::received(record.meta, record.bytes);
+        if let Some(datagram) = self.left.pop_received(S::received) {
             if let Some(events) = self.events() {
                 let len = datagram.remaining();
                 events.give(DatagramEvent::DataMoved {
@@ -391,6 +388,7 @@ where
         let mut state = lock(&self.state);
         let cell = self.send_cell(&mut state, payload, parameters, destination)?;
         let key = cell.key();
+        self.left.keep_ticket(key, Arc::clone(cell.progress().0));
         state.tickets.insert(key, cell);
         Ok(key)
     }
@@ -549,25 +547,19 @@ where
     fn held_ticket(&self, key: DatagramKey, take: bool) -> Option<Arc<SendCell<K, D>>> {
         let mut state = lock(&self.state);
         if take {
+            self.left.take_ticket(key);
             state.tickets.remove(&key)
         } else {
             state.tickets.get(&key).cloned()
         }
     }
 
-    /// What the queues leave once the layer ended: what was received and
-    /// not read, the count of what was dropped, and the progress of the
-    /// datagrams of the held tickets.
+    /// What the queues leave once the layer ended, which they share from the
+    /// start.
     fn remains(&self) -> LockedDatagramQueuesRemains<S::Received> {
-        let mut state = lock(&self.state);
         LockedDatagramQueuesRemains {
-            received: drain_received::<S>(&mut state.received),
-            dropped: state.dropped,
-            tickets: core::mem::take(&mut state.tickets)
-                .into_iter()
-                .map(|(key, cell)| (key, Arc::clone(cell.progress().0)))
-                .collect(),
-            panicked: Arc::clone(&self.panicked),
+            left: self.left.clone(),
+            read: S::received,
         }
     }
 
@@ -674,6 +666,7 @@ where
         let (peer_limit, peer_frame_limit) = peer_limits(facts.peer);
         Self {
             shared: Arc::new(QueuesShare {
+                left: SharedRemains::new(config.receive.bytes),
                 config,
                 side: PhantomData,
                 panic_end: OnceLock::new(),
@@ -681,8 +674,6 @@ where
                 state: Mutex::new(QueuesState {
                     peer_limit,
                     peer_frame_limit,
-                    received: BoxedRecordQueue::new(config.receive.bytes),
-                    dropped: 0,
                     receivers: Vec::new(),
                     waiting: BTreeMap::new(),
                     waiting_bytes: 0,
@@ -726,7 +717,7 @@ where
         self.shared.driver_panicked(end);
     }
 
-    fn remains(&mut self) -> LockedDatagramQueuesRemains<S::Received> {
+    fn remains(&self) -> LockedDatagramQueuesRemains<S::Received> {
         self.shared.remains()
     }
 
@@ -797,7 +788,7 @@ where
     }
 
     fn dropped_datagrams(&self) -> u64 {
-        lock(&self.shared.state).dropped
+        self.shared.left.dropped()
     }
 
     /// The intake's ticket tells whether it waits as too large; the
@@ -922,7 +913,7 @@ impl<Lc, K, S: DatagramSide, H, E, D> LockedDatagramQueuesHandle<Lc, K, S, H, E,
     /// How many datagrams received were dropped because the receive queue
     /// was full; it only grows.
     pub fn dropped_datagrams(&self) -> u64 {
-        lock(&self.shared.state).dropped
+        self.shared.left.dropped()
     }
 }
 

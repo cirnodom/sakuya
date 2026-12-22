@@ -50,6 +50,17 @@ where
     }
 }
 
+/// Borrow `connection` once for `op`, and drop what its driver gave up
+/// meanwhile, the tree of a connection that ended, once it is let go.
+pub(crate) fn borrow<S: SharedConnection, R>(
+    connection: &S,
+    op: impl FnOnce(&mut ConnectionDriver<S::Composition>) -> R,
+) -> R {
+    let (out, discarded) = connection.with(|driver| driver.deferring(op));
+    drop(discarded);
+    out
+}
+
 /// The future that drives a connection in a wrapper
 /// (`SharedConnectionDriver`): what the host spawns. It completes with the
 /// [`CloseReason`] when the connection ends, as a [`ConnectionDriver`] does,
@@ -58,6 +69,7 @@ where
 /// Dropped before the connection ends, the connection ends as when its
 /// driver is dropped, or after a panic that unwound through a poll drops the
 /// tree and leaves the close reason in the wrapper for the handles to see.
+/// The tree is dropped after the connection is let go.
 pub struct SharedConnectionDriver<S: SharedConnection> {
     connection: S,
 }
@@ -90,12 +102,12 @@ impl<S: SharedConnection> Future for SharedConnectionDriver<S> {
     ///
     /// When polled again after it completed.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        self.connection.with(|driver| Pin::new(driver).poll(cx))
+        borrow(&self.connection, |driver| Pin::new(driver).poll(cx))
     }
 }
 
 impl<S: SharedConnection> Drop for SharedConnectionDriver<S> {
     fn drop(&mut self) {
-        self.connection.with(ConnectionDriver::abandon);
+        borrow(&self.connection, ConnectionDriver::abandon);
     }
 }

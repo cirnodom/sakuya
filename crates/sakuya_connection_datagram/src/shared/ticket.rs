@@ -127,9 +127,8 @@ impl<S: Clone, I> SharedDatagramTicket<S, I, DatagramTicketCredential> {
 const GONE: DatagramWithdrawCause = DatagramWithdrawCause::LayerEnded;
 
 /// The ticket's operations, whatever the queues; `I` is as for
-/// [`Datagrams`](crate::application::Datagrams). Once the connection's tree ended,
-/// they read what the queues left in the part's cell. `C` lends the credential it
-/// points to ([`CredentialPointer::credential`]), as the credential itself,
+/// [`Datagrams`](crate::application::Datagrams). Once the layer ended, they read
+/// what its queues left in the part's cell. `C` lends the credential it points to ([`CredentialPointer::credential`]), as the credential itself,
 /// [`Arc`](alloc::sync::Arc) and [`Rc`](alloc::rc::Rc) do.
 impl<S, C, Ix> SharedDatagramTicket<S, (Ix, In<0>), C>
 where

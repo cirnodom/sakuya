@@ -40,6 +40,8 @@ mod retransmitted_flights;
 mod stream_io;
 #[path = "handshake/streams.rs"]
 mod streams;
+#[path = "handshake/teardown.rs"]
+mod teardown;
 #[path = "handshake/termination.rs"]
 mod termination;
 

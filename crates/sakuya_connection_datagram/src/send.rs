@@ -307,6 +307,8 @@ pub(super) struct ProgressState {
     stage: Stage,
     /// Who waits for the datagram to be settled.
     wakers: Vec<Waker>,
+    /// Whether it moved since who waits was last woken.
+    moved: bool,
 }
 
 impl ProgressState {
@@ -315,15 +317,18 @@ impl ProgressState {
         Self {
             stage: Stage::Waiting,
             wakers: Vec::new(),
+            moved: false,
         }
     }
 
-    /// Move from the stage as `next` says, waking who waits if it moved.
+    /// Move from the stage as `next` says. Who waits is woken by
+    /// [`wake_if_moved`](Self::wake_if_moved), once whoever moved it also
+    /// changed what else tells where the datagram stands.
     fn advance<R>(&mut self, next: impl FnOnce(Stage) -> (Option<Stage>, R)) -> R {
         let (to, result) = next(self.stage);
         if let Some(to) = to {
             self.stage = to;
-            wake_all(&mut self.wakers);
+            self.moved = true;
         }
         result
     }
@@ -390,7 +395,16 @@ impl ProgressState {
     /// Wake who waits for the datagram to be settled, without moving it:
     /// they look again.
     pub(super) fn wake_waiters(&mut self) {
+        self.moved = false;
         wake_all(&mut self.wakers);
+    }
+
+    /// Wake who waits for the datagram to be settled, if it moved since they
+    /// were last woken.
+    pub(super) fn wake_if_moved(&mut self) {
+        if self.moved {
+            self.wake_waiters();
+        }
     }
 
     /// What withdrawing the datagram would report now, without withdrawing
@@ -516,19 +530,27 @@ impl DatagramProgress {
 
     /// The datagram is about to be written: whether it may.
     fn start_writing(&self) -> bool {
-        lock(&self.state).start_writing()
+        self.change(ProgressState::start_writing)
     }
 
     /// The packet the datagram was written into was acknowledged, or
     /// declared lost.
     fn settle(&self, delivered: bool) {
-        lock(&self.state).settle(delivered);
+        self.change(|state| state.settle(delivered));
+    }
+
+    /// Move it with `change`, and wake who waits if it moved.
+    fn change<R>(&self, change: impl FnOnce(&mut ProgressState) -> R) -> R {
+        let mut state = lock(&self.state);
+        let result = change(&mut state);
+        state.wake_if_moved();
+        result
     }
 
     /// The datagram is withdrawn as `withdrawal` says, unless it was
     /// written already.
     pub(crate) fn withdraw(&self, withdrawal: Withdrawal) -> WithdrawReport {
-        lock(&self.state).withdraw(withdrawal)
+        self.change(|state| state.withdraw(withdrawal))
     }
 
     /// Wake who waits for the datagram to be settled, without moving it.
@@ -547,6 +569,13 @@ impl DatagramProgress {
     /// [`ProgressState::state`] reads it.
     pub(crate) fn state(&self, panicked: &DriverPanicFlag) -> Option<DatagramState> {
         lock(&self.state).state(panicked.is_set())
+    }
+
+    /// Where the datagram stands once its layer ended, for a holder of its
+    /// ticket; `None` once its holder withdrew it. One that waited was
+    /// withdrawn as the layer ended, and one in flight is lost.
+    pub(crate) fn state_after_end(&self) -> Option<DatagramState> {
+        lock(&self.state).state(true)
     }
 
     /// The settlement of the datagram, or `Pending` with the waker of `cx`

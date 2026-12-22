@@ -16,6 +16,8 @@ mod cases;
 mod continued;
 #[path = "handshake/panic_planner.rs"]
 mod panic_planner;
+#[path = "handshake/unread.rs"]
+mod unread;
 
 #[test]
 fn dispatch_requires_the_datagram_error_slot() {

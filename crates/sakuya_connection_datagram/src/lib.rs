@@ -88,12 +88,13 @@ pub mod driver_declarations {
     #[nitori_driver::reexport_declarations(part)]
     pub use crate::driver_part::DatagramDriverPart;
     #[nitori_driver::reexport_declarations(Build, Component, from = crate::driver_part)]
-    pub use crate::{DatagramQueuesConfig, DatagramQueuesRemainsOf};
+    pub use crate::{DatagramQueuesConfig, RetainedDatagramQueuesOf};
 }
 
 pub mod locked;
 pub mod owned;
 pub mod owner;
+mod remains;
 pub mod send;
 pub mod shared;
 
@@ -106,7 +107,6 @@ use core::{
 
 use sakuya_connection::v1::common_choices::V1Choices;
 use sakuya_wire_v1::frame::write::InFlightClass;
-use std::collections::VecDeque;
 
 use bytes::{Buf, Bytes};
 use nitori_bytes::SplitTo;
@@ -250,8 +250,8 @@ pub trait DatagramQueuesFamily: 'static {
     /// layer is built.
     type Config: Clone + Default + 'static;
     /// What the queues of the side `S` leave once their layer ended
-    /// ([`DatagramQueues::Remains`]), whatever the other parameters: the
-    /// connection node keeps it for each layer that ended.
+    /// ([`DatagramQueues::Remains`]), whatever the other parameters: the part
+    /// keeps it for each layer outside the connection's tree.
     type Remains<S: DatagramSide>: 'static;
     /// The queues for `Lc`, `I`, `S` and `E`; queues that give no events
     /// may drop the handle. Control notifications require [`control::Control`].
@@ -272,9 +272,13 @@ pub type DatagramQueuesConfigOf<T> = <DatagramQueuesFamilyOf<T> as DatagramQueue
 pub type DatagramLayerRemainsOf<T> =
     <DatagramQueuesFamilyOf<T> as DatagramQueuesFamily>::Remains<<T as V1Choices>::Side>;
 
-/// What the queues of the layers of the choices `T` that ended leave, as
-/// the connection node keeps it.
+/// What the queues of the layers of the choices `T` leave, as the part keeps
+/// it outside the connection's tree.
 pub type DatagramQueuesRemainsOf<T> = DatagramQueuesRemains<DatagramLayerRemainsOf<T>>;
+
+/// The part's cell of the choices `T`, as the connection node holds it.
+#[doc(hidden)]
+pub type RetainedDatagramQueuesOf<T> = RetainedDatagramQueues<DatagramLayerRemainsOf<T>>;
 
 /// The ticket the queues of the choices `T` and the list of parts `L` keep
 /// for a datagram's intent.
@@ -414,9 +418,9 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     /// What the queues leave once their layer ended, for the application
     /// to read after: what it has not read of the datagrams received, how
     /// many were dropped, and what the tickets of the datagrams sent read
-    /// ([`DatagramLayerRemains`]). The connection node keeps it for each
-    /// layer until the connection ends, and with what the parts keep after
-    /// the end ([`DatagramQueuesRemains`]).
+    /// ([`DatagramLayerRemains`]). The part keeps it for each layer outside
+    /// the connection's tree, from the first use of the queues on
+    /// ([`DatagramQueuesRemains`]).
     type Remains;
     /// What the queues publish through apart from the publisher they are
     /// lent, got from the strategy's core when they are built
@@ -481,11 +485,15 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     /// them.
     fn driver_panicked(&mut self, end: LayerEnd<Lc>);
 
-    /// What the queues leave, taken once their layer ended: after
-    /// [`layer_ended`](Self::layer_ended), or after
-    /// [`driver_panicked`](Self::driver_panicked), where it only moves
-    /// what is there.
-    fn remains(&mut self) -> Self::Remains;
+    /// What the queues leave once their layer ended, taken as they are made
+    /// and shared with them from then on: it is read once the layer ended, and
+    /// that may be before the queues are told so
+    /// ([`layer_ended`](Self::layer_ended),
+    /// [`driver_panicked`](Self::driver_panicked)), as they are only dropped
+    /// after the connection's tree was given up. It reads as those leave it at
+    /// any time: a datagram that waits as withdrawn as the layer ended, one in
+    /// flight as lost.
+    fn remains(&self) -> Self::Remains;
 
     /// Writes the DATAGRAM frame of the datagram of `key` into `packet`:
     /// its whole payload, without a Length field when the packet has the
@@ -734,19 +742,6 @@ pub(crate) fn receive_step(
         }
         DatagramOverflow::RejectNew => ReceiveStep::DroppedNew,
     }
-}
-
-/// Takes every datagram out of `queue`, in the order they arrived, as the
-/// application reads them on the side `S`. The bytes are the queue's
-/// allocations, not copies.
-pub(crate) fn drain_received<S: DatagramSide>(
-    queue: &mut BoxedRecordQueue<EncryptionLevel>,
-) -> VecDeque<S::Received> {
-    let mut received = VecDeque::with_capacity(queue.len());
-    while let Some(record) = queue.pop_front() {
-        received.push_back(S::received(record.meta, record.bytes));
-    }
-    received
 }
 
 /// 64 datagrams, 64 KiB of payload, and the new one refused.
@@ -1047,33 +1042,26 @@ where
     }
 }
 
-/// What the queues of the layers that ended leave (`DatagramQueuesRemains`),
-/// by layer: `X` is what one layer's leave ([`DatagramQueues::Remains`]).
-/// The connection node keeps it from the first layer's end on; once the
-/// connection's tree ended, it is kept outside it, the DATAGRAM part's
-/// record ([`PartKeeps`](sakuya_connection::connection_driver::PartKeeps)),
-/// in the part's cell, which the connection's driver takes as it is made
-/// and holds. The connection node adds what it kept there as the tree
-/// ends, and after a panic the queues of the layer the connection had add
-/// theirs as they are dropped; in whichever order, both stay. The capabilities through the shared connection
-/// are lent it, in either place, by the layer's entry
-/// ([`LayerRemains`](sakuya_connection::v1::application_handles::entry::LayerRemains)).
-/// Who waits on the queues is woken by the queues themselves, as their
-/// layer ends or after a panic.
+/// What the queues of the layers leave (`DatagramQueuesRemains`), by layer:
+/// `X` is what one layer's leave ([`DatagramQueues::Remains`]). It is the
+/// DATAGRAM part's record
+/// ([`PartKeeps`](sakuya_connection::connection_driver::PartKeeps)), kept
+/// outside the connection's tree in the part's cell, which the connection's
+/// driver takes as it is made and holds. The queues of a layer share what they
+/// leave with it from their first use on, so it is complete whenever the layer
+/// ends, also after a panic. The capabilities through the shared connection
+/// are lent it by the layer's entry
+/// ([`LayerRemains`](sakuya_connection::v1::application_handles::entry::LayerRemains))
+/// once the layer ended. Who waits on the queues is woken by the queues
+/// themselves, as their layer ends or after a panic.
 pub struct DatagramQueuesRemains<X> {
-    /// What the queues of each layer that ended left.
+    /// What the queues of each layer leave.
     layers: Vec<(LayerId, X)>,
-    /// Where the layers go once the tree ended, once the driver took it;
-    /// `None` in the cell itself.
-    kept_on_end: Option<Retained<Self>>,
 }
 
 impl<X> Default for DatagramQueuesRemains<X> {
     fn default() -> Self {
-        Self {
-            layers: Vec::new(),
-            kept_on_end: None,
-        }
+        Self { layers: Vec::new() }
     }
 }
 
@@ -1090,47 +1078,36 @@ impl<X> nitori_driver::driver::ExternalAuthority for DatagramQueuesRemains<X> {
 }
 
 impl<X> DatagramQueuesRemains<X> {
-    /// Keep what the queues of the layer `id` left.
+    /// Keep what the queues of the layer `id` leave.
     fn keep(&mut self, id: LayerId, remains: X) {
         self.layers.push((id, remains));
     }
 
-    /// What the queues of the layer `id` left, read-only, if it ended.
+    /// What the queues of the layer `id` leave, read-only, if there were any.
     pub(crate) fn layer_ref(&self, id: LayerId) -> Option<&X> {
         self.layers
             .iter()
             .find_map(|(kept, remains)| (*kept == id).then_some(remains))
     }
 
-    /// What the queues of the layer `id` left, if it ended.
+    /// What the queues of the layer `id` leave, if there were any.
     fn layer(&mut self, id: LayerId) -> Option<&mut X> {
         self.layers
             .iter_mut()
             .find_map(|(kept, remains)| (*kept == id).then_some(remains))
     }
-
-    /// The cell what is kept goes into once the tree ended: the same for
-    /// every caller.
-    pub(crate) fn retain_after_end(&mut self) -> Retained<Self> {
-        self.kept_on_end.get_or_insert_with(Retained::new).clone()
-    }
-
-    /// The tree ends: what is kept goes into the cell, if one was taken.
-    pub(crate) fn tree_ended(&mut self) {
-        if let Some(cell) = self.kept_on_end.take() {
-            let layers = core::mem::take(&mut self.layers);
-            cell.keep_with(|kept| kept.layers.extend(layers));
-        }
-    }
 }
 
-/// Dropped with the tree; without the tree's end having run, which happens
-/// only after a panic through an entry of the driver, what is kept goes
-/// into the cell here. The queues of the layer the connection had then
-/// add theirs as they are dropped ([`driver::DriverDatagramQueues`]).
-impl<X> Drop for DatagramQueuesRemains<X> {
-    fn drop(&mut self) {
-        self.tree_ended();
+/// The part's cell as the connection node holds it
+/// (`RetainedDatagramQueues`): the connection's driver and the queues of each
+/// layer take a clone of it as they are made.
+#[doc(hidden)]
+pub struct RetainedDatagramQueues<X>(Retained<DatagramQueuesRemains<X>>);
+
+impl<X> RetainedDatagramQueues<X> {
+    /// The cell: the same for every caller.
+    pub(crate) fn cell(&self) -> Retained<DatagramQueuesRemains<X>> {
+        self.0.clone()
     }
 }
 

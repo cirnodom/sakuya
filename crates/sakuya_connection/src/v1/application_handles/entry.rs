@@ -11,19 +11,19 @@
 //! was dropped, or an operation panicked through the driver before, in
 //! which case the entry drops the tree first.
 //!
-//! What the parts keep is found by its type. While the tree runs, the
-//! connection node has it; once the tree ended, it is kept outside the
-//! tree ([`KeptOutside`]), in its part's cell, where the components that
-//! kept it handed it as they ended, or as they were dropped with the tree
-//! after a panic; the record names its part ([`RemainsOfPart`]). What a
-//! part keeps of the layers that ended is kept by layer ([`LayerRemains`]).
-//! `()` keeps nothing.
+//! What the parts keep is found by its type. It is kept outside the tree
+//! ([`KeptOutside`]), in its part's cell, which the part's components write
+//! while the tree runs: an entry that comes while a tree that was given up is
+//! still being dropped reads the same record as every later one, and what it
+//! writes there stays. The record names its part ([`RemainsOfPart`]). What a
+//! part keeps of the layers is kept by layer ([`LayerRemains`]), and read in
+//! the same place whether or not the tree still runs. `()` keeps nothing.
 
 use nitori_driver::{
     call::RootOf,
     driver::{AuthorizedNeed, ExternalAuthority, Lend, Lent, PublicNeed},
-    need::{Mut, Need, Ref},
-    nitori_hetero::{List, list, list_pat},
+    need::Need,
+    nitori_hetero::{list, list_pat},
     structure::KeyAddress,
 };
 use sakuya_stream_v1::connection::{CloseReason, LayerEnd};
@@ -39,10 +39,11 @@ use crate::{
     SAKUYA_AUTH, SakuyaAuth,
     connection_driver::{
         BasePartRetained, ConnectionComposition, ConnectionDriver, FindPartRetained, PartKeeps,
+        Retained,
     },
     error::ConnectionErrorsOf,
     kind,
-    shared::SharedConnection,
+    shared::{SharedConnection, borrow},
     v1::{Choices, CloseCauseOf},
 };
 
@@ -95,8 +96,8 @@ where
     Ended(LayerEnded<CloseCauseOf<C::Choices, C::Protocol>, Left>),
 }
 
-/// The layer ended (`LayerEnded`): how, and what the part kept of it, read
-/// at the connection node, or outside the tree once that ended.
+/// The layer ended (`LayerEnded`): how, and what the part kept of it outside
+/// the tree.
 ///
 /// ```compile_fail,E0594
 /// use sakuya_connection::v1::application_handles::entry::LayerEnded;
@@ -119,38 +120,17 @@ pub struct LayerEnded<CloseCause, Left> {
 // Only an entry can supply the driver to a record lookup. Parts declare
 // which records they keep and how to find one layer in them.
 mod sealed {
-    use super::{ConnectionComposition, ConnectionDriver, KeptOutside};
+    use super::{ConnectionComposition, ConnectionDriver};
 
     /// Only an entry can make this borrow, after checking the node.
     pub struct Records<'a, C: ConnectionComposition>(pub(super) &'a mut ConnectionDriver<C>);
 
     /// Locate the cell of a part by its record type.
     pub trait Outside<T, P>: Default + 'static {
-        /// Lend what the part kept as the tree ended.
-        fn lend_kept<C, R>(records: Records<'_, C>, op: impl FnOnce(Option<&mut Self>) -> R) -> R
+        /// Lend what the part keeps, a fresh record if it kept nothing yet.
+        fn lend_kept<C, R>(records: Records<'_, C>, op: impl FnOnce(&mut Self) -> R) -> R
         where
             C: ConnectionComposition<Choices = T, Protocol = P>;
-    }
-
-    /// Locate a part's layer records read-only at the root of the running tree.
-    pub trait AtConnectionRef<C: ConnectionComposition> {
-        /// Lend a shared reference to the record selected by its type.
-        fn lend_at_connection_ref<R>(
-            records: Records<'_, C>,
-            op: impl FnOnce(&Self) -> R,
-        ) -> Option<R>;
-    }
-
-    /// Locate a part's layer records mutably at the root of the running tree.
-    pub trait AtConnectionMut<C: ConnectionComposition>:
-        KeptOutside<C::Choices, C::Protocol>
-    {
-        /// Lend an exclusive reference to the record selected by its type.
-        fn lend_at_connection_mut<R>(
-            records: Records<'_, C>,
-            kept_proof: Self::Authority,
-            op: impl FnOnce(&mut Self) -> R,
-        ) -> Option<R>;
     }
 }
 
@@ -159,8 +139,9 @@ mod sealed {
 /// (`KeptOutside`): a part's record, in the part's cell
 /// ([`RemainsOfPart`]). `()` keeps nothing.
 ///
-/// The record is there as soon as the tree ended; it is `Default` so that
-/// an entry still lends one should it be missing, which no part allows.
+/// The part's components write the record while the tree runs. An entry that
+/// finds the cell empty puts the `Default` record there first, which says that
+/// nothing was kept, so that what an operation writes into it stays.
 /// Implement [`RemainsOfPart`] for the record of a part in `P` to get this
 /// implementation. Only the entries can borrow the part's cell.
 pub trait KeptOutside<T, P>: sealed::Outside<T, P> {
@@ -200,11 +181,11 @@ where
 
 /// Nothing is kept.
 impl<T, P> sealed::Outside<T, P> for () {
-    fn lend_kept<C, R>(_: sealed::Records<'_, C>, op: impl FnOnce(Option<&mut Self>) -> R) -> R
+    fn lend_kept<C, R>(_: sealed::Records<'_, C>, op: impl FnOnce(&mut Self) -> R) -> R
     where
         C: ConnectionComposition<Choices = T, Protocol = P>,
     {
-        op(Some(&mut ()))
+        op(&mut ())
     }
 }
 
@@ -217,12 +198,12 @@ where
 {
     fn lend_kept<C, R>(
         sealed::Records(driver): sealed::Records<'_, C>,
-        op: impl FnOnce(Option<&mut Self>) -> R,
+        op: impl FnOnce(&mut Self) -> R,
     ) -> R
     where
         C: ConnectionComposition<Choices = T, Protocol = P>,
     {
-        P::find(driver.outside()).lend(op)
+        P::find(driver.outside()).lend_filled(op)
     }
 }
 
@@ -237,13 +218,24 @@ where
 {
     fn lend_kept<C, R>(
         sealed::Records(driver): sealed::Records<'_, C>,
-        op: impl FnOnce(Option<&mut Self>) -> R,
+        op: impl FnOnce(&mut Self) -> R,
     ) -> R
     where
         C: ConnectionComposition<Choices = T, Protocol = P>,
     {
-        lend_connection_record(driver, op)
+        connection_record(driver).lend_filled(op)
     }
+}
+
+/// The cell of the connection handle's records outside the tree of
+/// `driver`.
+fn connection_record<C>(
+    driver: &ConnectionDriver<C>,
+) -> &Retained<ConnectionHandleRemainsOf<C::Choices, C::Protocol>>
+where
+    C: ConnectionComposition,
+{
+    <C::Protocol as BasePartRetained<C::Choices, C::Protocol>>::base(driver.outside())
 }
 
 /// Run `op` on the connection handle's records kept outside the tree of
@@ -255,18 +247,14 @@ fn lend_connection_record<C, R>(
 where
     C: ConnectionComposition,
 {
-    <C::Protocol as BasePartRetained<C::Choices, C::Protocol>>::base(driver.outside()).lend(op)
+    connection_record(driver).lend(op)
 }
 
-/// What a part keeps of the layers that ended, by layer, for the
-/// composition `C` (`LayerRemains`): a component of the connection node
-/// while the tree runs, and kept outside the tree once it ended, the same
-/// type in both places. Implement [`RemainsOfPart`] and have `C::Driver` lend
-/// `List![Ref<Self>]` and `List![Mut<Self>]` at the connection node. `()`
+/// What a part keeps of the layers, by layer, for the composition `C`
+/// (`LayerRemains`), outside the tree from the start: it is read once the
+/// layer ended, also while the tree runs. Implement [`RemainsOfPart`]. `()`
 /// keeps nothing.
-pub trait LayerRemains<C: ConnectionComposition>:
-    KeptOutside<C::Choices, C::Protocol> + sealed::AtConnectionRef<C> + sealed::AtConnectionMut<C>
-{
+pub trait LayerRemains<C: ConnectionComposition>: KeptOutside<C::Choices, C::Protocol> {
     /// What it keeps of one layer.
     type Layer: 'static;
 
@@ -290,85 +278,6 @@ impl<C: ConnectionComposition> LayerRemains<C> for () {
     }
 }
 
-impl<C: ConnectionComposition> sealed::AtConnectionRef<C> for () {
-    fn lend_at_connection_ref<R>(
-        _: sealed::Records<'_, C>,
-        op: impl FnOnce(&()) -> R,
-    ) -> Option<R> {
-        Some(op(&()))
-    }
-}
-
-impl<C: ConnectionComposition> sealed::AtConnectionMut<C> for () {
-    fn lend_at_connection_mut<R>(
-        _: sealed::Records<'_, C>,
-        (): (),
-        op: impl FnOnce(&mut ()) -> R,
-    ) -> Option<R> {
-        Some(op(&mut ()))
-    }
-}
-
-impl<C, K> sealed::AtConnectionRef<C> for K
-where
-    C: ConnectionComposition,
-    C::Driver: Lend<RootOf<C::Driver>, List![Ref<K>]>,
-    K: RemainsOfPart + 'static,
-{
-    fn lend_at_connection_ref<R>(
-        sealed::Records(driver): sealed::Records<'_, C>,
-        op: impl FnOnce(&Self) -> R,
-    ) -> Option<R> {
-        driver
-            .lend_public::<_, List![Ref<K>], _>(&KeyAddress::here(), |list_pat![kept]| op(kept))
-            .ok()
-            .flatten()
-    }
-}
-
-impl<C, K> sealed::AtConnectionMut<C> for K
-where
-    C: ConnectionComposition,
-    C::Driver: Lend<RootOf<C::Driver>, List![Mut<K>]>,
-    K: RemainsOfPart
-        + KeptOutside<C::Choices, C::Protocol, Authority = <K as ExternalAuthority>::Authority>
-        + 'static,
-{
-    fn lend_at_connection_mut<R>(
-        sealed::Records(driver): sealed::Records<'_, C>,
-        kept_proof: <K as ExternalAuthority>::Authority,
-        op: impl FnOnce(&mut Self) -> R,
-    ) -> Option<R> {
-        driver
-            .lend_authorized::<_, List![Mut<K>], _>(
-                &KeyAddress::here(),
-                list![kept_proof],
-                |list_pat![kept]| op(kept),
-            )
-            .ok()
-            .flatten()
-    }
-}
-
-/// Run `op` on the record `K` the parts keep outside the tree of `driver`,
-/// lending a fresh one should it be missing.
-fn lend_kept_outside<C, K, R>(driver: &mut ConnectionDriver<C>, op: impl FnOnce(&mut K) -> R) -> R
-where
-    C: ConnectionComposition,
-    K: KeptOutside<C::Choices, C::Protocol>,
-{
-    K::lend_kept(sealed::Records(driver), |kept| match kept {
-        Some(kept) => op(kept),
-        None => {
-            // invariant: before any entry finds the tree ended, its root's
-            // end hook, or the components' drop with the tree, handed what
-            // they keep outside it
-            debug_assert!(false, "the tree ended without the parts' record kept");
-            op(&mut K::default())
-        }
-    })
-}
-
 /// Borrow `connection` once with public needs `N` for `op`: see
 /// [`ConnectionHandle::lend_connection`].
 pub(crate) fn lend_connection_of<S, N, K, R>(
@@ -386,7 +295,7 @@ where
         >,
 {
     N::authorize(N::public_proof());
-    connection.with(|driver| {
+    borrow(connection, |driver| {
         let mut op = Some(op);
         let lent = driver.lend::<_, N, _>(&KeyAddress::here(), |needs| {
             op.take().map(|op| op(ConnectionLoan::Live(needs)))
@@ -400,7 +309,7 @@ where
         let reason = lend_connection_record(driver, |kept| {
             ConnectionHandleRemains::reason_once_ended(kept.as_deref())
         });
-        lend_kept_outside::<S::Composition, K, _>(driver, |kept| {
+        K::lend_kept(sealed::Records(driver), |kept| {
             op(ConnectionLoan::Ended(ConnectionEnded {
                 reason,
                 kept: &*kept,
@@ -429,7 +338,7 @@ where
 {
     let _ = kept_proof;
     N::authorize(proof);
-    connection.with(|driver| {
+    borrow(connection, |driver| {
         let mut op = Some(op);
         let lent = driver.lend::<_, N, _>(&KeyAddress::here(), |needs| {
             op.take().map(|op| op(ConnectionLoan::Live(needs)))
@@ -443,7 +352,7 @@ where
         let reason = lend_connection_record(driver, |kept| {
             ConnectionHandleRemains::reason_once_ended(kept.as_deref())
         });
-        lend_kept_outside::<S::Composition, K, _>(driver, |kept| {
+        K::lend_kept(sealed::Records(driver), |kept| {
             op(ConnectionLoan::Ended(ConnectionEnded { reason, kept }))
         })
     })
@@ -556,8 +465,7 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
     /// at the connection node first; lent the public needs `N` at the layer's
     /// node while it is the connection's, otherwise how it ended and a
     /// shared reference to what the part kept of it in `K` (`()` for
-    /// nothing), read at the connection node, or outside the tree once that
-    /// ended.
+    /// nothing).
     ///
     /// Mutating components at the established layer without an authority proof
     /// is rejected:
@@ -608,7 +516,7 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
     {
         N::authorize(N::public_proof());
         let id = self.id;
-        self.connection.with(|driver| {
+        borrow(&self.connection, |driver| {
             type TOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
             type POf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
             let root = KeyAddress::here();
@@ -621,7 +529,11 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
                     if state.is_current(id) {
                         None
                     } else {
-                        Some(state.kept().layer_end(id).unwrap_or_else(unknown_end))
+                        Some(
+                            state
+                                .kept(|kept| kept.layer_end(id))
+                                .unwrap_or_else(unknown_end),
+                        )
                     }
                 },
             );
@@ -641,26 +553,15 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
                 Ok(Some(Some(end))) => Some(end),
                 Ok(None) | Err(_) => None,
             };
-            if let Some(end) = end {
-                let lent = K::lend_at_connection_ref(sealed::Records(driver), |kept| {
-                    op.take().map(|op| {
-                        op(LayerLoan::Ended(LayerEnded {
-                            end,
-                            left: kept.layer(id),
-                        }))
-                    })
-                });
-                if let Some(Some(done)) = lent {
-                    return done;
-                }
-            }
-            // invariant: each loan above took `op` only when it ran, and then
+            // invariant: the loan above took `op` only when it ran, and then
             // gave its result
             let op = op.take().expect("the layer was not lent");
-            let end = lend_connection_record(driver, |kept| {
-                ConnectionHandleRemains::layer_end_once_ended(kept.as_deref(), id)
+            let end = end.unwrap_or_else(|| {
+                lend_connection_record(driver, |kept| {
+                    ConnectionHandleRemains::layer_end_once_ended(kept.as_deref(), id)
+                })
             });
-            lend_kept_outside::<S::Composition, K, _>(driver, |kept| {
+            K::lend_kept(sealed::Records(driver), |kept| {
                 op(LayerLoan::Ended(LayerEnded {
                     end,
                     left: kept.layer(id),
@@ -688,9 +589,10 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
             >,
         K: LayerRemains<S::Composition>,
     {
+        let _ = kept_proof;
         N::authorize(proof);
         let id = self.id;
-        self.connection.with(|driver| {
+        borrow(&self.connection, |driver| {
             type TOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
             type POf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
             let root = KeyAddress::here();
@@ -701,7 +603,11 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
                     if state.is_current(id) {
                         None
                     } else {
-                        Some(state.kept().layer_end(id).unwrap_or_else(unknown_end))
+                        Some(
+                            state
+                                .kept(|kept| kept.layer_end(id))
+                                .unwrap_or_else(unknown_end),
+                        )
                     }
                 },
             );
@@ -721,26 +627,15 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
                 Ok(Some(Some(end))) => Some(end),
                 Ok(None) | Err(_) => None,
             };
-            if let Some(end) = end {
-                let lent = K::lend_at_connection_mut(sealed::Records(driver), kept_proof, |kept| {
-                    op.take().map(|op| {
-                        op(LayerLoan::Ended(LayerEnded {
-                            end,
-                            left: kept.layer_mut(id),
-                        }))
-                    })
-                });
-                if let Some(Some(done)) = lent {
-                    return done;
-                }
-            }
-            // invariant: each loan above took `op` only when it ran, and then
+            // invariant: the loan above took `op` only when it ran, and then
             // gave its result
             let op = op.take().expect("the layer was not lent");
-            let end = lend_connection_record(driver, |kept| {
-                ConnectionHandleRemains::layer_end_once_ended(kept.as_deref(), id)
+            let end = end.unwrap_or_else(|| {
+                lend_connection_record(driver, |kept| {
+                    ConnectionHandleRemains::layer_end_once_ended(kept.as_deref(), id)
+                })
             });
-            lend_kept_outside::<S::Composition, K, _>(driver, |kept| {
+            K::lend_kept(sealed::Records(driver), |kept| {
                 op(LayerLoan::Ended(LayerEnded {
                     end,
                     left: kept.layer_mut(id),

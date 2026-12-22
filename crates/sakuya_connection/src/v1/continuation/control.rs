@@ -76,7 +76,12 @@ pub trait Layer<C: ConnectionComposition> {
     fn records_mut(&mut self) -> Option<&mut Self::ExtensionRecords>;
     fn take_records(&mut self) -> Option<Self::ExtensionRecords>;
     fn register(&mut self, waker: &core::task::Waker);
-    fn flush(&mut self, driver: &mut ConnectionDriver<C>);
+    /// Apply what the layer notified its components of through its
+    /// publisher. `false` once that is gone: the components are to be told
+    /// the end with [`ended`](Self::ended) after the connection is let go.
+    fn flush(&mut self, driver: &mut ConnectionDriver<C>) -> bool;
+    /// Tell the components the end of the layer, if it was recorded and
+    /// they were not told yet.
     fn ended(&mut self);
 }
 
@@ -105,9 +110,9 @@ where
         self.streams.register(waker);
         self.datagrams.register(waker);
     }
-    fn flush(&mut self, driver: &mut ConnectionDriver<C>) {
+    fn flush(&mut self, driver: &mut ConnectionDriver<C>) -> bool {
         if !S::SELECTED && !D::SELECTED {
-            return;
+            return true;
         }
         let mut applied = false;
         let _ = driver.lend::<_, Notifications<T, P>, _>(
@@ -124,9 +129,7 @@ where
                 }
             },
         );
-        if !applied {
-            <Self as Layer<C>>::ended(self);
-        }
+        applied
     }
     fn ended(&mut self) {
         self.streams.synchronize(None);

@@ -56,39 +56,41 @@ fn selection<C>(given: Waited<(LayerId, Arc<u8>), C>) -> Option<u8> {
 }
 
 #[test]
-fn a_change_wakes_every_waiter_kept_once() {
+fn a_change_wakes_every_registered_waiter_once() {
     let mut state = TestState::new();
     let (wakes, waker) = counting();
-    assert_eq!(state.kept().closed(), None);
-    state.keep_waker(&waker);
-    state.keep_waker(&waker);
+    assert_eq!(state.kept(|kept| kept.closed()), None);
+    let registration = state.register_waker(&waker);
+    let withdrawn = state.register_waker(&waker);
+    drop(withdrawn);
     state.connection_closed(idle());
-    assert_eq!(wakes.count(), 1, "the waiter is woken once, kept once");
-    assert_eq!(state.kept().closed(), Some(idle()));
+    assert_eq!(wakes.count(), 1, "a withdrawn registration wakes nobody");
+    assert_eq!(state.kept(|kept| kept.closed()), Some(idle()));
     // a later reason does not replace the first
     state.connection_closed(peer_close());
-    assert_eq!(state.kept().closed(), Some(idle()));
+    assert_eq!(state.kept(|kept| kept.closed()), Some(idle()));
     assert_eq!(wakes.count(), 1, "nobody waits any more");
+    drop(registration);
 }
 
 #[test]
 fn a_close_before_the_handshake_completed_ends_its_waits_with_the_reason() {
     let mut state = TestState::new();
-    assert!(state.kept().handshake_completed().is_none());
-    assert!(state.kept().established().is_none());
-    assert!(state.kept().early().is_none());
+    assert!(state.kept(|kept| kept.handshake_completed()).is_none());
+    assert!(state.kept(|kept| kept.established()).is_none());
+    assert!(state.kept(|kept| kept.early()).is_none());
     state.connection_closed(idle());
     let closed = ConnectionClosedError::new(idle());
     assert_eq!(
-        state.kept().handshake_completed(),
+        state.kept(|kept| kept.handshake_completed()),
         Some(Err(closed.clone()))
     );
-    assert!(matches!(state.kept().established(), Some(Err(error)) if error == closed));
-    assert!(matches!(state.kept().early(), Some(Err(error)) if error == closed));
-    assert_eq!(state.kept().exporter(&state.exporter), Some(Err(closed)));
+    assert!(matches!(state.kept(|kept| kept.established()), Some(Err(error)) if error == closed));
+    assert!(matches!(state.kept(|kept| kept.early()), Some(Err(error)) if error == closed));
+    assert_eq!(state.exporter(), Some(Err(closed)));
     // completing afterwards keeps no exporter
     state.handshake_completed(7, Some(Arc::new("secret")));
-    assert_eq!(state.kept().exporter(&state.exporter), Some(Ok(None)));
+    assert_eq!(state.exporter(), Some(Ok(None)));
 }
 
 #[test]
@@ -100,34 +102,31 @@ fn a_handshake_that_completed_stays_completed_once_the_connection_closed() {
     assert!(!state.early_taken());
     state.keep_selection(1);
     state.handshake_completed(7, Some(Arc::new("secret")));
-    assert_eq!(state.kept().handshake_completed(), Some(Ok(7)));
+    assert_eq!(state.kept(|kept| kept.handshake_completed()), Some(Ok(7)));
     assert!(
-        state.kept().established().is_none(),
+        state.kept(|kept| kept.established()).is_none(),
         "the established layer is given once it is built"
     );
     state.layer_built();
-    let Some(Ok((layer, _))) = state.kept().established() else {
+    let Some(Ok((layer, _))) = state.kept(|kept| kept.established()) else {
         panic!("the layer is given");
     };
     assert!(state.is_current(layer));
-    assert_eq!(
-        state.kept().exporter(&state.exporter),
-        Some(Ok(Some(Arc::new("secret"))))
-    );
-    assert_eq!(state.kept().layer_end(layer), None);
+    assert_eq!(state.exporter(), Some(Ok(Some(Arc::new("secret")))));
+    assert_eq!(state.kept(|kept| kept.layer_end(layer)), None);
     state.layer_ended(LayerEnd::ConnectionClosed(idle()));
     state.connection_closed(idle());
     assert!(!state.is_current(layer));
-    assert_eq!(state.kept().handshake_completed(), Some(Ok(7)));
-    assert!(matches!(state.kept().established(), Some(Ok(_))));
-    assert!(matches!(state.kept().early(), Some(Ok(None))));
+    assert_eq!(state.kept(|kept| kept.handshake_completed()), Some(Ok(7)));
+    assert!(matches!(state.kept(|kept| kept.established()), Some(Ok(_))));
+    assert!(matches!(state.kept(|kept| kept.early()), Some(Ok(None))));
     assert_eq!(
-        state.kept().exporter(&state.exporter),
+        state.exporter(),
         Some(Ok(None)),
         "the connection let its exporter go"
     );
     assert_eq!(
-        state.kept().layer_end(layer),
+        state.kept(|kept| kept.layer_end(layer)),
         Some(LayerEnd::ConnectionClosed(idle()))
     );
 }
@@ -144,11 +143,11 @@ fn a_server_gives_its_layer_before_the_handshake_completes() {
     };
     assert!(state.early_taken());
     assert!(
-        state.kept().established().is_none(),
+        state.kept(|kept| kept.established()).is_none(),
         "established waits for the handshake"
     );
     state.handshake_completed(1, None);
-    let Some(Ok((established, _))) = state.kept().established() else {
+    let Some(Ok((established, _))) = state.kept(|kept| kept.established()) else {
         panic!("the established layer is given");
     };
     assert_eq!(early, established, "the same layer");
@@ -161,12 +160,12 @@ fn a_layer_built_before_its_selection_is_given_once_the_selection_comes() {
     state.layer_built();
     state.handshake_completed(1, None);
     assert!(
-        state.kept().established().is_none(),
+        state.kept(|kept| kept.established()).is_none(),
         "a layer without its selection gives no handle yet"
     );
     state.keep_selection(4);
-    assert_eq!(selection(state.kept().established()), Some(4));
-    assert!(matches!(state.kept().early(), Some(Ok(None))));
+    assert_eq!(selection(state.kept(|kept| kept.established())), Some(4));
+    assert!(matches!(state.kept(|kept| kept.early()), Some(Ok(None))));
 }
 
 #[test]
@@ -174,7 +173,7 @@ fn a_layer_built_again_has_an_identity_of_its_own() {
     let mut state = TestState::new();
     state.keep_selection(1);
     state.layer_built();
-    let Some(Ok(Some((first, _)))) = state.kept().early() else {
+    let Some(Ok(Some((first, _)))) = state.kept(|kept| kept.early()) else {
         panic!("the first layer came before the handshake completed");
     };
     // the layer is built again, as after 0-RTT was rejected
@@ -182,24 +181,28 @@ fn a_layer_built_again_has_an_identity_of_its_own() {
     state.layer_built();
     state.handshake_completed(1, None);
     assert_eq!(
-        selection(state.kept().established()),
+        selection(state.kept(|kept| kept.established())),
         Some(1),
         "the second layer waits for its own selection, the first is still given"
     );
     state.keep_selection(2);
-    let Some(Ok((second, selected))) = state.kept().established() else {
+    let Some(Ok((second, selected))) = state.kept(|kept| kept.established()) else {
         panic!("the second layer is given");
     };
     assert_ne!(first, second, "another layer");
     assert_eq!(*selected, 2);
     assert!(state.is_current(second) && !state.is_current(first));
     assert_eq!(
-        state.kept().layer_end(first),
+        state.kept(|kept| kept.layer_end(first)),
         Some(LayerEnd::ZeroRttRejected)
     );
-    assert_eq!(state.kept().layer_end(second), None);
+    assert_eq!(state.kept(|kept| kept.layer_end(second)), None);
     assert_eq!(
-        selection(state.kept().early().and_then(|early| early.transpose())),
+        selection(
+            state
+                .kept(|kept| kept.early())
+                .and_then(|early| early.transpose())
+        ),
         Some(1)
     );
 }
@@ -213,7 +216,7 @@ fn a_layer_that_ends_before_its_selection_is_never_given() {
     state.keep_selection(1);
     state.handshake_completed(1, None);
     assert!(
-        state.kept().established().is_none(),
+        state.kept(|kept| kept.established()).is_none(),
         "the selection waits for the next layer"
     );
 }
@@ -223,15 +226,20 @@ fn what_is_kept_once_the_connection_ended_ends_every_layer() {
     let mut state = TestState::new();
     state.keep_selection(1);
     state.layer_built();
-    let Some(Ok(Some((layer, _)))) = state.kept().early() else {
+    let Some(Ok(Some((layer, _)))) = state.kept(|kept| kept.early()) else {
         panic!("the layer is given");
     };
     state.connection_closed(idle());
-    let mut kept = core::mem::take(&mut state.kept);
+    let outside = state.retain_after_end();
+    assert_eq!(outside.closed(), None, "the tree has not ended");
+    state.end(AbortCause::DriverDropped);
     assert_eq!(
-        kept.ended().layer_end(layer),
+        state.kept(|kept| kept.layer_end(layer)),
         Some(LayerEnd::ConnectionClosed(idle())),
         "a layer that did not end ends with the connection"
     );
-    assert_eq!(kept.closed(), Some(idle()));
+    assert_eq!(outside.closed(), Some(idle()));
+    // nothing changes what is kept any more
+    drop(state);
+    assert_eq!(outside.closed(), Some(idle()));
 }

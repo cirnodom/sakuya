@@ -93,7 +93,7 @@ impl<S: SharedConnection> Access for ConnectionHandle<S> {
         &mut self,
         visit: impl FnOnce(&mut nitori_driver::driver::Driver<Self::Driver>) -> Result<R, OperateError>,
     ) -> Result<R, OperateError> {
-        self.connection.with(|driver| driver.enter(visit))
+        crate::shared::borrow(&self.connection, |driver| driver.enter(visit))
     }
 }
 

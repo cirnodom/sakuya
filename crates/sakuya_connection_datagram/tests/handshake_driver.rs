@@ -15,6 +15,8 @@ mod cases;
 
 #[path = "handshake/client_role.rs"]
 mod client_role;
+#[path = "handshake/unread.rs"]
+mod unread;
 
 use bytes::Bytes;
 use common::{Outer, advance_to, ms};

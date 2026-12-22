@@ -1,0 +1,419 @@
+//! What a connection leaves behind as its driving future goes: a wait that
+//! is dropped takes its waker with it, and the tree is dropped after the
+//! connection is let go, so that a waker's own code can enter the connection
+//! again. Whoever enters while the tree is being dropped finds the end that
+//! stays recorded.
+
+use std::{
+    cell::{Cell, RefCell},
+    future::Future,
+    panic::{AssertUnwindSafe, catch_unwind, panic_any},
+    pin::pin,
+    rc::Rc,
+    sync::{Arc, Mutex},
+    task::{Context, Poll, Wake, Waker},
+};
+
+use bytes::Bytes;
+use nitori_driver::{request::NodeRequest, structure::KeyAddress};
+use nitori_hetero::list_pat;
+use sakuya_connection::{
+    kind::{ConnectionRequest, StartInitialPath},
+    prelude::*,
+    v1::{
+        CloseCauseOf,
+        application_handles::{connection::ConnectionHandle, established_layer::AcceptStreams},
+        close::LocalCloseCause,
+    },
+};
+use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
+
+use super::{
+    Parts, ServerChoices,
+    common::{self, Outer},
+    fixtures::{CLIENT_CID, Routing, cid, client_engine, link, poll_now, tls_clock},
+    loopback::{Options, Run, ServerRoot, ServerShared, handshake, make_client},
+};
+
+type Cause = CloseCauseOf<ServerChoices, Parts>;
+
+/// How many waits each test makes and drops.
+const WAITS: usize = 1000;
+
+/// A task that does nothing when woken.
+struct Task;
+
+#[expect(
+    clippy::manual_noop_waker,
+    reason = "the no-op waker keeps nothing whose drop could be seen"
+)]
+impl Wake for Task {
+    fn wake(self: Arc<Self>) {}
+}
+
+/// Polls a wait of `make` once and drops it, [`WAITS`] times and each time
+/// from another task, and returns how many of the tasks something still
+/// keeps.
+fn kept_after_dropping<F: Future>(mut make: impl FnMut() -> F) -> usize {
+    (0..WAITS)
+        .filter(|_| {
+            let task = Arc::new(Task);
+            let watched = Arc::downgrade(&task);
+            let waker = Waker::from(task);
+            {
+                let mut wait = pin!(make());
+                assert!(
+                    wait.as_mut()
+                        .poll(&mut Context::from_waker(&waker))
+                        .is_pending()
+                );
+            }
+            drop(waker);
+            watched.upgrade().is_some()
+        })
+        .count()
+}
+
+#[test]
+fn a_dropped_wait_of_an_established_connection_takes_its_waker_along() {
+    let mut checked = false;
+    handshake(Options::default(), |run| {
+        let Poll::Ready(layer) = run.server_established() else {
+            return false;
+        };
+        if !run.confirmed() {
+            return false;
+        }
+        let handle = run.server_handle().expect("the server runs");
+        assert_eq!(kept_after_dropping(|| handle.closed()), 0);
+        assert_eq!(kept_after_dropping(|| layer.ended()), 0);
+        checked = true;
+        true
+    });
+    assert!(checked);
+}
+
+#[test]
+fn a_dropped_wait_of_a_handshake_takes_its_waker_along() {
+    common::reset_links();
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
+    let started = make_client(Bytes::new(), &routing, receiver, &link(), None);
+    let shared =
+        sakuya_test_support::driving::share(started, client_engine(&tls_clock(), 1), |driver| {
+            Rc::new(RefCell::new(driver))
+        });
+    let handle = ConnectionHandle::new(shared.connection.clone());
+
+    assert_eq!(kept_after_dropping(|| handle.early()), 0);
+    assert_eq!(kept_after_dropping(|| handle.established()), 0);
+    assert_eq!(kept_after_dropping(|| handle.exporter()), 0);
+    assert_eq!(kept_after_dropping(|| handle.handshake_completed()), 0);
+}
+
+#[test]
+fn a_wait_keeps_the_waker_of_its_last_poll_only() {
+    common::reset_links();
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
+    let started = make_client(Bytes::new(), &routing, receiver, &link(), None);
+    let shared =
+        sakuya_test_support::driving::share(started, client_engine(&tls_clock(), 1), |driver| {
+            Rc::new(RefCell::new(driver))
+        });
+    let handle = ConnectionHandle::new(shared.connection.clone());
+
+    let mut closed = pin!(handle.closed());
+    let tasks: Vec<_> = (0..WAITS)
+        .map(|_| {
+            let task = Arc::new(Task);
+            let watched = Arc::downgrade(&task);
+            let waker = Waker::from(task);
+            assert!(
+                closed
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending()
+            );
+            watched
+        })
+        .collect();
+    let kept = tasks.iter().filter(|task| task.upgrade().is_some()).count();
+    assert_eq!(kept, 1);
+}
+
+thread_local! {
+    /// What the drop of an [`EntersOnDrop`] runs, on the test's thread.
+    static ON_DROP: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+}
+
+/// A task whose last waker enters the connection as it is dropped.
+struct EntersOnDrop;
+
+#[expect(
+    clippy::manual_noop_waker,
+    reason = "the no-op waker keeps nothing whose drop could be seen"
+)]
+impl Wake for EntersOnDrop {
+    fn wake(self: Arc<Self>) {}
+}
+
+impl Drop for EntersOnDrop {
+    fn drop(&mut self) {
+        let enter = ON_DROP.with_borrow(Clone::clone);
+        if let Some(enter) = enter {
+            enter();
+        }
+    }
+}
+
+/// Polls `wait` once from an [`EntersOnDrop`] whose only waker the
+/// connection then keeps.
+fn wait_entering<F: Future>(wait: F) -> std::pin::Pin<Box<F>> {
+    let mut wait = Box::pin(wait);
+    let waker = Waker::from(Arc::new(EntersOnDrop));
+    assert!(
+        wait.as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    wait
+}
+
+/// What an entry found while the tree was being dropped.
+#[derive(Debug)]
+struct Found {
+    closed: Poll<CloseReason<Cause>>,
+    ended: Poll<LayerEnd<Cause>>,
+    /// Whether the handshake is still known to have completed, with its layer.
+    established: bool,
+}
+
+/// Enters the connection, or finds it borrowed.
+type Look = Rc<dyn Fn() -> Option<Found>>;
+
+/// Runs a handshake, lets `before` change the server's connection, drops
+/// the driving futures with a waker of an accept and one of `closed` in the
+/// server's tree, and returns what the entries of these wakers found: `None`
+/// for one that came while the connection was borrowed.
+fn entries_of_the_dropped_tree(
+    before: impl Fn(&Run, &ServerShared),
+) -> (Vec<Option<Found>>, Found) {
+    let entries = Rc::new(RefCell::new(Vec::new()));
+    let last: Cell<Option<Look>> = Cell::new(None);
+    let mut waits: Vec<Box<dyn core::any::Any>> = Vec::new();
+    handshake(Options::default(), |run| {
+        let Poll::Ready(layer) = run.server_established() else {
+            return false;
+        };
+        if !run.confirmed() {
+            return false;
+        }
+        let connection = run.server().expect("the server runs").clone();
+        let handle = Box::leak(Box::new(ConnectionHandle::new(connection.clone())));
+        let layer = Box::leak(Box::new(layer));
+        let (handle, layer) = (&*handle, &*layer);
+        let look: Look = Rc::new({
+            let connection = connection.clone();
+            move || {
+                drop(connection.try_borrow_mut().ok()?);
+                Some(Found {
+                    closed: poll_now(handle.closed()),
+                    ended: poll_now(layer.ended()),
+                    established: matches!(poll_now(handle.established()), Poll::Ready(Ok(_)))
+                        && matches!(poll_now(handle.handshake_completed()), Poll::Ready(Ok(_))),
+                })
+            }
+        });
+        last.set(Some(Rc::clone(&look)));
+
+        waits.push(Box::new(wait_entering(handle.closed())));
+        waits.push(Box::new(wait_entering(layer.accept_bi())));
+        ON_DROP.set(Some(Rc::new({
+            let entries = Rc::clone(&entries);
+            move || entries.borrow_mut().push(look())
+        })));
+        before(run, &connection);
+        true
+    });
+    ON_DROP.set(None);
+    drop(waits);
+    let recorded = last.take().expect("the handshake completed")()
+        .expect("nothing borrows the connection any more");
+    let entries = entries.take();
+    (entries, recorded)
+}
+
+/// Checks that each of the two wakers entered the connection, and found the
+/// ends that stay.
+fn assert_entries(
+    (entries, recorded): (Vec<Option<Found>>, Found),
+    closed: impl Fn(&CloseReason<Cause>) -> bool,
+    ended: impl Fn(&LayerEnd<Cause>) -> bool,
+) {
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    for found in entries.iter().map(Option::as_ref).chain([Some(&recorded)]) {
+        let found = found.expect("the connection was let go before its tree was dropped");
+        assert!(found.established, "{found:?}");
+        assert!(
+            matches!(&found.closed, Poll::Ready(reason) if closed(reason)),
+            "{found:?}"
+        );
+        assert!(
+            matches!(&found.ended, Poll::Ready(end) if ended(end)),
+            "{found:?}"
+        );
+    }
+}
+
+fn aborted(cause: AbortCause) -> impl Fn(&CloseReason<Cause>) -> bool + Copy {
+    move |reason| matches!(reason, CloseReason::Aborted(found) if *found == cause)
+}
+
+fn closed_with(reason: impl Fn(&CloseReason<Cause>) -> bool) -> impl Fn(&LayerEnd<Cause>) -> bool {
+    move |end| matches!(end, LayerEnd::ConnectionClosed(found) if reason(found))
+}
+
+#[test]
+fn a_waker_of_a_dropped_tree_finds_the_driver_dropped() {
+    let dropped = aborted(AbortCause::DriverDropped);
+    assert_entries(
+        entries_of_the_dropped_tree(|_, _| {}),
+        dropped,
+        closed_with(dropped),
+    );
+}
+
+#[test]
+fn a_waker_of_a_dropped_tree_finds_the_first_reason() {
+    fn application(reason: &CloseReason<Cause>) -> bool {
+        matches!(
+            reason,
+            CloseReason::Local(cause)
+                if matches!(**cause, LocalCloseCause::Application(common::AppClose(7)))
+        )
+    }
+    // The close wakes and drops the waker of `closed` itself, in the loan that
+    // records the reason; what is left in the tree is the accept's.
+    let (entries, recorded) = entries_of_the_dropped_tree(|run, _| {
+        let handler = ON_DROP.take();
+        run.server_handle()
+            .expect("the server runs")
+            .close(common::AppClose(7));
+        ON_DROP.set(handler);
+    });
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    for found in entries.into_iter().chain([Some(recorded)]) {
+        let found = found.expect("the connection was let go before its tree was dropped");
+        assert!(found.established);
+        assert!(matches!(&found.closed, Poll::Ready(reason) if application(reason)));
+        assert!(matches!(
+            &found.ended,
+            Poll::Ready(LayerEnd::ConnectionClosed(reason)) if application(reason)
+        ));
+    }
+}
+
+#[test]
+fn a_waker_of_a_dropped_tree_finds_the_rejection_that_ended_its_layer() {
+    let root = KeyAddress::<ServerRoot, ServerRoot>::here();
+    // The rejection ends the layer and wakes its waits; `closed` is polled
+    // again to be left in the tree.
+    let (entries, recorded) = {
+        let again: Cell<Option<Box<dyn core::any::Any>>> = Cell::new(None);
+        let found = entries_of_the_dropped_tree(|run, server| {
+            let handler = ON_DROP.take();
+            server
+                .borrow_mut()
+                .lend::<_, StartInitialPath<ServerChoices, Parts>, _>(
+                    &root,
+                    |list_pat![requests, _]| {
+                        requests.push(NodeRequest::new(
+                            root.clone(),
+                            ConnectionRequest::test_rebuild_established(),
+                        ));
+                    },
+                )
+                .expect("the server runs")
+                .expect("the server has its root");
+            let handle = Box::leak(Box::new(run.server_handle().unwrap().clone()));
+            again.set(Some(Box::new(wait_entering(handle.closed()))));
+            ON_DROP.set(handler);
+        });
+        drop(again);
+        found
+    };
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    for found in entries.into_iter().chain([Some(recorded)]) {
+        let found = found.expect("the connection was let go before its tree was dropped");
+        assert!(matches!(
+            found.closed,
+            Poll::Ready(CloseReason::Aborted(AbortCause::DriverDropped))
+        ));
+        assert!(
+            matches!(found.ended, Poll::Ready(LayerEnd::ZeroRttRejected)),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_waker_of_a_tree_dropped_after_a_panic_finds_the_panic() {
+    struct InjectedPanic;
+
+    let root = KeyAddress::<ServerRoot, ServerRoot>::here();
+    let panicked = aborted(AbortCause::Panicked);
+    assert_entries(
+        entries_of_the_dropped_tree(|run, server| {
+            let unwound = catch_unwind(AssertUnwindSafe(|| {
+                let _ = server
+                    .borrow_mut()
+                    .operate(&root, |_| panic_any(InjectedPanic));
+            }));
+            assert!(unwound.is_err_and(|payload| payload.is::<InjectedPanic>()));
+            // The next entry drops the tree.
+            let handle = run.server_handle().expect("the server runs");
+            assert!(matches!(
+                poll_now(handle.closed()),
+                Poll::Ready(CloseReason::Aborted(AbortCause::Panicked))
+            ));
+        }),
+        panicked,
+        closed_with(panicked),
+    );
+}
+
+#[test]
+fn a_waker_of_a_dropped_tree_can_lock_the_connection() {
+    common::reset_links();
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
+    let started = make_client(Bytes::new(), &routing, receiver, &link(), None);
+    #[allow(
+        clippy::arc_with_non_send_sync,
+        reason = "the tests' link stays on one thread; what matters is the lock"
+    )]
+    let shared =
+        sakuya_test_support::driving::share(started, client_engine(&tls_clock(), 1), |driver| {
+            Arc::new(Mutex::new(driver))
+        });
+    let connection = shared.connection.clone();
+    let mut driving = shared.driver;
+    assert!(Outer::new().poll(&mut driving).is_pending());
+
+    let handle = ConnectionHandle::new(connection.clone());
+    let closed = wait_entering(handle.closed());
+    let locked = Rc::new(RefCell::new(Vec::new()));
+    ON_DROP.set(Some(Rc::new({
+        let locked = Rc::clone(&locked);
+        let connection = connection.clone();
+        // A lock taken twice by one thread would not return.
+        move || locked.borrow_mut().push(connection.try_lock().is_ok())
+    })));
+    drop(driving);
+    ON_DROP.set(None);
+
+    assert_eq!(*locked.borrow(), [true]);
+    drop(closed);
+    assert!(matches!(
+        poll_now(handle.closed()),
+        Poll::Ready(CloseReason::Aborted(AbortCause::DriverDropped))
+    ));
+}

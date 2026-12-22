@@ -8,9 +8,9 @@ use std::{
 use bytes::Buf;
 use nitori_bytes::SplitTo;
 use nitori_driver::{
-    call::{Composition, RootOf},
+    call::Composition,
     capability::Capability,
-    component::{ArgsOf, Build, Component, EndCause, PartList},
+    component::{ArgsOf, Build, Component, PartList},
     driver::{AuthorizedCapability, Driver, ExternalAuthority, Lend},
     export_needs,
     id::Numbered,
@@ -38,6 +38,7 @@ use sakuya_connection::{
             atomic_caps::{AbandonPathCap, AbandonPathError, AddLinkPathCap, AddLinkPathError},
             connection::{ConnectionHandle, ConnectionHandleStateOf, LayerId},
             entry::{ConnectionLoan, LayerLoan, LayerRemains, RemainsOfPart},
+            established_layer::EstablishedLayerHandle,
         },
         close::TransportClose,
         events::SharedEventsPart,
@@ -75,36 +76,39 @@ pub mod test_kept {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct TestAuth;
 
-    #[derive(Default, Numbered)]
+    /// What the part keeps outside the tree.
     pub struct KeptRecord {
         pub connection_tag: u32,
         pub layers: Vec<(LayerId, u32)>,
-        retained: Option<Retained<Self>>,
     }
 
-    impl KeptRecord {
-        pub fn retain_after_end(&self) -> Retained<Self> {
-            self.retained
-                .as_ref()
-                .expect("kept record has retained cell until end")
-                .clone()
-        }
-
-        fn flush_to_retained(&mut self) {
-            if let Some(retained) = self.retained.take() {
-                retained.keep(Self {
-                    connection_tag: self.connection_tag,
-                    layers: self.layers.clone(),
-                    retained: None,
-                });
+    impl Default for KeptRecord {
+        fn default() -> Self {
+            Self {
+                connection_tag: 10,
+                layers: Vec::new(),
             }
         }
     }
 
-    impl Drop for KeptRecord {
-        fn drop(&mut self) {
-            self.flush_to_retained();
+    /// The part's cell at the connection node.
+    #[derive(Numbered)]
+    pub struct KeptCell(Retained<KeptRecord>);
+
+    impl KeptCell {
+        pub fn connection_tag(&self) -> u32 {
+            let mut tag = 0;
+            self.0.keep_with(|kept| tag = kept.connection_tag);
+            tag
         }
+
+        pub fn set_connection_tag(&mut self, tag: u32) {
+            self.0.keep_with(|kept| kept.connection_tag = tag);
+        }
+    }
+
+    impl ExternalAuthority for KeptCell {
+        type Authority = TestAuth;
     }
 
     impl ExternalAuthority for KeptRecord {
@@ -117,8 +121,6 @@ pub mod test_kept {
 
     impl<C: ConnectionComposition> LayerRemains<C> for KeptRecord
     where
-        C::Driver:
-            Lend<RootOf<C::Driver>, List![Ref<Self>]> + Lend<RootOf<C::Driver>, List![Mut<Self>]>,
         Self: sakuya_connection::v1::application_handles::entry::KeptOutside<
                 C::Choices,
                 C::Protocol,
@@ -143,7 +145,7 @@ pub mod test_kept {
     }
 
     #[export_needs(export)]
-    impl<T, P, L, Owner> Build<Owner, L, kind::Connection<T, P>> for KeptRecord
+    impl<T, P, L, Owner> Build<Owner, L, kind::Connection<T, P>> for KeptCell
     where
         T: Choices,
         P: sakuya_connection::share::LogicalPathKeys
@@ -159,16 +161,12 @@ pub mod test_kept {
             _: &ArgsOf<L>,
             _: View<'_, List0, I>,
         ) -> Self {
-            Self {
-                connection_tag: 10,
-                layers: Vec::new(),
-                retained: Some(Retained::new()),
-            }
+            Self(Retained::new())
         }
     }
 
     #[export_needs(export)]
-    impl<T, P, L, Owner> Component<Owner, L, kind::Connection<T, P>> for KeptRecord
+    impl<T, P, L, Owner> Component<Owner, L, kind::Connection<T, P>> for KeptCell
     where
         T: Choices,
         P: sakuya_connection::share::LogicalPathKeys
@@ -178,13 +176,9 @@ pub mod test_kept {
         L: PartList<L>,
         Owner: nitori_driver::component::Part<L, Args = ()>,
     {
-        type Needs = Mut<Self>;
-
-        fn end<I: Pos>(kept: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
-            kept.flush_to_retained();
-        }
     }
 
+    /// What the part keeps of a layer is there from the layer's making.
     #[derive(Numbered)]
     pub struct LayerTag;
 
@@ -199,7 +193,16 @@ pub mod test_kept {
         L: PartList<L>,
         Owner: nitori_driver::component::Part<L, Args = ()>,
     {
-        fn build<I: Pos>(_: &mut (), _: &(), _: &ArgsOf<L>, _: View<'_, List0, I>) -> Self {
+        type BuildNeeds = List![Ref<KeptCell>, Ref<ConnectionHandleStateOf<T, P>>];
+
+        fn build<I: Pos>(
+            _: &mut (),
+            _: &(),
+            _: &ArgsOf<L>,
+            list_pat![kept, handle]: View<'_, Self::BuildNeeds, I>,
+        ) -> Self {
+            let id = handle.building_layer();
+            kept.0.keep_with(|kept| kept.layers.push((id, 42)));
             Self
         }
     }
@@ -215,16 +218,6 @@ pub mod test_kept {
         L: PartList<L>,
         Owner: nitori_driver::component::Part<L, Args = ()>,
     {
-        type Needs = List![Mut<KeptRecord>, Ref<ConnectionHandleStateOf<T, P>>];
-
-        fn end<I: Pos>(
-            list_pat![kept, handle]: View<'_, Self::Needs, I>,
-            _: EndCause<'_, sakuya_connection::layer::EstablishedEnd>,
-        ) {
-            if let Some(id) = handle.latest_layer() {
-                kept.layers.push((id, 42));
-            }
-        }
     }
 
     #[derive(Debug, Numbered)]
@@ -268,12 +261,11 @@ pub mod test_kept {
             + PartStarts<T, P>
             + ConnectionErrorsOf
             + 'static,
-        Q: Composition<Root = kind::Connection<T, P>>
-            + Lend<kind::Connection<T, P>, Mut<KeptRecord>>,
+        Q: Composition<Root = kind::Connection<T, P>> + Lend<kind::Connection<T, P>, Ref<KeptCell>>,
     {
         fn retain(driver: &mut Driver<Q>) -> Retained<KeptRecord> {
             driver
-                .lend::<_, Mut<KeptRecord>, _>(&KeyAddress::here(), |kept| kept.retain_after_end())
+                .lend::<_, Ref<KeptCell>, _>(&KeyAddress::here(), |kept| kept.0.clone())
                 .expect("fresh connection driver is live")
                 .expect("fresh connection driver has root")
         }
@@ -491,7 +483,7 @@ pub mod test_kept {
             type Args = ();
             type Contributions = List![];
             components [
-                kind::Connection<T, P>: [KeptRecord],
+                kind::Connection<T, P>: [KeptCell],
                 kind::Established<T, P>: [LayerTag],
             ];
         }
@@ -505,7 +497,7 @@ pub mod test_kept {
         #[nitori_driver::reexport_declarations(part)]
         pub use super::TestKeptDriverPart;
         #[nitori_driver::reexport_declarations(Build, Component)]
-        pub use super::{KeptRecord, LayerTag};
+        pub use super::{KeptCell, LayerTag};
     }
 }
 
@@ -661,19 +653,19 @@ fn lend_connection_and_layer_distinguish_live_readonly_and_mut_ended_and_authori
 
     // 1) Live lend_connection / lend_connection_with / lend_layer / lend_layer_with.
     let tag =
-        handle.lend_connection::<Ref<test_kept::KeptRecord>, test_kept::KeptRecord, _>(|loan| {
+        handle.lend_connection::<Ref<test_kept::KeptCell>, test_kept::KeptRecord, _>(|loan| {
             match loan {
-                ConnectionLoan::Live(kept) => kept.connection_tag,
+                ConnectionLoan::Live(kept) => kept.connection_tag(),
                 ConnectionLoan::Ended(_) => panic!("connection must be live"),
             }
         });
     assert_eq!(tag, 10);
 
-    handle.lend_connection_with::<Mut<test_kept::KeptRecord>, test_kept::KeptRecord, _>(
+    handle.lend_connection_with::<Mut<test_kept::KeptCell>, test_kept::KeptRecord, _>(
         test_kept::TestAuth,
         test_kept::TestAuth,
         |loan| match loan {
-            ConnectionLoan::Live(kept) => kept.connection_tag = 20,
+            ConnectionLoan::Live(kept) => kept.set_connection_tag(20),
             ConnectionLoan::Ended(_) => panic!("connection must be live"),
         },
     );
@@ -753,16 +745,14 @@ fn lend_connection_and_layer_distinguish_live_readonly_and_mut_ended_and_authori
     assert!(server.with(|driver| outer.poll(driver)).is_ready());
 
     let (ended_reason, ended_tag) = handle
-        .lend_connection::<Ref<test_kept::KeptRecord>, test_kept::KeptRecord, _>(
-            |loan| match loan {
-                ConnectionLoan::Ended(ended) => (ended.reason, ended.kept.connection_tag),
-                ConnectionLoan::Live(_) => panic!("connection must have ended"),
-            },
-        );
+        .lend_connection::<Ref<test_kept::KeptCell>, test_kept::KeptRecord, _>(|loan| match loan {
+            ConnectionLoan::Ended(ended) => (ended.reason, ended.kept.connection_tag),
+            ConnectionLoan::Live(_) => panic!("connection must have ended"),
+        });
     assert!(matches!(ended_reason, CloseReason::Local(_)));
     assert_eq!(ended_tag, 20);
 
-    handle.lend_connection_with::<Mut<test_kept::KeptRecord>, test_kept::KeptRecord, _>(
+    handle.lend_connection_with::<Mut<test_kept::KeptCell>, test_kept::KeptRecord, _>(
         test_kept::TestAuth,
         test_kept::TestAuth,
         |loan| match loan {
@@ -772,12 +762,10 @@ fn lend_connection_and_layer_distinguish_live_readonly_and_mut_ended_and_authori
     );
 
     let after_mut_tag = handle
-        .lend_connection::<Ref<test_kept::KeptRecord>, test_kept::KeptRecord, _>(
-            |loan| match loan {
-                ConnectionLoan::Ended(ended) => ended.kept.connection_tag,
-                ConnectionLoan::Live(_) => panic!("connection must have ended"),
-            },
-        );
+        .lend_connection::<Ref<test_kept::KeptCell>, test_kept::KeptRecord, _>(|loan| match loan {
+            ConnectionLoan::Ended(ended) => ended.kept.connection_tag,
+            ConnectionLoan::Live(_) => panic!("connection must have ended"),
+        });
     assert_eq!(after_mut_tag, 99);
 
     first_layer
@@ -821,6 +809,74 @@ fn lend_connection_and_layer_distinguish_live_readonly_and_mut_ended_and_authori
             |loan| assert!(matches!(loan, LayerLoan::Ended(_))),
         );
     assert_eq!(LOAN_AUTHORIZE_CALLS.with(Cell::get), 4);
+}
+
+/// The server's connection and its layer, once an operation panicked
+/// through the driver: the next entry gives the tree up, and drops it on its
+/// way out.
+fn after_a_panic() -> (KeptHandle, EstablishedLayerHandle<SharedKeptServer>) {
+    let (server, ..) = connected_kept_server();
+    let handle = KeptHandle::new(server);
+    let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
+        panic!("expected established layer");
+    };
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        handle.lend_connection::<List0, (), ()>(|_| panic!("injected"));
+    }));
+    assert!(unwound.is_err());
+    (handle, layer)
+}
+
+/// What the entry that gives the tree up writes into the connection's record
+/// is not lost as the tree is dropped after it.
+#[test]
+fn a_connection_record_written_as_the_tree_is_given_up_stays() {
+    let (handle, _layer) = after_a_panic();
+    let tag = |write: Option<u32>| {
+        handle.lend_connection_with::<List0, test_kept::KeptRecord, _>(
+            List0,
+            test_kept::TestAuth,
+            |loan| {
+                let ConnectionLoan::Ended(ended) = loan else {
+                    panic!("an operation panicked before");
+                };
+                let before = ended.kept.connection_tag;
+                if let Some(write) = write {
+                    ended.kept.connection_tag = write;
+                }
+                before
+            },
+        )
+    };
+    assert_eq!(tag(Some(99)), 10, "as the tree left it");
+    assert_eq!(tag(None), 99);
+}
+
+/// As above, for what the part kept of the layer the connection had.
+#[test]
+fn a_layer_record_written_as_the_tree_is_given_up_stays() {
+    let (_handle, layer) = after_a_panic();
+    let tag = |write: Option<u32>| {
+        layer
+            .reach()
+            .lend_layer_with::<List0, test_kept::KeptRecord, _>(
+                List0,
+                test_kept::TestAuth,
+                |loan| {
+                    let LayerLoan::Ended(ended) = loan else {
+                        panic!("an operation panicked before");
+                    };
+                    let left = ended.left?;
+                    let before = *left;
+                    if let Some(write) = write {
+                        *left = write;
+                    }
+                    Some(before)
+                },
+            )
+    };
+    assert_eq!(tag(Some(88)), Some(42), "as the tree left it");
+    assert_eq!(tag(None), Some(88));
 }
 
 mod paths;

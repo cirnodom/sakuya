@@ -1,12 +1,17 @@
 //! What each protocol part keeps outside the connection's tree
-//! ([`PartKeeps`]): a record its components in the tree hand over as they
-//! end, or as they are dropped with the tree after a panic, into a cell
-//! ([`Retained`]) that the connection's driver takes from the part as it
-//! is made ([`RetainPart`]) and holds with the others, one per part in
+//! ([`PartKeeps`]): a record in a cell ([`Retained`]) that its components in
+//! the tree share, and that the connection's driver takes from the part as
+//! it is made ([`RetainPart`]) and holds with the others, one per part in
 //! protocol order ([`PartsRetainedOf`]). The connection's entry lends the
 //! record from there, found by its type, to every operation that comes
-//! after the tree ended. The first of the parts, the connection's base
-//! part, keeps the connection handle's records ([`BasePartRetained`]).
+//! after the tree ended, and what it keeps of a layer to every one that
+//! comes after the layer ended. The first of the parts, the connection's
+//! base part, keeps the connection handle's records ([`BasePartRetained`]).
+//!
+//! The components write into the cell what is to be read as soon as there is
+//! something to read, not as they end: after a panic nothing borrows them any
+//! more, and the driver gives the tree up before it is dropped, while the
+//! handles already read the cell.
 
 use alloc::sync::Arc;
 use core::fmt;
@@ -15,11 +20,11 @@ use std::sync::{Mutex, MutexGuard};
 use nitori_driver::{call::Composition, driver::Driver};
 use nitori_hetero::list::{FullList, List, List0, NonEmpty, for_list_shapes};
 
-/// The cell a part's record goes into as the connection's tree ends
-/// (`Retained`): the component that keeps the record holds one clone, the
-/// connection's driver another. Empty until the record is handed over. It
-/// is written while a panic may unwind, and so takes its lock whatever a
-/// holder that panicked left of it. A clone is the same cell.
+/// The cell of a part's record (`Retained`): the components that keep the
+/// record share it, and the connection's driver holds another clone. Empty
+/// until something is kept. It is written while a panic may unwind, and so
+/// takes its lock whatever a holder that panicked left of it. A clone is the
+/// same cell.
 #[doc(hidden)]
 pub struct Retained<X>(Arc<Mutex<Option<X>>>);
 
@@ -39,7 +44,16 @@ impl<X> Retained<X> {
     where
         X: Default,
     {
-        add(self.lock().get_or_insert_with(X::default));
+        self.lend_filled(add);
+    }
+
+    /// Run `op` on the record, a fresh one that stays there if the cell is
+    /// empty.
+    pub(crate) fn lend_filled<R>(&self, op: impl FnOnce(&mut X) -> R) -> R
+    where
+        X: Default,
+    {
+        op(self.lock().get_or_insert_with(X::default))
     }
 
     /// Run `op` on the record, `None` while the cell is empty.
@@ -74,9 +88,9 @@ impl<X> fmt::Debug for Retained<X> {
 
 /// What the protocol part keeps outside the connection's tree
 /// (`PartKeeps`), for the choices `T` and the protocol parts `P`: the
-/// record its components hand over as the tree ends, or as they are
-/// dropped with the tree after a panic, which the handles read once the
-/// tree ended. A part that keeps nothing keeps `()`.
+/// record its components write while the tree runs, which the handles read
+/// once the tree, or a layer it is of, ended. A part that keeps nothing keeps
+/// `()`.
 #[doc(hidden)]
 pub trait PartKeeps<T, P> {
     /// The part's record, or `()`.
@@ -124,7 +138,7 @@ for_list_shapes!(parts_keep);
 
 /// How the protocol part takes its cell from the driver of the composition
 /// `Q` as the connection's driver is made (`RetainPart`): borrowed from
-/// its components at the root, which fill it. A part that keeps nothing
+/// its components at the root, which write it. A part that keeps nothing
 /// borrows nothing, and its cell stays empty.
 #[doc(hidden)]
 pub trait RetainPart<T, P, Q: Composition>: PartKeeps<T, P> {

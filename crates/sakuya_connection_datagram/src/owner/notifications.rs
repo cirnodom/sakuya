@@ -107,7 +107,7 @@ impl<Lc, E, I: HostSendStrategyTypes> Control<Lc, I, ByOwner> for Notifications<
     }
 
     // The concrete remains are available only to the selected owner.
-    fn remains(&mut self) {}
+    fn remains(&self) {}
 
     fn on_frame_delivered(&mut self, summary: DatagramSummary) {
         self.push(Notice::Delivered(summary));

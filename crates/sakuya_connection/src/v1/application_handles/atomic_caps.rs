@@ -26,6 +26,7 @@ use nitori_driver::{
     nitori_hetero::{List, list, list_pat},
     request::NodeRequest,
 };
+use sakuya_stream_v1::waker_registration::WakerRegistration;
 
 use super::connection::{CloseRequestNeeds, ConnectionHandleStateOf, driver::note_close_reason};
 use crate::{
@@ -80,12 +81,10 @@ impl<T: Choices, P: ConnectionErrorsOf> RecordClose<'_, T, P> {
         self.record.is_written()
     }
 
-    pub(crate) fn wait_at_selection(&mut self, waker: &core::task::Waker) -> bool {
-        if self.record.is_written() {
-            return false;
-        }
-        self.state.keep_waker(waker);
-        true
+    /// Registers `waker` with the handle's state for as long as the
+    /// connection has no reason to close; `None` once it has one.
+    pub(crate) fn wait_at_selection(&mut self, waker: &Waker) -> Option<WakerRegistration> {
+        (!self.record.is_written()).then(|| self.state.register_waker(waker))
     }
 
     pub(crate) fn handshake_abandoned(&mut self) {
