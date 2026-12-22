@@ -26,6 +26,8 @@ use sakuya_wire_v1::header::VERSION;
 use support::{Datagram, Local, TestLink, datagram, link, zero_rtt};
 
 const BLOCK: usize = 16 * 1024;
+/// Room for one block and the fixed memory of a few of its records.
+const AREA: usize = BLOCK + 1024;
 type Queue = MutexDatagramDeliveryQueue<Datagram, TestLink, ReleaseUnclaimed>;
 type Poster = MutexDatagramDeliveryPoster<Datagram, TestLink, ReleaseUnclaimed>;
 type Target = dyn SendDatagramDeliverer<Datagram, TestLink, ReleaseUnclaimed>;
@@ -73,10 +75,10 @@ fn router_for(
 
 #[test]
 fn full_receive_area_never_steals_shared_quota_from_another_queue_across_threads() {
-    let quota = ByteQuota::new(2 * BLOCK);
-    let mut full_queue = Queue::new(BLOCK).unwrap();
+    let quota = ByteQuota::new(2 * AREA);
+    let mut full_queue = Queue::new(AREA).unwrap();
     full_queue.lock().charge_to(Arc::clone(&quota)).unwrap();
-    let mut healthy_queue = Queue::new(BLOCK).unwrap();
+    let mut healthy_queue = Queue::new(AREA).unwrap();
     healthy_queue.lock().charge_to(Arc::clone(&quota)).unwrap();
 
     let full_refused = Arc::new(AtomicUsize::new(0));
@@ -93,14 +95,16 @@ fn full_receive_area_never_steals_shared_quota_from_another_queue_across_threads
     let healthy_packet = zero_rtt([0x22; 8], [0x02; 8], 20);
     let arrival = link(1);
 
-    // Fill `full_queue`'s single 16 KiB block so every subsequent packet needs
-    // a second block and fails `AreaFull`.
+    // Fill `full_queue` so every subsequent packet fails `AreaFull`: it has
+    // no room for a second 16 KiB block, nor for the fixed memory of
+    // another record.
     for _ in 0..400 {
         full_router.route(datagram(&full_fill, &arrival));
     }
-    assert_eq!(full_queue.lock().held_bytes(), BLOCK);
+    let held = full_queue.lock().held_bytes();
+    assert!((BLOCK..=AREA).contains(&held), "{held}");
     assert!(full_queue.lock().dropped() > 0);
-    assert_eq!(quota.used(), BLOCK);
+    assert_eq!(quota.used(), held);
     assert_eq!(quota.refused(), 0);
 
     let stop = Arc::new(AtomicBool::new(false));

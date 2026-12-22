@@ -357,7 +357,14 @@ fn connection_ids_share_a_generator_and_route_to_the_selected_receivers() {
     )
     .unwrap();
     let domain = endpoint.domain();
-    const CAPACITY: usize = 16 * 1024;
+    // One datagram fills a block; the area has room for its fixed memory
+    // too, and not for a second block.
+    const PACKET: usize = 16 * 1024;
+    const CAPACITY: usize = PACKET + 1024;
+    let holds_one = |receiver: &mut ConnectionDatagramReceiver<TestChoices>| {
+        let held = receiver.lock().held_bytes();
+        held > PACKET && held <= CAPACITY
+    };
     let mut initial = ConnectionDatagramReceiver::<TestChoices>::new(CAPACITY).unwrap();
     let binding = MemoryBinding::new();
     let (handle, _driver) = endpoint
@@ -377,7 +384,7 @@ fn connection_ids_share_a_generator_and_route_to_the_selected_receivers() {
     let first = NonEmptyCid::try_from(registered.id.id()).unwrap();
     let issuer = registered.issuer.issuer_mut();
     let route = |cid: NonEmptyCid| {
-        let mut packet = [0x5b; CAPACITY];
+        let mut packet = [0x5b; PACKET];
         packet[0] = 0x40;
         packet[1..1 + cid.as_bytes().len()].copy_from_slice(cid.as_bytes());
         domain.route(ReceivedDatagram::new(
@@ -387,7 +394,7 @@ fn connection_ids_share_a_generator_and_route_to_the_selected_receivers() {
         packet
     };
     let assert_delivery = |receiver: &mut ConnectionDatagramReceiver<TestChoices>,
-                           packet: [u8; CAPACITY]| {
+                           packet: [u8; PACKET]| {
         let delivered = receiver.lock().box_front().unwrap();
         assert_eq!(delivered.bytes(), &packet);
         assert!(receiver.lock().is_empty());
@@ -396,7 +403,7 @@ fn connection_ids_share_a_generator_and_route_to_the_selected_receivers() {
     assert_eq!(first.as_bytes(), &[1; 8]);
     let first_packet = route(first);
     route(first);
-    assert_eq!(initial.lock().held_bytes(), CAPACITY);
+    assert!(holds_one(&mut initial));
     assert_eq!(initial.lock().dropped(), 1);
 
     // Create a second receive area while the initial one is full.
@@ -407,7 +414,7 @@ fn connection_ids_share_a_generator_and_route_to_the_selected_receivers() {
     let extra = delivery.issue(issuer).unwrap();
     assert_eq!(extra.id.as_bytes(), &[2; 8]);
     let extra_packet = route(extra.id);
-    assert_eq!(additional.lock().held_bytes(), CAPACITY);
+    assert!(holds_one(&mut additional));
     assert_eq!(additional.lock().dropped(), 0);
     route(extra.id);
     assert_eq!(additional.lock().dropped(), 1);

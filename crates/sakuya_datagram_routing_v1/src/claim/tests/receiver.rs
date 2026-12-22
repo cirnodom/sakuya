@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use sakuya_link::{Link as _, ReceivedDatagram};
 
-use super::support::{Candidate, Reflowed, TestLink, UnclaimedSink, arrived, route_info};
+use super::support::{
+    BLOCK, CORE, Candidate, ONE, RECORD, Reflowed, TestLink, UnclaimedSink, arrived, route_info,
+};
 use crate::claim::deliverer::DatagramDeliverer;
 use crate::claim::erased::ErasedDatagramDeliverer;
 use crate::claim::group::prepare_claim;
@@ -126,14 +128,14 @@ fn a_record_moved_out_keeps_its_say() {
 #[test]
 fn a_full_receive_area_drops_the_newest_and_counts_it() {
     // One block of 16 KiB fits, a second does not.
-    let [(mut queue, deliverer), _] = receivers(16 * 1024 + 100);
+    let [(mut queue, deliverer), _] = receivers(BLOCK + RECORD + CORE);
     let sink = UnclaimedSink::default();
     let big = vec![1; 10_000];
     route(&big, DatagramFinishPolicy::LastTakes, &sink, &[&deliverer]);
     route(&big, DatagramFinishPolicy::LastTakes, &sink, &[&deliverer]);
     let mut area = queue.lock();
     assert_eq!(area.len(), 1);
-    assert_eq!(area.held_bytes(), 16 * 1024);
+    assert_eq!(area.held_bytes(), ONE);
     assert_eq!(area.dropped(), 1);
     drop(area.discard_front());
     assert_eq!(area.held_bytes(), 0);
@@ -163,7 +165,7 @@ fn a_record_of_more_than_a_block_has_a_block_of_its_own() {
         &[&deliverer],
     );
     let mut area = queue.lock();
-    assert_eq!(area.held_bytes(), 20_000 + 16 * 1024);
+    assert_eq!(area.held_bytes(), 20_000 + RECORD + ONE);
     assert_eq!(area.front().unwrap().bytes().len(), 20_000);
     drop(area.discard_front());
     assert_eq!(area.front().unwrap().bytes(), &[3; 10]);
@@ -223,6 +225,18 @@ fn a_byte_capacity_beyond_the_maximum_is_rejected() {
     assert_eq!(error.byte_capacity(), MAX_QUEUE_BYTE_CAPACITY + 1);
     assert!(Queue::new(MAX_QUEUE_BYTE_CAPACITY).is_ok());
     assert!(Queue::new(0).is_ok());
+}
+
+#[test]
+fn a_capacity_of_exactly_one_block_holds_nothing() {
+    let [(mut queue, deliverer), _] = receivers(BLOCK);
+    let sink = UnclaimedSink::default();
+    route(&[], DatagramFinishPolicy::LastTakes, &sink, &[&deliverer]);
+    assert!(queue.lock().is_empty());
+    assert_eq!(queue.lock().dropped(), 1);
+    assert!(queue.lock().ensure_byte_capacity(ONE).unwrap());
+    route(&[], DatagramFinishPolicy::LastTakes, &sink, &[&deliverer]);
+    assert_eq!(queue.lock().len(), 1);
 }
 
 #[test]

@@ -30,6 +30,8 @@ mod continuation;
 
 const QUIET: Duration = Duration::from_millis(250);
 const BLOCK: usize = 16 * 1024;
+/// A receive area with room for one block and its records.
+const AREA: usize = BLOCK + 2048;
 const NUMBER_LEN: PacketNumberLength = PacketNumberLength::Four;
 const TAG_LEN: usize = 16;
 
@@ -642,7 +644,7 @@ fn cancelling_fragmented_client_hello_preread_releases_initial_registration_and_
         let retry_calls = Arc::new(AtomicUsize::new(0));
         let quotas = ServerQuotas {
             // Tight budget: enough for one registered attempt + one queued receive block.
-            incoming_queue_byte_capacity: MIN_DATAGRAM_SIZE + BLOCK,
+            incoming_queue_byte_capacity: MIN_DATAGRAM_SIZE + AREA,
             unclaimed_byte_capacity: MIN_DATAGRAM_SIZE * 2,
             ..ServerQuotas::default()
         };

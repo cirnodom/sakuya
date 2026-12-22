@@ -833,9 +833,11 @@ fn the_receive_queue_yields_at_its_poll_limit_and_wakes_for_the_next_datagram() 
             .unwrap()
             .unwrap()
     };
+    // one block, and the fixed memory of the few records in it
+    let one_block = 16 * 1024 + 1..17 * 1024;
     // both were taken out of the receive area at once, into one block
     assert_datagram(poll_input(&mut driver), first);
-    assert_eq!(held_bytes(&mut driver), 16 * 1024);
+    assert!(one_block.contains(&held_bytes(&mut driver)));
     // one posted after the take waits behind the one taken out and not
     // handled yet
     routing.deliver(third.clone(), &link);
@@ -844,7 +846,7 @@ fn the_receive_queue_yields_at_its_poll_limit_and_wakes_for_the_next_datagram() 
     assert_eq!(outer.wakes(), wakes + 1);
     assert_datagram(poll_input(&mut driver), second);
     // the block of the two taken out is freed with the second
-    assert_eq!(held_bytes(&mut driver), 16 * 1024);
+    assert!(one_block.contains(&held_bytes(&mut driver)));
     assert!(poll_input(&mut driver).is_pending());
     assert_datagram(poll_input(&mut driver), third);
     // read empty, nothing is held

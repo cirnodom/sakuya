@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use sakuya_link::byte_quota::ByteQuota;
 
-use super::support::{Candidate, Probe, Reflowed, TestLink, UnclaimedSink, arrived, route};
+use super::support::{
+    BLOCK, CORE, Candidate, ONE, Probe, RECORD, Reflowed, TestLink, UnclaimedSink, arrived, route,
+};
 use crate::claim::queue::{
     DatagramDeliveryPoster, DatagramDeliveryQueue, PostRefusedError, QueueNotEmptyError,
     RefCellDatagramDeliveryQueue,
@@ -40,18 +42,16 @@ fn charged(byte_capacity: usize, quota_capacity: usize) -> (Queue, Arc<ByteQuota
     (queue, quota)
 }
 
-const BLOCK: usize = 16 * 1024;
-
 #[test]
 fn a_charged_area_reserves_what_it_allocates_and_gives_it_back() {
     let (mut queue, quota) = charged(64 * BLOCK, 4 * BLOCK);
     assert_eq!(post(&queue, 100), Ok(()));
-    // the block, not the datagram
-    assert_eq!(quota.used(), BLOCK);
+    // the block, not the datagram, and what the record keeps with it
+    assert_eq!(quota.used(), BLOCK + RECORD);
     assert_eq!(post(&queue, 100), Ok(()));
-    assert_eq!(quota.used(), BLOCK);
+    assert_eq!(quota.used(), BLOCK + 2 * RECORD);
     drop(queue.lock().discard_front());
-    assert_eq!(quota.used(), BLOCK);
+    assert_eq!(quota.used(), BLOCK + 2 * RECORD);
     // the block is freed with its last record
     drop(queue.lock().discard_front());
     assert_eq!(quota.used(), 0);
@@ -60,15 +60,19 @@ fn a_charged_area_reserves_what_it_allocates_and_gives_it_back() {
 
 #[test]
 fn a_post_the_quota_cannot_take_is_refused_and_counted() {
-    let (mut queue, quota) = charged(64 * BLOCK, BLOCK);
-    assert_eq!(post(&queue, 100), Ok(()));
-    // exactly full: what fits in the block costs nothing more
-    assert_eq!(quota.used(), quota.capacity());
+    let (mut queue, quota) = charged(64 * BLOCK, BLOCK + 2 * RECORD);
     assert_eq!(post(&queue, 100), Ok(()));
     // a new block would pass the quota
     assert_eq!(post(&queue, BLOCK), Err(PostRefusedError::QuotaFull));
     assert_eq!(quota.refused(), 1);
-    assert_eq!(quota.used(), BLOCK);
+    assert_eq!(quota.used(), ONE);
+    // what fits in the block costs its record only
+    assert_eq!(post(&queue, 100), Ok(()));
+    assert_eq!(quota.used(), quota.capacity());
+    // and past the quota, not even an empty datagram is queued
+    assert_eq!(post(&queue, 0), Err(PostRefusedError::QuotaFull));
+    assert_eq!(quota.refused(), 2);
+    assert_eq!(quota.used(), quota.capacity());
     let mut area = queue.lock();
     assert_eq!(area.len(), 2);
     // the quota's refusal is not the area's
@@ -79,15 +83,15 @@ fn a_post_the_quota_cannot_take_is_refused_and_counted() {
     assert_eq!(quota.used(), 0);
     // with room again, the same datagram is queued
     assert_eq!(post(&queue, BLOCK), Ok(()));
-    assert_eq!(quota.used(), BLOCK);
+    assert_eq!(quota.used(), ONE);
 }
 
 #[test]
 fn a_full_area_is_told_from_a_full_quota_and_reserves_nothing() {
-    let (mut queue, quota) = charged(BLOCK + 100, 64 * BLOCK);
+    let (mut queue, quota) = charged(2 * BLOCK, 64 * BLOCK);
     assert_eq!(post(&queue, 10_000), Ok(()));
     assert_eq!(post(&queue, 10_000), Err(PostRefusedError::AreaFull));
-    assert_eq!(quota.used(), BLOCK);
+    assert_eq!(quota.used(), ONE);
     assert_eq!(quota.refused(), 0);
     assert_eq!(queue.lock().dropped(), 1);
 }
@@ -105,7 +109,7 @@ fn a_queue_that_is_not_charged_is_not_affected_by_stopping() {
 fn stopping_gives_back_what_the_area_holds_and_later_posts_are_not_charged() {
     let (mut queue, quota) = charged(64 * BLOCK, 2 * BLOCK);
     assert_eq!(post(&queue, BLOCK), Ok(()));
-    assert_eq!(quota.used(), BLOCK);
+    assert_eq!(quota.used(), ONE);
     queue.lock().stop_charging();
     assert_eq!(quota.used(), 0);
     // no longer charged: more than the quota has is queued
@@ -133,7 +137,7 @@ fn dropping_the_queue_gives_everything_back() {
     for _ in 0..3 {
         assert_eq!(post(&queue, BLOCK), Ok(()));
     }
-    assert_eq!(quota.used(), 3 * BLOCK);
+    assert_eq!(quota.used(), 3 * ONE);
     let poster = queue.poster();
     drop(queue);
     assert_eq!(quota.used(), 0);
@@ -153,7 +157,7 @@ fn a_quota_of_nothing_takes_nothing() {
 
 #[test]
 fn a_both_full_area_and_quota_report_area_full_without_counting_quota_refusal() {
-    let (mut queue, quota) = charged(BLOCK, BLOCK);
+    let (mut queue, quota) = charged(ONE, ONE);
     assert_eq!(post(&queue, 100), Ok(()));
     assert_eq!(quota.used(), quota.capacity());
     assert_eq!(post(&queue, BLOCK), Err(PostRefusedError::AreaFull));
@@ -182,5 +186,33 @@ fn charge_to_rejects_a_queue_with_queued_or_taken_records() {
     drop(taken);
     assert_eq!(queue.lock().charge_to(Arc::clone(&quota)), Ok(()));
     assert_eq!(post(&queue, 100), Ok(()));
-    assert_eq!(quota.used(), BLOCK);
+    assert_eq!(quota.used(), ONE);
+}
+
+#[test]
+fn a_core_kept_by_a_record_is_charged_until_its_block_is_freed() {
+    let (mut queue, quota) = charged(BLOCK + 2 * (RECORD + CORE), 64 * BLOCK);
+    let sink = UnclaimedSink::default();
+    let undecided = || {
+        let probe = Probe::new();
+        route(&[7; 10], sink.policy(), &sink, &[&probe]);
+        probe.candidate()
+    };
+    for _ in 0..2 {
+        let posted = queue.poster().post(&arrived(&[7; 10]), undecided());
+        assert_eq!(posted, Ok(()));
+    }
+    assert_eq!(quota.used(), BLOCK + 2 * (RECORD + CORE));
+    assert_eq!(queue.lock().held_bytes(), quota.used());
+    // full: a record without a core does not fit either
+    assert_eq!(post(&queue, 10), Err(PostRefusedError::AreaFull));
+    // claiming releases the core at once, but the area counts it until the
+    // block goes
+    queue.lock().front().unwrap().claim();
+    assert_eq!(quota.used(), BLOCK + 2 * (RECORD + CORE));
+    drop(queue.lock().discard_front());
+    assert_eq!(quota.used(), BLOCK + 2 * (RECORD + CORE));
+    let candidate = queue.lock().discard_front();
+    drop(candidate);
+    assert_eq!(quota.used(), 0);
 }

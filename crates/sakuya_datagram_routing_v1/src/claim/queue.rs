@@ -14,8 +14,10 @@
 //! The storage is the receive area of the receiver: a
 //! [`BlockRecordQueue`], into which each datagram is copied as one record
 //! whose metadata is the datagram's arrival facts and its candidate. It is
-//! bounded by bytes: its blocks are allocated when needed, up to the byte
-//! capacity, and freed once read, so an idle receiver holds no block. A
+//! bounded by bytes: its blocks are allocated when needed and freed once
+//! read, so an idle receiver holds no block, and with the blocks count the
+//! fixed memory of each record, its metadata and, while its candidate is
+//! undecided under the on-unclaimed policy, the core the candidate keeps. A
 //! datagram that does not fit is dropped, with its candidate, and counted
 //! ([`dropped`](DatagramDeliveryQueueState::dropped)). Posting and closing
 //! go through the same synchronization, along with the one waker of the
@@ -159,8 +161,8 @@ pub trait DatagramDeliveryQueue<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>
     where
         Self: 'a;
 
-    /// Creates a queue whose receive area allocates at most
-    /// `byte_capacity` bytes.
+    /// Creates a queue whose receive area holds at most `byte_capacity`
+    /// bytes, as [`DatagramDeliveryQueueState::new`] counts them.
     ///
     /// # Errors
     ///
@@ -405,8 +407,8 @@ struct Sponsor {
 #[derive(Debug, Default)]
 struct TakenBytes {
     /// The bytes the blocks of the records taken out hold, each counted in
-    /// full, until the block is freed. They count against the byte capacity
-    /// of the area.
+    /// full with the fixed memory of its records, until the block is freed.
+    /// They count against the byte capacity of the area.
     held: AtomicUsize,
     /// Of `held`, the bytes still charged to the quota of the area: none
     /// once the area stops being charged.
@@ -441,12 +443,16 @@ impl TakenBytes {
 impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
     DatagramDeliveryQueueState<Inner, L, Handoff>
 {
-    /// The state of an open, empty queue whose receive area allocates at
-    /// most `byte_capacity` bytes.
+    /// The state of an open, empty queue whose receive area holds at most
+    /// `byte_capacity` bytes.
     ///
     /// The receive area allocates blocks of 16 KiB, or of a datagram's
-    /// length when it is longer, each counted in full; a capacity below one
-    /// block holds nothing.
+    /// length when it is longer, each counted in full. Each record adds the
+    /// fixed memory it takes besides its bytes: its arrival facts and
+    /// candidate, and the core a candidate that was undecided when posted
+    /// kept. That memory counts until the block of the record is freed. A
+    /// capacity below one block and the fixed memory of one record, such as
+    /// 16 KiB exactly, holds nothing.
     ///
     /// # Errors
     ///
@@ -489,10 +495,10 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
     }
 
     /// Charges the memory the receive area holds, its blocks counted in
-    /// full, to `quota` from now on: a datagram that would grow it past
-    /// what `quota` has left is refused ([`PostRefusedError::QuotaFull`]) and
-    /// counted with [`ByteQuota::count_refused`], and what the area frees is
-    /// given back.
+    /// full and the fixed memory of its records, to `quota` from now on: a
+    /// datagram that would grow it past what `quota` has left is refused
+    /// ([`PostRefusedError::QuotaFull`]) and counted with
+    /// [`ByteQuota::count_refused`], and what the area frees is given back.
     ///
     /// Call it on an empty queue with no records taken out, since what the
     /// area holds already is not charged; the queue of an endpoint's
@@ -543,7 +549,8 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
     /// of the receiver that waited, which the caller wakes.
     ///
     /// The datagram fits when the area, with the records taken out that it
-    /// still counts, stays within its byte capacity.
+    /// still counts and the fixed memory of the new record, stays within its
+    /// byte capacity.
     ///
     /// # Errors
     ///
@@ -560,8 +567,11 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
                 candidate,
             });
         }
-        let growth = self.records.growth_for(datagram.payload().len());
-        if growth > 0 && !self.has_room_for(growth) {
+        let core_bytes = candidate.core_bytes();
+        let growth = self
+            .records
+            .growth_for(datagram.payload().len(), core_bytes);
+        if !self.has_room_for(growth) {
             self.dropped += 1;
             return Err(RefusedPost {
                 error: PostRefusedError::AreaFull,
@@ -569,7 +579,6 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
             });
         }
         if let Some(sponsor) = &self.sponsor
-            && growth > 0
             && !sponsor.quota.try_reserve(growth)
         {
             sponsor.quota.count_refused();
@@ -582,7 +591,10 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
             arrival: datagram.arrival().clone(),
             candidate,
         };
-        match self.records.push(meta, datagram.payload()) {
+        match self
+            .records
+            .push_with_attached(meta, datagram.payload(), core_bytes)
+        {
             Ok(()) => {
                 if let Some(sponsor) = &mut self.sponsor {
                     sponsor.charged += growth;
@@ -744,14 +756,14 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
     }
 
     /// The bytes the receive area holds for the records queued: its blocks,
-    /// each counted in full.
+    /// each counted in full, and the fixed memory of the records in them.
     pub fn held_bytes(&self) -> usize {
         self.records.held_bytes()
     }
 
-    /// The bytes the records [taken out](Self::take_all) still hold, their
-    /// blocks each counted in full, which count against the byte capacity
-    /// with [`held_bytes`](Self::held_bytes).
+    /// The bytes the records [taken out](Self::take_all) still hold, counted
+    /// as in [`held_bytes`](Self::held_bytes), with which they count against
+    /// the byte capacity.
     pub fn taken_bytes(&self) -> usize {
         self.taken.held.load(Ordering::Relaxed)
     }
@@ -853,7 +865,8 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> TakenDatagramDeliveries<I
         self.records.is_empty()
     }
 
-    /// The bytes the records left hold: their blocks, each counted in full.
+    /// The bytes the records left hold: their blocks, each counted in full
+    /// with the fixed memory of every record it was written with.
     pub fn held_bytes(&self) -> usize {
         self.records.held_bytes()
     }

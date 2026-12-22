@@ -66,6 +66,17 @@ impl<Inner, Local, Handoff: UnclaimedHandoff<Inner>> DatagramClaimCandidate<Inne
         }
     }
 
+    /// The memory the candidate keeps allocated for the group: the shared
+    /// core until the candidate decides, and nothing after that or under the
+    /// last-takes policy. Every undecided candidate of the group counts the
+    /// core in full, since each can be the one that keeps it.
+    pub(crate) fn core_bytes(&self) -> usize {
+        match &self.core {
+            Some(_) => ClaimCore::<Inner, Handoff>::ALLOCATED_BYTES,
+            None => 0,
+        }
+    }
+
     /// Whether the candidate still has a say in the group's reflow.
     #[cfg(test)]
     pub(crate) fn undecided(&self) -> bool {

@@ -34,11 +34,18 @@ pub struct RoutingConfig {
     /// Initial byte capacity of a receiver registered for an incoming
     /// attempt. The host can increase it before startup or through the
     /// handshake. Outgoing links use the client configuration instead.
+    ///
+    /// It counts the memory of the queued datagrams: 16 KiB for each block
+    /// they are copied into, and a small fixed amount for each datagram. A
+    /// receiver with room for less than one block and one such amount
+    /// therefore takes none.
     pub receive_queue_byte_capacity: usize,
     /// Total bytes of retained datagrams awaiting a decision.
     pub unclaimed_byte_capacity: usize,
     /// Total bytes held for attempts until normal sending starts or the
-    /// host hands off or releases the input.
+    /// host hands off or releases the input. Datagrams still queued in a
+    /// receiver count as in
+    /// [`receive_queue_byte_capacity`](Self::receive_queue_byte_capacity).
     pub incoming_byte_capacity: usize,
     /// Versions to offer when a binding has no offer of its own.
     pub offered_versions: Vec<Version>,

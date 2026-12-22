@@ -109,12 +109,14 @@ fn a_late_initial_uses_its_new_token_only_when_the_incoming_connection_keeps_it(
         const INITIAL: usize = 1200;
         const FOLLOWING: usize = 180;
         const BLOCK: usize = 16 * 1024;
+        // More than the fixed memory of the two records of the block.
+        const RECORDS: usize = 1024;
 
         let tokens = aead_tokens();
         let mut config = server_config_with(tokens.clone());
         // Enough for one receive block even after both 0-RTT datagrams
         // have been taken, but not for an Initial beside that block.
-        config.routing.incoming_byte_capacity = EARLY + FOLLOWING + BLOCK;
+        config.routing.incoming_byte_capacity = EARLY + FOLLOWING + BLOCK + RECORDS;
         let server = server_on(config);
         let mut incoming = server.attempts;
         let socket = bind();
@@ -151,7 +153,8 @@ fn a_late_initial_uses_its_new_token_only_when_the_incoming_connection_keeps_it(
         .await;
         let queued = server.endpoint.quota_used_bytes();
         assert_eq!(queued.unclaimed, INITIAL + FOLLOWING);
-        assert_eq!(queued.incoming, EARLY + BLOCK);
+        assert!(queued.incoming > EARLY + BLOCK);
+        assert!(queued.incoming <= EARLY + BLOCK + RECORDS);
         assert_eq!(server.endpoint.dropped_input_counts(), Default::default());
 
         // Taking the Initial leaves the block charged for the trailing
@@ -215,10 +218,12 @@ fn a_late_invalid_retry_token_returns_a_close_without_first_flight_space() {
         const INITIAL: usize = 1200;
         const FOLLOWING: usize = 180;
         const BLOCK: usize = 16 * 1024;
+        // More than the fixed memory of the two records of the block.
+        const RECORDS: usize = 1024;
 
         let tokens = aead_tokens();
         let mut config = server_config_with(tokens.clone());
-        config.routing.incoming_byte_capacity = EARLY + FOLLOWING + BLOCK;
+        config.routing.incoming_byte_capacity = EARLY + FOLLOWING + BLOCK + RECORDS;
         let server = server_on(config);
         let mut incoming = server.attempts;
         let socket = bind();
@@ -263,7 +268,8 @@ fn a_late_invalid_retry_token_returns_a_close_without_first_flight_space() {
         .await;
         let queued = server.endpoint.quota_used_bytes();
         assert_eq!(queued.unclaimed, INITIAL + FOLLOWING);
-        assert_eq!(queued.incoming, EARLY + BLOCK);
+        assert!(queued.incoming > EARLY + BLOCK);
+        assert!(queued.incoming <= EARLY + BLOCK + RECORDS);
         let before = server.endpoint.dropped_input_counts();
         assert_eq!(before, Default::default());
 
@@ -283,7 +289,7 @@ fn a_late_invalid_retry_token_returns_a_close_without_first_flight_space() {
         assert_eq!(input.facts(), &facts);
         let held = server.endpoint.quota_used_bytes();
         assert_eq!(held.unclaimed, FOLLOWING);
-        assert_eq!(held.incoming, EARLY + BLOCK);
+        assert_eq!(held.incoming, queued.incoming);
         assert_eq!(server.endpoint.dropped_input_counts(), before);
 
         // The next wait takes only the remaining 0-RTT, releasing the

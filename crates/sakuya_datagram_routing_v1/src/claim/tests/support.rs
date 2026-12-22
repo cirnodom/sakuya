@@ -18,7 +18,7 @@ use crate::claim::erased::SendDatagramDeliverer;
 use crate::claim::finish::UnclaimedHandoff;
 use crate::claim::group::{PreparedClaim, prepare_claim};
 use crate::claim::route_match::DatagramRouteMatchInfo;
-use crate::claim::shared::DatagramFinishPolicy;
+use crate::claim::shared::{ClaimCore, DatagramFinishPolicy};
 use crate::route::association::MatchAssociation;
 use crate::route::interpretation::FirstPacketInterpretation;
 
@@ -186,6 +186,20 @@ impl UnclaimedSink {
 
 /// What every probe's candidate is.
 pub(super) type Candidate = DatagramClaimCandidate<Reflowed, Local, UnclaimedSink>;
+
+/// The size of a block of the receive areas.
+pub(super) const BLOCK: usize = 16 * 1024;
+
+/// What a record of a receive area counts besides its bytes: its arrival
+/// facts, its candidate and its length.
+pub(super) const RECORD: usize = size_of::<(ArrivalFacts<TestLink>, Candidate, usize)>();
+
+/// What an undecided candidate of an on-unclaimed group adds to its record:
+/// the shared core.
+pub(super) const CORE: usize = ClaimCore::<Reflowed, UnclaimedSink>::ALLOCATED_BYTES;
+
+/// A block with a single record in it.
+pub(super) const ONE: usize = BLOCK + RECORD;
 
 /// A deliverer that keeps its own copy of every datagram with its
 /// candidate, as a receiver's storage would.

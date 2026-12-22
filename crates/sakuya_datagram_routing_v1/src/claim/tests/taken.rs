@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use sakuya_link::byte_quota::ByteQuota;
 
-use super::support::{Candidate, Probe, Reflowed, TestLink, UnclaimedSink, arrived, route};
+use super::support::{
+    CORE, Candidate, ONE, Probe, RECORD, Reflowed, TestLink, UnclaimedSink, arrived, route,
+};
 use crate::claim::queue::{
     DatagramDeliveryPoster, DatagramDeliveryQueue, PostRefusedError, RefCellDatagramDeliveryQueue,
 };
@@ -14,7 +16,7 @@ use crate::claim::shared::DatagramFinishPolicy;
 
 type Queue = RefCellDatagramDeliveryQueue<Reflowed, TestLink, UnclaimedSink>;
 
-const BLOCK: usize = 16 * 1024;
+const BLOCK: usize = super::support::BLOCK;
 
 /// A candidate of a datagram of `bytes`, under `finish`, reflowed to `sink`.
 fn candidate_under(
@@ -58,33 +60,33 @@ fn taking_out_holds_the_area_only_while_it_takes() {
 
 #[test]
 fn what_is_taken_out_counts_against_the_capacity_until_freed() {
-    let mut queue = Queue::new(2 * BLOCK).unwrap();
+    let mut queue = Queue::new(2 * ONE).unwrap();
     // two blocks, one record in each
     post(&queue, BLOCK, 1).unwrap();
     post(&queue, BLOCK, 2).unwrap();
     let mut taken = queue.lock().take_all();
     assert_eq!(queue.lock().held_bytes(), 0);
-    assert_eq!(queue.lock().taken_bytes(), 2 * BLOCK);
+    assert_eq!(queue.lock().taken_bytes(), 2 * ONE);
     // the area is empty, but what was taken out fills the capacity
     assert_eq!(post(&queue, 10, 3), Err(PostRefusedError::AreaFull));
     assert_eq!(queue.lock().dropped(), 1);
     // freeing one block gives its bytes back at once
     drop(taken.discard_front());
-    assert_eq!(queue.lock().taken_bytes(), BLOCK);
+    assert_eq!(queue.lock().taken_bytes(), ONE);
     assert_eq!(post(&queue, 10, 3), Ok(()));
     // one block of room was given back, and the new block took it
     assert_eq!(post(&queue, BLOCK, 4), Err(PostRefusedError::AreaFull));
     drop(taken.discard_front());
     assert_eq!(queue.lock().taken_bytes(), 0);
     assert_eq!(post(&queue, BLOCK, 4), Ok(()));
-    assert_eq!(queue.lock().held_bytes(), 2 * BLOCK);
+    assert_eq!(queue.lock().held_bytes(), 2 * ONE);
 }
 
 #[test]
 fn growing_the_area_preserves_queued_and_taken_blocks_and_the_poster() {
-    let mut queue = Queue::new(2 * BLOCK).unwrap();
+    let mut queue = Queue::new(2 * ONE).unwrap();
     let poster = queue.poster();
-    let quota = ByteQuota::new(3 * BLOCK);
+    let quota = ByteQuota::new(3 * ONE);
     queue.lock().charge_to(Arc::clone(&quota)).unwrap();
     post(&queue, BLOCK, 1).unwrap();
     let mut taken = queue.lock().take_all();
@@ -92,26 +94,26 @@ fn growing_the_area_preserves_queued_and_taken_blocks_and_the_poster() {
     post(&queue, BLOCK, 2).unwrap();
     let newer = queue.lock().front().unwrap().bytes().as_ptr();
     assert_eq!(post(&queue, BLOCK, 3), Err(PostRefusedError::AreaFull));
-    assert_eq!(quota.used(), 2 * BLOCK);
+    assert_eq!(quota.used(), 2 * ONE);
 
-    assert!(queue.lock().ensure_byte_capacity(3 * BLOCK).unwrap());
+    assert!(queue.lock().ensure_byte_capacity(3 * ONE).unwrap());
     assert_eq!(queue.lock().dropped(), 1);
-    assert_eq!(queue.lock().taken_bytes(), BLOCK);
-    assert_eq!(queue.lock().held_bytes(), BLOCK);
+    assert_eq!(queue.lock().taken_bytes(), ONE);
+    assert_eq!(queue.lock().held_bytes(), ONE);
     assert_eq!(queue.lock().front().unwrap().bytes().as_ptr(), newer);
-    assert_eq!(quota.used(), 2 * BLOCK);
+    assert_eq!(quota.used(), 2 * ONE);
     let bytes = vec![3; BLOCK];
     let sink = UnclaimedSink::default();
     let candidate = candidate_under(&bytes, DatagramFinishPolicy::LastTakes, &sink);
     poster.post(&arrived(&bytes), candidate).unwrap();
-    assert_eq!(quota.used(), 3 * BLOCK);
+    assert_eq!(quota.used(), 3 * ONE);
     assert_eq!(post(&queue, 1, 4), Err(PostRefusedError::AreaFull));
-    assert!(queue.lock().ensure_byte_capacity(4 * BLOCK).unwrap());
+    assert!(queue.lock().ensure_byte_capacity(4 * ONE).unwrap());
     assert_eq!(post(&queue, 1, 4), Err(PostRefusedError::QuotaFull));
     assert_eq!(quota.refused(), 1);
     queue.lock().put_back(taken);
     assert_eq!(queue.lock().taken_bytes(), 0);
-    assert_eq!(queue.lock().held_bytes(), 3 * BLOCK);
+    assert_eq!(queue.lock().held_bytes(), 3 * ONE);
     let mut all = queue.lock().take_all();
     assert_eq!(all.front().unwrap().bytes().as_ptr(), older);
     assert_eq!(all.front().unwrap().bytes()[0], 1);
@@ -119,7 +121,7 @@ fn growing_the_area_preserves_queued_and_taken_blocks_and_the_poster() {
     assert_eq!(all.front().unwrap().bytes().as_ptr(), newer);
     assert_eq!(all.front().unwrap().bytes()[0], 2);
     drop(all.discard_front());
-    assert_eq!(quota.used(), BLOCK);
+    assert_eq!(quota.used(), ONE);
     assert_eq!(all.front().unwrap().bytes(), bytes);
     drop(all);
     assert_eq!(quota.used(), 0);
@@ -129,10 +131,10 @@ fn growing_the_area_preserves_queued_and_taken_blocks_and_the_poster() {
 fn a_smaller_or_impossible_request_preserves_the_live_capacity() {
     let mut queue = Queue::new(0).unwrap();
     assert_eq!(post(&queue, 1, 1), Err(PostRefusedError::AreaFull));
-    assert!(queue.lock().ensure_byte_capacity(2 * BLOCK).unwrap());
-    assert!(!queue.lock().ensure_byte_capacity(2 * BLOCK).unwrap());
+    assert!(queue.lock().ensure_byte_capacity(2 * ONE).unwrap());
+    assert!(!queue.lock().ensure_byte_capacity(2 * ONE).unwrap());
     post(&queue, BLOCK, 2).unwrap();
-    assert!(!queue.lock().ensure_byte_capacity(BLOCK).unwrap());
+    assert!(!queue.lock().ensure_byte_capacity(ONE).unwrap());
     let error = queue.lock().ensure_byte_capacity(usize::MAX).unwrap_err();
     assert_eq!(error.byte_capacity(), usize::MAX);
     post(&queue, BLOCK, 3).unwrap();
@@ -143,13 +145,13 @@ fn a_smaller_or_impossible_request_preserves_the_live_capacity() {
 
 #[test]
 fn a_block_shared_by_records_is_given_back_with_its_last_record() {
-    let mut queue = Queue::new(BLOCK).unwrap();
+    let mut queue = Queue::new(BLOCK + 2 * RECORD).unwrap();
     post(&queue, 100, 1).unwrap();
     post(&queue, 100, 2).unwrap();
     let mut taken = queue.lock().take_all();
-    assert_eq!(taken.held_bytes(), BLOCK);
+    assert_eq!(taken.held_bytes(), BLOCK + 2 * RECORD);
     drop(taken.discard_front());
-    assert_eq!(queue.lock().taken_bytes(), BLOCK);
+    assert_eq!(queue.lock().taken_bytes(), BLOCK + 2 * RECORD);
     let boxed = taken.box_front().unwrap();
     assert_eq!(boxed.bytes(), &[2; 100]);
     assert!(taken.is_empty());
@@ -195,11 +197,11 @@ fn records_put_back_come_before_those_posted_since() {
     queue.lock().put_back(taken);
     let mut area = queue.lock();
     assert_eq!(area.taken_bytes(), 0);
-    assert_eq!(area.held_bytes(), 2 * BLOCK);
+    assert_eq!(area.held_bytes(), 2 * BLOCK + 3 * RECORD);
     assert_eq!(area.len(), 2);
     assert_eq!(area.front().unwrap().bytes(), &[2; 10]);
     drop(area.discard_front());
-    assert_eq!(area.held_bytes(), BLOCK);
+    assert_eq!(area.held_bytes(), ONE);
     assert_eq!(area.front().unwrap().bytes(), &[3; 10]);
 }
 
@@ -215,7 +217,7 @@ fn dropping_what_was_taken_out_gives_everything_back() {
     let mut taken = queue.lock().take_all();
     taken.front().unwrap().claim();
     drop(taken.discard_front());
-    assert_eq!(queue.lock().taken_bytes(), 2 * BLOCK);
+    assert_eq!(queue.lock().taken_bytes(), 2 * (ONE + CORE));
     // the connection goes, with the records it took and did not read
     drop(taken);
     assert_eq!(queue.lock().taken_bytes(), 0);
@@ -250,11 +252,11 @@ fn taken_records_give_their_charge_back_as_they_are_freed() {
     post(&queue, BLOCK, 1).unwrap();
     post(&queue, BLOCK, 2).unwrap();
     let mut taken = queue.lock().take_all();
-    assert_eq!(quota.used(), 2 * BLOCK);
+    assert_eq!(quota.used(), 2 * ONE);
     post(&queue, BLOCK, 3).unwrap();
-    assert_eq!(quota.used(), 3 * BLOCK);
+    assert_eq!(quota.used(), 3 * ONE);
     drop(taken.discard_front());
-    assert_eq!(quota.used(), 2 * BLOCK);
+    assert_eq!(quota.used(), 2 * ONE);
     // the quota stops counting what is held: the records taken out too
     queue.lock().stop_charging();
     assert_eq!(quota.used(), 0);
@@ -271,7 +273,7 @@ fn records_put_back_stay_charged() {
     post(&queue, BLOCK, 1).unwrap();
     let taken = queue.lock().take_all();
     queue.lock().put_back(taken);
-    assert_eq!(quota.used(), BLOCK);
+    assert_eq!(quota.used(), ONE);
     drop(queue.lock().discard_front());
     assert_eq!(quota.used(), 0);
 }

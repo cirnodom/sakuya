@@ -349,10 +349,12 @@ where
     /// What decides whether a connection goes on after a valid Retry.
     pub retry_policy: Rp,
     /// Initial byte capacity of each logical path's datagram receive area.
-    /// A full area drops new datagrams. Zero admits none. Before handshake
-    /// completion the handshake owner can raise the initial path's limit.
-    /// Future paths inherit the increase. Existing additional paths keep
-    /// their own limits.
+    /// A full area drops new datagrams. It counts 16 KiB for each block it
+    /// copies datagrams into and a small fixed amount for each datagram, so
+    /// a capacity below one block and one such amount admits none. Before
+    /// handshake completion the handshake owner can raise the initial
+    /// path's limit. Future paths inherit the increase. Existing additional
+    /// paths keep their own limits.
     pub receive_queue_byte_capacity: usize,
 }
 

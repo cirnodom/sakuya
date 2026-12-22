@@ -10,8 +10,10 @@ use sakuya_endpoint_v1::dropped_input::DroppedInputCounts;
 /// The length of the Initial datagrams of these tests, the smallest a client
 /// sends (RFC 9000 §14.1).
 const INITIAL: usize = 1200;
-/// The memory a receive area counts for its first record: a block.
+/// The block a receive area allocates for its first record.
 const BLOCK: usize = 16 * 1024;
+/// More than a receive area counts for one record besides its block.
+const RECORD: usize = 512;
 /// How long a datagram that is not taken is given to show that it is not.
 const QUIET: Duration = Duration::from_millis(300);
 
@@ -80,8 +82,8 @@ fn incoming_connections_hold_no_more_bytes_than_their_quota_allows() {
 fn the_datagrams_queued_for_an_incoming_connection_count_in_the_same_quota() {
     run(async {
         let mut config = server_config();
-        // the first datagram, and a receive area's first block
-        config.routing.incoming_byte_capacity = INITIAL + BLOCK;
+        // the first datagram, and a receive area's first block and record
+        config.routing.incoming_byte_capacity = INITIAL + BLOCK + RECORD;
         let server = server_on(config);
         let mut incoming = server.attempts;
         let peer = bind();
@@ -111,7 +113,7 @@ fn the_datagrams_queued_for_an_incoming_connection_count_in_the_same_quota() {
 fn the_same_incoming_quota_bounds_late_initials_at_the_receiver() {
     run(async {
         const EARLY: usize = 100;
-        for (byte_capacity, fits) in [(EARLY + BLOCK, true), (EARLY + BLOCK - 1, false)] {
+        for (byte_capacity, fits) in [(EARLY + BLOCK + RECORD, true), (EARLY + BLOCK, false)] {
             let mut config = server_config();
             config.routing.incoming_byte_capacity = byte_capacity;
             let server = server_on(config);
@@ -224,9 +226,9 @@ fn a_copy_declined_while_another_waits_for_its_claim_is_counted_when_nothing_cla
 fn a_receive_area_that_cannot_hold_a_datagram_counts_it() {
     run(async {
         let mut config = server_config();
-        // one block: 13 datagrams of 1200 bytes fit in it, a 14th would
-        // need a second
-        config.routing.receive_queue_byte_capacity = BLOCK;
+        // one block and its records: 13 datagrams of 1200 bytes fit in it, a
+        // 14th would need a second
+        config.routing.receive_queue_byte_capacity = BLOCK + 14 * RECORD;
         let server = server_on(config);
         let mut incoming = server.attempts;
         let peer = bind();
@@ -312,13 +314,44 @@ fn unclaimed_datagrams_are_bounded_by_their_byte_quota_not_incoming_queue_capaci
     });
 }
 
+/// What a receive area counts for one record of an attempt besides its
+/// block.
+#[cfg(feature = "test-util")]
+async fn record_overhead() -> usize {
+    let server = server();
+    let mut incoming = server.attempts;
+    let peer = bind();
+    let link = within("a link to the server", peer.connect(server.address))
+        .await
+        .unwrap();
+    let (dcid, scid) = ([0x0d; 8], [0x5c; 4]);
+    send_on(&link, long_packet(true, &dcid, &scid, INITIAL)).await;
+    let input = registered(&mut incoming).await;
+    send_on(&link, long_packet(true, &dcid, &scid, INITIAL)).await;
+    let queued = within("the second datagram is queued", async {
+        loop {
+            let used = server.endpoint.quota_used_bytes().incoming;
+            if used > INITIAL {
+                return used;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    drop(input);
+    queued - INITIAL - BLOCK
+}
+
+#[cfg(feature = "test-util")]
 #[test]
 fn zero_rtt_past_the_limit_before_initial_does_not_count_incoming_quota_refusals() {
     run(async {
         const ZERO_RTT: usize = 100;
         let mut config = server_config();
-        // Holds 16 0-RTT datagrams in `flight` plus one 16 KiB receive block.
-        config.routing.incoming_byte_capacity = 16 * ZERO_RTT + BLOCK;
+        // Holds 16 0-RTT datagrams in `flight` plus one 16 KiB receive block
+        // with 17 records.
+        config.routing.incoming_byte_capacity =
+            16 * ZERO_RTT + BLOCK + 17 * record_overhead().await;
         let server = server_on(config);
         let mut incoming = server.attempts;
         let peer = bind();
@@ -334,7 +367,7 @@ fn zero_rtt_past_the_limit_before_initial_does_not_count_incoming_quota_refusals
 
         // Queue 17 more 0-RTTs (2..=18) into the receiver's single block before
         // polling `initial_arrived`. When the 17th is read, the 18th still pins
-        // the block so the incoming quota is completely full (16 * 100 + BLOCK).
+        // the block so the incoming quota is completely full.
         for _ in 0..17 {
             send_on(&link, long_packet(false, &dcid, &scid, ZERO_RTT)).await;
         }

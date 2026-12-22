@@ -88,7 +88,7 @@ fn grants() -> InitialReceiveSettings {
 #[test]
 fn only_choose_the_server_configuration_after_reading_a_fragmented_hello() {
     run(async {
-        let mut server = ListeningOnly::new(BLOCK);
+        let mut server = ListeningOnly::new(AREA);
         let relay = spawn_hold_continuations_relay(server.address).await;
         let client = client_endpoint(endpoint_config());
         let labels = Arc::new(RecordedLabels::default());
@@ -236,7 +236,7 @@ fn the_host_reads_ordered_bytes_across_datagrams_and_refuses_without_configurati
                 .ensure_receive_queue_byte_capacity(usize::MAX)
                 .is_err()
         );
-        assert!(receiving.ensure_receive_queue_byte_capacity(BLOCK).unwrap());
+        assert!(receiving.ensure_receive_queue_byte_capacity(AREA).unwrap());
 
         // The fixture supplies the message length. No second TLS parser is needed.
         let progress = Cell::new(0);
@@ -281,7 +281,7 @@ fn the_host_reads_ordered_bytes_across_datagrams_and_refuses_without_configurati
 #[test]
 fn retry_then_return_the_retried_input_for_refusal_without_configuration() {
     run(async {
-        let mut server = ListeningOnly::new(BLOCK);
+        let mut server = ListeningOnly::new(AREA);
         let client = client_endpoint(endpoint_config());
         let labels = Arc::new(RecordedLabels::default());
         let settings = client_config(&labels);

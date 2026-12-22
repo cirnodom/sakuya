@@ -13,6 +13,7 @@
 //! mechanism never reads: releasing the last reference drops the core, and
 //! [`Drop`] gets exclusive access through `&mut self` without locking.
 
+use core::alloc::Layout;
 use core::fmt;
 use core::mem;
 use core::sync::SyncView;
@@ -79,6 +80,18 @@ impl<Inner, Handoff: UnclaimedHandoff<Inner>> ClaimCore<Inner, Handoff> {
             reflow: SyncView::new(Some((reflow, handoff))),
         })
     }
+
+    /// The size of the allocation a core is shared in: the core after the two
+    /// reference counts of the `Arc`. It leaves out what the reflow copy and
+    /// the handoff allocate themselves.
+    pub(super) const ALLOCATED_BYTES: usize = {
+        // invariant: the counts and a core, which exists as a type, stay far
+        // below the largest layout
+        match Layout::new::<[usize; 2]>().extend(Layout::new::<Self>()) {
+            Ok((layout, _)) => layout.pad_to_align().size(),
+            Err(_) => panic!("the layout of a shared core does not overflow"),
+        }
+    };
 
     /// Marks the candidate set complete, just before the first delivery.
     ///

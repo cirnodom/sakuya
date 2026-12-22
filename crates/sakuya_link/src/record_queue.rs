@@ -14,8 +14,9 @@
 //!
 //! - [`BlockRecordQueue`] keeps records one after another in blocks of a
 //!   fixed size, never across a block boundary, counts each block in full
-//!   from when it is allocated, and frees a block as soon as its records have
-//!   been taken out.
+//!   from when it is allocated together with the fixed memory each of its
+//!   records takes, and frees a block as soon as its records have been taken
+//!   out.
 //! - [`BoxedRecordQueue`] keeps each record in an allocation of exactly its
 //!   size, and hands that allocation out when the record is taken.
 //!
@@ -133,9 +134,10 @@ pub trait RecordQueue {
         self.len() == 0
     }
 
-    /// The bytes of memory the queue holds for its records, including space
+    /// The bytes of memory the queue counts for its records, including space
     /// that no record uses: the rest of a block that records are still
-    /// written into, or the end of one a record did not fit in.
+    /// written into, or the end of one a record did not fit in. Whether the
+    /// fixed memory of each record counts is the implementation's to say.
     fn held_bytes(&self) -> usize;
 }
 
@@ -149,11 +151,20 @@ pub trait RecordQueue {
 /// in. A block is freed as soon as its last record has been taken out; none is
 /// kept for reuse.
 ///
-/// The memory held ([`held_bytes`](RecordQueue::held_bytes)) is the memory
-/// allocated: a block counts in full from the moment it is allocated, the
-/// space no record uses yet included, so the byte capacity bounds what the
-/// queue allocates. A queue whose byte capacity is below `BLOCK_SIZE` holds
-/// no record, since every block it would need is larger than its capacity.
+/// The memory held ([`held_bytes`](RecordQueue::held_bytes)) has two parts.
+/// A block counts in full from the moment it is allocated, the space no
+/// record uses yet included. Each record adds its fixed overhead: the entry
+/// the queue keeps for it, its metadata included, and what the caller says
+/// the record keeps allocated outside the queue
+/// ([`push_with_attached`](Self::push_with_attached)). The overhead of a
+/// record counts until its block is freed, also once the record was taken
+/// out, so that what the queue holds shrinks once for each block. The byte
+/// capacity thus bounds how many records of a few bytes, or of none, the
+/// queue holds, as well as its blocks. Room for further entries that the
+/// queue has allocated ahead, as a growing list does, is not counted.
+///
+/// A queue whose byte capacity is below `BLOCK_SIZE` and the overhead of one
+/// record together holds no record.
 ///
 /// [`pop_front`](RecordQueue::pop_front) copies the record out of its block.
 ///
@@ -175,6 +186,9 @@ struct Block {
     data: Vec<u8>,
     /// The bytes allocated for the block, as counted in `held_bytes`.
     size: usize,
+    /// The overhead of every record written into the block, taken out or
+    /// not, as counted in `held_bytes`.
+    overhead: usize,
     /// The start of the oldest record not yet taken out.
     head: usize,
     /// The records in the block not yet taken out.
@@ -194,8 +208,8 @@ struct BlockEntry<M> {
 }
 
 impl<M, const BLOCK_SIZE: usize> BlockRecordQueue<M, BLOCK_SIZE> {
-    /// An empty queue that allocates at most `byte_capacity` bytes for its
-    /// blocks.
+    /// An empty queue that holds at most `byte_capacity` bytes: its blocks
+    /// and the overhead of their records.
     ///
     /// Building a queue whose `BLOCK_SIZE` is not a power of two, or is zero,
     /// is a compile-time error.
@@ -222,15 +236,71 @@ impl<M, const BLOCK_SIZE: usize> BlockRecordQueue<M, BLOCK_SIZE> {
     }
 
     /// By how many bytes [`held_bytes`](RecordQueue::held_bytes) grows when
-    /// a record of `len` bytes is pushed: nothing when the newest block has
-    /// room for it, the size of the new block otherwise. It does not look at
-    /// the byte capacity.
+    /// a record of `len` bytes that keeps `attached_bytes` allocated outside
+    /// the queue is pushed: the overhead of the record, and the size of a new
+    /// block when the newest one has no room for it. It does not look at the
+    /// byte capacity.
     #[must_use]
-    pub fn growth_for(&self, len: usize) -> usize {
-        match self.blocks.back() {
+    pub fn growth_for(&self, len: usize, attached_bytes: usize) -> usize {
+        let block = match self.blocks.back() {
             Some(block) if block.room() >= len => 0,
             _ => len.max(BLOCK_SIZE),
+        };
+        block.saturating_add(Self::overhead(attached_bytes))
+    }
+
+    /// The fixed memory of a record that keeps `attached_bytes` allocated
+    /// outside the queue.
+    fn overhead(attached_bytes: usize) -> usize {
+        size_of::<BlockEntry<M>>().saturating_add(attached_bytes)
+    }
+
+    /// Copies `bytes` in as the newest record, with `meta`, as
+    /// [`push`](RecordQueue::push) does, for a record whose metadata keeps
+    /// `attached_bytes` allocated outside the queue. They count in
+    /// [`held_bytes`](RecordQueue::held_bytes) with the queue's own entry.
+    ///
+    /// # Errors
+    ///
+    /// [`RecordQueueFullError`] when the queue, with this record added,
+    /// would hold more than its byte capacity. The queue is unchanged.
+    pub fn push_with_attached(
+        &mut self,
+        meta: M,
+        bytes: &[u8],
+        attached_bytes: usize,
+    ) -> Result<(), RecordQueueFullError<M>> {
+        let len = bytes.len();
+        let growth = self.growth_for(len, attached_bytes);
+        // what is held passes the capacity only after a `prepend` the
+        // caller did not keep within it; nothing more fits then
+        if growth > self.byte_capacity.saturating_sub(self.held_bytes) {
+            return Err(RecordQueueFullError::new(meta));
         }
+        let overhead = Self::overhead(attached_bytes);
+        let last = self.blocks.back_mut().filter(|block| block.room() >= len);
+        if let Some(block) = last {
+            // The block was counted in full when it was allocated.
+            block.data.extend_from_slice(bytes);
+            block.overhead += overhead;
+            block.records += 1;
+        } else {
+            let size = len.max(BLOCK_SIZE);
+            // Not zeroed: the records are written in order, and nothing
+            // past the last one is read.
+            let mut data = Vec::with_capacity(size);
+            data.extend_from_slice(bytes);
+            self.blocks.push_back(Block {
+                data,
+                size,
+                overhead,
+                head: 0,
+                records: 1,
+            });
+        }
+        self.held_bytes += growth;
+        self.records.push_back(BlockEntry { meta, len });
+        Ok(())
     }
 
     /// Puts the records of `front` before the records of this queue, in
@@ -261,7 +331,7 @@ impl<M, const BLOCK_SIZE: usize> BlockRecordQueue<M, BLOCK_SIZE> {
         block.head += entry.len;
         block.records -= 1;
         if block.records == 0 {
-            self.held_bytes -= block.size;
+            self.held_bytes -= block.size + block.overhead;
             self.blocks.pop_front();
         }
         Some(entry)
@@ -273,33 +343,7 @@ impl<M, const BLOCK_SIZE: usize> RecordQueue for BlockRecordQueue<M, BLOCK_SIZE>
     type Owned = Bytes;
 
     fn push(&mut self, meta: M, bytes: &[u8]) -> Result<(), RecordQueueFullError<M>> {
-        let len = bytes.len();
-        let last = self.blocks.back_mut().filter(|block| block.room() >= len);
-        if let Some(block) = last {
-            // The block was counted in full when it was allocated.
-            block.data.extend_from_slice(bytes);
-            block.records += 1;
-        } else {
-            let size = len.max(BLOCK_SIZE);
-            // what is held passes the capacity only after a `prepend` the
-            // caller did not keep within it; nothing more fits then
-            if size > self.byte_capacity.saturating_sub(self.held_bytes) {
-                return Err(RecordQueueFullError::new(meta));
-            }
-            // Not zeroed: the records are written in order, and nothing
-            // past the last one is read.
-            let mut data = Vec::with_capacity(size);
-            data.extend_from_slice(bytes);
-            self.blocks.push_back(Block {
-                data,
-                size,
-                head: 0,
-                records: 1,
-            });
-            self.held_bytes += size;
-        }
-        self.records.push_back(BlockEntry { meta, len });
-        Ok(())
+        self.push_with_attached(meta, bytes, 0)
     }
 
     fn front_mut(&mut self) -> Option<Record<&mut M, &mut [u8]>> {
