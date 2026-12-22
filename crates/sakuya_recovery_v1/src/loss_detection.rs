@@ -141,6 +141,9 @@ pub struct LossDetectionState<I, S, Ls> {
     ack_eliciting_outstanding: usize,
     kept: VecDeque<KeptPacket<I>>,
     batches: VecDeque<KeptBatch<I, Ls>>,
+    /// No batch's retention ends before it; `None` when that is not known,
+    /// after a batch was added.
+    expiry_lower_bound: Option<I>,
     next_batch: u64,
 }
 
@@ -155,6 +158,7 @@ impl<I, S, Ls> Default for LossDetectionState<I, S, Ls> {
             ack_eliciting_outstanding: 0,
             kept: VecDeque::new(),
             batches: VecDeque::new(),
+            expiry_lower_bound: None,
             next_batch: 0,
         }
     }
@@ -394,7 +398,8 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
     where
         Ls: Clone,
     {
-        if self.kept.is_empty() || ranges.is_empty() {
+        // an ACK frame repeats what earlier ones acknowledged, mostly
+        if !ranges.iter().any(|range| self.keeps_any(range)) {
             return Vec::new();
         }
         if is_strictly_descending(ranges) {
@@ -431,6 +436,14 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
             }
             sorted.get(index).is_some_and(|&(start, _)| start <= number)
         })
+    }
+
+    /// Whether a kept packet's number is in `range`.
+    fn keeps_any(&self, range: &RangeInclusive<PacketNumber>) -> bool {
+        let start = self.kept.partition_point(|p| p.number < *range.start());
+        self.kept
+            .get(start)
+            .is_some_and(|p| p.number <= *range.end())
     }
 
     fn collect_spuriously_lost_batches(
@@ -470,6 +483,10 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
 
     /// Drop the kept lost packets whose batch's retention ended by `now`.
     pub fn discard_expired(&mut self, now: I) {
+        // Nothing can expire before the bound: skip the walk.
+        if self.batches.is_empty() || self.expiry_lower_bound.is_some_and(|at| now < at) {
+            return;
+        }
         self.batches.retain(|b| b.retain_until > now);
         let batches = &self.batches;
         self.kept
@@ -478,6 +495,7 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
         let kept = &self.kept;
         self.batches
             .retain(|b| kept.binary_search_by_key(&b.id, |p| p.batch).is_ok());
+        self.expiry_lower_bound = self.batches.iter().map(|b| b.retain_until).min();
     }
 }
 
@@ -550,6 +568,7 @@ impl<I: Copy, S, Ls> LostBatch<'_, I, S, Ls> {
                 retain_until,
                 loss,
             });
+            self.state.expiry_lower_bound = None;
         }
     }
 }

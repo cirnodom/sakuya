@@ -305,6 +305,43 @@ fn kept_lost_packets_are_discarded_when_their_batchs_retention_ends() {
     assert_eq!(kept(&state), [(2, 100, 8)]);
 }
 
+/// A batch added after the retention was looked at can end sooner than those
+/// before it.
+#[test]
+fn a_later_batch_kept_for_less_time_is_discarded_first() {
+    let mut state = State::new();
+    lose(&mut state, &[1], 7, 100);
+    state.discard_expired(ms(10));
+    lose(&mut state, &[2], 8, 50);
+    state.discard_expired(ms(50));
+    assert_eq!(kept(&state), [(1, 100, 7)]);
+    state.discard_expired(ms(99));
+    assert_eq!(kept(&state), [(1, 100, 7)]);
+    state.discard_expired(ms(100));
+    assert_eq!(kept(&state), []);
+}
+
+/// Of the ranges of an ACK frame, one that holds no kept packet does not hide
+/// one that does.
+#[test]
+fn ranges_between_the_kept_packets_hand_back_nothing_and_leave_them_kept() {
+    let mut state = State::new();
+    lose(&mut state, &[3, 5, 9], 7, 100);
+    let ranges = |ranges: &[(u64, u64)]| -> Vec<_> {
+        ranges
+            .iter()
+            .map(|&(start, end)| pn(start)..=pn(end))
+            .collect()
+    };
+    let missed = ranges(&[(10, 12), (6, 8), (4, 4), (0, 2)]);
+    assert_eq!(state.take_spuriously_lost_batches(&missed), []);
+    assert_eq!(kept(&state).len(), 3);
+    let taken = state.take_spuriously_lost_batches(&ranges(&[(6, 8), (5, 5), (0, 2)]));
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].1.len(), 1);
+    assert_eq!(kept(&state).len(), 2);
+}
+
 #[test]
 fn packets_are_kept_as_they_are_handed_out() {
     let mut state = state_with(4);
