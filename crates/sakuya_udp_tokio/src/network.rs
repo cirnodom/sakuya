@@ -2,151 +2,29 @@
 //! and their addresses, kept as the system reports changes.
 //!
 //! Nothing runs in the background. A [`Network`] takes in what the system has
-//! reported whenever it is asked something, and a wait for a change reads the
-//! reports itself, for every other wait too, as the receives of a binding do
-//! with its socket.
+//! reported whenever it is asked something, and a wait on a binding or a link
+//! reads the reports that arrive meanwhile, for everyone.
 
 use core::{
-    net::IpAddr,
-    num::NonZeroU32,
+    future::Future,
+    net::{IpAddr, SocketAddr},
     pin::pin,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
     io,
-    sync::Mutex,
+    sync::{Mutex, MutexGuard, Weak},
 };
 
-use futures_util::future::select;
-use tokio::sync::{Notify, Semaphore};
+use futures_util::future::{Either, select};
+use tokio::sync::Notify;
 
-use crate::{shared::lock, sys::NetworkWatch};
+pub(crate) use self::interfaces::{
+    Attachment, Change, InterfaceAddress, InterfaceFacts, Interfaces, Loss, Tie, Update,
+};
+use crate::{request::InterfaceIndex, shared::lock, sys::NetworkWatch};
 
-/// The number the kernel gave an interface: it names one interface while
-/// that interface exists.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct InterfaceIndex(NonZeroU32);
-
-impl InterfaceIndex {
-    /// `None` for zero, which stands for no interface.
-    pub(crate) fn new(index: u32) -> Option<Self> {
-        NonZeroU32::new(index).map(Self)
-    }
-}
-
-/// An address of an interface. The same local address can be on an interface
-/// more than once, with other prefixes or other ends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct InterfaceAddress {
-    /// The address of this host.
-    pub(crate) local: IpAddr,
-    /// The address the prefix is of: the local one, or the other end of a
-    /// point-to-point interface.
-    pub(crate) prefix: IpAddr,
-    pub(crate) prefix_length: u8,
-}
-
-/// What the system says of an interface itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct InterfaceFacts {
-    /// The largest IP packet it sends, in bytes.
-    pub(crate) mtu: usize,
-    pub(crate) loopback: bool,
-}
-
-/// A change the system reported, or one entry of a read of everything.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Update {
-    Interface(InterfaceIndex, InterfaceFacts),
-    InterfaceGone(InterfaceIndex),
-    Address(InterfaceIndex, InterfaceAddress),
-    AddressGone(InterfaceIndex, InterfaceAddress),
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct Interface {
-    facts: InterfaceFacts,
-    addresses: BTreeSet<InterfaceAddress>,
-}
-
-/// The interfaces of this host.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Interfaces(BTreeMap<InterfaceIndex, Interface>);
-
-impl Interfaces {
-    /// Takes in `update`; whether it changed anything.
-    pub(crate) fn apply(&mut self, update: Update) -> bool {
-        match update {
-            Update::Interface(index, facts) => match self.0.get_mut(&index) {
-                Some(interface) => core::mem::replace(&mut interface.facts, facts) != facts,
-                None => {
-                    let addresses = BTreeSet::new();
-                    self.0.insert(index, Interface { facts, addresses });
-                    true
-                }
-            },
-            Update::InterfaceGone(index) => self.0.remove(&index).is_some(),
-            // An address of an interface that is not known is of one that is
-            // gone again, whose removal follows.
-            Update::Address(index, address) => self
-                .0
-                .get_mut(&index)
-                .is_some_and(|interface| interface.addresses.insert(address)),
-            Update::AddressGone(index, address) => self
-                .0
-                .get_mut(&index)
-                .is_some_and(|interface| interface.addresses.remove(&address)),
-        }
-    }
-
-    /// The MTU of the interface that has `local`, the smallest one if several
-    /// have it. A loopback interface has every address of its prefixes.
-    fn mtu(&self, local: IpAddr) -> Option<usize> {
-        let with = |has: fn(&Interface, IpAddr) -> bool| {
-            self.0
-                .values()
-                .filter(|interface| has(interface, local))
-                .map(|interface| interface.facts.mtu)
-                .min()
-        };
-        with(Interface::has).or_else(|| with(Interface::loops_back))
-    }
-}
-
-impl Interface {
-    fn has(&self, local: IpAddr) -> bool {
-        self.addresses.iter().any(|address| address.local == local)
-    }
-
-    fn loops_back(&self, local: IpAddr) -> bool {
-        self.facts.loopback && self.addresses.iter().any(|address| address.covers(local))
-    }
-}
-
-impl InterfaceAddress {
-    fn covers(&self, ip: IpAddr) -> bool {
-        let (differing, width) = match (self.prefix, ip) {
-            (IpAddr::V4(prefix), IpAddr::V4(ip)) => {
-                ((prefix.to_bits() ^ ip.to_bits()).leading_zeros(), 32)
-            }
-            (IpAddr::V6(prefix), IpAddr::V6(ip)) => {
-                ((prefix.to_bits() ^ ip.to_bits()).leading_zeros(), 128)
-            }
-            _ => return false,
-        };
-        differing >= u32::from(self.prefix_length).min(width)
-    }
-}
-
-/// The MTU for one local address, with the generation of the interfaces it
-/// was read from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct KnownMtu {
-    pub(crate) generation: u64,
-    /// `None`: no interface has the address.
-    pub(crate) mtu: Option<usize>,
-}
+mod interfaces;
 
 /// What the system has reported since it was last asked.
 pub(crate) enum Report {
@@ -156,8 +34,33 @@ pub(crate) enum Report {
     Missed,
 }
 
-/// The interfaces of this host and the reports of their changes.
-pub(crate) struct Network {
+/// Where the system sends datagrams for some peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Route {
+    pub(crate) interface: InterfaceIndex,
+    /// The local address they are sent from.
+    pub(crate) source: IpAddr,
+}
+
+/// The MTU of one interface, with the generation of the interfaces it was
+/// read from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct KnownMtu {
+    pub(crate) generation: u64,
+    /// `None`: the interface is gone.
+    pub(crate) mtu: Option<usize>,
+}
+
+/// What hears that something of the network was lost.
+pub(crate) trait LossListener {
+    /// An interface, a connection of one, or an address is gone. Called
+    /// without a lock of the network held.
+    fn network_lost(&self);
+}
+
+/// The interfaces of this host and the reports of their changes, with the
+/// bindings that depend on them.
+pub(crate) struct Network<L> {
     watch: NetworkWatch,
     /// Held while reports are taken, so that they are taken in in order.
     interfaces: Mutex<Interfaces>,
@@ -167,11 +70,10 @@ pub(crate) struct Network {
     /// written under their lock.
     outdated: AtomicBool,
     changed: Notify,
-    /// One permit: whoever holds it waits for reports for everyone.
-    turn: Semaphore,
+    listeners: Mutex<Vec<Weak<L>>>,
 }
 
-impl Network {
+impl<L: LossListener> Network<L> {
     /// Reads the interfaces, and has the system report their changes from
     /// then on.
     ///
@@ -180,32 +82,49 @@ impl Network {
     /// Panics outside a tokio runtime with its IO driver on.
     pub(crate) fn open() -> io::Result<Self> {
         let watch = NetworkWatch::open()?;
-        let interfaces = Mutex::new(watch.read_all()?);
+        let mut interfaces = Interfaces::default();
+        interfaces.adopt(watch.read_all()?);
         Ok(Self {
             watch,
-            interfaces,
+            interfaces: Mutex::new(interfaces),
             generation: AtomicU64::new(0),
             outdated: AtomicBool::new(false),
             changed: Notify::new(),
-            turn: Semaphore::new(1),
+            listeners: Mutex::new(Vec::new()),
         })
+    }
+
+    /// Has `listener` hear of losses for as long as it lives.
+    pub(crate) fn listen(&self, listener: Weak<L>) {
+        let mut listeners = lock(&self.listeners);
+        listeners.retain(|listener| listener.strong_count() > 0);
+        listeners.push(listener);
     }
 
     /// Takes in what the system has reported. It costs no system call while
     /// the runtime has seen no report arrive.
     pub(crate) fn refresh(&self) {
-        if !self.watch.has_reports() && !self.outdated.load(Ordering::Relaxed) {
-            return;
+        if self.watch.has_reports() || self.outdated.load(Ordering::Relaxed) {
+            self.take_reports(NetworkWatch::take);
         }
-        let changed = {
-            let mut interfaces = lock(&self.interfaces);
+    }
+
+    /// Takes in what the system has reported, also what the runtime has not
+    /// seen arrive yet.
+    pub(crate) fn catch_up(&self) {
+        self.take_reports(NetworkWatch::take_now);
+    }
+
+    fn take_reports(&self, take: fn(&NetworkWatch) -> Option<Report>) {
+        let change = {
+            let mut interfaces = self.interfaces();
             let mut missed = self.outdated.load(Ordering::Relaxed);
-            let mut changed = false;
-            while let Some(report) = self.watch.take() {
+            let mut change = Change::Nothing;
+            while let Some(report) = take(&self.watch) {
                 match report {
                     Report::Updates(updates) => {
                         for update in updates {
-                            changed |= interfaces.apply(update);
+                            change = change.max(interfaces.apply(update));
                         }
                     }
                     Report::Missed => missed = true,
@@ -215,55 +134,85 @@ impl Network {
                 let read = self.watch.read_all();
                 self.outdated.store(read.is_err(), Ordering::Relaxed);
                 if let Ok(read) = read {
-                    changed |= *interfaces != read;
-                    *interfaces = read;
+                    change = change.max(interfaces.adopt(read));
                 }
             }
-            if changed {
+            if change != Change::Nothing {
                 self.generation.fetch_add(1, Ordering::Release);
             }
-            changed
+            change
         };
-        if changed {
+        if change == Change::Loss {
+            let listeners = lock(&self.listeners).clone();
+            for listener in listeners.iter().filter_map(Weak::upgrade) {
+                listener.network_lost();
+            }
+        }
+        if change != Change::Nothing {
             self.changed.notify_waiters();
         }
+    }
+
+    /// The interfaces as last taken in.
+    pub(crate) fn interfaces(&self) -> MutexGuard<'_, Interfaces> {
+        lock(&self.interfaces)
     }
 
     pub(crate) fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
 
-    pub(crate) fn mtu(&self, local: IpAddr) -> KnownMtu {
-        let interfaces = lock(&self.interfaces);
+    pub(crate) fn mtu(&self, interface: InterfaceIndex) -> KnownMtu {
+        let interfaces = self.interfaces();
         KnownMtu {
             generation: self.generation(),
-            mtu: interfaces.mtu(local),
+            mtu: interfaces.get(interface).map(|facts| facts.mtu),
         }
+    }
+
+    /// Where the system sends datagrams for `peer`, given the local address or
+    /// the interface they are sent from.
+    pub(crate) fn route(
+        &self,
+        peer: SocketAddr,
+        source: Option<IpAddr>,
+        interface: Option<InterfaceIndex>,
+    ) -> io::Result<Route> {
+        self.watch.route(peer, source, interface)
     }
 
     /// Waits until the generation is no longer `seen`.
     pub(crate) async fn changed_from(&self, seen: u64) {
-        loop {
-            let mut changed = pin!(self.changed.notified());
-            changed.as_mut().enable();
-            self.refresh();
-            if self.generation() != seen {
-                return;
+        self.during(async {
+            loop {
+                let mut changed = pin!(self.changed.notified());
+                changed.as_mut().enable();
+                self.refresh();
+                if self.generation() != seen {
+                    return;
+                }
+                changed.await;
             }
-            select(changed, pin!(self.read_reports(seen))).await;
+        })
+        .await;
+    }
+
+    /// Waits for `wait`, and takes in what is reported meanwhile.
+    ///
+    /// Each report wakes every wait, and the first to run takes it in. Were it
+    /// one wait's turn to read for all, one that is held without being polled
+    /// would keep the end of a link from the waits on every binding.
+    pub(crate) async fn during<T>(&self, wait: impl Future<Output = T>) -> T {
+        match select(pin!(wait), pin!(self.read_reports())).await {
+            Either::Left((output, _)) => output,
+            Either::Right((never, _)) => never,
         }
     }
 
-    /// Reads the reports for every wait once it is this one's turn, until
-    /// the generation is no longer `seen`.
-    async fn read_reports(&self, seen: u64) {
-        let _turn = self.turn.acquire().await;
-        while self.generation() == seen {
-            self.watch.readable().await;
+    async fn read_reports(&self) -> ! {
+        loop {
             self.refresh();
+            self.watch.readable().await;
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

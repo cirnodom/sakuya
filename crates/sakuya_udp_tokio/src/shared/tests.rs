@@ -23,8 +23,8 @@ use sakuya_link::{
 
 use super::{Charge, QueuedPayload, Shared, lock};
 use crate::{
-    BindingEndedError, LinkEndedError, SocketFailedError, UdpBinding, UdpBindingConfig, UdpLink,
-    network::Network, sys,
+    BindingEndedError, ConnectError, LinkEndedError, SocketFailedError, UdpBinding,
+    UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver,
 };
 
 /// The bytes of a large datagram: four of them, and the start of the
@@ -40,11 +40,26 @@ fn run(test: impl Future<Output = ()>) {
 }
 
 fn bind() -> UdpBinding<TokioClock> {
-    UdpBinding::bind(
-        UdpBindingConfig::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
-        TokioClock,
-    )
-    .expect("a loopback socket binds")
+    bind_with(UdpBindingConfig::default())
+}
+
+fn bind_with(config: UdpBindingConfig) -> UdpBinding<TokioClock> {
+    UdpLinkDriver::new(TokioClock)
+        .expect("the interfaces are read")
+        .bind(
+            &UdpBindingRequest::address(Ipv4Addr::LOCALHOST.into(), 0),
+            config,
+        )
+        .expect("a loopback socket binds")
+}
+
+/// The link of `binding` to `peer`.
+fn link_to(binding: &UdpBinding<TokioClock>, peer: SocketAddr) -> UdpLink<TokioClock> {
+    let shared = binding.shared();
+    let interface = binding.interface().expect("it covers one address").index;
+    shared
+        .connect_from(shared.bound.ip(), interface, peer)
+        .unwrap()
 }
 
 async fn within<T>(future: impl Future<Output = T>) -> T {
@@ -124,9 +139,11 @@ fn a_datagram_kept_keeps_its_block_from_being_reused() {
 #[test]
 fn a_binding_with_zero_max_queued_datagrams_makes_no_unaccepted_link() {
     run(async {
-        let mut config = UdpBindingConfig::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
-        config.max_queued_datagrams = 0;
-        let server = UdpBinding::bind(config, TokioClock).expect("a loopback socket binds");
+        let config = UdpBindingConfig {
+            max_queued_datagrams: 0,
+            ..UdpBindingConfig::default()
+        };
+        let server = bind_with(config);
 
         let stranger = bind();
         let known = bind();
@@ -271,16 +288,8 @@ impl Wake for CheckReceiveLocks {
 #[test]
 fn receiving_notifies_acceptors_and_receivers_after_releasing_locks() {
     run(async {
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-        let shared = Arc::new(
-            Shared::new(
-                sys::open(address).unwrap(),
-                UdpBindingConfig::new(address),
-                TokioClock,
-                Arc::new(Network::open().unwrap()),
-            )
-            .unwrap(),
-        );
+        let server = bind();
+        let shared = Arc::clone(server.shared());
         let check = Arc::new(CheckReceiveLocks {
             shared: Arc::downgrade(&shared),
             observed: AtomicBool::new(false),
@@ -306,9 +315,7 @@ fn receiving_notifies_acceptors_and_receivers_after_releasing_locks() {
             b"first"
         );
         let known = bind();
-        let link = shared
-            .connect_link(shared.bound.ip(), known.local_address())
-            .unwrap();
+        let link = link_to(&server, known.local_address());
         let from_known = known.connect(shared.bound).await.unwrap();
         let mut arrived = pin!(link.entry().arrived.notified());
         assert!(
@@ -353,16 +360,11 @@ fn ending_interrupts_the_readers_backoff_and_wakes_each_wait_queue() {
 #[test]
 fn ending_discards_pooled_and_unaccepted_datagrams_even_with_live_links() {
     run(async {
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-        let config = UdpBindingConfig::new(address);
-        let opened = sys::open(address).unwrap();
-        let network = Arc::new(Network::open().unwrap());
-        let shared = Arc::new(Shared::new(opened, config, TokioClock, network).unwrap());
+        let server = bind();
+        let shared = Arc::clone(server.shared());
         let known = bind();
         let stranger = bind();
-        let link = shared
-            .connect_link(shared.bound.ip(), known.local_address())
-            .unwrap();
+        let link = link_to(&server, known.local_address());
         let from_known = known.connect(shared.bound).await.unwrap();
         let from_stranger = stranger.connect(shared.bound).await.unwrap();
         let _permit = shared.reader.acquire().await.unwrap();
@@ -396,8 +398,10 @@ fn ending_discards_pooled_and_unaccepted_datagrams_even_with_live_links() {
         within(shared.socket.peek_from(&mut [0; 4])).await.unwrap();
         shared.receive_once().unwrap();
         assert!(matches!(
-            shared.connect_link(shared.bound.ip(), known.local_address()),
-            Err(BindingEndedError::Requested)
+            within(server.connect(known.local_address())).await,
+            Err(ConnectError::Ended {
+                source: BindingEndedError::Requested
+            })
         ));
         let demux = shared.demux();
         assert!(demux.links.is_empty());

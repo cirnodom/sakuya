@@ -25,7 +25,7 @@ use sakuya_link::{
     ConnectingLinkBinding, CopiedPayload, EcnMarking, Link, LinkBinding, OutgoingDatagram,
     ReceivedDatagram,
 };
-use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
+use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver};
 use tokio::sync::mpsc;
 
 use super::{
@@ -90,11 +90,13 @@ fn run(test: impl Future<Output = ()>) {
 }
 
 fn bind() -> UdpBinding<TokioClock> {
-    UdpBinding::bind(
-        UdpBindingConfig::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
-        TokioClock,
-    )
-    .expect("a loopback socket binds")
+    UdpLinkDriver::new(TokioClock)
+        .expect("the interfaces are read")
+        .bind(
+            &UdpBindingRequest::address(Ipv4Addr::LOCALHOST.into(), 0),
+            UdpBindingConfig::default(),
+        )
+        .expect("a loopback socket binds")
 }
 
 async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {

@@ -1,9 +1,9 @@
 //! The kernel's routing socket (rtnetlink): reading the interfaces and their
-//! addresses, and hearing of their changes.
+//! addresses, hearing of their changes, and asking for routes.
 
 use std::{
     io::{self, IoSliceMut},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
     sync::Mutex,
 };
@@ -19,7 +19,8 @@ use nix::{
 use tokio::io::{Interest, unix::AsyncFd};
 
 use crate::{
-    network::{InterfaceAddress, InterfaceFacts, InterfaceIndex, Interfaces, Report, Update},
+    network::{InterfaceAddress, InterfaceFacts, Report, Route, Update},
+    request::InterfaceIndex,
     shared::lock,
 };
 
@@ -35,11 +36,15 @@ const HEADER_SIZE: usize = size_of::<libc::nlmsghdr>();
 const LINK_BODY_SIZE: usize = size_of::<libc::ifinfomsg>();
 /// The size of the kernel's `struct ifaddrmsg`.
 const ADDRESS_BODY_SIZE: usize = 8;
+/// The size of the kernel's `struct rtmsg`.
+const ROUTE_BODY_SIZE: usize = 12;
 const ATTRIBUTE_HEADER_SIZE: usize = 4;
 
 /// The kernel's reports of the changes of interfaces and addresses.
 pub(crate) struct NetworkWatch {
     reports: AsyncFd<OwnedFd>,
+    /// Where reports are received into; it is made when it is first needed.
+    buffer: Mutex<Vec<u8>>,
     requests: Mutex<Requests>,
 }
 
@@ -47,6 +52,7 @@ pub(crate) struct NetworkWatch {
 struct Requests {
     socket: OwnedFd,
     sequence: u32,
+    buffer: Vec<u8>,
 }
 
 impl NetworkWatch {
@@ -64,9 +70,11 @@ impl NetworkWatch {
         let reports = AsyncFd::with_interest(reports, Interest::READABLE)?;
         Ok(Self {
             reports,
+            buffer: Mutex::new(Vec::new()),
             requests: Mutex::new(Requests {
                 socket: open_socket(0)?,
                 sequence: 0,
+                buffer: vec![0; RECEIVE_SIZE],
             }),
         })
     }
@@ -86,81 +94,85 @@ impl NetworkWatch {
         }
     }
 
-    /// The next reports, or `None` once there are no more.
+    /// The next reports, or `None` once there are no more; also `None` while
+    /// the runtime has not seen any arrive.
     pub(crate) fn take(&self) -> Option<Report> {
         self.reports
-            .try_io(Interest::READABLE, |reports| {
-                let mut buffer = vec![0; RECEIVE_SIZE];
-                match receive(reports.as_fd(), &mut buffer) {
-                    Ok(received) => Ok(Report::Updates(
-                        Messages(&buffer[..received])
-                            .filter_map(|message| message.update())
-                            .collect(),
-                    )),
-                    Err(Errno::EINTR) => Ok(Report::Updates(Vec::new())),
-                    // The socket had no room for some report, or the buffer
-                    // for this one.
-                    Err(Errno::ENOBUFS | Errno::EMSGSIZE) => Ok(Report::Missed),
-                    // EAGAIN; no other error is known to occur.
-                    Err(_) => Err(io::ErrorKind::WouldBlock.into()),
-                }
+            .try_io(Interest::READABLE, |_| {
+                self.take_now().ok_or(io::ErrorKind::WouldBlock.into())
             })
             .ok()
     }
 
-    /// Reads every interface and address. The reports from before the read
-    /// are used up: they would undo what it found.
-    pub(crate) fn read_all(&self) -> io::Result<Interfaces> {
+    /// The next reports, or `None` once there are no more. It asks the
+    /// kernel even while the runtime has not seen any arrive.
+    pub(crate) fn take_now(&self) -> Option<Report> {
+        let mut buffer = lock(&self.buffer);
+        buffer.resize(RECEIVE_SIZE, 0);
+        match receive(self.reports.as_fd(), &mut buffer) {
+            Ok(received) => Some(Report::Updates(
+                Messages(&buffer[..received])
+                    .filter_map(|message| message.update())
+                    .collect(),
+            )),
+            Err(Errno::EINTR) => Some(Report::Updates(Vec::new())),
+            // The socket had no room for some report, or the buffer for this
+            // one.
+            Err(Errno::ENOBUFS | Errno::EMSGSIZE) => Some(Report::Missed),
+            // EAGAIN; no other error is known to occur.
+            Err(_) => None,
+        }
+    }
+
+    /// Reads every interface and address, the interfaces first. The reports
+    /// from before the read are used up: they would undo what it found.
+    pub(crate) fn read_all(&self) -> io::Result<Vec<Update>> {
         let mut requests = lock(&self.requests);
-        let mut buffer = vec![0; RECEIVE_SIZE];
         let mut attempt = 1;
-        self.discard_reports(&mut buffer);
+        self.discard_reports();
         loop {
-            let mut interfaces = Interfaces::default();
-            let whole = requests.read(libc::RTM_GETLINK, &mut buffer, &mut interfaces)?
-                && requests.read(libc::RTM_GETADDR, &mut buffer, &mut interfaces)?;
-            let changed = self.discard_reports(&mut buffer);
+            let mut found = Vec::new();
+            let whole = requests.read(libc::RTM_GETLINK, LINK_BODY_SIZE, &mut found)?
+                && requests.read(libc::RTM_GETADDR, ADDRESS_BODY_SIZE, &mut found)?;
+            let changed = self.discard_reports();
             if (whole && !changed) || attempt == READ_ATTEMPTS {
-                return Ok(interfaces);
+                return Ok(found);
             }
             attempt += 1;
         }
     }
 
     /// Uses up the reports there are; whether there were any.
-    fn discard_reports(&self, buffer: &mut [u8]) -> bool {
+    fn discard_reports(&self) -> bool {
         let mut any = false;
-        while matches!(
-            receive(self.reports.as_fd(), buffer),
-            Ok(_) | Err(Errno::EINTR | Errno::ENOBUFS | Errno::EMSGSIZE)
-        ) {
+        while self.take_now().is_some() {
             any = true;
         }
         any
     }
+
+    /// Where the kernel sends datagrams for `peer`, given the local address
+    /// or the interface they are sent from.
+    pub(crate) fn route(
+        &self,
+        peer: SocketAddr,
+        source: Option<IpAddr>,
+        interface: Option<InterfaceIndex>,
+    ) -> io::Result<Route> {
+        lock(&self.requests).route(peer.ip(), source, interface)
+    }
 }
 
 impl Requests {
-    /// Asks for everything of one kind and puts it into `interfaces`; `false`
-    /// when it changed while the kernel listed it.
-    fn read(
-        &mut self,
-        kind: u16,
-        buffer: &mut [u8],
-        interfaces: &mut Interfaces,
-    ) -> io::Result<bool> {
-        self.sequence = self.sequence.wrapping_add(1);
-        let request = dump_request(kind, self.sequence);
-        send(self.socket.as_raw_fd(), &request, MsgFlags::empty())?;
+    /// Asks for everything of one kind and puts it into `found`; `false`
+    /// when it changed while the kernel listed it. The body of zeros asks for
+    /// every interface and address family.
+    fn read(&mut self, kind: u16, body_size: usize, found: &mut Vec<Update>) -> io::Result<bool> {
+        self.ask(kind, libc::NLM_F_DUMP, &vec![0; body_size])?;
         let mut whole = true;
         loop {
-            // The kernel answers within the calls: there is always more to
-            // receive until the message that ends the answer.
-            let received = match receive(self.socket.as_fd(), buffer) {
-                Err(Errno::EINTR) => continue,
-                received => received?,
-            };
-            for message in Messages(&buffer[..received]) {
+            let received = self.answer()?;
+            for message in Messages(&self.buffer[..received]) {
                 if message.sequence != self.sequence {
                     continue;
                 }
@@ -168,12 +180,52 @@ impl Requests {
                 match libc::c_int::from(message.kind) {
                     libc::NLMSG_DONE => return Ok(whole),
                     libc::NLMSG_ERROR => return Err(message.error().into()),
-                    _ => {
-                        if let Some(update) = message.update() {
-                            interfaces.apply(update);
-                        }
-                    }
+                    _ => found.extend(message.update()),
                 }
+            }
+        }
+    }
+
+    fn route(
+        &mut self,
+        peer: IpAddr,
+        source: Option<IpAddr>,
+        interface: Option<InterfaceIndex>,
+    ) -> io::Result<Route> {
+        self.ask(
+            libc::RTM_GETROUTE,
+            0,
+            &route_request(peer, source, interface),
+        )?;
+        loop {
+            let received = self.answer()?;
+            for message in Messages(&self.buffer[..received]) {
+                if message.sequence != self.sequence {
+                    continue;
+                }
+                if libc::c_int::from(message.kind) == libc::NLMSG_ERROR {
+                    return Err(message.error().into());
+                }
+                return message.route(source).ok_or(Errno::ENETUNREACH.into());
+            }
+        }
+    }
+
+    fn ask(&mut self, kind: u16, flags: libc::c_int, body: &[u8]) -> io::Result<()> {
+        self.sequence = self.sequence.wrapping_add(1);
+        let request = request(kind, libc::NLM_F_REQUEST | flags, self.sequence, body);
+        send(self.socket.as_raw_fd(), &request, MsgFlags::empty())?;
+        Ok(())
+    }
+
+    /// Receives the next part of an answer and gives its length. The kernel
+    /// answers within the calls: there is always more to receive until the
+    /// message that ends the answer.
+    fn answer(&mut self) -> io::Result<usize> {
+        loop {
+            match receive(self.socket.as_fd(), &mut self.buffer) {
+                Err(Errno::EINTR) => {}
+                received => return Ok(received?),
             }
         }
     }
@@ -206,16 +258,8 @@ fn receive(fd: BorrowedFd<'_>, buffer: &mut [u8]) -> Result<usize, Errno> {
     Ok(if from_kernel { message.bytes } else { 0 })
 }
 
-/// The request for everything of one kind: its header, and a body of zeros,
-/// which asks for every interface and address family.
-fn dump_request(kind: u16, sequence: u32) -> Vec<u8> {
-    let body = if kind == libc::RTM_GETLINK {
-        LINK_BODY_SIZE
-    } else {
-        ADDRESS_BODY_SIZE
-    };
-    let length = HEADER_SIZE + body;
-    let flags = libc::NLM_F_REQUEST | libc::NLM_F_DUMP;
+fn request(kind: u16, flags: libc::c_int, sequence: u32, body: &[u8]) -> Vec<u8> {
+    let length = HEADER_SIZE + body.len();
     let mut request = Vec::with_capacity(length);
     request.extend_from_slice(
         &u32::try_from(length)
@@ -229,8 +273,51 @@ fn dump_request(kind: u16, sequence: u32) -> Vec<u8> {
             .to_ne_bytes(),
     );
     request.extend_from_slice(&sequence.to_ne_bytes());
-    request.resize(length, 0);
+    // The port of the sender, which the kernel fills in.
+    request.extend_from_slice(&[0; 4]);
+    request.extend_from_slice(body);
     request
+}
+
+/// The body that asks for the route to `peer`: `struct rtmsg`, with the
+/// family in byte 0 and the lengths of the two addresses in bytes 1 and 2,
+/// and the attributes.
+fn route_request(
+    peer: IpAddr,
+    source: Option<IpAddr>,
+    interface: Option<InterfaceIndex>,
+) -> Vec<u8> {
+    let (family, bits) = match peer {
+        IpAddr::V4(_) => (libc::AF_INET, 32),
+        IpAddr::V6(_) => (libc::AF_INET6, 128),
+    };
+    let mut body = vec![0; ROUTE_BODY_SIZE];
+    body[0] = u8::try_from(family).expect("a family of 8 bits");
+    body[1] = bits;
+    push_attribute(&mut body, libc::RTA_DST, &ip_bytes(peer));
+    if let Some(source) = source {
+        body[2] = bits;
+        push_attribute(&mut body, libc::RTA_SRC, &ip_bytes(source));
+    }
+    if let Some(interface) = interface {
+        push_attribute(&mut body, libc::RTA_OIF, &interface.get().to_ne_bytes());
+    }
+    body
+}
+
+fn push_attribute(body: &mut Vec<u8>, kind: u16, value: &[u8]) {
+    let length = ATTRIBUTE_HEADER_SIZE + value.len();
+    body.extend_from_slice(&u16::try_from(length).expect("a short value").to_ne_bytes());
+    body.extend_from_slice(&kind.to_ne_bytes());
+    body.extend_from_slice(value);
+    body.resize(aligned(body.len()), 0);
+}
+
+fn ip_bytes(ip: IpAddr) -> Vec<u8> {
+    match ip {
+        IpAddr::V4(ip) => ip.octets().to_vec(),
+        IpAddr::V6(ip) => ip.octets().to_vec(),
+    }
 }
 
 /// The messages of one receive. What does not have the form of a message
@@ -290,12 +377,27 @@ impl Message<'_> {
             return Some(Update::InterfaceGone(index));
         }
         let flags = read_u32(self.body, 8)?;
-        let mtu = Attributes(self.body.get(LINK_BODY_SIZE..)?)
-            .find(|attribute| attribute.kind == libc::IFLA_MTU)
-            .and_then(|attribute| read_u32(attribute.value, 0))?;
+        let has = |flag: libc::c_int| flags & flag.cast_unsigned() != 0;
+        let mut name = None;
+        let mut mtu = None;
+        let mut times_connected = None;
+        for attribute in Attributes(self.body.get(LINK_BODY_SIZE..)?) {
+            match attribute.kind {
+                libc::IFLA_IFNAME => {
+                    let bytes = attribute.value.split(|byte| *byte == 0).next()?;
+                    name = Some(String::from_utf8_lossy(bytes).into_owned());
+                }
+                libc::IFLA_MTU => mtu = read_u32(attribute.value, 0),
+                libc::IFLA_CARRIER_UP_COUNT => times_connected = read_u32(attribute.value, 0),
+                _ => {}
+            }
+        }
         let facts = InterfaceFacts {
-            mtu: usize::try_from(mtu).ok()?,
-            loopback: flags & libc::IFF_LOOPBACK.cast_unsigned() != 0,
+            name: name?,
+            mtu: usize::try_from(mtu?).ok()?,
+            loopback: has(libc::IFF_LOOPBACK),
+            running: has(libc::IFF_RUNNING),
+            times_connected,
         };
         Some(Update::Interface(index, facts))
     }
@@ -308,10 +410,14 @@ impl Message<'_> {
         let index = InterfaceIndex::new(read_u32(self.body, 4)?)?;
         let mut local = None;
         let mut prefix = None;
+        let mut created = None;
         for attribute in Attributes(self.body.get(ADDRESS_BODY_SIZE..)?) {
             match attribute.kind {
                 libc::IFA_LOCAL => local = ip_address(family, attribute.value),
                 libc::IFA_ADDRESS => prefix = ip_address(family, attribute.value),
+                // `struct ifa_cacheinfo`: two lifetimes, then the time of
+                // creation.
+                libc::IFA_CACHEINFO => created = read_u32(attribute.value, 8),
                 _ => {}
             }
         }
@@ -326,7 +432,32 @@ impl Message<'_> {
         Some(if self.kind == libc::RTM_DELADDR {
             Update::AddressGone(index, address)
         } else {
-            Update::Address(index, address)
+            Update::Address {
+                interface: index,
+                address,
+                created,
+            }
+        })
+    }
+
+    /// The route an `RTM_NEWROUTE` message says. `source` is what was asked
+    /// for, which the kernel does not repeat.
+    fn route(&self, source: Option<IpAddr>) -> Option<Route> {
+        let family = libc::c_int::from(*self.body.first()?);
+        let mut interface = None;
+        let mut preferred = None;
+        for attribute in Attributes(self.body.get(ROUTE_BODY_SIZE..)?) {
+            match attribute.kind {
+                libc::RTA_OIF => {
+                    interface = read_u32(attribute.value, 0).and_then(InterfaceIndex::new);
+                }
+                libc::RTA_PREFSRC => preferred = ip_address(family, attribute.value),
+                _ => {}
+            }
+        }
+        Some(Route {
+            interface: interface?,
+            source: source.or(preferred)?,
         })
     }
 }

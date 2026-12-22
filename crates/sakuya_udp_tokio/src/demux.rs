@@ -1,0 +1,207 @@
+//! The table of a binding's links: each link's queue and state, and the
+//! budget of those not yet accepted.
+
+use core::{
+    net::SocketAddr,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex, OnceLock},
+};
+
+use nitori_buffer::reclaimable::block::ReclaimableSlice;
+use nitori_clock::MonotonicClock;
+use sakuya_link::{BindingId, EcnCodepoint, LinkId};
+use tokio::{net::UdpSocket, sync::Notify};
+
+use crate::{
+    LinkEndedError, UdpBindingConfig, UdpLink,
+    end::End,
+    gso::LinkGsoState,
+    network::{Attachment, KnownMtu, LossListener, Network},
+    shared::lock,
+};
+
+/// Where a link's datagrams go: this side's end and the peer.
+pub(crate) type Key = (SocketAddr, SocketAddr);
+
+/// A datagram waiting in its link's queue. It holds no clone of the link:
+/// a queued datagram does not keep its link open.
+pub(crate) struct Arrived<I> {
+    pub(crate) payload: QueuedPayload,
+    pub(crate) at: I,
+    pub(crate) ecn: Option<EcnCodepoint>,
+}
+
+/// The bytes of a queued datagram.
+pub(crate) enum QueuedPayload {
+    /// A slice of the block the socket was read into, for a link that was
+    /// accepted or connected to: its receiver takes it promptly, and the
+    /// block is reused once no slice of it is left.
+    Pooled(ReclaimableSlice),
+    /// A copy in an allocation of its own, for a link not yet accepted,
+    /// which may wait long: it pins no block. It stays a copy when the link
+    /// is taken.
+    Copied(Box<[u8]>),
+}
+
+impl QueuedPayload {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Pooled(bytes) => bytes,
+            Self::Copied(bytes) => bytes,
+        }
+    }
+
+    pub(crate) fn bytes_mut(&mut self) -> &mut [u8] {
+        match self {
+            Self::Pooled(bytes) => bytes,
+            Self::Copied(bytes) => bytes,
+        }
+    }
+}
+
+/// One link: its identity, the datagrams that arrived for it, and how many
+/// clones of it exist.
+pub(crate) struct LinkEntry<I> {
+    pub(crate) id: LinkId<SocketAddr, SocketAddr>,
+    pub(crate) queue: Mutex<VecDeque<Arrived<I>>>,
+    /// Notified once for each datagram queued, and for all waiters when the
+    /// link ends.
+    pub(crate) arrived: Notify,
+    /// The interface it belongs to, and what it depends on there.
+    pub(crate) attachment: Attachment,
+    /// The end of this link alone; it also ends with its binding.
+    pub(crate) end: Arc<End<LinkEndedError>>,
+    /// The socket that sends for it, where that is not the binding's.
+    pub(crate) sender: OnceLock<Option<Arc<UdpSocket>>>,
+    /// How many clones of the link exist. Once it is zero under the demux
+    /// lock the link is closed for good: it rises again only from a clone,
+    /// or from the table under that lock.
+    pub(crate) clones: AtomicUsize,
+    pub(crate) conclusion: AtomicUsize,
+    pub(crate) gso: Mutex<LinkGsoState<I>>,
+    pub(crate) gso_paused: AtomicBool,
+    /// The MTU of its interface, as last looked up.
+    mtu: Mutex<Option<KnownMtu>>,
+    /// Locked only under the demux lock.
+    pub(crate) charge: Mutex<Charge>,
+}
+
+/// Whether a link's datagrams count against the binding's budget for links
+/// not yet accepted.
+pub(crate) enum Charge {
+    /// The link waits to be accepted, with this many datagrams and bytes
+    /// counted.
+    Unaccepted { datagrams: usize, bytes: usize },
+    /// The link was accepted or connected to: its datagrams are not
+    /// counted.
+    Taken,
+}
+
+impl<I> LinkEntry<I> {
+    pub(crate) fn key(&self) -> Key {
+        (self.id.local, self.id.peer)
+    }
+
+    pub(crate) fn pop(&self) -> Option<Arrived<I>> {
+        lock(&self.queue).pop_front()
+    }
+
+    pub(crate) fn has_queued(&self) -> bool {
+        !lock(&self.queue).is_empty()
+    }
+
+    /// The MTU of the link's interface now. It is looked up only when the
+    /// interfaces have changed.
+    pub(crate) fn interface_mtu<L: LossListener>(&self, network: &Network<L>) -> KnownMtu {
+        let mut known = lock(&self.mtu);
+        match *known {
+            Some(known) if known.generation == network.generation() => known,
+            _ => *known.insert(network.mtu(self.attachment.interface)),
+        }
+    }
+}
+
+pub(crate) struct Demux<C: MonotonicClock + 'static> {
+    pub(crate) links: HashMap<Key, Arc<LinkEntry<C::Instant>>>,
+    /// Links made for new peers and not yet taken by `accept`.
+    pub(crate) unaccepted: VecDeque<UdpLink<C>>,
+    /// Whether new peers get links: off when the binding is told not to
+    /// take them, or has been dropped.
+    pub(crate) accepting: bool,
+    /// The datagrams counted against the links not yet accepted.
+    pub(crate) unaccepted_datagrams: usize,
+    /// The bytes of those datagrams.
+    pub(crate) unaccepted_bytes: usize,
+}
+
+impl<C: MonotonicClock + 'static> Demux<C> {
+    /// Stops accepting new peers and releases the budget of the links still
+    /// waiting. Drop the links after releasing the demux lock.
+    pub(crate) fn stop_accepting(&mut self) -> VecDeque<UdpLink<C>> {
+        self.accepting = false;
+        let unaccepted = core::mem::take(&mut self.unaccepted);
+        for link in &unaccepted {
+            self.take(link.entry());
+        }
+        unaccepted
+    }
+
+    /// The live link of `key`: an entry whose clones are all dropped is a
+    /// closed link, even before its last clone has taken it out.
+    pub(crate) fn live(&self, key: &Key) -> Option<Arc<LinkEntry<C::Instant>>> {
+        self.links
+            .get(key)
+            .filter(|entry| entry.clones.load(Ordering::Acquire) > 0)
+            .map(Arc::clone)
+    }
+
+    /// Whether the budget of the links not yet accepted takes one more
+    /// datagram, of `len` bytes.
+    pub(crate) fn unaccepted_room(&self, config: &UdpBindingConfig, len: usize) -> bool {
+        self.unaccepted_datagrams < config.max_unaccepted_datagrams
+            && self
+                .unaccepted_bytes
+                .checked_add(len)
+                .is_some_and(|bytes| bytes <= config.max_unaccepted_datagram_bytes)
+    }
+
+    /// `entry` is accepted or connected to: its datagrams, copied while it
+    /// waited, stay in its queue and stop counting against the budget of
+    /// links not yet accepted.
+    pub(crate) fn take(&mut self, entry: &LinkEntry<C::Instant>) {
+        let mut charge = lock(&entry.charge);
+        if let Charge::Unaccepted { datagrams, bytes } = *charge {
+            self.unaccepted_datagrams -= datagrams;
+            self.unaccepted_bytes -= bytes;
+        }
+        *charge = Charge::Taken;
+    }
+}
+
+/// A new link's entry, with one clone counted: the caller makes that
+/// clone.
+pub(crate) fn new_entry<C: MonotonicClock + 'static>(
+    local: SocketAddr,
+    peer: SocketAddr,
+    binding: &BindingId,
+    attachment: Attachment,
+    charge: Charge,
+) -> Arc<LinkEntry<C::Instant>> {
+    Arc::new(LinkEntry {
+        id: LinkId::new::<UdpLink<C>>(local, peer, binding),
+        queue: Mutex::new(VecDeque::new()),
+        arrived: Notify::new(),
+        attachment,
+        end: Arc::new(End::new()),
+        sender: OnceLock::new(),
+        clones: AtomicUsize::new(0),
+        conclusion: AtomicUsize::new(sakuya_link::MIN_DATAGRAM_SIZE),
+        gso: Mutex::new(LinkGsoState::Enabled),
+        gso_paused: AtomicBool::new(false),
+        mtu: Mutex::new(None),
+        charge: Mutex::new(charge),
+    })
+}

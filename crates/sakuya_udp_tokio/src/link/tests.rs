@@ -13,11 +13,14 @@ use sakuya_link::{
 };
 
 use crate::{
-    UdpBinding, UdpBindingConfig, UdpLink,
-    shared::{
-        Charge, GSO_INITIAL_RETRY_DELAY, GSO_MAX_RETRY_DELAY, GSO_MIN_SINGLE_SENDS_BEFORE_RETRY,
-        LinkEntry, LinkGsoState, gso_backoff_delay, lock, new_entry,
+    InterfaceIndex, UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver,
+    demux::{Charge, LinkEntry, new_entry},
+    gso::{
+        GSO_INITIAL_RETRY_DELAY, GSO_MAX_RETRY_DELAY, GSO_MIN_SINGLE_SENDS_BEFORE_RETRY,
+        LinkGsoState, gso_backoff_delay,
     },
+    network::{InterfaceFacts, Interfaces, Update},
+    shared::lock,
 };
 
 #[derive(Clone)]
@@ -91,18 +94,33 @@ fn run(test: impl Future<Output = ()>) {
 }
 
 fn bind(clock: ManualClock) -> UdpBinding<ManualClock> {
-    UdpBinding::bind(
-        UdpBindingConfig::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
-        clock,
-    )
-    .expect("a loopback socket binds")
+    UdpLinkDriver::new(clock)
+        .expect("the interfaces are read")
+        .bind(
+            &UdpBindingRequest::address(Ipv4Addr::LOCALHOST.into(), 0),
+            UdpBindingConfig::default(),
+        )
+        .expect("a loopback socket binds")
 }
 
 fn test_entry(port: u16) -> Arc<LinkEntry<Duration>> {
     let binding = BindingId::new();
     let local = SocketAddr::from((Ipv4Addr::LOCALHOST, 4000));
     let peer = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    new_entry::<ManualClock>(local, peer, &binding, Charge::Taken)
+    let index = InterfaceIndex::new(1).unwrap();
+    let mut interfaces = Interfaces::default();
+    interfaces.apply(Update::Interface(
+        index,
+        InterfaceFacts {
+            name: "lo".to_owned(),
+            mtu: 65_536,
+            loopback: true,
+            running: true,
+            times_connected: None,
+        },
+    ));
+    let attachment = interfaces.attach(index, local.ip()).unwrap();
+    new_entry::<ManualClock>(local, peer, &binding, attachment, Charge::Taken)
 }
 
 fn gso_state(entry: &LinkEntry<Duration>) -> LinkGsoState<Duration> {

@@ -28,7 +28,7 @@ use std::{
 use bytes::Bytes;
 use nitori_clock_tokio::TokioClock;
 use sakuya_link::{AcceptingLinkBinding, Link};
-use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
+use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver};
 
 // ---- live heap bytes of the current thread ----
 
@@ -149,11 +149,13 @@ pub struct Wire {
 
 impl Wire {
     pub async fn new() -> Self {
-        let server = UdpBinding::bind(
-            UdpBindingConfig::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
-            TokioClock,
-        )
-        .expect("a loopback socket binds");
+        let server = UdpLinkDriver::new(TokioClock)
+            .expect("the interfaces are read")
+            .bind(
+                &UdpBindingRequest::address(Ipv4Addr::LOCALHOST.into(), 0),
+                UdpBindingConfig::default(),
+            )
+            .expect("a loopback socket binds");
         let to = server.local_address();
         let attacker = peer();
         let other = peer();

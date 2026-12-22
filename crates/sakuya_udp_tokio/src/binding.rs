@@ -2,7 +2,7 @@
 
 use core::{
     future::{Future, Ready},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, SocketAddr},
     pin::pin,
 };
 use std::sync::Arc;
@@ -10,27 +10,23 @@ use std::sync::Arc;
 use futures_util::future::{Either, select};
 use nitori_clock::MonotonicClock;
 use sakuya_link::{AcceptingLinkBinding, BindingId, ConnectingLinkBinding, LinkBinding};
-use snafu::{ResultExt, Snafu};
+use snafu::{OptionExt, ResultExt, Snafu};
 
 use crate::{
-    SocketFailedError, UdpLink,
-    network::Network,
-    shared::Shared,
-    sys::{self, BindError, InterfacesSnafu, RegisterSnafu},
+    BoundInterface, SocketFailedError, UdpLink,
+    network::{Route, Tie},
+    request::InterfaceIndex,
+    shared::{Shared, on_interface},
+    sys,
 };
 
-/// How a [`UdpBinding`] binds and what it keeps.
+/// Whether a [`UdpBinding`] takes new peers, and what it keeps.
 ///
-/// It is made with [`new`](Self::new), and its fields are changed from
-/// there.
+/// It is made with [`default`](Self::default), and its fields are changed
+/// from there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct UdpBindingConfig {
-    /// The address to bind. An IPv6 socket on the unspecified address takes
-    /// IPv4 too, and each link's local address is the one its datagrams
-    /// arrive at; a datagram that does not say which one it arrived at is
-    /// dropped, so no link has the unspecified address as its local end.
-    pub address: SocketAddr,
     /// Whether datagrams from a peer with no link make a new link for
     /// [`accept`](AcceptingLinkBinding::accept). Without it, the binding
     /// only reaches the peers it is asked to connect to and drops the
@@ -68,13 +64,9 @@ pub struct UdpBindingConfig {
     pub max_queued_datagrams: usize,
 }
 
-impl UdpBindingConfig {
-    /// The configuration that binds `address`, with the defaults for the
-    /// rest.
-    #[must_use]
-    pub fn new(address: SocketAddr) -> Self {
+impl Default for UdpBindingConfig {
+    fn default() -> Self {
         Self {
-            address,
             accept_new_peers: true,
             max_unaccepted_links: 1024,
             max_unaccepted_datagrams: 1024,
@@ -103,22 +95,34 @@ pub enum BindingEndedError {
         /// The failure of the socket.
         source: SocketFailedError,
     },
+    /// The one address the binding covers left its interface.
+    #[snafu(display("the binding ended because {address} left its interface"))]
+    AddressGone {
+        /// The address.
+        address: IpAddr,
+    },
+    /// The one interface the binding covers is gone.
+    #[snafu(display("the binding ended because interface number {interface} is gone"))]
+    InterfaceGone {
+        /// The interface.
+        interface: InterfaceIndex,
+    },
 }
 
 /// A link could not be set up by [`UdpBinding::connect`].
 #[derive(Debug, Snafu)]
+#[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum ConnectError {
-    /// The peer's IP version is one the socket cannot reach: an IPv6 peer
-    /// on an IPv4 socket, or an IPv4 peer on an IPv6 socket bound to a
-    /// specific address.
-    #[snafu(display("the socket cannot reach {peer}"))]
+    /// The binding covers no address that reaches the peer: the peer is of
+    /// an IP version it does not cover, or a link-local address on another
+    /// interface.
+    #[snafu(display("the binding cannot reach {peer}"))]
     Unreachable {
         /// The peer.
         peer: SocketAddr,
     },
-    /// The socket is on the unspecified address, and the local address the
-    /// kernel would send to the peer from could not be found.
+    /// The system has no route to the peer from what the binding covers.
     #[snafu(display("no local address routes to {peer}"))]
     NoRoute {
         /// The peer.
@@ -134,11 +138,15 @@ pub enum ConnectError {
     },
 }
 
-/// A UDP socket as a link binding: each peer it exchanges datagrams with,
-/// from each local address, is one [`UdpLink`].
+/// A UDP socket as a link binding, given by a
+/// [`UdpLinkDriver`](crate::UdpLinkDriver): each peer it exchanges datagrams
+/// with, from each local address, is one [`UdpLink`].
 ///
 /// Its links report instants on `C`, the clock the endpoint composed with
 /// them uses as well.
+///
+/// It ends when the one address or interface it covers is gone. When an
+/// interface is disconnected, only the links on it end.
 ///
 /// The socket does not fragment: IPv4 datagrams carry DF and IPv6 ones are
 /// not fragmented locally, and neither follows the path MTU the kernel
@@ -149,34 +157,27 @@ pub enum ConnectError {
 /// cooldown and enough successful single-datagram sends. Linux only.
 pub struct UdpBinding<C: MonotonicClock + 'static> {
     shared: Arc<Shared<C>>,
+    interface: Option<BoundInterface>,
 }
 
 impl<C: MonotonicClock + 'static> UdpBinding<C> {
-    /// Binds a socket as `config` says; its links read `clock`.
-    ///
-    /// # Errors
-    ///
-    /// The socket could not be opened, set up, bound, or registered with
-    /// the runtime, or the interfaces of this host could not be read.
-    ///
-    /// # Panics
-    ///
-    /// Panics outside a tokio runtime with its IO driver enabled, as
-    /// [`tokio::net::UdpSocket::from_std`] does.
-    pub fn bind(config: UdpBindingConfig, clock: C) -> Result<Self, BindError> {
-        let opened = sys::open(config.address)?;
-        let network = Arc::new(Network::open().context(InterfacesSnafu)?);
-        let shared = Shared::new(opened, config, clock, network).context(RegisterSnafu)?;
-        Ok(Self {
-            shared: Arc::new(shared),
-        })
+    pub(crate) fn new(shared: Arc<Shared<C>>, interface: Option<BoundInterface>) -> Self {
+        Self { shared, interface }
     }
 
-    /// The address the socket is bound to, with the port the kernel chose
-    /// when the configuration asked for port 0.
+    /// The interface the binding follows: the one it covers, or the one that
+    /// has the one address it covers. `None` for a binding of the whole host.
+    #[must_use]
+    pub fn interface(&self) -> Option<&BoundInterface> {
+        self.interface.as_ref()
+    }
+
+    /// The address the socket is bound to, with the port the system chose
+    /// when the request asked for port 0.
     ///
-    /// On the unspecified address no link has it as its local end: each
-    /// link's is the specific address its datagrams arrive at.
+    /// For a binding of an interface or the whole host, its IP address is the
+    /// unspecified one. No link has that as its local end: each link's is the
+    /// specific address its datagrams arrive at.
     #[must_use]
     pub fn local_address(&self) -> SocketAddr {
         self.shared.bound
@@ -211,37 +212,32 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
 
     fn connect_now(&self, peer: SocketAddr) -> Result<UdpLink<C>, ConnectError> {
         let shared = &self.shared;
+        shared.network.refresh();
         if let Some(end) = shared.end.get() {
             return Err(end.clone().into());
         }
         let peer = sys::canonical(peer);
-        let bound = shared.bound;
-        let reachable = match (bound, peer) {
-            (SocketAddr::V4(_), SocketAddr::V4(_)) | (SocketAddr::V6(_), SocketAddr::V6(_)) => true,
-            (SocketAddr::V6(_), SocketAddr::V4(_)) => bound.ip().is_unspecified(),
-            (SocketAddr::V4(_), SocketAddr::V6(_)) => false,
-        };
-        if !reachable {
+        if !shared.coverage.versions.include(peer.ip()) {
             return UnreachableSnafu { peer }.fail();
         }
-        let local_ip = if shared.unspecified() {
-            route_source(peer).context(NoRouteSnafu { peer })?
-        } else {
-            bound.ip()
+        let (peer, only) = match shared.coverage.tie {
+            Tie::Address(interface, address, _) => {
+                return shared.connect_from(address, interface, peer);
+            }
+            Tie::Interface(interface, _) => {
+                let peer = on_interface(peer, interface).context(UnreachableSnafu { peer })?;
+                (peer, Some(interface))
+            }
+            // A link-local peer says which interface leads to it.
+            Tie::Host => match peer {
+                SocketAddr::V6(v6) => (peer, InterfaceIndex::new(v6.scope_id())),
+                SocketAddr::V4(_) => (peer, None),
+            },
         };
-        Ok(shared.connect_link(local_ip, peer)?)
+        let route = shared.network.route(peer, None, only);
+        let Route { interface, source } = route.context(NoRouteSnafu { peer })?;
+        shared.connect_link(source, interface, peer)
     }
-}
-
-/// The local address the kernel would send to `peer` from.
-fn route_source(peer: SocketAddr) -> std::io::Result<IpAddr> {
-    let any = match peer {
-        SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-        SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
-    };
-    let probe = std::net::UdpSocket::bind(SocketAddr::new(any, 0))?;
-    probe.connect(peer)?;
-    Ok(probe.local_addr()?.ip())
 }
 
 impl<C: MonotonicClock + 'static> Drop for UdpBinding<C> {
@@ -262,11 +258,14 @@ impl<C: MonotonicClock + 'static> LinkBinding for UdpBinding<C> {
         &self.shared.id
     }
 
-    /// Ready when the socket has failed, or [`end`](Self::end) was called:
-    /// whichever came first is the reason. Keeping this wait does not keep
+    /// Ready when the socket has failed, the address or interface the binding
+    /// covers is gone, or [`end`](Self::end) was called: whichever came first
+    /// is the reason. Keeping this wait does not keep
     /// the socket open.
     fn ended(&self) -> Self::Ended {
-        Arc::clone(&self.shared.end).wait()
+        let end = Arc::clone(&self.shared.end);
+        let network = Arc::clone(&self.shared.network);
+        async move { network.during(end.reached()).await.clone() }
     }
 
     /// Ends the binding and all its links with

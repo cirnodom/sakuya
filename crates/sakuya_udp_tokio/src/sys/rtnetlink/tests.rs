@@ -55,11 +55,19 @@ fn index(index: u32) -> InterfaceIndex {
 fn links_and_addresses_are_read_from_a_batch_of_messages() {
     let mut attributes = attribute(libc::IFLA_IFNAME, b"wg0\0");
     attributes.extend(attribute(libc::IFLA_MTU, &1420_u32.to_ne_bytes()));
-    let mut bytes = message(libc::RTM_NEWLINK, 0, &link(0, 3, libc::IFF_UP, &attributes));
+    attributes.extend(attribute(libc::IFLA_CARRIER_UP_COUNT, &3_u32.to_ne_bytes()));
+    let mut bytes = message(
+        libc::RTM_NEWLINK,
+        0,
+        &link(0, 3, libc::IFF_UP | libc::IFF_RUNNING, &attributes),
+    );
 
     let mut attributes = attribute(libc::IFA_ADDRESS, &[10, 0, 0, 2]);
     attributes.extend(attribute(libc::IFA_LOCAL, &[10, 0, 0, 1]));
     attributes.extend(attribute(libc::IFA_LABEL, b"wg0\0"));
+    let mut times = [0; 16];
+    times[8..12].copy_from_slice(&77_u32.to_ne_bytes());
+    attributes.extend(attribute(libc::IFA_CACHEINFO, &times));
     bytes.extend(message(
         libc::RTM_NEWADDR,
         0,
@@ -76,21 +84,25 @@ fn links_and_addresses_are_read_from_a_batch_of_messages() {
     bytes.extend(message(libc::RTM_DELLINK, 0, &link(0, 3, 0, &[])));
 
     let facts = InterfaceFacts {
+        name: "wg0".to_owned(),
         mtu: 1420,
         loopback: false,
+        running: true,
+        times_connected: Some(3),
     };
     assert_eq!(
         updates(&bytes),
         [
             Update::Interface(index(3), facts),
-            Update::Address(
-                index(3),
-                InterfaceAddress {
+            Update::Address {
+                interface: index(3),
+                address: InterfaceAddress {
                     local: Ipv4Addr::new(10, 0, 0, 1).into(),
                     prefix: Ipv4Addr::new(10, 0, 0, 2).into(),
                     prefix_length: 32,
-                }
-            ),
+                },
+                created: Some(77),
+            },
             Update::AddressGone(
                 index(3),
                 InterfaceAddress {
@@ -113,8 +125,13 @@ fn a_port_that_leaves_a_bridge_is_not_an_interface_that_is_gone() {
 
 #[test]
 fn cut_off_messages_and_attributes_are_not_read() {
+    let name = attribute(libc::IFLA_IFNAME, b"eth0\0");
     let mtu = attribute(libc::IFLA_MTU, &1500_u32.to_ne_bytes());
-    let whole = message(libc::RTM_NEWLINK, 0, &link(0, 2, 0, &mtu));
+    let whole = message(
+        libc::RTM_NEWLINK,
+        0,
+        &link(0, 2, 0, &[name.clone(), mtu.clone()].concat()),
+    );
     assert_eq!(updates(&whole).len(), 1);
     for length in 0..whole.len() {
         assert_eq!(updates(&whole[..length]), [], "{length} bytes");
@@ -122,7 +139,7 @@ fn cut_off_messages_and_attributes_are_not_read() {
     // A length of an attribute that goes past the message, and one that does
     // not even hold its header.
     for length in [0_u16, 3, 9] {
-        let mut attributes = mtu.clone();
+        let mut attributes = [mtu.clone(), name.clone()].concat();
         attributes[..2].copy_from_slice(&length.to_ne_bytes());
         let bytes = message(libc::RTM_NEWLINK, 0, &link(0, 2, 0, &attributes));
         assert_eq!(updates(&bytes), [], "an attribute of {length} bytes");
@@ -142,15 +159,61 @@ fn the_error_of_a_refused_request_is_read() {
 }
 
 #[test]
-fn everything_is_read_from_the_kernel() {
+fn a_route_is_asked_for_by_its_ends_and_read_with_its_interface_and_source() {
+    let peer = Ipv4Addr::new(192, 0, 2, 9);
+    let source = Ipv4Addr::new(10, 0, 0, 1);
+    let body = route_request(peer.into(), Some(source.into()), Some(index(3)));
+    assert_eq!(body[..3], [2, 32, 32]);
+    let asked: Vec<_> = Attributes(&body[ROUTE_BODY_SIZE..])
+        .map(|attribute| (attribute.kind, attribute.value.to_vec()))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            (libc::RTA_DST, peer.octets().to_vec()),
+            (libc::RTA_SRC, source.octets().to_vec()),
+            (libc::RTA_OIF, 3_u32.to_ne_bytes().to_vec()),
+        ]
+    );
+
+    let mut body = route_request(peer.into(), None, Some(index(3)));
+    push_attribute(&mut body, libc::RTA_PREFSRC, &source.octets());
+    let bytes = message(libc::RTM_NEWROUTE, 0, &body);
+    let answer = Messages(&bytes).next().unwrap();
+    let route = Route {
+        interface: index(3),
+        source: source.into(),
+    };
+    assert_eq!(answer.route(None), Some(route));
+    // The source that was asked for is the one it is sent from.
+    let asked = Ipv4Addr::new(10, 0, 0, 7).into();
+    assert_eq!(answer.route(Some(asked)).unwrap().source, asked);
+}
+
+#[test]
+fn everything_and_a_route_are_read_from_the_kernel() {
     tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .build()
         .unwrap()
         .block_on(async {
             let watch = NetworkWatch::open().unwrap();
-            let interfaces = watch.read_all().unwrap();
-            // Every network namespace has a loopback interface.
-            assert_ne!(interfaces, Interfaces::default());
+            let found = watch.read_all().unwrap();
+            let loopback = found
+                .iter()
+                .find_map(|update| match update {
+                    Update::Interface(index, facts) if facts.loopback => Some(*index),
+                    _ => None,
+                })
+                .expect("every network namespace has a loopback interface");
+            let localhost = Ipv4Addr::LOCALHOST;
+            let route = watch.route((localhost, 9).into(), None, None).unwrap();
+            assert_eq!(
+                route,
+                Route {
+                    interface: loopback,
+                    source: localhost.into(),
+                }
+            );
         });
 }

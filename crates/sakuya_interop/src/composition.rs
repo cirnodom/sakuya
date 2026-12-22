@@ -18,7 +18,7 @@ use core::{
 };
 use std::{
     hash::RandomState,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -81,7 +81,10 @@ use sakuya_endpoint_v1::{
 };
 use sakuya_qlog_v1::{QlogConfig, QlogWriter};
 use sakuya_recovery_v1::loss::LossThresholds;
-use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
+use sakuya_udp_tokio::{
+    BindError, IpVersions, ReadInterfacesError, UdpBinding, UdpBindingConfig, UdpBindingRequest,
+    UdpLink, UdpLinkDriver,
+};
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::connection_id::{ConnectionIdLength, NonEmptyCid, StatelessResetToken};
 use sakuya_wire_v1::{
@@ -751,9 +754,35 @@ pub(crate) fn client_config(
     .expect("a consistent client configuration")
 }
 
-/// A UDP binding on `address`.
-pub(crate) fn bind(
-    address: SocketAddr,
-) -> Result<UdpBinding<TokioClock>, sakuya_udp_tokio::BindError> {
-    UdpBinding::bind(UdpBindingConfig::new(address), TokioClock)
+/// A UDP binding cannot be made.
+#[derive(Debug, Snafu)]
+pub(crate) enum OpenBindingError {
+    /// The network of this host cannot be read.
+    #[snafu(transparent)]
+    ReadInterfaces {
+        /// Why.
+        source: ReadInterfacesError,
+    },
+    /// The address cannot be bound.
+    #[snafu(transparent)]
+    Bind {
+        /// Why.
+        source: BindError,
+    },
+}
+
+/// A UDP binding on `address`: on every address of the host for the
+/// unspecified one, IPv4 too for that of IPv6.
+pub(crate) fn bind(address: SocketAddr) -> Result<UdpBinding<TokioClock>, OpenBindingError> {
+    let request = match address.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => {
+            UdpBindingRequest::host(IpVersions::V4, address.port())
+        }
+        IpAddr::V6(ip) if ip.is_unspecified() => {
+            UdpBindingRequest::host(IpVersions::Both, address.port())
+        }
+        ip => UdpBindingRequest::address(ip, address.port()),
+    };
+    let driver = UdpLinkDriver::new(TokioClock)?;
+    Ok(driver.bind(&request, UdpBindingConfig::default())?)
 }

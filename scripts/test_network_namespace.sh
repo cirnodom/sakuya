@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the tests that change the network: they are ignored by `cargo test`,
-# and run here in a user and network namespace of their own, so they need no
-# privileges and leave the network of the host alone.
+# and run here in user, network and mount namespaces of their own, so they
+# need no privileges and leave the network of the host alone.
 #
 # Usage: scripts/test_network_namespace.sh [TEST ARGUMENT]...
 #
@@ -10,7 +10,20 @@
 # exits with 77.
 
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+script=$(realpath "${BASH_SOURCE[0]}")
+
+# Cargo runs the test program through this script, once in the namespaces.
+if [[ ${1-} == --run ]]; then
+  shift
+  # shellcheck disable=SC2016 # the inner shell expands these
+  exec unshare --user --map-root-user --net --mount -- bash -c '
+    set -e
+    # `ip netns` keeps the namespaces it makes there.
+    mount -t tmpfs tmpfs /run
+    ip link set lo up
+    exec "$@"
+  ' bash "$@"
+fi
 
 skip() {
   echo "skipped: $1" >&2
@@ -19,11 +32,12 @@ skip() {
 
 command -v unshare >/dev/null || skip "unshare is not installed"
 command -v ip >/dev/null || skip "ip is not installed"
-unshare --user --map-root-user --net ip link add probe type dummy 2>/dev/null ||
-  skip "a network namespace with a dummy interface cannot be made"
+"$script" --run ip link add probe type dummy 2>/dev/null ||
+  skip "network namespaces with interfaces of their own cannot be made"
 
+cd "$(dirname "$script")/.."
 host=$(rustc -vV | sed -n 's/^host: //p' | tr 'a-z-' 'A-Z_')
-export "CARGO_TARGET_${host}_RUNNER=unshare --user --map-root-user --net --"
+export "CARGO_TARGET_${host}_RUNNER=scripts/test_network_namespace.sh --run"
 export SAKUYA_NETWORK_NAMESPACE=1
 exec cargo test --locked -p sakuya_udp_tokio --test network_namespace -- \
   --ignored --test-threads=1 "$@"

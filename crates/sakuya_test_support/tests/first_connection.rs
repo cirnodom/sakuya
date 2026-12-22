@@ -15,7 +15,13 @@
 #![recursion_limit = "512"]
 #![cfg(target_os = "linux")]
 
-use core::{fmt, future::Future, net::SocketAddr, num::NonZeroUsize, time::Duration};
+use core::{
+    fmt,
+    future::Future,
+    net::{Ipv4Addr, SocketAddr},
+    num::NonZeroUsize,
+    time::Duration,
+};
 use std::{
     cell::RefCell,
     hash::RandomState,
@@ -87,7 +93,7 @@ use sakuya_test_support::{
     pki,
     verify::{TestRootsVerifier, test_roots_verifier},
 };
-use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
+use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver};
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{List, Sum, list};
 use sakuya_wire_v1::connection_id::{ConnectionIdLength, NonEmptyCid, StatelessResetToken};
@@ -434,11 +440,13 @@ fn client_config(
 }
 
 fn bind() -> UdpBinding<TokioClock> {
-    UdpBinding::bind(
-        UdpBindingConfig::new(SocketAddr::from(([127, 0, 0, 1], 0))),
-        TokioClock,
-    )
-    .expect("a loopback socket binds")
+    UdpLinkDriver::new(TokioClock)
+        .expect("the interfaces are read")
+        .bind(
+            &UdpBindingRequest::address(Ipv4Addr::LOCALHOST.into(), 0),
+            UdpBindingConfig::default(),
+        )
+        .expect("a loopback socket binds")
 }
 
 // ==== the run and its measurements ====

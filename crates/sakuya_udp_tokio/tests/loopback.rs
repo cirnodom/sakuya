@@ -15,7 +15,10 @@ use sakuya_link::{
     AcceptingLinkBinding, ConnectingLinkBinding, EcnCodepoint, EcnMarking, Link, LinkBinding,
     OutgoingDatagram,
 };
-use sakuya_udp_tokio::{SendDatagramError, UdpBinding, UdpBindingConfig, UdpLink};
+use sakuya_udp_tokio::{
+    IpVersions, SendDatagramError, UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink,
+    UdpLinkDriver,
+};
 
 type Binding = UdpBinding<TokioClock>;
 
@@ -28,11 +31,28 @@ fn run(test: impl Future<Output = ()>) {
 }
 
 fn bind(address: SocketAddr) -> Binding {
-    bind_with(UdpBindingConfig::new(address))
+    bind_with(address, UdpBindingConfig::default())
 }
 
-fn bind_with(config: UdpBindingConfig) -> Binding {
-    UdpBinding::bind(config, TokioClock).expect("a loopback socket binds")
+fn bind_with(address: SocketAddr, config: UdpBindingConfig) -> Binding {
+    let request = UdpBindingRequest::address(address.ip(), address.port());
+    driver()
+        .bind(&request, config)
+        .expect("a loopback socket binds")
+}
+
+/// A binding of every address of the host, on an IPv6 socket.
+fn bind_host() -> Binding {
+    driver()
+        .bind(
+            &UdpBindingRequest::host(IpVersions::Both, 0),
+            UdpBindingConfig::default(),
+        )
+        .expect("a socket for the host binds")
+}
+
+fn driver() -> UdpLinkDriver<TokioClock> {
+    UdpLinkDriver::new(TokioClock).expect("the interfaces are read")
 }
 
 fn v4() -> SocketAddr {
@@ -246,9 +266,9 @@ fn a_link_whose_clones_are_all_dropped_is_closed() {
 #[test]
 fn a_binding_that_takes_no_new_peers_reaches_only_those_it_connects_to() {
     run(async {
-        let mut config = UdpBindingConfig::new(v4());
+        let mut config = UdpBindingConfig::default();
         config.accept_new_peers = false;
-        let server = bind_with(config);
+        let server = bind_with(v4(), config);
         let stranger = bind(v4());
         let known = bind(v4());
         let from_stranger = within(stranger.connect(reach(&server))).await.unwrap();
@@ -265,7 +285,7 @@ fn a_binding_that_takes_no_new_peers_reaches_only_those_it_connects_to() {
 #[test]
 fn a_dual_stack_socket_gives_ipv4_peers_as_ipv4() {
     run(async {
-        let server = bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)));
+        let server = bind_host();
         let client = bind(v4());
         let port = server.local_address().port();
         let to_server = within(client.connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port))))
@@ -366,7 +386,7 @@ fn the_clones_of_a_link_share_its_datagram_size_conclusion() {
 #[test]
 fn a_socket_on_the_unspecified_address_connects_from_the_address_that_routes_to_the_peer() {
     run(async {
-        let unspecified = bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)));
+        let unspecified = bind_host();
         let peer = bind(v4());
         let link = within(unspecified.connect(peer.local_address()))
             .await
@@ -406,7 +426,7 @@ fn a_binding_on_a_specific_address_is_the_local_end_of_its_links() {
 #[test]
 fn a_binding_on_the_unspecified_address_is_the_local_end_of_none_of_its_links() {
     run(async {
-        let unspecified = bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)));
+        let unspecified = bind_host();
         assert!(unspecified.local_address().ip().is_unspecified());
         let peer = bind(v4());
         let link = within(unspecified.connect(peer.local_address()))
@@ -438,9 +458,9 @@ fn a_binding_on_the_unspecified_address_is_the_local_end_of_none_of_its_links() 
 #[test]
 fn the_links_not_yet_accepted_hold_no_more_datagrams_than_their_budget() {
     run(async {
-        let mut config = UdpBindingConfig::new(v4());
+        let mut config = UdpBindingConfig::default();
         config.max_unaccepted_datagrams = 2;
-        let server = bind_with(config);
+        let server = bind_with(v4(), config);
         let first = bind(v4());
         let second = bind(v4());
         let known = bind(v4());
@@ -475,9 +495,9 @@ fn the_links_not_yet_accepted_hold_no_more_datagrams_than_their_budget() {
 #[test]
 fn the_links_not_yet_accepted_hold_no_more_bytes_than_their_budget() {
     run(async {
-        let mut config = UdpBindingConfig::new(v4());
+        let mut config = UdpBindingConfig::default();
         config.max_unaccepted_datagram_bytes = 8;
-        let server = bind_with(config);
+        let server = bind_with(v4(), config);
         let first = bind(v4());
         let second = bind(v4());
         let known = bind(v4());

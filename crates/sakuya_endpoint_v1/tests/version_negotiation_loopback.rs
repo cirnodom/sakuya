@@ -6,7 +6,12 @@
 #![recursion_limit = "1024"]
 
 use core::{
-    fmt, future::Future, marker::PhantomData, net::SocketAddr, num::NonZeroUsize, time::Duration,
+    fmt,
+    future::Future,
+    marker::PhantomData,
+    net::{Ipv4Addr, SocketAddr},
+    num::NonZeroUsize,
+    time::Duration,
 };
 use std::{
     cell::RefCell,
@@ -110,7 +115,7 @@ use sakuya_packet_protection_v2::{V1OrV2, V1OrV2Recognizer, V2};
 use sakuya_recovery_v1::loss::LossThresholds;
 use sakuya_stream_v1::connection::{CloseReason, ImmediateClose, TransportImmediateClose};
 use sakuya_test_support::pki as shared_pki;
-use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
+use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver};
 use sakuya_var_int::VarInt;
 use sakuya_wire::{parts::Lookup, version::Version};
 use sakuya_wire_v1::{
@@ -413,11 +418,13 @@ async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
 }
 
 fn bind() -> UdpBinding<TokioClock> {
-    UdpBinding::bind(
-        UdpBindingConfig::new(SocketAddr::from(([127, 0, 0, 1], 0))),
-        TokioClock,
-    )
-    .expect("loopback socket binds")
+    UdpLinkDriver::new(TokioClock)
+        .expect("the interfaces are read")
+        .bind(
+            &UdpBindingRequest::address(Ipv4Addr::LOCALHOST.into(), 0),
+            UdpBindingConfig::default(),
+        )
+        .expect("loopback socket binds")
 }
 
 #[path = "version_negotiation_loopback/host.rs"]

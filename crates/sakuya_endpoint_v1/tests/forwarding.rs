@@ -121,7 +121,7 @@ use sakuya_packet_protection_v1::{
 };
 use sakuya_recovery_v1::loss::LossThresholds;
 use sakuya_test_support::driving;
-use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
+use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver};
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
 use sakuya_wire_v1::connection_id::{
     ConnectionId, ConnectionIdLength, NonEmptyCid, StatelessResetToken,
@@ -524,11 +524,13 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 }
 
 fn bind() -> UdpBinding<TokioClock> {
-    UdpBinding::bind(
-        UdpBindingConfig::new(SocketAddr::from(([127, 0, 0, 1], 0))),
-        TokioClock,
-    )
-    .expect("a loopback socket binds")
+    UdpLinkDriver::new(TokioClock)
+        .expect("the interfaces are read")
+        .bind(
+            &UdpBindingRequest::address(Ipv4Addr::LOCALHOST.into(), 0),
+            UdpBindingConfig::default(),
+        )
+        .expect("a loopback socket binds")
 }
 
 // ---- the Relay ----

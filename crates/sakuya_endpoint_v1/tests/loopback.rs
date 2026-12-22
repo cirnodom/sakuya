@@ -12,7 +12,7 @@
 use core::{
     fmt,
     future::Future,
-    net::SocketAddr,
+    net::{Ipv4Addr, SocketAddr},
     num::{NonZeroU32, NonZeroUsize},
     time::Duration,
 };
@@ -108,7 +108,7 @@ use sakuya_stream_v1::connection::{
 };
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_test_support::driving::{Direct, share};
-use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
+use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver};
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::connection_id::{
     ConnectionId, ConnectionIdLength, NonEmptyCid, StatelessResetToken,
@@ -870,11 +870,13 @@ async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
 }
 
 fn bind() -> UdpBinding<TokioClock> {
-    UdpBinding::bind(
-        UdpBindingConfig::new(SocketAddr::from(([127, 0, 0, 1], 0))),
-        TokioClock,
-    )
-    .expect("a loopback socket binds")
+    UdpLinkDriver::new(TokioClock)
+        .expect("the interfaces are read")
+        .bind(
+            &UdpBindingRequest::address(Ipv4Addr::LOCALHOST.into(), 0),
+            UdpBindingConfig::default(),
+        )
+        .expect("a loopback socket binds")
 }
 
 /// Run the transport and the matching external handshake on the same task.

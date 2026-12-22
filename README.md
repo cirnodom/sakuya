@@ -50,7 +50,7 @@ Each package has its own documentation in its `src/lib.rs`; `cargo doc --workspa
 ### Host adapters
 
 - `crates/sakuya_link` defines links, binding identities and the operations for accepting and connecting links. A link reports its local datagram size limit separately from the size that probing has shown to work. It uses `nitori_id`, `nitori_hetero`, `nitori_bytes` and `bytes`.
-- `crates/sakuya_udp_tokio`: UDP link bindings and links over a tokio runtime, on Linux, with ECN, GSO and GRO; it depends on `sakuya_link` and `nitori_clock`, and makes its socket calls through `nix` and `rustix`.
+- `crates/sakuya_udp_tokio`: the UDP link driver over a tokio runtime, on Linux: it gives a binding for one address, one interface or the whole host, follows the interfaces and addresses as they change, and sends each link's datagrams through its own interface, with ECN, GSO and GRO. It depends on `sakuya_link` and `nitori_clock`, and makes its system calls through `nix` and `rustix`.
 - `crates/sakuya_sync_std`: the wrappers and tables for an endpoint's shared state that synchronize with the locks of std, for hosts whose handles, drivers and connections are on several threads; it depends on `sakuya_connection`, `sakuya_datagram_routing_v1`, `sakuya_endpoint_v1` and `nitori_sync`.
 
 ### Diagnostics and testing

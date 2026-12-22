@@ -52,7 +52,7 @@ use sakuya_endpoint_v1::{
 use sakuya_link::{ConnectingLinkBinding as _, EcnMarking, Link as _, OutgoingDatagram};
 use sakuya_recovery_v1::loss::LossThresholds;
 use sakuya_test_support::pki;
-use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
+use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver};
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{List, Sum, list};
 use sakuya_wire_v1::{
@@ -223,11 +223,13 @@ impl ServerHandshakeConfig for ServerStarts {
 }
 
 fn bind() -> UdpBinding<TokioClock> {
-    UdpBinding::bind(
-        UdpBindingConfig::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
-        TokioClock,
-    )
-    .expect("a loopback socket binds")
+    UdpLinkDriver::new(TokioClock)
+        .expect("the interfaces are read")
+        .bind(
+            &UdpBindingRequest::address(Ipv4Addr::LOCALHOST.into(), 0),
+            UdpBindingConfig::default(),
+        )
+        .expect("a loopback socket binds")
 }
 
 struct RunningServer {

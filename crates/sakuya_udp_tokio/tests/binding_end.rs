@@ -24,7 +24,7 @@ use sakuya_link::{
 };
 use sakuya_udp_tokio::{
     BindingEndedError, ConnectError, LinkEndedError, SendDatagramError, UdpBinding,
-    UdpBindingConfig, UdpLink,
+    UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver,
 };
 
 type Binding = UdpBinding<TokioClock>;
@@ -38,11 +38,13 @@ fn run(test: impl Future<Output = ()>) {
 }
 
 fn bind() -> Binding {
-    UdpBinding::bind(
-        UdpBindingConfig::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
-        TokioClock,
-    )
-    .expect("a loopback socket binds")
+    UdpLinkDriver::new(TokioClock)
+        .expect("the interfaces are read")
+        .bind(
+            &UdpBindingRequest::address(Ipv4Addr::LOCALHOST.into(), 0),
+            UdpBindingConfig::default(),
+        )
+        .expect("a loopback socket binds")
 }
 
 async fn within<T>(future: impl Future<Output = T>) -> T {
@@ -138,7 +140,7 @@ fn the_links_a_binding_gave_end_with_it_and_say_the_binding_ended() {
             send(&connected, b"late").await,
             Err(SendDatagramError::Ended { source }) if source == requested()
         ));
-        assert_eq!(connected.max_datagram_size(), Err(requested().into()));
+        assert_eq!(connected.max_datagram_size(), Err(requested()));
         // The other binding is not touched.
         assert!(poll_once(pin!(accepted.ended())).is_pending());
         assert!(poll_once(pin!(server.ended())).is_pending());
@@ -166,7 +168,7 @@ fn the_limit_changes_to_an_error_once_for_each_wait_made_before_the_end() {
         assert!(second_wake.0.load(Ordering::Relaxed));
         assert_eq!(poll_once(first), Poll::Ready(()));
         assert_eq!(poll_once(second), Poll::Ready(()));
-        assert_eq!(link.max_datagram_size(), Err(requested().into()));
+        assert_eq!(link.max_datagram_size(), Err(requested()));
         let mut after = pin!(link.max_datagram_size_changed());
         let late_wake = pending(after.as_mut());
         client.end();

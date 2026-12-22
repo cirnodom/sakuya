@@ -1,10 +1,12 @@
-//! The socket calls of Linux: opening a socket with its options, and
+//! The system calls of Linux: opening a socket with its options, and
 //! receiving and sending a datagram or a GSO batch with control messages.
-//! Reading the interfaces is in [`rtnetlink`].
+//! Reading the interfaces and routes is in [`rtnetlink`].
 
 mod rtnetlink;
 
 use std::{
+    ffi::OsString,
+    hash::{BuildHasher, RandomState},
     io::{self, IoSlice, IoSliceMut},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
     os::fd::{AsRawFd, BorrowedFd, OwnedFd},
@@ -20,12 +22,20 @@ use nix::{
     },
 };
 use rustix::net::sockopt::{
-    Ipv4PathMtuDiscovery, Ipv6PathMtuDiscovery, set_ip_mtu_discover, set_ipv6_mtu_discover,
+    Ipv4PathMtuDiscovery, Ipv6PathMtuDiscovery, set_ip_mtu_discover, set_ipv6_freebind,
+    set_ipv6_mtu_discover,
 };
 use sakuya_link::EcnCodepoint;
-use snafu::{ResultExt, Snafu};
+use snafu::ResultExt;
 
 pub(crate) use self::rtnetlink::NetworkWatch;
+use crate::{
+    driver::{
+        BindError, BindToInterfaceSnafu, CreateSnafu, DualStackSnafu, Ipv4PacketInfoSnafu,
+        Ipv6PacketInfoSnafu, LocalAddressSnafu,
+    },
+    request::InterfaceIndex,
+};
 
 /// The most bytes one receive takes: a GRO batch is at most 64 KiB.
 pub(crate) const RECEIVE_SIZE: usize = 1 << 16;
@@ -49,67 +59,15 @@ pub(crate) const MAX_GSO_BYTES: usize = 65_507;
 /// socket in 17 of 30 runs and with this request in none.
 const RECEIVE_BUFFER_REQUEST: usize = 4 << 20;
 
-/// A socket that could not be opened.
-#[derive(Debug, Snafu)]
-#[snafu(visibility(pub(crate)))]
-#[non_exhaustive]
-pub enum BindError {
-    /// The socket could not be created.
-    #[snafu(display("could not create the socket"))]
-    Create {
-        /// The error of `socket`.
-        source: io::Error,
-    },
-    /// An IPv6 socket on the unspecified address could not be made to take
-    /// IPv4 too (`IPV6_V6ONLY`).
-    #[snafu(display("could not let the IPv6 socket take IPv4"))]
-    DualStack {
-        /// The error of `setsockopt`.
-        source: io::Error,
-    },
-    /// The socket could not be made to report the local IPv4 address each
-    /// datagram arrived at (`IP_PKTINFO`), which a socket on the unspecified
-    /// address needs.
-    #[snafu(display("could not ask for the local IPv4 address of arrivals"))]
-    Ipv4PacketInfo {
-        /// The error of `setsockopt`.
-        source: io::Error,
-    },
-    /// The socket could not be made to report the local IPv6 address each
-    /// datagram arrived at (`IPV6_RECVPKTINFO`), which a socket on the
-    /// unspecified address needs.
-    #[snafu(display("could not ask for the local IPv6 address of arrivals"))]
-    Ipv6PacketInfo {
-        /// The error of `setsockopt`.
-        source: io::Error,
-    },
-    /// The socket could not be bound to the address.
-    #[snafu(display("could not bind to {address}"))]
-    Bind {
-        /// The address.
-        address: SocketAddr,
-        /// The error of `bind`.
-        source: io::Error,
-    },
-    /// The address the socket was bound to could not be read.
-    #[snafu(display("could not read the bound address"))]
-    LocalAddress {
-        /// The error of `getsockname`.
-        source: io::Error,
-    },
-    /// The interfaces of this host could not be read: the links take their
-    /// datagram size limits from the interfaces' MTUs.
-    #[snafu(display("could not read the network interfaces"))]
-    Interfaces {
-        /// The error of the kernel's routing socket.
-        source: io::Error,
-    },
-    /// The socket could not be registered with the tokio runtime.
-    #[snafu(display("could not register the socket with the runtime"))]
-    Register {
-        /// The error of tokio.
-        source: std::io::Error,
-    },
+/// The socket a binding needs.
+pub(crate) struct SocketRequest<'a> {
+    /// The address to bind; the unspecified one for a binding of more than
+    /// one address.
+    pub(crate) address: SocketAddr,
+    /// For the unspecified IPv6 address: take IPv4 too.
+    pub(crate) dual_stack: bool,
+    /// The name of the one interface it sends and receives on.
+    pub(crate) device: Option<&'a str>,
 }
 
 /// A socket just opened, with what its options turned out to allow.
@@ -123,37 +81,28 @@ pub(crate) struct Opened {
     pub(crate) no_fragment_v6: bool,
 }
 
-/// Opens a non-blocking UDP socket bound to `address`.
+/// Opens a non-blocking UDP socket as `request` says.
 ///
-/// An IPv6 socket on the unspecified address takes IPv4 too. Options that
-/// only improve what the socket reports, how it batches or how much it holds
-/// are set when the kernel allows them and left otherwise: DF, reading ECN,
-/// GRO, a larger receive buffer.
-pub(crate) fn open(address: SocketAddr) -> Result<Opened, BindError> {
-    let family = match address {
-        SocketAddr::V4(_) => AddressFamily::Inet,
-        SocketAddr::V6(_) => AddressFamily::Inet6,
-    };
-    let fd: OwnedFd = socket(
-        family,
-        SockType::Datagram,
-        SockFlag::SOCK_NONBLOCK | SockFlag::SOCK_CLOEXEC,
-        SockProtocol::Udp,
-    )
-    .map_err(io::Error::from)
-    .context(CreateSnafu)?;
-    let unspecified = address.ip().is_unspecified();
-    let takes_v4 = match address {
-        SocketAddr::V4(_) => true,
-        SocketAddr::V6(_) if unspecified => {
-            setsockopt(&fd, sockopt::Ipv6V6Only, &false)
-                .map_err(io::Error::from)
-                .context(DualStackSnafu)?;
-            true
-        }
-        SocketAddr::V6(_) => false,
-    };
+/// Options that only improve what the socket reports, how it batches or how
+/// much it holds are set when the kernel allows them and left otherwise: DF,
+/// reading ECN, GRO, a larger receive buffer.
+pub(crate) fn open(request: &SocketRequest<'_>) -> Result<Opened, BindError> {
+    let address = request.address;
+    let fd = create(address)
+        .map_err(io::Error::from)
+        .context(CreateSnafu)?;
     let takes_v6 = address.is_ipv6();
+    let takes_v4 = !takes_v6 || request.dual_stack;
+    if takes_v6 {
+        setsockopt(&fd, sockopt::Ipv6V6Only, &!request.dual_stack)
+            .map_err(io::Error::from)
+            .context(DualStackSnafu)?;
+    }
+    if let Some(device) = request.device {
+        setsockopt(&fd, sockopt::BindToDevice, &OsString::from(device))
+            .map_err(io::Error::from)
+            .context(BindToInterfaceSnafu)?;
+    }
 
     let no_fragment_v4 = takes_v4 && set_ip_mtu_discover(&fd, Ipv4PathMtuDiscovery::PROBE).is_ok();
     let no_fragment_v6 =
@@ -164,26 +113,31 @@ pub(crate) fn open(address: SocketAddr) -> Result<Opened, BindError> {
     if takes_v6 {
         let _ = setsockopt(&fd, sockopt::Ipv6RecvTClass, &true);
     }
-    if unspecified {
-        if takes_v4 {
-            setsockopt(&fd, sockopt::Ipv4PacketInfo, &true)
-                .map_err(io::Error::from)
-                .context(Ipv4PacketInfoSnafu)?;
-        }
-        if takes_v6 {
-            setsockopt(&fd, sockopt::Ipv6RecvPacketInfo, &true)
-                .map_err(io::Error::from)
-                .context(Ipv6PacketInfoSnafu)?;
-        }
+    if takes_v4 {
+        setsockopt(&fd, sockopt::Ipv4PacketInfo, &true)
+            .map_err(io::Error::from)
+            .context(Ipv4PacketInfoSnafu)?;
+    }
+    if takes_v6 {
+        setsockopt(&fd, sockopt::Ipv6RecvPacketInfo, &true)
+            .map_err(io::Error::from)
+            .context(Ipv6PacketInfoSnafu)?;
     }
     let _ = setsockopt(&fd, sockopt::UdpGroSegment, &true);
     if getsockopt(&fd, sockopt::RcvBuf).is_ok_and(|current| current < RECEIVE_BUFFER_REQUEST) {
         let _ = setsockopt(&fd, sockopt::RcvBuf, &RECEIVE_BUFFER_REQUEST);
     }
 
-    bind(fd.as_raw_fd(), &SockaddrStorage::from(address))
-        .map_err(io::Error::from)
-        .context(BindSnafu { address })?;
+    bind(fd.as_raw_fd(), &SockaddrStorage::from(address)).map_err(|errno| match errno {
+        Errno::EADDRINUSE => BindError::PortInUse { address },
+        Errno::EADDRNOTAVAIL => BindError::AddressNotLocal {
+            address: address.ip(),
+        },
+        errno => BindError::Bind {
+            address,
+            source: errno.into(),
+        },
+    })?;
     let local = getsockname::<SockaddrStorage>(fd.as_raw_fd())
         .map_err(io::Error::from)
         .context(LocalAddressSnafu)
@@ -196,15 +150,69 @@ pub(crate) fn open(address: SocketAddr) -> Result<Opened, BindError> {
     })
 }
 
+fn create(address: SocketAddr) -> Result<OwnedFd, Errno> {
+    socket(
+        match address {
+            SocketAddr::V4(_) => AddressFamily::Inet,
+            SocketAddr::V6(_) => AddressFamily::Inet6,
+        },
+        SockType::Datagram,
+        SockFlag::SOCK_NONBLOCK | SockFlag::SOCK_CLOEXEC,
+        SockProtocol::Udp,
+    )
+}
+
+/// Opens a socket that sends for the IPv6 socket `main`, from its port, and
+/// only through the interface named `device`.
+///
+/// For a send with a given source address, the kernel takes an interface
+/// given with it only as a preference: where a policy rule or a better route
+/// leads elsewhere, the datagram leaves there. It keeps to the interface
+/// only for a socket bound to it.
+///
+/// Nothing arrives at this socket: it is bound to an address of the prefix
+/// that is set aside for discarding (RFC 6666). That makes it another
+/// address than a specific one of `main`. Beside a `main` on the unspecified
+/// address, the kernel lets it have the same port only while both sockets
+/// have `SO_REUSEPORT`, which they have for the length of the bind alone, so
+/// no other socket can take the port afterwards.
+pub(crate) fn open_sender(
+    main: BorrowedFd<'_>,
+    bound: SocketAddr,
+    device: &str,
+) -> io::Result<std::net::UdpSocket> {
+    let unused = RandomState::new().hash_one(device);
+    let discarded = Ipv6Addr::from_bits((0x0100 << 112) | u128::from(unused));
+    let address = SocketAddr::from((discarded, bound.port()));
+    let fd = create(address)?;
+    setsockopt(&fd, sockopt::Ipv6V6Only, &true)?;
+    set_ipv6_freebind(&fd, true)?;
+    setsockopt(&fd, sockopt::BindToDevice, &OsString::from(device))?;
+    // Whether the main socket could be kept from fragmenting is what the
+    // links report, so this one must be too.
+    set_ipv6_mtu_discover(&fd, Ipv6PathMtuDiscovery::PROBE)?;
+    let shares = bound.ip().is_unspecified();
+    if shares {
+        setsockopt(&fd, sockopt::ReusePort, &true)?;
+        setsockopt(&main, sockopt::ReusePort, &true)?;
+    }
+    let result = bind(fd.as_raw_fd(), &SockaddrStorage::from(address));
+    if shares {
+        setsockopt(&main, sockopt::ReusePort, &false)?;
+        setsockopt(&fd, sockopt::ReusePort, &false)?;
+    }
+    result?;
+    Ok(fd.into())
+}
+
 /// What one receive gave: `len` bytes from `peer`, in segments of `stride`
 /// bytes (the last may be shorter) when GRO joined several datagrams.
 pub(crate) struct Received {
     pub(crate) len: usize,
     pub(crate) stride: usize,
     pub(crate) peer: SocketAddr,
-    /// The local address the datagrams arrived at, when the socket reports
-    /// it.
-    pub(crate) local_ip: Option<IpAddr>,
+    /// The local address the datagrams arrived at, and the interface.
+    pub(crate) arrival: Option<(IpAddr, InterfaceIndex)>,
     /// The ECN codepoint of the datagrams' IP header, when the kernel
     /// reported it: GRO joins only datagrams with the same one.
     pub(crate) ecn: Option<EcnCodepoint>,
@@ -275,7 +283,7 @@ pub(crate) fn receive(
         len: message.bytes,
         stride: message.bytes,
         peer: canonical(peer),
-        local_ip: None,
+        arrival: None,
         ecn: None,
         to_group: false,
     };
@@ -292,12 +300,14 @@ pub(crate) fn receive(
                     let to = Ipv4Addr::from(info.ipi_addr.s_addr.to_ne_bytes());
                     let local = Ipv4Addr::from(info.ipi_spec_dst.s_addr.to_ne_bytes());
                     received.to_group |= to != local;
-                    received.local_ip = Some(IpAddr::V4(to));
+                    let interface = InterfaceIndex::new(info.ipi_ifindex.cast_unsigned());
+                    received.arrival = interface.map(|interface| (IpAddr::V4(to), interface));
                 }
                 ControlMessageOwned::Ipv6PacketInfo(info) => {
                     let to = canonical_ip(IpAddr::V6(Ipv6Addr::from(info.ipi6_addr.s6_addr)));
                     received.to_group |= to.is_multicast();
-                    received.local_ip = Some(to);
+                    let interface = InterfaceIndex::new(info.ipi6_ifindex);
+                    received.arrival = interface.map(|interface| (to, interface));
                 }
                 ControlMessageOwned::Ipv4Tos(tos) => received.ecn = Some(ecn_codepoint(tos)),
                 ControlMessageOwned::Ipv6TClass(class) => {
@@ -322,9 +332,10 @@ pub(crate) struct Send<'a> {
     pub(crate) peer: SocketAddr,
     /// The ECN bits to set; `None` leaves the TOS or traffic class alone.
     pub(crate) ecn: Option<u8>,
-    /// The local address to send from, for a socket on the unspecified
-    /// address.
-    pub(crate) local_ip: Option<IpAddr>,
+    /// The local address to send from.
+    pub(crate) local_ip: IpAddr,
+    /// The interface to send through.
+    pub(crate) interface: InterfaceIndex,
     pub(crate) segment: Option<u16>,
     /// The socket is IPv6, so IPv4 peers are reached at their mapped
     /// address.
@@ -347,23 +358,23 @@ pub(crate) fn send(fd: BorrowedFd<'_>, send: &Send<'_>) -> Result<(), Errno> {
     let class = libc::c_int::from(tos);
     let segment = send.segment.unwrap_or(0);
     let v4_info = match send.local_ip {
-        Some(IpAddr::V4(ip)) => Some(libc::in_pktinfo {
-            ipi_ifindex: 0,
+        IpAddr::V4(ip) => Some(libc::in_pktinfo {
+            ipi_ifindex: send.interface.get().cast_signed(),
             ipi_spec_dst: libc::in_addr {
                 s_addr: u32::from_ne_bytes(ip.octets()),
             },
             ipi_addr: libc::in_addr { s_addr: 0 },
         }),
-        _ => None,
+        IpAddr::V6(_) => None,
     };
     let v6_info = match send.local_ip {
-        Some(IpAddr::V6(ip)) => Some(libc::in6_pktinfo {
+        IpAddr::V6(ip) => Some(libc::in6_pktinfo {
             ipi6_addr: libc::in6_addr {
                 s6_addr: ip.octets(),
             },
-            ipi6_ifindex: 0,
+            ipi6_ifindex: send.interface.get(),
         }),
-        _ => None,
+        IpAddr::V4(_) => None,
     };
     let mut controls = Vec::with_capacity(3);
     if send.ecn.is_some() {
@@ -468,7 +479,7 @@ mod tests {
             len: 0,
             stride: 0,
             peer,
-            local_ip: None,
+            arrival: None,
             ecn: None,
             to_group,
         }
@@ -501,7 +512,12 @@ mod tests {
 
     #[test]
     fn a_socket_asks_for_a_larger_receive_buffer_up_to_what_the_system_allows() {
-        let opened = open(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let opened = open(&SocketRequest {
+            address: SocketAddr::from(([127, 0, 0, 1], 0)),
+            dual_stack: false,
+            device: None,
+        })
+        .unwrap();
         let actual = getsockopt(&opened.socket, sockopt::RcvBuf).unwrap();
         // A new socket reports `rmem_default` as it is; after a request it
         // reports twice what was granted, the request capped at `rmem_max`.
