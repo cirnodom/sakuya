@@ -307,7 +307,7 @@ fn frame_properties_and_part_membership() {
         (FrameType::PathAbandon, true, true, false),
         (FrameType::PathStatusBackup, true, true, false),
         (FrameType::PathStatusAvailable, true, true, false),
-        (FrameType::PathNewConnectionId, true, true, true),
+        (FrameType::PathNewConnectionId, true, true, false),
         (FrameType::PathRetireConnectionId, true, true, false),
         (FrameType::MaxPathId, true, true, false),
         (FrameType::PathsBlocked, true, true, false),

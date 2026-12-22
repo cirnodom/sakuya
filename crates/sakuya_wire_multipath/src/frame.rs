@@ -122,14 +122,13 @@ impl FrameKind for FrameType {
         }
     }
 
-    /// `PATH_NEW_CONNECTION_ID` inherits probing status from
-    /// `NEW_CONNECTION_ID` ([RFC 10069 §4.4], [RFC 9000 §9.5]); all other
-    /// multipath frames are non-probing.
+    /// No multipath frame is probing, `PATH_NEW_CONNECTION_ID` included:
+    /// [RFC 9000 §9.1] lists the four probing frames and makes every other
+    /// frame non-probing, and RFC 10069 adds none.
     ///
-    /// [RFC 10069 §4.4]: https://www.rfc-editor.org/rfc/rfc10069.html#section-4.4
-    /// [RFC 9000 §9.5]: https://www.rfc-editor.org/rfc/rfc9000.html#section-9.5
+    /// [RFC 9000 §9.1]: https://www.rfc-editor.org/rfc/rfc9000.html#section-9.1
     fn is_probing(self) -> bool {
-        matches!(self, Self::PathNewConnectionId)
+        false
     }
 
     fn receivable_by(self, _role: Role) -> bool {
