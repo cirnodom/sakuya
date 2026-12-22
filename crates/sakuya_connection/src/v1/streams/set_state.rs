@@ -473,7 +473,9 @@ impl EndFrameDelivery {
 /// buffer budget, keeps it too, and is woken for those by the registration
 /// in `shared_waits`. The registrations live here and not with the write, so
 /// that they go with the stream's sending: a peer that never grants credit
-/// but ends stream after stream leaves none behind.
+/// but ends stream after stream leaves none behind. The registration of a
+/// write the application drops stays until a write of the same task has a
+/// result, another write waits after it was woken, or the sending ends.
 pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     pub(super) sender: SenderOf<Lc, Rs, P>,
     pub(super) data: Option<Ticketed<K, P>>,
@@ -484,6 +486,8 @@ pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     pub(super) reset_frame: EndFrameDelivery,
     pub(super) writer: PartWaiters,
     shared_waits: Vec<SharedWait>,
+    /// Whether the writers were woken for the end of the stream's sending.
+    end_told: bool,
     pub(super) budget_wake_pending: bool,
 }
 
@@ -502,6 +506,7 @@ where
             reset_frame: EndFrameDelivery::NotSent,
             writer: PartWaiters::new(),
             shared_waits: Vec::new(),
+            end_told: false,
             budget_wake_pending: false,
         }
     }
@@ -607,9 +612,10 @@ where
         publish: &mut H,
         data_sync: DataIntentSync,
     ) {
-        // the writes waiting for what the streams share get nothing any more,
-        // and are to hear of it
-        if self.writing_ended() && !self.shared_waits.is_empty() {
+        // the writes that wait get nothing any more, and are to hear of it;
+        // once, as those that wait for the acknowledgments stay
+        if !self.end_told && self.writing_ended() {
+            self.end_told = true;
             self.wake_writer();
         }
         let stream_id = self.sender.stream_id();
@@ -1543,9 +1549,10 @@ where
     /// from the application to the transport, given through `events`.
     /// Held back by the stream's limit or its policy, it keeps `waker`, for
     /// the MAX_STREAM_DATA, the STOP_SENDING or the layer's end that wakes
-    /// it; held back by the connection's credit, it keeps it too, for the
-    /// layer's end, and whoever writes waits for credit through the send
-    /// flow controller.
+    /// it; held back by the connection's credit or the send buffer budget, it
+    /// keeps it too, and whoever writes registers it for those
+    /// ([`wait_for_shared`](Self::wait_for_shared)). Once the write took data
+    /// or failed, the registrations made with `waker` end.
     #[allow(clippy::type_complexity)] // the write's result
     pub(super) fn write_from<B: Buf + ?Sized, E: SharedEvents>(
         &mut self,

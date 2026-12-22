@@ -14,27 +14,30 @@
 //! of the intents of its frames: one operation on the part has it to
 //! itself. The connection's receive flow controller is under a third kind of
 //! lock, with the ticket of the MAX_DATA intent, as the application's reads
-//! update it too; the connection's send flow controller is shared by the
-//! sending parts and takes no lock.
+//! update it too; the connection's send flow controller and the send buffer
+//! budget are shared by the sending parts and count without a lock, and
+//! each keeps the wakers registered with it under a lock of its own.
 //!
 //! The order of the locks: the set's lock and a part's lock are never held
 //! together: a part is found or made under the set's lock, the set's lock is
 //! let go, and then the part's lock is taken. The lock of the receive flow
 //! controller is taken under a receiving part's lock or under none, and
-//! takes none. Publishing, resizing and withdrawing an intent take only the
-//! send strategy's locks for it, which take none of these. So a frame of
+//! takes none. The locks of the registered wakers are taken under a sending
+//! part's lock, the set's or none, and take none; a waker is dropped after
+//! they are let go. Publishing, resizing and withdrawing an intent take only
+//! the send strategy's locks for it, which take none of these. So a frame of
 //! one stream waits neither for a write on another stream nor for a read.
 //!
 //! The application's side keeps the same order ([`application`]): a write
 //! or a read takes the part's lock, and a read the receive flow
-//! controller's under it; a write held back by the connection's credit lets
-//! the part's lock go before it takes the set's lock, to have DATA_BLOCKED
-//! sent, and registers its waker with the send flow controller, whose lock
-//! takes none. Opening a stream makes its parts under the set's lock
-//! without taking theirs, as a frame that creates a stream does; accepting
-//! takes the set's lock only. Whoever waits keeps its waker under the lock
-//! of what it waits on: to open or accept, the set's; to write or read, the
-//! part's.
+//! controller's under it; a write held back by the connection's credit or
+//! the send buffer budget registers its waker there under the part's lock,
+//! which keeps the registration, and lets that lock go before it takes the
+//! set's, to have DATA_BLOCKED sent. Opening a stream makes its parts under
+//! the set's lock without taking theirs, as a frame that creates a stream
+//! does; accepting takes the set's lock only. Whoever waits keeps its waker
+//! under the lock of what it waits on: to open or accept, the set's; to
+//! write or read, the part's.
 //!
 //! Whoever changes a part, or the state under the set's lock or the
 //! receive flow controller's, brings the intents of what it holds to what

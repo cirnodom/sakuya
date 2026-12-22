@@ -1336,6 +1336,54 @@ fn an_ended_stream_keeps_no_waker_of_its_waiting_write() {
     }
 }
 
+/// A write waits for the stream's own limit: closing or resetting the stream
+/// wakes it, as nothing else would before the peer answers.
+#[test]
+fn the_end_of_a_stream_wakes_a_write_waiting_for_its_own_limit() {
+    for reset in [false, true] {
+        let mut set = client_set_with_budget(10_000, 50, SendBufferLimit::Unbounded);
+        let mut watched = Watched::new();
+        let held = open(&mut set, &mut watched);
+        assert_eq!(
+            write(&mut set, &mut watched, &held, 100, Waker::noop()),
+            Poll::Ready(50)
+        );
+        let (wakes, waker) = counting();
+        assert!(write(&mut set, &mut watched, &held, 10, &waker).is_pending());
+        if reset {
+            lent(&mut set)
+                .reset(&mut watched.publisher, &held, code(3))
+                .expect("open");
+        } else {
+            lent(&mut set)
+                .close(&mut watched.publisher, &held)
+                .expect("open");
+        }
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+    }
+}
+
+/// The stream ends between a write's try and its registration: nothing is
+/// registered, and the write is to be tried again.
+#[test]
+fn a_write_registers_nothing_once_its_stream_ended() {
+    for (mut set, mut watched) in exhausted_sets() {
+        let held = open(&mut set, &mut watched);
+        lent(&mut set)
+            .reset(&mut watched.publisher, &held, code(3))
+            .expect("open");
+        let (wakes, waker) = counting();
+        for wait in [WriteWait::ConnectionCredit, WriteWait::Admission] {
+            assert!(matches!(
+                set.wait_for_shared(held.stream_id(), wait, &waker),
+                Ok(false)
+            ));
+        }
+        drop(waker);
+        assert_eq!(Arc::strong_count(&wakes), 1, "no waker is kept");
+    }
+}
+
 /// Trying a waiting write again does not register its waker once more, and
 /// its result lets the registration go.
 #[test]
