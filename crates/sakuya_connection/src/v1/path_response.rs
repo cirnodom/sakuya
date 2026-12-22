@@ -142,7 +142,7 @@ impl PendingPathResponse {
 /// The responses to send of a link path, as the frame source that writes
 /// one of them, with a PING after it if asked for.
 #[derive(Debug)]
-pub struct PathResponseSource<'l> {
+pub(crate) struct PathResponseSource<'l> {
     pending: &'l mut PendingPathResponse,
     /// Whether a PING follows the response.
     ping: bool,
