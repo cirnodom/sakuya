@@ -55,6 +55,10 @@ impl FrameWriteRecorder {
         self.0.fetch_or(1 << event as u8, Ordering::Relaxed);
     }
 
+    fn has(&self, event: FrameWriteEvent) -> bool {
+        FrameWriteEvents(self.0.load(Ordering::Relaxed)).contains(event)
+    }
+
     pub(crate) fn into_events(self) -> FrameWriteEvents {
         FrameWriteEvents(self.0.into_inner())
     }
@@ -102,6 +106,12 @@ impl<'a, W: PacketWriting, P: PacketPosition> PacketForFrameSource<'a, W, P> {
     pub(crate) fn recording_one_rtt(&self) -> bool {
         self.events
             .is_some_and(|events| events.kind == PlannedPacketKind::OneRtt)
+    }
+
+    /// Whether a frame of the kind of `event` was already written into the
+    /// datagram.
+    pub(crate) fn has_recorded(&self, event: FrameWriteEvent) -> bool {
+        self.events.is_some_and(|events| events.recorder.has(event))
     }
 
     /// Remember a written frame's change until the plan lends its planner back.

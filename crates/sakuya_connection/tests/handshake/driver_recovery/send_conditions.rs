@@ -152,7 +152,7 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
         ms(1),
         candidate.clone(),
     );
-    for challenge in [*b"older___", *b"latest__"] {
+    for challenge in [*b"older___", *b"newer___"] {
         driver
             .operate_named()
             .receive_path_validation(&path, |loan| {
@@ -166,18 +166,18 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
             .operate(&address(link), |view: LinkPathView<'_>| {
                 let pending_path_response =
                     ViewField::<decl::PendingPathResponse>::into_field(view);
-                pending_path_response.data()
+                pending_path_response.data().collect::<Vec<_>>()
             })
             .unwrap()
             .unwrap()
     };
-    assert_eq!(pending(&active), None);
-    assert_eq!(pending(&candidate), Some(*b"latest__"));
+    assert!(pending(&active).is_empty());
+    assert_eq!(pending(&candidate), [*b"older___", *b"newer___"]);
 
     driver
         .operate_named()
         .receive_path_validation(&path, |loan| {
-            loan.response(*b"latest__", &packet);
+            loan.response(*b"newer___", &packet);
         })
         .unwrap()
         .unwrap();

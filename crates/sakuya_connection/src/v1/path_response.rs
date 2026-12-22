@@ -8,20 +8,31 @@
 //! carries it is expanded to at least 1200 bytes unless the
 //! anti-amplification limit holds it (§8.2.1, §8.2.2).
 //!
-//! The frame dispatch keeps the challenge's data in the link path the
-//! packet arrived on ([`PendingPathResponse`]), replacing the data of an
-//! older challenge not answered yet, so that only the latest is answered;
-//! the sending call gathers it for the link path's planner as a
-//! [`PathResponseIntent`]. The response goes in a 1-RTT packet only (§12.4,
-//! Table 3), whatever the link path's role: a candidate sends it in its
-//! probes, a `Settling` link path in its own packets. The frame is written
-//! from the [`PendingPathResponse`], which forgets the data once it is
-//! written, and nothing is done when it is acknowledged or lost.
+//! The frame dispatch keeps the data of each challenge in the link path the
+//! packet arrived on ([`PendingPathResponse`]), in the order they arrived;
+//! the sending call gathers one [`PathResponseIntent`] for each of them for
+//! the link path's planner. A peer may send several challenges in a row to
+//! guard against loss (§8.2.1), and each is answered, once; the responses
+//! that fit share a packet. The responses go in 1-RTT packets only (§12.4,
+//! Table 3), whatever the link path's role: a candidate sends them in its
+//! probes, a `Settling` link path in its own packets. The frames are written
+//! from the [`PendingPathResponse`], which forgets each challenge once its
+//! response is written, and nothing is done when one is acknowledged or
+//! lost.
 //!
-//! On the active link path the response is followed by a PING, which makes
-//! its packet a non-probing one (§9.1): a peer that took a copied packet
-//! from elsewhere for a migration and challenges its old path from there
-//! switches back once it receives it (§9.3.3, SHOULD).
+//! A link path keeps eight challenges at most, and one more drops the
+//! oldest, which is then not answered. Congestion control and the
+//! anti-amplification limit can hold the responses back while the peer goes
+//! on challenging, and what it can make this side keep has to be bounded. The
+//! newest are kept because they are the ones the peer most likely still
+//! waits for; it challenges again when no response comes.
+//!
+//! On the active link path the first response of a packet is followed by a
+//! PING, which makes the packet a non-probing one (§9.1): a peer that took a
+//! copied packet from elsewhere for a migration and challenges its old path
+//! from there switches back once it receives it (§9.3.3, SHOULD).
+
+use alloc::collections::VecDeque;
 
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
@@ -81,11 +92,12 @@ impl SendIntent for PathResponseIntent {
     }
 }
 
-/// The rank is provisional.
+/// A response ranks with the challenges and holds its place: it must not be
+/// delayed unless congestion control holds it back (RFC 9000 §8.2.2).
 impl RankedIntent for PathResponseIntent {
     fn rank(&self) -> SendRank {
         SendRank {
-            priority: SendPriority::Control,
+            priority: SendPriority::PathValidation,
             holds_place: true,
         }
     }
@@ -96,33 +108,39 @@ impl RankedIntent for PathResponseIntent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PathResponseSummary;
 
-/// The data of the latest PATH_CHALLENGE that arrived on a link path and is
-/// not answered yet (`PendingPathResponse`), in the link path's node;
-/// `None` while there is none. A newer challenge replaces it (RFC 9000
-/// §8.2.2: only the latest is answered), and writing its response forgets
-/// it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct PendingPathResponse(Option<[u8; PATH_DATA_LEN]>);
+/// How many challenges a link path keeps awaiting their responses to be
+/// written.
+const KEPT_CHALLENGES: usize = 8;
+
+/// The data of the PATH_CHALLENGE frames that arrived on a link path and are
+/// not answered yet, oldest first, in the link path's node. Writing the
+/// response to one forgets it; one more than eight drops the oldest.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PendingPathResponse(VecDeque<[u8; PATH_DATA_LEN]>);
 
 impl PendingPathResponse {
-    /// The data the response to send echoes, if one is to be sent.
-    pub fn data(&self) -> Option<[u8; PATH_DATA_LEN]> {
-        self.0
+    /// The data each response to send echoes, in the order the challenges
+    /// arrived.
+    pub fn data(&self) -> impl Iterator<Item = [u8; PATH_DATA_LEN]> + '_ {
+        self.0.iter().copied()
     }
 
-    /// A PATH_CHALLENGE with `data` arrived: its response is the one to
-    /// send. What happened.
+    /// A PATH_CHALLENGE with `data` arrived: its response is to be sent,
+    /// after those of the challenges before it. What happened.
     pub(super) fn challenged(
         &mut self,
         data: [u8; PATH_DATA_LEN],
     ) -> Happened<PathResponsePendingChanged> {
-        self.0 = Some(data);
+        if self.0.len() == KEPT_CHALLENGES {
+            self.0.pop_front();
+        }
+        self.0.push_back(data);
         Happened::new()
     }
 }
 
-/// The response to send of a link path, as the frame source that writes it:
-/// with a PING after it on the active link path.
+/// The responses to send of a link path, as the frame source that writes
+/// one of them, with a PING after it if asked for.
 #[derive(Debug)]
 pub struct PathResponseSource<'l> {
     pending: &'l mut PendingPathResponse,
@@ -136,9 +154,9 @@ impl<'l> PathResponseSource<'l> {
     }
 }
 
-/// The frame is written when the item's data is the one waiting, which it
-/// then no longer is; a lost one is not sent again (RFC 9000 §13.3). A PING
-/// that does not fit after it is left out.
+/// The frame is written when a challenge with the item's data waits, and the
+/// oldest such one then no longer does; a lost one is not sent again (RFC
+/// 9000 §13.3). A PING that does not fit after it is left out.
 impl FrameSource for PathResponseSource<'_> {
     type Summary = PathResponseSummary;
     type Class = InFlightClass;
@@ -154,7 +172,7 @@ impl FrameSource for PathResponseSource<'_> {
         SummaryOf<W>: InjectSummary<PathResponseSummary, Idx>,
         P: PacketPosition,
     {
-        if self.pending.0 == Some(data)
+        if let Some(waiting) = self.pending.0.iter().position(|waiting| *waiting == data)
             && packet
                 .write_frame(
                     PathResponseFrame::new(data),
@@ -162,7 +180,7 @@ impl FrameSource for PathResponseSource<'_> {
                 )
                 .is_ok()
         {
-            self.pending.0 = None;
+            self.pending.0.remove(waiting);
             if self.ping {
                 // remembered by nothing either
                 let _ = packet.write_frame(

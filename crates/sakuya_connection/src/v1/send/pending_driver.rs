@@ -132,7 +132,7 @@ impl<T: Choices> PendingFrames<'_, T> {
         {
             out.intents.push(inject(sum::inject(disclosure)));
         }
-        if let Some(data) = self.path_response.data() {
+        for data in self.path_response.data() {
             out.intents
                 .push(inject(sum::inject(PathResponseIntent::new(data))));
         }

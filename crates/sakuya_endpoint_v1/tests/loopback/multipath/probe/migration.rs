@@ -25,7 +25,7 @@ impl Probe {
             {
                 assert_eq!(link.peer, self.binding.local_address());
                 assert_eq!(link.validation, AddressValidation::Validated);
-                assert_eq!(link.response, None);
+                assert!(link.responses.is_empty());
                 break;
             }
             assert!(

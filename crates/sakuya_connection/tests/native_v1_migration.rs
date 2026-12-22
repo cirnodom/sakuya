@@ -16,6 +16,8 @@ mod native_link;
 
 #[path = "native_v1_migration/admission.rs"]
 mod admission;
+#[path = "native_v1_migration/answers.rs"]
+mod answers;
 #[path = "native_v1_migration/availability.rs"]
 mod availability;
 #[path = "native_v1_migration/candidate_records.rs"]

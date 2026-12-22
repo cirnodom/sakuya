@@ -9,8 +9,8 @@
 //! built (RFC 9000 §9.6.3), and both link paths of a switch to an address not
 //! validated yet, the new active one and the one it took over from (§9.3,
 //! §9.3.3). The sending call gathers a due challenge as a
-//! [`PathChallengeIntent`], which ranks as control content and holds its
-//! place, so that the first datagram of a new path carries it; writing it
+//! [`PathChallengeIntent`], which ranks right after acknowledgments and
+//! holds its place, so that the first datagram of a new path carries it; writing it
 //! gives it data no one can predict, from the connection's cryptographic
 //! backend (§8.2.1, MUST), and the datagram that carries it is expanded to
 //! 1200 bytes unless the anti-amplification limit holds it (§8.2.1). A
@@ -111,12 +111,12 @@ impl SendIntent for PathChallengeIntent {
     }
 }
 
-/// A challenge ranks as control content and holds its place: the first
-/// datagram of a new path carries it.
+/// A challenge ranks right after acknowledgments and holds its place: the
+/// first datagram of a new path carries it.
 impl RankedIntent for PathChallengeIntent {
     fn rank(&self) -> SendRank {
         SendRank {
-            priority: SendPriority::Control,
+            priority: SendPriority::PathValidation,
             holds_place: true,
         }
     }

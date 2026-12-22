@@ -578,11 +578,17 @@ where
                     sequence,
                     FrameWriteEvent::NewConnectionId,
                 ),
-            Sum6::Next(Sum7::Next(Sum7::V3(data))) => packet.supply_reporting::<_, Slot<Response>>(
-                &mut PathResponseSource::new(response, active_link.is_active(&over)),
-                data,
-                FrameWriteEvent::PathResponse,
-            ),
+            Sum6::Next(Sum7::Next(Sum7::V3(data))) => {
+                // a datagram has one 1-RTT packet at most, and one PING is
+                // enough for the responses in it
+                let ping = active_link.is_active(&over)
+                    && !packet.has_recorded(FrameWriteEvent::PathResponse);
+                packet.supply_reporting::<_, Slot<Response>>(
+                    &mut PathResponseSource::new(response, ping),
+                    data,
+                    FrameWriteEvent::PathResponse,
+                )
+            }
             Sum6::Next(Sum7::Next(Sum7::V4(size))) => {
                 packet.supply::<_, Slot<PmtuProbe>>(pmtu_probe, size)
             }

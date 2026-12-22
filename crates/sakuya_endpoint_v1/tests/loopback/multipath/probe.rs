@@ -74,7 +74,7 @@ impl Arrival {
 struct SeenLink {
     peer: SocketAddr,
     role: Role,
-    response: Option<[u8; 8]>,
+    responses: Vec<[u8; 8]>,
     validation: AddressValidation,
 }
 
@@ -98,14 +98,15 @@ fn links_if_any(server: &RefCell<ServerDriver>, path: PathId) -> Option<Vec<Seen
             links
                 .iter()
                 .map(|(link, list_pat![expiry, response])| {
-                    (link.clone(), expiry.is_settling(), response.data())
+                    let responses = response.data().collect();
+                    (link.clone(), expiry.is_settling(), responses)
                 })
                 .collect::<Vec<_>>()
         })
         .unwrap()?;
     let seen = members
         .into_iter()
-        .map(|(link, is_settling, response)| {
+        .map(|(link, is_settling, responses)| {
             let role = derive_path_link_role!(driver, ServerChoices, path, &link, is_settling);
             let peer = link.peer.extract();
             let entry = KeyAddress::<Root, _>::child::<LinkEntry<ServerChoices, Parts>, _>(link);
@@ -118,7 +119,7 @@ fn links_if_any(server: &RefCell<ServerDriver>, path: PathId) -> Option<Vec<Seen
             SeenLink {
                 peer,
                 role,
-                response,
+                responses,
                 validation,
             }
         })
@@ -327,7 +328,7 @@ impl Probe {
         SeenLink {
             peer: self.binding.local_address(),
             role: LinkPathRoleKind::Candidate,
-            response: None,
+            responses: Vec::new(),
             validation: AddressValidation::NotValidated,
         }
     }
@@ -362,7 +363,7 @@ pub(super) async fn arrive(
     };
     assert_eq!(original.role, LinkPathRoleKind::Active);
     assert_eq!(original.validation, AddressValidation::Validated);
-    assert_eq!(original.response, None);
+    assert!(original.responses.is_empty());
     assert_ne!(original.peer, probe.binding.local_address());
     check_table(server, State::Prepared);
     assert!(links(server, EXTRA).is_empty());

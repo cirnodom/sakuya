@@ -98,11 +98,6 @@ Others fail for how the runner checks them:
   with mvfst as the server: the runner wants a PATH_CHALLENGE in the first
   packet on a new path, and theirs comes in a later one.
 
-`rebind-port` and `rebind-addr` with ngtcp2 as the server fail for what
-sakuya does: ngtcp2 sends two PATH_CHALLENGE frames at once, and sakuya
-answers only the latest one it holds, where RFC 9000 §8.2.2 asks for an
-answer to each. The transfer itself completes.
-
 ## Files
 
 - `Dockerfile`: sakuya's endpoint image, in two stages: the toolchain that
