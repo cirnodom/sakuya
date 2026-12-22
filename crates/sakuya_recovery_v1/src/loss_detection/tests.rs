@@ -90,6 +90,20 @@ fn ack_eliciting_packets_are_counted_and_the_last_send_time_kept() {
     assert_eq!(state.last_ack_eliciting_sent_at(), Some(ms(6)));
 }
 
+/// Two links may report in another order than they accepted.
+#[test]
+fn a_packet_accepted_before_the_previous_one_does_not_lower_the_last_send_time() {
+    let mut state = State::new();
+    state.accept(pn(3), ms(6), true, false, charge(1200));
+    state.accept(pn(1), ms(4), true, false, charge(1200));
+    assert_eq!(state.last_ack_eliciting_sent_at(), Some(ms(6)));
+    let mut lost = state.detect_lost(ms(14), pn(4), ms(9), threshold());
+    assert_eq!(lost.next().map(|packet| packet.number), Some(pn(1)));
+    assert!(lost.next().is_none());
+    drop(lost);
+    assert_eq!(state.loss_time(), Some(ms(15)));
+}
+
 #[test]
 fn the_last_ack_eliciting_send_time_outlives_the_packet() {
     let mut state = state_with(1);

@@ -183,9 +183,11 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
     /// The link accepted the packet `number` at `sent_at`: it enters with the
     /// next sequence number.
     ///
-    /// The send times only grow. So do the packet numbers, except that a
-    /// packet the link held while this state moved to another link path can
-    /// follow packets with larger ones.
+    /// The packet numbers only grow, except that a packet the link held
+    /// while this state moved to another link path can follow packets with
+    /// larger ones. So do the send times, except that the two links may
+    /// report in another order than they accepted: a packet may then be
+    /// declared lost by its time as much later as the times are apart.
     pub fn accept(
         &mut self,
         number: PacketNumber,
@@ -194,12 +196,6 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
         pmtu_probe: bool,
         in_flight: Option<InFlightCharge<S>>,
     ) {
-        debug_assert!(
-            self.outstanding
-                .back()
-                .is_none_or(|last| last.sent_at <= sent_at),
-            "packets enter in the order of their send times"
-        );
         let packet = Outstanding {
             seq: self.next_seq,
             number,
@@ -219,7 +215,7 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
         self.next_seq += 1;
         if ack_eliciting {
             self.ack_eliciting_outstanding += 1;
-            self.last_ack_eliciting_sent_at = Some(sent_at);
+            self.last_ack_eliciting_sent_at = self.last_ack_eliciting_sent_at.max(Some(sent_at));
         }
     }
 
