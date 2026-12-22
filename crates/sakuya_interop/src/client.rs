@@ -50,10 +50,16 @@ use crate::{
 /// Where the runner wants the files.
 const DOWNLOADS: &str = "/downloads";
 /// Where the runner puts the certificates.
-/// How long a connection may take to get a link, and how long the
-/// connections still closing and the drivers may take to end once every
-/// request is done.
+/// How long a connection may take to get a link, and how long the driver
+/// of the binding may take to end once every connection has ended.
 const STEP: Duration = Duration::from_secs(10);
+/// How long the connections still closing may take to end once every
+/// request is done. A connection stays in its closing period for at least
+/// three times its PTO (RFC 9000 §10.2): about 11 to 15 seconds at a
+/// round-trip time of 1.5 seconds, depending on how much the samples vary.
+/// Twice the longest of these leaves room for a larger variation, and is
+/// still well within the 60 seconds the runner gives a test case.
+const CLOSING: Duration = Duration::from_secs(30);
 /// How long a connection may take for its handshake: longer than the idle
 /// timeout the client declares, so that while packets keep arriving under
 /// heavy loss the connection's own idle timeout decides, not this bound.
@@ -324,7 +330,7 @@ async fn fetch_all(
             success
         });
         closing.push(async move {
-            match tokio::time::timeout(STEP, &mut connection).await {
+            match tokio::time::timeout(CLOSING, &mut connection).await {
                 Ok(Ok(success)) => {
                     eprintln!("sakuya client: connection {number} ended");
                     return success;
@@ -333,7 +339,7 @@ async fn fetch_all(
                     eprintln!("sakuya client: task for connection {number} failed: {error}",)
                 }
                 Err(_) => {
-                    eprintln!("sakuya client: connection {number} does not end within {STEP:?}");
+                    eprintln!("sakuya client: connection {number} does not end within {CLOSING:?}");
                     connection.abort();
                     let _ = connection.await;
                 }
