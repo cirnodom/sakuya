@@ -7,7 +7,10 @@ use sakuya_wire_v1::frame::{
     retire_connection_id::{RetireConnectionIdFrame, codec::write_retire_connection_id_frame},
 };
 
-use super::connection::{Peer, Sent};
+use super::{
+    connection::{Peer, Sent},
+    moved_recovery::Acknowledging,
+};
 use crate::common::{self, advance_to, ms};
 
 type Strategy = SequenceMapLocalConnectionIdStrategy<(), std::time::Duration>;
@@ -25,14 +28,15 @@ fn largest_issued(sent: &[Sent]) -> Option<u64> {
 
 /// At the limit of registrations the server issues nothing in answer to a
 /// retirement. Its timer ends the registrations, and the connection ID it
-/// put off reaches the peer although nothing else happens.
+/// put off reaches the peer although nothing else happens: every packet is
+/// acknowledged, so that no probe timeout sends either.
 #[test]
 fn a_connection_id_put_off_at_the_limit_is_sent_once_a_registration_ends() {
     let mut peer = Peer::connected();
     let link = peer.original.clone();
     let limit = Strategy::REGISTERED_LIMIT as u64;
     let active = Strategy::DEFAULT_ACTIVE_LIMIT;
-    let start = common::now();
+    let mut client = Acknowledging::default();
     // the packets keep going to connection ID 0, which stays
     for sequence in 1..=limit - active {
         let mut payload = Vec::new();
@@ -43,8 +47,10 @@ fn a_connection_id_put_off_at_the_limit_is_sent_once_a_registration_ends() {
             )),
         );
         peer.receive(&link, &payload);
+        let sent = peer.sent();
+        client.arrived(&sent);
         assert_eq!(
-            largest_issued(&peer.sent()),
+            largest_issued(&sent),
             Some(active - 1 + sequence),
             "each retirement is answered with another connection ID"
         );
@@ -57,8 +63,13 @@ fn a_connection_id_put_off_at_the_limit_is_sent_once_a_registration_ends() {
         )),
     );
     peer.receive(&link, &payload);
-    assert_eq!(largest_issued(&peer.sent()), None, "the limit is reached");
+    let sent = peer.sent();
+    client.arrived(&sent);
+    assert_eq!(largest_issued(&sent), None, "the limit is reached");
+    client.acknowledge(&mut peer, &link);
+    client.settle(&mut peer, &link);
 
+    let start = common::now();
     // step past three probe timeouts
     let put_off = (1..=200).find_map(|step| {
         advance_to(start + ms(step * 25));

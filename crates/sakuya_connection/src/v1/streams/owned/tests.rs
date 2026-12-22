@@ -498,6 +498,45 @@ fn a_stop_sending_written_is_let_go_and_not_withdrawn() {
     );
 }
 
+/// The peer's stream 3 lacks its start and its reader is gone: the STOP_SENDING
+/// frame written is the last thing the stream owes, and gives its place back.
+#[test]
+fn writing_the_stop_sending_of_an_ended_stream_with_a_gap_reclaims_it() {
+    let mut set = client_set(500, 1000);
+    let mut watched = Watched::new();
+    let end = StreamFrame::new(
+        VarIntField::shortest(id(3)),
+        Some(VarIntField::shortest(v(5))),
+        &SEVENS[..5],
+        true,
+    )
+    .expect("a short frame");
+    lent(&mut set)
+        .on_stream_frame(
+            &mut watched.publisher,
+            EncryptionLevel::OneRtt,
+            end.into_without_length().into(),
+        )
+        .expect("within the limits");
+    lent(&mut set).reclaim_reader(&mut watched.publisher, StreamReaderCredential::new(id(3)));
+    assert!(!set.set.ledger.is_reclaimed(id(3)));
+    watched.seen();
+    let read = written_through(
+        &mut set,
+        &mut watched.publisher,
+        StreamIntentKey::StopSending(id(3)),
+        100,
+        false,
+    );
+    assert_eq!(read, [Read::Other]);
+    assert!(set.set.ledger.is_reclaimed(id(3)));
+    assert!(matches!(
+        &watched.seen()[..],
+        [Seen::Published(intent)]
+            if intent.key() == StreamIntentKey::MaxStreams(Directionality::Unidirectional)
+    ));
+}
+
 #[test]
 fn a_write_at_the_stream_limit_waits_for_max_stream_data() {
     let mut set = client_set(500, 1000);

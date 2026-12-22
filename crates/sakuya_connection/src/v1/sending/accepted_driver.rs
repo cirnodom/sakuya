@@ -57,7 +57,8 @@ pub struct AcceptedDatagrams<S, I> {
 }
 
 /// Consume the accepted prefix, sealed under one recovery layer, and record
-/// it before notifying the idle and validation timers. Retired charges are released before refreshing PTO.
+/// it before notifying the idle and validation timers. Retired charges are
+/// released before refreshing PTO.
 pub fn accept_datagrams<T, P, S, Ls>(
     fields: AcceptDatagrams<'_, T, P>,
     batch: &mut DatagramBatchOf<T, P, S>,

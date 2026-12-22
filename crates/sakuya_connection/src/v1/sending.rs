@@ -56,11 +56,12 @@
 //!    borrows the batch only.
 //! 3. Settling. The datagrams the link accepted have their packets marked
 //!    sent at the instant the link gives; they enter the loss detection
-//!    state of their space, and an ack-eliciting one restarts the idle
-//!    timeout (RFC 9000 §10.1). The first datagram a link accepts is noted
-//!    in the connection's [`DatagramAcceptance`]. When the link gives the
-//!    first datagram up, its packets are given up; the rest wait for the
-//!    next round. When the link has given up every datagram of one filling
+//!    state of their space, at the recovery layer they were sealed under
+//!    even if it is at another link path by then, and an ack-eliciting one
+//!    restarts the idle timeout (RFC 9000 §10.1). The first datagram a link
+//!    accepts is noted in the connection's [`DatagramAcceptance`]. When the
+//!    link gives the first datagram up, its packets are given up; the rest
+//!    wait for the next round. When the link has given up every datagram of one filling
 //!    and accepted none, the call sends nothing for 25 ms, ACK frames
 //!    included: what was given up is owed again at once, so a link that
 //!    refuses everything would otherwise keep the call from ever returning.

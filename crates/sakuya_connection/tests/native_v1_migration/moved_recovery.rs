@@ -17,8 +17,8 @@ use sakuya_wire_v1::{
 
 use super::{
     admission::path_challenge,
-    connection::{Peer, link_at, recovery_at},
-    ecn::move_recovery,
+    connection::{Peer, Sent, link_at, recovery_at},
+    ecn::{acknowledge, move_recovery},
 };
 use crate::{
     common::{self, SendOutcome, TestLinkId, advance_to, ms},
@@ -37,19 +37,32 @@ fn flight(peer: &mut Peer, link: &TestLinkId) -> (usize, Option<usize>) {
         .expect("the link path has a recovery layer")
 }
 
+/// The size of the datagrams of `sent` that went over `link`.
+fn size_over(link: &TestLinkId, sent: &[Sent]) -> usize {
+    sent.iter()
+        .filter(|packet| packet.link == *link)
+        .map(|packet| packet.size)
+        .sum()
+}
+
 /// The peer acknowledges every packet up to the largest that arrived.
 #[derive(Default)]
-struct Acknowledging(Option<PacketNumber>);
+pub(super) struct Acknowledging(Option<PacketNumber>);
 
 impl Acknowledging {
     /// The sizes of the datagrams that arrived since the last call.
     fn take(&mut self, peer: &mut Peer) -> Vec<usize> {
         let sent = peer.sent();
-        self.0 = sent.iter().map(|packet| packet.number).chain(self.0).max();
+        self.arrived(&sent);
         sent.iter().map(|packet| packet.size).collect()
     }
 
-    fn acknowledge(&self, peer: &mut Peer, over: &TestLinkId) {
+    /// The peer received `sent`.
+    pub(super) fn arrived(&mut self, sent: &[Sent]) {
+        self.0 = sent.iter().map(|packet| packet.number).chain(self.0).max();
+    }
+
+    pub(super) fn acknowledge(&self, peer: &mut Peer, over: &TestLinkId) {
         let largest = self.0.expect("a packet arrived");
         let ack = AckFrame::from_packet_ranges(
             [PacketNumber::new(0).unwrap()..=largest],
@@ -63,7 +76,7 @@ impl Acknowledging {
     }
 
     /// Acknowledge until the server sends nothing more.
-    fn settle(&mut self, peer: &mut Peer, over: &TestLinkId) {
+    pub(super) fn settle(&mut self, peer: &mut Peer, over: &TestLinkId) {
         for _ in 0..12 {
             advance_to(common::now() + ms(1));
             peer.pending();
@@ -118,8 +131,8 @@ fn moved_while_the_link_holds_a_datagram(replaced: bool) {
     assert_eq!(flight(&mut peer, &candidate).0, held);
     advance_to(common::now() + ms(1));
     client.acknowledge(&mut peer, &candidate);
-    // the ACK made the candidate active, which sends to validate it
-    let since: usize = client.take(&mut peer).into_iter().sum();
+    // the ACK made the candidate active, which sends to validate both
+    let since = size_over(&candidate, &peer.sent());
     assert_eq!(
         flight(&mut peer, &candidate).0,
         since,
@@ -135,6 +148,47 @@ fn a_datagram_the_link_holds_while_its_recovery_layer_moves_leaves_the_bytes_in_
 #[test]
 fn a_datagram_is_not_settled_at_the_recovery_layer_that_replaced_its_own() {
     moved_while_the_link_holds_a_datagram(true);
+}
+
+/// The recovery layer sends over its new link path before the link of the old
+/// one takes the datagram it holds, which has a smaller packet number: each is
+/// acknowledged by its own number.
+#[test]
+fn a_datagram_taken_after_later_ones_is_acknowledged_by_its_own_number() {
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    let candidate = link();
+    let mut client = Acknowledging::default();
+    peer.receive(&candidate, &path_challenge());
+    client.take(&mut peer);
+    peer.receive(&original, &path_challenge());
+    client.settle(&mut peer, &original);
+    common::plan_sends([SendOutcome::Hold(usize::MAX)]);
+    peer.receive(&original, &path_challenge());
+    assert!(peer.sent().is_empty(), "the link holds it");
+    let held = flight(&mut peer, &original).0;
+    move_recovery(&mut peer, &original, &candidate);
+
+    peer.receive(&candidate, &path_challenge());
+    let later = peer.sent();
+    let [later] = &later[..] else {
+        panic!("one answer: {}", later.len());
+    };
+    assert_eq!(flight(&mut peer, &candidate).0, held + later.size);
+    common::release_held_send();
+    peer.pending();
+    let late = peer.sent();
+    let [late] = &late[..] else {
+        panic!("one held datagram: {}", late.len());
+    };
+    assert!(late.number < later.number);
+
+    let mut since = 0;
+    for (acknowledged, left) in [(later.number, held), (late.number, 0)] {
+        acknowledge(&mut peer, &candidate, acknowledged, 0, 0);
+        since += size_over(&candidate, &peer.sent());
+        assert_eq!(flight(&mut peer, &candidate).0, left + since);
+    }
 }
 
 #[test]

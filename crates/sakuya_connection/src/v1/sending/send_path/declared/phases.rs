@@ -493,7 +493,7 @@ with_send_path_pos! {
             open.iter().next().is_some() && sides.iter().next().is_none()
         });
         if ended {
-            self.unsent_fields(|list_pat![_, _, _, _, journals, mut feedback]| {
+            self.unsent_fields(|list_pat![_, _, _, journals, mut feedback]| {
                 hand_back_all_unacknowledged(&mut journals.spaces, now, |contents| {
                     feedback.report(contents);
                 });
@@ -728,13 +728,16 @@ with_send_path_pos! {
         now: Instant<T>,
         link_ceiling: Option<usize>,
     ) {
+        use sakuya_recovery_v1::rtt::RttEstimator as _;
+
         let mut datagrams = datagrams.into_iter().peekable();
         while let Some(layer) = datagrams.peek().map(|datagram| datagram.layer()) {
             let of_layer = core::iter::from_fn(|| {
                 datagrams.next_if(|datagram| datagram.layer() == layer)
             });
+            let rtt = self.recovery_layer(layer, |recovery| recovery.state.rtt.0.estimate());
             let unsent = self.unsent_fields(
-                |list_pat![rejection, peer, thresholds, rtt, journals, feedback]| {
+                |list_pat![rejection, peer, thresholds, journals, feedback]| {
                     give_up_datagrams::<T, P, _, S>(
                         GiveUpDatagrams {
                             rejection,

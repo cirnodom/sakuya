@@ -4,7 +4,7 @@ use nitori_driver::need::{Pos, Ref, View};
 use sakuya_recovery_v1::{
     pmtu::{PmtuPolicy, PmtuProbeFailure},
     pto::probe_timeout,
-    rtt::RttEstimator,
+    rtt::RttEstimate,
 };
 
 use crate::{
@@ -18,8 +18,7 @@ use crate::{
         keys::{HandshakeKeys, InitialKeySlot, OneRttKeys},
         pto::driver::RecoveryThresholds,
         recovery::{
-            LinkPathCongestionState, PmtuOf, RttOf,
-            driver::RecoveryRtt,
+            LinkPathCongestionState, PmtuOf,
             feedback_driver::{LostPacketContents, PacketLossReport},
             pmtu_driver::RecoveryPmtu,
             timeout_driver::RecoveryPeerLimits,
@@ -85,7 +84,8 @@ where
     pub rejection: &'a ZeroRttRejection,
     pub peer: RecoveryPeerLimits,
     pub thresholds: &'a RecoveryThresholds,
-    pub rtt: Option<&'a RecoveryRtt<RttOf<T, P>>>,
+    /// The RTT estimate of that recovery layer, unless it is gone.
+    pub rtt: Option<RttEstimate>,
     pub journals: &'a mut PathSendJournalsOf<T, P>,
     pub feedback: Report,
 }
@@ -97,8 +97,8 @@ pub struct UnsentDatagrams<S> {
 }
 
 /// Retain the records of unaccepted packets, sealed under one recovery
-/// layer, and return each summary in
-/// packet order through its protocol part's static feedback branch.
+/// layer, and return each summary in packet order through its protocol
+/// part's static feedback branch.
 pub fn give_up_datagrams<T, P, Report, S>(
     mut fields: GiveUpDatagrams<'_, T, P, Report>,
     datagrams: impl IntoIterator<Item = PendingDatagram<T, P, S>>,
@@ -111,7 +111,7 @@ where
     Report: PacketLossReport<T, P>,
 {
     let peer = fields.peer;
-    let estimate = fields.rtt.map(|rtt| rtt.0.estimate());
+    let estimate = fields.rtt;
     let granularity = fields.thresholds.0.granularity();
     let delay = peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
     let retain_until = |space| {

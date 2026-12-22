@@ -538,7 +538,6 @@ crate::v1::input::driver::__v1_branch_tree! {
         ]];
         unsent_fields => [List![
             Ref<ZeroRttRejection>, Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
-            Under<PendingProbePings, Ref<RecoveryRtt<RttOf<T, P>>>>,
             Mut<PathSendJournalsOf<T, P>>,
             Cap<ReturnLostFramesInPlace<T, P, Q, Own, Tokens, Retained>>,
         ]];
@@ -619,7 +618,6 @@ pub(super) type FillRecoveryPos<I> = Head<Tail2<Tail5<Inner<FillLinkPathsPos<I>>
 pub(super) type RecoveryMembersPos<I> = Head<Tail<B3<B0<B1<Inner<I>>>>>>;
 pub(super) type AcceptRecoveryPos<I> = Head<Tail3<B0<B1<B1<Inner<I>>>>>>;
 pub(super) type AcceptValidationPos<I> = Head<B0<B3<B2<Inner<I>>>>>;
-pub(super) type UnsentRttPos<I> = Head<Tail3<B1<B1<B1<Inner<I>>>>>>;
 pub(super) type OwnRecoveryPos<I> = B3<B0<B2<Inner<I>>>>;
 pub(super) type ValidationDuePos<I> = B1<B2<B2<Inner<I>>>>;
 pub(super) type ValidationMutPos<I> = B2<B2<B2<Inner<I>>>>;
@@ -701,9 +699,6 @@ macro_rules! with_send_path_pos {
                     ::nitori_hetero::List![$crate::share::PathKey<$p>, $crate::clock::LinkIdOf<$t>],
                 >,
             >,
-            // 21. unsent_fields: link rtt
-            $crate::v1::sending::send_path::declared::UnsentRttPos<$i>:
-                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
             // 35. own_recovery
             $crate::v1::sending::send_path::declared::OwnRecoveryPos<$i>:
                 ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,

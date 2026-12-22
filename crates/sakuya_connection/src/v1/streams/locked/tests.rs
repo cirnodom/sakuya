@@ -2050,6 +2050,41 @@ fn a_dropped_reader_waits_for_the_final_size_to_reclaim_the_stream() {
     );
 }
 
+/// The peer's stream 3 lacks its start and its reader is gone: the STOP_SENDING
+/// frame written is the last thing the stream owes, and reclaims it.
+#[test]
+fn writing_the_stop_sending_of_an_ended_stream_with_a_gap_reclaims_it() {
+    let mut set = client_set();
+    let end = StreamFrame::new(
+        field(3),
+        Some(VarIntField::shortest(v(4))),
+        &SEVENS[..4],
+        true,
+    )
+    .expect("a short frame");
+    lent(&mut set)
+        .on_stream_frame(
+            &mut publisher(),
+            EncryptionLevel::OneRtt,
+            end.into_without_length().into(),
+        )
+        .expect("stream 3");
+    accept(&set, 3);
+    as_reader(&set, 3, |end| end.receiver.reader_dropped());
+    assert!(!is_reclaimed(&set, 3), "the STOP_SENDING frame is due");
+    events();
+    let read = written_through(
+        &mut set,
+        &mut publisher(),
+        StreamIntentKey::StopSending(id(3)),
+        100,
+        false,
+    );
+    assert_eq!(read, [Read::Other]);
+    assert!(is_reclaimed(&set, 3));
+    assert!(events().contains(&max_streams_intent(Directionality::Unidirectional, 4)));
+}
+
 /// A unidirectional stream of the peer has only its receiving part: read
 /// to its end, it is reclaimed.
 #[test]
