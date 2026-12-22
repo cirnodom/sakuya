@@ -62,8 +62,7 @@
 //!
 //! A stream is reclaimed once each part it has is done: its sending part is
 //! in "Data Recvd" or "Reset Recvd", and its receiving part owes the
-//! protocol nothing more and its reader read the end or the reset, or was
-//! dropped
+//! protocol nothing more and its reader got its last result, or was dropped
 //! ([`StreamReceiver::is_terminal`](sakuya_stream_sets::receive::StreamReceiver::is_terminal));
 //! a unidirectional stream has
 //! one part only. Whoever changes a part — the driver's side with a frame,

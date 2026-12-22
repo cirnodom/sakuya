@@ -1140,8 +1140,8 @@ where
 }
 
 /// A receiving part is done when its receiver is terminal
-/// ([`StreamReceiver::is_terminal`]): everything the peer owes was received,
-/// and its reader read the end or the reset, or was dropped.
+/// ([`StreamReceiver::is_terminal`]): its reader got its last result or was
+/// dropped, and the protocol owes nothing more.
 impl<Lc, K, Rs: StreamResets, P> PartDone for ReceivingEnd<Lc, K, Rs, P> {
     fn is_done(&self) -> bool {
         self.receiver.is_terminal()

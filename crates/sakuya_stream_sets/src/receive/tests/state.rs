@@ -107,7 +107,8 @@ fn local_decisions_are_no_state() {
     receiver
         .on_stream_frame(stream(50, 50, true).lent(), &mut connection)
         .unwrap();
-    assert_eq!(receiver.receive_state(), State::DataRecvd);
+    // nobody takes the data once the reader is gone
+    assert_eq!(receiver.receive_state(), State::SizeKnown);
 
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver

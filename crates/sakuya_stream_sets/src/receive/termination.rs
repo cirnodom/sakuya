@@ -336,7 +336,7 @@ where
         }
         if let Some(limit) = acceptance {
             ensure!(
-                limit >= owed_end || self.received.covers(limit..owed_end),
+                limit >= owed_end || self.received_end >= owed_end,
                 policy_violation::AcceptanceInsideOwedPrefixSnafu {
                     limit,
                     trigger,

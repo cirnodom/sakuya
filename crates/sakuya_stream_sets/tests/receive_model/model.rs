@@ -248,6 +248,10 @@ impl StreamReceiveBuffer for Parts {
         self.buffer.delivered_end()
     }
 
+    fn contiguous_end(&self) -> VarInt {
+        self.buffer.contiguous_end()
+    }
+
     fn read_chunk(&mut self, limit: VarInt) -> Option<Bytes> {
         self.buffer.read_chunk(limit)
     }
@@ -609,9 +613,8 @@ struct Model {
     total: u64,
     script: Script,
     held: Vec<bool>,
-    /// Offsets some accepted STREAM frame covered, whatever became of the
-    /// payload.
-    arrived: Vec<bool>,
+    /// How far payload arrived without a gap while it was kept.
+    received_end: u64,
     delivered: u64,
     accounted: u64,
     final_size: Option<u64>,
@@ -634,7 +637,7 @@ impl Model {
             total,
             script,
             held: vec![false; 600],
-            arrived: vec![false; 600],
+            received_end: 0,
             delivered: 0,
             accounted: 0,
             final_size: None,
@@ -676,13 +679,9 @@ impl Model {
         matches!(self.reading, Reading::Dropped { .. })
     }
 
-    fn is_received(&self, start: u64, end: u64) -> bool {
-        (start..end).all(|at| self.arrived[at as usize])
-    }
-
     fn fully_received(&self) -> bool {
         self.final_size
-            .is_some_and(|size| self.is_received(0, size))
+            .is_some_and(|size| self.received_end >= size)
     }
 
     fn stop_not_needed(&self) -> Option<StopNotNeededReason> {
@@ -690,8 +689,16 @@ impl Model {
             return Some(StopNotNeededReason::DataComplete);
         }
         let reset = self.reset?;
-        self.is_received(0, reset.owed)
-            .then_some(StopNotNeededReason::PeerReset)
+        (self.received_end >= reset.owed).then_some(StopNotNeededReason::PeerReset)
+    }
+
+    fn terminal(&self) -> bool {
+        let stop_waits = matches!(self.stop, Stop::Pending(_)) && self.stop_not_needed().is_none();
+        self.final_size.is_some() && self.committed_or_dropped() && !stop_waits
+    }
+
+    fn committed_or_dropped(&self) -> bool {
+        self.committed() || self.reader_dropped()
     }
 
     fn facts(&self) -> PolicyFacts {
@@ -847,9 +854,6 @@ impl Model {
             self.link = Link::Violated;
             return Err(violation);
         }
-        for at in offset..end {
-            self.arrived[at as usize] = true;
-        }
         if !self.destroyed() {
             let limit = [self.acceptance, self.delivery]
                 .iter()
@@ -861,6 +865,10 @@ impl Model {
             for at in offset.max(self.delivered)..kept_end {
                 self.held[at as usize] = true;
             }
+            let contiguous = (self.delivered..600)
+                .find(|&at| !self.held[at as usize])
+                .unwrap_or(600);
+            self.received_end = self.received_end.max(contiguous);
         }
         connection.used += end.max(self.accounted) - self.accounted;
         self.accounted = self.accounted.max(end);
@@ -1279,6 +1287,7 @@ fn check(
             "held bytes"
         );
         assert_eq!(buffer.is_destroyed(), model.destroyed(), "destroyed");
+        assert_eq!(receiver.is_terminal(), model.terminal(), "terminal");
         assert_eq!(
             receiver.closed().cloned(),
             model

@@ -21,13 +21,15 @@ use std::collections::BTreeMap;
 ///
 /// Besides the map the buffer keeps scalars that outlive the data: the read
 /// position (which tells "never received" from "all delivered" when the map is
-/// empty and filters old duplicates), the accounted end and the final size.
-/// It keeps no record of which ranges arrived; that is the stream receive
-/// component's.
+/// empty and filters old duplicates), the end of the contiguous data, the
+/// accounted end and the final size.
 #[derive(Debug, Default)]
 pub struct FragmentedStreamReceiveBuffer {
     storage: Storage,
     delivered: VarInt,
+    /// The end of the last of the adjacent fragments that start at
+    /// `delivered`, or `delivered` when there is none.
+    contiguous: VarInt,
     accounted_end: VarInt,
     final_size: Option<VarInt>,
 }
@@ -139,6 +141,9 @@ impl StreamReceiveBuffer for FragmentedStreamReceiveBuffer {
             return;
         }
         insert(fragments, self.delivered, offset, payload_end, payload);
+        while let Some(fragment) = fragments.get(&self.contiguous) {
+            self.contiguous = fragment.end;
+        }
     }
 
     fn receive_final_size(&mut self, final_size: VarInt) {
@@ -158,6 +163,10 @@ impl StreamReceiveBuffer for FragmentedStreamReceiveBuffer {
 
     fn delivered_end(&self) -> VarInt {
         self.delivered
+    }
+
+    fn contiguous_end(&self) -> VarInt {
+        self.contiguous
     }
 
     fn read_chunk(&mut self, limit: VarInt) -> Option<Bytes> {
@@ -226,6 +235,7 @@ impl StreamReceiveBuffer for FragmentedStreamReceiveBuffer {
         };
         let end = end.max(self.delivered);
         drop(fragments.split_off(&end));
+        self.contiguous = self.contiguous.min(end);
         if let Some((&key, fragment)) = fragments.range_mut(..end).next_back()
             && fragment.end > end
         {

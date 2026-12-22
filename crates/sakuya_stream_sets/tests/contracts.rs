@@ -277,6 +277,9 @@ impl StreamReceiveBuffer for BaseReceive {
     fn delivered_end(&self) -> VarInt {
         self.buffer.delivered_end()
     }
+    fn contiguous_end(&self) -> VarInt {
+        self.buffer.contiguous_end()
+    }
 
     fn read_chunk(&mut self, limit: VarInt) -> Option<Bytes> {
         self.buffer.read_chunk(limit)
@@ -316,13 +319,11 @@ impl ReceiveTerminationPolicy for BaseReceive {
     }
 }
 
-/// RFC 9000 §3.2 leaves "Size Known" for "Data Recvd" once all data arrived,
-/// and §3.5 makes `STOP_SENDING` unnecessary from then on. Whether all data
-/// arrived cannot be answered from the highest received end alone, so the
-/// receiver keeps which ranges arrived after the buffer stopped keeping
-/// payload.
+/// RFC 9000 §3.2 leaves "Size Known" for "Data Recvd" once all data arrived.
+/// Nobody waits for that once the reader is gone: the stream ends when the
+/// final size is known and the `STOP_SENDING` was sent.
 #[test]
-fn reception_completes_after_the_reader_is_gone() {
+fn reception_ends_after_the_reader_is_gone() {
     let mut connection = ConnectionReceiveFlowController::new(v(1000));
     let mut receiver: StreamReceiver<BaseReceive, TestCloseCause> = StreamReceiver::new(
         BaseReceive {
@@ -350,17 +351,9 @@ fn reception_completes_after_the_reader_is_gone() {
     receiver
         .on_stream_frame(frame(50, 50, true), &mut connection)
         .unwrap();
-    assert!(
-        receiver
-            .parts()
-            .events
-            .contains(&TerminationEvent::DataComplete)
-    );
-    assert_eq!(
-        receiver.pending_stop(),
-        None,
-        "STOP_SENDING is unnecessary now"
-    );
+    assert!(!receiver.is_terminal());
+    receiver.on_stop_sent().unwrap();
+    assert!(receiver.is_terminal());
 }
 
 /// The type of the local close cause of the test connections.

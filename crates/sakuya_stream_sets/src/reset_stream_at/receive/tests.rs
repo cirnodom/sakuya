@@ -136,6 +136,10 @@ impl<T> StreamReceiveBuffer for Parts<T> {
         self.buffer.delivered_end()
     }
 
+    fn contiguous_end(&self) -> VarInt {
+        self.buffer.contiguous_end()
+    }
+
     fn read_chunk(&mut self, limit: VarInt) -> Option<Bytes> {
         self.buffer.read_chunk(limit)
     }
@@ -640,12 +644,12 @@ mod stop {
     }
 }
 
-/// Whether the reliable prefix was received, after the buffer is gone.
+/// The reliable prefix once the buffer is gone.
 mod completion {
     use super::*;
 
     #[test]
-    fn reliable_prefix_arriving_after_destruction_needs_no_request() {
+    fn reliable_prefix_arriving_after_destruction_leaves_the_request() {
         let (mut receiver, mut connection) = new_receiver(FollowingTermination::new(c(9)));
         receiver
             .on_reset_stream_at(reset_at(4, 1000, 100), &mut connection)
@@ -658,7 +662,9 @@ mod completion {
         receiver
             .on_stream_frame(stream(50, 50, false).lent(), &mut connection)
             .unwrap();
-        assert_eq!(receiver.pending_stop(), None);
+        assert_eq!(receiver.pending_stop(), Some(c(9)));
+        receiver.on_stop_sent().unwrap();
+        assert!(receiver.is_terminal());
     }
 }
 
@@ -1074,8 +1080,8 @@ mod violation {
     }
 }
 
-/// When the receive direction is terminal with a reliable prefix: the
-/// protocol is done once the prefix the peer still owes has been received.
+/// When the receive direction is terminal with a reliable prefix: a reader
+/// waits for the prefix, and a dropped one only for the request to be sent.
 mod terminal {
     use super::*;
 
@@ -1105,7 +1111,7 @@ mod terminal {
     }
 
     #[test]
-    fn a_dropped_reader_is_terminal_once_the_reliable_prefix_is_received() {
+    fn a_dropped_reader_does_not_wait_for_the_reliable_prefix() {
         let (mut receiver, mut connection) = new_receiver(FollowingTermination::new(c(9)));
         receiver
             .on_stream_frame(stream(0, 200, false).lent(), &mut connection)
@@ -1116,11 +1122,9 @@ mod terminal {
             .unwrap();
         assert!(
             !receiver.is_terminal(),
-            "the final size is known, but [200, 500) is still owed"
+            "the final size is known, but the request waits to be sent"
         );
-        receiver
-            .on_stream_frame(stream(200, 300, false).lent(), &mut connection)
-            .unwrap();
+        receiver.on_stop_sent().unwrap();
         assert!(receiver.is_terminal());
     }
 }

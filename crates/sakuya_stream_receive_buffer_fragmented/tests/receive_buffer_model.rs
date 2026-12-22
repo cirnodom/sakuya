@@ -60,6 +60,8 @@ fn op() -> impl Strategy<Value = Op> {
 struct Model {
     held: Vec<bool>,
     delivered: usize,
+    /// The end of the contiguous data when the buffer was destroyed.
+    contiguous: usize,
     accounted: usize,
     final_size: Option<usize>,
     destroyed: bool,
@@ -71,6 +73,7 @@ impl Model {
         Self {
             held: vec![false; bytes],
             delivered: 0,
+            contiguous: 0,
             accounted: 0,
             final_size: None,
             destroyed: false,
@@ -83,6 +86,14 @@ impl Model {
             .count()
     }
 
+    fn contiguous_end(&self) -> usize {
+        if self.destroyed {
+            self.contiguous
+        } else {
+            self.delivered + self.run(usize::MAX)
+        }
+    }
+
     fn held_len(&self) -> usize {
         self.held.iter().filter(|held| **held).count()
     }
@@ -90,6 +101,7 @@ impl Model {
 
 fn check(buffer: &FragmentedStreamReceiveBuffer, model: &Model) {
     assert_eq!(buffer.delivered_end(), v(model.delivered));
+    assert_eq!(buffer.contiguous_end(), v(model.contiguous_end()));
     assert_eq!(buffer.accounted_end(), v(model.accounted));
     assert_eq!(buffer.final_size(), model.final_size.map(v));
     assert_eq!(buffer.held_len(), model.held_len());
@@ -165,6 +177,7 @@ fn step(buffer: &mut FragmentedStreamReceiveBuffer, model: &mut Model, op: &Op) 
         }
         Op::Destroy => {
             buffer.destroy();
+            model.contiguous = model.contiguous_end();
             model.held.fill(false);
             model.destroyed = true;
         }

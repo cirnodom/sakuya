@@ -120,6 +120,10 @@ impl<T> StreamReceiveBuffer for Parts<T> {
         self.buffer.delivered_end()
     }
 
+    fn contiguous_end(&self) -> VarInt {
+        self.buffer.contiguous_end()
+    }
+
     fn read_chunk(&mut self, limit: VarInt) -> Option<Bytes> {
         self.buffer.read_chunk(limit)
     }

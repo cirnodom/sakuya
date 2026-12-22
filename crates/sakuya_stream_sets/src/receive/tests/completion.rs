@@ -1,5 +1,5 @@
-//! Reception completes from the ranges the frames stated, whatever became of
-//! the payload.
+//! Reception completes from the data that arrived without a gap while the
+//! buffer kept it.
 use super::*;
 use sakuya_stream_v1::connection::LayerEnd;
 use sakuya_stream_v1::receive::stop::{StopError, StopNotNeededReason};
@@ -8,10 +8,10 @@ fn completed<T: ReceiveTerminationPolicy>(receiver: &Receiver<T>) -> usize {
     receiver.parts().count(TerminationEvent::DataComplete)
 }
 
-/// The reader is gone and the buffer destroyed before the rest arrives, so
-/// the destroyed buffer never sees the data that completes the stream.
+/// The reader is gone and the buffer destroyed before the rest arrives: nobody
+/// waits for it, and the request asks the peer to stop.
 #[test]
-fn data_arriving_after_destruction_completes_the_stream() {
+fn data_arriving_after_destruction_completes_nothing() {
     let (mut receiver, mut connection) = new_receiver(FollowingTermination::new(c(9)));
     receiver
         .on_stream_frame(stream(0, 50, false).lent(), &mut connection)
@@ -19,41 +19,24 @@ fn data_arriving_after_destruction_completes_the_stream() {
     receiver.reader_dropped();
     assert!(receiver.parts().buffer.is_destroyed());
     assert_eq!(receiver.pending_stop(), Some(c(9)));
-    assert_eq!(completed(&receiver), 0);
     receiver
         .on_stream_frame(stream(50, 50, true).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.parts().buffer.held_len(), 0);
-    assert_eq!(completed(&receiver), 1);
-    assert_eq!(receiver.pending_stop(), None);
-}
-
-#[test]
-fn a_gap_filled_after_destruction_completes_the_stream() {
-    let (mut receiver, mut connection) = new_receiver(keep_all());
-    receiver
-        .on_stream_frame(stream(50, 50, true).lent(), &mut connection)
-        .unwrap();
-    receiver.reader_dropped();
     assert_eq!(completed(&receiver), 0);
-    receiver.stop(c(1)).unwrap();
-    receiver
-        .on_stream_frame(stream(0, 50, false).lent(), &mut connection)
-        .unwrap();
-    assert_eq!(completed(&receiver), 1);
-    assert_eq!(receiver.pending_stop(), None);
+    assert_eq!(receiver.pending_stop(), Some(c(9)));
 }
 
+/// The reader is dropped once everything arrived: no request is needed.
 #[test]
-fn complete_data_after_destruction_needs_no_request() {
-    let (mut receiver, mut connection) = new_receiver(keep_all());
+fn a_reader_dropped_after_all_data_needs_no_request() {
+    let (mut receiver, mut connection) = new_receiver(FollowingTermination::new(c(9)));
     receiver
-        .on_stream_frame(stream(0, 50, false).lent(), &mut connection)
+        .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
         .unwrap();
     receiver.reader_dropped();
-    receiver
-        .on_stream_frame(stream(50, 50, true).lent(), &mut connection)
-        .unwrap();
+    assert_eq!(receiver.pending_stop(), None);
+    assert!(receiver.is_terminal());
     assert_eq!(
         receiver.stop(c(1)),
         Err(StopError::StopNotNeeded {
@@ -62,10 +45,10 @@ fn complete_data_after_destruction_needs_no_request() {
     );
 }
 
-/// The acceptance limit cuts every later payload, yet the frames still state
-/// the ranges that complete the stream.
+/// Payload cut at the acceptance limit does not complete the stream; it ends
+/// when the application reads that there is no more.
 #[test]
-fn data_cut_at_the_acceptance_limit_still_counts() {
+fn data_cut_at_the_acceptance_limit_does_not_count() {
     let (mut receiver, mut connection) = new_receiver(scripted(|event, _| match event {
         TerminationEvent::StopSent => {
             restrict(BoundaryUpdate::Fix(v(100)), BoundaryUpdate::Keep, "cut")
@@ -85,12 +68,18 @@ fn data_cut_at_the_acceptance_limit_still_counts() {
         .on_stream_frame(stream(100, 100, false).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.parts().buffer.held_len(), 100);
-    assert_eq!(completed(&receiver), 1);
+    assert_eq!(completed(&receiver), 0);
+    assert!(!receiver.is_terminal());
+    let (read, outcome) = read_all(&mut receiver);
+    assert_eq!(read, data(0, 100));
+    assert!(outcome.is_err(), "{outcome:?}");
+    assert!(receiver.is_terminal());
 }
 
-/// Releasing the held tail leaves the ranges recorded.
+/// Payload above a delivery limit is not kept, so it does not complete the
+/// stream either.
 #[test]
-fn data_released_by_a_delivery_limit_still_counts() {
+fn data_arriving_above_a_delivery_limit_does_not_count() {
     let (mut receiver, mut connection) = new_receiver(scripted(|event, _| match event {
         TerminationEvent::StopSent => restrict(
             BoundaryUpdate::Keep,
@@ -109,7 +98,11 @@ fn data_released_by_a_delivery_limit_still_counts() {
         .on_stream_frame(stream(500, 100, true).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.parts().buffer.held_len(), 200);
-    assert_eq!(completed(&receiver), 1);
+    assert_eq!(completed(&receiver), 0);
+    let (read, outcome) = read_all(&mut receiver);
+    assert_eq!(read, data(0, 200));
+    assert!(outcome.is_err(), "{outcome:?}");
+    assert!(receiver.is_terminal());
 }
 
 /// Delivered bytes are received bytes.
@@ -171,10 +164,10 @@ fn a_gap_of_one_byte_keeps_the_stream_incomplete() {
     assert_eq!(completed(&receiver), 1);
 }
 
-/// A frame that violates the protocol records no range: had its range been
+/// A frame that violates the protocol leaves no data: had its data been
 /// kept, the stream below would be complete when the connection closes.
 #[test]
-fn a_violating_frame_records_no_range() {
+fn a_violating_frame_leaves_no_data() {
     let violating = [
         // Beyond the final size of 100.
         stream(0, 150, false),
@@ -199,81 +192,80 @@ fn a_violating_frame_records_no_range() {
     }
 }
 
-/// Regression test for sakuya-stream-sets/2: once the receive buffer is
-/// destroyed and connection credit is released immediately, disjoint
-/// out-of-order frames cannot grow `ReceivedRanges` unboundedly.
+/// What arrives once the reader is gone can no longer complete the stream: it
+/// ends with the final size instead, however the ranges lie.
 #[test]
-fn disjoint_ranges_stay_bounded_after_buffer_destruction() {
-    let (mut receiver, mut connection) = receiver_with(keep_all(), 64 * 1024, 4096);
-    receiver.reader_dropped();
-
-    for offset in (1u32..4096).step_by(2) {
-        receiver
-            .on_stream_frame(stream(offset, 1, false).lent(), &mut connection)
-            .unwrap();
-        if let Some(next) = connection.advertisement() {
-            connection.raise_limit(next);
-        } else if connection.used() == connection.limit() {
-            connection.raise_limit(v(connection.released().get() as u32 + 4096));
+fn a_dropped_reader_ends_the_stream_with_the_final_size() {
+    for dropped_before in [true, false] {
+        let (mut receiver, mut connection) = new_receiver(keep_all());
+        if dropped_before {
+            receiver.reader_dropped();
         }
-    }
-
-    assert!(
-        receiver.received.len() <= crate::receive::MAX_DESTROYED_DISJOINT_RANGES,
-        "received ranges grew to {}",
-        receiver.received.len()
-    );
-}
-
-/// Disjoint ranges accumulated before buffer destruction are trimmed to the
-/// bound when the buffer is destroyed.
-#[test]
-fn buffer_destruction_trims_preexisting_disjoint_ranges() {
-    let (mut receiver, mut connection) = receiver_with(keep_all(), 64 * 1024, 64 * 1024);
-    for offset in (1u32..400).step_by(2) {
+        for index in 0..40 {
+            receiver
+                .on_stream_frame(stream(index * 20, 10, false).lent(), &mut connection)
+                .unwrap();
+        }
+        receiver.reader_dropped();
+        assert!(!receiver.is_terminal());
         receiver
-            .on_stream_frame(stream(offset, 1, false).lent(), &mut connection)
+            .on_stream_frame(stream(800, 10, true).lent(), &mut connection)
             .unwrap();
+        assert!(receiver.is_terminal());
+        assert_eq!(completed(&receiver), 0);
+        assert_eq!(connection.released(), connection.used());
     }
-    assert!(receiver.received.len() > crate::receive::MAX_DESTROYED_DISJOINT_RANGES);
-
-    receiver.reader_dropped();
-    assert!(
-        receiver.received.len() <= crate::receive::MAX_DESTROYED_DISJOINT_RANGES,
-        "received ranges remained at {}",
-        receiver.received.len()
-    );
 }
 
+/// The request a dropped reader leaves is still sent once with the final size
+/// known, and the stream ends with it.
 #[test]
-fn contiguous_prefix_completes_stream_after_32_high_offset_disjoint_segments() {
+fn a_waiting_request_holds_the_stream_until_it_is_sent() {
+    let (mut receiver, mut connection) = new_receiver(FollowingTermination::new(c(9)));
+    receiver
+        .on_stream_frame(stream(50, 50, true).lent(), &mut connection)
+        .unwrap();
+    receiver.reader_dropped();
+    assert_eq!(receiver.pending_stop(), Some(c(9)));
+    assert!(!receiver.is_terminal());
+    receiver.on_stop_sent().unwrap();
+    assert!(receiver.is_terminal());
+    receiver.on_stop_lost();
+    assert_eq!(receiver.pending_stop(), None);
+    assert!(receiver.is_terminal());
+}
+
+/// A lost request is sent again only while the final size is not known.
+#[test]
+fn a_lost_request_waits_again_until_the_final_size_is_known() {
     let (mut receiver, mut connection) = new_receiver(FollowingTermination::new(c(9)));
     receiver.reader_dropped();
+    receiver.on_stop_sent().unwrap();
+    receiver.on_stop_lost();
+    assert_eq!(receiver.pending_stop(), Some(c(9)));
+    receiver.on_stop_sent().unwrap();
+    receiver
+        .on_stream_frame(stream(50, 50, true).lent(), &mut connection)
+        .unwrap();
+    assert!(receiver.is_terminal());
+    receiver.on_stop_lost();
+    assert_eq!(receiver.pending_stop(), None);
+}
 
-    for index in 0..crate::receive::MAX_DESTROYED_DISJOINT_RANGES {
-        let offset = 1000 + (index as u32) * 2;
-        receiver
-            .on_stream_frame(stream(offset, 1, false).lent(), &mut connection)
-            .unwrap();
-    }
-    assert_eq!(
-        receiver.received.len(),
-        crate::receive::MAX_DESTROYED_DISJOINT_RANGES
-    );
-    assert_eq!(completed(&receiver), 0);
-    assert!(!receiver.is_terminal());
-
-    let final_size = 1100u32;
-    for start in (0..final_size).step_by(50) {
-        let len = 50.min(final_size - start);
-        let fin = start + len == final_size;
-        receiver
-            .on_stream_frame(stream(start, len, fin).lent(), &mut connection)
-            .unwrap();
-    }
-
+/// A release after everything arrived takes nothing back.
+#[test]
+fn data_released_after_it_arrived_stays_received() {
+    let (mut receiver, mut connection) = new_receiver(scripted(|event, _| match event {
+        TerminationEvent::RemoteReset => fix_both(10, "cut"),
+        _ => TerminationDecision::keep(),
+    }));
+    receiver
+        .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
+        .unwrap();
+    receiver
+        .on_reset_stream(reset(3, 100), &mut connection)
+        .unwrap();
+    assert_eq!(receiver.parts().buffer.contiguous_end(), v(10));
     assert!(receiver.fully_received());
     assert_eq!(completed(&receiver), 1);
-    assert!(receiver.is_terminal());
-    assert_eq!(receiver.pending_stop(), None);
 }

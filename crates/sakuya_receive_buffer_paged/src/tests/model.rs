@@ -61,6 +61,8 @@ fn op() -> impl Strategy<Value = Op> {
 struct Model {
     held: Vec<bool>,
     delivered: usize,
+    /// The end of the contiguous data when the buffer was destroyed.
+    contiguous: usize,
     accounted: usize,
     final_size: Option<usize>,
     destroyed: bool,
@@ -72,6 +74,7 @@ impl Model {
         Self {
             held: vec![false; bytes],
             delivered: 0,
+            contiguous: 0,
             accounted: 0,
             final_size: None,
             destroyed: false,
@@ -82,6 +85,14 @@ impl Model {
         (self.delivered..limit.min(self.held.len()))
             .take_while(|&at| self.held[at])
             .count()
+    }
+
+    fn contiguous_end(&self) -> usize {
+        if self.destroyed {
+            self.contiguous
+        } else {
+            self.delivered + self.run(usize::MAX)
+        }
     }
 
     /// The most pages the held bytes can occupy: those that hold a held
@@ -96,6 +107,7 @@ impl Model {
 
 fn check<const S: usize>(buffer: &PagedReceiveBuffer<S>, model: &Model) {
     assert_eq!(buffer.delivered_end(), v(model.delivered));
+    assert_eq!(buffer.contiguous_end(), v(model.contiguous_end()));
     assert_eq!(buffer.accounted_end(), v(model.accounted));
     assert_eq!(buffer.final_size(), model.final_size.map(v));
     assert_eq!(buffer.is_destroyed(), model.destroyed);
@@ -173,6 +185,7 @@ fn step<const S: usize>(buffer: &mut PagedReceiveBuffer<S>, model: &mut Model, o
         }
         Op::Destroy => {
             buffer.destroy();
+            model.contiguous = model.contiguous_end();
             model.held.fill(false);
             model.destroyed = true;
         }

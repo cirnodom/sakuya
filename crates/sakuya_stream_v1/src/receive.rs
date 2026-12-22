@@ -52,7 +52,7 @@ impl BoundaryMode {
 /// The state of a stream's receive direction ([RFC 9000 §3.2]), as far as
 /// the stream receiver knows it.
 ///
-/// It follows from the final size, the ranges received, the reset facts and
+/// It follows from the final size, how far data arrived, the reset facts and
 /// the read result the application has; it is read, never kept, and no
 /// operation acts on it. A `RESET_STREAM_AT` of the reliable stream reset
 /// extension acts as a FIN does, even when its reliable size is zero: it leads
@@ -63,7 +63,9 @@ impl BoundaryMode {
 ///
 /// What only this side decides, a STOP request, a reader dropped, a buffer
 /// the receive termination policy destroyed or the end of the layer, is no
-/// state of its own: the state stays where the peer's frames put it.
+/// state of its own: the state stays where the peer's frames put it. Data
+/// that arrives once the buffer no longer takes it counts as missing, so a
+/// stream whose reader was dropped can end in Size Known.
 ///
 /// [RFC 9000 §3.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-3.2
 /// [draft-ietf-quic-reliable-stream-reset-11 §5.3]: https://www.ietf.org/archive/id/draft-ietf-quic-reliable-stream-reset-11.html#section-5.3

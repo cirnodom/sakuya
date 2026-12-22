@@ -35,7 +35,6 @@ use sakuya_stream_v1::receive::stop::{
 };
 use sakuya_stream_v1::receive::termination::{ReceiveTerminationPolicy, TerminationEvent};
 use sakuya_stream_v1::receive_buffer::StreamReceiveBuffer;
-use sakuya_var_int::VarInt;
 use sakuya_wire_v1::application_error::ApplicationErrorCode;
 use snafu::ensure;
 
@@ -98,15 +97,18 @@ where
     }
 
     /// Records that the frame carrying the STOP request was declared lost:
-    /// the request waits to be sent again while the protocol still needs it
-    /// and the connection has not closed ([RFC 9000 §13.3]); otherwise
-    /// nothing changes.
+    /// the request waits to be sent again while the final size is not known
+    /// and the connection has not closed; otherwise nothing changes.
+    ///
+    /// With the final size known the peer has nothing new to send, and the
+    /// stream can end without the request. [RFC 9000 §13.3] would have it sent
+    /// until all data or a reset arrived.
     ///
     /// [RFC 9000 §13.3]: https://www.rfc-editor.org/rfc/rfc9000.html#section-13.3
     pub fn on_stop_lost(&mut self) {
         if let StopRequest::Sent(code) = self.stop
             && self.closed().is_none()
-            && self.stop_not_needed().is_none()
+            && self.parts.final_size().is_none()
         {
             self.stop = StopRequest::Pending(code);
         }
@@ -146,8 +148,6 @@ where
             return Some(StopNotNeededReason::DataComplete);
         }
         let reset = self.reset?;
-        self.received
-            .covers(VarInt::ZERO..reset.owed_end())
-            .then_some(StopNotNeededReason::PeerReset)
+        (self.received_end >= reset.owed_end()).then_some(StopNotNeededReason::PeerReset)
     }
 }

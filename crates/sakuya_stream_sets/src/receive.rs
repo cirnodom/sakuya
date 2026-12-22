@@ -68,7 +68,6 @@
 //! provisional.
 //!
 //! [`StreamReceiveBuffer`]: sakuya_stream_v1::receive_buffer::StreamReceiveBuffer
-use received_ranges::ReceivedRanges;
 use sakuya_stream_v1::connection::{LayerEnd, LayerEndedError};
 use sakuya_stream_v1::connection_receive_flow::{
     ConnectionReceiveFlowController, RecordReleaseError, RecordUsageError,
@@ -95,14 +94,8 @@ use snafu::ResultExt;
 
 pub mod flow_control;
 pub mod read;
-mod received_ranges;
 pub mod stop;
 pub mod termination;
-
-/// Maximum number of disjoint received ranges kept once a stream's receive
-/// buffer has been destroyed, preventing unbounded metadata growth after
-/// connection-level credit is released (RFC 9000 §21.7).
-const MAX_DESTROYED_DISJOINT_RANGES: usize = 32;
 
 /// A local reason, and the event during which it took effect.
 ///
@@ -178,10 +171,10 @@ impl StopRequest {
 ///   Live ───────────────────────────────────────────────────────────────▶ Destroyed
 /// ```
 ///
-/// A destroyed buffer keeps its first cause. Destroying releases the data
-/// only: received ranges up to a bounded cap stay recorded in the receiver,
-/// so normal reception can still complete without letting out-of-order frames
-/// grow metadata unboundedly after flow-control release.
+/// A destroyed buffer keeps its first cause. Which ranges arrived is lost with
+/// the data and not kept from then on: the flow-control credit is released, so
+/// it would no longer bound what out-of-order frames make the stream keep (RFC
+/// 9000 §21.7). Only how far the data had arrived without a gap stays.
 #[derive(Clone, Debug)]
 enum BufferPhase<R, X> {
     /// The buffer holds payload for delivery.
@@ -273,7 +266,9 @@ pub struct StreamReceiver<C: ReceiveTerminationPolicy<F>, Lc, F: RemoteResetFact
     opened_limit: VarInt,
     buffer: BufferPhase<C::Reason, F::Change>,
     connection: ConnectionPhase<Lc>,
-    received: ReceivedRanges,
+    /// How far data arrived without a gap while the buffer took it; a release
+    /// does not move it back.
+    received_end: VarInt,
     reset: Option<F>,
     acceptance: Boundary<C::Reason, F::Change>,
     delivery: Boundary<C::Reason, F::Change>,
@@ -334,7 +329,7 @@ where
             opened_limit: initial_limit,
             buffer: BufferPhase::Live,
             connection: ConnectionPhase::Open,
-            received: ReceivedRanges::default(),
+            received_end: VarInt::ZERO,
             reset: None,
             acceptance: Boundary::Following,
             delivery: Boundary::Following,
@@ -401,20 +396,20 @@ where
     /// Whether the receive direction is in a terminal state: it owes the
     /// protocol nothing more, and the application has its last result.
     ///
-    /// The protocol part is done once the final size is known and either
-    /// every byte below it has been received, or the peer reset the stream
-    /// and every byte of the prefix it still owes
-    /// ([`RemoteResetFacts::owed_end`]) has been received — the condition
-    /// under which no STOP request is needed either. No frame can then change
-    /// the final size or the stream's share of the connection's flow
-    /// control, and no `MAX_STREAM_DATA` or `STOP_SENDING` is due. The
-    /// application part is done once a read committed the end of the stream
-    /// or a terminal error, or the reader was dropped.
+    /// The application part is done once a read committed the end of the
+    /// stream or a terminal error, or the reader was dropped. The protocol
+    /// part is then done once the final size is known and no STOP request
+    /// waits to be sent, whether or not every byte arrived: nobody takes the
+    /// data, no frame can change the final size or the stream's share of the
+    /// connection's flow control, and no `MAX_STREAM_DATA` or `STOP_SENDING`
+    /// is due.
     ///
-    /// Once true, it stays true. The end of the layer does not make it true:
-    /// a stream the layer's end interrupted is not terminal.
+    /// Once true, it stays true unless a STOP request is installed after it.
     pub fn is_terminal(&self) -> bool {
-        self.stop_not_needed().is_some() && (self.is_result_committed() || self.is_reader_dropped())
+        (self.is_result_committed() || self.is_reader_dropped())
+            && (self.stop_not_needed().is_some()
+                || self.parts.final_size().is_some()
+                    && !matches!(self.stop, StopRequest::Pending(_)))
     }
 
     /// The state of the receive direction ([`ReceiveStreamState`]).
@@ -442,7 +437,7 @@ where
         }
         match self.reset {
             Some(reset) if reset.owed_end() > VarInt::ZERO || reset.acts_as_fin() => {
-                if self.received.covers(VarInt::ZERO..reset.owed_end()) {
+                if self.received_end >= reset.owed_end() {
                     ReceiveStreamState::DataRecvd
                 } else {
                     ReceiveStreamState::SizeKnown
@@ -586,8 +581,10 @@ where
     /// destroyed whatever the receive termination policy says, and the policy
     /// then observes [`TerminationEvent::ReaderDropped`]. The receive
     /// direction keeps its protocol duties — final size, flow control, a
-    /// pending STOP — until the protocol lets it go. Reads after this call
-    /// fail with [`ReadError::ReaderDropped`].
+    /// pending STOP — until the protocol lets it go
+    /// ([`is_terminal`](Self::is_terminal)); whether the data still missing
+    /// arrives is not one of them. Reads after this call fail with
+    /// [`ReadError::ReaderDropped`].
     pub fn reader_dropped(&mut self) {
         let committed = match &self.reading {
             Reading::Open => CommittedBeforeDrop::None,
@@ -667,13 +664,8 @@ where
             // which ends at `end`.
             Err(error) => unreachable!("accepted payload passes the frame: {error}"),
         };
-        if self.is_destroyed() {
-            self.received
-                .insert_bounded(offset, end, MAX_DESTROYED_DISJOINT_RANGES);
-        } else {
-            self.received.insert(offset, end);
-        }
         self.parts.receive_data(input);
+        self.received_end = self.received_end.max(self.parts.contiguous_end());
         debug_assert_eq!(self.parts.accounted_end(), accounted_end);
         self.after_input(None, connection);
         Ok(())
@@ -772,7 +764,6 @@ where
             return;
         }
         self.parts.destroy();
-        self.received.trim_to(MAX_DESTROYED_DISJOINT_RANGES);
         self.buffer = BufferPhase::Destroyed(cause);
         self.notify_flow(ReceiveFlowEvent::BufferDestroyed);
     }
@@ -780,7 +771,7 @@ where
     fn fully_received(&self) -> bool {
         self.parts
             .final_size()
-            .is_some_and(|final_size| self.received.covers(VarInt::ZERO..final_size))
+            .is_some_and(|final_size| self.received_end >= final_size)
     }
 
     fn stop_sent(&self) -> bool {

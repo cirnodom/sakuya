@@ -46,13 +46,13 @@ use sakuya_var_int::VarInt;
 /// - the accounted end, the largest end of any input;
 /// - the final size, the first one given;
 /// - the read position at [`destroy`](StreamReceiveBuffer::destroy), which
-///   [`delivered_end`](StreamReceiveBuffer::delivered_end) keeps answering.
+///   [`delivered_end`](StreamReceiveBuffer::delivered_end) keeps answering,
+///   and the end of the contiguous data then, which
+///   [`contiguous_end`](StreamReceiveBuffer::contiguous_end) does.
 ///
 /// After [`destroy`](StreamReceiveBuffer::destroy) `R` is dropped, data that
 /// arrives is not kept and reads hand out nothing, while the accounted end
-/// and the final size keep being maintained from the metadata of inputs. The
-/// buffer keeps no record of which ranges arrived beyond what reading needs;
-/// that is the stream receive component's.
+/// and the final size keep being maintained from the metadata of inputs.
 ///
 /// One implementation serves streams and CRYPTO data alike: it also
 /// implements `CryptoReceiveBuffer` of `sakuya_connection`.
@@ -104,6 +104,8 @@ enum Storage<R> {
     Destroyed {
         /// The read position when the buffer was destroyed.
         delivered: VarInt,
+        /// The end of the contiguous data then.
+        contiguous: VarInt,
     },
 }
 
@@ -204,7 +206,14 @@ impl<R: ReassemblyBuffer<VarInt>> StreamReceiveBuffer for ReassemblyReceiveBuffe
     fn delivered_end(&self) -> VarInt {
         match &self.storage {
             Storage::Holding(storage) => storage.read_end(),
-            Storage::Destroyed { delivered } => *delivered,
+            Storage::Destroyed { delivered, .. } => *delivered,
+        }
+    }
+
+    fn contiguous_end(&self) -> VarInt {
+        match &self.storage {
+            Storage::Holding(storage) => storage.contiguous_end(),
+            Storage::Destroyed { contiguous, .. } => *contiguous,
         }
     }
 
@@ -232,6 +241,7 @@ impl<R: ReassemblyBuffer<VarInt>> StreamReceiveBuffer for ReassemblyReceiveBuffe
         if let Storage::Holding(storage) = &self.storage {
             self.storage = Storage::Destroyed {
                 delivered: storage.read_end(),
+                contiguous: storage.contiguous_end(),
             };
         }
     }

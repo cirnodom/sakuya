@@ -14,10 +14,8 @@
 //! The ranges held, the gaps between them, the end of the contiguous readable
 //! data and the read cursor stay inside the buffer. The stream receive
 //! component asks the questions it needs answered — what can be delivered now,
-//! how far delivery has progressed — and does not recompute them from a range
-//! table. The buffer does not answer which ranges have arrived: that is a
-//! protocol fact the stream receive component keeps from the frames' metadata,
-//! whatever happens to the data.
+//! how far delivery has progressed, how far the data has arrived without a
+//! gap — and keeps no range table of its own.
 //!
 //! The buffer is told about the local delivery limits only through its
 //! inputs: STREAM payloads arrive already trimmed to the data acceptance limit
@@ -178,9 +176,11 @@ pub enum StreamDataInputError {
 /// - **Release.** After [`release_from`] or [`destroy`] the released data is
 ///   gone for good, and payload arriving after `destroy` is not kept; the
 ///   accounted end and the final size keep being maintained from input
-///   metadata. The buffer keeps no record of which ranges arrived: the
-///   ranges are a protocol fact that the stream receive component keeps from
-///   the frames' metadata, not something that is lost with the data.
+///   metadata. Which ranges arrived is lost with the data.
+/// - **Contiguous end.** Every byte below
+///   [`contiguous_end`](Self::contiguous_end) has been delivered or is held,
+///   and the byte at it is not held. Only [`release_from`] moves it back; it
+///   keeps its last value after [`destroy`].
 ///
 /// [`release_from`]: Self::release_from
 /// [`destroy`]: Self::destroy
@@ -205,6 +205,15 @@ pub trait StreamReceiveBuffer {
     /// been delivered, none at or above it.
     fn delivered_end(&self) -> VarInt;
 
+    /// How far data has arrived without a gap: every byte below this offset
+    /// has been delivered or is held. At most `end` after
+    /// [`release_from(end)`](Self::release_from), until data arrives there
+    /// again, and the last value it had once the buffer is destroyed.
+    ///
+    /// Payload that was not handed over, because it lay at or above the data
+    /// acceptance limit, did not arrive as far as this answer goes.
+    fn contiguous_end(&self) -> VarInt;
+
     /// Hands out the next contiguous block below `limit`, if one is held at
     /// [`delivered_end`](Self::delivered_end).
     fn read_chunk(&mut self, limit: VarInt) -> Option<Self::Chunk>;
@@ -219,8 +228,8 @@ pub trait StreamReceiveBuffer {
 
     /// Destroys the data: releases all held data and stops keeping payload.
     ///
-    /// Only the data is destroyed. Which ranges arrived is not the buffer's
-    /// to keep, so nothing about them is lost here.
+    /// The accounted end, the final size and the ends of the delivered and of
+    /// the contiguous data stay as they are.
     fn destroy(&mut self);
 }
 

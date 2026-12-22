@@ -91,7 +91,9 @@ pub struct TerminationView<F = RemoteReset> {
     pub final_size: Option<VarInt>,
     /// How far data has been delivered to the application.
     pub delivered_end: VarInt,
-    /// Whether every byte of `[0, final_size)` has been received.
+    /// Whether every byte of `[0, final_size)` has been received while the
+    /// buffer took it: payload at or above a fixed limit, or that arrives
+    /// after the buffer was destroyed, does not count.
     pub fully_received: bool,
     /// The reset facts, if a reset was received.
     pub reset: Option<F>,
