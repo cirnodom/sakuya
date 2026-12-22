@@ -13,13 +13,13 @@
 //! and the send times grow together, but for a packet a link held while the
 //! state moved to another link path: accepted after packets that were sealed
 //! later, it takes its place among them by its packet number, with the later
-//! sequence number and send time. A packet sent before the largest
-//! acknowledged packet number of the space that is not acknowledged is
-//! lost once it was sent at least the loss delay ago, or once a packet at
-//! least the packet threshold later on this link path was acknowledged; so
-//! the lost packets are the oldest ones unless such a late packet is among
-//! them, and detection is recomputed from nothing each time, as Appendix A.10
-//! does.
+//! sequence number and the send time its own link gives. A packet sent
+//! before the largest acknowledged packet number of the space that is not
+//! acknowledged is lost once it was sent at least the loss delay ago, or once
+//! a packet at least the packet threshold later on this link path was
+//! acknowledged; so the lost packets are the oldest ones unless such a late
+//! packet is among them, and detection is recomputed from nothing each time,
+//! as Appendix A.10 does.
 //!
 //! The packets declared lost at once are a batch, handed out one by one.
 //! Those that count for congestion are kept as they are handed out, with
@@ -342,7 +342,8 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
             .range(..eligible)
             .take_while(|p| lost(p))
             .count();
-        // send times grow, so the next eligible packet is the earliest
+        // send times grow, so the next eligible packet is the earliest, but
+        // for what [`accept`](Self::accept) says of two links
         self.loss_time = self
             .outstanding
             .range(count..eligible)
