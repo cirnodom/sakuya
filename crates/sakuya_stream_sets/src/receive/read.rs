@@ -22,8 +22,9 @@
 //! 9. otherwise, [`ReadOutcome::Wait`].
 //!
 //! A call that delivers data never also reports the end; the next call does.
-//! The call that delivers a terminal error destroys the receive buffer, and
-//! repeated reads return the same result, unless the connection closes later.
+//! The call that delivers the end of the stream or a terminal error destroys
+//! the receive buffer, and repeated reads return the same result, unless the
+//! connection closes later.
 //! An empty target never commits a result, so a read that cannot take a byte
 //! does not end a stream that late data could still complete.
 //!

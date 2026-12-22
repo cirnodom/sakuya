@@ -386,6 +386,12 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for FullCeilingAdmission {
 /// credit byte by byte cannot have a connection hold far more than its
 /// ceiling.
 ///
+/// Splitting what is kept adds pieces past the ceiling: writes wait
+/// meanwhile, and each packet that carries the data, sent again or not,
+/// splits off one piece at most. So a peer that has the data declared lost
+/// over and over pays with a packet of this side for each piece, down to
+/// pieces of one byte.
+///
 /// Multiple streams of one connection share a single `SharedSendBufferBudget`
 /// via [`BudgetedSendAdmission`] so that buffered, unacknowledged stream data
 /// across all streams stays within an optional local memory ceiling

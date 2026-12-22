@@ -6,14 +6,17 @@ use core::num::NonZeroUsize;
 use sakuya_stream_v1::send::flow_control::SharedSendBufferBudget;
 use snafu::{Snafu, ensure};
 
-/// The most bytes a stream set holds on the sending side that were written
-/// and are not yet acknowledged, across all its streams. Each piece of data
-/// kept, one for each write until sending splits it, counts
+/// The bytes a stream set may hold on the sending side, written and not yet
+/// acknowledged, across all its streams, for a write to be taken. Each piece
+/// of data kept, one for each write until sending splits it, counts
 /// [`SharedSendBufferBudget::PIECE_OVERHEAD`] bytes beside its data, for the
-/// memory it takes; a write into an empty buffer is taken all the same. A
-/// writer that
-/// would go past it waits until acknowledged bytes come back; the peer's
-/// flow control limits the writes as well, whichever is lower.
+/// memory it takes. A writer that would go past the limit waits until
+/// acknowledged bytes come back; while the set keeps nothing at all, a write
+/// is taken however low the limit is. The peer's flow control limits the
+/// writes as well, whichever is lower.
+///
+/// Splitting what is kept can take the count past the limit, and writes wait
+/// until it is below again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendBufferLimit {
     /// No limit of this side's own: only the peer's flow control limits the

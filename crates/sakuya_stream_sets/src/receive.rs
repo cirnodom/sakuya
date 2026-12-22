@@ -167,8 +167,8 @@ impl StopRequest {
 /// What happened to the receive buffer and its payload:
 ///
 /// ```text
-///          destroy (policy, reader drop, terminal error, connection closed)
-///   Live ───────────────────────────────────────────────────────────────▶ Destroyed
+///          destroy (policy, reader drop, end or terminal error, connection closed)
+///   Live ──────────────────────────────────────────────────────────────────────▶ Destroyed
 /// ```
 ///
 /// A destroyed buffer keeps its first cause. Which ranges arrived is lost with
@@ -213,8 +213,8 @@ enum ConnectionPhase<Lc> {
 enum Destruction<R, X> {
     /// The receive termination policy destroyed it for this reason.
     Policy(Applied<R, X>),
-    /// The mechanism destroyed it: the reader was dropped or a read
-    /// committed a terminal error.
+    /// The mechanism destroyed it: the reader was dropped, or a read
+    /// committed the end of the stream or a terminal error.
     Forced,
 }
 

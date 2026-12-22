@@ -438,4 +438,10 @@ fn a_client_refuses_a_preferred_address_of_a_server_without_a_connection_id() {
         panic!("a transport close: {cause:?}");
     };
     assert_eq!(close.code, TransportErrorCode::TRANSPORT_PARAMETER_ERROR);
+    // not one of the connection ID parameters, which close with the same code
+    let cause = format!("{cause:?}");
+    assert!(
+        cause.contains("PreferredAddressWithZeroLengthSourceConnectionId"),
+        "{cause}"
+    );
 }
