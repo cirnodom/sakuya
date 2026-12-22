@@ -10,6 +10,7 @@ use sakuya_wire_v1::{
             InitialSourceConnectionId, OriginalDestinationConnectionId, RetrySourceConnectionId,
         },
         integer::{MaxAckDelay, MaxUdpPayloadSize},
+        preferred_address::PreferredAddress,
     },
 };
 
@@ -28,6 +29,7 @@ pub type OriginalDestinationConnectionIdIndex<P> =
     <P as BaseTransportParameterPosition<OriginalDestinationConnectionId>>::Index;
 pub type RetrySourceConnectionIdIndex<P> =
     <P as BaseTransportParameterPosition<RetrySourceConnectionId>>::Index;
+pub type PreferredAddressIndex<P> = <P as BaseTransportParameterPosition<PreferredAddress>>::Index;
 
 // Both handshakes read these v1 fields from the peer's parameter list.
 pub type MaxUdpPayloadSizeIndex<P> =

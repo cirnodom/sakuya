@@ -1,6 +1,6 @@
 //! Transport parameters in a connection: the peer's, and each part's own,
 //! the error of a failure of reading the peer's, and the checks of version
-//! 1 on the connection IDs the peer's state (RFC 9000 §7.3).
+//! 1 on the connection IDs the peer's state (RFC 9000 §7.3, §18.2).
 //!
 //! A server that resumes a connection settles each part's own parameters
 //! against those the ticket remembers
@@ -43,6 +43,7 @@ use sakuya_wire_v1::transport_parameters::{
         InitialMaxStreamDataBidiRemote, InitialMaxStreamDataUni, InitialMaxStreamsBidi,
         InitialMaxStreamsUni,
     },
+    preferred_address::PreferredAddress,
 };
 use sakuya_wire_v1::{
     connection_id::ConnectionId,
@@ -744,7 +745,7 @@ for_list_shapes!(parameter_check_witness);
 
 /// How the peer's transport parameters, once read, fail the checks of
 /// version 1 on the connection IDs: each closes the connection with
-/// TRANSPORT_PARAMETER_ERROR (RFC 9000 §7.3).
+/// TRANSPORT_PARAMETER_ERROR (RFC 9000 §7.3, §18.2).
 ///
 /// Failures of reading them are not here: one of the encoding, or of the
 /// value of a parameter of version 1, is
@@ -792,6 +793,10 @@ pub enum PeerTransportParametersError {
         /// The connection ID it states.
         received: ConnectionId,
     },
+    /// The server chose a zero-length connection ID and still sent a
+    /// `preferred_address` (RFC 9000 §18.2).
+    #[snafu(display("preferred_address with a zero-length initial_source_connection_id"))]
+    PreferredAddressWithZeroLengthSourceConnectionId,
 }
 
 impl PeerTransportParametersError {
@@ -855,6 +860,23 @@ where
             Ok(())
         }
     }
+}
+
+/// Check, as a client, that a server whose `initial_source_connection_id`
+/// among `slots` is of zero length sent no `preferred_address` (RFC 9000
+/// §18.2). An absent `initial_source_connection_id` passes:
+/// [`check_initial_source`] rejects it.
+pub fn check_preferred_address<S, Ia, Ip>(slots: &S) -> Result<(), PeerTransportParametersError>
+where
+    S: Lookup<Option<InitialSourceConnectionId>, Ia> + Lookup<Option<PreferredAddress>, Ip>,
+{
+    let chosen = Lookup::<Option<InitialSourceConnectionId>, Ia>::get(slots);
+    let preferred = Lookup::<Option<PreferredAddress>, Ip>::get(slots);
+    ensure!(
+        preferred.is_none() || chosen.is_none_or(|chosen| chosen.get() != ConnectionId::EMPTY),
+        PreferredAddressWithZeroLengthSourceConnectionIdSnafu
+    );
+    Ok(())
 }
 
 /// What the tests of each part's settling on resumption share.
@@ -959,6 +981,7 @@ mod tests {
         KeyedParameter, ParametersPart, TrailingBytesError, ValueSource, codec::ReadParametersError,
     };
     use sakuya_wire_v1::{
+        connection_id::{NonEmptyCid, StatelessResetToken},
         role::Role,
         transport_error::TransportErrorCode,
         transport_parameters::{
@@ -966,6 +989,7 @@ mod tests {
             TransportParameters,
             codec::{ReadTransportParametersError, read_transport_parameters},
             integer::AckDelayExponent,
+            preferred_address::PreferredAddressFamilies,
         },
     };
 
@@ -1169,6 +1193,30 @@ mod tests {
             Err(PeerTransportParametersError::InitialSourceConnectionIdMismatch { .. })
         ));
         assert!(check_initial_source::<_, _>(&parameters.known, Some(id(2))).is_ok());
+    }
+
+    #[test]
+    fn a_server_with_a_zero_length_connection_id_has_no_preferred_address() {
+        let preferred = PreferredAddress {
+            addresses: PreferredAddressFamilies::Ipv4("192.0.2.1:4433".parse().unwrap()),
+            connection_id: NonEmptyCid::new(id(3)).unwrap(),
+            stateless_reset_token: StatelessResetToken::new([4; 16]),
+        };
+        let mut parameters = TransportParameters::<&[u8]>::new();
+        parameters.set(InitialSourceConnectionId::new(ConnectionId::EMPTY));
+        assert!(check_preferred_address::<_, _, _>(&parameters.known).is_ok());
+        parameters.set(preferred);
+        let error = check_preferred_address::<_, _, _>(&parameters.known).unwrap_err();
+        assert!(matches!(
+            error,
+            PeerTransportParametersError::PreferredAddressWithZeroLengthSourceConnectionId
+        ));
+        assert_eq!(
+            error.transport_error_code(),
+            TransportErrorCode::TRANSPORT_PARAMETER_ERROR
+        );
+        parameters.set(InitialSourceConnectionId::new(id(2)));
+        assert!(check_preferred_address::<_, _, _>(&parameters.known).is_ok());
     }
 
     #[test]

@@ -118,7 +118,7 @@ pub enum ConnectionError<R = OnResetStreamError> {
         source: ReadTransportParametersError,
     },
     /// The peer's transport parameters failed the checks of version 1 on
-    /// the connection IDs (RFC 9000 §7.3).
+    /// the connection IDs (RFC 9000 §7.3, §18.2).
     #[snafu(display("peer transport parameters rejected"))]
     PeerTransportParameters {
         /// The failed check.

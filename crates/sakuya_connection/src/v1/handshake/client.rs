@@ -52,7 +52,10 @@ use crate::v1::{
         client_early_driver::start_client_early,
         client_finish_driver::apply_client_completion,
         client_parameters, discard_zero_rtt_send_keys,
-        parameters::{OriginalDestinationConnectionIdIndex, RetrySourceConnectionIdIndex},
+        parameters::{
+            OriginalDestinationConnectionIdIndex, PreferredAddressIndex,
+            RetrySourceConnectionIdIndex,
+        },
     },
     application_handles::connection::ClientHandshakeFacts,
     crypto::OneRttWindow,
@@ -65,8 +68,9 @@ use kasen_handshake::{
     extension::OpaqueData,
     schedule::OneRttTrafficSecrets,
 };
-use sakuya_wire_v1::transport_parameters::connection_id::{
-    OriginalDestinationConnectionId, RetrySourceConnectionId,
+use sakuya_wire_v1::transport_parameters::{
+    connection_id::{OriginalDestinationConnectionId, RetrySourceConnectionId},
+    preferred_address::PreferredAddress,
 };
 
 impl<T, P, Q> ClientTransport for Interaction<'_, '_, T, P, Q>
@@ -100,9 +104,11 @@ where
     Q: HandshakeAccess<T, P>,
     P: BaseTransportParameterPosition<OriginalDestinationConnectionId>
         + BaseTransportParameterPosition<RetrySourceConnectionId>
+        + BaseTransportParameterPosition<PreferredAddress>
         + AcceptedZeroRttParameters<Q::Check>,
     TransportParameterSlots<P>: Lookup<Option<OriginalDestinationConnectionId>, OriginalDestinationConnectionIdIndex<P>>
-        + Lookup<Option<RetrySourceConnectionId>, RetrySourceConnectionIdIndex<P>>,
+        + Lookup<Option<RetrySourceConnectionId>, RetrySourceConnectionIdIndex<P>>
+        + Lookup<Option<PreferredAddress>, PreferredAddressIndex<P>>,
     for<'a> Loan<'a, T, P, Q>: HandshakeInputs<T, P> + ParameterInputs<P>,
 {
     type Exporter = ExporterOf<T>;
@@ -221,6 +227,7 @@ where
                     InitialSourceConnectionIdIndex<P>,
                     OriginalDestinationConnectionIdIndex<P>,
                     RetrySourceConnectionIdIndex<P>,
+                    PreferredAddressIndex<P>,
                     BasePartIndex,
                 >(
                     &slots,

@@ -17,6 +17,7 @@ use sakuya_wire_v1::{
             InitialMaxStreamDataBidiRemote, InitialMaxStreamDataUni, InitialMaxStreamsBidi,
             InitialMaxStreamsUni,
         },
+        preferred_address::PreferredAddress,
     },
 };
 
@@ -32,20 +33,22 @@ use crate::{
         error::{ConnectionError, V1ConnectionErrorOf},
         events::{ConnectionEvents, KeyChange},
         keys::ZeroRttSending,
-        parameters::{check_initial_source, check_server_destination},
+        parameters::{check_initial_source, check_preferred_address, check_server_destination},
         receive::v1_error,
         state_choices::StateSide,
     },
 };
 
 /// Check, as a client, the server's connection ID transport parameters in
-/// `slots` against `original`, `retry_source`, and `chosen`.
+/// `slots` against `original`, `retry_source`, and `chosen`, and that a
+/// server without a connection ID sent no `preferred_address`.
 ///
 /// # Errors
 ///
 /// Returns `P`'s `PeerTransportParameters` error if any required connection ID
-/// parameter is missing or mismatched.
-pub fn check_server_connection_ids<P, Ja, Jo, Jr, Ie>(
+/// parameter is missing or mismatched, or the `preferred_address` is not
+/// allowed.
+pub fn check_server_connection_ids<P, Ja, Jo, Jr, Jp, Ie>(
     slots: &TransportParameterSlots<P>,
     original: ConnectionId,
     retry_source: Option<ConnectionId>,
@@ -56,10 +59,12 @@ where
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
     TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, Ja>
         + Lookup<Option<OriginalDestinationConnectionId>, Jo>
-        + Lookup<Option<RetrySourceConnectionId>, Jr>,
+        + Lookup<Option<RetrySourceConnectionId>, Jr>
+        + Lookup<Option<PreferredAddress>, Jp>,
 {
     check_server_destination::<_, Jo, Jr>(slots, original, retry_source)
         .and_then(|()| check_initial_source::<_, Ja>(slots, chosen))
+        .and_then(|()| check_preferred_address::<_, Ja, Jp>(slots))
         .map_err(|source| v1_error::<P, Ie>(ConnectionError::PeerTransportParameters { source }))
 }
 

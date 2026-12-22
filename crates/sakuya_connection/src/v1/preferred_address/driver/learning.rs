@@ -208,7 +208,9 @@ fn learn_ids<Id, I, R: ResetTokenRegistrar, K: Eq>(
             preferred.connection_id,
             preferred.stateless_reset_token,
         );
-        // A rejected ID in the preferred address parameter is ignored.
+        // A server without a connection ID was refused with the parameters. A
+        // sequence number or a reset token that contradicts an earlier one is
+        // ignored: RFC 9000 §19.15 lets a receiver close on it, not must.
         destination.on_new_connection_id(issued).unwrap_or(false)
     });
     Some(token_changed || id_changed)
