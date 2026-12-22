@@ -53,7 +53,10 @@
 //! 2. Handing over. The datagrams that carry a packet of a level whose
 //!    keys to send with are gone by now are taken out, and their packets
 //!    are given up; then the batch goes to [`Link::send`](sakuya_link::Link::send), whose future
-//!    borrows the batch only.
+//!    borrows the batch only. Until the call goes on, the recovery layers
+//!    the datagrams were sealed under keep what they count in flight: a
+//!    layer can move to another link path meanwhile, and the end of this
+//!    one then releases it.
 //! 3. Settling. The datagrams the link accepted have their packets marked
 //!    sent at the instant the link gives; they enter the loss detection
 //!    state of their space, at the recovery layer they were sealed under

@@ -303,6 +303,93 @@ fn a_datagram_size_probe_left_with_a_link_that_ends_after_its_recovery_layer_mov
     assert_eq!(flight(&mut peer, &candidate), (taken.size + since, None));
 }
 
+/// The link refused a whole filling: the call waits with the datagram it
+/// filled meanwhile, which no link holds.
+#[test]
+fn a_datagram_left_in_the_pause_after_refusals_when_its_link_ends_is_not_in_flight() {
+    let mut peer = Peer::connected_over(1452);
+    let original = peer.original.clone();
+    let candidate = link();
+    let mut client = Acknowledging::default();
+    peer.receive(&candidate, &path_challenge());
+    // two datagrams in one filling: an answer and a datagram size probe
+    (0..20)
+        .find_map(|_| {
+            advance_to(common::now() + ms(1));
+            common::plan_sends([SendOutcome::Hold(usize::MAX)]);
+            peer.receive(&original, &path_challenge());
+            let probe = flight(&mut peer, &original).1;
+            if probe.is_none() {
+                common::release_held_send();
+                peer.pending();
+                client.take(&mut peer);
+                client.acknowledge(&mut peer, &original);
+            }
+            probe
+        })
+        .expect("the active link path probes");
+    // its answer joins the batch once the link refused the first datagram
+    peer.receive(&original, &path_challenge());
+    common::refuse_every_send();
+    common::release_held_send();
+    peer.pending();
+    assert_eq!(common::take_refused(), 2);
+    common::stop_refusing();
+    peer.pending();
+    assert!(peer.sent().is_empty(), "the call pauses");
+    let left = flight(&mut peer, &original).0;
+    assert!(left > 0);
+
+    move_recovery(&mut peer, &original, &candidate);
+    assert_eq!(flight(&mut peer, &candidate).0, left);
+    common::end_link(&original);
+    peer.pending();
+    assert_eq!(peer.role(&original), None);
+    let since = size_over(&candidate, &peer.sent());
+    assert_eq!(flight(&mut peer, &candidate).0, since);
+}
+
+/// The held datagram fills the congestion window, so nothing goes over the
+/// new link path until the old one ends.
+#[test]
+fn what_a_link_held_when_it_ended_makes_room_for_what_waits() {
+    // one answer more than `answers` over the first link path, the last one
+    // held by the link; whether that one was sealed
+    let blocked_after = |answers: usize| {
+        let mut peer = Peer::connected();
+        let original = peer.original.clone();
+        let candidate = link();
+        let mut client = Acknowledging::default();
+        peer.receive(&candidate, &path_challenge());
+        client.take(&mut peer);
+        peer.receive(&original, &path_challenge());
+        client.settle(&mut peer, &original);
+        for _ in 0..answers {
+            peer.receive(&original, &path_challenge());
+            advance_to(common::now() + ms(1));
+            peer.pending();
+            peer.sent();
+        }
+        let before = flight(&mut peer, &original).0;
+        common::plan_sends([SendOutcome::Hold(usize::MAX)]);
+        peer.receive(&original, &path_challenge());
+        let sealed = flight(&mut peer, &original).0 > before;
+        (peer, original, candidate, sealed)
+    };
+    let fits = (0..100)
+        .find(|&answers| !blocked_after(answers).3)
+        .expect("the window fills");
+    let (mut peer, original, candidate, sealed) = blocked_after(fits - 1);
+    assert!(sealed && peer.sent().is_empty(), "the link holds the last");
+
+    move_recovery(&mut peer, &original, &candidate);
+    peer.receive(&candidate, &path_challenge());
+    assert!(peer.sent().is_empty(), "the window is full");
+    common::end_link(&original);
+    peer.pending();
+    assert!(size_over(&candidate, &peer.sent()) > 0);
+}
+
 #[test]
 fn a_datagram_size_probe_acknowledged_after_its_recovery_layer_moved_is_settled() {
     let mut peer = Peer::connected_over(1452);

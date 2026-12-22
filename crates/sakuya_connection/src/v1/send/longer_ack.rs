@@ -3,9 +3,8 @@
 use sakuya_var_int::{VarIntField, VarIntWidth};
 use sakuya_wire_v1::frame::ack::AckFrame;
 
-/// `ack` with the same contents, at least `extra` bytes longer and at
-/// most three more than that; as long as the widths allow when `extra` is
-/// more than they give.
+/// `ack` with the same contents, `extra` to `extra + 3` bytes longer, or as
+/// long as it can be if that is less.
 ///
 /// Every field but the Frame Type may be longer than its value needs (RFC
 /// 9000 §16). Largest Acknowledged, ACK Delay, ACK Range Count and First

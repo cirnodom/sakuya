@@ -27,8 +27,8 @@ use crate::{
 
 use super::LossDetectionOf;
 
-/// The live loss detection spaces of one recovery layer, and what the
-/// datagrams that links hold count at it, which enter them once accepted.
+/// The live loss detection spaces of one recovery layer, and the in-flight
+/// charges of the datagrams sealed under it that no link has accepted yet.
 pub struct RecoveryLossDetection<T, P>(
     pub LossDetectionOf<T, P>,
     pub(in crate::v1) HeldCharges<LinkIdOf<T>, SentStateOf<T, P>>,

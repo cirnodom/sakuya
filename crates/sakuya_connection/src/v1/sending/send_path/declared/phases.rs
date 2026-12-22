@@ -735,7 +735,7 @@ with_send_path_pos! {
     fn take_back_charges(&mut self, batch: &mut DatagramBatchOf<T, P, S>) {
         self.accept_columns(|list_pat![_, _, _, mut recoveries, _, _, _, _, link]| {
             for (_, list_pat![congestion, loss, _]) in recoveries.iter_mut() {
-                batch.put_back_charges(congestion.1, loss.1.take_back(&link));
+                batch.put_back_charges(congestion.1, &link, &mut loss.1);
             }
         });
     }

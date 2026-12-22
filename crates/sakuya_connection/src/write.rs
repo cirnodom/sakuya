@@ -130,7 +130,8 @@ pub trait PacketWriting {
     /// How many more bytes of frames the packet needs to be sealed without
     /// PADDING. PADDING makes the packet count in flight (RFC 9002 §2), so
     /// a frame that does not count in flight takes up these bytes itself
-    /// when it can.
+    /// when it can. PADDING that no such frame is long enough to replace, as
+    /// in the datagrams of RFC 9000 §14.1, is not counted.
     ///
     /// The default is 0: no PADDING depends on how long the frames are.
     fn padding_shortfall(&self) -> usize {

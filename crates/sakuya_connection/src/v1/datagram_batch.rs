@@ -61,7 +61,11 @@ use super::{
     events::{PlainPacketSnapshot, SealObserver},
     keys::{DirectionKeys, OneRttProtection, OneRttSendKeys, SingleSpaceOneRtt},
     packet_writer::{AttemptRoom, PacketStart, PacketWriter},
-    recovery::{LinkPathCongestionState, driver::RecoveryLayerId, held_charges::DatagramCharges},
+    recovery::{
+        LinkPathCongestionState,
+        driver::RecoveryLayerId,
+        held_charges::{DatagramCharges, HeldCharges},
+    },
     sending::accepted::UntrackedPackets,
 };
 use crate::{feedback::InjectSummary, share::SoleLogicalPath, write::PaddingSummary};
@@ -75,7 +79,7 @@ pub struct BatchedPacket<S, C> {
     /// The sealed packet, to hand back to its send journals.
     pub sealed: S,
     /// What the packet counts in flight; `None` for a packet with only ACK
-    /// frames.
+    /// frames, and while its recovery layer keeps the charge.
     pub in_flight: Option<InFlightCharge<C>>,
 }
 
@@ -416,12 +420,13 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
     }
 
     /// Give the waiting datagrams sealed under `layer` what they count at it
-    /// back, as [`take_charges`](Self::take_charges) took it: none of them
-    /// was taken out since.
-    pub(in crate::v1) fn put_back_charges(
+    /// back, as [`take_charges`](Self::take_charges) took it and `held`
+    /// kept it for `link`: none of them was taken out since.
+    pub(in crate::v1) fn put_back_charges<Id: Clone + PartialEq>(
         &mut self,
         layer: RecoveryLayerId,
-        charges: impl IntoIterator<Item = DatagramCharges<C>>,
+        link: &Id,
+        held: &mut HeldCharges<Id, C>,
     ) {
         fn put_back<S, C>(
             packet: &mut Option<BatchedPacket<S, C>>,
@@ -431,7 +436,12 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
                 packet.in_flight = charge;
             }
         }
-        for (datagram, charges) in self.under_layer(layer).zip(charges) {
+        // Another logical path can send over the same link: what `held` keeps
+        // is its batch's when this one has no datagram of the layer.
+        if self.under_layer(layer).next().is_none() {
+            return;
+        }
+        for (datagram, charges) in self.under_layer(layer).zip(held.take_back(link)) {
             let [initial, handshake, application_data] = charges.in_flight;
             put_back(&mut datagram.initial, initial);
             put_back(&mut datagram.handshake, handshake);

@@ -1,7 +1,7 @@
 //! Packets with only an ACK frame, to a client whose connection ID is
-//! zero-length: with the shortest ACK frame they would be shorter than any
-//! datagram an endpoint sends, which keeps stateless resets apart from
-//! packets (RFC 9000 §10.3).
+//! zero-length: with the shortest ACK frame they would be shorter than a
+//! datagram with content may be. That least length keeps the peer's stateless
+//! resets from being taken for packets (RFC 9000 §10.3).
 
 use sakuya_wire_v1::frame::Frame;
 

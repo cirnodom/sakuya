@@ -791,7 +791,9 @@ where
 /// When the packet would need PADDING after the frame, the frame takes
 /// longer encodings instead ([`PacketWriting::padding_shortfall`]): with
 /// PADDING the packet would count in flight, and as nothing makes the peer
-/// acknowledge it, such packets could fill the congestion window.
+/// acknowledge it, such packets could fill the congestion window. Frames
+/// written after this one could have filled the packet too, but it is not
+/// known yet whether there are any: the few bytes are then spent for nothing.
 pub fn supply_ack_with<A, I, F, W, P, S, Idx>(
     state: &mut A,
     now: I,

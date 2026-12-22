@@ -1068,8 +1068,16 @@ fn a_datagram_gets_back_what_it_counted_at_its_own_recovery_layer() {
     let last = charges(&batch).pop().unwrap();
     assert!(last.is_some());
 
-    batch.put_back_charges(layers[1], second);
-    batch.put_back_charges(layers[0], first);
+    let mut held = [first, second].map(|datagrams| {
+        let mut held = HeldCharges::new();
+        held.hold(&(), datagrams);
+        held
+    });
+    // a batch of another logical path over the same link
+    Batch::new(NonZeroUsize::MIN).put_back_charges(layers[0], &(), &mut held[0]);
+    for (layer, held) in layers.into_iter().zip(&mut held) {
+        batch.put_back_charges(layer, &(), held);
+    }
     assert_eq!(charges(&batch), [before, vec![last]].concat());
 }
 
