@@ -24,6 +24,8 @@ fn data_reaches_size_known_data_recvd_and_data_read() {
     assert_eq!(read.len(), 100);
     assert_eq!(outcome, Ok(ReadOutcome::End));
     assert_eq!(receiver.receive_state(), State::DataRead);
+    // what was read keeps no page
+    assert!(receiver.parts().buffer.is_destroyed());
     // dropping the reader afterwards keeps what it read
     receiver.reader_dropped();
     assert_eq!(receiver.receive_state(), State::DataRead);

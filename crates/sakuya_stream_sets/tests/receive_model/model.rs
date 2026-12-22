@@ -661,7 +661,7 @@ impl Model {
     }
 
     fn destroyed(&self) -> bool {
-        self.phase != Phase::Live
+        self.phase != Phase::Live || matches!(self.reading, Reading::End)
     }
 
     fn committed(&self) -> bool {

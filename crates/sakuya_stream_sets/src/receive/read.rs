@@ -179,6 +179,7 @@ where
                 }
                 _ => {
                     self.reading = Reading::Committed(Committed::End);
+                    self.destroy_buffer(Destruction::Forced);
                     self.notify_termination(TerminationEvent::ReadResultCommitted);
                     Ok(ReadOutcome::End)
                 }
