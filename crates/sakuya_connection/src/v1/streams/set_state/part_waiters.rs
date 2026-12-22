@@ -1,0 +1,193 @@
+//! The wakers a stream's part keeps for those who wait on it, and what a
+//! change of a sending part leaves to be woken and dropped once the part's
+//! lock is let go ([`WriterWakes`]).
+//!
+//! Waking a task and dropping its waker run code of the task's executor,
+//! which may use the same stream at once, or drop a capability of it. So a
+//! change made under a part's lock only takes the wakers out of the part;
+//! whoever took the lock wakes and drops them once it let it go.
+
+use alloc::{sync::Arc, task::Wake, vec::Vec};
+use core::{
+    sync::atomic::{AtomicBool, Ordering},
+    task::Waker,
+};
+
+use sakuya_stream_v1::{
+    connection_send_credit::AtomicConnectionSendFlowController,
+    send::{flow_control::SharedSendBufferBudget, write::WriteWait},
+    waker_registration::WakerRegistration,
+};
+use smallvec::SmallVec;
+
+/// The wakers of those who wait on one part of a stream (`PartWaiters`):
+/// one task most often, and several when the holders of a shared
+/// credential wait at once, each of which is woken.
+pub(in crate::v1::streams) type PartWaiters = SmallVec<[Waker; 1]>;
+
+/// Keep `waker` among `waiters`, unless one there wakes the same task.
+pub(super) fn keep_part_waiter(waiters: &mut PartWaiters, waker: &Waker) {
+    if !waiters.iter().any(|kept| kept.will_wake(waker)) {
+        waiters.push(waker.clone());
+    }
+}
+
+/// Wake each of `waiters`, under no lock of the set.
+pub(in crate::v1::streams) fn wake_part_waiters(waiters: PartWaiters) {
+    for waker in waiters {
+        waker.wake();
+    }
+}
+
+/// What the changes of a sending part, made under its lock, leave to be done
+/// once the lock is let go ([`settle`](Self::settle)): the writers to wake,
+/// the wakers and registrations to drop, and whether the changes gave send
+/// buffer budget back.
+#[derive(Default)]
+#[must_use = "whoever waited is woken only once it is settled"]
+pub(in crate::v1::streams) struct WriterWakes {
+    /// Woken.
+    woken: PartWaiters,
+    /// Dropped without being woken.
+    dropped: PartWaiters,
+    /// The waits for what the streams share that a result of their task
+    /// ended.
+    ended: Vec<SharedWait>,
+    /// The waits for what the streams share that are only let go.
+    released: Vec<SharedWait>,
+    /// Whether bytes of the send buffer budget were given back.
+    pub(super) budget_released: bool,
+}
+
+impl WriterWakes {
+    /// Wake each of `writers`, which wait no more.
+    pub(super) fn wake(&mut self, writers: &mut PartWaiters) {
+        self.woken.append(writers);
+    }
+
+    /// Drop each of `writers`, which wait no more, without waking it.
+    pub(super) fn let_go(&mut self, writers: &mut PartWaiters) {
+        self.dropped.append(writers);
+    }
+
+    /// End each of `waits` ([`SharedWait::end`]).
+    pub(super) fn end_shared(&mut self, waits: impl IntoIterator<Item = SharedWait>) {
+        self.ended.extend(waits);
+    }
+
+    /// Drop each of `waits` without waking its writer.
+    pub(super) fn release_shared(&mut self, waits: impl IntoIterator<Item = SharedWait>) {
+        self.released.extend(waits);
+    }
+
+    /// Wake and drop what was taken out, and wake who waits for `budget` or
+    /// for the credit of `connection` if some of it was given back. Called
+    /// under no lock of the set.
+    pub(in crate::v1::streams) fn settle(
+        self,
+        budget: &SharedSendBufferBudget,
+        connection: &AtomicConnectionSendFlowController,
+    ) {
+        let Self {
+            woken,
+            dropped,
+            ended,
+            released,
+            budget_released,
+        } = self;
+        // before anything is woken, so that nothing wakes the same writer
+        // again through them
+        drop(released);
+        wake_part_waiters(woken);
+        for wait in ended {
+            wait.end();
+        }
+        drop(dropped);
+        if budget_released {
+            budget.wake_all();
+        }
+        connection.settle_release_wakes();
+    }
+}
+
+/// The registration of a write that waits for what the streams of the
+/// connection share (`SharedWait`).
+pub(super) struct SharedWait {
+    writer: Arc<SharedWaitWaker>,
+    wait: WriteWait,
+    registration: WakerRegistration,
+}
+
+impl SharedWait {
+    /// The wait of the writer with `waker` for `wait`, registered with
+    /// `register`.
+    pub(super) fn new(
+        wait: WriteWait,
+        waker: &Waker,
+        register: impl FnOnce(&Waker) -> WakerRegistration,
+    ) -> Self {
+        let writer = Arc::new(SharedWaitWaker {
+            task: waker.clone(),
+            woken: AtomicBool::new(false),
+        });
+        let registration = register(&Waker::from(Arc::clone(&writer)));
+        Self {
+            writer,
+            wait,
+            registration,
+        }
+    }
+
+    /// Whether it is a wait of the task `waker` wakes.
+    pub(super) fn is_of(&self, waker: &Waker) -> bool {
+        self.writer.task.will_wake(waker)
+    }
+
+    /// Whether `other` takes its place: its registration woke its task
+    /// already, or `other` waits for the same with the same task.
+    pub(super) fn is_replaced_by(&self, other: &Self) -> bool {
+        self.writer.was_woken() || self.wait == other.wait && self.is_of(&other.writer.task)
+    }
+
+    /// Drop the registration, and wake the writer unless the registration
+    /// did. Several writers of one task may wait with one waker, and the
+    /// result of one ends the registration of all: the others would miss
+    /// what came in between.
+    fn end(self) {
+        let Self {
+            writer,
+            registration,
+            ..
+        } = self;
+        drop(registration);
+        if !writer.was_woken() {
+            writer.task.wake_by_ref();
+        }
+    }
+}
+
+/// What a [`SharedWait`] registers: the waker of the writer's task, and
+/// whether the registration woke it.
+struct SharedWaitWaker {
+    task: Waker,
+    woken: AtomicBool,
+}
+
+impl SharedWaitWaker {
+    /// Whether the registration woke the task, or is about to.
+    fn was_woken(&self) -> bool {
+        self.woken.load(Ordering::SeqCst)
+    }
+}
+
+impl Wake for SharedWaitWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        // told before it wakes: who sees it told relies on the wake
+        self.woken.store(true, Ordering::SeqCst);
+        self.task.wake_by_ref();
+    }
+}

@@ -37,7 +37,9 @@
 //! the set's lock without taking theirs, as a frame that creates a stream
 //! does; accepting takes the set's lock only. Whoever waits keeps its waker
 //! under the lock of what it waits on: to open or accept, the set's; to
-//! write or read, the part's.
+//! write or read, the part's. Whoever takes a lock only takes such a waker
+//! out under it, and wakes or drops it once it let the lock go, as a waker
+//! may use the same stream at once.
 //!
 //! Whoever changes a part, or the state under the set's lock or the
 //! receive flow controller's, brings the intents of what it holds to what
@@ -151,7 +153,8 @@ use super::feedback::{self, StreamFeedbackHost};
 use super::set_state::{
     self, ChunkOf, ConnectionIntents, ConnectionReceive, DataIntentSync, MarkerOf, PartDone,
     PartState, ReadErrorOf, ReceiveTerminationReasonOf, ReceivingEnd, SendingEnd, SetState,
-    WriteLimitReasonOf, new_receiving_end, new_sending_end, recorded, wake_part_waiters,
+    WriteLimitReasonOf, WriterWakes, new_receiving_end, new_sending_end, recorded,
+    wake_part_waiters,
 };
 use super::{
     FlowControlParameters, OpenWaiterToken, ReceivingPartFrameSnafu, ResetStreamSnafu,
@@ -317,11 +320,12 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
         };
         wake_all(&mut waiting);
         for sender in senders {
-            let writers = sender.lock().take_writers();
-            wake_part_waiters(writers);
+            let mut wakes = WriterWakes::default();
+            sender.lock().wake_writers(&mut wakes);
+            wakes.settle(&shared.send_buffer_budget, &shared.connection_send);
         }
         for receiver in receivers {
-            let readers = core::mem::take(&mut receiver.lock().reader);
+            let readers = receiver.lock().take_readers();
             wake_part_waiters(readers);
         }
         shared.send_buffer_budget.wake_all();
@@ -554,8 +558,10 @@ where
     /// Make the parts of `id`, a stream the peer opened that a frame just
     /// created, and queue it to be accepted. A bidirectional stream gets
     /// both parts, a unidirectional one its receiving part. Each part made
-    /// is an event of the peer's.
-    fn create_peer_stream(&self, set: &mut SetStateOf<Lc, K, Rs, P>, id: StreamId) {
+    /// is an event of the peer's. The wakers of those who wait to accept
+    /// one, to be woken once the set's lock is let go.
+    #[must_use]
+    fn create_peer_stream(&self, set: &mut SetStateOf<Lc, K, Rs, P>, id: StreamId) -> Vec<Waker> {
         let receiving = new_receiving_end(&self.facts, id, self.config.receive_abandon_code);
         self.part_made(id, &receiving, EventInitiator::Remote);
         set.receivers
@@ -578,7 +584,7 @@ where
             }
             Directionality::Unidirectional => set.accept_unidirectional.push_back(id),
         }
-        wake_all(set.accept_wakers.get_mut(id.directionality()));
+        core::mem::take(set.accept_wakers.get_mut(id.directionality()))
     }
 
     /// The receiving part of `id` for a frame of `frame_type`, once the
@@ -595,16 +601,18 @@ where
         if set.end.is_some() {
             return Ok(None);
         }
-        match set
+        let mut accepting = match set
             .ledger
             .on_receiving_part_frame(id, frame_type)
             .context(ReceivingPartFrameSnafu)?
         {
             IdentifiedStream::Created => self.create_peer_stream(&mut set, id),
-            IdentifiedStream::Existing => {}
+            IdentifiedStream::Existing => Vec::new(),
             IdentifiedStream::Reclaimed => return Ok(None),
-        }
+        };
         let part = set.receivers.get(&id).cloned();
+        drop(set);
+        wake_all(&mut accepting);
         // invariant: a stream gets its parts when it is created, and leaves
         // the tables only when it is reclaimed
         debug_assert!(part.is_some(), "stream {id} has no receiving part");
@@ -623,7 +631,7 @@ where
         if set.end.is_some() {
             return Ok(None);
         }
-        match set
+        let mut accepting = match set
             .ledger
             .on_sending_part_frame(id, frame_type)
             .context(SendingPartFrameSnafu)?
@@ -631,10 +639,12 @@ where
             // a bidirectional stream of the peer, opened by a frame for its
             // sending part (RFC 9000 §3.2, §19.5, §19.10)
             IdentifiedStream::Created => self.create_peer_stream(&mut set, id),
-            IdentifiedStream::Existing => {}
+            IdentifiedStream::Existing => Vec::new(),
             IdentifiedStream::Reclaimed => return Ok(None),
-        }
+        };
         let part = set.senders.get(&id).cloned();
+        drop(set);
+        wake_all(&mut accepting);
         // invariant: as for the receiving part
         debug_assert!(part.is_some(), "stream {id} has no sending part");
         Ok(part)
@@ -710,12 +720,16 @@ where
         id: StreamId,
         publish: &mut H,
         trigger: EventInitiator,
-        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H) -> DataIntentSync,
+        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H, &mut WriterWakes) -> DataIntentSync,
     ) {
         if let Some(part) = self.sender_of(id) {
-            self.change_sender(&part, id, publish, trigger, |end, publish, data_sync| {
-                *data_sync = change(end, publish);
-            });
+            self.change_sender(
+                &part,
+                id,
+                publish,
+                trigger,
+                |end, publish, data_sync, wakes| *data_sync = change(end, publish, wakes),
+            );
         }
     }
 
@@ -736,32 +750,38 @@ where
     /// Change `part`, the sending part of `id`, with `change`, under its own
     /// lock, bring its intents to what is due then, and give the change of
     /// its state, on the action of `trigger`; with the lock let go, reclaim
-    /// the stream if it is done ([`reclaim_if_done`](Self::reclaim_if_done)).
+    /// the stream if it is done ([`reclaim_if_done`](Self::reclaim_if_done)),
+    /// and then wake who the change has woken.
     /// `change` also gets the publisher to release a written frame's ticket,
-    /// and the data refresh decision (by default, refresh).
+    /// the data refresh decision (by default, refresh), and what it has the
+    /// writers that wait woken through.
     fn change_sender<R>(
         &self,
         part: &SendingPart<Lc, K, Rs, P>,
         id: StreamId,
         publish: &mut H,
         trigger: EventInitiator,
-        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H, &mut DataIntentSync) -> R,
+        change: impl FnOnce(
+            &mut SendingEnd<Lc, K, Rs, P>,
+            &mut H,
+            &mut DataIntentSync,
+            &mut WriterWakes,
+        ) -> R,
     ) -> R {
-        let (result, budget_released) = {
+        let mut wakes = WriterWakes::default();
+        let result = {
             let mut end = part.lock();
             let before = self.state_before(&*end);
             let mut data_sync = DataIntentSync::Refresh;
-            let result = change(&mut end, publish, &mut data_sync);
-            let budget_released = end.take_budget_wake();
+            let result = change(&mut end, publish, &mut data_sync, &mut wakes);
+            end.after_change(&mut wakes);
             end.sync_intents_after(publish, data_sync);
             part.note_done(&end);
             self.state_after(id, before, &*end, trigger);
-            (result, budget_released)
+            result
         };
-        if budget_released {
-            self.send_buffer_budget.wake_all();
-        }
         self.reclaim_if_done(part, id, publish);
+        wakes.settle(&self.send_buffer_budget, &self.connection_send);
         result
     }
 
@@ -786,6 +806,41 @@ where
         };
         self.reclaim_if_done(part, id, publish);
         result
+    }
+
+    /// Take a frame of the peer for `part`, the receiving part of `id`, with
+    /// `take`, given the part and, under its lock, the receive flow
+    /// controller: bring the MAX_DATA intent, as what the part released with
+    /// the frame may make one due, and the part's intents to what is due,
+    /// and give the change of its state as the peer's. With the locks let
+    /// go, reclaim the stream if it is done, and then wake its readers. A
+    /// frame the part refuses changes nothing more.
+    fn take_receiving_frame<Er>(
+        &self,
+        part: &ReceivingPart<Lc, K, Rs, P>,
+        id: StreamId,
+        publish: &mut H,
+        take: impl FnOnce(
+            &mut ReceivingEnd<Lc, K, Rs, P>,
+            &mut ConnectionReceiveFlowController,
+        ) -> Result<(), Er>,
+    ) -> Result<(), Er> {
+        let readers = {
+            let mut end = part.lock();
+            let before = self.state_before(&*end);
+            {
+                let mut connection = lock(&self.connection_receive);
+                take(&mut end, &mut connection.flow)?;
+                connection.sync_intents(publish);
+            }
+            end.sync_intents(id, publish);
+            part.note_done(&end);
+            self.state_after(id, before, &*end, EventInitiator::Remote);
+            end.take_readers()
+        };
+        self.reclaim_if_done(part, id, publish);
+        wake_part_waiters(readers);
+        Ok(())
     }
 
     /// Reclaim the stream `id` if each part it has is done, `changed` being
@@ -946,9 +1001,11 @@ where
                     max_data_lost: false,
                     ended: false,
                 }),
-                connection_send: Arc::new(AtomicConnectionSendFlowController::new(
-                    facts.granted_by_peer.initial_max_data.get(),
-                )),
+                connection_send: Arc::new(
+                    AtomicConnectionSendFlowController::with_deferred_release_wakes(
+                        facts.granted_by_peer.initial_max_data.get(),
+                    ),
+                ),
                 send_buffer_budget: config.send_buffer_limit.budget(),
                 facts,
                 config,
@@ -982,27 +1039,16 @@ where
         else {
             return Ok(());
         };
-        let mut end = part.lock();
-        let before = self.shared.state_before(&*end);
-        {
-            let mut connection = lock(&self.shared.connection_receive);
-            end.receiver
-                .on_stream_frame(frame, &mut connection.flow)
-                .context(StreamSnafu)?;
-            // what the frame released may make a MAX_DATA due
-            connection.sync_intents(publish);
-        }
-        if level == EncryptionLevel::ZeroRtt {
-            end.receiver.mark_received_zero_rtt();
-        }
-        end.sync_intents(id, publish);
-        end.wake_reader();
-        part.note_done(&end);
         self.shared
-            .state_after(id, before, &*end, EventInitiator::Remote);
-        drop(end);
-        self.shared.reclaim_if_done(&part, id, publish);
-        Ok(())
+            .take_receiving_frame(&part, id, publish, |end, flow| {
+                end.receiver
+                    .on_stream_frame(frame, flow)
+                    .context(StreamSnafu)?;
+                if level == EncryptionLevel::ZeroRtt {
+                    end.receiver.mark_received_zero_rtt();
+                }
+                Ok(())
+            })
     }
 
     fn on_reset_stream<Ij, Kp>(
@@ -1018,23 +1064,10 @@ where
         else {
             return Ok(());
         };
-        let mut end = part.lock();
-        let before = self.shared.state_before(&*end);
-        {
-            let mut connection = lock(&self.shared.connection_receive);
-            Rs::on_reset_stream(&mut end.receiver, frame, &mut connection.flow)
-                .context(ResetStreamSnafu)?;
-            // what the frame released may make a MAX_DATA due
-            connection.sync_intents(publish);
-        }
-        end.sync_intents(id, publish);
-        end.wake_reader();
-        part.note_done(&end);
         self.shared
-            .state_after(id, before, &*end, EventInitiator::Remote);
-        drop(end);
-        self.shared.reclaim_if_done(&part, id, publish);
-        Ok(())
+            .take_receiving_frame(&part, id, publish, |end, flow| {
+                Rs::on_reset_stream(&mut end.receiver, frame, flow).context(ResetStreamSnafu)
+            })
     }
 
     fn on_reset_frame<Ij, Kp>(
@@ -1050,23 +1083,10 @@ where
         else {
             return Ok(());
         };
-        let mut end = part.lock();
-        let before = self.shared.state_before(&*end);
-        {
-            let mut connection = lock(&self.shared.connection_receive);
-            Rs::on_reset_frame(&mut end.receiver, frame, &mut connection.flow)
-                .context(ResetStreamSnafu)?;
-            // what the frame released may make a MAX_DATA due
-            connection.sync_intents(publish);
-        }
-        end.sync_intents(id, publish);
-        end.wake_reader();
-        part.note_done(&end);
         self.shared
-            .state_after(id, before, &*end, EventInitiator::Remote);
-        drop(end);
-        self.shared.reclaim_if_done(&part, id, publish);
-        Ok(())
+            .take_receiving_frame(&part, id, publish, |end, flow| {
+                Rs::on_reset_frame(&mut end.receiver, frame, flow).context(ResetStreamSnafu)
+            })
     }
 
     fn on_stop_sending<Ij, Kp>(
@@ -1080,23 +1100,17 @@ where
             .shared
             .sending_part(id, SendingPartFrameType::StopSending)?
         {
-            let budget_released = {
-                let mut end = part.lock();
-                let before = self.shared.state_before(&*end);
-                end.sender
-                    .on_stop_sending(frame.application_error_code().get());
-                let budget_released = end.take_budget_wake();
-                end.sync_intents(publish);
-                end.wake_writer();
-                part.note_done(&end);
-                self.shared
-                    .state_after(id, before, &*end, EventInitiator::Remote);
-                budget_released
-            };
-            if budget_released {
-                self.shared.send_buffer_budget.wake_all();
-            }
-            self.shared.reclaim_if_done(&part, id, publish);
+            self.shared.change_sender(
+                &part,
+                id,
+                publish,
+                EventInitiator::Remote,
+                |end, _, _, wakes| {
+                    end.sender
+                        .on_stop_sending(frame.application_error_code().get());
+                    end.wake_writers(wakes);
+                },
+            );
         }
         Ok(())
     }
@@ -1129,17 +1143,17 @@ where
             .shared
             .sending_part(id, SendingPartFrameType::MaxStreamData)?
         {
-            let mut end = part.lock();
-            let before = self.shared.state_before(&*end);
-            end.sender
-                .on_max_stream_data(frame.maximum_stream_data().get());
-            end.sync_intents(publish);
-            end.wake_writer();
-            part.note_done(&end);
-            self.shared
-                .state_after(id, before, &*end, EventInitiator::Remote);
-            drop(end);
-            self.shared.reclaim_if_done(&part, id, publish);
+            self.shared.change_sender(
+                &part,
+                id,
+                publish,
+                EventInitiator::Remote,
+                |end, _, _, wakes| {
+                    end.sender
+                        .on_max_stream_data(frame.maximum_stream_data().get());
+                    end.wake_writers(wakes);
+                },
+            );
         }
         Ok(())
     }
@@ -1199,10 +1213,6 @@ where
         Ok(())
     }
 
-    /// The end is kept first, under the set's lock; each part hears of it
-    /// afterwards, under its own lock. Only the first end is kept. Every
-    /// ticket is dropped, which withdraws its intent: nothing of the layer
-    /// is sent any more.
     /// The end is marked in what the set shares with its handles, and who
     /// waits is woken; nothing else changes.
     fn driver_panicked(&mut self, end: LayerEnd<Lc>) {
@@ -1447,15 +1457,17 @@ where
     ) {
         let publish = &mut self.intake;
         let shared = &self.shared;
+        // before the set's lock is taken: a larger limit wakes the writes
+        // that wait for credit
+        shared
+            .connection_send
+            .on_max_data(granted_by_peer.initial_max_data.get());
+        let limit = shared.connection_send.limit();
         let (mut waiting, senders) = shared.with_set(publish, |set, _| {
             if set.end.is_some() {
                 return (Vec::new(), Vec::new());
             }
             let waiting = set.peer_parameters_known(&granted_by_peer, peer_reset_support);
-            shared
-                .connection_send
-                .on_max_data(granted_by_peer.initial_max_data.get());
-            let limit = shared.connection_send.limit();
             set.connection.data_blocked_signal.on_limit_raised(limit);
             let senders = set
                 .senders
@@ -1466,21 +1478,24 @@ where
         });
         wake_all(&mut waiting);
         for (id, part) in senders {
-            let mut end = part.lock();
-            let before = shared.state_before(&*end);
-            end.sender
-                .on_max_stream_data(shared.facts.send_limit(&granted_by_peer, id));
-            end.sync_intents(publish);
-            end.wake_writer();
-            part.note_done(&end);
-            shared.state_after(id, before, &*end, EventInitiator::Remote);
-            drop(end);
-            shared.reclaim_if_done(&part, id, publish);
+            let limit = shared.facts.send_limit(&granted_by_peer, id);
+            shared.change_sender(
+                &part,
+                id,
+                publish,
+                EventInitiator::Remote,
+                |end, _, _, wakes| {
+                    end.sender.on_max_stream_data(limit);
+                    end.wake_writers(wakes);
+                },
+            );
         }
     }
 
-    /// Under the set's lock, then each part's; the intents are withdrawn
-    /// through the set's intake.
+    /// The end is kept first, under the set's lock; each part hears of it
+    /// afterwards, under its own lock. Only the first end is kept. The
+    /// intents are withdrawn through the set's intake: nothing of the layer
+    /// is sent any more.
     fn layer_ended<Ij, Kp>(&mut self, _: &mut StrategyPublisherOf<I>, end: LayerEnd<Lc>) {
         let publish = &mut self.intake;
         let (mut waiting, senders, receivers) = {
@@ -1497,10 +1512,16 @@ where
         wake_all(&mut waiting);
         lock(&self.shared.connection_receive).layer_ended(publish);
         for sender in senders {
-            sender.lock().layer_ended(end.clone(), publish);
+            let mut wakes = WriterWakes::default();
+            sender.lock().layer_ended(end.clone(), publish, &mut wakes);
+            wakes.settle(
+                &self.shared.send_buffer_budget,
+                &self.shared.connection_send,
+            );
         }
         for receiver in receivers {
-            receiver.lock().layer_ended(end.clone(), publish);
+            let readers = receiver.lock().layer_ended(end.clone(), publish);
+            wake_part_waiters(readers);
         }
         self.shared.send_buffer_budget.wake_all();
     }
@@ -1526,7 +1547,7 @@ where
             stream_id,
             publish,
             EventInitiator::Local,
-            |end, _, _| end.write_stream(urgency, packet),
+            |end, _, _, _| end.write_stream(urgency, packet),
         )
     }
 
@@ -1550,7 +1571,7 @@ where
             stream_id,
             publish,
             EventInitiator::Local,
-            |end, publish, _| end.write_reset_stream(publish, packet),
+            |end, publish, _, _| end.write_reset_stream(publish, packet),
         )
     }
 
@@ -1672,7 +1693,7 @@ where
             stream_id,
             publish,
             EventInitiator::Local,
-            |end, publish, _| end.write_stream_data_blocked(publish, packet),
+            |end, publish, _, _| end.write_stream_data_blocked(publish, packet),
         )
     }
 
@@ -1760,7 +1781,7 @@ where
         &mut self,
         id: StreamId,
         trigger: EventInitiator,
-        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H) -> DataIntentSync,
+        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H, &mut WriterWakes) -> DataIntentSync,
     ) {
         self.shared.with_sender(id, self.publish, trigger, change);
     }

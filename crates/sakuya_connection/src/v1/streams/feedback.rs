@@ -18,7 +18,7 @@ use super::{
     send::{StreamIntent, StreamIntentKey, StreamSetFrameSummary},
     set_state::{
         ConnectionIntents, ConnectionReceive, DataIntentSync, ReceivingEnd, SendingEnd,
-        forget_ticket,
+        WriterWakes, forget_ticket,
     },
 };
 use crate::{send_strategy::IntentPublisher, v1::events::EventInitiator};
@@ -30,11 +30,14 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
 {
+    /// Change the sending part of `id` with `change`, which has the writers
+    /// that wait woken through what it is given last: the set wakes them once
+    /// it let go of what it keeps the part under.
     fn on_sending_end(
         &mut self,
         id: StreamId,
         trigger: EventInitiator,
-        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H) -> DataIntentSync,
+        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H, &mut WriterWakes) -> DataIntentSync,
     );
 
     fn on_receiving_end(
@@ -62,21 +65,21 @@ where
     let trigger = EventInitiator::Remote;
     match summary {
         StreamSetFrameSummary::Stream(summary) => {
-            host.on_sending_end(summary.stream_id, trigger, |end, _| {
+            host.on_sending_end(summary.stream_id, trigger, |end, _, wakes| {
                 let data_sync = end.stream_delivered(summary);
-                end.wake_writer();
+                end.wake_writers(wakes);
                 data_sync
             });
         }
         StreamSetFrameSummary::ResetStream(summary) => {
-            host.on_sending_end(summary.stream_id, trigger, |end, _| {
+            host.on_sending_end(summary.stream_id, trigger, |end, _, wakes| {
                 end.reset_delivered(summary);
-                end.wake_writer();
+                end.wake_writers(wakes);
                 DataIntentSync::Refresh
             });
         }
         StreamSetFrameSummary::StreamDataBlocked(summary) => {
-            host.on_sending_end(summary.stream_id, trigger, |end, _| {
+            host.on_sending_end(summary.stream_id, trigger, |end, _, _| {
                 end.sender
                     .on_stream_data_blocked_acknowledged(summary.maximum_stream_data);
                 DataIntentSync::Refresh
@@ -102,19 +105,19 @@ where
     let trigger = EventInitiator::Local;
     match summary {
         StreamSetFrameSummary::Stream(summary) => {
-            host.on_sending_end(summary.stream_id, trigger, |end, _| {
+            host.on_sending_end(summary.stream_id, trigger, |end, _, _| {
                 end.stream_lost(summary);
                 DataIntentSync::Refresh
             });
         }
         StreamSetFrameSummary::ResetStream(summary) => {
-            host.on_sending_end(summary.stream_id, trigger, |end, _| {
+            host.on_sending_end(summary.stream_id, trigger, |end, _, _| {
                 end.reset_frame.lost();
                 DataIntentSync::Refresh
             });
         }
         StreamSetFrameSummary::StreamDataBlocked(summary) => {
-            host.on_sending_end(summary.stream_id, trigger, |end, _| {
+            host.on_sending_end(summary.stream_id, trigger, |end, _, _| {
                 end.sender
                     .on_stream_data_blocked_lost(summary.maximum_stream_data);
                 DataIntentSync::Refresh
@@ -158,22 +161,22 @@ pub(super) fn on_intent_unfulfilled<Lc, K, Rs, P, H, T>(
     let trigger = EventInitiator::Local;
     match key {
         StreamIntentKey::Stream(id) => {
-            host.on_sending_end(id, trigger, |end, publish| {
+            host.on_sending_end(id, trigger, |end, publish, wakes| {
                 forget_ticket(&mut end.data, publish);
                 let _ = end.sender.on_unfulfilled(&AnyActiveLinkPath, cause);
                 // a destination left without fallback may end the stream
-                end.wake_writer();
+                end.wake_writers(wakes);
                 DataIntentSync::Refresh
             });
         }
         StreamIntentKey::ResetStream(id) => {
-            host.on_sending_end(id, trigger, |end, publish| {
+            host.on_sending_end(id, trigger, |end, publish, _| {
                 forget_ticket(&mut end.reset, publish);
                 DataIntentSync::Refresh
             });
         }
         StreamIntentKey::StreamDataBlocked(id) => {
-            host.on_sending_end(id, trigger, |end, publish| {
+            host.on_sending_end(id, trigger, |end, publish, _| {
                 forget_ticket(&mut end.blocked, publish);
                 DataIntentSync::Refresh
             });

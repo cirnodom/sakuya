@@ -37,7 +37,7 @@
 //! [RFC 9000 §4.1]: https://www.rfc-editor.org/rfc/rfc9000.html#section-4.1
 use crate::waker_registration::{WakerRegistration, WakerRegistry};
 use core::fmt;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::task::Waker;
 use nitori_bytes::{SplitTo, SplitToError};
 use sakuya_var_int::VarInt;
@@ -165,6 +165,18 @@ struct Ledger {
     committed: AtomicU64,
     /// The wakers of the writes waiting for credit.
     credit_wakers: WakerRegistry,
+    release_wakes: ReleaseWakes,
+}
+
+/// When a reservation that gives credit back wakes the writes waiting for
+/// credit (`ReleaseWakes`).
+enum ReleaseWakes {
+    /// As it gives the credit back.
+    AtRelease,
+    /// Once the controller settles them
+    /// ([`AtomicConnectionSendFlowController::settle_release_wakes`]);
+    /// whether credit was given back since it last did.
+    Deferred(AtomicBool),
 }
 
 impl Ledger {
@@ -253,11 +265,16 @@ impl Ledger {
     }
 
     /// Gives `amount` of reserved credit back, and wakes the writes waiting
-    /// for credit.
+    /// for credit, or leaves that to be settled.
     fn give_back(&self, amount: VarInt) {
         self.remove_reserved(amount);
         if amount > VarInt::ZERO {
-            self.credit_wakers.wake_all();
+            match &self.release_wakes {
+                ReleaseWakes::AtRelease => self.credit_wakers.wake_all(),
+                // after the credit is back, so that whoever settles this
+                // wakes a write that can take it
+                ReleaseWakes::Deferred(released) => released.store(true, Ordering::SeqCst),
+            }
         }
     }
 }
@@ -273,15 +290,51 @@ pub struct AtomicConnectionSendFlowController {
 
 impl AtomicConnectionSendFlowController {
     /// Creates a controller whose limit is the peer's `initial_max_data`
-    /// transport parameter, with nothing reserved or committed.
+    /// transport parameter, with nothing reserved or committed. A reservation
+    /// that gives credit back wakes the writes waiting for credit at once.
     pub fn new(initial_limit: VarInt) -> Self {
+        Self::with_release_wakes(initial_limit, ReleaseWakes::AtRelease)
+    }
+
+    /// Creates a controller like [`new`](Self::new), except that a
+    /// reservation that gives credit back wakes nobody: it leaves that to the
+    /// next [`settle_release_wakes`](Self::settle_release_wakes).
+    ///
+    /// For an owner whose reservations end under a lock that a woken write
+    /// takes. It settles once it let the lock go, after everything that may
+    /// have released or dropped a reservation; until then a write waiting for
+    /// credit stays asleep, although the credit is
+    /// [`available`](ConnectionSendFlowController::available). A larger limit
+    /// still wakes at once
+    /// ([`on_max_data`](ConnectionSendFlowController::on_max_data)).
+    pub fn with_deferred_release_wakes(initial_limit: VarInt) -> Self {
+        Self::with_release_wakes(
+            initial_limit,
+            ReleaseWakes::Deferred(AtomicBool::new(false)),
+        )
+    }
+
+    fn with_release_wakes(initial_limit: VarInt, release_wakes: ReleaseWakes) -> Self {
         Self {
             ledger: Arc::new(Ledger {
                 limit: AtomicU64::new(initial_limit.get()),
                 used: AtomicU64::new(0),
                 committed: AtomicU64::new(0),
                 credit_wakers: WakerRegistry::default(),
+                release_wakes,
             }),
+        }
+    }
+
+    /// Wakes the writes waiting for credit if reservations gave credit back
+    /// since the last call without waking them
+    /// ([`with_deferred_release_wakes`](Self::with_deferred_release_wakes)).
+    /// Does nothing on a controller whose reservations wake them themselves.
+    pub fn settle_release_wakes(&self) {
+        if let ReleaseWakes::Deferred(released) = &self.ledger.release_wakes
+            && released.swap(false, Ordering::SeqCst)
+        {
+            self.ledger.credit_wakers.wake_all();
         }
     }
 

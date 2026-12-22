@@ -1371,6 +1371,7 @@ mod local_end;
 mod read_write;
 mod send_buffer_limit;
 mod stop_sending;
+mod wakes;
 
 /// A fixed send buffer limit of `bytes`.
 fn fixed(bytes: usize) -> SendBufferLimit {

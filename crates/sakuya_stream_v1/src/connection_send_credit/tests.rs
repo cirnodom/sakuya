@@ -210,6 +210,56 @@ fn credit_wakers_are_woken_when_credit_may_be_available() {
     assert_eq!(controller.limit(), v(30));
 }
 
+/// A controller that defers them leaves the wakes of credit given back to be
+/// settled, once for all that was given back; a larger limit still wakes at
+/// once.
+#[test]
+fn deferred_release_wakes_come_when_they_are_settled() {
+    let controller = AtomicConnectionSendFlowController::with_deferred_release_wakes(v(100));
+    let wakes = Arc::new(Wakes::default());
+    let waker = Waker::from(Arc::clone(&wakes));
+    let count = || wakes.0.load(Ordering::SeqCst);
+    let _registration = controller.register_credit_waker(&waker);
+    controller.settle_release_wakes();
+    assert_eq!(count(), 0, "nothing was given back");
+
+    let dropped = controller.reserve(stream(0), v(60)).unwrap();
+    let released = controller.reserve(stream(4), v(40)).unwrap();
+    drop(dropped);
+    released.release();
+    assert_eq!(controller.available(), v(100), "the credit is back at once");
+    assert_eq!(count(), 0, "nobody is woken yet");
+    controller.settle_release_wakes();
+    assert_eq!(count(), 1);
+    let _registration = controller.register_credit_waker(&waker);
+    controller.settle_release_wakes();
+    assert_eq!(count(), 1, "settled already");
+
+    controller
+        .reserve(stream(0), v(10))
+        .expect("available")
+        .commit();
+    controller.settle_release_wakes();
+    assert_eq!(count(), 1, "committed credit does not come back");
+    controller.on_max_data(v(200));
+    assert_eq!(count(), 2, "a larger limit wakes at once");
+}
+
+/// Settling does nothing where a reservation wakes as it gives credit back.
+#[test]
+fn settling_wakes_nobody_whose_controller_does_not_defer() {
+    let controller = AtomicConnectionSendFlowController::new(v(100));
+    let wakes = Arc::new(Wakes::default());
+    let reservation = controller.reserve(stream(0), v(60)).unwrap();
+    let waker = Waker::from(Arc::clone(&wakes));
+    let _registration = controller.register_credit_waker(&waker);
+    drop(reservation);
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+    let _registration = controller.register_credit_waker(&waker);
+    controller.settle_release_wakes();
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+}
+
 /// Dropping the registration lets the waker go before any credit comes.
 #[test]
 fn a_dropped_credit_registration_lets_the_waker_go() {

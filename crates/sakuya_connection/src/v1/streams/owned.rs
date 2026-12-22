@@ -95,9 +95,10 @@ use super::{
     },
     set_state::{
         ChunkOf, ConnectionIntents, ConnectionReceive, DataIntentSync, MarkerOf, PartDone,
-        ReadErrorOf, ReceiveTerminationReasonOf, ReceivingEnd, SendingEnd, SetState,
-        WriteLimitReasonOf, max_data_frame, new_receiving_end, new_sending_end, part_made,
-        part_reclaimed, read_block, read_count, state_after, state_before, wake_part_waiters,
+        PartWaiters, ReadErrorOf, ReceiveTerminationReasonOf, ReceivingEnd, SendingEnd, SetState,
+        WriteLimitReasonOf, WriterWakes, max_data_frame, new_receiving_end, new_sending_end,
+        part_made, part_reclaimed, read_block, read_count, state_after, state_before,
+        wake_part_waiters,
     },
 };
 use crate::{
@@ -305,9 +306,11 @@ where
                 max_data_lost: false,
                 ended: false,
             },
-            connection_send: Arc::new(AtomicConnectionSendFlowController::new(
-                facts.granted_by_peer.initial_max_data.get(),
-            )),
+            connection_send: Arc::new(
+                AtomicConnectionSendFlowController::with_deferred_release_wakes(
+                    facts.granted_by_peer.initial_max_data.get(),
+                ),
+            ),
             send_buffer_budget: config.send_buffer_limit.budget(),
             facts,
             config,
@@ -319,10 +322,11 @@ where
     // ---- changing a part ----
 
     /// Change the sending part of `id`, found as `find` says, with
-    /// `change`, which also gets the events, publisher and data refresh
-    /// decision (by default, refresh). Bring its intents to what is due,
-    /// report the state change on the action of `trigger`, and reclaim
-    /// the stream if it is done.
+    /// `change`, which also gets the events, publisher, data refresh
+    /// decision (by default, refresh), and what it has the writers that wait
+    /// woken through. Bring its intents to what is due, report the state
+    /// change on the action of `trigger`, reclaim the stream if it is done,
+    /// and then wake who the change has woken.
     /// `None` when the part is not found.
     fn change_sending<H, R>(
         &mut self,
@@ -330,26 +334,31 @@ where
         find: Find,
         publish: &mut H,
         trigger: EventInitiator,
-        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &E, &mut H, &mut DataIntentSync) -> R,
+        change: impl FnOnce(
+            &mut SendingEnd<Lc, K, Rs, P>,
+            &E,
+            &mut H,
+            &mut DataIntentSync,
+            &mut WriterWakes,
+        ) -> R,
     ) -> Option<R>
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        let (result, budget_released) = {
+        let mut wakes = WriterWakes::default();
+        let result = {
             let Self { set, events, .. } = self;
             let end = found(&mut set.senders, &mut set.held_senders, id, find)?;
             let before = state_before(events, end);
             let mut data_sync = DataIntentSync::Refresh;
-            let result = change(end, events, publish, &mut data_sync);
-            let budget_released = end.take_budget_wake();
+            let result = change(end, events, publish, &mut data_sync, &mut wakes);
+            end.after_change(&mut wakes);
             end.sync_intents_after(publish, data_sync);
             state_after(events, id, before, end, trigger);
-            (result, budget_released)
+            result
         };
         self.reclaim_if_done(id, publish);
-        if budget_released {
-            self.send_buffer_budget.wake_all();
-        }
+        wakes.settle(&self.send_buffer_budget, &self.connection_send);
         Some(result)
     }
 
@@ -415,7 +424,7 @@ where
         &mut self,
         id: StreamId,
         publish: &mut H,
-        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &E, &mut H) -> R,
+        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &E, &mut WriterWakes) -> R,
     ) -> Result<R, LayerEndedError<Lc>>
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
@@ -426,7 +435,7 @@ where
             Find::Held,
             publish,
             EventInitiator::Local,
-            |end, events, publish, _| change(end, events, publish),
+            |end, events, _, _, wakes| change(end, events, wakes),
         )
         .ok_or_else(|| held_part_gone(Some(id)))
     }
@@ -619,9 +628,9 @@ where
     /// reached it ([`identify_receiving`](Self::identify_receiving)), with
     /// `take`, given the part and the receive flow controller; then bring
     /// the MAX_DATA intent, as what the part released with the frame may
-    /// make one due, and the part's intents to what is due, wake its
-    /// readers, give the change of its state as the peer's, and reclaim
-    /// the stream if it is done. A frame the part refuses changes nothing
+    /// make one due, and the part's intents to what is due, give the
+    /// change of its state as the peer's, reclaim the stream if it is done,
+    /// and then wake its readers. A frame the part refuses changes nothing
     /// more.
     fn take_receiving_frame<H>(
         &mut self,
@@ -650,9 +659,10 @@ where
         // what the frame released may make a MAX_DATA due
         connection_receive.sync_intents(publish);
         end.sync_intents(id, publish);
-        end.wake_reader();
         state_after(events, id, before, end, EventInitiator::Remote);
+        let readers = end.take_readers();
         self.reclaim_if_done(id, publish);
+        wake_part_waiters(readers);
         Ok(())
     }
 
@@ -714,10 +724,10 @@ where
                 Find::Table,
                 publish,
                 EventInitiator::Remote,
-                |end, _, _, _| {
+                |end, _, _, _, wakes| {
                     end.sender
                         .on_stop_sending(frame.application_error_code().get());
-                    end.wake_writer();
+                    end.wake_writers(wakes);
                 },
             );
         }
@@ -753,10 +763,10 @@ where
                 Find::Table,
                 publish,
                 EventInitiator::Remote,
-                |end, _, _, _| {
+                |end, _, _, _, wakes| {
                     end.sender
                         .on_max_stream_data(frame.maximum_stream_data().get());
-                    end.wake_writer();
+                    end.wake_writers(wakes);
                 },
             );
         }
@@ -818,9 +828,9 @@ where
                 Find::Table,
                 publish,
                 EventInitiator::Remote,
-                |end, _, _, _| {
+                |end, _, _, _, wakes| {
                     end.sender.on_max_stream_data(limit);
-                    end.wake_writer();
+                    end.wake_writers(wakes);
                 },
             );
         }
@@ -835,12 +845,16 @@ where
             return;
         };
         self.connection_receive.layer_ended(publish);
+        let mut wakes = WriterWakes::default();
         for part in self.set.senders.values_mut() {
-            part.end.layer_ended(end.clone(), publish);
+            part.end.layer_ended(end.clone(), publish, &mut wakes);
         }
+        let mut readers = PartWaiters::new();
         for part in self.set.receivers.values_mut() {
-            part.end.layer_ended(end.clone(), publish);
+            readers.append(&mut part.end.layer_ended(end.clone(), publish));
         }
+        wakes.settle(&self.send_buffer_budget, &self.connection_send);
+        wake_part_waiters(readers);
         self.send_buffer_budget.wake_all();
         wake_all(&mut waiting);
     }
@@ -850,13 +864,18 @@ where
             return;
         }
         self.panic_end = Some(end);
-        self.set.wake_waiting();
+        let mut waiting = self.set.take_waiting();
+        let mut wakes = WriterWakes::default();
         for part in self.set.senders.values_mut() {
-            part.end.wake_writer();
+            part.end.wake_writers(&mut wakes);
         }
+        let mut readers = PartWaiters::new();
         for part in self.set.receivers.values_mut() {
-            wake_part_waiters(core::mem::take(&mut part.end.reader));
+            readers.append(&mut part.end.take_readers());
         }
+        wake_all(&mut waiting);
+        wakes.settle(&self.send_buffer_budget, &self.connection_send);
+        wake_part_waiters(readers);
         self.send_buffer_budget.wake_all();
     }
 
@@ -936,12 +955,11 @@ where
             return;
         }
         if let Some(mut part) = self.set.held_senders.remove(&id) {
-            part.end.give_up();
-            let budget_released = part.end.take_budget_wake();
+            let mut wakes = WriterWakes::default();
+            part.end.give_up(&mut wakes);
+            part.end.after_change(&mut wakes);
             drop(part);
-            if budget_released {
-                self.send_buffer_budget.wake_all();
-            }
+            wakes.settle(&self.send_buffer_budget, &self.connection_send);
             return;
         }
         // its part may be reclaimed by giving up, and is then not kept
@@ -953,9 +971,7 @@ where
             Find::Table,
             publish,
             EventInitiator::Local,
-            |end, _, _, _| {
-                end.give_up();
-            },
+            |end, _, _, _, wakes| end.give_up(wakes),
         );
     }
 
@@ -970,14 +986,14 @@ where
             return;
         }
         if let Some(mut part) = self.set.held_receivers.remove(&id) {
-            part.end.give_up();
+            drop(part.end.give_up());
             return;
         }
         // its part may be reclaimed by giving up, and is then not kept
         if let Some(part) = self.set.receivers.get_mut(&id) {
             part.held = false;
         }
-        self.change_receiving(
+        let readers = self.change_receiving(
             id,
             Find::Table,
             true,
@@ -985,6 +1001,8 @@ where
             EventInitiator::Local,
             |end, _, _| end.give_up(),
         );
+        // nobody reads any more: dropped, not woken
+        drop(readers);
     }
 
     // ---- the application's operations ----
@@ -1001,7 +1019,11 @@ where
         let set = &mut self.set;
         let end = found(&mut set.senders, &mut set.held_senders, id, Find::Held)
             .ok_or_else(|| held_part_gone(Some(id)))?;
-        Ok(end.wait_for_shared(wait, waker, &self.connection_send, &self.send_buffer_budget))
+        let budget = &self.send_buffer_budget;
+        let mut wakes = WriterWakes::default();
+        let waits = end.wait_for_shared(wait, waker, &self.connection_send, budget, &mut wakes);
+        wakes.settle(budget, &self.connection_send);
+        Ok(waits)
     }
 
     #[allow(clippy::too_many_arguments)] // the write's own, and the publisher
@@ -1020,8 +1042,8 @@ where
     {
         let marker = SendOptions::new(parameters.clone(), *destination);
         loop {
-            let outcome = match self.change_held_sending(id, publish, |end, events, _| {
-                end.write_from(events, input, &marker, cx.waker())
+            let outcome = match self.change_held_sending(id, publish, |end, events, wakes| {
+                end.write_from(events, input, &marker, cx.waker(), wakes)
             }) {
                 Ok(outcome) => outcome,
                 Err(ended) => return Poll::Ready(Err(ended.into())),
@@ -1144,7 +1166,7 @@ where
             Find::Table,
             publish,
             EventInitiator::Local,
-            |end, _, _, _| {
+            |end, _, _, _, _| {
                 packet
                     .take()
                     .map(|packet| end.write_stream(urgency, packet))
@@ -1204,14 +1226,14 @@ where
         &mut self,
         id: StreamId,
         trigger: EventInitiator,
-        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H) -> DataIntentSync,
+        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H, &mut WriterWakes) -> DataIntentSync,
     ) {
         self.set.change_sending(
             id,
             Find::Table,
             self.publish,
             trigger,
-            |end, _, publish, data_sync| *data_sync = change(end, publish),
+            |end, _, publish, data_sync, wakes| *data_sync = change(end, publish, wakes),
         );
     }
 
@@ -1560,13 +1582,11 @@ where
     where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
-        let waiting = self.change_held_sending(
+        self.change_held_sending(
             held.stream_id(),
             &mut placed::<_, P, Ij>(publish),
-            |end, events, _| end.close_from(events),
-        )??;
-        wake_part_waiters(waiting);
-        Ok(())
+            |end, events, wakes| end.close_from(events, wakes),
+        )?
     }
 
     fn reset<Ij, Kp>(
@@ -1578,13 +1598,11 @@ where
     where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
-        let waiting = self.change_held_sending(
+        self.change_held_sending(
             held.stream_id(),
             &mut placed::<_, P, Ij>(publish),
-            |end, _, _| end.end_locally(|sender| Rs::reset(sender, code)),
-        )??;
-        wake_part_waiters(waiting);
-        Ok(())
+            |end, _, wakes| end.end_locally(wakes, |sender| Rs::reset(sender, code)),
+        )?
     }
 
     fn reset_with<Ij, Kp>(
@@ -1597,13 +1615,13 @@ where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
         let support = self.set.peer_reset_support;
-        let waiting = self.change_held_sending(
+        self.change_held_sending(
             held.stream_id(),
             &mut placed::<_, P, Ij>(publish),
-            |end, _, _| end.end_locally(|sender| Rs::reset_with(sender, support, request)),
-        )??;
-        wake_part_waiters(waiting);
-        Ok(())
+            |end, _, wakes| {
+                end.end_locally(wakes, |sender| Rs::reset_with(sender, support, request))
+            },
+        )?
     }
 
     /// Writes go into the send buffer at once: nothing is held back, and it
@@ -1725,7 +1743,7 @@ where
             Find::Table,
             &mut placed::<_, P, Ij>(publish),
             EventInitiator::Local,
-            |end, _, publish, _| {
+            |end, _, publish, _, _| {
                 packet
                     .take()
                     .map(|packet| end.write_reset_stream(publish, packet))
@@ -1866,7 +1884,7 @@ where
             Find::Table,
             &mut placed::<_, P, Ij>(publish),
             EventInitiator::Local,
-            |end, _, publish, _| {
+            |end, _, publish, _, _| {
                 packet
                     .take()
                     .map(|packet| end.write_stream_data_blocked(publish, packet))

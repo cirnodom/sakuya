@@ -93,7 +93,7 @@ use super::{
 };
 use crate::v1::streams::set_state::{
     ChunkOf, ConnectionReceive, ReadErrorOf, ReceivingEnd, SendingEnd, WriteLimitReasonOf,
-    new_receiving_end, new_sending_end, read_block, read_count, wake_part_waiters,
+    WriterWakes, new_receiving_end, new_sending_end, read_block, read_count,
 };
 use nitori_driver::{
     driver::Lend,
@@ -131,7 +131,9 @@ use crate::{
         },
     },
 };
-use sakuya_stream_v1::connection_send_credit::ConnectionSendFlowController;
+use sakuya_stream_v1::connection_send_credit::{
+    AtomicConnectionSendFlowController, ConnectionSendFlowController,
+};
 
 #[cfg(test)]
 mod tests;
@@ -149,6 +151,18 @@ pub(super) struct SendingAccess<'a, Lc, K, Rs: StreamResets, P, H, E> {
     publish: H,
 }
 
+/// Wakes who waits for the connection's credit when it is dropped, if some
+/// was given back: a change of a part that panics gives back what it had
+/// reserved, and leaves nobody else to wake them. The input of a write is
+/// the application's code, which may panic.
+struct SettlesOnPanic<'a>(&'a AtomicConnectionSendFlowController);
+
+impl Drop for SettlesOnPanic<'_> {
+    fn drop(&mut self) {
+        self.0.settle_release_wakes();
+    }
+}
+
 impl<Lc, K, Rs: StreamResets, P, H, E> SendingAccess<'_, Lc, K, Rs, P, H, E>
 where
     P: Clone + PartialEq + Default + SendUrgency,
@@ -157,43 +171,50 @@ where
 {
     /// What [`with_part`](Self::with_part) does under the part's lock: the
     /// change, the intents and the mark of whether the part is done; the
-    /// stream's ID with what `change` came to.
+    /// stream's ID with what `change` came to, and what is to be woken once
+    /// the stream is reclaimed.
+    #[allow(clippy::type_complexity)] // what the change leaves
     fn change_part<R>(
         &mut self,
-        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>) -> R,
-    ) -> Result<(R, StreamId), LayerEndedError<Lc>> {
-        let (result, id, budget_released) = {
-            let mut end = self.part.lock();
-            if let Some(marked) = self.shared.panic_end() {
-                return Err(LayerEndedError::new(marked.clone()));
-            }
-            let before = self.shared.state_before(&*end);
-            let result = change(&mut end);
-            let budget_released = end.take_budget_wake();
-            end.sync_intents(&mut self.publish);
-            self.part.note_done(&end);
-            let id = end.sender.stream_id();
-            self.shared
-                .state_after(id, before, &*end, EventInitiator::Local);
-            (result, id, budget_released)
-        };
-        if budget_released {
-            self.shared.send_buffer_budget.wake_all();
+        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut WriterWakes) -> R,
+    ) -> Result<(R, StreamId, WriterWakes), LayerEndedError<Lc>> {
+        // let go after the part's lock, also when `change` panics
+        let settles = SettlesOnPanic(&self.shared.connection_send);
+        let mut wakes = WriterWakes::default();
+        let mut end = self.part.lock();
+        if let Some(marked) = self.shared.panic_end() {
+            return Err(LayerEndedError::new(marked.clone()));
         }
-        Ok((result, id))
+        let before = self.shared.state_before(&*end);
+        let result = change(&mut end, &mut wakes);
+        end.after_change(&mut wakes);
+        end.sync_intents(&mut self.publish);
+        self.part.note_done(&end);
+        let id = end.sender.stream_id();
+        self.shared
+            .state_after(id, before, &*end, EventInitiator::Local);
+        drop(end);
+        // the caller settles `wakes`, and this with them
+        core::mem::forget(settles);
+        Ok((result, id, wakes))
     }
 
     /// Change the part with `change` under its lock, and bring its intents
     /// to what is due then; with the lock let go, reclaim the stream if it
-    /// is done (`StreamSetShare::reclaim_if_done`). Once the driver
+    /// is done (`StreamSetShare::reclaim_if_done`), and then wake whom
+    /// `change` had woken through what it is given last. Once the driver
     /// panicked, the end it marked, and nothing changes.
     pub(super) fn with_part<R>(
         &mut self,
-        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>) -> R,
+        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut WriterWakes) -> R,
     ) -> Result<R, LayerEndedError<Lc>> {
-        let (result, id) = self.change_part(change)?;
+        let (result, id, wakes) = self.change_part(change)?;
         self.shared
             .reclaim_if_done(self.part, id, &mut self.publish);
+        wakes.settle(
+            &self.shared.send_buffer_budget,
+            &self.shared.connection_send,
+        );
         Ok(result)
     }
 
@@ -201,23 +222,32 @@ where
     /// writer was abandoned, the part is no longer held, and the stream is
     /// reclaimed if it is done. Once the driver panicked, nothing changes.
     pub(super) fn give_up(&mut self) {
-        let Ok(((), id)) = self.change_part(SendingEnd::give_up) else {
+        let Ok(((), id, wakes)) = self.change_part(SendingEnd::give_up) else {
             return;
         };
         self.part.let_go();
         self.shared
             .reclaim_if_done(self.part, id, &mut self.publish);
+        wakes.settle(
+            &self.shared.send_buffer_budget,
+            &self.shared.connection_send,
+        );
     }
 
     /// The write that keeps `waker` waits for `wait`, under the part's lock
     /// ([`SendingEnd::wait_for_shared`]).
     fn wait_for_shared(&self, wait: WriteWait, waker: &Waker) -> bool {
-        self.part.lock().wait_for_shared(
+        let budget = &self.shared.send_buffer_budget;
+        let mut wakes = WriterWakes::default();
+        let waits = self.part.lock().wait_for_shared(
             wait,
             waker,
             &self.shared.connection_send,
-            &self.shared.send_buffer_budget,
-        )
+            budget,
+            &mut wakes,
+        );
+        wakes.settle(budget, &self.shared.connection_send);
+        waits
     }
 
     /// See [`StreamWrite::poll_write_with`] and the
@@ -233,8 +263,9 @@ where
         let marker = SendOptions::new(parameters.clone(), *destination);
         let shared = self.shared;
         loop {
-            let outcome =
-                self.with_part(|end| end.write_from(&shared.events, input, &marker, cx.waker()));
+            let outcome = self.with_part(|end, wakes| {
+                end.write_from(&shared.events, input, &marker, cx.waker(), wakes)
+            });
             let outcome = match outcome {
                 Ok(outcome) => outcome,
                 Err(ended) => return Poll::Ready(Err(ended.into())),
@@ -297,16 +328,12 @@ where
     /// close ends a stream that was open; closing again moves nothing.
     pub(super) fn close(&mut self) -> Result<(), CloseError<Lc>> {
         let shared = self.shared;
-        let waiting = self.with_part(|end| end.close_from(&shared.events))??;
-        wake_part_waiters(waiting);
-        Ok(())
+        self.with_part(|end, wakes| end.close_from(&shared.events, wakes))?
     }
 
     /// See [`StreamWrite::reset`].
     pub(super) fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<Lc>> {
-        let waiting = self.with_part(|end| end.end_locally(|sender| Rs::reset(sender, code)))??;
-        wake_part_waiters(waiting);
-        Ok(())
+        self.with_part(|end, wakes| end.end_locally(wakes, |sender| Rs::reset(sender, code)))?
     }
 
     /// See [`LockedStreamSendShare::reset_with`].
@@ -318,11 +345,9 @@ where
             return Err(LayerEndedError::new(marked.clone()).into());
         }
         let support = self.shared.peer_reset_support_or_ended()?;
-        let waiting = self.with_part(|end| {
-            end.end_locally(|sender| Rs::reset_with(sender, support, request))
-        })??;
-        wake_part_waiters(waiting);
-        Ok(())
+        self.with_part(|end, wakes| {
+            end.end_locally(wakes, |sender| Rs::reset_with(sender, support, request))
+        })?
     }
 
     /// See [`StreamWrite::flush`]: writes go into the send buffer at once,
@@ -415,12 +440,14 @@ where
     /// reader was dropped, the part is no longer held, and the stream is
     /// reclaimed if it is done. Once the driver panicked, nothing changes.
     pub(super) fn give_up(&mut self) {
-        if self.change_part(ReceivingEnd::give_up).is_err() {
+        let Ok(readers) = self.change_part(ReceivingEnd::give_up) else {
             return;
-        }
+        };
         self.part.let_go();
         self.shared
             .reclaim_if_done(self.part, self.stream_id, &mut self.publish);
+        // dropped under no lock, as a waker may use the stream
+        drop(readers);
     }
 
     /// Read with `read`, which gives what the receiving part gives; keep

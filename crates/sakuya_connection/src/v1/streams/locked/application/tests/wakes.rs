@@ -1,0 +1,425 @@
+//! Whoever waits on the set is woken with every lock of the set free, and
+//! its waker is dropped so too: a waker may run code of its executor that
+//! uses the same stream, or another of the set, at once.
+
+use std::sync::Weak;
+
+use sakuya_wire_v1::frame::{reset_stream::ResetStreamFrame, stop_sending::StopSendingFrame};
+
+use super::*;
+
+type Shared = StreamSetShare<(), Ticket, Intake, Rfc9000StreamResets, Urgency, NoEvents>;
+
+/// What a [`Probe`] saw.
+#[derive(Default)]
+struct Seen {
+    wakes: AtomicUsize,
+    /// How often it was woken or dropped while a lock of the set was held.
+    under_a_lock: AtomicUsize,
+}
+
+impl Seen {
+    /// Its task was woken, and no lock was held whenever its waker ran.
+    #[track_caller]
+    fn assert_woken_outside(&self) {
+        assert!(self.wakes.load(Ordering::SeqCst) > 0, "nobody was woken");
+        self.assert_outside();
+    }
+
+    #[track_caller]
+    fn assert_outside(&self) {
+        assert_eq!(
+            self.under_a_lock.load(Ordering::SeqCst),
+            0,
+            "a waker ran under a lock of the set"
+        );
+    }
+}
+
+/// A waker that tries every lock of the set when it is woken and when it is
+/// dropped.
+struct Probe {
+    set: Weak<Shared>,
+    seen: Arc<Seen>,
+}
+
+impl Probe {
+    fn look(&self) {
+        if let Some(set) = self.set.upgrade()
+            && !every_lock_is_free(&set)
+        {
+            self.seen.under_a_lock.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Wake for Probe {
+    fn wake(self: Arc<Self>) {
+        self.seen.wakes.fetch_add(1, Ordering::SeqCst);
+        self.look();
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        self.look();
+    }
+}
+
+/// Whether the lock could be taken, also after a holder of it panicked.
+fn is_free<X>(taken: &std::sync::TryLockResult<X>) -> bool {
+    !matches!(taken, Err(std::sync::TryLockError::WouldBlock))
+}
+
+fn every_lock_is_free(set: &Shared) -> bool {
+    let Ok(state) = set.set.try_lock() else {
+        return false;
+    };
+    let senders: Vec<_> = state.senders.values().cloned().collect();
+    let receivers: Vec<_> = state.receivers.values().cloned().collect();
+    drop(state);
+    is_free(&set.connection_receive.try_lock())
+        && senders.iter().all(|part| is_free(&part.end.try_lock()))
+        && receivers.iter().all(|part| is_free(&part.end.try_lock()))
+}
+
+fn probe(layer: &Layer) -> (Arc<Seen>, Waker) {
+    let seen = Arc::new(Seen::default());
+    let waker = Waker::from(Arc::new(Probe {
+        set: Arc::downgrade(&layer.set.shared),
+        seen: Arc::clone(&seen),
+    }));
+    (seen, waker)
+}
+
+type Reader = TestReader<Option<kasen_handshake::extension::alpn::ProtocolName<Bytes>>, NoEvents>;
+
+/// A stream of this side whose read waits; only the set keeps its waker.
+fn waiting_reader(layer: &Layer) -> (Arc<Seen>, Reader, TestWriter<NoEvents>) {
+    let (writer, reader) = layer.try_open_bi().expect("a stream");
+    let (seen, waker) = probe(layer);
+    assert!(
+        reader
+            .share
+            .access()
+            .poll_read_chunk(&mut Context::from_waker(&waker), NonZeroUsize::MAX)
+            .is_pending()
+    );
+    (seen, reader, writer)
+}
+
+/// A stream of this side whose write waits, once it took what it could.
+fn waiting_writer(layer: &Layer) -> (Arc<Seen>, Writer) {
+    let mut writer = open_writer(layer);
+    let (seen, waker) = probe(layer);
+    let mut input = Bytes::from(vec![1; 100]);
+    while poll_write(&mut writer, &mut input, &waker).is_ready() {}
+    assert!(!input.is_empty());
+    (seen, writer)
+}
+
+fn stop_sending(stream: u32) -> StopSendingFrame {
+    StopSendingFrame::new(
+        VarIntField::shortest(id(stream)),
+        VarIntField::shortest(ApplicationErrorCode::new(v(2))),
+    )
+}
+
+#[test]
+fn the_frames_of_the_peer_wake_a_reader_outside_the_locks() {
+    let (mut set, layer, _intake, mut publish) = client(100, 1000);
+    let (seen, _reader, _writer) = waiting_reader(&layer);
+    lent(&mut set)
+        .on_stream_frame(
+            &mut publish,
+            EncryptionLevel::OneRtt,
+            stream_frame(0, 0, 10),
+        )
+        .expect("taken");
+    seen.assert_woken_outside();
+
+    let (seen, _reader, _writer) = waiting_reader(&layer);
+    lent(&mut set)
+        .on_reset_stream(
+            &mut publish,
+            ResetStreamFrame::new(
+                VarIntField::shortest(id(4)),
+                VarIntField::shortest(ApplicationErrorCode::new(v(2))),
+                VarIntField::shortest(v(0)),
+            ),
+        )
+        .expect("taken");
+    seen.assert_woken_outside();
+}
+
+#[test]
+fn a_stop_and_a_larger_limit_wake_a_writer_outside_the_locks() {
+    let (mut set, layer, _intake, mut publish) = client(4, 1000);
+    let (seen, _writer) = waiting_writer(&layer);
+    lent(&mut set)
+        .on_max_stream_data(&mut publish, max_stream_data(0, 50))
+        .expect("taken");
+    seen.assert_woken_outside();
+
+    let (seen, _writer) = waiting_writer(&layer);
+    lent(&mut set)
+        .on_stop_sending(&mut publish, stop_sending(4))
+        .expect("taken");
+    seen.assert_woken_outside();
+}
+
+/// The peer's own limits replace the remembered ones a write waits under.
+#[test]
+fn the_parameters_of_the_peer_wake_a_writer_outside_the_locks() {
+    let (mut set, layer, _intake, mut publish) = client(100, 10);
+    let (seen, _writer) = waiting_writer(&layer);
+    lent(&mut set).peer_transport_parameters_known(
+        &mut publish,
+        FlowControlParameters {
+            initial_max_data: InitialMaxData::new(v(500)),
+            initial_max_stream_data_bidi_local: InitialMaxStreamDataBidiLocal::new(v(100)),
+            initial_max_stream_data_bidi_remote: InitialMaxStreamDataBidiRemote::new(v(100)),
+            initial_max_stream_data_uni: InitialMaxStreamDataUni::new(v(100)),
+            initial_max_streams_bidi: InitialMaxStreamsBidi::new(count(3)),
+            initial_max_streams_uni: InitialMaxStreamsUni::new(count(3)),
+        },
+        (),
+    );
+    seen.assert_woken_outside();
+}
+
+/// A write that waits for what the streams share is registered there as
+/// well: a stop lets the registration go, with its waker, outside the
+/// locks too.
+#[test]
+fn a_stop_ends_a_shared_wait_outside_the_locks() {
+    for (mut set, layer, mut publish, _full) in exhausted_sets() {
+        let (seen, _writer) = waiting_writer(&layer);
+        lent(&mut set)
+            .on_stop_sending(&mut publish, stop_sending(4))
+            .expect("taken");
+        seen.assert_woken_outside();
+    }
+}
+
+#[test]
+fn an_acknowledgment_wakes_outside_the_locks() {
+    let (mut set, layer, _intake, mut publish) = client(100, 1000);
+    let mut writer = open_writer(&layer);
+    let mut input = Bytes::from_static(b"data");
+    assert_eq!(
+        poll_write(&mut writer, &mut input, Waker::noop()),
+        Poll::Ready(4)
+    );
+    writer.close().expect("open");
+    let (seen, waker) = probe(&layer);
+    assert!(
+        writer
+            .share
+            .access()
+            .poll_all_acknowledged(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    drop(waker);
+    send_and_acknowledge(&mut set, &mut publish, &writer);
+    seen.assert_woken_outside();
+}
+
+/// The acknowledgment of a reset frame, and the loss of one, which has the
+/// frame sent again.
+#[test]
+fn the_fate_of_a_reset_frame_wakes_outside_the_locks() {
+    use crate::v1::streams::send::ResetStreamSummary;
+
+    let (mut set, layer, _intake, mut publish) = client(100, 1000);
+    let mut writer = open_writer(&layer);
+    writer
+        .reset(ApplicationErrorCode::new(v(3)))
+        .expect("still open");
+    let key = StreamIntentKey::ResetStream(id(0));
+    super::super::super::tests::written(&mut set, key, 100, false);
+    let (seen, waker) = probe(&layer);
+    // the reset woke whoever waited; one that waits all the same
+    writer.share.part.lock().writer.push(waker);
+    let summary = StreamSetFrameSummary::ResetStream(ResetStreamSummary {
+        stream_id: id(0),
+        final_size: v(0),
+        reliable_size: v(0),
+    });
+    lent(&mut set).on_frame_lost(&mut publish, summary);
+    seen.assert_outside();
+    super::super::super::tests::written(&mut set, key, 100, false);
+    lent(&mut set).on_frame_delivered(&mut publish, summary);
+    seen.assert_woken_outside();
+}
+
+#[test]
+fn an_intent_nobody_can_carry_wakes_outside_the_locks() {
+    let (mut set, layer, _intake, mut publish) = client(4, 1000);
+    let (seen, _writer) = waiting_writer(&layer);
+    lent(&mut set).on_intent_unfulfilled(
+        &mut publish,
+        StreamIntentKey::Stream(id(0)),
+        sakuya_stream_v1::send_options::destination::Unfulfilled::Ended,
+    );
+    seen.assert_woken_outside();
+}
+
+#[test]
+fn the_end_of_the_layer_wakes_everyone_outside_the_locks() {
+    let (mut set, layer, _intake, mut publish) = client(4, 1000);
+    let (reading, _reader, _writer) = waiting_reader(&layer);
+    let (writing, _other) = waiting_writer(&layer);
+    let (opening, waker) = probe(&layer);
+    let mut open = pin!(layer.open_bi());
+    assert!(poll_once(open.as_mut(), &waker).is_pending());
+    let (accepting, waker) = probe(&layer);
+    let mut accept = pin!(layer.accept_bi());
+    assert!(poll_once(accept.as_mut(), &waker).is_pending());
+    drop(waker);
+    lent(&mut set).layer_ended(&mut publish, idle_end());
+    for seen in [reading, writing, opening, accepting] {
+        seen.assert_woken_outside();
+    }
+}
+
+#[test]
+fn a_stream_of_the_peer_wakes_who_accepts_outside_the_locks() {
+    let (mut set, layer, _intake, mut publish) = client(4, 1000);
+    let (seen, waker) = probe(&layer);
+    let mut accept = pin!(layer.accept_bi());
+    assert!(poll_once(accept.as_mut(), &waker).is_pending());
+    drop(waker);
+    lent(&mut set)
+        .on_stream_frame(
+            &mut publish,
+            EncryptionLevel::OneRtt,
+            stream_frame(1, 0, 10),
+        )
+        .expect("taken");
+    seen.assert_woken_outside();
+}
+
+/// The application's own operations wake others that wait on the stream:
+/// the end of the sending, and a result that ends a registration two writes
+/// of a task share.
+#[test]
+fn the_applications_operations_wake_outside_the_locks() {
+    for (_set, layer, _publish, _full) in exhausted_sets() {
+        let (seen, mut writer) = waiting_writer(&layer);
+        writer
+            .reset(ApplicationErrorCode::new(v(3)))
+            .expect("still open");
+        seen.assert_woken_outside();
+    }
+
+    let (_set, layer, _intake, _publish) = client_with_budget(10_000, 10_000, fixed(100));
+    let mut writer = open_writer(&layer);
+    let budget = &layer.set.shared.send_buffer_budget;
+    assert_eq!(budget.reserve_up_to(v(100)), v(100));
+    let (seen, waker) = probe(&layer);
+    let mut input = Bytes::from(vec![1; 10]);
+    assert!(poll_write(&mut writer, &mut input, &waker).is_pending());
+    assert!(budget.release_without_wake(budget.used()));
+    assert_eq!(poll_write(&mut writer, &mut input, &waker), Poll::Ready(10));
+    drop(waker);
+    seen.assert_woken_outside();
+}
+
+/// What a stream took of the connection's credit or of the send buffers and
+/// did not send goes back as its sending ends, which wakes a write that waits
+/// for it on another stream.
+#[test]
+fn what_a_stream_gives_back_wakes_the_others_outside_the_locks() {
+    type End = fn(Writer, &mut Set, &mut Publish);
+    let ends: [(&str, End); 3] = [
+        ("reset", |mut full, _, _| {
+            full.reset(ApplicationErrorCode::new(v(3)))
+                .expect("still open");
+        }),
+        ("given up", |full, _, _| drop(full)),
+        ("stopped by the peer", |_full, set, publish| {
+            lent(set)
+                .on_stop_sending(publish, stop_sending(0))
+                .expect("taken");
+        }),
+    ];
+    for (how, end) in ends {
+        for (mut set, layer, mut publish, full) in exhausted_sets() {
+            let (seen, _writer) = waiting_writer(&layer);
+            end(full, &mut set, &mut publish);
+            assert_eq!(seen.wakes.load(Ordering::SeqCst), 1, "{how}");
+            assert_eq!(seen.under_a_lock.load(Ordering::SeqCst), 0, "{how}");
+        }
+    }
+}
+
+/// Giving a stream up wakes nobody, and drops the wakers of what waited on
+/// it outside the locks.
+#[test]
+fn giving_a_stream_up_drops_its_wakers_outside_the_locks() {
+    for (_set, layer, _publish, _full) in exhausted_sets() {
+        let (seen, writer) = waiting_writer(&layer);
+        drop(writer);
+        seen.assert_outside();
+        assert_eq!(Arc::strong_count(&seen), 1, "no waker is kept");
+    }
+    let (_set, layer, _intake, _publish) = client(4, 1000);
+    let (seen, reader, _writer) = waiting_reader(&layer);
+    drop(reader);
+    seen.assert_outside();
+    assert_eq!(Arc::strong_count(&seen), 1, "no waker is kept");
+}
+
+/// An input that runs its first part as it is read, and then panics.
+struct PanickingInput<F: FnMut()>(F, Bytes);
+
+impl<F: FnMut()> Buf for PanickingInput<F> {
+    fn remaining(&self) -> usize {
+        self.1.len()
+    }
+
+    fn chunk(&self) -> &[u8] {
+        &self.1
+    }
+
+    fn advance(&mut self, count: usize) {
+        self.1.advance(count);
+    }
+
+    fn copy_to_bytes(&mut self, _: usize) -> Bytes {
+        (self.0)();
+        panic!("the input panics");
+    }
+}
+
+/// A write whose input panics gives back the credit it had reserved, which
+/// wakes a write of another stream that found none meanwhile, with the
+/// writer still held.
+#[test]
+fn a_write_whose_input_panics_wakes_who_waits_for_the_credit_it_took() {
+    let (_set, layer, _intake, _publish) = client(1000, 10);
+    let mut first = open_writer(&layer);
+    let mut other = open_writer(&layer);
+    let (seen, waker) = probe(&layer);
+    let mut waiting = Bytes::from(vec![2; 5]);
+    let options = *first.send_options_mut();
+    let mut input = PanickingInput(
+        || assert!(poll_write(&mut other, &mut waiting, &waker).is_pending()),
+        Bytes::from(vec![1; 10]),
+    );
+
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        first.poll_write_with(
+            &mut Context::from_waker(Waker::noop()),
+            &mut input,
+            options.parameters(),
+            options.destination(),
+        )
+    }));
+
+    assert!(unwound.is_err());
+    drop(input);
+    drop(waker);
+    seen.assert_woken_outside();
+}

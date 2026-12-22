@@ -15,12 +15,10 @@
 use alloc::{
     collections::{BTreeMap, VecDeque},
     sync::Arc,
-    task::Wake,
     vec::Vec,
 };
 use core::{
     num::NonZeroUsize,
-    sync::atomic::{AtomicBool, Ordering},
     task::{Poll, Waker},
 };
 use sakuya_stream_sets::resets::StreamResets;
@@ -61,7 +59,6 @@ use sakuya_stream_v1::{
         urgency::{SendUrgency, Urgency},
     },
     stream_id_ledger::{InitialMaxStreams, StreamIdLedger},
-    waker_registration::WakerRegistration,
 };
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
 use sakuya_wire_v1::frame::NoLength;
@@ -77,7 +74,6 @@ use sakuya_wire_v1::{
     stream_count::StreamCount,
     stream_id::{Directionality, Initiator, StreamId},
 };
-use smallvec::SmallVec;
 
 use super::{
     FlowControlParameters, StreamSetFacts,
@@ -92,7 +88,7 @@ use crate::{
     feedback::InjectSummary,
     send_strategy::{DatagramLimits, IntentPublisher, SendIntent},
     v1::{
-        application_handles::{connection::wake_all, stream::AllAcknowledgedError},
+        application_handles::stream::AllAcknowledgedError,
         events::{
             DataLocation, DataMovedAdditionalInfo, EventInitiator, SharedEvents, StreamDataMoved,
             StreamStateChange,
@@ -100,6 +96,10 @@ use crate::{
     },
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
+
+mod part_waiters;
+pub(super) use part_waiters::{PartWaiters, WriterWakes, wake_part_waiters};
+use part_waiters::{SharedWait, keep_part_waiter};
 
 /// The marker of the data of the default set: the send parameters `P` to
 /// any active link path, the one destination of this set.
@@ -300,88 +300,6 @@ where
         .is_ok()
 }
 
-/// The wakers of those who wait on one part of a stream (`PartWaiters`):
-/// one task most often, and several when the holders of a shared
-/// credential wait at once, each of which is woken.
-pub(super) type PartWaiters = SmallVec<[Waker; 1]>;
-
-/// Keep `waker` among `waiters`, unless one there wakes the same task.
-pub(super) fn keep_part_waiter(waiters: &mut PartWaiters, waker: &Waker) {
-    if !waiters.iter().any(|kept| kept.will_wake(waker)) {
-        waiters.push(waker.clone());
-    }
-}
-
-/// Wake each of `waiters`.
-pub(super) fn wake_part_waiters(waiters: PartWaiters) {
-    for waker in waiters {
-        waker.wake();
-    }
-}
-
-/// The registration of a write that waits for what the streams of the
-/// connection share (`SharedWait`).
-struct SharedWait {
-    writer: Arc<SharedWaitWaker>,
-    wait: WriteWait,
-    registration: WakerRegistration,
-}
-
-impl SharedWait {
-    /// Drop the registration, and wake the writer unless the registration
-    /// did. Several writers of one task may wait with one waker, and the
-    /// result of one ends the registration of all: the others would miss
-    /// what came in between.
-    fn end(self) {
-        let Self {
-            writer,
-            registration,
-            ..
-        } = self;
-        drop(registration);
-        if !writer.was_woken() {
-            writer.task.wake_by_ref();
-        }
-    }
-}
-
-/// What a [`SharedWait`] registers: the waker of the writer's task, and
-/// whether the registration woke it.
-struct SharedWaitWaker {
-    task: Waker,
-    woken: AtomicBool,
-}
-
-impl SharedWaitWaker {
-    fn new(task: &Waker) -> Arc<Self> {
-        Arc::new(Self {
-            task: task.clone(),
-            woken: AtomicBool::new(false),
-        })
-    }
-
-    fn waker(self: &Arc<Self>) -> Waker {
-        Waker::from(Arc::clone(self))
-    }
-
-    /// Whether the registration woke the task, or is about to.
-    fn was_woken(&self) -> bool {
-        self.woken.load(Ordering::SeqCst)
-    }
-}
-
-impl Wake for SharedWaitWaker {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        // told before it wakes: who sees it told relies on the wake
-        self.woken.store(true, Ordering::SeqCst);
-        self.task.wake_by_ref();
-    }
-}
-
 // ---- the sending part ----
 
 #[cfg(test)]
@@ -407,43 +325,40 @@ impl DataIntentSync {
 }
 
 impl<Lc, K, Rs: StreamResets, P> SendingEnd<Lc, K, Rs, P> {
-    /// Wake the writers that wait: what they wait for may have come.
-    pub(super) fn wake_writer(&mut self) {
-        wake_part_waiters(self.take_writers());
-    }
-
-    /// The wakers of the writers that wait, to be woken by the caller; they
-    /// wait for nothing any more.
-    pub(super) fn take_writers(&mut self) -> PartWaiters {
+    /// Have the writers that wait woken, through `wakes`: what they wait for
+    /// may have come. They wait for nothing any more.
+    pub(super) fn wake_writers(&mut self, wakes: &mut WriterWakes) {
         // each has its waker among the writer's too
-        self.shared_waits.clear();
-        core::mem::take(&mut self.writer)
+        wakes.release_shared(self.shared_waits.drain(..));
+        wakes.wake(&mut self.writer);
     }
 
-    /// End the sending as the application asks, with `end`, and give the
-    /// wakers of the writers that wait if that changed how the sending ends:
-    /// no write that waits can go on, and an operation that waits through
-    /// another share of the stream learns it when it is polled again.
-    ///
-    /// The caller wakes them once it let go of the part's lock.
+    /// End the sending as the application asks, with `end`, and have the
+    /// writers that wait woken, through `wakes`, if that changed how the
+    /// sending ends: no write that waits can go on, and an operation that
+    /// waits through another share of the stream learns it when it is polled
+    /// again.
     pub(super) fn end_locally<E>(
         &mut self,
+        wakes: &mut WriterWakes,
         end: impl FnOnce(&mut SenderOf<Lc, Rs, P>) -> Result<(), E>,
-    ) -> Result<PartWaiters, E> {
+    ) -> Result<(), E> {
         let before = self.sender.end_state();
         end(&mut self.sender)?;
-        Ok(if self.sender.end_state() == before {
-            PartWaiters::new()
-        } else {
-            self.take_writers()
-        })
+        if self.sender.end_state() != before {
+            self.wake_writers(wakes);
+        }
+        Ok(())
     }
 }
 
 impl<Lc, K, Rs: StreamResets, P> ReceivingEnd<Lc, K, Rs, P> {
-    /// Wake the readers that wait: data or an end may have come.
-    pub(super) fn wake_reader(&mut self) {
-        wake_part_waiters(core::mem::take(&mut self.reader));
+    /// The wakers of the readers that wait, to be woken by the caller once it
+    /// let the part's lock go: data or an end may have come. They wait for
+    /// nothing any more.
+    #[must_use]
+    pub(super) fn take_readers(&mut self) -> PartWaiters {
+        core::mem::take(&mut self.reader)
     }
 }
 
@@ -554,6 +469,19 @@ where
         core::mem::take(&mut self.budget_wake_pending)
     }
 
+    /// After a change of the part, before its intents are brought to what is
+    /// due: note in `wakes` whether it gave budget back, and once writing
+    /// ended, have the writes that wait woken, as they get nothing any more
+    /// and are to hear of it; once, as those that wait for the
+    /// acknowledgments stay.
+    pub(super) fn after_change(&mut self, wakes: &mut WriterWakes) {
+        wakes.budget_released |= self.take_budget_wake();
+        if !self.end_told && self.writing_ended() {
+            self.end_told = true;
+            self.wake_writers(wakes);
+        }
+    }
+
     /// Whether frames are still sent: the layer has not ended and the part
     /// is not done.
     pub(super) fn sends(&self) -> bool {
@@ -631,12 +559,6 @@ where
         publish: &mut H,
         data_sync: DataIntentSync,
     ) {
-        // the writes that wait get nothing any more, and are to hear of it;
-        // once, as those that wait for the acknowledgments stay
-        if !self.end_told && self.writing_ended() {
-            self.end_told = true;
-            self.wake_writer();
-        }
         let stream_id = self.sender.stream_id();
         let keep_data = self
             .data
@@ -1572,7 +1494,7 @@ where
     /// connection's credit or the send buffer budget, it keeps it too, and
     /// whoever writes registers it for those
     /// ([`wait_for_shared`](Self::wait_for_shared)). Once the write took data
-    /// or failed, the registrations made with `waker` end.
+    /// or failed, the registrations made with `waker` end, through `wakes`.
     #[allow(clippy::type_complexity)] // the write's result
     pub(super) fn write_from<B: Buf + ?Sized, E: SharedEvents>(
         &mut self,
@@ -1580,6 +1502,7 @@ where
         input: &mut B,
         marker: &MarkerOf<P>,
         waker: &Waker,
+        wakes: &mut WriterWakes,
     ) -> Result<WriteOutcome, WriteError<WriteLimitReasonOf<Rs, P>, Lc>> {
         let offset = recorded(events).map(|_| self.sender.written_end());
         let outcome = self.sender.write(input, marker);
@@ -1603,7 +1526,10 @@ where
             Ok(WriteOutcome::Wait(_)) => keep_part_waiter(&mut self.writer, waker),
             // took nothing, and says nothing of a write that waits
             Ok(WriteOutcome::Written(report)) if report.new_bytes == VarInt::ZERO => {}
-            Ok(WriteOutcome::Written(_)) | Err(_) => self.end_shared_waits_of(waker),
+            Ok(WriteOutcome::Written(_)) | Err(_) => wakes.end_shared(
+                // one of the writes that wait with it has a result
+                self.shared_waits.extract_if(.., |kept| kept.is_of(waker)),
+            ),
         }
         outcome
     }
@@ -1611,35 +1537,37 @@ where
     /// The write that keeps `waker` waits for `wait`, which the streams of
     /// the connection share: register it with `connection` or `budget`, and
     /// keep the registration until the write has a result, or the stream's
-    /// sending ends. Returns `false`, registering nothing, once writing
-    /// ended: the write is to be tried again, and fails.
+    /// sending ends; the one it replaces is dropped through `wakes`. Returns
+    /// `false`, registering nothing, once writing ended: the write is to be
+    /// tried again, and fails.
     pub(super) fn wait_for_shared(
         &mut self,
         wait: WriteWait,
         waker: &Waker,
         connection: &AtomicConnectionSendFlowController,
         budget: &SharedSendBufferBudget,
+        wakes: &mut WriterWakes,
     ) -> bool {
         if self.writing_ended() {
             return false;
         }
-        let writer = SharedWaitWaker::new(waker);
-        let registration = match wait {
-            WriteWait::ConnectionCredit => connection.register_credit_waker(&writer.waker()),
-            WriteWait::Admission => budget.register_waker(&writer.waker()),
+        let wait = match wait {
+            WriteWait::ConnectionCredit => {
+                SharedWait::new(wait, waker, |waker| connection.register_credit_waker(waker))
+            }
+            WriteWait::Admission => {
+                SharedWait::new(wait, waker, |waker| budget.register_waker(waker))
+            }
             _ => return true,
         };
         keep_part_waiter(&mut self.writer, waker);
         // registered again before the last registration is dropped, so that
         // the writer is registered throughout
-        self.shared_waits.retain(|kept| {
-            !kept.writer.was_woken() && !(kept.wait == wait && kept.writer.task.will_wake(waker))
-        });
-        self.shared_waits.push(SharedWait {
-            writer,
-            wait,
-            registration,
-        });
+        wakes.release_shared(
+            self.shared_waits
+                .extract_if(.., |kept| kept.is_replaced_by(&wait)),
+        );
+        self.shared_waits.push(wait);
         true
     }
 
@@ -1648,28 +1576,18 @@ where
         self.sender.is_connection_closed() || !matches!(self.sender.end_state(), SendEndState::Open)
     }
 
-    /// Drop the registrations of the writes that wait with `waker`: one of
-    /// them has a result.
-    fn end_shared_waits_of(&mut self, waker: &Waker) {
-        for wait in self
-            .shared_waits
-            .extract_if(.., |kept| kept.writer.task.will_wake(waker))
-        {
-            wait.end();
-        }
-    }
-
     /// Close the stream: its end moves to the transport, given through
     /// `events`, when the close ends a stream that was open; closing again
-    /// moves nothing. The wakers it gives are those of
-    /// [`end_locally`](Self::end_locally).
+    /// moves nothing. The writers that wait are woken as
+    /// [`end_locally`](Self::end_locally) says.
     pub(super) fn close_from<E: SharedEvents>(
         &mut self,
         events: &E,
-    ) -> Result<PartWaiters, CloseError<Lc>> {
+        wakes: &mut WriterWakes,
+    ) -> Result<(), CloseError<Lc>> {
         let was_open =
             recorded(events).map(|_| matches!(self.sender.end_state(), SendEndState::Open));
-        let closed = self.end_locally(SenderOf::<Lc, Rs, P>::close);
+        let closed = self.end_locally(wakes, SenderOf::<Lc, Rs, P>::close);
         if was_open == Some(true)
             && closed.is_ok()
             && let SendEndState::Closed { final_size, .. } = self.sender.end_state()
@@ -1712,11 +1630,13 @@ where
     }
 
     /// The writer gives the stream up: the sending part hears that its
-    /// writer was abandoned, and nobody waits to write any more.
-    pub(super) fn give_up(&mut self) {
+    /// writer was abandoned, and nobody waits to write any more; the wakers
+    /// of those who did are dropped through `wakes`.
+    pub(super) fn give_up(&mut self, wakes: &mut WriterWakes) {
         self.sender.on_writer_abandoned();
         self.sync_budget();
-        drop(self.take_writers());
+        wakes.release_shared(self.shared_waits.drain(..));
+        wakes.let_go(&mut self.writer);
     }
 }
 
@@ -1780,10 +1700,12 @@ where
     }
 
     /// The reader gives the reading up: the receiving part hears that its
-    /// reader was dropped, and nobody waits to read any more.
-    pub(super) fn give_up(&mut self) {
+    /// reader was dropped, and nobody waits to read any more. The wakers of
+    /// those who did, for the caller to drop once it let the part's lock go.
+    #[must_use]
+    pub(super) fn give_up(&mut self) -> PartWaiters {
         self.receiver.reader_dropped();
-        self.reader.clear();
+        self.take_readers()
     }
 }
 
@@ -1937,9 +1859,13 @@ where
 {
     /// The layer ended as `end`: the sending part hears of it, the
     /// intents of its tickets are withdrawn through `publish`, and the
-    /// writers that wait are woken.
-    pub(super) fn layer_ended<H>(&mut self, end: LayerEnd<Lc>, publish: &mut H)
-    where
+    /// writers that wait are woken through `wakes`.
+    pub(super) fn layer_ended<H>(
+        &mut self,
+        end: LayerEnd<Lc>,
+        publish: &mut H,
+        wakes: &mut WriterWakes,
+    ) where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
         self.sender.on_layer_ended(end);
@@ -1947,22 +1873,24 @@ where
         forget_ticket(&mut self.data, publish);
         forget_ticket(&mut self.reset, publish);
         forget_ticket(&mut self.blocked, publish);
-        self.wake_writer();
+        self.wake_writers(wakes);
     }
 }
 
 impl<Lc, K, Rs: StreamResets, P> ReceivingEnd<Lc, K, Rs, P> {
     /// The layer ended as `end`: the receiving part hears of it, the
     /// intents of its tickets are withdrawn through `publish`, and the
-    /// readers that wait are woken.
-    pub(super) fn layer_ended<H>(&mut self, end: LayerEnd<Lc>, publish: &mut H)
+    /// wakers of the readers that wait are given for the caller to wake once
+    /// it let the part's lock go.
+    #[must_use]
+    pub(super) fn layer_ended<H>(&mut self, end: LayerEnd<Lc>, publish: &mut H) -> PartWaiters
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
         self.receiver.layer_ended(end);
         forget_ticket(&mut self.stop, publish);
         forget_ticket(&mut self.max_stream_data, publish);
-        self.wake_reader();
+        self.take_readers()
     }
 
     /// A MAX_STREAM_DATA of `maximum` was lost: the limit in effect is sent
@@ -2297,10 +2225,6 @@ impl<Lc, K, P, S, R, Ps> SetState<Lc, K, P, S, R, Ps> {
         waiting
     }
 
-    /// Wake those who wait to open or accept a stream.
-    pub(super) fn wake_waiting(&mut self) {
-        wake_all(&mut self.take_waiting());
-    }
     /// Cancel a pending open registration identified by `token`. If the
     /// waiter was already popped for a wakeup and stream credit is still
     /// available on a live layer, returns the next queued waiter so the
