@@ -26,6 +26,8 @@ mod ecn;
 mod minimum;
 #[path = "native_v1_migration/moved_recovery.rs"]
 mod moved_recovery;
+#[path = "native_v1_migration/permits.rs"]
+mod permits;
 #[path = "native_v1_migration/probe.rs"]
 mod probe;
 #[path = "native_v1_migration/probe_races.rs"]

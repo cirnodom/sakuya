@@ -14,6 +14,7 @@ use sakuya_recovery_v1::{
     pacing::Pacer,
     packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaceState},
     pmtu::{PmtuPolicy, PmtuProbeFailure},
+    pto::ProbeCount,
 };
 use sakuya_wire_v1::packet_number::PacketNumber;
 
@@ -137,6 +138,9 @@ where
             };
             let context = context(state.bytes_in_flight());
             ecn.on_ack(&ecn_ack, access, ack.largest_sent_at, &context);
+            if access.wants_recovery_send() {
+                state.grant_probe_permits(ProbeCount::One);
+            }
         }
         let mut pmtu_changed = false;
         // A new ACK detects losses on every link path, including siblings.

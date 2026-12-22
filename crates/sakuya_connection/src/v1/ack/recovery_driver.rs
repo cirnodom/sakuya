@@ -257,6 +257,11 @@ where
                 .filter(|_| !*ecn_attributed && ecn.marks_for(space));
             *ecn_attributed |= ecn_counts.is_some();
             let newly_marked = settled.newly_marked();
+            // The permits left are those given before this ACK: what it shows
+            // below can give one again.
+            if newly_acked {
+                state.clear_probe_permits();
+            }
             let result = congestion.lend(|mut access| {
                 settled.settle::<T::Link>(
                     RecoveryAckState {
@@ -280,11 +285,8 @@ where
             if batch.as_ref().is_some_and(|batch| batch.persistent) {
                 rtt.0.on_persistent_congestion();
             }
-            if newly_acked {
-                if facts.backoff_resets {
-                    pto.reset_backoff();
-                }
-                state.clear_probe_permits();
+            if newly_acked && facts.backoff_resets {
+                pto.reset_backoff();
             }
             let metrics = facts.ack.report_metrics.then(|| {
                 let estimate = rtt.0.estimate();
