@@ -44,11 +44,12 @@ impl<S> Accepted<S> {
 pub(in crate::v1) struct UntrackedPackets(VecDeque<PacketNumber>);
 
 impl UntrackedPackets {
-    /// How many keep their records. A validation sends its challenge three
-    /// times before it gives up, and once more so for a datagram of the full
-    /// size; the peer's own validation asks for as many answers. Twelve can
-    /// so await an acknowledgment when nothing is wrong, and the rest is
-    /// room for a peer that sends its challenges more often.
+    /// How many keep their records. By the default timing a validation
+    /// usually sends two challenges of each of its two sizes, and the peer's
+    /// own asks for as many answers: eight. The rest is room for a
+    /// validation that lasts longer because the active link path is slower.
+    /// Dropping a record has no effect on a validation, which keeps its
+    /// challenges itself.
     const LIMIT: usize = 16;
 
     /// The link accepted `number`. The packet it leaves no room for.
