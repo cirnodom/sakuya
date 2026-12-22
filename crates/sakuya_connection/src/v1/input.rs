@@ -145,7 +145,7 @@ use super::{
     events::{ConnectionEventSink, ConnectionEvents, PacketEvents, PlainPacket},
     first_flight::{FirstFlightPacket, FirstFlightStart},
     migration::rules::PathValidationClose,
-    receive::{OpenedPacket, ReceivedPacket, destination_of},
+    receive::{OpenedPacket, ReceivedPacket, destination_of, long_scid},
 };
 
 /// A datagram as it arrived over the link `Lk`.
@@ -484,6 +484,7 @@ impl<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>, R: VersionRecognizer + Copy>
             arrival,
             size,
             counted: false,
+            first_source: None,
             seen_open: false,
         }
     }
@@ -586,6 +587,16 @@ impl<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>, R: VersionRecognizer + Copy>
                 DatagramCut::Skipped
             }
             Some(Ok(Packet::Protected(packet))) => {
+                // No Initial packet may have opened yet to tell the client's
+                // ID by (RFC 9000 §7.2), but a client puts packets of one
+                // connection in a datagram (§12.2), which name one source.
+                if role == Role::Server
+                    && let Some(source) = long_scid(&packet)
+                    && *self.first_source.get_or_insert(source) != source
+                    && matches!(packet, ProtectedPacket::Initial(..))
+                {
+                    return DatagramCut::Skipped;
+                }
                 DatagramCut::Protected(ReceivedPacket::new(packet, self.arrival.clone()))
             }
             Some(Ok(packet @ (Packet::Retry(..) | Packet::VersionNegotiation(..)))) => {
@@ -871,6 +882,8 @@ pub struct StoppedDatagram<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>, R: Ver
     arrival: ArrivalFacts<Lk>,
     size: usize,
     counted: bool,
+    /// The Source Connection ID of the first long header packet cut.
+    first_source: Option<ConnectionId>,
     /// The link path's role was read, and was not closing, at the last
     /// packet since the datagram stopped or the structure last settled.
     seen_open: bool,

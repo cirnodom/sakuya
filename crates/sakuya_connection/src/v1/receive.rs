@@ -588,7 +588,7 @@ fn check_packet_route<P, V>(
 
 /// The Source Connection ID of a long header packet; `None` for a short
 /// header.
-fn long_scid<P, V>(packet: &ProtectedPacket<P, V>) -> Option<ConnectionId> {
+pub(super) fn long_scid<P, V>(packet: &ProtectedPacket<P, V>) -> Option<ConnectionId> {
     match packet {
         ProtectedPacket::Initial(long, _)
         | ProtectedPacket::ZeroRtt(long, _)

@@ -453,6 +453,50 @@ fn a_server_sends_with_the_source_connection_id_of_the_first_initial_packet_that
     assert_ack_ranges(&sent, 2..=2);
 }
 
+/// The endpoint registers the attempt by the source of the first packet, and
+/// tells its later datagrams by it.
+#[test]
+fn an_initial_packet_of_another_source_after_the_first_packet_of_a_datagram_is_ignored() {
+    let (mut server, routing, link) = server();
+    let outer = Outer::new();
+    let keys = PacketKeys::new();
+    let peer = |server: &mut Server| {
+        server
+            .operate(&KeyAddress::<Root, Root>::here(), |view| {
+                ViewField::<PeerHandshakeConnectionId>::field(&view).get()
+            })
+            .unwrap()
+            .unwrap()
+    };
+    let other = initial(
+        cid(&[0xaa; 8]),
+        1,
+        PING,
+        MIN_DATAGRAM_SIZE,
+        &keys.client_initial,
+    );
+    let mut corrupt = padded_initial(0, PING, &keys.client_initial).to_vec();
+    *corrupt.last_mut().unwrap() ^= 1;
+    let early = zero_rtt(PING, &keys.client_initial);
+    for (first, at) in [(corrupt.as_slice(), 5), (early.as_ref(), 6)] {
+        let datagram = Bytes::from([first, other.as_ref()].concat());
+        poll_after(&mut server, &outer, &routing, &link, datagram, ms(at));
+        assert_eq!(
+            received(),
+            [],
+            "at {at} ms: {:?}",
+            events::recorded(Role::Server)
+        );
+        assert_eq!(peer(&mut server), None);
+    }
+
+    let good = padded_initial(2, PING, &keys.client_initial);
+    let datagram = Bytes::from([early.as_ref(), good.as_ref()].concat());
+    poll_after(&mut server, &outer, &routing, &link, datagram, ms(7));
+    assert_eq!(received(), [(EncryptionLevel::Initial, 2)]);
+    assert_eq!(peer(&mut server), Some(cid(&CLIENT_CID)));
+}
+
 #[test]
 fn a_server_answers_the_first_initial_packet_with_an_ack_in_an_initial_packet() {
     let (mut server, routing, link) = server();
