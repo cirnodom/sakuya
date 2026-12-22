@@ -19,6 +19,10 @@
 //! link automatically probes GSO again with exponential backoff after its
 //! cooldown and enough successful single-datagram sends.
 //!
+//! A link's datagram size limit is taken from the MTU of the interface that
+//! has the link's local address, and follows it as it changes
+//! ([`UdpLink`]).
+//!
 //! A binding ends when its socket fails or when its holder calls
 //! [`end`](sakuya_link::LinkBinding::end); the reason is a
 //! [`BindingEndedError`], which is also what its accepts and connects report
@@ -55,6 +59,8 @@ mod binding;
 #[cfg(target_os = "linux")]
 mod link;
 #[cfg(target_os = "linux")]
+mod network;
+#[cfg(target_os = "linux")]
 mod receive_pool;
 #[cfg(target_os = "linux")]
 mod shared;
@@ -64,6 +70,9 @@ mod sys;
 #[cfg(target_os = "linux")]
 pub use binding::{BindingEndedError, ConnectError, UdpBinding, UdpBindingConfig};
 #[cfg(target_os = "linux")]
-pub use link::{LinkEndedError, SendDatagramError, SocketFailedError, UdpLentPayload, UdpLink};
+pub use link::{
+    LinkEndedError, MaxDatagramSizeError, SendDatagramError, SocketFailedError, UdpLentPayload,
+    UdpLink,
+};
 #[cfg(target_os = "linux")]
 pub use sys::BindError;

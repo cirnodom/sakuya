@@ -1,5 +1,8 @@
 //! The socket calls of Linux: opening a socket with its options, and
 //! receiving and sending a datagram or a GSO batch with control messages.
+//! Reading the interfaces is in [`rtnetlink`].
+
+mod rtnetlink;
 
 use std::{
     io::{self, IoSlice, IoSliceMut},
@@ -21,6 +24,8 @@ use rustix::net::sockopt::{
 };
 use sakuya_link::EcnCodepoint;
 use snafu::{ResultExt, Snafu};
+
+pub(crate) use self::rtnetlink::NetworkWatch;
 
 /// The most bytes one receive takes: a GRO batch is at most 64 KiB.
 pub(crate) const RECEIVE_SIZE: usize = 1 << 16;
@@ -90,6 +95,13 @@ pub enum BindError {
     #[snafu(display("could not read the bound address"))]
     LocalAddress {
         /// The error of `getsockname`.
+        source: io::Error,
+    },
+    /// The interfaces of this host could not be read: the links take their
+    /// datagram size limits from the interfaces' MTUs.
+    #[snafu(display("could not read the network interfaces"))]
+    Interfaces {
+        /// The error of the kernel's routing socket.
         source: io::Error,
     },
     /// The socket could not be registered with the tokio runtime.

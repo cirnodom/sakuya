@@ -28,6 +28,7 @@ use tokio::{io::Interest, sync::Notify, sync::Semaphore};
 
 use crate::{
     BindingEndedError, SocketFailedError, UdpBindingConfig, UdpLink,
+    network::{KnownMtu, Network},
     receive_pool::{ReceivePool, new_receive_pool},
     sys,
 };
@@ -200,6 +201,9 @@ pub(crate) struct LinkEntry<I> {
     pub(crate) conclusion: AtomicUsize,
     pub(crate) gso: Mutex<LinkGsoState<I>>,
     pub(crate) gso_paused: AtomicBool,
+    /// The MTU of the interface that has the link's local address, as last
+    /// looked up.
+    mtu: Mutex<Option<KnownMtu>>,
     /// Locked only under the demux lock.
     charge: Mutex<Charge>,
 }
@@ -226,6 +230,17 @@ impl<I> LinkEntry<I> {
 
     fn has_queued(&self) -> bool {
         !lock(&self.queue).is_empty()
+    }
+
+    /// The MTU of the interface that has the link's local address now. It is
+    /// looked up only when the interfaces have changed.
+    pub(crate) fn interface_mtu(&self, network: &Network) -> KnownMtu {
+        network.refresh();
+        let mut known = lock(&self.mtu);
+        match *known {
+            Some(known) if known.generation == network.generation() => known,
+            _ => *known.insert(network.mtu(self.id.local.ip())),
+        }
     }
 }
 
@@ -387,6 +402,7 @@ pub(crate) struct Shared<C: MonotonicClock + 'static> {
     pub(crate) id: BindingId,
     pub(crate) bound: SocketAddr,
     pub(crate) config: UdpBindingConfig,
+    pub(crate) network: Arc<Network>,
     pub(crate) no_fragment_v4: bool,
     pub(crate) no_fragment_v6: bool,
     pub(crate) may_mark_ecn: AtomicBool,
@@ -399,7 +415,12 @@ pub(crate) struct Shared<C: MonotonicClock + 'static> {
 }
 
 impl<C: MonotonicClock + 'static> Shared<C> {
-    pub(crate) fn new(opened: sys::Opened, config: UdpBindingConfig, clock: C) -> io::Result<Self> {
+    pub(crate) fn new(
+        opened: sys::Opened,
+        config: UdpBindingConfig,
+        clock: C,
+        network: Arc<Network>,
+    ) -> io::Result<Self> {
         let accepting = config.accept_new_peers;
         let id = BindingId::new();
         Ok(Self {
@@ -408,6 +429,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
             id,
             bound: opened.local,
             config,
+            network,
             no_fragment_v4: opened.no_fragment_v4,
             no_fragment_v6: opened.no_fragment_v6,
             may_mark_ecn: AtomicBool::new(true),
@@ -736,6 +758,7 @@ pub(crate) fn new_entry<C: MonotonicClock + 'static>(
         conclusion: AtomicUsize::new(sakuya_link::MIN_DATAGRAM_SIZE),
         gso: Mutex::new(LinkGsoState::Enabled),
         gso_paused: AtomicBool::new(false),
+        mtu: Mutex::new(None),
         charge: Mutex::new(charge),
     })
 }

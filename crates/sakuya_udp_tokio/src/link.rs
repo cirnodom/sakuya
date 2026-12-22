@@ -19,7 +19,7 @@ use sakuya_link::{
     ArrivalFacts, EcnMarking, Link, LinkId, MIN_DATAGRAM_SIZE, OutgoingDatagram, ReceivedDatagram,
     SendAcceptance,
 };
-use snafu::Snafu;
+use snafu::{OptionExt, Snafu};
 use tokio::io::Interest;
 
 use crate::shared::{GsoProbeGuard, LinkEntry, QueuedPayload, Shared};
@@ -55,9 +55,28 @@ pub enum SendDatagramError {
     },
 }
 
+/// Why the [`max_datagram_size`](Link::max_datagram_size) of a [`UdpLink`]
+/// cannot be told.
+#[derive(Debug, Clone, PartialEq, Eq, Snafu)]
+#[non_exhaustive]
+pub enum MaxDatagramSizeError {
+    /// No interface of this host has the link's local address, so there is
+    /// no MTU to take the limit from.
+    #[snafu(display("no network interface has the address {local}"))]
+    NoInterface {
+        /// The link's local address.
+        local: IpAddr,
+    },
+    /// The link has ended.
+    #[snafu(display("the link has ended"), context(false))]
+    Ended {
+        /// Why the link ended.
+        source: LinkEndedError,
+    },
+}
+
 /// Why a [`UdpLink`] has ended: the error of its
-/// [`recv`](Link::recv), the output of its [`ended`](Link::ended), and
-/// why [`max_datagram_size`](Link::max_datagram_size) cannot be told.
+/// [`recv`](Link::recv) and the output of its [`ended`](Link::ended).
 #[derive(Debug, Clone, PartialEq, Eq, Snafu)]
 #[non_exhaustive]
 pub enum LinkEndedError {
@@ -415,7 +434,7 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
     where
         Self: 'a;
     type Ended = impl Future<Output = LinkEndedError>;
-    type MaxDatagramSizeError = LinkEndedError;
+    type MaxDatagramSizeError = MaxDatagramSizeError;
     type SendError = SendDatagramError;
     type Send<'a> =
         impl Future<Output = Result<SendAcceptance<C::Instant>, SendDatagramError>> + 'a;
@@ -430,24 +449,39 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
         self.shared.may_mark_ecn.load(Ordering::Relaxed)
     }
 
-    /// The interface MTU of the binding's configuration less the IP and UDP
-    /// headers, or [`MIN_DATAGRAM_SIZE`] when the socket could not be kept
-    /// from fragmenting this peer's IP version. Once the binding ends,
-    /// the query returns the reason the link ended.
-    fn max_datagram_size(&self) -> Result<usize, LinkEndedError> {
+    /// The MTU of the interface that has the link's local address less the IP
+    /// and UDP headers, at most what one UDP datagram carries, or
+    /// [`MIN_DATAGRAM_SIZE`] when the socket could not be kept from
+    /// fragmenting this peer's IP version.
+    ///
+    /// A route that leaves through another interface than that one is not
+    /// looked at: a send the system refuses as too large tells of it.
+    ///
+    /// Each call takes in what the runtime has seen the system report, so it
+    /// follows a change of the MTU without waiting for anything.
+    ///
+    /// # Errors
+    ///
+    /// No interface has the address, or the link has ended.
+    fn max_datagram_size(&self) -> Result<usize, MaxDatagramSizeError> {
         if let Some(end) = self.shared.end.get() {
-            return Err(end.clone().into());
+            return Err(LinkEndedError::from(end.clone()).into());
         }
-        let mtu = self.shared.config.interface_mtu;
-        let (headers, no_fragment) = match self.entry.id.peer.ip() {
-            IpAddr::V4(_) => (28, self.shared.no_fragment_v4),
-            IpAddr::V6(_) => (48, self.shared.no_fragment_v6),
+        let (headers, largest, no_fragment) = match self.entry.id.peer.ip() {
+            IpAddr::V4(_) => (28, 65_507, self.shared.no_fragment_v4),
+            IpAddr::V6(_) => (48, 65_527, self.shared.no_fragment_v6),
         };
-        Ok(if no_fragment {
-            mtu.saturating_sub(headers)
-        } else {
-            MIN_DATAGRAM_SIZE
-        })
+        if !no_fragment {
+            return Ok(MIN_DATAGRAM_SIZE);
+        }
+        let mtu = self
+            .entry
+            .interface_mtu(&self.shared.network)
+            .mtu
+            .context(NoInterfaceSnafu {
+                local: self.entry.id.local.ip(),
+            })?;
+        Ok(mtu.saturating_sub(headers).min(largest))
     }
 
     fn recv(&self) -> Self::Recv<'_> {
@@ -465,21 +499,19 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
         Self::send_batch(Arc::clone(&self.shared), Arc::clone(&self.entry), batch)
     }
 
-    /// The configured limit changes only when the binding ends and the
-    /// query starts returning an error. A wait made after that never ends.
+    /// Ready when an interface of this host or an address has changed, or the
+    /// binding has ended. A wait made after the end never ends. It does not
+    /// keep the socket open.
     fn max_datagram_size_changed(&self) -> Self::MaxDatagramSizeChanged {
-        // Take the snapshot now. The reason, once set, is still observable
-        // even if the notification precedes the first poll.
-        let change = self
-            .shared
-            .end
-            .get()
-            .is_none()
-            .then(|| Arc::clone(&self.shared.end));
+        // Take the snapshot now: what changes before the first poll counts.
+        let shared = &self.shared;
+        let end = shared.end.get().is_none().then(|| Arc::clone(&shared.end));
+        let network = Arc::clone(&shared.network);
+        let seen = self.entry.interface_mtu(&network).generation;
         async move {
-            match change {
+            match end {
                 Some(end) => {
-                    let _ = end.wait().await;
+                    select(pin!(end.wait()), pin!(network.changed_from(seen))).await;
                 }
                 None => core::future::pending().await,
             }

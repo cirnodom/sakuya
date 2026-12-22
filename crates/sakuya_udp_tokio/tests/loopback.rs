@@ -301,21 +301,48 @@ fn ipv6_links_carry_datagrams_and_their_ecn() {
             receive(&to_client).await,
             (b"v6".to_vec(), Some(EcnCodepoint::Ect1))
         );
-        assert_eq!(to_client.max_datagram_size().unwrap(), 1452);
-        assert_eq!(to_server.max_datagram_size().unwrap(), 1452);
+        // The MTU of the loopback interface, less the headers.
+        assert_eq!(to_client.max_datagram_size().unwrap(), 65_536 - 48);
+        assert_eq!(to_server.max_datagram_size().unwrap(), 65_536 - 48);
     });
 }
 
 #[test]
-fn the_datagram_size_limit_follows_the_interface_mtu_and_the_ip_version() {
+fn a_datagram_of_the_size_limit_arrives_and_no_limit_is_past_what_udp_carries() {
     run(async {
-        let mut config = UdpBindingConfig::new(v4());
-        config.interface_mtu = 9000;
-        let server = bind_with(config);
-        let link = within(server.connect(SocketAddr::from((Ipv4Addr::LOCALHOST, 9))))
+        let server = bind(v4());
+        let client = bind(v4());
+        let link = within(client.connect(reach(&server))).await.unwrap();
+        // The loopback interface's MTU leaves room for more than the length
+        // field of IPv4 can say.
+        let limit = link.max_datagram_size().unwrap();
+        assert_eq!(limit, 65_507);
+        let payload = vec![7; limit];
+        send_all(
+            &link,
+            &[OutgoingDatagram {
+                payload: &payload,
+                ecn: EcnMarking::NotEct,
+            }],
+        )
+        .await;
+        let accepted = within(server.accept()).await.unwrap();
+        assert_eq!(receive(&accepted).await.0, payload);
+    });
+}
+
+#[test]
+fn a_change_of_the_size_limit_is_not_reported_while_nothing_changes() {
+    run(async {
+        let binding = bind(v4());
+        let link = within(binding.connect(SocketAddr::from((Ipv4Addr::LOCALHOST, 9))))
             .await
             .unwrap();
-        assert_eq!(link.max_datagram_size().unwrap(), 9000 - 28);
+        let mut changed = pin!(link.max_datagram_size_changed());
+        assert!(poll_once(changed.as_mut()).is_pending());
+        drop(link);
+        drop(binding);
+        assert!(poll_once(changed).is_pending());
     });
 }
 

@@ -138,7 +138,7 @@ fn the_links_a_binding_gave_end_with_it_and_say_the_binding_ended() {
             send(&connected, b"late").await,
             Err(SendDatagramError::Ended { source }) if source == requested()
         ));
-        assert_eq!(connected.max_datagram_size(), Err(requested()));
+        assert_eq!(connected.max_datagram_size(), Err(requested().into()));
         // The other binding is not touched.
         assert!(poll_once(pin!(accepted.ended())).is_pending());
         assert!(poll_once(pin!(server.ended())).is_pending());
@@ -166,7 +166,7 @@ fn the_limit_changes_to_an_error_once_for_each_wait_made_before_the_end() {
         assert!(second_wake.0.load(Ordering::Relaxed));
         assert_eq!(poll_once(first), Poll::Ready(()));
         assert_eq!(poll_once(second), Poll::Ready(()));
-        assert_eq!(link.max_datagram_size(), Err(requested()));
+        assert_eq!(link.max_datagram_size(), Err(requested().into()));
         let mut after = pin!(link.max_datagram_size_changed());
         let late_wake = pending(after.as_mut());
         client.end();

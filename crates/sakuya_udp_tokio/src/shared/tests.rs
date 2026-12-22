@@ -24,7 +24,7 @@ use sakuya_link::{
 use super::{Charge, QueuedPayload, Shared, lock};
 use crate::{
     BindingEndedError, LinkEndedError, SocketFailedError, UdpBinding, UdpBindingConfig, UdpLink,
-    sys,
+    network::Network, sys,
 };
 
 /// The bytes of a large datagram: four of them, and the start of the
@@ -277,6 +277,7 @@ fn receiving_notifies_acceptors_and_receivers_after_releasing_locks() {
                 sys::open(address).unwrap(),
                 UdpBindingConfig::new(address),
                 TokioClock,
+                Arc::new(Network::open().unwrap()),
             )
             .unwrap(),
         );
@@ -355,7 +356,8 @@ fn ending_discards_pooled_and_unaccepted_datagrams_even_with_live_links() {
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
         let config = UdpBindingConfig::new(address);
         let opened = sys::open(address).unwrap();
-        let shared = Arc::new(Shared::new(opened, config, TokioClock).unwrap());
+        let network = Arc::new(Network::open().unwrap());
+        let shared = Arc::new(Shared::new(opened, config, TokioClock, network).unwrap());
         let known = bind();
         let stranger = bind();
         let link = shared

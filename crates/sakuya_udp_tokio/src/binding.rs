@@ -14,8 +14,9 @@ use snafu::{ResultExt, Snafu};
 
 use crate::{
     SocketFailedError, UdpLink,
+    network::Network,
     shared::Shared,
-    sys::{self, BindError, RegisterSnafu},
+    sys::{self, BindError, InterfacesSnafu, RegisterSnafu},
 };
 
 /// How a [`UdpBinding`] binds and what it keeps.
@@ -65,9 +66,6 @@ pub struct UdpBindingConfig {
     /// them is left: a link whose receiver falls behind keeps those
     /// buffers from being reused.
     pub max_queued_datagrams: usize,
-    /// The MTU of the interfaces, from which each link's datagram size
-    /// limit is taken. Default: 1500.
-    pub interface_mtu: usize,
 }
 
 impl UdpBindingConfig {
@@ -82,7 +80,6 @@ impl UdpBindingConfig {
             max_unaccepted_datagrams: 1024,
             max_unaccepted_datagram_bytes: 2 * 1024 * 1024,
             max_queued_datagrams: 256,
-            interface_mtu: 1500,
         }
     }
 }
@@ -160,7 +157,7 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
     /// # Errors
     ///
     /// The socket could not be opened, set up, bound, or registered with
-    /// the runtime.
+    /// the runtime, or the interfaces of this host could not be read.
     ///
     /// # Panics
     ///
@@ -168,7 +165,8 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
     /// [`tokio::net::UdpSocket::from_std`] does.
     pub fn bind(config: UdpBindingConfig, clock: C) -> Result<Self, BindError> {
         let opened = sys::open(config.address)?;
-        let shared = Shared::new(opened, config, clock).context(RegisterSnafu)?;
+        let network = Arc::new(Network::open().context(InterfacesSnafu)?);
+        let shared = Shared::new(opened, config, clock, network).context(RegisterSnafu)?;
         Ok(Self {
             shared: Arc::new(shared),
         })
