@@ -62,21 +62,24 @@ async fn receiving() -> Receiving<impl Future<Output = ()>> {
 }
 
 impl<F: Future<Output = ()>> Receiving<F> {
-    // Only the binding driver runs. The ticket exists as long as admission
-    // or the already registered receiver has yet to consume this datagram.
+    // Only the binding driver runs. The datagram is charged until it is
+    // read: to the unclaimed quota while admission has yet to consume it, or
+    // to the incoming one in the receiver of the attempt it belongs to.
     async fn deliver(&mut self, packet: Bytes) {
-        let expected = self.endpoint.quota_used_bytes().unclaimed + packet.len();
+        let used = |endpoint: &Endpoint<Udp>| {
+            let used = endpoint.quota_used_bytes();
+            used.unclaimed + used.incoming
+        };
+        let before = used(&self.endpoint);
         send_on(&self.link, packet).await;
         let driver = self.driver.as_mut().unwrap();
         within(
             "the datagram reaches routing",
             poll_fn(|cx| {
                 assert!(driver.as_mut().poll(cx).is_pending());
-                let used = self.endpoint.quota_used_bytes().unclaimed;
-                if used < expected {
+                if used(&self.endpoint) == before {
                     return Poll::Pending;
                 }
-                assert_eq!(used, expected);
                 Poll::Ready(())
             }),
         )
@@ -152,10 +155,7 @@ fn stopped_driver_wakes_the_initial_wait_but_leaves_queued_initials_usable() {
         assert_eq!(error.input.first_link_id(), &first_link);
         let ready = queued.initial_arrived().now_or_never().unwrap().unwrap();
         assert_eq!(ready.fully_deployed_versions(), &[V2, VERSION]);
-        assert_eq!(
-            server.endpoint.quota_used_bytes().unclaimed,
-            MIN_DATAGRAM_SIZE
-        );
+        assert_eq!(server.endpoint.quota_used_bytes().unclaimed, 0);
 
         server.endpoint.close();
         let before = server.endpoint.quota_used_bytes();

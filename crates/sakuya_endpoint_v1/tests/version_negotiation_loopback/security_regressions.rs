@@ -91,11 +91,16 @@ fn an_attempt_registered_from_zero_rtt_ignores_cross_version_late_initial() {
         assert!(input.facts().born_from_zero_rtt);
         assert_eq!(input.facts().version, V1_VERSION);
 
-        // 2) Send a V2 Initial with the same link, DCID, and SCID: `initial_arrived` MUST ignore
-        //    the cross-version packet and remain pending.
+        // 2) Send a V2 Initial with the same link, DCID, and SCID: before anything reads the
+        //    attempt, the packet starts another one, and `initial_arrived` remains pending.
         let mut arrived = pin!(input.initial_arrived());
         let v2_initial = build_unencrypted_long_packet(V2, true, dcid, scid, MIN_DATAGRAM_SIZE);
         peer.send_to(&v2_initial, server.address).await.unwrap();
+        let other = within("the V2 attempt", incoming.recv())
+            .await
+            .expect("the server still admits attempts");
+        assert_eq!(other.facts().version, V2_VERSION);
+        drop(other);
         assert!(
             tokio::time::timeout(Duration::from_millis(150), arrived.as_mut())
                 .await

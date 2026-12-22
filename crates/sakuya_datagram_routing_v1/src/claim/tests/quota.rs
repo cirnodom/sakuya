@@ -216,3 +216,24 @@ fn a_core_kept_by_a_record_is_charged_until_its_block_is_freed() {
     drop(candidate);
     assert_eq!(quota.used(), 0);
 }
+
+#[test]
+fn a_datagram_claimed_before_the_post_keeps_no_core_and_is_never_handed_off() {
+    let (mut queue, quota) = charged(BLOCK + RECORD, 64 * BLOCK);
+    let sink = UnclaimedSink::default();
+    let claimed = || {
+        let probe = Probe::new();
+        route(&[7; 10], sink.policy(), &sink, &[&probe]);
+        let mut candidate = probe.candidate();
+        candidate.claim_in_place();
+        candidate
+    };
+    assert_eq!(queue.poster().post(&arrived(&[7; 10]), claimed()), Ok(()));
+    assert_eq!(quota.used(), BLOCK + RECORD);
+    // refused for want of room, it is lost
+    let refused = queue.poster().post(&arrived(&[7; 10]), claimed());
+    assert_eq!(refused, Err(PostRefusedError::AreaFull));
+    drop(queue.lock().discard_front());
+    assert_eq!(quota.used(), 0);
+    assert_eq!(sink.handed(), 0);
+}

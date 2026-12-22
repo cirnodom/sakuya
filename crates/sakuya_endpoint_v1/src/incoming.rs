@@ -18,7 +18,6 @@ use sakuya_connection::protocol::StreamResetsOf;
 use std::sync::Arc;
 
 use kasen_handshake::server::engine::FirstClientHello;
-use sakuya_connection::v1::input::LogicalPathDatagramReceiver as _;
 use sakuya_connection::{
     dispatch::FrameFieldsErrors,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
@@ -338,10 +337,9 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingStart<E, S> {
                 return Err(StartIncomingError::PreferredAddressConnectionId { source });
             }
         }
-        // From here the receiver is the connection's: what it takes in no
-        // longer counts in the quota of the incoming connections, and what
-        // it holds already stops counting in it.
-        self.route.receiver.lock().stop_charging();
+        // From here the receiver is the connection's, which judges what it
+        // reads: the client may now change its address.
+        self.route.receiver.leave_incoming();
         let Self {
             config,
             route:

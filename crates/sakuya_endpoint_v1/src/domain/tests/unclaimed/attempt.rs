@@ -1,0 +1,199 @@
+//! A registered attempt that nobody reads decides on each datagram as it is
+//! delivered.
+
+use super::*;
+use sakuya_wire_v1::header::LongPacketType;
+
+const SCID: [u8; 8] = [0xc1; 8];
+const OTHER_SCID: [u8; 8] = [0xc2; 8];
+
+/// A long header packet for the attempts of these tests, which are under
+/// the destination connection ID of [`initial`].
+fn packet(packet_type: LongPacketType, scid: [u8; 8], length: u16) -> Vec<u8> {
+    let dcid = ConnectionId::new(&[0x83; 8]).unwrap();
+    let scid = ConnectionId::new(&scid).unwrap();
+    let field = VarIntField::shortest(VarInt::from(length));
+    let number = PacketNumberLength::One;
+    let header = match packet_type {
+        LongPacketType::Initial => {
+            LongPacketHeader::initial(dcid, scid, VarIntWidth::One, Bytes::new(), number, field)
+                .unwrap()
+        }
+        LongPacketType::ZeroRtt => LongPacketHeader::zero_rtt(dcid, scid, number, field),
+        LongPacketType::Handshake => LongPacketHeader::handshake(dcid, scid, number, field),
+        LongPacketType::Retry => unreachable!("a client sends no Retry"),
+    };
+    let mut bytes = Vec::new();
+    write_long_packet_header(&mut bytes, header);
+    bytes.resize(bytes.len() + usize::from(length), 0);
+    bytes
+}
+
+/// Registers the attempt of a first Initial from [`SCID`].
+fn registered(routing: &Routing, queue: &mut Queue) -> Born<RoutingChoices> {
+    routing.route(&packet(LongPacketType::Initial, SCID, 1200));
+    let work = routing.current(queue).take().into_work();
+    let Publication::Published(born) = routing.domain.publish(work) else {
+        panic!("the first datagram makes a receiver");
+    };
+    assert_eq!(routing.used(), 0);
+    born
+}
+
+#[track_caller]
+fn assert_nothing_for_the_host(routing: &Routing, queue: &mut Queue) {
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(
+        pin!(queue.next()).poll(&mut cx).is_pending(),
+        "the host was given a datagram"
+    );
+    assert_eq!(routing.used(), 0);
+}
+
+#[test]
+fn a_datagram_of_the_attempt_is_claimed_as_it_is_delivered() {
+    let (routing, mut queue) = Routing::new();
+    let mut born = registered(&routing, &mut queue);
+    let datagrams = [
+        packet(LongPacketType::Initial, SCID, 1300),
+        packet(LongPacketType::ZeroRtt, SCID, 100),
+    ];
+    for bytes in &datagrams {
+        routing.route(bytes);
+        // No reading in between: the copy for the host is released already.
+        assert_nothing_for_the_host(&routing, &mut queue);
+    }
+    for bytes in &datagrams {
+        let mut delivered = born.receiver.lock().box_front().expect("queued");
+        assert_eq!(delivered.delivery().claim(), bytes.as_slice());
+    }
+    assert!(born.receiver.lock().is_empty());
+}
+
+#[test]
+fn a_datagram_of_another_attempt_goes_to_the_host_at_once() {
+    let (routing, mut queue) = Routing::new();
+    let mut born = registered(&routing, &mut queue);
+    // The same domain with another binding, so another link.
+    let other = Routing::attach(
+        Arc::clone(&routing.domain),
+        MemoryBinding::new(),
+        BindingDeclarations::default(),
+    );
+    for (from, scid) in [(&routing, OTHER_SCID), (&other, SCID), (&other, OTHER_SCID)] {
+        for packet_type in [LongPacketType::Initial, LongPacketType::ZeroRtt] {
+            let bytes = packet(packet_type, scid, 1200);
+            from.route(&bytes);
+            assert!(born.receiver.lock().is_empty());
+            let current = from.current(&mut queue);
+            assert_eq!(current.datagram().payload().as_ref(), bytes.as_slice());
+            current.discard();
+            assert_nothing_for_the_host(&routing, &mut queue);
+        }
+    }
+    // One that can start no attempt goes nowhere.
+    routing.route(&packet(LongPacketType::Handshake, SCID, 100));
+    assert!(born.receiver.lock().is_empty());
+    assert_nothing_for_the_host(&routing, &mut queue);
+}
+
+#[test]
+fn a_datagram_without_room_makes_no_second_attempt() {
+    // The receive area is full with its first block, or the quota of the
+    // incoming attempts with the blocks it has room for.
+    for (receive_capacity, area_is_full) in [(20 << 10, true), (1 << 20, false)] {
+        let (routing, mut queue) = Routing::configured(
+            MemoryBinding::new(),
+            BindingDeclarations::default(),
+            receive_capacity,
+        );
+        let accounts = Arc::clone(routing.domain.births.accounts());
+        let born = registered(&routing, &mut queue);
+        let bytes = packet(LongPacketType::Initial, SCID, 1200);
+        for _ in 0..100 {
+            routing.route(&bytes);
+            assert_nothing_for_the_host(&routing, &mut queue);
+        }
+        let dropped = (accounts.receive_area_full(), accounts.incoming().refused());
+        assert_eq!(
+            (dropped.0 > 0, dropped.1 > 0),
+            (area_is_full, !area_is_full)
+        );
+        drop(born);
+        assert_nothing_for_the_host(&routing, &mut queue);
+        assert_eq!(accounts.incoming().used(), 0);
+    }
+}
+
+#[test]
+fn dropping_the_attempt_drops_what_it_was_delivered() {
+    let (routing, mut queue) = Routing::new();
+    let born = registered(&routing, &mut queue);
+    for packet_type in [LongPacketType::Initial, LongPacketType::ZeroRtt] {
+        routing.route(&packet(packet_type, SCID, 1200));
+    }
+    drop(born);
+    assert_nothing_for_the_host(&routing, &mut queue);
+    assert_eq!(routing.domain.router.index().registration_count(), 0);
+    // The client sends again, and that makes the next attempt.
+    drop(registered(&routing, &mut queue));
+}
+
+#[test]
+fn once_started_the_receiver_judges_what_it_reads() {
+    let (routing, mut queue) = Routing::new();
+    let mut born = registered(&routing, &mut queue);
+    let other = Routing::attach(
+        Arc::clone(&routing.domain),
+        MemoryBinding::new(),
+        BindingDeclarations::default(),
+    );
+    let before = packet(LongPacketType::Initial, SCID, 1200);
+    routing.route(&before);
+    // The deliverer looks once at who judges each datagram, so the one before
+    // and the ones after the switch stand for every way they can interleave.
+    born.receiver.leave_incoming();
+    assert_eq!(routing.domain.births.accounts().incoming().used(), 0);
+
+    // Another source is still left out as it is delivered.
+    let foreign = packet(LongPacketType::Initial, OTHER_SCID, 1200);
+    routing.route(&foreign);
+    let current = routing.current(&mut queue);
+    assert_eq!(current.datagram().payload().as_ref(), foreign.as_slice());
+    current.discard();
+
+    // The client's packets wait for the reader, whatever link they are on.
+    let moved = packet(LongPacketType::Initial, SCID, 1300);
+    let early = packet(LongPacketType::ZeroRtt, SCID, 100);
+    other.route(&moved);
+    assert_eq!(routing.used(), moved.len());
+    other.route(&early);
+    let expected = [before.clone(), moved.clone(), early];
+    let mut deliveries = Vec::new();
+    while let Some(delivery) = born.receiver.lock().box_front() {
+        deliveries.push(delivery);
+    }
+    assert!(
+        deliveries
+            .iter()
+            .map(|delivery| delivery.bytes())
+            .eq(expected.iter())
+    );
+
+    // The one claimed as it was delivered makes no attempt however the reader
+    // decides, nor does one the reader claims. One it does not want goes to
+    // the host.
+    let [before, declined, mut claimed] = <[_; 3]>::try_from(deliveries).ok().unwrap();
+    claimed.delivery().claim();
+    drop((before, claimed));
+    assert!(
+        pin!(queue.next())
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    drop(declined);
+    let current = other.current(&mut queue);
+    assert_eq!(current.datagram().payload().as_ref(), moved.as_slice());
+    current.discard();
+    assert_nothing_for_the_host(&routing, &mut queue);
+}

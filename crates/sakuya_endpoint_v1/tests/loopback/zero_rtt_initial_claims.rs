@@ -8,6 +8,11 @@ use sakuya_wire::header::codec::read_long_header;
 use tokio::net::UdpSocket;
 use tokio::sync::{Notify, mpsc, oneshot};
 
+#[path = "zero_rtt_initial_claims/initial_drops.rs"]
+mod initial_drops;
+
+use initial_drops::{RecordingServer, dropped_initials, recording_server_config};
+
 const QUIET: Duration = Duration::from_millis(250);
 
 async fn quiet<T>(what: &str, future: impl Future<Output = T>) {
@@ -435,7 +440,11 @@ fn draining_server_claims_same_scid_initial_and_reflows_foreign_scid() {
             .unwrap();
         relay.release_initial.notify_one();
 
-        let input = configured(&mut incoming, &server.connection).await;
+        let input = registered(&mut incoming).await;
+        let input = within("the Initial arrives", input.initial_arrived())
+            .await
+            .unwrap()
+            .configure::<RecordingServer>(recording_server_config());
         let (server_conn, server_task) = start_server!(input);
         within(
             "client handshake completes",
@@ -449,6 +458,26 @@ fn draining_server_claims_same_scid_initial_and_reflows_foreign_scid() {
         )
         .await
         .expect("server handshake completes");
+
+        // The attempt has started, so its Initial is the connection's from any address.
+        let moved = bind();
+        let elsewhere = within("another link to the server", moved.connect(server.address))
+            .await
+            .unwrap();
+        let dropped = dropped_initials();
+        send_on(&elsewhere, long_packet(true, &dcid, &scid, 1200)).await;
+        // It reads the datagram, whose Initial it has no keys for any more.
+        within("the connection reads the Initial", async {
+            while dropped_initials() == dropped {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        quiet(
+            "same-SCID Initial from another address reflowed",
+            incoming.recv(),
+        )
+        .await;
 
         // Peer close puts the server into draining while its connection remains alive.
         client_conn.close(AppClose(7));

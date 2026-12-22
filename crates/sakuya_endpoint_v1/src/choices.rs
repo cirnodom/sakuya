@@ -22,12 +22,17 @@ use sakuya_datagram_routing_v1::{
     route::{
         acceptance::{ReflowHandoff, UnclaimedWork},
         index::RouteIndex,
+        interpretation::RecognizedInitial,
         recognizer::ConnectionIdRecognizer,
     },
 };
 use sakuya_link::{CopiedPayload, ReceivedDatagram, byte_quota::ByteCharge};
 use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtection};
 use sakuya_wire_v1::header::{V1, VersionRecognizer};
+
+mod attempt_match;
+
+use attempt_match::{AttemptMatch, JudgedByReader, Judgment};
 
 use crate::{
     domain::ReceiveAccounts,
@@ -176,22 +181,62 @@ pub(crate) type ZeroLengthOccupancyOf<E> =
 /// while its receive area is full, nothing is copied and the candidate is
 /// dropped where it is posted; a datagram its receive area could not hold is
 /// counted in the endpoint's accounts.
+///
+/// The deliverer of an incoming attempt judges each datagram before copying
+/// it, since the host may read late or never: it claims the attempt's own,
+/// so that one its receive area cannot hold is lost and makes no second
+/// attempt, and leaves every other to routing at once. Once the attempt
+/// started, or was handed off for forwarding, it leaves out only those of
+/// other sources, and the reader judges the rest.
 #[doc(hidden)]
 pub struct EndpointDeliverer<E: EndpointChoices> {
     poster: ReceivePosterOf<E>,
     accounts: Arc<ReceiveAccounts>,
+    /// Only for the entry an incoming attempt was registered under.
+    attempt: Option<AttemptMatch<E>>,
 }
 
 impl<E: EndpointChoices> EndpointDeliverer<E> {
     pub(crate) fn new(poster: ReceivePosterOf<E>, accounts: Arc<ReceiveAccounts>) -> Self {
-        Self { poster, accounts }
+        Self {
+            poster,
+            accounts,
+            attempt: None,
+        }
+    }
+
+    /// The deliverer of the incoming attempt of `receiver`, whose first
+    /// datagram arrived over `link` with the first packet `initial`.
+    pub(crate) fn for_attempt(
+        receiver: &mut ConnectionDatagramReceiver<E>,
+        link: &LinkOf<E>,
+        initial: &RecognizedInitial<LocalOf<E>>,
+        accounts: Arc<ReceiveAccounts>,
+    ) -> Self {
+        let judged_by_reader = JudgedByReader::default();
+        receiver.judged_by_reader = Some(judged_by_reader.clone());
+        Self {
+            attempt: Some(AttemptMatch::new(link, initial, judged_by_reader)),
+            ..Self::new(receiver.poster(), accounts)
+        }
     }
 }
 
 impl<E: EndpointChoices> DatagramDeliverer<DatagramOf<E>, LinkOf<E>> for EndpointDeliverer<E> {
     type Handoff = HandoffOf<E>;
 
-    fn deliver(&self, datagram: &ReceivedDatagram<&[u8], LinkOf<E>>, candidate: CandidateOf<E>) {
+    fn deliver(
+        &self,
+        datagram: &ReceivedDatagram<&[u8], LinkOf<E>>,
+        mut candidate: CandidateOf<E>,
+    ) {
+        if let Some(attempt) = &self.attempt {
+            match attempt.judge(datagram, candidate.route_match().interpretation()) {
+                Judgment::Claim => candidate.claim_in_place(),
+                Judgment::LeaveToReader => {}
+                Judgment::Decline => return,
+            }
+        }
         // A closed queue has no receiver left to count for, and a refusal
         // of the incoming quota is counted where the quota is.
         if self.poster.post(datagram, candidate) == Err(PostRefusedError::AreaFull) {
@@ -223,6 +268,8 @@ pub struct ConnectionDatagramReceiver<E: EndpointChoices> {
     queue: ReceiveQueueOf<E>,
     byte_capacity: usize,
     initial: Option<RegistrationOf<E>>,
+    /// What the deliverer of the `initial` entry reads to know who judges.
+    judged_by_reader: Option<JudgedByReader>,
     first_local: Option<ZeroLengthRegistration<RegistrationOf<E>, ZeroLengthOccupancyOf<E>>>,
 }
 
@@ -232,6 +279,7 @@ impl<E: EndpointChoices> ConnectionDatagramReceiver<E> {
             queue: ReceiveQueueOf::<E>::new(byte_capacity)?,
             byte_capacity,
             initial: None,
+            judged_by_reader: None,
             first_local: None,
         })
     }
@@ -258,6 +306,16 @@ impl<E: EndpointChoices> ConnectionDatagramReceiver<E> {
     pub(crate) fn with_initial(mut self, registration: RegistrationOf<E>) -> Self {
         self.initial = Some(registration);
         self
+    }
+
+    /// Ends the time as the receiver of an incoming attempt: what reads it
+    /// from now on judges each datagram itself, and what the receiver holds
+    /// and takes in no longer counts in the quota of the attempts.
+    pub(crate) fn leave_incoming(&mut self) {
+        if let Some(judged_by_reader) = &self.judged_by_reader {
+            judged_by_reader.set();
+        }
+        self.queue.lock().stop_charging();
     }
 
     /// A poster to the receiver's queue, for the deliverer of a new entry.

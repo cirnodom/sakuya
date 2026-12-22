@@ -554,8 +554,9 @@ fn handoff<E: EndpointChoices, S: AcceptingServerRole<E>>(
         unreachable!("the first ClientHello was read with a layout kept")
     };
     let client = link.id().clone();
-    // The receiver goes to the application, whose memory it is.
-    receiver.lock().stop_charging();
+    // The receiver goes to the application, whose memory it is, and which
+    // judges what it receives.
+    receiver.leave_incoming();
     let zero_rtt = held
         .into_iter()
         .map(|held| match held {

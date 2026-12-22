@@ -672,8 +672,10 @@ impl<E: EndpointChoices> InitialReceiverFactory<CopiedPayload, LinkOf<E>, RouteI
             .lock()
             .charge_to(Arc::clone(self.births.accounts.incoming()))
             .expect("a newly created delivery queue is empty");
-        let deliverer = Arc::new(EndpointDeliverer::new(
-            receiver.poster(),
+        let deliverer = Arc::new(EndpointDeliverer::for_attempt(
+            &mut receiver,
+            link,
+            initial,
             Arc::clone(&self.births.accounts),
         ));
         let mut prepared = PreparedReceiver::new(

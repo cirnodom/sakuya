@@ -58,9 +58,15 @@ impl<Inner, Local, Handoff: UnclaimedHandoff<Inner>> DatagramClaimCandidate<Inne
         self.claim_in_place();
     }
 
-    /// Claims, leaving a decided candidate behind: what [`claim`](Self::claim)
-    /// does, for a candidate kept in a record until the record goes.
-    pub(crate) fn claim_in_place(&mut self) {
+    /// Claims as [`claim`](Self::claim) does and leaves a decided candidate
+    /// behind, whose drop says nothing more about the datagram.
+    ///
+    /// A deliverer that can tell that the datagram is its receiver's claims
+    /// this way before it [posts](super::queue::DatagramDeliveryPoster::post)
+    /// it: the reflow copy goes at once instead of waiting for the receiver
+    /// to read, and a datagram the receiver has no room for is lost instead
+    /// of handed off.
+    pub fn claim_in_place(&mut self) {
         if let Some(core) = self.core.take() {
             core.claim();
         }

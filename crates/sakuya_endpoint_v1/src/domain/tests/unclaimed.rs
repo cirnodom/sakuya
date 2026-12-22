@@ -1,5 +1,6 @@
 //! An unclaimed datagram stays with the consumer until it decides its fate.
 
+mod attempt;
 mod stopped;
 
 use super::*;
@@ -328,12 +329,11 @@ fn interleaved_attempts_keep_their_own_registration_and_first_datagram() {
     assert!(separate.receiver.lock().is_empty());
     assert_eq!(original.datagram.payload().as_ref(), first.as_slice());
     assert_eq!(original.initial.dcid().as_bytes(), &[0x83; 8]);
-    assert_eq!(routing.used(), later.len());
+    assert_eq!(routing.used(), 0);
     {
         let mut delivered = original.receiver.lock().box_front().unwrap();
         assert_eq!(delivered.delivery().claim(), later.as_slice());
     }
-    assert_eq!(routing.used(), 0);
 
     drop(original);
     assert_eq!(router.index().registration_count(), 1);
@@ -375,6 +375,8 @@ fn a_birth_keeps_its_declaration_and_a_late_decline_still_rechecks_existing_entr
     let Publication::Published(mut born) = domain.publish(first) else {
         panic!("the original binding is active");
     };
+    // Judge while reading, as a started connection does.
+    born.receiver.leave_incoming();
     let follow = initial(1300);
     routing.route(&follow);
     let declined = born.receiver.lock().box_front().expect("first offer");

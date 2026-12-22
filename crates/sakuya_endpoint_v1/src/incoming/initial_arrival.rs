@@ -1,23 +1,23 @@
 //! Checking the Initial of an attempt registered from 0-RTT.
 
-use core::{fmt, future::poll_fn, task::Poll};
+use core::{
+    fmt,
+    future::poll_fn,
+    task::{Poll, ready},
+};
 use kasen_handshake::clock::Clock as _;
 use nitori_sync::SharedState as _;
 use sakuya_connection::v1::input::LogicalPathDatagramReceiver as _;
-use sakuya_link::{Link as _, LinkId};
-use sakuya_wire::version::Version;
-use sakuya_wire_v1::connection_id::ConnectionId;
-use sakuya_wire_v1::header::{
-    LongPacketType, VersionRecognizer, codec::read_long_header_identity_for,
-};
+use sakuya_link::Link as _;
+use sakuya_wire_v1::header::VersionRecognizer;
 use snafu::Snafu;
 
 use super::TakenDatagram;
 use crate::{
     address_token::{AddressTokens, UsedNewTokens},
     choices::{
-        ConnectionDatagramReceiver, DatagramOf, EndpointChoices, LinkOf, LocalOf, PeerOf,
-        SharedStateOf, claim_copied,
+        ConnectionDatagramReceiver, DatagramOf, EndpointChoices, LinkOf, PeerOf, SharedStateOf,
+        claim_copied,
     },
     domain::{BindingRegistration, Domain, InputProgress},
     endpoint::{BindingStoppedError, EndpointClosedError},
@@ -37,13 +37,13 @@ const MAX_DATAGRAMS_BEFORE_INITIAL: usize = 16;
 
 /// Wait for an Initial on the published receiver before the host
 /// selects a connection configuration.
+///
+/// Every datagram queued in the receiver is of this attempt: its deliverer
+/// leaves the others out until the attempt starts.
 pub(super) struct InitialArrival<'a, E: EndpointChoices, Tk> {
     pub(super) domain: &'a Domain<E>,
     pub(super) receiver: &'a mut ConnectionDatagramReceiver<E>,
     pub(super) binding: BindingRegistration,
-    pub(super) link_id: LinkId<LocalOf<E>, PeerOf<E>>,
-    pub(super) client_scid: ConnectionId,
-    pub(super) version: Version,
     pub(super) recognizer: E::VersionRecognizer,
     pub(super) datagrams: &'a mut Vec<TakenDatagram<E>>,
     pub(super) tokens: &'a Tk,
@@ -53,42 +53,24 @@ pub(super) struct InitialArrival<'a, E: EndpointChoices, Tk> {
 impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> InitialArrival<'_, E, Tk> {
     pub(super) async fn wait(mut self) -> Result<ReturnedToken, InitialInputError<LinkOf<E>>> {
         loop {
-            let delivery = self
+            let received = self
                 .domain
                 .wait_for_input(
                     Some(self.binding.clone()),
                     poll_fn(|cx| {
-                        loop {
-                            let mut area = self.receiver.lock();
-                            let Some(delivery) = area.front() else {
-                                match area.poll_ready(cx) {
-                                    Poll::Ready(()) => continue,
-                                    Poll::Pending => return Poll::Pending,
-                                }
-                            };
-                            // Only an Initial or more 0-RTT on the same link,
-                            // with the client's original source ID and version,
-                            // belongs to this attempt.
-                            let packet = (delivery.arrival().link().id() == &self.link_id)
-                                .then(|| first_packet(delivery.bytes(), &self.recognizer))
-                                .flatten()
-                                .filter(|(source, version)| {
-                                    *source == self.client_scid && *version == self.version
-                                });
-                            let datagram = packet.map(|_| claim_copied::<E>(delivery));
-                            let candidate = area.discard_front();
-                            // Dropping an unclaimed candidate can hand off the
-                            // datagram, so release the receive area first.
-                            drop(area);
-                            drop(candidate);
-                            if let Some(datagram) = datagram {
-                                return Poll::Ready(datagram);
-                            }
-                        }
+                        let mut area = self.receiver.lock();
+                        ready!(area.poll_ready(cx));
+                        // invariant: a ready receive area holds a record
+                        let delivery = area.front().expect("a queued datagram is there");
+                        let datagram = claim_copied::<E>(delivery);
+                        let record = area.discard_front();
+                        drop(area);
+                        drop(record);
+                        Poll::Ready(datagram)
                     }),
                 )
                 .await;
-            let datagram = InitialInputError::<LinkOf<E>>::resolve_wait(delivery)?;
+            let datagram = InitialInputError::<LinkOf<E>>::resolve_wait(received)?;
             match AttemptPackets::read(datagram.payload().as_ref(), &self.recognizer) {
                 Some(AttemptPackets::Initial(initial)) => {
                     if let Some(token) = self.check_initial(datagram, &initial)? {
@@ -170,22 +152,6 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> InitialArrival<'_, E, Tk>
                 })
             }
         }
-    }
-}
-
-/// The source connection ID and wire version of the first packet of the
-/// datagram `bytes` when it is an Initial or 0-RTT packet recognized by
-/// the admitting recognizer.
-fn first_packet(
-    bytes: &[u8],
-    recognizer: &impl VersionRecognizer,
-) -> Option<(ConnectionId, Version)> {
-    let identity = read_long_header_identity_for(bytes, recognizer)?;
-    match identity.packet_type() {
-        LongPacketType::Initial | LongPacketType::ZeroRtt => {
-            Some((identity.scid(), identity.version()))
-        }
-        LongPacketType::Handshake | LongPacketType::Retry => None,
     }
 }
 

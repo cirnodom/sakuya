@@ -42,7 +42,7 @@ thread_local! {
 struct OfferEvents;
 
 #[derive(Clone)]
-struct NoSharedEvents;
+pub(super) struct NoSharedEvents;
 
 impl SharedEvents for NoSharedEvents {
     const ENABLED: bool = false;

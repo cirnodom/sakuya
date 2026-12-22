@@ -479,3 +479,54 @@ fn releasing_the_host_backlog_frees_registrations_before_the_next_attempt() {
         drop(input);
     });
 }
+
+#[test]
+fn attempts_with_an_empty_destination_connection_id_are_told_apart() {
+    use nitori_hetero::sum::inject;
+    use sakuya_wire_v1::header::VERSION;
+
+    run(async {
+        let tokens = aead_tokens();
+        let server = server_on(server_config_with(tokens.clone()));
+        let mut incoming = server.attempts;
+        let original_dcid = ConnectionId::new(&[0x41; 8]).unwrap();
+        // A valid Retry token admits an Initial whatever its destination.
+        // Without a connection ID the attempts share the entry of the
+        // server's local end, and here the source connection ID as well.
+        let scid = [0x5c; 4];
+        let mut attempts = Vec::new();
+        for _ in 0..2 {
+            let socket = bind();
+            let peer: PeerOf<Udp> = inject(socket.local_address());
+            let link = within("a link to the server", socket.connect(server.address))
+                .await
+                .unwrap();
+            let token = tokens
+                .issue_retry(&peer, &original_dcid, VERSION, UtcDateTime::now())
+                .unwrap();
+            send_on(&link, initial_with_token(&[], &scid, &token, 1200)).await;
+            let input = registered(&mut incoming).await;
+            assert_eq!(input.facts().peer, peer);
+            attempts.push((link, input));
+        }
+        // More of either attempt is its own and makes no other.
+        for (link, _) in &attempts {
+            send_on(link, long_packet(true, &[], &scid, 1200)).await;
+            send_on(link, long_packet(false, &[], &scid, 100)).await;
+        }
+        quiet("another incoming connection", incoming.recv()).await;
+        #[cfg(feature = "test-util")]
+        {
+            let used = server.endpoint.quota_used_bytes();
+            assert_eq!(used.unclaimed, 0);
+            // Each attempt holds its first datagram and one receive block.
+            assert!(used.incoming > 2 * (1200 + 16 * 1024), "{}", used.incoming);
+        }
+        for (_, input) in attempts {
+            let input = within("the Initial is there", input.initial_arrived())
+                .await
+                .unwrap();
+            assert!(matches!(input.facts().token, ReturnedToken::Retry { .. }));
+        }
+    });
+}

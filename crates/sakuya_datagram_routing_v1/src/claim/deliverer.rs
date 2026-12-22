@@ -15,9 +15,12 @@ use super::finish::{ReleaseUnclaimed, UnclaimedHandoff};
 /// same receiver; a receiver shared by deliverers never merges their
 /// candidates.
 ///
-/// A deliverer only delivers. It does not judge whether a datagram belongs to
-/// it: the receiver judges later, with state the deliverer cannot reach, and
-/// claims or drops the candidate. Candidates do not refer back to the
+/// A deliverer only delivers. Whether a datagram belongs to the receiver is
+/// mostly for the receiver to judge later, with state the deliverer cannot
+/// reach; it then claims or drops the candidate. A deliverer that itself holds
+/// all it takes to judge may do so as it delivers: it [claims in
+/// place](DatagramClaimCandidate::claim_in_place) before it posts, or copies
+/// nothing and drops the candidate. Candidates do not refer back to the
 /// deliverer.
 ///
 /// A deliverer whose backend is no longer available copies nothing and drops

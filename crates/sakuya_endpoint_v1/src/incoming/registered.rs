@@ -89,8 +89,9 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> RegisteredInput<E, Tk> {
     /// with 0-RTT uses the same receiver and token record to await its Initial.
     ///
     /// Only a matching link, client source connection ID and version can
-    /// extend this flight. The Initial can follow 0-RTT in its datagram, which
-    /// needs to be at least 1200 bytes.
+    /// extend this flight; other datagrams go to the host as they arrive. The
+    /// Initial can follow 0-RTT in its datagram, which needs to be at least
+    /// 1200 bytes.
     /// Matching 0-RTT datagrams can join the flight up to the receiver's
     /// limit. The receiver records a NEW_TOKEN only when the Initial fits.
     /// A stopped binding still supplies its queued input.
@@ -114,9 +115,6 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> RegisteredInput<E, Tk> {
                 domain: &self.route.domain,
                 receiver: &mut self.route.receiver,
                 binding: self.route.link.registration(),
-                link_id: self.route.link.id().clone(),
-                client_scid: self.route.client_scid,
-                version: self.route.facts.version,
                 recognizer: self.route.version.recognizer,
                 datagrams: &mut self.datagrams,
                 tokens: self.route.tokens.as_ref(),

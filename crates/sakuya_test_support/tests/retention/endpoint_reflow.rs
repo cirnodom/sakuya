@@ -381,9 +381,8 @@ pub async fn run_reflow_quota_zero_checks() {
     .await;
     let input = next_attempt(&mut incoming).await;
     // A second datagram (< MIN_DATAGRAM_SIZE) still enters the incoming receiver
-    // (`incoming` quota) and creates an unclaimed candidate copy (`unclaimed` quota);
-    // once handed off, any unclaimed copy is released by `StatelessCheck::TooSmall`
-    // without spawning another incoming connection.
+    // (`incoming` quota). The attempt claims it as it is delivered, so no
+    // unclaimed copy stays.
     send_on(&link, long_packet(true, &dcid_start, &scid, &[], 600)).await;
     wait_until("incoming quota tracks queued datagram", true, || {
         endpoint.quota_used_bytes().incoming > INITIAL_LEN
@@ -403,8 +402,8 @@ pub async fn run_reflow_quota_zero_checks() {
     conn_task.abort();
     let _ = conn_task.await;
 
-    // 2. Dropping a registered input releases `incoming` and any
-    //    unclaimed candidate copy once the host admission task discards/processes it.
+    // 2. Dropping a registered input releases `incoming` with what it was
+    //    delivered, which makes no new attempt.
     let dcid_drop = [0x22; 8];
     send_on(
         &link,
@@ -421,16 +420,16 @@ pub async fn run_reflow_quota_zero_checks() {
         endpoint.quota_used_bytes().incoming > INITIAL_LEN
     })
     .await;
+    assert_eq!(endpoint.quota_used_bytes().unclaimed, 0);
     drop(input);
-    // The second datagram reflows into a new incoming connection (empty token);
-    // consume and drop it so `incoming` and `unclaimed` both drain to zero.
-    let reflowed = next_attempt(&mut incoming).await;
-    drop(reflowed);
-    assert_quotas_zero(
-        &endpoint,
-        "after dropping incoming and reflowed connections",
-    )
-    .await;
+    assert_eq!(endpoint.quota_used_bytes().incoming, 0);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), incoming.next())
+            .await
+            .is_err(),
+        "a datagram of the dropped attempt made another"
+    );
+    assert_quotas_zero(&endpoint, "after dropping the incoming connection").await;
 
     // 3a. The incoming connection can decide on a queued Initial in
     // one poll. A short Initial leaves it waiting for the next one.

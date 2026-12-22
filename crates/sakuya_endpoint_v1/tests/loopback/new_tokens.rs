@@ -135,25 +135,25 @@ fn a_late_initial_uses_its_new_token_only_when_the_incoming_connection_keeps_it(
         assert!(input.facts().born_from_zero_rtt);
         let mut arrived = pin!(input.initial_arrived());
 
-        // Wait for each arrival in order. Routing keeps an unclaimed
-        // copy of each datagram until the incoming connection claims it.
+        // Wait for each arrival in order. The incoming connection claims
+        // each at once, so routing keeps no copy.
         send_on(&link, initial.clone()).await;
         within("the Initial is queued first", async {
-            while server.endpoint.quota_used_bytes().unclaimed < INITIAL {
+            while server.endpoint.quota_used_bytes().incoming <= EARLY + BLOCK {
                 tokio::task::yield_now().await;
             }
         })
         .await;
+        let first_queued = server.endpoint.quota_used_bytes().incoming;
         send_on(&link, long_packet(false, &dcid, &scid, FOLLOWING)).await;
         within("both datagrams are queued", async {
-            while server.endpoint.quota_used_bytes().unclaimed < INITIAL + FOLLOWING {
+            while server.endpoint.quota_used_bytes().incoming == first_queued {
                 tokio::task::yield_now().await;
             }
         })
         .await;
         let queued = server.endpoint.quota_used_bytes();
-        assert_eq!(queued.unclaimed, INITIAL + FOLLOWING);
-        assert!(queued.incoming > EARLY + BLOCK);
+        assert_eq!(queued.unclaimed, 0);
         assert!(queued.incoming <= EARLY + BLOCK + RECORDS);
         assert_eq!(server.endpoint.dropped_input_counts(), Default::default());
 
@@ -254,21 +254,21 @@ fn a_late_invalid_retry_token_returns_a_close_without_first_flight_space() {
         assert!(facts.born_from_zero_rtt);
         send_on(&link, initial_with_token(&dcid, &scid, &token, INITIAL)).await;
         within("the Initial is queued first", async {
-            while server.endpoint.quota_used_bytes().unclaimed < INITIAL {
+            while server.endpoint.quota_used_bytes().incoming <= EARLY + BLOCK {
                 tokio::task::yield_now().await;
             }
         })
         .await;
+        let first_queued = server.endpoint.quota_used_bytes().incoming;
         send_on(&link, long_packet(false, &dcid, &scid, FOLLOWING)).await;
         within("both datagrams are queued", async {
-            while server.endpoint.quota_used_bytes().unclaimed < INITIAL + FOLLOWING {
+            while server.endpoint.quota_used_bytes().incoming == first_queued {
                 tokio::task::yield_now().await;
             }
         })
         .await;
         let queued = server.endpoint.quota_used_bytes();
-        assert_eq!(queued.unclaimed, INITIAL + FOLLOWING);
-        assert!(queued.incoming > EARLY + BLOCK);
+        assert_eq!(queued.unclaimed, 0);
         assert!(queued.incoming <= EARLY + BLOCK + RECORDS);
         let before = server.endpoint.dropped_input_counts();
         assert_eq!(before, Default::default());
@@ -288,8 +288,7 @@ fn a_late_invalid_retry_token_returns_a_close_without_first_flight_space() {
         };
         assert_eq!(input.facts(), &facts);
         let held = server.endpoint.quota_used_bytes();
-        assert_eq!(held.unclaimed, FOLLOWING);
-        assert_eq!(held.incoming, queued.incoming);
+        assert_eq!(held, queued);
         assert_eq!(server.endpoint.dropped_input_counts(), before);
 
         // The next wait takes only the remaining 0-RTT, releasing the
@@ -298,7 +297,6 @@ fn a_late_invalid_retry_token_returns_a_close_without_first_flight_space() {
             let mut waiting = pin!(input.initial_arrived());
             assert!(waiting.as_mut().now_or_never().is_none());
             let drained = server.endpoint.quota_used_bytes();
-            assert_eq!(drained.unclaimed, 0);
             assert_eq!(drained.incoming, EARLY + FOLLOWING);
         }
         assert_eq!(server.endpoint.quota_used_bytes().incoming, 0);

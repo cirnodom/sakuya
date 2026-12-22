@@ -188,11 +188,12 @@ fn copies_for_the_service_driver_hold_no_more_bytes_than_their_quota_allows() {
 }
 
 #[test]
-fn a_copy_declined_while_another_waits_for_its_claim_is_counted_when_nothing_claims() {
+fn an_attempt_takes_its_datagrams_without_a_copy_for_the_host() {
     run(async {
+        const EARLY: usize = 100;
         let mut config = server_config();
-        // room for one copy
-        config.routing.unclaimed_byte_capacity = INITIAL;
+        // no room for a copy of an Initial
+        config.routing.unclaimed_byte_capacity = INITIAL - 1;
         let server = server_on(config);
         let mut incoming = server.attempts;
         let peer = bind();
@@ -201,24 +202,21 @@ fn a_copy_declined_while_another_waits_for_its_claim_is_counted_when_nothing_cla
             .unwrap();
         let scid = [0x5c; 4];
         let dcid = [0x01; 8];
-        send_on(&link, long_packet(true, &dcid, &scid, INITIAL)).await;
+        send_on(&link, long_packet(false, &dcid, &scid, EARLY)).await;
         let first = registered(&mut incoming).await;
-        // The attempt's two later datagrams wait in its receiver, each with
-        // a candidate that decides when the incoming connection reads: the
-        // first has its copy, the second finds the room taken.
+        // The attempt takes its own Initial, so the missing copy is no loss.
         send_on(&link, long_packet(true, &dcid, &scid, INITIAL)).await;
-        send_on(&link, long_packet(true, &dcid, &scid, INITIAL)).await;
-        quiet("another incoming connection", incoming.recv()).await;
-        counted(&server.endpoint, |c| c.unclaimed_bytes_full, 0).await;
-
-        // Dropping the incoming connection drops what waited: the second
-        // datagram has no copy and nobody claimed it.
-        drop(first);
+        // It leaves one of another client, which is then lost, before
+        // anything reads.
+        send_on(&link, long_packet(true, &dcid, &[0x5d; 4], INITIAL)).await;
         counted(&server.endpoint, |c| c.unclaimed_bytes_full, 1).await;
-        // the first one's copy went to the service driver, which makes a new
-        // incoming connection of it
-        let again = registered(&mut incoming).await;
-        drop(again);
+
+        let first = within("the Initial arrives", first.initial_arrived())
+            .await
+            .unwrap();
+        drop(first);
+        quiet("another incoming connection", incoming.recv()).await;
+        counted(&server.endpoint, |c| c.unclaimed_bytes_full, 1).await;
     });
 }
 
