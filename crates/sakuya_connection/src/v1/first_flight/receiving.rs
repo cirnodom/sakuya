@@ -35,8 +35,8 @@ use crate::{
         events::ConnectionEvents,
         input::{HeldInput, LogicalPathDatagramReceiver, short_dcid_len},
         receive::{
-            ReceivedPacket, open, owe_ack, packet_number_offset, read_frames, record_received,
-            reserved_bits_set, v1_error,
+            ReceivedPacket, long_scid, open, owe_ack, packet_number_offset, read_frames,
+            record_received, reserved_bits_set, v1_error,
         },
     },
 };
@@ -82,7 +82,9 @@ impl<B: CryptoReceiveBuffer> InitialReader<'_, B> {
 /// packet type, its CRYPTO data goes into the CRYPTO receiver at Initial,
 /// and it is recorded in the receive journals and the ACK obligation of the
 /// Initial space. A 0-RTT packet is held. A Handshake or 1-RTT packet is
-/// dropped: no keys for it can come before the connection is made. A
+/// dropped: no keys for it can come before the connection is made. So is a
+/// packet that names another Source Connection ID than the first packet of
+/// its datagram (§7.2, §12.2). A
 /// datagram delivered is judged in the receiver's receive area before it is
 /// read: it is claimed when its first packet is an Initial or 0-RTT packet
 /// of the attempt, as below, or of the first datagram read, and removed
@@ -251,6 +253,12 @@ where
             }
             Err(IntoPacketsError::UnreadableBoundary { .. }) => break,
         };
+        // a client puts packets of one connection in a datagram (RFC 9000
+        // §12.2): one after the first that names another source is not of
+        // the attempt
+        if long_scid(&packet).is_some_and(|source| source != scid) {
+            continue;
+        }
         match packet.level() {
             EncryptionLevel::Initial if initial_allowed => {
                 receive_initial::<T, L, Ie, Iv, _, Tls, Ti, V>(

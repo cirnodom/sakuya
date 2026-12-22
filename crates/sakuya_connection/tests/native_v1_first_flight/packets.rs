@@ -95,12 +95,16 @@ pub(super) fn padded_initial(
 }
 
 pub(super) fn zero_rtt(payload: &[u8], keys: &DirectionKeys<AwsLcBackend>) -> Bytes {
-    let header = LongPacketHeader::zero_rtt(
-        cid(&CLIENT_DCID),
-        cid(&CLIENT_CID),
-        NUMBER_LEN,
-        length(payload.len()),
-    );
+    zero_rtt_from(cid(&CLIENT_CID), payload, keys)
+}
+
+pub(super) fn zero_rtt_from(
+    source: ConnectionId,
+    payload: &[u8],
+    keys: &DirectionKeys<AwsLcBackend>,
+) -> Bytes {
+    let header =
+        LongPacketHeader::zero_rtt(cid(&CLIENT_DCID), source, NUMBER_LEN, length(payload.len()));
     protect(header, 0, payload, 0, keys)
 }
 

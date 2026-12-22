@@ -36,7 +36,7 @@ use super::{
     Parts,
     common::{Outer, advance_to, ms},
     fixtures::{CLIENT_CID, CLIENT_DCID, Routing, arrived, cid, link, server_capacities},
-    packets::{PacketKeys, client_hello, crypto, initial, padded_initial, zero_rtt},
+    packets::{PacketKeys, client_hello, crypto, initial, padded_initial, zero_rtt, zero_rtt_from},
 };
 
 pub(super) fn state() -> FirstFlightReadState<ServerChoices> {
@@ -699,5 +699,57 @@ fn a_recognizer_can_decline_packet_decoding_after_the_identity_check() {
             state.first_client_hello().unwrap().encoded().encoded(),
             hello.as_slice()
         );
+    }
+}
+
+#[test]
+fn reading_the_first_flight_drops_the_packets_of_another_source_in_the_same_datagram() {
+    let keys = PacketKeys::new();
+    let hello = client_hello();
+    // This Initial would complete the message if it were read.
+    let other_source = initial(
+        cid(&[0xaa; CLIENT_CID.len()]),
+        1,
+        &crypto(20, &hello[20..]),
+        MIN_DATAGRAM_SIZE,
+        &keys.client_initial,
+    );
+    let start = padded_initial(0, &crypto(0, &hello[..20]), &keys.client_initial);
+    let early = zero_rtt(&[0x01], &keys.client_initial);
+    let other_early = zero_rtt_from(
+        cid(&[0xaa; CLIENT_CID.len()]),
+        &[0x01],
+        &keys.client_initial,
+    );
+    let others = [other_source.as_ref(), other_early.as_ref()].concat();
+    let coalesced = [
+        Bytes::from([start.as_ref(), &others].concat()),
+        Bytes::from([early.as_ref(), start.as_ref(), &others].concat()),
+    ];
+    for (datagram, packets) in coalesced.into_iter().zip([1, 2]) {
+        let first_link = link();
+        let (routing, mut receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
+        let mut state = state();
+        state.keep_layout();
+        advance_to(ms(1));
+        let taken = arrived(datagram, &first_link);
+        let outer = Outer::new();
+        {
+            let mut reading = pin!(read_first_flight::<ServerChoices, Parts, _, _, _, _>(
+                &mut state,
+                [taken],
+                &mut receiver,
+                MessageLimits::default(),
+            ));
+            assert!(outer.poll(&mut reading).is_pending());
+            let following = padded_initial(2, &crypto(20, &hello[20..]), &keys.client_initial);
+            routing.deliver(following, &first_link);
+            assert!(matches!(outer.poll(&mut reading), Poll::Ready(Ok(()))));
+        }
+        let [first, second] = state.layout().unwrap().datagrams() else {
+            panic!("expected two datagrams: {:?}", state.layout());
+        };
+        assert_eq!(first.packets().len(), packets);
+        assert_eq!(second.packets().len(), 1);
     }
 }
