@@ -86,6 +86,9 @@ impl<E: EndpointChoices> fmt::Debug for PassthroughHandoff<E> {
 /// revokes them all.
 pub struct PassthroughReceiver<E: EndpointChoices> {
     receiver: ConnectionDatagramReceiver<E>,
+    /// The registration under the client's first destination connection ID,
+    /// kept until the receiver is dropped.
+    _initial: Option<RegistrationOf<E>>,
     client: LinkIdOf<E>,
     client_scid: ConnectionId,
     registrar: PassthroughRegistrar<E>,
@@ -93,10 +96,12 @@ pub struct PassthroughReceiver<E: EndpointChoices> {
 
 impl<E: EndpointChoices> PassthroughReceiver<E> {
     /// The receiver of the client's datagrams over `client`, whose source
-    /// connection ID is `client_scid`.
+    /// connection ID is `client_scid`, with the registration `initial` under
+    /// the client's first destination connection ID.
     pub(crate) fn new(
         domain: Arc<Domain<E>>,
         receiver: ConnectionDatagramReceiver<E>,
+        initial: Option<RegistrationOf<E>>,
         client: LinkIdOf<E>,
         client_scid: ConnectionId,
         versions: SmallVec<[Version; 2]>,
@@ -109,6 +114,7 @@ impl<E: EndpointChoices> PassthroughReceiver<E> {
         };
         Self {
             receiver,
+            _initial: initial,
             client,
             client_scid,
             registrar,

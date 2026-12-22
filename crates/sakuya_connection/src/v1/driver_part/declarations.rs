@@ -62,7 +62,8 @@ pub use crate::v1::{
         level::{Handshake, Initial, OneRtt, ZeroRtt},
     },
     connection_ids::{
-        ConnectionIdFactoryOf, ResetTokenRegistrarOf, timer::ConnectionIdDeadlinesChanged,
+        ConnectionIdFactoryOf, LocalConnectionIdRegistrationOf, ResetTokenRegistrarOf,
+        timer::ConnectionIdDeadlinesChanged,
     },
     feedback::driver::EarlyFrameFeedback,
     idle::driver::IdleDeadlineChanged,
@@ -403,6 +404,7 @@ nitori_driver::part! { pub
             One<EarlyKeys>,
             One<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
             One<AeadUsage>,
+            One<InitialDestinationRegistration<LocalConnectionIdRegistrationOf<T>>>,
             One<LocalHandshakeConnectionId>,
             One<PeerHandshakeConnectionId>,
             One<RecoveryThresholds>,

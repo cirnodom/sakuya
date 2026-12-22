@@ -338,8 +338,9 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingStart<E, S> {
             }
         }
         // From here the receiver is the connection's, which judges what it
-        // reads: the client may now change its address.
-        self.route.receiver.leave_incoming();
+        // reads: the client may now change its address. The registration it
+        // was found by stays in place and goes to the connection by itself.
+        let initial_destination_registration = self.route.receiver.leave_incoming();
         let Self {
             config,
             route:
@@ -391,6 +392,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingStart<E, S> {
                 IncomingFlight::Read(state) => FirstFlight::Read(*state),
             },
             initial_receiver: InitialPathReceiver::new(receiver),
+            initial_destination_registration,
             reset_token_registry: domain.reset_tokens.clone(),
             first_local_connection_id: first_local.id,
             local_connection_id_issuer: first_local.issuer,

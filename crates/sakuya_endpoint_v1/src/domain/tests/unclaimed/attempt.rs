@@ -152,7 +152,7 @@ fn once_started_the_receiver_judges_what_it_reads() {
     routing.route(&before);
     // The deliverer looks once at who judges each datagram, so the one before
     // and the ones after the switch stand for every way they can interleave.
-    born.receiver.leave_incoming();
+    let _registration = born.receiver.leave_incoming();
     assert_eq!(routing.domain.births.accounts().incoming().used(), 0);
 
     // Another source is still left out as it is delivered.
@@ -196,4 +196,29 @@ fn once_started_the_receiver_judges_what_it_reads() {
     assert_eq!(current.datagram().payload().as_ref(), moved.as_slice());
     current.discard();
     assert_nothing_for_the_host(&routing, &mut queue);
+}
+
+#[test]
+fn the_registration_leaves_the_receiver_when_the_attempt_starts() {
+    let (routing, mut queue) = Routing::new();
+    let index = || routing.domain.router.index().registration_count();
+    let mut born = registered(&routing, &mut queue);
+    let registration = born.receiver.leave_incoming();
+    assert!(registration.is_some());
+    assert!(born.receiver.leave_incoming().is_none());
+
+    // The entry was in place all along, and still leads to the receiver.
+    assert_eq!(index(), 1);
+    let bytes = packet(LongPacketType::Initial, SCID, 1200);
+    routing.route(&bytes);
+    let mut delivered = born.receiver.lock().box_front().expect("queued");
+    assert_eq!(delivered.delivery().claim(), bytes.as_slice());
+    drop(delivered);
+    assert_nothing_for_the_host(&routing, &mut queue);
+
+    // It is not the receiver's any more.
+    drop(born);
+    assert_eq!(index(), 1);
+    drop(registration);
+    assert_eq!(index(), 0);
 }

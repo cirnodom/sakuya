@@ -97,6 +97,7 @@ fn server_splits_initial_versions_from_handshake_and_path_receiver() {
         side: ServerOnlyStart::new(common::TestNewTokenIssuer),
         first_flight: FirstFlight::Datagrams(Vec::new()),
         initial_receiver: InitialPathReceiver::new(receiver),
+        initial_destination_registration: None,
         max_datagrams_per_poll: NonZeroUsize::MIN,
         max_held_inputs: 16,
         max_held_input_bytes: 64 << 10,

@@ -9,6 +9,7 @@ use sakuya_wire::parts::for_list_shapes;
 use sakuya_wire_v1::{connection_id::ConnectionId, header::V1};
 
 use crate::{
+    connection_id::local::ConnectionIdIssuer,
     protocol::{InitialKeysOf, Protocol, ProtocolList, ProtocolOf, VersionOf},
     share::LogicalPathKeys,
     start::{IntoDriverInputs, NodeStarts, PartStart, PartStarts},
@@ -41,6 +42,10 @@ pub type ConnectionStart<T, V = V1> = NodeStarts<
 pub struct RootStart<T: Choices, V: VersionProtection<T::Crypto> = V1> {
     /// Initial keys derived before accepting the connection, if any.
     pub initial_keys: Option<InitialKeys<T::Crypto, V>>,
+    /// The registration under the client's first destination connection ID,
+    /// for a server.
+    pub initial_destination_registration:
+        Option<<T::ConnectionIdIssuer as ConnectionIdIssuer>::Registration>,
     /// What the components specific to this side start with.
     pub side: <T::Side as Side>::Start,
 }
@@ -106,6 +111,7 @@ impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> Connection
             side,
             first_flight,
             initial_receiver,
+            initial_destination_registration,
             max_datagrams_per_poll,
             max_held_inputs,
             max_held_input_bytes,
@@ -141,7 +147,11 @@ impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> Connection
                 common.first_link,
                 path.take_received_bytes(),
             ),
-            root: RootStart { initial_keys, side },
+            root: RootStart {
+                initial_keys,
+                initial_destination_registration,
+                side,
+            },
             open: OpenStart {
                 local_connection_id_issuer,
                 crypto_receiver,

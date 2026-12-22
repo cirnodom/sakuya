@@ -244,6 +244,7 @@ where
         side: core.side,
         first_flight: core.first_flight,
         initial_receiver: core.initial_receiver,
+        initial_destination_registration: core.initial_destination_registration,
         max_datagrams_per_poll: config.max_datagrams_per_poll,
         max_held_inputs: config.max_held_inputs,
         max_held_input_bytes: config.max_held_input_bytes,

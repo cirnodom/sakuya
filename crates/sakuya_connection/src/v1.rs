@@ -147,7 +147,7 @@ use sakuya_wire_v1::{
 };
 
 use crate::{
-    connection_id::Rfc9000ConnectionIdFrames,
+    connection_id::{Rfc9000ConnectionIdFrames, local::ConnectionIdIssuer},
     error::{ConnectionErrorPart, TransportParameterValueErrorPart},
     frame_source::FrameSource,
     protocol::{Empty, PacketVersionSpec, Protocol, ProtocolStep, StreamResetsOf},
@@ -471,6 +471,12 @@ pub struct ConnectionArgs<
     pub first_flight: FirstFlight<T, V>,
     /// The datagram receiver of the connection's initial path.
     pub initial_receiver: InitialPathReceiver<T::Receiver>,
+    /// A server's registration under the destination connection ID of the
+    /// client's first Initial packets, which found its receiver before it
+    /// had a connection ID of its own; `None` for a client. The connection
+    /// keeps it apart from the receiver and drops it when it ends.
+    pub initial_destination_registration:
+        Option<<T::ConnectionIdIssuer as ConnectionIdIssuer>::Registration>,
     /// How many inputs, datagrams and held inputs released, the receiving
     /// call of a logical path handles at most in one poll before it yields.
     pub max_datagrams_per_poll: NonZeroUsize,

@@ -285,6 +285,7 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
             loss_thresholds,
             first_flight: FirstFlight::Datagrams(Vec::new()),
             initial_receiver: InitialPathReceiver::new(receiver),
+            initial_destination_registration: None,
             reset_token_registry: domain.reset_tokens.clone(),
             first_local_connection_id: first_local.id,
             local_connection_id_issuer: first_local.issuer,

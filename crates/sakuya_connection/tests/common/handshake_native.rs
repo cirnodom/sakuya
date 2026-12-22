@@ -344,6 +344,7 @@ where
         side,
         first_flight,
         initial_receiver: InitialPathReceiver::new(receiver),
+        initial_destination_registration: None,
         max_datagrams_per_poll: NonZeroUsize::new(16).expect("not zero"),
         max_held_inputs: 16,
         max_held_input_bytes: 64 << 10,

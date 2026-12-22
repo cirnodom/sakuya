@@ -257,13 +257,15 @@ impl<E: EndpointChoices> fmt::Debug for EndpointDeliverer<E> {
 /// the [`Receiver`](sakuya_connection::v1::MakerChoices::Receiver) of its
 /// connections' choices.
 ///
-/// It is the delivery queue its route entries post to, and it holds some
-/// of those entries: the one under the client's first destination
-/// connection ID, for a server, and the entry of a zero-length first local
-/// connection ID, registered by its local end. They are revoked when the
-/// receiver is dropped, with the connection's first logical path. The
-/// entries of the connection IDs that are not empty are kept by the
-/// connection's local connection ID strategy.
+/// It is the delivery queue its route entries post to, and it holds the
+/// entry of a zero-length first local connection ID, registered by its
+/// local end, which is revoked when the receiver is dropped, with the
+/// connection's first logical path. The entries of the connection IDs that
+/// are not empty are kept by the connection's local connection ID strategy.
+///
+/// While it is the receiver of an incoming attempt, it also holds the entry
+/// under the client's first destination connection ID. The connection takes
+/// that one over when it starts and keeps it as long as it lasts.
 pub struct ConnectionDatagramReceiver<E: EndpointChoices> {
     queue: ReceiveQueueOf<E>,
     byte_capacity: usize,
@@ -311,11 +313,16 @@ impl<E: EndpointChoices> ConnectionDatagramReceiver<E> {
     /// Ends the time as the receiver of an incoming attempt: what reads it
     /// from now on judges each datagram itself, and what the receiver holds
     /// and takes in no longer counts in the quota of the attempts.
-    pub(crate) fn leave_incoming(&mut self) {
+    ///
+    /// Returns the entry under the client's first destination connection ID,
+    /// still in place, for the new owner to keep: dropping it revokes it.
+    #[must_use]
+    pub(crate) fn leave_incoming(&mut self) -> Option<RegistrationOf<E>> {
         if let Some(judged_by_reader) = &self.judged_by_reader {
             judged_by_reader.set();
         }
         self.queue.lock().stop_charging();
+        self.initial.take()
     }
 
     /// A poster to the receiver's queue, for the deliverer of a new entry.

@@ -580,7 +580,7 @@ fn handoff<E: EndpointChoices, S: AcceptingServerRole<E>>(
     let client = link.id().clone();
     // The receiver goes to the application, whose memory it is, and which
     // judges what it receives.
-    receiver.leave_incoming();
+    let registration = receiver.leave_incoming();
     let zero_rtt = held
         .into_iter()
         .map(|held| match held {
@@ -603,6 +603,13 @@ fn handoff<E: EndpointChoices, S: AcceptingServerRole<E>>(
         client_hello,
         layout,
         zero_rtt,
-        receiver: PassthroughReceiver::new(domain, receiver, client, client_scid, versions),
+        receiver: PassthroughReceiver::new(
+            domain,
+            receiver,
+            registration,
+            client,
+            client_scid,
+            versions,
+        ),
     }
 }

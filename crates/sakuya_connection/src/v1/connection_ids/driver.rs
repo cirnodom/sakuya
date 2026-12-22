@@ -36,11 +36,11 @@ use crate::{
 
 use super::{
     ConnectionIdFactoryOf, ConnectionIdFactoryState, ConnectionIdFactoryStateOf,
-    FirstLocalConnectionId, InitialDestinationConnectionIds, LocalConnectionIdIssuer,
-    LocalHandshakeConnectionId, LocalTransportParameters, PathDestinationConnectionIds,
-    PathDestinationConnectionIdsOf, PathLocalConnectionIds, PathLocalConnectionIdsOf,
-    PeerHandshakeConnectionId, ResetTokenRegistrarOf, initial_local_ids, initial_peer_ids,
-    path_handshake_connection_id,
+    FirstLocalConnectionId, InitialDestinationConnectionIds, InitialDestinationRegistration,
+    LocalConnectionIdIssuer, LocalConnectionIdRegistrationOf, LocalHandshakeConnectionId,
+    LocalTransportParameters, PathDestinationConnectionIds, PathDestinationConnectionIdsOf,
+    PathLocalConnectionIds, PathLocalConnectionIdsOf, PeerHandshakeConnectionId,
+    ResetTokenRegistrarOf, initial_local_ids, initial_peer_ids, path_handshake_connection_id,
 };
 
 pub(super) fn active_limit(parameters: &LocalTransportParameters<Part>) -> ActiveConnectionIdLimit {
@@ -88,6 +88,8 @@ mod number {
     #[derive(Numbered)]
     pub struct LocalConnectionIdIssuer;
     #[derive(Numbered)]
+    pub struct InitialDestinationRegistration;
+    #[derive(Numbered)]
     pub struct ConnectionIdFactoryState;
     #[derive(Numbered)]
     pub struct PathDestinationConnectionIds;
@@ -97,6 +99,9 @@ mod number {
 
 impl<C: ConnectionIdIssuer> Numbered for LocalConnectionIdIssuer<C> {
     type Number = <number::LocalConnectionIdIssuer as Numbered>::Number;
+}
+impl<R> Numbered for InitialDestinationRegistration<R> {
+    type Number = <number::InitialDestinationRegistration as Numbered>::Number;
 }
 impl<F, K, D> Numbered for ConnectionIdFactoryState<F, K, D> {
     type Number = <number::ConnectionIdFactoryState as Numbered>::Number;
@@ -279,6 +284,45 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Handsha
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+}
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout>
+    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for InitialDestinationRegistration<LocalConnectionIdRegistrationOf<T>>
+where
+    T: Choices,
+    P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+    L: PartList<L>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+    fn build<I: Pos>(
+        start: &mut ConnectionStartOf<T, P>,
+        _: &DriverConnectionArgs<T, P>,
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, I>,
+    ) -> Self {
+        Self::new(
+            P::root_start_mut(start)
+                .initial_destination_registration
+                .take(),
+        )
+    }
+}
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for InitialDestinationRegistration<LocalConnectionIdRegistrationOf<T>>
+where
+    T: Choices,
+    P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,

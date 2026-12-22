@@ -21,6 +21,7 @@ use nitori_hetero::list::{At, FullList, List0, NonEmpty, for_list_shapes};
 use nitori_hetero::position::In;
 use sakuya_connection::{
     clock::LinkIdOf,
+    connection_id::local::ConnectionIdIssuer,
     protocol::{ProtocolList, VersionOf},
     start::PartStart,
     v1::{
@@ -297,6 +298,8 @@ pub(crate) struct CoreFacts<T: v1::Choices, V: VersionProtection<T::Crypto> = V1
     pub(crate) loss_thresholds: LossThresholds,
     pub(crate) first_flight: FirstFlight<T, V>,
     pub(crate) initial_receiver: InitialPathReceiver<T::Receiver>,
+    pub(crate) initial_destination_registration:
+        Option<<T::ConnectionIdIssuer as ConnectionIdIssuer>::Registration>,
     pub(crate) reset_token_registry: T::ResetTokenRegistry,
     pub(crate) first_local_connection_id: FirstLocalConnectionId,
     pub(crate) local_connection_id_issuer: LocalConnectionIdIssuer<T::ConnectionIdIssuer>,

@@ -49,8 +49,8 @@ pub use crate::v1::close_request::{ApplicationCloseRequest, DatagramAcceptance};
 #[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::connection_ids::driver)]
 pub use crate::v1::connection_ids::{
     ConnectionIdFactoryStateOf, FirstLocalConnectionId, InitialDestinationConnectionIds,
-    LocalConnectionIdIssuer, LocalHandshakeConnectionId, PathDestinationConnectionIdsOf,
-    PathLocalConnectionIdsOf, PeerHandshakeConnectionId,
+    InitialDestinationRegistration, LocalConnectionIdIssuer, LocalHandshakeConnectionId,
+    PathDestinationConnectionIdsOf, PathLocalConnectionIdsOf, PeerHandshakeConnectionId,
 };
 
 #[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::amplification::driver)]

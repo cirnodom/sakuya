@@ -106,6 +106,7 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
     // The first flight keeps its receive history. It must not replace
     // the limits supplied for subsequent arrivals and other spaces.
     old_args.state.max_ack_ranges = MaxAckRanges::DEFAULT;
+    old_args.initial_destination_registration = Some(());
     old_args.max_held_inputs = 0;
     old_args.max_held_input_bytes = 0;
     let (start, args) = old_args.into_driver_inputs();
@@ -276,4 +277,15 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
         .unwrap()
         .unwrap();
     assert!(receiver_poster.is_closed(), "the path owned the receiver");
+    driver
+        .operate(&KeyAddress::<Root, Root>::here(), |view| {
+            let registration =
+                ViewField::<v1::connection_ids::InitialDestinationRegistration<()>>::field(&view);
+            assert!(
+                registration.is_registered(),
+                "the connection keeps the registration past its first path"
+            );
+        })
+        .unwrap()
+        .unwrap();
 }

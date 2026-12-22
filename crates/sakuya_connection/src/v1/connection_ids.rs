@@ -297,6 +297,33 @@ impl<C: ConnectionIdIssuer> LocalConnectionIdIssuer<C> {
     }
 }
 
+/// The routing registration `R` a server's connection starts with, under the
+/// destination connection ID of the client's first Initial packets.
+///
+/// The connection node keeps it, apart from the datagram receiver it leads
+/// to: it lasts as long as the connection does, not the first logical path.
+/// A client's connection has none.
+pub struct InitialDestinationRegistration<R>(Option<R>);
+
+impl<R> InitialDestinationRegistration<R> {
+    pub(super) fn new(registration: Option<R>) -> Self {
+        Self(registration)
+    }
+
+    /// Whether the connection keeps a registration.
+    pub fn is_registered(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+impl<R> fmt::Debug for InitialDestinationRegistration<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("InitialDestinationRegistration")
+            .field(&self.is_registered())
+            .finish()
+    }
+}
+
 impl<C: ConnectionIdIssuer> fmt::Debug for LocalConnectionIdIssuer<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LocalConnectionIdIssuer")
