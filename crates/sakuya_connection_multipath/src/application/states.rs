@@ -9,20 +9,24 @@ use core::marker::PhantomData;
 use nitori_driver::{
     component::{ArgsOf, Build, Component, Part as DriverPart, PartList},
     need::{
-        ComponentWaker, Defer, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under, View,
-        WakerOf,
+        ComponentWaker, Defer, Members, Mut, OwnKey, Pos, Ref, Requests, SequentialNeeds, Under,
+        View, WakerOf,
     },
     nitori_hetero::{List, list::List0, list_pat},
     react::{NodeEnding, NodeStarted, Point, Reaction},
+    request::NodeRequest,
+    structure::KeyAddress,
 };
 use sakuya_connection::{
     clock::{InstantOf, LinkIdOf},
-    kind::{self, PathEntryKey},
+    error::ConnectionErrorsOf,
+    kind::{self, ConnectionRequest, PathEntryKey},
     role::ActiveLinkPath,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
     v1::{
-        Choices, LocalConnectionIdStrategyOf,
+        Choices, CloseCauseOf, LocalConnectionIdStrategyOf,
+        close::CloseReasonRecord,
         close_request::DatagramAcceptance,
         component_events::{HandshakeConfirmed, LocalConnectionIdsChanged},
         connection_ids::{LocalConnectionIdRegistrationOf, PathLocalConnectionIdsOf},
@@ -30,11 +34,11 @@ use sakuya_connection::{
         path_validation::{PathValidationOf, PathValidationOutcome, ValidationOutcomeReached},
     },
 };
-use sakuya_wire_multipath::path_id::PathId;
+use sakuya_wire_multipath::{error::PATH_UNSTABLE_OR_POOR, path_id::PathId};
 
 use crate::{
-    MultipathChoices, blocked::MultipathLocalConnectionIdStrategy, preparation::PathTableOf,
-    sending::PathControlPending,
+    MultipathChoices, blocked::MultipathLocalConnectionIdStrategy, paths::State,
+    preparation::PathTableOf, sending::PathControlPending,
 };
 
 /// What the host's path capabilities keep at the connection node
@@ -102,6 +106,9 @@ pub(crate) enum PathValidity {
 struct PathRecord {
     validity: PathValidity,
     sending_stopped: bool,
+    // An open claimed the path, and its link path may only probe until its
+    // address is validated. Nobody else abandons it when that fails.
+    opened_unvalidated: bool,
     waiters: Waiters,
 }
 
@@ -110,6 +117,7 @@ impl PathRecord {
         Self {
             validity: PathValidity::Pending,
             sending_stopped: false,
+            opened_unvalidated: false,
             waiters: Waiters::default(),
         }
     }
@@ -194,6 +202,13 @@ impl PathHandleStates {
             PathValidationOutcome::MinimumUnsupported => PathValidity::MinimumUnsupported,
         };
         record.wake();
+    }
+
+    /// An open claimed `path`, whose first link path is a candidate.
+    pub(super) fn opened_unvalidated(&mut self, path: PathId) {
+        if let Some(record) = self.paths.get_mut(&path) {
+            record.opened_unvalidated = true;
+        }
     }
 
     /// This endpoint stopped sending on `path`: its send side ended, as it
@@ -507,6 +522,60 @@ where
                 states.validation_concluded(key.0, outcome);
             }
         });
+    }
+}
+
+/// Abandon a path that an open started over a candidate, as its last link
+/// path ends before any was active: "If validation fails, the client MUST
+/// NOT use the path" and "the endpoint MUST explicitly close the path"
+/// (RFC 10069 §3.1). A part that claims a path itself decides this for it.
+#[doc(hidden)]
+pub struct AbandonUnvalidatedPath<T, P>(PhantomData<fn() -> (T, P)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P> Reaction<NodeEnding<kind::LinkPath<T, P>>> for AbandonUnvalidatedPath<T, P>
+where
+    T: Choices<Host: MultipathChoices>,
+    P: LogicalPathKeys<Key = PathId> + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+{
+    type Needs = List![
+        Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+        OwnKey<LinkIdOf<T>>,
+        Ref<PathEntryKey<P>>,
+        Under<DatagramAcceptance, Ref<PathTableOf<T>>>,
+        Under<PacketNumbers, List![OwnKey<LinkIdOf<T>>, Ref<PendingProbePings>]>,
+        Ref<PathHandleStates>,
+        Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
+    ];
+
+    fn run<I: Pos>(
+        list_pat![reason, ending, key, tables, links, states, requests]: View<'_, Self::Needs, I>,
+        (): (),
+    ) {
+        let path = key.0;
+        let is_unvalidated_open = states
+            .paths
+            .get(&path)
+            .is_some_and(|record| record.opened_unvalidated)
+            && tables
+                .iter()
+                .next()
+                .and_then(|(_, table)| table.paths())
+                .and_then(|paths| paths.state(path))
+                == Some(State::Claimed);
+        if reason.is_written()
+            || !is_unvalidated_open
+            || links.iter().any(|(_, list_pat![link, _])| *link != ending)
+        {
+            return;
+        }
+        requests.push(NodeRequest::new(
+            KeyAddress::here(),
+            ConnectionRequest::AbandonPath {
+                path,
+                error: PATH_UNSTABLE_OR_POOR,
+            },
+        ));
     }
 }
 

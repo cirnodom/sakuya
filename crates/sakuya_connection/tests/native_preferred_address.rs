@@ -121,7 +121,7 @@ fn link_for_last_request() -> TestLinkId {
     let (active, peer) = common::beside::attempts()
         .pop()
         .expect("a link beside the active link was requested");
-    TestLinkId::new::<()>((), peer, &active.binding)
+    TestLinkId::new::<()>(0, peer, &active.binding)
 }
 
 // A client whose active link goes to the server's address, which gives a link
@@ -367,7 +367,7 @@ fn confirmation_wakes_each_reader_without_initiating_a_connect() {
 
 fn beside(original: &TestLinkId, peer: std::net::SocketAddr) -> TestLink {
     TestLink(TestLinkId::new::<()>(
-        (),
+        0,
         common::address(peer),
         &original.binding,
     ))

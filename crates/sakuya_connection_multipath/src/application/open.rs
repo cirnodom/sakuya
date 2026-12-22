@@ -40,6 +40,7 @@ use crate::{
         PathAdmissions,
         claim::{OpenPathBlocked, OpenPathError},
         handshake_address::HandshakeAddressOf,
+        preferred_address::{FirstUse, LiveLinksNeed, PreferredAddressesOf},
     },
     preparation::PathTableOf,
 };
@@ -61,6 +62,16 @@ use crate::{
 ///
 /// When the peer sent `disable_active_migration`, opening another path to
 /// its handshake address fails without claiming an ID (RFC 10069 §2.2).
+///
+/// A link to the server's preferred address from the local address of the
+/// initial path belongs to that path's migration (RFC 10069 §2.2). Until the
+/// path has migrated there, opening another one fails without claiming an
+/// ID. From another local address, or once the initial path is abandoned,
+/// the path opens over a candidate link path instead: it only probes until
+/// the address is validated (RFC 9000 §21.5.3), then becomes active. Its
+/// handle is given at once; wait with
+/// [`path_validated`](super::AwaitPathValidation::path_validated). If the
+/// validation fails, the connection abandons the path.
 ///
 /// Once opened, the connection manages the path: dropping its handles
 /// does not abandon it.
@@ -88,8 +99,9 @@ pub trait OpenPaths: ConnectionCloseCause + Sized {
     /// # Errors
     ///
     /// [`OpenPathWaitError`] when no path can be opened by waiting: the
-    /// peer forbids this address, the connection did not negotiate
-    /// multipath, cannot issue the path a connection ID, or is closed.
+    /// peer forbids this address, the initial path has to migrate to it
+    /// first, the connection did not negotiate multipath, cannot issue the
+    /// path a connection ID, or is closed.
     fn open_path(&self, link: Self::Link) -> Self::OpenPath<'_>;
 
     /// Open a path over `link` now.
@@ -133,6 +145,14 @@ pub enum TryOpenPathError<C> {
         /// Why the address cannot be used.
         source: crate::paths::HandshakeAddressForbiddenError,
     },
+    /// The link leads to the server's preferred address from the local
+    /// address of the initial path, which has not migrated there (RFC 10069
+    /// §2.2).
+    #[snafu(transparent)]
+    PreferredAddressRequiresMigration {
+        /// Why the address cannot be used.
+        source: crate::paths::PreferredAddressRequiresMigrationError,
+    },
     /// The connection is closed, or closing.
     #[snafu(transparent)]
     ConnectionClosed {
@@ -161,6 +181,14 @@ pub enum OpenPathWaitError<C> {
         /// Why the address cannot be used.
         source: crate::paths::HandshakeAddressForbiddenError,
     },
+    /// The link leads to the server's preferred address from the local
+    /// address of the initial path, which has not migrated there (RFC 10069
+    /// §2.2).
+    #[snafu(transparent)]
+    PreferredAddressRequiresMigration {
+        /// Why the address cannot be used.
+        source: crate::paths::PreferredAddressRequiresMigrationError,
+    },
     /// The connection is closed, or closing.
     #[snafu(transparent)]
     ConnectionClosed {
@@ -179,7 +207,16 @@ pub type OpenPathNeeds<T, L> = SequentialNeeds<
     List![
         Ref<CloseReasonRecord<CloseCauseOf<T, L>>>,
         Cap<HandshakeConfirmation>,
-        Under<DatagramAcceptance, List![Mut<PathTableOf<T>>, Ref<LogicalPathAdmissions<L>>, Ref<HandshakeAddressOf<T>>]>,
+        LiveLinksNeed<T>,
+        Under<
+            DatagramAcceptance,
+            List![
+                Mut<PathTableOf<T>>,
+                Ref<LogicalPathAdmissions<L>>,
+                Ref<HandshakeAddressOf<T>>,
+                Ref<PreferredAddressesOf<T>>,
+            ],
+        >,
         List![Mut<super::states::PathHandleStates>, Cap<WakeNormalCap<T, L>>],
         Cap<AddLinkPathCap<T, L>>,
     ],
@@ -216,6 +253,9 @@ where
                 Err(TryOpenPathError::Blocked { .. }) => return Poll::Pending,
                 Err(TryOpenPathError::HandshakeAddressForbidden { source }) => {
                     Err(OpenPathWaitError::HandshakeAddressForbidden { source })
+                }
+                Err(TryOpenPathError::PreferredAddressRequiresMigration { source }) => {
+                    Err(OpenPathWaitError::PreferredAddressRequiresMigration { source })
                 }
                 Err(TryOpenPathError::NotNegotiated) => Err(OpenPathWaitError::NotNegotiated),
                 Err(TryOpenPathError::ConnectionIdsExhausted) => {
@@ -258,7 +298,8 @@ where
         list![
             (),
             (),
-            list![MULTIPATH_AUTH, (), ()],
+            list![(), ()],
+            list![MULTIPATH_AUTH, (), (), ()],
             list![MULTIPATH_AUTH, ()],
             ()
         ],
@@ -270,20 +311,25 @@ where
                     if let Some(waiter) = waiter {
                         next.skip()
                             .skip()
+                            .skip()
                             .next(|list_pat![states, _]| waiter.finish(states, None));
                     }
                     return Err(ConnectionClosedError::new(reason).into());
                 }
                 let (confirmation, next) = next.next(|confirmation| confirmation);
+                let (initial, next) = next.next(DriverOf::<S>::initial_link);
                 let mut hinted = false;
                 let (claimed, next) = next.next(|mut tables| {
-                    let Some((_, list_pat![table, admissions, address])) = tables.iter_mut().next()
+                    let Some((_, list_pat![table, admissions, address, preferred])) =
+                        tables.iter_mut().next()
                     else {
                         return Err(TryOpenPathError::NotNegotiated);
                     };
                     // The link is taken only on success, which ends this open.
-                    address.check(&link.as_ref().expect("the link of an open").id().peer)?;
-                    table
+                    let target = link.as_ref().expect("the link of an open").id();
+                    address.check(&target.peer)?;
+                    let first_use = preferred.check(target, initial.as_ref())?;
+                    let path = table
                         .claim_next(confirmation, &admissions.paths, || hinted = true)
                         .map_err(|error| match error {
                             OpenPathError::Blocked { reason } => {
@@ -293,7 +339,8 @@ where
                             OpenPathError::ConnectionIdsExhausted => {
                                 TryOpenPathError::ConnectionIdsExhausted
                             }
-                        })
+                        })?;
+                    Ok((path, first_use))
                 });
                 let (claimed, next) = next.next(|list_pat![states, mut wake]| {
                     // The senders write the hint the open left pending.
@@ -307,19 +354,25 @@ where
                             waiter.finish(states, None);
                         }
                     }
+                    if let Ok((path, FirstUse::AfterValidation)) = claimed {
+                        states.opened_unvalidated(path);
+                    }
                     claimed
                 });
                 match claimed {
-                    Ok(path) => {
+                    Ok((path, first_use)) => {
                         // invariant: the caller gives the link until a path opens
                         let link = link.take().expect("the link of an open");
-                        let (added, _) = next.next(|add| {
-                            DriverOf::<S>::add_link_path(
+                        let (added, _) = next.next(|add| match first_use {
+                            FirstUse::AtOnce => DriverOf::<S>::add_link_path(
                                 add,
                                 path,
                                 link,
                                 Some(RecoveryStart::default()),
-                            )
+                            ),
+                            FirstUse::AfterValidation => {
+                                DriverOf::<S>::add_candidate_link_path(add, path, link)
+                            }
                         });
                         match added {
                             Ok(()) => Ok(path),

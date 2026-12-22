@@ -11,14 +11,17 @@ use crate::{
         },
     },
     application::states::{
-        ConfirmInitialPath, DropPathRecord, KeepPathHandleWaker, NotePreparedPath,
-        NoteSendingStopped, NoteValidationOutcome, PathHandleStates, RefreshPathIds,
-        WakePathOpeners, WakePathTasks,
+        AbandonUnvalidatedPath, ConfirmInitialPath, DropPathRecord, KeepPathHandleWaker,
+        NotePreparedPath, NoteSendingStopped, NoteValidationOutcome, PathHandleStates,
+        RefreshPathIds, WakePathOpeners, WakePathTasks,
     },
     dispatch::ReceiveMultipath,
     feedback::{ReturnPathControl, SettleTargetFeedback, TargetFeedbackOf, TargetFeedbackPending},
     negotiation::{ConfigurePathOffer, NegotiatePaths},
-    paths::{PathAdmissions, budget::PathBudget, handshake_address::HandshakeAddressOf},
+    paths::{
+        PathAdmissions, budget::PathBudget, handshake_address::HandshakeAddressOf,
+        preferred_address::PreferredAddressesOf,
+    },
     preparation::{
         ActivatePreparedPath, ConfirmedPathPending, NoteFirstLinkPath, PathSlot, PathTableOf,
         PrepareConfirmedPaths, PrepareNextPath, QueueConfirmedPath,
@@ -133,6 +136,7 @@ nitori_driver::part! {
                 One<LocalTransportParameters<sakuya_connection_multipath::Part>>,
                 One<PathTableOf<T>>,
                 One<HandshakeAddressOf<T>>,
+                One<PreferredAddressesOf<T>>,
             ],
             kind::Handshake<T, P>: [
                 One<PartResumedParametersPolicy<sakuya_connection_multipath::Part, UseConfiguredParameters>>,
@@ -183,6 +187,7 @@ nitori_driver::part! {
                 ActiveLinkPathChanged => ActivatePreparedPath<T, P>,
                 ValidationOutcomeReached => NoteValidationOutcome<T, P>,
                 AdditionalPathValidationFailed => AbandonPathFailingValidation<T, P>,
+                NodeEnding<kind::LinkPath<T, P>> => AbandonUnvalidatedPath<T, P>,
             ],
         ];
     }

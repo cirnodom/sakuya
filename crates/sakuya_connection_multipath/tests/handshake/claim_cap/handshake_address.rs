@@ -3,6 +3,7 @@
 use super::*;
 use crate::fixtures::link_to;
 use sakuya_connection_multipath::application::{OpenPathWaitError, OpenPaths, TryOpenPathError};
+use sakuya_wire_v1::transport_parameters::disable_active_migration::DisableActiveMigration;
 use std::net::SocketAddr;
 
 fn start_pair(disable_active_migration: bool) -> fixture::ExtConnected {
@@ -12,7 +13,11 @@ fn start_pair(disable_active_migration: bool) -> fixture::ExtConnected {
         Vec::new(),
         |_| {},
         link_to(handshake_address()),
-        disable_active_migration,
+        |parameters| {
+            if disable_active_migration {
+                parameters.set(DisableActiveMigration);
+            }
+        },
     )
 }
 

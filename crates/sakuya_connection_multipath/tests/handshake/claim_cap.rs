@@ -44,6 +44,8 @@ mod may_await;
 mod may_await_edge;
 #[path = "claim_cap/prechecks.rs"]
 mod prechecks;
+#[path = "claim_cap/preferred_address.rs"]
+mod preferred_address;
 #[path = "claim_cap/receive_capacity.rs"]
 mod receive_capacity;
 pub use fixture::mock_ext;

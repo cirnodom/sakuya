@@ -367,7 +367,11 @@ impl Future for TestSend<'_> {
 }
 
 /// The identity of a [`TestLink`].
-pub type TestLinkId = LinkId<(), TestPeer>;
+pub type TestLinkId = LinkId<TestLocal, TestPeer>;
+
+/// The local address of a [`TestLink`]: links have the same one unless a
+/// test tells them apart.
+pub type TestLocal = u8;
 
 /// The peer of a [`TestLink`]: nothing in particular, or a socket address,
 /// the one a preferred address of the server's can be one of.
@@ -384,7 +388,7 @@ pub fn address(address: std::net::SocketAddr) -> TestPeer {
 }
 
 impl Link for TestLink {
-    type Local = ();
+    type Local = TestLocal;
     type Peer = TestPeer;
     type LentPayload<'a> = Box<[u8]>;
     type Instant = Duration;

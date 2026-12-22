@@ -252,7 +252,7 @@ fn preferred_address_switches_only_after_the_peer_answers_its_challenge() {
         Some(PreferredAddressFamilies::Ipv4(address))
     );
     let target = TestLinkId::new::<()>(
-        (),
+        0,
         common::address(address.into()),
         &pair.client_link.binding,
     );
@@ -306,7 +306,7 @@ fn preferred_address_switches_only_after_the_peer_answers_its_challenge() {
     } if address_validated_at <= switched_at && address_validated_at <= minimum_validated_at));
     assert!(std::sync::Arc::ptr_eq(&result, &other.outcome().unwrap()));
     assert!(client.pending_preferred_address_probe().unwrap().is_none());
-    let duplicate = TestLinkId::new::<()>((), target.peer, &target.binding);
+    let duplicate = TestLinkId::new::<()>(0, target.peer, &target.binding);
     assert!(
         client
             .probe_preferred_address(TestLink(duplicate))
@@ -325,7 +325,7 @@ fn a_competing_migration_supersedes_the_pending_preferred_address_probe() {
     pair.drive_until_confirmed_with_spares();
     let mut client = ConnectionHandle::new(Rc::clone(&pair.client));
     let target = TestLinkId::new::<()>(
-        (),
+        0,
         common::address(address.into()),
         &pair.client_link.binding,
     );

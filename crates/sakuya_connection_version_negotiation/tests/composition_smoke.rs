@@ -538,7 +538,7 @@ fn part_only_v1_with_six_tail_extensions_compiles_and_resolves_second_error_slot
         Some(&vn_err)
     );
 
-    let link_id = LinkId::new::<()>((), common::no_address(), &BindingId::new());
+    let link_id = LinkId::new::<()>(0, common::no_address(), &BindingId::new());
     let server_base = base_args::<SendServerChoices, Parts, V1>(
         HandshakeStart::new(PendingServerEngine, MessageLimits::default()),
         ServerOnlyStart::new(common::TestNewTokenIssuer),

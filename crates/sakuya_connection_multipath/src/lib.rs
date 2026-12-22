@@ -89,8 +89,9 @@ pub mod driver_declarations {
     pub use crate::application::states::PathHandleStates;
     #[nitori_driver::reexport_declarations(Reaction)]
     pub use crate::application::states::{
-        ConfirmInitialPath, DropPathRecord, KeepPathHandleWaker, NotePreparedPath,
-        NoteSendingStopped, NoteValidationOutcome, RefreshPathIds, WakePathOpeners, WakePathTasks,
+        AbandonUnvalidatedPath, ConfirmInitialPath, DropPathRecord, KeepPathHandleWaker,
+        NotePreparedPath, NoteSendingStopped, NoteValidationOutcome, RefreshPathIds,
+        WakePathOpeners, WakePathTasks,
     };
     #[nitori_driver::reexport_declarations(Contribute)]
     pub use crate::dispatch::ReceiveMultipath;
@@ -103,6 +104,8 @@ pub mod driver_declarations {
     pub use crate::feedback::targets::TargetFeedbackPending;
     #[nitori_driver::reexport_declarations(Build, Component)]
     pub use crate::paths::handshake_address::HandshakeAddressOf;
+    #[nitori_driver::reexport_declarations(Build, Component)]
+    pub use crate::paths::preferred_address::PreferredAddressesOf;
     pub use crate::preparation::ConfirmedPathPending;
     #[nitori_driver::reexport_declarations(Build, Component)]
     pub use crate::preparation::{PathSlot, PathTableOf};

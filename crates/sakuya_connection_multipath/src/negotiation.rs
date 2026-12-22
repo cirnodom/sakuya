@@ -26,6 +26,7 @@ use sakuya_connection::{
             FirstLocalConnectionId, InitialDestinationConnectionIds, PeerHandshakeConnectionId,
         },
         parameters::{LocalTransportParameters, PeerTransportParameters},
+        preferred_address::offered_addresses,
     },
 };
 use sakuya_stream_v1::connection::CloseReason;
@@ -37,12 +38,14 @@ use sakuya_wire_v1::{
     role::Role,
     transport_parameters::{
         TransportParameterSlots, TransportParameterSpace,
-        disable_active_migration::DisableActiveMigration,
+        disable_active_migration::DisableActiveMigration, preferred_address::PreferredAddress,
     },
 };
 
 use crate::{
-    MultipathChoices, Part, error::ConnectionError, paths::handshake_address::HandshakeAddressOf,
+    MultipathChoices, Part,
+    error::ConnectionError,
+    paths::{handshake_address::HandshakeAddressOf, preferred_address::PreferredAddressesOf},
     preparation::PathTableOf,
 };
 
@@ -100,12 +103,16 @@ where
         + ConnectionErrorPosition<Part>
         + FirstParameterPosition<Part>
         + BaseTransportParameterPosition<DisableActiveMigration>
+        + BaseTransportParameterPosition<PreferredAddress>
         + ParametersOf<TransportParameterSpace>
         + 'static,
     TransportParameterSlots<P>: Lookup<Option<InitialMaxPathId>, <P as FirstParameterPosition<Part>>::Index>
         + Lookup<
             Option<DisableActiveMigration>,
             <P as BaseTransportParameterPosition<DisableActiveMigration>>::Index,
+        > + Lookup<
+            Option<PreferredAddress>,
+            <P as BaseTransportParameterPosition<PreferredAddress>>::Index,
         > + 'static,
     P::ConnectionErrors: Alternative<ConnectionError, <P as ConnectionErrorPosition<Part>>::Index>,
     E: NegotiationPoint,
@@ -119,6 +126,7 @@ where
             Under<DatagramAcceptance, List![
                 Mut<PathTableOf<T>>,
                 Mut<HandshakeAddressOf<T>>,
+                Mut<PreferredAddressesOf<T>>,
                 Mut<LocalTransportParameters<sakuya_connection_multipath::Part>>,
                 Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
             ]>,
@@ -144,7 +152,9 @@ where
             return;
         };
         let (result, after) = steps.next(|mut open| {
-            let Some((_, list_pat![table, address, local, peer])) = open.iter_mut().next() else {
+            let Some((_, list_pat![table, address, preferred, local, peer])) =
+                open.iter_mut().next()
+            else {
                 return Ok(());
             };
             let Some(peer) = peer.known() else {
@@ -163,14 +173,23 @@ where
                 return crate::paths::check_peer_offer(received, source, destination);
             };
             table.negotiate(sent.0, received, source, destination)?;
-            if table.is_negotiated()
-                && Lookup::<
-                    Option<DisableActiveMigration>,
-                    <P as BaseTransportParameterPosition<DisableActiveMigration>>::Index,
-                >::get(peer)
-                .is_some()
+            if !table.is_negotiated() {
+                return Ok(());
+            }
+            if Lookup::<
+                Option<DisableActiveMigration>,
+                <P as BaseTransportParameterPosition<DisableActiveMigration>>::Index,
+            >::get(peer)
+            .is_some()
             {
                 address.forbid_additional_paths();
+            }
+            if let Some(offered) = Lookup::<
+                Option<PreferredAddress>,
+                <P as BaseTransportParameterPosition<PreferredAddress>>::Index,
+            >::get(peer)
+            {
+                preferred.note_offered(offered_addresses(offered.addresses));
             }
             Ok(())
         });

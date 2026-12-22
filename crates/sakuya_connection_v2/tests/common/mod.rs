@@ -82,7 +82,9 @@ use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_stream_v1::connection::{CloseReason, ImmediateClose};
 pub use sakuya_test_support::common as test_common;
-use sakuya_test_support::common::{TestClock, TestLink, TestLinkId, TestReceiver, ms, now};
+use sakuya_test_support::common::{
+    TestClock, TestLink, TestLinkId, TestLocal, TestReceiver, ms, now,
+};
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{
     connection_id::{ConnectionId, ConnectionIdLength, NonEmptyCid, StatelessResetToken},
@@ -118,7 +120,7 @@ pub fn first_local(bytes: &[u8; 8], token: u8) -> FirstLocalConnectionId {
 
 pub fn link() -> TestLinkId {
     LinkId::new::<()>(
-        (),
+        0,
         sakuya_test_support::common::no_address(),
         &BindingId::new(),
     )
@@ -199,7 +201,7 @@ define_choices!(
 );
 
 pub type Datagram = ReceivedDatagram<BytesMut, TestLink>;
-pub type Candidate = DatagramClaimCandidate<Datagram, (), ReleaseUnclaimed>;
+pub type Candidate = DatagramClaimCandidate<Datagram, TestLocal, ReleaseUnclaimed>;
 pub type Target = dyn ErasedDatagramDeliverer<Datagram, TestLink>;
 
 struct Posting(RefCellDatagramDeliveryPoster<Datagram, TestLink, ReleaseUnclaimed>);
@@ -215,7 +217,7 @@ impl DatagramDeliverer<Datagram, TestLink> for Posting {
 pub type TestRouter = DatagramRouter<
     BytesMut,
     TestLink,
-    HashMapRouteIndex<Target, (), RandomState>,
+    HashMapRouteIndex<Target, TestLocal, RandomState>,
     ConnectionIdLengths,
     test_common::TestResetTokenRegistry,
     (),
@@ -227,14 +229,14 @@ pub type TestRouter = DatagramRouter<
 pub struct Routing {
     pub router: TestRouter,
     pub reset_tokens: test_common::TestResetTokenRegistry,
-    _registrations: Vec<HashMapRouteEntryRegistration<Target, (), RandomState>>,
+    _registrations: Vec<HashMapRouteEntryRegistration<Target, TestLocal, RandomState>>,
 }
 
 impl Routing {
     #[allow(clippy::arc_with_non_send_sync)]
     pub fn new(ids: &[ConnectionId]) -> (Self, TestReceiver) {
         let queue = RefCellDatagramDeliveryQueue::new(64 * 1024).expect("valid queue capacity");
-        let index = HashMapRouteIndex::<Target, (), RandomState>::new();
+        let index = HashMapRouteIndex::<Target, TestLocal, RandomState>::new();
         let mut registrations = Vec::new();
         for id in ids {
             let non_empty = NonEmptyCid::new(*id).expect("non-empty cid");

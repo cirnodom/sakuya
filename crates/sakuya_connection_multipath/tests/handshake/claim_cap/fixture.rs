@@ -17,6 +17,7 @@ use sakuya_connection_multipath::{self as multipath, MultipathConnectionArgs};
 use sakuya_datagram_routing_v1::claim::queue::DatagramDeliveryQueue as _;
 use sakuya_test_support::driving::{self, SharedStart};
 use sakuya_wire_multipath::path_id::PathId;
+use sakuya_wire_v1::transport_parameters::TransportParameters;
 
 pub use crate::ext_fixture::{ExtChoices, RoutedIssuer, ext_args, mock_ext};
 
@@ -100,7 +101,7 @@ pub(super) fn connect_with_receivers(
         receivers,
         before_poll,
         link(),
-        false,
+        |_| {},
     ))
 }
 
@@ -110,7 +111,7 @@ pub(super) fn start_configured(
     receivers: Vec<crate::ext_fixture::RoutedReceiver>,
     before_poll: impl FnOnce(&mut v1::handshake::Started<ExtClientComp>),
     client_link: TestLinkId,
-    disable_active_migration: bool,
+    configure_server: impl FnOnce(&mut TransportParameters<Vec<u8>>),
 ) -> ExtConnected {
     common::events::reset();
     common::reset_links();
@@ -171,15 +172,10 @@ pub(super) fn start_configured(
         server_issuer,
         first_local(&SERVER_CID, 0x5e),
     );
-    if disable_active_migration {
-        use sakuya_wire_v1::transport_parameters::{
-            TransportParameters, disable_active_migration::DisableActiveMigration,
-        };
-        let mut parameters = TransportParameters::<Vec<u8>>::new();
-        parameters.known = server_args.common.transport_parameters;
-        parameters.set(DisableActiveMigration);
-        server_args.common.transport_parameters = parameters.known;
-    }
+    let mut parameters = TransportParameters::<Vec<u8>>::new();
+    parameters.known = server_args.common.transport_parameters;
+    configure_server(&mut parameters);
+    server_args.common.transport_parameters = parameters.known;
     let server_start = <ExtServerComp as ConnectionComposition>::connection(
         TestClock,
         list![server_args, server_mp, ()],

@@ -20,11 +20,11 @@ use core::{future::Future, task::Poll};
 
 use nitori_driver::{
     driver::{ExternalAuthority, Lend},
-    need::{Cap, Members, Mut, Pos, Ref, SequentialNeeds, Under},
+    need::{Cap, Keyed, Members, Mut, Pos, Ref, SequentialNeeds, Under, View},
     nitori_hetero::{List, list, list_pat},
 };
 use sakuya_connection::{
-    clock::ConnectionChoices,
+    clock::{ConnectionChoices, LinkIdOf},
     connection_driver::{ConnectionComposition, FindPartRetained},
     error::ConnectionErrorsOf,
     kind::{self, RecoveryStart},
@@ -35,8 +35,9 @@ use sakuya_connection::{
         Choices, CloseCauseOf,
         application_handles::{
             atomic_caps::{
-                AbandonPath, AbandonPathCap, AbandonPathError, AbandonPathPosition, AddLinkPath,
-                AddLinkPathError, AddLinkPathPosition,
+                AbandonPath, AbandonPathCap, AbandonPathError, AbandonPathPosition,
+                AddCandidateLinkError, AddLinkPath, AddLinkPathError, AddLinkPathPosition,
+                CandidateLinkOptions,
             },
             capabilities::ConnectionCloseCause,
             connection::{ConnectionAccess, ConnectionHandle},
@@ -53,7 +54,10 @@ use snafu::Snafu;
 
 use crate::{
     MULTIPATH_AUTH, MultipathChoices,
-    paths::{PathAdmissions, SetPathStatusCapNeeds},
+    paths::{
+        PathAdmissions, SetPathStatusCapNeeds,
+        preferred_address::{LiveLinksNeed, live_link},
+    },
     preparation::PathTableOf,
 };
 
@@ -230,12 +234,20 @@ type OpenAddPos<Q, T, L> = Inner<
         Tail<
             Tail<
                 Tail<
-                    Tail<Inner<<Q as Lend<kind::Connection<T, L>, OpenPathNeeds<T, L>>>::Position>>,
+                    Tail<
+                        Tail<
+                            Inner<
+                                <Q as Lend<kind::Connection<T, L>, OpenPathNeeds<T, L>>>::Position,
+                            >,
+                        >,
+                    >,
                 >,
             >,
         >,
     >,
 >;
+type OpenInitialPos<Q, T, L> =
+    Head<Tail<Tail<Inner<<Q as Lend<kind::Connection<T, L>, OpenPathNeeds<T, L>>>::Position>>>>;
 type StatusSetPos<Q, T, L> =
     <Q as Lend<kind::Connection<T, L>, SetPathStatusCapNeeds<T, L>>>::Position;
 type AbandonCapPos<Q, T, L> = Inner<
@@ -252,16 +264,28 @@ pub trait PathOperations<T, L>:
     + Lend<kind::Connection<T, L>, PathStatusReadNeeds<T, L>>
 where
     T: Choices<Host: MultipathChoices>,
-    L: LogicalPathKeys<Admission: ExternalAuthority<Authority = crate::MultipathAuth>>
-        + PartStarts<T, L>
+    L: LogicalPathKeys<
+            Key = PathId,
+            Admission: ExternalAuthority<Authority = crate::MultipathAuth>,
+        > + PartStarts<T, L>
         + ConnectionErrorsOf
         + 'static,
 {
+    fn initial_link(
+        paths: View<'_, LiveLinksNeed<T>, OpenInitialPos<Self, T, L>>,
+    ) -> Option<LinkIdOf<T>>;
+
     fn add_link_path(
         add: AddLinkPath<'_, T, L, OpenAddPos<Self, T, L>>,
         path: PathKey<L>,
         link: T::Link,
         recovery: Option<RecoveryStart>,
+    ) -> Result<(), AddLinkPathError>;
+
+    fn add_candidate_link_path(
+        add: AddLinkPath<'_, T, L, OpenAddPos<Self, T, L>>,
+        path: PathKey<L>,
+        link: T::Link,
     ) -> Result<(), AddLinkPathError>;
 
     fn abandon_path_now(
@@ -274,17 +298,27 @@ where
 impl<Q, T, L> PathOperations<T, L> for Q
 where
     T: Choices<Host: MultipathChoices>,
-    L: LogicalPathKeys<Admission: ExternalAuthority<Authority = crate::MultipathAuth>>
-        + PartStarts<T, L>
+    L: LogicalPathKeys<
+            Key = PathId,
+            Admission: ExternalAuthority<Authority = crate::MultipathAuth>,
+        > + PartStarts<T, L>
         + ConnectionErrorsOf
         + 'static,
     Q: Lend<kind::Connection<T, L>, OpenPathNeeds<T, L>>
         + Lend<kind::Connection<T, L>, AbandonPathNeeds<T, L>>
         + Lend<kind::Connection<T, L>, SetPathStatusCapNeeds<T, L>>
         + Lend<kind::Connection<T, L>, PathStatusReadNeeds<T, L>>,
+    OpenInitialPos<Q, T, L>: Pos<Shape = Keyed<PathId>>,
     OpenAddPos<Q, T, L>: AddLinkPathPosition<T, L>,
     AbandonCapPos<Q, T, L>: AbandonPathPosition<L>,
 {
+    fn initial_link(
+        paths: View<'_, LiveLinksNeed<T>, OpenInitialPos<Self, T, L>>,
+    ) -> Option<LinkIdOf<T>> {
+        let list_pat![migration, active] = paths.get(&PathId::ZERO)?;
+        live_link::<T>(migration, active)
+    }
+
     fn add_link_path(
         add: AddLinkPath<'_, T, L, OpenAddPos<Self, T, L>>,
         path: PathKey<L>,
@@ -292,6 +326,25 @@ where
         recovery: Option<RecoveryStart>,
     ) -> Result<(), AddLinkPathError> {
         add.add(MULTIPATH_AUTH, path, link, recovery)
+    }
+
+    fn add_candidate_link_path(
+        add: AddLinkPath<'_, T, L, OpenAddPos<Self, T, L>>,
+        path: PathKey<L>,
+        link: T::Link,
+    ) -> Result<(), AddLinkPathError> {
+        add.add_candidate(
+            MULTIPATH_AUTH,
+            path,
+            link,
+            CandidateLinkOptions::auto_activate(),
+        )
+        .map_err(|error| match error {
+            AddCandidateLinkError::NotOpen => AddLinkPathError::NotOpen,
+            AddCandidateLinkError::PathMissing => AddLinkPathError::PathMissing,
+            AddCandidateLinkError::SendSideEnded => AddLinkPathError::SendSideEnded,
+            AddCandidateLinkError::LinkPathOccupied => AddLinkPathError::LinkPathOccupied,
+        })
     }
 
     fn abandon_path_now(
@@ -314,6 +367,7 @@ pub trait PathAccess:
     ConnectionAccess<
         Choices: Choices<Host: MultipathChoices>,
         Protocol: LogicalPathKeys<
+            Key = PathId,
             Admission: ExternalAuthority<Authority = crate::MultipathAuth>,
         > + PartStarts<Self::Choices, Self::Protocol>
                       + ConnectionErrorsOf
@@ -332,6 +386,7 @@ impl<C> PathAccess for C where
     C: ConnectionAccess<
             Choices: Choices<Host: MultipathChoices>,
             Protocol: LogicalPathKeys<
+                Key = PathId,
                 Admission: ExternalAuthority<Authority = crate::MultipathAuth>,
             > + PartStarts<Self::Choices, Self::Protocol>
                           + ConnectionErrorsOf

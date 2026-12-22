@@ -44,6 +44,7 @@ use crate::{
         PathAdmissions,
         claim::{ClaimPathError, OpenPathError},
         handshake_address::HandshakeAddressOf,
+        preferred_address::{LiveLinksNeed, PreferredAddressesOf, live_link},
     },
     preparation::PathTableOf,
 };
@@ -64,6 +65,14 @@ mod claim_cap_error {
         HandshakeAddressForbidden {
             /// Why the address cannot be used.
             source: crate::paths::HandshakeAddressForbiddenError,
+        },
+        /// The link leads to the server's preferred address from the local
+        /// address of the initial path, which has not migrated there (RFC
+        /// 10069 §2.2).
+        #[snafu(transparent)]
+        PreferredAddressRequiresMigration {
+            /// Why the address cannot be used.
+            source: crate::paths::PreferredAddressRequiresMigrationError,
         },
         /// The connection is closed or closing.
         #[snafu(transparent)]
@@ -94,6 +103,14 @@ mod claim_cap_error {
         HandshakeAddressForbidden {
             /// Why the address cannot be used.
             source: crate::paths::HandshakeAddressForbiddenError,
+        },
+        /// The link leads to the server's preferred address from the local
+        /// address of the initial path, which has not migrated there (RFC
+        /// 10069 §2.2).
+        #[snafu(transparent)]
+        PreferredAddressRequiresMigration {
+            /// Why the address cannot be used.
+            source: crate::paths::PreferredAddressRequiresMigrationError,
         },
         /// The connection is closed or closing.
         #[snafu(transparent)]
@@ -126,16 +143,21 @@ pub trait ClaimPathPosition<T, P>:
     Inner: Pos<
         Tail: Pos<
             Tail: Pos<
+                Head: Pos<Shape = nitori_driver::need::Keyed<PathId>>,
                 Tail: Pos<
-                    Head: Pos<Shape = nitori_driver::need::Keyed<PathId>>,
                     Tail: Pos<
                         Head: Pos<Shape = nitori_driver::need::Keyed<PathId>>,
                         Tail: Pos<
-                            Head: Pos<
-                                Shape = nitori_driver::need::Keyed<List![PathId, LinkIdOf<T>]>,
-                            >,
+                            Head: Pos<Shape = nitori_driver::need::Keyed<PathId>>,
                             Tail: Pos<
-                                Tail: Pos<Tail: Pos<Head: Pos<Inner: AddLinkPathPosition<T, P>>>>,
+                                Head: Pos<
+                                    Shape = nitori_driver::need::Keyed<List![PathId, LinkIdOf<T>]>,
+                                >,
+                                Tail: Pos<
+                                    Tail: Pos<
+                                        Tail: Pos<Head: Pos<Inner: AddLinkPathPosition<T, P>>>,
+                                    >,
+                                >,
                             >,
                         >,
                     >,
@@ -158,17 +180,22 @@ where
         Inner: Pos<
             Tail: Pos<
                 Tail: Pos<
+                    Head: Pos<Shape = nitori_driver::need::Keyed<PathId>>,
                     Tail: Pos<
-                        Head: Pos<Shape = nitori_driver::need::Keyed<PathId>>,
                         Tail: Pos<
                             Head: Pos<Shape = nitori_driver::need::Keyed<PathId>>,
                             Tail: Pos<
-                                Head: Pos<
-                                    Shape = nitori_driver::need::Keyed<List![PathId, LinkIdOf<T>]>,
-                                >,
+                                Head: Pos<Shape = nitori_driver::need::Keyed<PathId>>,
                                 Tail: Pos<
+                                    Head: Pos<
+                                        Shape = nitori_driver::need::Keyed<
+                                            List![PathId, LinkIdOf<T>],
+                                        >,
+                                    >,
                                     Tail: Pos<
-                                        Tail: Pos<Head: Pos<Inner: AddLinkPathPosition<T, P>>>,
+                                        Tail: Pos<
+                                            Tail: Pos<Head: Pos<Inner: AddLinkPathPosition<T, P>>>,
+                                        >,
                                     >,
                                 >,
                             >,
@@ -187,11 +214,13 @@ pub type ClaimPathCapNeeds<T, P> = SequentialNeeds<
     List![
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
         Cap<HandshakeConfirmation>,
+        LiveLinksNeed<T>,
         Under<
             DatagramAcceptance,
             List![
                 Ref<HandshakeCancellation>,
                 Ref<HandshakeAddressOf<T>>,
+                Ref<PreferredAddressesOf<T>>,
                 Ref<PathTableOf<T>>,
                 Ref<LogicalPathAdmissions<P>>,
             ],
@@ -347,7 +376,8 @@ where
     /// # Errors
     ///
     /// Returns [`ClaimNextAndAddError`] if the connection is closed/closing,
-    /// the peer forbids this address, no path could be claimed now, or
+    /// the peer forbids this address, the initial path has to migrate to it
+    /// first, no path could be claimed now, or
     /// queuing the candidate link path failed.
     pub fn claim_next_and_add<O>(
         self,
@@ -365,15 +395,22 @@ where
             return Err(ConnectionClosedError::new(reason).into());
         }
         let (confirmation, next) = next.next(|confirmation| confirmation);
+        let (initial, next) = next.next(|sides| {
+            let list_pat![migration, active] = sides.get(&PathId::ZERO)?;
+            live_link::<T>(migration, active)
+        });
         let link_id = link.id().clone();
         let (check_path, next) = next.next(|open_nodes| {
-            let Some((_, list_pat![_, address, table, admissions])) = open_nodes.iter().next()
+            let Some((_, list_pat![_, address, preferred, table, admissions])) =
+                open_nodes.iter().next()
             else {
                 return Err(ClaimNextAndAddError::AddLink {
                     source: AddCandidateLinkError::NotOpen,
                 });
             };
             address.check(&link_id.peer)?;
+            // The first link path is a candidate, which only probes.
+            preferred.check(&link_id, initial.as_ref())?;
             let check = (confirmation == HandshakeConfirmation::Confirmed)
                 .then(|| table.peek_next_claimable())
                 .flatten()
@@ -496,7 +533,8 @@ where
     /// # Errors
     ///
     /// Returns [`ClaimAndAddError`] if the connection is closed/closing,
-    /// the peer forbids this address, `path` could not be claimed, or
+    /// the peer forbids this address, the initial path has to migrate to it
+    /// first, `path` could not be claimed, or
     /// queuing the candidate link path failed.
     pub fn claim_and_add<O>(
         self,
@@ -514,9 +552,14 @@ where
             return Err(ConnectionClosedError::new(reason).into());
         }
         let next = next.skip();
+        let (initial, next) = next.next(|sides| {
+            let list_pat![migration, active] = sides.get(&PathId::ZERO)?;
+            live_link::<T>(migration, active)
+        });
         let link_id = link.id().clone();
         let (can_claim, next) = next.next(|open_nodes| {
-            let Some((_, list_pat![_, address, table, admissions])) = open_nodes.iter().next()
+            let Some((_, list_pat![_, address, preferred, table, admissions])) =
+                open_nodes.iter().next()
             else {
                 return Err(ClaimAndAddError::AddLink {
                     source: AddCandidateLinkError::NotOpen,
@@ -524,6 +567,7 @@ where
             };
             if path != PathId::ZERO {
                 address.check(&link_id.peer)?;
+                preferred.check(&link_id, initial.as_ref())?;
             }
             Ok(table.can_claim(path, &admissions.paths))
         });
@@ -599,7 +643,8 @@ where
         list![
             (),
             (),
-            list![(), (), (), ()],
+            list![(), ()],
+            list![(), (), (), (), ()],
             (),
             list![(), ()],
             (),

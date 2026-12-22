@@ -219,7 +219,7 @@ fn a_one_rtt_packet_of_the_current_generation_is_processed() {
 fn competing_route(
     routing: &Routing,
 ) -> (
-    HashMapRouteEntryRegistration<Target, (), std::hash::RandomState>,
+    HashMapRouteEntryRegistration<Target, common::TestLocal, std::hash::RandomState>,
     TestReceiver,
 ) {
     let queue = TestReceiver::new(RECEIVE_AREA_BYTES).unwrap();

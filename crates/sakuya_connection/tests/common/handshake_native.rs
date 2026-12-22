@@ -101,7 +101,7 @@ pub(crate) fn ready<F: Future>(future: F) -> F::Output {
 /// A datagram of the tests, as it arrived.
 pub(crate) type Datagram = ReceivedDatagram<BytesMut, TestLink>;
 /// The candidate routing gives a deliverer of the tests with each datagram.
-pub(crate) type Candidate = DatagramClaimCandidate<Datagram, (), ReleaseUnclaimed>;
+pub(crate) type Candidate = DatagramClaimCandidate<Datagram, common::TestLocal, ReleaseUnclaimed>;
 /// The deliverers of the tests' routing domains.
 pub(crate) type Target = dyn ErasedDatagramDeliverer<Datagram, TestLink>;
 
@@ -124,7 +124,7 @@ pub(crate) const RECEIVE_AREA_BYTES: usize = 64 * 1024;
 pub(crate) type TestRouter<R> = DatagramRouter<
     BytesMut,
     TestLink,
-    HashMapRouteIndex<Target, (), std::hash::RandomState>,
+    HashMapRouteIndex<Target, common::TestLocal, std::hash::RandomState>,
     ConnectionIdLengths,
     common::TestResetTokenRegistry,
     (),
@@ -140,7 +140,7 @@ pub(crate) struct Routing<R = sakuya_wire_v1::header::V1> {
     pub(crate) router: TestRouter<R>,
     pub(crate) reset_tokens: common::TestResetTokenRegistry,
     pub(crate) _registrations:
-        Vec<HashMapRouteEntryRegistration<Target, (), std::hash::RandomState>>,
+        Vec<HashMapRouteEntryRegistration<Target, common::TestLocal, std::hash::RandomState>>,
     /// The versions whose long headers the entries of this domain match.
     pub(crate) versions: Vec<Version>,
 }
@@ -173,7 +173,7 @@ impl<R> Routing<R> {
         let versions: Vec<Version> = versions.into_iter().collect();
         let queue = RefCellDatagramDeliveryQueue::new(RECEIVE_AREA_BYTES)
             .expect("a capacity a queue can have");
-        let index = HashMapRouteIndex::<Target, (), std::hash::RandomState>::new();
+        let index = HashMapRouteIndex::<Target, common::TestLocal, std::hash::RandomState>::new();
         let registrations = ids
             .iter()
             .map(|id| {
@@ -228,12 +228,12 @@ pub(crate) fn arrived(payload: Bytes, link: &common::TestLinkId) -> Datagram {
 }
 
 pub(crate) fn link() -> common::TestLinkId {
-    LinkId::new::<()>((), common::no_address(), &BindingId::new())
+    LinkId::new::<()>(0, common::no_address(), &BindingId::new())
 }
 
 /// A new link identity whose peer is the socket address `address`.
 pub(crate) fn link_to(address: std::net::SocketAddr) -> common::TestLinkId {
-    LinkId::new::<()>((), common::address(address), &BindingId::new())
+    LinkId::new::<()>(0, common::address(address), &BindingId::new())
 }
 
 /// The capacities of the CRYPTO data a server receives: the least the

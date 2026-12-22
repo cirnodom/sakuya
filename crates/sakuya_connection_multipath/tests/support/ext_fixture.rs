@@ -269,11 +269,12 @@ pub mod mock_ext {
     }
 }
 
-pub type RouteRegistration = HashMapRouteEntryRegistration<Target, (), std::hash::RandomState>;
+pub type RouteRegistration =
+    HashMapRouteEntryRegistration<Target, common::TestLocal, std::hash::RandomState>;
 
 pub struct RoutedIssuer {
     supplied: RefCell<std::vec::IntoIter<RoutedReceiver>>,
-    index: HashMapRouteIndex<Target, (), std::hash::RandomState>,
+    index: HashMapRouteIndex<Target, common::TestLocal, std::hash::RandomState>,
     initial_poster: RefCellDatagramDeliveryPoster<Datagram, TestLink, ReleaseUnclaimed>,
     regs: Vec<RouteRegistration>,
     prefix: u8,
