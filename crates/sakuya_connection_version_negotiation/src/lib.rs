@@ -82,6 +82,6 @@ pub use part::{
     VnVersionSpec,
 };
 pub use suite::{
-    OnlyV1, OnlyV1ClientArgs, OnlyV1ServerArgs, ServerNegotiation, VersionNegotiationError,
-    VersionSuite,
+    OnlyV1, OnlyV1ClientArgs, OnlyV1ServerArgs, ServerNegotiation, SuiteVersionMissingError,
+    VersionNegotiationError, VersionSuite, check_available_versions,
 };

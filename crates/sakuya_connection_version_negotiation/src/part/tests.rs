@@ -24,7 +24,9 @@ use sakuya_datagram_routing_v1::{
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_test_support::common::{self, Mine, PendingServerEngine, TestReceiver};
 use sakuya_wire_v1::{
-    connection_id::ConnectionId, header::V1, transport_parameters::TransportParameters,
+    connection_id::ConnectionId,
+    header::{V1, VERSION},
+    transport_parameters::TransportParameters,
 };
 
 use super::*;
@@ -33,9 +35,11 @@ use crate::{OnlyV1, OnlyV1ClientArgs, OnlyV1ServerArgs};
 #[test]
 fn client_initial_versions_track_whether_the_attempt_reacted_to_vn() {
     for reacted_to_vn in [false, true] {
-        let args = VnNegotiationArgs::<OnlyV1>::Client(
-            OnlyV1ClientArgs::new().with_reacted_to_vn(reacted_to_vn),
-        );
+        let args = VnNegotiationArgs::<OnlyV1>::Client(if reacted_to_vn {
+            OnlyV1ClientArgs::reacting_to_version_negotiation(vec![VERSION]).unwrap()
+        } else {
+            OnlyV1ClientArgs::new()
+        });
         let InitialVersions::Client {
             original,
             targets,

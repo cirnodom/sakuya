@@ -9,38 +9,63 @@ use sakuya_wire_version_negotiation::VersionInformation;
 use smallvec::{SmallVec, smallvec};
 
 use sakuya_connection_version_negotiation::{
-    ServerNegotiation, VersionNegotiationError, VersionSuite,
+    ServerNegotiation, SuiteVersionMissingError, VersionNegotiationError, VersionSuite,
+    check_available_versions,
 };
 
 /// Client arguments for [`OnlyV2`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OnlyV2ClientArgs {
-    /// Whether this attempt reacted to an incompatible Version Negotiation
-    /// packet ([RFC 9368 §2.2]).
-    pub reacted_to_vn: bool,
-    /// Optional Supported Versions list from the triggering Version Negotiation
-    /// packet.
-    pub previous_vn_versions: Option<Vec<Version>>,
+    /// The versions the client would use, most preferred first, when this
+    /// attempt reacted to a Version Negotiation packet.
+    version_preference: Option<Vec<Version>>,
 }
 
 impl OnlyV2ClientArgs {
-    /// Creates default client arguments (`reacted_to_vn = false`).
+    /// The arguments of an attempt that reacted to no Version Negotiation
+    /// packet.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Sets whether this attempt reacted to an incompatible Version Negotiation
-    /// packet.
-    pub fn with_reacted_to_vn(mut self, reacted: bool) -> Self {
-        self.reacted_to_vn = reacted;
-        self
+    /// The arguments of an attempt made in reaction to an incompatible
+    /// Version Negotiation packet ([RFC 9368 §2.2]).
+    ///
+    /// `version_preference` lists every version the application would have
+    /// used, most preferred first, QUIC v2 among them. The handshake checks the
+    /// server's `available_versions` against it: a version preferred over QUIC v2
+    /// there means that the Version Negotiation packet hid it, and closes the
+    /// connection ([RFC 9368 §4]).
+    ///
+    /// # Errors
+    ///
+    /// [`SuiteVersionMissingError`] when `version_preference` does not list
+    /// QUIC v2.
+    ///
+    /// [RFC 9368 §2.2]: https://www.rfc-editor.org/rfc/rfc9368.html#section-2.2
+    /// [RFC 9368 §4]: https://www.rfc-editor.org/rfc/rfc9368.html#section-4
+    pub fn reacting_to_version_negotiation(
+        version_preference: Vec<Version>,
+    ) -> Result<Self, SuiteVersionMissingError> {
+        let version = V2.version();
+        if !version_preference.contains(&version) {
+            return Err(SuiteVersionMissingError::new(version));
+        }
+        Ok(Self {
+            version_preference: Some(version_preference),
+        })
     }
 
-    /// Records the Supported Versions from the triggering Version Negotiation
+    /// Whether this attempt reacted to an incompatible Version Negotiation
     /// packet.
-    pub fn with_previous_vn_versions(mut self, versions: Vec<Version>) -> Self {
-        self.previous_vn_versions = Some(versions);
-        self
+    pub fn reacted_to_vn(&self) -> bool {
+        self.version_preference.is_some()
+    }
+
+    /// The versions the client would use, most preferred first, if this
+    /// attempt reacted to a Version Negotiation packet.
+    pub fn version_preference(&self) -> Option<&[Version]> {
+        self.version_preference.as_deref()
     }
 }
 
@@ -79,7 +104,7 @@ impl VersionSuite for OnlyV2 {
     }
 
     fn reacted_to_vn(args: &Self::ClientArgs) -> bool {
-        args.reacted_to_vn
+        args.reacted_to_vn()
     }
 
     fn local_client(_: &Self::ClientArgs) -> Option<VersionInformation> {
@@ -110,7 +135,7 @@ impl VersionSuite for OnlyV2 {
     }
 
     fn validate_client(
-        _args: &Self::ClientArgs,
+        args: &Self::ClientArgs,
         original: V2,
         negotiated: V2,
         peer_info: Option<&VersionInformation>,
@@ -127,6 +152,14 @@ impl VersionSuite for OnlyV2 {
                 negotiated: negotiated.version(),
                 chosen,
             });
+        }
+        if let Some(preference) = args.version_preference() {
+            check_available_versions(
+                preference,
+                original.version(),
+                negotiated.version(),
+                vi.available_versions(),
+            )?;
         }
         Ok(())
     }
@@ -171,7 +204,7 @@ mod tests {
     }
 
     #[test]
-    fn only_v2_rejects_mismatched_chosen_version_and_allows_vn_rollout() {
+    fn only_v2_rejects_mismatched_chosen_version() {
         let wrong_chosen = VersionInformation::new(V1_WIRE, vec![V2.version(), V1_WIRE]).unwrap();
         let err = OnlyV2::negotiate_server(&OnlyV2ServerArgs, V2, Some(&wrong_chosen)).unwrap_err();
         assert_eq!(err.code(), VERSION_NEGOTIATION_ERROR);
@@ -179,14 +212,36 @@ mod tests {
         let err = OnlyV2::validate_client(&OnlyV2ClientArgs::new(), V2, V2, Some(&wrong_chosen))
             .unwrap_err();
         assert_eq!(err.code(), VERSION_NEGOTIATION_ERROR);
+    }
 
-        // Single-version suite: once `chosen_version == V2`, omitting V2 from
-        // `available_versions` (e.g., phased rollout or empty list) is not a downgrade.
-        let reacted = OnlyV2ClientArgs::new().with_reacted_to_vn(true);
-        let missing_v2_avail = VersionInformation::new(V2.version(), vec![V1_WIRE]).unwrap();
-        OnlyV2::validate_client(&reacted, V2, V2, Some(&missing_v2_avail)).unwrap();
+    #[test]
+    fn only_v2_checks_available_versions_after_version_negotiation() {
+        let v2 = V2.version();
+        let prefers_v2 =
+            OnlyV2ClientArgs::reacting_to_version_negotiation(vec![v2, V1_WIRE]).unwrap();
+        let prefers_v1 =
+            OnlyV2ClientArgs::reacting_to_version_negotiation(vec![V1_WIRE, v2]).unwrap();
+        // A server rolling v2 out may leave it out of the list.
+        let v1_alone = VersionInformation::new(v2, vec![V1_WIRE]).unwrap();
+        OnlyV2::validate_client(&prefers_v2, V2, V2, Some(&v1_alone)).unwrap();
+        assert_eq!(
+            OnlyV2::validate_client(&prefers_v1, V2, V2, Some(&v1_alone)).unwrap_err(),
+            VersionNegotiationError::VersionNegotiationDowngrade {
+                negotiated: v2,
+                expected: V1_WIRE,
+            }
+        );
 
-        let empty_avail = VersionInformation::new(V2.version(), vec![]).unwrap();
-        OnlyV2::validate_client(&reacted, V2, V2, Some(&empty_avail)).unwrap();
+        let empty = VersionInformation::new(v2, vec![]).unwrap();
+        let err = OnlyV2::validate_client(&prefers_v2, V2, V2, Some(&empty)).unwrap_err();
+        assert_eq!(err.code(), VERSION_NEGOTIATION_ERROR);
+        assert_eq!(
+            err,
+            VersionNegotiationError::ServerAvailableVersionsEmpty { negotiated: v2 }
+        );
+        OnlyV2::validate_client(&OnlyV2ClientArgs::new(), V2, V2, Some(&empty)).unwrap();
+
+        let error = OnlyV2ClientArgs::reacting_to_version_negotiation(vec![V1_WIRE]).unwrap_err();
+        assert_eq!(error.version(), v2);
     }
 }

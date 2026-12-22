@@ -20,7 +20,8 @@ use sakuya_connection::{
     },
 };
 use sakuya_connection_version_negotiation::{
-    OnlyV1, Part as VnPart, VersionSuite, VnConnectionArgs,
+    OnlyV1, OnlyV1ClientArgs, Part as VnPart, SuiteVersionMissingError, VersionSuite,
+    VnConnectionArgs,
 };
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
@@ -494,20 +495,23 @@ where
         >,
 {
     /// Marks this connection attempt as reacting to an incompatible Version
-    /// Negotiation packet carrying `previous_vn_versions` ([RFC 9368 §2.2]).
-    pub fn react_to_version_negotiation(&mut self, previous_vn_versions: Vec<Version>) {
-        let args = &mut self.config_mut().parts.at_mut().client_args;
-        args.reacted_to_vn = true;
-        args.previous_vn_versions = Some(previous_vn_versions);
-    }
-
-    /// Builder-style helper marking this attempt as reacting to an incompatible
-    /// Version Negotiation packet carrying `previous_vn_versions`.
-    pub fn with_reacted_to_version_negotiation(
-        mut self,
-        previous_vn_versions: Vec<Version>,
-    ) -> Self {
-        self.react_to_version_negotiation(previous_vn_versions);
-        self
+    /// Negotiation packet ([RFC 9368 §2.2]). `version_preference` lists every
+    /// version the application would have used, most preferred first, version 1
+    /// among them, for the check for a downgrade
+    /// ([`OnlyV1ClientArgs::reacting_to_version_negotiation`]).
+    ///
+    /// # Errors
+    ///
+    /// [`SuiteVersionMissingError`] when `version_preference` does not list
+    /// version 1; the arguments stay as they were.
+    ///
+    /// [RFC 9368 §2.2]: https://www.rfc-editor.org/rfc/rfc9368.html#section-2.2
+    pub fn react_to_version_negotiation(
+        &mut self,
+        version_preference: Vec<Version>,
+    ) -> Result<(), SuiteVersionMissingError> {
+        let args = OnlyV1ClientArgs::reacting_to_version_negotiation(version_preference)?;
+        self.set_client_version_args(args);
+        Ok(())
     }
 }

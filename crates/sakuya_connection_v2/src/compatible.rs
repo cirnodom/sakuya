@@ -12,7 +12,7 @@ use smallvec::SmallVec;
 use snafu::{ResultExt, Snafu, ensure};
 
 use sakuya_connection_version_negotiation::{
-    ServerNegotiation, VersionNegotiationError, VersionSuite,
+    ServerNegotiation, VersionNegotiationError, VersionSuite, check_available_versions,
 };
 
 /// Errors constructing [`CompatibleV1V2ClientArgs`] or [`CompatibleV1V2ServerArgs`].
@@ -241,20 +241,15 @@ pub fn validate_compatible_client(
             chosen,
         });
     }
-    if args.reacted_to_vn
-        && let Some(expected) = select_vn_version(&args.acceptable, vi.available_versions())
-        && expected != original
-        && expected != negotiated
-    {
-        let rank = |version: V1OrV2| args.acceptable.iter().position(|&v| v == version);
-        if let (Some(expected_rank), Some(original_rank)) = (rank(expected), rank(original))
-            && expected_rank < original_rank
-        {
-            return Err(VersionNegotiationError::VersionNegotiationDowngrade {
-                negotiated: negotiated.version(),
-                expected: expected.version(),
-            });
-        }
+    if args.reacted_to_vn {
+        let preference: SmallVec<[Version; 2]> =
+            args.acceptable.iter().map(|v| v.version()).collect();
+        check_available_versions(
+            &preference,
+            original.version(),
+            negotiated.version(),
+            vi.available_versions(),
+        )?;
     }
     Ok(())
 }
@@ -468,7 +463,7 @@ mod tests {
         ));
 
         // Phased rollout / decommissioning: client reacted to VN to V2 (`acceptable=[V2, V1]`),
-        // server reports `available=[V1]` or `[]` while choosing V2 -> allowed (no downgrade).
+        // server reports `available=[V1]` while choosing V2 -> allowed (no downgrade).
         let v2_vn_client = CompatibleV1V2ClientArgs::new(V1OrV2::V2, vec![V1OrV2::V2, V1OrV2::V1])
             .unwrap()
             .with_reacted_to_vn(true)
@@ -483,9 +478,22 @@ mod tests {
         )
         .unwrap();
 
+        // An empty list leaves nothing to check after VN (RFC 9368 §4).
         let empty_server_vi = VersionInformation::new(V1OrV2::V2.version(), vec![]).unwrap();
+        assert_eq!(
+            CompatibleV1V2::validate_client(
+                &v2_vn_client,
+                V1OrV2::V2,
+                V1OrV2::V2,
+                Some(&empty_server_vi),
+            )
+            .unwrap_err(),
+            VersionNegotiationError::ServerAvailableVersionsEmpty {
+                negotiated: V1OrV2::V2.version()
+            }
+        );
         CompatibleV1V2::validate_client(
-            &v2_vn_client,
+            &v2_vn_client.clone().with_reacted_to_vn(false),
             V1OrV2::V2,
             V1OrV2::V2,
             Some(&empty_server_vi),
