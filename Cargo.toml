@@ -8,6 +8,7 @@ members = [
     "crates/sakuya_wire_datagram",
     "crates/sakuya_wire_reset_stream_at",
     "crates/sakuya_wire_multipath",
+    "crates/sakuya_wire_address_discovery",
     "crates/sakuya_packet_protection_v1",
     "crates/sakuya_packet_protection_v2",
     "crates/sakuya_packet_protection_multipath",
@@ -84,6 +85,7 @@ sakuya_wire_v1 = { path = "crates/sakuya_wire_v1" }
 sakuya_wire_v2 = { path = "crates/sakuya_wire_v2" }
 sakuya_wire_version_negotiation = { path = "crates/sakuya_wire_version_negotiation" }
 sakuya_wire_datagram = { path = "crates/sakuya_wire_datagram" }
+sakuya_wire_address_discovery = { path = "crates/sakuya_wire_address_discovery" }
 sakuya_wire_reset_stream_at = { path = "crates/sakuya_wire_reset_stream_at" }
 sakuya_wire_multipath = { path = "crates/sakuya_wire_multipath" }
 sakuya_packet_protection_v1 = { path = "crates/sakuya_packet_protection_v1" }

@@ -74,6 +74,7 @@ An extension has a package named `sakuya_<layer>_<extension>` in each protocol l
 | DATAGRAM (RFC 9221) | `sakuya_wire_datagram` | — | `sakuya_connection_datagram` | `sakuya_qlog_datagram` |
 | RESET_STREAM_AT (reliable stream reset draft) | `sakuya_wire_reset_stream_at` | `sakuya_stream_reset_stream_at` | `sakuya_connection_reset_stream_at` | `sakuya_qlog_reset_stream_at` |
 | Multipath QUIC (RFC 10069) | `sakuya_wire_multipath` | — | `sakuya_connection_multipath` | `sakuya_connection_multipath` with `qlog` |
+| Address discovery (observed address draft) | `sakuya_wire_address_discovery` | — | — | — |
 
 Multipath QUIC uses `sakuya_packet_protection_multipath` for path-scoped 1-RTT protection. The connection package provides path ID limits and lifetimes, path-specific ACK and connection ID frames, and qlog output. A host can claim an additional path through the connection handle and add a link for validation.
 

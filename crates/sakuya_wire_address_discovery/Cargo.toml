@@ -1,0 +1,22 @@
+[package]
+name = "sakuya_wire_address_discovery"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The address discovery extension of QUIC for sakuya's wire formats: the OBSERVED_ADDRESS frame and the address_discovery transport parameter"
+
+[dependencies]
+bytes.workspace = true
+nitori_bytes.workspace = true
+nitori_io.workspace = true
+sakuya_var_int.workspace = true
+sakuya_wire.workspace = true
+sakuya_wire_v1.workspace = true
+snafu.workspace = true
+
+[dev-dependencies]
+sakuya_wire_datagram.workspace = true
+sakuya_wire_multipath.workspace = true
+sakuya_wire_reset_stream_at.workspace = true
+sakuya_wire_v1 = { workspace = true, features = ["test-util"] }

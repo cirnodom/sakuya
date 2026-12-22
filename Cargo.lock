@@ -1556,6 +1556,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "sakuya_wire_address_discovery"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "nitori_bytes",
+ "nitori_io",
+ "sakuya_var_int",
+ "sakuya_wire",
+ "sakuya_wire_datagram",
+ "sakuya_wire_multipath",
+ "sakuya_wire_reset_stream_at",
+ "sakuya_wire_v1",
+ "snafu",
+]
+
+[[package]]
 name = "sakuya_wire_datagram"
 version = "0.0.0"
 dependencies = [
