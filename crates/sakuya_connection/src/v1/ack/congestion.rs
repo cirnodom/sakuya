@@ -85,6 +85,11 @@ where
         }
     }
 
+    /// The packets that were outstanding at this recovery until the ACK.
+    pub(super) fn acked_numbers(&self) -> impl Iterator<Item = PacketNumber> {
+        self.acked.iter().map(|packet| packet.number)
+    }
+
     pub(super) fn newly_acked(&self) -> bool {
         !self.acked.is_empty()
     }

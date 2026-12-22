@@ -90,7 +90,13 @@ pub(super) struct Sent {
 
 impl Peer {
     pub fn connected() -> Self {
+        Self::connected_over(sakuya_link::MIN_DATAGRAM_SIZE)
+    }
+
+    /// Connected over links that take datagrams of at most `ceiling` bytes.
+    pub fn connected_over(ceiling: usize) -> Self {
         common::reset_links();
+        common::set_link_ceilings(ceiling);
         common::reset_migration();
         common::set_new_token_issuing(true);
         common::events::reset();

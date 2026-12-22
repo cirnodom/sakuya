@@ -1,6 +1,7 @@
 //! Settle a validated ACK at each native recovery layer.
 
 use core::{ops::RangeInclusive, time::Duration};
+use std::collections::BTreeSet;
 
 mod declared;
 pub use declared::ApplyAckSizes;
@@ -226,6 +227,18 @@ where
         },
     );
     let newly_acked = settled.newly_acked();
+    // The recovery may have moved to its link path since it sent some of the
+    // packets: those are its own by their numbers.
+    let own_numbers: BTreeSet<_> = if facts
+        .packets
+        .acknowledged
+        .iter()
+        .any(|r| r.link_path != identifier)
+    {
+        settled.acked_numbers().collect()
+    } else {
+        BTreeSet::new()
+    };
     let (batch, window, mut pmtu_changed) = needs.with_settle(
         |AckRecoverySettle {
              mut congestion,
@@ -288,7 +301,7 @@ where
                 .packets
                 .acknowledged
                 .iter()
-                .filter(|r| r.link_path == identifier);
+                .filter(|r| r.link_path == identifier || own_numbers.contains(&r.number));
             for probe in on_link.clone().filter(|r| r.pmtu_probe) {
                 state.on_pmtu_probe_settled();
                 pmtu_changed |= pmtu.policy.on_probe_acked(probe.bytes, at);

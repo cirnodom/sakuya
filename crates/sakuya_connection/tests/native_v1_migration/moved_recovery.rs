@@ -8,6 +8,7 @@ use sakuya_connection::{
     kind::{LinkPathRequest, RecoveryStart},
     v1::recovery::LinkPathCongestionState,
 };
+use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire_v1::{
     frame::ack::{AckFrame, codec::write_ack_frame},
@@ -134,4 +135,32 @@ fn a_datagram_the_link_holds_while_its_recovery_layer_moves_leaves_the_bytes_in_
 #[test]
 fn a_datagram_is_not_settled_at_the_recovery_layer_that_replaced_its_own() {
     moved_while_the_link_holds_a_datagram(true);
+}
+
+#[test]
+fn a_datagram_size_probe_acknowledged_after_its_recovery_layer_moved_is_settled() {
+    let mut peer = Peer::connected_over(1452);
+    let original = peer.original.clone();
+    let candidate = link();
+    let mut client = Acknowledging::default();
+    peer.receive(&candidate, &path_challenge());
+    let probe = (0..20)
+        .find_map(|_| {
+            advance_to(common::now() + ms(1));
+            peer.receive(&original, &path_challenge());
+            client.take(&mut peer);
+            let probe = flight(&mut peer, &original).1;
+            if probe.is_none() {
+                client.acknowledge(&mut peer, &original);
+            }
+            probe
+        })
+        .expect("the active link path probes");
+    assert!(probe > MIN_DATAGRAM_SIZE);
+
+    move_recovery(&mut peer, &original, &candidate);
+    assert_eq!(flight(&mut peer, &candidate).1, Some(probe));
+    advance_to(common::now() + ms(1));
+    client.acknowledge(&mut peer, &candidate);
+    assert_ne!(flight(&mut peer, &candidate).1, Some(probe));
 }
