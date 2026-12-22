@@ -148,6 +148,32 @@ fn the_shortest_path_ack_includes_the_path_and_all_ecn_counts() {
     }
 }
 
+#[test]
+fn a_path_ack_takes_up_the_bytes_padding_would() {
+    let number = PacketNumber::new(7).unwrap();
+    let target = PathId::new(64);
+    // type, a two-byte Path ID, and one byte for each of the other fields
+    let shortest = 7;
+    for unpadded in [0, shortest, shortest + 1, shortest + 5, 24] {
+        let mut state = Received {
+            journals: ReceiveJournals::new(),
+            due: AckDue::Now,
+        };
+        let admission = state.journals.admit(number).unwrap();
+        state.journals.record(admission, Duration::ZERO, None);
+        let mut packet = Packet::new(1200);
+        packet.unpadded = unpadded;
+        let _ = Ack::supply(target, &mut state, Duration::ZERO, packet.open());
+        let Frame::PathAck(ack) = packet.frame() else {
+            panic!()
+        };
+        assert_eq!(packet.bytes.len(), unpadded.max(shortest));
+        assert_eq!(ack.path_id().get(), target);
+        assert!(ack.ack().packet_ranges().eq([number..=number]));
+        assert_eq!(state.due, AckDue::NotDue);
+    }
+}
+
 struct OneDisclosure(Option<PendingNewConnectionId>);
 
 impl PendingNewConnectionIds for OneDisclosure {

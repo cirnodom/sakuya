@@ -68,6 +68,7 @@ use crate::{
     write::{OpenPacket, PacketPosition, PacketWriting, PaddingFrames, SummaryOf, Supplied},
 };
 
+mod longer_ack;
 #[doc(hidden)]
 pub mod pending_driver;
 
@@ -786,12 +787,17 @@ where
 
 /// Builds an ACK frame for `space` at `now` from `state` using `build` and
 /// writes it into `packet` with the summary produced by `summarize` if it fits.
+///
+/// When the packet would need PADDING after the frame, the frame takes
+/// longer encodings instead ([`PacketWriting::padding_shortfall`]): with
+/// PADDING the packet would count in flight, and as nothing makes the peer
+/// acknowledge it, such packets could fill the congestion window.
 pub fn supply_ack_with<A, I, F, W, P, S, Idx>(
     state: &mut A,
     now: I,
     space: PacketNumberSpaceKind,
     mut packet: OpenPacket<W, AckOnlyClass, P>,
-    build: impl FnMut(AckFrame) -> F,
+    mut build: impl FnMut(AckFrame) -> F,
     summarize: impl FnOnce(PacketNumber, AckDue<I>) -> S,
 ) -> Supplied<W, AckOnlyClass, P>
 where
@@ -806,9 +812,20 @@ where
         return Supplied::Open(packet);
     };
     let room = packet.remaining();
-    let Some(BuiltAck { largest, frame }) = build_ack_for_room(journals, now, room, build) else {
+    let Some(mut built) = build_ack_for_room(journals, now, room, &mut build) else {
         return Supplied::Open(packet);
     };
+    let extra = packet
+        .padding_shortfall()
+        .saturating_sub(built.frame.encoded_len());
+    if extra > 0
+        && let Some(longer) = build_ack_for_room(journals, now, room, |ack| {
+            build(longer_ack::lengthened(&ack, extra))
+        })
+    {
+        built = longer;
+    }
+    let BuiltAck { largest, frame } = built;
     let before = state.ack_written(space, largest);
     let written = packet.write_frame(
         frame,

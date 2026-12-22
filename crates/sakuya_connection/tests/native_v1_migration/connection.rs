@@ -22,7 +22,7 @@ use sakuya_connection::{
         application_handles::connection::ExporterOf,
         close::{CloseReasonRecord, roles_driver::close_rtt_estimate},
         confirmation::HandshakeConfirmation,
-        connection_ids::PathDestinationConnectionIdsOf,
+        connection_ids::{FirstLocalConnectionId, PathDestinationConnectionIdsOf},
         driver_declarations::{RecoveryRtt, RttOf},
         first_flight::FirstFlight,
         handshake_done::ClientOnlyStart,
@@ -75,6 +75,7 @@ pub(super) struct Peer {
     client_outer: Outer,
     pub original: TestLinkId,
     pub outer: Outer,
+    client_id_len: usize,
     received_at_client: Option<PacketNumber>,
     next: u32,
 }
@@ -95,6 +96,18 @@ impl Peer {
 
     /// Connected over links that take datagrams of at most `ceiling` bytes.
     pub fn connected_over(ceiling: usize) -> Self {
+        Self::connected_with(ceiling, first_local(&CLIENT_CID, 0xc1))
+    }
+
+    /// Connected to a client that receives with a zero-length connection ID.
+    pub fn connected_to_a_zero_length_client_id() -> Self {
+        Self::connected_with(
+            sakuya_link::MIN_DATAGRAM_SIZE,
+            FirstLocalConnectionId::ZeroLength,
+        )
+    }
+
+    fn connected_with(ceiling: usize, client_first: FirstLocalConnectionId) -> Self {
         common::reset_links();
         common::set_link_ceilings(ceiling);
         common::reset_migration();
@@ -105,7 +118,10 @@ impl Peer {
         let clock = tls_clock();
         let limits = MessageLimits::default();
         let client_link = link();
-        let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
+        let client_id = client_first.id();
+        let client_id_len = client_id.len();
+        let (client_routing, client_receiver) =
+            Routing::with_id_lengths(&[client_id], &[client_id_len]);
         let (client_start, client_args) = args::<ClientChoices, Parts>(
             HandshakeStart::new(client_engine(&clock, 1), limits),
             ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
@@ -114,7 +130,7 @@ impl Peer {
             FirstFlight::Datagrams(Vec::new()),
             client_receiver,
             &client_routing,
-            first_local(&CLIENT_CID, 0xc1),
+            client_first,
         )
         .into_driver_inputs();
         let mut client =
@@ -181,7 +197,8 @@ impl Peer {
                 })
                 .unwrap()
                 .expect("the handshake has an active logical path");
-            if spares >= 2 {
+            // a zero-length connection ID has no spares
+            if spares >= 2 || client_id_len == 0 {
                 common::take_sent_markings();
                 return Self {
                     server,
@@ -192,6 +209,7 @@ impl Peer {
                     client_outer,
                     original,
                     outer,
+                    client_id_len,
                     received_at_client: None,
                     next: 1001,
                 };
@@ -277,6 +295,7 @@ impl Peer {
         let markings = common::take_sent_markings();
         assert_eq!(datagrams.len(), markings.len());
         let largest = &mut self.received_at_client;
+        let offset = 1 + self.client_id_len;
         datagrams
             .into_iter()
             .zip(markings)
@@ -289,7 +308,6 @@ impl Peer {
                     .operate(&KeyAddress::<ClientRoot, ClientRoot>::here(), |view| {
                         let keys = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field(&view);
                         let keys = keys.receive().expect("the client has 1-RTT receive keys");
-                        let offset = 1 + CLIENT_CID.len();
                         let mut wire = datagram.to_vec();
                         let truncated = keys.header().remove(&mut wire, offset).unwrap();
                         let number = truncated.decode(*largest);

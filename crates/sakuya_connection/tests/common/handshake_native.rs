@@ -146,7 +146,8 @@ pub(crate) struct Routing<R = sakuya_wire_v1::header::V1> {
 }
 
 impl Routing {
-    /// A routing domain for `ids`, and the receiver it posts to.
+    /// A routing domain for `ids`, and the receiver it posts to. The
+    /// zero-length one stands for the links of [`link`].
     pub(crate) fn new(ids: &[ConnectionId]) -> (Self, TestReceiver) {
         Self::with_id_lengths(ids, &[8])
     }
@@ -179,7 +180,9 @@ impl<R> Routing<R> {
             .map(|id| {
                 index.register(
                     RouteMatcher::for_versions(
-                        MatchAssociation::LocalCid(NonEmptyCid::new(*id).expect("not empty")),
+                        // the links of the tests have the same local address
+                        NonEmptyCid::new(*id)
+                            .map_or(MatchAssociation::ZeroCid(0), MatchAssociation::LocalCid),
                         PacketForms::ALL,
                         versions.iter().copied(),
                     ),

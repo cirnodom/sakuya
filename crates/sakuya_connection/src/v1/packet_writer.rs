@@ -492,6 +492,13 @@ where
         SAMPLE_DISTANCE.saturating_sub(pn_len + self.payload_len())
     }
 
+    /// The shortest a datagram with content is.
+    fn shortest_datagram(&self) -> usize {
+        // a stateless reset the peer answers with is shorter than any
+        // datagram this side sends (RFC 9000 §10.3, SHOULD)
+        self.datagram.local_id_length.get() + BEYOND_LOCAL_ID
+    }
+
     /// Write `len` bytes of PADDING: before the frames when the packet is
     /// closed, after them otherwise.
     fn write_padding(&mut self, len: NonZeroUsize) {
@@ -521,10 +528,7 @@ where
                 // within the anti-amplification limit
                 self.datagram.raise_floor(MIN_DATAGRAM_SIZE);
             }
-            // a stateless reset the peer answers with is shorter than any
-            // datagram this side sends (RFC 9000 §10.3, SHOULD)
-            self.datagram
-                .raise_floor(self.datagram.local_id_length.get() + BEYOND_LOCAL_ID);
+            self.datagram.raise_floor(self.shortest_datagram());
         }
         let sample = self.sample_shortfall();
         let unpadded = self.buffer.len() - self.datagram.start + sample + AEAD_TAG_LEN;
@@ -643,6 +647,19 @@ where
         } else {
             0
         }
+    }
+
+    /// Only what the shortest datagram and the header protection sample
+    /// need: no ACK frame is as long as the datagrams of RFC 9000 §14.1.
+    fn padding_shortfall(&self) -> usize {
+        if self.written.in_flight {
+            return 0;
+        }
+        let datagram_len = self.buffer.len() - self.datagram.start + AEAD_TAG_LEN;
+        self.shortest_datagram()
+            .min(self.datagram.max_len)
+            .saturating_sub(datagram_len)
+            .max(self.sample_shortfall())
     }
 
     fn buffer(&mut self) -> &mut BytesMut {

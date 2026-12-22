@@ -46,11 +46,30 @@ fn received(numbers: impl IntoIterator<Item = u64>) -> Received {
 /// into a 1-RTT packet, in a datagram of at most `max_len` bytes, read back
 /// as the peer reads it; and the room the packet had for it.
 fn ack_frame_written(received: Received, max_len: usize) -> (AckFrame, usize) {
+    let written = ack_packet_written(received, max_len, 8);
+    (written.frame, written.room)
+}
+
+/// A 1-RTT packet that starts with an ACK frame.
+struct AckPacket {
+    frame: AckFrame,
+    /// The room the packet had for it.
+    room: usize,
+    /// The length of the packet's payload.
+    payload_len: usize,
+    datagram_len: usize,
+    in_flight: bool,
+}
+
+/// As [`ack_frame_written`], from a side that asks for connection IDs of
+/// `local_id_length` bytes; those of the peer have 8.
+fn ack_packet_written(received: Received, max_len: usize, local_id_length: usize) -> AckPacket {
     use core::num::NonZeroUsize;
 
     use bytes::BytesMut;
     use sakuya_recovery_v1::send_journals::{DequeSendJournals, SendJournals as _};
     use sakuya_wire_v1::{
+        connection_id::ConnectionIdLength,
         frame::{FrameRun, set::Frames},
         role::Role,
     };
@@ -65,6 +84,7 @@ fn ack_frame_written(received: Received, max_len: usize) -> (AckFrame, usize) {
     let mut journals = DequeSendJournals::<u64, Sum1<FeedbackSummary<Instant>>, ()>::new();
     let mut usage = AeadUsage::new();
     let mut accounts = Accounts::new();
+    accounts.local_id_length = ConnectionIdLength::new(local_id_length).unwrap();
     let mut batch = Batch::new(NonZeroUsize::MIN);
     let mut source = AckFrameSource::new(received, Instant::from_millis(12));
     let room;
@@ -83,6 +103,8 @@ fn ack_frame_written(received: Received, max_len: usize) -> (AckFrame, usize) {
         let _ = source.supply(PacketNumberSpaceKind::ApplicationData, open);
     }
     let mut packet = BytesMut::from(batch.datagrams().next().unwrap());
+    let datagram_len = packet.len();
+    let sealed = batch.take_first().unwrap().application_data.unwrap();
     let (opened, _) = open_one_rtt(
         receiver.receive().unwrap(),
         &crate::share::SoleLogicalPath,
@@ -100,7 +122,13 @@ fn ack_frame_written(received: Received, max_len: usize) -> (AckFrame, usize) {
     let Some(FrameRun::Ack(frame)) = frames.next().map(|run| run.unwrap().extract()) else {
         panic!("the packet starts with an ACK frame: {payload:?}")
     };
-    (frame, room)
+    AckPacket {
+        frame,
+        room,
+        payload_len: payload.len(),
+        datagram_len,
+        in_flight: sealed.in_flight.is_some(),
+    }
 }
 
 /// The ranges `frame` acknowledges, from the largest packet number down.
@@ -147,6 +175,20 @@ fn an_ack_frame_without_room_for_its_ack_delay_is_the_shortest() {
     assert_eq!(frame.encoded_len(), 6);
     assert_eq!(ranges_of(&frame), [(198, 198)]);
     assert_eq!(frame.ack_delay().get(), VarInt::ZERO);
+}
+
+#[test]
+fn an_ack_frame_is_long_enough_for_a_packet_without_padding() {
+    // a 1-RTT packet takes 26 bytes beyond its frames here, and an ACK
+    // frame of one packet with its delay 7
+    for (local_id_length, datagram_len) in [(8, 33), (11, 33), (12, 34), (19, 41), (20, 42)] {
+        let packet = ack_packet_written(received([198]), 1200, local_id_length);
+        assert!(!packet.in_flight, "{local_id_length}");
+        assert_eq!(packet.datagram_len, datagram_len);
+        assert_eq!(packet.frame.encoded_len(), packet.payload_len, "no PADDING");
+        assert_eq!(ranges_of(&packet.frame), [(198, 198)]);
+        assert_eq!(packet.frame.ack_delay().get(), VarInt::from_u32(2000 >> 3));
+    }
 }
 
 // ---- which packets carry CRYPTO and HANDSHAKE_DONE ----

@@ -127,6 +127,16 @@ pub trait PacketWriting {
     /// still go in flight, counting the whole packet.
     fn room(&self, class: FlightClass) -> usize;
 
+    /// How many more bytes of frames the packet needs to be sealed without
+    /// PADDING. PADDING makes the packet count in flight (RFC 9002 §2), so
+    /// a frame that does not count in flight takes up these bytes itself
+    /// when it can.
+    ///
+    /// The default is 0: no PADDING depends on how long the frames are.
+    fn padding_shortfall(&self) -> usize {
+        0
+    }
+
     /// The buffer the packet is written into; frames go at its end.
     fn buffer(&mut self) -> &mut BytesMut;
 
@@ -364,6 +374,12 @@ impl<W: PacketWriting, C: FlightClassType, P> OpenPacket<W, C, P> {
     /// in flight, no more than may still go in flight.
     pub fn remaining(&self) -> usize {
         self.writer.room(C::FLIGHT_CLASS)
+    }
+
+    /// How many more bytes of frames the packet needs to be sealed without
+    /// PADDING.
+    pub(crate) fn padding_shortfall(&self) -> usize {
+        self.writer.padding_shortfall()
     }
 
     /// Write `frame`, which has its own boundary, with `summary`, what to

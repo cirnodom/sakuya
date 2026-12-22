@@ -32,6 +32,8 @@ type Summaries<S> = Sum![Sum![S]];
 
 struct Packet<S> {
     limit: usize,
+    /// The bytes of frames below which the packet gets PADDING.
+    unpadded: usize,
     bytes: BytesMut,
     summaries: Vec<S>,
 }
@@ -40,6 +42,7 @@ impl<S: 'static> Packet<S> {
     fn new(limit: usize) -> Self {
         Self {
             limit,
+            unpadded: 0,
             bytes: BytesMut::new(),
             summaries: Vec::new(),
         }
@@ -63,6 +66,9 @@ impl<S: 'static> PacketWriting for &mut Packet<S> {
 
     fn room(&self, _: FlightClass) -> usize {
         self.limit - self.bytes.len()
+    }
+    fn padding_shortfall(&self) -> usize {
+        self.unpadded.saturating_sub(self.bytes.len())
     }
     fn buffer(&mut self) -> &mut BytesMut {
         &mut self.bytes

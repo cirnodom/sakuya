@@ -153,7 +153,7 @@ pub(in crate::v1) struct Accounts {
     amplification: AntiAmplification,
     /// The length of the connection IDs this side asks the peer to send
     /// with: that of [`scid`] unless a test changes it.
-    local_id_length: ConnectionIdLength,
+    pub(in crate::v1) local_id_length: ConnectionIdLength,
     /// The marking of the datagrams started: Not-ECT unless a test changes
     /// it.
     ecn: EcnMarking,
