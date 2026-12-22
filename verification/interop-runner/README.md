@@ -70,25 +70,38 @@ The test cases are those `run.sh` names: `handshake`, `transfer`,
 `rebind-addr` and `connectionmigration`. A manual run can choose other
 peers and test cases.
 
-Some of them fail for what the peer does, as a run on a developer machine
-found (2026-11-19):
+Some of them fail for what the peer does, as the packet captures of the
+workflow's runs of 2026-12-20 and 2026-12-21 show:
 
 - `connectionmigration` with sakuya as the server fails against clients that
-  do not move to the server's preferred address: quic-go, quinn and quiche
-  (quiche does not read the transport parameter). The runner then sees a
-  single path.
-- `rebind-port` and `rebind-addr` with quiche as the server fail against
-  sakuya and quic-go alike: quiche keeps a recovery state for each path,
-  and never declares lost the packets sent to the address the client left,
-  so the stream stops at the first of them.
-- `multiplexing` with quiche as the client fails against sakuya and quic-go
-  alike: its client keeps a file open for each request, and ends when the
-  container's limit of open files is reached.
+  do not move to the server's preferred address: go-x-net, kwik, msquic,
+  mvfst, quic-go, quiche, quinn, s2n-quic and xquic. The runner then sees a
+  single path. With s2n-quic as the server it fails because s2n-quic sends
+  no preferred address.
+- `rebind-port` and `rebind-addr` with go-x-net and haproxy as the server
+  fail: both drop the packets that come from the client's new address, which
+  RFC 9000 §9 allows as they send `disable_active_migration`.
+- `amplificationlimit` with mvfst as the server fails: it sends over nine
+  times what it received before it has validated the client's address.
+- `zerortt`, `handshakeloss` and `handshakecorruption` with mvfst as the
+  client fail: its script sends no packet for the first, and asks for all the
+  files over one connection for the other two, where the runner counts 50
+  handshakes.
 
-In that 2026-11-19 run, `zerortt` with sakuya as the client ended as
-unsupported, and so did `ecn` with quic-go and quiche. The current
-`sakuya_interop` client now recognizes `zerortt` (not yet re-run against
-the third-party peer matrix).
+Others fail for how the runner checks them:
+
+- `zerortt` with haproxy as the server, and with aioquic as the client: the
+  requests are in 0-RTT packets, but the runner counts all the client's 1-RTT
+  bytes, with the probes of path MTU discovery among them. With quinn or rama
+  as the server it fails now and then for the same reason.
+- `connectionmigration` with ngtcp2 as the server, and often `rebind-addr`
+  with mvfst as the server: the runner wants a PATH_CHALLENGE in the first
+  packet on a new path, and theirs comes in a later one.
+
+`rebind-port` and `rebind-addr` with ngtcp2 as the server fail for what
+sakuya does: ngtcp2 sends two PATH_CHALLENGE frames at once, and sakuya
+answers only the latest one it holds, where RFC 9000 §8.2.2 asks for an
+answer to each. The transfer itself completes.
 
 ## Files
 
