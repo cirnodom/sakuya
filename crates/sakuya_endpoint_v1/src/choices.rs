@@ -177,17 +177,17 @@ pub(crate) type ZeroLengthOccupancyOf<E> =
 /// datagram, with its candidate, into the receive area of one connection's
 /// datagram receiver.
 ///
-/// It holds only a weak poster: once the connection's receiver is gone, or
-/// while its receive area is full, nothing is copied and the candidate is
-/// dropped where it is posted; a datagram its receive area could not hold is
-/// counted in the endpoint's accounts.
+/// It holds only a weak poster, and where it cannot post, nothing is copied.
+/// Once the connection's receiver is gone, the candidate is dropped without
+/// a claim. A datagram the receive area cannot hold is claimed there and
+/// then, so it is lost, and is counted in the endpoint's accounts.
 ///
 /// The deliverer of an incoming attempt judges each datagram before copying
-/// it, since the host may read late or never: it claims the attempt's own,
-/// so that one its receive area cannot hold is lost and makes no second
-/// attempt, and leaves every other to routing at once. Once the attempt
-/// started, or was handed off for forwarding, it leaves out only those of
-/// other sources, and the reader judges the rest.
+/// it, since the host may read late or never: it claims the attempt's own
+/// and leaves every other to routing at once. Once the attempt started, or
+/// was handed off for forwarding, it leaves out only those of other sources,
+/// and the reader judges the rest. Either way a datagram the receive area
+/// cannot hold makes no second attempt.
 #[doc(hidden)]
 pub struct EndpointDeliverer<E: EndpointChoices> {
     poster: ReceivePosterOf<E>,

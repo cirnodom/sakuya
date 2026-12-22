@@ -1,4 +1,5 @@
-//! Multi-thread stress tests for `MutexDatagramDeliveryQueue` and `ByteQuota`.
+//! Multi-thread stress tests for `MutexDatagramDeliveryQueue` and
+//! `ByteQuota`, and what the queue does with a datagram it does not take.
 
 mod support;
 
@@ -8,16 +9,21 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use sakuya_datagram_routing_v1::claim::candidate::DatagramClaimCandidate;
 use sakuya_datagram_routing_v1::claim::deliverer::DatagramDeliverer;
 use sakuya_datagram_routing_v1::claim::erased::SendDatagramDeliverer;
-use sakuya_datagram_routing_v1::claim::finish::ReleaseUnclaimed;
+use sakuya_datagram_routing_v1::claim::finish::{ReleaseUnclaimed, UnclaimedHandoff};
 use sakuya_datagram_routing_v1::claim::queue::{
     DatagramDeliveryPoster, DatagramDeliveryQueue, PostRefusedError,
 };
+use sakuya_datagram_routing_v1::route::acceptance::{
+    InitialAcceptance, InitialDatagramReceiver, InitialReceiverFactory, PreparedReceiver,
+    ReflowHandoff, ReflowProvider, UnclaimedWork,
+};
 use sakuya_datagram_routing_v1::route::association::{MatchAssociation, PacketForms, RouteMatcher};
 use sakuya_datagram_routing_v1::route::index::RouteIndex;
+use sakuya_datagram_routing_v1::route::interpretation::RecognizedInitial;
 use sakuya_datagram_routing_v1::route::recognizer::ConnectionIdLengths;
 use sakuya_datagram_routing_v1::route::router::DatagramRouter;
-use sakuya_link::ReceivedDatagram;
 use sakuya_link::byte_quota::ByteQuota;
+use sakuya_link::{MIN_DATAGRAM_SIZE, ReceivedDatagram};
 use sakuya_sync_std::queue::{MutexDatagramDeliveryPoster, MutexDatagramDeliveryQueue};
 use sakuya_sync_std::route::DashMapRouteIndex;
 use sakuya_wire_v1::connection_id::{ConnectionIdLength, NonEmptyCid};
@@ -35,16 +41,18 @@ type Router =
     DatagramRouter<Vec<u8>, TestLink, DashMapRouteIndex<Target, Local>, ConnectionIdLengths, ()>;
 type Registration = sakuya_sync_std::route::DashMapRouteEntryRegistration<Target, Local>;
 
-struct QueueDeliverer {
-    poster: Poster,
+struct QueueDeliverer<H: UnclaimedHandoff<Datagram> = ReleaseUnclaimed> {
+    poster: MutexDatagramDeliveryPoster<Datagram, TestLink, H>,
     quota_refused: Arc<AtomicUsize>,
 }
 
-impl DatagramDeliverer<Datagram, TestLink> for QueueDeliverer {
+impl<H: UnclaimedHandoff<Datagram>> DatagramDeliverer<Datagram, TestLink> for QueueDeliverer<H> {
+    type Handoff = H;
+
     fn deliver(
         &self,
         datagram: &ReceivedDatagram<&[u8], TestLink>,
-        candidate: DatagramClaimCandidate<Datagram, Local, ReleaseUnclaimed>,
+        candidate: DatagramClaimCandidate<Datagram, Local, H>,
     ) {
         if let Err(PostRefusedError::QuotaFull) = self.poster.post(datagram, candidate) {
             self.quota_refused.fetch_add(1, Ordering::Relaxed);
@@ -219,4 +227,138 @@ fn concurrent_post_take_put_back_stop_charging_and_drop_conserve_quota() {
 
         assert_eq!(quota.used(), 0);
     }
+}
+
+/// Counts the Initials handed to it.
+#[derive(Default)]
+struct CountHandOffs(AtomicUsize);
+
+impl ReflowProvider<Vec<u8>, TestLink> for CountHandOffs {
+    type Ticket = ();
+
+    fn admit_copy(&self, _len: usize) -> Option<()> {
+        Some(())
+    }
+
+    fn hand_off(&self, _work: UnclaimedWork<Vec<u8>, TestLink>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+type CountedHandoff = ReflowHandoff<CountHandOffs, Local>;
+type CountedTarget = dyn SendDatagramDeliverer<Datagram, TestLink, CountedHandoff>;
+type CountedIndex = DashMapRouteIndex<CountedTarget, Local>;
+
+/// Lets every Initial be handed off, and makes no receiver.
+struct NoReceivers;
+
+impl InitialReceiverFactory<Vec<u8>, TestLink, CountedIndex> for NoReceivers {
+    type Receiver = !;
+
+    fn admits(
+        &self,
+        _initial: &RecognizedInitial<Local>,
+        _datagram: &ReceivedDatagram<&[u8], TestLink>,
+    ) -> bool {
+        true
+    }
+
+    fn prepare(
+        &self,
+        _initial: &RecognizedInitial<Local>,
+    ) -> Option<PreparedReceiver<CountedTarget, !>> {
+        None
+    }
+}
+
+impl InitialDatagramReceiver<Vec<u8>, TestLink, CountedIndex> for ! {
+    type Output = !;
+
+    fn receive_first(
+        self,
+        _registration: <CountedIndex as RouteIndex<Local>>::Registration,
+        _datagram: Datagram,
+        _initial: RecognizedInitial<Local>,
+    ) -> ! {
+        self
+    }
+}
+
+/// A version 1 Initial of the size a server requires.
+fn initial(dcid: [u8; 8]) -> Vec<u8> {
+    // long header, fixed bit, Initial, a two-byte packet number
+    let mut packet = vec![0x80 | 0x40 | 0x01];
+    packet.extend(VERSION.to_be_bytes());
+    packet.push(8);
+    packet.extend(dcid);
+    packet.push(0);
+    // no token
+    packet.push(0);
+    let length = u16::try_from(MIN_DATAGRAM_SIZE - packet.len() - 2).unwrap();
+    // a two-byte variable-length integer
+    packet.extend((0x4000 | length).to_be_bytes());
+    packet.resize(MIN_DATAGRAM_SIZE, 0xa5);
+    packet
+}
+
+#[test]
+fn a_datagram_without_room_is_lost_and_one_after_the_receiver_closed_is_handed_off() {
+    let mut queue =
+        MutexDatagramDeliveryQueue::<Datagram, TestLink, CountedHandoff>::new(AREA).unwrap();
+    let quota_refused = Arc::new(AtomicUsize::new(0));
+    let dcid = [0x44; 8];
+    let index = CountedIndex::new();
+    let _registration = index.register(
+        RouteMatcher::new(
+            MatchAssociation::InitialDcid(NonEmptyCid::try_from(&dcid[..]).unwrap()),
+            PacketForms::ALL,
+            VERSION,
+        ),
+        Arc::new(QueueDeliverer {
+            poster: queue.poster(),
+            quota_refused: Arc::clone(&quota_refused),
+        }) as Arc<CountedTarget>,
+    );
+    let handed_off = Arc::new(CountHandOffs::default());
+    let router = DatagramRouter::new(
+        index,
+        ConnectionIdLengths::new([ConnectionIdLength::new(8).unwrap()]),
+    )
+    .with_initial_acceptance(InitialAcceptance::new(NoReceivers, Arc::clone(&handed_off)));
+    let handed_off = || handed_off.0.load(Ordering::Relaxed);
+    let packet = initial(dcid);
+    let arrival = link(1);
+    let route = || {
+        router.route(datagram(&packet, &arrival));
+    };
+
+    // No room in the receive area.
+    for _ in 0..=AREA / MIN_DATAGRAM_SIZE {
+        route();
+    }
+    {
+        let mut area = queue.lock();
+        assert!(!area.is_empty());
+        assert!(area.dropped() > 0);
+        while let Some(delivery) = area.front() {
+            delivery.claim();
+            drop(area.discard_front());
+        }
+    }
+    assert_eq!(handed_off(), 0);
+
+    // No room in the quota.
+    queue.lock().charge_to(ByteQuota::new(1)).unwrap();
+    route();
+    assert_eq!(quota_refused.load(Ordering::Relaxed), 1);
+    assert_eq!(handed_off(), 0);
+
+    // The receiver closed, and then is gone.
+    let closed = queue.lock().close();
+    drop(closed);
+    route();
+    assert_eq!(handed_off(), 1);
+    drop(queue);
+    route();
+    assert_eq!(handed_off(), 2);
 }

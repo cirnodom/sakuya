@@ -120,8 +120,8 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> DatagramDeliveryPoster<In
             return Err(PostRefusedError::Closed);
         };
         let posted = lock(&shared).try_post(datagram, candidate);
-        // A closed or full queue hands the candidate back, dropped here,
-        // outside the lock.
+        // A closed or full queue hands the candidate back, which decides
+        // here, outside the lock.
         match posted {
             Ok(waker) => {
                 if let Some(waker) = waker {
@@ -129,7 +129,7 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> DatagramDeliveryPoster<In
                 }
                 Ok(())
             }
-            Err(refused) => Err(refused.error),
+            Err(refused) => Err(refused.settle()),
         }
     }
 

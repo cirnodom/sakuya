@@ -64,8 +64,7 @@ impl<Inner, Local, Handoff: UnclaimedHandoff<Inner>> DatagramClaimCandidate<Inne
     /// A deliverer that can tell that the datagram is its receiver's claims
     /// this way before it [posts](super::queue::DatagramDeliveryPoster::post)
     /// it: the reflow copy goes at once instead of waiting for the receiver
-    /// to read, and a datagram the receiver has no room for is lost instead
-    /// of handed off.
+    /// to read.
     pub fn claim_in_place(&mut self) {
         if let Some(core) = self.core.take() {
             core.claim();

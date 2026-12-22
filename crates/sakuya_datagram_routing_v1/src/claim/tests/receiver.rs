@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use sakuya_link::byte_quota::ByteQuota;
 use sakuya_link::{Link as _, ReceivedDatagram};
 
 use super::support::{
@@ -140,12 +141,27 @@ fn a_full_receive_area_drops_the_newest_and_counts_it() {
     drop(area.discard_front());
     assert_eq!(area.held_bytes(), 0);
     drop(area);
-    // A datagram that does not fit drops its candidate at once: under the
-    // on-unclaimed policy, that is the last to decide.
+    // A datagram that does not fit is lost: it is not handed off as one the
+    // receiver does not want, not even once the receiver declines the one
+    // that is queued.
     route(&big, sink.policy(), &sink, &[&deliverer]);
     route(&big, sink.policy(), &sink, &[&deliverer]);
-    assert_eq!(sink.handed(), 1);
+    assert_eq!(sink.handed(), 0);
     assert_eq!(queue.lock().dropped(), 2);
+    let candidate = queue.lock().discard_front();
+    drop(candidate);
+    assert_eq!(sink.handed(), 1);
+}
+
+#[test]
+fn a_datagram_the_quota_has_no_room_for_is_lost() {
+    let [(mut queue, deliverer), _] = receivers(64 * 1024);
+    let sink = UnclaimedSink::default();
+    queue.lock().charge_to(ByteQuota::new(BLOCK)).unwrap();
+    // The block fits the quota, the fixed memory of its record does not.
+    route(b"dropped", sink.policy(), &sink, &[&deliverer]);
+    assert!(queue.lock().is_empty());
+    assert_eq!(sink.handed(), 0);
 }
 
 #[test]

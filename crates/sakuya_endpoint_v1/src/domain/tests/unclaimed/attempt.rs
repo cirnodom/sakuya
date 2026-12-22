@@ -209,6 +209,33 @@ fn once_started_the_receiver_judges_what_it_reads() {
 }
 
 #[test]
+fn once_started_a_datagram_without_room_makes_no_second_attempt() {
+    let (routing, mut queue) = Routing::configured(
+        MemoryBinding::new(),
+        BindingDeclarations::default(),
+        20 << 10,
+    );
+    let mut born = registered(&routing, &mut queue);
+    let _registration = born.receiver.leave_incoming();
+    // Read by nobody, so that the receive area fills up.
+    let bytes = packet(LongPacketType::Initial, SCID, 1200);
+    for _ in 0..100 {
+        routing.route(&bytes);
+    }
+    let dropped = routing.domain.births.accounts().receive_area_full();
+    assert!((1..100).contains(&dropped), "{dropped} dropped");
+    assert!(
+        pin!(queue.next())
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending(),
+        "a datagram without room was given to the host"
+    );
+    // Only those that wait for the reader keep a copy for the host.
+    let waiting = born.receiver.lock().len();
+    assert!(routing.used() <= waiting * bytes.len());
+}
+
+#[test]
 fn the_registration_leaves_the_receiver_when_the_attempt_starts() {
     let (routing, mut queue) = Routing::new();
     let index = || routing.domain.router.index().registration_count();

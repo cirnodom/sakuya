@@ -189,13 +189,16 @@ pub trait DatagramDeliveryQueue<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>
 /// through a weak reference.
 pub trait DatagramDeliveryPoster<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>: Clone {
     /// Copies `datagram` into the queue as one record with `candidate`, or
-    /// drops the candidate if the queue cannot take the datagram.
+    /// decides for the candidate if the queue cannot take the datagram.
     ///
-    /// The candidate is dropped when the queue is closed, when its receive
-    /// area is full (the receiver's admission limit) or when the byte quota
-    /// it is charged to is; the post neither waits nor retries, and says
-    /// which it was. A post always takes the candidate over, whether it
-    /// queues the datagram or not, as
+    /// When the receive area is full (the receiver's admission limit), or
+    /// the byte quota it is charged to is, the datagram is lost: the
+    /// candidate claims it, so that it is not handed off as one nobody
+    /// wants, although the receiver could not tell whether it is its own.
+    /// When the queue is closed, the candidate is dropped without a claim.
+    /// The post neither waits nor retries, and says which it was. A post
+    /// always takes the candidate over, whether it queues the datagram or
+    /// not, as
     /// [`DatagramDeliverer::deliver`](super::deliverer::DatagramDeliverer::deliver)
     /// does.
     ///
@@ -240,12 +243,29 @@ impl fmt::Display for PostRefusedError {
 impl core::error::Error for PostRefusedError {}
 
 /// A datagram [`DatagramDeliveryQueueState::try_post`] did not queue: why
-/// not, and the candidate, for the caller to drop outside the state.
+/// not, and the candidate, for the caller to [`settle`](Self::settle)
+/// outside the state.
 pub struct RefusedPost<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> {
     /// Why the datagram was not queued.
     pub error: PostRefusedError,
     /// The candidate that came with the datagram.
     pub candidate: DatagramClaimCandidate<Inner, L::Local, Handoff>,
+}
+
+impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> RefusedPost<Inner, L, Handoff> {
+    /// Decides for the candidate, as [`DatagramDeliveryPoster::post`] says,
+    /// and returns why the datagram was not queued.
+    ///
+    /// The candidate claims a datagram there was no room for, and is dropped
+    /// without a claim when the queue was closed. Call it once the state is
+    /// let go of: the decision may free the reflow copy, or hand it off.
+    pub fn settle(self) -> PostRefusedError {
+        match self.error {
+            PostRefusedError::AreaFull | PostRefusedError::QuotaFull => self.candidate.claim(),
+            PostRefusedError::Closed => drop(self.candidate),
+        }
+        self.error
+    }
 }
 
 /// What a record keeps besides its bytes: the arrival facts of the datagram
@@ -1004,8 +1024,8 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> DatagramDeliveryPoster<In
             return Err(PostRefusedError::Closed);
         };
         let posted = shared.borrow_mut().try_post(datagram, candidate);
-        // A closed or full queue hands the candidate back, dropped here,
-        // outside the cell.
+        // A closed or full queue hands the candidate back, which decides
+        // here, outside the cell.
         match posted {
             Ok(waker) => {
                 if let Some(waker) = waker {
@@ -1013,7 +1033,7 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> DatagramDeliveryPoster<In
                 }
                 Ok(())
             }
-            Err(refused) => Err(refused.error),
+            Err(refused) => Err(refused.settle()),
         }
     }
 
