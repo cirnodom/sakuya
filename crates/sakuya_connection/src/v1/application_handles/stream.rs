@@ -138,7 +138,8 @@ pub trait StreamWrite {
     /// # Errors
     ///
     /// [`AllAcknowledgedError`] once the stream was reset or the layer
-    /// ended before.
+    /// ended before. A reset stream gives it for good, also when the reset
+    /// still delivers a part of the data and that part was acknowledged.
     fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_>;
 }
 

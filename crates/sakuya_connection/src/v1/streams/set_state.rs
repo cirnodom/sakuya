@@ -1607,7 +1607,11 @@ where
         &mut self,
         waker: &Waker,
     ) -> Poll<Result<(), AllAcknowledgedError<Lc>>> {
-        if self.sender.terminal_state() == Some(SendTerminalState::DataRecvd) {
+        // A reset that keeps a reliable size ends in "Data Recvd" too, once
+        // the data below that size is acknowledged; the rest was given up.
+        if self.sender.terminal_state() == Some(SendTerminalState::DataRecvd)
+            && matches!(self.sender.end_state(), SendEndState::Closed { .. })
+        {
             return Poll::Ready(Ok(()));
         }
         // Even after RESET_STREAM is acknowledged, flush retains the

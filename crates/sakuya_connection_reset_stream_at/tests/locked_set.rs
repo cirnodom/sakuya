@@ -8,7 +8,10 @@ use core::{
     marker::PhantomData,
     task::{Context, Poll, Waker},
 };
-use std::rc::Rc;
+use std::{
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 
 use bytes::{Bytes, BytesMut};
 use sakuya_connection::{
@@ -19,7 +22,7 @@ use sakuya_connection::{
     },
     v1::{
         application_handles::stream::AllAcknowledgedError,
-        events::NoEvents,
+        events::{EventInitiator, NoPartEvents, SharedEvents, StreamDataMoved, StreamStateChange},
         send_planning::HostSendStrategyTypes,
         streams::{
             FlowControlParameters, StreamSet, StreamSetFacts, StreamSetFrameError, StreamWaiter,
@@ -40,6 +43,7 @@ use sakuya_stream_reset_stream_at::{
 };
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
+    send::SendStreamState,
     send_options::urgency::Urgency,
     stream_end::ResetCodeChangeError,
 };
@@ -178,7 +182,41 @@ impl IntentPublisher<StreamIntent<Urgency>, AnyActiveLinkPath> for TestPublish {
 
 // ---- the set ----
 
-type ReliableSet = LockedStreamSet<(), TestTicket, TestPublish, ReliableStreamResets>;
+type ReliableSet =
+    LockedStreamSet<(), TestTicket, TestPublish, ReliableStreamResets, Urgency, SendingState>;
+
+/// The state the sending part of a stream reached last, as the set reports
+/// it.
+#[derive(Debug, Clone, Default)]
+struct SendingState(Arc<Mutex<Option<SendStreamState>>>);
+
+impl SendingState {
+    fn get(&self) -> Option<SendStreamState> {
+        *self.0.lock().unwrap()
+    }
+}
+
+impl SharedEvents for SendingState {
+    const ENABLED: bool = true;
+
+    fn enabled(&self) -> bool {
+        true
+    }
+
+    fn stream_state(&self, _: StreamId, change: StreamStateChange, _: EventInitiator) {
+        if let StreamStateChange::Sending { new: Some(new), .. } = change {
+            *self.0.lock().unwrap() = Some(new);
+        }
+    }
+
+    fn stream_data_moved(&self, _: &StreamDataMoved) {}
+
+    type PartEvents = NoPartEvents;
+
+    fn part_event(&self, event: NoPartEvents) {
+        match event {}
+    }
+}
 
 /// The set `set` as the driver lends it: a stream set over the test
 /// strategy types, so that its methods know them.
@@ -189,7 +227,14 @@ fn lent(
     TestTypes,
     ReliableStreamResets,
     SendParameters = Urgency,
-    Handle = LockedStreamSetHandle<(), TestTicket, TestPublish, ReliableStreamResets>,
+    Handle = LockedStreamSetHandle<
+        (),
+        TestTicket,
+        TestPublish,
+        ReliableStreamResets,
+        Urgency,
+        SendingState,
+    >,
 > {
     set
 }
@@ -215,6 +260,11 @@ fn field(stream: u32) -> VarIntField<StreamId> {
 /// 100 bytes of each stream and 1000 bytes of the connection. The peer
 /// allows RESET_STREAM_AT if `peer_allows`.
 fn reliable_client_set(peer_allows: bool) -> ReliableSet {
+    reliable_client_set_reporting(peer_allows, SendingState::default())
+}
+
+/// As [`reliable_client_set`], reporting to `sending`.
+fn reliable_client_set_reporting(peer_allows: bool, sending: SendingState) -> ReliableSet {
     let flow = FlowControlParameters {
         initial_max_data: InitialMaxData::new(v(1000)),
         initial_max_stream_data_bidi_local: InitialMaxStreamDataBidiLocal::new(v(100)),
@@ -232,7 +282,7 @@ fn reliable_client_set(peer_allows: bool) -> ReliableSet {
                 .then(|| PeerResetStreamAtSupport::from_peer_parameter(ResetStreamAt)),
         },
         LockedStreamSetConfig::default(),
-        NoEvents,
+        sending,
         TestPublish,
     )
 }
@@ -503,7 +553,8 @@ fn written_peer_stream(set: &mut ReliableSet, len: usize) -> StreamWriterCredent
 /// has to be acknowledged in its turn.
 #[test]
 fn a_reset_at_a_reliable_size_ends_once_its_frame_and_prefix_are_acknowledged() {
-    let mut set = reliable_client_set(true);
+    let sending = SendingState::default();
+    let mut set = reliable_client_set_reporting(true, sending.clone());
     let writer = written_peer_stream(&mut set, 10);
     let reset_at = |set: &mut ReliableSet, reliable: u32| {
         lent(set).reset_with(
@@ -557,6 +608,7 @@ fn a_reset_at_a_reliable_size_ends_once_its_frame_and_prefix_are_acknowledged() 
     // the frame of the earlier, larger reliable size is not the one in
     // effect: the sending part has not ended, and is reset
     lent(&mut set).on_frame_delivered(&mut publisher(), summary(6));
+    assert_eq!(sending.get(), Some(SendStreamState::DataSent));
     assert!(matches!(
         lent(&mut set).poll_all_acknowledged(&writer, &mut context()),
         Poll::Ready(Err(AllAcknowledgedError::Reset { .. }))
@@ -570,11 +622,13 @@ fn a_reset_at_a_reliable_size_ends_once_its_frame_and_prefix_are_acknowledged() 
         }]
     );
     lent(&mut set).on_frame_delivered(&mut publisher(), summary(2));
-    // "Data Recvd": everything the reliable size keeps was acknowledged
-    assert_eq!(
+    // everything the reliable size keeps was acknowledged, but that is not
+    // all that was written
+    assert_eq!(sending.get(), Some(SendStreamState::DataRecvd));
+    assert!(matches!(
         lent(&mut set).poll_all_acknowledged(&writer, &mut context()),
-        Poll::Ready(Ok(()))
-    );
+        Poll::Ready(Err(AllAcknowledgedError::Reset { .. }))
+    ));
 }
 
 /// `StreamSet::reset_with` reports `LayerEnded` rather than
