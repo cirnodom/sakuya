@@ -28,8 +28,8 @@ use crate::{
 /// everything in pieces of at most 32 KiB.
 const RECEIVE_SIZE: usize = 1 << 16;
 
-/// How many times a read of everything starts over because the interfaces
-/// changed meanwhile.
+/// How many times a read of everything is tried: the kernel says when changes
+/// made it skip some.
 const READ_ATTEMPTS: usize = 8;
 
 const HEADER_SIZE: usize = size_of::<libc::nlmsghdr>();
@@ -124,31 +124,24 @@ impl NetworkWatch {
         }
     }
 
-    /// Reads every interface and address, the interfaces first. The reports
-    /// from before the read are used up: they would undo what it found.
+    /// Reads every interface and address, the interfaces first.
+    ///
+    /// What changes during the read is also reported, so take the reports
+    /// after it. Some may be older than what was read and undo it, but then
+    /// the ones that make up for it follow.
     pub(crate) fn read_all(&self) -> io::Result<Vec<Update>> {
         let mut requests = lock(&self.requests);
-        let mut attempt = 1;
-        self.discard_reports();
-        loop {
+        for _ in 0..READ_ATTEMPTS {
             let mut found = Vec::new();
-            let whole = requests.read(libc::RTM_GETLINK, LINK_BODY_SIZE, &mut found)?
-                && requests.read(libc::RTM_GETADDR, ADDRESS_BODY_SIZE, &mut found)?;
-            let changed = self.discard_reports();
-            if (whole && !changed) || attempt == READ_ATTEMPTS {
+            if requests.read(libc::RTM_GETLINK, LINK_BODY_SIZE, &mut found)?
+                && requests.read(libc::RTM_GETADDR, ADDRESS_BODY_SIZE, &mut found)?
+            {
                 return Ok(found);
             }
-            attempt += 1;
         }
-    }
-
-    /// Uses up the reports there are; whether there were any.
-    fn discard_reports(&self) -> bool {
-        let mut any = false;
-        while self.take_now().is_some() {
-            any = true;
-        }
-        any
+        Err(io::Error::other(
+            "the interfaces kept changing while they were read",
+        ))
     }
 
     /// Where the kernel sends datagrams for `peer`, given the local address
@@ -178,8 +171,11 @@ impl Requests {
                 }
                 whole &= message.flags & DUMP_INTERRUPTED == 0;
                 match libc::c_int::from(message.kind) {
-                    libc::NLMSG_DONE => return Ok(whole),
-                    libc::NLMSG_ERROR => return Err(message.error().into()),
+                    // The error that cut the list short, if one did.
+                    libc::NLMSG_DONE => {
+                        return message.error().map_or(Ok(whole), |error| Err(error.into()));
+                    }
+                    libc::NLMSG_ERROR => return Err(message.refusal().into()),
                     _ => found.extend(message.update()),
                 }
             }
@@ -204,7 +200,7 @@ impl Requests {
                     continue;
                 }
                 if libc::c_int::from(message.kind) == libc::NLMSG_ERROR {
-                    return Err(message.error().into());
+                    return Err(message.refusal().into());
                 }
                 return message.route(source).ok_or(Errno::ENETUNREACH.into());
             }
@@ -348,10 +344,16 @@ impl<'a> Iterator for Messages<'a> {
 }
 
 impl Message<'_> {
-    /// The error a `NLMSG_ERROR` message carries.
-    fn error(&self) -> Errno {
-        let code = read_u32(self.body, 0).map_or(0, u32::cast_signed);
-        Errno::from_raw(code.wrapping_neg())
+    /// The error a `NLMSG_ERROR` or `NLMSG_DONE` message carries, if it
+    /// carries one.
+    fn error(&self) -> Option<Errno> {
+        let code = read_u32(self.body, 0)?.cast_signed();
+        (code < 0).then(|| Errno::from_raw(code.wrapping_neg()))
+    }
+
+    /// The error of a `NLMSG_ERROR` message where an answer was asked for.
+    fn refusal(&self) -> Errno {
+        self.error().unwrap_or(Errno::UnknownErrno)
     }
 
     /// The change of an interface or an address this message says, if it

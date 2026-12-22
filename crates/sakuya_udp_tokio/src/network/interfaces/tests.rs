@@ -180,6 +180,27 @@ fn an_address_on_an_interface_twice_is_there_until_both_are_gone() {
 }
 
 #[test]
+fn an_ipv6_address_with_a_new_other_end_is_the_same_one() {
+    let mut interfaces = interfaces();
+    let local = ip("2001:db8::5");
+    let link = interfaces.attach(index(2), local).unwrap();
+    let with_peer = InterfaceAddress {
+        prefix: ip("2001:db8::9"),
+        ..address("2001:db8::5", 128)
+    };
+    let update = Update::Address {
+        interface: index(2),
+        address: with_peer,
+        created: Some(7),
+    };
+    assert_eq!(interfaces.apply(update), Change::Facts);
+    assert_eq!(interfaces.lost(&link), None);
+    let gone = Update::AddressGone(index(2), with_peer);
+    assert_eq!(interfaces.apply(gone), Change::Loss);
+    assert_eq!(interfaces.lost(&link), Some(Loss::Address));
+}
+
+#[test]
 fn a_link_on_another_interface_than_its_address_depends_on_both() {
     let mut interfaces = interfaces();
     interfaces.apply(Update::Interface(index(3), facts("bridge0")));

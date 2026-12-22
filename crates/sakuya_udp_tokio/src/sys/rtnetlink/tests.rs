@@ -155,7 +155,7 @@ fn the_error_of_a_refused_request_is_read() {
     let kind = u16::try_from(libc::NLMSG_ERROR).unwrap();
     let bytes = message(kind, 0, &body);
     let refused = Messages(&bytes).next().unwrap();
-    assert_eq!(refused.error(), Errno::EPERM);
+    assert_eq!(refused.error(), Some(Errno::EPERM));
 }
 
 #[test]

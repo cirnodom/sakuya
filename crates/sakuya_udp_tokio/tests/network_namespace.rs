@@ -478,6 +478,42 @@ fn link_interface(link: &UdpLink<TokioClock>, interface: &Interface) -> Interfac
 
 #[test]
 #[ignore = "needs a network namespace of its own"]
+fn a_link_from_an_address_of_the_loopback_interface_goes_where_the_routes_lead() {
+    run(async {
+        ip("address add 203.0.113.1/32 dev lo");
+        let lan = Interface::dummy("lan", &["192.0.2.5/24"]);
+        let binding = bind(&driver(), &address("203.0.113.1", 0));
+        let link = connect(&binding, "192.0.2.9:9").await;
+        assert_eq!(limit(&link).await, 1500 - 28);
+        let beside = link.connect_beside("192.0.2.7:9".parse().unwrap()).unwrap();
+        assert_eq!(limit(&within(beside).await.unwrap()).await, 1500 - 28);
+        let index = lan.index();
+        lan.set("down");
+        assert_eq!(within(link.ended()).await, disconnected(index));
+        assert!(poll_once(pin!(binding.ended())).is_pending());
+        ip("address del 203.0.113.1/32 dev lo");
+        within(binding.ended()).await;
+    });
+}
+
+#[test]
+#[ignore = "needs a network namespace of its own"]
+fn a_wait_that_is_not_polled_again_keeps_nothing_from_the_others() {
+    run(async {
+        let lan = Interface::dummy("lan", &["192.0.2.5/24"]);
+        let binding = bind(&driver(), &address("192.0.2.5", 0));
+        let link = connect(&binding, "192.0.2.9:9").await;
+        let mut stalled = pin!(link.max_datagram_size_changed());
+        assert!(poll_once(stalled.as_mut()).is_pending());
+        let other = tokio::spawn(link.max_datagram_size_changed());
+        settle().await;
+        lan.set("mtu 1420");
+        within(other).await.unwrap();
+    });
+}
+
+#[test]
+#[ignore = "needs a network namespace of its own"]
 fn a_disconnected_interface_ends_its_links_and_not_the_binding() {
     run(async {
         let lan = Interface::pair("lan", "cable", &["192.0.2.5/24"]);

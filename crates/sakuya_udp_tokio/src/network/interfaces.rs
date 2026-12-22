@@ -130,6 +130,13 @@ impl Interfaces {
                     return Change::Nothing;
                 };
                 interface.local.entry(address.local).or_insert(appearance);
+                if address.local.is_ipv6() {
+                    // An interface has it once: this one has another prefix
+                    // length or other end now.
+                    interface
+                        .addresses
+                        .retain(|old, _| old.local != address.local || *old == address);
+                }
                 match interface.addresses.insert(address, created) {
                     Some(_) => Change::Nothing,
                     None => Change::Facts,

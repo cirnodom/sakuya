@@ -84,14 +84,17 @@ impl<L: LossListener> Network<L> {
         let watch = NetworkWatch::open()?;
         let mut interfaces = Interfaces::default();
         interfaces.adopt(watch.read_all()?);
-        Ok(Self {
+        let network = Self {
             watch,
             interfaces: Mutex::new(interfaces),
             generation: AtomicU64::new(0),
             outdated: AtomicBool::new(false),
             changed: Notify::new(),
             listeners: Mutex::new(Vec::new()),
-        })
+        };
+        // What changed during the read.
+        network.catch_up();
+        Ok(network)
     }
 
     /// Has `listener` hear of losses for as long as it lives.
@@ -102,7 +105,8 @@ impl<L: LossListener> Network<L> {
     }
 
     /// Takes in what the system has reported. It costs no system call while
-    /// the runtime has seen no report arrive.
+    /// the runtime has seen no report arrive, unless reports were lost and
+    /// the interfaces could not be read again: then it tries that.
     pub(crate) fn refresh(&self) {
         if self.watch.has_reports() || self.outdated.load(Ordering::Relaxed) {
             self.take_reports(NetworkWatch::take);
@@ -120,23 +124,30 @@ impl<L: LossListener> Network<L> {
             let mut interfaces = self.interfaces();
             let mut missed = self.outdated.load(Ordering::Relaxed);
             let mut change = Change::Nothing;
-            while let Some(report) = take(&self.watch) {
-                match report {
-                    Report::Updates(updates) => {
-                        for update in updates {
-                            change = change.max(interfaces.apply(update));
+            let mut take = take;
+            loop {
+                while let Some(report) = take(&self.watch) {
+                    match report {
+                        Report::Updates(updates) => {
+                            for update in updates {
+                                change = change.max(interfaces.apply(update));
+                            }
                         }
+                        Report::Missed => missed = true,
                     }
-                    Report::Missed => missed = true,
                 }
-            }
-            if missed {
-                let read = self.watch.read_all();
-                self.outdated.store(read.is_err(), Ordering::Relaxed);
-                if let Ok(read) = read {
-                    change = change.max(interfaces.adopt(read));
+                if !missed {
+                    break;
                 }
+                let Ok(read) = self.watch.read_all() else {
+                    break;
+                };
+                change = change.max(interfaces.adopt(read));
+                missed = false;
+                // What changed during the read, before anything depends on it.
+                take = NetworkWatch::take_now;
             }
+            self.outdated.store(missed, Ordering::Relaxed);
             if change != Change::Nothing {
                 self.generation.fetch_add(1, Ordering::Release);
             }
