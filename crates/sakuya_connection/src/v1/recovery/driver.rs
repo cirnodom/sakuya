@@ -38,6 +38,13 @@ pub struct RecoveryCongestion<C>(pub(super) C, pub(in crate::v1) RecoveryLayerId
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RecoveryLayerId(u64);
 
+#[cfg(test)]
+impl RecoveryLayerId {
+    pub(in crate::v1) const fn numbered(number: u64) -> Self {
+        Self(number)
+    }
+}
+
 mod number {
     use super::Numbered;
 

@@ -25,6 +25,8 @@ pub(super) mod feedback_driver;
 pub use feedback_driver::LostPacketContents;
 #[doc(hidden)]
 pub use feedback_driver::PacketLossLoans;
+pub(super) mod held_charges;
+pub(super) mod held_charges_driver;
 pub(super) mod pacing_driver;
 pub(super) mod pmtu_driver;
 pub(super) mod retirement_driver;

@@ -20,6 +20,7 @@ use crate::{
 use super::{
     CongestionPartOf, LinkPathCongestionState, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
     driver::{ConnectionRecoveryFactory, RecoveryCongestion, RecoveryRtt},
+    held_charges::HeldCharges,
     pmtu_driver::RecoveryPmtu,
     timeout_driver::RecoveryPeerLimits,
 };
@@ -106,6 +107,7 @@ pub(in crate::v1) fn reset_recovery_state<T, P>(
     for (_, detection) in detections.0.iter_mut() {
         *detection = LossDetectionState::new();
     }
+    detections.1 = HeldCharges::new();
     *pto = ProbeTimeout::new();
     *ecn = LinkPathEcnState::new();
 }

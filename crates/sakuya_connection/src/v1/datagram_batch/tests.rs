@@ -1022,6 +1022,57 @@ fn a_datagram_taken_out_takes_its_bytes_with_it() {
     assert_eq!(batch.entries().next().unwrap().len(), 1200);
 }
 
+/// The datagrams of two recovery layers alternate, one of them counts
+/// nothing in flight, and one more is sealed before the charges come back.
+#[test]
+fn a_datagram_gets_back_what_it_counted_at_its_own_recovery_layer() {
+    let ik = initial_keys();
+    let mut initial = Journals::new();
+    let mut accounts = Accounts::new();
+    let mut batch = Batch::new(NonZeroUsize::new(6).unwrap());
+    let layers = [0, 1].map(RecoveryLayerId::numbered);
+    let ping = |batch: &mut Batch, initial: &mut Journals, accounts: &mut Accounts| {
+        let mut datagram = accounts.start(batch, Role::Client, 1500, 1500, false);
+        let packet = datagram
+            .start_initial_packet(initial.start_attempt(()), &ik, None, scid(), Bytes::new())
+            .unwrap();
+        let mut open = packet.open::<InFlightClass>();
+        open.write_frame(PingFrame, Summary::Frame("ping")).unwrap();
+    };
+    let charges = |batch: &Batch| -> Vec<Option<usize>> {
+        let packets = batch.entries().map(|datagram| datagram.initial.as_ref());
+        packets
+            .map(|packet| packet?.in_flight.as_ref().map(|charge| charge.sent_state))
+            .collect()
+    };
+    for layer in [0, 1, 0, 1] {
+        ping(&mut batch, &mut initial, &mut accounts);
+        batch.record_last_layer(layers[layer], (layer == 1).then_some(1200));
+    }
+    send_ack(&mut batch, &mut initial, &mut accounts);
+    batch.record_last_layer(layers[0], None);
+    let before = charges(&batch);
+    assert_eq!(before.iter().flatten().count(), 4);
+
+    let [first, second] = layers.map(|layer| batch.take_charges(layer).collect::<Vec<_>>());
+    assert_eq!([first.len(), second.len()], [3, 2]);
+    assert!(first.iter().all(|datagram| datagram.pmtu_probe.is_none()));
+    assert!(
+        second
+            .iter()
+            .all(|datagram| datagram.pmtu_probe == Some(1200))
+    );
+    assert!(charges(&batch).iter().all(Option::is_none));
+    ping(&mut batch, &mut initial, &mut accounts);
+    batch.record_last_layer(layers[0], None);
+    let last = charges(&batch).pop().unwrap();
+    assert!(last.is_some());
+
+    batch.put_back_charges(layers[1], second);
+    batch.put_back_charges(layers[0], first);
+    assert_eq!(charges(&batch), [before, vec![last]].concat());
+}
+
 /// Write one datagram of an ACK-only Initial packet into `batch`.
 fn send_ack(batch: &mut Batch, initial: &mut Journals, accounts: &mut Accounts) {
     let ik = initial_keys();

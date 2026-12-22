@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use nitori_driver::{driver::ViewField, request::NodeRequest};
 use sakuya_connection::{
-    kind::{LinkPathRequest, RecoveryStart},
+    kind::{LinkPathRequest, LogicalPathRequest, RecoveryStart},
+    share::SoleLogicalPath,
     v1::recovery::LinkPathCongestionState,
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
@@ -17,7 +18,7 @@ use sakuya_wire_v1::{
 
 use super::{
     admission::path_challenge,
-    connection::{Peer, Sent, link_at, recovery_at},
+    connection::{Peer, Sent, ServerPath, link_at, recovery_at},
     ecn::{acknowledge, move_recovery},
 };
 use crate::{
@@ -189,6 +190,117 @@ fn a_datagram_taken_after_later_ones_is_acknowledged_by_its_own_number() {
         since += size_over(&candidate, &peer.sent());
         assert_eq!(flight(&mut peer, &candidate).0, left + since);
     }
+}
+
+/// The link of the former link path ends while it holds a datagram.
+#[test]
+fn a_datagram_held_by_a_link_that_ends_after_its_recovery_layer_moved_is_not_in_flight() {
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    let candidate = link();
+    let mut client = Acknowledging::default();
+    peer.receive(&candidate, &path_challenge());
+    client.take(&mut peer);
+    peer.receive(&original, &path_challenge());
+    client.settle(&mut peer, &original);
+    common::plan_sends([SendOutcome::Hold(usize::MAX)]);
+    peer.receive(&original, &path_challenge());
+    assert!(peer.sent().is_empty(), "the link holds it");
+    let held = flight(&mut peer, &original).0;
+    move_recovery(&mut peer, &original, &candidate);
+    assert_eq!(flight(&mut peer, &candidate).0, held);
+
+    common::end_link(&original);
+    peer.pending();
+    assert_eq!(peer.role(&original), None);
+    let since = size_over(&candidate, &peer.sent());
+    assert_eq!(flight(&mut peer, &candidate).0, since);
+}
+
+/// The recovery layer returns to its first link path and the other one ends
+/// in one step, as after a migration whose validation failed, while the link
+/// of the other holds a datagram.
+#[test]
+fn a_datagram_held_on_a_link_path_that_ends_as_its_recovery_layer_returns_is_not_in_flight() {
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    let candidate = link();
+    let mut client = Acknowledging::default();
+    peer.receive(&candidate, &path_challenge());
+    client.take(&mut peer);
+    peer.receive(&original, &path_challenge());
+    client.settle(&mut peer, &original);
+    move_recovery(&mut peer, &original, &candidate);
+    common::plan_sends([SendOutcome::Hold(usize::MAX)]);
+    peer.receive(&candidate, &path_challenge());
+    assert!(peer.sent().is_empty(), "the link holds it");
+    let held = flight(&mut peer, &candidate).0;
+    assert!(held > 0);
+
+    let path = ServerPath::at(SoleLogicalPath);
+    peer.server
+        .operate(&path, |view| {
+            for request in [
+                LogicalPathRequest::MoveRecovery {
+                    from: candidate.clone(),
+                    to: original.clone(),
+                },
+                LogicalPathRequest::EndLinkPath(candidate.clone()),
+            ] {
+                view.requests.push(NodeRequest::new(path.clone(), request));
+            }
+        })
+        .unwrap()
+        .unwrap();
+    peer.pending();
+    assert_eq!(peer.role(&candidate), None);
+    let since = size_over(&original, &peer.sent());
+    assert_eq!(flight(&mut peer, &original).0, since);
+}
+
+/// The link took the first datagram of a batch, and holds the datagram size
+/// probe after it when it ends.
+#[test]
+fn a_datagram_size_probe_left_with_a_link_that_ends_after_its_recovery_layer_moved_was_not_sent() {
+    let mut peer = Peer::connected_over(1452);
+    let original = peer.original.clone();
+    let candidate = link();
+    let mut client = Acknowledging::default();
+    peer.receive(&candidate, &path_challenge());
+    let probe = (0..20)
+        .find_map(|_| {
+            advance_to(common::now() + ms(1));
+            common::plan_sends([SendOutcome::Hold(1)]);
+            peer.receive(&original, &path_challenge());
+            let probe = flight(&mut peer, &original).1;
+            if probe.is_none() {
+                common::release_held_send();
+                peer.pending();
+                client.take(&mut peer);
+                client.acknowledge(&mut peer, &original);
+            }
+            probe
+        })
+        .expect("the active link path probes");
+    assert!(probe > MIN_DATAGRAM_SIZE);
+    let held = flight(&mut peer, &original).0;
+    common::plan_sends([SendOutcome::Hold(usize::MAX)]);
+    common::release_held_send();
+    peer.pending();
+    let taken = peer.sent();
+    let [taken] = &taken[..] else {
+        panic!("one datagram taken: {}", taken.len());
+    };
+    assert!(taken.size < probe);
+    assert_eq!(flight(&mut peer, &original), (held, Some(probe)));
+
+    move_recovery(&mut peer, &original, &candidate);
+    assert_eq!(flight(&mut peer, &candidate), (held, Some(probe)));
+    common::end_link(&original);
+    peer.pending();
+    assert_eq!(peer.role(&original), None);
+    let since = size_over(&candidate, &peer.sent());
+    assert_eq!(flight(&mut peer, &candidate), (taken.size + since, None));
 }
 
 #[test]

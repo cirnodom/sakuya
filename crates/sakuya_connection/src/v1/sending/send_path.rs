@@ -81,6 +81,9 @@ where
 {
     fn sending_limits(&mut self) -> Option<NonZeroUsize>;
     fn send_state(&mut self) -> Option<SendPathState<InstantOf<T>>>;
+    /// Take what the datagrams of `batch` count in flight back from the
+    /// recovery layers, which kept it while the batch waited.
+    fn take_back_charges(&mut self, batch: &mut DatagramBatchOf<T, P, S>);
     fn give_up(
         &mut self,
         datagrams: impl IntoIterator<Item = PendingDatagram<T, P, S>>,
@@ -200,6 +203,9 @@ where
     else {
         return Poll::Ready(false);
     };
+    if !batch.is_empty() {
+        needs.take_back_charges(batch);
+    }
     if *ended {
         // The path's own datagram carried its PATH_ABANDON, and nothing is
         // sealed on the path after it (RFC 10069 §3.4). The datagrams sealed

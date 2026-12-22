@@ -61,7 +61,7 @@ use super::{
     events::{PlainPacketSnapshot, SealObserver},
     keys::{DirectionKeys, OneRttProtection, OneRttSendKeys, SingleSpaceOneRtt},
     packet_writer::{AttemptRoom, PacketStart, PacketWriter},
-    recovery::{LinkPathCongestionState, driver::RecoveryLayerId},
+    recovery::{LinkPathCongestionState, driver::RecoveryLayerId, held_charges::DatagramCharges},
     sending::accepted::UntrackedPackets,
 };
 use crate::{feedback::InjectSummary, share::SoleLogicalPath, write::PaddingSummary};
@@ -93,6 +93,9 @@ pub struct BatchedDatagram<Si, Sh, Sa, C> {
     zero_rtt: bool,
     /// The recovery layer it was sealed under.
     layer: Option<RecoveryLayerId>,
+    /// Its size, when it is a datagram size probe that awaits its result at
+    /// that layer.
+    pmtu_probe: Option<usize>,
     /// The sealed Initial packet.
     pub initial: Option<BatchedPacket<Si, C>>,
     /// The sealed Handshake packet.
@@ -110,6 +113,7 @@ impl<Si, Sh, Sa, C> BatchedDatagram<Si, Sh, Sa, C> {
             initial_goes_out: false,
             zero_rtt: false,
             layer: None,
+            pmtu_probe: None,
             initial: None,
             handshake: None,
             application_data: Some(packet),
@@ -357,6 +361,7 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
             initial_goes_out: false,
             zero_rtt: false,
             layer: None,
+            pmtu_probe: None,
             initial: None,
             handshake: None,
             application_data: None,
@@ -381,11 +386,66 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
         self.event_packets.push_back(packets);
     }
 
-    /// The datagram most recently pushed was sealed under `layer`.
-    pub(crate) fn record_last_layer(&mut self, layer: RecoveryLayerId) {
+    /// The datagram most recently pushed was sealed under `layer`, as a
+    /// datagram size probe of `pmtu_probe` bytes when it is one.
+    pub(crate) fn record_last_layer(&mut self, layer: RecoveryLayerId, pmtu_probe: Option<usize>) {
         if let Some(datagram) = self.datagrams.back_mut() {
             datagram.layer = Some(layer);
+            datagram.pmtu_probe = pmtu_probe;
         }
+    }
+
+    /// Take what each waiting datagram sealed under `layer` counts at it, in
+    /// order, for the layer to keep until
+    /// [`put_back_charges`](Self::put_back_charges).
+    pub(in crate::v1) fn take_charges(
+        &mut self,
+        layer: RecoveryLayerId,
+    ) -> impl Iterator<Item = DatagramCharges<C>> + '_ {
+        fn take<S, C>(packet: &mut Option<BatchedPacket<S, C>>) -> Option<InFlightCharge<C>> {
+            packet.as_mut()?.in_flight.take()
+        }
+        self.under_layer(layer).map(|datagram| DatagramCharges {
+            in_flight: [
+                take(&mut datagram.initial),
+                take(&mut datagram.handshake),
+                take(&mut datagram.application_data),
+            ],
+            pmtu_probe: datagram.pmtu_probe,
+        })
+    }
+
+    /// Give the waiting datagrams sealed under `layer` what they count at it
+    /// back, as [`take_charges`](Self::take_charges) took it: none of them
+    /// was taken out since.
+    pub(in crate::v1) fn put_back_charges(
+        &mut self,
+        layer: RecoveryLayerId,
+        charges: impl IntoIterator<Item = DatagramCharges<C>>,
+    ) {
+        fn put_back<S, C>(
+            packet: &mut Option<BatchedPacket<S, C>>,
+            charge: Option<InFlightCharge<C>>,
+        ) {
+            if let Some(packet) = packet {
+                packet.in_flight = charge;
+            }
+        }
+        for (datagram, charges) in self.under_layer(layer).zip(charges) {
+            let [initial, handshake, application_data] = charges.in_flight;
+            put_back(&mut datagram.initial, initial);
+            put_back(&mut datagram.handshake, handshake);
+            put_back(&mut datagram.application_data, application_data);
+        }
+    }
+
+    fn under_layer(
+        &mut self,
+        layer: RecoveryLayerId,
+    ) -> impl Iterator<Item = &mut BatchedDatagram<Si, Sh, Sa, C>> {
+        self.datagrams
+            .iter_mut()
+            .filter(move |datagram| datagram.layer == Some(layer))
     }
 
     /// How many of the first `limit` waiting datagrams, from the first on,
@@ -1226,6 +1286,7 @@ where
             initial_goes_out: self.initial_goes_out,
             zero_rtt: self.zero_rtt,
             layer: None,
+            pmtu_probe: None,
             initial,
             handshake,
             application_data,
@@ -1262,6 +1323,7 @@ where
             initial_goes_out: self.initial_goes_out,
             zero_rtt: self.zero_rtt,
             layer: None,
+            pmtu_probe: None,
             initial,
             handshake,
             application_data,

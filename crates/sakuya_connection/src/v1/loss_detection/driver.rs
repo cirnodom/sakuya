@@ -9,7 +9,7 @@ use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::{factory::LendCongestion, loss_detection::LossDetectionState};
 
 use crate::{
-    clock::InstantOf,
+    clock::{InstantOf, LinkIdOf},
     kind::{self, PathEntryKey},
     part::DriverPart,
     protocol::{InitialKeysOf, ProtocolList, VersionOf},
@@ -17,7 +17,9 @@ use crate::{
     v1::{
         Choices, DriverConnectionArgs, Part,
         keys::{HandshakeKeys, InitialKeySlot},
-        recovery::{CongestionPartOf, OthersOf, RecoveryFactoryOf},
+        recovery::{
+            CongestionPartOf, OthersOf, RecoveryFactoryOf, SentStateOf, held_charges::HeldCharges,
+        },
         spaces::driver::live_spaces,
         state_choices::StateMakerChoices,
     },
@@ -25,8 +27,12 @@ use crate::{
 
 use super::LossDetectionOf;
 
-/// The live loss detection spaces of one recovery layer.
-pub struct RecoveryLossDetection<T, P>(pub LossDetectionOf<T, P>)
+/// The live loss detection spaces of one recovery layer, and what the
+/// datagrams that links hold count at it, which enter them once accepted.
+pub struct RecoveryLossDetection<T, P>(
+    pub LossDetectionOf<T, P>,
+    pub(in crate::v1) HeldCharges<LinkIdOf<T>, SentStateOf<T, P>>,
+)
 where
     T: Choices,
     P: LogicalPathKeys,
@@ -77,12 +83,12 @@ where
             I,
         >,
     ) -> Self {
-        Self(live_spaces(
-            key.0 == P::initial_key(),
-            &initial.0,
-            handshake,
-            |_| LossDetectionState::new(),
-        ))
+        Self(
+            live_spaces(key.0 == P::initial_key(), &initial.0, handshake, |_| {
+                LossDetectionState::new()
+            }),
+            HeldCharges::new(),
+        )
     }
 }
 

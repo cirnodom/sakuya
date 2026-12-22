@@ -289,7 +289,7 @@ fn packets_of<P, C>(
 
 /// What leaves the bytes in flight of a packet that counted with `charge`,
 /// as its controller hears of it.
-fn removed_packet<S>(charge: InFlightCharge<S>) -> RemovedPacket<S> {
+pub(in crate::v1) fn removed_packet<S>(charge: InFlightCharge<S>) -> RemovedPacket<S> {
     RemovedPacket {
         bytes: charge.bytes,
         sent_state: charge.sent_state,

@@ -352,7 +352,7 @@ where
     };
     if result.size.is_some() {
         if let Some(layer) = layer {
-            batch.record_last_layer(layer);
+            batch.record_last_layer(layer, datagram.pmtu_probe);
         }
         if !recorded_packets.is_empty() {
             batch.record_last_packets(recorded_packets);

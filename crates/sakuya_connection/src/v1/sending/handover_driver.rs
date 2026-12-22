@@ -203,7 +203,11 @@ macro_rules! __v1_prepare_handover {
                 $crate::composition::__private::sakuya_link::Link::max_datagram_size(&link).ok(),
             );
         }
-        (!batch.is_empty()).then_some(link)
+        if batch.is_empty() {
+            return None;
+        }
+        phases.hold_charges(batch);
+        Some(link)
     }};
 }
 
@@ -214,6 +218,7 @@ macro_rules! __v1_settle_handover {
     ($phases:expr, $batch:expr, $retry:expr, $link:expr, $accepted:expr) => {{
         let phases = &mut *$phases;
         let batch = &mut *$batch;
+        phases.take_back_charges(batch);
         // The originating call borrows again after the link returns.
         let now = phases.handover_fields(|steps| {
             let (retry, steps) = steps.next(|journals| journals.was_retried());
@@ -240,6 +245,10 @@ macro_rules! __v1_settle_handover {
                         phases.give_up(::core::iter::once(first), now, ceiling);
                     }
                 }
+            }
+            if !batch.is_empty() {
+                // The call can wait before it hands the rest over.
+                phases.hold_charges(batch);
             }
         }
     }};

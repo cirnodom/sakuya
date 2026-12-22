@@ -436,7 +436,7 @@ with_send_path_pos! {
         run: impl FnOnce(AcceptDatagrams<'_, T, P>) -> R,
     ) -> R {
         self.accept_columns(|list_pat![
-            rejection, peer, journals, mut recoveries, first, numbers, mut idle, events
+            rejection, peer, journals, mut recoveries, first, numbers, mut idle, events, _
         ]| {
             run(AcceptDatagrams {
                 rejection,
@@ -451,6 +451,16 @@ with_send_path_pos! {
                 events,
             })
         })
+    }
+
+    /// The call leaves its batch waiting, with the link or with itself: until
+    /// it takes them back, the recovery layers keep what the datagrams count.
+    fn hold_charges(&mut self, batch: &mut DatagramBatchOf<T, P, S>) {
+        self.accept_columns(|list_pat![_, _, _, mut recoveries, _, _, _, _, link]| {
+            for (_, list_pat![congestion, loss, _]) in recoveries.iter_mut() {
+                loss.1.hold(&link, batch.take_charges(congestion.1));
+            }
+        });
     }
 
     fn accept_validation(&mut self, at: Instant<T>) {
@@ -720,6 +730,14 @@ with_send_path_pos! {
 
     fn send_state(&mut self) -> Option<SendPathState<Instant<T>>> {
         Some(self.read_send_state())
+    }
+
+    fn take_back_charges(&mut self, batch: &mut DatagramBatchOf<T, P, S>) {
+        self.accept_columns(|list_pat![_, _, _, mut recoveries, _, _, _, _, link]| {
+            for (_, list_pat![congestion, loss, _]) in recoveries.iter_mut() {
+                batch.put_back_charges(congestion.1, loss.1.take_back(&link));
+            }
+        });
     }
 
     fn give_up(
