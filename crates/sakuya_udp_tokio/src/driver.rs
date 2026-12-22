@@ -15,7 +15,7 @@ use crate::{
     network::{Change, Interfaces, Network, Tie},
     request::{InterfaceIndex, InterfaceSelector, IpVersions, UdpBindingRequest, UdpBindingScope},
     shared::{Shared, lock},
-    sockets::Sockets,
+    sockets::{Places, Sockets},
     sys,
 };
 
@@ -289,14 +289,15 @@ impl<C: MonotonicClock + 'static> UdpLinkDriver<C> {
     ) -> Result<UdpBinding<C>, BindError> {
         self.network.catch_up();
         let port = request.port;
-        let (coverage, interface, all, outward) = {
+        let (coverage, interface, places) = {
             let interfaces = self.network.interfaces();
             let coverage = cover(&interfaces, &request.scope)?;
             let interface = coverage.interface().and_then(|index| {
                 let name = interfaces.get(index)?.name.clone();
                 Some(BoundInterface { index, name })
             });
-            (coverage, interface, interfaces.all(), interfaces.outward())
+            let places = Places::of(&coverage, &interfaces);
+            (coverage, interface, places)
         };
 
         let mut bindings = lock(&self.bindings);
@@ -311,8 +312,7 @@ impl<C: MonotonicClock + 'static> UdpLinkDriver<C> {
             }
             .fail();
         }
-        let sockets = Sockets::open(&coverage, port, &all)?;
-        sockets.open_senders(&outward)?;
+        let sockets = Sockets::open(&coverage, port, &places)?;
         let port = sockets.bound.port();
         let (tie, versions) = (coverage.tie, coverage.versions);
         let shared = Arc::new(Shared::new(

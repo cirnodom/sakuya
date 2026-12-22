@@ -10,7 +10,7 @@ use std::sync::Arc;
 use futures_util::future::{Either, select};
 use nitori_clock::MonotonicClock;
 use sakuya_link::{AcceptingLinkBinding, BindingId, ConnectingLinkBinding, LinkBinding};
-use snafu::{OptionExt, ResultExt, Snafu};
+use snafu::{OptionExt, Snafu};
 
 use crate::{
     BoundInterface, SocketFailedError, UdpLink,
@@ -253,25 +253,7 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
                 (peer, only)
             }
         };
-        let port = shared.sockets.bound.port();
-        let route = shared.network.route(port, peer, None, only);
-        let Route { interface, source } = route.context(NoRouteSnafu { peer })?;
-        // Know what the route was looked up from: the address may have only
-        // just come, or have left since. One that no interface has could
-        // leave without the link hearing of it.
-        shared.network.catch_up();
-        let (interface, covered) = match shared.coverage.interface() {
-            // A route can name an address of another interface.
-            Some(bound) => (bound, shared.network.interfaces().has(bound, source)),
-            None => (
-                shared.leaving(interface, peer),
-                shared.network.interfaces().has_anywhere(source),
-            ),
-        };
-        if !covered {
-            let source = std::io::ErrorKind::AddrNotAvailable.into();
-            return Err(ConnectError::NoRoute { peer, source });
-        }
+        let Route { interface, source } = shared.outgoing(peer, only)?;
         shared.connect_link(source, interface, peer)
     }
 }

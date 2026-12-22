@@ -4,12 +4,13 @@
 
 mod rtnetlink;
 
+use core::task::{Context, Poll};
 use std::{
     ffi::OsString,
     hash::{BuildHasher, RandomState},
     io::{self, IoSliceMut},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
-    os::fd::{AsRawFd, BorrowedFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
 };
 
 use nix::{
@@ -29,6 +30,7 @@ use rustix::net::{
     },
 };
 use snafu::ResultExt;
+use tokio::{io::Interest, net::UdpSocket};
 
 pub(crate) use self::rtnetlink::NetworkWatch;
 use super::{Failure, Opened, Received, Send, canonical, canonical_ip, ecn_codepoint};
@@ -45,6 +47,10 @@ pub(crate) const MAX_GSO_SEGMENTS: usize = 64;
 
 /// The most bytes one GSO send carries: one UDP payload over IPv4.
 pub(crate) const MAX_GSO_BYTES: usize = 65_507;
+
+/// Whether a loopback interface has every address of its prefixes, not only
+/// those put on it: `127.0.0.5` can be used as it is.
+pub(crate) const LOOPBACK_TAKES_ITS_PREFIXES: bool = true;
 
 /// The error code of an address and port that another socket has.
 pub(crate) const ADDRESS_IN_USE: i32 = libc::EADDRINUSE;
@@ -206,47 +212,102 @@ pub(crate) fn is_gone(error: &io::Error) -> bool {
 /// Nothing arrives at this socket: its address is a random one that the
 /// interface does not have. It is another address than `bound`, so both can have
 /// the port.
-pub(crate) fn open_sender(
-    bound: SocketAddr,
-    interface: InterfaceIndex,
-) -> io::Result<std::net::UdpSocket> {
+pub(crate) fn open_sender(bound: SocketAddr, interface: InterfaceIndex) -> io::Result<Opened> {
     let unused = RandomState::new().hash_one(interface);
     let unused = Ipv6Addr::from_bits((0xfe80 << 112) | u128::from(unused));
     let address = SocketAddrV6::new(unused, bound.port(), 0, interface.get());
-    let address = SockaddrStorage::from(address);
     let fd = create(bound)?;
     setsockopt(&fd, sockopt::Ipv6V6Only, &true)?;
     set_ipv6_freebind(&fd, true)?;
     // Whether the main socket could be kept from fragmenting is what the
     // links report, so this one must be too.
     set_ipv6_mtu_discover(&fd, Ipv6PathMtuDiscovery::PROBE)?;
-    bind(fd.as_raw_fd(), &address)?;
-    Ok(fd.into())
+    bind(fd.as_raw_fd(), &SockaddrStorage::from(address))?;
+    Ok(Opened {
+        socket: fd.into(),
+        local: address.into(),
+        no_fragment_v4: false,
+        no_fragment_v6: true,
+    })
+}
+
+/// A socket on the runtime.
+pub(crate) struct IoSocket(UdpSocket);
+
+impl IoSocket {
+    /// Registers `socket`, which is non-blocking.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a tokio runtime with its IO driver enabled.
+    pub(crate) fn from_std(socket: std::net::UdpSocket) -> io::Result<Self> {
+        UdpSocket::from_std(socket).map(Self)
+    }
+
+    /// Receives once into `buffer`; `control` is the space for control
+    /// messages. With nothing to receive, the error is of the kind
+    /// [`WouldBlock`](io::ErrorKind::WouldBlock), and
+    /// [`poll_recv_ready`](Self::poll_recv_ready) then waits for more.
+    pub(crate) fn try_receive(
+        &self,
+        buffer: &mut [u8],
+        control: &mut ControlSpace,
+    ) -> io::Result<Received> {
+        self.0.try_io(Interest::READABLE, || {
+            receive(self.0.as_fd(), buffer, &mut control.0)
+        })
+    }
+
+    /// Sends once. Without room for it, the error is of the kind
+    /// [`WouldBlock`](io::ErrorKind::WouldBlock), and
+    /// [`writable`](Self::writable) then waits for room.
+    pub(crate) fn try_send(&self, message: &Send<'_>) -> io::Result<()> {
+        self.0
+            .try_io(Interest::WRITABLE, || send(self.0.as_fd(), message))
+    }
+
+    /// Ready when there may be something to receive. Only the last waker given
+    /// is woken.
+    ///
+    /// # Errors
+    ///
+    /// The runtime is shut down.
+    pub(crate) fn poll_recv_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.0.poll_recv_ready(cx)
+    }
+
+    /// Waits until there may be room to send.
+    ///
+    /// # Errors
+    ///
+    /// The runtime is shut down.
+    pub(crate) async fn writable(&self) -> io::Result<()> {
+        self.0.writable().await
+    }
 }
 
 /// The control message space one receive needs: the local address, the
 /// traffic class or TOS, and the GRO segment size, with room to spare.
-pub(crate) fn control_space() -> Vec<u8> {
-    nix::cmsg_space!(
-        libc::in6_pktinfo,
-        libc::in_pktinfo,
-        libc::c_int,
-        libc::c_int,
-        libc::c_int
-    )
+pub(crate) struct ControlSpace(Vec<u8>);
+
+impl Default for ControlSpace {
+    fn default() -> Self {
+        Self(nix::cmsg_space!(
+            libc::in6_pktinfo,
+            libc::in_pktinfo,
+            libc::c_int,
+            libc::c_int,
+            libc::c_int
+        ))
+    }
 }
 
 /// Receives once into `buffer`; `control` is the space for control
 /// messages.
 ///
-/// A receive whose control messages did not fit, which the space of
-/// [`control_space`] does not allow, reports neither the local address nor
-/// ECN.
-pub(crate) fn receive(
-    fd: BorrowedFd<'_>,
-    buffer: &mut [u8],
-    control: &mut [u8],
-) -> io::Result<Received> {
+/// A receive whose control messages did not fit, which a [`ControlSpace`]
+/// does not allow, reports neither the local address nor ECN.
+fn receive(fd: BorrowedFd<'_>, buffer: &mut [u8], control: &mut [u8]) -> io::Result<Received> {
     let mut slices = [IoSliceMut::new(buffer)];
     let message = recvmsg::<SockaddrStorage>(
         fd.as_raw_fd(),
@@ -268,7 +329,7 @@ pub(crate) fn receive(
         to_group: false,
     };
     let messages = message.cmsgs();
-    // The space of `control_space` holds every control message the socket
+    // A `ControlSpace` holds every control message the socket
     // asks for, so they are never truncated.
     debug_assert!(messages.is_ok(), "the control messages were truncated");
     if let Ok(messages) = messages {
@@ -306,7 +367,7 @@ pub(crate) fn receive(
 }
 
 /// Sends once.
-pub(crate) fn send(fd: BorrowedFd<'_>, send: &Send<'_>) -> io::Result<()> {
+fn send(fd: BorrowedFd<'_>, send: &Send<'_>) -> io::Result<()> {
     let v4_peer = send.peer.is_ipv4();
     let destination = match (send.peer, send.ipv6_socket) {
         (SocketAddr::V4(peer), true) => SocketAddr::V6(SocketAddrV6::new(
@@ -394,6 +455,8 @@ fn socket_address(storage: &SockaddrStorage) -> Option<SocketAddr> {
 
 #[cfg(test)]
 mod tests {
+    use core::{future::poll_fn, task::Waker};
+
     use super::*;
 
     #[test]
@@ -425,6 +488,38 @@ mod tests {
         let input_output = io::Error::from_raw_os_error(libc::EIO);
         assert_eq!(failure(&without_code), failure(&input_output));
         assert_ne!(failure(&without_code), Failure::Fatal);
+    }
+
+    #[test]
+    fn a_socket_read_empty_waits_for_more() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime builds");
+        runtime.block_on(async {
+            let opened = open(&SocketRequest {
+                address: SocketAddr::from(([127, 0, 0, 1], 0)),
+                dual_stack: false,
+                device: None,
+            })
+            .unwrap();
+            let local = opened.local;
+            let socket = IoSocket::from_std(opened.socket).unwrap();
+            let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            peer.send_to(b"one", local).unwrap();
+            poll_fn(|cx| socket.poll_recv_ready(cx)).await.unwrap();
+
+            let mut buffer = [0; 16];
+            let mut control = ControlSpace::default();
+            let mut receive = || {
+                let received = socket.try_receive(&mut buffer, &mut control);
+                received.map(|received| received.len)
+            };
+            assert_eq!(receive().unwrap(), 3);
+            assert_eq!(receive().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(socket.poll_recv_ready(&mut cx).is_pending());
+        });
     }
 
     fn net_core(name: &str) -> Option<usize> {

@@ -3,7 +3,10 @@
 //! Beside the one of a specific IPv6 address, there is one for each interface
 //! that only sends.
 
-use core::net::SocketAddr;
+use core::{
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
 use std::{
     collections::{HashMap, hash_map::Entry},
     io,
@@ -13,11 +16,11 @@ use std::{
 use snafu::ResultExt;
 use tokio::runtime::Handle;
 
-use super::{Ready, Socket};
+use super::{Ready, Reopened, Socket, largest_payload};
 use crate::{
     BindError,
     driver::{Coverage, RegisterSnafu, link_local},
-    network::Tie,
+    network::{Interfaces, Tie},
     request::{InterfaceIndex, IpVersions},
     shared::lock,
     sys::{self, SocketRequest},
@@ -29,13 +32,41 @@ use crate::{
 /// first socket only.
 const PORT_ATTEMPTS: usize = 16;
 
+/// How long after a socket for an interface could not be opened it is tried
+/// again, while nothing changes on the network: another program may release the
+/// port, or this process other files.
+const REOPEN_AFTER: Duration = Duration::from_secs(5);
+
+/// Where a binding needs sockets, by the interfaces at one moment.
+pub(crate) enum Places {
+    /// One socket is enough.
+    One,
+    /// One, and one that sends IPv6 through each of these interfaces, which are
+    /// those that are not loopback ones.
+    OneWithSenders(Vec<InterfaceIndex>),
+    /// One on each of these interfaces, which are all there are.
+    PerInterface(Vec<InterfaceIndex>),
+}
+
+impl Places {
+    pub(crate) fn of(coverage: &Coverage, interfaces: &Interfaces) -> Self {
+        match coverage.tie {
+            Tie::Host => Self::PerInterface(interfaces.all()),
+            Tie::Address(_, address, _) if address.is_ipv6() && !link_local(address) => {
+                Self::OneWithSenders(interfaces.outward())
+            }
+            Tie::Interface(..) | Tie::Address(..) => Self::One,
+        }
+    }
+}
+
 /// The sockets of one binding, all on one port.
 pub(crate) struct Sockets {
     /// The address they are bound to; the unspecified one for a binding of more
     /// than one address.
     pub(crate) bound: SocketAddr,
-    pub(crate) no_fragment_v4: bool,
-    pub(crate) no_fragment_v6: bool,
+    no_fragment_v4: bool,
+    no_fragment_v6: bool,
     layout: Layout,
     /// The sockets of one interface each.
     by_interface: Mutex<HashMap<InterfaceIndex, Arc<Socket>>>,
@@ -53,14 +84,6 @@ enum Obtained {
     New(Arc<Socket>),
 }
 
-/// What became of the interfaces without a socket.
-#[derive(Default)]
-pub(crate) struct Reopened {
-    pub(crate) sockets: Vec<Arc<Socket>>,
-    /// Whether an interface is still without one.
-    pub(crate) missing: bool,
-}
-
 enum Layout {
     /// One socket receives and sends everything.
     One(Arc<Socket>),
@@ -72,49 +95,47 @@ enum Layout {
 }
 
 impl Sockets {
-    /// Opens the sockets a binding of `coverage` needs on `interfaces`, with
+    /// Opens the sockets a binding of `coverage` needs, in `places`, with
     /// `port`, or one the system chooses for 0.
     ///
     /// # Panics
     ///
     /// Panics outside a tokio runtime with its IO driver enabled.
-    pub(crate) fn open(
-        coverage: &Coverage,
-        port: u16,
-        interfaces: &[InterfaceIndex],
-    ) -> Result<Self, BindError> {
+    pub(crate) fn open(coverage: &Coverage, port: u16, places: &Places) -> Result<Self, BindError> {
         let address = coverage.socket_address(port);
         let dual_stack = coverage.versions == IpVersions::Both;
+        if let Places::PerInterface(interfaces) = places {
+            return Self::open_on_each(address, dual_stack, interfaces);
+        }
         let device = match coverage.tie {
-            Tie::Host => return Self::open_on_each(address, dual_stack, interfaces),
             Tie::Interface(interface, _) => Some(interface),
-            Tie::Address(..) => None,
+            Tie::Host | Tie::Address(..) => None,
         };
         let opened = sys::open(&SocketRequest {
             address,
             dual_stack,
             device,
         })?;
+        let (no_fragment_v4, no_fragment_v6) = (opened.no_fragment_v4, opened.no_fragment_v6);
         let ready = Arc::<Ready>::default();
-        let socket = Socket::new(opened.socket, &ready).context(RegisterSnafu)?;
+        let socket = Socket::new(opened, &ready).context(RegisterSnafu)?;
         socket.wait_for_more().context(RegisterSnafu)?;
-        let needs_senders = match coverage.tie {
-            Tie::Address(_, address, _) => address.is_ipv6() && !link_local(address),
-            Tie::Host | Tie::Interface(..) => false,
-        };
-        Ok(Self {
-            bound: opened.local,
-            no_fragment_v4: opened.no_fragment_v4,
-            no_fragment_v6: opened.no_fragment_v6,
-            layout: if needs_senders {
-                Layout::OneWithSenders(socket)
-            } else {
-                Layout::One(socket)
+        let sockets = Self {
+            bound: socket.local,
+            no_fragment_v4,
+            no_fragment_v6,
+            layout: match places {
+                Places::OneWithSenders(_) => Layout::OneWithSenders(socket),
+                Places::One | Places::PerInterface(_) => Layout::One(socket),
             },
             by_interface: Mutex::default(),
             ready,
             runtime: Handle::current(),
-        })
+        };
+        if let Places::OneWithSenders(interfaces) = places {
+            sockets.open_senders(interfaces)?;
+        }
+        Ok(sockets)
     }
 
     fn open_on_each(
@@ -142,7 +163,7 @@ impl Sockets {
         let ready = Arc::<Ready>::default();
         let mut by_interface = HashMap::with_capacity(opened.len());
         for (interface, opened) in opened {
-            let socket = Socket::new(opened.socket, &ready).context(RegisterSnafu)?;
+            let socket = Socket::new(opened, &ready).context(RegisterSnafu)?;
             socket.wait_for_more().context(RegisterSnafu)?;
             by_interface.insert(interface, socket);
         }
@@ -158,14 +179,11 @@ impl Sockets {
     }
 
     /// Opens the sockets that send IPv6 through `interfaces`, those that are
-    /// not loopback ones, where this binding needs them: the process may later
-    /// give up the privilege a low port needs. An interface may get its
-    /// addresses later, and a link from the address the binding covers may be
-    /// on another interface than the one that has it, so each gets a socket.
-    pub(crate) fn open_senders(&self, interfaces: &[InterfaceIndex]) -> Result<(), BindError> {
-        if !matches!(self.layout, Layout::OneWithSenders(_)) {
-            return Ok(());
-        }
+    /// not loopback ones: the process may later give up the privilege a low
+    /// port needs. An interface may get its addresses later, and a link from
+    /// the address the binding covers may be on another interface than the one
+    /// that has it, so each gets a socket.
+    fn open_senders(&self, interfaces: &[InterfaceIndex]) -> Result<(), BindError> {
         for &interface in interfaces {
             match self.on(interface) {
                 Ok(_) => {}
@@ -174,6 +192,17 @@ impl Sockets {
             }
         }
         Ok(())
+    }
+
+    /// The most bytes of a datagram to `peer` that the sockets can send, whatever
+    /// its interface takes; `None` if they could not be kept from fragmenting
+    /// it.
+    pub(crate) fn largest_unfragmented(&self, peer: IpAddr) -> Option<usize> {
+        let no_fragment = match peer {
+            IpAddr::V4(_) => self.no_fragment_v4,
+            IpAddr::V6(_) => self.no_fragment_v6,
+        };
+        no_fragment.then(|| largest_payload(peer))
     }
 
     /// The socket that sends to `peer` through `interface`, which is a loopback
@@ -194,21 +223,23 @@ impl Sockets {
         }
     }
 
-    /// Opens a socket on each of `interfaces` that has none, in a binding with
-    /// one on each. The caller gives those it opened to
+    /// Opens a socket on each interface of `places` that has none, in a binding
+    /// with one on each. The caller gives those it opened to
     /// [`start_reading`](Self::start_reading), without a lock held.
-    pub(crate) fn open_missing(&self, interfaces: &[InterfaceIndex]) -> Reopened {
+    pub(crate) fn open_missing(&self, places: &Places) -> Reopened {
         let mut reopened = Reopened::default();
-        if !matches!(self.layout, Layout::PerInterface { .. }) {
+        let Places::PerInterface(interfaces) = places else {
             return reopened;
-        }
+        };
+        let mut missing = false;
         for &interface in interfaces {
             match self.obtain(interface) {
                 Ok(Obtained::Open(_)) => {}
                 Ok(Obtained::New(socket)) => reopened.sockets.push(socket),
-                Err(error) => reopened.missing |= !sys::is_gone(&error),
+                Err(error) => missing |= !sys::is_gone(&error),
             }
         }
+        reopened.retry_after = missing.then_some(REOPEN_AFTER);
         reopened
     }
 
@@ -222,9 +253,9 @@ impl Sockets {
         }
     }
 
-    /// Closes the sockets of the interfaces that `there` does not have.
-    pub(crate) fn keep(&self, there: impl Fn(InterfaceIndex) -> bool) {
-        lock(&self.by_interface).retain(|interface, _| there(*interface));
+    /// Closes the sockets of the interfaces that `interfaces` does not have.
+    pub(crate) fn keep(&self, interfaces: &Interfaces) {
+        lock(&self.by_interface).retain(|interface, _| interfaces.get(*interface).is_some());
     }
 
     /// The socket of `interface`, opened if there is none.
@@ -250,7 +281,7 @@ impl Sockets {
     }
 
     fn open_one(&self, interface: InterfaceIndex) -> io::Result<Arc<Socket>> {
-        let socket = match self.layout {
+        let opened = match self.layout {
             Layout::One(_) | Layout::OneWithSenders(_) => sys::open_sender(self.bound, interface)?,
             Layout::PerInterface { dual_stack } => {
                 let opened = open_on(self.bound, dual_stack, interface)
@@ -262,11 +293,11 @@ impl Sockets {
                 {
                     return Err(io::ErrorKind::Unsupported.into());
                 }
-                opened.socket
+                opened
             }
         };
         let _in_runtime = self.runtime.enter();
-        Socket::new(socket, &self.ready)
+        Socket::new(opened, &self.ready)
     }
 }
 
@@ -314,3 +345,6 @@ fn open_all(
     }
     Ok(all)
 }
+
+#[cfg(test)]
+mod tests;

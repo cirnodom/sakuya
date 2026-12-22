@@ -3,17 +3,78 @@
 use core::net::{IpAddr, SocketAddr};
 
 use nitori_clock::MonotonicClock;
+use snafu::ResultExt;
 
-use crate::{driver::link_local, network::Tie, request::InterfaceIndex, shared::Shared};
+use crate::{
+    ConnectError,
+    binding::NoRouteSnafu,
+    driver::link_local,
+    network::{Route, Tie},
+    request::InterfaceIndex,
+    shared::Shared,
+};
 
 impl<C: MonotonicClock + 'static> Shared<C> {
+    /// The local address and the interface of a link to `peer`, which is asked
+    /// for without either. `only` is the one interface it may use, if there is
+    /// one.
+    pub(crate) fn outgoing(
+        &self,
+        peer: SocketAddr,
+        only: Option<InterfaceIndex>,
+    ) -> Result<Route, ConnectError> {
+        let port = self.sockets.bound.port();
+        let route = self.network.route(port, peer, None, only);
+        let Route { interface, source } = route.context(NoRouteSnafu { peer })?;
+        // Know what the route was looked up from: the address may have only
+        // just come, or have left since. One that no interface has could
+        // leave without the link hearing of it.
+        self.network.catch_up();
+        let (interface, covered) = match self.coverage.interface() {
+            // A route can name an address of another interface.
+            Some(bound) => (bound, self.network.interfaces().has(bound, source)),
+            None => (
+                self.leaving(interface, peer),
+                self.network.interfaces().has_anywhere(source),
+            ),
+        };
+        if !covered {
+            let source = std::io::ErrorKind::AddrNotAvailable.into();
+            return Err(ConnectError::NoRoute { peer, source });
+        }
+        Ok(Route { interface, source })
+    }
+
+    /// The interface of a link from `local_ip`, an address of `holder`, to
+    /// `peer`: that one wherever the routes lead, except from an address of the
+    /// loopback interface. A host can have an address there that it uses on its
+    /// other interfaces, so there the routes say.
+    pub(crate) fn outgoing_from(
+        &self,
+        local_ip: IpAddr,
+        holder: InterfaceIndex,
+        peer: SocketAddr,
+    ) -> Result<InterfaceIndex, ConnectError> {
+        let loopback = {
+            let interfaces = self.network.interfaces();
+            interfaces.get(holder).is_some_and(|facts| facts.loopback)
+        };
+        if !loopback {
+            return Ok(holder);
+        }
+        let port = self.sockets.bound.port();
+        let route = self.network.route(port, peer, Some(local_ip), None);
+        let route = route.context(NoRouteSnafu { peer })?;
+        Ok(self.leaving(route.interface, peer))
+    }
+
     /// The interface a link to `peer` sends through when a route leads to it
     /// through `interface`.
     ///
     /// Linux routes what it sends to an address of its own to the loopback
     /// interface. A socket of that interface reaches the IPv4 ones, but an IPv6
     /// one only a socket of the interface that has the address.
-    pub(crate) fn leaving(&self, interface: InterfaceIndex, peer: SocketAddr) -> InterfaceIndex {
+    fn leaving(&self, interface: InterfaceIndex, peer: SocketAddr) -> InterfaceIndex {
         let interfaces = self.network.interfaces();
         let loopback = interfaces
             .get(interface)

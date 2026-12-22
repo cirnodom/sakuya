@@ -5,8 +5,10 @@ mod per_interface;
 
 use core::{
     future::poll_fn,
+    net::{IpAddr, SocketAddr},
     sync::atomic::{AtomicBool, Ordering},
     task::{Context, Poll, Waker},
+    time::Duration,
 };
 use std::{
     collections::VecDeque,
@@ -16,22 +18,27 @@ use std::{
 };
 
 use futures_util::task::AtomicWaker;
-use tokio::net::UdpSocket;
 
-pub(crate) use self::per_interface::Sockets;
-use crate::shared::lock;
+pub(crate) use self::per_interface::{Places, Sockets};
+use crate::{
+    shared::lock,
+    sys::{IoSocket, Opened},
+};
 
 /// A socket of a binding.
 pub(crate) struct Socket {
-    pub(crate) io: UdpSocket,
+    pub(crate) io: IoSocket,
+    /// The address it is bound to.
+    pub(crate) local: SocketAddr,
     readiness: Arc<Readiness>,
 }
 
 impl Socket {
-    fn new(socket: std::net::UdpSocket, ready: &Arc<Ready>) -> io::Result<Arc<Self>> {
-        let io = UdpSocket::from_std(socket)?;
+    fn new(opened: Opened, ready: &Arc<Ready>) -> io::Result<Arc<Self>> {
+        let io = IoSocket::from_std(opened.socket)?;
         Ok(Arc::new_cyclic(|socket| Self {
             io,
+            local: opened.local,
             readiness: Arc::new(Readiness {
                 socket: Weak::clone(socket),
                 queued: AtomicBool::new(false),
@@ -97,6 +104,23 @@ impl Wake for Readiness {
 struct Ready {
     queue: Mutex<VecDeque<Weak<Socket>>>,
     reader: AtomicWaker,
+}
+
+/// What became of the places where a binding was without a socket.
+#[derive(Default)]
+pub(crate) struct Reopened {
+    /// Those just opened, which are not read yet.
+    pub(crate) sockets: Vec<Arc<Socket>>,
+    /// How long after this to try again, if a place is still without one.
+    pub(crate) retry_after: Option<Duration>,
+}
+
+/// The most bytes one UDP datagram carries to `peer`.
+fn largest_payload(peer: IpAddr) -> usize {
+    match peer {
+        IpAddr::V4(_) => 65_507,
+        IpAddr::V6(_) => 65_527,
+    }
 }
 
 impl Sockets {

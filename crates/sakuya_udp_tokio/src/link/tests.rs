@@ -12,6 +12,7 @@ use sakuya_link::{
     AcceptingLinkBinding, BindingId, ConnectingLinkBinding, EcnMarking, Link, OutgoingDatagram,
 };
 
+use super::{AfterFailure, Without, after_failure};
 use crate::{
     InterfaceIndex, UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver,
     demux::{Charge, LinkEntry, new_entry},
@@ -21,6 +22,7 @@ use crate::{
     },
     network::{InterfaceFacts, Interfaces, Update},
     shared::lock,
+    sys::Failure,
 };
 
 #[derive(Clone)]
@@ -142,6 +144,34 @@ fn datagram(payload: &'static [u8]) -> OutgoingDatagram<'static> {
 
 fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+#[test]
+fn a_failed_send_leaves_out_only_what_it_had_and_the_failure_can_come_from() {
+    use AfterFailure::{EndBinding, GiveUp, TryAgain, TryWithout};
+
+    let refused = GiveUp { too_large: false };
+    let too_large = GiveUp { too_large: true };
+    let (no_gso, no_ecn) = (TryWithout(Without::Gso), TryWithout(Without::Ecn));
+    // After a plain send, a marked one, a GSO batch, and a marked batch.
+    let expected = [
+        (Failure::Interrupted, [TryAgain; 4]),
+        (Failure::Segmentation, [refused, refused, no_gso, no_gso]),
+        (Failure::SendOption, [refused, no_ecn, no_gso, no_gso]),
+        (Failure::TooLarge, [too_large; 4]),
+        (Failure::Passing, [refused; 4]),
+        (Failure::Fatal, [EndBinding; 4]),
+    ];
+    for (failure, expected) in expected {
+        let sends = [(false, false), (false, true), (true, false), (true, true)];
+        for ((segmented, marked), expected) in sends.into_iter().zip(expected) {
+            assert_eq!(
+                after_failure(failure, segmented, marked),
+                expected,
+                "{failure:?}, segmented: {segmented}, marked: {marked}"
+            );
+        }
+    }
 }
 
 #[test]

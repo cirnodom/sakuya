@@ -35,7 +35,7 @@ fn address(local: &str, prefix_length: u8) -> InterfaceAddress {
     }
 }
 
-fn put(interface: u32, local: &str, prefix_length: u8, created: u32) -> Update {
+fn put(interface: u32, local: &str, prefix_length: u8, created: i64) -> Update {
     Update::Address {
         interface: index(interface),
         address: address(local, prefix_length),

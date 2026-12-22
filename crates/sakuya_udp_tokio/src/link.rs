@@ -10,7 +10,7 @@ use core::{
     pin::pin,
     sync::atomic::{AtomicBool, Ordering},
 };
-use std::{io, io::IoSlice, os::fd::AsFd, sync::Arc};
+use std::{io, io::IoSlice, sync::Arc};
 
 use futures_util::future::{Either, select};
 use nitori_clock::MonotonicClock;
@@ -19,7 +19,6 @@ use sakuya_link::{
     SendAcceptance,
 };
 use snafu::Snafu;
-use tokio::io::Interest;
 
 use crate::{
     BindingEndedError,
@@ -280,13 +279,10 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
                 local_ip: entry.id.local.ip(),
                 interface: entry.attachment.interface,
                 segment,
-                ipv6_socket: shared.sockets.bound.is_ipv6(),
+                ipv6_socket: socket.local.is_ipv6(),
             };
             let generation = shared.network.generation();
-            let outcome = socket
-                .io
-                .try_io(Interest::WRITABLE, || sys::send(socket.io.as_fd(), &send));
-            let error = match outcome {
+            let error = match socket.io.try_send(&send) {
                 Ok(()) => {
                     let at = shared.clock.now();
                     settle_send_gso_outcome(
@@ -314,20 +310,12 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
                 }
                 Err(error) => error,
             };
-            match sys::failure(&error) {
-                Failure::Interrupted => {}
-                // A kernel or driver that cannot segment refuses GSO with
-                // EIO or EINVAL: try once without it.
-                Failure::Segmentation | Failure::SendOption if segment.is_some() => {
-                    without = Without::Gso;
-                }
-                // One that refuses the ECN control message refuses it with
-                // EINVAL: try once unmarked, and without GSO, which was
-                // ruled out or not used.
-                Failure::SendOption if ecn.is_some() => without = Without::Ecn,
-                Failure::Fatal => shared.fail(&error),
-                failure => {
-                    if failure == Failure::TooLarge {
+            match after_failure(sys::failure(&error), segment.is_some(), ecn.is_some()) {
+                AfterFailure::TryAgain => {}
+                AfterFailure::TryWithout(left_out) => without = left_out,
+                AfterFailure::EndBinding => shared.fail(&error),
+                AfterFailure::GiveUp { too_large } => {
+                    if too_large {
                         // In a GSO batch, none is larger than the first.
                         let size = first.payload.len();
                         entry.size_refused(&shared.network, generation, size);
@@ -381,11 +369,47 @@ fn settle_send_gso_outcome<C: MonotonicClock>(
 /// What one send leaves out after the kernel refused it, to learn whether
 /// the socket cannot do it. Leaving out ECN leaves out GSO too: a refusal
 /// is put down to ECN only after a send without GSO was refused as well.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Without {
     Nothing,
     Gso,
     Ecn,
+}
+
+/// What a send does after a system call for it failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AfterFailure {
+    /// The same call again.
+    TryAgain,
+    /// Once more without this.
+    TryWithout(Without),
+    /// The socket is of no more use, and the binding ends.
+    EndBinding,
+    /// The first datagram is given up, because it is too large or for another
+    /// reason.
+    GiveUp { too_large: bool },
+}
+
+/// What follows `failure` of a system call that sent a GSO batch if `segmented`,
+/// and marked ECN if `marked`.
+fn after_failure(failure: Failure, segmented: bool, marked: bool) -> AfterFailure {
+    match failure {
+        Failure::Interrupted => AfterFailure::TryAgain,
+        // A kernel or driver that cannot segment refuses GSO with either: try
+        // once without it.
+        Failure::Segmentation | Failure::SendOption if segmented => {
+            AfterFailure::TryWithout(Without::Gso)
+        }
+        // One that refuses the ECN control message: try once unmarked, and
+        // without GSO, which was ruled out or not used.
+        Failure::SendOption if marked => AfterFailure::TryWithout(Without::Ecn),
+        Failure::Fatal => AfterFailure::EndBinding,
+        Failure::Segmentation | Failure::SendOption | Failure::TooLarge | Failure::Passing => {
+            AfterFailure::GiveUp {
+                too_large: failure == Failure::TooLarge,
+            }
+        }
+    }
 }
 
 /// How many datagrams from the start of `batch` one GSO send carries:
@@ -549,13 +573,11 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
         if let Some(end) = shared.link_end(entry) {
             return Err(end);
         }
-        let (headers, largest, no_fragment) = match entry.id.peer.ip() {
-            IpAddr::V4(_) => (28, 65_507, shared.sockets.no_fragment_v4),
-            IpAddr::V6(_) => (48, 65_527, shared.sockets.no_fragment_v6),
-        };
-        if !no_fragment {
+        let peer = entry.id.peer.ip();
+        let headers = if peer.is_ipv4() { 28 } else { 48 };
+        let Some(largest) = shared.sockets.largest_unfragmented(peer) else {
             return Ok(MIN_DATAGRAM_SIZE);
-        }
+        };
         // Another call has just taken in that the interface is gone, and is
         // about to end the link.
         let known = entry.known_size(&shared.network);

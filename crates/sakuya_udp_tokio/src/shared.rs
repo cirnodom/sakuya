@@ -12,7 +12,6 @@ use core::{
 use std::{
     collections::{HashMap, VecDeque},
     io,
-    os::fd::AsFd,
     sync::{Arc, Mutex, MutexGuard, Weak},
 };
 
@@ -20,12 +19,10 @@ use futures_util::future::{Either, select};
 use nitori_buffer::reclaimable::{ReclaimableBuffer, ReclaimableBufferPool};
 use nitori_clock::MonotonicClock;
 use sakuya_link::BindingId;
-use snafu::ResultExt;
-use tokio::{io::Interest, net::UdpSocket, sync::Notify, sync::Semaphore};
+use tokio::sync::{Notify, Semaphore};
 
 use crate::{
     BindingEndedError, ConnectError, LinkEndedError, SocketFailedError, UdpBindingConfig, UdpLink,
-    binding::NoRouteSnafu,
     demux::{Arrived, Charge, Demux, LinkEntry, QueuedPayload, new_entry},
     driver::{Coverage, link_local, scoped},
     end::End,
@@ -33,8 +30,8 @@ use crate::{
     network::{Attachment, Change, Loss, Network, NetworkListener, Tie},
     receive_pool::{ReceivePool, new_receive_pool},
     request::InterfaceIndex,
-    sockets::{Socket, Sockets},
-    sys::{self, Failure},
+    sockets::{Places, Socket, Sockets},
+    sys::{self, ControlSpace, Failure, IoSocket},
 };
 
 /// How many receives the reader makes before it lets its task do other
@@ -46,21 +43,16 @@ const RECEIVES_PER_TURN: usize = 32;
 const FIRST_BACKOFF: Duration = Duration::from_millis(1);
 const MAX_BACKOFF: Duration = Duration::from_millis(100);
 
-/// How long after a socket for an interface could not be opened it is tried
-/// again, while nothing changes on the network: another program may release the
-/// port, or this process other files.
-const REOPEN_AFTER: Duration = Duration::from_secs(5);
-
 /// The buffers of the reader, used only by the holder of the reader
 /// permit.
 struct ReadBuffers {
     pool: ReceivePool,
-    control: Vec<u8>,
+    control: ControlSpace,
 }
 
 pub(crate) struct Shared<C: MonotonicClock + 'static> {
     pub(crate) sockets: Sockets,
-    /// When the interfaces without a socket are tried again, if there are any.
+    /// When the places without a socket are tried again, if there are any.
     reopen_at: Mutex<Option<C::Instant>>,
     pub(crate) clock: C,
     pub(crate) id: BindingId,
@@ -98,7 +90,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
             reader: Semaphore::new(1),
             buffers: Mutex::new(ReadBuffers {
                 pool: new_receive_pool(),
-                control: sys::control_space(),
+                control: ControlSpace::default(),
             }),
             demux: Mutex::new(Demux {
                 links: HashMap::new(),
@@ -135,7 +127,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
     }
 
     /// Takes in that the network changed, up to `change`: ends what depends on
-    /// something that is gone, and opens the sockets for new interfaces.
+    /// something that is gone, and opens the sockets for what is new.
     pub(crate) fn follow(&self, change: Change) {
         if change == Change::Loss {
             self.end_what_was_lost();
@@ -143,8 +135,8 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         self.open_missing();
     }
 
-    /// Opens the sockets for the interfaces that have none, where the binding
-    /// has one for each, and sets when to try again for those that fail.
+    /// Opens the sockets the binding is without, and sets when to try again for
+    /// those that fail.
     fn open_missing(&self) {
         if self.end.get().is_some() {
             return;
@@ -153,15 +145,15 @@ impl<C: MonotonicClock + 'static> Shared<C> {
             // Held throughout, so that of two calls the one that has seen the
             // later interfaces also sets the time last.
             let mut reopen_at = lock(&self.reopen_at);
-            let interfaces = self.network.interfaces().all();
-            let reopened = self.sockets.open_missing(&interfaces);
-            *reopen_at = reopened.missing.then(|| self.clock.now() + REOPEN_AFTER);
+            let places = Places::of(&self.coverage, &self.network.interfaces());
+            let reopened = self.sockets.open_missing(&places);
+            *reopen_at = reopened.retry_after.map(|after| self.clock.now() + after);
             reopened
         };
         for socket in &reopened.sockets {
             self.sockets.start_reading(socket);
         }
-        if reopened.missing {
+        if reopened.retry_after.is_some() {
             // It waits until then from now on.
             self.sockets.wake_reader();
         }
@@ -278,7 +270,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                 ended.push(Arc::clone(entry));
                 false
             });
-            self.sockets.keep(|index| interfaces.get(index).is_some());
+            self.sockets.keep(&interfaces);
             let (gone, waiting) = core::mem::take(&mut demux.unaccepted)
                 .into_iter()
                 .partition(|link| link.entry().end.get().is_some());
@@ -377,11 +369,8 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         Ok(link)
     }
 
-    /// The link from `local_ip`, an address of `interface`, to `peer`.
-    ///
-    /// It goes through that interface wherever the routes lead, except from
-    /// an address of the loopback interface: a host can have an address there
-    /// that it uses on its other interfaces, so there the routes say.
+    /// The link from `local_ip`, an address of `interface`, to `peer`, through
+    /// the interface that [`outgoing_from`](Self::outgoing_from) gives.
     pub(crate) fn connect_from(
         self: &Arc<Self>,
         local_ip: IpAddr,
@@ -389,20 +378,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         peer: SocketAddr,
     ) -> Result<UdpLink<C>, ConnectError> {
         let peer = on_interface(peer, interface).ok_or(ConnectError::Unreachable { peer })?;
-        let loopback = {
-            let interfaces = self.network.interfaces();
-            interfaces
-                .get(interface)
-                .is_some_and(|facts| facts.loopback)
-        };
-        let interface = if loopback {
-            let port = self.sockets.bound.port();
-            let route = self.network.route(port, peer, Some(local_ip), None);
-            let route = route.context(NoRouteSnafu { peer })?;
-            self.leaving(route.interface, peer)
-        } else {
-            interface
-        };
+        let interface = self.outgoing_from(local_ip, interface, peer)?;
         self.connect_link(local_ip, interface, peer)
     }
 
@@ -468,10 +444,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                 continue;
             };
             turn += 1;
-            match socket
-                .io
-                .try_io(Interest::READABLE, || self.receive_once(&socket.io))
-            {
+            match self.receive_once(&socket.io) {
                 Ok(()) => {
                     socket.put_back();
                     backoff = FIRST_BACKOFF;
@@ -502,11 +475,11 @@ impl<C: MonotonicClock + 'static> Shared<C> {
     }
 
     /// One receive, and the routing of its datagrams to their links.
-    fn receive_once(self: &Arc<Self>, socket: &UdpSocket) -> io::Result<()> {
+    fn receive_once(self: &Arc<Self>, socket: &IoSocket) -> io::Result<()> {
         let mut buffers = lock(&self.buffers);
         let ReadBuffers { pool, control } = &mut *buffers;
         let block = pool.room();
-        let received = sys::receive(socket.as_fd(), &mut block[..sys::RECEIVE_SIZE], control)?;
+        let received = socket.try_receive(&mut block[..sys::RECEIVE_SIZE], control)?;
         let at = self.clock.now();
         // A datagram that does not say where it arrived is dropped: a link's
         // local end is always a specific address, on a known interface.

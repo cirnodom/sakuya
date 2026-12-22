@@ -1,7 +1,7 @@
 //! The reader's blocks, as links that were accepted use them.
 
 use core::{
-    future::Future,
+    future::{Future, poll_fn},
     net::{Ipv4Addr, SocketAddr},
     pin::{Pin, pin},
     task::{Context, Waker},
@@ -13,6 +13,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     task::Wake,
 };
@@ -32,12 +33,15 @@ use crate::{
 /// block, leave less than a receive's room in a block.
 const LARGE: usize = 60_000;
 
-fn run(test: impl Future<Output = ()>) {
+fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("a runtime builds")
-        .block_on(test);
+}
+
+fn run(test: impl Future<Output = ()>) {
+    runtime().block_on(test);
 }
 
 fn bind() -> UdpBinding<TokioClock> {
@@ -264,6 +268,58 @@ fn a_socket_failure_keeps_the_error_of_the_system() {
     assert_eq!(of(&io::Error::other("shut down")), of(&bad_socket));
 }
 
+/// Why a binding ends whose sockets are on a runtime that is shut down.
+fn bad_socket() -> BindingEndedError {
+    let error = io::Error::from_raw_os_error(sys::BAD_SOCKET);
+    BindingEndedError::SocketFailed {
+        source: SocketFailedError {
+            source: SystemError::of_socket(&error),
+        },
+    }
+}
+
+#[test]
+fn a_binding_ends_when_its_reader_cannot_wait_for_more() {
+    let own = runtime();
+    let server = own.block_on(async { bind() });
+    drop(own);
+    run(async {
+        assert_eq!(within(server.accept()).await.err(), Some(bad_socket()));
+        assert_eq!(within(server.ended()).await, bad_socket());
+    });
+}
+
+#[test]
+fn a_binding_ends_when_a_send_cannot_wait_for_room() {
+    let own = runtime();
+    // The runtime has not looked at the socket yet, so it does not know of any
+    // room to send.
+    let (client, link) = own.block_on(async {
+        let client = bind();
+        let peer = SocketAddr::from((Ipv4Addr::LOCALHOST, 9));
+        let link = client.connect(peer).await.unwrap();
+        (client, link)
+    });
+    drop(own);
+    // On a thread of its own: a send that did not give up would try again
+    // without end, and never let a timeout run.
+    let (done, finished) = mpsc::channel();
+    std::thread::spawn(move || {
+        run(async {
+            let batch = [OutgoingDatagram {
+                payload: b"never sent",
+                ecn: EcnMarking::NotEct,
+            }];
+            assert!(link.send(&batch).await.is_err());
+            assert_eq!(within(client.ended()).await, bad_socket());
+        });
+        done.send(()).unwrap();
+    });
+    finished
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the send gives up and the binding ends");
+}
+
 #[derive(Default)]
 struct WakeFlag(AtomicBool);
 
@@ -413,7 +469,9 @@ fn ending_discards_pooled_and_unaccepted_datagrams_even_with_live_links() {
         // recreate a link after the queues have been drained.
         send(&from_stranger, b"late").await;
         let socket = shared.sockets.only();
-        within(socket.io.peek_from(&mut [0; 4])).await.unwrap();
+        within(poll_fn(|cx| socket.io.poll_recv_ready(cx)))
+            .await
+            .unwrap();
         shared.receive_once(&socket.io).unwrap();
         assert!(matches!(
             within(server.connect(known.local_address())).await,

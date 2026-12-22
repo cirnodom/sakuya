@@ -475,7 +475,7 @@ impl Message<'_> {
                 libc::IFA_ADDRESS => prefix = ip_address(family, attribute.value),
                 // `struct ifa_cacheinfo`: two lifetimes, then the time of
                 // creation.
-                libc::IFA_CACHEINFO => created = read_u32(attribute.value, 8),
+                libc::IFA_CACHEINFO => created = read_u32(attribute.value, 8).map(i64::from),
                 _ => {}
             }
         }

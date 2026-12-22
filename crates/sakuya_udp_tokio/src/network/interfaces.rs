@@ -8,7 +8,10 @@
 use core::net::IpAddr;
 use std::collections::BTreeMap;
 
-use crate::request::{InterfaceIndex, InterfaceSelector};
+use crate::{
+    request::{InterfaceIndex, InterfaceSelector},
+    sys::LOOPBACK_TAKES_ITS_PREFIXES,
+};
 
 /// An address of an interface. The same local address can be on an interface
 /// more than once, with other prefixes or other ends.
@@ -45,7 +48,7 @@ pub(crate) enum Update {
         address: InterfaceAddress,
         /// When the address was put on the interface, on a clock of the
         /// system: an address taken away and put back has another time.
-        created: Option<u32>,
+        created: Option<i64>,
     },
     AddressGone(InterfaceIndex, InterfaceAddress),
 }
@@ -97,7 +100,7 @@ struct Interface {
     /// The connection it has, or, while it has none, the next one.
     connection: Appearance,
     /// The addresses, each with when it was created.
-    addresses: BTreeMap<InterfaceAddress, Option<u32>>,
+    addresses: BTreeMap<InterfaceAddress, Option<i64>>,
     /// The local ones among them.
     local: BTreeMap<IpAddr, Appearance>,
 }
@@ -248,7 +251,8 @@ impl Interfaces {
         }
     }
 
-    /// The interfaces that have `local`. A loopback interface has every address
+    /// The interfaces that have `local`. Where the system says so
+    /// ([`LOOPBACK_TAKES_ITS_PREFIXES`]), a loopback interface has every address
     /// of its prefixes, unless another one has the address itself.
     pub(crate) fn holders(&self, local: IpAddr) -> Vec<InterfaceIndex> {
         let with = |has: fn(&Interface, IpAddr) -> bool| -> Vec<InterfaceIndex> {
@@ -359,14 +363,15 @@ impl Interface {
         self.addresses.keys().any(|address| address.local == local)
     }
 
-    /// The number of `local` on this interface; on a loopback interface, of the
-    /// address whose prefix has it.
+    /// The number of `local` on this interface; on a loopback interface that
+    /// takes its prefixes, of the address whose prefix has it.
     fn presence(&self, local: IpAddr) -> Option<Appearance> {
+        let takes_prefixes = LOOPBACK_TAKES_ITS_PREFIXES && self.facts.loopback;
         self.local.get(&local).copied().or_else(|| {
             let covering = self
                 .addresses
                 .keys()
-                .find(|address| self.facts.loopback && address.covers(local))?;
+                .find(|address| takes_prefixes && address.covers(local))?;
             self.local.get(&covering.local).copied()
         })
     }

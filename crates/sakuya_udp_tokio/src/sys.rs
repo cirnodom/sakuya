@@ -11,9 +11,9 @@ use std::{
 use sakuya_link::EcnCodepoint;
 
 pub(crate) use self::linux::{
-    ADDRESS_IN_USE, ADDRESS_NOT_AVAILABLE, BAD_SOCKET, INTERFACE_GONE, MAX_GSO_BYTES,
-    MAX_GSO_SEGMENTS, NetworkWatch, SocketRequest, control_space, failure, is_gone, open,
-    open_sender, receive, send,
+    ADDRESS_IN_USE, ADDRESS_NOT_AVAILABLE, BAD_SOCKET, ControlSpace, INTERFACE_GONE, IoSocket,
+    LOOPBACK_TAKES_ITS_PREFIXES, MAX_GSO_BYTES, MAX_GSO_SEGMENTS, NetworkWatch, SocketRequest,
+    failure, is_gone, open, open_sender,
 };
 use crate::{driver::link_local, request::InterfaceIndex};
 
