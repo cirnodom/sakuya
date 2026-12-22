@@ -36,8 +36,11 @@ without failing, for looking at new categories. Each suite ends with a test
 that prints the counts of every category and its first sample; run with one
 thread and `--nocapture` to see them after the other tests.
 
-The fuzz targets are `frames`, `parameters`, `headers`, `protection` and
-`handshake_messages`, built with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz).
+The fuzz targets are `frames`, `parameters`, `headers`, `protection`,
+`address_discovery` and `handshake_messages`, built with
+[cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz). `address_discovery` reads
+the frames and the transport parameter of the address discovery draft, which
+no other implementation here has, and checks them against themselves.
 The seeds of `handshake_messages` are the RFC 8448 messages that the tests of
 `kasen_handshake` hold, so `seed_corpus` also takes a checkout of
 [kasen](https://github.com/opengensokyonet/kasen) at the commit that

@@ -20,6 +20,7 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 sakuya_packet_protection_v1 = { path = "../../../crates/sakuya_packet_protection_v1" }
 sakuya_wire = { path = "../../../crates/sakuya_wire" }
 sakuya_wire_v1 = { path = "../../../crates/sakuya_wire_v1" }
+sakuya_wire_address_discovery = { path = "../../../crates/sakuya_wire_address_discovery" }
 sakuya_wire_datagram = { path = "../../../crates/sakuya_wire_datagram" }
 sakuya_wire_reset_stream_at = { path = "../../../crates/sakuya_wire_reset_stream_at" }
 wire-differential = { path = ".." }
@@ -51,6 +52,13 @@ bench = false
 [[bin]]
 name = "protection"
 path = "fuzz_targets/protection.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "address_discovery"
+path = "fuzz_targets/address_discovery.rs"
 test = false
 doc = false
 bench = false
