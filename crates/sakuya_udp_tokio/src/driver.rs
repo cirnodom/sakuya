@@ -197,13 +197,15 @@ impl<C: MonotonicClock + 'static> UdpLinkDriver<C> {
     /// The request names something that is not there, overlaps another
     /// binding of this driver, or the system refuses the socket.
     ///
-    /// # Low ports
+    /// # Sockets for IPv6
     ///
-    /// To send IPv6 through the interface of each link, a binding of an
-    /// address or the whole host has another socket for each interface on the
-    /// same port. Those for the interfaces there are open here. If the process
-    /// then gives up the privilege to bind its port, sends through an
-    /// interface that comes later are refused.
+    /// To send IPv6 through the interface of each link, a binding of the whole
+    /// host, or of an IPv6 address that is not link-local, has one more socket
+    /// on the same port for each interface of the host but loopback ones.
+    /// Those for the interfaces there are open here, and the binding fails if
+    /// one cannot be opened, for example because the process has too many
+    /// files open. If the process then gives up the privilege to bind a low
+    /// port, IPv6 sends through an interface that comes later are refused.
     ///
     /// # Panics
     ///
@@ -362,7 +364,7 @@ pub(crate) fn scoped(ip: IpAddr, port: u16, interface: InterfaceIndex) -> Socket
 }
 
 impl Coverage {
-    pub(crate) fn interface(&self) -> Option<InterfaceIndex> {
+    fn interface(&self) -> Option<InterfaceIndex> {
         match self.tie {
             Tie::Host => None,
             Tie::Interface(index, _) | Tie::Address(index, ..) => Some(index),

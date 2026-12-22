@@ -217,7 +217,8 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
 
     fn connect_now(&self, peer: SocketAddr) -> Result<UdpLink<C>, ConnectError> {
         let shared = &self.shared;
-        shared.network.refresh();
+        // The route may lead from an address that has only just come.
+        shared.network.catch_up();
         if let Some(end) = shared.end.get() {
             return Err(end.clone().into());
         }

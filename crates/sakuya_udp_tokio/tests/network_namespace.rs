@@ -415,12 +415,30 @@ fn the_sockets_that_send_ipv6_are_open_from_the_start_and_follow_no_name() {
         let physical = Interface::dummy("physical", &["2001:db8:1::5/64"]);
         let vpn = Interface::dummy("vpn", &["2001:db8:2::5/64"]);
         ip("-6 route add default dev vpn metric 50");
+        // It has no IPv6 yet.
+        let later = Interface::dummy("later", &[]);
+        let ipv6_off = "/proc/sys/net/ipv6/conf/later/disable_ipv6";
+        std::fs::write(ipv6_off, "1").unwrap();
+        ip("address add 2001:db8:4::5/128 dev lo nodad");
         let driver = driver();
         let host = bind(&driver, &UdpBindingRequest::host(IpVersions::Both, 0));
         let one = bind(&driver, &address("2001:db8:1::5", 0));
-        // A process that has bound a low port may not bind it again later.
-        assert_eq!(sockets_on(host.local_address().port()), 3);
-        assert_eq!(sockets_on(one.local_address().port()), 2);
+        let service = bind(&driver, &address("2001:db8:4::5", 0));
+        // A process that has bound a low port may not bind it again later, so
+        // each interface but the loopback one has its socket by now, beside
+        // the one that receives.
+        let table = std::fs::read_to_string("/proc/thread-self/net/dev").unwrap();
+        let interfaces = table.lines().filter(|line| line.contains(':')).count();
+        assert!(interfaces >= 4);
+        for binding in [&host, &one, &service] {
+            assert_eq!(sockets_on(binding.local_address().port()), interfaces);
+        }
+        std::fs::write(ipv6_off, "0").unwrap();
+        later.add("2001:db8:5::5/64");
+        let link = connect(&host, "[2001:db8:5::9]:9").await;
+        leaves_through(&link, &later, &vpn, &"an interface that got IPv6 later").await;
+        assert_eq!(sockets_on(host.local_address().port()), interfaces);
+        ip("address del 2001:db8:4::5/128 dev lo");
 
         // Another interface takes the name before anything looks.
         let late = Interface::dummy("late", &["2001:db8:3::5/64"]);
@@ -722,6 +740,38 @@ fn an_address_that_leaves_ends_its_binding_and_elsewhere_its_links() {
         assert!(poll_once(pin!(stays.ended())).is_pending());
         assert!(poll_once(pin!(host.ended())).is_pending());
         assert!(poll_once(pin!(interface.ended())).is_pending());
+    });
+}
+
+#[test]
+#[ignore = "needs a network namespace of its own"]
+fn an_address_is_used_and_its_loss_noticed_from_the_moment_it_is_there() {
+    run(async {
+        let lan = Interface::dummy("lan", &["192.0.2.5/24", "2001:db8::5/64"]);
+        let driver = driver();
+        for scope in [
+            UdpBindingRequest::host(IpVersions::Both, 0),
+            UdpBindingRequest::interface(named("lan"), IpVersions::Both, 0),
+        ] {
+            let binding = bind(&driver, &scope);
+            for (added, peer) in [
+                ("198.51.100.5/24", "198.51.100.9:9"),
+                ("2001:db8:1::5/64", "[2001:db8:1::9]:9"),
+            ] {
+                let address: IpAddr = added.split('/').next().unwrap().parse().unwrap();
+                settle().await;
+                // Nothing lets the runtime see the report before the connect.
+                lan.add(added);
+                let link = connect(&binding, peer).await;
+                assert_eq!(link.id().local.ip(), address);
+                lan.remove(added);
+                assert_eq!(
+                    within(link.ended()).await,
+                    LinkEndedError::AddressGone { address },
+                    "{scope:?}"
+                );
+            }
+        }
     });
 }
 

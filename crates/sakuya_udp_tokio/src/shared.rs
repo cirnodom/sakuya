@@ -179,20 +179,15 @@ impl<C: MonotonicClock + 'static> Shared<C> {
 
     /// Opens the sockets that send IPv6 through the interfaces there are, now
     /// that the process can use the port: it may give up the privilege a low
-    /// one needs.
+    /// one needs. An interface may get its addresses later, and a link from
+    /// the address the binding covers may be on another interface than the
+    /// one that has it, so each interface gets a socket.
     pub(crate) fn open_senders(&self) -> Result<(), BindError> {
         if !self.needs_senders() {
             return Ok(());
         }
-        let used = self.network.interfaces().with_routed_ipv6();
-        for interface in used {
-            if self
-                .coverage
-                .interface()
-                .is_some_and(|only| only != interface)
-            {
-                continue;
-            }
+        let interfaces = self.network.interfaces().outward();
+        for interface in interfaces {
             match self.sender_through(interface) {
                 Ok(_) => {}
                 // It has just gone.

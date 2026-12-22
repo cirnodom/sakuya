@@ -8,10 +8,7 @@
 use core::net::IpAddr;
 use std::collections::BTreeMap;
 
-use crate::{
-    driver::link_local,
-    request::{InterfaceIndex, InterfaceSelector},
-};
+use crate::request::{InterfaceIndex, InterfaceSelector};
 
 /// An address of an interface. The same local address can be on an interface
 /// more than once, with other prefixes or other ends.
@@ -269,15 +266,11 @@ impl Interfaces {
         }
     }
 
-    /// The interfaces with an IPv6 address that is used beyond the link, but
-    /// loopback ones.
-    pub(crate) fn with_routed_ipv6(&self) -> Vec<InterfaceIndex> {
-        let routed = |local: &IpAddr| local.is_ipv6() && !link_local(*local);
+    /// The interfaces that lead to other hosts: all but loopback ones.
+    pub(crate) fn outward(&self) -> Vec<InterfaceIndex> {
         self.interfaces
             .iter()
-            .filter(|(_, interface)| {
-                !interface.facts.loopback && interface.local.keys().any(routed)
-            })
+            .filter(|(_, interface)| !interface.facts.loopback)
             .map(|(index, _)| *index)
             .collect()
     }
@@ -383,9 +376,11 @@ impl InterfaceAddress {
 }
 
 /// Whether an interface has had the same connection from `old` to `new`: it
-/// neither lost it nor, by the count, lost it and got another one unseen,
-/// which an interface without a count does not show.
+/// neither lost it nor, by the count, lost it and got another one unseen.
 /// One that had none is still waiting for the same next one, or got it.
+///
+/// While reports are lost, two changes stay unseen: an interface without a
+/// count was taken down and up, or another interface got the index.
 fn connection_lasts(old: &InterfaceFacts, new: &InterfaceFacts) -> bool {
     let connected = match (old.times_connected, new.times_connected) {
         (Some(old), Some(new)) => new.wrapping_sub(old),
