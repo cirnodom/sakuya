@@ -14,6 +14,7 @@ use snafu::{OptionExt, ResultExt, Snafu};
 
 use crate::{
     BoundInterface, SocketFailedError, UdpLink,
+    driver::link_local,
     network::{Route, Tie},
     request::InterfaceIndex,
     shared::{Shared, on_interface},
@@ -95,7 +96,9 @@ pub enum BindingEndedError {
         /// The failure of the socket.
         source: SocketFailedError,
     },
-    /// The one address the binding covers left its interface.
+    /// The one address the binding covers left its interface. Linux takes the
+    /// IPv6 addresses from an interface that is taken down, and leaves the
+    /// IPv4 ones.
     #[snafu(display("the binding ended because {address} left its interface"))]
     AddressGone {
         /// The address.
@@ -116,13 +119,15 @@ pub enum BindingEndedError {
 pub enum ConnectError {
     /// The binding covers no address that reaches the peer: the peer is of
     /// an IP version it does not cover, or a link-local address on another
-    /// interface.
+    /// interface, or without its interface where the binding has several.
     #[snafu(display("the binding cannot reach {peer}"))]
     Unreachable {
         /// The peer.
         peer: SocketAddr,
     },
-    /// The system has no route to the peer from what the binding covers.
+    /// The system has no route to the peer from what the binding covers. On a
+    /// binding of one interface, Linux takes an IPv4 peer without a route for
+    /// one directly on that interface.
     #[snafu(display("no local address routes to {peer}"))]
     NoRoute {
         /// The peer.
@@ -220,23 +225,33 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
         if !shared.coverage.versions.include(peer.ip()) {
             return UnreachableSnafu { peer }.fail();
         }
-        let (peer, only) = match shared.coverage.tie {
-            Tie::Address(interface, address, _) => {
-                return shared.connect_from(address, interface, peer);
-            }
+        match shared.coverage.tie {
+            Tie::Address(interface, address, _) => shared.connect_from(address, interface, peer),
             Tie::Interface(interface, _) => {
                 let peer = on_interface(peer, interface).context(UnreachableSnafu { peer })?;
-                (peer, Some(interface))
+                let route = shared.network.route(peer, None, Some(interface));
+                let source = route.context(NoRouteSnafu { peer })?.source;
+                // A route can name an address of another interface.
+                if !shared.network.interfaces().has(interface, source) {
+                    let source = std::io::ErrorKind::AddrNotAvailable.into();
+                    return Err(ConnectError::NoRoute { peer, source });
+                }
+                shared.connect_link(source, interface, peer)
             }
-            // A link-local peer says which interface leads to it.
-            Tie::Host => match peer {
-                SocketAddr::V6(v6) => (peer, InterfaceIndex::new(v6.scope_id())),
-                SocketAddr::V4(_) => (peer, None),
-            },
-        };
-        let route = shared.network.route(peer, None, only);
-        let Route { interface, source } = route.context(NoRouteSnafu { peer })?;
-        shared.connect_link(source, interface, peer)
+            Tie::Host => {
+                // A link-local peer says which interface leads to it.
+                let only = match peer {
+                    SocketAddr::V6(v6) => InterfaceIndex::new(v6.scope_id()),
+                    SocketAddr::V4(_) => None,
+                };
+                if only.is_none() && link_local(peer.ip()) {
+                    return UnreachableSnafu { peer }.fail();
+                }
+                let route = shared.network.route(peer, None, only);
+                let Route { interface, source } = route.context(NoRouteSnafu { peer })?;
+                shared.connect_link(source, interface, peer)
+            }
+        }
     }
 }
 

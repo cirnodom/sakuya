@@ -50,7 +50,8 @@ pub enum SendDatagramError {
     /// than the interface allows.
     #[snafu(display("the datagram was not sent"))]
     Refused {
-        /// The error of `sendmsg`.
+        /// The error of `sendmsg`, or of opening the socket that sends
+        /// through the link's interface.
         source: io::Error,
     },
     /// The link has ended.
@@ -108,9 +109,9 @@ pub enum LinkEndedError {
 /// the link was made: the interface its first datagram arrived at, or the
 /// one it was connected through. It sends everything through that interface,
 /// wherever the routes of the host lead, and ends when the interface is
-/// disconnected or the local address is gone. Where the system does not let
-/// a socket be bound to an interface (Linux before 5.7, for an unprivileged
-/// process), IPv6 may still follow the routes.
+/// disconnected or the local address is gone. A peer that moves to another
+/// interface of the host while the first one stays connected still gets
+/// what this link sends through the first.
 ///
 /// GSO fallback applies per link rather than to the whole binding: if a
 /// multi-datagram GSO send is refused (`EIO` or `EINVAL`) and a
@@ -191,7 +192,15 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
     ) -> Result<SendAcceptance<C::Instant>, SendDatagramError> {
         let peer = entry.id.peer;
         shared.network.refresh();
-        let socket = shared.sender(&entry);
+        let socket = match shared.sender(&entry) {
+            Ok(socket) => socket,
+            Err(source) => {
+                return Err(match shared.link_end(&entry) {
+                    Some(end) => end.into(),
+                    None => SendDatagramError::Refused { source },
+                });
+            }
+        };
         // What this send has left out after the kernel refused it: a link
         // pauses GSO only once a send without it went through, and the
         // binding stops marking ECN only once a send without it went through,

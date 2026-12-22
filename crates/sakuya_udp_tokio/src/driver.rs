@@ -122,6 +122,15 @@ pub enum BindError {
         /// The error of the system.
         source: io::Error,
     },
+    /// The second socket, which sends IPv6 through one interface wherever the
+    /// routes lead, could not be opened.
+    #[snafu(display("could not open the socket that sends through interface number {interface}"))]
+    OpenSender {
+        /// The interface.
+        interface: InterfaceIndex,
+        /// The error of the system.
+        source: io::Error,
+    },
     /// The socket could not be registered with the tokio runtime.
     #[snafu(display("could not register the socket with the runtime"))]
     Register {
@@ -188,6 +197,14 @@ impl<C: MonotonicClock + 'static> UdpLinkDriver<C> {
     /// The request names something that is not there, overlaps another
     /// binding of this driver, or the system refuses the socket.
     ///
+    /// # Low ports
+    ///
+    /// To send IPv6 through the interface of each link, a binding of an
+    /// address or the whole host has another socket for each interface on the
+    /// same port. Those for the interfaces there are open here. If the process
+    /// then gives up the privilege to bind its port, sends through an
+    /// interface that comes later are refused.
+    ///
     /// # Panics
     ///
     /// Panics outside a tokio runtime with its IO driver enabled.
@@ -240,6 +257,7 @@ impl<C: MonotonicClock + 'static> UdpLinkDriver<C> {
         )
         .context(RegisterSnafu)?;
         let shared = Arc::new(shared);
+        shared.open_senders()?;
         bindings.push(Bound {
             shared: Arc::downgrade(&shared),
             id: shared.id.clone(),
@@ -344,7 +362,7 @@ pub(crate) fn scoped(ip: IpAddr, port: u16, interface: InterfaceIndex) -> Socket
 }
 
 impl Coverage {
-    fn interface(&self) -> Option<InterfaceIndex> {
+    pub(crate) fn interface(&self) -> Option<InterfaceIndex> {
         match self.tie {
             Tie::Host => None,
             Tie::Interface(index, _) | Tie::Address(index, ..) => Some(index),

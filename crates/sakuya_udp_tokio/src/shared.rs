@@ -25,14 +25,15 @@ use snafu::ResultExt;
 use tokio::{io::Interest, net::UdpSocket, sync::Notify, sync::Semaphore};
 
 use crate::{
-    BindingEndedError, ConnectError, LinkEndedError, SocketFailedError, UdpBindingConfig, UdpLink,
+    BindError, BindingEndedError, ConnectError, LinkEndedError, SocketFailedError,
+    UdpBindingConfig, UdpLink,
     binding::NoRouteSnafu,
     demux::{Arrived, Charge, Demux, LinkEntry, QueuedPayload, new_entry},
     driver::{Coverage, link_local, scoped},
     end::End,
     network::{Attachment, Loss, LossListener, Network, Tie},
     receive_pool::{ReceivePool, new_receive_pool},
-    request::InterfaceIndex,
+    request::{InterfaceIndex, IpVersions},
     sys,
 };
 
@@ -60,9 +61,8 @@ pub(crate) struct Shared<C: MonotonicClock + 'static> {
     pub(crate) config: UdpBindingConfig,
     pub(crate) network: Arc<Network<Self>>,
     pub(crate) coverage: Coverage,
-    /// The sockets that send IPv6 through one interface each; `None` where
-    /// one could not be opened.
-    senders: Mutex<HashMap<InterfaceIndex, Option<Arc<UdpSocket>>>>,
+    /// The sockets that send IPv6 through one interface each.
+    senders: Mutex<HashMap<InterfaceIndex, Arc<UdpSocket>>>,
     pub(crate) no_fragment_v4: bool,
     pub(crate) no_fragment_v6: bool,
     pub(crate) may_mark_ecn: AtomicBool,
@@ -120,35 +120,87 @@ impl<C: MonotonicClock + 'static> Shared<C> {
     }
 
     /// The socket that sends for `entry`: the binding's own, except for IPv6
-    /// where that one is not bound to the interface, since the kernel then
-    /// may send through another ([`sys::open_sender`]). Where the system does
-    /// not allow such a socket, the binding's own does what it can.
-    pub(crate) fn sender<'a>(&'a self, entry: &'a LinkEntry<C::Instant>) -> &'a UdpSocket {
-        let own = entry.sender.get_or_init(|| {
-            let interface = entry.attachment.interface;
-            let kept_to_interface = match self.coverage.tie {
-                Tie::Host => false,
-                Tie::Interface(..) => true,
-                Tie::Address(_, address, _) => link_local(address),
-            };
-            if entry.id.peer.is_ipv4() || kept_to_interface {
-                return None;
+    /// where that one is not kept to the interface ([`sys::open_sender`]).
+    pub(crate) fn sender<'a>(
+        &'a self,
+        entry: &'a LinkEntry<C::Instant>,
+    ) -> io::Result<&'a UdpSocket> {
+        let own = match entry.sender.get() {
+            Some(own) => own,
+            None => {
+                let own = self.own_sender(entry)?;
+                entry.sender.get_or_init(|| own)
             }
-            // Whoever ends lost links locks the interfaces before the senders:
-            // take the name out first.
-            let name = {
-                let interfaces = self.network.interfaces();
-                let facts = interfaces.get(interface).filter(|facts| !facts.loopback)?;
-                facts.name.clone()
-            };
-            let mut senders = lock(&self.senders);
-            let sender = senders.entry(interface).or_insert_with(|| {
-                let socket = sys::open_sender(self.socket.as_fd(), self.bound, &name).ok()?;
-                UdpSocket::from_std(socket).ok().map(Arc::new)
-            });
-            sender.clone()
-        });
-        own.as_deref().unwrap_or(&self.socket)
+        };
+        Ok(own.as_deref().unwrap_or(&self.socket))
+    }
+
+    /// The socket that sends for `entry` where it is not the binding's own.
+    fn own_sender(&self, entry: &LinkEntry<C::Instant>) -> io::Result<Option<Arc<UdpSocket>>> {
+        let interface = entry.attachment.interface;
+        // The kernel keeps to the interface for a link-local peer.
+        if !self.needs_senders() || entry.id.peer.is_ipv4() || link_local(entry.id.peer.ip()) {
+            return Ok(None);
+        }
+        let loopback = {
+            let interfaces = self.network.interfaces();
+            interfaces
+                .get(interface)
+                .is_some_and(|facts| facts.loopback)
+        };
+        if loopback {
+            return Ok(None);
+        }
+        self.sender_through(interface).map(Some)
+    }
+
+    /// Whether the socket of the binding alone does not keep IPv6 to an
+    /// interface.
+    fn needs_senders(&self) -> bool {
+        match self.coverage.tie {
+            Tie::Host => self.coverage.versions != IpVersions::V4,
+            Tie::Interface(..) => false,
+            Tie::Address(_, address, _) => address.is_ipv6() && !link_local(address),
+        }
+    }
+
+    /// The socket that sends IPv6 through `interface`. One that could not be
+    /// opened is tried again the next time.
+    fn sender_through(&self, interface: InterfaceIndex) -> io::Result<Arc<UdpSocket>> {
+        let mut senders = lock(&self.senders);
+        if let Some(sender) = senders.get(&interface) {
+            return Ok(Arc::clone(sender));
+        }
+        let socket = sys::open_sender(self.socket.as_fd(), self.bound, interface)?;
+        let sender = Arc::new(UdpSocket::from_std(socket)?);
+        senders.insert(interface, Arc::clone(&sender));
+        Ok(sender)
+    }
+
+    /// Opens the sockets that send IPv6 through the interfaces there are, now
+    /// that the process can use the port: it may give up the privilege a low
+    /// one needs.
+    pub(crate) fn open_senders(&self) -> Result<(), BindError> {
+        if !self.needs_senders() {
+            return Ok(());
+        }
+        let used = self.network.interfaces().with_routed_ipv6();
+        for interface in used {
+            if self
+                .coverage
+                .interface()
+                .is_some_and(|only| only != interface)
+            {
+                continue;
+            }
+            match self.sender_through(interface) {
+                Ok(_) => {}
+                // It has just gone.
+                Err(error) if error.raw_os_error() == Some(Errno::ENODEV as i32) => {}
+                Err(source) => return Err(BindError::OpenSender { interface, source }),
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn demux(&self) -> MutexGuard<'_, Demux<C>> {

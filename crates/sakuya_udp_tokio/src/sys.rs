@@ -32,7 +32,7 @@ pub(crate) use self::rtnetlink::NetworkWatch;
 use crate::{
     driver::{
         BindError, BindToInterfaceSnafu, CreateSnafu, DualStackSnafu, Ipv4PacketInfoSnafu,
-        Ipv6PacketInfoSnafu, LocalAddressSnafu,
+        Ipv6PacketInfoSnafu, LocalAddressSnafu, link_local,
     },
     request::InterfaceIndex,
 };
@@ -163,45 +163,45 @@ fn create(address: SocketAddr) -> Result<OwnedFd, Errno> {
 }
 
 /// Opens a socket that sends for the IPv6 socket `main`, from its port, and
-/// only through the interface named `device`.
+/// only through `interface`.
 ///
 /// For a send with a given source address, the kernel takes an interface
 /// given with it only as a preference: where a policy rule or a better route
 /// leads elsewhere, the datagram leaves there. It keeps to the interface
-/// only for a socket bound to it.
+/// only for a socket bound to it, which one becomes when it is bound to a
+/// link-local address there.
 ///
-/// Nothing arrives at this socket: it is bound to an address of the prefix
-/// that is set aside for discarding (RFC 6666). That makes it another
-/// address than a specific one of `main`. Beside a `main` on the unspecified
-/// address, the kernel lets it have the same port only while both sockets
-/// have `SO_REUSEPORT`, which they have for the length of the bind alone, so
-/// no other socket can take the port afterwards.
+/// Nothing arrives at this socket: its address is a random one that the
+/// interface does not have. That makes it another address than a specific one
+/// of `main`. Beside a `main` on the unspecified address, the kernel lets it
+/// have the same port only while both sockets have `SO_REUSEPORT`, which they
+/// have for the length of the bind alone, so no other socket can take the
+/// port afterwards.
 pub(crate) fn open_sender(
     main: BorrowedFd<'_>,
     bound: SocketAddr,
-    device: &str,
+    interface: InterfaceIndex,
 ) -> io::Result<std::net::UdpSocket> {
-    let unused = RandomState::new().hash_one(device);
-    let discarded = Ipv6Addr::from_bits((0x0100 << 112) | u128::from(unused));
-    let address = SocketAddr::from((discarded, bound.port()));
-    let fd = create(address)?;
+    let unused = RandomState::new().hash_one(interface);
+    let unused = Ipv6Addr::from_bits((0xfe80 << 112) | u128::from(unused));
+    let address = SocketAddrV6::new(unused, bound.port(), 0, interface.get());
+    let address = SockaddrStorage::from(address);
+    let fd = create(bound)?;
     setsockopt(&fd, sockopt::Ipv6V6Only, &true)?;
     set_ipv6_freebind(&fd, true)?;
-    setsockopt(&fd, sockopt::BindToDevice, &OsString::from(device))?;
     // Whether the main socket could be kept from fragmenting is what the
     // links report, so this one must be too.
     set_ipv6_mtu_discover(&fd, Ipv6PathMtuDiscovery::PROBE)?;
-    let shares = bound.ip().is_unspecified();
-    if shares {
+    if bound.ip().is_unspecified() {
         setsockopt(&fd, sockopt::ReusePort, &true)?;
         setsockopt(&main, sockopt::ReusePort, &true)?;
-    }
-    let result = bind(fd.as_raw_fd(), &SockaddrStorage::from(address));
-    if shares {
+        let result = bind(fd.as_raw_fd(), &address);
         setsockopt(&main, sockopt::ReusePort, &false)?;
         setsockopt(&fd, sockopt::ReusePort, &false)?;
+        result?;
+    } else {
+        bind(fd.as_raw_fd(), &address)?;
     }
-    result?;
     Ok(fd.into())
 }
 
@@ -425,14 +425,21 @@ fn socket_address(storage: &SockaddrStorage) -> Option<SocketAddr> {
 }
 
 /// An IPv4 address mapped into IPv6 as the IPv4 address it is. An IPv6
-/// address keeps its scope, which tells apart link-local addresses on
-/// different interfaces, and drops its flow label, which does not name the
-/// peer.
+/// address keeps its scope if it is link-local, where the scope tells apart
+/// the same address on different interfaces, and drops its flow label, which
+/// does not name the peer.
 pub(crate) fn canonical(address: SocketAddr) -> SocketAddr {
     match address {
         SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
             Some(v4) => SocketAddr::V4(SocketAddrV4::new(v4, v6.port())),
-            None => SocketAddr::V6(SocketAddrV6::new(*v6.ip(), v6.port(), 0, v6.scope_id())),
+            None => {
+                let scope = if link_local(address.ip()) {
+                    v6.scope_id()
+                } else {
+                    0
+                };
+                SocketAddr::V6(SocketAddrV6::new(*v6.ip(), v6.port(), 0, scope))
+            }
         },
         SocketAddr::V4(_) => address,
     }
@@ -471,6 +478,11 @@ mod tests {
         assert_eq!(
             canonical(SocketAddr::V6(link_local)),
             SocketAddr::V6(SocketAddrV6::new(*link_local.ip(), 443, 0, 3))
+        );
+        let global = SocketAddrV6::new("2001:db8::1".parse().unwrap(), 443, 7, 3);
+        assert_eq!(
+            canonical(SocketAddr::V6(global)),
+            SocketAddr::V6(SocketAddrV6::new(*global.ip(), 443, 0, 0))
         );
     }
 

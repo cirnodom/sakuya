@@ -397,6 +397,106 @@ fn a_link_sends_through_its_interface_wherever_the_routes_lead() {
     });
 }
 
+/// How many IPv6 UDP sockets are on `port`.
+fn sockets_on(port: u16) -> usize {
+    let table = std::fs::read_to_string("/proc/thread-self/net/udp6").unwrap();
+    let port = format!(":{port:04X}");
+    table
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .filter(|local| local.ends_with(&port))
+        .count()
+}
+
+#[test]
+#[ignore = "needs a network namespace of its own"]
+fn the_sockets_that_send_ipv6_are_open_from_the_start_and_follow_no_name() {
+    run(async {
+        let physical = Interface::dummy("physical", &["2001:db8:1::5/64"]);
+        let vpn = Interface::dummy("vpn", &["2001:db8:2::5/64"]);
+        ip("-6 route add default dev vpn metric 50");
+        let driver = driver();
+        let host = bind(&driver, &UdpBindingRequest::host(IpVersions::Both, 0));
+        let one = bind(&driver, &address("2001:db8:1::5", 0));
+        // A process that has bound a low port may not bind it again later.
+        assert_eq!(sockets_on(host.local_address().port()), 3);
+        assert_eq!(sockets_on(one.local_address().port()), 2);
+
+        // Another interface takes the name before anything looks.
+        let late = Interface::dummy("late", &["2001:db8:3::5/64"]);
+        settle().await;
+        ip("link set late down");
+        ip("link set late name moved");
+        ip("link set moved up");
+        ip("address add 2001:db8:3::5/64 dev moved nodad");
+        ip("link set physical down");
+        ip("link set physical name late");
+        ip("link set late up");
+        ip("address add 2001:db8:1::6/64 dev late nodad");
+        let moved = Interface("moved");
+        let link = connect(&host, "[2001:db8:3::9]:9").await;
+        leaves_through(&link, &moved, &vpn, &"a renamed interface").await;
+        drop((late, physical));
+    });
+}
+
+#[test]
+#[ignore = "needs a network namespace of its own"]
+fn a_binding_connects_to_an_address_of_its_own_host() {
+    run(async {
+        let _lan = Interface::dummy("lan", &["192.0.2.5/24", "2001:db8:1::5/64"]);
+        let driver = driver();
+        let server = bind(&driver, &UdpBindingRequest::host(IpVersions::Both, 0));
+        let port = server.local_address().port();
+        for local in ["192.0.2.5", "2001:db8:1::5"] {
+            let to = SocketAddr::new(local.parse().unwrap(), port).to_string();
+            for request in [
+                UdpBindingRequest::interface(named("lan"), IpVersions::Both, 0),
+                UdpBindingRequest::host(IpVersions::Both, 0),
+                address(local, 0),
+            ] {
+                let client = bind(&driver, &request);
+                let link = connect(&client, &to).await;
+                assert!(takes(&link, 100).await, "{to} from {request:?}");
+                let accepted = within(server.accept()).await.unwrap();
+                assert_eq!(accepted.id().peer, link.id().local);
+                assert!(takes(&accepted, 100).await);
+                assert_eq!(within(link.recv()).await.unwrap().payload().len(), 100);
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "needs a network namespace of its own"]
+fn a_link_goes_only_to_a_peer_and_from_an_address_the_binding_has() {
+    run(async {
+        let lan = Interface::dummy("lan", &["192.0.2.5/24", "2001:db8:1::5/64", "fe80::5/64"]);
+        let _other = Interface::dummy("other", &["198.51.100.5/24"]);
+        let driver = driver();
+        let host = bind(&driver, &UdpBindingRequest::host(IpVersions::Both, 0));
+        // Which interface is meant is not said.
+        assert!(matches!(
+            within(host.connect("[fe80::9]:9".parse().unwrap())).await,
+            Err(ConnectError::Unreachable { .. })
+        ));
+        // An interface given with another address says nothing.
+        let given = SocketAddrV6::new("2001:db8:1::9".parse().unwrap(), 9, 0, lan.index().get());
+        let link = within(host.connect(given.into())).await.unwrap();
+        assert_eq!(link.id().peer, "[2001:db8:1::9]:9".parse().unwrap());
+
+        ip("route add 203.0.113.0/24 dev lan src 198.51.100.5");
+        let interface = bind(
+            &driver,
+            &UdpBindingRequest::interface(named("lan"), IpVersions::Both, 0),
+        );
+        assert!(matches!(
+            within(interface.connect("203.0.113.9:9".parse().unwrap())).await,
+            Err(ConnectError::NoRoute { .. })
+        ));
+    });
+}
+
 #[test]
 #[ignore = "needs a network namespace of its own"]
 fn a_peer_gets_replies_from_the_address_and_through_the_interface_it_reached() {
