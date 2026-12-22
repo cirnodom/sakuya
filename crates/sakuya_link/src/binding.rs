@@ -32,7 +32,8 @@ use crate::{BindingId, Link};
 ///   not end it, and the links already given go on. An error of `accept`
 ///   alone does not end it either: it only means no more new links.
 /// - When it ends, every link it gave ends, and the reason of each link's
-///   end says that its binding ended: from then on their `recv` and `send`
+///   end says that its binding ended, except that a link that had already
+///   ended alone keeps its own reason: from then on their `recv` and `send`
 ///   return errors, as for any ended link. After it ends, `accept` and
 ///   `connect` return errors, and [`Link::connect_beside`] gives `None`.
 /// - [`ended`](Self::ended) is how its user learns of it; the driver of a
