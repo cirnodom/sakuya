@@ -75,6 +75,8 @@ mod demux;
 #[cfg(target_os = "linux")]
 mod driver;
 #[cfg(target_os = "linux")]
+mod egress;
+#[cfg(target_os = "linux")]
 mod end;
 #[cfg(target_os = "linux")]
 mod gso;
