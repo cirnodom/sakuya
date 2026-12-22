@@ -28,6 +28,8 @@ mod minimum;
 mod probe;
 #[path = "native_v1_migration/probe_races.rs"]
 mod probe_races;
+#[path = "native_v1_migration/retired_ids.rs"]
+mod retired_ids;
 #[path = "native_v1_migration/validation.rs"]
 mod validation;
 #[path = "native_v1_migration/validation_node.rs"]

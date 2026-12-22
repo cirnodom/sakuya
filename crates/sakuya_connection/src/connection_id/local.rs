@@ -19,8 +19,8 @@
 //! - A connection with a zero-length local connection ID issues none
 //!   ([RFC 9000 §5.1.1, §18.2]).
 //! - A RETIRE_CONNECTION_ID frame with a sequence number greater than any
-//!   sent to the peer, or one received with a zero-length local connection ID, is a
-//!   PROTOCOL_VIOLATION ([RFC 9000 §19.16]).
+//!   sent to the peer, or one received with a zero-length local connection
+//!   ID, is a PROTOCOL_VIOLATION ([RFC 9000 §19.16]).
 //! - The NEW_CONNECTION_ID frame of a connection ID waits to be sent, and
 //!   waits again when it is declared lost while the connection ID is not
 //!   retired ([RFC 9000 §13.3]).
@@ -402,8 +402,9 @@ enum Disclosure {
 /// already sent with it still reach the connection, then its registration
 /// is dropped. While [`REGISTERED_LIMIT`](Self::REGISTERED_LIMIT) are
 /// registered, those the peer retired included, it issues no more until
-/// registrations are dropped, however fast the peer retires. It never sends Retire Prior To and does not rotate. With a
-/// zero-length local connection ID it issues nothing.
+/// registrations are dropped, however fast the peer retires. It never sends
+/// Retire Prior To and does not rotate. With a zero-length local connection
+/// ID it issues nothing.
 #[derive(Debug)]
 pub struct SequenceMapLocalConnectionIdStrategy<R, I> {
     /// `None` with a zero-length local connection ID.

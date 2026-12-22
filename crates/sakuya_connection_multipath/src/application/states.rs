@@ -712,6 +712,7 @@ mod tests {
         let waker = Waker::from(Arc::clone(&task));
         let mut slot = None;
         states.keep_opener(Waiter::new(&mut slot, &waker));
+        assert!(local.mark_written(0));
         assert!(
             LocalConnectionIdStrategy::<(), Duration, ()>::on_retired_by_peer(
                 &mut local,
